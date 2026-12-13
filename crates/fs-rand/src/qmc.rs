@@ -554,6 +554,39 @@ impl From<CbcExecError> for CbcLatticeError {
     }
 }
 
+/// Explicit no-claim statement attached to every `.20.10` synchronous CBC facade
+/// candidate contribution (bead `frankensim-epic-bedrock-6ys.20.2`).
+pub const CBC_FACADE_NO_CLAIM_POLICY: &str =
+    "Synchronous Lattice::try_cbc contribution proves admitted exact-integer CBC construction under explicit work and requested-capacity memory bounds using the single CbcExecutor authority; it does NOT mint per-prefix minimality certificate authority, cross-ISA memory-estimate equality, or product E2E/DSR signoff.";
+
+/// Immutable candidate contribution emitted by [`Lattice::try_cbc_with_contribution`]
+/// for downstream `.20.10` adjudication (bead `6ys.20.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CbcFacadeContribution {
+    /// Admitted problem `(n, dimension)`.
+    pub problem: CbcProblem,
+    /// Caller-supplied explicit work and memory budget.
+    pub budget: CbcBudget,
+    /// Admission schema version sealed into the run.
+    pub admission_schema_version: u32,
+    /// Executor schema version sealed into the run.
+    pub executor_schema_version: u32,
+    /// Domain-separated SHA-256 digest of the execution debit schedule.
+    pub schedule_digest: [u8; 32],
+    /// Domain-separated SHA-256 digest of the sealed admission receipt.
+    pub admission_digest: [u8; 32],
+    /// Conservative total schedule work units admitted for the problem.
+    pub admitted_work_units: u128,
+    /// Exact schedule work units debited during construction.
+    pub work_spent: u128,
+    /// Modeled logical-state bytes covered by admission.
+    pub logical_state_bytes: u128,
+    /// Domain-separated SHA-256 digest of the constructed generator `(n, z)`.
+    pub generator_digest: [u8; 32],
+    /// Explicit authority/no-claim policy boundary.
+    pub no_claim_boundary: &'static str,
+}
+
 impl Lattice {
     /// Fallible component-by-component construction under an explicit work
     /// and requested-capacity state envelope.
@@ -574,14 +607,28 @@ impl Lattice {
     /// [`CbcLatticeError::Admission`] for structural, arithmetic, target, or
     /// budget refusal; [`CbcLatticeError::Execution`] for an executor
     /// authority/invariant refusal. The other variants fail closed if the
-    /// continue-only completion contract is ever broken. Allocation failure
-    /// is not yet converted into a typed error; fallible exact storage is the
-    /// subsequent CBC storage tranche.
+    /// continue-only completion contract is ever broken.
     #[must_use = "the constructed lattice or typed refusal must be handled"]
     pub fn try_cbc(n: u32, dim: usize, budget: CbcBudget) -> Result<Self, CbcLatticeError> {
+        Self::try_cbc_with_contribution(n, dim, budget).map(|(lattice, _)| lattice)
+    }
+
+    /// [`Self::try_cbc`] plus its immutable `.20.10` candidate contribution
+    /// binding source problem, explicit policy/budget, schedule/admission roots,
+    /// exact debited work, generator digest, and explicit no-claim boundary.
+    ///
+    /// # Errors
+    /// As [`Self::try_cbc`].
+    #[must_use = "the constructed lattice and contribution or typed refusal must be handled"]
+    pub fn try_cbc_with_contribution(
+        n: u32,
+        dim: usize,
+        budget: CbcBudget,
+    ) -> Result<(Self, CbcFacadeContribution), CbcLatticeError> {
         let problem = CbcProblem::new(n, dim)?;
         let admission = problem.admit(budget)?;
-        let allowance = admission.estimate().work_units();
+        let estimate = admission.estimate();
+        let allowance = estimate.work_units();
         let mut executor = CbcExecutor::new(admission)?;
         let tile = CbcTileShape::new(CBC_FACADE_CANDIDATE_BLOCK, CBC_FACADE_POINT_BLOCK)?;
         let mut keep_going = || CbcControl::Continue;
@@ -589,9 +636,25 @@ impl Lattice {
         if status != CbcRunStatus::Completed {
             return Err(CbcLatticeError::UnexpectedRunStatus(status));
         }
-        executor
+        let work_spent = executor.work_spent();
+        let lattice = executor
             .into_lattice()
-            .ok_or(CbcLatticeError::MissingCompletedLattice)
+            .ok_or(CbcLatticeError::MissingCompletedLattice)?;
+        let generator_digest = crate::cbc_state::generator_digest(lattice.n, &lattice.z);
+        let contribution = CbcFacadeContribution {
+            problem,
+            budget,
+            admission_schema_version: admission.schema_version(),
+            executor_schema_version: estimate.executor_schema_version(),
+            schedule_digest: crate::cbc_state::schedule_digest(&admission),
+            admission_digest: crate::cbc_state::admission_digest(&admission),
+            admitted_work_units: allowance,
+            work_spent,
+            logical_state_bytes: estimate.logical_state_bytes(),
+            generator_digest,
+            no_claim_boundary: CBC_FACADE_NO_CLAIM_POLICY,
+        };
+        Ok((lattice, contribution))
     }
 
     /// Compatibility wrapper around [`Self::try_cbc`] under

@@ -43,8 +43,39 @@ pub const CBC_EXECUTOR_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_LIMB_BLOCK: u32 = 64;
 
 /// Version of the strict transactional run protocol and precedence table
-/// (bead .20.7).
+/// (bead .20.7 / .20.3).
 pub const RUN_PROTOCOL_VERSION: u32 = 1;
+
+/// Explicit no-claim statement attached to every `.20.10` execution contribution.
+pub const CBC_EXECUTION_NO_CLAIM_POLICY: &str =
+    "Execution contribution proves bounded tile/limb-cursor polling, strict prepaid work/allowance accounting, atomic fail-closed rollback on schedule/storage refusals, and terminal poison on contained faults; it does NOT mint final CBC minimality certificate authority or product E2E/DSR signoff.";
+
+/// Immutable execution contribution published for downstream bead `.20.10`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CbcExecutionContribution {
+    /// Executor schema version.
+    pub executor_schema_version: u32,
+    /// Transactional runner protocol version.
+    pub run_protocol_version: u32,
+    /// Limb-cursor microprogram version.
+    pub limb_cursor_version: u32,
+    /// Admitted CBC problem.
+    pub problem: CbcProblem,
+    /// Total schedule work units admitted for the problem.
+    pub admitted_work_units: u128,
+    /// Cumulative schedule work units committed so far.
+    pub work_spent: u128,
+    /// Number of whole committed generator components in `prefix()`.
+    pub committed_prefix_len: usize,
+    /// Whether construction completed (`Phase::Done`).
+    pub complete: bool,
+    /// Whether the executor entered irreversible terminal poison.
+    pub poisoned: bool,
+    /// Deterministic same-target executor state root.
+    pub state_root: u64,
+    /// Explicit authority/no-claim policy boundary.
+    pub no_claim_boundary: &'static str,
+}
 
 /// Cancellation verdict returned by a poll.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +375,8 @@ pub struct CbcRunReceipt {
     pub last_boundary: Option<CbcBoundary>,
     /// Poll observations including the entry poll.
     pub polls: u32,
+    /// Maximum committed transitions executed between consecutive poll observations.
+    pub max_poll_spacing: u64,
     /// Whether the run reached a terminal status with a final receipt
     /// (always true on `Ok`).
     pub finalized: bool,
@@ -714,6 +747,60 @@ impl CbcExecutor {
         self.certificates_admitted
     }
 
+    pub(crate) fn reset_run_transitions(&mut self) {
+        self.run_transitions = 0;
+    }
+
+    pub(crate) const fn run_transitions_count(&self) -> u64 {
+        self.run_transitions
+    }
+
+    pub(crate) const fn poison_reason(&self) -> Option<&'static str> {
+        if let Phase::Poisoned { reason } = self.phase {
+            Some(reason)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn mark_poisoned(&mut self, reason: &'static str) {
+        self.phase = Phase::Poisoned { reason };
+    }
+
+    pub(crate) fn into_lattice_and_certificates(
+        self,
+    ) -> Option<(Lattice, Vec<CbcPrefixCertificate>)> {
+        if matches!(self.phase, Phase::Done) {
+            Some((
+                Lattice {
+                    n: self.problem.point_count(),
+                    z: self.z,
+                },
+                self.certificates,
+            ))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn step_tile_contained(
+        &mut self,
+        tile: CbcTileShape,
+        remaining: &mut u128,
+        cert_reserve: u128,
+    ) -> Result<CbcBoundary, CbcExecError> {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.execute_tile_with_cert_reserve(tile, remaining, cert_reserve)
+        })) {
+            Err(contained) => {
+                let reason = panic_reason(contained.as_ref());
+                self.phase = Phase::Poisoned { reason };
+                Err(CbcExecError::Poisoned { reason })
+            }
+            Ok(result) => result,
+        }
+    }
+
     /// Reconstruct an executor from already-verified canonical state parts.
     /// Allocates every buffer fallibly under `admission`'s exact ceilings.
     #[allow(clippy::too_many_arguments)]
@@ -883,6 +970,31 @@ impl CbcExecutor {
         matches!(self.phase, Phase::Done)
     }
 
+    /// Whether the executor entered irreversible terminal poison after a fault.
+    #[must_use]
+    pub const fn is_poisoned(&self) -> bool {
+        matches!(self.phase, Phase::Poisoned { .. })
+    }
+
+    /// Publish an immutable execution contribution for downstream bead `.20.10`.
+    /// Cannot mint final CBC minimality certificate or E2E/DSR authority.
+    #[must_use]
+    pub fn execution_contribution(&self) -> CbcExecutionContribution {
+        CbcExecutionContribution {
+            executor_schema_version: CBC_EXECUTOR_SCHEMA_VERSION,
+            run_protocol_version: RUN_PROTOCOL_VERSION,
+            limb_cursor_version: crate::cbc_limb::LIMB_CURSOR_VERSION,
+            problem: self.problem,
+            admitted_work_units: self.admitted_work_units,
+            work_spent: self.work_spent,
+            committed_prefix_len: self.z.len(),
+            complete: self.is_complete(),
+            poisoned: self.is_poisoned(),
+            state_root: self.state_root(),
+            no_claim_boundary: CBC_EXECUTION_NO_CLAIM_POLICY,
+        }
+    }
+
     /// Consume the executor; `Some` exactly when complete. A poisoned
     /// executor can never publish results.
     #[must_use]
@@ -952,9 +1064,16 @@ impl CbcExecutor {
         let used_before = self.work_spent;
         self.run_transitions = 0;
 
-        // Entry poll: pre-cancelled runs observe cancellation even with a
-        // zero allowance; otherwise zero allowance exhausts at Entry.
-        let cancelled_at_entry = matches!(poll.poll(), CbcControl::Cancel);
+        // Entry poll (panic-contained): pre-cancelled runs observe cancellation
+        // even with a zero allowance; otherwise zero allowance exhausts at Entry.
+        let cancelled_at_entry = match poll_contained(poll) {
+            Ok(CbcControl::Cancel) => true,
+            Ok(CbcControl::Continue) => false,
+            Err(reason) => {
+                self.phase = Phase::Poisoned { reason };
+                return Err(CbcExecError::Poisoned { reason });
+            }
+        };
         let mut polls = 1_u32;
         let mut max_poll_spacing: u64 = 0;
         let mut remaining = allowance;
@@ -967,10 +1086,11 @@ impl CbcExecutor {
                 executor_schema_version: CBC_EXECUTOR_SCHEMA_VERSION,
                 allowance_requested: allowance,
                 allowance_used: 0,
-                allowance_remaining: 0,
+                allowance_remaining: remaining,
                 committed_transitions: 0,
                 last_boundary: Some(CbcBoundary::Entry),
                 polls,
+                max_poll_spacing: 0,
                 finalized: true,
                 state_root_before: root_before,
                 state_root_after: self.state_root(),
@@ -997,7 +1117,7 @@ impl CbcExecutor {
             }));
             match outcome {
                 Err(contained) => {
-                    let reason = panic_reason(&contained);
+                    let reason = panic_reason(contained.as_ref());
                     self.phase = Phase::Poisoned { reason };
                     break Terminal::Fatal(CbcExecError::Poisoned { reason });
                 }
@@ -1008,18 +1128,28 @@ impl CbcExecutor {
                     break Terminal::Fatal(err);
                 }
                 Ok(Ok(boundary)) => {
-                    if matches!(self.phase, Phase::Done | Phase::Poisoned { .. }) {
-                        break Terminal::Status(CbcRunStatus::Completed);
-                    }
-                    // Simultaneous boundary events: cancellation precedes
-                    // exhaustion.
-                    let cancelled = matches!(poll.poll(), CbcControl::Cancel);
-                    polls += 1;
                     max_poll_spacing = max_poll_spacing.max(
                         self.run_transitions
                             .saturating_sub(transitions_at_last_poll),
                     );
                     transitions_at_last_poll = self.run_transitions;
+                    if matches!(self.phase, Phase::Done) {
+                        break Terminal::Status(CbcRunStatus::Completed);
+                    }
+                    if let Phase::Poisoned { reason } = &self.phase {
+                        break Terminal::Fatal(CbcExecError::Poisoned { reason });
+                    }
+                    // Simultaneous boundary events: cancellation precedes
+                    // exhaustion. Contain panicking drain polls identically.
+                    let cancelled = match poll_contained(poll) {
+                        Ok(CbcControl::Cancel) => true,
+                        Ok(CbcControl::Continue) => false,
+                        Err(reason) => {
+                            self.phase = Phase::Poisoned { reason };
+                            break Terminal::Fatal(CbcExecError::Poisoned { reason });
+                        }
+                    };
+                    polls += 1;
                     if cancelled {
                         break Terminal::Status(CbcRunStatus::Cancelled(boundary));
                     }
@@ -1048,6 +1178,7 @@ impl CbcExecutor {
                 | CbcRunStatus::NeedAllowance(b, _) => Some(*b),
             },
             polls,
+            max_poll_spacing,
             finalized: true,
             state_root_before: root_before,
             state_root_after: self.state_root(),
@@ -1063,6 +1194,15 @@ impl CbcExecutor {
         &mut self,
         tile: CbcTileShape,
         remaining: &mut u128,
+    ) -> Result<CbcBoundary, CbcExecError> {
+        self.execute_tile_with_cert_reserve(tile, remaining, 0)
+    }
+
+    fn execute_tile_with_cert_reserve(
+        &mut self,
+        tile: CbcTileShape,
+        remaining: &mut u128,
+        cert_reserve: u128,
     ) -> Result<CbcBoundary, CbcExecError> {
         if let Phase::Poisoned { reason } = &self.phase {
             return Err(CbcExecError::Poisoned { reason });
@@ -1103,14 +1243,21 @@ impl CbcExecutor {
             unreachable!("every executor phase was handled above");
         };
         let transitions_handle = &mut self.run_transitions;
+        // Bound total point visits and limb-microstep cells executed inside ONE
+        // tile even when a resumed candidate finishes mid-tile, so a single
+        // tile can NEVER exceed `point_block` visits or `limb_block` cells.
+        let mut points_remaining_in_tile = charges.point_block;
+        let mut cells_remaining_in_tile = charges.limb_block;
         loop {
             if *candidate == charges.n {
-                return self.finish_scan(&charges, remaining);
+                return self.finish_scan(&charges, remaining, cert_reserve);
             }
             match advance_scan_candidate(
                 candidate,
                 accum,
                 tile_candidates,
+                &mut points_remaining_in_tile,
+                &mut cells_remaining_in_tile,
                 &self.products,
                 &charges,
                 &mut self.work_spent,
@@ -1136,6 +1283,12 @@ impl CbcExecutor {
             if *remaining == 0 {
                 return Ok(CbcBoundary::CandidateBlock);
             }
+            if points_remaining_in_tile == 0 && *candidate < charges.n {
+                return Ok(CbcBoundary::PointBlock);
+            }
+            if cells_remaining_in_tile == 0 && *candidate < charges.n {
+                return Ok(CbcBoundary::LimbBlock);
+            }
         }
     }
 
@@ -1144,6 +1297,7 @@ impl CbcExecutor {
         &mut self,
         charges: &TileCharges,
         remaining: &mut u128,
+        cert_reserve: u128,
     ) -> Result<CbcBoundary, CbcExecError> {
         let Phase::Scan {
             best,
@@ -1171,7 +1325,24 @@ impl CbcExecutor {
                 .schedule
                 .certificate_prefix_units(prefix_len)
                 .expect("admission proved certificate charges fit u128");
-            // Preserve the original reservation, allowance and debit order.
+            // Preflight allowance (including any caller-supplied receipt-sealing
+            // reserve) AND admitted schedule headroom BEFORE allocating
+            // certificate vectors so a NeedAllowance or ScheduleOverrun performs
+            // zero heap allocation and leaves the incumbent completely untouched.
+            let required_allowance = certificate_units
+                .checked_add(cert_reserve)
+                .ok_or(CbcExecError::AllowanceShort {
+                    minimum: u128::MAX,
+                    boundary: CbcBoundary::CandidateBlock,
+                })?;
+            gate_allowance(remaining, required_allowance, CbcBoundary::CandidateBlock)?;
+            preflight_debit(
+                self.work_spent,
+                charges.admitted_work_units,
+                remaining,
+                certificate_units,
+                CbcBoundary::CandidateBlock,
+            )?;
             let runner_borrowed = (*runner_up).as_ref().map(|(score, who)| (score, *who));
             let certificate = build_prefix_certificate(
                 &self.z,
@@ -1182,7 +1353,6 @@ impl CbcExecutor {
                 prefix_len,
                 charges.n,
             )?;
-            gate_allowance(remaining, certificate_units, CbcBoundary::CandidateBlock)?;
             debit(
                 &mut self.work_spent,
                 charges.admitted_work_units,
@@ -1250,7 +1420,13 @@ impl CbcExecutor {
             } else {
                 CbcBoundary::PointBlock
             };
-            gate_allowance(remaining, schedule.initialization_visit_units(), boundary)?;
+            preflight_debit(
+                *work_spent,
+                *admitted_work_units,
+                remaining,
+                schedule.initialization_visit_units(),
+                boundary,
+            )?;
             products[point_index]
                 .mul_assign_factor_scratch(factor_words, *product_capacity_limbs, scratch)
                 .map_err(|required_limbs| CbcExecError::StorageScheduleOverrun {
@@ -1273,7 +1449,9 @@ impl CbcExecutor {
                 z.len() < z.capacity(),
                 "the prefix register was reserved for the admitted dimension"
             );
-            gate_allowance(
+            preflight_debit(
+                *work_spent,
+                *admitted_work_units,
                 remaining,
                 schedule.prefix_control_units(),
                 CbcBoundary::Prefix,
@@ -1358,7 +1536,13 @@ impl CbcExecutor {
             } else {
                 CbcBoundary::PointBlock
             };
-            gate_allowance(remaining, schedule.product_update_visit_units(), boundary)?;
+            preflight_debit(
+                *work_spent,
+                *admitted_work_units,
+                remaining,
+                schedule.product_update_visit_units(),
+                boundary,
+            )?;
             products[point_index]
                 .mul_assign_factor_scratch(factor_words, *product_capacity_limbs, scratch)
                 .map_err(|required_limbs| CbcExecError::StorageScheduleOverrun {
@@ -1384,7 +1568,9 @@ impl CbcExecutor {
                 z.len() < z.capacity(),
                 "the prefix register was reserved for the admitted dimension"
             );
-            gate_allowance(
+            preflight_debit(
+                *work_spent,
+                *admitted_work_units,
                 remaining,
                 schedule.prefix_control_units(),
                 CbcBoundary::Prefix,
@@ -1472,6 +1658,37 @@ fn gate_allowance(
         });
     }
     Ok(())
+}
+
+/// Preflight BOTH allowance AND admitted schedule headroom BEFORE any state
+/// mutation or fallible allocation, ensuring a `ScheduleOverrun` or
+/// `AllowanceShort` leaves every product, score, prefix, and counter untouched.
+fn preflight_debit(
+    work_spent: u128,
+    admitted: u128,
+    remaining: &u128,
+    units: u128,
+    boundary: CbcBoundary,
+) -> Result<(), CbcExecError> {
+    gate_allowance(remaining, units, boundary)?;
+    let new_spent = work_spent
+        .checked_add(units)
+        .ok_or(CbcExecError::ScheduleOverrun {
+            spent: u128::MAX,
+            admitted,
+        })?;
+    if new_spent > admitted {
+        return Err(CbcExecError::ScheduleOverrun {
+            spent: new_spent,
+            admitted,
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn poll_contained(poll: &mut dyn CbcPoll) -> Result<CbcControl, &'static str> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| poll.poll()))
+        .map_err(|payload| panic_reason(payload.as_ref()))
 }
 
 /// Deterministic FNV-1a state root over the executor's replayable public
@@ -1652,6 +1869,8 @@ fn advance_scan_candidate(
     candidate: &mut u32,
     accum: &mut Option<ScanAccum>,
     candidates_in_tile: &mut u32,
+    points_remaining_in_tile: &mut u32,
+    cells_remaining_in_tile: &mut u32,
     products: &[ExactNat],
     charges: &TileCharges,
     work_spent: &mut u128,
@@ -1659,12 +1878,14 @@ fn advance_scan_candidate(
     remaining: &mut u128,
 ) -> Result<AdvanceScan, CbcExecError> {
     if accum.is_none() {
-        if *candidates_in_tile == charges.candidate_block {
+        if *candidates_in_tile >= charges.candidate_block {
             // Tile envelope consumed; the next tile starts a fresh budget.
             *candidates_in_tile = 0;
             return Ok(AdvanceScan::Boundary(CbcBoundary::CandidateBlock));
         }
-        gate_allowance(
+        preflight_debit(
+            *work_spent,
+            charges.admitted_work_units,
             remaining,
             charges.candidate_control_units,
             CbcBoundary::CandidateBlock,
@@ -1713,6 +1934,8 @@ fn advance_scan_candidate(
     accumulate_scan_candidate(
         *candidate,
         running,
+        points_remaining_in_tile,
+        cells_remaining_in_tile,
         products,
         charges,
         work_spent,
@@ -1722,9 +1945,12 @@ fn advance_scan_candidate(
 }
 
 /// Resume the admitted point/limb accumulation without repeating a visit debit.
+#[allow(clippy::too_many_arguments)]
 fn accumulate_scan_candidate(
     candidate: u32,
     running: &mut ScanAccum,
+    points_remaining_in_tile: &mut u32,
+    cells_remaining_in_tile: &mut u32,
     products: &[ExactNat],
     charges: &TileCharges,
     work_spent: &mut u128,
@@ -1732,10 +1958,6 @@ fn accumulate_scan_candidate(
     remaining: &mut u128,
 ) -> Result<AdvanceScan, CbcExecError> {
     let n = charges.n;
-    let end = running
-        .next_point
-        .saturating_add(charges.point_block)
-        .min(n);
     // Resume a paused microprogram at ITS point, not at the block start:
     // the persisted cursor is meaningless against any other operand.
     let mut point = if running.micro.is_some() {
@@ -1743,7 +1965,12 @@ fn accumulate_scan_candidate(
     } else {
         running.next_point
     };
+    let end = point.saturating_add(*points_remaining_in_tile).min(n);
     while point < end {
+        if *cells_remaining_in_tile == 0 {
+            running.next_point = point;
+            return Ok(AdvanceScan::Boundary(CbcBoundary::LimbBlock));
+        }
         // Persist BEFORE gating/mutating so a shortfall or pause resumes
         // at this exact point (no committed work is ever replayed).
         running.next_point = point;
@@ -1770,7 +1997,13 @@ fn accumulate_scan_candidate(
                     admitted_limbs: charges.score_capacity_limbs,
                 });
             }
-            gate_allowance(remaining, charges.visit_units, CbcBoundary::PointBlock)?;
+            preflight_debit(
+                *work_spent,
+                charges.admitted_work_units,
+                remaining,
+                charges.visit_units,
+                CbcBoundary::PointBlock,
+            )?;
             debit(
                 work_spent,
                 charges.admitted_work_units,
@@ -1787,18 +2020,20 @@ fn accumulate_scan_candidate(
             running.micro_point = point;
         }
 
-        // Drive up to limb_block mutation cells of the persisted microprogram.
+        // Drive up to the remaining limb_block mutation cells of this tile.
         let src = products[point_index].limbs();
         let factor = exact_kernel_numerator(n, residue_of(point_index, candidate, n));
         let (factor_words, factor_len) = crate::cbc_limb::factor_limbs_u32(factor);
         let mut cursor = running.micro.expect("cursor installed above");
+        let cell_budget =
+            usize::try_from(*cells_remaining_in_tile).expect("admission proved blocks fit usize");
         let outcome = crate::cbc_limb::step_add_multiply(
             running.score.limbs_mut(),
             src,
             &factor_words,
             factor_len,
             &mut cursor,
-            usize::try_from(charges.limb_block).expect("admission proved blocks fit usize"),
+            cell_budget,
         );
         match outcome {
             (crate::cbc_limb::StepOutcome::Refused, _) => {
@@ -1814,11 +2049,16 @@ fn accumulate_scan_candidate(
                 // owning point, then observe a poll.
                 running.micro = Some(cursor);
                 running.micro_point = point;
+                *cells_remaining_in_tile = cells_remaining_in_tile
+                    .saturating_sub(u32::try_from(cells).unwrap_or(u32::MAX));
                 *transitions = transitions.saturating_add(cells as u64);
                 return Ok(AdvanceScan::Boundary(CbcBoundary::LimbBlock));
             }
             (crate::cbc_limb::StepOutcome::Complete { cells }, _) => {
                 running.micro = None;
+                *points_remaining_in_tile = points_remaining_in_tile.saturating_sub(1);
+                *cells_remaining_in_tile = cells_remaining_in_tile
+                    .saturating_sub(u32::try_from(cells).unwrap_or(u32::MAX));
                 point += 1;
                 *transitions = transitions.saturating_add(cells.max(1) as u64);
             }

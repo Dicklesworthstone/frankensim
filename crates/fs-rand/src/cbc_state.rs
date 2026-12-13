@@ -822,7 +822,7 @@ impl CbcState {
         }));
         match outcome {
             Err(payload) => Err(CbcStateError::PanicContained {
-                reason: contained_panic_reason(&payload),
+                reason: contained_panic_reason(payload.as_ref()),
             }),
             Ok(Err(e)) => Err(e),
             Ok(Ok(mut payload)) => {
@@ -865,48 +865,49 @@ impl CbcState {
         }));
         match outcome {
             Err(payload) => Err(CbcStateError::PanicContained {
-                reason: contained_panic_reason(&payload),
+                reason: contained_panic_reason(payload.as_ref()),
             }),
             Ok(res) => res,
         }
     }
 }
 
-/// Deterministic, domain-separated SHA-256 digest of a [`CbcExecutionSchedule`]
-/// and its admitted limb/unit-group capacities.
+/// Deterministic, zero-allocation, domain-separated SHA-256 digest of a
+/// [`CbcExecutionSchedule`] and its admitted limb/unit-group capacities.
 #[must_use]
 pub fn schedule_digest(admission: &CbcAdmission) -> [u8; 32] {
     let est = admission.estimate();
     let sched: CbcExecutionSchedule = admission.execution_schedule();
-    let mut buf = Vec::with_capacity(14 * 16 + 3 * 16);
+    let mut h = sha256_domain_start(b"org.frankensim.fs-rand.cbc-schedule.v1");
     for w in sched.canonical_words() {
-        buf.extend_from_slice(&w.to_le_bytes());
+        h.update(&w.to_le_bytes());
     }
-    buf.extend_from_slice(&est.score_capacity_limbs().to_le_bytes());
-    buf.extend_from_slice(&est.product_capacity_limbs().to_le_bytes());
-    buf.extend_from_slice(&est.admissible_candidates_per_prefix().to_le_bytes());
-    sha256_domain(b"org.frankensim.fs-rand.cbc-schedule.v1", &buf)
+    h.update(&est.score_capacity_limbs().to_le_bytes());
+    h.update(&est.product_capacity_limbs().to_le_bytes());
+    h.update(&est.admissible_candidates_per_prefix().to_le_bytes());
+    h.finalize()
 }
 
-/// Deterministic, domain-separated SHA-256 digest binding a [`CbcAdmission`]'s
-/// problem, mode, budgets, target pointer width, and schedule digest.
+/// Deterministic, zero-allocation, domain-separated SHA-256 digest binding a
+/// [`CbcAdmission`]'s problem, mode, budgets, target pointer width, and
+/// schedule digest.
 #[must_use]
 pub fn admission_digest(admission: &CbcAdmission) -> [u8; 32] {
     let sched = schedule_digest(admission);
-    let mut buf = Vec::with_capacity(128);
-    buf.extend_from_slice(&admission.schema_version().to_le_bytes());
-    buf.extend_from_slice(&admission.problem().point_count().to_le_bytes());
-    buf.extend_from_slice(&(admission.problem().dimension() as u64).to_le_bytes());
-    buf.push(match admission.mode() {
+    let mut h = sha256_domain_start(b"org.frankensim.fs-rand.cbc-admission.v1");
+    h.update(&admission.schema_version().to_le_bytes());
+    h.update(&admission.problem().point_count().to_le_bytes());
+    h.update(&(admission.problem().dimension() as u64).to_le_bytes());
+    h.update(&[match admission.mode() {
         CbcExecutionMode::Construction => 0,
         CbcExecutionMode::Certified => 1,
-    });
-    buf.extend_from_slice(&admission.budget().max_work_units().to_le_bytes());
-    buf.extend_from_slice(&admission.budget().max_memory_bytes().to_le_bytes());
-    buf.extend_from_slice(&admission.estimate().work_units().to_le_bytes());
-    buf.extend_from_slice(&admission.estimate().target_pointer_width_bits().to_le_bytes());
-    buf.extend_from_slice(&sched);
-    sha256_domain(b"org.frankensim.fs-rand.cbc-admission.v1", &buf)
+    }]);
+    h.update(&admission.budget().max_work_units().to_le_bytes());
+    h.update(&admission.budget().max_memory_bytes().to_le_bytes());
+    h.update(&admission.estimate().work_units().to_le_bytes());
+    h.update(&admission.estimate().target_pointer_width_bits().to_le_bytes());
+    h.update(&sched);
+    h.finalize()
 }
 
 /// Derive a deterministic root lineage identifier from an admission digest.
@@ -1709,7 +1710,7 @@ impl CbcContinuationAuthority {
 
         match outcome {
             Err(payload) => Err(CbcStateError::PanicContained {
-                reason: contained_panic_reason(&payload),
+                reason: contained_panic_reason(payload.as_ref()),
             }),
             Ok(Err(e)) => Err(e),
             Ok(Ok((state, receipt, lid, next_epoch, spent, new_remaining, chain_root, root))) => {
@@ -3102,7 +3103,7 @@ const SHA256_K: [u32; 64] = [
     0xc671_78f2,
 ];
 
-struct Sha256 {
+pub(crate) struct Sha256 {
     h: [u32; 8],
     buf: [u8; 64],
     buf_len: usize,
@@ -3110,7 +3111,7 @@ struct Sha256 {
 }
 
 impl Sha256 {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             h: [
                 0x6a09_e667,
@@ -3128,7 +3129,7 @@ impl Sha256 {
         }
     }
 
-    fn update(&mut self, mut data: &[u8]) {
+    pub(crate) fn update(&mut self, mut data: &[u8]) {
         self.total_len = self.total_len.wrapping_add(data.len() as u64);
         if self.buf_len > 0 {
             let take = (64 - self.buf_len).min(data.len());
@@ -3154,7 +3155,7 @@ impl Sha256 {
         }
     }
 
-    fn finalize(mut self) -> [u8; 32] {
+    pub(crate) fn finalize(mut self) -> [u8; 32] {
         let bit_len = self.total_len.wrapping_mul(8);
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -3230,15 +3231,33 @@ impl Sha256 {
     }
 }
 
-/// Compute a collision-resistant, domain-separated SHA-256 digest over
-/// `len(domain)_le32 || domain || 0x00 || payload`.
-#[must_use]
-pub fn sha256_domain(domain: &[u8], payload: &[u8]) -> [u8; 32] {
+/// Initialize a streaming domain-separated SHA-256 hasher over
+/// `len(domain)_le32 || domain || 0x00 || ...` without heap allocation.
+pub(crate) fn sha256_domain_start(domain: &[u8]) -> Sha256 {
     let mut hasher = Sha256::new();
     hasher.update(&(domain.len() as u32).to_le_bytes());
     hasher.update(domain);
     hasher.update(&[0x00]);
+    hasher
+}
+
+/// Compute a collision-resistant, domain-separated SHA-256 digest over
+/// `len(domain)_le32 || domain || 0x00 || payload`.
+#[must_use]
+pub fn sha256_domain(domain: &[u8], payload: &[u8]) -> [u8; 32] {
+    let mut hasher = sha256_domain_start(domain);
     hasher.update(payload);
+    hasher.finalize()
+}
+
+/// Zero-allocation domain-separated SHA-256 digest of a generator `(n, z)`.
+pub(crate) fn generator_digest(n: u32, z: &[u32]) -> [u8; 32] {
+    let mut hasher = sha256_domain_start(b"org.frankensim.fs-rand.cbc-generator.v1");
+    hasher.update(&n.to_le_bytes());
+    hasher.update(&(z.len() as u64).to_le_bytes());
+    for &zk in z {
+        hasher.update(&zk.to_le_bytes());
+    }
     hasher.finalize()
 }
 

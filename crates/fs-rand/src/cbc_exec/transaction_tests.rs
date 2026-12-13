@@ -91,7 +91,7 @@ fn certificate_debit_refusal_does_not_consume_the_winner() {
     let before = state(&value);
     let transitions = value.run_transitions;
     let mut allowance = units;
-    assert!(matches!(value.finish_scan(&charges, &mut allowance),
+    assert!(matches!(value.finish_scan(&charges, &mut allowance, 0),
         Err(CbcExecError::ScheduleOverrun { .. })));
     assert_eq!(state(&value), before);
     assert_eq!(value.run_transitions, transitions);
@@ -168,4 +168,108 @@ fn terminal_prefix_needs_no_next_scan_allocation() {
     value.admissible_candidates_per_prefix = usize::MAX;
     // There is no following scan in dimension two; the sentinel must not be used.
     finish_and_compare(&mut value, 2);
+}
+
+#[test]
+fn schedule_overrun_before_every_product_score_and_prefix_mutation_leaves_state_identical() {
+    // 1. Init point visit ScheduleOverrun MUST NOT mutate products[point] before failing.
+    {
+        let mut value = executor(3);
+        let orig_admitted = value.admitted_work_units;
+        let visit_u = value.schedule.initialization_visit_units();
+        value.admitted_work_units = visit_u - 1;
+        let before = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), visit_u),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before, "Init point visit overrun mutated products");
+        value.admitted_work_units = orig_admitted;
+        finish_and_compare(&mut value, 3);
+    }
+
+    // 2. Init prefix commit ScheduleOverrun MUST NOT push z[0].
+    {
+        let mut value = executor(3);
+        let orig_admitted = value.admitted_work_units;
+        let init_pass = 8 * value.schedule.initialization_visit_units();
+        assert_eq!(
+            value.run(&mut || CbcControl::Continue, tile(), init_pass).unwrap(),
+            CbcRunStatus::NeedAllowance(CbcBoundary::Prefix, value.schedule.prefix_control_units())
+        );
+        value.admitted_work_units = value.work_spent();
+        let before = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), value.schedule.prefix_control_units()),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before, "Init prefix commit overrun mutated z");
+        value.admitted_work_units = orig_admitted;
+        finish_and_compare(&mut value, 3);
+    }
+
+    // 3. Scan candidate control & point visit ScheduleOverrun MUST NOT mutate accum/score.
+    {
+        let mut value = begin_scan(3);
+        let orig_admitted = value.admitted_work_units;
+        value.admitted_work_units = value.work_spent();
+        let before = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), u128::MAX),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before, "Scan candidate control overrun mutated state");
+
+        // Allow candidate control, then inject ScheduleOverrun right before point visit 0.
+        let ctrl_u = value.schedule.candidate_control_units()
+            + value.schedule.certificate_candidate_units();
+        value.admitted_work_units = value.work_spent() + ctrl_u;
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), ctrl_u + value.schedule.candidate_visit_units()),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        let before_visit = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), value.schedule.candidate_visit_units()),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before_visit, "Scan point visit overrun mutated accum/score");
+        value.admitted_work_units = orig_admitted;
+        finish_and_compare(&mut value, 3);
+    }
+
+    // 4. Update point visit & prefix commit ScheduleOverrun MUST NOT mutate products[point] or z.
+    {
+        let mut value = complete_scan(3);
+        let orig_admitted = value.admitted_work_units;
+        let cert_u = value.schedule.certificate_prefix_units(2).unwrap();
+        assert_eq!(
+            value.run(&mut || CbcControl::Continue, tile(), cert_u).unwrap(),
+            CbcRunStatus::AllowanceExhausted(CbcBoundary::CandidateBlock)
+        );
+        value.admitted_work_units = value.work_spent();
+        let before_upd = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), value.schedule.product_update_visit_units()),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before_upd, "Update point visit overrun mutated products");
+
+        // Finish all 8 update visits, then inject ScheduleOverrun before prefix commit.
+        value.admitted_work_units = orig_admitted;
+        let upd_pass = 8 * value.schedule.product_update_visit_units();
+        assert_eq!(
+            value.run(&mut || CbcControl::Continue, tile(), upd_pass).unwrap(),
+            CbcRunStatus::NeedAllowance(CbcBoundary::Prefix, value.schedule.prefix_control_units())
+        );
+        value.admitted_work_units = value.work_spent();
+        let before_pfx = state(&value);
+        assert!(matches!(
+            value.run(&mut || CbcControl::Continue, tile(), value.schedule.prefix_control_units()),
+            Err(CbcExecError::ScheduleOverrun { .. })
+        ));
+        assert_eq!(state(&value), before_pfx, "Update prefix commit overrun mutated z");
+        value.admitted_work_units = orig_admitted;
+        finish_and_compare(&mut value, 3);
+    }
 }

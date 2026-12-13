@@ -153,3 +153,118 @@ fn cbl_005_legacy_wrapper_has_a_finite_observable_ceiling() {
         "the compatibility wrapper must enforce the same finite envelope"
     );
 }
+
+#[test]
+fn cbl_006_checked_overflow_and_target_capacity_refuse_before_allocation() {
+    // Extreme dimensions and point counts must fail closed with checked arithmetic/capacity errors.
+    let huge_dim = Lattice::try_cbc(u32::MAX, usize::MAX, CbcBudget::UNBOUNDED)
+        .expect_err("huge (n, dim) must refuse via checked overflow or target capacity");
+    assert!(matches!(
+        huge_dim,
+        CbcLatticeError::Admission(
+            CbcAdmissionError::EstimateOverflow { .. }
+                | CbcAdmissionError::TargetCapacityExceeded { .. }
+        )
+    ));
+    let zero_budget = Lattice::try_cbc(3, 1, CbcBudget::new(0, 0))
+        .expect_err("zero budget must refuse WorkBudgetExceeded");
+    assert!(matches!(
+        zero_budget,
+        CbcLatticeError::Admission(CbcAdmissionError::WorkBudgetExceeded { .. })
+    ));
+}
+
+#[test]
+fn cbl_007_independent_exact_oracle_metamorphic_and_facade_contribution() {
+    use fs_rand::cbc_exec::{CbcControl, CbcExecutor, CbcRunStatus, CbcTileShape};
+    use fs_rand::qmc::CBC_FACADE_NO_CLAIM_POLICY;
+
+    // Independent exact u128 oracle for small (n, dim) without calling CbcExecutor:
+    // minimizes sum_{k=0}^{n-1} prod_{j=0..d} (7*n^2 + 6*r^2 - 6*r*n) with lowest-candidate ties.
+    fn independent_exact_cbc_u128(n: u32, dim: usize) -> Vec<u32> {
+        let mut z = vec![1u32];
+        let nu = u128::from(n);
+        let kernel = |r: u32| -> u128 {
+            let ru = u128::from(r);
+            7 * nu * nu + 6 * ru * ru - 6 * ru * nu
+        };
+        let gcd_local = |mut a: u32, mut b: u32| -> u32 {
+            while b != 0 {
+                let t = a % b;
+                a = b;
+                b = t;
+            }
+            a
+        };
+        let mut products: Vec<u128> = (0..n).map(|k| kernel(k % n)).collect();
+        for _ in 1..dim {
+            let mut best: Option<(u128, u32)> = None;
+            for c in 1..n {
+                if gcd_local(c, n) != 1 {
+                    continue;
+                }
+                let mut sum = 0u128;
+                for (k, &prod) in products.iter().enumerate() {
+                    let r = ((k as u64 * u64::from(c)) % u64::from(n)) as u32;
+                    sum = sum
+                        .checked_add(prod.checked_mul(kernel(r)).expect("small oracle fits u128"))
+                        .expect("small oracle sum fits u128");
+                }
+                if best.is_none_or(|(bs, _)| sum < bs) {
+                    best = Some((sum, c));
+                }
+            }
+            let chosen = best.expect("at least candidate 1 is coprime").1;
+            z.push(chosen);
+            for (k, prod) in products.iter_mut().enumerate() {
+                let r = ((k as u64 * u64::from(chosen)) % u64::from(n)) as u32;
+                *prod = prod.checked_mul(kernel(r)).expect("small oracle fits u128");
+            }
+        }
+        z
+    }
+
+    // Differential & metamorphic check across prime, composite, power-of-two, and dim=1 cases!
+    for &(n, dim) in &[(3, 1), (4, 2), (5, 3), (6, 3), (7, 3), (8, 3), (9, 3), (12, 3)] {
+        let oracle_z = independent_exact_cbc_u128(n, dim);
+        let (lat_a, contrib_a) =
+            Lattice::try_cbc_with_contribution(n, dim, CbcBudget::UNBOUNDED).expect("admits");
+        let (lat_b, contrib_b) =
+            Lattice::try_cbc_with_contribution(n, dim, DEFAULT_CBC_BUDGET).expect("default admits");
+        let exact_budget = CbcBudget::new(contrib_a.admitted_work_units, contrib_a.logical_state_bytes);
+        let (lat_exact, contrib_exact) =
+            Lattice::try_cbc_with_contribution(n, dim, exact_budget).expect("exact admits");
+
+        // All budgeted facades and direct CbcExecutor match the independent oracle bit-for-bit!
+        assert_eq!(lat_a.z, oracle_z, "n={n} dim={dim} disagrees with independent oracle");
+        assert_eq!(lat_b.z, oracle_z);
+        assert_eq!(lat_exact.z, oracle_z);
+
+        let admission = CbcProblem::new(n, dim)
+            .unwrap()
+            .admit(exact_budget)
+            .unwrap();
+        let mut exec = CbcExecutor::new(admission).unwrap();
+        let st = exec
+            .run(
+                &mut || CbcControl::Continue,
+                CbcTileShape::with_limbs(1, 1, 1).unwrap(),
+                u128::MAX,
+            )
+            .unwrap();
+        assert_eq!(st, CbcRunStatus::Completed);
+        assert_eq!(exec.work_spent(), contrib_exact.work_spent);
+        assert_eq!(exec.into_lattice().unwrap().z, oracle_z);
+
+        // Contribution determinism & budget-root sensitivity:
+        assert_eq!(contrib_a.work_spent, contrib_a.admitted_work_units);
+        assert_eq!(contrib_a.schedule_digest, contrib_exact.schedule_digest);
+        assert_eq!(contrib_a.generator_digest, contrib_exact.generator_digest);
+        assert_ne!(
+            contrib_a.admission_digest, contrib_exact.admission_digest,
+            "distinct budget ceilings must produce distinct admission digests"
+        );
+        assert_eq!(contrib_a.no_claim_boundary, CBC_FACADE_NO_CLAIM_POLICY);
+        assert_eq!(contrib_b.generator_digest, contrib_a.generator_digest);
+    }
+}

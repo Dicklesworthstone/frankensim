@@ -36,22 +36,30 @@ distributions (plan §6.7; P2's seed pillar). Layer: L1.
   layouts, and models requested product/score/certificate payload plus phase
   overlap. Construction and certified receipts are distinct capabilities.
 - `cbc_exec::{CbcExecutor, CbcTileShape, CbcPoll, CbcControl, CbcBoundary,
-  CbcRunStatus, CbcExecError}` — schema-v2 tiled execution of the exact
-  construction over an admission receipt. It is the construction authority
-  consumed by both `Lattice::try_cbc` and `Lattice::cbc`; the pinned n=257 KAT
-  and independent exact-score fixtures guard the generator semantics. Tile
-  shape and pause/resume splits never change
-  the chosen vector or the debit total. Work debits follow the admission
-  schedule at admitted widths (conservative and monotone;
-  `ScheduleOverrun` detects an invariant breach but is not yet a replayable
-  transaction refusal); run-scoped allowances slice
-  the admitted budget with exhaustion finalized at named tile boundaries
-  (`Entry`/`PointBlock`/`CandidateBlock`/`Prefix`); cancellation is
-  request→drain→finalize via the L1-local `CbcPoll` boundary (drivers adapt
-  their `Cx`), and the committed prefix never contains a half-chosen
-  component. `CbcExecutor::new` revalidates the sealed schema, schedule, layout,
-  and budget before allocation; exact arithmetic refuses before mutation when
-  its logical limb length would exceed the requested ceiling.
+  CbcRunStatus, CbcRunReceipt, CbcExecutionContribution, CbcExecError}` —
+  schema-v3 tiled transactional execution of the exact construction over an
+  admission receipt (beads `6ys.20.3` / `.20.6` / `.20.7`). It is the
+  construction authority consumed by both `Lattice::try_cbc` and `Lattice::cbc`;
+  the pinned n=257 KAT and independent exact-score fixtures guard the generator
+  semantics. Tile shape (candidate/point/limb blocks) and pause/resume splits
+  never change the chosen vector or the debit total, and a resumed candidate
+  finishing mid-tile strictly respects the remaining `point_block` and
+  `limb_block` bounds before polling. Every atomic transition preflights BOTH
+  remaining run allowance and admitted schedule headroom before any mutation or
+  fallible reservation so `AllowanceShort` (`NeedAllowance`), `ScheduleOverrun`,
+  and `Storage` refusals leave state bit-identically replayable. Entry and
+  drain `CbcPoll` calls plus tile execution are panic-contained and transition
+  into irreversible terminal `Poisoned` state (`into_lattice() == None`).
+  Cancellation is observed at entry (even with zero or repeated allowance=1)
+  and precedes exhaustion at every shared boundary (`Entry`/`PointBlock`/
+  `CandidateBlock`/`Prefix`/`LimbBlock`), with `CbcRunReceipt` reporting
+  exact `allowance_used + allowance_remaining == allowance_requested` and
+  `max_poll_spacing`. `CbcExecutor::execution_contribution()` publishes an
+  immutable `.20.10` execution contribution carrying explicit no-claim policy
+  (no final certificate or E2E/DSR authority). `CbcExecutor::new` revalidates
+  the sealed schema, schedule, layout, and budget before allocation; exact
+  arithmetic refuses before mutation when its logical limb length would exceed
+  the requested ceiling.
 - `cbc_state::{CbcState, CbcContinuationAuthority, CbcDecodeLimits,
   CbcTargetCompatibilityClass, CbcCrossIsaPolicy, CbcLineageReceipt,
   CbcStateContribution, CbcStateAudit, CbcStateDiagnostic, CbcStateError,
@@ -67,14 +75,21 @@ distributions (plan §6.7; P2's seed pillar). Layer: L1.
   equality claimed); cross-ISA migration requires explicit
   `CbcCrossIsaPolicy::ExactIntegerPortable` plus destination re-admission;
   parallel candidate scoring remains a later tranche.
-- `qmc::{Lattice::try_cbc, Lattice::cbc, CbcLatticeError,
+- `qmc::{Lattice::try_cbc, Lattice::try_cbc_with_contribution, Lattice::cbc,
+  CbcLatticeError, CbcFacadeContribution, CBC_FACADE_NO_CLAIM_POLICY,
   DEFAULT_CBC_BUDGET}` — the fallible synchronous facade admits caller-supplied
   work and requested-capacity state ceilings through schema v4, then drains the
   same exact executor with fixed 64×64 tiles and the admitted construction-work
-  allowance. The compatibility wrapper uses a fixed finite default of
-  1,000,000,000 work units and 64 MiB; it panics on refusal instead of bypassing
-  admission. Schema/layout changes do not silently widen those policy values.
-  Allocation failure is not yet converted into `CbcLatticeError`.
+  allowance without duplicating CBC logic or performing infallible facade
+  allocations (executor storage failures surface as
+  `CbcLatticeError::Execution(CbcExecError::Storage(..))`).
+  `try_cbc_with_contribution` additionally emits an immutable `.20.10`
+  `CbcFacadeContribution` carrying problem, explicit budget, schema versions,
+  schedule/admission/generator SHA-256 digests, exact debited work, modeled
+  logical-state bytes, and `CBC_FACADE_NO_CLAIM_POLICY`. The compatibility
+  wrapper uses a fixed finite default of 1,000,000,000 work units and 64 MiB;
+  it panics on refusal instead of bypassing admission. Schema/layout changes do
+  not silently widen those policy values.
 - `cbc_cert::{CbcPrefixCertificate, CbcCertError, verify_consistency,
   audit_minimality, verify_consistency_admitted, audit_minimality_admitted}` —
   schema-v2 per-prefix selection evidence produced by
@@ -102,13 +117,38 @@ distributions (plan §6.7; P2's seed pillar). Layer: L1.
   no high zero limb.
   Certificate production requires a schema-v4 `Certified` admission; its
   retained owner/prefix/score/tie payloads, third live score, and deterministic
-  emission debits are included from admission. NO-CLAIM: no compact
-  sub-quadratic minimality proof (the [M] ratchet); the theorem-fixed first
-  component carries no certificate (the [F] unit-residue ratchet); the checker
-  legacy checker entry points remain unbudgeted validation APIs, and an
-  admitted receipt is a reusable shape bound rather than a consumable
-  aggregate meter; certificates mint no fs-blake3 identity — durable-store
-  identity governance belongs to consumers.
+  emission debits are included from admission.
+- `cbc_cert::{CbcCertificateBudget, CbcCertifiedEstimate,
+  CbcCertifiedAdmission, CbcCertifiedExecutor, CbcFirstComponentTheoremReceipt,
+  verify_first_component_theorem, CbcCertificateReceiptHeader,
+  CbcCertificateReceipt, CbcCertificateContribution, CbcChainAuthority,
+  CbcChainVerificationReport, verify_certificate_chain_admitted,
+  audit_certificate_chain_admitted, CbcCheckerMode, CbcCheckerBudget,
+  CbcCheckerEstimate, CbcCheckerAdmission, CbcCheckerRunner, CbcCheckerReceipt,
+  CbcCheckerOutcome, CbcCheckerUnknownReason, CBC_CERTIFICATE_NO_CLAIM_POLICY}` —
+  separately admitted certified execution, atomic receipt publication,
+  first-component theorem verification (`sum_{r=0}^{n-1} (7n²+6r²-6rn) = 6n³+n`
+  for every unit `c` mod `n`, proving `z[0] = 1` uniquely under
+  `lowest-candidate-wins`), linked prefix-chain auditing, and metered
+  zero-allocation-during-run resumable/cancellable/forkable certificate
+  checking (bead `frankensim-epic-bedrock-6ys.20.9`). Separate certificate-only
+  and total work/memory ceilings are enforced before allocation; `finish_scan`
+  preflights BOTH inner certificate units and receipt publication units before
+  allocating or mutating `best`, sealing pre-reserved `CbcCertificateReceiptHeader`s
+  atomically in lockstep with `CbcPrefixCertificate` emission. Chain audit
+  requires inductive prefix continuity from `z[0] = 1` and matching parent
+  digests, refusing disconnected or reordered prefix histories. Metered checker
+  runs emit self-authenticating `CbcCheckerReceipt`s preserving explicit typed
+  `Unknown` on cancellation/exhaustion/allowance shortfall and disclosing
+  `shares_crate_arithmetic_primitives = true`. NO-CLAIM: no compact
+  sub-quadratic minimality proof (the [M] ratchet); `Consistency` mode proves
+  only declared-candidate score equality, not global minimality; an isolated
+  later certificate proves selection only relative to its declared prefix
+  unless verified via a linked chain; the checker shares crate arithmetic
+  primitives and is not an independent arithmetic oracle; legacy unbudgeted
+  checker entry points remain available for compatibility; allocator rounding,
+  OS RSS, elapsed wall time, cross-ISA memory-estimate equality, and terminal
+  `.20.10` E2E/DSR signoff remain explicit no-claims.
 
 ### Extended distributions (bead 6ys.19, module `dist`)
 - `Stream::{next_gamma, next_beta, next_dirichlet, next_truncated_normal,
@@ -324,12 +364,15 @@ pending an actual 32-bit test lane.
   capacity from executor construction onward. Both synchronous lattice
   facades are receipt-gated and metered by the construction schedule; only
   the fallible facade lets the caller choose the envelope.
-  Admitted certificate checker entry points gate one invocation's problem and
-  vector shapes against the same current certified authority, but do not debit
-  that receipt, prove checker/executor work-unit equality, or aggregate repeated
-  calls; the legacy entry points remain unmetered. Strict per-call allowance
-  atomicity, limb-granular cancellation, serialized cross-process resume,
-  compact certificates, elapsed time, and energy remain explicit no-claims.
+  Legacy certificate checker entry points (`verify_consistency`,
+  `audit_minimality`) remain unbudgeted, and shape-admitted compatibility
+  wrappers (`verify_consistency_admitted`, `audit_minimality_admitted`) gate
+  problem/vector shapes without debiting the certified execution receipt;
+  metered, resumable, zero-allocation-during-run checking uses
+  `CbcCheckerAdmission` and `CbcCheckerRunner`. Compact sub-quadratic
+  minimality proofs, cross-ISA memory-estimate equality, parallel candidate
+  scoring, allocator rounding/RSS, elapsed wall time, energy, and committed
+  DSR E2E signoff remain explicit no-claims.
   Both 64-bit and 32-bit fixtures are retained, but neither is execution
   evidence until its cfg-specific lane is actually green; passing either
   necessary impossibility filter is not a claim that an OS can map the admitted
