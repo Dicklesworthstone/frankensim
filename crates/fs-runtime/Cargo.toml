@@ -92,6 +92,8 @@ fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-query = { path = "../fs-query" }
 fs-roofline = { path = "../fs-roofline" }
+fs-solver = { path = "../fs-solver" }
+fs-time = { path = "../fs-time" }
 fs-viz = { path = "../fs-viz" }
 
 [[test]]
@@ -112,4 +114,8 @@ required-features = ["aero-slices"]
 
 [[test]]
 name = "robotics_oracle_deck"
+required-features = ["robotics-import"]
+
+[[test]]
+name = "franken_robotics_boundary"
 required-features = ["robotics-import"]

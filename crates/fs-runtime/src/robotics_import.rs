@@ -80,15 +80,18 @@ use fs_exec::Cx;
 use fs_ga::{Quat, Se3, So3, Vec3};
 use fs_geom::heightfield::{HeightFieldChart, HeightFieldExtent};
 use fs_math::det;
-pub use fs_io::asset_cache::{MjzBundleAsset, MjzPackReceipt, ZipReadLimits};
+pub use fs_io::asset_cache::{
+    CompiledAssetCache, MjzBundleAsset, MjzPackReceipt, ZipReadLimits,
+};
 use fs_io::asset_cache::{
-    pack_mjz_bundle, resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
+    CompiledMeshCacheKey, hash_asset_bytes, hash_mesh_vertices, pack_mjz_bundle,
+    resolve_mjz_entry_xml, unpack_stored_zip, validate_relative_asset_path,
 };
 use fs_io::mjcf::{
     MjcfActuator, MjcfActuatorKind, MjcfBody, MjcfCameraProjection, MjcfCustomText, MjcfDocument,
-    MjcfGeom, MjcfInertial, MjcfKeyframe, MjcfLightType, MjcfMaterialAsset, MjcfOption,
-    MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSkinBone, MjcfSolRef,
-    MjcfTextureAsset, generate_builtin_mesh, parse_mjcf_str_with_options,
+    MjcfGeom, MjcfGeomType, MjcfInertial, MjcfKeyframe, MjcfLightType, MjcfMaterialAsset,
+    MjcfOption, MjcfParseOptions, MjcfPluginInstance, MjcfPose, MjcfSensor, MjcfSkinBone,
+    MjcfSolRef, MjcfTextureAsset, generate_builtin_mesh, parse_mjcf_str_with_options,
 };
 pub use fs_io::skin::SkinAsset;
 use fs_io::skin::parse_skn_bytes;
@@ -1353,6 +1356,44 @@ impl LoadedRoboticsScene {
             import_opts,
             load_opts,
         )?;
+        let mut scene = Self::from_imported(&imported, &eff_load)?;
+        if source_doc.equalities.len() == scene.world.equality_count() {
+            scene.equality_names = source_doc
+                .equalities
+                .iter()
+                .map(|eq| eq.name.clone())
+                .collect();
+        }
+        scene.source_mjcf = Some(source_doc);
+        scene.bundled_assets = bundled_assets;
+        Ok(scene)
+    }
+
+    /// Parse and load an MJCF XML string with virtual/binary assets backed by a persistent
+    /// [`CompiledAssetCache`] (`Q4`: MuJoCo `4421b70` / `8563410`), skipping convex-hull builds
+    /// for visual-only meshes (`need_hull = false`) and reusing compiled aligned/hull geometry
+    /// across hot-reloads and batched scene spawns.
+    pub fn from_mjcf_with_compiled_cache(
+        xml: &str,
+        entry_dir: &str,
+        virtual_xml_files: &BTreeMap<String, String>,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        parse_opts: &MjcfParseOptions,
+        import_opts: &RobotImportOptions,
+        load_opts: &RoboticsImportOptions,
+        compiled_cache: &mut CompiledAssetCache,
+    ) -> Result<Self, RoboticsImportError> {
+        let (imported, eff_load, source_doc, bundled_assets) =
+            parse_and_lower_mjcf_with_source_and_cache(
+                xml,
+                entry_dir,
+                virtual_xml_files,
+                binary_assets,
+                parse_opts,
+                import_opts,
+                load_opts,
+                Some(compiled_cache),
+            )?;
         let mut scene = Self::from_imported(&imported, &eff_load)?;
         if source_doc.equalities.len() == scene.world.equality_count() {
             scene.equality_names = source_doc
@@ -11679,6 +11720,37 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
     ),
     RoboticsImportError,
 > {
+    parse_and_lower_mjcf_with_source_and_cache(
+        xml,
+        entry_dir,
+        virtual_xml_files,
+        binary_assets,
+        parse_opts,
+        import_opts,
+        load_opts,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_and_lower_mjcf_with_source_and_cache(
+    xml: &str,
+    entry_dir: &str,
+    virtual_xml_files: &BTreeMap<String, String>,
+    binary_assets: &BTreeMap<String, Vec<u8>>,
+    parse_opts: &MjcfParseOptions,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+    compiled_cache: Option<&mut CompiledAssetCache>,
+) -> Result<
+    (
+        ImportedRobotModel,
+        RoboticsImportOptions,
+        MjcfDocument,
+        Vec<MjzBundleAsset>,
+    ),
+    RoboticsImportError,
+> {
     let mut eff_parse = parse_opts.clone();
     for (k, v) in virtual_xml_files {
         eff_parse
@@ -11688,15 +11760,48 @@ pub(crate) fn parse_and_lower_mjcf_with_source(
     }
     let doc = parse_mjcf_str_with_options(xml, &eff_parse)
         .map_err(|e| RoboticsImportError::Import(ImportError::Mjcf(e)))?;
-    lower_mjcf_doc_with_source(doc, entry_dir, binary_assets, import_opts, load_opts)
+    lower_mjcf_doc_with_source_and_cache(
+        doc,
+        entry_dir,
+        binary_assets,
+        import_opts,
+        load_opts,
+        compiled_cache,
+    )
 }
 
 pub(crate) fn lower_mjcf_doc_with_source(
+    doc: MjcfDocument,
+    entry_dir: &str,
+    binary_assets: &BTreeMap<String, Vec<u8>>,
+    import_opts: &RobotImportOptions,
+    load_opts: &RoboticsImportOptions,
+) -> Result<
+    (
+        ImportedRobotModel,
+        RoboticsImportOptions,
+        MjcfDocument,
+        Vec<MjzBundleAsset>,
+    ),
+    RoboticsImportError,
+> {
+    lower_mjcf_doc_with_source_and_cache(
+        doc,
+        entry_dir,
+        binary_assets,
+        import_opts,
+        load_opts,
+        None,
+    )
+}
+
+pub(crate) fn lower_mjcf_doc_with_source_and_cache(
     mut doc: MjcfDocument,
     entry_dir: &str,
     binary_assets: &BTreeMap<String, Vec<u8>>,
     import_opts: &RobotImportOptions,
     load_opts: &RoboticsImportOptions,
+    mut compiled_cache: Option<&mut CompiledAssetCache>,
 ) -> Result<
     (
         ImportedRobotModel,
@@ -11723,12 +11828,75 @@ pub(crate) fn lower_mjcf_doc_with_source(
         .or(doc.compiler.asset_dir.as_deref());
     let strip_path = doc.compiler.strip_path;
 
+    // MuJoCo `8563410`: scan geoms once so visual-only meshes (`contype == 0 && conaffinity == 0`
+    // and not referenced by `<contact><pair>` or fluid ellipsoid bounds) skip expensive convex-hull
+    // construction (`need_hull = false`) while keeping full visual vertices intact in `doc`.
+    let pair_geom_names: std::collections::BTreeSet<String> = doc
+        .contact_pairs
+        .iter()
+        .flat_map(|p| [p.geom1.clone(), p.geom2.clone()])
+        .collect();
+    let mut meshes_needing_hull: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    let mut meshes_needing_sdf: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
+    fn collect_mesh_usage(
+        geoms: &[MjcfGeom],
+        pair_geom_names: &std::collections::BTreeSet<String>,
+        need_hull: &mut std::collections::BTreeSet<String>,
+        need_sdf: &mut std::collections::BTreeSet<String>,
+    ) {
+        for g in geoms {
+            let Some(ref mname) = g.mesh else {
+                continue;
+            };
+            let colliding = !(g.contype == 0 && g.conaffinity == 0)
+                || g.name
+                    .as_deref()
+                    .is_some_and(|n| pair_geom_names.contains(n));
+            if g.geom_type == MjcfGeomType::Sdf {
+                if colliding {
+                    need_sdf.insert(mname.clone());
+                }
+            } else if colliding || g.fluid_shape_ellipsoid {
+                need_hull.insert(mname.clone());
+            }
+        }
+    }
+    fn collect_body_mesh_usage(
+        body: &MjcfBody,
+        pair_geom_names: &std::collections::BTreeSet<String>,
+        need_hull: &mut std::collections::BTreeSet<String>,
+        need_sdf: &mut std::collections::BTreeSet<String>,
+    ) {
+        collect_mesh_usage(&body.geoms, pair_geom_names, need_hull, need_sdf);
+        for child in &body.children {
+            collect_body_mesh_usage(child, pair_geom_names, need_hull, need_sdf);
+        }
+    }
+    collect_mesh_usage(
+        &doc.world_geoms,
+        &pair_geom_names,
+        &mut meshes_needing_hull,
+        &mut meshes_needing_sdf,
+    );
+    for body in &doc.bodies {
+        collect_body_mesh_usage(
+            body,
+            &pair_geom_names,
+            &mut meshes_needing_hull,
+            &mut meshes_needing_sdf,
+        );
+    }
+
     let mut bundled_by_ref: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for mesh in &mut doc.assets.meshes {
+        let mut raw_source_bytes: Option<&[u8]> = None;
         if let Some(ref raw_file) = mesh.file
             && let Some((matched_path, bytes)) =
                 lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
         {
+            raw_source_bytes = Some(bytes);
             bundled_by_ref
                 .entry(raw_file.clone())
                 .or_insert_with(|| bytes.to_vec());
@@ -11750,32 +11918,114 @@ pub(crate) fn lower_mjcf_doc_with_source(
             && !eff_load.mesh_geoms.contains_key(&mesh.name)
             && !eff_load.hull_geoms.contains_key(&mesh.name)
         {
-            let xform = mjcf_mesh_transform(mesh);
-            let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
-            if let Ok(hull) = ConvexHull::from_points_capped(
-                &aligned,
-                xform.max_hull_vert,
-                DEFAULT_COPLANAR_ANGLE_TOL_RAD,
-            ) {
-                eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
-            } else if !mesh.faces.is_empty() {
-                // Zero-volume / flat 2D floor, wall, or ramp meshes cannot form a 3D convex
-                // hull; automatically fall back to an indexed TriangleBvh (collidable against
-                // primitives, convex hulls, and SDFs via fs-contact dispatch).
-                let flip_winding = xform.scale[0] * xform.scale[1] * xform.scale[2] < 0.0;
-                let tris: Vec<[usize; 3]> = mesh
-                    .faces
-                    .iter()
-                    .map(|&[a, b, c]| {
-                        if flip_winding {
-                            [a as usize, c as usize, b as usize]
+            let need_hull = meshes_needing_hull.contains(&mesh.name);
+            let need_sdf = meshes_needing_sdf.contains(&mesh.name);
+            if let Some(cache) = compiled_cache.as_deref_mut() {
+                let xform = mjcf_mesh_transform(mesh);
+                // Validate transform & vertex finiteness fail-closed before touching `cache`
+                // so malformed mesh transforms can never poison `CompiledAssetCache`.
+                let qn2 = xform.refquat[0] * xform.refquat[0]
+                    + xform.refquat[1] * xform.refquat[1]
+                    + xform.refquat[2] * xform.refquat[2]
+                    + xform.refquat[3] * xform.refquat[3];
+                if !xform.refpos.iter().all(|c| c.is_finite())
+                    || !xform.scale.iter().all(|c| c.is_finite() && *c != 0.0)
+                    || !xform.refquat.iter().all(|c| c.is_finite())
+                    || qn2 <= 0.0
+                    || !mesh.vertices.iter().all(|v| v.iter().all(|c| c.is_finite()))
+                {
+                    let _ = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
+                }
+                let src_hash = raw_source_bytes
+                    .map(hash_asset_bytes)
+                    .unwrap_or_else(|| hash_mesh_vertices(&mesh.vertices));
+                let key = CompiledMeshCacheKey::new(
+                    src_hash,
+                    xform.scale,
+                    xform.refpos,
+                    xform.refquat,
+                    xform.max_hull_vert,
+                    need_hull,
+                    need_sdf,
+                );
+                let mut built_hull: Option<Arc<ConvexHull>> = None;
+                let entry = cache.get_or_compile_mesh(
+                    &key,
+                    || transform_mjcf_mesh_vertices(&mesh.vertices, &xform).unwrap_or_default(),
+                    || {
+                        let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)
+                            .unwrap_or_default();
+                        if let Ok(hull) = ConvexHull::from_points_capped(
+                            &aligned,
+                            xform.max_hull_vert,
+                            DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+                        ) {
+                            let verts = hull.vertices().to_vec();
+                            built_hull = Some(Arc::new(hull));
+                            verts
                         } else {
-                            [a as usize, b as usize, c as usize]
+                            Vec::new()
                         }
-                    })
-                    .collect();
-                if let Ok(bvh) = TriangleBvh::from_mesh(&aligned, &tris) {
-                    eff_load.mesh_geoms.insert(mesh.name.clone(), Arc::new(bvh));
+                    },
+                );
+                if need_hull {
+                    if let Some(hull) = built_hull {
+                        eff_load.hull_geoms.insert(mesh.name.clone(), hull);
+                    } else if let Some(ref hull_verts) = entry.hull_vertices
+                        && !hull_verts.is_empty()
+                        && let Ok(hull) = ConvexHull::from_points_capped(
+                            hull_verts,
+                            None,
+                            DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+                        )
+                    {
+                        eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
+                    } else if !mesh.faces.is_empty() {
+                        let flip_winding = xform.scale[0] * xform.scale[1] * xform.scale[2] < 0.0;
+                        let tris: Vec<[usize; 3]> = mesh
+                            .faces
+                            .iter()
+                            .map(|&[a, b, c]| {
+                                if flip_winding {
+                                    [a as usize, c as usize, b as usize]
+                                } else {
+                                    [a as usize, b as usize, c as usize]
+                                }
+                            })
+                            .collect();
+                        if let Ok(bvh) = TriangleBvh::from_mesh(&entry.vertices, &tris) {
+                            eff_load.mesh_geoms.insert(mesh.name.clone(), Arc::new(bvh));
+                        }
+                    }
+                }
+            } else if need_hull {
+                let xform = mjcf_mesh_transform(mesh);
+                let aligned = transform_mjcf_mesh_vertices(&mesh.vertices, &xform)?;
+                if let Ok(hull) = ConvexHull::from_points_capped(
+                    &aligned,
+                    xform.max_hull_vert,
+                    DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+                ) {
+                    eff_load.hull_geoms.insert(mesh.name.clone(), Arc::new(hull));
+                } else if !mesh.faces.is_empty() {
+                    // Zero-volume / flat 2D floor, wall, or ramp meshes cannot form a 3D convex
+                    // hull; automatically fall back to an indexed TriangleBvh (collidable against
+                    // primitives, convex hulls, and SDFs via fs-contact dispatch).
+                    let flip_winding = xform.scale[0] * xform.scale[1] * xform.scale[2] < 0.0;
+                    let tris: Vec<[usize; 3]> = mesh
+                        .faces
+                        .iter()
+                        .map(|&[a, b, c]| {
+                            if flip_winding {
+                                [a as usize, c as usize, b as usize]
+                            } else {
+                                [a as usize, b as usize, c as usize]
+                            }
+                        })
+                        .collect();
+                    if let Ok(bvh) = TriangleBvh::from_mesh(&aligned, &tris) {
+                        eff_load.mesh_geoms.insert(mesh.name.clone(), Arc::new(bvh));
+                    }
                 }
             }
         }
@@ -11904,6 +12154,70 @@ pub(crate) fn lower_mjcf_doc_with_source(
                     .collect();
             }
         }
+    }
+    fn collect_flexcomp_file_assets(
+        flexcomps: &[fs_io::mjcf::MjcfFlexComp],
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        entry_dir: &str,
+        mesh_subdir: Option<&str>,
+        strip_path: bool,
+        bundled_by_ref: &mut BTreeMap<String, Vec<u8>>,
+    ) {
+        for fc in flexcomps {
+            if let Some(ref raw_file) = fc.file
+                && let Some((_, bytes)) =
+                    lookup_binary_asset(binary_assets, entry_dir, mesh_subdir, strip_path, raw_file)
+            {
+                bundled_by_ref
+                    .entry(raw_file.clone())
+                    .or_insert_with(|| bytes.to_vec());
+            }
+        }
+    }
+    fn collect_body_flexcomp_file_assets(
+        body: &MjcfBody,
+        binary_assets: &BTreeMap<String, Vec<u8>>,
+        entry_dir: &str,
+        mesh_subdir: Option<&str>,
+        strip_path: bool,
+        bundled_by_ref: &mut BTreeMap<String, Vec<u8>>,
+    ) {
+        collect_flexcomp_file_assets(
+            &body.flexcomps,
+            binary_assets,
+            entry_dir,
+            mesh_subdir,
+            strip_path,
+            bundled_by_ref,
+        );
+        for child in &body.children {
+            collect_body_flexcomp_file_assets(
+                child,
+                binary_assets,
+                entry_dir,
+                mesh_subdir,
+                strip_path,
+                bundled_by_ref,
+            );
+        }
+    }
+    collect_flexcomp_file_assets(
+        &doc.world_flexcomps,
+        binary_assets,
+        entry_dir,
+        mesh_subdir,
+        strip_path,
+        &mut bundled_by_ref,
+    );
+    for body in &doc.bodies {
+        collect_body_flexcomp_file_assets(
+            body,
+            binary_assets,
+            entry_dir,
+            mesh_subdir,
+            strip_path,
+            &mut bundled_by_ref,
+        );
     }
     let bundled_assets: Vec<MjzBundleAsset> = bundled_by_ref
         .into_iter()
@@ -18213,14 +18527,17 @@ endsolid unit_cube
         .expect("load skinned scene");
 
         // Zero physics DOFs added by <skin>.
-        assert_eq!(scene.world.model().pos_count(), 1);
+        assert_eq!(scene.world.model().qpos_count(), 1);
         assert_eq!(scene.world.model().dof_count(), 1);
         assert_eq!(scene.skin_count(), 1);
         assert_eq!(scene.skin(0).expect("skin").vertices.len(), 3);
 
         // Rotate hinge by +pi/2 about +Z: [0.2, 0, 0] -> [0, 0.2, 0], normal stays +Z, inflate adds +0.005 to Z.
         let half_pi = core::f64::consts::FRAC_PI_2;
-        scene.world.set_state(vec![half_pi], vec![0.0]).expect("set_state");
+        scene
+            .world
+            .reset_state(0.0, &[half_pi], &[0.0])
+            .expect("reset_state");
         let mut verts = vec![[0.0; 3]; 3];
         let mut normals = vec![[0.0; 3]; 3];
         scene
@@ -18236,7 +18553,7 @@ endsolid unit_cube
 
         // .mjz round-trip preserves bundled .skn and evaluates identically.
         let (mjz_bytes, _) = scene
-            .to_mjz_bytes("model.xml", ZipReadLimits::default())
+            .export_mjz_bytes("model.xml", false, ZipReadLimits::default())
             .expect("pack mjz");
         let mut reloaded = LoadedRoboticsScene::from_mjz_bytes(
             &mjz_bytes,
@@ -18248,8 +18565,8 @@ endsolid unit_cube
         .expect("reload mjz");
         reloaded
             .world
-            .set_state(vec![half_pi], vec![0.0])
-            .expect("set_state reloaded");
+            .reset_state(0.0, &[half_pi], &[0.0])
+            .expect("reset_state reloaded");
         let mut verts2 = vec![[0.0; 3]; 3];
         let mut normals2 = vec![[0.0; 3]; 3];
         reloaded
@@ -18257,5 +18574,64 @@ endsolid unit_cube
             .expect("eval reloaded skin");
         assert_eq!(verts, verts2, ".mjz round-trip skin evaluation must be bit-identical");
         assert_eq!(normals, normals2);
+    }
+
+    #[test]
+    fn q4_needhull_skips_visual_only_meshes_and_reuses_compiled_cache() {
+        let xml = r#"
+<mujoco model="q4_needhull_cache">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <asset>
+    <mesh name="col_box" vertex="-0.05 -0.05 -0.05  0.05 -0.05 -0.05  0.05 0.05 -0.05  -0.05 0.05 -0.05  -0.05 -0.05 0.05  0.05 -0.05 0.05  0.05 0.05 0.05  -0.05 0.05 0.05"/>
+    <mesh name="vis_facade" vertex="-0.1 -0.1 0  0.1 -0.1 0  0.1 0.1 0  -0.1 0.1 0  0 0 0.08"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="2 2 0.1"/>
+    <body name="block" pos="0 0 0.2">
+      <freejoint name="fj"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.002 0.002 0.002"/>
+      <geom name="g_col" type="mesh" mesh="col_box" contype="1" conaffinity="1"/>
+      <geom name="g_vis" type="mesh" mesh="vis_facade" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>
+"#;
+        let mut cache = CompiledAssetCache::new(1024 * 1024);
+        let mut s1 = LoadedRoboticsScene::from_mjcf_with_compiled_cache(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+            &mut cache,
+        )
+        .expect("first cached load");
+        assert_eq!(s1.load_receipt.skipped_visual_geoms, 1);
+        assert_eq!(cache.mesh_count(), 2);
+        assert_eq!(cache.mesh_hits(), 0);
+
+        // Second load must hit CompiledAssetCache for BOTH meshes with zero rebuild
+        // and simulate bit-identically!
+        let mut s2 = LoadedRoboticsScene::from_mjcf_with_compiled_cache(
+            xml,
+            "",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &MjcfParseOptions::default(),
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+            &mut cache,
+        )
+        .expect("second cached load");
+        assert_eq!(cache.mesh_hits(), 2, "second load must hit cache for both meshes");
+
+        for _ in 0..10 {
+            let _ = s1.step_ctrl_default(&[]).expect("step s1");
+            let _ = s2.step_ctrl_default(&[]).expect("step s2");
+        }
+        assert_eq!(s1.world.qpos(), s2.world.qpos(), "0-ULP parity across cached reloads");
+        assert_eq!(s1.world.qvel(), s2.world.qvel());
     }
 }

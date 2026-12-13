@@ -446,12 +446,20 @@ impl WasmFlexRoboticsScene {
             let is_rod = self.inner.flex_is_rod(i).unwrap_or(false);
             let node_count = self.inner.flex_positions(i).map_or(0, <[[f64; 3]]>::len);
             let tri_count = self.inner.flex_surface_triangles(i).map_or(0, |t| t.len());
+            let emb_vert_count = self
+                .inner
+                .flex_embedded_vertices(i)
+                .map_or(0, <[[f64; 3]]>::len);
+            let emb_tri_count = self
+                .inner
+                .flex_embedded_triangles(i)
+                .map_or(0, |t| t.len());
             let mass_kg = self.inner.flex_total_mass_kg(i).unwrap_or(0.0);
             out.push_str("{\"name\":");
             push_json_str(&mut out, name);
             let _ = write!(
                 out,
-                ",\"dim\":{dim},\"is_rod\":{is_rod},\"is_shell\":{is_shell},\"node_count\":{node_count},\"triangle_count\":{tri_count},\"mass_kg\":"
+                ",\"dim\":{dim},\"is_rod\":{is_rod},\"is_shell\":{is_shell},\"node_count\":{node_count},\"triangle_count\":{tri_count},\"embedded_vertex_count\":{emb_vert_count},\"embedded_triangle_count\":{emb_tri_count},\"mass_kg\":"
             );
             push_json_f64(&mut out, mass_kg);
             out.push('}');
@@ -576,6 +584,73 @@ impl WasmFlexRoboticsScene {
             })?;
             let c_u32 = u32::try_from(c).map_err(|_| {
                 flex_err("index-overflow", "query", "triangle vertex index exceeds u32::MAX")
+            })?;
+            out.push(a_u32);
+            out.push(b_u32);
+            out.push(c_u32);
+        }
+        Ok(out)
+    }
+
+    /// Live prolonged fine-surface world-frame vertex positions `[x0, y0, z0, ...]` (`3 * n_fine`)
+    /// for an embedded-cage 3D solid (`dof="trilinear|quadratic|radial"`, `Q2`), or an empty `Vec`
+    /// when `flex_idx` has no embedded fine surface. Paired 1:1 with [`Self::flex_embedded_triangles_flat`].
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexEmbeddedPositionsFlat))]
+    pub fn flex_embedded_positions_flat(&self, flex_idx: usize) -> Result<Vec<f64>, String> {
+        if flex_idx >= self.nflex() {
+            return Err(flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            ));
+        }
+        let Some(verts) = self.inner.flex_embedded_vertices(flex_idx) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(verts.len() * 3);
+        for v in verts {
+            out.extend_from_slice(v);
+        }
+        Ok(out)
+    }
+
+    /// Fine-surface triangle indices `[i0, i1, i2, ...]` (`3 * n_fine_tris`) indexed strictly into
+    /// [`Self::flex_embedded_positions_flat`] (`Q2`), or an empty `Vec` when `flex_idx` has no
+    /// embedded fine surface.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(js_name = flexEmbeddedTrianglesFlat))]
+    pub fn flex_embedded_triangles_flat(&self, flex_idx: usize) -> Result<Vec<u32>, String> {
+        if flex_idx >= self.nflex() {
+            return Err(flex_err(
+                "flex-out-of-range",
+                "query",
+                format!("flex index {flex_idx} out of range (nflex={})", self.nflex()),
+            ));
+        }
+        let Some(tris) = self.inner.flex_embedded_triangles(flex_idx) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(tris.len() * 3);
+        for &[a, b, c] in tris {
+            let a_u32 = u32::try_from(a).map_err(|_| {
+                flex_err(
+                    "index-overflow",
+                    "query",
+                    "embedded triangle vertex index exceeds u32::MAX",
+                )
+            })?;
+            let b_u32 = u32::try_from(b).map_err(|_| {
+                flex_err(
+                    "index-overflow",
+                    "query",
+                    "embedded triangle vertex index exceeds u32::MAX",
+                )
+            })?;
+            let c_u32 = u32::try_from(c).map_err(|_| {
+                flex_err(
+                    "index-overflow",
+                    "query",
+                    "embedded triangle vertex index exceeds u32::MAX",
+                )
             })?;
             out.push(a_u32);
             out.push(b_u32);
@@ -2503,6 +2578,14 @@ mod tests {
         assert_eq!(scene.flex_velocities_flat(sponge_idx).unwrap().len(), 3 * n_sponge);
         // 2x2x2 cube tet mesh has 12 exterior boundary triangles -> 36 u32 indices.
         assert_eq!(scene.flex_surface_triangles_flat(sponge_idx).unwrap().len(), 36);
+        // Embedded fine surface over the trilinear 3x3x3 sponge cage has paired fine buffers (27 verts -> 81 f64s, 48 tris -> 144 u32s).
+        let emb_verts = scene.flex_embedded_positions_flat(sponge_idx).unwrap();
+        let emb_tris = scene.flex_embedded_triangles_flat(sponge_idx).unwrap();
+        assert_eq!(emb_verts.len(), 81);
+        assert_eq!(emb_tris.len(), 144);
+        assert!(emb_tris.iter().all(|&i| (i as usize) < emb_verts.len() / 3));
+        assert!(scene.flex_embedded_positions_flat(curtain_idx).unwrap().is_empty());
+        assert!(scene.flex_embedded_triangles_flat(curtain_idx).unwrap().is_empty());
         assert_eq!(scene.flex_surface_triangles_flat(curtain_idx).unwrap().len(), 24);
         assert_eq!(scene.link_poses_flat().unwrap().len(), 7 * scene.nlinks());
 

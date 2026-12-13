@@ -572,13 +572,7 @@ impl LoadedFlexRoboticsScene {
             }
 
             let tris = match &fc {
-                CompiledMjcfFlexComp::Solid3d(solid) => {
-                    if solid.has_embedded_surface() && !solid.embedded_triangles.is_empty() {
-                        solid.embedded_triangles.clone()
-                    } else {
-                        extract_solid_boundary_triangles(solid)
-                    }
-                }
+                CompiledMjcfFlexComp::Solid3d(solid) => extract_solid_boundary_triangles(solid),
                 CompiledMjcfFlexComp::Shell2d(shell) => shell.triangles.clone(),
                 CompiledMjcfFlexComp::Rod1d(_) => Vec::new(),
             };
@@ -803,11 +797,38 @@ impl LoadedFlexRoboticsScene {
     }
 
     /// Outward-oriented exterior surface triangles `[v0, v1, v2]` for `flex_idx`
-    /// (boundary faces for 3D solids; mesh triangles for 2D shells — ready for rendering
-    /// and surface contact queries).
+    /// (boundary faces for 3D solids; mesh triangles for 2D shells — strictly indexed into
+    /// [`Self::flex_positions`] and ready for rendering and surface contact queries).
     #[must_use]
     pub fn flex_surface_triangles(&self, flex_idx: usize) -> Option<&[[usize; 3]]> {
         self.surface_triangles.get(flex_idx).map(Vec::as_slice)
+    }
+
+    /// Live prolonged world-frame fine-surface vertices `[m]` for an embedded-cage 3D solid
+    /// (`dof="trilinear|quadratic|radial"`, `Q2`), or `None` when `flex_idx` has no embedded
+    /// fine surface. Always paired 1:1 with [`Self::flex_embedded_triangles`].
+    #[must_use]
+    pub fn flex_embedded_vertices(&self, flex_idx: usize) -> Option<&[[f64; 3]]> {
+        match self.flexcomps.get(flex_idx)? {
+            CompiledMjcfFlexComp::Solid3d(s) if s.has_embedded_surface() => {
+                Some(s.embedded_live_vertices.as_slice())
+            }
+            _ => None,
+        }
+    }
+
+    /// Fine-surface triangles `[v0, v1, v2]` indexed into [`Self::flex_embedded_vertices`]
+    /// (`Q2`), or `None` when `flex_idx` has no embedded fine surface.
+    #[must_use]
+    pub fn flex_embedded_triangles(&self, flex_idx: usize) -> Option<&[[usize; 3]]> {
+        match self.flexcomps.get(flex_idx)? {
+            CompiledMjcfFlexComp::Solid3d(s)
+                if s.has_embedded_surface() && !s.embedded_triangles.is_empty() =>
+            {
+                Some(s.embedded_triangles.as_slice())
+            }
+            _ => None,
+        }
     }
 
     /// Display RGBA color `[r, g, b, a]` of `flex_idx` (resolved from `<flexcomp rgba>`
@@ -3736,10 +3757,39 @@ impl LoadedFlexRoboticsScene {
             let count = pos_mut.len();
             pos_mut.copy_from_slice(&live_positions[off..off + count]);
             vel_mut.copy_from_slice(&velocities[off..off + count]);
-            if let CompiledMjcfFlexComp::Solid3d(s) = fc
-                && !s.embedded_local_rest_vertices.is_empty()
-            {
-                let _ = s.prolong_embedded_surface();
+            match fc {
+                CompiledMjcfFlexComp::Solid3d(s) => {
+                    if let Some(y_strain) = s.stretch_yield_strain {
+                        let _ = s.mesh.apply_stretch_plastic_return_map(
+                            &s.state.flex_pos,
+                            y_strain,
+                            &mut s.plastic,
+                        );
+                    }
+                    if s.has_embedded_surface() || s.is_shell_tfi {
+                        let _ = s.prolong_embedded_surface();
+                    }
+                }
+                CompiledMjcfFlexComp::Shell2d(s) => {
+                    if let (Some(y_stretch), Some(mem), Some(ps)) = (
+                        s.stretch_yield_strain,
+                        s.membrane.as_ref(),
+                        s.stretch_plastic.as_mut(),
+                    ) {
+                        let _ = mem.apply_stretch_plastic_return_map(&s.pos, y_stretch, ps);
+                    }
+                    if let (Some(sh), Some(cp)) =
+                        (s.shell.as_ref(), s.crease_plastic.as_mut())
+                    {
+                        let mut sws = Cr1ShellWorkspace::new(sh);
+                        let _ = sh.apply_crease_plastic_return_map(&s.pos, cp, &mut sws);
+                    }
+                }
+                CompiledMjcfFlexComp::Rod1d(r) => {
+                    if let Some(sy) = r.bend_yield_stress_pa {
+                        let _ = r.component.apply_rod_plastic_return_map(&r.state, sy);
+                    }
+                }
             }
         }
 
@@ -5801,6 +5851,8 @@ impl SmoothElasticModel for FlexSceneElasticModel<'_> {
                 CompiledMjcfFlexComp::Rod1d(r) => {
                     let n = r.component.rest_positions().len();
                     let sub_pos = &positions[off..off + n];
+                    let g_rod = r.component.gravity_m_s2();
+                    let rest_pos = r.component.rest_positions();
                     let mut g_all = Vec::new();
                     if let Ok(e_rod) = r.component.potential_energy_and_gradient(
                         sub_pos,
@@ -5808,16 +5860,28 @@ impl SmoothElasticModel for FlexSceneElasticModel<'_> {
                         &r.state,
                         &mut g_all,
                     ) {
-                        *energy += e_rod;
+                        // Strip the rod's internal gravity potential/gradient so AL-IPC
+                        // (which applies `live_gravity` via `external_forces`) never
+                        // double-counts gravity on 1D DER rods.
+                        let mut e_elastic = e_rod;
                         for lv in 0..n {
+                            let mv = r.node_masses[lv];
+                            let disp = [
+                                sub_pos[lv][0] - rest_pos[lv][0],
+                                sub_pos[lv][1] - rest_pos[lv][1],
+                                sub_pos[lv][2] - rest_pos[lv][2],
+                            ];
+                            e_elastic += mv
+                                * (g_rod[0] * disp[0] + g_rod[1] * disp[1] + g_rod[2] * disp[2]);
                             if let Some(base) = vert_to_dof[off + lv]
                                 && 4 * lv + 2 < g_all.len()
                             {
-                                grad[base] += g_all[4 * lv];
-                                grad[base + 1] += g_all[4 * lv + 1];
-                                grad[base + 2] += g_all[4 * lv + 2];
+                                grad[base] += g_all[4 * lv] + mv * g_rod[0];
+                                grad[base + 1] += g_all[4 * lv + 1] + mv * g_rod[1];
+                                grad[base + 2] += g_all[4 * lv + 2] + mv * g_rod[2];
                             }
                         }
+                        *energy += e_elastic;
                     }
                 }
             }
@@ -6501,10 +6565,32 @@ fn hydrate_gmsh_flexcomp(
         return Ok(());
     }
     let Some(ref raw_file) = fc.file else {
-        return Ok(());
+        return Err(FlexCompRuntimeError::InvalidParameter {
+            field: "flexcomp.file",
+            detail: format!(
+                "Gmsh flexcomp {:?} requires either inline `point`/`element` data or a `file` attribute",
+                fc.name
+            ),
+        });
     };
-    let Some(asset) = bundled.iter().find(|a| a.original_ref == *raw_file) else {
-        return Ok(());
+    let normalized_file = raw_file.replace('\\', "/");
+    let basename = normalized_file.rsplit('/').next().unwrap_or(raw_file.as_str());
+    let Some(asset) = bundled.iter().find(|a| {
+        a.original_ref == *raw_file
+            || a.original_ref.replace('\\', "/") == normalized_file
+            || a.original_ref
+                .replace('\\', "/")
+                .rsplit('/')
+                .next()
+                .is_some_and(|b| b == basename)
+    }) else {
+        return Err(FlexCompRuntimeError::InvalidParameter {
+            field: "flexcomp.file",
+            detail: format!(
+                "Gmsh flexcomp {:?} references missing binary asset {raw_file:?}",
+                fc.name
+            ),
+        });
     };
     let (q_mesh, _) = fs_io::parse_gmsh_bytes(&asset.bytes).map_err(|e| {
         FlexCompRuntimeError::InvalidParameter {
@@ -6518,29 +6604,47 @@ fn hydrate_gmsh_flexcomp(
         id_to_idx.insert(node.id, idx as u32);
         fc.point.extend_from_slice(&node.coords);
     }
+    let want_type = match fc.dim {
+        3 => fs_io::GmshElementType::Tetrahedron,
+        2 => fs_io::GmshElementType::Triangle,
+        1 => fs_io::GmshElementType::Line,
+        other => {
+            return Err(FlexCompRuntimeError::InvalidParameter {
+                field: "flexcomp.dim",
+                detail: format!(
+                    "Gmsh flexcomp {:?} has unsupported dim={other} (expected 1, 2, or 3)",
+                    fc.name
+                ),
+            });
+        }
+    };
     for el in &gmsh.elements {
-        let want_type = match fc.dim {
-            3 => fs_io::GmshElementType::Tetrahedron,
-            2 => fs_io::GmshElementType::Triangle,
-            1 => fs_io::GmshElementType::Line,
-            _ => continue,
-        };
         if el.element_type != want_type {
             continue;
         }
         let mut mapped = Vec::with_capacity(el.node_ids.len());
-        let mut ok = true;
         for &nid in &el.node_ids {
-            if let Some(&idx) = id_to_idx.get(&nid) {
-                mapped.push(idx);
-            } else {
-                ok = false;
-                break;
-            }
+            let Some(&idx) = id_to_idx.get(&nid) else {
+                return Err(FlexCompRuntimeError::InvalidParameter {
+                    field: "flexcomp.file",
+                    detail: format!(
+                        "Gmsh flexcomp {:?} element {} references unknown node id {nid} in {raw_file:?}",
+                        fc.name, el.id
+                    ),
+                });
+            };
+            mapped.push(idx);
         }
-        if ok {
-            fc.element.extend_from_slice(&mapped);
-        }
+        fc.element.extend_from_slice(&mapped);
+    }
+    if fc.element.is_empty() {
+        return Err(FlexCompRuntimeError::InvalidParameter {
+            field: "flexcomp.file",
+            detail: format!(
+                "Gmsh file {raw_file:?} for flexcomp {:?} contains zero elements matching dim={}",
+                fc.name, fc.dim
+            ),
+        });
     }
     Ok(())
 }
@@ -8912,6 +9016,11 @@ mod tests {
   </option>
   <worldbody>
     <geom name="table" type="plane" pos="0 0 0" size="2 2 0.1" friction="0.6 0.005 0.0001"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
     <flexcomp name="tape" type="grid" dim="2" count="2 2 1" spacing="0.08 0.08 0.01"
               pos="0 0 0.0020" radius="0.001" mass="0.04">
       <contact condim="3" adhesion="500" adhesionside="neg" gap="0.006" priority="0"/>
@@ -8991,6 +9100,11 @@ mod tests {
   <option timestep="0.002" gravity="0 0 -9.81"/>
   <worldbody>
     <geom name="floor" type="plane" pos="0 0 0" size="2 2 0.1"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
     <flexcomp name="block" type="grid" dim="3" count="3 3 3" cellcount="1 1 1"
               spacing="0.04 0.04 0.04" pos="0 0 0.08" mass="0.3" dof="trilinear">
       <elasticity young="50000" poisson="0.3" damping="0.02"/>
@@ -9011,5 +9125,77 @@ mod tests {
         }
         let pos = flex.flex_positions(0).unwrap();
         assert!(pos.iter().all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite()));
+    }
+
+    #[test]
+    fn q3_gmsh_flexcomp_loads_from_virtual_assets_steps_and_mjz_roundtrips() {
+        // Minimal valid ASCII Gmsh v2.2 3D single-tetrahedron mesh.
+        let msh = "\
+$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$Nodes
+4
+1 0.0 0.0 0.0
+2 0.08 0.0 0.0
+3 0.0 0.08 0.0
+4 0.0 0.0 0.08
+$EndNodes
+$Elements
+1
+1 4 2 0 1 1 2 3 4
+$EndElements
+";
+        let xml = r#"
+<mujoco model="q3_gmsh_tet">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" pos="0 0 0" size="2 2 0.1"/>
+    <body name="ref_post" pos="-2 0 0.5">
+      <joint name="j_ref" type="hinge" axis="0 0 1"/>
+      <inertial pos="0 0 0" mass="1.0" diaginertia="0.01 0.01 0.01"/>
+      <geom name="ref_box" type="box" size="0.04 0.04 0.04"/>
+    </body>
+    <flexcomp name="gmsh_tet" type="gmsh" file="meshes/tet.msh" dim="3"
+              pos="0 0 0.15" mass="0.2" radius="0.003" dof="full">
+      <elasticity young="50000" poisson="0.3" damping="0.02"/>
+      <contact friction="0.6" passive="true"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+"#;
+        let mut bins = std::collections::BTreeMap::new();
+        bins.insert("meshes/tet.msh".to_owned(), msh.as_bytes().to_vec());
+        let mut flex = LoadedFlexRoboticsScene::from_mjcf_with_assets(
+            xml,
+            "",
+            &std::collections::BTreeMap::new(),
+            &bins,
+            &fs_io::mjcf::MjcfParseOptions::default(),
+            &fs_mbd_material::robot_import::RobotImportOptions::default(),
+            &crate::robotics_import::RoboticsImportOptions::default(),
+        )
+        .expect("load Gmsh flexcomp from virtual assets");
+        assert_eq!(flex.flex_count(), 1);
+        assert_eq!(flex.flex_positions(0).unwrap().len(), 4);
+
+        let z0 = flex.flex_center_of_mass(0).unwrap()[2];
+        for _ in 0..15 {
+            let _ = flex.step_ctrl_default(&[]).expect("step Gmsh tet");
+        }
+        let z1 = flex.flex_center_of_mass(0).unwrap()[2];
+        assert!(z1 < z0 - 1.0e-4, "Gmsh tet must fall under gravity (z0={z0}, z1={z1})");
+
+        // Missing Gmsh asset must fail closed with clear parameter error instead of silent empty mesh.
+        let missing = LoadedFlexRoboticsScene::from_mjcf_with_assets(
+            xml,
+            "",
+            &std::collections::BTreeMap::new(),
+            &std::collections::BTreeMap::new(),
+            &fs_io::mjcf::MjcfParseOptions::default(),
+            &fs_mbd_material::robot_import::RobotImportOptions::default(),
+            &crate::robotics_import::RoboticsImportOptions::default(),
+        );
+        assert!(missing.is_err(), "missing Gmsh .msh file must fail closed");
     }
 }

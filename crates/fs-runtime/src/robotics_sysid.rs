@@ -2029,93 +2029,104 @@ pub fn identify_robotics_scene_multi(
     }
 
     // Expand all experiments (and multiple-shooting chunks) into self-contained PreparedChunks.
+    // Wrap in a closure so any early error restores `base_checkpoint` fail-closed.
     let nq = scene.world.qpos().len();
     let nv = base_model.dof_count();
-    let mut chunks: Vec<PreparedChunk> = Vec::new();
-    for (ei, exp) in experiments.iter().enumerate() {
-        let sub_pairs: Vec<(RoboticsSceneCheckpoint, TimeSeries)> = match exp.chunk_size {
-            None => vec![(exp.initial_state.clone(), exp.measured_ts.clone())],
-            Some(cs) => {
-                let state_ts = exp.state_ts.as_ref().ok_or_else(|| {
-                    RoboticsSysidError::InvalidConfig {
-                        detail: format!(
-                            "experiment[{ei}] sets chunk_size={cs} but state_ts is None"
-                        ),
+    let prep_res: Result<Vec<PreparedChunk>, RoboticsSysidError> = (|| {
+        let mut chunks: Vec<PreparedChunk> = Vec::new();
+        for (ei, exp) in experiments.iter().enumerate() {
+            let sub_pairs: Vec<(RoboticsSceneCheckpoint, TimeSeries)> = match exp.chunk_size {
+                None => vec![(exp.initial_state.clone(), exp.measured_ts.clone())],
+                Some(cs) => {
+                    let state_ts = exp.state_ts.as_ref().ok_or_else(|| {
+                        RoboticsSysidError::InvalidConfig {
+                            detail: format!(
+                                "experiment[{ei}] sets chunk_size={cs} but state_ts is None"
+                            ),
+                        }
+                    })?;
+                    if state_ts.channels() != nq + nv {
+                        return Err(RoboticsSysidError::InvalidConfig {
+                            detail: format!(
+                                "experiment[{ei}].state_ts has {} channels, expected nq+nv={}",
+                                state_ts.channels(),
+                                nq + nv
+                            ),
+                        });
                     }
-                })?;
-                if state_ts.channels() != nq + nv {
-                    return Err(RoboticsSysidError::InvalidConfig {
-                        detail: format!(
-                            "experiment[{ei}].state_ts has {} channels, expected nq+nv={}",
-                            state_ts.channels(),
-                            nq + nv
-                        ),
-                    });
+                    let meas_chunks = exp.measured_ts.split_chunks(cs)?;
+                    let mut pairs = Vec::with_capacity(meas_chunks.len());
+                    let mut state_row = vec![0.0_f64; nq + nv];
+                    for mc in meas_chunks {
+                        let t_start = mc.start_time();
+                        state_ts.interpolate_at_into(t_start, &mut state_row)?;
+                        scene.restore_full(&exp.initial_state)?;
+                        scene
+                            .world
+                            .reset_state(t_start, &state_row[..nq], &state_row[nq..])?;
+                        let cp = scene.checkpoint_full();
+                        pairs.push((cp, mc));
+                    }
+                    pairs
                 }
-                let meas_chunks = exp.measured_ts.split_chunks(cs)?;
-                let mut pairs = Vec::with_capacity(meas_chunks.len());
-                let mut state_row = vec![0.0_f64; nq + nv];
-                for mc in meas_chunks {
-                    let t_start = mc.start_time();
-                    state_ts.interpolate_at_into(t_start, &mut state_row)?;
-                    scene.restore_full(&exp.initial_state)?;
-                    scene.world.reset_state(t_start, &state_row[..nq], &state_row[nq..])?;
-                    let cp = scene.checkpoint_full();
-                    pairs.push((cp, mc));
-                }
-                pairs
-            }
-        };
-
-        for (chunk_cp, chunk_meas) in sub_pairs {
-            let mut comp_ts = if let Some([dmin, dmax]) = delay_bounds {
-                apply_delayed_ts_window(&chunk_meas, &exp.control_ts, dmin, dmax)?
-            } else {
-                chunk_meas
             };
-            let t0 = chunk_cp.time_s();
-            if let Some([sd_min, sd_max]) = sensor_delay_bounds {
-                let min_t = t0 + sd_max.max(0.0);
-                let max_t = comp_ts.end_time();
-                if min_t > comp_ts.start_time() {
-                    comp_ts = comp_ts.slice_window(min_t, max_t)?;
-                }
-                let rollout_end = comp_ts.end_time() + (-sd_min).max(0.0);
-                if rollout_end <= t0 {
-                    return Err(RoboticsSysidError::InvalidConfig {
-                        detail: format!(
-                            "chunk rollout_end ({rollout_end}) must exceed initial_state time ({t0})"
-                        ),
+
+            for (chunk_cp, chunk_meas) in sub_pairs {
+                let mut comp_ts = if let Some([dmin, dmax]) = delay_bounds {
+                    apply_delayed_ts_window(&chunk_meas, &exp.control_ts, dmin, dmax)?
+                } else {
+                    chunk_meas
+                };
+                let t0 = chunk_cp.time_s();
+                if let Some([sd_min, sd_max]) = sensor_delay_bounds {
+                    let min_t = t0 + sd_max.max(0.0);
+                    let max_t = comp_ts.end_time();
+                    if min_t > comp_ts.start_time() {
+                        comp_ts = comp_ts.slice_window(min_t, max_t)?;
+                    }
+                    let rollout_end = comp_ts.end_time() + (-sd_min).max(0.0);
+                    if rollout_end <= t0 {
+                        return Err(RoboticsSysidError::InvalidConfig {
+                            detail: format!(
+                                "chunk rollout_end ({rollout_end}) must exceed initial_state time ({t0})"
+                            ),
+                        });
+                    }
+                    chunks.push(PreparedChunk {
+                        initial_state: chunk_cp,
+                        control_ts: exp.control_ts.clone(),
+                        comparison_ts: comp_ts,
+                        rollout_end_s: rollout_end,
+                        weight: exp.weight,
+                        normalize_by_measured: exp.normalize_by_measured,
+                    });
+                } else {
+                    let rollout_end = comp_ts.end_time();
+                    if rollout_end <= t0 {
+                        return Err(RoboticsSysidError::InvalidConfig {
+                            detail: format!(
+                                "comparison window end ({rollout_end}) must exceed initial_state time ({t0})"
+                            ),
+                        });
+                    }
+                    chunks.push(PreparedChunk {
+                        initial_state: chunk_cp,
+                        control_ts: exp.control_ts.clone(),
+                        comparison_ts: comp_ts,
+                        rollout_end_s: rollout_end,
+                        weight: exp.weight,
+                        normalize_by_measured: exp.normalize_by_measured,
                     });
                 }
-                chunks.push(PreparedChunk {
-                    initial_state: chunk_cp,
-                    control_ts: exp.control_ts.clone(),
-                    comparison_ts: comp_ts,
-                    rollout_end_s: rollout_end,
-                    weight: exp.weight,
-                    normalize_by_measured: exp.normalize_by_measured,
-                });
-            } else {
-                let rollout_end = comp_ts.end_time();
-                if rollout_end <= t0 {
-                    return Err(RoboticsSysidError::InvalidConfig {
-                        detail: format!(
-                            "comparison window end ({rollout_end}) must exceed initial_state time ({t0})"
-                        ),
-                    });
-                }
-                chunks.push(PreparedChunk {
-                    initial_state: chunk_cp,
-                    control_ts: exp.control_ts.clone(),
-                    comparison_ts: comp_ts,
-                    rollout_end_s: rollout_end,
-                    weight: exp.weight,
-                    normalize_by_measured: exp.normalize_by_measured,
-                });
             }
         }
+        Ok(chunks)
+    })();
+    if let Err(err) = prep_res {
+        let _ = scene.restore_full(&base_checkpoint);
+        return Err(err);
     }
+    let chunks = prep_res?;
     scene.restore_full(&base_checkpoint)?;
 
     let eval_one_chunk = |worker_scene: &mut LoadedRoboticsScene,
