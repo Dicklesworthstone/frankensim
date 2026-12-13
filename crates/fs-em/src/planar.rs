@@ -10,6 +10,8 @@
 pub mod axisymmetric;
 /// Retained planar induction and material eddy-current heat on this same mesh.
 pub mod eddy;
+/// Strongly monotone nonintegrable H(B) lane, potential-lane receipts, and FEEC certification.
+pub mod monotone;
 /// Reversible nonlinear H(B) on the same mesh, Hodge and checked solver owners.
 pub mod nonlinear;
 /// Source-backed, bounded reversible permanent magnets on the same field owner.

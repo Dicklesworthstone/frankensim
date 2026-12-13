@@ -10041,3 +10041,28 @@ temperature refusal.
   limit (`Rm = mu_0 * sigma * h * v << 1`), uniform plate temperature per step,
   no inductive armature reaction, skin-depth attenuation, Hall effect, or
   moving-mesh pole entry/exit transients.
+
+### Two-lane nonlinear planar `A_z` magnetostatics, potential receipts, and FEEC certification (`planar::monotone`, `frankensim-ext-em-2d-magnetostatics-zcdl`)
+
+- **Potential-based lane receipts (`verify_potential_lane_receipt`):** certifies
+  accepted `PlanarNonlinearField` solutions by checking cellwise constitutive
+  Hessian `dH/dB` symmetry, strict convexity (`lambda_min > 0`), and exact
+  Legendre duality `w(B) + w*(H) = B · H` across induced and fixed-remanence
+  cells; only this lane carries stored-energy, coenergy, and virtual-work force
+  authority.
+- **Strongly monotone nonintegrable `H(B)` lane (`PlanarMonotoneMagnetostatics`):**
+  solves `-div(rot^T H(rot A_z)) = J_z` for nonsymmetric, nonintegrable laws
+  (`curl_B H != 0`, including `GyroAnisotropicReluctivity`) whose symmetric
+  Jacobian part `sym(dH/dB)` satisfies `lambda_min >= alpha > 0` on every
+  triangle. Assembles the exact nonsymmetric Fréchet Jacobian through
+  `fs_feec::block::weighted_aniso_skew_matrix_2d`, solves linear updates with
+  `fs_solver::FgmresState::run_controlled`, applies residual-norm Armijo
+  backtracking with per-iteration `NewtonIterationLog` records, and explicitly
+  refuses `stored_energy_j`, `coenergy_j`, and `virtual_work` force claims
+  (`NoPotentialEnergyRefused` / `MonotoneForceClaimRefused`).
+- **FEEC 8-lane certification (`certify_planar_az_formulation`):** certifies
+  2-D planar `A_z` solves via `fs_feec::formulation::FormulationProofLane`,
+  `fs_feec::orientation::verify_stokes_trace_2d`, exact integer `d1 d0 == 0`,
+  and SPD coercivity estimation.
+- **Release no-mock E4 gate:** `crates/fs-em/tests/em_2d_e4.rs` and
+  `tests/e2e/new_domains/contributions/zcdl/e4.toml` (`case_id = e4.em_2d`).
