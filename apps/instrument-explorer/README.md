@@ -134,6 +134,36 @@ apply those endpoints to each card's lip height and distance to the edge.
 The timing is prescribed. The offset describes the undeflected jet.
 The paper's absolute blowing angle uses a different reference plane.
 
+Use `--flute-octaves` with `--gas-packs` to try G4 → G5 → G4 and
+A5 → A4 → A5 on the PF-661. Each pair shares one fingering
+([G](https://phys.unsw.edu.au/music/flute/modernB/G4.html),
+[A](https://phys.unsw.edu.au/music/flute/modernB/A5.html)).
+The mouth pressure and distance from lips to edge come from separate
+notes in [de la Cuadra (2005), Fig. 3.4](https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77).
+We prescribe two 100 ms moves at 0.65 and 1.55 s, keeping lip opening,
+coverage and angle fixed. Switch between the coordinated take and one
+with the lips moving 200 ms early or late. All three cover the same
+distance range so the jet solver prepares the same response. The pitch
+plot and five listening cues show what actually sounded. The interval
+readout compares the middle and final holds to the first one in semitones.
+The note names describe the intended slur, which the simulation can miss.
+With the Iowa flute runs available to `analyze.py`, play each recorded
+note separately above the plots. The recordings keep their own timing
+and peak levels are normalized separately for listening. Without a run,
+the page offers any available recording from the family's Compare page.
+
+Use `--flute-width` with `--gas-packs` to compare the same octave attempts
+with a fixed or changing lip opening. Both takes move pressure and distance
+together. Only the exit width along the edge varies, using the area divided
+by the height read from Fig. 3.4. G narrows from 5.89 to 4.40 mm, A widens
+from 4.21 to 5.05 mm, and both return. The sheet keeps its starting height,
+so this isolates width even on G, where the figure also shows a small change
+of height. The three tracks use a common 24 kHz clock to fit the native
+control budget. Audio stays at 48 kHz. Both octave options now declare
+`jet_length_domain` from the same two distances for each fingering.
+Keep that row on a held or truncated control, too. Without it a longer
+gesture can change the spreading boundary even during the opening attack.
+
 For the recorder
 and the experimental whistle (`--whistle-jet`), the first breath moves
 and the second always starts at 1.75 s.

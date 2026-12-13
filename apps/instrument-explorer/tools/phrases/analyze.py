@@ -673,10 +673,10 @@ def bow_response(x, frames, bow, side):
 
 
 def gesture_values(command, frames):
-    """Sample a pressure or angle track starting at zero on its gesture clock."""
+    """Sample a gesture from its initial value on its control clock."""
     hz = command["hz"]
     times = (np.arange(frames) * HOP * hz // SR) / hz
-    values = np.zeros(frames)
+    values = np.full(frames, command.get("initial", 0.0), dtype=float)
     # A ramp interrupted by the next figure column stops there. Its attained
     # value starts the next ramp (fs-scenario GestureSchedule::sample).
     events = command["events"]
@@ -702,6 +702,16 @@ def main():
         notes = p.get("notes") or []
         tf = targets_fn(notes)
         ref_x, used, ref_how, missing = None, None, None, []
+        if p.get("audition_notes"):
+            # Independent Iowa notes keep their own clock. Never splice them into a slur
+            # or pass their pitch to either simulation's period search.
+            p["recorded_notes"] = []
+            for name in p["audition_notes"]:
+                clip, source = pick(bank, {}, p["family"], midi_of(name), None)
+                if clip is not None:
+                    audio = f"{p['id']}-{name}.wav"
+                    write_wav(PH / audio, clip)
+                    p["recorded_notes"].append(dict(audio=audio, **source))
         if p.get("real") and p["real"].get("audio"):
             ref_x = wav_mono(PH / p["real"]["audio"])
             ref_how = "the real recording shown with the phrase"
@@ -747,7 +757,7 @@ def main():
             if len(other) != len(x) or ref_x is not None:
                 raise ValueError(f"{p['id']}: expected a matched pair of simulations")
             shared_peak = max(np.max(np.abs(x)), np.max(np.abs(other))) or 1.0
-        jet_band = p.get("jet_offset", {}).get("band_hz")
+        jet_band = (p.get("jet_offset") or p.get("jet_length") or {}).get("band_hz")
         fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf, shared_peak=shared_peak, jet_band=jet_band)
         fr_ref = frames(ref_x, tf, f_lo, targets_fn(own_pitch(ref_x, notes), "f0_hz"), cf) if ref_x is not None else None
         out_notes = []
@@ -771,6 +781,10 @@ def main():
                 track = an["frames"][side]
                 count = len(track["level"])
                 track["breath_pa"] = np.round(gesture_values(command, count), 2).tolist()
+                if travel := p.get("jet_length"):
+                    track["jet_length_mm"] = np.round(1000 * gesture_values(travel[side], count), 4).tolist()
+                if width := p.get("jet_width"):
+                    track["jet_width_mm"] = np.round(1000 * gesture_values(width[side], count), 4).tolist()
                 if jet := p.get("jet_offset"):
                     angle = gesture_values(jet, count) if side == "sim" else np.zeros(count)
                     # Match FlueGeometry after angle interpolation, before jet displacement.

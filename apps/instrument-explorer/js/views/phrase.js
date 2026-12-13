@@ -9,14 +9,15 @@ export const KIND_LABEL = {
   vowels: 'vowels', row: 'every note', 'bow-change': 'bow change', 'pressure-change': 'pressure break',
   'pressure-cycle': 'pressure sweep', 'jet-angle': 'jet angle', 'bow-motion': 'bow motion', 'breath-motion': 'breath pressure',
   microphone: 'microphone position', 'jet-drive': 'jet momentum', 'mouth-loss': 'mouth loss', 'breath-release': 'release',
+  'jet-length': 'octave slur', 'jet-width': 'lip opening',
   pedal: 'sustain pedal', sostenuto: 'sostenuto', 'silent-keys': 'silent keys', dynamics: 'dynamics',
 };
 
 export const FILTERS = [
   ['all', 'All'],
   ['microphone', 'Microphones', ['microphone']],
-  ['jet-drive', 'Jet and breath', ['jet-drive', 'mouth-loss', 'breath-release', 'jet-angle', 'breath-motion']],
-  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'breath-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'pedal', 'sostenuto', 'dynamics']],
+  ['jet-drive', 'Jet and breath', ['jet-drive', 'mouth-loss', 'breath-release', 'jet-angle', 'jet-length', 'jet-width', 'breath-motion']],
+  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'breath-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'jet-length', 'jet-width', 'pedal', 'sostenuto', 'dynamics']],
   ['chords', 'Chords', ['chords', 'silent-keys']],
   ['melody', 'Melodies and grooves', ['melody', 'groove']],
   ['rows', 'Rows of notes', ['row', 'vowels']],
@@ -34,6 +35,8 @@ export function renderKind(p) {
 export function simulationLabel(p) {
   if (p.kind === 'microphone') return 'Off axis';
   if (p.kind === 'jet-drive') return 'Profile';
+  if (p.kind === 'jet-length') return 'Together';
+  if (p.kind === 'jet-width') return 'Width varies';
   if (p.kind === 'mouth-loss') return 'Exposed strip';
   if (p.kind === 'breath-release') return 'Player trace';
   if (p.kind === 'breath-motion') return 'Moving';
@@ -53,6 +56,8 @@ export function comparisonSource(p) {
   if (!rel) return null;
   if (p.kind === 'microphone') return { rel, label: 'Overhead', side: 'sim' };
   if (p.kind === 'jet-drive') return { rel, label: 'Lumped', side: 'sim' };
+  if (p.kind === 'jet-length') return { rel, label: p.timing === 'early' ? 'Lips early' : 'Lips late', side: 'sim' };
+  if (p.kind === 'jet-width') return { rel, label: 'Fixed width', side: 'sim' };
   if (p.kind === 'mouth-loss') return { rel, label: 'Jet opening', side: 'sim' };
   if (p.kind === 'breath-release') return { rel, label: 'Short ramp', side: 'sim' };
   if (p.kind === 'breath-motion') return { rel, label: 'Steady', side: 'sim' };
@@ -69,6 +74,8 @@ export function comparisonSource(p) {
 }
 
 export function compareHistory(p) {
+  if (p.kind === 'jet-width') return 'Switch with 1 and 2 at one gain. Listen for a change in tone or register as the lip opening widens or narrows. The spectrogram follows the changing width.';
+  if (p.kind === 'jet-length') return 'Switch with 1 and 2 at one gain. Listen for the octave change and whether the first pitch returns when the player comes back to the same breath and lip position. The spectrogram follows Together.';
   if (p.jet_offset) return 'Switch jets with 1 and 2. Compare the sound at 0.7 s, when the moving jet points outside, and 1.3 s, when it points just inside. Both play at one gain.';
   if (p.kind === 'microphone') return 'Use 1 and 2 to switch microphones at a shared gain. Listen for changes in brightness and volume as sound from the openings adds or cancels. The spectrogram follows the off-axis microphone.';
   if (p.kind === 'jet-drive') return 'Use 1 and 2 to switch jet models at the same gain. Listen to the attack and upper harmonics. The spectrogram follows the integrated profile.';

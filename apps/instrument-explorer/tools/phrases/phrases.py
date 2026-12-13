@@ -1,6 +1,6 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY [--flute-mics] [--flute-drive] [--flute-loss] [--flute-release] [--flute-offset] [--flute-audio-rate]] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY [--flute-mics] [--flute-drive] [--flute-loss] [--flute-release] [--flute-offset] [--flute-octaves] [--flute-width] [--flute-audio-rate]] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
@@ -34,7 +34,7 @@ from flue_instrument_description import FlueInstrumentDescription
 from render_material_strings import row
 from string_instrument_description import CAPTURE_HZ, StringInstrumentDescription, cello_motion
 from voice_instrument_description import VoiceInstrumentDescription
-from wind_phrase import (flute_audio_controls, flute_momentum_pair, flute_offset_pair, flute_pressure_pair,
+from wind_phrase import (flute_audio_controls, flute_momentum_pair, flute_octave, flute_offset_pair, flute_pressure_pair,
                          flute_receiver, flute_release_pair, flute_strip_loss, jet_angle, jet_reference,
                          return_ramp, wind_phrase)
 
@@ -52,6 +52,10 @@ parser.add_argument("--flute-release", action="store_true",
                     help="compare the printed A5 pressure release and a short ramp at 48 kHz")
 parser.add_argument("--flute-offset", action="store_true",
                     help="turn the PF-661 jet through a player's offset range at fixed breath on four notes")
+parser.add_argument("--flute-octaves", action="store_true",
+                    help="slur G and A across registers by changing jet length and breath on one fingering")
+parser.add_argument("--flute-width", action="store_true",
+                    help="compare held and changing lip width at the same jet length and pressure on G and A")
 parser.add_argument("--flute-audio-rate", action="store_true",
                     help="sample PF-661 gestures on the 48 kHz output clock without changing their timing")
 parser.add_argument("--whistle-jet", action="store_true",
@@ -74,6 +78,10 @@ if args.flute_release and not args.gas_packs:
     parser.error("--flute-release requires --gas-packs")
 if args.flute_offset and not args.gas_packs:
     parser.error("--flute-offset requires --gas-packs")
+if args.flute_octaves and not args.gas_packs:
+    parser.error("--flute-octaves requires --gas-packs")
+if args.flute_width and not args.gas_packs:
+    parser.error("--flute-width requires --gas-packs")
 if args.flute_audio_rate and not args.gas_packs:
     parser.error("--flute-audio-rate requires --gas-packs")
 SRC, OUT = args.src, args.out
@@ -522,6 +530,34 @@ if args.gas_packs:
         jet_pair("flute", note, moving, gas, suffix="" if note == "D4" else f"-{note.lower()}",
                  supply=f"Both use the Pearl PF-661 and the same {note} breath, including its modeled continuation. "
                         f"Pressure falls at {stop:g} s.")
+        if args.flute_width and note in ("G4", "A5"):
+            path = pathlib.Path(SRC) / "players/flute-controls-delacuadra-2005-fig3-4-reads.tsv"
+            other, takes = flute_octave(held, note, path.read_text(), vary_width=True)
+            key = f"flute/width-{note.lower()}"
+            plan[key] = dict(
+                family="flute", kind="jet-width", title=f"{note} to {other} and back · lip opening",
+                native=wind_job(key, takes["moving"], gas), control=wind_job(key + "-fixed", takes["fixed"], gas),
+                seq=[], audition_notes=[note, other],
+                how="Both takes change pressure and lip distance together at 0.65 and 1.55 s. "
+                    "Only the first also changes the width of the jet. The endpoints come from separate "
+                    "notes in de la Cuadra (2005, Fig. 3.4). The timing is prescribed. Both hold the same "
+                    "lip height, fingering, window and coverage throughout.")
+        if args.flute_octaves and note in ("G4", "A5"):
+            path = pathlib.Path(SRC) / "players/flute-controls-delacuadra-2005-fig3-4-reads.tsv"
+            other, takes = flute_octave(held, note, path.read_text())
+            stem = f"flute/octave-{note.lower()}"
+            together = wind_job(stem, takes["together"], gas)
+            for timing in ("early", "late"):
+                key = f"{stem}-{timing}"
+                plan[key] = dict(
+                    family="flute", kind="jet-length", title=f"{note} to {other} and back · lips {timing}",
+                    native=together, control=wind_job(key, takes[timing], gas), seq=[], timing=timing,
+                    audition_notes=[note, other],
+                    how=f"The {note} fingering stays fixed. Breath pressure changes at 0.65 s and 1.55 s. "
+                        f"The lip-to-edge distance changes with the breath or 200 ms {timing}. "
+                        "The pressure and distance endpoints come from de la Cuadra (2005, Fig. 3.4). "
+                        "The timing is prescribed. Lip opening and coverage stay fixed. Listen for whether "
+                        "the jet reaches the other register and comes back.")
         if args.flute_release and note == "A5":
             path = pathlib.Path(SRC) / "players/flute-a5-release-delacuadra-2005-fig3-4-reads.tsv"
             printed, quick, at = flute_release_pair(moving, path.read_text())

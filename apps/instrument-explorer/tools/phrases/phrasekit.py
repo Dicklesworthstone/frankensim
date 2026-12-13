@@ -26,7 +26,7 @@ from pitchlib import f0_samples, midi_of, read_wav, resample as pitchlib_resampl
 
 JOBS = PLAN = EXTRA = OUT = None  # set by main(); analyze.py imports spectrogram() without them
 SR = 48000
-CONTROL_KINDS = ("bow-motion", "breath-motion", "breath-release", "microphone", "jet-drive", "mouth-loss")
+CONTROL_KINDS = ("bow-motion", "breath-motion", "breath-release", "microphone", "jet-drive", "jet-length", "jet-width", "mouth-loss")
 PX_PER_S, HEIGHT, RANGE_DB = 110, 380, 80.0
 VIBRATO_SETTLED_S = 0.26  # a sung note's onset is over: the unmodulated vowels hold one pitch from here to their release
 # magma, 9 anchors
@@ -496,34 +496,74 @@ def render_planned(pid, p):
                                  else ("the exposed strip", "the jet opening"))
                 how += (f" The sustained pitch is {note['f0_hz']:.1f} Hz with {first} "
                         f"and {held['f0_hz']:.1f} Hz with {second}.")
-        if kind in ("breath-motion", "breath-release") or p.get("jet_offset"):
+        width_pair = kind == "jet-width"
+        travel = kind == "jet-length" or width_pair
+        if kind in ("breath-motion", "breath-release") or p.get("jet_offset") or travel:
             # Keep the commanded pressure separate from the microphone signal.
             extra["breath"] = {}
+            if travel:
+                extra.update(jet_length={}, audition_notes=p.get("audition_notes", []))
+                if width_pair:
+                    extra["jet_width"] = {}
+                else:
+                    extra["timing"] = p["timing"]
             for side, key in (("sim", "native"), ("control", pair)):
                 card = (JOBS / p[key]).with_suffix(".performance").read_text()
                 body, schedule = card.split("frankensim-gesture-schedule-v1\n")
-                blow, _, angle = schedule.partition("track\tangle\tjet-angle\n")
+                blow, _, motion = schedule.partition("track\tlip\tjet-length\n" if travel else "track\tangle\tjet-angle\n")
+                motion, _, width = motion.partition("track\tspan\tjet-width\n")
                 rows = blow.splitlines()
                 hz_control = int(rows[0].split()[1])
                 turning = p.get("jet_offset") and side == "sim"
-                if (bool(angle) != bool(turning) or rows[1:4] != [
-                        "tracks\t2" if turning else "tracks\t1", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]):
-                    raise ValueError(f"{pid}: unexpected pressure or angle tracks")
+                count = 3 if width_pair else 2 if turning or travel else 1
+                if (bool(motion) != bool(turning or travel) or bool(width) != width_pair or rows[1:4] != [
+                        f"tracks\t{count}", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]):
+                    raise ValueError(f"{pid}: unexpected pressure or jet tracks")
                 extra["breath"][side] = dict(hz=hz_control,
                     events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[5:])])
-                if turning:
-                    flue = next(line.split() for line in body.splitlines() if line.startswith("flue "))
-                    receiver = next(line.split() for line in body.splitlines() if line.startswith("receiver "))
-                    height, length, offset = map(float, flue[2:5])
-                    turns = angle.splitlines()
+                if not (turning or travel):
+                    continue
+                flue = next(line.split() for line in body.splitlines() if line.startswith("flue "))
+                receiver = next(line.split() for line in body.splitlines() if line.startswith("receiver "))
+                height, length, offset = map(float, flue[2:5])
+                turns = motion.splitlines()
+                events = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, turns[2:])]
+                if travel:
+                    if side == "sim":
+                        instrument = body
+                    elif body != instrument:
+                        raise ValueError(f"{pid}: jet comparison changed the instrument")
+                    if turns[0].split()[:2] != ["initial", "length-m"] or float(turns[0].split()[2]) != length:
+                        raise ValueError(f"{pid}: jet must start at the card's lip distance")
+                    extra["jet_length"][side] = dict(hz=hz_control, initial=length, events=events)
+                    extra["jet_length"]["band_hz"] = float(receiver[-1])
+                    if width_pair:
+                        rows = width.splitlines()
+                        initial = float(rows[0].split()[2])
+                        spans = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[2:])]
+                        if (initial != float(flue[1]) or [e[:2] for e in spans] != [e[:2] for e in events]
+                                or len(spans) != 2 or spans[1][2] != initial
+                                or (spans[0][2] == initial) != (side == "control")):
+                            raise ValueError(f"{pid}: expected a width excursion and a fixed control")
+                        extra["jet_width"][side] = dict(hz=hz_control, initial=initial, events=spans)
+                else:
                     if float(flue[5]) or turns[0].split() != ["initial", "angle-rad", "0e0"]:
                         raise ValueError(f"{pid}: expected zero initial tilt")
                     extra["jet_offset"] = dict(hz=hz_control, height_m=height, length_m=length, offset_m=offset,
-                        band_hz=float(receiver[-1]),
-                        events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, turns[2:])])
-            if p.get("jet_offset"):
-                if extra["breath"]["sim"] != extra["breath"]["control"]:
-                    raise ValueError(f"{pid}: jet comparison changed the breath")
+                        band_hz=float(receiver[-1]), events=events)
+            if (travel or p.get("jet_offset")) and extra["breath"]["sim"] != extra["breath"]["control"]:
+                raise ValueError(f"{pid}: jet comparison changed the breath")
+            if travel:
+                together, shifted = (extra["jet_length"][s] for s in ("sim", "control"))
+                lag = 0.0 if width_pair else {"early": -0.2, "late": 0.2}[p["timing"]]
+                a, b = together["events"], shifted["events"]
+                ramps = extra["breath"]["sim"]["events"][-3:-1]
+                if (together["initial"] != shifted["initial"] or len(a) != 2 or len(b) != 2
+                        or [e[:2] for e in a] != [e[:2] for e in ramps]
+                        or any(u[1:] != v[1:] or abs(v[0] - u[0] - lag) > 1e-9 for u, v in zip(a, b))):
+                    raise ValueError(f"{pid}: expected the same lip motion shifted by {lag:g} s")
+                change = min(a[0][0], b[0][0])
+            elif p.get("jet_offset"):
                 change = extra["jet_offset"]["events"][0][0]
             else:
                 # A held card can skip ramps entirely. Use the first change on either side.

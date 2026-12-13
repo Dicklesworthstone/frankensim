@@ -13,6 +13,10 @@ export function title() {
 
 // Each lane: which frame series, how to scale it, and what it means in a sentence.
 const LANES = [
+  { key: 'jet_width_mm', label: 'Lip opening', unit: 'mm', lo: 4, hi: 6, ticks: [4, 5, 6],
+    help: 'Width of the air jet along the edge. The slit height and the open area of the flute window stay fixed.' },
+  { key: 'jet_length_mm', label: 'Jet length', unit: 'mm', lo: 5, hi: 6.5, ticks: [5, 5.5, 6, 6.5],
+    help: 'The distance from the lips to the blowing edge.' },
   { key: 'jet_offset_h', label: 'Jet position', unit: 'lip heights', lo: -0.05, hi: 0.55, ticks: [0, 0.25, 0.5],
     help: 'Where the player aims the jet relative to the edge. Positive is outside. The vibrating air can deflect the jet further.' },
   { key: 'breath_pa', label: 'Breath pressure', unit: 'Pa', lo: 0, hi: 800, ticks: [0, 400, 800],
@@ -242,6 +246,7 @@ function fmtLane(spec, v) {
   if (v === null || v === undefined) return '–';
   if (spec.key === 'cents') return Math.abs(v) >= 600 ? `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) / 100)} st` : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}¢`;
   if (spec.key === 'breath_pa') return `${v.toFixed(1)} Pa`;
+  if (spec.key === 'jet_length_mm' || spec.key === 'jet_width_mm') return `${v.toFixed(2)} mm`;
   if (spec.key === 'jet_offset_h') return `${v.toFixed(3)} lip heights`;
   if (spec.key === 'bow_speed') return `${v.toFixed(3)} m/s`;
   if (spec.key === 'bridge_fraction') return `${(100 * v).toFixed(2)} %`;
@@ -347,17 +352,25 @@ const METHODS = [
   ['Long-term spectrum', 'Third-octave average over the whole phrase, under its strongest band.'],
 ];
 
-// An independent take has its own timing. Keep it off the simulated gesture
-// clock and use only audio offered by this build of the family's Compare page.
+// Keep the independent takes off the simulated gesture clock.
 async function recordedNotes(p) {
   const note = p.notes?.[0]?.note;
-  if (!p.control_audio || !note || !p.notes.every(n => n.note === note)) return null;
-  const family = await getJSON(`family/${p.family}.json`).catch(() => null);
-  const pairs = family?.pairs?.filter(pair => pair.note === note && pair.audio?.real && !pair.real?.withheld);
-  if (!pairs?.length) return null;
+  const names = p.audition_notes || (note && p.notes.every(n => n.note === note) ? [note] : []);
+  if (!p.control_audio || !names.length) return null;
+  const takes = (p.recorded_notes || []).filter(t => t.audio && t.licence === 'UIowa');
+  const missing = names.filter(n => !takes.some(t => t.note === n));
+  const family = missing.length ? await getJSON(`family/${p.family}.json`).catch(() => null) : null;
+  const pairs = family?.pairs?.filter(pair => missing.includes(pair.note) && pair.audio?.real && !pair.real?.withheld) || [];
+  if (!takes.length && !pairs.length) return null;
   return h('div.legendrow', null, h('span', null, 'Other performances · separate timing'),
+    takes.map(t => {
+      const player = new Player([{ rel: t.audio, label: 'Recording', side: 'real' }],
+        { title: t.source, sub: t.credit });
+      return h('div.legendrow', { title: t.source },
+        playButton(player, { small: true, label: `recorded ${t.note}` }), `Iowa ${t.note}`);
+    }),
     pairs.map(pair => {
-      const name = [note, pair.dynamic].filter(Boolean).join(' ');
+      const name = [pair.note, pair.dynamic].filter(Boolean).join(' ');
       const player = new Player([{ rel: pair.audio.real, label: 'Recording', side: 'real' }],
         { title: `${family.title} ${name}`, sub: pair.real?.credit || 'Recording' });
       return h('div.legendrow', null,
@@ -425,7 +438,7 @@ export async function render(main, r) {
     // a lane with nothing to draw (pitch on a chord, a drum groove) is left out, not shown empty
     const drawn = arr => Array.isArray(arr) && arr.some(v => v !== null);
     // These gestures specify no pitch target, so the cents series is empty.
-    const showHz = p.kind === 'pressure-cycle' || p.kind === 'jet-angle';
+    const showHz = p.kind === 'pressure-cycle' || p.kind === 'jet-angle' || p.jet_length;
     lanes = LANES.filter(L => L.key !== 'f0' || showHz)
       .filter(L => drawn(an.frames.sim[L.key]) || drawn((an.frames.control || an.frames.ref)?.[L.key]))
       .map(L => lane(L, an.frames, notes, duration, hop));
@@ -477,7 +490,7 @@ export async function render(main, r) {
   const nowBody = h('div.nowbody');
   const inspection = p.piano?.inspect_at;
   const panelTitle = an?.level_sd_db ? 'Level variation' : inspection ? 'Piano energy' : p.sweep ? 'Compare at one pressure'
-    : p.jet_offset && an ? 'Compare registers' : 'At the playhead';
+    : (p.jet_offset || p.jet_length) && an ? 'Compare registers' : 'At the playhead';
   const aside = h('aside.nowpanel', { 'aria-label': panelTitle }, h('h4', null, panelTitle), nowNote, nowBody);
   let lastI = -2;
   let tableRows = [];
@@ -490,7 +503,7 @@ export async function render(main, r) {
   const showNote = i => {
     if (i === lastI) return;
     lastI = i;
-    if (p.jet_offset && an?.frames.control) {
+    if ((p.jet_offset || p.jet_length) && an?.frames.control) {
       const cue = (label, time) => {
         const k = Math.round(time / an.hop_s);
         const pitch = side => an.frames[side].f0[k]?.toFixed(1) ?? '–';
@@ -502,6 +515,32 @@ export async function render(main, r) {
         return h('div.nl', null, h('span', null, play, ' ', label),
           h('b.sim', null, pitch('sim')), h('b.real', null, pitch('control')));
       };
+      if (p.jet_length) {
+        const start = 0.35, hold = 1.15, end = 2.05;
+        const interval = (label, time) => {
+          const change = side => {
+            const f = an.frames[side].f0;
+            const a = f[Math.round(start / an.hop_s)], b = f[Math.round(time / an.hop_s)];
+            return a > 0 && b > 0 ? signed(12 * Math.log2(b / a)) : '–';
+          };
+          return h('div.nl', null, h('span', null, label), h('b.sim', null, change('sim')), h('b.real', null, change('control')));
+        };
+        // Between staggered moves, or halfway through a simultaneous move.
+        const gap = i => {
+          const [a, ramp] = p.jet_length.sim.events[i];
+          const [b] = p.jet_length.control.events[i];
+          return (a + b + ramp) / 2;
+        };
+        nowNote.replaceChildren(h('b', null, 'Pitch in Hz'), h('span', null,
+          p.jet_width ? 'Same breath and jet length' : 'One fingering, two timings'));
+        nowBody.replaceChildren(
+          h('div.nlhead', null, h('span'), h('span.sim', null, simulationLabel(p)), h('span.real', null, comparison.label)),
+          cue('Start', start), cue('First shift', gap(0)), cue('Hold', hold), cue('Second shift', gap(1)), cue('Return', end),
+          h('h4', null, 'Semitones from start'), interval('Hold', hold), interval('Return', end),
+          h('p.small.muted', null, 'An octave moves 12 semitones. A full return reads zero. Each estimate uses the sound near the cue. ',
+            p.jet_width ? 'The shift buttons play from the middle of each change.' : 'The shift buttons play between the lip and breath changes in the staggered take.'));
+        return;
+      }
       const [out, across, back] = p.jet_offset.events;
       nowNote.replaceChildren(h('b', null, 'Pitch in Hz'), h('span', null, 'One fingering, steady breath'));
       nowBody.replaceChildren(

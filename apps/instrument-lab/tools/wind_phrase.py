@@ -1,5 +1,6 @@
 """Play a fixed fingering in one native wind solve with pressure and jet gestures."""
 
+import csv
 import math
 from decimal import Decimal, InvalidOperation
 
@@ -118,8 +119,8 @@ def flute_strip_loss(card: str) -> str:
     return "\n".join(body) + "\n"
 
 
-def flute_audio_controls(card: str) -> str:
-    """Sample the existing pressure and jet gestures once per output frame."""
+def flute_audio_controls(card: str, *, divisor: int = 1) -> str:
+    """Sample the pressure and jet gestures on an integer division of the audio clock."""
     body, marker, schedule = card.partition("frankensim-gesture-schedule-v1\n")
     lines, rows = body.splitlines(), schedule.splitlines()
     if (not marker or len(rows) < 2 or not rows[0].startswith("control_rate_hz\t")
@@ -129,6 +130,10 @@ def flute_audio_controls(card: str) -> str:
     events = [int(r.split()[1]) for r in rows if r.startswith("events\t")]
     frames = int(row(lines, "output")[1][1])
     rate = int(row(lines, "clock")[1][2])
+    if divisor <= 0 or frames % divisor or rate % divisor:
+        raise ValueError("expected a full number of aligned control ticks")
+    frames //= divisor
+    rate //= divisor
     if len(events) != tracks or not 0 < frames * tracks <= 262144 or rate <= 0:
         raise ValueError("audio-rate gestures exceed the native flue control budget")
     # Match the gesture compiler's pre-coalescing bounds on track and event scans.
@@ -187,6 +192,69 @@ def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
             raise ValueError("jet turn extends past audio span")
         rows.append(f"event\t{rust_e(start)}\t{rust_e(ramp)}\tangle-rad\t{rust_e(angle)}")
     return "\n".join([*lines, marker.rstrip(), *rows, ""])
+
+
+def flute_octave(held: str, note: str, reads: str, *, vary_width=False) -> tuple[str, dict[str, str]]:
+    """On one fingering compare either lip travel timing or the width of the blown sheet."""
+    # Both pairs share their fingering (UNSW, modern B foot, G4 and A5).
+    # De la Cuadra, Fig. 3.4 gives separate mf operating points, not a
+    # recorded octave slur. Keep height and the physical window at the first note.
+    other = {"G4": "G5", "A5": "A4"}.get(note)
+    if other is None:
+        raise ValueError("expected the PF-661 G4 or A5 fingering")
+    schema, *rows = reads.splitlines()
+    points = [r for r in csv.DictReader(rows, delimiter="\t")
+              if r["note"] in (note, other) and r["dynamic"] == "mf"]
+    if (schema != "frankensim.player-flute-controls-figure-reads.v1" or len(points) != 2
+            or {r["note"] for r in points} != {note, other}
+            or len({(r["source_id"], r["player"]) for r in points}) != 1):
+        raise ValueError("expected one measured mf octave from the same flute player")
+    values = {r["note"]: (float(r["pm_pa"]), float(r["w_m"]), float(r["width_sm_over_h_m"])) for r in points}
+    (p0, w0, width0), (p1, w1, width1) = values[note], values[other]
+    header, lines, pressure = _pressure_track(held)
+    body = header.splitlines()
+    if (not all(0 < v < math.inf for v in (p0, w0, p1, w1)) or w0 == w1 or p0 == p1
+            or row(body, "window")[1][1] != "embouchure"
+            or float(row(body, "flue")[1][3]) != w0
+            or row(body, "jet_response")[1][-2:] != ["reference-pa", rust_e(p0)]
+            or float(pressure[-2][4]) != p0
+            or float(pressure[-2][1]) + float(pressure[-2][2]) > 0.45 or float(pressure[-1][1]) <= 1.85):
+        raise ValueError("expected a matching held jet, operating pressure and cut-up")
+
+    # Fix the spreading boundary from the physical endpoints before authoring
+    # the gesture. A held or truncated control must use this same domain.
+    index, _ = row(body, "controls")
+    body.insert(index, f"jet_length_domain {rust_e(min(w0, w1))} {rust_e(max(w0, w1))}")
+    header = "\n".join(body) + "\n"
+
+    # Integer milliseconds keep the 48 kHz change points common across
+    # takes. Every track covers the same span for the forced-jet integration.
+    def ramp(ms, unit, value):
+        return f"event\t{rust_e(ms / 1000)}\t1e-1\t{unit}\t{rust_e(value)}"
+
+    lines[1] = "tracks\t2"
+    lines[4] = f"events\t{len(pressure) + 2}"
+    lines[-1:-1] = [ramp(650, "pressure-pa", p1), ramp(1550, "pressure-pa", p0)]
+    result = {}
+    if vary_width:
+        if (float(row(body, "flue")[1][1]) != width0 or width0 == width1
+                or not all(0 < width < math.inf for width in (width0, width1))):
+            raise ValueError("expected two distinct lip widths and a matching exit")
+        # Three tracks at 48 kHz exceed 262144 assignments. Both sides use
+        # every second output frame, including the very same attack and release.
+        lines[1] = "tracks\t3"
+        lines += ["track\tlip\tjet-length", f"initial\tlength-m\t{rust_e(w0)}", "events\t2",
+                  ramp(650, "length-m", w1), ramp(1550, "length-m", w0),
+                  "track\tspan\tjet-width", f"initial\tlength-m\t{rust_e(width0)}", "events\t2"]
+        for key, target in (("moving", width1), ("fixed", width0)):
+            events = [ramp(650, "length-m", target), ramp(1550, "length-m", width0)]
+            result[key] = flute_audio_controls(header + "\n".join(lines + events) + "\n", divisor=2)
+        return other, result
+    for timing, lag in (("together", 0), ("early", -200), ("late", 200)):
+        travel = ["track\tlip\tjet-length", f"initial\tlength-m\t{rust_e(w0)}", "events\t2",
+                  ramp(650 + lag, "length-m", w1), ramp(1550 + lag, "length-m", w0)]
+        result[timing] = flute_audio_controls(header + "\n".join(lines + travel) + "\n")
+    return other, result
 
 
 def flute_offset_pair(held: str) -> tuple[str, str]:

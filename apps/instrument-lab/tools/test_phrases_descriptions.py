@@ -23,6 +23,62 @@ if str(TOOLS_DIR) not in sys.path:
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_flute_octaves_shift_only_lip_timing_across_the_same_breath(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_octave, flute_pressure_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        reads = (DESC_ROOT / "players/flute-controls-delacuadra-2005-fig3-4-reads.tsv").read_text()
+        for note, target, p0, p1, w0, w1, work in (
+            ("G4", "G5", 438, 614, 0.00625, 0.00563, 2880000),
+            ("A5", "A4", 628, 478, 0.00521, 0.00604, 1440000),
+        ):
+            stem = f"flute-{note.lower()}"
+            bore = stem + "-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+            if note == "G4":
+                bore += "-outlet-mutual"
+            card = flute.lower_card(bore + "-opening-losses")
+            _, held, *_ = flute_pressure_pair(card, flute.lower_card(stem))
+            other, takes = flute_octave(held, note, reads)
+            self.assertEqual(other, target)
+            same, marker = takes["together"].split("track\tlip\tjet-length\n")
+            domain = next(line for line in same.splitlines() if line.startswith("jet_length_domain "))
+            self.assertEqual(list(map(float, domain.split()[1:])), sorted([w0, w1]))
+            self.assertIn(f"controls 240000 {work}\n", same)
+            self.assertIn("control_rate_hz\t48000\ntracks\t2\n", same)
+            self.assertEqual(float(marker.splitlines()[0].split()[2]), w0)
+            pressure = [x.split() for x in same.splitlines()[-3:]]
+            self.assertEqual([(float(x[1]), float(x[4])) for x in pressure], [(0.65, p1), (1.55, p0), (2.2, 0)])
+            for label, lag_ms in (("early", -200), ("together", 0), ("late", 200)):
+                breath, travel = takes[label].split("track\tlip\tjet-length\n")
+                self.assertEqual(breath, same)
+                self.assertEqual(travel.splitlines()[:2], marker.splitlines()[:2])
+                events = [x.split() for x in travel.splitlines()[2:]]
+                self.assertEqual([(float(x[1]), float(x[2]), x[3], float(x[4])) for x in events],
+                                 [((650 + lag_ms) / 1000, 0.1, "length-m", w1),
+                                  ((1550 + lag_ms) / 1000, 0.1, "length-m", w0)])
+            with self.assertRaises(ValueError):
+                flute_octave(held, "G4" if note == "A5" else "A5", reads)
+            with self.assertRaises(ValueError):
+                flute_octave(held, note, reads.replace(f"\t{target}\t", "\tmissing\t"))
+
+            # G3: identical cards except for one target width. The third
+            # track shares the two length ramps and never retimes the breath.
+            _, widths = flute_octave(held, note, reads, vary_width=True)
+            start, middle = (0.00589, 0.00440) if note == "G4" else (0.00421, 0.00505)
+            moving, fixed = (widths[k].splitlines() for k in ("moving", "fixed"))
+            self.assertEqual(moving[:-2], fixed[:-2])
+            self.assertEqual(moving[-1], fixed[-1])
+            self.assertEqual(moving[-2].split()[:-1], fixed[-2].split()[:-1])
+            self.assertEqual([float(line.split()[-1]) for line in (moving[-4], moving[-2], fixed[-2], moving[-1])],
+                             [start, middle, start, start])
+            self.assertIn(domain, moving)
+            self.assertIn("control_rate_hz\t24000", moving)
+            self.assertIn("tracks\t3", moving)
+            self.assertIn(f"controls 180000 {1920000 if note == 'G4' else 1200000}", moving)
+            self.assertEqual([r for r in takes["together"].splitlines() if r.startswith("event\t")],
+                             [r for r in moving[:-5] if r.startswith("event\t")])
+
     def test_g3_flute_offset_moves_the_jet_only_during_the_hold(self):
         from flue_instrument_description import FlueInstrumentDescription
         from wind_phrase import flute_audio_controls, flute_offset_pair, flute_pressure_pair
