@@ -265,6 +265,24 @@ impl WeightedMass {
             .checked_plus(input_dims)
             .ok_or(WeightedError::DimensionOverflow)
     }
+
+    /// Primal straight orientation contract for the trial cochain on a
+    /// `domain_dim`-complex (`2` or `3`).
+    pub fn trial_orientation(
+        &self,
+        domain_dim: u8,
+    ) -> Result<crate::orientation::OrientationContract, WeightedError> {
+        crate::orientation::OrientationContract::primal_straight(domain_dim, self.degree)
+    }
+
+    /// Hodge-dual twisted orientation contract for the dual test functional
+    /// produced when this operator acts on a primal straight cochain.
+    pub fn dual_orientation(
+        &self,
+        domain_dim: u8,
+    ) -> Result<crate::orientation::OrientationContract, WeightedError> {
+        Ok(self.trial_orientation(domain_dim)?.hodge_dual())
+    }
 }
 
 pub(crate) fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), WeightedError> {

@@ -1,0 +1,19 @@
+# vxth's release case contribution. The E0b phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e0b"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e0b.weighted_operators"
+version = 1
+purpose = "WeightedStar/WeightedMass operators preserve units, primal/dual/twisted orientation, symmetry or declared skew/nonsymmetry, 1e6 coefficient jumps, nonlinear nu(|B|^2) Newton consistency, coercivity, and independently checked G1 MMS orders."
+owning_bead = "frankensim-ext-feec-weighted-operators-vxth"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test --locked --release -j 2 -p fs-feec --test weighted_operators_e0b e0b_weighted_operators_end_to_end_gate -- --exact --nocapture | while IFS= read -r line; do case "$line" in E0B_WEIGHTED_OPERATORS_OK*) printf "%s\n" "$line";; *) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E0B_WEIGHTED_OPERATORS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Exact bitwise dd=0, 2-D current-flow & 3-D heat G1 MMS slopes within 0.2 of order 2.0, 1e6 jump wall error <1e-9, quadratic nonlinear A_z Newton convergence <1e-11, and bitwise deterministic replay."

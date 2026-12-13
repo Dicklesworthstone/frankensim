@@ -183,18 +183,45 @@ use exact quadratic-density moments and the logarithmic inverse-density energy.
 The declared quadrature order is a caller-controlled approximation for a general
 field; sampled positivity is not an unsampled material-domain certificate.
 
-This includes the constant/affine scalar bulk-operator slice of
-`frankensim-ext-feec-weighted-operators-vxth`. It does not close that bead's
-high-order, nonlinear/quadrature-point, constitutive-history, or full
-formulation proof lanes. Incidence is unchanged, so its exact algebraic
-sequence remains unchanged; no new claim about PDE stability, eigenmodes,
-boundary/gauge treatment, commuting projection bounds, or continuum error
-follows. No cylindrical connection terms or complete axisymmetric vector PDE
-are supplied. Geometry arrays on the legacy tetrahedral path remain
-caller-supplied and are checked for finite metrics/topology correspondence,
-not independently certified against an embedding. Isolated degrees of
-freedom can have zero rows; material positivity does not certify positive
-definiteness of an arbitrary global constrained/unconstrained problem.
+### Nonlinear Newton iterates, orientation/trace contracts, typed skew/block operators, and formulation proof lanes (`frankensim-ext-feec-weighted-operators-vxth`)
+
+- `orientation::{FormKind, FormOrientation, TraceConvention, OrientationContract, verify_stokes_trace_2d, verify_stokes_trace_3d}`
+  declares explicit primal/dual, straight (inner) vs. twisted (outer) parity,
+  improper-reflection sign (`+1` straight / `-1` twisted), strictly involutive
+  `hodge_dual` parity/degree flips, and executable discrete Stokes/divergence
+  boundary-trace verification on `TriComplex2` and geometrically oriented `TetComplex`.
+  `WeightedMass::{trial_orientation, dual_orientation}` expose the corresponding
+  primal/dual contracts without altering existing matrix layout.
+- `nonlinear::{NonlinearScalarEval, NonlinearMassAssembly, assemble_nonlinear_mass_2d_degree1, assemble_nonlinear_mass_3d}`
+  assembles state-dependent isotropic bulk laws `W(v) = w(|v|^2) I` per Newton
+  iterate on 2-D `TriComplex2` (planar/axisymmetric degree 1) and 3-D `TetComplex`
+  (degrees 1 and 2) using strictly positive degree-5 quadrature (7-point triangle
+  and order-3 Duffy tet). Returns both the secant matrix `M_sec(x)` / residual
+  `r(x) = M_sec(x) x` and the exact Fréchet tangent `J(x) = dr/dx` integrating
+  `W_tan(v) = w I + 2 w' (v ⊗ v)`. Refuses non-positive secant weights, violated
+  strong monotonicity (`w + 2 s w' <= 0`), and inconclusive interval-SPD tangents.
+  Interface laws and history-dependent internal variables stay outside bulk Hodge
+  operators (Doctrine Boundary D2).
+- `block::{OperatorSymmetry, CouplingParity, SkewWeight2, SkewWeight3, AnisoSkewWeight2, AnisoSkewWeight3, TypedOperatorBlock, BlockSpaceSpec, PlacedBlock, TypedBlockOperator, weighted_skew_matrix_2d, weighted_skew_matrix_3d, weighted_aniso_skew_matrix_2d, weighted_aniso_skew_matrix_3d}`
+  assembles bitwise skew-symmetric Hall/gyroscopic operators (`M = -M^T`, zero
+  diagonal, zero quadratic work), combined `SPD + Skew` nonsymmetric operators
+  explicitly tagged `GeneralNonsymmetric` (never `Spd`), and SI-dimensionally
+  balanced coupled multi-field block operators with adjoint-parity and skew-work audits.
+- `formulation::{ExactSequenceWitness, CommutingProjectionWitness, BoundaryGaugeWitness, StabilityWitness, CompactnessWitness, MaterialLawWitness, QuadratureWitness, QoiConvergenceWitness, FormulationProofLane, FormulationCertificate, estimate_spd_coercivity}`
+  provides executable 8-lane formulation proof certification refusing any missing,
+  unverified, singular, spurious-mode, non-monotone, under-integrated, or
+  out-of-order lane. Covered by `tests/weighted_operators_e0b.rs` and the E0b
+  contribution manifest `tests/e2e/new_domains/contributions/vxth/e0b.toml`
+  (`case_id = e0b.weighted_operators`).
+
+Incidence remains unchanged, so `d ∘ d = 0` stays exact bitwise across all weight
+classes; no claim about a PDE extends beyond the witnesses certified in its
+`FormulationCertificate`. No cylindrical connection terms or complete axisymmetric
+vector PDE are supplied. Geometry arrays on the legacy tetrahedral path remain
+caller-supplied and are checked for finite metrics/topology correspondence, not
+independently certified against an embedding. Isolated degrees of freedom can have
+zero rows; material positivity alone does not certify positive definiteness of an
+unconstrained problem.
 
 ## Additional public types and semantics
 

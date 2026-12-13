@@ -332,7 +332,11 @@ fn triangle_moment(indices: &[usize]) -> f64 {
 /// Integral of lambda_p lambda_q against the declared physical measure.
 /// For a triangle, integral(prod lambda_i^a_i) = 2 A prod(a_i!)/(2+sum a_i)!.
 /// A linear radial factor requires cubic moments, not centroid quadrature.
-fn barycentric_moments(metric: Metric2, points: [[f64; 2]; 3], area: f64) -> [[f64; 3]; 3] {
+pub(crate) fn barycentric_moments(
+    metric: Metric2,
+    points: [[f64; 2]; 3],
+    area: f64,
+) -> [[f64; 3]; 3] {
     let mut moments = [[0.0; 3]; 3];
     for p in 0..3 {
         for q in p..3 {
