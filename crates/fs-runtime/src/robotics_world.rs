@@ -78,9 +78,11 @@ use fs_contact::speculative::{
 };
 pub use fs_control::ControlError;
 pub use fs_control::drivetrain::{
-    CoggingHarmonic, ComplianceLaw, DrivetrainCommand, DrivetrainOutputEval, DrivetrainSpec,
-    DrivetrainState, DrivetrainStepReceipt, KteHarmonic, LinkageKinematics, MotorFrictionParams,
-    PmsmMotorParams, SharedDcBusReceipt, SharedDcBusSpec, SharedDcBusState, TransmissionKind,
+    CoggingHarmonic, ComplianceLaw, DifferentialDrivetrainCommand, DifferentialDrivetrainPair,
+    DifferentialDrivetrainReceipt, DifferentialDrivetrainState, DifferentialKinematics,
+    DrivetrainCommand, DrivetrainOutputEval, DrivetrainSpec, DrivetrainState,
+    DrivetrainStepReceipt, KteHarmonic, LinkageKinematics, MotorFrictionParams, PmsmMotorParams,
+    SharedDcBusReceipt, SharedDcBusSpec, SharedDcBusState, TransmissionKind,
     screw_thread_efficiencies,
 };
 pub use fs_control::perturb::{PerturbConfig, PerturbMode, PerturbState, PerturbWrench, RigidPose};
@@ -1810,6 +1812,9 @@ pub struct RoboticsWorldCheckpoint {
     drivetrain_states: Vec<DrivetrainState>,
     drivetrain_commands: Vec<DrivetrainCommand>,
     last_drivetrain_receipts: Vec<Option<DrivetrainStepReceipt>>,
+    differential_drivetrain_states: Vec<DifferentialDrivetrainState>,
+    differential_drivetrain_commands: Vec<DifferentialDrivetrainCommand>,
+    last_differential_drivetrain_receipts: Vec<Option<DifferentialDrivetrainReceipt>>,
     shared_dc_bus_state: Option<SharedDcBusState>,
     last_shared_dc_bus_receipt: Option<SharedDcBusReceipt>,
 }
@@ -1949,6 +1954,19 @@ struct AttachedJointDrivetrain {
     qpos_index: usize,
     dof_index: usize,
     spec: DrivetrainSpec,
+}
+
+/// Internal binding attaching a coupled 2-DoF [`DifferentialDrivetrainPair`] onto two
+/// distinct revolute joints `(link_a, link_b)`.
+#[derive(Clone, Copy, Debug)]
+struct AttachedDifferentialDrivetrain {
+    link_a: usize,
+    qpos_a: usize,
+    dof_a: usize,
+    link_b: usize,
+    qpos_b: usize,
+    dof_b: usize,
+    pair: DifferentialDrivetrainPair,
 }
 
 /// Optional shared battery pack / regenerative DC bus supplying all attached drivetrains.
@@ -2157,6 +2175,10 @@ pub struct RoboticsWorld {
     drivetrain_states: Vec<DrivetrainState>,
     drivetrain_commands: Vec<DrivetrainCommand>,
     last_drivetrain_receipts: Vec<Option<DrivetrainStepReceipt>>,
+    differential_drivetrains: Vec<AttachedDifferentialDrivetrain>,
+    differential_drivetrain_states: Vec<DifferentialDrivetrainState>,
+    differential_drivetrain_commands: Vec<DifferentialDrivetrainCommand>,
+    last_differential_drivetrain_receipts: Vec<Option<DifferentialDrivetrainReceipt>>,
     shared_dc_bus: Option<AttachedSharedDcBus>,
     prepared: Option<PreparedSubstep>,
     prepared_contacts_stale: bool,
@@ -2443,6 +2465,10 @@ impl RoboticsWorld {
             drivetrain_states: Vec::new(),
             drivetrain_commands: Vec::new(),
             last_drivetrain_receipts: Vec::new(),
+            differential_drivetrains: Vec::new(),
+            differential_drivetrain_states: Vec::new(),
+            differential_drivetrain_commands: Vec::new(),
+            last_differential_drivetrain_receipts: Vec::new(),
             shared_dc_bus: None,
             prepared: None,
             prepared_contacts_stale: false,
@@ -3517,6 +3543,17 @@ impl RoboticsWorld {
                 .map_err(RoboticsWorldError::Drivetrain)?;
             next_drivetrain_states.push(st);
         }
+        let mut next_diff_states = Vec::with_capacity(self.differential_drivetrains.len());
+        for d in &self.differential_drivetrains {
+            let st = d
+                .pair
+                .initial_state(
+                    [q_norm[d.qpos_a], q_norm[d.qpos_b]],
+                    [qvel[d.dof_a], qvel[d.dof_b]],
+                )
+                .map_err(RoboticsWorldError::Drivetrain)?;
+            next_diff_states.push(st);
+        }
         let next_shared_dc_bus_state = if let Some(bus) = self.shared_dc_bus {
             Some(
                 bus.spec
@@ -3576,6 +3613,8 @@ impl RoboticsWorld {
         self.last_mocap_twists.fill(([0.0; 3], [0.0; 3]));
         self.drivetrain_states = next_drivetrain_states;
         self.last_drivetrain_receipts.fill(None);
+        self.differential_drivetrain_states = next_diff_states;
+        self.last_differential_drivetrain_receipts.fill(None);
         if let (Some(bus), Some(st0)) = (&mut self.shared_dc_bus, next_shared_dc_bus_state) {
             bus.state = st0;
             bus.last_receipt = None;
@@ -3647,6 +3686,11 @@ impl RoboticsWorld {
         mix(&mut h, self.joint_drivetrains.len() as u64);
         for dt in &self.joint_drivetrains {
             mix(&mut h, dt.link_index as u64);
+        }
+        mix(&mut h, self.differential_drivetrains.len() as u64);
+        for d in &self.differential_drivetrains {
+            mix(&mut h, d.link_a as u64);
+            mix(&mut h, d.link_b as u64);
         }
         if self.shared_dc_bus.is_some() {
             mix(&mut h, 0x5348_4442_5553_0001);
@@ -3732,6 +3776,11 @@ impl RoboticsWorld {
             drivetrain_states: self.drivetrain_states.clone(),
             drivetrain_commands: self.drivetrain_commands.clone(),
             last_drivetrain_receipts: self.last_drivetrain_receipts.clone(),
+            differential_drivetrain_states: self.differential_drivetrain_states.clone(),
+            differential_drivetrain_commands: self.differential_drivetrain_commands.clone(),
+            last_differential_drivetrain_receipts: self
+                .last_differential_drivetrain_receipts
+                .clone(),
             shared_dc_bus_state: self.shared_dc_bus.map(|b| b.state),
             last_shared_dc_bus_receipt: self.shared_dc_bus.and_then(|b| b.last_receipt),
         }
@@ -3784,6 +3833,11 @@ impl RoboticsWorld {
             || cp.drivetrain_states.len() != self.drivetrain_states.len()
             || cp.drivetrain_commands.len() != self.drivetrain_commands.len()
             || cp.last_drivetrain_receipts.len() != self.last_drivetrain_receipts.len()
+            || cp.differential_drivetrain_states.len() != self.differential_drivetrain_states.len()
+            || cp.differential_drivetrain_commands.len()
+                != self.differential_drivetrain_commands.len()
+            || cp.last_differential_drivetrain_receipts.len()
+                != self.last_differential_drivetrain_receipts.len()
             || cp.shared_dc_bus_state.is_some() != self.shared_dc_bus.is_some()
         {
             return Err(RoboticsWorldError::Invalid(
@@ -3889,6 +3943,12 @@ impl RoboticsWorld {
         self.drivetrain_commands.clone_from(&cp.drivetrain_commands);
         self.last_drivetrain_receipts
             .clone_from(&cp.last_drivetrain_receipts);
+        self.differential_drivetrain_states
+            .clone_from(&cp.differential_drivetrain_states);
+        self.differential_drivetrain_commands
+            .clone_from(&cp.differential_drivetrain_commands);
+        self.last_differential_drivetrain_receipts
+            .clone_from(&cp.last_differential_drivetrain_receipts);
         if let (Some(bus), Some(bus_st)) = (&mut self.shared_dc_bus, cp.shared_dc_bus_state) {
             bus.state = bus_st;
             bus.last_receipt = cp.last_shared_dc_bus_receipt;
@@ -7075,6 +7135,10 @@ impl RoboticsWorld {
         spec.validate().map_err(RoboticsWorldError::Drivetrain)?;
         spec.validate_state(&self.drivetrain_states[idx])
             .map_err(RoboticsWorldError::Drivetrain)?;
+        spec.transmission
+            .linkage()
+            .eval(self.qpos[attached.qpos_index])
+            .map_err(RoboticsWorldError::Drivetrain)?;
         let link_index = attached.link_index;
         self.joint_drivetrains[idx].spec = spec;
         if let Some(tid) = self.model.tree_id(link_index) {
@@ -7114,6 +7178,161 @@ impl RoboticsWorld {
         self.last_drivetrain_receipts.get(idx).copied().flatten()
     }
 
+    /// Attach a coupled 2-DoF parallel/differential [`DifferentialDrivetrainPair`] (e.g.
+    /// Tesla Optimus dual roller-screw ankle/wrist or Unitree G1 twin-5020 parallel ankle/waist)
+    /// onto two distinct revolute joints `(link_a, link_b)`.
+    ///
+    /// Initializes both rotors with zero initial deflection matched to current joint positions
+    /// and velocities, and returns the stable pair index (`0..differential_drivetrain_count()`).
+    pub fn add_differential_drivetrain_pair(
+        &mut self,
+        link_a: usize,
+        link_b: usize,
+        pair: DifferentialDrivetrainPair,
+    ) -> Result<usize, RoboticsWorldError> {
+        if link_a == link_b {
+            return Err(RoboticsWorldError::Invalid(
+                "add_differential_drivetrain_pair requires two distinct links",
+            ));
+        }
+        if link_a >= self.model.link_count() || link_b >= self.model.link_count() {
+            return Err(RoboticsWorldError::Invalid(
+                "add_differential_drivetrain_pair link index out of range",
+            ));
+        }
+        if self.model.links()[link_a].joint().kind() != JointKind::Revolute
+            || self.model.links()[link_b].joint().kind() != JointKind::Revolute
+        {
+            return Err(RoboticsWorldError::Invalid(
+                "add_differential_drivetrain_pair requires two Revolute joints",
+            ));
+        }
+        let qpos_a = self.model.qpos_adr(link_a).ok_or(RoboticsWorldError::Invalid(
+            "differential link_a missing qpos index",
+        ))?;
+        let dof_a = self.model.dof_index(link_a).ok_or(RoboticsWorldError::Invalid(
+            "differential link_a missing dof index",
+        ))?;
+        let qpos_b = self.model.qpos_adr(link_b).ok_or(RoboticsWorldError::Invalid(
+            "differential link_b missing qpos index",
+        ))?;
+        let dof_b = self.model.dof_index(link_b).ok_or(RoboticsWorldError::Invalid(
+            "differential link_b missing dof index",
+        ))?;
+        pair.validate().map_err(RoboticsWorldError::Drivetrain)?;
+        let init_state = pair
+            .initial_state(
+                [self.qpos[qpos_a], self.qpos[qpos_b]],
+                [self.qvel[dof_a], self.qvel[dof_b]],
+            )
+            .map_err(RoboticsWorldError::Drivetrain)?;
+        let id = self.differential_drivetrains.len();
+        self.differential_drivetrains
+            .push(AttachedDifferentialDrivetrain {
+                link_a,
+                qpos_a,
+                dof_a,
+                link_b,
+                qpos_b,
+                dof_b,
+                pair,
+            });
+        self.differential_drivetrain_states.push(init_state);
+        self.differential_drivetrain_commands
+            .push(DifferentialDrivetrainCommand::JointTorques([0.0, 0.0]));
+        self.last_differential_drivetrain_receipts.push(None);
+        for li in [link_a, link_b] {
+            if let Some(tid) = self.model.tree_id(li) {
+                self.tree_awake[tid] = true;
+                self.tree_dormant_steps[tid] = 0;
+            }
+        }
+        Ok(id)
+    }
+
+    /// Number of attached coupled 2-DoF differential drivetrain pairs.
+    #[must_use]
+    pub fn differential_drivetrain_count(&self) -> usize {
+        self.differential_drivetrains.len()
+    }
+
+    /// Inspect an attached [`DifferentialDrivetrainPair`] by pair index.
+    #[must_use]
+    pub fn differential_drivetrain_pair(&self, idx: usize) -> Option<&DifferentialDrivetrainPair> {
+        self.differential_drivetrains.get(idx).map(|d| &d.pair)
+    }
+
+    /// Inspect the live [`DifferentialDrivetrainState`] for pair `idx`.
+    #[must_use]
+    pub fn differential_drivetrain_state(&self, idx: usize) -> Option<DifferentialDrivetrainState> {
+        self.differential_drivetrain_states.get(idx).copied()
+    }
+
+    /// Joint link indices `(link_a, link_b)` driven by differential pair `idx`.
+    #[must_use]
+    pub fn differential_drivetrain_links(&self, idx: usize) -> Option<(usize, usize)> {
+        self.differential_drivetrains
+            .get(idx)
+            .map(|d| (d.link_a, d.link_b))
+    }
+
+    /// Store a persistent [`DifferentialDrivetrainCommand`] for pair `idx`.
+    pub fn set_differential_drivetrain_command(
+        &mut self,
+        idx: usize,
+        command: DifferentialDrivetrainCommand,
+    ) -> Result<(), RoboticsWorldError> {
+        let Some(attached) = self.differential_drivetrains.get(idx) else {
+            return Err(RoboticsWorldError::Invalid(
+                "differential drivetrain index out of range",
+            ));
+        };
+        command.validate().map_err(RoboticsWorldError::Drivetrain)?;
+        self.differential_drivetrain_commands[idx] = command;
+        for li in [attached.link_a, attached.link_b] {
+            if let Some(tid) = self.model.tree_id(li) {
+                self.tree_awake[tid] = true;
+                self.tree_dormant_steps[tid] = 0;
+            }
+        }
+        Ok(())
+    }
+
+    /// Last committed [`DifferentialDrivetrainReceipt`] for pair `idx`.
+    #[must_use]
+    pub fn last_differential_drivetrain_receipt(
+        &self,
+        idx: usize,
+    ) -> Option<DifferentialDrivetrainReceipt> {
+        self.last_differential_drivetrain_receipts
+            .get(idx)
+            .copied()
+            .flatten()
+    }
+
+    #[inline]
+    fn has_active_drivetrains(&self) -> bool {
+        (!self.joint_drivetrains.is_empty() || !self.differential_drivetrains.is_empty())
+            && self.config.enable_actuation
+    }
+
+    fn wake_drivetrain_trees(&mut self) {
+        for attached in &self.joint_drivetrains {
+            if let Some(tid) = self.model.tree_id(attached.link_index) {
+                self.tree_awake[tid] = true;
+                self.tree_dormant_steps[tid] = 0;
+            }
+        }
+        for attached in &self.differential_drivetrains {
+            for li in [attached.link_a, attached.link_b] {
+                if let Some(tid) = self.model.tree_id(li) {
+                    self.tree_awake[tid] = true;
+                    self.tree_dormant_steps[tid] = 0;
+                }
+            }
+        }
+    }
+
     /// Attach or replace a shared humanoid battery pack / regenerative DC bus
     /// ([`SharedDcBusSpec`]) initialized at `initial_soc_fraction` in `[0, 1]`.
     ///
@@ -7134,12 +7353,7 @@ impl RoboticsWorld {
             state,
             last_receipt: None,
         });
-        for attached in &self.joint_drivetrains {
-            if let Some(tid) = self.model.tree_id(attached.link_index) {
-                self.tree_awake[tid] = true;
-                self.tree_dormant_steps[tid] = 0;
-            }
-        }
+        self.wake_drivetrain_trees();
         Ok(())
     }
 
@@ -7158,18 +7372,15 @@ impl RoboticsWorld {
             .validate_state(&state)
             .map_err(RoboticsWorldError::Drivetrain)?;
         bus.state = state;
-        for attached in &self.joint_drivetrains {
-            if let Some(tid) = self.model.tree_id(attached.link_index) {
-                self.tree_awake[tid] = true;
-                self.tree_dormant_steps[tid] = 0;
-            }
-        }
+        self.wake_drivetrain_trees();
         Ok(())
     }
 
     /// Detach any shared DC battery bus (restoring independent per-motor `bus_voltage_v`).
     pub fn clear_shared_dc_bus(&mut self) {
-        self.shared_dc_bus = None;
+        if self.shared_dc_bus.take().is_some() {
+            self.wake_drivetrain_trees();
+        }
     }
 
     /// Inspect the attached [`SharedDcBusSpec`], if any.
@@ -7197,15 +7408,21 @@ impl RoboticsWorld {
         q_vals: &[f64],
         v_vals: &[f64],
         drivetrain_commands: &[DrivetrainCommand],
+        q_diff: &[[f64; 2]],
+        v_diff: &[[f64; 2]],
+        diff_commands: &[DifferentialDrivetrainCommand],
     ) -> Result<
         (
             Vec<DrivetrainState>,
             Vec<DrivetrainStepReceipt>,
+            Vec<DifferentialDrivetrainState>,
+            Vec<DifferentialDrivetrainReceipt>,
             Option<(SharedDcBusState, SharedDcBusReceipt)>,
         ),
         RoboticsWorldError,
     > {
         let n = self.joint_drivetrains.len();
+        let nd = self.differential_drivetrains.len();
         let Some(bus) = self.shared_dc_bus else {
             let mut states = Vec::with_capacity(n);
             let mut recs = Vec::with_capacity(n);
@@ -7223,7 +7440,23 @@ impl RoboticsWorld {
                 states.push(st);
                 recs.push(rec);
             }
-            return Ok((states, recs, None));
+            let mut diff_states = Vec::with_capacity(nd);
+            let mut diff_recs = Vec::with_capacity(nd);
+            for (idx, attached) in self.differential_drivetrains.iter().enumerate() {
+                let (st, rec) = attached
+                    .pair
+                    .step(
+                        &self.differential_drivetrain_states[idx],
+                        diff_commands[idx],
+                        q_diff[idx],
+                        v_diff[idx],
+                        dt_s,
+                    )
+                    .map_err(RoboticsWorldError::Drivetrain)?;
+                diff_states.push(st);
+                diff_recs.push(rec);
+            }
+            return Ok((states, recs, diff_states, diff_recs, None));
         };
 
         let eval_at_v_throttle = |v_bus: f64,
@@ -7232,6 +7465,8 @@ impl RoboticsWorld {
             (
                 Vec<DrivetrainState>,
                 Vec<DrivetrainStepReceipt>,
+                Vec<DifferentialDrivetrainState>,
+                Vec<DifferentialDrivetrainReceipt>,
                 SharedDcBusState,
                 SharedDcBusReceipt,
                 f64,
@@ -7259,11 +7494,39 @@ impl RoboticsWorld {
                 states.push(st);
                 recs.push(rec);
             }
+            let mut diff_states = Vec::with_capacity(nd);
+            let mut diff_recs = Vec::with_capacity(nd);
+            for (idx, attached) in self.differential_drivetrains.iter().enumerate() {
+                let (st, rec) = attached
+                    .pair
+                    .step_with_bus_sink_and_throttle(
+                        &self.differential_drivetrain_states[idx],
+                        diff_commands[idx],
+                        q_diff[idx],
+                        v_diff[idx],
+                        dt_s,
+                        Some(v_bus),
+                        None,
+                        throttle,
+                    )
+                    .map_err(RoboticsWorldError::Drivetrain)?;
+                total_e_elec += rec.total_electrical_input_j();
+                diff_states.push(st);
+                diff_recs.push(rec);
+            }
             let (bus_next, bus_rec) = bus
                 .spec
                 .step(&bus.state, total_e_elec, dt_s)
                 .map_err(RoboticsWorldError::Drivetrain)?;
-            Ok((states, recs, bus_next, bus_rec, total_e_elec))
+            Ok((
+                states,
+                recs,
+                diff_states,
+                diff_recs,
+                bus_next,
+                bus_rec,
+                total_e_elec,
+            ))
         };
         let eval_at_v = |v_bus: f64| eval_at_v_throttle(v_bus, 1.0);
 
@@ -7276,13 +7539,13 @@ impl RoboticsWorld {
             .bus_voltage_v
             .clamp(bus.spec.v_min_cutoff_v, bus.spec.v_regen_clamp_v);
         let r0 = eval_at_v(v0)?;
-        let v1 = r0.3.bus_voltage_v;
+        let v1 = r0.5.bus_voltage_v;
         let f0 = v1 - v0;
         let mut best = if f0.abs() <= 1.0e-6 {
             r0
         } else {
             let r1 = eval_at_v(v1)?;
-            let v2 = r1.3.bus_voltage_v;
+            let v2 = r1.5.bus_voltage_v;
             let f1 = v2 - v1;
             if f1.abs() <= 1.0e-6 {
                 r1
@@ -7301,7 +7564,7 @@ impl RoboticsWorld {
                 } else if f1 > 0.0 {
                     let vh = bus.spec.v_regen_clamp_v;
                     let rh = eval_at_v(vh)?;
-                    let fh = rh.3.bus_voltage_v - vh;
+                    let fh = rh.5.bus_voltage_v - vh;
                     if fh.abs() < best_err {
                         best_err = fh.abs();
                         cand = rh;
@@ -7314,7 +7577,7 @@ impl RoboticsWorld {
                 } else {
                     let vl = bus.spec.v_min_cutoff_v;
                     let rl = eval_at_v(vl)?;
-                    let fl = rl.3.bus_voltage_v - vl;
+                    let fl = rl.5.bus_voltage_v - vl;
                     if fl.abs() < best_err {
                         best_err = fl.abs();
                         cand = rl;
@@ -7331,14 +7594,14 @@ impl RoboticsWorld {
                         if span <= 1.0e-5 {
                             break;
                         }
-                        let v_mid = if iter % 2 == 0 && (f_lo - f_hi) > 1.0e-12 {
+                        let v_mid = if iter % 2 == 0 && (f_lo - f_hi).abs() > 1.0e-12 {
                             let frac = (f_lo / (f_lo - f_hi)).clamp(0.15, 0.85);
                             v_lo + span * frac
                         } else {
                             0.5 * (v_lo + v_hi)
                         };
                         let rm = eval_at_v(v_mid)?;
-                        let fm = rm.3.bus_voltage_v - v_mid;
+                        let fm = rm.5.bus_voltage_v - v_mid;
                         if fm.abs() < best_err {
                             best_err = fm.abs();
                             cand = rm;
@@ -7346,7 +7609,7 @@ impl RoboticsWorld {
                         if best_err <= 1.0e-5 {
                             break;
                         }
-                        if fm > 0.0 {
+                        if (fm > 0.0) == (f_lo > 0.0) {
                             v_lo = v_mid;
                             f_lo = fm;
                         } else {
@@ -7364,7 +7627,9 @@ impl RoboticsWorld {
         // over `dt_s`, solve for the exact BMS motoring throttle in `[0, 1]` at the pack's
         // deliverable bus voltage so `sum(drivetrain.electrical_input_j) <= bus_rec.load_energy_j`
         // (zero free energy from a dead or current-capped pack, while leaving passive regen intact).
-        if best.3.brownout_limited && best.4 > best.3.load_energy_j + 1.0e-9 * (1.0 + best.3.load_energy_j.abs()) {
+        if best.5.brownout_limited
+            && best.6 > best.5.load_energy_j + 1.0e-9 * (1.0 + best.5.load_energy_j.abs())
+        {
             let e_max = bus.spec.max_deliverable_power_w(bus.state.soc_fraction, dt_s) * dt_s;
             let v_cap = bus
                 .spec
@@ -7373,9 +7638,9 @@ impl RoboticsWorld {
                 .1
                 .bus_voltage_v;
             let mut r_lo = eval_at_v_throttle(v_cap, 0.0)?;
-            if r_lo.4 >= e_max - 1.0e-12 {
-                r_lo.3.brownout_limited = true;
-                return Ok((r_lo.0, r_lo.1, Some((r_lo.2, r_lo.3))));
+            if r_lo.6 >= e_max - 1.0e-12 {
+                r_lo.5.brownout_limited = true;
+                return Ok((r_lo.0, r_lo.1, r_lo.2, r_lo.3, Some((r_lo.4, r_lo.5))));
             }
             let mut t_lo = 0.0_f64;
             let mut t_hi = 1.0_f64;
@@ -7383,21 +7648,21 @@ impl RoboticsWorld {
             for _ in 0..16 {
                 let t_mid = 0.5 * (t_lo + t_hi);
                 let rm = eval_at_v_throttle(v_cap, t_mid)?;
-                if rm.4 <= e_max {
+                if rm.6 <= e_max {
                     t_lo = t_mid;
                     chosen = rm;
                 } else {
                     t_hi = t_mid;
                 }
-                if (e_max - chosen.4).abs() <= 1.0e-9 * (1.0 + e_max.abs()) {
+                if (e_max - chosen.6).abs() <= 1.0e-9 * (1.0 + e_max.abs()) {
                     break;
                 }
             }
-            chosen.3.brownout_limited = true;
+            chosen.5.brownout_limited = true;
             best = chosen;
         }
 
-        Ok((best.0, best.1, Some((best.2, best.3))))
+        Ok((best.0, best.1, best.2, best.3, Some((best.4, best.5))))
     }
 
     /// Non-mutatingly fold all attached joint drivetrains (and optional shared DC bus)
@@ -7420,32 +7685,48 @@ impl RoboticsWorld {
         {
             return Err(RoboticsWorldError::Invalid("WorldCommand length mismatch"));
         }
-        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+        if !self.has_active_drivetrains() {
             return Ok(base_command.clone());
         }
-        let (cmd, _) =
-            self.fold_drivetrains_into_command(dt_s, base_command, &self.drivetrain_commands)?;
+        let (cmd, _, _) = self.fold_drivetrains_into_command(
+            dt_s,
+            base_command,
+            &self.drivetrain_commands,
+            &self.differential_drivetrain_commands,
+        )?;
         Ok(cmd)
     }
 
+    #[allow(clippy::type_complexity)]
     fn fold_drivetrains_into_command(
         &self,
         dt_s: f64,
         base_command: &WorldCommand,
         drivetrain_commands: &[DrivetrainCommand],
-    ) -> Result<(WorldCommand, Vec<f64>), RoboticsWorldError> {
+        diff_commands: &[DifferentialDrivetrainCommand],
+    ) -> Result<(WorldCommand, Vec<f64>, Vec<[f64; 2]>), RoboticsWorldError> {
         let mut q_before = Vec::with_capacity(self.joint_drivetrains.len());
         let mut v_before = Vec::with_capacity(self.joint_drivetrains.len());
         for attached in &self.joint_drivetrains {
             q_before.push(self.qpos[attached.qpos_index]);
             v_before.push(self.qvel[attached.dof_index]);
         }
-        let (_states, recs, _bus) = self.evaluate_drivetrains_with_optional_bus(
-            dt_s,
-            &q_before,
-            &v_before,
-            drivetrain_commands,
-        )?;
+        let mut q_diff_before = Vec::with_capacity(self.differential_drivetrains.len());
+        let mut v_diff_before = Vec::with_capacity(self.differential_drivetrains.len());
+        for attached in &self.differential_drivetrains {
+            q_diff_before.push([self.qpos[attached.qpos_a], self.qpos[attached.qpos_b]]);
+            v_diff_before.push([self.qvel[attached.dof_a], self.qvel[attached.dof_b]]);
+        }
+        let (_states, recs, _diff_states, diff_recs, _bus) = self
+            .evaluate_drivetrains_with_optional_bus(
+                dt_s,
+                &q_before,
+                &v_before,
+                drivetrain_commands,
+                &q_diff_before,
+                &v_diff_before,
+                diff_commands,
+            )?;
         let mut cmd = base_command.clone();
         for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
             let q = q_before[idx];
@@ -7474,7 +7755,39 @@ impl RoboticsWorld {
             cmd.qfrc_act_other[d] += rec.output_torque_nm + d_fold * qd;
             cmd.act_damping[d] += d_fold;
         }
-        Ok((cmd, q_before))
+        for (idx, attached) in self.differential_drivetrains.iter().enumerate() {
+            let v_pair = v_diff_before[idx];
+            let rec = diff_recs[idx];
+            let jac = rec.jacobian;
+            let act_recs = [rec.actuator_a, rec.actuator_b];
+            let act_specs = [&attached.pair.actuator_a, &attached.pair.actuator_b];
+            let mut d_fold_act = [0.0_f64; 2];
+            for i in 0..2 {
+                let k_i = act_recs[i].output_tangent_stiffness;
+                let d_i = act_recs[i].output_tangent_damping;
+                let j_ref_i = act_specs[i].reflected_inertia_at(0.0).unwrap_or(0.0);
+                let s_step = dt_s * d_i + dt_s * dt_s * k_i;
+                let alpha = if act_recs[i].is_sticking || j_ref_i <= 0.0 || s_step <= 0.0 {
+                    1.0
+                } else {
+                    j_ref_i / (j_ref_i + s_step)
+                };
+                d_fold_act[i] = alpha * (d_i + dt_s * k_i);
+            }
+            // Project each decoupled actuator's exact Schur complement through
+            // `J^T diag(d_fold_a, d_fold_b) J` onto the coupled joint DoF diagonals so
+            // single-motor sticking and asymmetric pushrod lever arms stay exact without
+            // phantom viscous drag at `v_next == v_pair`.
+            let dofs = [attached.dof_a, attached.dof_b];
+            for axis in 0..2 {
+                let d = dofs[axis];
+                let d_fold = jac[0][axis] * jac[0][axis] * d_fold_act[0]
+                    + jac[1][axis] * jac[1][axis] * d_fold_act[1];
+                cmd.qfrc_act_other[d] += rec.output_torques_nm[axis] + d_fold * v_pair[axis];
+                cmd.act_damping[d] += d_fold;
+            }
+        }
+        Ok((cmd, q_before, q_diff_before))
     }
 
     fn reconcile_drivetrains_after_step(
@@ -7482,23 +7795,41 @@ impl RoboticsWorld {
         dt_s: f64,
         q_before: &[f64],
         drivetrain_commands: &[DrivetrainCommand],
+        q_diff_before: &[[f64; 2]],
+        diff_commands: &[DifferentialDrivetrainCommand],
     ) -> Result<(), RoboticsWorldError> {
-        // Symplectic post-step reconciliation: re-integrate every rotor (and optional shared DC
-        // battery bus) from pre-step state along the ACTUAL realized joint displacement
-        // `(q_before -> q_after)` over `dt_s`, eliminating 1-step operator-splitting phase-lag.
+        // Symplectic post-step reconciliation: re-integrate every rotor (single and coupled
+        // 2-DoF differential pairs, plus optional shared DC battery bus) from pre-step state
+        // along the ACTUAL realized joint displacement `(q_before -> q_after)` over `dt_s`,
+        // eliminating 1-step operator-splitting phase-lag.
         let mut v_actual = Vec::with_capacity(self.joint_drivetrains.len());
         for (idx, attached) in self.joint_drivetrains.iter().enumerate() {
             v_actual.push((self.qpos[attached.qpos_index] - q_before[idx]) / dt_s);
         }
-        let (next_states, recs, next_bus) = self.evaluate_drivetrains_with_optional_bus(
-            dt_s,
-            q_before,
-            &v_actual,
-            drivetrain_commands,
-        )?;
+        let mut v_diff_actual = Vec::with_capacity(self.differential_drivetrains.len());
+        for (idx, attached) in self.differential_drivetrains.iter().enumerate() {
+            v_diff_actual.push([
+                (self.qpos[attached.qpos_a] - q_diff_before[idx][0]) / dt_s,
+                (self.qpos[attached.qpos_b] - q_diff_before[idx][1]) / dt_s,
+            ]);
+        }
+        let (next_states, recs, next_diff_states, diff_recs, next_bus) = self
+            .evaluate_drivetrains_with_optional_bus(
+                dt_s,
+                q_before,
+                &v_actual,
+                drivetrain_commands,
+                q_diff_before,
+                &v_diff_actual,
+                diff_commands,
+            )?;
         self.drivetrain_states = next_states;
         self.drivetrain_commands.copy_from_slice(drivetrain_commands);
         self.last_drivetrain_receipts = recs.into_iter().map(Some).collect();
+        self.differential_drivetrain_states = next_diff_states;
+        self.differential_drivetrain_commands
+            .copy_from_slice(diff_commands);
+        self.last_differential_drivetrain_receipts = diff_recs.into_iter().map(Some).collect();
         if let (Some(bus), Some((bus_next, bus_rec))) = (&mut self.shared_dc_bus, next_bus) {
             bus.state = bus_next;
             bus.last_receipt = Some(bus_rec);
@@ -7506,8 +7837,8 @@ impl RoboticsWorld {
         Ok(())
     }
 
-    /// Step the articulated world coupled with all attached joint drivetrains using the
-    /// stored per-drivetrain commands set via [`Self::set_drivetrain_command`].
+    /// Step the articulated world coupled with all attached joint drivetrains and coupled
+    /// 2-DoF differential actuator pairs using stored commands.
     pub fn step_drivetrains(
         &mut self,
         dt_s: f64,
@@ -7518,10 +7849,11 @@ impl RoboticsWorld {
     }
 
     /// Atomically step all attached joint drivetrains (`drivetrain_commands.len() ==
-    /// self.drivetrain_count()`), fold their output torques and output-side tangent
-    /// stiffness/damping (`k_out`, `d_out`) implicitly into `DiscreteMetric` (`M + h D + h² K`
-    /// with zero crosstalk against `base_command`), advance full multibody contact dynamics,
-    /// and commit drivetrain states only after the physics step succeeds.
+    /// self.drivetrain_count()`) and any attached 2-DoF differential actuator pairs, fold
+    /// their output torques and output-side tangent stiffness/damping (`k_out`, `d_out`)
+    /// implicitly into `DiscreteMetric` (`M + h D + h² K` with zero crosstalk against
+    /// `base_command`), advance full multibody contact dynamics, and commit drivetrain states
+    /// only after the physics step succeeds.
     pub fn step_with_drivetrains(
         &mut self,
         dt_s: f64,
@@ -7545,19 +7877,48 @@ impl RoboticsWorld {
                 "drivetrain_commands length mismatch with attached drivetrains",
             ));
         }
-        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+        if !self.has_active_drivetrains() {
             return self.step(dt_s, base_command);
         }
 
-        let (cmd, q_before) =
-            self.fold_drivetrains_into_command(dt_s, base_command, drivetrain_commands)?;
+        let diff_cmds = self.differential_drivetrain_commands.clone();
+        let (cmd, q_before, q_diff_before) = self.fold_drivetrains_into_command(
+            dt_s,
+            base_command,
+            drivetrain_commands,
+            &diff_cmds,
+        )?;
+        let needs_rollback = self.shared_dc_bus.is_some()
+            || !self.differential_drivetrains.is_empty()
+            || self.joint_drivetrains.iter().any(|d| {
+                matches!(
+                    d.spec.transmission.linkage(),
+                    fs_control::drivetrain::LinkageKinematics::TriangleCrank { .. }
+                )
+            });
+        let rollback_cp = if needs_rollback {
+            Some(self.checkpoint())
+        } else {
+            None
+        };
         let report = self.step(dt_s, &cmd)?;
-        self.reconcile_drivetrains_after_step(dt_s, &q_before, drivetrain_commands)?;
+        if let Err(err) = self.reconcile_drivetrains_after_step(
+            dt_s,
+            &q_before,
+            drivetrain_commands,
+            &q_diff_before,
+            &diff_cmds,
+        ) {
+            if let Some(cp) = rollback_cp {
+                let _ = self.restore(&cp);
+            }
+            return Err(err);
+        }
         Ok(report)
     }
 
-    /// Split-step Phase 2 (`mj_step2`) coupled with all attached joint drivetrains using the
-    /// stored per-drivetrain commands set via [`Self::set_drivetrain_command`].
+    /// Split-step Phase 2 (`mj_step2`) coupled with all attached joint drivetrains and
+    /// differential actuator pairs using stored commands.
     pub fn step2_drivetrains(
         &mut self,
         base_command: &WorldCommand,
@@ -7567,9 +7928,10 @@ impl RoboticsWorld {
         self.step2_with_drivetrains(base_command, extra_contacts, &cmds)
     }
 
-    /// Split-step Phase 2 (`mj_step2`) coupled with explicit `drivetrain_commands`, sharing the
-    /// exact Schur-complement implicit folding and symplectic post-step rotor reconciliation of
-    /// [`Self::step_with_drivetrains`]. Atomic on error.
+    /// Split-step Phase 2 (`mj_step2`) coupled with explicit `drivetrain_commands` (and any
+    /// stored differential pair commands), sharing the exact Schur-complement implicit folding
+    /// and symplectic post-step rotor reconciliation of [`Self::step_with_drivetrains`].
+    /// Atomic on error (preserving both live world state and the active `step1` snapshot).
     pub fn step2_with_drivetrains(
         &mut self,
         base_command: &WorldCommand,
@@ -7595,14 +7957,49 @@ impl RoboticsWorld {
             .as_ref()
             .ok_or(RoboticsWorldError::NoPreparedSubstep)?
             .dt_s;
-        if self.joint_drivetrains.is_empty() || !self.config.enable_actuation {
+        if !self.has_active_drivetrains() {
             return self.step2(base_command, extra_contacts);
         }
 
-        let (cmd, q_before) =
-            self.fold_drivetrains_into_command(dt_s, base_command, drivetrain_commands)?;
+        let diff_cmds = self.differential_drivetrain_commands.clone();
+        let (cmd, q_before, q_diff_before) = self.fold_drivetrains_into_command(
+            dt_s,
+            base_command,
+            drivetrain_commands,
+            &diff_cmds,
+        )?;
+        let needs_rollback = self.shared_dc_bus.is_some()
+            || !self.differential_drivetrains.is_empty()
+            || self.joint_drivetrains.iter().any(|d| {
+                matches!(
+                    d.spec.transmission.linkage(),
+                    fs_control::drivetrain::LinkageKinematics::TriangleCrank { .. }
+                )
+            });
+        let rollback_bundle = if needs_rollback {
+            Some((
+                self.checkpoint(),
+                self.prepared.clone(),
+                self.prepared_contacts_stale,
+            ))
+        } else {
+            None
+        };
         let report = self.step2(&cmd, extra_contacts)?;
-        self.reconcile_drivetrains_after_step(dt_s, &q_before, drivetrain_commands)?;
+        if let Err(err) = self.reconcile_drivetrains_after_step(
+            dt_s,
+            &q_before,
+            drivetrain_commands,
+            &q_diff_before,
+            &diff_cmds,
+        ) {
+            if let Some((cp, saved_prepared, saved_stale)) = rollback_bundle {
+                let _ = self.restore(&cp);
+                self.prepared = saved_prepared;
+                self.prepared_contacts_stale = saved_stale;
+            }
+            return Err(err);
+        }
         Ok(report)
     }
 
@@ -7722,7 +8119,7 @@ impl RoboticsWorld {
         for d in 0..nv {
             cmd.qfrc_applied[d] += extra_qfrc[d];
         }
-        let step_res = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+        let step_res = if self.has_active_drivetrains() {
             self.step2_drivetrains(&cmd, &extra_contacts)
         } else {
             self.step2(&cmd, &extra_contacts)
@@ -7802,6 +8199,7 @@ impl RoboticsWorld {
             + self.joint_plastic.as_slice().len()
             + self.tendon_plastic.len()
             + self.drivetrain_states.len() * 5
+            + self.differential_drivetrain_states.len() * 10
             + if self.shared_dc_bus.is_some() { 2 } else { 0 }
     }
 
@@ -7835,6 +8233,16 @@ impl RoboticsWorld {
             out[off + 3] = st.hysteresis_z;
             out[off + 4] = st.winding_temp_k;
             off += 5;
+        }
+        for st in &self.differential_drivetrain_states {
+            for s in [st.actuator_a, st.actuator_b] {
+                out[off] = s.motor_pos_rad;
+                out[off + 1] = s.motor_vel_rad_s;
+                out[off + 2] = s.motor_current_a;
+                out[off + 3] = s.hysteresis_z;
+                out[off + 4] = s.winding_temp_k;
+                off += 5;
+            }
         }
         if let Some(bus) = self.shared_dc_bus {
             out[off] = bus.state.soc_fraction;
@@ -7876,14 +8284,16 @@ impl RoboticsWorld {
         let np = self.joint_plastic.as_slice().len();
         let nt = self.tendon_plastic.len();
         let ndt = self.joint_drivetrains.len() * 5;
+        let ndiff = self.differential_drivetrains.len() * 10;
         let qpos = &state[..nq];
         let qvel = &state[nq..nq + nv];
         let jp_slice = &state[nq + nv..nq + nv + np];
         let tp_slice = &state[nq + nv + np..nq + nv + np + nt];
         let dt_slice = &state[nq + nv + np + nt..nq + nv + np + nt + ndt];
-        let bus_slice = &state[nq + nv + np + nt + ndt..];
+        let diff_slice = &state[nq + nv + np + nt + ndt..nq + nv + np + nt + ndt + ndiff];
+        let bus_slice = &state[nq + nv + np + nt + ndt + ndiff..];
 
-        // Validate plastic, drivetrain, and optional shared DC bus states before mutating live state.
+        // Validate plastic, drivetrain, differential, and optional shared DC bus states before mutating live state.
         let mut next_jp = self.joint_plastic.clone();
         if np > 0 {
             next_jp
@@ -7906,6 +8316,31 @@ impl RoboticsWorld {
                 .map_err(RoboticsWorldError::Drivetrain)?;
             next_dt_states.push(st);
         }
+        let mut next_diff_states = Vec::with_capacity(self.differential_drivetrains.len());
+        for (idx, attached) in self.differential_drivetrains.iter().enumerate() {
+            let base_i = idx * 10;
+            let st = DifferentialDrivetrainState {
+                actuator_a: DrivetrainState {
+                    motor_pos_rad: diff_slice[base_i],
+                    motor_vel_rad_s: diff_slice[base_i + 1],
+                    motor_current_a: diff_slice[base_i + 2],
+                    hysteresis_z: diff_slice[base_i + 3],
+                    winding_temp_k: diff_slice[base_i + 4],
+                },
+                actuator_b: DrivetrainState {
+                    motor_pos_rad: diff_slice[base_i + 5],
+                    motor_vel_rad_s: diff_slice[base_i + 6],
+                    motor_current_a: diff_slice[base_i + 7],
+                    hysteresis_z: diff_slice[base_i + 8],
+                    winding_temp_k: diff_slice[base_i + 9],
+                },
+            };
+            attached
+                .pair
+                .validate_state(&st)
+                .map_err(RoboticsWorldError::Drivetrain)?;
+            next_diff_states.push(st);
+        }
         let next_bus_state = if let Some(bus) = self.shared_dc_bus {
             let bus_st = SharedDcBusState {
                 soc_fraction: bus_slice[0],
@@ -7922,6 +8357,7 @@ impl RoboticsWorld {
         self.joint_plastic = next_jp;
         self.tendon_plastic.copy_from_slice(tp_slice);
         self.drivetrain_states = next_dt_states;
+        self.differential_drivetrain_states = next_diff_states;
         if let (Some(bus), Some(bus_st)) = (&mut self.shared_dc_bus, next_bus_state) {
             bus.state = bus_st;
             bus.last_receipt = None;
@@ -7993,7 +8429,7 @@ impl RoboticsWorld {
         let mut divergence = pacer.divergence();
 
         for _ in 0..steps_requested {
-            let rep = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+            let rep = if self.has_active_drivetrains() {
                 self.step_drivetrains(dt_s, command)?
             } else {
                 self.step(dt_s, command)?
@@ -11640,7 +12076,7 @@ impl RoboticsWorld {
              -> Result<(Vec<f64>, Vec<f64>, Vec<f64>), RoboticsWorldError> {
                 self.restore(&cp)?;
                 self.set_qpos_qvel_in_place_for_fd(q_in, v_in);
-                if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+                if self.has_active_drivetrains() {
                     self.step_drivetrains(dt_s, cmd_in)?;
                 } else {
                     self.step(dt_s, cmd_in)?;
@@ -11864,7 +12300,7 @@ impl RoboticsWorld {
                                   a_in: &[f64]|
              -> Result<(Vec<f64>, Vec<f64>), RoboticsWorldError> {
                 self.set_qpos_qvel_qacc_in_place_for_fd(q_in, v_in, a_in);
-                let inv = if !self.joint_drivetrains.is_empty() && self.config.enable_actuation {
+                let inv = if self.has_active_drivetrains() {
                     let folded = self.fold_drivetrains_command(dt_s, command)?;
                     self.inverse_discrete(dt_s, &folded, a_in)?
                 } else {
@@ -22574,14 +23010,14 @@ mod tests {
     fn wave110_unitree_g1_29dof_full_drivetrain_antagonistic_tendon_and_topology_hash() {
         use fs_mbd::robot_models::unitree_g1_29dof;
 
-        // 1. Full 29-DoF Unitree G1 humanoid equipped with 29 real electromechanical drivetrains
-        //    matched to each joint's actual G1 torque class (QDD legs, harmonic waist, compact QDD
-        //    shoulders/elbows, and 5 N·m wrist actuators) stepping closed-loop under gravity!
+        // 1. Full 29-DoF Unitree G1 humanoid equipped with all 29 published Unitree G1
+        //    electromechanical drivetrains (`7520_22`, `7520_14`, `5020`, `4010` via
+        //    `DrivetrainSpec::for_unitree_g1_joint`) stepping closed-loop under gravity!
         let g1_catalog = unitree_g1_29dof().expect("unitree_g1_29dof");
-        let joint_torque_limits: Vec<f64> = g1_catalog
+        let joint_names_and_efforts: Vec<(&'static str, f64)> = g1_catalog
             .joints()
             .iter()
-            .map(|j| j.effort_newton_metres)
+            .map(|j| (j.name, j.effort_newton_metres))
             .collect();
         let g1_model = Arc::new(g1_catalog.into_model());
         let nq = g1_model.qpos_count();
@@ -22595,37 +23031,16 @@ mod tests {
         )
         .expect("g1 world");
         for li in 1..g1_model.link_count() {
-            let effort = joint_torque_limits.get(li - 1).copied().unwrap_or(25.0);
-            let spec = if effort >= 80.0 {
-                DrivetrainSpec::unitree_g1_qdd_knee_class()
-            } else if li >= 13 && li <= 15 {
-                DrivetrainSpec::optimus_rotary_shoulder_class()
-            } else if effort >= 20.0 {
-                DrivetrainSpec::unitree_go2_qdd_hip_class()
-            } else {
-                // Compact zero-backlash preloaded G1 wrist servo (~5 N·m class).
-                let mut wrist = DrivetrainSpec::unitree_go2_qdd_hip_class();
-                wrist.motor.rotor_inertia_kg_m2 = 1.5e-5;
-                wrist.motor.peak_current_a = 12.0;
-                wrist.motor.continuous_current_a = 5.0;
-                if let TransmissionKind::PlanetaryQdd {
-                    ref mut backlash_half_rad,
-                    ref mut peak_torque_nm,
-                    ..
-                } = wrist.transmission
-                {
-                    *backlash_half_rad = 0.0;
-                    *peak_torque_nm = Some(effort.max(5.0));
-                }
-                wrist
-            };
+            let (jname, _) = joint_names_and_efforts[li - 1];
+            let spec = DrivetrainSpec::for_unitree_g1_joint(jname)
+                .unwrap_or_else(|| panic!("missing G1 drivetrain mapping for {jname}"));
             g1_world.add_joint_drivetrain(li, spec).expect("attach g1 drivetrain");
         }
         assert_eq!(g1_world.drivetrain_count(), 29);
 
         let mut cmds = Vec::with_capacity(29);
         for d in 0..29 {
-            let effort = joint_torque_limits.get(d).copied().unwrap_or(25.0);
+            let effort = joint_names_and_efforts[d].1;
             let target_q = match d {
                 3 | 9 => 0.35,   // left/right knee flexion
                 15 | 22 => -0.4, // left/right shoulder pitch raise
@@ -23811,5 +24226,344 @@ mod tests {
                 "qvel[{i}] mismatch after mutate+set_const vs fresh world: {a} vs {b}"
             );
         }
+    }
+
+    #[test]
+    fn wave124_differential_drivetrain_g1_parallel_ankles_waist_optimus_ankle_and_step2_atomic_rollback() {
+        use fs_mbd::robot_models::unitree_g1_29dof;
+
+        // 1. Full 29-DoF Unitree G1 humanoid mounted with ALL 29 real hardware actuators:
+        //    - 23 independent joints (`7520_22`, `7520_14`, single `5020`, `4010`)
+        //    - 3 real coupled 2-DoF parallel twin-5020 pairs:
+        //      `(left_ankle_pitch_joint, left_ankle_roll_joint)`,
+        //      `(right_ankle_pitch_joint, right_ankle_roll_joint)`,
+        //      `(waist_roll_joint, waist_pitch_joint)`
+        //    all powered from ONE live 48 V Unitree G1 battery pack!
+        let g1_catalog = unitree_g1_29dof().expect("unitree_g1_29dof");
+        let joint_names_and_efforts: Vec<(&'static str, f64)> = g1_catalog
+            .joints()
+            .iter()
+            .map(|j| (j.name, j.effort_newton_metres))
+            .collect();
+        let g1_model = Arc::new(g1_catalog.into_model());
+        let nq = g1_model.qpos_count();
+        let nv = g1_model.dof_count();
+        assert_eq!((nq, nv), (29, 29));
+        let mut g1 = RoboticsWorld::new(
+            Arc::clone(&g1_model),
+            vec![0.0; nq],
+            vec![0.0; nv],
+            RoboticsWorldConfig::default(),
+        )
+        .expect("g1 world");
+
+        let find_link = |jname: &str| -> usize {
+            joint_names_and_efforts
+                .iter()
+                .position(|&(n, _)| n == jname)
+                .map(|i| i + 1)
+                .unwrap_or_else(|| panic!("missing G1 joint {jname}"))
+        };
+        let parallel_pairs = [
+            (
+                find_link("left_ankle_pitch_joint"),
+                find_link("left_ankle_roll_joint"),
+                DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair(),
+            ),
+            (
+                find_link("right_ankle_pitch_joint"),
+                find_link("right_ankle_roll_joint"),
+                DifferentialDrivetrainPair::unitree_g1_parallel_ankle_pair(),
+            ),
+            (
+                find_link("waist_roll_joint"),
+                find_link("waist_pitch_joint"),
+                DifferentialDrivetrainPair::unitree_g1_parallel_waist_pair(),
+            ),
+        ];
+        let mut paired_links = BTreeSet::new();
+        for &(la, lb, pair) in &parallel_pairs {
+            paired_links.insert(la);
+            paired_links.insert(lb);
+            g1.add_differential_drivetrain_pair(la, lb, pair)
+                .expect("attach parallel 2-DoF pair");
+        }
+        let mut single_efforts = Vec::with_capacity(23);
+        for li in 1..g1_model.link_count() {
+            if paired_links.contains(&li) {
+                continue;
+            }
+            let (jname, effort) = joint_names_and_efforts[li - 1];
+            let spec = DrivetrainSpec::for_unitree_g1_joint(jname)
+                .unwrap_or_else(|| panic!("missing G1 motor for {jname}"));
+            g1.add_joint_drivetrain(li, spec).expect("attach single G1 joint");
+            single_efforts.push((jname, effort));
+        }
+        assert_eq!(g1.drivetrain_count(), 23);
+        assert_eq!(g1.differential_drivetrain_count(), 3);
+
+        g1.set_shared_dc_bus(SharedDcBusSpec::unitree_g1_48v_pack(), 0.85)
+            .expect("attach 48V pack");
+        for (idx, &(_jname, effort)) in single_efforts.iter().enumerate() {
+            // Effort-tiered PD gains matching real Unitree G1 leg/waist/arm/wrist inertias.
+            let (kp, kd) = if effort >= 100.0 {
+                (120.0, 8.0)
+            } else if effort >= 70.0 {
+                (60.0, 5.0)
+            } else if effort >= 20.0 {
+                (20.0, 2.0)
+            } else {
+                (2.0, 0.25)
+            };
+            g1.set_drivetrain_command(
+                idx,
+                DrivetrainCommand::JointPd {
+                    target_q: 0.04,
+                    target_qd: 0.0,
+                    kp,
+                    kd,
+                    ff_torque: 0.0,
+                },
+            )
+            .expect("cmd single");
+        }
+        for idx in 0..3 {
+            g1.set_differential_drivetrain_command(
+                idx,
+                DifferentialDrivetrainCommand::JointPd {
+                    target_q: [0.08, -0.04],
+                    target_qd: [0.0, 0.0],
+                    kp: [20.0, 15.0],
+                    kd: [2.0, 1.5],
+                    ff_torque: [0.0, 0.0],
+                },
+            )
+            .expect("cmd diff");
+        }
+
+        let zero_cmd = WorldCommand::zero(nv);
+        // Step at Unitree G1's real 1 kHz low-level actuator control rate (`dt = 0.001 s`).
+        for _ in 0..20 {
+            g1.step_drivetrains(0.001, &zero_cmd)
+                .expect("g1 parallel step 1");
+        }
+        let cp = g1.checkpoint();
+        let mut packed = vec![0.0_f64; g1.state_vector_len()];
+        g1.pack_state_vector_into(&mut packed).expect("pack");
+        let t_cp = g1.time_s();
+
+        let mut peak_ankle_tau = [0.0_f64; 2];
+        for _ in 0..30 {
+            g1.step_drivetrains(0.001, &zero_cmd)
+                .expect("g1 parallel step 2");
+            let r = g1.last_differential_drivetrain_receipt(0).unwrap();
+            peak_ankle_tau[0] = peak_ankle_tau[0].max(r.output_torques_nm[0].abs());
+            peak_ankle_tau[1] = peak_ankle_tau[1].max(r.output_torques_nm[1].abs());
+        }
+        let bus_rec = g1.last_shared_dc_bus_receipt().expect("bus receipt");
+        assert!(
+            bus_rec.energy_balance_residual_j().abs() <= 1.0e-9,
+            "shared 48 V pack First-Law residual too large: {}",
+            bus_rec.energy_balance_residual_j()
+        );
+        assert!(
+            g1.shared_dc_bus_state().unwrap().soc_fraction < 0.85,
+            "29-DoF G1 with 3 parallel pairs must drain shared 48 V pack"
+        );
+        let diff_rec2 = g1.last_differential_drivetrain_receipt(2).expect("waist rec");
+        let (la0, lb0) = g1.differential_drivetrain_links(0).unwrap();
+        let qa0 = g1.qpos()[g1.model().qpos_adr(la0).unwrap()];
+        let qb0 = g1.qpos()[g1.model().qpos_adr(lb0).unwrap()];
+        assert!(
+            qa0 > 0.01 && qb0 < -0.005,
+            "left parallel ankle must track commanded pitch (+) and roll (-): q=[{qa0}, {qb0}]"
+        );
+        assert!(
+            peak_ankle_tau[0] > 0.5 && peak_ankle_tau[1] > 0.2,
+            "left parallel ankle must deliver coupled pitch & roll torque during tracking: peak={peak_ankle_tau:?}"
+        );
+        assert!(
+            diff_rec2.output_torques_nm[0].abs() > 0.5 && diff_rec2.output_torques_nm[1].abs() > 0.5,
+            "parallel waist pair must hold coupled roll & pitch torso torque: {:?}",
+            diff_rec2.output_torques_nm
+        );
+
+        let q_end = g1.qpos().to_vec();
+        let d0_end = g1.differential_drivetrain_state(0).unwrap();
+        let bus_end = g1.shared_dc_bus_state().unwrap();
+
+        // 0-ULP checkpoint/restore replay parity:
+        g1.restore(&cp).expect("restore");
+        for _ in 0..30 {
+            g1.step_drivetrains(0.001, &zero_cmd).expect("replay");
+        }
+        assert_eq!(g1.qpos(), q_end.as_slice());
+        assert_eq!(g1.differential_drivetrain_state(0).unwrap(), d0_end);
+        assert_eq!(g1.shared_dc_bus_state().unwrap(), bus_end);
+
+        // State-vector pack/restore roundtrip preserves differential drivetrain states bit-identically:
+        g1.restore_state_vector(t_cp, &packed)
+            .expect("restore_state_vector");
+        assert_eq!(
+            g1.differential_drivetrain_state(0).unwrap(),
+            cp.differential_drivetrain_states[0]
+        );
+
+        // 2. Tesla Optimus 2-DoF dual roller-screw ankle (`UniversalPushrodPair`) mounted on a
+        //    2-link articulated universal-joint ankle in `RoboticsWorld`.
+        let ankle_model = Arc::new(
+            ArticulatedModel::new(vec![
+                Link::new(
+                    "ankle_pitch",
+                    None,
+                    Se3::identity(),
+                    JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("pitch"),
+                    SpatialInertia::new(
+                        0.25,
+                        Vec3::new(0.0, 0.0, 0.0),
+                        Mat3 {
+                            m: [0.004, 0.0, 0.0, 0.0, 0.004, 0.0, 0.0, 0.0, 0.004],
+                        },
+                    )
+                    .expect("inertia"),
+                ),
+                Link::new(
+                    "foot_roll",
+                    Some(0),
+                    Se3::identity(),
+                    JointModel::revolute(Vec3::new(1.0, 0.0, 0.0), None).expect("roll"),
+                    SpatialInertia::new(
+                        0.85,
+                        Vec3::new(0.03, 0.0, -0.03),
+                        Mat3 {
+                            m: [0.012, 0.0, 0.0, 0.0, 0.018, 0.0, 0.0, 0.0, 0.010],
+                        },
+                    )
+                    .expect("inertia"),
+                ),
+            ])
+            .expect("ankle model"),
+        );
+        let mut opt_world = RoboticsWorld::new(
+            ankle_model,
+            vec![0.0, 0.0],
+            vec![0.0, 0.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 0.0],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("opt ankle world");
+        let pid = opt_world
+            .add_differential_drivetrain_pair(
+                0,
+                1,
+                DifferentialDrivetrainPair::optimus_linear_ankle_pair(),
+            )
+            .expect("attach optimus ankle pair");
+        opt_world
+            .set_differential_drivetrain_command(
+                pid,
+                DifferentialDrivetrainCommand::JointTorques([45.0, -25.0]),
+            )
+            .expect("set ankle torque");
+        let z2 = WorldCommand::zero(2);
+        for _ in 0..40 {
+            opt_world.step_drivetrains(0.002, &z2).expect("opt ankle step");
+        }
+        assert!(
+            opt_world.qpos()[0] > 0.05 && opt_world.qpos()[1] < -0.05,
+            "Optimus dual roller-screw 3D pushrod ankle must drive pitch (+) and roll (-): q={:?}",
+            opt_world.qpos()
+        );
+
+        // 3. Atomic `step2_with_drivetrains` rollback when post-step reconciliation fails on
+        //    a `TriangleCrank` geometric pin-overlap singularity: `qpos`, `qvel`, `time_s`,
+        //    `drivetrain_state`, AND `prepared_substep().is_some()` must ALL remain bit-identical!
+        let knee_model = Arc::new(
+            ArticulatedModel::new(vec![Link::new(
+                "knee",
+                None,
+                Se3::identity(),
+                JointModel::revolute(Vec3::new(0.0, 1.0, 0.0), None).expect("knee"),
+                SpatialInertia::new(
+                    0.5,
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Mat3 {
+                        m: [0.01, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.01],
+                    },
+                )
+                .expect("inertia"),
+            )])
+            .expect("knee model"),
+        );
+        // Set pivot_to_base == pivot_to_clevis == 0.01 m and neutral_angle_rad = 0.002 rad so
+        // starting at q = 0 (v = 0) passes pre-step `fold_drivetrains_into_command`, while an
+        // applied torque driving `q_after = -0.002` lands squarely inside `l_sq <= 1e-12` during
+        // post-step `reconcile_drivetrains_after_step`!
+        let mut spec_bound = DrivetrainSpec::optimus_linear_knee_roller_screw_class();
+        spec_bound.friction = MotorFrictionParams::default();
+        spec_bound.motor.cogging_count = 0;
+        spec_bound.motor.iron_loss_nm = 0.0;
+        spec_bound.motor.eddy_loss_nms_rad = 0.0;
+        if let TransmissionKind::RollerOrBallScrew {
+            ref mut linkage,
+            ref mut preload_force_n,
+            ..
+        } = spec_bound.transmission
+        {
+            *preload_force_n = 0.0;
+            *linkage = LinkageKinematics::TriangleCrank {
+                pivot_to_base_m: 0.01,
+                pivot_to_clevis_m: 0.01,
+                neutral_angle_rad: 0.002,
+                sign: 1.0,
+            };
+        }
+        let mut rb_world = RoboticsWorld::new(
+            knee_model,
+            vec![0.0],
+            vec![0.0],
+            RoboticsWorldConfig {
+                gravity_world: [0.0, 0.0, 0.0],
+                ..RoboticsWorldConfig::default()
+            },
+        )
+        .expect("rb world");
+        rb_world
+            .add_joint_drivetrain(0, spec_bound)
+            .expect("attach knee");
+        let dt_rb = 0.005;
+        let folded = rb_world
+            .fold_drivetrains_command(dt_rb, &WorldCommand::zero(1))
+            .expect("pre-step fold at q=0 must succeed");
+        let m_eff = 0.01 + dt_rb * folded.act_damping[0];
+        let tau_to_singularity = -(0.002 * m_eff) / (dt_rb * dt_rb) - folded.qfrc_act_other[0];
+        rb_world.step1(dt_rb).expect("step1");
+        assert!(rb_world.prepared_substep().is_some());
+        let q_snap = rb_world.qpos().to_vec();
+        let v_snap = rb_world.qvel().to_vec();
+        let t_snap = rb_world.time_s();
+        let dt_snap = rb_world.drivetrain_state(0).unwrap();
+
+        let mut push_cmd = WorldCommand::zero(1);
+        push_cmd.qfrc_applied[0] = tau_to_singularity;
+        let err = rb_world.step2_with_drivetrains(
+            &push_cmd,
+            &[],
+            &[DrivetrainCommand::MotorCurrentA(0.0)],
+        );
+        assert!(
+            err.is_err(),
+            "crossing TriangleCrank collapsed-rod singularity during step2 reconciliation must refuse"
+        );
+        assert_eq!(rb_world.qpos(), q_snap.as_slice());
+        assert_eq!(rb_world.qvel(), v_snap.as_slice());
+        assert_eq!(rb_world.time_s(), t_snap);
+        assert_eq!(rb_world.drivetrain_state(0).unwrap(), dt_snap);
+        assert!(
+            rb_world.prepared_substep().is_some(),
+            "step2_with_drivetrains rollback must preserve the active step1 prepared substep"
+        );
     }
 }

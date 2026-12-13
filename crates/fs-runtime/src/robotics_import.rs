@@ -72,8 +72,10 @@ pub use fs_control::drivetrain::{
     ThermalDeratingCard,
 };
 use fs_control::drivetrain::{
-    DrivetrainCommand, DrivetrainSpec, DrivetrainState, DrivetrainStepReceipt, SharedDcBusReceipt,
-    SharedDcBusSpec, SharedDcBusState, TransmissionKind,
+    DifferentialDrivetrainCommand, DifferentialDrivetrainPair, DifferentialDrivetrainReceipt,
+    DifferentialDrivetrainState, DrivetrainCommand, DrivetrainSpec, DrivetrainState,
+    DrivetrainStepReceipt, SharedDcBusReceipt, SharedDcBusSpec, SharedDcBusState,
+    TransmissionKind,
 };
 use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp};
 use fs_exec::Cx;
@@ -1097,6 +1099,7 @@ pub struct LoadedRoboticsScene {
     tactile_scratch: TactileScratch,
     tactile_arena: Option<fs_alloc::ArenaPool>,
     drivetrain_export_meta: Vec<Option<DrivetrainExportMeta>>,
+    differential_drivetrain_export_meta: Vec<Option<DifferentialDrivetrainExportMeta>>,
     shared_dc_bus_export_preset: Option<String>,
 }
 
@@ -1105,6 +1108,12 @@ struct DrivetrainExportMeta {
     custom_name: String,
     preset_name: String,
     base_spec: DrivetrainSpec,
+}
+
+#[derive(Clone, Debug)]
+struct DifferentialDrivetrainExportMeta {
+    custom_name: String,
+    preset_name: String,
 }
 
 fn sample_procedural_texture(
@@ -2416,6 +2425,7 @@ impl LoadedRoboticsScene {
             tactile_scratch,
             tactile_arena,
             drivetrain_export_meta: Vec::new(),
+            differential_drivetrain_export_meta: Vec::new(),
             shared_dc_bus_export_preset: None,
         };
         scene.sync_mocap_sensor_scene()?;
@@ -2584,6 +2594,47 @@ impl LoadedRoboticsScene {
                         custom_name: entry.name.clone(),
                         preset_name: preset_name.to_owned(),
                         base_spec,
+                    });
+                }
+            } else if let Some(rest) = entry.name.strip_prefix("fs_differential_drivetrain:") {
+                let pair_names = rest.split('#').next().unwrap_or("").trim();
+                let mut parts = pair_names.split(',');
+                let joint_a = parts.next().unwrap_or("").trim();
+                let joint_b = parts.next().unwrap_or("").trim();
+                if joint_a.is_empty() || joint_b.is_empty() || parts.next().is_some() {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "fs_differential_drivetrain declaration {:?} must name two comma-separated joints",
+                            entry.name
+                        ),
+                    });
+                }
+                let mut tokens = entry.data.split_whitespace();
+                let Some(preset_name) = tokens.next() else {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "fs_differential_drivetrain declaration {:?} has empty preset data",
+                            entry.name
+                        ),
+                    });
+                };
+                if tokens.next().is_some() {
+                    return Err(RoboticsImportError::InvalidParameter {
+                        field: "custom.text",
+                        detail: format!(
+                            "unexpected trailing tokens in fs_differential_drivetrain data {:?}",
+                            entry.data
+                        ),
+                    });
+                }
+                let diff_idx =
+                    self.add_differential_drivetrain_preset_by_names(joint_a, joint_b, preset_name)?;
+                if let Some(slot) = self.differential_drivetrain_export_meta.get_mut(diff_idx) {
+                    *slot = Some(DifferentialDrivetrainExportMeta {
+                        custom_name: entry.name.clone(),
+                        preset_name: preset_name.trim().to_ascii_lowercase(),
                     });
                 }
             } else if entry.name == "fs_shared_dc_bus" {
@@ -2757,6 +2808,17 @@ impl LoadedRoboticsScene {
                         data: format_drivetrain_custom_data(meta, live),
                     });
                 }
+            }
+        }
+        if self.differential_drivetrain_export_meta.iter().any(Option::is_some) {
+            doc.custom
+                .text
+                .retain(|t| !t.name.starts_with("fs_differential_drivetrain:"));
+            for meta in self.differential_drivetrain_export_meta.iter().flatten() {
+                doc.custom.text.push(MjcfCustomText {
+                    name: meta.custom_name.clone(),
+                    data: meta.preset_name.clone(),
+                });
             }
         }
         if self.world.shared_dc_bus_state().is_none() {
@@ -4087,6 +4149,115 @@ impl LoadedRoboticsScene {
         state: DrivetrainState,
     ) -> Result<(), RoboticsWorldError> {
         self.world.set_drivetrain_state(idx, state)
+    }
+
+    /// Attach a coupled 2-DoF parallel/differential [`DifferentialDrivetrainPair`] onto two
+    /// named revolute joints (or surviving link bodies).
+    pub fn add_differential_drivetrain_pair_by_names(
+        &mut self,
+        joint_or_body_a: &str,
+        joint_or_body_b: &str,
+        pair: DifferentialDrivetrainPair,
+    ) -> Result<usize, RoboticsImportError> {
+        let link_a = self
+            .joint_link_by_name
+            .get(joint_or_body_a)
+            .or_else(|| self.link_index_by_name.get(joint_or_body_a))
+            .copied()
+            .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                context: "add_differential_drivetrain_pair",
+                name: joint_or_body_a.to_owned(),
+            })?;
+        let link_b = self
+            .joint_link_by_name
+            .get(joint_or_body_b)
+            .or_else(|| self.link_index_by_name.get(joint_or_body_b))
+            .copied()
+            .ok_or_else(|| RoboticsImportError::UnresolvedContactReference {
+                context: "add_differential_drivetrain_pair",
+                name: joint_or_body_b.to_owned(),
+            })?;
+        let idx = self
+            .world
+            .add_differential_drivetrain_pair(link_a, link_b, pair)?;
+        self.differential_drivetrain_export_meta.push(None);
+        Ok(idx)
+    }
+
+    /// Attach a canonical coupled 2-DoF differential actuator preset by name
+    /// (see [`DifferentialDrivetrainPair::PRESET_NAMES`]) onto two named revolute joints.
+    pub fn add_differential_drivetrain_preset_by_names(
+        &mut self,
+        joint_or_body_a: &str,
+        joint_or_body_b: &str,
+        preset_name: &str,
+    ) -> Result<usize, RoboticsImportError> {
+        let pair = DifferentialDrivetrainPair::from_preset_name(preset_name).ok_or_else(|| {
+            RoboticsImportError::InvalidParameter {
+                field: "preset_name",
+                detail: format!(
+                    "unknown differential drivetrain preset {preset_name:?}; expected one of {}",
+                    DifferentialDrivetrainPair::PRESET_NAMES.join(", ")
+                ),
+            }
+        })?;
+        let idx = self.add_differential_drivetrain_pair_by_names(joint_or_body_a, joint_or_body_b, pair)?;
+        let base_name = format!("fs_differential_drivetrain:{joint_or_body_a},{joint_or_body_b}");
+        let mut custom_name = base_name.clone();
+        let mut suffix = 2usize;
+        while self
+            .differential_drivetrain_export_meta
+            .iter()
+            .flatten()
+            .any(|m| m.custom_name == custom_name)
+        {
+            custom_name = format!("{base_name}#{suffix}");
+            suffix += 1;
+        }
+        if let Some(slot) = self.differential_drivetrain_export_meta.get_mut(idx) {
+            *slot = Some(DifferentialDrivetrainExportMeta {
+                custom_name,
+                preset_name: preset_name.trim().to_ascii_lowercase(),
+            });
+        }
+        Ok(idx)
+    }
+
+    /// Number of coupled 2-DoF differential drivetrain pairs attached to [`Self::world`].
+    #[must_use]
+    pub fn differential_drivetrain_count(&self) -> usize {
+        self.world.differential_drivetrain_count()
+    }
+
+    /// Inspect an attached [`DifferentialDrivetrainPair`] by pair index.
+    #[must_use]
+    pub fn differential_drivetrain_pair(&self, idx: usize) -> Option<&DifferentialDrivetrainPair> {
+        self.world.differential_drivetrain_pair(idx)
+    }
+
+    /// Inspect the live [`DifferentialDrivetrainState`] for pair `idx`.
+    #[must_use]
+    pub fn differential_drivetrain_state(&self, idx: usize) -> Option<DifferentialDrivetrainState> {
+        self.world.differential_drivetrain_state(idx)
+    }
+
+    /// Inspect the last committed [`DifferentialDrivetrainReceipt`] for pair `idx`.
+    #[must_use]
+    pub fn last_differential_drivetrain_receipt(
+        &self,
+        idx: usize,
+    ) -> Option<DifferentialDrivetrainReceipt> {
+        self.world.last_differential_drivetrain_receipt(idx)
+    }
+
+    /// Store a persistent [`DifferentialDrivetrainCommand`] for pair `idx`.
+    pub fn set_differential_drivetrain_command(
+        &mut self,
+        idx: usize,
+        command: DifferentialDrivetrainCommand,
+    ) -> Result<(), RoboticsWorldError> {
+        self.world
+            .set_differential_drivetrain_command(idx, command)
     }
 
     /// Attach or replace a shared battery pack / regenerative DC bus ([`SharedDcBusSpec`])
@@ -6717,7 +6888,9 @@ impl LoadedRoboticsScene {
                 return Err(err.into());
             }
         }
-        let step_result = if self.world.drivetrain_count() > 0 {
+        let step_result = if self.world.drivetrain_count() > 0
+            || self.world.differential_drivetrain_count() > 0
+        {
             self.world.step_drivetrains(dt_s, &cmd)
         } else {
             self.world.step(dt_s, &cmd)
@@ -6898,7 +7071,9 @@ impl LoadedRoboticsScene {
                 return Err(err.into());
             }
         }
-        let step_result = if self.world.drivetrain_count() > 0 {
+        let step_result = if self.world.drivetrain_count() > 0
+            || self.world.differential_drivetrain_count() > 0
+        {
             self.world.step2_drivetrains(&cmd, extra_contacts)
         } else {
             self.world.step2(&cmd, extra_contacts)
@@ -7355,7 +7530,9 @@ impl LoadedRoboticsScene {
                 }
             }
         }
-        let folded_cmd = if self.world.drivetrain_count() > 0 {
+        let folded_cmd = if self.world.drivetrain_count() > 0
+            || self.world.differential_drivetrain_count() > 0
+        {
             match self.world.fold_drivetrains_command(dt_s, &eval.command) {
                 Ok(cmd) => cmd,
                 Err(err) => {
@@ -7413,7 +7590,9 @@ impl LoadedRoboticsScene {
                 }
             }
         }
-        let folded_cmd = if self.world.drivetrain_count() > 0 {
+        let folded_cmd = if self.world.drivetrain_count() > 0
+            || self.world.differential_drivetrain_count() > 0
+        {
             match self.world.fold_drivetrains_command(dt_s, &eval.command) {
                 Ok(cmd) => cmd,
                 Err(err) => {
@@ -8102,7 +8281,9 @@ impl LoadedRoboticsScene {
                         }
                     }
                 }
-                let folded_cmd = if self.world.drivetrain_count() > 0 {
+                let folded_cmd = if self.world.drivetrain_count() > 0
+                    || self.world.differential_drivetrain_count() > 0
+                {
                     match self.world.fold_drivetrains_command(dt_s, &eval.command) {
                         Ok(cmd) => cmd,
                         Err(err) => {
@@ -8357,10 +8538,22 @@ impl LoadedRoboticsScene {
             }
         }
         for dt_idx in 0..self.drivetrain_count() {
-            if let Some(spec) = self.drivetrain_spec(dt_idx)
-                && dt_idx < cloned.drivetrain_count()
-            {
-                cloned.set_drivetrain_spec(dt_idx, *spec)?;
+            if let Some(spec) = self.drivetrain_spec(dt_idx) {
+                if dt_idx < cloned.drivetrain_count() {
+                    cloned.set_drivetrain_spec(dt_idx, *spec)?;
+                } else if let Some(link_idx) = self.world.drivetrain_link(dt_idx) {
+                    cloned.world.add_joint_drivetrain(link_idx, *spec)?;
+                    cloned.drivetrain_export_meta.push(None);
+                }
+            }
+        }
+        for diff_idx in cloned.differential_drivetrain_count()..self.differential_drivetrain_count() {
+            if let (Some((la, lb)), Some(pair)) = (
+                self.world.differential_drivetrain_links(diff_idx),
+                self.differential_drivetrain_pair(diff_idx),
+            ) {
+                cloned.world.add_differential_drivetrain_pair(la, lb, *pair)?;
+                cloned.differential_drivetrain_export_meta.push(None);
             }
         }
         let cp = self.checkpoint_full();
@@ -17944,6 +18137,81 @@ endsolid unit_cube
             sc_w115.world.qpos()[0] < -0.10,
             "KUKA iiwa J1 under TorqueFeedbackPd must lift 3.5 kg arm against gravity: q={}",
             sc_w115.world.qpos()[0]
+        );
+
+        // 5. Declarative MJCF `fs_differential_drivetrain:<j0>,<j1>` import, `check_fwdinv`
+        //    closure, and programmatic attach -> `export_mjcf_xml` -> reload round-trip.
+        let xml_diff = r#"<mujoco model="diff_ankle_roundtrip">
+  <option timestep="0.002" gravity="0 0 0"/>
+  <worldbody>
+    <body name="pitch_link" pos="0 0 0.5">
+      <joint name="ankle_pitch" type="hinge" axis="0 1 0"/>
+      <geom type="sphere" size="0.03" mass="0.2"/>
+      <body name="foot" pos="0 0 0">
+        <joint name="ankle_roll" type="hinge" axis="1 0 0"/>
+        <geom type="box" size="0.09 0.04 0.02" mass="0.7"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>"#;
+        let mut sc_diff = LoadedRoboticsScene::from_mjcf_str(
+            xml_diff,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("load diff ankle base");
+        sc_diff
+            .add_differential_drivetrain_preset_by_names(
+                "ankle_pitch",
+                "ankle_roll",
+                "optimus_linear_ankle_pair",
+            )
+            .expect("attach optimus ankle pair");
+        let exported_diff_xml = sc_diff
+            .export_mjcf_str(false)
+            .expect("export diff ankle MJCF");
+        assert!(
+            exported_diff_xml.contains("fs_differential_drivetrain:ankle_pitch,ankle_roll")
+                && exported_diff_xml.contains("optimus_linear_ankle_pair"),
+            "MJCF export must preserve programmatic differential drivetrain preset:\n{exported_diff_xml}"
+        );
+        let mut reloaded_diff = LoadedRoboticsScene::from_mjcf_str(
+            &exported_diff_xml,
+            &RobotImportOptions::default(),
+            &RoboticsImportOptions::default(),
+        )
+        .expect("reload exported differential ankle MJCF");
+        assert_eq!(reloaded_diff.differential_drivetrain_count(), 1);
+        assert_eq!(
+            *reloaded_diff.differential_drivetrain_pair(0).unwrap(),
+            DifferentialDrivetrainPair::optimus_linear_ankle_pair()
+        );
+        reloaded_diff
+            .set_differential_drivetrain_command(
+                0,
+                DifferentialDrivetrainCommand::JointTorques([35.0, -18.0]),
+            )
+            .unwrap();
+        let fwdinv = reloaded_diff
+            .check_fwdinv(0.002, &[], 1.0e-8)
+            .expect("diff fwdinv");
+        assert!(
+            fwdinv.receipt.passed,
+            "check_fwdinv must close through differential drivetrain folding: err={:.3e}",
+            fwdinv.receipt.linf_abs_err
+        );
+        assert!(
+            (reloaded_diff.default_dt_s - 0.002).abs() < 1.0e-12,
+            "reloaded default_dt_s={}",
+            reloaded_diff.default_dt_s
+        );
+        for _ in 0..40 {
+            reloaded_diff.step_ctrl_default(&[]).expect("step diff");
+        }
+        assert!(
+            reloaded_diff.world.qpos()[0] > 0.03 && reloaded_diff.world.qpos()[1] < -0.03,
+            "reloaded Optimus differential ankle must drive pitch (+) and roll (-): q={:?}",
+            reloaded_diff.world.qpos(),
         );
     }
 
