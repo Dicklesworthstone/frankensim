@@ -37,6 +37,8 @@ pub mod fallible_nonlinear;
 pub mod finite_difference;
 /// Outward residual evaluation and checked discrete algebraic goal bounds.
 pub mod goal;
+/// Hiptmair–Xu / AMS auxiliary-space preconditioner for 3-D `H(curl)` SPD systems.
+pub mod hx;
 pub mod krylov;
 pub mod least_squares;
 pub mod lsqr;
@@ -67,6 +69,10 @@ pub use fallible_nonlinear::{
     InfallibleNonlinear, solve_fallible_newton_krylov, solve_fallible_newton_krylov_reuse,
 };
 pub use finite_difference::{FiniteDifferenceError, FiniteDifferenceProblem};
+pub use hx::{
+    HiptmairXuPreconditioner, HxAssumptions, HxBoundaryClass, HxBudgets, HxComponentStats,
+    HxConfig, HxCycle, HxError, HxSmootherKind, HxSolveReport, HxTopologyClass, solve_hx_spd,
+};
 pub use krylov::{
     CgState, GmresState, MinresState, PminresState, ResidualClaim, SolveReport, StallDiagnosis,
 };
