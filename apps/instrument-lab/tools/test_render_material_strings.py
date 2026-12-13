@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import render_material_strings as R
+import string_instrument_description as sid
 
 REPO = Path(__file__).resolve().parents[3]
 EXAMPLES = REPO / "crates/fs-couple/examples/material_strings"
@@ -18,6 +19,76 @@ CARDS = REPO / "data/instruments/descriptions/violin"
 
 
 class MaterialPreparation(unittest.TestCase):
+    def test_g1_saddle_spacing_and_polarization_on_the_steel_guitar_mesh(self):
+        guitar = CARDS.parent / "guitar-steel"
+        mesh = REPO / "data/instruments/geometry/guitar-steel-seagull-2008/shell-assembly-dreadnought.tsv"
+        part = mesh.read_text().split("\ncomponent\t")[5].splitlines()
+        self.assertEqual(part[0].split()[0], "bridge")
+        y = [float(r.split()[2]) for r in part if r.startswith("node\t")]
+        triangles = [list(map(int, r.split()[1:4])) for r in part if r.startswith("tri\t")]
+
+        def rows(name, ext, key):
+            text = (guitar / f"seagull-s6-{name}.{ext}").read_text()
+            return [r.split() for r in text.splitlines() if r.startswith(key + " ")]
+
+        bank = rows("six-string", "assembly", "bridge-triangle")
+        self.assertEqual(len(bank), 6)
+        for i, note in enumerate(("e2", "a2", "d3", "g3", "b3", "e4")):
+            self.assertEqual(rows(note, "assembly", "bridge-triangle"), [bank[i]])
+            self.assertEqual(bank[i][1], "bridge")
+            nodes = triangles[int(bank[i][2])]
+            weights = list(map(float, bank[i][3:6]))
+            self.assertAlmostEqual(sum(y[n] * w for n, w in zip(nodes, weights)), (i - 2.5) * 0.0108)
+            self.assertEqual(bank[i][6:], "0 0 1 0 0 0".split())
+            for card, j in ((note, 0), ("strum-open", i), ("arpeggio-open", i)):
+                lateral = rows(card, "material-strings", "translational-bridge")[j]
+                self.assertEqual(int(lateral[1]), j)
+                self.assertEqual(lateral[5:17], ["4", "triangle", *bank[i][2:6], *"0 -1 0 0 0 0".split()])
+
+    def test_g1_captured_bow_on_a_material_string(self):
+        desc = CARDS.parent
+        trace = sid.cello_motion(desc / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv",
+                                 1897, 2165)
+        cello = sid.StringInstrumentDescription.load(desc / "cello/description.tsv")
+        card = cello.lower_bow_motion("D3", trace)
+        shell = (REPO / "data/instruments/geometry/cello-castelbarco-1697-shell/cello-shell-D3.material-strings").read_text()
+
+        def commands(text):
+            return [r.split("\t") for r in text.splitlines() if r.startswith(("initial\t", "event\t"))]
+
+        with self.assertRaisesRegex(ValueError, "moving-station"):
+            R.bow_schedule(shell, card, 0, 0.1)
+        with self.assertRaisesRegex(ValueError, "residual flexibility"):
+            R.bow_schedule(shell, card, 0, None, motion_limits=(0.25, 1e-5))
+        fixed = R.bow_schedule(shell, card, 0, None, mean_station=True)
+        beta = sum((a[1] + b[1]) / 2 for a, b in zip(trace, trace[1:])) / (len(trace) - 1)
+        self.assertIn("bow-residual-flexibility exact-static-green", fixed)
+        self.assertNotIn("bow_station_motion", fixed)
+        for r in commands(fixed):
+            self.assertAlmostEqual(float(r[-1]), (1 - beta) * 0.8)
+
+        mobile = shell.replace("bow-residual-flexibility exact-static-green\n", "")
+        moving = R.bow_schedule(mobile, card, 0, None, motion_limits=(0.25, 1e-5))
+        for result in (moving, fixed):
+            self.assertIn("audio 48000 77600 4 128", result)
+            self.assertEqual([r[:-1] for r in commands(result)], [r[:-1] for r in commands(card)])
+        knots = [(0, float(commands(moving)[0][-1]))]
+        knots.extend((int(t), float(pos)) for k, t, pos in
+                     (r.split() for r in moving.splitlines() if r.startswith("bow_station_knot ")))
+        self.assertLessEqual(len(knots) - 1, 128)
+        self.assertEqual(knots[-1][0], 268 * 200 + 960)  # end of the 20 ms lift
+        j = 1
+        for i, (_, beta) in enumerate(trace):
+            t = i * 200
+            while knots[j][0] < t:
+                j += 1
+            (a, x), (b, y) = knots[j - 1:j + 1]
+            pos = x + (y - x) * (t - a) / (b - a)
+            self.assertLessEqual(abs(pos - (1 - beta) * 0.8) * 0.8625, 1e-5)
+        for limits, message in [((0.001, 1e-5), "speed limit"), ((0.25, 0), "128 native knots")]:
+            with self.assertRaisesRegex(ValueError, message):
+                R.bow_schedule(mobile, card, 0, None, motion_limits=limits)
+
     def test_every_open_note_retains_the_complete_material_bank_and_only_rebinds_the_bow(self):
         original = (EXAMPLES / "cannone-dominant-g3.material-strings").read_text()
         original_header = original.split("\nschedule\n")[0].splitlines()

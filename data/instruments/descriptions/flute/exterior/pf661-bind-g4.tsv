@@ -1,0 +1,11 @@
+# PF-661 G4, bore and chimney losses, mutually coupled outlets.
+bind	41	foot
+bind	26	hole-09
+bind	28	hole-10
+bind	30	hole-11
+bind	32	hole-12
+bind	34	hole-13
+bind	36	hole-14
+bind	38	hole-15
+bind	40	hole-16
+bind	MOUTH	embouchure

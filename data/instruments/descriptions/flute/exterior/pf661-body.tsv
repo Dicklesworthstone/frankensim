@@ -1,0 +1,30 @@
+frankensim-lathed-aperture-body-v1
+# Receiver-only comparison for the PF-661 opening-losses performances in ../description.tsv.
+# x increases toward the foot at x=0. The wall centres are the cards' outlet and
+# mouth_radiation coordinates. Each outlet radius comes from its terminal duct_section.
+# For the rectangular 10 by 12 mm mouth_radiation aperture use the same area on the
+# cylinder (radius sqrt(0.010 * 0.012 / pi)). Keep the solved window flow unchanged.
+# Air density and speed from the native exterior at 293.15 K, 101325 Pa, zero humidity.
+# Assumptions from body-rung-b.tsv: straight rigid shell, 9.78 mm radius, crown
+# 20 mm behind the cork (17.5 mm behind the mouth), all apertures flush and up.
+# No pads, key cups, player, chimney protrusions or lip plate. Unbound patches
+# remain rigid. This coarse projected mesh is a starting point for refinement.
+medium	1.2041054298790526	343.233814329002
+wall_binding	projected_with_end_rim
+around	8
+axial_step_m	0.018
+aperture_step_m	0.018
+profile	-0.6800	0.00978
+profile	0	0.00978
+wall	embouchure	-0.64250	1.5707963267948966	0.006180387232371034
+wall	hole-07	-0.30300	1.5707963267948966	0.00660
+wall	hole-08	-0.28105	1.5707963267948966	0.00670
+wall	hole-09	-0.25640	1.5707963267948966	0.00710
+wall	hole-10	-0.23070	1.5707963267948966	0.00710
+wall	hole-11	-0.20340	1.5707963267948966	0.00710
+wall	hole-12	-0.17460	1.5707963267948966	0.00710
+wall	hole-13	-0.14300	1.5707963267948966	0.00770
+wall	hole-14	-0.10900	1.5707963267948966	0.00770
+wall	hole-15	-0.07600	1.5707963267948966	0.00770
+wall	hole-16	-0.04100	1.5707963267948966	0.00770
+end	foot	0.0095441

@@ -1,0 +1,12 @@
+# Patricio de la Cuadra (2005), Stanford dissertation, p. 59, Fig. 3.4, FA, last note (880 Hz), P_m panel.
+# https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77
+# Zero-based pixels of the 1026 x 804 figure. Grid 43 columns/s, 600 Pa over 74 rows, zero at y=101.
+# Midpoint of blue band rounded to 0.1 Pa. Read resolution ~8 Pa and 23 ms. Final band straddles zero.
+# Columns 447 and 448 overlap the end of the A5 card's printed pressure segment, before modeled motion.
+column	top_px	bottom_px	pressure_pa
+447	23	30	604.1
+448	23	38	571.6
+449	32	62	437.8
+450	59	90	214.9
+451	88	101	52.7
+452	101	102	0

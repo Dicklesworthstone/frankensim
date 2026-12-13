@@ -7,13 +7,16 @@ import { mapFrame, pitchClass, silentCounts, silentShort, unpitched } from '../s
 export const KIND_LABEL = {
   scale: 'scale', arpeggio: 'arpeggio', slur: 'lip slur', chords: 'chords', melody: 'melody', groove: 'groove',
   vowels: 'vowels', row: 'every note', 'bow-change': 'bow change', 'pressure-change': 'pressure break',
-  'pressure-cycle': 'pressure sweep', 'jet-angle': 'jet angle', 'bow-motion': 'bow motion',
-  pedal: 'sustain pedal', 'silent-keys': 'silent keys', dynamics: 'dynamics',
+  'pressure-cycle': 'pressure sweep', 'jet-angle': 'jet angle', 'bow-motion': 'bow motion', 'breath-motion': 'breath pressure',
+  microphone: 'microphone position', 'jet-drive': 'jet momentum', 'mouth-loss': 'mouth loss', 'breath-release': 'release',
+  pedal: 'sustain pedal', sostenuto: 'sostenuto', 'silent-keys': 'silent keys', dynamics: 'dynamics',
 };
 
 export const FILTERS = [
   ['all', 'All'],
-  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'pedal', 'dynamics']],
+  ['microphone', 'Microphones', ['microphone']],
+  ['jet-drive', 'Jet and breath', ['jet-drive', 'mouth-loss', 'breath-release']],
+  ['scales', 'Scales and gestures', ['scale', 'arpeggio', 'slur', 'bow-change', 'bow-motion', 'breath-motion', 'pressure-change', 'pressure-cycle', 'jet-angle', 'pedal', 'sostenuto', 'dynamics']],
   ['chords', 'Chords', ['chords', 'silent-keys']],
   ['melody', 'Melodies and grooves', ['melody', 'groove']],
   ['rows', 'Rows of notes', ['row', 'vowels']],
@@ -22,15 +25,23 @@ export const FILTERS = [
 const players = new Map();
 
 export function renderKind(p) {
-  if (p.bow_motion) return 'Simulated cello · motion capture';
+  if (p.bow_motion) return p.bow_motion.shell ? 'Four-string cello · coupled shell' : 'Cello · single body resonance';
   if (p.piano) return 'Reduced piano · continuous simulation';
   if (p.notes?.some(n => n.continues)) return 'Repeated notes share a simulation · fingerings joined';
   return p.native === true ? 'One simulation per performance' : p.native === false ? 'Joined note renders' : 'Listening example';
 }
 
 export function simulationLabel(p) {
+  if (p.kind === 'microphone') return 'Off axis';
+  if (p.kind === 'jet-drive') return 'Profile';
+  if (p.kind === 'mouth-loss') return 'Exposed strip';
+  if (p.kind === 'breath-release') return 'Player trace';
+  if (p.kind === 'breath-motion') return 'Moving';
+  if (p.piano?.controlBoard) return 'Supplied';
   if (p.bow_motion) return 'Bow trace';
   if (p.kind === 'pedal') return 'After A3';
+  if (p.kind === 'sostenuto') return 'A3 caught';
+  if (p.piano && p.kind === 'dynamics' && p.control_audio) return 'All strings';
   if (p.kind === 'silent-keys') return 'Keys held';
   if (p.fixed_audio) return 'Moving jet';
   if (!p.rest_audio) return 'Simulation';
@@ -40,6 +51,14 @@ export function simulationLabel(p) {
 export function comparisonSource(p) {
   const rel = p.control_audio || p.fixed_audio || p.rest_audio;
   if (!rel) return null;
+  if (p.kind === 'microphone') return { rel, label: 'Overhead', side: 'sim' };
+  if (p.kind === 'jet-drive') return { rel, label: 'Lumped', side: 'sim' };
+  if (p.kind === 'mouth-loss') return { rel, label: 'Jet opening', side: 'sim' };
+  if (p.kind === 'breath-release') return { rel, label: 'Short ramp', side: 'sim' };
+  if (p.kind === 'breath-motion') return { rel, label: 'Steady', side: 'sim' };
+  if (p.piano?.controlBoard) return { rel, label: 'Built-in', side: 'sim' };
+  if (p.kind === 'sostenuto') return { rel, label: 'Pedal up', side: 'sim' };
+  if (p.piano && p.kind === 'dynamics') return { rel, label: 'Una corda', side: 'sim' };
   if (p.bow_motion) {
     const label = { both: 'Steady', speed: 'Fixed speed', station: 'Fixed point',
       constant: 'Constant', lag: 'Delayed point' }[p.bow_motion.held];
@@ -50,8 +69,16 @@ export function comparisonSource(p) {
 }
 
 export function compareHistory(p) {
+  if (p.kind === 'microphone') return 'Use 1 and 2 to switch microphones at a shared gain. Listen for changes in brightness and volume as sound from the openings adds or cancels. The spectrogram follows the off-axis microphone.';
+  if (p.kind === 'jet-drive') return 'Use 1 and 2 to switch jet models at the same gain. Listen to the attack and upper harmonics. The spectrogram follows the integrated profile.';
+  if (p.kind === 'mouth-loss') return 'Use 1 and 2 to switch between openings at the same gain. Listen for a change of register as the note starts. The spectrogram follows the exposed strip.';
+  if (p.kind === 'breath-release') return 'Switch with 1 and 2 just before one second. Listen for the last change of pitch and the air left in the sound as the player stops.';
+  if (p.kind === 'breath-motion') return 'Switch with 1 and 2 during the held note. Listen for changes in pitch and brightness as the breath varies. Both clips share one gain. The spectrogram follows the moving breath.';
+  if (p.piano?.controlBoard) return 'Use 1 and 2 to switch soundboards during the same scale. Listen for changes in attack and decay from note to note. The spectrogram and note table follow the supplied board.';
   if (p.bow_motion) return 'Use 1 and 2 to switch between two simulations at the same gain. Listen from 0.3 s for changes in the swell. The spectrogram follows the first run.';
   if (p.kind === 'pedal') return 'Switch with keys 1 and 2 as E4 starts at 1 s. Listen for the earlier A3 under the new note. Both runs use the same pedal position and gain. The spectrogram follows the first run.';
+  if (p.kind === 'sostenuto') return 'Switch with keys 1 and 2 after E4 lifts at 1.80 s. Listen for A3 continuing alone until the middle pedal lifts. Both runs share a gain. The spectrogram follows the first run.';
+  if (p.piano && p.kind === 'dynamics') return 'Switch with keys 1 and 2 to compare the same three hammer speeds at one gain. Listen to the attack and the beating as the strings ring. The spectrogram and note table follow the unshifted hammer.';
   if (p.kind === 'silent-keys') return 'Switch with keys 1 and 2 after the bass key lifts at 0.32 s. Listen for strings ringing through the soundboard before the chord is struck. Both clips share a gain. The spectrogram follows the held keys.';
   if (p.fixed_audio) return 'Use keys 1 and 2 to switch between the moving and fixed jet at the same gain. Listen from 0.4 s for changes in tone as the jet turns. The spectrogram shows the moving jet.';
   const { note, at } = p.notes[1];

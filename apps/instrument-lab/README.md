@@ -607,6 +607,19 @@ by the launcher or editor. Source-backed gases retain every original
 `--gas-water none|ID` and `--gas-phase frozen|liquid-water` choices for export.
 `--lab-experiment` saves the packet alongside a normal native audio render.
 
+For a captured bow stroke, add `--bow-card STROKE.performance --string-index 0`
+and choose the contact geometry. `--bow-station-motion 0.25 0.00001` follows
+the measured distance from the bridge with a travel limit of 0.25 m/s and a
+maximum path error of 10 µm. These are example numerical limits. The launcher
+converts speaking-length fractions to positions on the complete string, checks
+every ramp on the mechanical clock and refuses paths needing over 128 knots.
+The native solver also limits the work per moving contact. For a fixed-contact
+comparison, `--bow-mean-station` uses the time average through the start of the
+lift. This keeps the original speed, load and release and works with exact
+static bow flexibility. The launcher never switches between the two models
+on failure. If the native log reports clipping, increase `--full-scale-pa`
+equally for both runs and use fresh output directories.
+
 Choose `--decimate` explicitly when the performance's mechanical clock is above
 48 kHz. This reaches the existing native downsampler and leaves the mechanical
 integration unchanged. Experiment files contain input data; native coefficient

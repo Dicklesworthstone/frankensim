@@ -6,6 +6,155 @@ from decimal import Decimal, InvalidOperation
 from render_material_strings import row, rust_e
 
 
+def _pressure_track(text):
+    header, marker, schedule = text.partition("frankensim-gesture-schedule-v1\n")
+    lines = schedule.splitlines()
+    if (not header.startswith("frankensim-flue-performance-v1\n") or len(lines) < 7
+            or lines[1:4] != ["tracks\t1", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]
+            or lines[4] != f"events\t{len(lines) - 5}"):
+        raise ValueError("expected a single flue pressure track")
+    events = [line.split("\t") for line in lines[5:]]
+    if (any(len(e) != 5 or e[0] != "event" or e[3] != "pressure-pa" for e in events)
+            or float(events[-1][4]) != 0 or any(not 0 < float(e[4]) < math.inf for e in events[:-1])):
+        raise ValueError("expected one breath followed by release")
+    return header + marker, lines, events
+
+
+def jet_reference(card: str, steady: str) -> tuple[str, float]:
+    """Set the forced jet's operating point from an independent single plateau."""
+    _, _, reference = _pressure_track(steady)
+    if len(reference) != 2:
+        raise ValueError("expected a single plateau on the reference card")
+    body = card.splitlines()
+    index, response = row(body, "jet_response")
+    if response[1:2] != ["forced-bickley"] or "reference-pa" in response:
+        raise ValueError("expected a forced jet without a reference pressure")
+    body[index] += f" reference-pa {reference[0][4]}"
+    return "\n".join(body) + "\n", float(reference[0][4])
+
+
+def flute_pressure_pair(card: str, steady: str) -> tuple[str, str, float, float, float]:
+    """Share the PF-661 bore, measured operating pressure, attack and shutoff."""
+    moving_card, pressure = jet_reference(card, steady)
+    header, lines, curve = _pressure_track(moving_card)
+    # Keep the original ramp onto the plateau. Removing all following
+    # variations leaves the native gesture sampler holding that value.
+    end = next((i for i, event in enumerate(curve) if float(event[4]) == pressure), None)
+    if end is None or end + 2 >= len(curve):
+        raise ValueError("expected the breath to reach the reference pressure before varying")
+    held = [*lines[:4], f"events\t{end + 2}", *lines[5:6 + end], lines[-1]]
+    held_card = header + "\n".join(held) + "\n"
+    return moving_card, held_card, pressure, float(curve[end + 1][1]), float(curve[-1][1])
+
+
+def flute_momentum_pair(held: str) -> tuple[str, str, float, float]:
+    """Compare the profile integral and unit lumped momentum on the same held jet."""
+    _, _, events = _pressure_track(held)
+    plateau = events[-2][4]
+    body = held.splitlines()
+    jet, response = row(body, "jet_response")
+    drive, law = row(body, "momentum_drive")
+    spread, spreading = row(body, "jet_spreading")
+    if (response[1:2] != ["forced-bickley"] or spreading != ["jet_spreading", "bickley"]
+            or law[1:] not in (["1"], ["bickley-profile"]) or not jet < drive < spread):
+        raise ValueError("expected a spreading Bickley jet with a printed momentum law")
+    if "reference-pa" in response:
+        if response[-2:] != ["reference-pa", plateau]:
+            raise ValueError("jet reference must match the final pressure before release")
+    else:
+        # The C5 card ends its attack on the hold. Both trials need the same
+        # operating point and the station width used by the profile integral.
+        body[jet] += f" reference-pa {plateau}"
+    if not any(line.startswith(("jet_swing_limit ", "jet_cut_width ")) for line in body):
+        body[spread + 1:spread + 1] = ["jet_swing_limit fletcher-1976", "jet_cut_width station"]
+    if (row(body, "jet_cut_width")[1][1:] != ["station"]
+            or row(body, "jet_swing_limit")[1][1:] != ["fletcher-1976"]):
+        raise ValueError("expected the same station cut and Fletcher swing limit")
+    body[drive] = "momentum_drive bickley-profile"
+    profile = "\n".join(body) + "\n"
+    body[drive] = "momentum_drive 1"
+    return profile, "\n".join(body) + "\n", float(plateau), float(events[-1][1])
+
+
+def flute_release_pair(moving: str, reads: str) -> tuple[str, str, float]:
+    """Continue the printed A5 breath from its last two known columns to rest."""
+    header, lines, events = _pressure_track(moving)
+    samples = [line.split("\t") for line in reads.splitlines() if not line.startswith("#")]
+    if (not samples or samples[0] != ["column", "top_px", "bottom_px", "pressure_pa"]
+            or [int(r[0]) for r in samples[1:]] != list(range(447, 453))):
+        raise ValueError("expected the six A5 pressure columns including overlap")
+    pressures = [float(r[3]) for r in samples[1:]]
+    # The card starts the scale's final note with a separate onset, then
+    # columns 407..448 at 43 Hz. The synthesized continuation is omitted.
+    prefix = events[:1 + (448 - 407 + 1)]
+    if ([float(e[4]) for e in prefix[-2:]] != pressures[:2] or pressures[-1] != 0
+            or not all(0 < p < math.inf for p in pressures[:-1])):
+        raise ValueError("A5 release must join the printed pressure and end at rest")
+    start = Decimal(prefix[-1][1]) + Decimal(prefix[-1][2])
+    step = Decimal(1) / 43
+    release = [f"event\t{rust_e(float(start + i * step))}\t{rust_e(float(step))}\tpressure-pa\t{rust_e(p)}"
+               for i, p in enumerate(pressures[2:])]
+    quick = [f"event\t{rust_e(float(start))}\t{events[-1][2]}\tpressure-pa\t0e0"]
+    body = header.splitlines()
+    index, output = row(body, "output")
+    # Leave at least the original 0.29 s of free response after both commands.
+    output[1] = str(round(1.45 * int(row(body, "clock")[1][2])))
+    body[index] = " ".join(output)
+    def take(tail):
+        rows = [*body, *lines[:4], f"events\t{len(prefix) + len(tail)}", *lines[5:5 + len(prefix)], *tail]
+        return flute_audio_controls("\n".join(rows) + "\n")
+    return take(release), take(quick), float(start)
+
+
+def flute_strip_loss(card: str) -> str:
+    """Keep the jet on its original strip and use that strip for separation too."""
+    body = card.splitlines()
+    index, forcing = row(body, "jet_forcing_area")
+    if (forcing[1:] != ["open-strip", "source"]
+            or row(body, "window")[1][1:2] != ["embouchure"]
+            or row(body, "mouth_loss")[1][1:2] != ["contraction"]):
+        raise ValueError("expected an embouchure with an open-strip source and a mouth contraction")
+    body[index] += " contraction"
+    return "\n".join(body) + "\n"
+
+
+def flute_audio_controls(card: str) -> str:
+    """Sample the existing pressure and jet gestures once per output frame."""
+    body, marker, schedule = card.partition("frankensim-gesture-schedule-v1\n")
+    lines, rows = body.splitlines(), schedule.splitlines()
+    if (not marker or len(rows) < 2 or not rows[0].startswith("control_rate_hz\t")
+            or not rows[1].startswith("tracks\t")):
+        raise ValueError("expected the native flue gesture clock")
+    tracks = int(rows[1].split()[1])
+    events = [int(r.split()[1]) for r in rows if r.startswith("events\t")]
+    frames = int(row(lines, "output")[1][1])
+    rate = int(row(lines, "clock")[1][2])
+    if len(events) != tracks or not 0 < frames * tracks <= 262144 or rate <= 0:
+        raise ValueError("audio-rate gestures exceed the native flue control budget")
+    # Match the gesture compiler's pre-coalescing bounds on track and event scans.
+    work = frames * sum(tracks + n + 1 for n in events)
+    index, _ = row(lines, "controls")
+    lines[index] = f"controls {frames * tracks} {work}"
+    rows[0] = f"control_rate_hz\t{rate}"
+    return "\n".join(lines) + "\n" + marker + "\n".join(rows) + "\n"
+
+
+def flute_receiver(card: str, degrees: float) -> str:
+    """Rotate the overhead microphone about the mouth, positive toward the foot."""
+    body = card.splitlines()
+    index, mic = row(body, "receiver")
+    _, mouth = row(body, "mouth_radiation")
+    x, y, radius = map(float, mic[1:4])
+    if ((x, y) != tuple(map(float, mouth[1:3])) or not 0 < radius < math.inf
+            or not -90 < degrees < 90):
+        raise ValueError("expected an overhead receiver and a turn inside the upper half-space")
+    theta = math.radians(degrees)
+    mic[1] = f"{x + radius * math.sin(theta):.12f}"
+    mic[3] = f"{radius * math.cos(theta):.12f}"
+    body[index] = " ".join(mic)
+    return "\n".join(body) + "\n"
+
+
 def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
     """Add (start s, ramp s, target rad) to a free jet without re-timing its breath."""
     body, marker, schedule = card.partition("frankensim-gesture-schedule-v1\n")

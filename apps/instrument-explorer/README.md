@@ -40,7 +40,7 @@ The phrases come from the newest `phrases-<UTC>/` directory next to the mirrors 
 --phrases`). Each holds `phrases.json` plus a WAV and a spectrogram per phrase. They are made on
 a render host from the committed instrument descriptions:
 
-1. `tools/phrases/phrases.py` writes a job per distinct performance and a plan. Use `--gas-packs DIR` to add clarinet and `--whistle-jet` for the experimental spreading jet.
+1. `tools/phrases/phrases.py` writes a job per distinct performance and a plan. Use `--gas-packs DIR` to add clarinet and Pearl flute comparisons and `--whistle-jet` for the experimental spreading jet.
 2. The jobs run.
 3. `tools/phrases/phrasekit.py` joins the renders (detaché, tongued, legato or held, depending on
    the instrument), draws the spectrograms and measures each note's pitch on the joined audio
@@ -57,16 +57,63 @@ python3 -IB apps/instrument-explorer/tools/phrases/analyze.py OUT
 python3 apps/instrument-explorer/tools/build.py --phrases OUT
 ```
 
+Use `--piano-board BOARD.bin` in place of `--piano` to render the same scores
+on a [Lab soundboard](../instrument-lab/README.md) produced by `gen_board`.
+The file supplies the complete board. The renderer records its SHA-256 and
+the engine's coordinate count for each comparison. On the scale, press 1
+for the supplied board and 2 for the embedded board. A different board can
+also change the bridge map or the underlying modes.
+
 For a combined gallery, append `--piano` to the four-argument `phrasekit.py`
 command and run the usual analysis with reference directories. Each piano clip
 starts at frame zero and retains the state across all events. Switch with 1 and 2
 to hear E4 after A3 or after a rest at three pedal positions, or to hear what
-changes when a chord is held silently above a short bass note. Both sides share
+changes when a chord is held silently above a short bass note. The middle
+pedal catches A3 while E4 still damps normally. On the three A3 strikes,
+una corda shifts the hammer by one string while keeping its speed. The
+model uses the same felt law in both positions. Both sides share
 one gain. The energy panel reads the solver just before E4 or the silent keys'
 release. It shows energy in microjoules, including the dampers' share of the
 total loss. The scale and repeated strikes each use one gain across all notes.
 These are simulations from the reduced engine. Matched recordings and checks
 against the offline grand piano remain open.
+
+On the Pearl PF-661, use 1 and 2 during D4, G4 or A5 to compare the
+card's changing breath with a steady hold. Both runs use the same bore,
+opening losses, jet, noise seed, initial attack and final pressure release.
+Each pair sets the forced jet's fixed Reynolds number using the independent
+steady pressure on the note's card (332, 438 and 628 Pa respectively).
+After the attack reaches that pressure the control holds there. The other
+breath continues to vary. These cards require a renderer that reads
+`reference-pa` on the `jet_response` row. The phrase builder rejects pairs
+whose audio differs before the commands diverge.
+The pressure plot shows the command in pascals. The microphone trace includes
+the response of the jet and bore. G4 borrows a scaled D4 attack. A5 uses
+a 50 ms ramp. The cards extend the published pressure readings with modeled
+fluctuations. With gas packs the jet-angle comparisons reuse each note's
+moving breath as its fixed-angle control. This lets you hear how the same
+turn affects three pitches. The turns are prescribed gestures.
+
+Add `--flute-mics` with `--gas-packs` to hear the same D4, G4 and A5 holds
+from overhead and 30° toward either end of the flute. Each microphone stays
+1.524 m from the mouth. Use keys 1 and 2 to switch within a pair at one
+playback gain. Only the receiver moves. The infinite-baffle model omits
+the room and the player's body.
+
+With `--gas-packs`, use `--flute-drive` for two jet momentum models and
+`--flute-loss` for two areas used to compute flow separation. Each tests
+D4, G4, C5 and A5. The loss comparison keeps the coefficient at the recorder
+estimate on both sides. It needs a renderer that accepts
+`jet_forcing_area open-strip source contraction`. Check the sounding register
+on each side before comparing brightness.
+
+`--flute-release` uses the end of the A5 pressure trace in
+[de la Cuadra (2005), Fig. 3.4](https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=77).
+The two takes share the same attack and pressure history up to 1.027 s.
+One follows the four remaining pressure readings. The other uses the
+card's 10.5 ms release at the same instant. Both sample pressure at 48 kHz.
+Use `--flute-audio-rate` to use that clock for the other PF-661 pairs too.
+The source figure resolves only about 23 ms per column.
 
 For the recorder
 and the experimental whistle (`--whistle-jet`), the first breath moves
@@ -105,6 +152,18 @@ means from the start and changes the attack. `lag` pairs speed with the bridge
 distance measured 36 frames earlier, changing the initial and average distance
 as well as the timing. `--cello-motion all` produces 20 pairs from 24 renders.
 
+For the coupled shell comparison, start with a four-string material performance
+whose first string is the KS510 D3, its v4 body profile and matching packs.
+Run Instrument Lab's `tools/render_material_strings.py` twice on those inputs
+with `--string-index 0 --bow-mean-station`. Use the two `--bow-card` files
+`cello/D3-1897-neither.performance` and `cello/D3-1897-speed.performance`
+from `--cello-motion speed` (or the pair starting at 2404). Keep the same
+48 kHz clock and pressure scale. Then run
+`python3 tools/phrases/phrasekit.py --cello-shell CAPTURED_DIR STEADY_DIR OUT_DIR`
+and `python3 tools/phrases/analyze.py OUT_DIR`. The plot uses the fixed stroke
+mean in both clips. Only speed changes between them. These are two simulations
+of an assumed D3, without a matching recorded performance.
+
 The panel reports the standard deviation of ten 50 ms Hann-windowed RMS levels
 in dB from 0.30 to 0.80 s after removing a linear trend. The result can depend
 on the bow update rate. For the first A3 stroke the steady control showed less
@@ -124,7 +183,7 @@ The pitch trace follows the sound through both ramps. The labels identify
 fingerings, so the site gives no single pitch grade for a sweep.
 
 In **Jet angle**, switch between the moving and fixed jet with keys 1 and 2.
-Flute D4 and pan pipe D3 use the same breath within each pair. The turns
+Each flute and pan pipe pair uses the same breath on both sides. The turns
 begin at 0.4 s, after the pressure rise. They reuse the prescribed angles
 from `flue-embouchure.performance`. The player applies one gain to the pair.
 The spectrogram follows the moving jet. On the analysis page the curves

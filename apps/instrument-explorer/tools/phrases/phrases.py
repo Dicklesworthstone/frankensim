@@ -1,6 +1,6 @@
 """Write the phrase renders for the instrument-tests site and the plan that joins them.
 
-usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
+usage: python3 phrases.py SRC_DESCRIPTIONS_DIR OUT_DIR [--gas-packs DIRECTORY [--flute-mics] [--flute-drive] [--flute-loss] [--flute-release] [--flute-audio-rate]] [--whistle-jet] [--recorder-cycles] [--cello-motion [both|speed|station|constant|lag|all]]
 
 Every input is derived from the committed descriptions under SRC_DESCRIPTIONS_DIR, a snapshot at one commit (the site's
 cello, double-bass and voice phrases of 2026-10-30: d49a124c2); nothing is tuned to a recording.
@@ -34,12 +34,24 @@ from flue_instrument_description import FlueInstrumentDescription
 from render_material_strings import row
 from string_instrument_description import CAPTURE_HZ, StringInstrumentDescription, cello_motion
 from voice_instrument_description import VoiceInstrumentDescription
-from wind_phrase import jet_angle, return_ramp, wind_phrase
+from wind_phrase import (flute_audio_controls, flute_momentum_pair, flute_pressure_pair,
+                         flute_receiver, flute_release_pair, flute_strip_loss, jet_angle, jet_reference,
+                         return_ramp, wind_phrase)
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("src")
 parser.add_argument("out")
-parser.add_argument("--gas-packs", type=pathlib.Path, help="include the clarinet comparisons using these native gas packs")
+parser.add_argument("--gas-packs", type=pathlib.Path, help="include the clarinet and PF-661 comparisons using these native gas packs")
+parser.add_argument("--flute-mics", action="store_true",
+                    help="compare the overhead microphone with two off-axis positions on held PF-661 notes")
+parser.add_argument("--flute-drive", action="store_true",
+                    help="compare integrated and lumped jet momentum on four held PF-661 fingerings")
+parser.add_argument("--flute-loss", action="store_true",
+                    help="compare two mouth loss areas at fixed contraction on four PF-661 fingerings")
+parser.add_argument("--flute-release", action="store_true",
+                    help="compare the printed A5 pressure release and a short ramp at 48 kHz")
+parser.add_argument("--flute-audio-rate", action="store_true",
+                    help="sample PF-661 gestures on the 48 kHz output clock without changing their timing")
 parser.add_argument("--whistle-jet", action="store_true",
                     help="use the experimental spreading jet and breath noise on every whistle fingering")
 parser.add_argument("--clare-holes", choices=("wall", "corrected"),
@@ -50,6 +62,16 @@ BOW_CONTROLS = ("both", "speed", "station", "constant", "lag")
 parser.add_argument("--cello-motion", nargs="?", const="both", choices=(*BOW_CONTROLS, "all"),
                     help="compare captured bow motion against a steady middle, constant drive or delayed bridge distance")
 args = parser.parse_args()
+if args.flute_mics and not args.gas_packs:
+    parser.error("--flute-mics requires --gas-packs")
+if args.flute_drive and not args.gas_packs:
+    parser.error("--flute-drive requires --gas-packs")
+if args.flute_loss and not args.gas_packs:
+    parser.error("--flute-loss requires --gas-packs")
+if args.flute_release and not args.gas_packs:
+    parser.error("--flute-release requires --gas-packs")
+if args.flute_audio_rate and not args.gas_packs:
+    parser.error("--flute-audio-rate requires --gas-packs")
 SRC, OUT = args.src, args.out
 _STRING_DESCS: dict[str, StringInstrumentDescription] = {}
 _FLUE_DESCS: dict[str, FlueInstrumentDescription] = {}
@@ -333,10 +355,20 @@ def flue_card(fam, stem):
         dims = pathlib.Path(SRC).parent / "geometry/tinwhistle-clare-d-davies2006/dimensions.tsv"
         return _flue_desc(fam).lower_card(stem, clare_dimensions=dims,
                                          correct_closed_holes=args.clare_holes == "corrected")
-    return _flue_desc(fam).lower_card(stem)
+    desc = _flue_desc(fam)
+    card = desc.lower_card(stem)
+    # These two attacks also have multiple ramps before their steady hold.
+    # Use the measured hold, even when a pressure break starts with silence.
+    reference = {"flute-d4-forced-jet-momentum-jet-noise-re700": "flute-d4",
+                 "organ-principal-forced-short-fletcher-spreading-fletcher-offset": "organ-principal-rise"}
+    if stem in reference:
+        card, _ = jet_reference(card, desc.lower_card(reference[stem]))
+    return card
 
 
 def wind_job(stem, card, flags=()):
+    if args.flute_audio_rate and flags and stem.startswith("flute/"):
+        card = flute_audio_controls(card)
     key = (card, tuple(flags))
     if key in wind_renders:
         return wind_renders[key]
@@ -396,21 +428,24 @@ for fam, stem, note in [
     if fam != "tin-whistle" or not args.whistle_jet:
         pressure_pair(fam, note, flue_card(fam, stem), (0, 0.46), (0.50, 0.96), duration_s=1.26)
 
-# Reuse the authored deflections and durations from flue-embouchure.performance.
-# Shift them together onto the steady part of the breath after the flute attack.
+def jet_pair(fam, note, breath, flags=(), *, suffix="", supply="Pressure falls at 0.96 s."):
+    # Reuse the prescribed turns from flue-embouchure.performance after the attack.
+    moving = jet_angle(breath, [(.4, .02, .03), (.545, .02, -.02), (.745, .01, 0)])
+    key = f"{fam}/jet-angle{suffix}"
+    plan[key] = dict(
+        family=fam, kind="jet-angle", title=f"{note} with a moving or fixed air jet",
+        native=wind_job(key, moving, flags), fixed=wind_job(key + "-fixed", breath, flags), seq=[],
+        how="Both clips use the same breath and tube. The jet starts turning "
+            "toward +0.03 rad at 0.40 s, toward −0.02 rad at 0.545 s and back to centre at 0.745 s. "
+            "These are prescribed angles. The lip opening stays fixed. " + supply)
+
+
 for fam, stem, note in [
     ("flute", "flute-d4-forced-jet-momentum-jet-noise-re700", "D4"),
     ("pan-pipes", "pan-pipes-d3-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end", "D3"),
 ]:
-    steady = wind_phrase(flue_card(fam, stem), [(0, .96)], duration_s=1.26)
-    moving = jet_angle(steady, [(.4, .02, .03), (.545, .02, -.02), (.745, .01, 0)])
-    key = f"{fam}/jet-angle"
-    plan[key] = dict(
-        family=fam, kind="jet-angle", title=f"{note} with a moving or fixed air jet",
-        native=wind_job(key, moving), fixed=wind_job(key + "-fixed", steady), seq=[],
-        how="Both clips use the same breath and tube. At steady pressure the jet starts turning "
-            "toward +0.03 rad at 0.40 s, toward −0.02 rad at 0.545 s and back to centre at 0.745 s. "
-            "These are prescribed angles. The lip opening stays fixed. Pressure falls at 0.96 s.")
+    if fam != "flute" or not args.gas_packs:
+        jet_pair(fam, note, wind_phrase(flue_card(fam, stem), [(0, .96)], duration_s=1.26))
 
 # Move only the preceding breath. The destination and the breath-noise stream
 # stay on the same sample in all three runs, including the shared rest control.
@@ -457,6 +492,86 @@ if args.gas_packs:
         for prop in ("species", "nasa9", "transport"):
             gas.append(str((args.gas_packs / f"{species}.{prop}.pack").resolve(strict=True)))
     gas.extend(["--gas-water", "H2O", "--gas-phase", "frozen"])
+    # The printed flute cards use the five-species bore gas and their own exterior.
+    flute_holds = {}
+    for note, attack in [("D4", "the player's D4 attack"), ("G4", "a scaled D4 attack"),
+                         ("A5", "a 50 ms ramp")]:
+        stem = f"flute-{note.lower()}"
+        bore = stem + "-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+        if note != "A5":
+            bore += "-outlet-mutual"
+        moving, held, pressure, start, stop = flute_pressure_pair(
+            flue_card("flute", bore + "-opening-losses"), flue_card("flute", stem))
+        key = f"flute/breath-{note.lower()}"
+        flute_holds[note] = held
+        plan[key] = dict(
+            family="flute", kind="breath-motion", title=f"{note} with moving or steady breath pressure",
+            native=wind_job(key, moving, gas), control=wind_job(key + "-held", held, gas),
+            seq=[(note, stop)], start_s=0,
+            how=f"Both runs use the Pearl PF-661 bore, the same fingering and {attack}. "
+                f"Both jets use {pressure:g} Pa as their reference. From {start:.3f} s one breath "
+                f"follows the pressure contour while the other holds at {pressure:g} Pa. "
+                f"Pressure falls at {stop:g} s in both. The tube rings freely. "
+                "The pressure curve uses readings from de la Cuadra (2005, Fig. 3.4) and continues "
+                "with modeled fluctuations after the published trace ends.")
+        # Reuse this pitch's moving-breath render as its fixed-angle control.
+        jet_pair("flute", note, moving, gas, suffix="" if note == "D4" else f"-{note.lower()}",
+                 supply=f"Both use the Pearl PF-661 and the same {note} breath, including its modeled continuation. "
+                        f"Pressure falls at {stop:g} s.")
+        if args.flute_release and note == "A5":
+            path = pathlib.Path(SRC) / "players/flute-a5-release-delacuadra-2005-fig3-4-reads.tsv"
+            printed, quick, at = flute_release_pair(moving, path.read_text())
+            plan["flute/release-a5"] = dict(
+                family="flute", kind="breath-release", title="A5 as the player stops blowing",
+                native=wind_job("flute/release-a5", printed, gas),
+                control=wind_job("flute/release-a5-quick", quick, gas),
+                seq=[(note, at)], start_s=0,
+                how=f"Both use the same 50 ms attack and player pressure until {at:.3f} s. "
+                    "One continues through the last four columns of de la Cuadra (2005, Fig. 3.4), "
+                    "about 23 ms per column. The other drops to zero in 10.5 ms. "
+                    "Only pressure changes. Both sample it at 48 kHz and let the tube ring freely.")
+        if args.flute_mics:
+            radius = float(row(held.splitlines(), "receiver")[1][3])
+            for direction, degrees in (("head", -30), ("foot", 30)):
+                mic = f"flute/mic-{note.lower()}-{direction}"
+                plan[mic] = dict(
+                    family="flute", kind="microphone", title=f"{note} from overhead or toward the {direction} joint",
+                    native=wind_job(mic, flute_receiver(held, degrees), gas),
+                    control=plan[key]["control"], seq=[(note, stop)], start_s=0,
+                    how=f"The same {pressure:g} Pa hold reaches two microphones {radius:g} m from the mouth. "
+                        f"One sits overhead and the other 30° toward the {direction} joint. "
+                        "The openings radiate into the model's infinite baffle. There are no room reflections.")
+    if args.flute_drive or args.flute_loss:
+        flute_holds["C5"] = flue_card("flute",
+            "flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
+        for note, held in flute_holds.items():
+            profile, lumped, pressure, stop = flute_momentum_pair(held)
+            if args.flute_loss:
+                # Keep the card's own drive. C5 needs the same station cut and
+                # explicit reference as in the jet momentum comparison.
+                integrated = row(held.splitlines(), "momentum_drive")[1][1] == "bickley-profile"
+                base = profile if integrated else lumped
+                key = f"flute/loss-{note.lower()}"
+                control = f"flute/drive-{note.lower()}" + ("" if integrated else "-lumped")
+                plan[key] = dict(
+                    family="flute", kind="mouth-loss", title=f"{note} with two areas for air separation",
+                    native=wind_job(key, flute_strip_loss(base), gas), control=wind_job(control, base, gas),
+                    seq=[(note, stop)], start_s=0,
+                    how=f"Both runs hold {pressure:g} Pa until {stop:g} s. The first computes the loss from "
+                        "flow through the exposed strip of the embouchure. The second uses the jet width "
+                        "times the distance to the edge. Both use the same estimated recorder contraction "
+                        "coefficient. The flow can change as the jet and tube respond.")
+            if not args.flute_drive:
+                continue
+            key = f"flute/drive-{note.lower()}"
+            plan[key] = dict(
+                family="flute", kind="jet-drive", title=f"{note} with two models of jet momentum",
+                native=wind_job(key, profile, gas), control=wind_job(key + "-lumped", lumped, gas),
+                seq=[(note, stop)], start_s=0,
+                how=f"Both runs hold {pressure:g} Pa until {stop:g} s. One integrates momentum across "
+                    "the Bickley velocity profile. The other uses a single speed for the captured flow "
+                    "with unit weight. Both use the jet width at the edge and the Fletcher swing limit. "
+                    "The fingering, pressure gesture, noise seed and overhead microphone stay fixed.")
     # Lower written E3 (concert D3) from the specimen and chart in the same snapshot.
     desc = pathlib.Path(SRC).resolve()
     dest = pathlib.Path(OUT).resolve() / "clarinet"

@@ -1,7 +1,8 @@
 """Join the phrase renders, draw their spectrograms and measure every note's pitch (run on trj: numpy + PIL).
 
 usage: python3 phrasekit.py JOBS_DIR PLAN.json EXTRA.json OUT_DIR [--piano]
-       python3 phrasekit.py --piano OUT_DIR
+       python3 phrasekit.py --piano [--piano-board BOARD.bin] OUT_DIR
+       python3 phrasekit.py --cello-shell CAPTURED_DIR STEADY_DIR OUT_DIR
   JOBS_DIR   the per-note and native renders (jobs2/)
   PLAN.json  phrases.py's plan
   EXTRA.json [{id, family, kind, title, audio, how, notes?: [[at, dur, note, wav?]]}]: clips that already exist
@@ -25,6 +26,7 @@ from pitchlib import f0_samples, midi_of, read_wav, resample as pitchlib_resampl
 
 JOBS = PLAN = EXTRA = OUT = None  # set by main(); analyze.py imports spectrogram() without them
 SR = 48000
+CONTROL_KINDS = ("bow-motion", "breath-motion", "breath-release", "microphone", "jet-drive", "mouth-loss")
 PX_PER_S, HEIGHT, RANGE_DB = 110, 380, 80.0
 VIBRATO_SETTLED_S = 0.26  # a sung note's onset is over: the unmodulated vowels hold one pitch from here to their release
 # magma, 9 anchors
@@ -48,7 +50,7 @@ def decode(path):
 
 
 def load(rel):
-    x, sr = read_wav(JOBS / rel)
+    x, sr = read_wav(JOBS / rel if JOBS else Path(rel))
     return resample(x, sr), sr
 
 
@@ -222,7 +224,7 @@ def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, control=No
     if extra:
         doc.update(extra)
     if control is not None:
-        tag = "control" if fam == "piano" or kind == "bow-motion" else "fixed" if kind == "jet-angle" else "rest"
+        tag = "control" if fam == "piano" or kind in CONTROL_KINDS else "fixed" if kind == "jet-angle" else "rest"
         doc[f"{tag}_audio"] = f"{pid}-{tag}.wav"
         with wave.open(str(OUT / doc[f"{tag}_audio"]), "wb") as w:
             w.setparams((1, 2, SR, 0, "NONE", "not compressed"))
@@ -245,7 +247,7 @@ HOW = {
 }
 
 
-def piano_phrases():
+def piano_phrases(board=None):
     """Use the same sample-ordered CSV inputs as the offline grand piano."""
     root = Path(__file__).resolve().parents[4]
     sys.path.insert(0, str(root / "apps/instrument-lab/tools"))
@@ -267,9 +269,11 @@ def piano_phrases():
         elif kind == "articulation_change":
             inspect_at = next(s for s, ev, k, _ in events if ev == "note_off" and k == 60)
 
-        def play(rows):
-            result = subprocess.run(["node", str(renderer)], timeout=120,
-                                    input=json.dumps(dict(events=rows, frames=frames, inspectAt=inspect_at)).encode(),
+        def play(rows, *, embedded_control=False):
+            request = dict(events=rows, frames=frames, inspectAt=inspect_at,
+                           boardPath=str(board) if board is not None and not embedded_control else None)
+            result = subprocess.run(["node", str(renderer)], timeout=300,
+                                    input=json.dumps(request).encode(),
                                     capture_output=True)
             if result.returncode:
                 raise RuntimeError(f"{kind}: {result.stderr.decode(errors='replace').strip()}")
@@ -279,13 +283,22 @@ def piano_phrases():
                 raise ValueError(f"{kind}: invalid piano pressure")
             runs.append(info.pop("run"))
             print(entry["phrase_id"], f"{runs[-1]['peakPa']:.5g} Pa peak")
-            if setup and setup != info:
+            if embedded_control:
+                fields = ("boardCoordinates", "boardExactLowModes")
+                builtin = {k: info.pop(k) for k in fields}
+                if info != {k: v for k, v in setup.items() if k not in (*fields, "boardSha256")}:
+                    raise ValueError("piano changed beyond the board")
+                setup["controlBoard"] = builtin
+            elif setup and setup != info:
                 raise ValueError("piano model changed during comparison")
-            setup.update(info)
+            else:
+                setup.update(info)
             return audio
 
         def emit(suffix, gesture, title, how, x, notes=(), control=None):
-            origin = (f"Instrument Lab’s reduced piano at {SR} Hz, {setup['boardCoordinates']} board coordinates. "
+            source = "supplied" if setup.get("boardSha256") else "embedded"
+            origin = (f"Instrument Lab’s reduced piano at {SR} Hz, {source} soundboard "
+                      f"with {setup['boardCoordinates']} coordinates. "
                       "One continuous simulation per clip. ")
             extra = dict(native=True, piano=dict(**setup, inspect_at=inspect_at, runs=runs.copy(),
                          score=entry["performance_path"],
@@ -300,11 +313,27 @@ def piano_phrases():
             for name, travel, label in [("down", 1, "down"), ("half", 0.5, "halfway"), ("up", 0, "up")]:
                 played = [(s, ev, k, travel if ev == "sustain" and v == 1 else v) for s, ev, k, v in events]
                 rested = [row for row in played if row[2] != 57]
+                x = play(played)
+                if name == "up":
+                    pedal_up, up_run = x, runs[-1]
                 yield emit("pedal-" + name, "pedal", "A3 to E4, pedal " + label,
                            "A3 sounds at 0.10 s and its key lifts at 0.50 s. The control leaves A3 silent. "
                            "Both strike E4 at 1 s at 2 m/s and lift its key at 1.80 s. "
                            f"Pedal travel stays at {travel:g} until 2.20 s, then returns to zero.",
-                           play(played), control=play(rested))
+                           x, control=play(rested))
+            # Catch only the damper raised at the midpoint of A3. Keep both
+            # hammer strikes and reuse the complete pedal-up run as the control.
+            caught = [row for row in events if row[1] != "sustain"]
+            start, stop = [s for s, _, k, _ in caught if k == 57]
+            caught.extend([((start + stop) // 2, "sostenuto", 0, 1),
+                           (events[-1][0], "sostenuto", 0, 0)])
+            x = play(sorted(caught))
+            runs.append(up_run)
+            yield emit("sostenuto", "sostenuto", "Catch A3 with the middle pedal",
+                       "Both clips strike A3 at 0.10 s and E4 at 1 s. Sostenuto goes down at 0.30 s "
+                       "in the first clip. A3 rings after its key lifts at 0.50 s. E4 is played later, "
+                       "so its damper falls at 1.80 s. The pedal releases A3 at 2.20 s.",
+                       x, control=pedal_up)
         elif kind == "articulation_change":
             # Omit both the silent presses and their releases. Keep every hammer strike.
             free = [row for row in events if row[1] != "silent_key_down"
@@ -327,22 +356,85 @@ def piano_phrases():
                 m = pitch(x, at + 0.15, end - 0.05, note, overlapping=True)
                 notes.append(dict(at=at, dur=round(end - at, 4), note=note, hammer_m_s=speed,
                                   target_hz=round(hz(note), 2), decays=True, **(m or {})))
-            yield emit("scale" if scale else "dynamics", "scale" if scale else "dynamics",
-                       "C major, one octave" if scale else "Three strikes on A3",
-                       ("Each hammer starts at 2 m/s." if scale else "The hammer starts at 0.6, 2 and 4.5 m/s. "
-                        "One playback gain preserves the differences.") + " The sustain pedal stays up.",
-                       x, notes)
+            if scale:
+                how = "Each hammer starts at 2 m/s. The sustain pedal stays up."
+                control = None
+                if board is not None:
+                    control = play(events, embedded_control=True)
+                    how += (f" The second clip uses the embedded board with "
+                            f"{setup['controlBoard']['boardCoordinates']} coordinates. "
+                            "Both clips share one gain. Board geometry and bridge positions can also differ.")
+                yield emit("scale", "scale", "C major, one octave", how, x, notes, control=control)
+            else:
+                yield emit("dynamics", "dynamics", "Three strikes on A3",
+                           "The hammer starts at 0.6, 2 and 4.5 m/s. The sustain pedal stays up. "
+                           "Una corda shifts the hammer to strike one fewer string at each speed. "
+                           "Both clips share one gain.",
+                           x, notes, control=play([(0, "una_corda", 0, 1), *events]))
+
+
+def cello_shell(captured, steady):
+    """Compare two native Lab runs, plotting the actual fixed contact in both."""
+    root = Path(__file__).resolve().parents[4]
+    sys.path.insert(0, str(root / "apps/instrument-lab/tools"))
+    from render_material_strings import bow_schedule
+    from string_instrument_description import CAPTURE_HZ, StringInstrumentDescription, cello_motion
+
+    desc = root / "data/instruments/descriptions"
+    cello = StringInstrumentDescription.load(desc / "cello/description.tsv")
+    source = desc / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv"
+    base = (captured / "performance.material-strings").read_text()
+    head = base.split("\nschedule\n")[0].splitlines()
+    audio = next(r.split() for r in head if r.startswith("audio "))
+    string = next(r.split() for r in head if r.startswith("string "))
+    body = (captured / "body.profile").read_bytes()
+    if (not body.startswith(b"frankensim-string-body-v4") or (steady / "body.profile").read_bytes() != body
+            or "strings 4" not in head or "diameter_ks510_d3" not in next(r for r in head if r.startswith("section "))
+            or not any(r.startswith("cavity physical-neck ") for r in head)):
+        raise ValueError("expected matching four-string cello shells with a D3 first string and air cavity")
+    for pack in captured.glob("*.fsmatpk"):
+        if pack.read_bytes() != (steady / pack.name).read_bytes():
+            raise ValueError(f"the control changed {pack.name}")
+    for first, last in ((1897, 2165), (2404, 2688)):
+        trace = cello_motion(source, first, last)
+        bow = dict(held="speed", shell=True, capture_hz=CAPTURE_HZ, control_hz=1920)
+        for directory, side, hold in ((captured, "sim", "neither"), (steady, "control", "speed")):
+            card = cello.lower_bow_motion("D3", trace, hold=hold, control_hz=bow["control_hz"])
+            expected = bow_schedule(base, card, 0, None, mean_station=True)
+            if expected != (directory / "performance.material-strings").read_text():
+                break
+            pos = next(float(r.split()[-1]) for r in expected.splitlines() if r.startswith("initial\t"))
+            beta = 1 - pos / float(string[8])
+            bow[side] = [(v, beta) for v, _ in cello.bow_motion_knots("D3", trace, hold)]
+            with wave.open(str(directory / "render.wav")) as wav:
+                if wav.getnframes() != int(audio[2]) or int(audio[1]) != SR:
+                    raise ValueError(f"{directory}: expected the complete 48 kHz stroke")
+        else:
+            return render_planned(f"cello/shell-D3-{first}", dict(
+                family="cello", kind="bow-motion", title="Open D3 on a four-string cello body",
+                native=captured.resolve() / "render.wav", control=steady.resolve() / "render.wav",
+                bow_motion=bow, seq=[("D3", (last - first) / CAPTURE_HZ)], start_s=0,
+                how=f"One bowed string, three free strings and an air cavity. Both runs fix the contact at "
+                    f"{beta:.2%} of the speaking length from the bridge. The second steadies the speed in the "
+                    f"middle while preserving travel. D3 and the {float(cello.notes['D3']['bow_force_N']):.3f} N "
+                    f"load are assumptions. Bow motion from Pamies-Vila et al. (2024), frames {first}–{last}, "
+                    "doi.org/10.5281/zenodo.10696680, CC BY 4.0."))
+    raise ValueError("expected a captured D3 and its steady-speed control at the same mean contact point")
 
 
 def main():
     global JOBS, PLAN, EXTRA, OUT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--piano", action="store_true", help="include Instrument Lab's reduced piano")
+    parser.add_argument("--piano-board", type=Path, metavar="BOARD.bin",
+                        help="include piano phrases using a gen_board file in place of the embedded board")
+    parser.add_argument("--cello-shell", nargs=2, type=Path, metavar=("CAPTURED_DIR", "STEADY_DIR"),
+                        help="compare two native four-string D3 runs made with --bow-mean-station")
     parser.add_argument("inputs", type=Path, nargs="*", metavar="INPUT")
     parser.add_argument("out", type=Path)
     args = parser.parse_args()
-    if len(args.inputs) != 3 and not (args.piano and not args.inputs):
-        parser.error("supply JOBS_DIR PLAN.json EXTRA.json OUT_DIR, or --piano OUT_DIR")
+    if len(args.inputs) != 3 and not ((args.piano or args.piano_board or args.cello_shell) and not args.inputs):
+        parser.error("supply JOBS_DIR PLAN.json EXTRA.json or --piano or --cello-shell DIR DIR before OUT_DIR")
     OUT = args.out
     OUT.mkdir(parents=True, exist_ok=True)
     docs = []
@@ -352,8 +444,10 @@ def main():
             docs.append(render_planned(pid, p))
         for e in json.loads(EXTRA.read_text()) if EXTRA.exists() else []:
             docs.append(render_extra(e))
-    if args.piano:
-        docs.extend(piano_phrases())
+    if args.piano or args.piano_board:
+        docs.extend(piano_phrases(args.piano_board))
+    if args.cello_shell:
+        docs.append(cello_shell(*args.cello_shell))
     (OUT / "phrases.json").write_text(json.dumps(dict(phrases=docs, pitch_method=(
         "Candidate periods from the autocorrelation of the note's steady part, checked against its spectrum: a period "
         "with no line at its own frequency whose lines all fall at multiples of k is k times too long and is moved; "
@@ -372,7 +466,7 @@ def render_planned(pid, p):
     if "native" in p:  # one continuous render, notes from its schedule
         x, sr = load(p["native"])
         control = None
-        pair = {"jet-angle": "fixed", "bow-motion": "control"}.get(kind, "rest")
+        pair = "control" if kind in CONTROL_KINDS else "fixed" if kind == "jet-angle" else "rest"
         if pair != "rest" or pair in p:
             control, control_sr = load(p[pair])
             if control_sr != sr:
@@ -393,6 +487,34 @@ def render_planned(pid, p):
                if kind != "slur" else "The pressure stays at 14 kPa; only the lip tightens and relaxes, "
                "so the lip and the bore find each note themselves."))
         extra = dict(native=True)
+        if kind in ("jet-drive", "mouth-loss"):
+            # Keep the register each jet actually captured, even an octave off.
+            note = notes[0]
+            held = pitch(control, note["at"] + 0.3, note["at"] + note["dur"] - 0.06, note["note"])
+            if note.get("f0_hz") and held and held.get("f0_hz"):
+                first, second = (("the integrated profile", "lumped momentum") if kind == "jet-drive"
+                                 else ("the exposed strip", "the jet opening"))
+                how += (f" The sustained pitch is {note['f0_hz']:.1f} Hz with {first} "
+                        f"and {held['f0_hz']:.1f} Hz with {second}.")
+        if kind in ("breath-motion", "breath-release"):
+            # Keep the commanded pressure separate from the microphone signal.
+            extra["breath"] = {}
+            for side, key in (("sim", "native"), ("control", "control")):
+                card = (JOBS / p[key]).with_suffix(".performance").read_text()
+                rows = card.split("frankensim-gesture-schedule-v1\n")[1].splitlines()
+                if rows[1:4] != ["tracks\t1", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]:
+                    raise ValueError(f"{pid}: expected a single pressure track")
+                extra["breath"][side] = dict(hz=int(rows[0].split()[1]),
+                    events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[5:])])
+            # A held card can skip ramps entirely. Compare through the first
+            # event that differs, regardless of which track moves first.
+            moving, held = (extra["breath"][side]["events"] for side in ("sim", "control"))
+            change = next((min(a[0], b[0]) for a, b in zip(moving, held) if a != b), None)
+            if change is None:
+                raise ValueError(f"{pid}: expected distinct breath commands")
+            before = int(change * SR)
+            if not np.array_equal(x[:before], control[:before]):
+                raise ValueError(f"{pid}: flute sound differs before the breath commands separate")
         if kind == "bow-motion":
             if sr != SR or any(not 0 < np.max(np.abs(a)) < 32767 / 32768 for a in (x, control)):
                 raise ValueError(f"{pid}: expected two audible 48 kHz bow renders with headroom")

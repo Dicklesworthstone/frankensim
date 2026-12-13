@@ -64,11 +64,12 @@ export function pianoEnergy(engine) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { events, frames, inspectAt } = JSON.parse(readFileSync(0, 'utf8'));
+  const { events, frames, inspectAt, boardPath } = JSON.parse(readFileSync(0, 'utf8'));
   const { PianoEngine, initSync } = await import(new URL('engine.js', pianoBinding).href);
   const wasm = readFileSync(new URL('engine_bg.wasm', pianoBinding));
   initSync({ module: wasm });
-  const piano = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10 });
+  const boardBytes = boardPath == null ? undefined : readFileSync(boardPath);
+  const piano = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10, boardBytes });
   try {
     // playScore uses half-open spans, so simultaneous key events all follow this observation.
     const prefix = inspectAt == null ? null : playScore(piano, events, inspectAt);
@@ -78,6 +79,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const info = JSON.parse(piano.info());
     const { boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz } = info;
     console.error(JSON.stringify({ boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz,
+      boardSha256: boardBytes && createHash('sha256').update(boardBytes).digest('hex'),
       wasmSha256: createHash('sha256').update(wasm).digest('hex'), run }));
     // Raw mono float pressure / 10 Pa. Only phrasekit applies listening gain.
     if (prefix) process.stdout.write(new Uint8Array(prefix.buffer));

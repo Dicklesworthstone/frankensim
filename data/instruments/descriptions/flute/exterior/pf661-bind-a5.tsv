@@ -1,0 +1,13 @@
+# PF-661 A5, bore and chimney losses. The divided junction changes node numbers.
+bind	42	foot
+bind	22	hole-07
+bind	24	hole-08
+bind	27	hole-09
+bind	29	hole-10
+bind	31	hole-11
+bind	33	hole-12
+bind	35	hole-13
+bind	37	hole-14
+bind	39	hole-15
+bind	41	hole-16
+bind	MOUTH	embouchure

@@ -6,6 +6,7 @@ dicts (bead frankensim-rc-1109-root-3gc12.12.2)."""
 from __future__ import annotations
 
 import json
+import math
 import pathlib
 import shutil
 import subprocess
@@ -17,9 +18,142 @@ TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[2]
 DESC_ROOT = REPO_ROOT / "data/instruments/descriptions"
 PHRASES_SCRIPT = REPO_ROOT / "apps/instrument-explorer/tools/phrases/phrases.py"
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_flute_release_joins_player_columns_before_the_modeled_continuation(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_pressure_pair, flute_release_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        card = flute.lower_card("flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
+        moving, held, *_ = flute_pressure_pair(card, flute.lower_card("flute-a5"))
+        reads = (DESC_ROOT / "players/flute-a5-release-delacuadra-2005-fig3-4-reads.tsv").read_text()
+        trace, quick, at = flute_release_pair(moving, reads)
+        def events(text):
+            return [line.split() for line in text.splitlines() if line.startswith("event\t")]
+        tail = events(trace)[-4:]
+        self.assertEqual(events(trace)[:-4], events(moving)[:43])
+        self.assertEqual(events(quick)[:-1], events(trace)[:-4])
+        self.assertEqual(float(events(quick)[-1][1]), at)
+        self.assertEqual(float(events(quick)[-1][2]), 0.0105)
+        self.assertEqual([float(e[4]) for e in tail], [437.8, 214.9, 52.7, 0.0])
+        for i, e in enumerate(tail):
+            self.assertAlmostEqual(float(e[1]), at + i / 43)
+            self.assertAlmostEqual(float(e[2]), 1 / 43)
+        for take in (trace, quick):
+            self.assertIn("control_rate_hz\t48000\n", take)
+            self.assertIn("output 69600 ", take)
+            self.assertIn("reference-pa 6.28e2", take)
+        with self.assertRaises(ValueError):
+            flute_release_pair(held, reads)
+
+    def test_g3_flute_strip_loss_keeps_the_jet_and_recorder_coefficient(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_audio_controls, flute_strip_loss
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        card = flute.lower_card("flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
+        area = "jet_forcing_area open-strip source"
+        strip = flute_strip_loss(card)
+        self.assertIn(area + " contraction\n", strip)
+        self.assertEqual(strip.replace(area + " contraction", area), card)
+        self.assertEqual(flute_strip_loss(flute_audio_controls(card)), flute_audio_controls(strip))
+        for invalid in (strip, card.replace(area, "jet_forcing_area open-strip"),
+                        card.replace("mouth_loss contraction", "mouth_loss none"),
+                        card.replace("window embouchure", "window rectangle")):
+            with self.assertRaises(ValueError):
+                flute_strip_loss(invalid)
+
+    def test_g3_flute_audio_clock_preserves_events_and_accounts_for_both_tracks(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_audio_controls, jet_angle
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        card = flute.lower_card("flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
+        for source, tracks in ((card, 1), (jet_angle(card, [(0.4, .02, .03)]), 2)):
+            result = flute_audio_controls(source)
+            events = sum(line.startswith("event\t") for line in source.splitlines())
+            work = 120000 * (tracks * (tracks + 1) + events)
+            self.assertIn(f"controls {tracks * 120000} {work}\n", result)
+            self.assertIn("control_rate_hz\t48000\n", result)
+            self.assertEqual(source.split("tracks\t")[1], result.split("tracks\t")[1])
+        with self.assertRaises(ValueError):
+            flute_audio_controls(card.replace("output 120000 ", "output 262145 "))
+
+    def test_g3_flute_drive_changes_only_momentum_on_four_fingerings(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_momentum_pair, flute_pressure_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        for note, pressure in (("d4", 332), ("g4", 438), ("c5", 452), ("a5", 628)):
+            with self.subTest(note=note):
+                stem = f"flute-{note}"
+                bore = stem + "-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+                if note in ("d4", "g4"):
+                    bore += "-outlet-mutual"
+                held = flute.lower_card(bore + "-opening-losses")
+                if note != "c5":
+                    held = flute_pressure_pair(held, flute.lower_card(stem))[1]
+                profile, lumped, plateau, stop = flute_momentum_pair(held)
+                self.assertEqual(plateau, pressure)
+                self.assertEqual(stop, float(held.splitlines()[-1].split()[1]))
+                self.assertEqual(profile.split("gesture\n")[-1], held.split("gesture\n")[-1])
+                self.assertIn("jet_swing_limit fletcher-1976\njet_cut_width station\n", profile)
+                self.assertIn("momentum_drive bickley-profile\n", profile)
+                self.assertEqual(profile.replace("momentum_drive bickley-profile\n",
+                                                 "momentum_drive 1\n"), lumped)
+                if note != "c5":
+                    self.assertIn(held, (profile, lumped))
+                with self.assertRaises(ValueError):
+                    flute_momentum_pair(lumped.replace("momentum_drive 1\n", "momentum_drive 2.6\n"))
+
+    def test_g3_flute_hold_changes_only_the_pressure_between_attack_and_release(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_pressure_pair, flute_receiver
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        for note, expected in [("d4", 332), ("g4", 438), ("a5", 628)]:
+            with self.subTest(note=note):
+                stem = f"flute-{note}"
+                bore = stem + "-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+                if note != "a5":
+                    bore += "-outlet-mutual"
+                original = flute.lower_card(bore + "-opening-losses")
+                moving, held, pressure, change, release = flute_pressure_pair(original, flute.lower_card(stem))
+                self.assertEqual(pressure, expected)
+                ref = next(line.split()[-1] for line in flute.lower_card(stem).splitlines()
+                           if line.startswith("event\t"))
+                self.assertIn(f"jet_response forced-bickley 0.1 90 reference-pa {ref}\n", moving)
+                self.assertEqual(moving.replace(f" reference-pa {ref}\n", "\n"), original)
+                body, events = moving.split("events\t")
+                out, control = held.split("events\t")
+                self.assertEqual(body, out)
+                rows = events.splitlines()[1:]
+                kept = control.splitlines()[1:]
+                count = len(kept) - 1
+                self.assertEqual(kept[:count], rows[:count])
+                self.assertEqual(kept[-1], rows[-1])
+                self.assertEqual(float(kept[-2].split()[-1]), pressure)
+                self.assertNotIn(pressure, [float(r.split()[-1]) for r in kept[:-2]])
+                self.assertGreater(max(float(r.split()[-1]) for r in rows), pressure)
+                self.assertEqual(change, float(rows[count].split()[1]))
+                self.assertEqual(release, float(rows[-1].split()[1]))
+                for angle in (-30, 30):
+                    turned = flute_receiver(held, angle)
+                    changes = [(a.split(), b.split()) for a, b in zip(
+                        held.splitlines(), turned.splitlines(), strict=True) if a != b]
+                    (before, after), = changes
+                    self.assertEqual(after[0], "receiver")
+                    self.assertEqual(after[2], before[2])
+                    self.assertEqual(after[4:], before[4:])
+                    dx = float(after[1]) - float(before[1])
+                    z = float(after[3])
+                    self.assertAlmostEqual(math.hypot(dx, z), float(before[3]), places=10)
+                    self.assertAlmostEqual(math.degrees(math.atan2(dx, z)), angle, places=9)
+
     def test_g3_cello_controls_reuse_the_stroke_and_delay_only_distance(self):
         with tempfile.TemporaryDirectory() as folder:
             root = pathlib.Path(folder)
@@ -125,6 +259,8 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
                 body, played = card("native").split("events\t")
                 other, rest = card("rest").split("events\t")
                 self.assertEqual(body, other)
+                if fam in ("flute", "organ"):
+                    self.assertIn(" reference-pa " + {"flute": "3.32e2", "organ": "3.6e2"}[fam] + "\n", body)
                 if fam != "recorder":
                     self.assertIn("jet 90 1e-6 3 0 sample-clock\n", body)
                     self.assertIn("same random draws", pair["how"])

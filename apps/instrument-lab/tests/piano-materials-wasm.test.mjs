@@ -77,6 +77,33 @@ test('G3/G5: a copied ringing piano plays the same E4 across block boundaries', 
   }
 });
 
+test('G3: sostenuto preserves a released A3 and una corda changes its attack at equal hammer energy',
+  { skip }, async () => {
+    const Engine = await engine();
+    function strike(pedal) {
+      const piano = createPianoEngine(Engine, 48000, { fullScalePa: 10 });
+      try {
+        const score = [[0, 'note_on', 57, 2], [7200, 'note_off', 57, 0]];
+        if (pedal === 'sostenuto') score.splice(1, 0, [3600, pedal, 0, 1]);
+        if (pedal === 'una_corda') score.unshift([0, pedal, 0, 1]);
+        const pcm = playScore(piano, score, 21600);
+        const energy = pianoEnergy(piano);
+        const a3 = energy.courses.find(c => c.midi === 57);
+        assert.equal(a3.held, false);
+        return { pcm, energy, a3 };
+      } finally {
+        piano.free();
+      }
+    }
+    const up = strike(), caught = strike('sostenuto'), shifted = strike('una_corda');
+    assert.equal(up.energy.inputJ, caught.energy.inputJ);
+    assert.equal(up.energy.inputJ, shifted.energy.inputJ);
+    assert.deepEqual(up.pcm.subarray(0, 7200), caught.pcm.subarray(0, 7200));
+    assert.ok(caught.a3.relativeEnergyJ > up.a3.relativeEnergyJ);
+    assert.ok(caught.energy.damperLossJ < up.energy.damperLossJ);
+    assert.ok(shifted.pcm.subarray(0, 7200).some((x, i) => x !== up.pcm[i]));
+  });
+
 test('real WASM: steel strings from packs play; gold at concert pitch refuses all 88 keys with each highest pitch',
   { skip }, async () => {
     const PianoEngine = await engine();

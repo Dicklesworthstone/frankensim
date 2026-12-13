@@ -2,7 +2,7 @@
 // measure as a lane on the same time axis), a panel that follows the playhead note by note, the per-note table, the
 // long-term spectrum, and how both sounds were made and measured. Everything moves with the player.
 import { h, s, fmt, link, getJSON, DATA, empty } from '../app.js';
-import { controls } from '../audio.js';
+import { controls, Player, playButton } from '../audio.js';
 import { mapFrame, pitchClass, silentCounts, silentWhy, unpitched } from '../spectro.js';
 import { phrasePlayer, phraseStamp, KIND_LABEL, pitchTally, renderKind, simulationLabel, compareHistory, comparisonSource } from './phrase.js';
 
@@ -13,6 +13,8 @@ export function title() {
 
 // Each lane: which frame series, how to scale it, and what it means in a sentence.
 const LANES = [
+  { key: 'breath_pa', label: 'Breath pressure', unit: 'Pa', lo: 0, hi: 800, ticks: [0, 400, 800],
+    help: 'The pressure the player supplies. The microphone picks up the response of the jet, tube and openings a little later.' },
   { key: 'bow_speed', label: 'Bow speed', unit: 'm/s', lo: -0.05, hi: 0.4, ticks: [0, 0.2, 0.4],
     help: 'Signed command along the bow. Positive means the point of contact moves toward the tip. The line ends at lift.' },
   { key: 'bridge_fraction', label: 'Bridge distance', unit: '% of string length', lo: 0.10, hi: 0.12, ticks: [0.10, 0.11, 0.12],
@@ -235,6 +237,7 @@ function lane(spec, fr, notes, duration, hop) {
 function fmtLane(spec, v) {
   if (v === null || v === undefined) return '–';
   if (spec.key === 'cents') return Math.abs(v) >= 600 ? `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) / 100)} st` : `${v > 0 ? '+' : v < 0 ? '−' : '±'}${Math.abs(Math.round(v))}¢`;
+  if (spec.key === 'breath_pa') return `${v.toFixed(1)} Pa`;
   if (spec.key === 'bow_speed') return `${v.toFixed(3)} m/s`;
   if (spec.key === 'bridge_fraction') return `${(100 * v).toFixed(2)} %`;
   if (spec.key === 'f0') return `${v.toFixed(1)} Hz`;
@@ -339,6 +342,25 @@ const METHODS = [
   ['Long-term spectrum', 'Third-octave average over the whole phrase, under its strongest band.'],
 ];
 
+// An independent take has its own timing. Keep it off the simulated gesture
+// clock and use only audio offered by this build of the family's Compare page.
+async function recordedNotes(p) {
+  const note = p.notes?.[0]?.note;
+  if (!p.control_audio || !note || !p.notes.every(n => n.note === note)) return null;
+  const family = await getJSON(`family/${p.family}.json`).catch(() => null);
+  const pairs = family?.pairs?.filter(pair => pair.note === note && pair.audio?.real && !pair.real?.withheld);
+  if (!pairs?.length) return null;
+  return h('div.legendrow', null, h('span', null, 'Other performances · separate timing'),
+    pairs.map(pair => {
+      const name = [note, pair.dynamic].filter(Boolean).join(' ');
+      const player = new Player([{ rel: pair.audio.real, label: 'Recording', side: 'real' }],
+        { title: `${family.title} ${name}`, sub: pair.real?.credit || 'Recording' });
+      return h('div.legendrow', null,
+        playButton(player, { small: true, label: `recorded ${name}` }),
+        h('a', { href: link('f', p.family, 'listen', pair.id) }, `Recorded ${name}`));
+    }));
+}
+
 export async function render(main, r) {
   const [idx, phr] = await Promise.all([getJSON('index.json'), getJSON('phrases.json')]);
   const p = (phr.phrases || []).find(x => x.id === r.id);
@@ -348,7 +370,9 @@ export async function render(main, r) {
   }
   const fam = (idx.families || []).find(f => f.id === p.family) || { title: p.family };
   titleText = `${p.title} · ${fam.title}`;
-  const an = p.analysis ? await getJSON(p.analysis).catch(() => null) : null;
+  const [an, recordings] = await Promise.all([
+    p.analysis ? getJSON(p.analysis).catch(() => null) : null, recordedNotes(p),
+  ]);
   const player = phrasePlayer(p, fam.title);
   player.load().catch(() => {});
   const real = p.real || p.ref;
@@ -369,7 +393,8 @@ export async function render(main, r) {
       ? ['The simulation and a real recording, measured the same way and drawn on one time axis. Press play: every lane, the maps and the note panel follow the playhead.',
         h('span.kbdonly', null, ' Keys 1 and 2 switch what you hear without losing your place.')]
       : 'The simulation measured every 10 ms. There is no real recording of this passage to set beside it.'),
-    p.how ? h('p.anahow', null, h('b', null, renderKind(p) + '. '), p.how) : null);
+    p.how ? h('p.anahow', null, h('b', null, renderKind(p) + '. '), p.how) : null,
+    recordings);
 
   const tileList = an ? tiles(p, an) : [];
   // two even rows on a wide screen (9 tiles: 5 + 4), rather than one full row and a stray pair

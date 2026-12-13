@@ -1,0 +1,6 @@
+frankensim-receivers-v1
+# Same three directions as Instrument Explorer --flute-mics, 1.524 m from
+# the mouth at (-0.6425, 0, 0.00978) on the cylinder, angled 0 or 30 degrees.
+receiver	overhead	-0.6425	0	1.53378
+receiver	head	-1.4045	0	1.3296027153674845
+receiver	foot	0.1195	0	1.3296027153674845

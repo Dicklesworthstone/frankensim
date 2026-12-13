@@ -7,11 +7,14 @@ pack cedar @body
 pack cherry guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk
 pack spruce guitar-spruce-sitka-fpl-gtr282-shell.fsmatpk
 pack rosewood guitar-rosewood-brazilian-fpl-gtr282-bremaud2011-shell.fsmatpk
-bridge-component top
+bridge-component bridge
 bridge-direction 0 0 1
-bridge 0.290000 -0.027000
-bridge 0.290000 -0.016200
-bridge 0.290000 -0.005400
-bridge 0.290000 0.005400
-bridge 0.290000 0.016200
-bridge 0.290000 0.027000
+# The top edge of the rosewood bridge spans y = -27 to +27 mm at the strings.
+# Interpolate y at each 10.8 mm step. The opposite triangle vertex has weight
+# zero. A nearest-node attachment merges the middle two strings at node 27.
+bridge-triangle bridge 27 0 0.2604939478716071 0.7395060521283929 0 0 1 0 0 0
+bridge-triangle bridge 27 0 0.9561334860133298 0.043866513986670186 0 0 1 0 0 0
+bridge-triangle bridge 29 0 0.6521024086447249 0.3478975913552751 0 0 1 0 0 0
+bridge-triangle bridge 31 0 0.34808378699838566 0.6519162130016143 0 0 1 0 0 0
+bridge-triangle bridge 33 0 0.04401862408374341 0.9559813759162565 0 0 1 0 0 0
+bridge-triangle bridge 33 0 0.7394084087305414 0.26059159126945863 0 0 1 0 0 0

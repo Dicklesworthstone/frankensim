@@ -113,7 +113,8 @@ export class Player {
 
   get position() {
     if (!this.playing) return this.offset;
-    return Math.min(Math.max(audioContext().currentTime - this.t0, 0), this.duration);
+    // Until the scheduled start, an immediate pause must keep the requested seek.
+    return Math.min(Math.max(audioContext().currentTime - this.t0, this.offset), this.duration);
   }
 
   /** Call `fn(player)` on every change. With `owner` (a DOM node) the listener goes away once the node has been on the

@@ -1239,8 +1239,12 @@ def main() -> int:
             if not (p["audio"] and p["map"]):
                 log(f"phrase {p['id']}: no audio or map in {phrase_dir.name}, left out")
                 continue
-            control = {"jet-angle": "fixed", "pedal": "control", "silent-keys": "control",
-                       "bow-motion": "control"}.get(p["kind"], "rest")
+            control = {"jet-angle": "fixed", "pedal": "control", "sostenuto": "control", "silent-keys": "control",
+                       "bow-motion": "control", "breath-motion": "control", "breath-release": "control",
+                       "microphone": "control", "jet-drive": "control", "mouth-loss": "control"}.get(p["kind"], "rest")
+            p.pop("breath", None)  # The sampled commands live in the analysis.
+            if p.get("piano") and p.get("control_audio"):
+                control = "control"
             if p.get("bow_motion"):  # The sampled commands are in the analysis, keep the gallery index small.
                 p["bow_motion"].pop("sim")
                 p["bow_motion"].pop("control")

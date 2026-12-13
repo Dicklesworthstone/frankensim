@@ -661,6 +661,21 @@ def bow_response(x, frames, bow, side):
     return round(float(np.std(levels - np.polyval(np.polyfit(t, levels, 1), t))), 3)
 
 
+def breath_pressure(command, frames):
+    """Supply command in Pa at each plot frame, sampled on the gesture clock."""
+    hz = command["hz"]
+    times = (np.arange(frames) * HOP * hz // SR) / hz
+    values = np.zeros(frames)
+    # A ramp interrupted by the next figure column stops there. Its attained
+    # pressure starts the next ramp (fs-scenario GestureSchedule::sample).
+    events = command["events"]
+    for i, (start, ramp, target) in enumerate(events):
+        end = events[i + 1][0] if i + 1 < len(events) else np.inf
+        fraction = (times >= start) if ramp == 0 else np.clip((np.minimum(times, end) - start) / ramp, 0, 1)
+        values += fraction * (target - values)
+    return np.round(values, 2).tolist()
+
+
 def main():
     doc = json.loads((PH / "phrases.json").read_text())
     if len(sys.argv) == 2:
@@ -740,6 +755,9 @@ def main():
         if control:
             an["frames"]["control"] = frames(other, tf, f_lo, targets_fn(own_pitch(other, notes), "f0_hz"),
                                               cf, shared_peak=shared_peak)
+            for side, command in p.get("breath", {}).items():
+                track = an["frames"][side]
+                track["breath_pa"] = breath_pressure(command, len(track["level"]))
             if p.get("bow_motion"):
                 an["level_sd_db"] = {side: bow_response(audio, an["frames"][side], p["bow_motion"], side)
                                      for side, audio in (("sim", x), ("control", other))}
