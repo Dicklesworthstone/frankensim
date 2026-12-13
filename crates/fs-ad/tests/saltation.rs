@@ -396,4 +396,36 @@ fn non_smooth_grazing_simultaneous_zeno_and_fault_refusals_fail_closed() {
         reverse_hybrid_sweep(&cancel_sched, &[1.0], &mut NoopCb, || true),
         Err(SaltationError::Cancelled)
     ));
+
+    // 5. Mutated/tampered SmoothVerified transition fails closed via recomputed crossing speed.
+    let mut tampered = SaltationTransition::regular(
+        7,
+        0.5,
+        ResetTimeConvention::Continuing,
+        vec![-2.0, -9.81],
+        vec![1.5, -9.81],
+        vec![1.0, 0.0],
+        0.0,
+        vec![0.0],
+        vec![0.0, 0.0],
+        1.0e-6,
+    )
+    .expect("initially smooth");
+    assert!(tampered.is_smooth());
+    tampered.f_minus[0] = 0.0; // makes recomputed crossing speed 0 (grazing & inconsistent!)
+    assert!(!tampered.is_smooth());
+    assert!(matches!(
+        saltation_jvp(&tampered, &[1.0, 0.0], &[0.0], |_, _, _| Ok(())),
+        Err(SaltationError::NoClaimGeneralizedRequired {
+            kind: EventTransitionKind::Grazing,
+            ..
+        })
+    ));
+    assert!(matches!(
+        saltation_state_matrix(&tampered, &[1.0, 0.0, 0.0, 1.0]),
+        Err(SaltationError::NoClaimGeneralizedRequired {
+            kind: EventTransitionKind::Grazing,
+            ..
+        })
+    ));
 }

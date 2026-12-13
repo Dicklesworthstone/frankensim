@@ -436,13 +436,11 @@ impl SaltationTransition {
         })
     }
 
-    /// True iff smooth point-valued JVP/VJP saltation is certified for this event.
+    /// True iff smooth point-valued JVP/VJP saltation is certified for this event
+    /// and all smoothness preconditions currently hold.
     #[must_use]
-    pub const fn is_smooth(&self) -> bool {
-        matches!(
-            self.applicability,
-            DerivativeApplicability::SmoothVerified { .. }
-        )
+    pub fn is_smooth(&self) -> bool {
+        self.require_smooth(0).is_ok()
     }
 
     fn require_smooth(&self, segment_index: usize) -> Result<f64, SaltationError> {
@@ -457,6 +455,14 @@ impl SaltationTransition {
                         expected: 1,
                         actual: 0,
                     });
+                }
+                if !self.event_time.is_finite() {
+                    return Err(SaltationError::NonFiniteInput {
+                        field: "event_time",
+                    });
+                }
+                if !self.guard_t.is_finite() {
+                    return Err(SaltationError::NonFiniteInput { field: "guard_t" });
                 }
                 if self.f_minus.len() != self.state_dim {
                     return Err(SaltationError::InvalidDimension {
@@ -502,19 +508,26 @@ impl SaltationTransition {
                 if self.convention == ResetTimeConvention::Continuing {
                     check_finite(&self.f_plus, "f_plus")?;
                 }
+                let recomputed = self.guard_t + dot(&self.guard_x, &self.f_minus);
+                let scale = 1.0 + recomputed.abs().max(crossing_speed.abs());
                 if !crossing_speed.is_finite()
                     || !crossing_speed_floor.is_finite()
                     || *crossing_speed_floor < 0.0
+                    || !recomputed.is_finite()
+                    || recomputed.abs() <= *crossing_speed_floor
                     || crossing_speed.abs() <= *crossing_speed_floor
+                    || (recomputed - *crossing_speed).abs() > 1.0e-12 * scale
                 {
                     return Err(SaltationError::NoClaimGeneralizedRequired {
                         segment_index,
                         event_id: self.event_id,
                         kind: EventTransitionKind::Grazing,
-                        reason: "stored crossing speed failed smoothness precondition".to_owned(),
+                        reason: format!(
+                            "crossing speed precondition failed (stored={crossing_speed}, recomputed={recomputed}, floor={crossing_speed_floor})"
+                        ),
                     });
                 }
-                Ok(*crossing_speed)
+                Ok(recomputed)
             }
             DerivativeApplicability::GeneralizedNoClaim { kind, reason }
             | DerivativeApplicability::SetValuedBounded { kind, reason, .. } => {
@@ -765,6 +778,11 @@ pub fn saltation_state_matrix(
     let mut out = vec![0.0; expected];
     for i in 0..n {
         let vi_over_d = v_jump[i] / d;
+        if !vi_over_d.is_finite() {
+            return Err(SaltationError::NonFiniteInput {
+                field: "saltation_state_matrix",
+            });
+        }
         for j in 0..n {
             let val = reset_jacobian_row_major[i * n + j] - vi_over_d * transition.guard_x[j];
             if !val.is_finite() {

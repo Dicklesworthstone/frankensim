@@ -209,6 +209,78 @@ fn hybrid_gradient_evidence_gate_passes_isolated_bounce_and_refuses_grazing() {
                 ..
             }
         ));
+
+        // 3. Invalid gate FD parameters and tampered SmoothVerified transition fail closed.
+        assert!(matches!(
+            run_gradient_evidence_gate(
+                cx,
+                &reg,
+                &[("weighted_hodge_star", "state")],
+                &schedule,
+                &lambda_terminal,
+                ancestry,
+                &mut cb,
+                &eval_obj,
+                &params,
+                &dirs,
+                0.0, // invalid fd_eps!
+                1.0e-6,
+            ),
+            Err(AdjointCompositionError::InvalidInput { field: "fd_eps", .. })
+        ));
+        assert!(matches!(
+            run_gradient_evidence_gate(
+                cx,
+                &reg,
+                &[("weighted_hodge_star", "state")],
+                &schedule,
+                &lambda_terminal,
+                ancestry,
+                &mut cb,
+                &eval_obj,
+                &params,
+                &[], // empty directions!
+                1.0e-6,
+                1.0e-6,
+            ),
+            Err(AdjointCompositionError::InvalidInput {
+                field: "directions",
+                ..
+            })
+        ));
+        let mut tampered_ev = SaltationTransition::regular(
+            105,
+            0.5,
+            ResetTimeConvention::Continuing,
+            vec![-2.0, -9.81],
+            vec![1.5, -9.81],
+            vec![1.0, 0.0],
+            0.0,
+            vec![0.0, 0.0, -1.0],
+            vec![0.0, 0.0],
+            1.0e-6,
+        )
+        .unwrap();
+        tampered_ev.f_minus[0] = 0.0;
+        let mut tampered_sched = HybridAdjointSchedule::new(2, 3).unwrap();
+        tampered_sched.push_smooth_step(0, 0.0, 0.5).unwrap();
+        tampered_sched.push_event(tampered_ev).unwrap();
+        let tampered_out = compose_hybrid_adjoint(
+            cx,
+            &tampered_sched,
+            &lambda_terminal,
+            ancestry,
+            &mut cb,
+        )
+        .expect("tampered SmoothVerified routes cleanly to RefusedNonSmooth");
+        assert!(matches!(
+            tampered_out,
+            HybridAdjointOutcome::RefusedNonSmooth {
+                event_id: 105,
+                kind: EventTransitionKind::Grazing,
+                ..
+            }
+        ));
     });
 }
 

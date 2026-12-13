@@ -174,15 +174,32 @@ where
                     crossing_speed,
                     crossing_speed_floor,
                 } => {
-                    regularity_checks.push(RegularityAuditRow {
-                        subject: format!("event:{}:seg:{idx}", tr.event_id),
-                        smooth_admitted: true,
-                        note: format!(
-                            "isolated transverse crossing |d|={:.3e} > floor={:.3e}",
-                            crossing_speed.abs(),
-                            crossing_speed_floor
-                        ),
-                    });
+                    if tr.is_smooth() {
+                        regularity_checks.push(RegularityAuditRow {
+                            subject: format!("event:{}:seg:{idx}", tr.event_id),
+                            smooth_admitted: true,
+                            note: format!(
+                                "isolated transverse crossing |d|={:.3e} > floor={:.3e}",
+                                crossing_speed.abs(),
+                                crossing_speed_floor
+                            ),
+                        });
+                    } else {
+                        let reason = "smooth saltation precondition failed (inconsistent or singular crossing speed)".to_owned();
+                        regularity_checks.push(RegularityAuditRow {
+                            subject: format!("event:{}:seg:{idx}", tr.event_id),
+                            smooth_admitted: false,
+                            note: format!("{:?}: {reason}", EventTransitionKind::Grazing),
+                        });
+                        if first_nonsmooth.is_none() {
+                            first_nonsmooth = Some((
+                                idx,
+                                tr.event_id,
+                                EventTransitionKind::Grazing,
+                                reason,
+                            ));
+                        }
+                    }
                 }
                 DerivativeApplicability::GeneralizedNoClaim { kind, reason }
                 | DerivativeApplicability::SetValuedBounded { kind, reason, .. } => {
@@ -588,6 +605,24 @@ where
             ..
         } => {
             regularity_checks.extend(ev_checks.iter().cloned());
+            if !(fd_eps.is_finite() && fd_eps > 0.0) {
+                return Err(AdjointCompositionError::InvalidInput {
+                    field: "fd_eps",
+                    detail: format!("must be finite and > 0, got {fd_eps}"),
+                });
+            }
+            if !(fd_tol.is_finite() && fd_tol > 0.0) {
+                return Err(AdjointCompositionError::InvalidInput {
+                    field: "fd_tol",
+                    detail: format!("must be finite and > 0, got {fd_tol}"),
+                });
+            }
+            if directions.is_empty() {
+                return Err(AdjointCompositionError::InvalidInput {
+                    field: "directions",
+                    detail: "must provide at least one verification direction".to_owned(),
+                });
+            }
             if params.len() != grad_p.len() {
                 return Err(AdjointCompositionError::InvalidInput {
                     field: "params",
