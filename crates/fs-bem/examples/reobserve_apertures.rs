@@ -27,12 +27,17 @@
 //! `harmonics --sh-order L` also observes the coherent far-field coefficients
 //! of the same iterative solution. `--sh-kernel-evaluations N` declares the
 //! far-field work budget per partial (default 20 million).
+//! With `--contributions`, each pressure row is preceded by the complex
+//! pressure from each aperture at this receiver, including scattering.
 //!
 //! `replay KERNELS FLOWS BIND OUTDIR` reads an aperture-flow file written by
 //! `music_render wind --aperture-flows`, decimates its mechanical-rate flows to
 //! the kernel clock with a declared Blackman-windowed sinc, binds each tapped
 //! node to a body aperture through BIND, and writes one 32-bit float WAV of
 //! pressure [Pa] per receiver plus OUTDIR/replay.json.
+//! Both replay and harmonics accept v1 and `--labium` v2 taps. The two
+//! labium coordinates are lengths, never radiating volume flows. A bind row
+//! may use MOUTH in place of the node number of the declared mouth.
 //!
 //! No source is changed: the flows are replayed exactly as solved. The body,
 //! receivers, band and DFT ladder are explicit inputs; nothing is defaulted.
@@ -65,6 +70,7 @@ use std::time::Instant;
 type Res<T> = Result<T, String>;
 const KERNELS_SCHEMA: &str = "frankensim-observation-kernels-v1";
 const FLOWS_SCHEMA: &str = "frankensim-aperture-flows-v1";
+const LABIUM_SCHEMA: &str = "frankensim-aperture-flows-v2";
 const MAX_RECEIVER_KERNEL_EVALUATIONS: usize = 20_000_000;
 const DEFAULT_SH_KERNEL_EVALUATIONS: usize = 20_000_000;
 /// Decimation filter length at the mechanical clock; odd, so its delay is exact.
@@ -601,7 +607,16 @@ fn solve_frequencies<T: Send>(
                             if index >= count {
                                 return completed;
                             }
-                            completed.push(solve(index));
+                            // Both callers supply ascending frequencies and assemble
+                            // by index. Try the shortest wavelengths first, where
+                            // an under-resolved mesh is most likely to be refused.
+                            let row = solve(count - 1 - index);
+                            if row.1.is_err() {
+                                // Drain already claimed solves. A partial table
+                                // cannot be used or written after any refusal.
+                                next.store(count, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            completed.push(row);
                         }
                     })
                 })
@@ -1010,25 +1025,8 @@ fn replay(args: &[String]) -> Res<()> {
     if at != kbytes.len() {
         return Err("kernels: trailing bytes".into());
     }
-    // Flows: header names each aperture by role and node, in data order.
-    let mut fbytes = Vec::new();
-    std::fs::File::open(flows_path)
-        .and_then(|mut f| f.read_to_end(&mut fbytes))
-        .map_err(|e| format!("{flows_path}: {e}"))?;
-    let (fheader, fstart) = split_header(&fbytes, "flows")?;
-    let mut flines = fheader.lines();
-    if flines.next() != Some(FLOWS_SCHEMA) {
-        return Err("flows: wrong schema".into());
-    }
-    let (mut mech_hz, mut nodes) = (0.0, Vec::new());
-    for line in flines {
-        let f: Vec<&str> = line.split(' ').collect();
-        match f[0] {
-            "mechanics_rate_hz" => mech_hz = num(f[1], "mechanics rate")?,
-            "aperture" => nodes.push(f[3].to_string()),
-            _ => {}
-        }
-    }
+    let flows = read_flows(flows_path)?;
+    let mech_hz = flows.rate;
     let ratio = mech_hz / fs_hz;
     if !(ratio >= 1.0 && ratio.fract() == 0.0) {
         return Err(format!(
@@ -1036,36 +1034,10 @@ fn replay(args: &[String]) -> Res<()> {
         ));
     }
     let ratio = ratio as usize;
-    let data = &fbytes[fstart..];
-    let width = nodes.len();
-    if width == 0 || data.len() % (8 * width) != 0 {
-        return Err("flows: payload is not whole frames".into());
-    }
-    let frames = data.len() / (8 * width);
-    // BIND: "bind <node> <source>" maps a tapped node to a body aperture.
+    let frames = flows.frames();
     let mut column_of_source = vec![None; sources.len()];
-    for line in read_text(bind_path)?
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-    {
-        let f = fields(line);
-        if f.len() != 3 || f[0] != "bind" {
-            return Err(format!("bind: malformed row {line:?}"));
-        }
-        let column = nodes
-            .iter()
-            .position(|n| n == f[1])
-            .ok_or_else(|| format!("bind: node {} is not in the flow file", f[1]))?;
-        let source = sources
-            .iter()
-            .position(|s| s == f[2])
-            .ok_or_else(|| format!("bind: aperture {} is not in the body", f[2]))?;
-        if column_of_source[source].replace(column).is_some() {
-            return Err(format!("bind: aperture {} bound twice", f[2]));
-        }
-    }
-    if column_of_source.iter().flatten().count() != width {
-        return Err("bind: every tapped aperture must be bound exactly once".into());
+    for (column, source) in flows.bind(&read_text(bind_path)?, &sources)? {
+        column_of_source[source] = Some(column);
     }
     // Blackman-windowed sinc, cutoff at 0.42 of the output rate's band.
     let cutoff = 0.42 * fs_hz / mech_hz;
@@ -1084,10 +1056,6 @@ fn replay(args: &[String]) -> Res<()> {
         .collect();
     let gain: f64 = lowpass.iter().sum();
     lowpass.iter_mut().for_each(|v| *v /= gain);
-    let flow = |frame: usize, column: usize| {
-        let o = 8 * (frame * width + column);
-        f64::from_le_bytes(data[o..o + 8].try_into().expect("8 bytes"))
-    };
     let outputs = frames / ratio;
     let mut fir = ObservationFir::new(sources.len(), receivers.len(), kernels)
         .map_err(|e| format!("observer: {e}"))?;
@@ -1104,7 +1072,7 @@ fn replay(args: &[String]) -> Res<()> {
                         (centre + i)
                             .checked_sub(DECIMATION_TAPS / 2)
                             .filter(|&f| f < frames)
-                            .map(|f| h * flow(f, c))
+                            .map(|f| h * flows.sample(f, c))
                     })
                     .sum()
             });
@@ -1137,35 +1105,130 @@ fn replay(args: &[String]) -> Res<()> {
     Ok(())
 }
 
-/// Read an aperture-flow file: mechanics rate, tapped node names in data order,
-/// and the frames as one row of flows per mechanical frame.
-fn read_flows(path: &str) -> Res<(f64, Vec<String>, Vec<f64>)> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_to_end(&mut bytes))
-        .map_err(|e| format!("{path}: {e}"))?;
-    let (header, start) = split_header(&bytes, "flows")?;
-    let mut lines = header.lines();
-    if lines.next() != Some(FLOWS_SCHEMA) {
-        return Err("flows: wrong schema".into());
+struct Flows {
+    rate: f64,
+    nodes: Vec<String>,
+    mouth: Option<usize>,
+    data: Vec<f64>,
+}
+
+impl Flows {
+    fn frames(&self) -> usize {
+        self.data.len() / self.nodes.len()
     }
-    let (mut rate, mut nodes) = (0.0, Vec::new());
+
+    fn sample(&self, frame: usize, column: usize) -> f64 {
+        self.data[frame * self.nodes.len() + column]
+    }
+
+    // Every recorded flow drives exactly one aperture. Extra body apertures
+    // can remain rigid. Preserve bind order for the harmonic reduction.
+    fn bind(&self, text: &str, sources: &[String]) -> Res<Vec<(usize, usize)>> {
+        let mut bound = Vec::new();
+        for line in text
+            .lines()
+            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        {
+            let f = fields(line);
+            let ["bind", node, name] = f.as_slice() else {
+                return Err(format!("bind: malformed row {line:?}"));
+            };
+            let column = if *node == "MOUTH" {
+                self.mouth
+            } else {
+                self.nodes.iter().position(|n| n == *node)
+            }
+            .ok_or_else(|| format!("bind: node {node} is not in the flow file"))?;
+            let aperture = sources
+                .iter()
+                .position(|s| s == *name)
+                .ok_or_else(|| format!("bind: aperture {name} is not in the body"))?;
+            if bound.iter().any(|&(c, a)| c == column || a == aperture) {
+                return Err(format!("bind: repeated node or aperture in {line:?}"));
+            }
+            bound.push((column, aperture));
+        }
+        if bound.len() != self.nodes.len() {
+            return Err("bind: every tapped aperture must be bound exactly once".into());
+        }
+        Ok(bound)
+    }
+}
+
+fn read_flows(path: &str) -> Res<Flows> {
+    parse_flows(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?)
+}
+
+fn parse_flows(bytes: &[u8]) -> Res<Flows> {
+    let (header, start) = split_header(bytes, "flows")?;
+    let mut lines = header.lines();
+    let extra = match lines.next() {
+        Some(FLOWS_SCHEMA) => 0,
+        Some(LABIUM_SCHEMA) => 2,
+        _ => return Err("flows: wrong schema".into()),
+    };
+    let (mut rate, mut frames, mut nodes, mut mouth) = (0.0, 0usize, Vec::new(), None);
+    let mut labium = false;
     for line in lines {
-        let f: Vec<&str> = line.split(' ').collect();
-        match f[0] {
-            "mechanics_rate_hz" => rate = num(f[1], "mechanics rate")?,
-            "aperture" => nodes.push(f[3].to_string()),
+        let f: Vec<_> = line.split_whitespace().collect();
+        match f.as_slice() {
+            ["mechanics_rate_hz", hz] => rate = num(hz, "mechanics rate")?,
+            ["window_frames", n] => frames = n.parse().map_err(|_| "flows: window_frames")?,
+            [
+                "aperture",
+                role @ ("mouth" | "outlet"),
+                "node",
+                node,
+                "center_m",
+                _,
+                _,
+            ] => {
+                if nodes.iter().any(|n: &String| n == *node)
+                    || (*role == "mouth" && mouth.replace(nodes.len()).is_some())
+                {
+                    return Err(format!("flows: duplicate aperture {line:?}"));
+                }
+                nodes.push((*node).to_owned());
+            }
+            [
+                "labium",
+                "values",
+                "eta_m",
+                "offset_m",
+                "f64le",
+                "after_apertures_per_mechanical_frame",
+            ] if !labium => labium = true,
+            ["aperture", ..] | ["labium", "values", ..] => {
+                return Err(format!("flows: malformed row {line:?}"));
+            }
             _ => {}
         }
     }
-    let data: Vec<f64> = bytes[start..]
-        .chunks_exact(8)
-        .map(|b| f64::from_le_bytes(b.try_into().expect("8 bytes")))
-        .collect();
-    if nodes.is_empty() || data.len() % nodes.len() != 0 || !(rate > 0.0) {
-        return Err("flows: payload is not whole frames".into());
+    let width = nodes.len();
+    let stride = (width + extra) * 8;
+    let payload = &bytes[start..];
+    if width == 0 || rate <= 0.0 || labium != (extra == 2) {
+        return Err("flows: missing apertures, invalid rate or inconsistent labium layout".into());
     }
-    Ok((rate, nodes, data))
+    if frames == 0 || frames.checked_mul(stride) != Some(payload.len()) {
+        return Err("flows: payload does not match the declared frame count".into());
+    }
+    let mut data = Vec::with_capacity(frames * width);
+    for row in payload.chunks_exact(stride) {
+        for bytes in row[..width * 8].chunks_exact(8) {
+            let flow = f64::from_le_bytes(bytes.try_into().expect("8 bytes"));
+            if !flow.is_finite() {
+                return Err("flows: nonfinite volume flow".into());
+            }
+            data.push(flow);
+        }
+    }
+    Ok(Flows {
+        rate,
+        nodes,
+        mouth,
+        data,
+    })
 }
 
 /// Steady-state partials only: the complex amplitude of every bound aperture's
@@ -1221,32 +1284,11 @@ fn harmonics(args: &[String]) -> Res<()> {
     };
     let receivers = parse_receivers(&read_text(receivers_path)?)?;
     let mesh = body.mesh()?;
-    let (rate, nodes, data) = read_flows(flows_path)?;
-    let width = nodes.len();
+    let flows = read_flows(flows_path)?;
+    let rate = flows.rate;
+    let width = flows.nodes.len();
     // Bound apertures are the sources, in BIND order; the rest stays rigid.
-    let mut bound = Vec::new();
-    for line in read_text(bind_path)?
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-    {
-        let f = fields(line);
-        if f.len() != 3 || f[0] != "bind" {
-            return Err(format!("bind: malformed row {line:?}"));
-        }
-        let column = nodes
-            .iter()
-            .position(|n| n == f[1])
-            .ok_or_else(|| format!("bind: node {} is not in the flow file", f[1]))?;
-        let aperture = mesh
-            .names
-            .iter()
-            .position(|n| n == f[2])
-            .ok_or_else(|| format!("bind: aperture {} is not in the body", f[2]))?;
-        bound.push((column, aperture));
-    }
-    if bound.len() != width {
-        return Err("bind: every tapped aperture must be bound exactly once".into());
-    }
+    let bound = flows.bind(&read_text(bind_path)?, &mesh.names)?;
     let sources: Vec<SourceId> = bound
         .iter()
         .map(|&(_, a)| SourceId::ApertureVolumeFlow(mesh.names[a].clone()))
@@ -1257,7 +1299,7 @@ fn harmonics(args: &[String]) -> Res<()> {
         return Err("--window requires a start and end time".into());
     };
     let (n0, n1) = ((start * rate) as usize, (end * rate) as usize);
-    let frames = data.len() / width;
+    let frames = flows.frames();
     if !(n0 < n1 && n1 <= frames) {
         return Err("--window must be two increasing times inside the flow record".into());
     }
@@ -1278,7 +1320,7 @@ fn harmonics(args: &[String]) -> Res<()> {
                 let phase = w * n as f64;
                 rot = C64::new(fs_math::det::cos(phase), -fs_math::det::sin(phase));
             }
-            sum = sum + rot * C64::new(data[n * width + column] * h, 0.0);
+            sum = sum + rot * C64::new(flows.sample(n, column) * h, 0.0);
             rot = rot * step;
         }
         C64::new(sum.re * gain, sum.im * gain)
@@ -1350,6 +1392,10 @@ fn harmonics(args: &[String]) -> Res<()> {
         window[0],
         window[1]
     );
+    let contributions = args.iter().any(|a| a == "--contributions");
+    if contributions {
+        text += "# contribution\tpartial\tf_hz\treceiver\taperture\trms_pa\tphase_rad\n";
+    }
     if let Some(options) = directivity {
         text += &format!(
             "# sh magnitudes are peak Pa m in the complex orthonormal basis. captured_fraction is angular power retained. kernel_evaluations_per_partial={}\n",
@@ -1369,7 +1415,17 @@ fn harmonics(args: &[String]) -> Res<()> {
         for (r, receiver) in receivers.iter().enumerate() {
             let mut p = C64::ZERO;
             for (s, qs) in q.iter().enumerate() {
-                p = p + row[(s * receivers.len() + r) * 4] * *qs;
+                let term = row[(s * receivers.len() + r) * 4] * *qs;
+                p = p + term;
+                if contributions {
+                    text += &format!(
+                        "contribution\t{k}\t{f:?}\t{}\t{}\t{:?}\t{:?}\n",
+                        receiver.id,
+                        mesh.names[bound[s].1],
+                        term.norm_sq().sqrt() / core::f64::consts::SQRT_2,
+                        fs_math::det::atan2(term.im, term.re)
+                    );
+                }
             }
             text += &format!(
                 "pressure\t{k}\t{f:?}\t{}\t{:?}\t{:?}\n",
@@ -1408,7 +1464,7 @@ fn main() {
         Some("bake") if args.len() >= 4 => bake(&args[1..]),
         Some("replay") if args.len() == 5 => replay(&args[1..]),
         Some("harmonics") if args.len() >= 6 => harmonics(&args[1..]),
-        _ => Err("usage: reobserve_apertures bake BODY RECEIVERS OUT --fs HZ --pass HZ --stop HZ --latency N --fft N1,N2,N3,N4 --clearance M --threads N [--samples CACHE] [--only NAME,...]\n       reobserve_apertures replay KERNELS FLOWS BIND OUTDIR\n       reobserve_apertures harmonics BODY RECEIVERS FLOWS BIND OUT.tsv --f0-nominal HZ --band HZ --window S0,S1 --clearance M --threads N [--sh-order L [--sh-kernel-evaluations N]]".into()),
+        _ => Err("usage: reobserve_apertures bake BODY RECEIVERS OUT --fs HZ --pass HZ --stop HZ --latency N --fft N1,N2,N3,N4 --clearance M --threads N [--samples CACHE] [--only NAME,...]\n       reobserve_apertures replay KERNELS FLOWS BIND OUTDIR\n       reobserve_apertures harmonics BODY RECEIVERS FLOWS BIND OUT.tsv --f0-nominal HZ --band HZ --window S0,S1 --clearance M --threads N [--contributions] [--sh-order L [--sh-kernel-evaluations N]]".into()),
     };
     if let Err(e) = result {
         eprintln!("reobserve_apertures: {e}");
@@ -1419,6 +1475,67 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g3_frequency_refusal_stops_work_without_reordering_the_table() {
+        let failed = solve_frequencies(196, 1, |i| {
+            assert_eq!(i, 195);
+            (i, Err::<(), _>("under-resolved".into()))
+        });
+        assert_eq!(failed, [(195, Err("under-resolved".into()))]);
+
+        let mut values = solve_frequencies(7, 3, |i| (i, Ok(i * i)));
+        values.sort_by_key(|row| row.0);
+        assert_eq!(values, (0..7).map(|i| (i, Ok(i * i))).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn g3_labium_coordinates_never_enter_the_radiated_flows() {
+        let mut tap = Vec::new();
+        for (schema, labium) in [(FLOWS_SCHEMA, false), (LABIUM_SCHEMA, true)] {
+            tap = format!(
+                "{schema}\nmechanics_rate_hz 288000\noutput_rate_hz 48000\n\
+                window_frames 2\naperture outlet node 41 center_m 0 0\n\
+                aperture mouth node 0 center_m -0.6425 0\n\
+                values outward_volume_flow_m3_s f64le aperture_order_per_mechanical_frame\n"
+            )
+            .into_bytes();
+            if labium {
+                tap.extend_from_slice(
+                    b"labium values eta_m offset_m f64le after_apertures_per_mechanical_frame\n\
+                    labium cut_half_width_m 8e-4\nlabium forced_jet_half_width_m none\n",
+                );
+            }
+            tap.extend_from_slice(b"data\n");
+            for q in [1e-5f64, -2e-5] {
+                tap.extend_from_slice(&q.to_le_bytes());
+                tap.extend_from_slice(&(-q).to_le_bytes());
+                if labium {
+                    tap.extend_from_slice(&0.002f64.to_le_bytes());
+                    tap.extend_from_slice(&0.00029f64.to_le_bytes());
+                }
+            }
+            let flows = parse_flows(&tap).unwrap();
+            assert_eq!(flows.frames(), 2);
+            assert_eq!(flows.data, [1e-5, -1e-5, -2e-5, 2e-5]);
+            let names = ["mouth".to_string(), "foot".to_string()];
+            assert_eq!(
+                flows
+                    .bind("bind\tMOUTH\tmouth\nbind\t41\tfoot", &names)
+                    .unwrap(),
+                [(1, 0), (0, 1)]
+            );
+            assert!(
+                flows
+                    .bind("bind\tMOUTH\tmouth\nbind\t0\tfoot", &names)
+                    .is_err()
+            );
+            assert!(flows.bind("bind\t0\tfoot\nbind\t41\tfoot", &names).is_err());
+            assert!(parse_flows(&tap[..tap.len() - 1]).is_err());
+        }
+        // Even a missing *whole* frame must fail before any WAV is written.
+        assert!(parse_flows(&tap[..tap.len() - 32]).is_err());
+    }
 
     const BODY: &str = "frankensim-lathed-aperture-body-v1\n\
 medium\t1.2\t343.0\n\

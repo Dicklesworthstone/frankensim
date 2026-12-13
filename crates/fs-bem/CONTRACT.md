@@ -2730,6 +2730,23 @@ is separate from the adaptive near-receiver work envelope and the angular
 convergence check. The existing `bake` and `replay` commands carry the
 scene-bound receiver transfers through the same FIR declaration.
 
+`harmonics` and `replay` accept both v1 aperture taps and v2 labium taps
+from `music_render wind`. Only signed volume flows drive pressure. The two
+trailing lengths in each v2 frame stay out of the acoustic sum. Each tapped
+node must bind exactly once to a distinct patch. `MOUTH` resolves to the
+declared mouth node. With `harmonics --contributions`, each `contribution`
+row gives partial number, frequency in Hz, receiver, patch, RMS Pa and phase
+in radians in the same convention as `pressure`. Sum these as complex
+pressures to recover the total. The sum of magnitudes bounds that total.
+
+The PF-661 inputs under `data/instruments/descriptions/flute/exterior` pair
+`pf661-body.tsv` and `pf661-receivers.tsv` with the corresponding
+`pf661-bind-{d4,g4,a5}.tsv` for the opening-losses performances. These
+describe an approximate rigid cylinder and flush apertures. The coarse
+mesh alone establishes neither convergence nor measured flute directivity.
+Re-observation holds the solved bore and jet fixed and cannot change the
+radiation load that produced those flows.
+
 The optional `bake --samples` cache binds the unwindowed transfer rows to
 the operator, ordered receiver positions and frequency grid. The v2 cache
 uses exact coordinate bits and checks the declared channel count. V1 caches
