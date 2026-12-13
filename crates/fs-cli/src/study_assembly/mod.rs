@@ -33,19 +33,29 @@ use crate::{
 
 use self::adjoint::{ProbeGradientVerification, VerifiedGradientRecord};
 use self::engine::{
-    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, KktState, RejectedTrial,
-    UQ_SEMANTICS_VERSION, UqRunOutcome, run_design_study, run_uncertainty_study, same_design_point,
+    BudgetSummary, DesignCheckpoint, DesignIterate, DesignRunOutcome, DfoReplayEntry, KktState,
+    RejectedTrial, UQ_SEMANTICS_VERSION, UqCheckpoint, UqRunOutcome, run_design_study,
+    run_uncertainty_study_resuming, same_design_point, validate_design_checkpoint,
+    verify_uq_checkpoint_for_resume,
 };
 use self::eval::DesignEvalPoint;
 use self::spec::{
-    AdmittedStudy, Failure, MAX_STUDY_ARTIFACT_BYTES, Result, StudyKind, load_study_from_path,
-    validate_step_override,
+    AdmittedStudy, Failure, MAX_STUDY_ARTIFACT_BYTES, Result, StudyKind, UqMethod,
+    load_study_from_path, validate_step_override,
 };
 
 const DRIVER: &str = "assembly-study-v1";
 const RECEIPT_KIND: &str = "study-run-receipt";
+const DESIGN_CHECKPOINT_SCHEMA_V2: &str = "assembly-study-checkpoint-v2";
+const LEGACY_DESIGN_CHECKPOINT_SCHEMA_V1: &str = "assembly-study-checkpoint-v1";
+const UQ_CHECKPOINT_SCHEMA_V1: &str = "assembly-study-uq-checkpoint-v1";
 const MAX_ARTIFACT_BYTES: u64 = MAX_STUDY_ARTIFACT_BYTES;
 const NO_CLAIM: &str = "Generic assembly study over lowered fs-system Components; Estimate authority only unless every term of the optimum 8-term QoI budget is independently bounded. Adjoint gradients are verified by fs-adjoint::verify_gradient prior to optimization; derivative-free and sampling runs disclose refusal/stopping status honestly without claiming global optimality.";
+
+enum ResumePayload {
+    Design(DesignCheckpoint),
+    Uncertainty(UqCheckpoint),
+}
 
 impl From<LedgerError> for Failure {
     fn from(e: LedgerError) -> Self {
@@ -136,6 +146,7 @@ pub(crate) fn study_path(
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn resume_path(
     pointer: &str,
     ledger_path: &Path,
@@ -148,39 +159,364 @@ pub(crate) fn resume_path(
         let prev_wall = resolve_study_wall_s(&ledger, &loaded.hash, &loaded.value)
             .map_err(|e| Failure::budget("cli-study-resume-budget", e))?;
         let admitted = reconstruct_admitted_from_ledger(&ledger, &loaded.value)?;
-        let _ = validate_step_override(&admitted, override_text)?;
-        if prev_wall >= admitted.effective_wall_budget_s {
-            return Err(Failure::budget(
-                "cli-study-resume-budget",
+
+        // 1. Validate content-addressed study identity against the receipt BEFORE any resume work.
+        let expected_study_id = admitted.study_id.to_hex();
+        let receipt_study_id = loaded.value.str_field("study_id").ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume-identity", "receipt missing `study_id`")
+        })?;
+        if receipt_study_id != expected_study_id {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-identity",
                 format!(
-                    "effective wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
-                    admitted.effective_wall_budget_s, prev_wall
+                    "reconstructed study_id `{expected_study_id}` disagrees with receipt study_id `{receipt_study_id}` (retained source, assembly, or card packs altered)"
                 ),
             ));
         }
-        let ckpt = if admitted.spec.kind == StudyKind::Design {
-            let ckpt_bytes = linked(&ledger, &loaded.value, "checkpoint", "study-checkpoint")?;
-            let ckpt_txt = std::str::from_utf8(&ckpt_bytes)
-                .map_err(|e| Failure::refused("cli-assembly-study-resume", e.to_string()))?;
-            let parsed = parse_design_checkpoint(ckpt_txt)?;
-            if parsed.evals_used >= admitted.spec.max_evals {
-                return Err(Failure::budget(
-                    "cli-study-resume-budget",
-                    format!(
-                        "evaluation budget {} already exhausted on {pointer} (used {})",
-                        admitted.spec.max_evals, parsed.evals_used
-                    ),
-                ));
+
+        // 2. Validate study kind and receipt status.
+        let receipt_kind = loaded.value.str_field("kind").ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume", "receipt missing `kind`")
+        })?;
+        if receipt_kind != admitted.spec.kind.as_str() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "receipt kind `{receipt_kind}` disagrees with reconstructed study kind `{}`",
+                    admitted.spec.kind.as_str()
+                ),
+            ));
+        }
+        let receipt_status = loaded.value.str_field("status").ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume", "receipt missing `status`")
+        })?;
+        if !matches!(receipt_status, "paused" | "completed" | "budget-exhausted") {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("receipt status `{receipt_status}` is not resumable"),
+            ));
+        }
+        let _ = validate_step_override(&admitted, override_text)?;
+
+        let payload = match admitted.spec.kind {
+            StudyKind::Design => {
+                let ckpt_bytes = linked(&ledger, &loaded.value, "checkpoint", "study-checkpoint")?;
+                let ckpt_txt = std::str::from_utf8(&ckpt_bytes)
+                    .map_err(|e| Failure::refused("cli-assembly-study-resume", e.to_string()))?;
+                let parsed = parse_design_checkpoint(ckpt_txt)?;
+                let lo: Vec<f64> = admitted
+                    .spec
+                    .continuous_vars
+                    .iter()
+                    .map(|v| v.lower.value)
+                    .collect();
+                let hi: Vec<f64> = admitted
+                    .spec
+                    .continuous_vars
+                    .iter()
+                    .map(|v| v.upper.value)
+                    .collect();
+                validate_design_checkpoint(&admitted, &parsed, &lo, &hi)?;
+
+                // Cross-check receipt counters, budget summary, solver, status/stop_reason
+                // consistency, linked `iterations` artifact, and `trace_hash` against checkpoint.
+                let rec_evals = parse_usize_field(&loaded.value, "evaluations_used")?;
+                let rec_iters = parse_usize_field(&loaded.value, "iterations_completed")?;
+                let rec_solver = loaded.value.str_field("solver_used").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "receipt missing `solver_used`")
+                })?;
+                let rec_stop = loaded.value.str_field("stop_reason").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "receipt missing `stop_reason`")
+                })?;
+                if rec_evals != parsed.evals_used
+                    || rec_iters != parsed.completed_iters
+                    || rec_solver != parsed.solver_used
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "receipt metadata (solver={rec_solver}, iters={rec_iters}, evals={rec_evals}) disagrees with checkpoint (solver={}, iters={}, evals={})",
+                            parsed.solver_used, parsed.completed_iters, parsed.evals_used
+                        ),
+                    ));
+                }
+                if let Some(bs) = loaded.value.get("budget_summary") {
+                    let bs_verif = parse_usize_field(bs, "verification_evals")?;
+                    let bs_failed = parse_usize_field(bs, "failed_trial_evals")?;
+                    if bs_verif != parsed.verification_evals
+                        || bs_failed != parsed.failed_trial_evals
+                    {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            format!(
+                                "receipt budget_summary (verif={bs_verif}, failed={bs_failed}) disagrees with checkpoint (verif={}, failed={})",
+                                parsed.verification_evals, parsed.failed_trial_evals
+                            ),
+                        ));
+                    }
+                }
+                let rec_trace = loaded.value.str_field("trace_hash").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "receipt missing `trace_hash`")
+                })?;
+                let actual_trace =
+                    hash_bytes(serialize_design_iterates(&admitted, &parsed.iterates).as_bytes())
+                        .to_hex();
+                if actual_trace != rec_trace {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "design checkpoint iterate trace hash `{actual_trace}` disagrees with receipt `{rec_trace}`"
+                        ),
+                    ));
+                }
+                if let Some(iters_art_hash) = loaded.value.str_field("iterations")
+                    && iters_art_hash != actual_trace
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "receipt `iterations` artifact hash `{iters_art_hash}` disagrees with checkpoint trace `{actual_trace}`"
+                        ),
+                    ));
+                }
+
+                let total_combos: usize = admitted
+                    .spec
+                    .discrete_vars
+                    .iter()
+                    .try_fold(1usize, |acc, dv| acc.checked_mul(dv.option_paths.len()))
+                    .unwrap_or(usize::MAX);
+                let is_pause_stop = matches!(
+                    rec_stop,
+                    "iteration-limit-this-invocation" | "evaluation-limit-this-invocation"
+                );
+                if receipt_status == "paused" {
+                    if !is_pause_stop {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            format!(
+                                "paused design receipt carries non-pause stop_reason `{rec_stop}`"
+                            ),
+                        ));
+                    }
+                    let already_terminal = if parsed.solver_used == "adjoint-projected-al" {
+                        parsed.completed_iters >= admitted.spec.optimizer.max_iters
+                            || parsed
+                                .iterates
+                                .last()
+                                .and_then(|r| r.kkt_state.as_ref())
+                                .is_some_and(|k| k.converged)
+                    } else if admitted.spec.continuous_vars.is_empty() {
+                        parsed.completed_iters >= total_combos
+                    } else {
+                        parsed.dfo_combo_idx >= total_combos
+                    };
+                    if already_terminal {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            "paused design receipt already reached terminal completion state",
+                        ));
+                    }
+                } else if receipt_status == "completed" {
+                    if is_pause_stop || rec_stop == "wall-time budget exhausted" {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            format!(
+                                "completed design receipt carries non-terminal stop_reason `{rec_stop}`"
+                            ),
+                        ));
+                    }
+                    if parsed.solver_used == "fs-dfo-nelder-mead"
+                        && parsed.evals_used < admitted.spec.max_evals
+                    {
+                        let incomplete = if admitted.spec.continuous_vars.is_empty() {
+                            parsed.completed_iters < total_combos
+                        } else {
+                            parsed.dfo_combo_idx < total_combos
+                        };
+                        if incomplete {
+                            return Err(Failure::refused(
+                                "cli-assembly-study-resume-corrupt",
+                                "completed DFO/discrete receipt has unfinished combinations below max_evals",
+                            ));
+                        }
+                    }
+                }
+
+                if receipt_status == "completed" {
+                    return Ok(format_study_output(
+                        pointer,
+                        &loaded.text,
+                        "completed",
+                        prev_wall,
+                        (admitted.effective_wall_budget_s - prev_wall).max(0.0),
+                        mode,
+                    ));
+                }
+                if prev_wall >= admitted.effective_wall_budget_s {
+                    return Err(Failure::budget(
+                        "cli-study-resume-budget",
+                        format!(
+                            "effective wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
+                            admitted.effective_wall_budget_s, prev_wall
+                        ),
+                    ));
+                }
+                if parsed.evals_used >= admitted.spec.max_evals {
+                    return Err(Failure::budget(
+                        "cli-study-resume-budget",
+                        format!(
+                            "evaluation budget {} already exhausted on {pointer} (used {})",
+                            admitted.spec.max_evals, parsed.evals_used
+                        ),
+                    ));
+                }
+                ResumePayload::Design(parsed)
             }
-            Some(parsed)
-        } else {
-            None
+            StudyKind::Uncertainty => {
+                let uq = admitted.spec.uncertainty.as_ref().ok_or_else(|| {
+                    Failure::refused(
+                        "cli-assembly-study-resume",
+                        "reconstructed uncertainty study missing `(uncertainty ...)`",
+                    )
+                })?;
+                if uq.method == UqMethod::Tangent {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-unsupported",
+                        "first-order tangent UQ is atomic and has no resumable mid-run boundary; existing outcomes remain readable via `report`/`package`, or re-run fresh with sufficient budget",
+                    ));
+                }
+                // Wall-exhausted 0-sample fresh UQ receipts emit no checkpoint; surface budget error directly.
+                if loaded.value.str_field("uq_checkpoint").is_none() {
+                    if receipt_status == "budget-exhausted"
+                        && prev_wall >= admitted.effective_wall_budget_s
+                        && loaded.value.f64_field("samples_completed") == Some(0.0)
+                    {
+                        return Err(Failure::budget(
+                            "cli-study-resume-budget",
+                            format!(
+                                "effective wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
+                                admitted.effective_wall_budget_s, prev_wall
+                            ),
+                        ));
+                    }
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-version",
+                        format!(
+                            "legacy uncertainty study receipt {pointer} lacks `uq_checkpoint` (`{UQ_CHECKPOINT_SCHEMA_V1}`); existing reports and packages remain readable via `report`/`package`, re-run study fresh to create a resumable checkpoint"
+                        ),
+                    ));
+                }
+                let ckpt_bytes = linked(
+                    &ledger,
+                    &loaded.value,
+                    "uq_checkpoint",
+                    "study-uq-checkpoint",
+                )?;
+                let ckpt_txt = std::str::from_utf8(&ckpt_bytes)
+                    .map_err(|e| Failure::refused("cli-assembly-study-resume", e.to_string()))?;
+                let parsed = parse_uq_checkpoint(ckpt_txt)?;
+
+                let rec_evals = parse_usize_field(&loaded.value, "evaluations_used")?;
+                let rec_samples = parse_usize_field(&loaded.value, "samples_completed")?;
+                let rec_method = loaded.value.str_field("method").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "receipt missing `method`")
+                })?;
+                if rec_evals != parsed.evals_used
+                    || rec_samples != parsed.samples_completed
+                    || rec_method != parsed.method
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "UQ receipt metadata (method={rec_method}, samples={rec_samples}, evals={rec_evals}) disagrees with checkpoint (method={}, samples={}, evals={})",
+                            parsed.method, parsed.samples_completed, parsed.evals_used
+                        ),
+                    ));
+                }
+                if let Some(bs) = loaded.value.get("budget_summary") {
+                    let bs_verif = parse_usize_field(bs, "verification_evals")?;
+                    let bs_failed = parse_usize_field(bs, "failed_trial_evals")?;
+                    if bs_verif != parsed.verification_evals
+                        || bs_failed != parsed.failed_trial_evals
+                    {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            format!(
+                                "UQ receipt budget_summary (verif={bs_verif}, failed={bs_failed}) disagrees with checkpoint (verif={}, failed={})",
+                                parsed.verification_evals, parsed.failed_trial_evals
+                            ),
+                        ));
+                    }
+                }
+                let rec_trace = loaded.value.str_field("trace_hash").ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-resume", "receipt missing `trace_hash`")
+                })?;
+                let actual_trace = hash_bytes(
+                    serialize_uq_samples(&admitted, &parsed.sample_values).as_bytes(),
+                )
+                .to_hex();
+                if actual_trace != rec_trace {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "UQ checkpoint sample trace hash `{actual_trace}` disagrees with receipt `{rec_trace}`"
+                        ),
+                    ));
+                }
+                if let Some(samples_art_hash) = loaded.value.str_field("samples")
+                    && samples_art_hash != actual_trace
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        format!(
+                            "UQ receipt `samples` artifact hash `{samples_art_hash}` disagrees with checkpoint trace `{actual_trace}`"
+                        ),
+                    ));
+                }
+                verify_uq_checkpoint_for_resume(
+                    &admitted,
+                    &parsed,
+                    receipt_status == "completed",
+                )?;
+
+                if receipt_status == "completed" {
+                    return Ok(format_study_output(
+                        pointer,
+                        &loaded.text,
+                        "completed",
+                        prev_wall,
+                        (admitted.effective_wall_budget_s - prev_wall).max(0.0),
+                        mode,
+                    ));
+                }
+                if prev_wall >= admitted.effective_wall_budget_s {
+                    return Err(Failure::budget(
+                        "cli-study-resume-budget",
+                        format!(
+                            "effective wall budget {:.3}s already exhausted on {pointer} (consumed {:.3}s)",
+                            admitted.effective_wall_budget_s, prev_wall
+                        ),
+                    ));
+                }
+                if parsed.evals_used >= admitted.spec.max_evals {
+                    return Err(Failure::budget(
+                        "cli-study-resume-budget",
+                        format!(
+                            "evaluation budget {} already exhausted on {pointer} (used {})",
+                            admitted.spec.max_evals, parsed.evals_used
+                        ),
+                    ));
+                }
+                ResumePayload::Uncertainty(parsed)
+            }
         };
+
         Ok(run_admitted(
             &admitted,
             ledger_path,
             override_text,
-            Some((loaded.hash, prev_wall, ckpt)),
+            Some((loaded.hash, prev_wall, payload)),
             mode,
         ))
     })();
@@ -293,7 +629,7 @@ fn run_admitted(
     admitted: &AdmittedStudy,
     ledger_path: &Path,
     override_text: Option<&str>,
-    resume_ctx: Option<(ContentHash, f64, Option<DesignCheckpoint>)>,
+    resume_ctx: Option<(ContentHash, f64, ResumePayload)>,
     mode: OutputMode,
 ) -> CommandOutput {
     let res = (|| -> Result<CommandOutput> {
@@ -331,9 +667,10 @@ fn run_admitted(
             }
         }
 
-        let (predecessor, prev_wall, prev_ckpt) = match resume_ctx {
-            Some((h, w, c)) => (Some(h), w, c),
-            None => (None, 0.0, None),
+        let (predecessor, prev_wall, prev_design, prev_uq) = match resume_ctx {
+            Some((h, w, ResumePayload::Design(d))) => (Some(h), w, Some(d), None),
+            Some((h, w, ResumePayload::Uncertainty(u))) => (Some(h), w, None, Some(u)),
+            None => (None, 0.0, None, None),
         };
         let t0 = Instant::now();
         let elapsed = || t0.elapsed().as_secs_f64();
@@ -341,7 +678,7 @@ fn run_admitted(
         let (pointer, receipt_json, status, wall_consumed, wall_remaining) = match admitted.spec.kind {
             StudyKind::Design => {
                 let out =
-                    run_design_study(admitted, prev_ckpt, step_override, prev_wall, &elapsed)?;
+                    run_design_study(admitted, prev_design, step_override, prev_wall, &elapsed)?;
                 let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
                 let (p, r, s) =
                     persist_design_study(admitted, &ledger, predecessor, &out, total_wall)?;
@@ -356,8 +693,13 @@ fn run_admitted(
                 )
             }
             StudyKind::Uncertainty => {
-                let out =
-                    run_uncertainty_study(admitted, step_override, prev_wall, &elapsed)?;
+                let out = run_uncertainty_study_resuming(
+                    admitted,
+                    prev_uq,
+                    step_override,
+                    prev_wall,
+                    &elapsed,
+                )?;
                 let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
                 let (p, r, s) =
                     persist_uq_study(admitted, &ledger, predecessor, &out, total_wall)?;
@@ -605,17 +947,7 @@ fn persist_uq_study(
     out: &UqRunOutcome,
     wall_s: f64,
 ) -> Result<(String, String, &'static str)> {
-    let mut samples_json = format!(
-        "{{\"schema\":\"assembly-study-uq-samples-v1\",\"study_id\":{},\"samples\":[",
-        quoted(&a.study_id.to_hex())
-    );
-    for (i, &v) in out.sample_values.iter().enumerate() {
-        if i > 0 {
-            samples_json.push(',');
-        }
-        let _ = write!(samples_json, "{v:.17e}");
-    }
-    samples_json.push_str("]}");
+    let samples_json = serialize_uq_samples(a, &out.sample_values);
     let trace_hash = hash_bytes(samples_json.as_bytes()).to_hex();
 
     let cs_json = out.anytime_cs.map_or_else(
@@ -810,12 +1142,16 @@ fn persist_uq_study(
         ));
     }
 
-    let extra_artifacts: Vec<(&str, &str, &[u8])> = vec![
+    let uq_ckpt_json = out.checkpoint.as_ref().map(serialize_uq_checkpoint);
+    let mut extra_artifacts: Vec<(&str, &str, &[u8])> = vec![
         ("samples", "study-uq-samples", samples_json.as_bytes()),
         ("report_html", "study-report-html", report_html.as_bytes()),
         ("report_json", "study-report-json", report_json.as_bytes()),
         ("package", "study-package", package_json.as_bytes()),
     ];
+    if let Some(ckpt_s) = uq_ckpt_json.as_deref() {
+        extra_artifacts.push(("uq_checkpoint", "study-uq-checkpoint", ckpt_s.as_bytes()));
+    }
     let receipt_extra = format!(
         ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
         out.uq_semantics_version,
@@ -1201,6 +1537,7 @@ fn admit_retained_spec(
 
 struct LoadedReceipt {
     hash: ContentHash,
+    text: String,
     value: JsonValue,
 }
 
@@ -1222,9 +1559,9 @@ fn load_receipt(ledger: &Ledger, pointer: &str) -> Result<LoadedReceipt> {
             )
         })?;
     let bytes = artifact(ledger, hash, RECEIPT_KIND)?;
-    let text = std::str::from_utf8(&bytes)
+    let text = String::from_utf8(bytes)
         .map_err(|e| Failure::refused("cli-study-receipt", e.to_string()))?;
-    let value = JsonValue::parse(text)
+    let value = JsonValue::parse(&text)
         .map_err(|e| Failure::refused("cli-study-receipt", format!("invalid receipt JSON: {e}")))?;
     if value.str_field("schema") != Some(STUDY_RUN_RECEIPT_SCHEMA)
         || value.str_field("driver") != Some(DRIVER)
@@ -1234,7 +1571,7 @@ fn load_receipt(ledger: &Ledger, pointer: &str) -> Result<LoadedReceipt> {
             format!("run {pointer} is not an `{DRIVER}` receipt"),
         ));
     }
-    Ok(LoadedReceipt { hash, value })
+    Ok(LoadedReceipt { hash, text, value })
 }
 
 fn artifact(ledger: &Ledger, hash: ContentHash, kind: &str) -> Result<Vec<u8>> {
@@ -1504,7 +1841,141 @@ fn serialize_design_iterates(a: &AdmittedStudy, rows: &[DesignIterate]) -> Strin
     out
 }
 
+fn serialize_uq_samples(a: &AdmittedStudy, sample_values: &[f64]) -> String {
+    let mut samples_json = format!(
+        "{{\"schema\":\"assembly-study-uq-samples-v1\",\"study_id\":{},\"samples\":[",
+        quoted(&a.study_id.to_hex())
+    );
+    for (i, &v) in sample_values.iter().enumerate() {
+        if i > 0 {
+            samples_json.push(',');
+        }
+        let _ = write!(samples_json, "{v:.17e}");
+    }
+    samples_json.push_str("]}");
+    samples_json
+}
+
+fn fmt_f64_bits(v: f64) -> String {
+    format!("\"{:016x}\"", v.to_bits())
+}
+
+fn fmt_f64_bits_vec(xs: &[f64]) -> String {
+    let mut out = String::from("[");
+    for (i, &v) in xs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{:016x}\"", v.to_bits());
+    }
+    out.push(']');
+    out
+}
+
+fn parse_f64_bits_str(s: &str, label: &str) -> Result<f64> {
+    if s.len() != 16 {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            format!("invalid IEEE-754 hex width in `{label}`"),
+        ));
+    }
+    let bits = u64::from_str_radix(s, 16).map_err(|_| {
+        Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            format!("invalid IEEE-754 hex encoding in `{label}`"),
+        )
+    })?;
+    let val = f64::from_bits(bits);
+    if !val.is_finite() {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            format!("non-finite IEEE-754 value in `{label}`"),
+        ));
+    }
+    Ok(val)
+}
+
+fn parse_f64_bits_arr(v: &JsonValue, key: &str) -> Result<Vec<f64>> {
+    let arr = v.get(key).and_then(JsonValue::as_array).ok_or_else(|| {
+        Failure::refused(
+            "cli-assembly-study-resume",
+            format!("missing hex-float array `{key}`"),
+        )
+    })?;
+    arr.iter()
+        .map(|item| {
+            let s = item.as_str().ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-resume-corrupt",
+                    format!("non-string item in `{key}`"),
+                )
+            })?;
+            parse_f64_bits_str(s, key)
+        })
+        .collect()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_decode(s: &str, label: &str) -> Result<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            format!("odd-length hex payload in `{label}`"),
+        ));
+    }
+    let mut out = Vec::with_capacity(s.len() / 2);
+    let raw = s.as_bytes();
+    for pair in raw.chunks_exact(2) {
+        let pair_str = std::str::from_utf8(pair).map_err(|_| {
+            Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                format!("non-ASCII hex payload in `{label}`"),
+            )
+        })?;
+        let byte = u8::from_str_radix(pair_str, 16).map_err(|_| {
+            Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                format!("invalid hex byte in `{label}`"),
+            )
+        })?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn serialize_dfo_entries(entries: &[DfoReplayEntry]) -> String {
+    let mut out = String::from("[");
+    for (i, e) in entries.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"coords_bits\":{},\"merit_bits\":{}}}",
+            fmt_f64_bits_vec(&e.coords),
+            fmt_f64_bits(e.merit),
+        );
+    }
+    out.push(']');
+    out
+}
+
+fn serialize_opt_f64_bits_vec(xs: Option<&[f64]>) -> String {
+    xs.map_or_else(|| "null".to_owned(), fmt_f64_bits_vec)
+}
+
 fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
+    let cur = c
+        .cur_pt
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), serialize_design_point);
     let best = c
         .best_point
         .as_ref()
@@ -1522,6 +1993,7 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         .last_rejected_trial
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_rejected_trial);
+    let dfo_entries = serialize_dfo_entries(&c.dfo_combo_entries);
     let mut iters = String::from("[");
     for (i, r) in c.iterates.iter().enumerate() {
         if i > 0 {
@@ -1531,7 +2003,8 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
     }
     iters.push(']');
     format!(
-        "{{\"schema\":\"assembly-study-checkpoint-v1\",\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"probe_gradient_verifications\":{pgv},\"x_cur\":{},\"discrete_cur\":{},\"multipliers\":{},\"rho\":{},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"rejected_trial_count\":{},\"last_rejected_trial\":{last_rej},\"iterates\":{iters},\"best_point\":{best},\"incumbent_kkt\":{inc_kkt}}}",
+        "{{\"schema\":{DESIGN_CHECKPOINT_SCHEMA_V2:?},\"study_id\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"gradient_verification\":{gv},\"probe_gradient_verifications\":{pgv},\"x_cur\":{},\"discrete_cur\":{},\"cur_pt\":{cur},\"multipliers\":{},\"rho\":{},\"outer_updates\":{},\"prev_outer_kkt\":{},\"prev_x_bits\":{},\"prev_grad_bits\":{},\"cached_al_grad_bits\":{},\"cached_lag_grad_bits\":{},\"dfo_combo_idx\":{},\"dfo_combo_entries\":{dfo_entries},\"completed_iters\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"rejected_trial_count\":{},\"last_rejected_trial\":{last_rej},\"iterates\":{iters},\"best_point\":{best},\"incumbent_kkt\":{inc_kkt}}}",
+        quoted(&c.study_id),
         quoted(&c.solver_used),
         c.adjoint_refusal_reason
             .as_deref()
@@ -1540,6 +2013,13 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
         fmt_usize_vec(&c.discrete_cur),
         fmt_f64_vec(&c.multipliers),
         fmt_f64_json(c.rho),
+        c.outer_updates,
+        opt_f64_json(c.prev_outer_kkt),
+        serialize_opt_f64_bits_vec(c.prev_x.as_deref()),
+        serialize_opt_f64_bits_vec(c.prev_grad.as_deref()),
+        serialize_opt_f64_bits_vec(c.cached_al_grad.as_deref()),
+        serialize_opt_f64_bits_vec(c.cached_lag_grad.as_deref()),
+        c.dfo_combo_idx,
         c.completed_iters,
         c.evals_used,
         c.verification_evals,
@@ -1548,6 +2028,68 @@ fn serialize_design_checkpoint(c: &DesignCheckpoint) -> String {
     )
 }
 
+fn serialize_uq_checkpoint(c: &UqCheckpoint) -> String {
+    let native_hex = c
+        .native_uq_bytes
+        .as_deref()
+        .map_or_else(|| "null".to_owned(), |b| quoted(&hex_encode(b)));
+    format!(
+        "{{\"schema\":{UQ_CHECKPOINT_SCHEMA_V1:?},\"study_id\":{},\"method\":{},\"uq_dim\":{},\"samples_planned\":{},\"replicates\":{},\"samples_per_replicate\":{},\"samples_completed\":{},\"evals_used\":{},\"verification_evals\":{},\"failed_trial_evals\":{},\"unit\":{},\"max_energy_residual_j\":{},\"sample_bits\":{},\"native_uq_hex\":{native_hex}}}",
+        quoted(&c.study_id),
+        quoted(&c.method),
+        c.uq_dim,
+        c.samples_planned,
+        c.replicates,
+        c.samples_per_replicate,
+        c.samples_completed,
+        c.evals_used,
+        c.verification_evals,
+        c.failed_trial_evals,
+        quoted(&c.unit),
+        opt_f64_json(c.max_energy_residual_j),
+        fmt_f64_bits_vec(&c.sample_values),
+    )
+}
+
+fn parse_design_point(bp: &JsonValue) -> Result<DesignEvalPoint> {
+    Ok(DesignEvalPoint {
+        x: parse_f64_arr(bp, "x")?,
+        discrete: parse_usize_arr(bp, "discrete")?,
+        raw_objective_qoi: parse_f64_field(bp, "raw_objective_qoi")?,
+        objective_unit: bp.str_field("objective_unit").unwrap_or("SI").to_owned(),
+        scalar_objective: parse_f64_field(bp, "scalar_objective")?,
+        constraint_values: parse_f64_arr(bp, "constraint_values")?,
+        constraint_units: bp
+            .get("constraint_units")
+            .and_then(JsonValue::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        constraint_violations: parse_f64_arr(bp, "constraint_violations")?,
+        max_violation: parse_f64_field(bp, "max_violation")?,
+        feasible: parse_bool_field(bp, "feasible"),
+        energy_residual_j: bp.get("energy_residual_j").and_then(JsonValue::as_f64),
+        steps: parse_usize_field(bp, "steps")?,
+        plan_hash: bp.str_field("plan_hash").unwrap_or("").to_owned(),
+    })
+}
+
+fn parse_opt_f64_bits_arr(v: &JsonValue, key: &str) -> Result<Option<Vec<f64>>> {
+    match v.get(key) {
+        Some(JsonValue::Null) => Ok(None),
+        Some(_) => parse_f64_bits_arr(v, key).map(Some),
+        None => Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!("missing `{key}`"),
+        )),
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
     let v = JsonValue::parse(raw).map_err(|e| {
         Failure::refused(
@@ -1555,6 +2097,28 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
             format!("bad checkpoint JSON: {e}"),
         )
     })?;
+    let schema = v.str_field("schema").unwrap_or("<missing>");
+    if schema == LEGACY_DESIGN_CHECKPOINT_SCHEMA_V1 {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-version",
+            format!(
+                "legacy design checkpoint schema `{LEGACY_DESIGN_CHECKPOINT_SCHEMA_V1}` lacks exact continuation state required by `{DESIGN_CHECKPOINT_SCHEMA_V2}`; existing reports and packages remain readable via `report`/`package`, re-run study fresh to create a resumable v2 checkpoint"
+            ),
+        ));
+    }
+    if schema != DESIGN_CHECKPOINT_SCHEMA_V2 {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-version",
+            format!(
+                "unsupported design checkpoint schema `{schema}`; expected `{DESIGN_CHECKPOINT_SCHEMA_V2}`"
+            ),
+        ));
+    }
+
+    let study_id = v
+        .str_field("study_id")
+        .ok_or_else(|| Failure::refused("cli-assembly-study-resume-identity", "missing study_id"))?
+        .to_owned();
     let solver_used = v
         .str_field("solver_used")
         .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "missing solver_used"))?
@@ -1562,61 +2126,95 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
     let adjoint_refusal_reason = v.str_field("adjoint_refusal_reason").map(str::to_owned);
     let x_cur = parse_f64_arr(&v, "x_cur")?;
     let discrete_cur = parse_usize_arr(&v, "discrete_cur")?;
+    let cur_pt = match v.get("cur_pt") {
+        Some(JsonValue::Null) => None,
+        Some(cp) => Some(parse_design_point(cp)?),
+        None => {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "missing `cur_pt` in v2 design checkpoint",
+            ));
+        }
+    };
     let multipliers = parse_f64_arr(&v, "multipliers")?;
-    let rho = v.get("rho").and_then(JsonValue::as_f64).unwrap_or(10.0);
+    let rho = parse_f64_field(&v, "rho")?;
+    let outer_updates = parse_usize_field(&v, "outer_updates")?;
+    let prev_outer_kkt = match v.get("prev_outer_kkt") {
+        Some(JsonValue::Null) => None,
+        Some(val) => Some(val.as_f64().ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume", "invalid `prev_outer_kkt`")
+        })?),
+        None => {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "missing `prev_outer_kkt`",
+            ));
+        }
+    };
+    let prev_x = parse_opt_f64_bits_arr(&v, "prev_x_bits")?;
+    let prev_grad = parse_opt_f64_bits_arr(&v, "prev_grad_bits")?;
+    let cached_al_grad = parse_opt_f64_bits_arr(&v, "cached_al_grad_bits")?;
+    let cached_lag_grad = parse_opt_f64_bits_arr(&v, "cached_lag_grad_bits")?;
+    let dfo_combo_idx = parse_usize_field(&v, "dfo_combo_idx")?;
+    let dfo_entries_arr = v
+        .get("dfo_combo_entries")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| {
+            Failure::refused(
+                "cli-assembly-study-resume",
+                "missing `dfo_combo_entries` array",
+            )
+        })?;
+    let mut dfo_combo_entries = Vec::with_capacity(dfo_entries_arr.len());
+    for item in dfo_entries_arr {
+        let coords = parse_f64_bits_arr(item, "coords_bits")?;
+        let merit_s = item.str_field("merit_bits").ok_or_else(|| {
+            Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                "missing `merit_bits` in DFO replay entry",
+            )
+        })?;
+        let merit = parse_f64_bits_str(merit_s, "merit_bits")?;
+        dfo_combo_entries.push(DfoReplayEntry { coords, merit });
+    }
     let completed_iters = parse_usize_field(&v, "completed_iters")?;
     let evals_used = parse_usize_field(&v, "evals_used")?;
-    let verification_evals = parse_usize_field(&v, "verification_evals").unwrap_or(0);
-    let failed_trial_evals = parse_usize_field(&v, "failed_trial_evals").unwrap_or(0);
-    let mut iterates = Vec::new();
-    if let Some(arr) = v.get("iterates").and_then(JsonValue::as_array) {
-        for item in arr {
-            let kkt_state = match item.get("kkt_state") {
-                Some(ks) if !matches!(ks, JsonValue::Null) => Some(parse_kkt_state(ks)?),
-                _ => None,
-            };
-            iterates.push(DesignIterate {
-                iter: parse_usize_field(item, "iter")?,
-                evals_used: parse_usize_field(item, "evals_used")?,
-                x: parse_f64_arr(item, "x")?,
-                discrete: parse_usize_arr(item, "discrete")?,
-                raw_objective_qoi: parse_f64_field(item, "raw_objective_qoi")?,
-                scalar_objective: parse_f64_field(item, "scalar_objective")?,
-                max_violation: parse_f64_field(item, "max_violation")?,
-                feasible: parse_bool_field(item, "feasible"),
-                kkt_residual: item.get("kkt_residual").and_then(JsonValue::as_f64),
-                kkt_state,
-                step_norm: parse_f64_field(item, "step_norm")?,
-                energy_residual_j: item.get("energy_residual_j").and_then(JsonValue::as_f64),
-            });
-        }
+    let verification_evals = parse_usize_field(&v, "verification_evals")?;
+    let failed_trial_evals = parse_usize_field(&v, "failed_trial_evals")?;
+    let iters_arr = v
+        .get("iterates")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "missing `iterates` array"))?;
+    let mut iterates = Vec::with_capacity(iters_arr.len());
+    for item in iters_arr {
+        let kkt_state = match item.get("kkt_state") {
+            Some(ks) if !matches!(ks, JsonValue::Null) => Some(parse_kkt_state(ks)?),
+            _ => None,
+        };
+        iterates.push(DesignIterate {
+            iter: parse_usize_field(item, "iter")?,
+            evals_used: parse_usize_field(item, "evals_used")?,
+            x: parse_f64_arr(item, "x")?,
+            discrete: parse_usize_arr(item, "discrete")?,
+            raw_objective_qoi: parse_f64_field(item, "raw_objective_qoi")?,
+            scalar_objective: parse_f64_field(item, "scalar_objective")?,
+            max_violation: parse_f64_field(item, "max_violation")?,
+            feasible: parse_bool_field(item, "feasible"),
+            kkt_residual: item.get("kkt_residual").and_then(JsonValue::as_f64),
+            kkt_state,
+            step_norm: parse_f64_field(item, "step_norm")?,
+            energy_residual_j: item.get("energy_residual_j").and_then(JsonValue::as_f64),
+        });
     }
     let best_point = match v.get("best_point") {
-        Some(bp) if !matches!(bp, JsonValue::Null) => Some(DesignEvalPoint {
-            x: parse_f64_arr(bp, "x")?,
-            discrete: parse_usize_arr(bp, "discrete")?,
-            raw_objective_qoi: parse_f64_field(bp, "raw_objective_qoi")?,
-            objective_unit: bp.str_field("objective_unit").unwrap_or("SI").to_owned(),
-            scalar_objective: parse_f64_field(bp, "scalar_objective")?,
-            constraint_values: parse_f64_arr(bp, "constraint_values")?,
-            constraint_units: bp
-                .get("constraint_units")
-                .and_then(JsonValue::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(JsonValue::as_str)
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            constraint_violations: parse_f64_arr(bp, "constraint_violations")?,
-            max_violation: parse_f64_field(bp, "max_violation")?,
-            feasible: parse_bool_field(bp, "feasible"),
-            energy_residual_j: bp.get("energy_residual_j").and_then(JsonValue::as_f64),
-            steps: parse_usize_field(bp, "steps")?,
-            plan_hash: bp.str_field("plan_hash").unwrap_or("").to_owned(),
-        }),
-        _ => None,
+        Some(JsonValue::Null) => None,
+        Some(bp) => Some(parse_design_point(bp)?),
+        None => {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "missing `best_point`",
+            ));
+        }
     };
     let gradient_verification = match v.get("gradient_verification") {
         Some(gv) if !matches!(gv, JsonValue::Null) => Some(parse_verified_gradient_record(gv)?),
@@ -1651,10 +2249,10 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         Some(ks) if !matches!(ks, JsonValue::Null) => Some(parse_kkt_state(ks)?),
         _ => None,
     };
-    let rejected_trial_count = parse_usize_field(&v, "rejected_trial_count").unwrap_or(0);
+    let rejected_trial_count = parse_usize_field(&v, "rejected_trial_count")?;
     let last_rejected_trial = match v.get("last_rejected_trial") {
         Some(rt) if !matches!(rt, JsonValue::Null) => Some(RejectedTrial {
-            iter: parse_usize_field(rt, "iter").unwrap_or(0),
+            iter: parse_usize_field(rt, "iter")?,
             x: parse_f64_arr(rt, "x")?,
             discrete: parse_usize_arr(rt, "discrete")?,
             scalar_objective: rt
@@ -1678,14 +2276,24 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         _ => None,
     };
     Ok(DesignCheckpoint {
+        study_id,
         solver_used,
         adjoint_refusal_reason,
         gradient_verification,
         probe_gradient_verifications,
         x_cur,
         discrete_cur,
+        cur_pt,
         multipliers,
         rho,
+        outer_updates,
+        prev_outer_kkt,
+        prev_x,
+        prev_grad,
+        cached_al_grad,
+        cached_lag_grad,
+        dfo_combo_idx,
+        dfo_combo_entries,
         completed_iters,
         evals_used,
         verification_evals,
@@ -1695,6 +2303,88 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
         iterates,
         best_point,
         incumbent_kkt,
+    })
+}
+
+fn parse_uq_checkpoint(raw: &str) -> Result<UqCheckpoint> {
+    let v = JsonValue::parse(raw).map_err(|e| {
+        Failure::refused(
+            "cli-assembly-study-resume",
+            format!("bad UQ checkpoint JSON: {e}"),
+        )
+    })?;
+    let schema = v.str_field("schema").unwrap_or("<missing>");
+    if schema != UQ_CHECKPOINT_SCHEMA_V1 {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-version",
+            format!(
+                "unsupported UQ checkpoint schema `{schema}`; expected `{UQ_CHECKPOINT_SCHEMA_V1}`"
+            ),
+        ));
+    }
+    let study_id = v
+        .str_field("study_id")
+        .ok_or_else(|| {
+            Failure::refused(
+                "cli-assembly-study-resume-identity",
+                "UQ checkpoint missing `study_id`",
+            )
+        })?
+        .to_owned();
+    let method = v
+        .str_field("method")
+        .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "UQ checkpoint missing `method`"))?
+        .to_owned();
+    let uq_dim = parse_usize_field(&v, "uq_dim")?;
+    let samples_planned = parse_usize_field(&v, "samples_planned")?;
+    let replicates = parse_usize_field(&v, "replicates")?;
+    let samples_per_replicate = parse_usize_field(&v, "samples_per_replicate")?;
+    let samples_completed = parse_usize_field(&v, "samples_completed")?;
+    let evals_used = parse_usize_field(&v, "evals_used")?;
+    let verification_evals = parse_usize_field(&v, "verification_evals")?;
+    let failed_trial_evals = parse_usize_field(&v, "failed_trial_evals")?;
+    let unit = v
+        .str_field("unit")
+        .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "UQ checkpoint missing `unit`"))?
+        .to_owned();
+    let max_energy_residual_j = match v.get("max_energy_residual_j") {
+        Some(JsonValue::Null) => None,
+        Some(val) => Some(val.as_f64().ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume", "invalid `max_energy_residual_j`")
+        })?),
+        None => {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "UQ checkpoint missing `max_energy_residual_j`",
+            ));
+        }
+    };
+    let sample_values = parse_f64_bits_arr(&v, "sample_bits")?;
+    let native_uq_bytes = match v.get("native_uq_hex") {
+        Some(JsonValue::Null) => None,
+        Some(JsonValue::Str(s)) => Some(hex_decode(s, "native_uq_hex")?),
+        _ => {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                "invalid or missing `native_uq_hex` in UQ checkpoint",
+            ));
+        }
+    };
+    Ok(UqCheckpoint {
+        study_id,
+        method,
+        uq_dim,
+        samples_planned,
+        replicates,
+        samples_per_replicate,
+        samples_completed,
+        evals_used,
+        verification_evals,
+        failed_trial_evals,
+        unit,
+        max_energy_residual_j,
+        sample_values,
+        native_uq_bytes,
     })
 }
 

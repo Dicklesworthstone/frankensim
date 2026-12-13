@@ -21,7 +21,7 @@ use fs_uq::anytime::{
 };
 use fs_uq::{
     CorrelationModel, LhsExecution, LhsPlan, ParameterUncertainty, PropagationMethod, QmcConfig,
-    QmcExecution, UqPlan, UqStatus,
+    QmcExecution, UqCheckpointError, UqPlan, UqStatus,
 };
 
 use super::adjoint::{
@@ -123,6 +123,17 @@ pub(super) trait StudyEvaluator {
     ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
         evaluate_optimum_verdict_table(asm, analysis, eval, consumed_wall_s)
     }
+
+    /// Re-materialize the 8-term QoI verdict table at an accepted incumbent from an
+    /// earlier resumed invocation without charging a design evaluation (`3gc12.17.5`).
+    fn evaluate_optimum_budget_at_best(
+        &mut self,
+        _study: &AdmittedStudy,
+        _best: &DesignEvalPoint,
+        _consumed_wall_s: f64,
+    ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+        Ok(None)
+    }
 }
 
 /// Production evaluator backed directly by `assembly_run` and `fs-system` adjoints.
@@ -137,6 +148,16 @@ impl StudyEvaluator for LiveStudyEvaluator {
     ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
         let (pt, asm, outcome) = evaluate_design_point(study, x, discrete)?;
         Ok((pt, Some((asm, outcome))))
+    }
+
+    fn evaluate_optimum_budget_at_best(
+        &mut self,
+        study: &AdmittedStudy,
+        best: &DesignEvalPoint,
+        consumed_wall_s: f64,
+    ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+        let (_, opt_asm, opt_eval) = evaluate_design_point(study, &best.x, &best.discrete)?;
+        evaluate_optimum_verdict_table(&opt_asm, study.spec.analysis, &opt_eval, consumed_wall_s)
     }
 
     fn evaluate_probe_adjoint(
@@ -451,17 +472,45 @@ pub(super) struct DesignIterate {
     pub(super) energy_residual_j: Option<f64>,
 }
 
+/// One paid-for DFO Nelder-Mead evaluation retained for exact zero-re-evaluation
+/// simplex reconstruction across `--resume` boundaries (`3gc12.17.5`).
+#[derive(Debug, Clone)]
+pub(super) struct DfoReplayEntry {
+    pub(super) coords: Vec<f64>,
+    pub(super) merit: f64,
+}
+
 /// Resumable state retained across `--budget <N>` / `--resume` invocations.
 #[derive(Debug, Clone)]
 pub(super) struct DesignCheckpoint {
+    pub(super) study_id: String,
     pub(super) solver_used: String,
     pub(super) adjoint_refusal_reason: Option<String>,
     pub(super) gradient_verification: Option<VerifiedGradientRecord>,
     pub(super) probe_gradient_verifications: Vec<ProbeGradientVerification>,
     pub(super) x_cur: Vec<f64>,
     pub(super) discrete_cur: Vec<usize>,
+    /// Already-evaluated forward point at `(x_cur, discrete_cur)` so `--resume`
+    /// never re-evaluates the accepted point or charges an extra evaluation.
+    pub(super) cur_pt: Option<DesignEvalPoint>,
     pub(super) multipliers: Vec<f64>,
     pub(super) rho: f64,
+    /// Outer augmented-Lagrangian update count carried across resume.
+    pub(super) outer_updates: usize,
+    /// Previous outer feasibility/complementarity scale carried across resume.
+    pub(super) prev_outer_kkt: Option<f64>,
+    /// Previous accepted continuous iterate for Barzilai-Borwein step sizing.
+    pub(super) prev_x: Option<Vec<f64>>,
+    /// Previous augmented-Lagrangian gradient for Barzilai-Borwein step sizing.
+    pub(super) prev_grad: Option<Vec<f64>>,
+    /// Cached AL gradient at `(x_cur, multipliers, rho)` to avoid redundant adjoint solves.
+    pub(super) cached_al_grad: Option<Vec<f64>>,
+    /// Cached true Lagrangian gradient at `(x_cur, multipliers)` paired with `cached_al_grad`.
+    pub(super) cached_lag_grad: Option<Vec<f64>>,
+    /// Active discrete combination index for DFO Nelder-Mead continuation.
+    pub(super) dfo_combo_idx: usize,
+    /// Ordered paid-for evaluations in the active DFO combo for exact simplex replay.
+    pub(super) dfo_combo_entries: Vec<DfoReplayEntry>,
     pub(super) completed_iters: usize,
     pub(super) evals_used: usize,
     pub(super) verification_evals: usize,
@@ -472,6 +521,29 @@ pub(super) struct DesignCheckpoint {
     pub(super) best_point: Option<DesignEvalPoint>,
     /// KKT state strictly bound to `best_point` (never borrowed from a different terminal iterate).
     pub(super) incumbent_kkt: Option<KktState>,
+}
+
+/// Resumable state retained across `--budget <N>` / `--resume` invocations for
+/// physically resumable UQ methods (`lhs`, `qmc`, `anytime-pass-prob`).
+/// Atomic `tangent` UQ yields `None` and is explicitly refused on `--resume`.
+#[derive(Debug, Clone)]
+pub(super) struct UqCheckpoint {
+    pub(super) study_id: String,
+    pub(super) method: String,
+    pub(super) uq_dim: usize,
+    pub(super) samples_planned: usize,
+    pub(super) replicates: usize,
+    pub(super) samples_per_replicate: usize,
+    pub(super) samples_completed: usize,
+    pub(super) evals_used: usize,
+    pub(super) verification_evals: usize,
+    pub(super) failed_trial_evals: usize,
+    pub(super) unit: String,
+    pub(super) max_energy_residual_j: Option<f64>,
+    pub(super) sample_values: Vec<f64>,
+    /// BLAKE3-checksummed native `fs-uq` checkpoint bytes (`LhsExecution::checkpoint` /
+    /// `QmcExecution::checkpoint`) bound to `study.study_id`, plan, and replicate partition.
+    pub(super) native_uq_bytes: Option<Vec<u8>>,
 }
 
 /// Complete output of one design study invocation (completed, paused, or budget-exhausted).
@@ -524,6 +596,8 @@ pub(super) struct UqRunOutcome {
     pub(super) sample_values: Vec<f64>,
     pub(super) max_energy_residual_j: Option<f64>,
     pub(super) budget: BudgetSummary,
+    /// Resumable UQ state for `lhs`/`qmc`/`anytime-pass-prob`; `None` for atomic `tangent`.
+    pub(super) checkpoint: Option<UqCheckpoint>,
 }
 
 /// Execute or resume a design study over an admitted assembly using the live physics path.
@@ -582,20 +656,10 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         .map(|v| v.initial_index)
         .collect();
 
-    // Check wall budget before doing any work (even solver selection).
+    // Validate resumed checkpoint identity, capabilities, dimensions, and cursors
+    // BEFORE doing any work or checking mutable wall/eval state (`3gc12.17.5`).
     if let Some(prev) = &resume_from {
-        if prev.solver_used == "adjoint-projected-al" && !study.adjoint_granted {
-            return Err(Failure::refused(
-                "cli-assembly-study-capability",
-                "resumed adjoint checkpoint lacks required `fs-adjoint`/model `assembly.adjoint` capability",
-            ));
-        }
-        if prev.solver_used == "fs-dfo-nelder-mead" && !study.dfo_granted {
-            return Err(Failure::refused(
-                "cli-assembly-study-capability",
-                "resumed DFO checkpoint lacks required `fs-dfo` capability",
-            ));
-        }
+        validate_design_checkpoint(study, prev, &lo, &hi)?;
     }
 
     let (prior_evals, prior_verif, prior_failed) = resume_from
@@ -616,6 +680,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
 
     if guard.wall_exhausted() {
         let ckpt = resume_from.unwrap_or_else(|| DesignCheckpoint {
+            study_id: study.study_id.to_hex(),
             solver_used: match study.spec.optimizer.method {
                 OptimizerMethod::Adjoint => "adjoint-projected-al".to_owned(),
                 OptimizerMethod::Dfo => "fs-dfo-nelder-mead".to_owned(),
@@ -632,8 +697,17 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             probe_gradient_verifications: Vec::new(),
             x_cur: x_init,
             discrete_cur: d_init,
+            cur_pt: None,
             multipliers: vec![0.0_f64; m],
             rho: 0.0,
+            outer_updates: 0,
+            prev_outer_kkt: None,
+            prev_x: None,
+            prev_grad: None,
+            cached_al_grad: None,
+            cached_lag_grad: None,
+            dfo_combo_idx: 0,
+            dfo_combo_entries: Vec::new(),
             completed_iters: 0,
             evals_used: guard.evals_used,
             verification_evals: guard.verification_evals,
@@ -666,14 +740,24 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 gradient_verification,
                 probe_gradient_verifications,
             } => DesignCheckpoint {
+                study_id: study.study_id.to_hex(),
                 solver_used,
                 adjoint_refusal_reason,
                 gradient_verification,
                 probe_gradient_verifications,
                 x_cur: x_init,
                 discrete_cur: d_init,
+                cur_pt: None,
                 multipliers: vec![0.0_f64; m],
                 rho: 0.0,
+                outer_updates: 0,
+                prev_outer_kkt: None,
+                prev_x: None,
+                prev_grad: None,
+                cached_al_grad: None,
+                cached_lag_grad: None,
+                dfo_combo_idx: 0,
+                dfo_combo_entries: Vec::new(),
                 completed_iters: 0,
                 evals_used: guard.evals_used,
                 verification_evals: guard.verification_evals,
@@ -691,14 +775,24 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 probe_gradient_verifications,
             } => {
                 let ckpt = DesignCheckpoint {
+                    study_id: study.study_id.to_hex(),
                     solver_used: "adjoint-projected-al".to_owned(),
                     adjoint_refusal_reason: Some(stop_reason.clone()),
                     gradient_verification,
                     probe_gradient_verifications,
                     x_cur: x_init,
                     discrete_cur: d_init,
+                    cur_pt: None,
                     multipliers: vec![0.0_f64; m],
                     rho: 0.0,
+                    outer_updates: 0,
+                    prev_outer_kkt: None,
+                    prev_x: None,
+                    prev_grad: None,
+                    cached_al_grad: None,
+                    cached_lag_grad: None,
+                    dfo_combo_idx: 0,
+                    dfo_combo_entries: Vec::new(),
                     completed_iters: 0,
                     evals_used: guard.evals_used,
                     verification_evals: guard.verification_evals,
@@ -723,7 +817,6 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     };
 
     let mut best_artifacts: Option<(AdmittedAssembly, StudyEvalOutcome)> = None;
-    let mut best_updated_this_call = false;
 
     let (status, stop_reason) = if ckpt.solver_used == "adjoint-projected-al" {
         run_adjoint_projected_al(
@@ -734,7 +827,6 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             step_limit_this_invocation,
             &mut guard,
             &mut best_artifacts,
-            &mut best_updated_this_call,
         )?
     } else if n == 0 {
         guard.call_eval_limit = step_limit_this_invocation;
@@ -744,7 +836,6 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             step_limit_this_invocation,
             &mut guard,
             &mut best_artifacts,
-            &mut best_updated_this_call,
         )?
     } else {
         guard.call_eval_limit = step_limit_this_invocation;
@@ -753,10 +844,8 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             &lo,
             &hi,
             &mut ckpt,
-            step_limit_this_invocation,
             &mut guard,
             &mut best_artifacts,
-            &mut best_updated_this_call,
         )?
     };
 
@@ -766,36 +855,24 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
 
     // On completion, evaluate the full 8-term QoI verdict table at the optimum
     // using the already-computed optimum artifacts (zero extra design evaluations!).
-    // Only re-evaluate the optimum when the incumbent came from an earlier resumed
-    // invocation, the base assembly declares requirements, and budget remains.
+    // When the incumbent came from an earlier resumed invocation, re-materialize its
+    // verdict table via `evaluate_optimum_budget_at_best` without charging an extra
+    // design evaluation so split and uninterrupted runs report identical `evals_used`.
     let has_base_reqs = !study.base_assembly.requirements.is_empty();
     let optimum_budget = if status == "completed"
         && has_base_reqs
         && !guard.wall_exhausted()
         && let Some(best) = &ckpt.best_point
     {
+        let wall_now = guard.wall_elapsed_total();
         if let Some((opt_asm, opt_eval)) = best_artifacts {
-            let wall_now = guard.wall_elapsed_total();
             guard
                 .eval
                 .evaluate_optimum_budget(&opt_asm, study.spec.analysis, &opt_eval, wall_now)?
-        } else if !best_updated_this_call && guard.check_eval_budget().is_ok() {
-            match guard.spend_design(study, &best.x, &best.discrete, false) {
-                Guarded::Ok((_, Some((opt_asm, opt_eval)))) => {
-                    ckpt.evals_used = guard.evals_used;
-                    let wall_now = guard.wall_elapsed_total();
-                    guard.eval.evaluate_optimum_budget(
-                        &opt_asm,
-                        study.spec.analysis,
-                        &opt_eval,
-                        wall_now,
-                    )?
-                }
-                Guarded::Ok((_, None)) | Guarded::Stopped(_) => None,
-                Guarded::Err(e) => return Err(e),
-            }
         } else {
-            None
+            guard
+                .eval
+                .evaluate_optimum_budget_at_best(study, best, wall_now)?
         }
     } else {
         None
@@ -815,6 +892,418 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         optimum_budget_target,
         budget,
     })
+}
+
+/// Deterministic lifetime per-combo evaluation allocation across discrete combos,
+/// independent of per-invocation `--budget` splits (`3gc12.17.5`).
+fn dfo_combo_budget(dfo_total_budget: usize, num_combos: usize, combo_idx: usize) -> usize {
+    let k = num_combos.max(1);
+    let base = dfo_total_budget / k;
+    let rem = dfo_total_budget % k;
+    base + usize::from(combo_idx < rem)
+}
+
+/// Strictly validate identity, capabilities, dimensions, bounds, and cursors on
+/// any resumed `DesignCheckpoint` before consuming budget (`3gc12.17.5`).
+#[allow(clippy::too_many_lines)]
+pub(super) fn validate_design_checkpoint(
+    study: &AdmittedStudy,
+    ckpt: &DesignCheckpoint,
+    lo: &[f64],
+    hi: &[f64],
+) -> Result<()> {
+    let expected_id = study.study_id.to_hex();
+    if ckpt.study_id != expected_id {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-identity",
+            format!(
+                "design checkpoint study_id `{}` does not match reconstructed study `{expected_id}`",
+                ckpt.study_id
+            ),
+        ));
+    }
+    if ckpt.solver_used == "adjoint-projected-al" && !study.adjoint_granted {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            "resumed adjoint checkpoint lacks required `fs-adjoint`/model `assembly.adjoint` capability",
+        ));
+    }
+    if ckpt.solver_used == "fs-dfo-nelder-mead" && !study.dfo_granted {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            "resumed DFO checkpoint lacks required `fs-dfo` capability",
+        ));
+    }
+    if ckpt.solver_used != "adjoint-projected-al" && ckpt.solver_used != "fs-dfo-nelder-mead" {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!("unrecognized checkpoint solver `{}`", ckpt.solver_used),
+        ));
+    }
+
+    let n = study.spec.continuous_vars.len();
+    let d = study.spec.discrete_vars.len();
+    let m = study.spec.constraints.len();
+    let check_discrete = |disc: &[usize], label: &str| -> Result<()> {
+        if disc.len() != d {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "checkpoint `{label}` discrete dimension {} != admitted {d}",
+                    disc.len()
+                ),
+            ));
+        }
+        for (i, &idx) in disc.iter().enumerate() {
+            if idx >= study.spec.discrete_vars[i].option_paths.len() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "checkpoint `{label}` discrete index {idx} out of bounds for variable `{}`",
+                        study.spec.discrete_vars[i].name
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    };
+    let check_point = |pt: &DesignEvalPoint, label: &str| -> Result<()> {
+        if pt.x.len() != n || pt.x.iter().any(|v| !v.is_finite()) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("checkpoint `{label}` continuous coordinates invalid or wrong dimension"),
+            ));
+        }
+        check_discrete(&pt.discrete, label)?;
+        if pt.constraint_values.len() != m || pt.constraint_violations.len() != m {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("checkpoint `{label}` constraint dimension != admitted {m}"),
+            ));
+        }
+        if !pt.raw_objective_qoi.is_finite()
+            || !pt.scalar_objective.is_finite()
+            || !pt.max_violation.is_finite()
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("checkpoint `{label}` contains non-finite objective or violation"),
+            ));
+        }
+        Ok(())
+    };
+
+    if ckpt.x_cur.len() != n {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "checkpoint `x_cur` dimension {} != admitted {n}",
+                ckpt.x_cur.len()
+            ),
+        ));
+    }
+    for j in 0..n {
+        let v = ckpt.x_cur[j];
+        let span = (hi[j] - lo[j]).abs().max(1.0);
+        if !v.is_finite() || v < lo[j] - 1.0e-12 * span || v > hi[j] + 1.0e-12 * span {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "checkpoint `x_cur[{j}]` = {v} lies outside admitted bounds [{}, {}]",
+                    lo[j], hi[j]
+                ),
+            ));
+        }
+    }
+    check_discrete(&ckpt.discrete_cur, "discrete_cur")?;
+    if ckpt.multipliers.len() != m || ckpt.multipliers.iter().any(|v| !v.is_finite()) {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "checkpoint `multipliers` dimension {} != admitted {m} or non-finite",
+                ckpt.multipliers.len()
+            ),
+        ));
+    }
+    if !ckpt.rho.is_finite() || ckpt.rho < 0.0 {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!("checkpoint `rho` ({}) is invalid", ckpt.rho),
+        ));
+    }
+    if ckpt.evals_used > study.spec.max_evals {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "checkpoint `evals_used` ({}) exceeds admitted `max_evals` ({})",
+                ckpt.evals_used, study.spec.max_evals
+            ),
+        ));
+    }
+    if ckpt.verification_evals > ckpt.evals_used || ckpt.failed_trial_evals > ckpt.evals_used {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "checkpoint verification ({}) or failed ({}) evals exceed evals_used ({})",
+                ckpt.verification_evals, ckpt.failed_trial_evals, ckpt.evals_used
+            ),
+        ));
+    }
+    if let Some(pt) = &ckpt.cur_pt {
+        check_point(pt, "cur_pt")?;
+        if !same_design_point(pt, &ckpt.x_cur, &ckpt.discrete_cur) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "checkpoint `cur_pt` coordinates disagree with `(x_cur, discrete_cur)`",
+            ));
+        }
+    }
+    if let Some(bp) = &ckpt.best_point {
+        check_point(bp, "best_point")?;
+    }
+    if let Some(ks) = &ckpt.incumbent_kkt {
+        if ks.design_x.len() != n || ks.multipliers.len() != m {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "checkpoint `incumbent_kkt` dimension mismatch",
+            ));
+        }
+        check_discrete(&ks.discrete, "incumbent_kkt")?;
+        if let Some(bp) = &ckpt.best_point
+            && !same_design_point(bp, &ks.design_x, &ks.discrete)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "checkpoint `incumbent_kkt` is not bound to `best_point`",
+            ));
+        }
+    }
+    let mut prev_iter = 0usize;
+    let mut prev_evals = 0usize;
+    for (idx, r) in ckpt.iterates.iter().enumerate() {
+        if r.x.len() != n || r.x.iter().any(|v| !v.is_finite()) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("checkpoint iterate {idx} continuous dimension mismatch"),
+            ));
+        }
+        check_discrete(&r.discrete, "iterate")?;
+        if idx > 0 && (r.iter < prev_iter || r.evals_used < prev_evals) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!("checkpoint iterate {idx} cursor is non-monotonic"),
+            ));
+        }
+        if r.evals_used > ckpt.evals_used {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "checkpoint iterate {idx} evals_used ({}) exceeds total evals_used ({})",
+                    r.evals_used, ckpt.evals_used
+                ),
+            ));
+        }
+        if let Some(ks) = &r.kkt_state {
+            if ks.design_x.len() != n || ks.multipliers.len() != m {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!("checkpoint iterate {idx} kkt_state dimension mismatch"),
+                ));
+            }
+            check_discrete(&ks.discrete, "iterate.kkt_state")?;
+        }
+        prev_iter = r.iter;
+        prev_evals = r.evals_used;
+    }
+
+    if ckpt.solver_used == "adjoint-projected-al" {
+        if n == 0 {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint cannot target a zero-continuous-variable study",
+            ));
+        }
+        if ckpt.dfo_combo_idx != 0 || !ckpt.dfo_combo_entries.is_empty() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint carries unexpected DFO continuation state",
+            ));
+        }
+        if ckpt.completed_iters > study.spec.optimizer.max_iters {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "adjoint checkpoint completed_iters ({}) exceeds max_iters ({})",
+                    ckpt.completed_iters, study.spec.optimizer.max_iters
+                ),
+            ));
+        }
+        if let Some(last) = ckpt.iterates.last()
+            && last.iter > ckpt.completed_iters
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "adjoint checkpoint iterate cursor ({}) exceeds completed_iters ({})",
+                    last.iter, ckpt.completed_iters
+                ),
+            ));
+        }
+        if ckpt.prev_x.is_some() != ckpt.prev_grad.is_some() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint has unpaired Barzilai-Borwein history (`prev_x`/`prev_grad`)",
+            ));
+        }
+        if let Some(px) = &ckpt.prev_x
+            && (px.len() != n || px.iter().any(|v| !v.is_finite()))
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint `prev_x` dimension or finiteness invalid",
+            ));
+        }
+        if let Some(pg) = &ckpt.prev_grad
+            && (pg.len() != n || pg.iter().any(|v| !v.is_finite()))
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint `prev_grad` dimension or finiteness invalid",
+            ));
+        }
+        if ckpt.cached_al_grad.is_some() != ckpt.cached_lag_grad.is_some() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint has unpaired cached gradients",
+            ));
+        }
+        if let Some(ag) = &ckpt.cached_al_grad
+            && (ag.len() != n || ag.iter().any(|v| !v.is_finite()))
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint `cached_al_grad` dimension or finiteness invalid",
+            ));
+        }
+        if let Some(lg) = &ckpt.cached_lag_grad
+            && (lg.len() != n || lg.iter().any(|v| !v.is_finite()))
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint `cached_lag_grad` dimension or finiteness invalid",
+            ));
+        }
+        if let Some(pok) = ckpt.prev_outer_kkt
+            && (!pok.is_finite() || pok < 0.0)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint `prev_outer_kkt` is invalid",
+            ));
+        }
+        if ckpt.cur_pt.is_none() && ckpt.gradient_verification.is_none() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint stopped before completing gradient verification and cannot be resumed",
+            ));
+        }
+        if (ckpt.completed_iters > 0 || !ckpt.iterates.is_empty())
+            && (ckpt.cur_pt.is_none() || ckpt.rho <= 0.0)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "adjoint checkpoint with progress is missing `cur_pt` or positive penalty `rho`",
+            ));
+        }
+    } else {
+        let combos = enumerate_discrete_combos(study);
+        if n == 0 {
+            if ckpt.completed_iters > combos.len() || ckpt.iterates.len() != ckpt.completed_iters {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "discrete sweep cursor mismatch: completed_iters={}, iterates={}, combos={}",
+                        ckpt.completed_iters,
+                        ckpt.iterates.len(),
+                        combos.len()
+                    ),
+                ));
+            }
+            if ckpt.dfo_combo_idx != 0 || !ckpt.dfo_combo_entries.is_empty() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    "discrete-only checkpoint carries unexpected DFO simplex state",
+                ));
+            }
+        } else {
+            if ckpt.dfo_combo_idx > combos.len() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "DFO checkpoint combo cursor {} exceeds {} discrete combinations",
+                        ckpt.dfo_combo_idx,
+                        combos.len()
+                    ),
+                ));
+            }
+            if ckpt.completed_iters != ckpt.iterates.len() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "DFO checkpoint completed_iters ({}) disagrees with retained iterates ({})",
+                        ckpt.completed_iters,
+                        ckpt.iterates.len()
+                    ),
+                ));
+            }
+            if ckpt.evals_used < ckpt.verification_evals.saturating_add(ckpt.completed_iters) {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "DFO checkpoint evals_used ({}) < verification ({}) + completed_iters ({})",
+                        ckpt.evals_used, ckpt.verification_evals, ckpt.completed_iters
+                    ),
+                ));
+            }
+            if ckpt.dfo_combo_idx == combos.len() {
+                if !ckpt.dfo_combo_entries.is_empty() {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume",
+                        "completed DFO checkpoint carries trailing simplex replay entries",
+                    ));
+                }
+            } else {
+                let dfo_total = study.spec.max_evals.saturating_sub(ckpt.verification_evals);
+                let combo_budget = dfo_combo_budget(dfo_total, combos.len(), ckpt.dfo_combo_idx);
+                if ckpt.dfo_combo_entries.len() > combo_budget
+                    || ckpt.dfo_combo_entries.len() > ckpt.completed_iters
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume",
+                        format!(
+                            "DFO checkpoint replay entry count ({}) exceeds combo budget ({combo_budget}) or completed_iters ({})",
+                            ckpt.dfo_combo_entries.len(),
+                            ckpt.completed_iters
+                        ),
+                    ));
+                }
+                for (ei, entry) in ckpt.dfo_combo_entries.iter().enumerate() {
+                    if entry.coords.len() != n
+                        || entry.coords.iter().any(|v| !v.is_finite())
+                        || !entry.merit.is_finite()
+                    {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume",
+                            format!(
+                                "DFO checkpoint replay entry {ei} has invalid coordinates or merit"
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 enum SolverSelection {
@@ -1256,7 +1745,6 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
     iter_limit_this_invocation: Option<usize>,
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
-    best_updated_this_call: &mut bool,
 ) -> Result<(&'static str, String)> {
     let n = lo.len();
     let max_iters = study.spec.optimizer.max_iters;
@@ -1271,33 +1759,71 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
     let discrete = ckpt.discrete_cur.clone();
     let mut lambda = ckpt.multipliers.clone();
     let mut rho = ckpt.rho;
+    let mut outer_updates = ckpt.outer_updates;
+    let max_outer_updates = max_iters.max(20);
+    let mut prev_x = ckpt.prev_x.clone();
+    let mut prev_grad = ckpt.prev_grad.clone();
+    let mut cached_grads: Option<(Vec<f64>, Vec<f64>)> = match (
+        ckpt.cached_al_grad.as_ref(),
+        ckpt.cached_lag_grad.as_ref(),
+    ) {
+        (Some(al), Some(lag)) => Some((al.clone(), lag.clone())),
+        _ => None,
+    };
 
-    // Evaluate current accepted iterate with explicit budget & clock guard.
+    // Restore the paid-for accepted point directly on resume (ZERO re-evaluation!).
+    // Evaluate `(x, discrete)` only on a fresh start when `ckpt.cur_pt` is `None`.
     let mut cur_artifacts: Option<(AdmittedAssembly, StudyEvalOutcome)> = None;
-    let mut cur_pt = match guard.spend_design(study, &x, &discrete, false) {
-        Guarded::Ok((pt, mut art)) => {
-            if update_best(
-                &mut ckpt.best_point,
-                best_artifacts,
-                &pt,
-                &mut art,
-                &lambda,
-                &mut ckpt.incumbent_kkt,
-            ) {
-                *best_updated_this_call = true;
-            } else {
-                cur_artifacts = art;
+    let mut cur_pt = if let Some(saved_pt) = ckpt.cur_pt.clone() {
+        saved_pt
+    } else {
+        match guard.spend_design(study, &x, &discrete, false) {
+            Guarded::Ok((pt, mut art)) => {
+                if !update_best(
+                    &mut ckpt.best_point,
+                    best_artifacts,
+                    &pt,
+                    &mut art,
+                    &lambda,
+                    &mut ckpt.incumbent_kkt,
+                ) {
+                    cur_artifacts = art;
+                }
+                pt
             }
-            pt
-        }
-        Guarded::Stopped(stop) => {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
-            let (status, reason) = stop.status_and_reason();
-            return Ok((status, reason.to_owned()));
-        }
-        Guarded::Err(e) => {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
-            return Err(e);
+            Guarded::Stopped(stop) => {
+                sync_adjoint_ckpt(
+                    ckpt,
+                    &x,
+                    None,
+                    &lambda,
+                    rho,
+                    outer_updates,
+                    ckpt.prev_outer_kkt,
+                    prev_x.as_deref(),
+                    prev_grad.as_deref(),
+                    cached_grads.as_ref(),
+                    guard,
+                );
+                let (status, reason) = stop.status_and_reason();
+                return Ok((status, reason.to_owned()));
+            }
+            Guarded::Err(e) => {
+                sync_adjoint_ckpt(
+                    ckpt,
+                    &x,
+                    None,
+                    &lambda,
+                    rho,
+                    outer_updates,
+                    ckpt.prev_outer_kkt,
+                    prev_x.as_deref(),
+                    prev_grad.as_deref(),
+                    cached_grads.as_ref(),
+                    guard,
+                );
+                return Err(e);
+            }
         }
     };
 
@@ -1319,23 +1845,32 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
     }
 
     let mut iters_done_now = 0usize;
-    let mut outer_updates = 0usize;
-    let max_outer_updates = max_iters.max(20);
-    let mut prev_x: Option<Vec<f64>> = None;
-    let mut prev_grad: Option<Vec<f64>> = None;
-    let mut cached_grads: Option<(Vec<f64>, Vec<f64>)> = None;
-    let mut prev_outer_kkt = cur_pt.max_violation.max(
-        cur_pt
-            .constraint_violations
-            .iter()
-            .zip(&lambda)
-            .map(|(&g, &l)| (l * g).abs())
-            .fold(0.0_f64, f64::max),
-    );
+    let mut prev_outer_kkt = ckpt.prev_outer_kkt.unwrap_or_else(|| {
+        cur_pt.max_violation.max(
+            cur_pt
+                .constraint_violations
+                .iter()
+                .zip(&lambda)
+                .map(|(&g, &l)| (l * g).abs())
+                .fold(0.0_f64, f64::max),
+        )
+    });
 
     loop {
         if guard.wall_exhausted() {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                cached_grads.as_ref(),
+                guard,
+            );
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
 
@@ -1348,7 +1883,19 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             )? {
                 Ok(pair) => pair,
                 Err(stop) => {
-                    sync_ckpt(ckpt, &x, &lambda, rho, guard);
+                    sync_adjoint_ckpt(
+                        ckpt,
+                        &x,
+                        Some(&cur_pt),
+                        &lambda,
+                        rho,
+                        outer_updates,
+                        Some(prev_outer_kkt),
+                        prev_x.as_deref(),
+                        prev_grad.as_deref(),
+                        None,
+                        guard,
+                    );
                     let (status, reason) = stop.status_and_reason();
                     return Ok((status, reason.to_owned()));
                 }
@@ -1395,12 +1942,6 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         // Strict four-part KKT convergence check: stationarity + primal feasibility +
         // dual non-negativity + complementarity, bound specifically to the reported design!
         if kkt_state.converged {
-            // Compare the already-accepted KKT-converged iterate against `best_point` using
-            // the converged exact Lagrangian `L(x, lambda) = J(x) + sum_i lambda_i * max(0, g_i)`.
-            // If `best_point` is a non-KKT intermediate iterate within `kkt_tol` of the converged
-            // KKT point (pure active-boundary AL tolerance noise), promote the KKT-converged
-            // accepted iterate; if `best_point` is a genuinely better feasible basin, keep it
-            // and narrow the stop label to `terminal-kkt-nonincumbent`.
             let lag_val = |p: &DesignEvalPoint| -> f64 {
                 let pen: f64 = p
                     .constraint_violations
@@ -1437,9 +1978,21 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                     *best_artifacts = None;
                 }
                 ckpt.incumbent_kkt = Some(kkt_state.clone());
-                *best_updated_this_call = true;
             }
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            let retained_grads = (al_grad, lag_grad);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                Some(&retained_grads),
+                guard,
+            );
             let incumbent_matches_terminal = ckpt
                 .best_point
                 .as_ref()
@@ -1487,17 +2040,56 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
         }
         if ckpt.completed_iters >= max_iters {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            let retained_grads = (al_grad, lag_grad);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                Some(&retained_grads),
+                guard,
+            );
             return Ok(("completed", "max-iters".to_owned()));
         }
         if guard.evals_used >= guard.max_evals {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            let retained_grads = (al_grad, lag_grad);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                Some(&retained_grads),
+                guard,
+            );
             return Ok(("completed", "max-evals".to_owned()));
         }
         if let Some(lim) = iter_limit_this_invocation
             && iters_done_now >= lim
         {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            let retained_grads = (al_grad, lag_grad);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                Some(&retained_grads),
+                guard,
+            );
             return Ok(("paused", "iteration-limit-this-invocation".to_owned()));
         }
 
@@ -1589,11 +2181,37 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
 
         let Some((next_x, next_pt, next_art, step_n)) = accepted else {
             if let Some(BudgetStop::WallExhausted) = line_stop {
-                sync_ckpt(ckpt, &x, &lambda, rho, guard);
+                let retained_grads = (al_grad, lag_grad);
+                sync_adjoint_ckpt(
+                    ckpt,
+                    &x,
+                    Some(&cur_pt),
+                    &lambda,
+                    rho,
+                    outer_updates,
+                    Some(prev_outer_kkt),
+                    prev_x.as_deref(),
+                    prev_grad.as_deref(),
+                    Some(&retained_grads),
+                    guard,
+                );
                 return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
             }
             if guard.evals_used >= guard.max_evals {
-                sync_ckpt(ckpt, &x, &lambda, rho, guard);
+                let retained_grads = (al_grad, lag_grad);
+                sync_adjoint_ckpt(
+                    ckpt,
+                    &x,
+                    Some(&cur_pt),
+                    &lambda,
+                    rho,
+                    outer_updates,
+                    Some(prev_outer_kkt),
+                    prev_x.as_deref(),
+                    prev_grad.as_deref(),
+                    Some(&retained_grads),
+                    guard,
+                );
                 return Ok(("completed", "max-evals".to_owned()));
             }
             // Multiplier update if constraints are still violated or complementary slackness fails.
@@ -1612,7 +2230,20 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 iters_done_now += 1;
                 continue;
             }
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            let retained_grads = (al_grad, lag_grad);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                Some(&retained_grads),
+                guard,
+            );
             return Ok(("completed", "step-small".to_owned()));
         };
 
@@ -1626,7 +2257,6 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             &lambda,
             &mut ckpt.incumbent_kkt,
         ) {
-            *best_updated_this_call = true;
             cur_artifacts = None;
         } else {
             cur_artifacts = next_art;
@@ -1667,7 +2297,19 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                         step_norm: step_n,
                         energy_residual_j: cur_pt.energy_residual_j,
                     });
-                    sync_ckpt(ckpt, &x, &lambda, rho, guard);
+                    sync_adjoint_ckpt(
+                        ckpt,
+                        &x,
+                        Some(&cur_pt),
+                        &lambda,
+                        rho,
+                        outer_updates,
+                        Some(prev_outer_kkt),
+                        prev_x.as_deref(),
+                        prev_grad.as_deref(),
+                        None,
+                        guard,
+                    );
                     return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
                 }
                 Err(_) => None,
@@ -1701,22 +2343,48 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         });
 
         if next_kkt_state.is_none() && guard.evals_used >= guard.max_evals {
-            sync_ckpt(ckpt, &x, &lambda, rho, guard);
+            sync_adjoint_ckpt(
+                ckpt,
+                &x,
+                Some(&cur_pt),
+                &lambda,
+                rho,
+                outer_updates,
+                Some(prev_outer_kkt),
+                prev_x.as_deref(),
+                prev_grad.as_deref(),
+                None,
+                guard,
+            );
             return Ok(("completed", "max-evals".to_owned()));
         }
     }
 }
 
-fn sync_ckpt<E: StudyEvaluator>(
+#[allow(clippy::too_many_arguments)]
+fn sync_adjoint_ckpt<E: StudyEvaluator>(
     ckpt: &mut DesignCheckpoint,
     x: &[f64],
+    cur_pt: Option<&DesignEvalPoint>,
     lambda: &[f64],
     rho: f64,
+    outer_updates: usize,
+    prev_outer_kkt: Option<f64>,
+    prev_x: Option<&[f64]>,
+    prev_grad: Option<&[f64]>,
+    cached_grads: Option<&(Vec<f64>, Vec<f64>)>,
     guard: &BudgetGuard<'_, E>,
 ) {
     ckpt.x_cur = x.to_vec();
+    ckpt.cur_pt = cur_pt.cloned();
     ckpt.multipliers = lambda.to_vec();
     ckpt.rho = rho;
+    ckpt.outer_updates = outer_updates;
+    ckpt.prev_outer_kkt = prev_outer_kkt;
+    ckpt.prev_x = prev_x.map(<[f64]>::to_vec);
+    ckpt.prev_grad = prev_grad.map(<[f64]>::to_vec);
+    ckpt.cached_al_grad = cached_grads.map(|(a, _)| a.clone());
+    ckpt.cached_lag_grad = cached_grads.map(|(_, l)| l.clone());
     ckpt.evals_used = guard.evals_used;
     ckpt.verification_evals = guard.verification_evals;
     ckpt.failed_trial_evals = guard.failed_trial_evals;
@@ -1828,26 +2496,37 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
     limit_this_invocation: Option<usize>,
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
-    best_updated_this_call: &mut bool,
 ) -> Result<(&'static str, String)> {
     let combos = enumerate_discrete_combos(study);
     let mut ran_now = 0usize;
     while ckpt.completed_iters < combos.len() {
         if guard.wall_exhausted() {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
         if guard.evals_used >= guard.max_evals {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
             return Ok(("completed", "max-evals".to_owned()));
         }
         if let Some(lim) = limit_this_invocation
             && ran_now >= lim
         {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
             return Ok(("paused", "iteration-limit-this-invocation".to_owned()));
         }
         let disc = &combos[ckpt.completed_iters];
         let (pt, mut art) = match guard.spend_design(study, &[], disc, false) {
             Guarded::Ok(pair) => pair,
             Guarded::Stopped(stop) => {
+                if let Some(best) = &ckpt.best_point {
+                    ckpt.discrete_cur.clone_from(&best.discrete);
+                }
                 let (status, reason) = stop.status_and_reason();
                 return Ok((status, reason.to_owned()));
             }
@@ -1855,16 +2534,15 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
         };
         ckpt.completed_iters += 1;
         ran_now += 1;
-        if update_best(
+        ckpt.discrete_cur.clone_from(disc);
+        let _ = update_best(
             &mut ckpt.best_point,
             best_artifacts,
             &pt,
             &mut art,
             &ckpt.multipliers,
             &mut ckpt.incumbent_kkt,
-        ) {
-            *best_updated_this_call = true;
-        }
+        );
         ckpt.iterates.push(DesignIterate {
             iter: ckpt.completed_iters,
             evals_used: guard.evals_used,
@@ -1880,6 +2558,9 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
             energy_residual_j: pt.energy_residual_j,
         });
     }
+    if let Some(best) = &ckpt.best_point {
+        ckpt.discrete_cur.clone_from(&best.discrete);
+    }
     Ok(("completed", "discrete-enumeration-complete".to_owned()))
 }
 
@@ -1889,31 +2570,54 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
     lo: &[f64],
     hi: &[f64],
     ckpt: &mut DesignCheckpoint,
-    eval_limit_this_invocation: Option<usize>,
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
-    best_updated_this_call: &mut bool,
 ) -> Result<(&'static str, String)> {
     let combos = enumerate_discrete_combos(study);
     let n = lo.len();
+    if ckpt.dfo_combo_idx >= combos.len() {
+        if let Some(best) = &ckpt.best_point {
+            ckpt.x_cur.clone_from(&best.x);
+            ckpt.discrete_cur.clone_from(&best.discrete);
+        }
+        return Ok(("completed", "dfo-complete".to_owned()));
+    }
     let remaining_total = guard.evals_remaining();
     if remaining_total == 0 {
         return Ok(("completed", "max-evals".to_owned()));
     }
-    let this_budget = guard.remaining_for_this_call();
-    if this_budget == 0 {
+    if guard.remaining_for_this_call() == 0 {
         return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
     }
-    let per_combo = (this_budget / combos.len().max(1)).max(1);
+
+    // Start every discrete combination from the declared `:initial` point with a fixed
+    // lifetime per-combo budget so split and uninterrupted runs generate bit-identical
+    // Nelder-Mead simplices and candidate sequences (`3gc12.17.5`).
+    let x_init: Vec<f64> = study
+        .spec
+        .continuous_vars
+        .iter()
+        .map(|v| v.initial.value)
+        .collect();
+    let steps: Vec<f64> = (0..n)
+        .map(|j| {
+            let span = (hi[j] - lo[j]).abs();
+            let mut h = 0.15 * span;
+            if x_init[j] + h > hi[j] {
+                h = -h;
+            }
+            if ((x_init[j] + h).clamp(lo[j], hi[j]) - x_init[j]).abs() <= 1.0e-15 {
+                h = 0.25 * (lo[j] - x_init[j]);
+            }
+            h
+        })
+        .collect();
+    let dfo_total_budget = study.spec.max_evals.saturating_sub(ckpt.verification_evals);
     let bounds: Vec<[f64; 2]> = lo.iter().zip(hi).map(|(&a, &b)| [a, b]).collect();
     let x_tol = study.spec.optimizer.kkt_tol.max(1.0e-9);
     let mut last_stop = "dfo-complete";
-    let mut evals_this_call = 0usize;
 
-    for disc in &combos {
-        if evals_this_call >= this_budget || guard.evals_used >= guard.max_evals {
-            break;
-        }
+    while ckpt.dfo_combo_idx < combos.len() {
         if guard.wall_exhausted() {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
@@ -1921,34 +2625,118 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
             }
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
-        let x0 = ckpt.x_cur.clone();
-        let steps: Vec<f64> = (0..n)
-            .map(|j| {
-                let span = (hi[j] - lo[j]).abs();
-                let mut h = 0.15 * span;
-                if x0[j] + h > hi[j] {
-                    h = -h;
-                }
-                if ((x0[j] + h).clamp(lo[j], hi[j]) - x0[j]).abs() <= 1.0e-15 {
-                    h = 0.25 * (lo[j] - x0[j]);
-                }
-                h
-            })
-            .collect();
-        let allowance = per_combo.min(this_budget.saturating_sub(evals_this_call));
-        if allowance == 0 {
-            break;
+        if guard.evals_used >= guard.max_evals {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("completed", "max-evals".to_owned()));
         }
+        let call_rem = guard.remaining_for_this_call();
+        if call_rem == 0 {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
+        }
+
+        let combo_idx = ckpt.dfo_combo_idx;
+        let disc = &combos[combo_idx];
+        let combo_budget = dfo_combo_budget(dfo_total_budget, combos.len(), combo_idx);
+        if combo_budget == 0 {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("completed", "max-evals".to_owned()));
+        }
+
         let cfg = NelderMeadConfig {
-            max_evaluations: allowance,
+            max_evaluations: combo_budget,
             max_simplex_entries: (n + 1) * n + 16,
             target: None,
             x_tolerance: x_tol,
             f_tolerance: x_tol,
             bounds: Some(bounds.clone()),
         };
-        let mut nm = NelderMeadState::new(&x0, &steps, cfg)
+        let mut nm = NelderMeadState::new(&x_init, &steps, cfg)
             .map_err(|e| Failure::refused("cli-assembly-study-dfo", e.to_string()))?;
+
+        // Deterministically replay already-paid evaluations for this combo with ZERO live
+        // physics calls, verifying bit-exact candidate coordinates at every step.
+        if !ckpt.dfo_combo_entries.is_empty() {
+            let gate = CancelGate::new_clock_free();
+            let replay_res: Result<()> = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+                let cx = Cx::new(
+                    &gate,
+                    arena,
+                    StreamKey {
+                        seed: study.spec.seed,
+                        kernel_id: 1112,
+                        tile: 0,
+                        iteration: combo_idx as u64,
+                    },
+                    Budget::INFINITE,
+                    ExecMode::Deterministic,
+                );
+                let total_entries = ckpt.dfo_combo_entries.len();
+                for (ei, entry) in ckpt.dfo_combo_entries.iter().enumerate() {
+                    let mut invoked = false;
+                    let step_out =
+                        nm.advance(&cx, 1, &mut |cand: &[f64]| -> std::result::Result<f64, String> {
+                            if cand.len() != entry.coords.len()
+                                || cand
+                                    .iter()
+                                    .zip(&entry.coords)
+                                    .any(|(&a, &b)| a.to_bits() != b.to_bits())
+                            {
+                                return Err(format!(
+                                    "DFO resume replay coordinate mismatch at combo {combo_idx} entry {ei}"
+                                ));
+                            }
+                            invoked = true;
+                            Ok(entry.merit)
+                        });
+                    let rep = step_out.map_err(|e| {
+                        Failure::refused(
+                            "cli-assembly-study-resume",
+                            format!("DFO simplex replay failed at combo {combo_idx} entry {ei}: {e}"),
+                        )
+                    })?;
+                    if !invoked {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume",
+                            format!(
+                                "DFO checkpoint carries excess replay entry {ei}/{total_entries} after terminal stop {:?}",
+                                rep.stop
+                            ),
+                        ));
+                    }
+                    if rep.stop != NelderMeadStop::Paused {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume",
+                            format!(
+                                "DFO checkpoint combo {combo_idx} reached terminal stop {:?} during replay at entry {ei}/{total_entries}",
+                                rep.stop
+                            ),
+                        ));
+                    }
+                }
+                Ok(())
+            });
+            replay_res?;
+        }
+
+        let combo_remaining = combo_budget.saturating_sub(nm.evaluations());
+        let allowance = combo_remaining.min(call_rem);
+        if allowance == 0 {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
+        }
 
         let mut nm_stop: Option<BudgetStop> = None;
         let gate = CancelGate::new_clock_free();
@@ -1971,19 +2759,16 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
             > {
                 match guard.spend_design(study, cand, disc, false) {
                     Guarded::Ok((pt, mut art)) => {
-                        evals_this_call += 1;
                         ckpt.completed_iters += 1;
                         let prev_best_x = ckpt.best_point.as_ref().map(|b| b.x.clone());
-                        if update_best(
+                        let _ = update_best(
                             &mut ckpt.best_point,
                             best_artifacts,
                             &pt,
                             &mut art,
                             &ckpt.multipliers,
                             &mut ckpt.incumbent_kkt,
-                        ) {
-                            *best_updated_this_call = true;
-                        }
+                        );
                         let step_n = prev_best_x.map_or(0.0, |bx| {
                             bx.iter()
                                 .zip(&pt.x)
@@ -2007,6 +2792,10 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                         // Penalize constraint violations cleanly while tracking strictly feasible best.
                         let merit =
                             pt.scalar_objective + 1.0e4 * pt.max_violation * pt.max_violation;
+                        ckpt.dfo_combo_entries.push(DfoReplayEntry {
+                            coords: cand.to_vec(),
+                            merit,
+                        });
                         Ok(merit)
                     }
                     Guarded::Stopped(stop) => {
@@ -2029,6 +2818,30 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                     NelderMeadStop::EvaluationLimit => "dfo-evaluation-limit",
                     NelderMeadStop::Paused => "dfo-paused",
                 };
+                match rep.stop {
+                    NelderMeadStop::TargetReached
+                    | NelderMeadStop::SimplexSmall
+                    | NelderMeadStop::EvaluationLimit => {
+                        ckpt.dfo_combo_idx += 1;
+                        ckpt.dfo_combo_entries.clear();
+                    }
+                    NelderMeadStop::Paused => {
+                        if let Some(best) = &ckpt.best_point {
+                            ckpt.x_cur.clone_from(&best.x);
+                            ckpt.discrete_cur.clone_from(&best.discrete);
+                        }
+                        if guard.wall_exhausted() {
+                            return Ok((
+                                "budget-exhausted",
+                                "wall-time budget exhausted".to_owned(),
+                            ));
+                        }
+                        if guard.evals_used >= guard.max_evals {
+                            return Ok(("completed", "max-evals".to_owned()));
+                        }
+                        return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
+                    }
+                }
             }
             Err(NelderMeadRunError::Evaluation(_)) if nm_stop.is_some() => {
                 if let Some(best) = &ckpt.best_point {
@@ -2049,25 +2862,361 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
         ckpt.x_cur.clone_from(&best.x);
         ckpt.discrete_cur.clone_from(&best.discrete);
     }
-    if eval_limit_this_invocation.is_some()
-        && guard.evals_used < guard.max_evals
-        && last_stop != "dfo-simplex-small"
-    {
-        return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
-    }
     Ok(("completed", last_stop.to_owned()))
 }
 
+/// Validate identity, method, dimensions, replicate layout, and cursors on any
+/// resumed `UqCheckpoint` before touching the evaluator (`3gc12.17.5`).
+pub(super) fn validate_uq_checkpoint(
+    study: &AdmittedStudy,
+    uq: &super::spec::UncertaintySpec,
+    ckpt: &UqCheckpoint,
+) -> Result<()> {
+    if uq.method == UqMethod::Tangent {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-unsupported",
+            "first-order tangent UQ is atomic and has no resumable mid-run boundary; re-run fresh with sufficient budget",
+        ));
+    }
+    let expected_id = study.study_id.to_hex();
+    if ckpt.study_id != expected_id {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-identity",
+            format!(
+                "UQ checkpoint study_id `{}` does not match reconstructed study `{expected_id}`",
+                ckpt.study_id
+            ),
+        ));
+    }
+    if ckpt.method != uq.method.as_str() {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint method `{}` does not match admitted method `{}`",
+                ckpt.method,
+                uq.method.as_str()
+            ),
+        ));
+    }
+    if ckpt.uq_dim != study.uq_dim {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint parameter dimension {} != admitted {}",
+                ckpt.uq_dim, study.uq_dim
+            ),
+        ));
+    }
+    if ckpt.samples_planned != study.uq_planned_samples
+        || ckpt.replicates != study.uq_replicates
+        || ckpt.samples_per_replicate != study.uq_samples_per_replicate
+    {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint layout (planned={}, replicates={}, spr={}) disagrees with admitted ({}, {}, {})",
+                ckpt.samples_planned,
+                ckpt.replicates,
+                ckpt.samples_per_replicate,
+                study.uq_planned_samples,
+                study.uq_replicates,
+                study.uq_samples_per_replicate
+            ),
+        ));
+    }
+    if ckpt.samples_completed != ckpt.sample_values.len()
+        || ckpt.samples_completed > ckpt.samples_planned
+    {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint sample cursor {} inconsistent with {} stored values / {} planned",
+                ckpt.samples_completed,
+                ckpt.sample_values.len(),
+                ckpt.samples_planned
+            ),
+        ));
+    }
+    if ckpt.sample_values.iter().any(|v| !v.is_finite()) {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            "UQ checkpoint contains non-finite retained observation",
+        ));
+    }
+    if ckpt.evals_used > study.spec.max_evals {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint evals_used ({}) exceeds admitted max_evals ({})",
+                ckpt.evals_used, study.spec.max_evals
+            ),
+        ));
+    }
+    if ckpt.evals_used < ckpt.samples_completed
+        || ckpt.verification_evals > ckpt.evals_used
+        || ckpt.failed_trial_evals > ckpt.evals_used
+    {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ checkpoint counters inconsistent: evals_used={}, samples_completed={}, verif={}, failed={}",
+                ckpt.evals_used,
+                ckpt.samples_completed,
+                ckpt.verification_evals,
+                ckpt.failed_trial_evals
+            ),
+        ));
+    }
+    match uq.method {
+        UqMethod::Lhs | UqMethod::Qmc => {
+            if ckpt.native_uq_bytes.as_ref().is_none_or(Vec::is_empty) {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "UQ checkpoint for `{}` is missing required native fs-uq checkpoint state",
+                        uq.method.as_str()
+                    ),
+                ));
+            }
+        }
+        UqMethod::AnytimePassProb => {
+            if ckpt.native_uq_bytes.is_some() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    "anytime-pass-prob checkpoint carried unexpected binary QMC/LHS payload",
+                ));
+            }
+        }
+        UqMethod::Tangent => unreachable!("refused above"),
+    }
+    Ok(())
+}
+
+fn map_uq_ckpt_err(method: &str, err: UqCheckpointError) -> Failure {
+    match err {
+        UqCheckpointError::IdentityMismatch => Failure::refused(
+            "cli-assembly-study-resume-identity",
+            format!("{method} native checkpoint identity mismatch (source, pack, plan, or layout changed)"),
+        ),
+        UqCheckpointError::IntegrityMismatch => Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            format!("{method} native checkpoint BLAKE3 integrity check failed"),
+        ),
+        other => Failure::refused(
+            "cli-assembly-study-resume",
+            format!("{method} native checkpoint refused: {other:?}"),
+        ),
+    }
+}
+
+/// Verify a deserialized `UqCheckpoint` (including native `fs-uq` BLAKE3 integrity,
+/// identity, observation bit-equality, and paused-vs-completed status consistency)
+/// before resuming or returning a completed receipt idempotently (`3gc12.17.5`).
+pub(super) fn verify_uq_checkpoint_for_resume(
+    study: &AdmittedStudy,
+    ckpt: &UqCheckpoint,
+    receipt_completed: bool,
+) -> Result<()> {
+    let uq = study.spec.uncertainty.as_ref().ok_or_else(|| {
+        Failure::refused(
+            "cli-assembly-study-uq",
+            "uncertainty study missing `(uncertainty ...)`",
+        )
+    })?;
+    validate_uq_checkpoint(study, uq, ckpt)?;
+
+    let card_params: Vec<CardUncertaintyParam> = if uq.propagate_cards {
+        discover_card_uncertainties(study)?
+    } else {
+        Vec::new()
+    };
+    let mut uq_params: Vec<ParameterUncertainty> = Vec::new();
+    for v in &study.spec.continuous_vars {
+        let unit = fs_fsim::dims_to_unit(v.initial.dims)
+            .unwrap_or("1")
+            .to_owned();
+        uq_params.push(ParameterUncertainty::uniform(
+            &v.name,
+            v.lower.value,
+            v.upper.value,
+            &unit,
+        ));
+    }
+    for cp in &card_params {
+        let lo = cp.nominal - cp.half_width;
+        let hi = cp.nominal + cp.half_width;
+        uq_params.push(ParameterUncertainty::uniform(&cp.name, lo, hi, &cp.unit));
+    }
+    if uq_params.is_empty() || uq_params.len() != study.uq_dim {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume",
+            format!(
+                "UQ parameter dimension mismatch (discovered {}, admitted {})",
+                uq_params.len(),
+                study.uq_dim
+            ),
+        ));
+    }
+    let compliance_threshold = uq
+        .requirement
+        .as_ref()
+        .filter(|r| r.relation == RequirementRelation::AtMost)
+        .map(|r| r.limit.value);
+
+    match uq.method {
+        UqMethod::Lhs => {
+            let plan = LhsPlan {
+                target_qoi: uq.probe.clone(),
+                compliance_threshold,
+                parameters: uq_params,
+                correlation: CorrelationModel::Independent,
+                replicates: study.uq_replicates,
+                samples_per_replicate: study.uq_samples_per_replicate,
+                seed: study.spec.seed,
+            };
+            let native_bytes = ckpt.native_uq_bytes.as_deref().ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-resume",
+                    "LHS checkpoint missing native fs-uq state",
+                )
+            })?;
+            let restored = LhsExecution::restore(&plan, study.study_id, native_bytes)
+                .map_err(|e| map_uq_ckpt_err("LHS", e))?;
+            if restored.observations().len() != ckpt.sample_values.len()
+                || restored
+                    .observations()
+                    .iter()
+                    .zip(&ckpt.sample_values)
+                    .any(|(&a, &b)| a.to_bits() != b.to_bits())
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume-corrupt",
+                    "LHS checkpoint sample values disagree with restored fs-uq observations",
+                ));
+            }
+            let is_complete = restored.report().status == UqStatus::Complete;
+            if receipt_completed != is_complete {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "LHS receipt completion state ({receipt_completed}) disagrees with native checkpoint ({is_complete})"
+                    ),
+                ));
+            }
+        }
+        UqMethod::Qmc => {
+            let plan = UqPlan {
+                target_qoi: uq.probe.clone(),
+                compliance_threshold,
+                parameters: uq_params,
+                correlation: CorrelationModel::Independent,
+                method: PropagationMethod::QuasiMonteCarlo,
+                budget_max_samples: study.uq_planned_samples,
+                seed: study.spec.seed,
+            };
+            let cfg = QmcConfig {
+                replicates: study.uq_replicates,
+                samples_per_replicate: study.uq_samples_per_replicate,
+            };
+            let native_bytes = ckpt.native_uq_bytes.as_deref().ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-resume",
+                    "QMC checkpoint missing native fs-uq state",
+                )
+            })?;
+            let restored = QmcExecution::restore(&plan, cfg, study.study_id, native_bytes)
+                .map_err(|e| map_uq_ckpt_err("QMC", e))?;
+            if restored.observations().len() != ckpt.sample_values.len()
+                || restored
+                    .observations()
+                    .iter()
+                    .zip(&ckpt.sample_values)
+                    .any(|(&a, &b)| a.to_bits() != b.to_bits())
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume-corrupt",
+                    "QMC checkpoint sample values disagree with restored fs-uq observations",
+                ));
+            }
+            let is_complete = restored.report().status == UqStatus::Complete;
+            if receipt_completed != is_complete {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "QMC receipt completion state ({receipt_completed}) disagrees with native checkpoint ({is_complete})"
+                    ),
+                ));
+            }
+        }
+        UqMethod::AnytimePassProb => {
+            let req = uq.requirement.as_ref().ok_or_else(|| {
+                Failure::refused(
+                    "cli-assembly-study-resume",
+                    "anytime-pass-prob study missing requirement",
+                )
+            })?;
+            let indicators: Vec<f64> = ckpt
+                .sample_values
+                .iter()
+                .map(|&v| {
+                    let pass = match req.relation {
+                        RequirementRelation::AtMost => v <= req.limit.value,
+                        RequirementRelation::AtLeast => v >= req.limit.value,
+                    };
+                    if pass { 1.0 } else { 0.0 }
+                })
+                .collect();
+            let state = AnytimeProbabilityState::from_observations(
+                uq.alpha,
+                uq.half_width,
+                &indicators,
+            )
+            .map_err(|e| Failure::refused("cli-assembly-study-resume", e))?;
+            let is_complete =
+                state.is_converged() || ckpt.samples_completed >= study.uq_planned_samples;
+            if receipt_completed != is_complete {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume",
+                    format!(
+                        "anytime-pass-prob receipt completion state ({receipt_completed}) disagrees with restored observation state ({is_complete})"
+                    ),
+                ));
+            }
+        }
+        UqMethod::Tangent => unreachable!("refused in validate_uq_checkpoint"),
+    }
+    Ok(())
+}
+
 /// Execute an uncertainty propagation study over an admitted assembly via `fs-uq`.
+#[cfg(test)]
 pub(super) fn run_uncertainty_study(
     study: &AdmittedStudy,
     step_limit_this_invocation: Option<usize>,
     consumed_wall_s: f64,
     wall_elapsed_fn: &dyn Fn() -> f64,
 ) -> Result<UqRunOutcome> {
-    let mut live = LiveStudyEvaluator;
-    run_uncertainty_study_with_evaluator(
+    run_uncertainty_study_resuming(
         study,
+        None,
+        step_limit_this_invocation,
+        consumed_wall_s,
+        wall_elapsed_fn,
+    )
+}
+
+/// Execute or resume an uncertainty propagation study over an admitted assembly via `fs-uq`.
+pub(super) fn run_uncertainty_study_resuming(
+    study: &AdmittedStudy,
+    resume_from: Option<UqCheckpoint>,
+    step_limit_this_invocation: Option<usize>,
+    consumed_wall_s: f64,
+    wall_elapsed_fn: &dyn Fn() -> f64,
+) -> Result<UqRunOutcome> {
+    let mut live = LiveStudyEvaluator;
+    run_uncertainty_study_with_evaluator_resuming(
+        study,
+        resume_from,
         step_limit_this_invocation,
         consumed_wall_s,
         wall_elapsed_fn,
@@ -2076,9 +3225,29 @@ pub(super) fn run_uncertainty_study(
 }
 
 /// Execute an uncertainty study through an explicit `StudyEvaluator`.
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
     study: &AdmittedStudy,
+    step_limit_this_invocation: Option<usize>,
+    consumed_wall_s: f64,
+    wall_elapsed_fn: &dyn Fn() -> f64,
+    evaluator: &mut E,
+) -> Result<UqRunOutcome> {
+    run_uncertainty_study_with_evaluator_resuming(
+        study,
+        None,
+        step_limit_this_invocation,
+        consumed_wall_s,
+        wall_elapsed_fn,
+        evaluator,
+    )
+}
+
+/// Execute or resume an uncertainty study through an explicit `StudyEvaluator`.
+#[allow(clippy::too_many_lines)]
+pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
+    study: &AdmittedStudy,
+    resume_from: Option<UqCheckpoint>,
     step_limit_this_invocation: Option<usize>,
     consumed_wall_s: f64,
     wall_elapsed_fn: &dyn Fn() -> f64,
@@ -2102,6 +3271,10 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
             "tangent UQ execution lacks required `fs-adjoint`/model `assembly.adjoint` capability",
         ));
     }
+    if let Some(prev) = &resume_from {
+        validate_uq_checkpoint(study, uq, prev)?;
+    }
+
     let card_params: Vec<CardUncertaintyParam> = if uq.propagate_cards {
         discover_card_uncertainties(study)?
     } else {
@@ -2147,12 +3320,17 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
         uq.resolved_unit.clone()
     };
 
+    let (prior_evals, prior_verif, prior_failed) = resume_from
+        .as_ref()
+        .map_or((0, 0, 0), |c| {
+            (c.evals_used, c.verification_evals, c.failed_trial_evals)
+        });
     let mut guard = BudgetGuard::new(
         evaluator,
         study,
-        0,
-        0,
-        0,
+        prior_evals,
+        prior_verif,
+        prior_failed,
         step_limit_this_invocation,
         consumed_wall_s,
         wall_elapsed_fn,
@@ -2193,10 +3371,13 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
         sample_values: Vec::new(),
         max_energy_residual_j: None,
         budget: guard.summary(),
+        checkpoint: None,
     };
 
-    // Expired wall clock on entry: execute zero draws and synthesize zero observations.
-    if guard.wall_exhausted() {
+    // Expired wall clock on a FRESH entry: execute zero draws and synthesize zero observations.
+    // On a RESUMED entry, fall through to the method arm with `allowance = 0` so the paid-for
+    // prefix observations and checkpoint stay intact.
+    if resume_from.is_none() && guard.wall_exhausted() {
         return Ok(empty_stopped(
             &guard,
             "budget-exhausted",
@@ -2232,20 +3413,49 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 samples_per_replicate: spr,
                 seed: study.spec.seed,
             };
-            let mut exec = LhsExecution::new(&plan)
-                .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
-            let allowance = total.min(guard.remaining_for_this_call());
-            let mut sample_values: Vec<f64> = Vec::new();
-            let mut unit_out = unit_default.clone();
-            let mut max_res: Option<f64> = None;
+            let (mut exec, mut sample_values, mut unit_out, mut max_res) =
+                if let Some(prev) = resume_from {
+                    let native_bytes = prev.native_uq_bytes.as_deref().ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-resume",
+                            "LHS checkpoint missing native fs-uq state",
+                        )
+                    })?;
+                    let restored = LhsExecution::restore(&plan, study.study_id, native_bytes)
+                        .map_err(|e| map_uq_ckpt_err("LHS", e))?;
+                    if restored.observations().len() != prev.sample_values.len()
+                        || restored
+                            .observations()
+                            .iter()
+                            .zip(&prev.sample_values)
+                            .any(|(&a, &b)| a.to_bits() != b.to_bits())
+                    {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            "LHS checkpoint sample values disagree with restored fs-uq observations",
+                        ));
+                    }
+                    (restored, prev.sample_values, prev.unit, prev.max_energy_residual_j)
+                } else {
+                    let fresh = LhsExecution::new(&plan)
+                        .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
+                    (fresh, Vec::new(), unit_default.clone(), None)
+                };
+
+            let remaining = total.saturating_sub(sample_values.len());
+            let allowance = if guard.wall_exhausted() {
+                0
+            } else {
+                remaining.min(guard.remaining_for_this_call())
+            };
             let guard_cell = RefCell::new(guard);
             let mut first_err: Option<Failure> = None;
             let mut stopped_during_cb: Option<BudgetStop> = None;
 
-            let rep = exec.advance(
+            let rep = exec.advance_interruptible(
                 allowance,
                 || guard_cell.borrow().check_eval_budget().is_err(),
-                |coords| -> std::result::Result<f64, String> {
+                |coords| -> std::result::Result<Option<f64>, String> {
                     let x_cont = &coords[..n_cont];
                     let mut edits = BTreeMap::new();
                     for (idx, cp) in card_params.iter().enumerate() {
@@ -2259,11 +3469,11 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                             if let Some(d) = r {
                                 max_res = Some(max_res.map_or(d.abs(), |prev| prev.max(d.abs())));
                             }
-                            Ok(v)
+                            Ok(Some(v))
                         }
                         Guarded::Stopped(stop) => {
                             stopped_during_cb = Some(stop);
-                            Err(stop.status_and_reason().1.to_owned())
+                            Ok(None)
                         }
                         Guarded::Err(e) => {
                             let msg = e.message.clone();
@@ -2294,6 +3504,12 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                     step_limit_this_invocation,
                 )
             };
+            let native_bytes = exec.checkpoint(study.study_id).map_err(|e| {
+                Failure::refused(
+                    "cli-assembly-study-uq",
+                    format!("failed to seal LHS checkpoint: {e:?}"),
+                )
+            })?;
             let stats = summarize_samples(&sample_values);
             let se = rep.estimate.and_then(|e| e.standard_error);
             let se_reason = if se.is_some() {
@@ -2305,6 +3521,22 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 ))
             };
             let comp = compute_empirical_pass_prob(&sample_values, passes_req);
+            let uq_ckpt = UqCheckpoint {
+                study_id: study.study_id.to_hex(),
+                method: uq.method.as_str().to_owned(),
+                uq_dim: study.uq_dim,
+                samples_planned: total,
+                replicates: reps,
+                samples_per_replicate: spr,
+                samples_completed: sample_values.len(),
+                evals_used: guard.evals_used,
+                verification_evals: guard.verification_evals,
+                failed_trial_evals: guard.failed_trial_evals,
+                unit: unit_out.clone(),
+                max_energy_residual_j: max_res,
+                sample_values: sample_values.clone(),
+                native_uq_bytes: Some(native_bytes),
+            };
             Ok(UqRunOutcome {
                 uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
@@ -2336,6 +3568,7 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 sample_values,
                 max_energy_residual_j: max_res,
                 budget: guard.summary(),
+                checkpoint: Some(uq_ckpt),
             })
         }
         UqMethod::Qmc => {
@@ -2355,20 +3588,50 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 replicates: reps,
                 samples_per_replicate: spr,
             };
-            let mut exec = QmcExecution::new(&plan, cfg)
-                .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
-            let allowance = total.min(guard.remaining_for_this_call());
-            let mut sample_values: Vec<f64> = Vec::new();
-            let mut unit_out = unit_default.clone();
-            let mut max_res: Option<f64> = None;
+            let (mut exec, mut sample_values, mut unit_out, mut max_res) =
+                if let Some(prev) = resume_from {
+                    let native_bytes = prev.native_uq_bytes.as_deref().ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-resume",
+                            "QMC checkpoint missing native fs-uq state",
+                        )
+                    })?;
+                    let restored =
+                        QmcExecution::restore(&plan, cfg, study.study_id, native_bytes)
+                            .map_err(|e| map_uq_ckpt_err("QMC", e))?;
+                    if restored.observations().len() != prev.sample_values.len()
+                        || restored
+                            .observations()
+                            .iter()
+                            .zip(&prev.sample_values)
+                            .any(|(&a, &b)| a.to_bits() != b.to_bits())
+                    {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            "QMC checkpoint sample values disagree with restored fs-uq observations",
+                        ));
+                    }
+                    (restored, prev.sample_values, prev.unit, prev.max_energy_residual_j)
+                } else {
+                    let fresh = QmcExecution::new(&plan, cfg)
+                        .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
+                    (fresh, Vec::new(), unit_default.clone(), None)
+                };
+
+            let remaining = total.saturating_sub(sample_values.len());
+            let allowance = if guard.wall_exhausted() {
+                0
+            } else {
+                remaining.min(guard.remaining_for_this_call())
+            };
             let guard_cell = RefCell::new(guard);
             let mut first_err: Option<Failure> = None;
             let mut stopped_during_cb: Option<BudgetStop> = None;
 
-            let rep = exec.advance(
+            let rep = exec.advance_interruptible(
                 allowance,
                 || guard_cell.borrow().check_eval_budget().is_err(),
-                |coords| -> std::result::Result<f64, String> {
+                |coords| -> std::result::Result<Option<f64>, String> {
                     let x_cont = &coords[..n_cont];
                     let mut edits = BTreeMap::new();
                     for (idx, cp) in card_params.iter().enumerate() {
@@ -2382,11 +3645,11 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                             if let Some(d) = r {
                                 max_res = Some(max_res.map_or(d.abs(), |prev| prev.max(d.abs())));
                             }
-                            Ok(v)
+                            Ok(Some(v))
                         }
                         Guarded::Stopped(stop) => {
                             stopped_during_cb = Some(stop);
-                            Err(stop.status_and_reason().1.to_owned())
+                            Ok(None)
                         }
                         Guarded::Err(e) => {
                             let msg = e.message.clone();
@@ -2417,6 +3680,12 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                     step_limit_this_invocation,
                 )
             };
+            let native_bytes = exec.checkpoint(study.study_id).map_err(|e| {
+                Failure::refused(
+                    "cli-assembly-study-uq",
+                    format!("failed to seal QMC checkpoint: {e:?}"),
+                )
+            })?;
             let stats = summarize_samples(&sample_values);
             let se = rep.estimate.and_then(|e| e.standard_error);
             let se_reason = if se.is_some() {
@@ -2428,6 +3697,22 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 ))
             };
             let comp = compute_empirical_pass_prob(&sample_values, passes_req);
+            let uq_ckpt = UqCheckpoint {
+                study_id: study.study_id.to_hex(),
+                method: uq.method.as_str().to_owned(),
+                uq_dim: study.uq_dim,
+                samples_planned: total,
+                replicates: reps,
+                samples_per_replicate: spr,
+                samples_completed: sample_values.len(),
+                evals_used: guard.evals_used,
+                verification_evals: guard.verification_evals,
+                failed_trial_evals: guard.failed_trial_evals,
+                unit: unit_out.clone(),
+                max_energy_residual_j: max_res,
+                sample_values: sample_values.clone(),
+                native_uq_bytes: Some(native_bytes),
+            };
             Ok(UqRunOutcome {
                 uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
@@ -2459,6 +3744,7 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 sample_values,
                 max_energy_residual_j: max_res,
                 budget: guard.summary(),
+                checkpoint: Some(uq_ckpt),
             })
         }
         UqMethod::AnytimePassProb => {
@@ -2467,12 +3753,35 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
             let seed = study.spec.seed;
             let planned = study.uq_planned_samples;
             let max_n = planned.min(study.spec.max_evals) as u64;
-            let mut state = AnytimeProbabilityState::new(uq.alpha, uq.half_width)
-                .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
-            let allowance = planned.min(guard.remaining_for_this_call()) as u64;
-            let mut sample_values: Vec<f64> = Vec::new();
-            let mut unit_out = unit_default.clone();
-            let mut max_res: Option<f64> = None;
+            let (mut state, mut sample_values, mut unit_out, mut max_res) =
+                if let Some(prev) = resume_from {
+                    let indicators: Vec<f64> = prev
+                        .sample_values
+                        .iter()
+                        .map(|&v| {
+                            let pass = match req.relation {
+                                RequirementRelation::AtMost => v <= req.limit.value,
+                                RequirementRelation::AtLeast => v >= req.limit.value,
+                            };
+                            if pass { 1.0 } else { 0.0 }
+                        })
+                        .collect();
+                    let restored =
+                        AnytimeProbabilityState::from_observations(uq.alpha, uq.half_width, &indicators)
+                            .map_err(|e| Failure::refused("cli-assembly-study-resume", e))?;
+                    (restored, prev.sample_values, prev.unit, prev.max_energy_residual_j)
+                } else {
+                    let fresh = AnytimeProbabilityState::new(uq.alpha, uq.half_width)
+                        .map_err(|e| Failure::refused("cli-assembly-study-uq", e))?;
+                    (fresh, Vec::new(), unit_default.clone(), None)
+                };
+
+            let remaining = planned.saturating_sub(sample_values.len());
+            let allowance = if guard.wall_exhausted() {
+                0
+            } else {
+                remaining.min(guard.remaining_for_this_call()) as u64
+            };
             let guard_cell = RefCell::new(guard);
             let mut stopped_during_cb: Option<BudgetStop> = None;
 
@@ -2570,6 +3879,22 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 )
             };
             let comp = est.map(|e| e.mean);
+            let uq_ckpt = UqCheckpoint {
+                study_id: study.study_id.to_hex(),
+                method: uq.method.as_str().to_owned(),
+                uq_dim: study.uq_dim,
+                samples_planned: planned,
+                replicates: study.uq_replicates,
+                samples_per_replicate: study.uq_samples_per_replicate,
+                samples_completed: sample_values.len(),
+                evals_used: guard.evals_used,
+                verification_evals: guard.verification_evals,
+                failed_trial_evals: guard.failed_trial_evals,
+                unit: unit_out.clone(),
+                max_energy_residual_j: max_res,
+                sample_values: sample_values.clone(),
+                native_uq_bytes: None,
+            };
             Ok(UqRunOutcome {
                 uq_semantics_version: UQ_SEMANTICS_VERSION,
                 status,
@@ -2601,6 +3926,7 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 sample_values,
                 max_energy_residual_j: max_res,
                 budget: guard.summary(),
+                checkpoint: Some(uq_ckpt),
             })
         }
         UqMethod::Tangent => {
@@ -2844,6 +4170,7 @@ pub(super) fn run_uncertainty_study_with_evaluator<E: StudyEvaluator>(
                 sample_values: vec![mean_val],
                 max_energy_residual_j: max_res,
                 budget: guard.summary(),
+                checkpoint: None,
             })
         }
     }
@@ -4592,134 +5919,133 @@ mod budget_and_limits_tests {
         assert!((out_any.standard_error.unwrap() - cs_hw).abs() > 1.0e-3);
     }
 
+    /// Exact quadratic constrained problem:
+    ///   raw objective q_obj(x) = x (with `:sense target :target 2.0m` -> J(x) = 0.5 * (x - 2)^2!)
+    ///   constraint probe q_con(x) = x (so `at-most 1.0m/s` -> g(x) = x - 1 <= 0,
+    ///                                  and `at-least 3.0m/s` -> g(x) = 3 - x <= 0)
+    /// Supports toggling wrong-sign or perturbed constraint adjoint derivatives.
+    struct QuadConstrainedEval {
+        constraint_grad_scale: f64,
+        reject_first_line_trial: bool,
+        evals: usize,
+    }
+
+    impl StudyEvaluator for QuadConstrainedEval {
+        fn check_adjoint_eligibility(
+            &mut self,
+            _study: &AdmittedStudy,
+            _x: &[f64],
+            _discrete: &[usize],
+            _probe: &str,
+            _stat: ProbeStatistic,
+        ) -> std::result::Result<(), String> {
+            Ok(())
+        }
+
+        fn evaluate_design(
+            &mut self,
+            study: &AdmittedStudy,
+            x: &[f64],
+            discrete: &[usize],
+        ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
+            self.evals += 1;
+            let obj = study.spec.objective.as_ref().unwrap();
+            let x0 = x[0];
+            let raw_q = x0;
+            // Optional spike on the first oversized trial to force Armijo rejection cleanly.
+            let (mut scalar_j, _) = scalarize_objective(obj, raw_q);
+            if self.reject_first_line_trial && (x0 - 1.0).abs() < 0.08 {
+                scalar_j += 1.0e3;
+            }
+            let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
+            let mut c_units = Vec::with_capacity(study.spec.constraints.len());
+            let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
+            let mut max_viol = 0.0_f64;
+            for c in &study.spec.constraints {
+                let cv = x0;
+                let g = constraint_residual(c, cv);
+                c_vals.push(cv);
+                c_units.push(c.resolved_unit.clone());
+                c_viols.push(g);
+                max_viol = max_viol.max(g.max(0.0));
+            }
+            Ok((
+                DesignEvalPoint {
+                    x: x.to_vec(),
+                    discrete: discrete.to_vec(),
+                    raw_objective_qoi: raw_q,
+                    objective_unit: obj.resolved_unit.clone(),
+                    scalar_objective: scalar_j,
+                    constraint_values: c_vals,
+                    constraint_units: c_units,
+                    constraint_violations: c_viols,
+                    max_violation: max_viol,
+                    feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
+                    energy_residual_j: Some(0.0),
+                    steps: 1,
+                    plan_hash: "0".repeat(64),
+                },
+                None,
+            ))
+        }
+
+        fn evaluate_probe_adjoint(
+            &mut self,
+            study: &AdmittedStudy,
+            x: &[f64],
+            _discrete: &[usize],
+            probe: &str,
+            _stat: ProbeStatistic,
+        ) -> std::result::Result<(f64, Vec<f64>), String> {
+            let x0 = x[0];
+            if study
+                .spec
+                .objective
+                .as_ref()
+                .is_some_and(|o| o.probe == probe)
+            {
+                Ok((x0, vec![1.0]))
+            } else {
+                Ok((x0, vec![self.constraint_grad_scale]))
+            }
+        }
+
+        fn evaluate_uq(
+            &mut self,
+            _study: &AdmittedStudy,
+            _x_cont: &[f64],
+            _card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
+            _probe: &str,
+            _stat: ProbeStatistic,
+        ) -> Result<(f64, String, Option<f64>)> {
+            unreachable!()
+        }
+
+        fn evaluate_uq_tangent_adjoint(
+            &mut self,
+            _study: &AdmittedStudy,
+            _x_cont: &[f64],
+            _card_params: &[CardUncertaintyParam],
+            _probe: &str,
+            _stat: ProbeStatistic,
+        ) -> std::result::Result<(f64, Vec<f64>), String> {
+            unreachable!()
+        }
+
+        fn evaluate_optimum_budget(
+            &mut self,
+            _asm: &AdmittedAssembly,
+            _analysis: AssemblyAnalysisMode,
+            _eval: &StudyEvalOutcome,
+            _consumed_wall_s: f64,
+        ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+            Ok(None)
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn constraint_gradient_verification_four_part_kkt_and_incumbent_binding() {
-        use super::super::eval::constraint_residual;
-
-        /// Exact quadratic constrained problem:
-        ///   raw objective q_obj(x) = x (with `:sense target :target 2.0m` -> J(x) = 0.5 * (x - 2)^2!)
-        ///   constraint probe q_con(x) = x (so `at-most 1.0m/s` -> g(x) = x - 1 <= 0,
-        ///                                  and `at-least 3.0m/s` -> g(x) = 3 - x <= 0)
-        /// Supports toggling wrong-sign or perturbed constraint adjoint derivatives.
-        struct QuadConstrainedEval {
-            constraint_grad_scale: f64,
-            reject_first_line_trial: bool,
-            evals: usize,
-        }
-
-        impl StudyEvaluator for QuadConstrainedEval {
-            fn check_adjoint_eligibility(
-                &mut self,
-                _study: &AdmittedStudy,
-                _x: &[f64],
-                _discrete: &[usize],
-                _probe: &str,
-                _stat: ProbeStatistic,
-            ) -> std::result::Result<(), String> {
-                Ok(())
-            }
-
-            fn evaluate_design(
-                &mut self,
-                study: &AdmittedStudy,
-                x: &[f64],
-                discrete: &[usize],
-            ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
-                self.evals += 1;
-                let obj = study.spec.objective.as_ref().unwrap();
-                let x0 = x[0];
-                let raw_q = x0;
-                // Optional spike on the first oversized trial to force Armijo rejection cleanly.
-                let (mut scalar_j, _) = scalarize_objective(obj, raw_q);
-                if self.reject_first_line_trial && (x0 - 1.0).abs() < 0.08 {
-                    scalar_j += 1.0e3;
-                }
-                let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
-                let mut c_units = Vec::with_capacity(study.spec.constraints.len());
-                let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
-                let mut max_viol = 0.0_f64;
-                for c in &study.spec.constraints {
-                    let cv = x0;
-                    let g = constraint_residual(c, cv);
-                    c_vals.push(cv);
-                    c_units.push(c.resolved_unit.clone());
-                    c_viols.push(g);
-                    max_viol = max_viol.max(g.max(0.0));
-                }
-                Ok((
-                    DesignEvalPoint {
-                        x: x.to_vec(),
-                        discrete: discrete.to_vec(),
-                        raw_objective_qoi: raw_q,
-                        objective_unit: obj.resolved_unit.clone(),
-                        scalar_objective: scalar_j,
-                        constraint_values: c_vals,
-                        constraint_units: c_units,
-                        constraint_violations: c_viols,
-                        max_violation: max_viol,
-                        feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
-                        energy_residual_j: Some(0.0),
-                        steps: 1,
-                        plan_hash: "0".repeat(64),
-                    },
-                    None,
-                ))
-            }
-
-            fn evaluate_probe_adjoint(
-                &mut self,
-                study: &AdmittedStudy,
-                x: &[f64],
-                _discrete: &[usize],
-                probe: &str,
-                _stat: ProbeStatistic,
-            ) -> std::result::Result<(f64, Vec<f64>), String> {
-                let x0 = x[0];
-                if study
-                    .spec
-                    .objective
-                    .as_ref()
-                    .is_some_and(|o| o.probe == probe)
-                {
-                    Ok((x0, vec![1.0]))
-                } else {
-                    Ok((x0, vec![self.constraint_grad_scale]))
-                }
-            }
-
-            fn evaluate_uq(
-                &mut self,
-                _study: &AdmittedStudy,
-                _x_cont: &[f64],
-                _card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
-                _probe: &str,
-                _stat: ProbeStatistic,
-            ) -> Result<(f64, String, Option<f64>)> {
-                unreachable!()
-            }
-
-            fn evaluate_uq_tangent_adjoint(
-                &mut self,
-                _study: &AdmittedStudy,
-                _x_cont: &[f64],
-                _card_params: &[CardUncertaintyParam],
-                _probe: &str,
-                _stat: ProbeStatistic,
-            ) -> std::result::Result<(f64, Vec<f64>), String> {
-                unreachable!()
-            }
-
-            fn evaluate_optimum_budget(
-                &mut self,
-                _asm: &AdmittedAssembly,
-                _analysis: AssemblyAnalysisMode,
-                _eval: &StudyEvalOutcome,
-                _consumed_wall_s: f64,
-            ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
-                Ok(None)
-            }
-        }
 
         let make_quad = |method: &str, relation: &str, limit: &str, initial: &str| -> AdmittedStudy {
             let src = format!(
@@ -4924,15 +6250,40 @@ mod budget_and_limits_tests {
 
         // Resuming AL from (x=2.0, lambda=1.0) on slack constraint `x <= 3.0` clears lambda -> 0.0!
         let s_slack = make_quad("adjoint", "at-most", "3.0m/s", "2.0N");
+        let slack_cur = DesignEvalPoint {
+            x: vec![2.0],
+            discrete: Vec::new(),
+            raw_objective_qoi: 2.0,
+            objective_unit: "m".to_owned(),
+            scalar_objective: 0.0,
+            constraint_values: vec![2.0],
+            constraint_units: vec!["m/s".to_owned()],
+            constraint_violations: vec![-1.0],
+            max_violation: 0.0,
+            feasible: true,
+            energy_residual_j: Some(0.0),
+            steps: 1,
+            plan_hash: "0".repeat(64),
+        };
         let ckpt_slack = DesignCheckpoint {
+            study_id: s_slack.study_id.to_hex(),
             solver_used: "adjoint-projected-al".to_owned(),
             adjoint_refusal_reason: None,
             gradient_verification: None,
             probe_gradient_verifications: Vec::new(),
             x_cur: vec![2.0],
             discrete_cur: Vec::new(),
+            cur_pt: Some(slack_cur),
             multipliers: vec![1.0],
             rho: 2.0,
+            outer_updates: 0,
+            prev_outer_kkt: None,
+            prev_x: None,
+            prev_grad: None,
+            cached_al_grad: None,
+            cached_lag_grad: None,
+            dfo_combo_idx: 0,
+            dfo_combo_entries: Vec::new(),
             completed_iters: 1,
             evals_used: 4,
             verification_evals: 4,
@@ -5021,15 +6372,40 @@ mod budget_and_limits_tests {
             1.0e-6,
         );
         assert!(!earlier_kkt.converged);
+        let diff_cur = DesignEvalPoint {
+            x: vec![1.0],
+            discrete: Vec::new(),
+            raw_objective_qoi: 1.0,
+            objective_unit: "m".to_owned(),
+            scalar_objective: 0.5,
+            constraint_values: vec![1.0],
+            constraint_units: vec!["m/s".to_owned()],
+            constraint_violations: vec![0.0],
+            max_violation: 0.0,
+            feasible: true,
+            energy_residual_j: Some(0.0),
+            steps: 1,
+            plan_hash: "0".repeat(64),
+        };
         let ckpt_diff_inc = DesignCheckpoint {
+            study_id: s_ub.study_id.to_hex(),
             solver_used: "adjoint-projected-al".to_owned(),
             adjoint_refusal_reason: None,
             gradient_verification: None,
             probe_gradient_verifications: Vec::new(),
             x_cur: vec![1.0],
             discrete_cur: Vec::new(),
+            cur_pt: Some(diff_cur),
             multipliers: vec![1.0],
             rho: 4.0,
+            outer_updates: 0,
+            prev_outer_kkt: None,
+            prev_x: None,
+            prev_grad: None,
+            cached_al_grad: None,
+            cached_lag_grad: None,
+            dfo_combo_idx: 0,
+            dfo_combo_entries: Vec::new(),
             completed_iters: 2,
             evals_used: 6,
             verification_evals: 4,
@@ -5069,6 +6445,570 @@ mod budget_and_limits_tests {
             .unwrap();
         assert!((term_kkt.design_x[0] - 1.0).abs() < 1.0e-12);
         assert!(term_kkt.converged);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn exact_prefix_resume_matches_uninterrupted_across_all_solvers_and_refuses_tampering() {
+        let zero_clk = || 0.0_f64;
+
+        // 1. Constrained adjoint AL: split 1 iter at a time vs uninterrupted must match
+        //    bit-for-bit on objective, every iterate, multipliers, rho, KKT, stop_reason,
+        //    and spend ZERO extra evaluations!
+        let base_fo = include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim");
+        let steel = include_bytes!(
+            "../../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        )
+        .to_vec();
+        let alum = include_bytes!(
+            "../../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk"
+        )
+        .to_vec();
+        let s_adj = admit_oscillator_study(
+            &base_fo
+                .replace("(max-evals 60)", "(max-evals 120)")
+                .replace(":initial 10N :bounds (2N 25N)", ":initial 0.5N :bounds (0N 5N)")
+                .replace(":target 0.009m", ":target 2.0m")
+                .replace(":limit 0.32m/s", ":limit 1.0m/s")
+                .replace(":max-iters 30", ":max-iters 35"),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut ev_full = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let full_adj =
+            run_design_study_with_evaluator(&s_adj, None, None, 0.0, &zero_clk, &mut ev_full)
+                .unwrap();
+        assert_eq!(full_adj.status, "completed");
+        assert_eq!(full_adj.stop_reason, "kkt-converged");
+        assert!(full_adj.checkpoint.completed_iters >= 2);
+
+        let mut ev_split = QuadConstrainedEval {
+            constraint_grad_scale: 1.0,
+            reject_first_line_trial: false,
+            evals: 0,
+        };
+        let mut cur_ckpt: Option<DesignCheckpoint> = None;
+        let mut hops = 0usize;
+        let split_adj = loop {
+            hops += 1;
+            assert!(hops <= 40, "split adjoint loop failed to terminate");
+            let step = run_design_study_with_evaluator(
+                &s_adj,
+                cur_ckpt.take(),
+                Some(1),
+                0.0,
+                &zero_clk,
+                &mut ev_split,
+            )
+            .unwrap();
+            if step.status == "completed" {
+                break step;
+            }
+            assert_eq!(step.status, "paused");
+            cur_ckpt = Some(step.checkpoint);
+        };
+        assert!(hops >= 3, "expected multiple pause/resume hops, got {hops}");
+        assert_eq!(split_adj.stop_reason, full_adj.stop_reason);
+        assert_eq!(
+            split_adj.budget.evals_used, full_adj.budget.evals_used,
+            "split adjoint must spend zero extra evaluations"
+        );
+        assert_eq!(
+            split_adj.budget.evals_remaining,
+            full_adj.budget.evals_remaining
+        );
+        assert_eq!(
+            ev_split.evals, ev_full.evals,
+            "underlying evaluator call count must match exactly"
+        );
+        assert_eq!(
+            split_adj.checkpoint.completed_iters,
+            full_adj.checkpoint.completed_iters
+        );
+        assert_eq!(
+            split_adj.checkpoint.iterates.len(),
+            full_adj.checkpoint.iterates.len()
+        );
+        for (a, b) in split_adj
+            .checkpoint
+            .iterates
+            .iter()
+            .zip(&full_adj.checkpoint.iterates)
+        {
+            assert_eq!(a.iter, b.iter);
+            assert_eq!(a.evals_used, b.evals_used);
+            assert_eq!(a.x.len(), b.x.len());
+            for (&xa, &xb) in a.x.iter().zip(&b.x) {
+                assert_eq!(xa.to_bits(), xb.to_bits());
+            }
+            assert_eq!(
+                a.scalar_objective.to_bits(),
+                b.scalar_objective.to_bits()
+            );
+            assert_eq!(a.step_norm.to_bits(), b.step_norm.to_bits());
+        }
+        assert_eq!(
+            split_adj.checkpoint.best_point.as_ref().unwrap().x[0].to_bits(),
+            full_adj.checkpoint.best_point.as_ref().unwrap().x[0].to_bits()
+        );
+        assert_eq!(
+            split_adj.checkpoint.multipliers[0].to_bits(),
+            full_adj.checkpoint.multipliers[0].to_bits()
+        );
+        assert_eq!(
+            split_adj.checkpoint.rho.to_bits(),
+            full_adj.checkpoint.rho.to_bits()
+        );
+
+        // 2. DFO Nelder-Mead across 2 discrete combinations: split 4 + 5 + rest vs uninterrupted!
+        let s_dfo = admit_oscillator_study(
+            &base_fo
+                .replace("(max-evals 60)", "(max-evals 14)")
+                .replace(":method adjoint", ":method dfo")
+                .replace(
+                    "(var \"load\" :target (source \"load\") :initial 10N :bounds (2N 25N))",
+                    "(var \"load\" :target (source \"load\") :initial 10N :bounds (2N 25N))\n    (var \"mat\" :target (card \"mass\") :options (\"steel.fsmcdpk\" \"alum.fsmcdpk\") :initial 0)",
+                ),
+            None,
+            vec![vec![steel.clone(), alum.clone()]],
+        )
+        .unwrap();
+        let mut ev_dfo_full = CountedEvaluator::new(14);
+        let full_dfo = run_design_study_with_evaluator(
+            &s_dfo,
+            None,
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_dfo_full,
+        )
+        .unwrap();
+        assert_eq!(full_dfo.status, "completed");
+
+        let mut ev_dfo_split = CountedEvaluator::new(14);
+        let d1 = run_design_study_with_evaluator(
+            &s_dfo,
+            None,
+            Some(4),
+            0.0,
+            &zero_clk,
+            &mut ev_dfo_split,
+        )
+        .unwrap();
+        assert_eq!(d1.status, "paused");
+        assert_eq!(d1.budget.evals_used, 4);
+        assert_eq!(d1.checkpoint.dfo_combo_idx, 0);
+        assert_eq!(d1.checkpoint.dfo_combo_entries.len(), 4);
+
+        let d2 = run_design_study_with_evaluator(
+            &s_dfo,
+            Some(d1.checkpoint.clone()),
+            Some(5),
+            0.0,
+            &zero_clk,
+            &mut ev_dfo_split,
+        )
+        .unwrap();
+        assert_eq!(d2.status, "paused");
+        assert_eq!(d2.budget.evals_used, 9);
+        assert_eq!(d2.checkpoint.dfo_combo_idx, 1);
+        assert_eq!(d2.checkpoint.dfo_combo_entries.len(), 2);
+
+        let d3 = run_design_study_with_evaluator(
+            &s_dfo,
+            Some(d2.checkpoint.clone()),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_dfo_split,
+        )
+        .unwrap();
+        assert_eq!(d3.status, "completed");
+        assert_eq!(d3.stop_reason, full_dfo.stop_reason);
+        assert_eq!(d3.budget.evals_used, full_dfo.budget.evals_used);
+        assert_eq!(ev_dfo_split.design_calls, ev_dfo_full.design_calls);
+        assert_eq!(
+            d3.checkpoint.iterates.len(),
+            full_dfo.checkpoint.iterates.len()
+        );
+        for (a, b) in d3
+            .checkpoint
+            .iterates
+            .iter()
+            .zip(&full_dfo.checkpoint.iterates)
+        {
+            assert_eq!(a.discrete, b.discrete);
+            assert_eq!(a.evals_used, b.evals_used);
+            assert_eq!(a.x[0].to_bits(), b.x[0].to_bits());
+            assert_eq!(a.scalar_objective.to_bits(), b.scalar_objective.to_bits());
+        }
+        assert_eq!(
+            d3.checkpoint.best_point.as_ref().unwrap().x[0].to_bits(),
+            full_dfo.checkpoint.best_point.as_ref().unwrap().x[0].to_bits()
+        );
+
+        // Tampered DFO replay coordinate must refuse without executing any live eval.
+        let mut bad_dfo = d1.checkpoint.clone();
+        bad_dfo.dfo_combo_entries[1].coords[0] += 0.123;
+        let mut ev_tamper = CountedEvaluator::new(14);
+        let err_dfo = run_design_study_with_evaluator(
+            &s_dfo,
+            Some(bad_dfo),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_tamper,
+        )
+        .err()
+        .expect("tampered DFO replay coordinate must refuse");
+        assert_eq!(err_dfo.code, "cli-assembly-study-resume");
+        assert_eq!(ev_tamper.design_calls, 0);
+
+        // Failed adjoint verification under `:method auto` (where verification_evals and
+        // failed_trial_evals overlap on the same call!) must still pause & resume cleanly
+        // through DFO without tripping false counter validation!
+        let s_auto_fail_verif = admit_oscillator_study(
+            &base_fo
+                .replace("(max-evals 60)", "(max-evals 6)")
+                .replace(":method adjoint", ":method auto"),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut ev_verif_fail = CountedEvaluator::new(6);
+        ev_verif_fail.fail_on_call = Some(1);
+        let vf1 = run_design_study_with_evaluator(
+            &s_auto_fail_verif,
+            None,
+            Some(1),
+            0.0,
+            &zero_clk,
+            &mut ev_verif_fail,
+        )
+        .unwrap();
+        assert_eq!(vf1.status, "paused");
+        assert_eq!(vf1.checkpoint.solver_used, "fs-dfo-nelder-mead");
+        assert_eq!(vf1.checkpoint.verification_evals, 1);
+        assert_eq!(vf1.checkpoint.failed_trial_evals, 1);
+        // Verification and failed_trial overlap on the same single failed verification call!
+        assert_eq!(vf1.checkpoint.evals_used, 1);
+        let vf2 = run_design_study_with_evaluator(
+            &s_auto_fail_verif,
+            Some(vf1.checkpoint),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_verif_fail,
+        )
+        .unwrap();
+        assert_eq!(vf2.status, "completed");
+        assert_eq!(vf2.budget.evals_used, 6);
+
+        // 2b. Discrete-only sweep: split 1 + 1 vs uninterrupted must match identically.
+        let disc_src = r#"(assembly-study "disc_split_exact"
+  (units si)
+  (seed 0x170501)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 4))
+  (capability (allow "fs-system") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/forced_oscillator.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "mat" :target (card "mass") :options ("steel.fsmcdpk" "alum.fsmcdpk") :initial 0))
+  (objective :probe "mass_pos" :stat final :sense maximize)
+  (optimizer :method auto :max-iters 4)
+)"#;
+        let s_disc = admit_oscillator_study(disc_src, None, vec![vec![steel, alum]]).unwrap();
+        let mut ev_disc_full = CountedEvaluator::new(4);
+        let full_disc =
+            run_design_study_with_evaluator(&s_disc, None, None, 0.0, &zero_clk, &mut ev_disc_full)
+                .unwrap();
+        let mut ev_disc_split = CountedEvaluator::new(4);
+        let ds1 = run_design_study_with_evaluator(
+            &s_disc,
+            None,
+            Some(1),
+            0.0,
+            &zero_clk,
+            &mut ev_disc_split,
+        )
+        .unwrap();
+        assert_eq!(ds1.status, "paused");
+        let ds2 = run_design_study_with_evaluator(
+            &s_disc,
+            Some(ds1.checkpoint),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_disc_split,
+        )
+        .unwrap();
+        assert_eq!(ds2.status, "completed");
+        assert_eq!(ds2.stop_reason, full_disc.stop_reason);
+        assert_eq!(ds2.budget.evals_used, full_disc.budget.evals_used);
+        assert_eq!(ev_disc_split.design_calls, ev_disc_full.design_calls);
+        assert_eq!(
+            ds2.checkpoint.best_point.as_ref().unwrap().discrete,
+            full_disc.checkpoint.best_point.as_ref().unwrap().discrete
+        );
+
+        // 3. LHS, QMC, and AnytimePassProb mid-replicate / mid-stream resume vs uninterrupted!
+        let slab_src = include_str!("../../../../examples/studies/srm1453_slab_uq.fsim");
+        let mk_uq = |method_block: &str| {
+            let s = slab_src
+                .replace("(max-evals 128)", "(max-evals 64)")
+                .replace(":propagate-cards true", ":propagate-cards false");
+            let idx = s.find("(uncertainty").unwrap();
+            let mut out = s[..idx].to_owned();
+            out.push_str(method_block);
+            out.push_str("\n)\n");
+            admit_slab_study(&out, None).unwrap()
+        };
+
+        // 3a. LHS (2 replicates x 4 spr = 8, split 3 + 3 + 2 across replicate boundary)
+        let s_lhs = mk_uq(
+            "(uncertainty :method lhs :probe \"slab_heat_rate\" :stat final :samples 8 :replicates 2 :propagate-cards false :requirement (requirement \"cap\" :probe \"slab_heat_rate\" :stat final :relation at-most :limit 3.35W))",
+        );
+        let mut ev_l_full = CountedEvaluator::new(64);
+        let l_full =
+            run_uncertainty_study_with_evaluator(&s_lhs, None, 0.0, &zero_clk, &mut ev_l_full)
+                .unwrap();
+        assert_eq!(l_full.status, "completed");
+        assert_eq!(l_full.samples_completed, 8);
+        assert!(l_full.standard_error.is_some());
+
+        let mut ev_l_split = CountedEvaluator::new(64);
+        let l1 = run_uncertainty_study_with_evaluator_resuming(
+            &s_lhs,
+            None,
+            Some(3),
+            0.0,
+            &zero_clk,
+            &mut ev_l_split,
+        )
+        .unwrap();
+        assert_eq!(l1.status, "paused");
+        assert_eq!(l1.samples_completed, 3);
+        assert!(l1.standard_error.is_none());
+        let l2 = run_uncertainty_study_with_evaluator_resuming(
+            &s_lhs,
+            l1.checkpoint.clone(),
+            Some(3),
+            0.0,
+            &zero_clk,
+            &mut ev_l_split,
+        )
+        .unwrap();
+        assert_eq!(l2.status, "paused");
+        assert_eq!(l2.samples_completed, 6);
+        let l3 = run_uncertainty_study_with_evaluator_resuming(
+            &s_lhs,
+            l2.checkpoint.clone(),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_l_split,
+        )
+        .unwrap();
+        assert_eq!(l3.status, "completed");
+        assert_eq!(l3.stop_reason, l_full.stop_reason);
+        assert_eq!(l3.budget.evals_used, l_full.budget.evals_used);
+        assert_eq!(ev_l_split.uq_calls, ev_l_full.uq_calls);
+        assert_eq!(l3.sample_values.len(), l_full.sample_values.len());
+        for (&a, &b) in l3.sample_values.iter().zip(&l_full.sample_values) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert_eq!(l3.mean.to_bits(), l_full.mean.to_bits());
+        assert_eq!(
+            l3.standard_error.unwrap().to_bits(),
+            l_full.standard_error.unwrap().to_bits()
+        );
+        assert_eq!(
+            l3.compliance_prob.unwrap().to_bits(),
+            l_full.compliance_prob.unwrap().to_bits()
+        );
+
+        // Expired wall clock on resumed LHS retains paid-for prefix without zeroing observations!
+        let expired = || 100.0_f64;
+        let mut ev_exp = CountedEvaluator::new(64);
+        let l_exp = run_uncertainty_study_with_evaluator_resuming(
+            &s_lhs,
+            l1.checkpoint.clone(),
+            None,
+            0.0,
+            &expired,
+            &mut ev_exp,
+        )
+        .unwrap();
+        assert_eq!(l_exp.status, "budget-exhausted");
+        assert_eq!(l_exp.samples_completed, 3);
+        assert_eq!(ev_exp.uq_calls, 0);
+
+        // Tampered LHS native bytes refuse with integrity error and zero evals!
+        let mut bad_lhs = l1.checkpoint.clone().unwrap();
+        bad_lhs.native_uq_bytes.as_mut().unwrap()[12] ^= 0x55;
+        let err_lhs = run_uncertainty_study_with_evaluator_resuming(
+            &s_lhs,
+            Some(bad_lhs),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_exp,
+        )
+        .err()
+        .expect("corrupted LHS native bytes must refuse");
+        assert_eq!(err_lhs.code, "cli-assembly-study-resume-corrupt");
+        assert_eq!(ev_exp.uq_calls, 0);
+
+        // 3b. QMC (2 replicates x 4 spr = 8, split 3 + 3 + 2 across replicate boundary)
+        let s_qmc = mk_uq(
+            "(uncertainty :method qmc :probe \"slab_heat_rate\" :stat final :samples 8 :replicates 2 :propagate-cards false :requirement (requirement \"cap\" :probe \"slab_heat_rate\" :stat final :relation at-most :limit 3.35W))",
+        );
+        let mut ev_q_full = CountedEvaluator::new(64);
+        let q_full =
+            run_uncertainty_study_with_evaluator(&s_qmc, None, 0.0, &zero_clk, &mut ev_q_full)
+                .unwrap();
+        assert_eq!(q_full.status, "completed");
+
+        let mut ev_q_split = CountedEvaluator::new(64);
+        let q1 = run_uncertainty_study_with_evaluator_resuming(
+            &s_qmc,
+            None,
+            Some(3),
+            0.0,
+            &zero_clk,
+            &mut ev_q_split,
+        )
+        .unwrap();
+        let q2 = run_uncertainty_study_with_evaluator_resuming(
+            &s_qmc,
+            q1.checkpoint,
+            Some(3),
+            0.0,
+            &zero_clk,
+            &mut ev_q_split,
+        )
+        .unwrap();
+        let q3 = run_uncertainty_study_with_evaluator_resuming(
+            &s_qmc,
+            q2.checkpoint,
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_q_split,
+        )
+        .unwrap();
+        assert_eq!(q3.status, "completed");
+        assert_eq!(q3.stop_reason, q_full.stop_reason);
+        assert_eq!(ev_q_split.uq_calls, ev_q_full.uq_calls);
+        for (&a, &b) in q3.sample_values.iter().zip(&q_full.sample_values) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert_eq!(
+            q3.standard_error.unwrap().to_bits(),
+            q_full.standard_error.unwrap().to_bits()
+        );
+
+        // 3c. AnytimePassProb (split 5 + 5 + rest vs uninterrupted)
+        let s_any = mk_uq(
+            "(uncertainty :method anytime-pass-prob :probe \"slab_heat_rate\" :stat final :samples 40 :alpha 0.05 :half-width 0.25 :propagate-cards false :requirement (requirement \"cap\" :probe \"slab_heat_rate\" :stat final :relation at-most :limit 3.35W))",
+        );
+        let mut ev_a_full = CountedEvaluator::new(64);
+        let a_full =
+            run_uncertainty_study_with_evaluator(&s_any, None, 0.0, &zero_clk, &mut ev_a_full)
+                .unwrap();
+        assert_eq!(a_full.status, "completed");
+
+        let mut ev_a_split = CountedEvaluator::new(64);
+        let a1 = run_uncertainty_study_with_evaluator_resuming(
+            &s_any,
+            None,
+            Some(5),
+            0.0,
+            &zero_clk,
+            &mut ev_a_split,
+        )
+        .unwrap();
+        assert_eq!(a1.status, "paused");
+        let a2 = run_uncertainty_study_with_evaluator_resuming(
+            &s_any,
+            a1.checkpoint,
+            Some(5),
+            0.0,
+            &zero_clk,
+            &mut ev_a_split,
+        )
+        .unwrap();
+        let a_final = if a2.status == "completed" {
+            a2
+        } else {
+            run_uncertainty_study_with_evaluator_resuming(
+                &s_any,
+                a2.checkpoint,
+                None,
+                0.0,
+                &zero_clk,
+                &mut ev_a_split,
+            )
+            .unwrap()
+        };
+        assert_eq!(a_final.status, "completed");
+        assert_eq!(a_final.stop_reason, a_full.stop_reason);
+        assert_eq!(ev_a_split.uq_calls, ev_a_full.uq_calls);
+        assert_eq!(a_final.sample_values.len(), a_full.sample_values.len());
+        for (&a, &b) in a_final.sample_values.iter().zip(&a_full.sample_values) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        assert_eq!(a_final.anytime_cs, a_full.anytime_cs);
+
+        // 3d. Atomic Tangent UQ explicitly refuses resume!
+        let s_tan = admit_slab_study(
+            &slab_src
+                .replace(
+                    "(capability (allow \"fs-system\") (allow \"fs-uq\"))",
+                    "(capability (allow \"fs-system\") (allow \"fs-uq\") (allow \"fs-adjoint\"))",
+                )
+                .replace(":method anytime-pass-prob", ":method tangent")
+                .replace(":propagate-cards true", ":propagate-cards false"),
+            None,
+        )
+        .unwrap();
+        let dummy_ckpt = UqCheckpoint {
+            study_id: s_tan.study_id.to_hex(),
+            method: "tangent".to_owned(),
+            uq_dim: s_tan.uq_dim,
+            samples_planned: 1,
+            replicates: 1,
+            samples_per_replicate: 1,
+            samples_completed: 0,
+            evals_used: 0,
+            verification_evals: 0,
+            failed_trial_evals: 0,
+            unit: "W".to_owned(),
+            max_energy_residual_j: None,
+            sample_values: Vec::new(),
+            native_uq_bytes: None,
+        };
+        let err_tan = run_uncertainty_study_with_evaluator_resuming(
+            &s_tan,
+            Some(dummy_ckpt),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_exp,
+        )
+        .err()
+        .expect("tangent UQ resume must refuse");
+        assert_eq!(err_tan.code, "cli-assembly-study-resume-unsupported");
     }
 }
 

@@ -1852,60 +1852,41 @@ fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() 
 /// conductance `G = k * ly * lz / lx` equals `1.000000000000 W/K` exactly at `297.15 K`,
 /// making the real `fs-system` `slab_heat_rate` probe satisfy `Q(T_hot) = (T_hot - 297.15 K) * 1 W/K`.
 fn write_unit_conductance_slab_assembly(root: &Path, dir: &Path) -> (PathBuf, PathBuf) {
-    use json_read::JsonValue as J;
-
     let pack_path = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
     let base_asm =
         std::fs::read_to_string(root.join("examples/assemblies/srm1453_slab.fsim")).unwrap();
 
-    // Measure exact nominal conductivity `k` by running a unit-cube (`1m x 1m x 1m`, `dT = 1K`)
-    // slab through the real unmodified `frankensim run` assembly evaluator.
-    let probe_asm = base_asm
-        .replace("(box 0.01343m 0.25m 0.25m)", "(box 1.0m 1.0m 1.0m)")
+    // Drop the SRM 1453 20 K certificate `:covered-by-source` line on our synthetic affine
+    // unit-conductance assembly (so we do not claim SP 260-175 20 K model-form coverage on
+    // `dT in [0, 5] K`), while still using the real NIST SRM 1453 material card & `fs-system` physics.
+    let base_unclaimed: String = base_asm
+        .lines()
+        .filter(|l| !l.contains(":covered-by-source"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // Measure exact nominal conductance `G_base` at `lx = 13.43 mm` with `dT = 1 K`.
+    let probe_asm = base_unclaimed
         .replace("(constant 307.15K)", "(constant 298.15K)")
         .replace("(constant 287.15K)", "(constant 297.15K)");
     let probe_asm_path = dir.join("unit_cube_calib.fsim");
-    let probe_db = dir.join("unit_cube_calib.db");
     std::fs::write(&probe_asm_path, &probe_asm).unwrap();
-
-    let cal = run_cli(&[
-        "frankensim",
-        "--json",
-        "run",
-        probe_asm_path.to_str().unwrap(),
-        probe_db.to_str().unwrap(),
-        "--materials",
-        pack_path.to_str().unwrap(),
-        "--analysis",
+    let g_base = forward_run_probe_final(
+        &probe_asm_path,
+        &pack_path,
         "stationary",
-    ]);
-    assert_eq!(cal.exit_code, exit::SUCCESS, "calibration run failed: {}", cal.stderr);
-    let cal_run = extract_str(&cal.stdout, "run");
-    let cal_exp = run_cli(&[
-        "frankensim",
-        "--json",
-        "explain",
-        &cal_run,
-        probe_db.to_str().unwrap(),
-    ]);
-    assert_eq!(cal_exp.exit_code, exit::SUCCESS, "{}", cal_exp.stderr);
-    let cal_json = J::parse(&cal_exp.stdout).unwrap();
-    let k_nom = cal_json
-        .get("probes")
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p.str_field("name") == Some("slab_heat_rate"))
-        .and_then(|p| p.f64_field("final"))
-        .expect("slab_heat_rate final value from calibration run");
-    assert!(k_nom > 0.01 && k_nom < 0.1, "unexpected SRM 1453 k={k_nom}");
+        "slab_heat_rate",
+        dir,
+        "calib",
+    );
+    assert!(g_base > 0.05 && g_base < 1.0, "unexpected SRM 1453 G_base={g_base}");
 
-    // Setting `lx = k_nom` m and `ly = lz = 1.0` m yields `G = k_nom * 1 * 1 / k_nom = 1.0 W/K`!
-    let unit_asm = base_asm
+    // Scale `ly = lz = 0.25 / sqrt(G_base)` so `G = k * ly * lz / lx = 1.0 W/K` exactly!
+    let side_m = 0.25 / g_base.sqrt();
+    let unit_asm = base_unclaimed
         .replace(
             "(box 0.01343m 0.25m 0.25m)",
-            &format!("(box {k_nom:.17e}m 1.0m 1.0m)"),
+            &format!("(box 0.01343m {side_m:.17e}m {side_m:.17e}m)"),
         )
         .replace("(constant 307.15K)", "(constant 298.15K)")
         .replace("(constant 287.15K)", "(constant 297.15K)")
@@ -1915,8 +1896,8 @@ fn write_unit_conductance_slab_assembly(root: &Path, dir: &Path) -> (PathBuf, Pa
     (unit_asm_path, pack_path)
 }
 
-/// Evaluate a probe scalar through the unmodified `frankensim run` + `explain` forward path
-/// (completely independent of the study optimizer or UQ driver).
+/// Evaluate a probe's final scalar through the unmodified `frankensim run` + `explain` forward
+/// path (completely independent of the study optimizer or UQ driver).
 fn forward_run_probe_final(
     asm_path: &Path,
     pack_path: &Path,
@@ -1949,14 +1930,17 @@ fn forward_run_probe_final(
     ]);
     assert_eq!(exp.exit_code, exit::SUCCESS, "explain {tag} failed: {}", exp.stderr);
     let ej = J::parse(&exp.stdout).unwrap();
-    ej.get("probes")
-        .unwrap()
-        .as_array()
-        .unwrap()
+    ej.get("probe_series")
+        .and_then(|ps| ps.get("probes"))
+        .and_then(J::as_array)
+        .unwrap_or_else(|| panic!("missing probe_series.probes in explain output for {tag}: {}", exp.stdout))
         .iter()
         .find(|p| p.str_field("name") == Some(probe_name))
-        .and_then(|p| p.f64_field("final"))
-        .unwrap_or_else(|| panic!("missing probe `{probe_name}` in explain output for {tag}"))
+        .and_then(|p| p.get("values"))
+        .and_then(J::as_array)
+        .and_then(|vals| vals.last())
+        .and_then(J::as_f64)
+        .unwrap_or_else(|| panic!("missing probe `{probe_name}` values in explain output for {tag}"))
 }
 
 #[test]
@@ -2420,7 +2404,1310 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
     ]);
     assert_eq!(fb_pkg.exit_code, exit::SUCCESS, "{}", fb_pkg.stderr);
     assert_eq!(J::parse(&fb_pkg.stdout).unwrap().str_field("checker"), Some("pass"));
+
+    // 5. Signed `at-least` constrained optimum through real `study`, `report`, `package`:
+    //    `minimize 0.5 * (Q - 2.0)^2` s.t. `Q >= 3.0` -> `Delta_T* = 3.0 K` (`300.15 K`), `lambda* = 1.0`!
+    let lb_sp = dir.join("exact_quad_at_least.fsim");
+    let lb_db = dir.join("exact_quad_at_least.db");
+    std::fs::write(
+        &lb_sp,
+        quad_study_src
+            .replace("exact_quad_constrained", "exact_quad_at_least")
+            .replace(":initial 297.40K", ":initial 301.40K")
+            .replace(
+                "(constraint \"q_upper\" :probe \"slab_heat_rate\" :stat final :relation at-most :limit 1.0W)",
+                "(constraint \"q_lower\" :probe \"slab_heat_rate\" :stat final :relation at-least :limit 3.0W)",
+            ),
+    )
+    .unwrap();
+    let lb_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        lb_sp.to_str().unwrap(),
+        lb_db.to_str().unwrap(),
+    ]);
+    assert_eq!(lb_out.exit_code, exit::SUCCESS, "{}", lb_out.stderr);
+    let lb_env = J::parse(&lb_out.stdout).unwrap();
+    let lb_rec = lb_env.get("receipt").unwrap();
+    assert_eq!(lb_rec.str_field("stop_reason"), Some("kkt-converged"));
+    let lb_t_star = lb_rec
+        .get("best_design")
+        .unwrap()
+        .get("x")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        ((lb_t_star - 297.15) - 3.0).abs() < 1.0e-6,
+        "at-least optimum expected Delta_T=3.0, got {}",
+        lb_t_star - 297.15
+    );
+    let lb_lam = lb_rec
+        .get("incumbent_kkt")
+        .unwrap()
+        .get("multipliers")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_f64()
+        .unwrap();
+    assert!((lb_lam - 1.0).abs() < 1.0e-5, "at-least lambda={lb_lam}");
+    let lb_pgvs = lb_rec
+        .get("probe_gradient_verifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert!((lb_pgvs[1].f64_field("sign").unwrap() + 1.0).abs() < 1.0e-12);
+    assert_eq!(lb_pgvs[1].get("verification").unwrap().get("pass"), Some(&J::Bool(true)));
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
+    use fs_blake3::ContentHash;
+    use json_read::JsonValue as J;
+    use fs_ledger::{EdgeRole, FiveExplicits, Ledger, OpOutcome};
+
+    let root = repo_root();
+    let dir = scratch_dir("exact-resume-17-5");
+
+    let seal_synthetic_receipt = |db: &std::path::Path,
+                                  study_id_hex: &str,
+                                  extra_artifacts: &[(&str, &[u8])],
+                                  receipt_json: &str|
+     -> String {
+        let ledger = Ledger::open(db.to_str().unwrap()).unwrap();
+        let sid = ContentHash::from_hex(study_id_hex).unwrap();
+        ledger.begin().unwrap();
+        let op = ledger
+            .begin_op(
+                Some(sid.as_bytes()),
+                "{\"op\":\"assembly-study-tamper-test\"}",
+                &FiveExplicits {
+                    seed: &0u64.to_le_bytes(),
+                    versions: "{\"driver\":\"assembly-study-v1\"}",
+                    budget: "{\"wall_s\":60.0,\"memory_bytes\":268435456,\"max_evals\":60}",
+                    capability: "{\"ops\":[]}",
+                },
+                0,
+            )
+            .unwrap();
+        for &(kind, bytes) in extra_artifacts {
+            let art = ledger.put_artifact(kind, bytes, None).unwrap();
+            let _ = ledger.link(op, &art.hash, EdgeRole::Out);
+        }
+        let rec_art = ledger
+            .put_artifact("study-run-receipt", receipt_json.as_bytes(), None)
+            .unwrap();
+        let _ = ledger.link(op, &rec_art.hash, EdgeRole::Out);
+        if ledger.artifact_output_seal(&rec_art.hash).unwrap().is_none() {
+            ledger.seal_artifact_output(&rec_art.hash, op).unwrap();
+        }
+        ledger
+            .record_metric(op, 1, "study.consumed_wall_s", 0.01)
+            .unwrap();
+        ledger.finish_op(op, OpOutcome::Ok, None, 1).unwrap();
+        ledger.commit().unwrap();
+        format!("study-{}", rec_art.hash.to_hex())
+    };
+
+    // -------------------------------------------------------------------------
+    // 1. Constrained adjoint (`forced_oscillator_adjoint.fsim`):
+    //    Uninterrupted vs source-free split (`--budget 2` -> delete source -> `--resume`)
+    //    must match BIT-EXACT on objective, trace_hash, evals_used/remaining, KKT,
+    //    optimum_verdicts, and stop_reason (ZERO extra evaluations!).
+    // -------------------------------------------------------------------------
+    let fo_src = std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+        .unwrap()
+        .replace(
+            "../assemblies/forced_oscillator.fsim",
+            root.join("examples/assemblies/forced_oscillator.fsim")
+                .to_str()
+                .unwrap(),
+        )
+        .replace(
+            "../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk",
+            root.join(
+                "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk",
+            )
+            .to_str()
+            .unwrap(),
+        );
+    let fo_study_a = dir.join("fo_full.fsim");
+    let fo_study_b = dir.join("fo_split.fsim");
+    let fo_db_full = dir.join("fo_full.db");
+    let fo_db_split = dir.join("fo_split.db");
+    std::fs::write(&fo_study_a, &fo_src).unwrap();
+    std::fs::write(&fo_study_b, &fo_src).unwrap();
+
+    let fo_full_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        fo_study_a.to_str().unwrap(),
+        fo_db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(fo_full_out.exit_code, exit::SUCCESS, "{}", fo_full_out.stderr);
+    let fo_full_env = J::parse(&fo_full_out.stdout).unwrap();
+    let fo_full_rec = fo_full_env.get("receipt").unwrap();
+    assert_eq!(fo_full_rec.str_field("stop_reason"), Some("kkt-converged"));
+
+    let fo_p1 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        fo_study_b.to_str().unwrap(),
+        fo_db_split.to_str().unwrap(),
+        "--budget",
+        "2",
+    ]);
+    assert_eq!(fo_p1.exit_code, exit::SUCCESS, "{}", fo_p1.stderr);
+    let fo_p1_env = J::parse(&fo_p1.stdout).unwrap();
+    assert_eq!(fo_p1_env.str_field("study_status"), Some("paused"));
+    let fo_p1_run = fo_p1_env.str_field("run").unwrap().to_owned();
+    let fo_p1_rec = fo_p1_env.get("receipt").unwrap();
+
+    // Remove the on-disk study file before resuming to prove source-free resume!
+    std::fs::rename(&fo_study_b, dir.join("fo_split_moved.fsim")).unwrap();
+
+    let fo_p2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &fo_p1_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(fo_p2.exit_code, exit::SUCCESS, "{}", fo_p2.stderr);
+    let fo_p2_env = J::parse(&fo_p2.stdout).unwrap();
+    let fo_p2_rec = fo_p2_env.get("receipt").unwrap();
+    let fo_p2_run = fo_p2_env.str_field("run").unwrap().to_owned();
+
+    assert_eq!(fo_p2_rec.str_field("status"), fo_full_rec.str_field("status"));
+    assert_eq!(
+        fo_p2_rec.str_field("stop_reason"),
+        fo_full_rec.str_field("stop_reason")
+    );
+    assert_eq!(
+        fo_p2_rec.f64_field("iterations_completed"),
+        fo_full_rec.f64_field("iterations_completed")
+    );
+    assert_eq!(
+        fo_p2_rec.f64_field("evaluations_used"),
+        fo_full_rec.f64_field("evaluations_used"),
+        "split constrained adjoint must spend ZERO extra evaluations"
+    );
+    assert_eq!(
+        fo_p2_rec.f64_field("evaluations_remaining"),
+        fo_full_rec.f64_field("evaluations_remaining")
+    );
+    assert_eq!(
+        fo_p2_rec.str_field("trace_hash"),
+        fo_full_rec.str_field("trace_hash"),
+        "accepted iterate trace hash must be bit-identical between split and uninterrupted"
+    );
+    assert_eq!(
+        fo_p2_rec.get("best_design"),
+        fo_full_rec.get("best_design")
+    );
+    assert_eq!(
+        fo_p2_rec.get("incumbent_kkt"),
+        fo_full_rec.get("incumbent_kkt")
+    );
+    assert_eq!(
+        fo_p2_rec.str_field("optimum_verdicts"),
+        fo_full_rec.str_field("optimum_verdicts")
+    );
+    // Elapsed wall time stays operational outside content-addressed receipt bytes.
+    assert!(fo_p2_env.f64_field("wall_consumed_s").unwrap() >= 0.0);
+    assert!(fo_p2_rec.get("wall_consumed_s").is_none());
+
+    // Idempotent `--resume` on completed Design study returns same run pointer with zero new evals.
+    let fo_idem = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &fo_p2_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(fo_idem.exit_code, exit::SUCCESS, "{}", fo_idem.stderr);
+    let fo_idem_env = J::parse(&fo_idem.stdout).unwrap();
+    assert_eq!(fo_idem_env.str_field("run"), Some(fo_p2_run.as_str()));
+    assert_eq!(
+        fo_idem_env.get("receipt").unwrap().f64_field("evaluations_used"),
+        fo_p2_rec.f64_field("evaluations_used")
+    );
+
+    // -------------------------------------------------------------------------
+    // 2. DFO Nelder-Mead (`gas_cavity_modal_tuning.fsim`):
+    //    Split (`--budget 5` -> `--budget 5` -> `--resume`) vs uninterrupted!
+    // -------------------------------------------------------------------------
+    let gas_study = root.join("examples/studies/gas_cavity_modal_tuning.fsim");
+    let gas_db_full = dir.join("gas_full.db");
+    let gas_db_split = dir.join("gas_split.db");
+    let gas_full = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        gas_study.to_str().unwrap(),
+        gas_db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(gas_full.exit_code, exit::SUCCESS, "{}", gas_full.stderr);
+    let gas_full_rec = J::parse(&gas_full.stdout)
+        .unwrap()
+        .get("receipt")
+        .unwrap()
+        .clone();
+
+    let gas_s1 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        gas_study.to_str().unwrap(),
+        gas_db_split.to_str().unwrap(),
+        "--budget",
+        "5",
+    ]);
+    assert_eq!(gas_s1.exit_code, exit::SUCCESS, "{}", gas_s1.stderr);
+    let gas_s1_env = J::parse(&gas_s1.stdout).unwrap();
+    assert_eq!(gas_s1_env.str_field("study_status"), Some("paused"));
+    let gas_r1 = gas_s1_env.str_field("run").unwrap().to_owned();
+
+    let gas_s2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &gas_r1,
+        gas_db_split.to_str().unwrap(),
+        "--budget",
+        "5",
+    ]);
+    assert_eq!(gas_s2.exit_code, exit::SUCCESS, "{}", gas_s2.stderr);
+    let gas_s2_env = J::parse(&gas_s2.stdout).unwrap();
+    assert_eq!(gas_s2_env.str_field("study_status"), Some("paused"));
+    let gas_r2 = gas_s2_env.str_field("run").unwrap().to_owned();
+
+    let gas_s3 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &gas_r2,
+        gas_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(gas_s3.exit_code, exit::SUCCESS, "{}", gas_s3.stderr);
+    let gas_s3_rec = J::parse(&gas_s3.stdout)
+        .unwrap()
+        .get("receipt")
+        .unwrap()
+        .clone();
+
+    assert_eq!(gas_s3_rec.str_field("status"), gas_full_rec.str_field("status"));
+    assert_eq!(
+        gas_s3_rec.str_field("stop_reason"),
+        gas_full_rec.str_field("stop_reason")
+    );
+    assert_eq!(
+        gas_s3_rec.f64_field("evaluations_used"),
+        gas_full_rec.f64_field("evaluations_used")
+    );
+    assert_eq!(
+        gas_s3_rec.str_field("trace_hash"),
+        gas_full_rec.str_field("trace_hash"),
+        "DFO split trace_hash must match uninterrupted bit-for-bit"
+    );
+    assert_eq!(gas_s3_rec.get("best_design"), gas_full_rec.get("best_design"));
+
+    // -------------------------------------------------------------------------
+    // 3. UQ (`anytime-pass-prob`, `lhs` mid-replicate, `qmc` mid-replicate) +
+    //    atomic `tangent` refusal on `--resume`!
+    // -------------------------------------------------------------------------
+    let uq_study = root.join("examples/studies/srm1453_slab_uq.fsim");
+    let uq_db_full = dir.join("uq_any_full.db");
+    let uq_db_split = dir.join("uq_any_split.db");
+    let uq_full = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        uq_study.to_str().unwrap(),
+        uq_db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(uq_full.exit_code, exit::SUCCESS, "{}", uq_full.stderr);
+    let uq_full_rec = J::parse(&uq_full.stdout)
+        .unwrap()
+        .get("receipt")
+        .unwrap()
+        .clone();
+
+    let uq_p1 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        uq_study.to_str().unwrap(),
+        uq_db_split.to_str().unwrap(),
+        "--budget",
+        "10",
+    ]);
+    assert_eq!(uq_p1.exit_code, exit::SUCCESS, "{}", uq_p1.stderr);
+    let uq_p1_env = J::parse(&uq_p1.stdout).unwrap();
+    assert_eq!(uq_p1_env.str_field("study_status"), Some("paused"));
+    let uq_r1 = uq_p1_env.str_field("run").unwrap().to_owned();
+    let uq_p2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &uq_r1,
+        uq_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(uq_p2.exit_code, exit::SUCCESS, "{}", uq_p2.stderr);
+    let uq_p2_env = J::parse(&uq_p2.stdout).unwrap();
+    let uq_p2_rec = uq_p2_env.get("receipt").unwrap();
+    let uq_r2 = uq_p2_env.str_field("run").unwrap().to_owned();
+    assert_eq!(
+        uq_p2_rec.str_field("stop_reason"),
+        uq_full_rec.str_field("stop_reason")
+    );
+    assert_eq!(
+        uq_p2_rec.f64_field("samples_completed"),
+        uq_full_rec.f64_field("samples_completed")
+    );
+    assert_eq!(
+        uq_p2_rec.f64_field("evaluations_used"),
+        uq_full_rec.f64_field("evaluations_used")
+    );
+    assert_eq!(
+        uq_p2_rec.str_field("trace_hash"),
+        uq_full_rec.str_field("trace_hash")
+    );
+    assert_eq!(uq_p2_rec.get("anytime_cs"), uq_full_rec.get("anytime_cs"));
+
+    // Idempotent `--resume` on completed UQ run returns identical run pointer with zero extra draws.
+    let uq_idem = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &uq_r2,
+        uq_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(uq_idem.exit_code, exit::SUCCESS, "{}", uq_idem.stderr);
+    assert_eq!(
+        J::parse(&uq_idem.stdout).unwrap().str_field("run"),
+        Some(uq_r2.as_str())
+    );
+
+    // Real LHS & QMC mid-replicate split vs uninterrupted (replicates=2, spr=4, split 3+3+2).
+    let slab_uq_base = std::fs::read_to_string(&uq_study)
+        .unwrap()
+        .replace(
+            "../assemblies/srm1453_slab.fsim",
+            root.join("examples/assemblies/srm1453_slab.fsim")
+                .to_str()
+                .unwrap(),
+        )
+        .replace(
+            "../assemblies/packs/eps-nist-srm1453-2013.fsmcdpk",
+            root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
+                .to_str()
+                .unwrap(),
+        );
+    let mut lhs_p1_run_for_tamper = String::new();
+    let mut lhs_db_for_tamper = std::path::PathBuf::new();
+    for (method, expected_stop) in [("lhs", "lhs-complete"), ("qmc", "qmc-complete")] {
+        let m_src = slab_uq_base
+            .replace("srm1453_slab_uq", &format!("srm1453_slab_{method}_resume"))
+            .replace(":method anytime-pass-prob", &format!(":method {method}"))
+            .replace(":samples 128", ":samples 8\n    :replicates 2");
+        let sp = dir.join(format!("slab_{method}.fsim"));
+        let db_full = dir.join(format!("slab_{method}_full.db"));
+        let db_split = dir.join(format!("slab_{method}_split.db"));
+        std::fs::write(&sp, &m_src).unwrap();
+
+        let full = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db_full.to_str().unwrap(),
+        ]);
+        assert_eq!(full.exit_code, exit::SUCCESS, "{}", full.stderr);
+        let full_rec = J::parse(&full.stdout)
+            .unwrap()
+            .get("receipt")
+            .unwrap()
+            .clone();
+        assert_eq!(full_rec.str_field("stop_reason"), Some(expected_stop));
+
+        let s1 = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            sp.to_str().unwrap(),
+            db_split.to_str().unwrap(),
+            "--budget",
+            "3",
+        ]);
+        assert_eq!(s1.exit_code, exit::SUCCESS, "{}", s1.stderr);
+        let s1_env = J::parse(&s1.stdout).unwrap();
+        assert_eq!(s1_env.str_field("study_status"), Some("paused"));
+        let r1 = s1_env.str_field("run").unwrap().to_owned();
+        if method == "lhs" {
+            lhs_p1_run_for_tamper.clone_from(&r1);
+            lhs_db_for_tamper.clone_from(&db_split);
+        }
+
+        let s2 = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            "--resume",
+            &r1,
+            db_split.to_str().unwrap(),
+            "--budget",
+            "3",
+        ]);
+        assert_eq!(s2.exit_code, exit::SUCCESS, "{}", s2.stderr);
+        let s2_env = J::parse(&s2.stdout).unwrap();
+        assert_eq!(s2_env.str_field("study_status"), Some("paused"));
+        let r2 = s2_env.str_field("run").unwrap().to_owned();
+
+        let s3 = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            "--resume",
+            &r2,
+            db_split.to_str().unwrap(),
+        ]);
+        assert_eq!(s3.exit_code, exit::SUCCESS, "{}", s3.stderr);
+        let s3_rec = J::parse(&s3.stdout)
+            .unwrap()
+            .get("receipt")
+            .unwrap()
+            .clone();
+        assert_eq!(s3_rec.str_field("stop_reason"), Some(expected_stop));
+        assert_eq!(
+            s3_rec.f64_field("samples_completed"),
+            full_rec.f64_field("samples_completed")
+        );
+        assert_eq!(
+            s3_rec.f64_field("evaluations_used"),
+            full_rec.f64_field("evaluations_used")
+        );
+        assert_eq!(s3_rec.str_field("trace_hash"), full_rec.str_field("trace_hash"));
+        assert_eq!(s3_rec.f64_field("mean"), full_rec.f64_field("mean"));
+        assert_eq!(
+            s3_rec.f64_field("standard_error"),
+            full_rec.f64_field("standard_error")
+        );
+        assert_eq!(
+            s3_rec.f64_field("compliance_prob"),
+            full_rec.f64_field("compliance_prob")
+        );
+    }
+
+    // Atomic `tangent` UQ refuses `--resume` with `cli-assembly-study-resume-unsupported`
+    // while `report` and `package` remain readable!
+    let tan_src = slab_uq_base
+        .replace("srm1453_slab_uq", "srm1453_slab_tangent_atomic")
+        .replace(
+            "(capability (allow \"fs-system\") (allow \"fs-uq\"))",
+            "(capability (allow \"fs-system\") (allow \"fs-uq\") (allow \"fs-adjoint\"))",
+        )
+        .replace(":method anytime-pass-prob", ":method tangent")
+        .replace(":propagate-cards true", ":propagate-cards false");
+    let tan_sp = dir.join("slab_tan.fsim");
+    let tan_db = dir.join("slab_tan.db");
+    std::fs::write(&tan_sp, &tan_src).unwrap();
+    let tan_run = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        tan_sp.to_str().unwrap(),
+        tan_db.to_str().unwrap(),
+    ]);
+    assert_eq!(tan_run.exit_code, exit::SUCCESS, "{}", tan_run.stderr);
+    let tan_id = J::parse(&tan_run.stdout)
+        .unwrap()
+        .str_field("run")
+        .unwrap()
+        .to_owned();
+    let tan_res = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &tan_id,
+        tan_db.to_str().unwrap(),
+    ]);
+    assert_eq!(tan_res.exit_code, exit::REFUSED);
+    assert!(
+        tan_res
+            .stderr
+            .contains("cli-assembly-study-resume-unsupported"),
+        "{}",
+        tan_res.stderr
+    );
+    let tan_rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &tan_id,
+        tan_db.to_str().unwrap(),
+    ]);
+    assert_eq!(tan_rep.exit_code, exit::SUCCESS, "{}", tan_rep.stderr);
+
+    // -------------------------------------------------------------------------
+    // 4. Legacy version refusals (v1 design checkpoint + pre-checkpoint UQ) while
+    //    existing `report` & `package` outcomes remain readable!
+    // -------------------------------------------------------------------------
+    let fo_p1_hash = ContentHash::from_hex(fo_p1_run.strip_prefix("study-").unwrap()).unwrap();
+    let fo_ledger = Ledger::open(fo_db_split.to_str().unwrap()).unwrap();
+    let fo_p1_rec_raw = String::from_utf8(
+        fo_ledger
+            .get_artifact_bounded(&fo_p1_hash, 16 * 1024 * 1024)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let fo_p1_ckpt_hash = ContentHash::from_hex(fo_p1_rec.str_field("checkpoint").unwrap()).unwrap();
+    let fo_p1_ckpt_raw = String::from_utf8(
+        fo_ledger
+            .get_artifact_bounded(&fo_p1_ckpt_hash, 16 * 1024 * 1024)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let fo_sid = fo_p1_rec.str_field("study_id").unwrap().to_owned();
+    drop(fo_ledger);
+
+    // 4a. Legacy design checkpoint schema v1 -> `--resume` version-refused, `report` & `package` pass!
+    let legacy_ckpt_v1 = fo_p1_ckpt_raw.replace(
+        "\"assembly-study-checkpoint-v2\"",
+        "\"assembly-study-checkpoint-v1\"",
+    );
+    let legacy_ckpt_hash = fs_blake3::hash_bytes(legacy_ckpt_v1.as_bytes()).to_hex();
+    let legacy_design_rec =
+        fo_p1_rec_raw.replace(fo_p1_rec.str_field("checkpoint").unwrap(), &legacy_ckpt_hash);
+    let legacy_design_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-checkpoint", legacy_ckpt_v1.as_bytes())],
+        &legacy_design_rec,
+    );
+    let leg_d_res = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &legacy_design_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(leg_d_res.exit_code, exit::REFUSED);
+    assert!(
+        leg_d_res.stderr.contains("cli-assembly-study-resume-version"),
+        "{}",
+        leg_d_res.stderr
+    );
+    assert_eq!(
+        run_cli(&[
+            "frankensim",
+            "--json",
+            "report",
+            &legacy_design_run,
+            fo_db_split.to_str().unwrap(),
+        ])
+        .exit_code,
+        exit::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&[
+            "frankensim",
+            "--json",
+            "package",
+            &legacy_design_run,
+            fo_db_split.to_str().unwrap(),
+        ])
+        .exit_code,
+        exit::SUCCESS
+    );
+
+    // 4b. Legacy UQ receipt lacking `"uq_checkpoint"` -> `--resume` version-refused, `report` & `package` pass!
+    let lhs_p1_hash =
+        ContentHash::from_hex(lhs_p1_run_for_tamper.strip_prefix("study-").unwrap()).unwrap();
+    let lhs_ledger = Ledger::open(lhs_db_for_tamper.to_str().unwrap()).unwrap();
+    let lhs_p1_rec_raw = String::from_utf8(
+        lhs_ledger
+            .get_artifact_bounded(&lhs_p1_hash, 16 * 1024 * 1024)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    let lhs_p1_rec_val = J::parse(&lhs_p1_rec_raw).unwrap();
+    let lhs_sid = lhs_p1_rec_val.str_field("study_id").unwrap().to_owned();
+    let lhs_ckpt_hash_str = lhs_p1_rec_val
+        .str_field("uq_checkpoint")
+        .unwrap()
+        .to_owned();
+    let lhs_ckpt_raw = String::from_utf8(
+        lhs_ledger
+            .get_artifact_bounded(&ContentHash::from_hex(&lhs_ckpt_hash_str).unwrap(), 16 * 1024 * 1024)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    drop(lhs_ledger);
+
+    let uq_ckpt_needle = format!(",\"uq_checkpoint\":\"{lhs_ckpt_hash_str}\"");
+    assert!(lhs_p1_rec_raw.contains(&uq_ckpt_needle));
+    let legacy_uq_rec = lhs_p1_rec_raw.replace(&uq_ckpt_needle, "");
+    let legacy_uq_run = seal_synthetic_receipt(&lhs_db_for_tamper, &lhs_sid, &[], &legacy_uq_rec);
+    let leg_u_res = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &legacy_uq_run,
+        lhs_db_for_tamper.to_str().unwrap(),
+    ]);
+    assert_eq!(leg_u_res.exit_code, exit::REFUSED);
+    assert!(
+        leg_u_res.stderr.contains("cli-assembly-study-resume-version"),
+        "{}",
+        leg_u_res.stderr
+    );
+    assert_eq!(
+        run_cli(&[
+            "frankensim",
+            "--json",
+            "report",
+            &legacy_uq_run,
+            lhs_db_for_tamper.to_str().unwrap(),
+        ])
+        .exit_code,
+        exit::SUCCESS
+    );
+    assert_eq!(
+        run_cli(&[
+            "frankensim",
+            "--json",
+            "package",
+            &legacy_uq_run,
+            lhs_db_for_tamper.to_str().unwrap(),
+        ])
+        .exit_code,
+        exit::SUCCESS
+    );
+
+    // -------------------------------------------------------------------------
+    // 5. Real tamper drills: tampered source, tampered card pack, tampered
+    //    dimension, tampered cursor, and corrupted native LHS checkpoint bytes!
+    // -------------------------------------------------------------------------
+    // 5a. Tampered study source -> `cli-assembly-study-resume-identity`
+    let bad_src = fo_src.replace(":target 0.009m", ":target 0.011m");
+    let bad_src_hash = fs_blake3::hash_bytes(bad_src.as_bytes()).to_hex();
+    let bad_src_rec =
+        fo_p1_rec_raw.replace(fo_p1_rec.str_field("source").unwrap(), &bad_src_hash);
+    let bad_src_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-source", bad_src.as_bytes())],
+        &bad_src_rec,
+    );
+    let r_src = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_src_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_src.exit_code, exit::REFUSED);
+    assert!(
+        r_src.stderr.contains("cli-assembly-study-resume-identity"),
+        "{}",
+        r_src.stderr
+    );
+
+    // 5b. Tampered material card pack:
+    //     (i) Corrupted pack bytes fail pack decode cleanly;
+    //     (ii) Substituting/adding a valid different card pack changes `admitted.study_id`
+    //          and refuses with `cli-assembly-study-resume-identity`!
+    let orig_pack_hex = fo_p1_rec
+        .get("card_packs")
+        .unwrap()
+        .as_array()
+        .unwrap()[0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let orig_pack_bytes = std::fs::read(root.join(
+        "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk",
+    ))
+    .unwrap();
+    let mut corrupt_pack_bytes = orig_pack_bytes;
+    corrupt_pack_bytes.extend_from_slice(b"\n");
+    let corrupt_pack_hash = fs_blake3::hash_bytes(&corrupt_pack_bytes).to_hex();
+    let corrupt_pack_rec = fo_p1_rec_raw.replace(&orig_pack_hex, &corrupt_pack_hash);
+    let corrupt_pack_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-card-pack", &corrupt_pack_bytes)],
+        &corrupt_pack_rec,
+    );
+    let r_pack_corrupt = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &corrupt_pack_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_pack_corrupt.exit_code, exit::REFUSED);
+
+    let extra_valid_pack = std::fs::read(root.join(
+        "examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk",
+    ))
+    .unwrap();
+    let extra_pack_hash = fs_blake3::hash_bytes(&extra_valid_pack).to_hex();
+    let altered_packs_rec = fo_p1_rec_raw.replace(
+        &format!("\"card_packs\":[\"{orig_pack_hex}\"]"),
+        &format!("\"card_packs\":[\"{orig_pack_hex}\",\"{extra_pack_hash}\"]"),
+    );
+    assert_ne!(altered_packs_rec, fo_p1_rec_raw);
+    let bad_pack_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-card-pack", &extra_valid_pack)],
+        &altered_packs_rec,
+    );
+    let r_pack = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_pack_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_pack.exit_code, exit::REFUSED);
+    assert!(
+        r_pack.stderr.contains("cli-assembly-study-resume-identity"),
+        "{}",
+        r_pack.stderr
+    );
+
+    // 5c. Tampered continuous dimension (`x_cur` length 1 -> 2) -> refused
+    let bad_dim_ckpt = fo_p1_ckpt_raw.replacen("\"x_cur\":[", "\"x_cur\":[1.0,", 1);
+    let bad_dim_hash = fs_blake3::hash_bytes(bad_dim_ckpt.as_bytes()).to_hex();
+    let bad_dim_rec =
+        fo_p1_rec_raw.replace(fo_p1_rec.str_field("checkpoint").unwrap(), &bad_dim_hash);
+    let bad_dim_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-checkpoint", bad_dim_ckpt.as_bytes())],
+        &bad_dim_rec,
+    );
+    let r_dim = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_dim_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_dim.exit_code, exit::REFUSED);
+    assert!(
+        r_dim.stderr.contains("cli-assembly-study-resume"),
+        "{}",
+        r_dim.stderr
+    );
+
+    // 5d. Tampered cursor (`completed_iters` bumped) -> refused
+    let bad_cur_ckpt =
+        fo_p1_ckpt_raw.replacen("\"completed_iters\":2", "\"completed_iters\":9", 1);
+    let bad_cur_hash = fs_blake3::hash_bytes(bad_cur_ckpt.as_bytes()).to_hex();
+    let bad_cur_rec =
+        fo_p1_rec_raw.replace(fo_p1_rec.str_field("checkpoint").unwrap(), &bad_cur_hash);
+    let bad_cur_run = seal_synthetic_receipt(
+        &fo_db_split,
+        &fo_sid,
+        &[("study-checkpoint", bad_cur_ckpt.as_bytes())],
+        &bad_cur_rec,
+    );
+    let r_cur = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_cur_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_cur.exit_code, exit::REFUSED);
+    assert!(
+        r_cur.stderr.contains("cli-assembly-study-resume"),
+        "{}",
+        r_cur.stderr
+    );
+
+    // 5e. Tampered LHS native checkpoint byte -> `cli-assembly-study-resume-corrupt`
+    let orig_native_hex = J::parse(&lhs_ckpt_raw)
+        .unwrap()
+        .str_field("native_uq_hex")
+        .unwrap()
+        .to_owned();
+    let mut flipped_hex = orig_native_hex.clone().into_bytes();
+    flipped_hex[20] = if flipped_hex[20] == b'0' { b'1' } else { b'0' };
+    let bad_native_hex = String::from_utf8(flipped_hex).unwrap();
+    let bad_uq_ckpt = lhs_ckpt_raw.replace(&orig_native_hex, &bad_native_hex);
+    let bad_uq_ckpt_hash = fs_blake3::hash_bytes(bad_uq_ckpt.as_bytes()).to_hex();
+    let bad_uq_rec = lhs_p1_rec_raw.replace(&lhs_ckpt_hash_str, &bad_uq_ckpt_hash);
+    let bad_uq_run = seal_synthetic_receipt(
+        &lhs_db_for_tamper,
+        &lhs_sid,
+        &[("study-uq-checkpoint", bad_uq_ckpt.as_bytes())],
+        &bad_uq_rec,
+    );
+    let r_uq_bad = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_uq_run,
+        lhs_db_for_tamper.to_str().unwrap(),
+    ]);
+    assert_eq!(r_uq_bad.exit_code, exit::REFUSED);
+    assert!(
+        r_uq_bad
+            .stderr
+            .contains("cli-assembly-study-resume-corrupt"),
+        "{}",
+        r_uq_bad.stderr
+    );
+
+    // 5f. Tampered design receipt status (`"paused"` -> `"completed"` while keeping
+    //     non-terminal stop_reason) must refuse with `cli-assembly-study-resume-corrupt`!
+    let bad_status_rec =
+        fo_p1_rec_raw.replacen("\"status\":\"paused\"", "\"status\":\"completed\"", 1);
+    assert_ne!(bad_status_rec, fo_p1_rec_raw);
+    let bad_status_run = seal_synthetic_receipt(&fo_db_split, &fo_sid, &[], &bad_status_rec);
+    let r_status = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &bad_status_run,
+        fo_db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(r_status.exit_code, exit::REFUSED);
+    assert!(
+        r_status
+            .stderr
+            .contains("cli-assembly-study-resume-corrupt"),
+        "{}",
+        r_status.stderr
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn all_six_tracked_studies_plus_discrete_and_forced_stop_match_unbroken_vs_split() {
+    use fs_ledger::{Ledger, MAIN_BRANCH};
+    use json_read::JsonValue as J;
+
+    let root = repo_root();
+    let dir = scratch_dir("six-studies-equal-work-17-10");
+
+    // Verify pinned binary identity via `--version --json`.
+    let ver = run_bin(&["--version", "--json"]);
+    assert_eq!(ver.exit_code, exit::SUCCESS, "{}", ver.stderr);
+    let ver_v = J::parse(&ver.stdout).unwrap();
+    assert_eq!(ver_v.str_field("schema"), Some("frankensim.cli.version.v1"));
+    assert!(ver_v.str_field("build_hash").is_some_and(|h| h.len() == 64));
+
+    // Shared equal-work comparison helper: runs unbroken (`--budget` omitted) vs
+    // split (`hop_budgets` followed by `--resume` to completion/stop) through the
+    // real `frankensim` binary and asserts exact parity on canonical accepted state,
+    // probe values, counters, authority, and stop reason while separately verifying
+    // expected operation-lineage differences (`predecessor`, op count, receipt hash).
+    let compare_unbroken_vs_split = |label: &str,
+                                     study_path: &std::path::Path,
+                                     hop_budgets: &[&str],
+                                     expected_exit: u8,
+                                     mutate_disk_after_first_hop: bool|
+     -> (String, std::path::PathBuf) {
+        let db_full = dir.join(format!("{label}_unbroken.db"));
+        let db_split = dir.join(format!("{label}_split.db"));
+
+        let full_out = run_bin(&[
+            "--json",
+            "study",
+            study_path.to_str().unwrap(),
+            db_full.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            full_out.exit_code, expected_exit,
+            "{label} unbroken unexpected exit {}: {}",
+            full_out.exit_code, full_out.stderr
+        );
+        let full_env = J::parse(&full_out.stdout).unwrap();
+        let full_rec = full_env.get("receipt").unwrap();
+        let full_run = full_env.str_field("run").unwrap().to_owned();
+
+        // Hop 1 with partial `--budget`.
+        let p1 = run_bin(&[
+            "--json",
+            "study",
+            study_path.to_str().unwrap(),
+            db_split.to_str().unwrap(),
+            "--budget",
+            hop_budgets[0],
+        ]);
+        assert_eq!(p1.exit_code, exit::SUCCESS, "{label} hop 1 failed: {}", p1.stderr);
+        let p1_env = J::parse(&p1.stdout).unwrap();
+        assert_eq!(
+            p1_env.str_field("study_status"),
+            Some("paused"),
+            "{label} hop 1 did not pause: {}",
+            p1.stdout
+        );
+        let mut prev_run = p1_env.str_field("run").unwrap().to_owned();
+
+        // Optional source-free + altered-on-disk-file drill: overwrite/rename the on-disk
+        // copy after hop 1 to prove `--resume` reconstructs strictly from ledger artifacts!
+        let mut moved_backup: Option<std::path::PathBuf> = None;
+        if mutate_disk_after_first_hop {
+            let backup = dir.join(format!("{label}_moved_away.fsim"));
+            std::fs::rename(study_path, &backup).unwrap();
+            std::fs::write(study_path, "(assembly-study \"tampered_on_disk\" (broken))\n").unwrap();
+            moved_backup = Some(backup);
+        }
+
+        // Intermediate partial hops (if any).
+        for (idx, &b) in hop_budgets.iter().skip(1).enumerate() {
+            let step = run_bin(&[
+                "--json",
+                "study",
+                "--resume",
+                &prev_run,
+                db_split.to_str().unwrap(),
+                "--budget",
+                b,
+            ]);
+            assert_eq!(
+                step.exit_code,
+                exit::SUCCESS,
+                "{label} hop {} failed: {}",
+                idx + 2,
+                step.stderr
+            );
+            let step_env = J::parse(&step.stdout).unwrap();
+            assert_eq!(
+                step_env.str_field("study_status"),
+                Some("paused"),
+                "{label} hop {} did not pause: {}",
+                idx + 2,
+                step.stdout
+            );
+            prev_run = step_env.str_field("run").unwrap().to_owned();
+        }
+
+        // Final hop (`--resume` with remaining lifetime budget).
+        let final_out = run_bin(&[
+            "--json",
+            "study",
+            "--resume",
+            &prev_run,
+            db_split.to_str().unwrap(),
+        ]);
+        if let Some(backup) = moved_backup {
+            std::fs::rename(&backup, study_path).unwrap();
+        }
+        assert_eq!(
+            final_out.exit_code, expected_exit,
+            "{label} final resume unexpected exit {}: {}",
+            final_out.exit_code, final_out.stderr
+        );
+        let split_env = J::parse(&final_out.stdout).unwrap();
+        let split_rec = split_env.get("receipt").unwrap();
+        let split_run = split_env.str_field("run").unwrap().to_owned();
+
+        // 1. Canonical status, stop reason, authority, and study identity must match!
+        assert_eq!(split_env.str_field("authority"), Some("Estimated"), "{label}");
+        assert_eq!(full_env.str_field("authority"), Some("Estimated"), "{label}");
+        assert_eq!(
+            split_rec.str_field("authority"),
+            full_rec.str_field("authority"),
+            "{label} authority mismatch"
+        );
+        assert_eq!(
+            split_rec.str_field("study_id"),
+            full_rec.str_field("study_id"),
+            "{label} study_id mismatch"
+        );
+        assert_eq!(
+            split_rec.str_field("status"),
+            full_rec.str_field("status"),
+            "{label} status mismatch"
+        );
+        assert_eq!(
+            split_rec.str_field("stop_reason"),
+            full_rec.str_field("stop_reason"),
+            "{label} stop_reason mismatch"
+        );
+
+        // 2. Exact counter parity at equal cumulative work!
+        assert_eq!(
+            split_rec.f64_field("evaluations_used"),
+            full_rec.f64_field("evaluations_used"),
+            "{label} evaluations_used mismatch (split={:?} full={:?})",
+            split_rec.f64_field("evaluations_used"),
+            full_rec.f64_field("evaluations_used")
+        );
+        assert_eq!(
+            split_rec.f64_field("evaluations_remaining"),
+            full_rec.f64_field("evaluations_remaining"),
+            "{label} evaluations_remaining mismatch"
+        );
+        assert_eq!(
+            split_rec.get("budget_summary"),
+            full_rec.get("budget_summary"),
+            "{label} budget_summary mismatch"
+        );
+
+        // 3. Canonical accepted state, probe values, and trace_hash must match bit-for-bit!
+        assert_eq!(
+            split_rec.str_field("trace_hash"),
+            full_rec.str_field("trace_hash"),
+            "{label} trace_hash mismatch"
+        );
+        if full_rec.str_field("kind") == Some("design") {
+            assert_eq!(
+                split_rec.str_field("solver_used"),
+                full_rec.str_field("solver_used"),
+                "{label} solver_used mismatch"
+            );
+            assert_eq!(
+                split_rec.f64_field("iterations_completed"),
+                full_rec.f64_field("iterations_completed"),
+                "{label} iterations_completed mismatch"
+            );
+            assert_eq!(
+                split_rec.get("best_design"),
+                full_rec.get("best_design"),
+                "{label} best_design mismatch"
+            );
+            assert_eq!(
+                split_rec.get("incumbent_kkt"),
+                full_rec.get("incumbent_kkt"),
+                "{label} incumbent_kkt mismatch"
+            );
+            assert_eq!(
+                split_rec.str_field("optimum_verdicts"),
+                full_rec.str_field("optimum_verdicts"),
+                "{label} optimum_verdicts mismatch"
+            );
+        } else {
+            assert_eq!(
+                split_rec.str_field("method"),
+                full_rec.str_field("method"),
+                "{label} UQ method mismatch"
+            );
+            assert_eq!(
+                split_rec.f64_field("samples_completed"),
+                full_rec.f64_field("samples_completed"),
+                "{label} samples_completed mismatch"
+            );
+            assert_eq!(split_rec.get("mean"), full_rec.get("mean"), "{label} mean mismatch");
+            assert_eq!(
+                split_rec.get("variance"),
+                full_rec.get("variance"),
+                "{label} variance mismatch"
+            );
+            assert_eq!(
+                split_rec.get("std_dev"),
+                full_rec.get("std_dev"),
+                "{label} std_dev mismatch"
+            );
+            assert_eq!(
+                split_rec.get("standard_error"),
+                full_rec.get("standard_error"),
+                "{label} standard_error mismatch"
+            );
+            assert_eq!(
+                split_rec.get("compliance_prob"),
+                full_rec.get("compliance_prob"),
+                "{label} compliance_prob mismatch"
+            );
+            assert_eq!(
+                split_rec.get("anytime_cs"),
+                full_rec.get("anytime_cs"),
+                "{label} anytime_cs mismatch"
+            );
+        }
+
+        // 4. Expected operation-lineage differences explicitly checked & separated:
+        //    unbroken has 1 op (`predecessor: null`), split has `hop_budgets.len() + 1` ops
+        //    (`predecessor: Some(prev_hash)`), so their receipt hashes differ solely by lineage!
+        assert_eq!(full_rec.get("predecessor"), Some(&J::Null), "{label} unbroken predecessor");
+        assert_eq!(
+            split_rec.str_field("predecessor"),
+            Some(prev_run.strip_prefix("study-").unwrap()),
+            "{label} split predecessor must link prior hop"
+        );
+        assert_ne!(
+            split_run, full_run,
+            "{label} split receipt hash should differ from unbroken solely due to predecessor lineage"
+        );
+        let ops_full = Ledger::open(db_full.to_str().unwrap())
+            .unwrap()
+            .visible_op_ids(MAIN_BRANCH, None)
+            .unwrap()
+            .len();
+        let ops_split = Ledger::open(db_split.to_str().unwrap())
+            .unwrap()
+            .visible_op_ids(MAIN_BRANCH, None)
+            .unwrap()
+            .len();
+        assert_eq!(ops_full, 1, "{label} unbroken ledger must have exactly 1 op");
+        assert_eq!(
+            ops_split,
+            hop_budgets.len() + 1,
+            "{label} split ledger op count mismatch"
+        );
+
+        (split_run, db_split)
+    };
+
+    // --- All 6 tracked `examples/studies/*.fsim` studies ---
+    // 1. Constrained transient adjoint (`forced_oscillator_adjoint.fsim`) — plus source-free/disk-altered drill
+    let fo_copy = dir.join("forced_oscillator_adjoint_copy.fsim");
+    let fo_raw = std::fs::read_to_string(root.join("examples/studies/forced_oscillator_adjoint.fsim"))
+        .unwrap()
+        .replace(
+            "../assemblies/",
+            &format!("{}/", root.join("examples/assemblies").to_str().unwrap()),
+        );
+    std::fs::write(&fo_copy, &fo_raw).unwrap();
+    compare_unbroken_vs_split("01_fo_adjoint", &fo_copy, &["2"], exit::SUCCESS, true);
+
+    // 2. Stationary adjoint (`srm1453_slab_adjoint.fsim`)
+    compare_unbroken_vs_split(
+        "02_srm1453_adjoint",
+        &root.join("examples/studies/srm1453_slab_adjoint.fsim"),
+        &["2"],
+        exit::SUCCESS,
+        false,
+    );
+
+    // 3. Modal DFO (`gas_cavity_modal_tuning.fsim`)
+    compare_unbroken_vs_split(
+        "03_gas_cavity_dfo",
+        &root.join("examples/studies/gas_cavity_modal_tuning.fsim"),
+        &["6", "6"],
+        exit::SUCCESS,
+        false,
+    );
+
+    // 4. Transient beat-frequency auto -> DFO fallback (`hairspring_rate_study.fsim`)
+    compare_unbroken_vs_split(
+        "04_hairspring_dfo",
+        &root.join("examples/studies/hairspring_rate_study.fsim"),
+        &["8"],
+        exit::SUCCESS,
+        false,
+    );
+
+    // 5. Transient CHT DFO (`heatsink_fin_spacing_study.fsim`, converges in 6 evals -> 2+2+2 split)
+    compare_unbroken_vs_split(
+        "05_heatsink_cht_dfo",
+        &root.join("examples/studies/heatsink_fin_spacing_study.fsim"),
+        &["2", "2"],
+        exit::SUCCESS,
+        false,
+    );
+
+    // 6. Stationary UQ `anytime-pass-prob` + card propagation (`srm1453_slab_uq.fsim`)
+    compare_unbroken_vs_split(
+        "06_srm1453_uq_anytime",
+        &root.join("examples/studies/srm1453_slab_uq.fsim"),
+        &["40", "40"],
+        exit::SUCCESS,
+        false,
+    );
+
+    // --- 7. Discrete-only card-swap study (source-free + disk-altered drill) ---
+    let disc_path = dir.join("07_discrete_card_swap.fsim");
+    let disc_src = format!(
+        r#"(assembly-study "discrete_card_swap_equal_work"
+  (units si)
+  (seed 0x171007)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 4))
+  (capability (allow "fs-system") (allow "fs-dfo"))
+  (model
+    :assembly "{}"
+    :materials ("{}")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "mat" :target (card "mass")
+      :options ("{}" "{}")
+      :initial 0))
+  (objective :probe "mass_pos" :stat final :sense maximize)
+  (optimizer :method auto :max-iters 4)
+)"#,
+        root.join("examples/assemblies/forced_oscillator.fsim").to_str().unwrap(),
+        root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+            .to_str()
+            .unwrap(),
+        root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+            .to_str()
+            .unwrap(),
+        root.join("examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk")
+            .to_str()
+            .unwrap(),
+    );
+    std::fs::write(&disc_path, disc_src).unwrap();
+    compare_unbroken_vs_split("07_discrete_sweep", &disc_path, &["1"], exit::SUCCESS, true);
+
+    // --- 8. Forced-stop UQ study (`max-evals 12` < `samples 128` -> `budget-exhausted` / `exit::BUDGET`) ---
+    let forced_path = dir.join("08_forced_stop_uq.fsim");
+    let forced_src = std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim"))
+        .unwrap()
+        .replace(
+            "../assemblies/",
+            &format!("{}/", root.join("examples/assemblies").to_str().unwrap()),
+        )
+        .replace("srm1453_slab_uq", "srm1453_slab_uq_forced_stop")
+        .replace("(max-evals 128)", "(max-evals 12)");
+    std::fs::write(&forced_path, forced_src).unwrap();
+    let (forced_run, forced_db) =
+        compare_unbroken_vs_split("08_forced_stop_uq", &forced_path, &["5", "5"], exit::BUDGET, true);
+
+    // Attempting to `--resume` a budget-exhausted forced-stop run must refuse cleanly with `exit::BUDGET`!
+    let forced_again = run_bin(&[
+        "--json",
+        "study",
+        "--resume",
+        &forced_run,
+        forced_db.to_str().unwrap(),
+    ]);
+    assert_eq!(forced_again.exit_code, exit::BUDGET, "{}", forced_again.stderr);
+    assert!(
+        forced_again.stderr.contains("cli-study-resume-budget"),
+        "{}",
+        forced_again.stderr
+    );
+}
+
+
 
 
 
