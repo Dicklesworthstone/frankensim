@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use fs_la::factor::{Cholesky, cholesky};
-use fs_sparse::{Coo, Csr, ops::transpose, precond::Precond};
+use fs_sparse::{Coo, Csr, SparseBuildError, SparseBuildLimits, ops::transpose, precond::Precond};
 use super::LinearOp;
 
 /// Structural limits, not a peak allocator/RSS bound. At most 20 levels and
@@ -60,6 +60,10 @@ pub enum MultilevelError {
     Invalid(&'static str),
     /// The named structural work or storage cap was exceeded.
     Budget(&'static str),
+    /// Canonical sparse assembly dimensions, storage, or work overflowed.
+    DimensionOverflow,
+    /// Canonical sparse assembly could not reserve its scratch or output.
+    Allocation,
     /// A checkpoint requested cancellation before publication.
     Cancelled,
     /// Stored transpose entries are not exactly equal.
@@ -76,6 +80,7 @@ impl std::error::Error for MultilevelError {}
 
 /// Shared by the physics owner's first Galerkin assembly and all deeper
 /// products. Polls bracket row/level/factor work and each 1,024 summands.
+/// Canonical matrix construction also polls within sorting and row assembly.
 /// Sparse transpose and the bounded bottom factorization are not preemptible.
 pub struct MultilevelControl<'a> {
     budget: MultilevelBudget,
@@ -159,6 +164,9 @@ impl SymmetricGalerkin {
     }
     /// Finish one matrix. The hierarchy constructor accounts retained entries;
     /// this method does not double-charge a caller's first coarse matrix.
+    /// Sparse canonicalization polls the same control without charging new
+    /// Galerkin summands or retained entries. Allocation itself is not
+    /// interruptible; the structural budget is not a byte or allocator bound.
     pub fn finish(self, control: &mut MultilevelControl<'_>) -> Result<Csr, MultilevelError> {
         control.poll()?;
         if self.entries > control.remaining_entries() { return Err(MultilevelError::Budget("Galerkin candidate entries")); }
@@ -168,7 +176,19 @@ impl SymmetricGalerkin {
             coo.push(i, j, value);
             if i != j { coo.push(j, i, value); }
         }
-        let result = coo.assemble(); control.poll()?; Ok(result)
+        coo.assemble_with_checkpoint(SparseBuildLimits::UNLIMITED, || control.poll())
+            .map_err(|error| match error {
+                SparseBuildError::Interrupted(error) => error,
+                SparseBuildError::DimensionOverflow => MultilevelError::DimensionOverflow,
+                SparseBuildError::Allocation => MultilevelError::Allocation,
+                SparseBuildError::InvalidGeometry(reason) => MultilevelError::Invalid(reason),
+                SparseBuildError::WorkBudget { .. } => {
+                    MultilevelError::Budget("Galerkin canonicalization work")
+                }
+                SparseBuildError::MemoryBudget { .. } => {
+                    MultilevelError::Budget("Galerkin canonicalization payload")
+                }
+            })
     }
 }
 fn transfer(p: &Csr, control: &mut MultilevelControl<'_>) -> Result<(), MultilevelError> {

@@ -117,3 +117,106 @@ fn g0_no_nonsymmetric_law_nonfinite_contribution_or_fake_bottom_pivot() {
     let mut a=Coo::new(3,3);for i in 0..3 {for j in 0..3 {a.push(i,j,1.0);}}
     assert!(matches!(SparseMultilevel::new(&op,&[0.5;7],vec![interpolation(7)],a.assemble(),&mut c),Err(MultilevelError::NotPositiveDefinite)));
 }
+
+#[test]
+fn g4_galerkin_finalization_cancels_inside_canonicalization_and_retries_exactly() {
+    const N: usize = 1025;
+    fn staged(control: &mut MultilevelControl<'_>) -> SymmetricGalerkin {
+        let mut accumulator = SymmetricGalerkin::new(N, control).unwrap();
+        // The logical insertion order leaves an explicitly stored zero.
+        for value in [1.0e16, 1.0, -1.0e16] {
+            accumulator.add(0, 0, value, control).unwrap();
+        }
+        accumulator.add(0, N - 1, -1.5, control).unwrap();
+        accumulator.add(1, N - 1, f64::from_bits(1), control).unwrap();
+        accumulator.add(N - 1, N - 1, 4.0, control).unwrap();
+        accumulator
+    }
+
+    // Independent canonical layout, including both mirrored subnormal entries.
+    let mut row_ptr = vec![3; N + 1];
+    row_ptr[0] = 0;
+    row_ptr[1] = 2;
+    row_ptr[N] = 6;
+    let expected = Csr::from_parts(
+        N,
+        N,
+        row_ptr,
+        vec![0, N - 1, N - 1, 0, 1, N - 1],
+        vec![0.0, -1.5, f64::from_bits(1), -1.5, f64::from_bits(1), 4.0],
+    );
+
+    for stop in [5, 7] {
+        let calls = Cell::new(0usize);
+        let stop_at = Cell::new(usize::MAX);
+        let mut callback = |_| {
+            calls.set(calls.get() + 1);
+            if calls.get() == stop_at.get() {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let mut control =
+            MultilevelControl::new(MultilevelBudget::default(), &mut callback).unwrap();
+        let accumulator = staged(&mut control);
+        let work = control.work();
+        assert_eq!(work.galerkin_products, 6);
+        assert_eq!(work.matrix_entries, 0);
+        calls.set(0);
+        stop_at.set(stop);
+        // Four upper entries need only the initial and one staging poll.
+        // These later stops occur inside the sparse constructor, after all
+        // contributions have been emitted, rather than at an outer boundary.
+        assert_eq!(
+            accumulator.finish(&mut control),
+            Err(MultilevelError::Cancelled),
+        );
+        assert_eq!(calls.get(), stop);
+        assert_eq!(
+            control.work(),
+            work,
+            "canonicalization must not charge summands or retained entries",
+        );
+
+        stop_at.set(usize::MAX);
+        let retry = staged(&mut control);
+        let retry_work = control.work();
+        calls.set(0);
+        let result = retry.finish(&mut control).unwrap();
+        assert!(calls.get() > 7, "empty CSR rows must remain cancellable");
+        assert_eq!(control.work(), retry_work);
+        assert_eq!(retry_work.galerkin_products, 2 * work.galerkin_products);
+        assert_eq!(retry_work.matrix_entries, 0);
+        assert_eq!(result.row_ptr(), expected.row_ptr());
+        assert_eq!(result.col_idx(), expected.col_idx());
+        assert_eq!(
+            result.values().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            expected.values().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        );
+        for row in 0..N {
+            let (columns, values) = result.row(row);
+            for (&column, value) in columns.iter().zip(values) {
+                assert_eq!(value.to_bits(), result.get(column, row).to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn g4_galerkin_finalization_refuses_unrepresentable_csr_without_charging_work() {
+    let mut callback = |_| ControlFlow::Continue(());
+    let budget = MultilevelBudget {
+        max_fine_dofs: usize::MAX,
+        max_matrix_entries: 0,
+        ..Default::default()
+    };
+    let mut control = MultilevelControl::new(budget, &mut callback).unwrap();
+    let accumulator = SymmetricGalerkin::new(usize::MAX, &mut control).unwrap();
+    let work = control.work();
+    assert_eq!(
+        accumulator.finish(&mut control),
+        Err(MultilevelError::DimensionOverflow),
+    );
+    assert_eq!(control.work(), work);
+}

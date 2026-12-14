@@ -341,6 +341,20 @@ APIs enforce no evaluation, wall-time, or memory budget; callback counts
 must be accumulated by a caller that budgets retries. Checkpoint staging
 clones the retained vectors and history; no performance claim is made.
 
+`op::multilevel::SymmetricGalerkin::finish` carries its existing
+`MultilevelControl` checkpoint into canonical COO-to-CSR construction. Sorting,
+duplicate reduction and row construction poll within the sparse builder's
+256-unit local work bound, including long empty-row stretches. Interruption
+returns `MultilevelError::Cancelled` without a partial matrix; unrepresentable
+canonical storage/work and failed reservations return `DimensionOverflow` and
+`Allocation`. Canonicalization adds neither Galerkin summands nor retained
+hierarchy entries to `MultilevelWork`. Successful construction preserves the
+original mirrored value bits and contribution-order sums. The structural
+`MultilevelBudget` is not a byte grant, and allocation latency, existing triplet
+staging, unrelated hierarchy work and executor-root publication are outside
+this canonicalization guarantee. `tests/multilevel.rs` covers cancellation
+after triplet staging, exact retry, work accounting and size-overflow refusal.
+
 ## Unsafe boundary
 
 None. `unsafe_code = "deny"`.
