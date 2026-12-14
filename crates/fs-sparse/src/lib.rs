@@ -20,6 +20,7 @@ pub mod accelerator_pilot;
 pub mod bsr;
 mod checked_apply;
 pub(crate) mod checked_assembly;
+mod checked_banded;
 /// Incremental sparse reverse `L^T * L +/- x * x^T` rank-1 Cholesky updates.
 pub mod chol_update;
 pub mod direct;
@@ -45,6 +46,7 @@ pub use accelerator_pilot::{
 pub use bsr::Bsr;
 pub use checked_apply::{APPLY_CHECKPOINT_WORK, SparseApplyError};
 pub use checked_assembly::{BUILD_CHECKPOINT_WORK, SparseBuildError, SparseBuildLimits};
+pub use checked_banded::assemble_banded_tiles_with_checkpoint;
 pub use direct::{
     DirectOrdering, FactorStats, Inertia, LdltError, LdltFactor, LdltOptions, SymbolicLdlt,
     amd_order,

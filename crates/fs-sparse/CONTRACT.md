@@ -102,6 +102,30 @@ blocks and ragged slices, refuse padding/storage/work limits, and interrupt
 every observed construction checkpoint. The assembly API's local authority
 and allocation-latency boundaries also apply to these conversions.
 
+### Cooperative tiled FEM finalization
+
+`assemble_banded_tiles_with_checkpoint` consumes borrowed row-banded tile
+views and returns canonical CSR through the same local limits and typed
+refusals as checked COO construction. It validates the complete row partition,
+tile band counts, triplet array lengths and index ranges. Empty bands are
+allowed. Row bucketing visits tiles and their entries in input order; bounded
+stable column sorting and duplicate reduction preserve that order, stored
+zeros and IEEE value behavior. No flat COO copy or column-sized table is used.
+
+Storage admission includes both row tables, staged buckets and indices,
+one reusable largest-row sort buffer, and exact distinct-entry output.
+The scatter cursors become the final CSR row pointers. Conservative work is
+admitted before row/bucket allocation, and all traversal, initialization,
+sorting and reduction phases poll, including empty rows and empty bands.
+Borrowed tiles stay unchanged on refusal or callback unwinding; the complete
+matrix is returned only after its final checkpoint. Finalization runs on the
+calling thread; tile producers can remain parallel. Allocation latency and
+executor/root-publication authority remain outside this local API.
+
+Four focused tests cover literal numerical layouts, tile-order-sensitive
+sums and IEEE bits, malformed ingestion, work/storage boundaries, overflow,
+empty work, every observed interruption point and callback-unwind atomicity.
+
 ## Public types and semantics
 - `Coo` — triplet staging; duplicates ACCUMULATE (FEM element-assembly
   contract). `assemble()` produces canonical CSR.
