@@ -1,5 +1,35 @@
 # fs-runtime Contract
 
+## Acoustic registry execution (`3gc12.11.14`)
+
+`AssemblyRuntime::from_acoustic_spec(spec, cards, seed)` lowers the built-in
+string, plate, duct and cavity families through `LoweringRegistry`, then uses
+the existing runtime for stepping, snapshots, scalar `render_f32` output and
+same-instance checkpoint/restore. No acoustic integrator is added here.
+The declared sample interval is `1 / spec.sample_rate_hz`; callers pass it
+explicitly to the existing step/render methods.
+
+Each member contributes two `member.quantity` probes in declaration order.
+Mechanical modal banks export displacement [m] and velocity [m/s] vectors;
+fluid modal banks export volume displacement [m^3] and volume flow [m^3/s]
+vectors. Fundamental mechanical owners and lumped ducts export the same
+coordinates as scalars. A lumped cavity exports volume displacement and
+pressure perturbation `q / C` [Pa]. Readers use accepted endpoint state,
+including the initial state, rather than previous step-mean port output.
+
+The loader rejects unknown/unused parameters, wrong SI dimensions, invalid
+geometry, ignored outgoing couplings and unresolved material-card declarations.
+Current built-in acoustic constructors consume explicit parameters; this path
+does not claim that the optional material-card field is resolved. No microphone,
+radiation, normalization, full legacy backend parity or spatial modal-pressure
+reconstruction is implied. Vector channels remain ineligible for scalar
+`render_f32`; physical scalar output retains its SI amplitude.
+
+Focused unit cases in `src/acoustic.rs` cover all four families, endpoint
+semantics, pressure/flow units, declaration refusals and checkpoint replay.
+`examples/acoustic_registry.rs` describes a plucked string and a pressurized
+Helmholtz pair and prints their physical state as CSV.
+
 ## Purpose and layer
 `fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every accepted substep executes the kernel's ordinary or explicitly configured hybrid driver, using its endpoint-capped entry point after a shortened step or instantaneous reset.
 

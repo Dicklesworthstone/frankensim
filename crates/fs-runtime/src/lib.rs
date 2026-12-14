@@ -4,6 +4,8 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod acoustic;
+
 /// Native CPU `BatchRunner` with dual allocation modes, `step2` continuation,
 /// shallow-copy `Arc<[T]>` assets, modulo broadcasting, `Mixed-3` heterogeneous
 /// batches, auto-derived `set_const` domain randomization, divergence
