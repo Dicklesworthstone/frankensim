@@ -12,6 +12,8 @@
 //! justify a golden-hash bump.
 
 use crate::Csr;
+use crate::checked_assembly::{BuildContext, array_bytes, reserve_vec, stable_sort_indices};
+use crate::{SparseBuildError, SparseBuildLimits};
 
 /// Structured refusal from [`Sell::from_csr`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,28 +173,251 @@ impl Sell {
         })
     }
 
+    /// Convert canonical CSR with checked storage and bounded cooperative work.
+    ///
+    /// The layout and stable equal-length row order match [`Self::from_csr`].
+    /// Sorting uses caller-budgeted scratch, and checkpoints also cover empty
+    /// rows, initialization, padding, and entry copies. The limits cover new
+    /// vector payloads (including sort scratch) and a conservative work bound;
+    /// the borrowed CSR and allocator overhead are excluded. Output allocation
+    /// is admitted after the exact padded layout is known. No partially built
+    /// matrix is returned on refusal or an unwinding checkpoint panic.
+    ///
+    /// Allocation itself is not interruptible. A final checkpoint precedes
+    /// returning the complete matrix. This is local construction atomicity,
+    /// not an executor invocation or a wall-clock cancellation guarantee.
+    ///
+    /// # Errors
+    /// Refuses invalid chunk geometry, overflow, work/memory limits, allocation
+    /// failure, or the caller's unchanged checkpoint error.
+    pub fn from_csr_with_checkpoint<E>(
+        a: &Csr,
+        c: usize,
+        sigma: usize,
+        limits: SparseBuildLimits,
+        checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, SparseBuildError<E>> {
+        if c == 0 {
+            return Err(SparseBuildError::InvalidGeometry(
+                "SELL chunk height must be positive",
+            ));
+        }
+        let overflow = || SparseBuildError::DimensionOverflow;
+        let sigma = sigma
+            .max(c)
+            .div_ceil(c)
+            .checked_mul(c)
+            .ok_or_else(overflow)?;
+        let nrows = a.nrows();
+        let nchunks = nrows.div_ceil(c);
+        let pointer_len = nchunks.checked_add(1).ok_or_else(overflow)?;
+        let scratch_len = nrows.min(sigma);
+        let metadata_len = nrows
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(scratch_len))
+            .and_then(|n| n.checked_add(pointer_len))
+            .ok_or_else(overflow)?;
+        let metadata_bytes = array_bytes::<usize, E>(metadata_len)?;
+        // Each merge level moves each index once, with at most one final copy
+        // back. Twice the level count is a conservative bound for every window.
+        let levels = if scratch_len <= 1 {
+            0
+        } else {
+            usize::BITS as usize - (scratch_len - 1).leading_zeros() as usize
+        };
+        let per_row_work = levels
+            .checked_mul(2)
+            .and_then(|v| v.checked_add(5))
+            .ok_or_else(overflow)?;
+        let metadata_work = nrows
+            .checked_mul(per_row_work)
+            .and_then(|v| v.checked_add(scratch_len))
+            .and_then(|v| v.checked_add(pointer_len))
+            .ok_or_else(overflow)?;
+        let mut context = BuildContext::new(limits, checkpoint);
+        context.check_memory(metadata_bytes)?;
+        context.check_work(metadata_work)?;
+        context.checkpoint()?;
+        let mut perm = reserve_vec::<usize, E>(nrows)?;
+        let mut scratch = reserve_vec::<usize, E>(scratch_len)?;
+        let mut row_len = reserve_vec::<usize, E>(nrows)?;
+        let mut chunk_ptr = reserve_vec::<usize, E>(pointer_len)?;
+        for row in 0..nrows {
+            context.work(1)?;
+            perm.push(row);
+        }
+        for _ in 0..scratch_len {
+            context.work(1)?;
+            scratch.push(0);
+        }
+        for window in perm.chunks_mut(sigma) {
+            let len = window.len();
+            stable_sort_indices(
+                window,
+                &mut scratch[..len],
+                |left, right| a.row(right).0.len().cmp(&a.row(left).0.len()),
+                &mut context,
+            )?;
+        }
+        for &row in &perm {
+            context.work(1)?;
+            row_len.push(a.row(row).0.len());
+        }
+        context.work(1)?;
+        chunk_ptr.push(0usize);
+        for lengths in row_len.chunks(c) {
+            let mut width = 0;
+            for &len in lengths {
+                context.work(1)?;
+                width = width.max(len);
+            }
+            let slots = width.checked_mul(c).ok_or_else(overflow)?;
+            let next = chunk_ptr
+                .last()
+                .unwrap()
+                .checked_add(slots)
+                .ok_or_else(overflow)?;
+            context.work(1)?;
+            chunk_ptr.push(next);
+        }
+        let total = *chunk_ptr.last().unwrap();
+        let payload_bytes = array_bytes::<usize, E>(total)?
+            .checked_add(array_bytes::<f64, E>(total)?)
+            .and_then(|bytes| bytes.checked_add(metadata_bytes))
+            .ok_or_else(overflow)?;
+        let work = metadata_work
+            .checked_add(total)
+            .and_then(|work| work.checked_add(a.nnz()))
+            .ok_or_else(overflow)?;
+        context.check_memory(payload_bytes)?;
+        context.check_work(work)?;
+        context.checkpoint()?;
+        let mut col_idx = reserve_vec::<usize, E>(total)?;
+        let mut vals = reserve_vec::<f64, E>(total)?;
+        for _ in 0..total {
+            context.work(1)?;
+            col_idx.push(0);
+            vals.push(0.0);
+        }
+        for (pos, &orig) in perm.iter().enumerate() {
+            context.work(1)?;
+            let (ch, lane) = (pos / c, pos % c);
+            let (cols, values) = a.row(orig);
+            for (k, (&column, &value)) in cols.iter().zip(values).enumerate() {
+                context.work(1)?;
+                // Layout admission above bounds every stride and offset by
+                // total; padding remains untouched and never enters arithmetic.
+                let slot = chunk_ptr[ch] + k * c + lane;
+                col_idx[slot] = column;
+                vals[slot] = value;
+            }
+        }
+        context.checkpoint()?;
+        Ok(Self {
+            c,
+            sigma,
+            nrows,
+            ncols: a.ncols(),
+            perm,
+            row_len,
+            chunk_ptr,
+            col_idx,
+            vals,
+        })
+    }
+
     /// Exact (bitwise-lossless) expansion back to CSR: true row lengths are
     /// stored, so stored zeros and all values survive unchanged.
     #[must_use]
     pub fn to_csr(&self) -> Csr {
-        let mut per_row: Vec<(Vec<usize>, Vec<f64>)> = vec![(Vec::new(), Vec::new()); self.nrows];
+        self.to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .expect("SELL expansion requires representable, available CSR storage")
+    }
+
+    /// Expand to canonical CSR using flat, fallible output buffers.
+    ///
+    /// No per-row allocations or padding traversal are needed. Original row
+    /// order, explicit zeros, and all value bits are retained. Checkpoints
+    /// cover row scans, output initialization, and copies, with the same limit
+    /// and publication semantics as [`Self::from_csr_with_checkpoint`].
+    ///
+    /// # Errors
+    /// Refuses overflow, work/memory limits, allocation failure, or the caller's
+    /// unchanged checkpoint error, leaving the source matrix unchanged.
+    pub fn to_csr_with_checkpoint<E>(
+        &self,
+        limits: SparseBuildLimits,
+        checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<Csr, SparseBuildError<E>> {
+        let overflow = || SparseBuildError::DimensionOverflow;
+        let pointer_len = self.nrows.checked_add(1).ok_or_else(overflow)?;
+        let mut context = BuildContext::new(limits, checkpoint);
+        context.check_work(self.nrows)?;
+        context.checkpoint()?;
+        let mut nnz = 0usize;
+        for &len in &self.row_len {
+            context.work(1)?;
+            nnz = nnz.checked_add(len).ok_or_else(overflow)?;
+        }
+        let values_bytes = array_bytes::<f64, E>(nnz)?;
+        let bytes = array_bytes::<usize, E>(pointer_len)?
+            .checked_add(array_bytes::<usize, E>(nnz)?)
+            .and_then(|bytes| bytes.checked_add(values_bytes))
+            .ok_or_else(overflow)?;
+        let work = self
+            .nrows
+            .checked_mul(5)
+            .and_then(|work| work.checked_add(1))
+            .and_then(|work| {
+                nnz.checked_mul(2)
+                    .and_then(|entries| work.checked_add(entries))
+            })
+            .ok_or_else(overflow)?;
+        context.check_memory(bytes)?;
+        context.check_work(work)?;
+        context.checkpoint()?;
+        let mut row_ptr = reserve_vec::<usize, E>(pointer_len)?;
+        let mut col_idx = reserve_vec::<usize, E>(nnz)?;
+        let mut vals = reserve_vec::<f64, E>(nnz)?;
+        for _ in 0..pointer_len {
+            context.work(1)?;
+            row_ptr.push(0usize);
+        }
         for (pos, &orig) in self.perm.iter().enumerate() {
-            let (ch, lane) = (pos / self.c, pos % self.c);
-            let (cols, values) = &mut per_row[orig];
+            context.work(1)?;
+            row_ptr[orig + 1] = self.row_len[pos];
+        }
+        for row in 0..self.nrows {
+            context.work(1)?;
+            row_ptr[row + 1] += row_ptr[row];
+        }
+        for _ in 0..nnz {
+            context.work(1)?;
+            col_idx.push(0);
+            vals.push(0.0);
+        }
+        for (pos, &orig) in self.perm.iter().enumerate() {
+            context.work(1)?;
+            let base = self.chunk_ptr[pos / self.c] + pos % self.c;
             for k in 0..self.row_len[pos] {
-                cols.push(self.col_idx[self.chunk_ptr[ch] + k * self.c + lane]);
-                values.push(self.vals[self.chunk_ptr[ch] + k * self.c + lane]);
+                context.work(1)?;
+                let slot = base + k * self.c;
+                col_idx[row_ptr[orig] + k] = self.col_idx[slot];
+                vals[row_ptr[orig] + k] = self.vals[slot];
             }
         }
-        let mut row_ptr = vec![0usize; self.nrows + 1];
-        let mut col_idx = Vec::new();
-        let mut vals = Vec::new();
-        for (r, (cols, values)) in per_row.into_iter().enumerate() {
-            col_idx.extend_from_slice(&cols);
-            vals.extend_from_slice(&values);
-            row_ptr[r + 1] = col_idx.len();
-        }
-        Csr::from_parts(self.nrows, self.ncols, row_ptr, col_idx, vals)
+        context.checkpoint()?;
+        // SELL came from canonical CSR; permutation changes only row layout,
+        // so its true entries already establish CSR's ascending-column law.
+        Ok(Csr {
+            nrows: self.nrows,
+            ncols: self.ncols,
+            row_ptr,
+            col_idx,
+            vals,
+        })
     }
 
     /// Rows.
@@ -312,7 +537,9 @@ impl Sell {
             let mut sum = 0.0_f64;
             for k in 0..len {
                 let slot = base + k * c + lane;
-                sum = self.vals[slot].abs().mul_add(x[self.col_idx[slot]].abs(), sum);
+                sum = self.vals[slot]
+                    .abs()
+                    .mul_add(x[self.col_idx[slot]].abs(), sum);
             }
             y[self.perm[srow]] = sum;
             longest = longest.max(len);
@@ -582,6 +809,69 @@ mod tests {
     use super::*;
     use crate::tests::{laplacian_2d, random_coo};
 
+    fn value_bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    fn assert_csr_bits(left: &Csr, right: &Csr) {
+        assert_eq!((left.nrows(), left.ncols()), (right.nrows(), right.ncols()));
+        assert_eq!(left.row_ptr(), right.row_ptr());
+        assert_eq!(left.col_idx(), right.col_idx());
+        assert_eq!(value_bits(left.values()), value_bits(right.values()));
+    }
+
+    #[test]
+    fn checked_conversion_preserves_layout_ties_and_ieee_bits() {
+        let source = Csr::from_parts(
+            9,
+            usize::MAX,
+            vec![0, 3, 3, 4, 4, 7, 7, 8, 9, 9],
+            vec![0, 7, usize::MAX - 1, 3, 1, 5, 8, 9, 2],
+            vec![
+                -0.0,
+                0.0,
+                f64::from_bits(0x7ff8_0000_0000_0123),
+                f64::INFINITY,
+                1.0,
+                -f64::from_bits(1),
+                f64::NEG_INFINITY,
+                4.0,
+                -3.0,
+            ],
+        );
+        for c in [1, 2, 4, 16] {
+            for sigma in [c, 3 * c] {
+                let reference = Sell::from_csr(&source, c, sigma).unwrap();
+                let checked = Sell::from_csr_with_checkpoint(
+                    &source,
+                    c,
+                    sigma,
+                    SparseBuildLimits::UNLIMITED,
+                    || Ok::<_, ()>(()),
+                )
+                .unwrap();
+                assert_eq!(checked.perm, reference.perm);
+                assert_eq!(checked.row_len, reference.row_len);
+                assert_eq!(checked.chunk_ptr, reference.chunk_ptr);
+                assert_eq!(checked.col_idx, reference.col_idx);
+                assert_eq!(value_bits(&checked.vals), value_bits(&reference.vals));
+                let roundtrip = checked
+                    .to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || Ok::<_, ()>(()))
+                    .unwrap();
+                assert_csr_bits(&source, &roundtrip);
+                assert_csr_bits(&source, &checked.to_csr());
+            }
+        }
+        // Rows of equal length retain original order, independently of the
+        // ordinary converter used for the broader layout comparison above.
+        let sorted =
+            Sell::from_csr_with_checkpoint(&source, 1, 9, SparseBuildLimits::UNLIMITED, || {
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(sorted.perm, [0, 4, 2, 6, 7, 1, 3, 5, 8]);
+    }
+
     #[test]
     fn round_trip_is_bitwise_lossless() {
         for (n, c, sigma) in [(50usize, 4usize, 16usize), (64, 8, 8), (7, 4, 32)] {
@@ -596,6 +886,186 @@ mod tests {
                 assert!(v1.iter().zip(v2).all(|(x, y)| x.to_bits() == y.to_bits()));
             }
         }
+    }
+
+    #[test]
+    fn checked_conversion_refuses_geometry_and_padded_limits() {
+        let source = Csr::identity(1);
+        let no_callback = || -> Result<(), ()> { panic!("geometry must refuse first") };
+        assert!(matches!(
+            Sell::from_csr_with_checkpoint(
+                &source,
+                0,
+                1,
+                SparseBuildLimits::UNLIMITED,
+                no_callback,
+            ),
+            Err(SparseBuildError::InvalidGeometry(_))
+        ));
+        assert!(matches!(
+            Sell::from_csr_with_checkpoint(
+                &source,
+                2,
+                usize::MAX,
+                SparseBuildLimits::UNLIMITED,
+                no_callback,
+            ),
+            Err(SparseBuildError::DimensionOverflow)
+        ));
+        assert!(matches!(
+            Sell::from_csr_with_checkpoint(
+                &source,
+                1,
+                1,
+                SparseBuildLimits {
+                    max_work: 0,
+                    max_bytes: usize::MAX
+                },
+                no_callback,
+            ),
+            Err(SparseBuildError::WorkBudget { .. })
+        ));
+        // A single entry does not authorize millions of padded output slots.
+        let limits = SparseBuildLimits {
+            max_work: usize::MAX,
+            max_bytes: 1024,
+        };
+        assert!(matches!(
+            Sell::from_csr_with_checkpoint(&source, 1_000_000, 1, limits, || Ok::<_, ()>(()),),
+            Err(SparseBuildError::MemoryBudget { .. })
+        ));
+        assert!(matches!(
+            Sell::from_csr_with_checkpoint(
+                &source,
+                usize::MAX,
+                1,
+                SparseBuildLimits::UNLIMITED,
+                || Ok::<_, ()>(()),
+            ),
+            Err(SparseBuildError::DimensionOverflow)
+        ));
+        let one = Sell::from_csr(&source, 4, 8).unwrap();
+        let bytes = 3 * size_of::<usize>() + size_of::<f64>();
+        let exact = SparseBuildLimits {
+            max_work: 8,
+            max_bytes: bytes,
+        };
+        assert_csr_bits(
+            &source,
+            &one.to_csr_with_checkpoint(exact, || Ok::<_, ()>(()))
+                .unwrap(),
+        );
+        for limits in [
+            SparseBuildLimits {
+                max_bytes: bytes - 1,
+                ..exact
+            },
+            SparseBuildLimits {
+                max_work: 7,
+                ..exact
+            },
+        ] {
+            assert!(
+                one.to_csr_with_checkpoint(limits, || Ok::<_, ()>(()))
+                    .is_err()
+            );
+        }
+        let empty = Csr::identity(0);
+        let huge_lanes = Sell::from_csr_with_checkpoint(
+            &empty,
+            usize::MAX,
+            usize::MAX,
+            SparseBuildLimits::UNLIMITED,
+            || Ok::<_, ()>(()),
+        )
+        .unwrap();
+        assert_eq!(huge_lanes.physical_slots(), 0);
+        assert_csr_bits(&empty, &huge_lanes.to_csr());
+    }
+
+    #[test]
+    fn checked_conversions_interrupt_every_checkpoint() {
+        let source = random_coo(129, 200, 3, 0x4352).assemble();
+        let before = source.clone();
+        let mut calls = 0;
+        let sell =
+            Sell::from_csr_with_checkpoint(&source, 8, 128, SparseBuildLimits::UNLIMITED, || {
+                calls += 1;
+                Ok::<_, usize>(())
+            })
+            .unwrap();
+        assert!(calls > 10, "sorting and padded copies must poll internally");
+        for stop in 1..=calls {
+            let mut reached = 0;
+            let result = Sell::from_csr_with_checkpoint(
+                &source,
+                8,
+                128,
+                SparseBuildLimits::UNLIMITED,
+                || {
+                    reached += 1;
+                    if reached == stop { Err(stop) } else { Ok(()) }
+                },
+            );
+            assert_eq!(result.unwrap_err(), SparseBuildError::Interrupted(stop));
+            assert_csr_bits(&source, &before);
+        }
+        let original_sell = sell.clone();
+        calls = 0;
+        sell.to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+            calls += 1;
+            Ok::<_, usize>(())
+        })
+        .unwrap();
+        for stop in 1..=calls {
+            let mut reached = 0;
+            let result = sell.to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+                reached += 1;
+                if reached == stop { Err(stop) } else { Ok(()) }
+            });
+            assert_eq!(result.unwrap_err(), SparseBuildError::Interrupted(stop));
+            assert_eq!(sell, original_sell);
+        }
+    }
+
+    #[test]
+    fn checked_conversion_polls_padding_empty_rows_and_unwinds_atomically() {
+        let source = Csr::identity(1);
+        let mut calls = 0;
+        Sell::from_csr_with_checkpoint(&source, 4096, 4096, SparseBuildLimits::UNLIMITED, || {
+            calls += 1;
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert!(calls >= 4096 / crate::BUILD_CHECKPOINT_WORK);
+        let empty = Csr::from_parts(2048, usize::MAX, vec![0; 2049], vec![], vec![]);
+        calls = 0;
+        let empty_sell =
+            Sell::from_csr_with_checkpoint(&empty, 8, 128, SparseBuildLimits::UNLIMITED, || {
+                calls += 1;
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert!(calls >= 2048 / crate::BUILD_CHECKPOINT_WORK);
+        calls = 0;
+        empty_sell
+            .to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+                calls += 1;
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert!(calls >= 2048 / crate::BUILD_CHECKPOINT_WORK);
+        let original = empty_sell.clone();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut calls = 0;
+            empty_sell.to_csr_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+                calls += 1;
+                assert!(calls != 4, "injected checkpoint panic");
+                Ok::<_, ()>(())
+            })
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(empty_sell, original);
     }
 
     #[test]

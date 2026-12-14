@@ -74,6 +74,34 @@ it does not close the broader sparse Cx migration. The focused
 `checked_assembly::tests` compare independent stable-sort construction bits,
 wide sparse shapes, resource boundaries and every observed interruption point.
 
+### Cooperative sparse format conversion
+
+`Bsr` and `Sell` expose `from_csr_with_checkpoint` and
+`to_csr_with_checkpoint` with the same `SparseBuildLimits` and typed failures
+as COO assembly. All source matrices remain unchanged. Complete structures
+and maps are returned only after a final checkpoint, with original column
+order, explicit zeros, signed-zero and NaN payload bits intact.
+
+BSR discovers block columns by bounded stable merges and in-place duplicate
+compaction, without a column-sized table or quadratic insertion shifts. Its
+sort and binary-search work bounds precede the associated allocations. Exact
+block padding, the occupancy mask and retained index capacity count toward
+storage admission. Reverse conversion polls even through empty padding;
+only occupied slots become CSR entries.
+
+SELL stably orders rows within each declared sorting window, preserving the
+original row order on ties. Bounded merge sorting, metadata initialization,
+padding initialization and entry copies all poll. The exact padded layout is
+admitted before allocating values and column indices. Reverse conversion uses
+flat output buffers and the inverse row placement, avoiding per-row vectors
+and ignoring unused padding. Ordinary `Sell::to_csr` shares that flat path.
+
+Focused BSR/SELL tests compare the existing layouts and independent expected
+row order, exercise huge sparse column dimensions, empty axes, asymmetric
+blocks and ragged slices, refuse padding/storage/work limits, and interrupt
+every observed construction checkpoint. The assembly API's local authority
+and allocation-latency boundaries also apply to these conversions.
+
 ## Public types and semantics
 - `Coo` — triplet staging; duplicates ACCUMULATE (FEM element-assembly
   contract). `assemble()` produces canonical CSR.
@@ -88,7 +116,8 @@ wide sparse shapes, resource boundaries and every observed interruption point.
   `identity`, `get`.
 - `Bsr` — block CSR with fixed r×c blocks for FEM vector unknowns.
   `from_csr` requires divisible dimensions (padding is a modeling decision,
-  never invented by a conversion). `to_csr` drops exact-zero fill.
+  never invented by a conversion). `to_csr` drops only unoccupied padding,
+  preserving explicitly stored zeros.
 - `Sell` — SELL-C-σ, stable-sorted by descending row length within σ-row
   windows, lane-fastest layout. Stores TRUE per-row lengths; pad slots exist
   physically but are never read. `Sell::from_csr` returns `Result` and refuses
