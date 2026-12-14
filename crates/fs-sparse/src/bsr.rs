@@ -30,7 +30,8 @@ impl Bsr {
     /// Convert from canonical CSR. Panics (structured) unless dimensions are
     /// divisible by the block shape — padding a matrix is a MODELING decision
     /// the caller must make explicitly, not something a format conversion
-    /// invents.
+    /// invents. Construction shares the bounded builder's linear compaction
+    /// for single-row blocks and stable merges for larger block rows.
     #[must_use]
     pub fn from_csr(a: &Csr, br: usize, bc: usize) -> Bsr {
         assert!(br >= 1 && bc >= 1, "block shape must be at least 1x1");
@@ -42,55 +43,15 @@ impl Bsr {
             br,
             bc
         );
-        let block_area = br.checked_mul(bc).expect("bsr: block area overflows usize");
-        let nbrows = a.nrows() / br;
-        let mut brow_ptr = vec![0usize; nbrows + 1];
-        let mut bcol_idx: Vec<usize> = Vec::new();
-        let mut blocks: Vec<f64> = Vec::new();
-        let mut stored: Vec<bool> = Vec::new();
-        for rb in 0..nbrows {
-            // Which block columns appear in this block row? Merge the rows'
-            // column sets; ascending order falls out of a simple scan.
-            let mut present: Vec<usize> = Vec::new();
-            for i in 0..br {
-                let (cols, _) = a.row(rb * br + i);
-                for &c in cols {
-                    let cb = c / bc;
-                    if let Err(pos) = present.binary_search(&cb) {
-                        present.insert(pos, cb);
-                    }
-                }
+        br.checked_mul(bc).expect("bsr: block area overflows usize");
+        match Self::from_csr_with_checkpoint(a, br, bc, SparseBuildLimits::UNLIMITED, || {
+            Ok::<_, std::convert::Infallible>(())
+        }) {
+            Ok(result) => result,
+            Err(SparseBuildError::DimensionOverflow) => {
+                panic!("bsr: block storage overflows usize")
             }
-            let base_block = blocks.len();
-            let new_slots = present
-                .len()
-                .checked_mul(block_area)
-                .and_then(|count| base_block.checked_add(count))
-                .expect("bsr: block storage overflows usize");
-            blocks.resize(new_slots, 0.0);
-            stored.resize(new_slots, false);
-            for i in 0..br {
-                let (cols, vals) = a.row(rb * br + i);
-                for (&c, &v) in cols.iter().zip(vals) {
-                    let cb = c / bc;
-                    let slot = present.binary_search(&cb).expect("built above");
-                    let index = base_block + slot * block_area + i * bc + (c % bc);
-                    blocks[index] = v;
-                    stored[index] = true;
-                }
-            }
-            brow_ptr[rb + 1] = brow_ptr[rb] + present.len();
-            bcol_idx.extend_from_slice(&present);
-        }
-        Bsr {
-            br,
-            bc,
-            nrows: a.nrows(),
-            ncols: a.ncols(),
-            brow_ptr,
-            bcol_idx,
-            blocks,
-            stored,
+            Err(error) => panic!("bsr: {error}"),
         }
     }
 
@@ -99,6 +60,9 @@ impl Bsr {
     /// Values and occupancy are copied without arithmetic, preserving explicit
     /// signed zeros and NaN payloads. Block columns are sorted with a bounded
     /// merge, avoiding both quadratic insertion and scratch indexed by `ncols`.
+    /// Single-row blocks are already ordered by canonical CSR, so they need
+    /// only linear compaction and no sorting scratch. Trivial block rows also
+    /// skip sorting.
     /// Scratch is at most the nonzero count of one block row; the retained
     /// block-column capacity is at most the source nonzero count. Limits cover
     /// that requested vector payload and padded blocks, not allocator overhead.
@@ -150,8 +114,8 @@ impl Bsr {
         for rb in 0..nbrows {
             ctx.work(1)?;
             let count = a.row_ptr[(rb + 1) * br] - a.row_ptr[rb * br];
-            max_row_entries = max_row_entries.max(count);
-            if count > 1 {
+            if br > 1 && count > 1 {
+                max_row_entries = max_row_entries.max(count);
                 // One full copy per merge pass, plus a final copy for odd
                 // parity when the last pass leaves the result in scratch.
                 let passes = (usize::BITS - (count - 1).leading_zeros()) as usize;
@@ -199,12 +163,14 @@ impl Bsr {
             ctx.work(1)?;
             let start = a.row_ptr[rb * br];
             let end = a.row_ptr[(rb + 1) * br];
-            stable_sort_indices(
-                &mut bcol_idx[start..end],
-                &mut scratch[..end - start],
-                |a, b| a.cmp(&b),
-                &mut ctx,
-            )?;
+            if br > 1 && end - start > 1 {
+                stable_sort_indices(
+                    &mut bcol_idx[start..end],
+                    &mut scratch[..end - start],
+                    |a, b| a.cmp(&b),
+                    &mut ctx,
+                )?;
+            }
             let mut previous = None;
             for read in start..end {
                 ctx.work(1)?;
@@ -837,15 +803,17 @@ mod tests {
 
     #[test]
     fn checked_conversion_admits_sorting_and_search_work_before_allocation() {
-        let a = Csr::from_parts(1, 8, vec![0, 3], vec![0, 3, 7], vec![1.0, 2.0, 3.0]);
-        // The merge, copies and compaction cost 19 work units. Six padded
-        // entries, one scalar row and three two-comparison searches bring the
-        // complete upper bound to 47. Both refusals happen at admission.
-        for (limit, required) in [(18, 19), (46, 47)] {
+        // The second scalar row introduces an earlier block column, requiring
+        // a merge rather than the single-row compaction fast path.
+        let a = Csr::from_parts(2, 8, vec![0, 2, 3], vec![3, 7, 0], vec![2.0, 3.0, 1.0]);
+        // The merge, copies and compaction cost 19 work units. Twelve padded
+        // entries, two scalar rows and three two-comparison searches bring the
+        // complete upper bound to 60. Both refusals happen at admission.
+        for (limit, required) in [(18, 19), (59, 60)] {
             let mut calls = 0;
             let result = Bsr::from_csr_with_checkpoint(
                 &a,
-                1,
+                2,
                 2,
                 SparseBuildLimits {
                     max_work: limit,
@@ -864,16 +832,72 @@ mod tests {
         }
         let b = Bsr::from_csr_with_checkpoint(
             &a,
-            1,
+            2,
             2,
             SparseBuildLimits {
-                max_work: 47,
+                max_work: 60,
                 max_bytes: usize::MAX,
             },
             || Ok::<_, ()>(()),
         )
         .expect("the admitted sort and search bound covers all visited work");
-        assert_bsr_value_bits(&b, &Bsr::from_csr(&a, 1, 2));
+        // This layout is specified independently of either constructor: the
+        // default API and the checked API now share their implementation.
+        let expected = Bsr {
+            br: 2,
+            bc: 2,
+            nrows: 2,
+            ncols: 8,
+            brow_ptr: vec![0, 3],
+            bcol_idx: vec![0, 1, 3],
+            blocks: vec![0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0],
+            stored: vec![
+                false, false, true, false, false, true, false, false, false, true, false, false,
+            ],
+        };
+        assert_bsr_value_bits(&b, &expected);
+        assert_bsr_value_bits(&Bsr::from_csr(&a, 2, 2), &expected);
+        assert_csr_value_bits(&b.to_csr(), &a);
+    }
+
+    #[test]
+    fn checked_conversion_compacts_canonical_single_rows_without_sorting() {
+        let a = Csr::from_parts(1, 8, vec![0, 3], vec![0, 3, 7], vec![1.0, 2.0, 3.0]);
+        // Canonical column order needs ten discovery work units and 38 in
+        // total. Reintroducing merge passes or their scratch would exceed
+        // this bound even though the result's layout is unchanged.
+        for (limit, required) in [(9, 10), (37, 38)] {
+            let result = Bsr::from_csr_with_checkpoint(
+                &a,
+                1,
+                2,
+                SparseBuildLimits {
+                    max_work: limit,
+                    max_bytes: usize::MAX,
+                },
+                || Ok::<_, ()>(()),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                SparseBuildError::WorkBudget { required, limit }
+            );
+        }
+        let b = Bsr::from_csr_with_checkpoint(
+            &a,
+            1,
+            2,
+            SparseBuildLimits {
+                max_work: 38,
+                max_bytes: 5 * std::mem::size_of::<usize>() + 6 * 9,
+            },
+            || Ok::<_, ()>(()),
+        )
+        .expect("ordered block columns require no sorting scratch or passes");
+        assert_eq!(b.brow_ptr, [0, 3]);
+        assert_eq!(b.bcol_idx, [0, 1, 3]);
+        assert_eq!(b.blocks, [1.0, 0.0, 0.0, 2.0, 0.0, 3.0]);
+        assert_eq!(b.stored, [true, false, false, true, false, true]);
+        assert_csr_value_bits(&b.to_csr(), &a);
     }
 
     #[test]
