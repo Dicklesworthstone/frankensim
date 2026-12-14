@@ -356,7 +356,7 @@ fn binary_frankenscript_assembly_run_matches_direct_cli_and_enforces_hash_pin() 
     std::fs::write(
         &prog_ok,
         format!(
-            "(study \"slider_via_fs\" (seed 0x7) (versions (constellation :lock \"2026-07\")) (budget (wall 60s) (mem 64MiB)) (capability :cores 1 :mem 64MiB :wall 60s :ops (assembly.*)) (assembly.run \"{}\" :materials (\"{}\") :analysis \"transient\" :hash \"{exact_hash}\"))\n",
+            "(study \"slider_via_fs\" (seed 0x7) (versions (constellation :lock \"2026-07\")) (budget (wall 60s) (mem 128MiB)) (capability :cores 1 :mem 128MiB :wall 60s :ops (assembly.*)) (assembly.run \"{}\" :materials (\"{}\") :analysis \"transient\" :hash \"{exact_hash}\"))\n",
             sp.display(),
             steel.display(),
         ),
@@ -382,7 +382,7 @@ fn binary_frankenscript_assembly_run_matches_direct_cli_and_enforces_hash_pin() 
     std::fs::write(
         &prog_bad,
         format!(
-            "(study \"bad_hash_study\" (seed 0x7) (versions (constellation :lock \"2026-07\")) (budget (wall 60s) (mem 64MiB)) (capability :cores 1 :mem 64MiB :wall 60s :ops (assembly.*)) (assembly.run \"{}\" :materials (\"{}\") :hash \"{}\"))\n",
+            "(study \"bad_hash_study\" (seed 0x7) (versions (constellation :lock \"2026-07\")) (budget (wall 60s) (mem 128MiB)) (capability :cores 1 :mem 128MiB :wall 60s :ops (assembly.*)) (assembly.run \"{}\" :materials (\"{}\") :hash \"{}\"))\n",
             sp.display(),
             steel.display(),
             "0".repeat(64)

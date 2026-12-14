@@ -339,11 +339,24 @@ pub(crate) fn run_assembly_bytes(
     analysis: AssemblyAnalysisMode,
     mode: OutputMode,
 ) -> CommandOutput {
-    let label = path.to_string_lossy();
     let packs = match admit_card_packs(declared_cards, mode) {
         Ok(p) => p,
         Err(out) => return out,
     };
+    run_assembly_prepared(path, bytes, ledger_path, &packs, analysis, mode)
+}
+
+/// Execute the same producer using the source and card snapshots admitted by
+/// program binding. No declared input path is reopened here.
+pub(crate) fn run_assembly_prepared(
+    path: &Path,
+    bytes: &[u8],
+    ledger_path: &Path,
+    packs: &crate::CardPackSet,
+    analysis: AssemblyAnalysisMode,
+    mode: OutputMode,
+) -> CommandOutput {
+    let label = path.to_string_lossy();
     let ledger = match open_solve_ledger(ledger_path, &label, mode) {
         Ok(l) => l,
         Err(out) => return out,
@@ -353,7 +366,7 @@ pub(crate) fn run_assembly_bytes(
     match run_assembly(
         &ledger,
         bytes,
-        &packs,
+        packs,
         analysis,
         &mut clock,
         AssemblyCancelPlan::default(),

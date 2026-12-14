@@ -1859,8 +1859,13 @@ program bytes, never on prose.
   (the domain crate's own runner); this slice makes ADMISSION and IDENTITY
   real, not execution. Program execution lives above fs-ir in fs-cli's
   FrankenScript executor v0 (`frankensim run <program.fs> <ledger>`), which
-  admits through this crate and binds only the `cooling.*` project-pipeline
-  verbs; every other admitted operator refuses there as not executable.
+  admits through this crate and binds the `cooling.*` project pipeline,
+  `study.run`, `assembly.run`, and the file-backed `ascent.optimize
+  "study.fsim" [:hash "source-hash"] [:budget N]` form. The latter calls the
+  admitted thermal, elasticity, or assembly design study producer; assembly
+  uncertainty stays under `study.run`. General `ascent.optimize` objective
+  graphs and `flux.free-surface-lbm` remain catalog-only and refuse before any
+  program stage executes. Catalog membership alone grants no execution.
 - Artifact comparison is content-address equality; numeric-tolerance
   comparison happens inside kernels, with the tolerance model recorded.
 - Golden-ledger unification IS claimed (slice 2): `run_ir_suite_ledgered`

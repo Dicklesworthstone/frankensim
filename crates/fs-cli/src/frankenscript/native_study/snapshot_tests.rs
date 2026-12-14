@@ -43,7 +43,7 @@ fn repeated_source_uses_one_snapshot_and_still_enforces_each_pin() {
     let f = Fixture::new();
     let mut cache = SnapshotCache::new(Some(64 * 1024 * 1024));
     let first = cache.prepare(f.source.clone(), f.pins).unwrap();
-    let charged = cache.used;
+    let charged = cache.budget.used();
     assert_eq!(charged, first.input_bytes());
     // A subsequent clause refers to the same admitted model, not newly read
     // source or assets. Repeated paths cannot consume duplicate storage.
@@ -51,7 +51,7 @@ fn repeated_source_uses_one_snapshot_and_still_enforces_each_pin() {
     std::fs::rename(f.root.join("plate.stl"), f.root.join("moved-plate.stl")).unwrap();
     let second = cache.prepare(f.source.clone(), f.pins).unwrap();
     assert!(Rc::ptr_eq(&first, &second));
-    assert_eq!(cache.used, charged);
+    assert_eq!(cache.budget.used(), charged);
     assert_eq!(cache.models.len(), 1);
     for pins in [
         StudyPins { source: Some(fs_blake3::hash_bytes(b"changed")), ..f.pins },
@@ -59,7 +59,7 @@ fn repeated_source_uses_one_snapshot_and_still_enforces_each_pin() {
         StudyPins { wall_seconds: Some(60.0), ..f.pins },
     ] {
         assert!(cache.prepare(f.source.clone(), pins).is_err());
-        assert_eq!(cache.used, charged);
+        assert_eq!(cache.budget.used(), charged);
         assert_eq!(cache.models.len(), 1);
     }
 }
@@ -69,22 +69,23 @@ fn distinct_studies_share_the_aggregate_cap_and_failed_loads_do_not_poison_it() 
     let f = Fixture::new();
     let mut cache = SnapshotCache::new(Some(64 * 1024 * 1024));
     let first = cache.prepare(f.source.clone(), f.pins).unwrap();
-    let used = cache.used;
+    let used = cache.budget.used();
     let second_path = f.root.join("second.fsim");
     std::fs::write(&second_path, SOURCE).unwrap();
-    cache.limit = used; // no space for a second model, even with identical bytes
-    assert!(cache.prepare(second_path.clone(), f.pins).is_err());
-    assert_eq!(cache.used, used);
-    assert_eq!(cache.models.len(), 1);
-    assert!(Rc::ptr_eq(&first, &cache.prepare(f.source.clone(), f.pins).unwrap()));
-    cache.limit = 16 * 1024 * 1024;
+    let mut limited = SnapshotCache::new(Some(used * 4));
+    let retained = limited.prepare(f.source.clone(), f.pins).unwrap();
+    // There is no space for a second model, even with identical bytes.
+    assert!(limited.prepare(second_path.clone(), f.pins).is_err());
+    assert_eq!(limited.budget.used(), used);
+    assert_eq!(limited.models.len(), 1);
+    assert!(Rc::ptr_eq(&retained, &limited.prepare(f.source.clone(), f.pins).unwrap()));
     let wrong = StudyPins { source: Some(fs_blake3::hash_bytes(b"bad pin")), ..f.pins };
     assert!(cache.prepare(second_path.clone(), wrong).is_err());
-    assert_eq!(cache.used, used);
+    assert_eq!(cache.budget.used(), used);
     assert!(!cache.models.contains_key(&second_path));
     let second = cache.prepare(second_path, f.pins).unwrap();
     assert!(!Rc::ptr_eq(&first, &second));
-    assert_eq!(cache.used, used + second.input_bytes());
+    assert_eq!(cache.budget.used(), used + second.input_bytes());
     assert_eq!(cache.models.len(), 2);
 }
 
@@ -95,7 +96,7 @@ fn no_memory_grant_does_not_become_an_unlimited_snapshot_budget() {
         let mut cache = SnapshotCache::new(memory);
         let error = cache.prepare(f.source.clone(), f.pins).unwrap_err();
         assert!(error.contains("input-storage allowance"), "{error}");
-        assert_eq!(cache.used, 0);
+        assert_eq!(cache.budget.used(), 0);
         assert!(cache.models.is_empty());
     }
 }

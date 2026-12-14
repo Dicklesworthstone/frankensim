@@ -1606,6 +1606,7 @@ dependencies = [
  "fs-rep-mesh",
  "fs-solver",
  "fs-sparse",
+ "fs-symmetry",
  "fs-thermochem",
 ]
 
@@ -2284,6 +2285,7 @@ dependencies = [
  "fs-phs",
  "fs-ports",
  "fs-qty",
+ "fs-query",
  "fs-simd",
  "fs-solver",
  "fs-sparse",
@@ -2509,6 +2511,7 @@ dependencies = [
  "fs-obs",
  "fs-propcheck",
  "fs-qty",
+ "fs-solver",
 ]
 
 [[package]]
@@ -2953,7 +2956,9 @@ dependencies = [
  "fs-roofline",
  "fs-scenario",
  "fs-solid",
+ "fs-solver",
  "fs-system",
+ "fs-time",
  "fs-viz",
 ]
 

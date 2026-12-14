@@ -106,7 +106,7 @@ impl WindingLeakageModel {
     pub const fn leakage_h(&self) -> f64 {
         match self {
             Self::NeglectedZero => 0.0,
-            Self::EndInductanceH(l) => l,
+            Self::EndInductanceH(l) => *l,
         }
     }
 }

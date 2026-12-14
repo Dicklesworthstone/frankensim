@@ -51,7 +51,7 @@ impl PreparedStudyFile {
         let source = std::str::from_utf8(&bytes).map_err(|error| (None, error.to_string()))?;
         let model = if assembly::looks_like_source(source) {
             StudyFileModel::Assembly(Box::new(
-                assembly::PreparedStudy::load_path(path, input_limit)
+                assembly::PreparedStudy::parse_source(path, source, input_limit)
                     .map_err(|(code, msg)| (Some(code), msg))?,
             ))
         } else if elasticity::looks_like_source(source) {
@@ -73,10 +73,25 @@ impl PreparedStudyFile {
 
     pub(crate) fn source_hash(&self) -> fs_blake3::ContentHash { self.source_hash }
 
+    pub(crate) fn identity(&self) -> fs_blake3::ContentHash {
+        match &self.model {
+            StudyFileModel::Assembly(study) => study.identity(),
+            StudyFileModel::Thermal(_) | StudyFileModel::Elasticity(_) => self.source_hash,
+        }
+    }
+
+    pub(crate) fn budget_limits(&self) -> (f64, u64) {
+        match &self.model {
+            StudyFileModel::Assembly(study) => study.budget_limits(),
+            StudyFileModel::Thermal(study) => study.budget_limits(),
+            StudyFileModel::Elasticity(study) => study.budget_limits(),
+        }
+    }
+
     /// Retained canonical input bytes, not a peak-RSS or decoded-state bound.
     pub(crate) fn input_bytes(&self) -> u64 {
         match &self.model {
-            StudyFileModel::Assembly(study) => study.source().len() as u64,
+            StudyFileModel::Assembly(study) => study.input_bytes(),
             StudyFileModel::Thermal(study) => study.source().len() as u64,
             StudyFileModel::Elasticity(study) => study.source().len() as u64,
         }
@@ -95,6 +110,19 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.check_budget(text),
             StudyFileModel::Thermal(study) => study.check_budget(text),
             StudyFileModel::Elasticity(study) => study.check_budget(text),
+        }
+    }
+
+    /// `ascent.optimize` may execute only a prepared optimization producer.
+    /// An uncertainty campaign remains executable through `study.run`, but
+    /// cannot acquire optimization semantics by changing the calling verb.
+    pub(crate) fn check_optimization(&self) -> Result<(), String> {
+        match &self.model {
+            StudyFileModel::Assembly(study) if !study.is_design() => Err(
+                "ascent.optimize requires a design study; use study.run for an assembly uncertainty study"
+                    .into(),
+            ),
+            _ => Ok(()),
         }
     }
 

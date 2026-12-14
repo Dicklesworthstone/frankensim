@@ -268,6 +268,10 @@ impl PreparedStudy {
 
     pub(super) fn source(&self) -> &str { &self.0.source }
 
+    pub(super) fn budget_limits(&self) -> (f64, u64) {
+        (self.0.wall_s, self.0.memory_bytes)
+    }
+
     pub(super) fn seed(&self) -> u64 {
         self.0.spec.seeds.as_ref().expect("admitted seed").root
     }

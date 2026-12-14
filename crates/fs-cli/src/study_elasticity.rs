@@ -1097,6 +1097,14 @@ impl PreparedStudy {
         }
     }
 
+    pub(super) fn budget_limits(&self) -> (f64, u64) {
+        match &self.0 {
+            PreparedModel::Planar(spec) => (spec.wall_s, spec.memory_bytes),
+            #[cfg(feature = "sdf3-study")]
+            PreparedModel::Spatial(spec) => spec.budget_limits(),
+        }
+    }
+
     pub(super) fn check_budget(&self, text: Option<&str>) -> std::result::Result<(), String> {
         budget(text).map(|_| ()).map_err(|error| format!("{}: {}", error.code, error.message))
     }

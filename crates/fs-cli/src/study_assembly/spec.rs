@@ -343,6 +343,18 @@ pub(super) fn admit_study_source(
     base_dir: &Path,
     input_limit: u64,
 ) -> Result<AdmittedStudy> {
+    let mut remaining = input_limit.checked_sub(source.len() as u64).ok_or_else(|| {
+        Failure::budget("cli-assembly-study-input-budget", "study source exceeds its input-storage allowance")
+    })?;
+    // Assets coexist in the prepared model. Bound every allocation by the
+    // shared remainder, including discrete alternatives, rather than checking
+    // the total only after all files have been retained.
+    let mut read = |path: &Path, file_limit: u64| -> std::result::Result<Vec<u8>, String> {
+        let bytes = read_input_snapshot(path, file_limit.min(remaining))?;
+        remaining = remaining.checked_sub(bytes.len() as u64)
+            .ok_or("assembly study exceeded its input-storage allowance")?;
+        Ok(bytes)
+    };
     let mut spec = parse_study_spec_only(source)?;
     // Load discrete card option bytes from disk relative to base_dir.
     for dv in &mut spec.discrete_vars {
@@ -350,7 +362,7 @@ pub(super) fn admit_study_source(
         let mut option_hashes = Vec::with_capacity(dv.option_paths.len());
         for rel in &dv.option_paths {
             let p = resolve_rel(base_dir, rel);
-            let b = read_input_snapshot(&p, MAX_PACK_BYTES).map_err(|e| {
+            let b = read(&p, MAX_PACK_BYTES).map_err(|e| {
                 Failure::input(
                     "cli-assembly-study-pack",
                     format!("cannot read option card pack `{rel}`: {e}"),
@@ -365,7 +377,7 @@ pub(super) fn admit_study_source(
 
     // Load referenced assembly + card packs relative to study directory.
     let asm_path = resolve_rel(base_dir, &spec.assembly_rel_path);
-    let assembly_bytes = read_input_snapshot(&asm_path, input_limit.min(MAX_PROJECT_BYTES))
+    let assembly_bytes = read(&asm_path, MAX_PROJECT_BYTES)
         .map_err(|e| {
             Failure::input(
                 "cli-assembly-study-model",
@@ -380,7 +392,7 @@ pub(super) fn admit_study_source(
         .chain(&spec.interface_rel_paths)
     {
         let p = resolve_rel(base_dir, rel);
-        let b = read_input_snapshot(&p, MAX_PACK_BYTES).map_err(|e| {
+        let b = read(&p, MAX_PACK_BYTES).map_err(|e| {
             Failure::input(
                 "cli-assembly-study-pack",
                 format!("cannot read card pack `{rel}`: {e}"),
@@ -2434,6 +2446,27 @@ fn as_bytes(n: &Node, ctx: &str) -> Result<u64> {
 #[cfg(test)]
 mod unit_admission_tests {
     use super::*;
+
+    #[test]
+    fn assembly_snapshot_reads_share_one_remaining_input_allowance() {
+        let source = include_str!("../../../../examples/studies/srm1453_slab_uq.fsim");
+        let assembly = include_bytes!("../../../../examples/assemblies/srm1453_slab.fsim");
+        let pack = include_bytes!("../../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/studies");
+        let exact = (source.len() + assembly.len() + pack.len()) as u64;
+        admit_study_source(source, &base, exact)
+            .unwrap_or_else(|error| panic!("exact input allowance refused: {error:?}"));
+        let error = match admit_study_source(source, &base, exact - 1) {
+            Err(error) => error,
+            Ok(_) => panic!("one byte below aggregate inputs must refuse during the pack read"),
+        };
+        assert_eq!(error.code, "cli-assembly-study-pack");
+        let error = match admit_study_source(source, &base, source.len() as u64 - 1) {
+            Err(error) => error,
+            Ok(_) => panic!("the retained source itself consumes input allowance"),
+        };
+        assert_eq!(error.code, "cli-assembly-study-input-budget");
+    }
 
     #[test]
     fn admit_study_source_in_memory_enforces_units_and_rescales_si() {

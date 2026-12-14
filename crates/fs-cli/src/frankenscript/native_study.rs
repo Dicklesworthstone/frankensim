@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use fs_blake3::ContentHash;
 use crate::study::{PreparedStudy, PreparedStudyFile, StudyPins};
+use super::stage_inputs::InputBudget;
 use super::{Binder, Node, ProjectBinding, Refusals, count_of, string_of};
 use crate::{CommandOutput, OutputMode};
 
@@ -18,6 +19,8 @@ pub(super) struct StudyStep {
 }
 
 impl StudyStep {
+    pub(super) fn budget_limits(&self) -> (f64, u64) { self.model.budget_limits() }
+
     pub(super) fn run(&self, ledger: &Path, mode: OutputMode) -> CommandOutput {
         self.model.run(ledger, self.budget.as_deref(), mode)
     }
@@ -32,6 +35,12 @@ pub(super) struct FileStudyStep {
 impl FileStudyStep {
     pub(super) fn source_hash(&self) -> ContentHash { self.model.source_hash() }
 
+    pub(super) fn budget_limits(&self) -> (f64, u64) { self.model.budget_limits() }
+
+    pub(super) fn check_optimization(&self) -> Result<(), String> {
+        self.model.check_optimization()
+    }
+
     pub(super) fn run(&self, ledger: &Path, mode: OutputMode) -> CommandOutput {
         self.model.run(ledger, self.budget.as_deref(), mode)
     }
@@ -41,23 +50,31 @@ impl FileStudyStep {
 /// the first admitted snapshot, even if the filesystem changes between clauses.
 /// Distinct paths share one aggregate input-byte allowance (not an RSS claim).
 pub(super) struct SnapshotCache {
-    declared_memory: Option<u64>,
-    limit: u64,
-    used: u64,
+    budget: InputBudget,
     models: BTreeMap<PathBuf, Rc<PreparedStudy>>,
     files: BTreeMap<PathBuf, Rc<PreparedStudyFile>>,
 }
 
 impl SnapshotCache {
+    #[cfg(test)]
     pub(super) fn new(memory: Option<u64>) -> Self {
-        // Match the native model's input-storage allocation; leave room for
-        // decoded state and numerical work. No implicit unlimited grant.
-        Self { declared_memory: memory,
-            limit: memory.map_or(0, |bytes| (bytes / 4).min(256 * 1024 * 1024)),
-            used: 0, models: BTreeMap::new(), files: BTreeMap::new() }
+        Self::with_budget(InputBudget::new(memory))
     }
 
-    pub(super) const fn declared_memory(&self) -> Option<u64> { self.declared_memory }
+    pub(super) fn with_budget(budget: InputBudget) -> Self {
+        Self { budget, models: BTreeMap::new(), files: BTreeMap::new() }
+    }
+
+    pub(super) fn declared_memory(&self) -> Option<u64> { self.budget.declared_memory() }
+
+    pub(super) fn identities(&self) -> Vec<(PathBuf, ContentHash)> {
+        let mut identities: Vec<_> = self.models.iter()
+            .map(|(path, model)| (path.clone(), model.identity()))
+            .chain(self.files.iter().map(|(path, model)| (path.clone(), model.identity())))
+            .collect();
+        identities.sort_by(|left, right| left.0.cmp(&right.0));
+        identities
+    }
 
     pub(super) fn prepare_file(
         &mut self, source: PathBuf, pin: Option<&str>, seed: Option<u64>, budget: Option<String>,
@@ -83,17 +100,16 @@ impl SnapshotCache {
             check(model)?;
             Rc::clone(model)
         } else {
-            let remaining = self.limit.checked_sub(self.used).filter(|value| *value > 0)
+            let remaining = Some(self.budget.remaining()).filter(|value| *value > 0)
                 .ok_or(("frankenscript-study-input",
                     "study snapshots exceed the program's declared input-storage allowance".into()))?;
             let prepared = PreparedStudyFile::load(&source, remaining)
                 .map_err(|(code, error)| (code.unwrap_or("frankenscript-study-input"), error))?;
             check(&prepared)?;
-            let used = self.used.checked_add(prepared.input_bytes()).filter(|value| *value <= self.limit)
-                .ok_or(("frankenscript-study-input", "study snapshot input-byte accounting exceeded the program allowance".into()))?;
+            self.budget.charge(prepared.input_bytes())
+                .map_err(|error| ("frankenscript-study-input", error))?;
             let model = Rc::new(prepared);
             self.files.insert(source, Rc::clone(&model));
-            self.used = used;
             model
         };
         Ok(FileStudyStep { model, budget })
@@ -107,17 +123,14 @@ impl SnapshotCache {
             model.check(pins)?;
             return Ok(Rc::clone(model));
         }
-        let remaining = self.limit.checked_sub(self.used)
+        let remaining = Some(self.budget.remaining())
             .filter(|remaining| *remaining > 0)
             .ok_or("native study snapshots exceed the program's declared input-storage allowance; declare a sufficient (budget (mem ...))")?;
         let model = PreparedStudy::load(&source, pins, remaining)?;
-        let used = self.used.checked_add(model.input_bytes())
-            .filter(|used| *used <= self.limit)
-            .ok_or("native study snapshot input-byte accounting exceeded the program allowance")?;
+        self.budget.charge(model.input_bytes())?;
         let model = Rc::new(model);
         // A refused load/pin never publishes a cache entry or spends storage.
         self.models.insert(source, Rc::clone(&model));
-        self.used = used;
         Ok(model)
     }
 }

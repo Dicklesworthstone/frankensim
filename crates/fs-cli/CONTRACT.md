@@ -4854,6 +4854,12 @@ as a `Study`, and binds every clause statically before anything runs:
   enforced by the study driver. Study run ids chain through receipts that
   embed wall time, so parity with `frankensim study` is every receipt field
   except `consumed_wall_s`, `predecessor` and the run id.
+- `(ascent.optimize "study.fsim" [:budget <n>] [:hash "<blake3 of the file>"])`
+  binds the same retained thermal, elasticity (including the `sdf3-study`
+  feature), or assembly design producer as `study.run`. Assembly uncertainty
+  refuses as `frankenscript-optimization`; generic objective/lever/method
+  graphs remain unsupported and receive the file-backed syntax in the fix.
+  The numerical method and physical model come from the admitted study file.
 - Any other verb or `let` binding refuses as `frankenscript-not-executable`
   ("not executable: verb X has no stage binding"); argument errors refuse as
   `frankenscript-argument`. Admission findings render as `admission-<check>`
@@ -4867,6 +4873,57 @@ error). The result record carries the study name, the program hash
 each bound project's path and hash, and every executed step's own result
 record. `examples/heatsink-fan/heatsink-fan.fs` (Journey A) and
 `examples/marquee/bracket-2d.fs` (Journey B) are the tracked programs.
+
+Cooling run identities, physical artifacts and package roots match the direct
+command sequence. Program stage claims occupy ledger operations before the
+producer runs. Import-verification receipts retain the actual ledger-local
+import operation, so their hashes and the report hashes that reference them
+can differ. This provenance remains recorded alongside the numerical results.
+
+`plan <program.fs|program.fs.json>` uses the identical admission, argument,
+snapshot, pin, feature, and budget checks as execution, returns the ordered
+`stages` and `catalog_only_operators`, and never opens a ledger. Both paths
+refuse a later unsupported operator before any earlier stage publishes.
+
+All executable stages consume retained inputs: import holds its decoded
+project and raw geometry; solve/run hold their decoded project and admitted
+card packs; assembly holds source bytes and card packs; studies hold their
+prepared numerical models and assets. Repeated source paths reuse the first
+snapshot in their producer cache while checking every clause's pin and
+allowance. Assets referenced by different study models may be captured
+separately during binding. Assembly study
+preparation parses the exact source read for its raw-file pin. Distinct
+snapshots and producer-owned input copies share one program allowance of
+`min(memory / 4, 256 MiB)`. Program source and lowered text are charged too.
+The largest full stage memory allowance is reserved alongside all retained
+inputs. This intentionally conservative reservation may count active-stage
+inputs twice; it is not a measured peak-RSS bound or an atomic filesystem
+snapshot. `frankenscript-program-memory` refuses insufficient aggregate room.
+
+`run <program> <ledger> [--steps N] [--resume program-<hash>]` supports
+continuation at committed program stage boundaries. `--steps` limits new
+stages in this invocation, including zero; completed stages do not consume
+the limit. `run_id` binds the canonical lowered program, exact retained input
+identities, build metadata, and a streaming digest of the running executable.
+Every stage claims its ordinal with the existing ledger's exclusive output
+producer seal before execution, then atomically records its output and
+cumulative wall charge. Resume validates the entire committed prefix before
+new effects, retains completed outputs exactly, and never charges them again.
+Changed identities, corrupt or noncontiguous checkpoints, and unfinished
+claims refuse as `frankenscript-continuation`. An unfinished claim cannot be
+automatically replayed because its child producer may already have published
+effects; this is not recovery from arbitrary mid-stage crashes. A stopped
+child study may be resumed by its existing study run ID, but the program does
+not automatically adopt that separate continuation.
+
+Aggregate measured producer wall time survives continuation. Exhaustion
+returns `exit::BUDGET` and `frankenscript-program-wall` at a stage boundary;
+each producer still owns its internal numerical stop checks. Binding,
+checkpoint I/O, and idle time between invocations are not producer wall time.
+Result records include `consumed_wall_s`, `input_bytes`,
+`peak_workspace_bytes` (the conservative reserved stage allowance),
+`steps_executed`, and `steps_reused`. Text summaries display the same retained
+JSON stage results that machine-readable summaries embed.
 
 ### Solve orchestration
 
@@ -7195,8 +7252,9 @@ Runtime dependencies remain Franken-only.
 
 `tests/cli.rs` covers the grammar and all v0 verbs, the FrankenScript
 executor (the tracked Journey A program reproduces the `.fsim` verbs' run id,
-report content hash and package root exactly; unit-error, unbound-verb, seed,
-hash-pin and capability falsifiers refuse without opening the ledger; the
+physical artifacts and package root exactly, and checks report equality after
+verifying the ledger-local import lineage difference; unit-error, unbound-verb,
+seed, hash-pin and capability falsifiers refuse without opening the ledger; the
 JSON twin admits to the same identity; a `study.run` program on the reduced
 marquee fixture matches the `study` verb's receipt modulo wall time), stable exit classes,
 strict validation success, structural findings with fixes, noncanonical input
@@ -7280,11 +7338,12 @@ publication.
 
 ## No-claim boundaries
 
-- FrankenScript executor v0 binds only the cooling project pipeline and the
-  canonical study driver (`EXECUTABLE_VERBS`); the fs-ir catalog's physics
-  operators (`flux.*`, `ascent.*`, …) admit but do not execute. Each stage
-  driver re-reads its file exactly as the CLI verbs do; `:hash` pins are
-  checked once, before execution.
+- FrankenScript binds the cooling pipeline, canonical study driver,
+  `assembly.run`, and file-backed `ascent.optimize` (`EXECUTABLE_VERBS`).
+  General optimization graphs and `flux.*` remain catalog-only. Its snapshots,
+  aggregate reservation/metering, and committed-boundary continuation have
+  the limits documented above; no OS resource isolation or mid-stage recovery
+  is claimed.
 - `validate` proves only canonical structural and dimensional admissibility.
   It does not prove referenced artifacts or material cards exist, a requested
   capability is installed, the project is solvable, or any physical model is

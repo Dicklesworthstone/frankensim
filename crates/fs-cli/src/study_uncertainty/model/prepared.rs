@@ -74,6 +74,13 @@ impl PreparedStudy {
 
     pub(crate) fn input_bytes(&self) -> u64 { self.input_bytes }
 
+    pub(crate) fn identity(&self) -> ContentHash { self.model.identity() }
+
+    pub(crate) fn budget_limits(&self) -> (f64, u64) {
+        (self.model.bound.study().wall_seconds(),
+            self.model.base.spec.budgets.as_ref().expect("admitted project budget").memory_bytes)
+    }
+
     /// Reusing a shared snapshot still checks every clause's own pin/grant.
     pub(crate) fn check(&self, pins: StudyPins) -> std::result::Result<(), String> {
         pins.check(&self.model.bound, &self.model.base).map_err(|error| error.to_string())

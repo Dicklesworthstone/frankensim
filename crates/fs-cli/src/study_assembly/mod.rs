@@ -69,16 +69,44 @@ pub(crate) struct PreparedStudy {
 }
 
 impl PreparedStudy {
-    pub(crate) fn load_path(
+    pub(crate) fn parse_source(
         path: &Path,
+        source: &str,
         input_limit: u64,
     ) -> std::result::Result<Self, (&'static str, String)> {
-        let admitted = load_study_from_path(path, input_limit).map_err(|e| (e.code, e.message))?;
+        let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let admitted = spec::admit_study_source(source, base_dir, input_limit)
+            .map_err(|e| (e.code, e.message))?;
         Ok(Self { admitted })
     }
 
     pub(crate) fn source(&self) -> &str {
         &self.admitted.study_source
+    }
+
+    pub(crate) fn is_design(&self) -> bool {
+        self.admitted.spec.kind == StudyKind::Design
+    }
+
+    pub(crate) fn identity(&self) -> ContentHash {
+        self.admitted.study_id
+    }
+
+    pub(crate) fn budget_limits(&self) -> (f64, u64) {
+        (self.admitted.effective_wall_budget_s, self.admitted.effective_mem_budget_bytes)
+    }
+
+    /// All input bytes retained by this prepared producer, including material
+    /// alternatives. Saturation makes an unrepresentable total refuse against
+    /// any finite caller allowance rather than wrapping into a smaller charge.
+    pub(crate) fn input_bytes(&self) -> u64 {
+        std::iter::once(self.admitted.study_source.len())
+            .chain(std::iter::once(self.admitted.assembly_bytes.len()))
+            .chain(self.admitted.base_pack_bytes.iter().map(Vec::len))
+            .chain(self.admitted.spec.discrete_vars.iter().flat_map(|variable| {
+                variable.option_bytes.iter().map(Vec::len)
+            }))
+            .fold(0u64, |total, size| total.saturating_add(size as u64))
     }
 
     pub(crate) fn seed(&self) -> u64 {

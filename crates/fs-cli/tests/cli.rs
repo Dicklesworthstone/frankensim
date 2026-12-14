@@ -22,9 +22,20 @@ fn args(values: &[&str]) -> Vec<String> {
 /// real `stat` is not a ceiling — so this is the one place the membrane tests
 /// touch disk.
 fn scratch(tag: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("fs-cli-cards-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("scratch directory");
-    dir
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let dir = std::env::temp_dir().join(format!(
+            "fs-cli-cards-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return dir,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("scratch directory: {error}"),
+        }
+    }
 }
 
 /// Write the admissible fixture project so a solve invocation gets past the
@@ -2201,16 +2212,19 @@ fn json_field<'a>(record: &'a str, key: &str) -> Option<&'a str> {
 fn g1_frankenscript_program_reproduces_the_heatsink_run_of_the_fsim_verbs() {
     // FrankenScript executor v0 (bead rc-root-q61wp.38): the tracked study
     // program admits, binds its cooling.* verbs to the CLI's own stage
-    // drivers, and reproduces the `.fsim` command sequence exactly — same
-    // run id, report content hash and package Merkle root.
+    // drivers, and reproduces the `.fsim` run and package exactly. Durable
+    // program claims shift the ledger-local geometry import op id, so the
+    // import-verify receipt and its report references differ. Validate that
+    // provenance, then compare every remaining receipt/report byte exactly.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let program = root.join("examples/heatsink-fan/heatsink-fan.fs");
     let fsim = root.join("examples/heatsink-fan/heatsink-fan.fsim");
     let stl = root.join("examples/heatsink-fan/heatsink.stl");
     let pack = root.join("data/reference-project/aa6061.fsmcdpk");
-    let dir = scratch("frankenscript-parity");
-    let program_ledger = dir.join("program.db");
-    let verbs_ledger = dir.join("verbs.db");
+    // Report/package exports resolve relative to the ledger's parent. Keep
+    // the independent routes separate so neither observes the other's files.
+    let program_ledger = scratch("frankenscript-parity-program").join("ledger.db");
+    let verbs_ledger = scratch("frankenscript-parity-verbs").join("ledger.db");
 
     let executed = run(args(&[
         "--json",
@@ -2264,11 +2278,148 @@ fn g1_frankenscript_program_reproduces_the_heatsink_run_of_the_fsim_verbs() {
         pack.to_string_lossy().as_ref(),
     ]));
     assert_eq!(verbs.exit_code, exit::SUCCESS, "{}", verbs.stderr);
-    for key in ["run", "report_content_hash", "package_root", "verdict"] {
+    for key in ["run", "package_root", "verdict"] {
         let left = json_field(&executed.stdout, key);
         assert!(left.is_some(), "program output lacks {key}");
         assert_eq!(left, json_field(&verbs.stdout, key), "{key} differs");
     }
+    let retained = [
+        (&program_ledger, &executed.stdout, &executed.stdout),
+        (&verbs_ledger, &imported.stdout, &verbs.stdout),
+    ]
+    .map(|(path, import_output, run_output)| {
+        let ledger = fs_ledger::Ledger::open(path.to_str().expect("ledger path"))
+            .expect("retained ledger");
+        let hashes = stage_receipt_hashes(
+            &ledger,
+            json_field(run_output, "run").expect("completed run id"),
+        );
+        assert_eq!(hashes.len(), 7, "all numerical stages retain receipts");
+        let mut receipts: Vec<_> = hashes
+            .iter()
+            .map(|hash| {
+                let text = receipt_text(&ledger, hash);
+                assert_eq!(fs_ledger::hash_bytes(text.as_bytes()).to_hex(), *hash);
+                text
+            })
+            .collect();
+        let verify = &receipts[0];
+        assert_eq!(
+            json_field(verify, "schema"),
+            Some("frankensim.cli.solve-import-verify-receipt.v1")
+        );
+        let import_op = verify
+            .split_once("\"import_op\":")
+            .and_then(|(_, tail)| tail.split_once(',').map(|(id, _)| id))
+            .and_then(|id| id.parse::<i64>().ok())
+            .expect("verified import op id");
+        assert!(import_output.contains(&format!(
+            "\"op_id\":{import_op},\"summary_artifact\":"
+        )));
+        let op = ledger.op(import_op).expect("import op").expect("retained op");
+        assert_eq!(
+            json_field(&op.ir, "schema"),
+            Some("frankensim.cli.geometry-import.v1")
+        );
+        assert_eq!(op.outcome.as_deref(), Some("ok"));
+        assert!(op.t_end.is_some());
+        let summary = fs_ledger::ContentHash::from_hex(
+            json_field(import_output, "summary_artifact").expect("import summary"),
+        )
+        .expect("summary hash");
+        assert_eq!(
+            ledger
+                .artifact_info(&summary)
+                .expect("summary info")
+                .expect("summary")
+                .kind,
+            "geometry-import-run-receipt"
+        );
+        assert!(
+            ledger
+                .edge_exists(import_op, &summary, fs_ledger::EdgeRole::Out)
+                .expect("import summary output edge")
+        );
+        let verify_hash = fs_ledger::ContentHash::from_hex(&hashes[0]).expect("verify hash");
+        let producers = ledger
+            .artifact_producer_ops_bounded(&verify_hash, 1)
+            .expect("verify receipt producer");
+        assert!(!producers.truncated);
+        assert_eq!(producers.op_ids.len(), 1);
+        assert!(
+            ledger
+                .edge_exists(producers.op_ids[0], &summary, fs_ledger::EdgeRole::In)
+                .expect("verify consumes this import summary")
+        );
+        let op_field = format!("\"import_op\":{import_op},");
+        assert_eq!(verify.matches(&op_field).count(), 1);
+        receipts[0] = verify.replacen(&op_field, "\"import_op\":0,", 1);
+
+        let mut report_receipt = receipts[6].clone();
+        let mut reports = Vec::new();
+        for (key, kind) in [
+            ("report_json", "solve-report-json"),
+            ("report_html", "solve-report-html"),
+        ] {
+            let hash_hex = json_field(&receipts[6], key).expect("report artifact hash");
+            let hash = fs_ledger::ContentHash::from_hex(hash_hex).expect("report hash");
+            assert_eq!(
+                ledger
+                    .artifact_info(&hash)
+                    .expect("report info")
+                    .expect("report")
+                    .kind,
+                kind
+            );
+            let report = receipt_text(&ledger, hash_hex);
+            assert_eq!(fs_ledger::hash_bytes(report.as_bytes()), hash);
+            assert_eq!(report.matches(&hashes[0]).count(), 1);
+            reports.push(report.replacen(&hashes[0], &"0".repeat(64), 1));
+            let field = format!("\"{key}\":\"{hash_hex}\"");
+            assert_eq!(report_receipt.matches(&field).count(), 1);
+            report_receipt =
+                report_receipt.replacen(&field, &format!("\"{key}\":\"validated-report\""), 1);
+            if key == "report_html" {
+                let content_hash = fs_blake3::hash_domain(
+                    "org.frankensim.report.engineering.v1",
+                    report.as_bytes(),
+                )
+                .to_hex();
+                assert_eq!(
+                    json_field(&receipts[6], "report_content_hash"),
+                    Some(content_hash.as_str())
+                );
+                assert_eq!(
+                    json_field(run_output, "report_content_hash"),
+                    Some(content_hash.as_str())
+                );
+                let field = format!("\"report_content_hash\":\"{content_hash}\"");
+                assert_eq!(report_receipt.matches(&field).count(), 1);
+                report_receipt = report_receipt.replacen(
+                    &field,
+                    "\"report_content_hash\":\"validated-report\"",
+                    1,
+                );
+            }
+        }
+        let package_hash = json_field(&receipts[6], "package").expect("package hash");
+        let package = receipt_text(&ledger, package_hash);
+        assert_eq!(
+            fs_ledger::hash_bytes(package.as_bytes()).to_hex(),
+            package_hash
+        );
+        receipts[6] = report_receipt;
+        (receipts, reports, package)
+    });
+    assert_eq!(
+        retained[0].0, retained[1].0,
+        "stage receipts differ beyond the validated import op and derived report hashes"
+    );
+    assert_eq!(
+        retained[0].1, retained[1].1,
+        "report JSON/HTML differ beyond the validated import receipt hash"
+    );
+    assert_eq!(retained[0].2, retained[1].2, "evidence package bytes differ");
 }
 
 #[test]
@@ -2291,6 +2442,17 @@ fn frankenscript_refuses_before_any_stage_runs() {
             &format!("\"{}\"", examples.join("heatsink.stl").display()),
         );
     let dir = scratch("frankenscript-refusals");
+    let pin = tracked
+        .split_once(":hash \"")
+        .and_then(|(_, tail)| tail.split_once('"').map(|(pin, _)| pin))
+        .expect("tracked program declares a project hash");
+    assert!(
+        fs_blake3::ContentHash::from_hex(pin).is_some(),
+        "project pin is a full content hash"
+    );
+    let pinned_clause = format!(":hash \"{pin}\"");
+    let changed_first = if pin.starts_with('0') { '1' } else { '0' };
+    let changed_clause = format!(":hash \"{changed_first}{}\"", &pin[1..]);
     let cases = [
         ("(wall 60s)", "(wall 60m)", "admission-budget"),
         (
@@ -2299,7 +2461,11 @@ fn frankenscript_refuses_before_any_stage_runs() {
             "frankenscript-not-executable",
         ),
         ("(seed 0x7)", "(seed 0x8)", "frankenscript-explicit-seed"),
-        (":hash \"063b", ":hash \"163b", "frankenscript-project-hash"),
+        (
+            pinned_clause.as_str(),
+            changed_clause.as_str(),
+            "frankenscript-project-hash",
+        ),
         (
             ":ops (cooling.*)",
             ":ops (thermal.*)",
@@ -2374,7 +2540,7 @@ fn frankenscript_json_twin_is_the_same_program() {
         sexpr_out.stderr
     );
     assert!(
-        sexpr_out.stderr.contains("cli-input-read"),
+        sexpr_out.stderr.contains("frankenscript-input"),
         "{}",
         sexpr_out.stderr
     );

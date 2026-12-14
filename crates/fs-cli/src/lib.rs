@@ -103,6 +103,8 @@ const USAGE: &str = "frankensim [--json] --version | -V | validate <project.fsim
 
 const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json>\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. These workflows retain their own numerical scope and do not produce ledger-backed .fsim runs; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
+const PROGRAM_USAGE: &str = "FrankenScript programs:\n  plan <program.fs|program.fs.json>\n  run <program.fs|program.fs.json> <ledger.db> [--steps N] [--resume program-<hash>]\nPlanning checks every executable binding and input without opening a ledger. --steps limits newly executed stages; --resume reuses the committed prefix under the same program, input and build identities.\n";
+
 /// Host resources needed by commands that isolate numerical evaluations in
 /// child processes. Ordinary project and single-solve commands need none.
 #[derive(Debug, Clone, Copy, Default)]
@@ -142,6 +144,12 @@ enum Command {
     Surrogate(Vec<OsString>),
     Cinematic(Vec<String>),
     Validate(PathBuf),
+    PlanProgram(PathBuf),
+    Program {
+        program: PathBuf,
+        ledger: PathBuf,
+        options: frankenscript::ProgramOptions,
+    },
     Discover {
         request: PathBuf,
         packs: Vec<PathBuf>,
@@ -326,6 +334,9 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         ),
         Command::Cinematic(arguments) => cinematic::run(arguments, mode == OutputMode::Json),
         Command::Validate(path) => validate_path(&path, mode),
+        Command::PlanProgram(path) => frankenscript::plan_program_path(&path, mode),
+        Command::Program { program, ledger, options } =>
+            frankenscript::run_program_options(&program, &ledger, mode, &options),
         Command::Discover { request, packs } => {
             let mut registry = fs_material::graph::LawRegistry::new();
             fs_material::graph::register_standard_laws(&mut registry);
@@ -619,6 +630,10 @@ fn parse_args(
         [verb, project] if verb == "validate" && is_operand(project) => {
             Command::Validate(PathBuf::from(project))
         }
+        [verb, program] if verb == "plan" && is_operand(program)
+            && frankenscript::is_program(Path::new(program)) => {
+                Command::PlanProgram(PathBuf::from(program))
+            }
         [verb, rest @ ..] if verb == "import" => {
             Command::Import(parse_import_args(rest).map_err(|diagnostic| (mode, diagnostic))?)
         }
@@ -714,6 +729,17 @@ fn parse_args(
             Command::RunResume {
                 run_id: run_id.clone(),
                 ledger: PathBuf::from(ledger),
+            }
+        }
+        [verb, program, ledger, rest @ ..]
+            if verb == "run" && is_operand(program) && is_operand(ledger)
+                && frankenscript::is_program(Path::new(program)) && !rest.is_empty()
+                && rest.iter().any(|arg| matches!(arg.as_str(), "--steps" | "--resume")) =>
+        {
+            Command::Program {
+                program: PathBuf::from(program),
+                ledger: PathBuf::from(ledger),
+                options: frankenscript::parse_options(rest).map_err(|diagnostic| (mode, diagnostic))?,
             }
         }
         [verb, project, ledger, rest @ ..]
@@ -1011,12 +1037,12 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let stdout = match mode {
-        OutputMode::Text => format!("{USAGE}\n\n{COUPLED_USAGE}"),
+        OutputMode::Text => format!("{USAGE}\n\n{PROGRAM_USAGE}\n{COUPLED_USAGE}"),
         OutputMode::Json => {
             let mut out = String::from("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
             out.push_str(",\"command\":\"help\",\"status\":\"ok\",\"usage\":");
-            push_json_string(&mut out, &format!("{USAGE}\n\n{COUPLED_USAGE}"));
+            push_json_string(&mut out, &format!("{USAGE}\n\n{PROGRAM_USAGE}\n{COUPLED_USAGE}"));
             out.push_str("}\n");
             out
         }
@@ -1033,11 +1059,28 @@ fn help(mode: OutputMode) -> CommandOutput {
 // The ledger closure's Err carries the crate's by-value refusal idiom.
 #[allow(clippy::too_many_lines, clippy::result_large_err)]
 fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
-    let project_label = command.project.to_string_lossy();
     let decoded = match read_project_for_import(&command.project, mode) {
         Ok(decoded) => decoded,
         Err(output) => return output,
     };
+    let raw = match prepare_import(command, &decoded, mode, |path, cap| {
+        read_raw_import_source(path, cap, mode, &command.project.to_string_lossy())
+    }) {
+        Ok(raw) => raw,
+        Err(output) => return output,
+    };
+    import_prepared(command, &decoded, &raw, mode)
+}
+
+/// Admit an import against caller-retained project and geometry snapshots.
+#[allow(clippy::too_many_lines, clippy::result_large_err)]
+fn prepare_import(
+    command: &ImportCommand,
+    decoded: &fs_project::DecodedProject,
+    mode: OutputMode,
+    mut read: impl FnMut(&Path, usize) -> Result<Vec<u8>, CommandOutput>,
+) -> Result<RawGeometryLibrary, CommandOutput> {
+    let project_label = command.project.to_string_lossy();
     let findings = decoded.findings();
     if !findings.is_empty() {
         let mut stderr = String::new();
@@ -1053,7 +1096,7 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
                 .with_subject(project_label.as_ref()),
             ));
         }
-        return CommandOutput {
+        return Err(CommandOutput {
             exit_code: exit::REFUSED,
             stdout: format_result(
                 mode,
@@ -1064,19 +1107,19 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
                 findings.len(),
             ),
             stderr,
-        };
+        });
     }
     let Some(geometry) = decoded.spec.geometry.as_ref() else {
-        return import_refusal(
+        return Err(import_refusal(
             mode,
             &project_label,
             "project-geometry-missing",
             "project has no geometry section",
             "declare exactly one imported geometry receipt row for this command",
-        );
+        ));
     };
     if geometry.len() != command.sources.len() {
-        return import_refusal(
+        return Err(import_refusal(
             mode,
             &project_label,
             "cli-import-source-count",
@@ -1086,16 +1129,16 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
                 command.sources.len()
             ),
             "pass one source per geometry row, in the project's declaration order",
-        );
+        ));
     }
     if geometry.len() > 1 && matches!(command.policy, ImportPolicy::FacetedStep { .. }) {
-        return import_refusal(
+        return Err(import_refusal(
             mode,
             &project_label,
             "cli-import-source-count",
             "a faceted-STEP import names one root entity, so it takes exactly one source",
             "import a multi-source project with mesh sources, or split it",
-        );
+        ));
     }
     let declared_memory = decoded
         .spec
@@ -1108,23 +1151,8 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
         .min(declared_memory);
     let mut sources = Vec::with_capacity(command.sources.len());
     for path in &command.sources {
-        match read_raw_import_source(path, source_cap, mode, &project_label) {
-            Ok(bytes) => sources.push(bytes),
-            Err(output) => return output,
-        }
+        sources.push(read(path, source_cap)?);
     }
-    let ledger_path = match command.ledger.to_str() {
-        Some(path) if !path.is_empty() => path,
-        _ => {
-            return import_input_refusal(
-                mode,
-                &project_label,
-                "cli-import-ledger-path",
-                "ledger path is not valid non-empty UTF-8",
-                "provide a UTF-8 SQLite ledger path",
-            );
-        }
-    };
 
     let mut raw = RawGeometryLibrary::new();
     for ((artifact, path), source_bytes) in geometry.iter().zip(&command.sources).zip(sources) {
@@ -1152,6 +1180,30 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
             }
         }
     }
+    Ok(raw)
+}
+
+/// Execute the ordinary import producer without reopening any input path.
+#[allow(clippy::result_large_err)]
+fn import_prepared(
+    command: &ImportCommand,
+    decoded: &fs_project::DecodedProject,
+    raw: &RawGeometryLibrary,
+    mode: OutputMode,
+) -> CommandOutput {
+    let project_label = command.project.to_string_lossy();
+    let ledger_path = match command.ledger.to_str() {
+        Some(path) if !path.is_empty() => path,
+        _ => {
+            return import_input_refusal(
+                mode,
+                &project_label,
+                "cli-import-ledger-path",
+                "ledger path is not valid non-empty UTF-8",
+                "provide a UTF-8 SQLite ledger path",
+            );
+        }
+    };
     let ledger = match fs_ledger::Ledger::open(ledger_path) {
         Ok(ledger) => ledger,
         Err(error) => {
@@ -1188,7 +1240,7 @@ fn import_path(command: &ImportCommand, mode: OutputMode) -> CommandOutput {
             fs_exec::Budget::INFINITE,
             fs_exec::ExecMode::Deterministic,
         );
-        import_project_geometry(&decoded.spec, &raw, &ledger, limits, &cx)
+        import_project_geometry(&decoded.spec, raw, &ledger, limits, &cx)
     });
     match result {
         Ok(run) => format_import_success(mode, &project_label, ledger_path, &run),
@@ -1377,7 +1429,6 @@ fn solve_path_with_run(
     declared_cards: &[(CardPackKind, PathBuf)],
     mode: OutputMode,
 ) -> (CommandOutput, Option<(String, usize)>) {
-    let project_label = project.to_string_lossy();
     let decoded = match read_project_for_solve(project, mode) {
         Ok(decoded) => decoded,
         Err(output) => return (output, None),
@@ -1386,6 +1437,17 @@ fn solve_path_with_run(
         Ok(cards) => cards,
         Err(output) => return (output, None),
     };
+    solve_prepared(project, ledger_path, &decoded, &cards, mode)
+}
+
+fn solve_prepared(
+    project: &Path,
+    ledger_path: &Path,
+    decoded: &fs_project::DecodedProject,
+    cards: &CardPackSet,
+    mode: OutputMode,
+) -> (CommandOutput, Option<(String, usize)>) {
+    let project_label = project.to_string_lossy();
     let findings = decoded.findings();
     if !findings.is_empty() {
         let mut stderr = String::new();
@@ -1423,7 +1485,7 @@ fn solve_path_with_run(
     let started = std::time::Instant::now();
     let mut clock = move || started.elapsed().as_secs_f64();
     let mut progress = Vec::new();
-    let result = run_solve(&ledger, &gate, &mut clock, &decoded, &cards, &mut progress);
+    let result = run_solve(&ledger, &gate, &mut clock, decoded, cards, &mut progress);
     let completed = match &result {
         Ok(outcome) if matches!(outcome.status, SolveRunStatus::Completed) => Some((
             outcome.run.clone(),
@@ -1465,7 +1527,6 @@ fn run_workflow_path(
     cards: &[(CardPackKind, PathBuf)],
     mode: OutputMode,
 ) -> CommandOutput {
-    let project_label = project.to_string_lossy();
     // 1. Validate
     let val_out = validate_path(project, mode);
     if val_out.exit_code != exit::SUCCESS {
@@ -1474,6 +1535,17 @@ fn run_workflow_path(
 
     // 2. Solve (all seven stages, including the ledgered report stage).
     let (solve_out, completed) = solve_path_with_run(project, ledger, cards, mode);
+    finish_workflow(project, ledger, solve_out, completed, mode)
+}
+
+fn finish_workflow(
+    project: &Path,
+    ledger: &Path,
+    solve_out: CommandOutput,
+    completed: Option<(String, usize)>,
+    mode: OutputMode,
+) -> CommandOutput {
+    let project_label = project.to_string_lossy();
     if solve_out.exit_code != exit::SUCCESS {
         return solve_out;
     }

@@ -352,6 +352,10 @@ impl PreparedStudy {
 
     pub(super) fn seed(&self) -> u64 { self.0.seed }
 
+    pub(super) fn budget_limits(&self) -> (f64, u64) {
+        (self.0.wall_s, self.0.memory as u64)
+    }
+
     pub(super) fn run(
         &self, ledger_path: &Path, cap: Option<usize>, gate: &CancelGate,
     ) -> Result<Outcome> {

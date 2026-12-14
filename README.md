@@ -353,10 +353,28 @@ retained receipts. `run` also executes FrankenScript programs (`*.fs`,
 `*.fs.json`): `frankensim --json run examples/heatsink-fan/heatsink-fan.fs
 L.db` admits the study through fs-ir, binds its `cooling.import` /
 `cooling.solve` / `cooling.run` verbs to these same stage drivers, and
-reproduces the `.fsim` command sequence's run id, report hash and package root
-exactly; `examples/marquee/bracket-2d.fs` drives the 2-D marquee through
-`study.run`; any other operator refuses as not executable before a ledger
-opens. A project that omits `cooling.conduction` refuses at
+reproduces the `.fsim` command sequence's run id, physical results and package
+root exactly. Reports preserve the actual ledger-local import operation, so
+their hashes can differ when program stage claims change operation numbering.
+`examples/marquee/bracket-2d.fs` drives the 2-D marquee through
+`study.run`. `ascent.optimize "study.fsim" [:hash "..."] [:budget N]` also
+executes the existing thermal, elasticity, and assembly design producers from
+retained inputs. Assembly uncertainty remains a `study.run` operation. General
+objective/lever forms and `flux.free-surface-lbm` refuse before any stage opens
+a ledger. `plan <program.fs>` uses the same complete binding checks as `run`
+and reports the ordered stages and remaining catalog-only physics operators.
+
+Programs capture their projects, geometry, card packs, and study models during
+binding. `run <program.fs> <ledger.db> --steps N` pauses after N newly committed
+stages; add `--resume program-<hash>` using the returned `run_id` to continue
+under the same program, input, and executable identities. Completed outputs
+are reused with their original cumulative wall charge. An unfinished claim
+refuses automatic replay because its producer may already have published
+effects. The program reserves retained-input bytes alongside the largest
+stage's declared memory allowance and meters aggregate producer wall time at
+stage boundaries; these are not an OS memory limit or mid-stage preemption.
+
+A project that omits `cooling.conduction` refuses at
 conduction by name (`cli-solve-conduction-undeclared`); one that omits a
 `temperature-max` requirement refuses at `qoi`. Every QoI today is Estimated
 except the `temperature-volume-mean-bound` report a project can request: a
