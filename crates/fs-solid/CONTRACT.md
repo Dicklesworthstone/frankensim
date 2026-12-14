@@ -14439,8 +14439,27 @@ implementing `fs_solver::LinearOp` and `apply_controlled`). Fixed
 `ASSEMBLY_TILE = 512` element tiles (and `32`-element tiles in shared
 isoparametric `hex8`, `tet10`, `hex20`, and `hex27` assembly) execute on a
 once-probed `fs_exec::TilePool` sharing the caller's `CancelGate`; tiles emit
-pre-banded `TripletBand` buffers finalized in parallel through
-`fs_sparse::assemble_banded_tiles`, keeping every CSR entry, volume, mass
-total, quality minimum, refusal order, and fixed-shard matrix-free action
-bit-identical across worker counts on the same ISA. Default execution remains
-single-worker.
+pre-banded `TripletBand` buffers. P1 reference-mass assembly finalizes these
+buffers through `fs_sparse::assemble_banded_tiles_with_checkpoint` on the
+calling thread; its serial path uses `Coo::assemble_with_checkpoint`.
+Both paths poll the caller's `Cx` throughout sparse validation, sorting and
+reduction, between stiffness and mass, and immediately before publishing the
+complete pair. Cancellation publishes neither matrix. Element insertion and
+duplicate accumulation order, every CSR entry, volume, mass total, quality
+minimum and geometry/material refusal order remain unchanged. CSR output and
+fixed-shard matrix-free action remain bit-identical across worker counts on
+the same ISA. The shared isoparametric assembler retains
+`fs_sparse::assemble_banded_tiles`.
+Default execution remains single-worker.
+
+`TetAssemblyBudget` retains structural mesh/DOF and quality limits; it is not a
+sparse work, payload-memory, RSS or executor grant. Finalization uses unlimited
+local sparse ceilings while checking representability and fallible reservations.
+Sparse size overflow maps to `TetElasticError::SizeOverflow`, reservation failure
+to `Allocation`, invalid internal sparse storage to `InvalidSparseGeometry`, and
+checkpoint cancellation to `Cancelled`. Allocation/deallocation latency is not
+bounded by the numerical checkpoint interval. G4 unit regressions in
+`linear3::parallel::tests` request cancellation inside each finalization,
+between matrices and at final publication on actual uniform/graded tetrahedral
+contributions; the G5 `parallel_assembly` integration regression compares
+complete CSR structure and value bits and all assembly diagnostics across workers.

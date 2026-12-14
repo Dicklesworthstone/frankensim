@@ -6,9 +6,9 @@
 //!   (reusing a once-probed host [`fs_exec::PoolConfig`]) under the caller's
 //!   [`fs_exec::Cx::cancel_gate`]. Each tile emits pre-banded SoA triplets
 //!   (`TripletBand`) in ascending element order, and
-//!   [`fs_sparse::assemble_banded_tiles`] finalizes every row band in parallel
-//!   with zero flat-COO copy — bit-identical to serial assembly at every
-//!   worker count.
+//!   [`fs_sparse::assemble_banded_tiles_with_checkpoint`] finalizes row bands
+//!   cooperatively on the caller's thread with zero flat-COO copy —
+//!   bit-identical to serial assembly at every worker count.
 //! - **SoA matrix-free operator ([`TetElasticSoaOperator`]):** stores element
 //!   volumes, the three independent nodal shape gradients, symmetric 6×6 Mandel
 //!   stiffness entries, and reduced DOF indices in structure-of-arrays buffers
@@ -25,11 +25,11 @@ use std::sync::OnceLock;
 use fs_exec::{Cancelled, Cx, PoolConfig, RunError, TileKernel, TilePlan, TilePool};
 use fs_solver::op::{solver_workers, with_solver_workers};
 use fs_solver::{LinearOp, OperatorApplyError};
-use fs_sparse::{TripletBand, assemble_banded_tiles};
+use fs_sparse::{Csr, SparseBuildLimits, TripletBand, assemble_banded_tiles_with_checkpoint};
 
 use super::{
     TetElasticAssembly, TetElasticError, TetGeometry, TetLinearElasticProblem, element_stiffness,
-    free_dof_map, p1_tet_mass_scale, validate_connectivity,
+    free_dof_map, p1_tet_mass_scale, sparse_assembly_error, validate_connectivity,
 };
 
 /// Fixed element count per executor tile (independent of worker count so
@@ -357,14 +357,16 @@ pub(super) fn assemble_reference_mass_tiled(
     }
     cx.checkpoint().map_err(|_| TetElasticError::Cancelled)?;
 
-    // Pass 2: assemble stiffness and mass directly from per-tile row bands in
-    // parallel (zero flat-COO copy; ascending tile order preserves exact
-    // duplicate accumulation sequence).
+    // Pass 2: finalize stiffness and mass cooperatively from per-tile row bands
+    // (zero flat-COO copy; ascending tile order preserves exact duplicate
+    // accumulation sequence). Publish only the complete, uncancelled pair.
     let bounds = band_bounds(n, num_bands);
     let stiff_refs: Vec<&[TripletBand]> = chunks.iter().map(|c| c.stiff_bands.as_slice()).collect();
     let mass_refs: Vec<&[TripletBand]> = chunks.iter().map(|c| c.mass_bands.as_slice()).collect();
-    let stiffness = assemble_banded_tiles(n, n, &bounds, &stiff_refs);
-    let mass = assemble_banded_tiles(n, n, &bounds, &mass_refs);
+    let (stiffness, mass) =
+        finalize_reference_mass_bands(n, &bounds, &stiff_refs, &mass_refs, || {
+            cx.checkpoint().map_err(|_| TetElasticError::Cancelled)
+        })?;
 
     Ok(TetElasticAssembly {
         stiffness,
@@ -374,6 +376,32 @@ pub(super) fn assemble_reference_mass_tiled(
         minimum_scaled_jacobian,
         element_volumes_m3,
     })
+}
+
+fn finalize_reference_mass_bands(
+    n: usize,
+    bounds: &[usize],
+    stiffness_tiles: &[&[TripletBand]],
+    mass_tiles: &[&[TripletBand]],
+    mut checkpoint: impl FnMut() -> Result<(), TetElasticError>,
+) -> Result<(Csr, Csr), TetElasticError> {
+    // TetAssemblyBudget admits mesh structure, not sparse payload bytes or work.
+    let limits = SparseBuildLimits::UNLIMITED;
+    let stiffness = assemble_banded_tiles_with_checkpoint(
+        n,
+        n,
+        bounds,
+        stiffness_tiles,
+        limits,
+        &mut checkpoint,
+    )
+    .map_err(sparse_assembly_error)?;
+    checkpoint()?;
+    let mass =
+        assemble_banded_tiles_with_checkpoint(n, n, bounds, mass_tiles, limits, &mut checkpoint)
+            .map_err(sparse_assembly_error)?;
+    checkpoint()?;
+    Ok((stiffness, mass))
 }
 
 /// Fixed element shard geometry for [`TetElasticSoaOperator`].
@@ -804,5 +832,225 @@ impl LinearOp for TetElasticSoaOperator {
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<(), OperatorApplyError> {
         self.apply_controlled(x, y, cancelled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        TetAssemblyBudget, TetElasticMaterial, TetMaterialField, finalize_reference_mass_coo,
+    };
+    use super::*;
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_exec::{Budget, CancelGate, ExecMode, StreamKey};
+    use fs_sparse::{Coo, assemble_banded_tiles};
+
+    fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
+        let pool = ArenaPool::new(ArenaConfig::default());
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                gate,
+                arena,
+                StreamKey {
+                    seed: 0,
+                    kernel_id: 0,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            f(&cx)
+        })
+    }
+
+    fn assert_same_csr(actual: &Csr, expected: &Csr) {
+        assert_eq!(
+            (actual.nrows(), actual.ncols()),
+            (expected.nrows(), expected.ncols())
+        );
+        assert_eq!(actual.row_ptr(), expected.row_ptr());
+        assert_eq!(actual.col_idx(), expected.col_idx());
+        let bits = |matrix: &Csr| {
+            matrix
+                .values()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(actual), bits(expected));
+    }
+
+    #[test]
+    fn reference_mass_finalizers_preserve_bits_and_late_cancellation() {
+        // Two adjoining tetrahedra share matrix entries and exercise duplicate
+        // reduction after support elimination, with uniform and graded mass.
+        let nodes = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let tets = [[0, 1, 2, 3], [1, 2, 3, 4]];
+        let density = [2100.0, 2300.0, 2700.0, 3100.0, 3700.0];
+        let material = TetElasticMaterial::try_new(2700.0, 70.0e9, 0.27, [7; 32]).unwrap();
+        let problem = TetLinearElasticProblem {
+            nodes_m: &nodes,
+            tetrahedra: &tets,
+            materials: TetMaterialField::Uniform(&material),
+            fixed_dofs: &[0, 1, 2],
+            budget: TetAssemblyBudget::standard(),
+        };
+        let (free_dofs, reduced_of) = free_dof_map(nodes.len(), problem.fixed_dofs, 15).unwrap();
+        let n = free_dofs.len();
+        let bounds = band_bounds(n, 2);
+        for nodal_density in [None, Some(density.as_slice())] {
+            let kernel = TetAssembleKernel {
+                problem: &problem,
+                nodal_density,
+                reduced_of: &reduced_of,
+                n_free: n,
+                num_bands: 2,
+            };
+            let chunks = match with_cx(&CancelGate::new(), |cx| kernel.run(0, cx)) {
+                ControlFlow::Continue(chunks) => chunks,
+                ControlFlow::Break(_) => panic!("live fixture cancelled"),
+            };
+            assert!(chunks.iter().all(|chunk| chunk.first_error.is_none()));
+            let stiff_refs: Vec<&[TripletBand]> =
+                chunks.iter().map(|c| c.stiff_bands.as_slice()).collect();
+            let mass_refs: Vec<&[TripletBand]> =
+                chunks.iter().map(|c| c.mass_bands.as_slice()).collect();
+            let mut stiffness_coo = Coo::new(n, n);
+            let mut mass_coo = Coo::new(n, n);
+            for (tiles, coo) in [
+                (&stiff_refs, &mut stiffness_coo),
+                (&mass_refs, &mut mass_coo),
+            ] {
+                for tile in tiles {
+                    for band in *tile {
+                        for ((&row, &col), &value) in
+                            band.rows.iter().zip(&band.cols).zip(&band.vals)
+                        {
+                            coo.push(row, col, value);
+                        }
+                    }
+                }
+            }
+            let expected_stiffness = stiffness_coo.assemble();
+            let expected_mass = mass_coo.assemble();
+            assert_same_csr(
+                &assemble_banded_tiles(n, n, &bounds, &stiff_refs),
+                &expected_stiffness,
+            );
+            assert_same_csr(
+                &assemble_banded_tiles(n, n, &bounds, &mass_refs),
+                &expected_mass,
+            );
+            let serial = with_cx(&CancelGate::new(), |cx| {
+                problem.assemble_reference_mass_serial(nodal_density, cx)
+            })
+            .unwrap();
+            assert_same_csr(&serial.stiffness, &expected_stiffness);
+            assert_same_csr(&serial.mass, &expected_mass);
+
+            for banded in [false, true] {
+                let mut stiffness_polls = 0;
+                let count_stiffness = || {
+                    stiffness_polls += 1;
+                    Ok::<(), TetElasticError>(())
+                };
+                if banded {
+                    assemble_banded_tiles_with_checkpoint(
+                        n,
+                        n,
+                        &bounds,
+                        &stiff_refs,
+                        SparseBuildLimits::UNLIMITED,
+                        count_stiffness,
+                    )
+                    .unwrap();
+                } else {
+                    stiffness_coo
+                        .assemble_with_checkpoint(SparseBuildLimits::UNLIMITED, count_stiffness)
+                        .unwrap();
+                }
+                let finalize = |checkpoint: &mut dyn FnMut() -> Result<(), TetElasticError>| {
+                    if banded {
+                        finalize_reference_mass_bands(
+                            n,
+                            &bounds,
+                            &stiff_refs,
+                            &mass_refs,
+                            checkpoint,
+                        )
+                    } else {
+                        finalize_reference_mass_coo(&stiffness_coo, &mass_coo, checkpoint)
+                    }
+                };
+                let mut total_polls = 0;
+                let (stiffness, mass) = finalize(&mut || {
+                    total_polls += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_same_csr(&stiffness, &expected_stiffness);
+                assert_same_csr(&mass, &expected_mass);
+                let mass_polls = total_polls - stiffness_polls - 2;
+                assert!(stiffness_polls >= 4 && mass_polls >= 4);
+                // Each stop is after construction has begun: inside stiffness,
+                // between the matrices, inside mass, and at pair publication.
+                for stop in [
+                    stiffness_polls / 2,
+                    stiffness_polls + 1,
+                    stiffness_polls + 1 + mass_polls / 2,
+                    total_polls,
+                ] {
+                    let gate = CancelGate::new();
+                    let mut polls = 0;
+                    let refused = with_cx(&gate, |cx| {
+                        finalize(&mut || {
+                            polls += 1;
+                            if polls == stop {
+                                gate.request();
+                            }
+                            cx.checkpoint().map_err(|_| TetElasticError::Cancelled)
+                        })
+                    });
+                    assert_eq!(refused.unwrap_err(), TetElasticError::Cancelled);
+                    assert_eq!(polls, stop);
+                }
+                let (stiffness, mass) = finalize(&mut || Ok(())).unwrap();
+                assert_same_csr(&stiffness, &expected_stiffness);
+                assert_same_csr(&mass, &expected_mass);
+            }
+        }
+    }
+
+    #[test]
+    fn reference_mass_finalizers_refuse_invalid_storage_and_overflow() {
+        let mut valid = TripletBand::with_capacity(1);
+        valid.push(0, 0, 1.0);
+        let mut invalid = TripletBand::with_capacity(1);
+        invalid.push(0, 1, 1.0);
+        // Stiffness succeeds; malformed mass must still refuse the entire pair.
+        let error =
+            finalize_reference_mass_bands(1, &[0, 1], &[&[valid]], &[&[invalid]], || Ok(()))
+                .unwrap_err();
+        assert!(matches!(
+            error,
+            TetElasticError::InvalidSparseGeometry { .. }
+        ));
+        assert_eq!(
+            finalize_reference_mass_bands(usize::MAX, &[0, usize::MAX], &[], &[], || Ok(()))
+                .unwrap_err(),
+            TetElasticError::SizeOverflow,
+        );
+        let oversized = Coo::new(usize::MAX, usize::MAX);
+        assert_eq!(
+            finalize_reference_mass_coo(&oversized, &oversized, || Ok(())).unwrap_err(),
+            TetElasticError::SizeOverflow,
+        );
     }
 }

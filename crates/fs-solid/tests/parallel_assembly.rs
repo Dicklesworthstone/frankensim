@@ -102,7 +102,7 @@ fn cube_tet_mesh(nx: usize, ny: usize, nz: usize) -> (Vec<[f64; 3]>, Vec<[usize;
     (nodes, tets, fixed)
 }
 
-fn csr_bits(m: &Csr) -> (usize, usize, Vec<usize>, Vec<u64>) {
+fn csr_bits(m: &Csr) -> (usize, usize, Vec<usize>, Vec<usize>, Vec<u64>) {
     let mut cols_all = Vec::with_capacity(m.nnz());
     let mut vals_bits = Vec::with_capacity(m.nnz());
     for r in 0..m.nrows() {
@@ -110,7 +110,13 @@ fn csr_bits(m: &Csr) -> (usize, usize, Vec<usize>, Vec<u64>) {
         cols_all.extend_from_slice(cs);
         vals_bits.extend(vs.iter().map(|v| v.to_bits()));
     }
-    (m.nrows(), m.ncols(), cols_all, vals_bits)
+    (
+        m.nrows(),
+        m.ncols(),
+        m.row_ptr().to_vec(),
+        cols_all,
+        vals_bits,
+    )
 }
 
 fn vec_bits(v: &[f64]) -> Vec<u64> {
@@ -188,10 +194,23 @@ fn tiled_assembly_matches_serial_bitwise_across_workers_uniform_and_graded_mass(
             with_cx(|cx| problem.assemble_with_nodal_reference_density(&nodal_density, cx))
         })
         .expect("graded parallel");
+        assert_eq!(
+            csr_bits(&graded_par.stiffness),
+            csr_bits(&graded_serial.stiffness)
+        );
         assert_eq!(csr_bits(&graded_par.mass), graded_m);
+        assert_eq!(graded_par.free_dofs, graded_serial.free_dofs);
         assert_eq!(
             graded_par.total_mass_kg.to_bits(),
             graded_serial.total_mass_kg.to_bits()
+        );
+        assert_eq!(
+            graded_par.minimum_scaled_jacobian.to_bits(),
+            graded_serial.minimum_scaled_jacobian.to_bits()
+        );
+        assert_eq!(
+            vec_bits(&graded_par.element_volumes_m3),
+            vec_bits(&graded_serial.element_volumes_m3)
         );
     }
 

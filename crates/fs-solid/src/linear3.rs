@@ -49,7 +49,7 @@ pub use fs_material::tensor::{
 };
 use fs_solver::checked_cg::{CheckedCgConfig, CheckedCgError, checked_cg};
 use fs_solver::op::CsrOp;
-use fs_sparse::{Coo, Csr};
+use fs_sparse::{Coo, Csr, SparseBuildError, SparseBuildLimits};
 
 /// Fully integrated quadratic hexahedra using the shared quadratic assembler.
 pub mod hex;
@@ -81,6 +81,7 @@ pub use parallel::{
 };
 
 /// Bounded assembly request. Limits are checked before matrix allocation.
+/// These structural and quality limits are not a peak-memory or executor grant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TetAssemblyBudget {
     /// Maximum admitted mesh vertices.
@@ -1923,6 +1924,13 @@ pub enum TetElasticError {
     NoFreeDofs,
     /// A checked integer size operation overflowed.
     SizeOverflow,
+    /// Sparse matrix finalization could not reserve storage.
+    Allocation,
+    /// An internal sparse partition or triplet invariant failed.
+    InvalidSparseGeometry {
+        /// Failed sparse storage invariant.
+        what: &'static str,
+    },
     /// A declared work or quality envelope was exceeded.
     BudgetExceeded {
         /// Bounded resource.
@@ -1932,7 +1940,7 @@ pub enum TetElasticError {
         /// Admitted count.
         maximum: usize,
     },
-    /// Cancellation was observed at an element boundary.
+    /// Cancellation was observed during assembly or sparse finalization.
     Cancelled,
 }
 
@@ -2063,6 +2071,10 @@ impl core::fmt::Display for TetElasticError {
             }
             Self::NoFreeDofs => write!(f, "FS-SOLID-TET-NO-FREE-DOFS"),
             Self::SizeOverflow => write!(f, "FS-SOLID-TET-SIZE-OVERFLOW"),
+            Self::Allocation => write!(f, "FS-SOLID-TET-ALLOCATION: sparse finalization storage"),
+            Self::InvalidSparseGeometry { what } => {
+                write!(f, "FS-SOLID-TET-SPARSE-GEOMETRY: {what}")
+            }
             Self::BudgetExceeded {
                 what,
                 requested,
@@ -2077,6 +2089,43 @@ impl core::fmt::Display for TetElasticError {
 }
 
 impl std::error::Error for TetElasticError {}
+
+fn sparse_assembly_error(error: SparseBuildError<TetElasticError>) -> TetElasticError {
+    match error {
+        SparseBuildError::Interrupted(error) => error,
+        SparseBuildError::DimensionOverflow => TetElasticError::SizeOverflow,
+        SparseBuildError::Allocation => TetElasticError::Allocation,
+        SparseBuildError::InvalidGeometry(what) => TetElasticError::InvalidSparseGeometry { what },
+        SparseBuildError::WorkBudget { required, limit } => TetElasticError::BudgetExceeded {
+            what: "sparse assembly work",
+            requested: required,
+            maximum: limit,
+        },
+        SparseBuildError::MemoryBudget { required, limit } => TetElasticError::BudgetExceeded {
+            what: "sparse assembly storage bytes",
+            requested: required,
+            maximum: limit,
+        },
+    }
+}
+
+fn finalize_reference_mass_coo(
+    stiffness: &Coo,
+    mass: &Coo,
+    mut checkpoint: impl FnMut() -> Result<(), TetElasticError>,
+) -> Result<(Csr, Csr), TetElasticError> {
+    // TetAssemblyBudget admits mesh structure, not sparse payload bytes or work.
+    let limits = SparseBuildLimits::UNLIMITED;
+    let stiffness = stiffness
+        .assemble_with_checkpoint(limits, &mut checkpoint)
+        .map_err(sparse_assembly_error)?;
+    checkpoint()?;
+    let mass = mass
+        .assemble_with_checkpoint(limits, &mut checkpoint)
+        .map_err(sparse_assembly_error)?;
+    checkpoint()?;
+    Ok((stiffness, mass))
+}
 
 impl TetLinearElasticProblem<'_> {
     /// Check that the declared displacement supports remove all six rigid
@@ -2101,12 +2150,13 @@ impl TetLinearElasticProblem<'_> {
 
     /// Assemble reduced stiffness and consistent mass matrices.
     ///
-    /// Cancellation is polled before allocation and at every element
-    /// boundary. No partial matrix is published on refusal. When
+    /// Cancellation is polled before allocation, during element assembly,
+    /// throughout sparse finalization, between the matrices and before return.
+    /// No partial matrix pair is published on refusal. When
     /// [`with_assembly_workers`] declares multiple workers on this thread,
     /// assembly runs over fixed [`ASSEMBLY_TILE`] tiles on
-    /// [`fs_exec::TilePool`] and [`Coo::assemble_parallel`] with bit-identical
-    /// output.
+    /// [`fs_exec::TilePool`], followed by cooperative sparse finalization on
+    /// the calling thread with bit-identical output.
     pub fn assemble(&self, cx: &Cx<'_>) -> Result<TetElasticAssembly, TetElasticError> {
         self.assemble_reference_mass(None, cx)
     }
@@ -2265,9 +2315,12 @@ impl TetLinearElasticProblem<'_> {
             return Err(TetElasticError::UnreferencedNode { node });
         }
         cx.checkpoint().map_err(|_| TetElasticError::Cancelled)?;
+        let (stiffness, mass) = finalize_reference_mass_coo(&stiffness, &mass, || {
+            cx.checkpoint().map_err(|_| TetElasticError::Cancelled)
+        })?;
         Ok(TetElasticAssembly {
-            stiffness: stiffness.assemble(),
-            mass: mass.assemble(),
+            stiffness,
+            mass,
             free_dofs,
             total_mass_kg,
             minimum_scaled_jacobian,
