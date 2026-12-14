@@ -1113,6 +1113,38 @@ impl LoweringRegistry {
         spec: &AcousticAssemblySpec,
         cards: &CardStore,
     ) -> Result<LoweredSystem, LoweringError> {
+        self.lower_acoustic_spec_with_sources(spec, cards, |_, _| Ok(Vec::new()))
+    }
+
+    /// Lower acoustic members, attach external sources, then seal one system.
+    ///
+    /// The callback receives the members' primary coupling ports and the same
+    /// lowering graph used by their constructors. Sources therefore join the
+    /// existing power junctions and retain ordinary kernel work accounting.
+    /// Return a receipt for every attached source, recording its target and
+    /// numeric parameters. Nonempty source receipts enter the assembly identity;
+    /// an empty callback preserves [`Self::lower_acoustic_spec`] hashes.
+    ///
+    /// A modal owner's unconnected primary port defaults to zero effort only
+    /// after this callback. Physical ground boundaries remain fixed. Conflicting
+    /// connections, including a second junction on an occupied cavity port,
+    /// refuse during sealing rather than replacing the existing connection.
+    ///
+    /// # Errors
+    /// Propagates callback, parameter-provenance and kernel admission refusals,
+    /// in addition to the errors of [`Self::lower_acoustic_spec`].
+    pub fn lower_acoustic_spec_with_sources<F>(
+        &self,
+        spec: &AcousticAssemblySpec,
+        cards: &CardStore,
+        attach_sources: F,
+    ) -> Result<LoweredSystem, LoweringError>
+    where
+        F: FnOnce(
+            &mut LoweringGraph,
+            &BTreeMap<String, PortRef>,
+        ) -> Result<Vec<SourceLoweringReceipt>, LoweringError>,
+    {
         if spec.name.trim().is_empty() {
             return Err(LoweringError::Invalid {
                 item: "acoustic_spec".to_owned(),
@@ -1164,6 +1196,8 @@ impl LoweringRegistry {
             });
         }
 
+        let source_receipts = attach_sources(&mut graph, &member_ports)?;
+
         let SealedLoweringGraph {
             system,
             node_map,
@@ -1177,10 +1211,17 @@ impl LoweringRegistry {
         let plan = system.execution_plan_for_dt(dt_s);
         let causalization_audit = system.causalization_audit();
 
-        let assembly_hash = hash_domain(
-            "org.frankensim.fs-system.lowering.acoustic-spec.v1",
-            format!("{spec:?}").as_bytes(),
-        );
+        let assembly_hash = if source_receipts.is_empty() {
+            hash_domain(
+                "org.frankensim.fs-system.lowering.acoustic-spec.v1",
+                format!("{spec:?}").as_bytes(),
+            )
+        } else {
+            hash_domain(
+                "org.frankensim.fs-system.lowering.acoustic-spec-sources.v1",
+                format!("{spec:?}\n{source_receipts:?}").as_bytes(),
+            )
+        };
         let mut receipt = LoweringReceipt {
             schema: LOWERING_RECEIPT_SCHEMA,
             assembly_name: spec.name.clone(),
@@ -1192,7 +1233,7 @@ impl LoweringRegistry {
             interfaces: Vec::new(),
             joints: Vec::new(),
             gear_meshes: Vec::new(),
-            sources: Vec::new(),
+            sources: source_receipts,
             acoustic_members: acoustic_receipts,
         };
         receipt.verify_completeness()?;

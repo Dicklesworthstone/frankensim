@@ -409,7 +409,7 @@ pub(super) fn lower_acoustic_string_family(
             created_nodes.push(b_name);
         }
         if !is_coupled_target {
-            graph.bind_zero_boundary(bank_p0);
+            graph.bind_zero_boundary_if_unconnected(bank_p0);
         }
         if has_heat {
             let b_heat = graph.port(bank_node, "heat")?;
@@ -720,7 +720,7 @@ pub(super) fn lower_acoustic_plate_family(
             created_nodes.push(b_name);
         }
         if !is_coupled_target {
-            graph.bind_zero_boundary(bank_p0);
+            graph.bind_zero_boundary_if_unconnected(bank_p0);
         }
         if has_heat {
             let b_heat = graph.port(bank_node, "heat")?;
@@ -941,7 +941,7 @@ pub(super) fn lower_acoustic_duct_family(
             graph.attach_common_flow(bank_p1, target_port, 1.0);
         }
         if !is_coupled_target {
-            graph.bind_zero_boundary(bank_p0);
+            graph.bind_zero_boundary_if_unconnected(bank_p0);
         }
         if has_heat {
             let b_heat = graph.port(bank_node, "heat")?;
@@ -1127,7 +1127,7 @@ pub(super) fn lower_acoustic_cavity_family(
             .iter()
             .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
         if !is_coupled_target {
-            graph.bind_zero_boundary(bank_p0);
+            graph.bind_zero_boundary_if_unconnected(bank_p0);
         }
         if has_heat {
             let b_heat = graph.port(bank_node, "heat")?;

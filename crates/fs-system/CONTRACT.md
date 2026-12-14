@@ -1,5 +1,27 @@
 # CONTRACT: fs-system
 
+## Acoustic source attachment before sealing (`3gc12.11.14`)
+
+`LoweringRegistry::lower_acoustic_spec_with_sources` lowers the existing
+members, then gives a caller their named primary ports and the same
+`LoweringGraph` for attaching ordinary source Components before sealing.
+The callback returns `SourceLoweringReceipt` entries with target and parameter
+provenance; nonempty source receipts enter both the assembly identity and the
+lowering receipt. The no-source path retains its prior assembly-description
+hash and physical connections. Historical plan/problem hashes that encoded
+boundary insertion order are not a compatibility claim.
+Optional modal primary ports receive zero effort only when no connection uses
+them. Spring and damper ground boundaries remain prescribed zero.
+
+Sources use the kernel's ordinary power-junction signs and work accounts.
+A single-mode string's exposed port is its generalized modal coordinate;
+a multimode string or plate exposes its declared participation-weighted port.
+An attachment cannot replace an existing connection. In particular a volume
+source forming a second junction on a cavity already attached to a duct
+refuses. The focused G0/G1 source cases share
+`tests/lowering_registry/acoustic_initial_state.rs`; this is not legacy
+AcousticAssembly parity or a new integration method.
+
 ## Acoustic excitation from initial geometry and pressure (`3gc12.11.14`)
 
 The built-in string family accepts optional `pluck_displacement_m` [m].

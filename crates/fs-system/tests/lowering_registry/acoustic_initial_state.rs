@@ -1,5 +1,5 @@
 //! G0/G1 acoustic initial-state checks: projected geometry, midpoint motion,
-//! signed cavity pressure, and initial storage without fictitious source work.
+//! signed cavity pressure, initial storage and power-accounted source attachment.
 
 use super::*;
 use fs_system::elements::ModalBankState;
@@ -232,4 +232,136 @@ fn initial_states_refuse_wrong_units_overflow_and_ambiguous_coupling() {
     cavity.members[0].parameters.insert("mode_count".to_owned(), (3.0, Dims([0; 6])));
     assert!(refused(&cavity).contains("spatial pressure projection"));
     assert!(!refused(&pressurized_cavity(f64::MAX)).is_empty());
+}
+
+fn driven_string(
+    modes: usize,
+    force_n: f64,
+    declared_force_n: f64,
+) -> Result<fs_system::LoweredSystem, LoweringError> {
+    let spec = plucked_string(modes, None, 0.3);
+    LoweringRegistry::with_kernel_defaults().lower_acoustic_spec_with_sources(
+        &spec,
+        &CardStore::new(),
+        |graph, ports| {
+            let name = "source.force";
+            let node = graph.add_with_tangent_and_residual(
+                name,
+                None,
+                Force::new(Waveform::constant(force_n).unwrap()),
+                SourceAccount::default(),
+            )?;
+            let source = graph.port(node, "p")?;
+            graph.attach_common_flow(ports["string"], source, 1.0);
+            let mut recorder = ProvenanceRecorder::default();
+            recorder.record_declared_field(
+                "force_n", declared_force_n, FORCE, name, "force_n",
+            );
+            let (_, parameter_sources) = recorder.finish();
+            Ok(vec![fs_system::lowering::SourceLoweringReceipt {
+                source_name: name.to_owned(),
+                target_description: "string.primary".to_owned(),
+                created_nodes: vec![name.to_owned()],
+                parameter_sources,
+            }])
+        },
+    )
+}
+
+#[test]
+fn acoustic_sources_join_modal_and_fundamental_power_junctions() {
+    let force_n = 0.2;
+    let mass = 0.5 * 0.0004 * 0.65;
+    let k1 = 0.5 * std::f64::consts::PI.powi(2) * 72.0 / 0.65;
+    let dt = 1.0 / 48_000.0;
+    let gate = CancelGate::new_clock_free();
+    for modes in [1, 3] {
+        let mut lowered = driven_string(modes, force_n, force_n).unwrap();
+        with_cx(&gate, |cx| lowered.system.step(dt, cx).unwrap());
+        let node = lowered.node_map[if modes == 1 { "string.mass" } else { "string.modal_bank" }];
+        let mut energy_j = 0.0;
+        let mut port_displacement = 0.0;
+        for index in 0..modes {
+            let n = (index + 1) as f64;
+            // The fundamental port is the generalized coordinate; modal p0
+            // carries the actual displacement at the declared pluck fraction.
+            let phi = if modes == 1 { 1.0 } else { (n * std::f64::consts::PI * 0.3).sin() };
+            let k = n * n * k1;
+            let v_mid = phi * force_n / (2.0 * mass / dt + 0.012 + 0.5 * dt * k);
+            let (q, v) = if modes == 1 {
+                let state = lowered.system.state::<Motion>(node).unwrap();
+                (state.position_m, state.velocity_m_s)
+            } else {
+                let state = lowered.system.state::<ModalBankState>(node).unwrap();
+                (state.displacement[index], state.velocity[index])
+            };
+            assert!((q - dt * v_mid).abs() < 2.0e-11);
+            assert!((v - 2.0 * v_mid).abs() < 2.0e-9);
+            energy_j += 0.5 * mass * v * v + 0.5 * k * q * q;
+            port_displacement += phi * q;
+        }
+        let source = lowered.system.state::<SourceAccount>(lowered.node_map["source.force"]).unwrap();
+        assert!(source.energy_in_j < 0.0);
+        assert!((source.energy_in_j + force_n * port_displacement).abs() < 2.0e-11);
+        assert!((energy_j + lowered.system.ledger().sink_heat_j() + source.energy_in_j).abs() < 2.0e-11);
+        assert!(lowered.system.ledger().energy_residual_j().abs() < 2.0e-11);
+    }
+}
+
+#[test]
+fn acoustic_source_receipts_bind_identity_and_refuse_invalid_provenance() {
+    let first = driven_string(3, 0.2, 0.2).unwrap();
+    let repeat = driven_string(3, 0.2, 0.2).unwrap();
+    let changed = driven_string(3, 0.3, 0.3).unwrap();
+    assert_eq!(first.receipt, repeat.receipt);
+    assert_ne!(first.receipt.assembly_hash, changed.receipt.assembly_hash);
+    assert_ne!(first.receipt.receipt_hash, changed.receipt.receipt_hash);
+    assert_eq!(first.receipt.scenario_ir_hash, first.receipt.assembly_hash);
+    assert_eq!(first.receipt.sources.len(), 1);
+    assert_eq!(first.receipt.sources[0].target_description, "string.primary");
+    assert_eq!(first.receipt.sources[0].parameter_sources[0].value, 0.2);
+    first.receipt.verify_completeness().unwrap();
+    assert!(matches!(
+        driven_string(3, 0.2, f64::NAN),
+        Err(LoweringError::MissingParameterSource { .. })
+    ));
+    let spec = plucked_string(3, None, 0.3);
+    let refusal = LoweringRegistry::with_kernel_defaults().lower_acoustic_spec_with_sources(
+        &spec,
+        &CardStore::new(),
+        |_, _| Err(LoweringError::Invalid {
+            item: "input:unknown".to_owned(),
+            detail: "unknown acoustic member".to_owned(),
+        }),
+    );
+    assert!(refusal.err().unwrap().to_string().contains("input:unknown"));
+}
+
+#[test]
+fn acoustic_empty_source_hook_retains_undriven_graph_and_samples() {
+    let spec = plucked_string(3, Some(0.001), 0.3);
+    let mut fallback = lower(&spec);
+    let mut explicit_zero = LoweringRegistry::with_kernel_defaults()
+        .lower_acoustic_spec_with_sources(&spec, &CardStore::new(), |graph, ports| {
+            // Reconstruct the former prescribed-zero primary port. The new
+            // fallback must leave both its graph and accepted samples intact.
+            graph.bind_zero_boundary(ports["string"]);
+            Ok(Vec::new())
+        })
+        .unwrap();
+    assert_eq!(fallback.receipt, explicit_zero.receipt);
+    assert_eq!(fallback.node_map, explicit_zero.node_map);
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        for _ in 0..16 {
+            fallback.system.step(1.0 / 48_000.0, cx).unwrap();
+            explicit_zero.system.step(1.0 / 48_000.0, cx).unwrap();
+            let state = |s: &fs_system::LoweredSystem| {
+                let state = s.system.state::<ModalBankState>(s.node_map["string.modal_bank"]).unwrap();
+                state.displacement.iter().chain(&state.velocity)
+                    .map(|value| value.to_bits()).collect::<Vec<_>>()
+            };
+            assert_eq!(state(&fallback), state(&explicit_zero));
+        }
+    });
 }

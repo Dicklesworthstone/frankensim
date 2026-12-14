@@ -1,5 +1,31 @@
 # fs-runtime Contract
 
+## Live acoustic performance inputs (`3gc12.11.14`)
+
+`AcousticInputSpec { name, member, dims, default_value }` and
+`AssemblyRuntime::from_acoustic_spec_inputs` attach existing `LiveSource`
+components before acoustic graph sealing. `set_input`/`set_input_by_name`
+stage a command for the next runtime interval; the value stays latched through
+all its substeps and retries. The existing checkpoint includes both pending
+and live commands and the sources' work accounts. Multiple commands at one
+compatible port add through the existing power junction.
+
+Mechanical inputs are forces [N]. A fundamental string/plate uses generalized
+modal force; a multimode bank uses its native p0 participation weights (the
+string pluck point or plate strike point). Inertive/modal fluid inputs are
+pressures [Pa]. A lumped cavity takes volume flow [m^3/s], positive into the
+cavity: its flow-source junction uses ratio -1 so injected volume raises
+pressure and supplied work decreases the source's signed energy account.
+The source receipts retain target, default value, dimensions and orientation.
+
+Unknown members, wrong dimensions, nonfinite defaults and duplicate/empty
+channel names refuse at load. A lumped cavity port already joined to a duct
+cannot simultaneously be a separate ideal-flow junction; that connection
+refuses, and callers can drive the duct's pressure port. This is a linear
+commanded excitation, not a bow, hammer, reed, jet or contact model.
+The focused acoustic tests include analytic driven-string and Helmholtz
+steps, all four modal families, flow sign/work and pending-command replay.
+
 ## Acoustic registry execution (`3gc12.11.14`)
 
 `AssemblyRuntime::from_acoustic_spec(spec, cards, seed)` lowers the built-in
@@ -28,7 +54,8 @@ reconstruction is implied. Vector channels remain ineligible for scalar
 Focused unit cases in `src/acoustic.rs` cover all four families, endpoint
 semantics, pressure/flow units, declaration refusals and checkpoint replay.
 `examples/acoustic_registry.rs` describes a plucked string and a pressurized
-Helmholtz pair and prints their physical state as CSV.
+Helmholtz pair, applies force and pressure pulses, and prints physical state
+and the next interval's commands as CSV.
 
 ## Purpose and layer
 `fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every accepted substep executes the kernel's ordinary or explicitly configured hybrid driver, using its endpoint-capped entry point after a shortened step or instantaneous reset.

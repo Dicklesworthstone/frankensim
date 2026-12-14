@@ -69,6 +69,7 @@ pub use descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,
     SnapshotDescriptor, inputs_to_json,
 };
+pub use acoustic::AcousticInputSpec;
 pub use fs_control::history::{HistoryBuffer, HistoryChannelSpec, HistoryInterp, HistoryPosition};
 pub use fs_fsim::{MAX_PACKS, UNIT_DIMS, dims_to_unit};
 pub use fs_system::{BlockPrecision, EventSetConfig, FidelitySelectionPolicy};

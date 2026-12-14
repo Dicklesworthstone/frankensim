@@ -5,12 +5,39 @@
 //! calibrated microphone pressure. No integrator or checkpoint state lives here.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
+use fs_ports::component::{Carrier, PortRole};
 use fs_qty::Dims;
 use fs_system::elements::{ModalBankState, Motion};
+use fs_system::lowering::{ProvenanceRecorder, SourceLoweringReceipt};
 use fs_system::{AcousticAssemblySpec, AcousticMemberSpec, CardStore, LoweringRegistry, NodeId};
 
-use crate::{AssemblyRuntime, CustomProbeFn, ProbeBinding, ProbeDescriptor, RuntimeRefusal, dims_to_unit};
+use crate::live_source::dims_match_power_port;
+use crate::{
+    AssemblyRuntime, CustomProbeFn, InputBinding, InputDescriptor, LiveSource,
+    ProbeBinding, ProbeDescriptor, RuntimeRefusal, dims_to_unit,
+};
+
+/// One interactive command at an acoustic member's exposed power port.
+///
+/// Mechanical members accept force [N]; inertive/modal fluid members accept
+/// pressure [Pa]; a lumped cavity accepts volume flow [m^3/s], positive into
+/// the cavity. A fundamental mechanical member uses a generalized modal force.
+/// A multimode member applies the command through its existing p0 participation
+/// weights (the string's pluck point or the plate's strike point).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcousticInputSpec {
+    /// Unique channel name used by `set_input_by_name`.
+    pub name: String,
+    /// Name of the acoustic member receiving the command.
+    pub member: String,
+    /// SI dimensions of the commanded force, pressure or volume flow.
+    pub dims: Dims,
+    /// Finite command held until the first explicit input update.
+    pub default_value: f64,
+}
 
 const NONE: Dims = Dims([0; 6]);
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
@@ -179,6 +206,28 @@ impl AssemblyRuntime {
         cards: &CardStore,
         seed: u64,
     ) -> Result<Self, RuntimeRefusal> {
+        Self::from_acoustic_spec_inputs(spec, cards, &[], seed)
+    }
+
+    /// Lower an acoustic description with interactive force/pressure/flow inputs.
+    ///
+    /// Commands are held through all substeps of `step`, and use the existing
+    /// live-source energy account, pending-input latch and checkpoint replay.
+    /// Several commands at the same port add through its power junction.
+    /// Positive cavity flow injects volume. A lumped cavity already connected
+    /// to a duct cannot also receive an ideal flow source on that same port;
+    /// drive the duct's pressure port instead. The kernel refuses that topology.
+    ///
+    /// # Errors
+    /// In addition to `from_acoustic_spec` refusals, rejects duplicate/empty
+    /// channel names, nonfinite defaults, unknown members, incorrect dimensions,
+    /// and incompatible power-port connections before returning a runtime.
+    pub fn from_acoustic_spec_inputs(
+        spec: &AcousticAssemblySpec,
+        cards: &CardStore,
+        inputs: &[AcousticInputSpec],
+        seed: u64,
+    ) -> Result<Self, RuntimeRefusal> {
         if !(spec.ambient_temperature_k.is_finite() && spec.ambient_temperature_k > 0.0
             && spec.ambient_pressure_pa.is_finite() && spec.ambient_pressure_pa > 0.0)
         {
@@ -191,8 +240,88 @@ impl AssemblyRuntime {
             }
             admit_member(member)?;
         }
+        let mut input_names = BTreeSet::new();
+        for input in inputs {
+            if input.name.trim().is_empty() || !input_names.insert(input.name.as_str())
+                || !input.default_value.is_finite()
+            {
+                return Err(refusal(format!("invalid or duplicate acoustic input '{}'", input.name)));
+            }
+            if !names.contains(input.member.as_str()) {
+                return Err(refusal(format!("input '{}': unknown member '{}'", input.name, input.member)));
+            }
+        }
+        let mut input_bindings = Vec::with_capacity(inputs.len());
         let lowered = LoweringRegistry::with_kernel_defaults()
-            .lower_acoustic_spec(spec, cards)
+            .lower_acoustic_spec_with_sources(spec, cards, |graph, member_ports| {
+                let mut receipts = Vec::with_capacity(inputs.len());
+                for input in inputs {
+                    let invalid = |detail: String| fs_system::LoweringError::Invalid {
+                        item: format!("acoustic_input:{}", input.name),
+                        detail,
+                    };
+                    let target = member_ports.get(&input.member).copied()
+                        .ok_or_else(|| invalid(format!("member '{}' exposes no power port", input.member)))?;
+                    let (Carrier::Power(kind), role @ (PortRole::EffortIn | PortRole::FlowIn)) =
+                        graph.port_meta(target).ok_or_else(|| invalid("missing power-port metadata".to_owned()))?
+                    else {
+                        return Err(invalid("input requires a scalar power port".to_owned()));
+                    };
+                    if !dims_match_power_port(kind, role, input.dims) {
+                        return Err(invalid("command dimensions do not match the member's power port".to_owned()));
+                    }
+                    let cell = Arc::new(AtomicU64::new(input.default_value.to_bits()));
+                    let source_role = if role == PortRole::EffortIn {
+                        PortRole::FlowIn
+                    } else {
+                        PortRole::EffortIn
+                    };
+                    let node_name = format!("runtime.acoustic.{}", input.name);
+                    let node = graph.add_with_tangent_and_residual(
+                        &node_name, None, LiveSource::new(kind, source_role, Arc::clone(&cell)), 0.0,
+                    )?;
+                    let source = graph.port(node, "p")?;
+                    let orientation = if role == PortRole::EffortIn {
+                        graph.attach_common_flow(target, source, 1.0);
+                        1.0
+                    } else {
+                        // The source's outward-positive flow injects positive
+                        // volume into storage; its work account decreases.
+                        graph.attach_common_effort(target, source, -1.0);
+                        -1.0
+                    };
+                    let mut recorder = ProvenanceRecorder::default();
+                    recorder.record_declared_field(
+                        "interactive_default", input.default_value, input.dims,
+                        &input.name, "runtime.acoustic.input",
+                    );
+                    recorder.record_declared_field(
+                        "junction_orientation", orientation, NONE, &input.name,
+                        "positive effort / positive volume injection",
+                    );
+                    let (_, parameter_sources) = recorder.finish();
+                    receipts.push(SourceLoweringReceipt {
+                        source_name: input.name.clone(),
+                        target_description: format!("{}.excitation", input.member),
+                        created_nodes: vec![node_name],
+                        parameter_sources,
+                    });
+                    input_bindings.push(InputBinding {
+                        descriptor: InputDescriptor {
+                            index: input_bindings.len(),
+                            name: input.name.clone(),
+                            target: input.member.clone(),
+                            port: "excitation".to_owned(),
+                            unit: dims_to_unit(input.dims).unwrap_or("SI").to_owned(),
+                            dims: input.dims.0,
+                            width: 1,
+                            default_value: input.default_value,
+                        },
+                        cell,
+                    });
+                }
+                Ok(receipts)
+            })
             .map_err(|error| refusal(error.to_string()))?;
         let mut probes = Vec::new();
         for member in &spec.members {
@@ -261,7 +390,7 @@ impl AssemblyRuntime {
                 probes.push(binding(&member.name, quantities[1], velocity_dims, 1, false, motion_reader(node, true)));
             }
         }
-        Self::from_system(spec.name.clone(), lowered.system, Vec::new(), probes, seed)
+        Self::from_system(spec.name.clone(), lowered.system, input_bindings, probes, seed)
     }
 }
 
@@ -414,6 +543,170 @@ mod tests {
         assert_eq!(first.map(f32::to_bits), replay.map(f32::to_bits));
         assert_eq!(runtime.time_s().to_bits(), time);
         assert_eq!(runtime.ledger_json(), ledger);
+    }
+
+    #[test]
+    fn live_acoustic_forces_add_latch_and_replay_pending_commands() {
+        let mut string = member("string", 1);
+        string.parameters.insert("pluck_displacement_m".to_owned(), (0.0, LENGTH));
+        let inputs = [
+            AcousticInputSpec { name: "left".to_owned(), member: "string".to_owned(), dims: Dims([1, 1, -2, 0, 0, 0]), default_value: 0.1 },
+            AcousticInputSpec { name: "right".to_owned(), member: "string".to_owned(), dims: Dims([1, 1, -2, 0, 0, 0]), default_value: 0.2 },
+        ];
+        let mut runtime = AssemblyRuntime::from_acoustic_spec_inputs(
+            &spec(vec![string]), &CardStore::new(), &inputs, 7,
+        ).unwrap();
+        assert_eq!(runtime.inputs().len(), 2);
+        assert_eq!(runtime.inputs()[0].unit, "N");
+        assert_eq!(runtime.inputs()[1].index, 1);
+        runtime.set_input_by_name("left", 0.3).unwrap();
+        assert_eq!(scalar(&runtime, "string.velocity"), 0.0);
+        let (mass, stiffness, damping, dt) = (0.5 * 0.0004 * 0.65, 0.5 * PI.powi(2) * 72.0 / 0.65, 0.012, 1.0 / 48_000.0);
+        let v_mid = 0.5 / (2.0 * mass / dt + damping + 0.5 * dt * stiffness);
+        runtime.step(dt).unwrap();
+        assert!((scalar(&runtime, "string.displacement") - dt * v_mid).abs() < 2.0e-11);
+        assert!((scalar(&runtime, "string.velocity") - 2.0 * v_mid).abs() < 2.0e-9);
+        assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-10);
+        assert!(runtime.ledger().sink_heat_j() > 0.0);
+        assert!(runtime.set_input(0, f64::NAN).is_err());
+        assert!(!runtime.is_halted());
+
+        // Snapshot distinct pending and live values; replay must restore both.
+        runtime.set_input(0, -0.4).unwrap();
+        let checkpoint = runtime.checkpoint().unwrap();
+        let probe = runtime.probes().probe("string.velocity").unwrap().index;
+        let mut first = [0.0; 16];
+        assert_eq!(runtime.render_f32(probe, dt, 1, &mut first), first.len());
+        let ledger = runtime.ledger_json();
+        let time = runtime.time_s().to_bits();
+        runtime.set_input(0, 12.0).unwrap();
+        runtime.restore(&checkpoint).unwrap();
+        let mut replay = [0.0; 16];
+        assert_eq!(runtime.render_f32(probe, dt, 1, &mut replay), replay.len());
+        assert_eq!(first.map(f32::to_bits), replay.map(f32::to_bits));
+        assert_eq!(runtime.ledger_json(), ledger);
+        assert_eq!(runtime.time_s().to_bits(), time);
+    }
+
+    #[test]
+    fn modal_acoustic_inputs_replace_free_boundary_and_project_force() {
+        let dt = 1.0 / 48_000.0;
+        for family in ["string", "plate", "duct", "cavity"] {
+            let mut owner = member(family, 3);
+            if family == "string" {
+                owner.parameters.insert("pluck_displacement_m".to_owned(), (0.0, LENGTH));
+                owner.parameters.insert("pluck_fraction".to_owned(), (0.3, NONE));
+            }
+            let mechanical = matches!(family, "string" | "plate");
+            let value = if mechanical { 0.1 } else { 100.0 };
+            let input = AcousticInputSpec {
+                name: "drive".to_owned(), member: family.to_owned(),
+                dims: if mechanical { Dims([1, 1, -2, 0, 0, 0]) } else { PRESSURE },
+                default_value: value,
+            };
+            let mut runtime = AssemblyRuntime::from_acoustic_spec_inputs(
+                &spec(vec![owner]), &CardStore::new(), &[input], 7,
+            ).unwrap();
+            runtime.step(dt).unwrap();
+            let mut values = [0.0; 6];
+            runtime.read_probes(&mut values).unwrap();
+            assert!(values.iter().all(|v| v.is_finite()));
+            assert!(values[3..].iter().any(|v| v.abs() > 1.0e-12), "{family}");
+            assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-9, "{family}");
+            if family == "string" {
+                for n in 1..=3 {
+                    let nf = n as f64;
+                    let mass = 0.5 * 0.0004 * 0.65;
+                    let stiffness = 0.5 * (nf * PI).powi(2) * 72.0 / 0.65;
+                    let v_mid = value * (nf * PI * 0.3).sin()
+                        / (2.0 * mass / dt + 0.012 + 0.5 * dt * stiffness);
+                    assert!((values[n - 1] - dt * v_mid).abs() < 2.0e-11);
+                    assert!((values[3 + n - 1] - 2.0 * v_mid).abs() < 2.0e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn positive_live_cavity_flow_injects_volume_and_books_pressure_work() {
+        let compliance = 1.2e-7;
+        let mut cavity = member("cavity", 1);
+        cavity.parameters.insert("initial_pressure_pa".to_owned(), (100.0, PRESSURE));
+        let input = AcousticInputSpec {
+            name: "flow".to_owned(), member: "cavity".to_owned(),
+            dims: VOLUME_FLOW, default_value: 2.0e-5,
+        };
+        let mut runtime = AssemblyRuntime::from_acoustic_spec_inputs(
+            &spec(vec![cavity]), &CardStore::new(), &[input], 7,
+        ).unwrap();
+        let dt = 1.0 / 48_000.0;
+        let q0 = scalar(&runtime, "cavity.volume-displacement");
+        runtime.step(dt).unwrap();
+        let q1 = q0 + 2.0e-5 * dt;
+        assert!((scalar(&runtime, "cavity.volume-displacement") - q1).abs() < 1.0e-15);
+        assert!((scalar(&runtime, "cavity.pressure-perturbation") - q1 / compliance).abs() < 1.0e-8);
+        assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-12);
+        runtime.set_input_by_name("flow", -2.0e-5).unwrap();
+        runtime.step(dt).unwrap();
+        assert!((scalar(&runtime, "cavity.volume-displacement") - q0).abs() < 1.0e-15);
+        assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-12);
+    }
+
+    #[test]
+    fn live_pressure_drives_the_existing_helmholtz_pair() {
+        for pressure in [-100.0, 100.0] {
+            let cavity = member("cavity", 1);
+            let mut duct = member("duct", 1);
+            duct.coupled_to = Some("cavity".to_owned());
+            let input = AcousticInputSpec {
+                name: "pressure".to_owned(), member: "duct".to_owned(),
+                dims: PRESSURE, default_value: pressure,
+            };
+            let mut runtime = AssemblyRuntime::from_acoustic_spec_inputs(
+                &spec(vec![cavity, duct]), &CardStore::new(), &[input], 7,
+            ).unwrap();
+            let (compliance, inertance, resistance, dt) = (1.2e-7, 18.0, 500.0, 1.0 / 48_000.0);
+            let u_mid = 0.5 * dt * pressure
+                / (inertance + 0.5 * dt * resistance + 0.25 * dt * dt / compliance);
+            runtime.step(dt).unwrap();
+            assert!((scalar(&runtime, "duct.volume-flow") - 2.0 * u_mid).abs() < 2.0e-11);
+            assert!((scalar(&runtime, "cavity.pressure-perturbation") + dt * u_mid / compliance).abs() < 2.0e-6);
+            assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-9);
+        }
+    }
+
+    #[test]
+    fn live_acoustic_input_declarations_refuse_before_execution() {
+        let assembly = spec(vec![member("string", 3)]);
+        let valid = AcousticInputSpec {
+            name: "drive".to_owned(), member: "string".to_owned(),
+            dims: Dims([1, 1, -2, 0, 0, 0]), default_value: 0.0,
+        };
+        let refuses = |inputs: &[AcousticInputSpec]| {
+            AssemblyRuntime::from_acoustic_spec_inputs(&assembly, &CardStore::new(), inputs, 7).is_err()
+        };
+        let mut wrong = valid.clone();
+        wrong.dims = PRESSURE;
+        assert!(refuses(&[wrong]));
+        let mut unknown = valid.clone();
+        unknown.member = "missing".to_owned();
+        assert!(refuses(&[unknown]));
+        let mut nonfinite = valid.clone();
+        nonfinite.default_value = f64::INFINITY;
+        assert!(refuses(&[nonfinite]));
+        let mut unnamed = valid.clone();
+        unnamed.name = " ".to_owned();
+        assert!(refuses(&[unnamed]));
+        assert!(refuses(&[valid.clone(), valid]));
+        let mut duct = member("duct", 1);
+        duct.coupled_to = Some("cavity".to_owned());
+        let flow = AcousticInputSpec {
+            name: "flow".to_owned(), member: "cavity".to_owned(),
+            dims: VOLUME_FLOW, default_value: 0.0,
+        };
+        assert!(AssemblyRuntime::from_acoustic_spec_inputs(
+            &spec(vec![member("cavity", 1), duct]), &CardStore::new(), &[flow], 7,
+        ).is_err());
     }
 
     #[test]
