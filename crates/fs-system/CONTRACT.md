@@ -1,5 +1,27 @@
 # CONTRACT: fs-system
 
+## Acoustic excitation from initial geometry and pressure (`3gc12.11.14`)
+
+The built-in string family accepts optional `pluck_displacement_m` [m].
+It projects a triangular pinned-string displacement at `pluck_fraction`
+(default 0.5, dimensionless) onto the retained sine modes:
+`q_n = 2 h sin(n pi p) / ((n pi)^2 p (1-p))`. Velocities start at zero.
+The fundamental mass and spring use the same projected coordinate with
+the spring's `x_b - x_a` orientation. A multimode string's bridge spring
+starts at minus its actual attachment displacement relative to its resting
+support. A nonzero plucked string refuses incoming `coupled_to` attachments
+until both endpoints' initial coordinates can be transferred explicitly.
+
+The lumped cavity accepts `initial_pressure_pa` [Pa], a signed perturbation
+about ambient pressure, and initializes integrated volume `q = C p`.
+A multimode cavity refuses this scalar declaration because it does not
+specify a spatial pressure distribution. Initial storage is not first-step
+source work. Missing declarations preserve zero initial states. Nonfinite
+values, wrong dimensions and nonfinite initial stored energy refuse.
+These are initial conditions for the existing midpoint components; they do
+not establish legacy AcousticAssembly backend parity or radiated audio.
+Focused G0/G1 cases live in `tests/lowering_registry/acoustic_initial_state.rs`.
+
 ## Explicit free-root articulated assemblies
 
 With `slices`, `owners.mbd.articulated-tree` lowers an explicit `free` joint

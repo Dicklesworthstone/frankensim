@@ -5,6 +5,8 @@
 
 use super::*;
 
+use fs_ports::component::Component;
+
 // ============================================================================
 // AcousticAssembly Family Constructors (Do 5)
 // ============================================================================
@@ -38,10 +40,12 @@ fn acoustic_optional_unit_fraction(
 ) -> Result<f64, LoweringError> {
     match member.parameters.get(name) {
         Some(&(val, dims)) => {
-            if !(val.is_finite() && val > 0.0 && val < 1.0) {
+            if dims != Dims([0, 0, 0, 0, 0, 0])
+                || !(val.is_finite() && val > 0.0 && val < 1.0)
+            {
                 return Err(LoweringError::Invalid {
                     item: scope.to_owned(),
-                    detail: format!("{name} must lie strictly in (0, 1), got {val}"),
+                    detail: format!("{name} must be dimensionless and lie strictly in (0, 1), got {val}"),
                 });
             }
             recorder.record_declared_field(name, val, dims, scope, name);
@@ -114,6 +118,57 @@ fn acoustic_mode_count(
     Ok(Some(count_f.round() as usize))
 }
 
+// Initial conditions are dimensioned, signed physical coordinates, not work
+// injected on the first step. The kernel ledger starts from this stored state.
+fn acoustic_optional_initial_value(
+    member: &AcousticMemberSpec,
+    name: &str,
+    expected_dims: Dims,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<Option<f64>, LoweringError> {
+    let Some(&(value, dims)) = member.parameters.get(name) else {
+        return Ok(None);
+    };
+    let scope = format!("acoustic:{}", member.name);
+    if dims != expected_dims || !value.is_finite() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!("{name} requires finite SI value with dimensions {expected_dims:?}"),
+        });
+    }
+    recorder.record_declared_field(name, value, dims, &scope, name);
+    Ok(Some(value))
+}
+
+// Fourier sine coefficient of a triangular pinned-string displacement.
+// Folding about the midpoint avoids cancellation in sin(n*pi*p) near p = 1,
+// and sin(angle)/angle keeps the endpoint limit finite for very small p.
+fn triangular_pluck_mode(height_m: f64, fraction: f64, mode: usize) -> f64 {
+    if height_m == 0.0 {
+        return 0.0;
+    }
+    let nf = mode as f64;
+    let x = fraction.min(1.0 - fraction);
+    let angle = PI * nf * x;
+    let shape = (2.0 / (PI * nf)) * (angle.sin() / angle) / (1.0 - x);
+    let sign = if fraction > 0.5 && mode % 2 == 0 {
+        -1.0
+    } else {
+        1.0
+    };
+    height_m * (sign * shape)
+}
+
+fn acoustic_initial_energy(energy_j: f64, scope: &str) -> Result<(), LoweringError> {
+    if !(energy_j.is_finite() && energy_j >= 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: "initial acoustic state must have finite non-negative stored energy".to_owned(),
+        });
+    }
+    Ok(())
+}
+
 pub(super) fn lower_acoustic_string_family(
     ctx: &AcousticFamilyContext<'_>,
     graph: &mut LoweringGraph,
@@ -124,6 +179,27 @@ pub(super) fn lower_acoustic_string_family(
     let tension_n = acoustic_param(ctx.member, "tension_n", &mut recorder)?;
     let linear_density = acoustic_param(ctx.member, "linear_density_kg_m", &mut recorder)?;
     let damping = acoustic_param(ctx.member, "modal_damping_n_s_m", &mut recorder)?;
+    let pluck_fraction =
+        acoustic_optional_unit_fraction(ctx.member, "pluck_fraction", 0.5, &scope, &mut recorder)?;
+    let pluck_height = acoustic_optional_initial_value(
+        ctx.member,
+        "pluck_displacement_m",
+        LENGTH_DIMS,
+        &mut recorder,
+    )?;
+    // An outgoing bridge is initialized against its resting support below.
+    // Incoming attachments would need this member's initial attachment
+    // coordinate too; do not silently give those springs a false preload.
+    if pluck_height.is_some_and(|height| height != 0.0)
+        && ctx.spec.members.iter().any(|other| {
+            other.coupled_to.as_deref() == Some(ctx.member.name.as_str())
+        })
+    {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "a nonzero plucked string cannot be another member's coupled_to target; initial attachment-coordinate transfer is not yet supported".to_owned(),
+        });
+    }
 
     // Multi-mode SoA ModalBank fusion when `mode_count >= 2` is declared on a
     // string member, supporting both uncoupled (1-port) and bridge-coupled
@@ -131,8 +207,6 @@ pub(super) fn lower_acoustic_string_family(
     if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
         && mode_count >= 2
     {
-        let pluck_fraction =
-            acoustic_optional_unit_fraction(ctx.member, "pluck_fraction", 0.5, &scope, &mut recorder)?;
         let is_coupled = ctx.member.coupled_to.is_some();
         let bridge_fraction = if is_coupled {
             Some(acoustic_optional_unit_fraction(
@@ -251,7 +325,22 @@ pub(super) fn lower_acoustic_string_family(
             item: scope.clone(),
             source,
         })?;
-        let state = bank.zero_state();
+        let mut state = bank.zero_state();
+        if let Some(height) = pluck_height {
+            for (index, q) in state.displacement.iter_mut().enumerate() {
+                *q = triangular_pluck_mode(height, pluck_fraction, index + 1);
+            }
+            let energy_j = bank.stored_energy_j(&state).map_err(|source| LoweringError::Element {
+                item: scope.clone(),
+                source,
+            })?;
+            acoustic_initial_energy(energy_j, &scope)?;
+        }
+        let bridge_displacement = bridge_fraction.map_or(0.0, |fraction| {
+            state.displacement.iter().enumerate().map(|(index, &q)| {
+                ((index + 1) as f64 * PI * fraction).sin() * q
+            }).sum::<f64>()
+        });
         let has_heat = bank.has_heat();
         let bank_name = format!("{}.modal_bank", ctx.member.name);
         let bank_node = graph.add_with_tangent_and_residual(&bank_name, None, bank, state)?;
@@ -294,6 +383,15 @@ pub(super) fn lower_acoustic_string_family(
                 }
                 None => k1,
             };
+            acoustic_initial_energy(
+                0.5 * k_bridge * bridge_displacement * bridge_displacement,
+                &scope,
+            )?;
+            let bridge_extension = if bridge_displacement == 0.0 {
+                0.0
+            } else {
+                -bridge_displacement
+            };
             let bank_p1 = graph.port(bank_node, "p1")?;
             let b_name = format!("{}.bridge_spring", ctx.member.name);
             let b_node = graph.add_with_tangent_and_residual(
@@ -303,7 +401,7 @@ pub(super) fn lower_acoustic_string_family(
                     item: scope.clone(),
                     source,
                 })?,
-                0.0,
+                bridge_extension,
             )?;
             let (ba, bb) = (graph.port(b_node, "a")?, graph.port(b_node, "b")?);
             graph.attach_common_flow(bank_p1, ba, 1.0);
@@ -349,6 +447,12 @@ pub(super) fn lower_acoustic_string_family(
         "0.5 * pi^2 * tension_n / length_m",
     );
 
+    let initial_q = pluck_height
+        .map(|height| triangular_pluck_mode(height, pluck_fraction, 1))
+        .unwrap_or(0.0);
+    acoustic_initial_energy(0.5 * k_eff * initial_q * initial_q, &scope)?;
+    // Spring extension is x_b - x_a; its a end is attached to the string mass.
+    let initial_extension = if initial_q == 0.0 { 0.0 } else { -initial_q };
     let m_name = format!("{}.mass", ctx.member.name);
     let s_name = format!("{}.spring", ctx.member.name);
     let d_name = format!("{}.damper", ctx.member.name);
@@ -360,7 +464,7 @@ pub(super) fn lower_acoustic_string_family(
             source,
         })?,
         Motion {
-            position_m: 0.0,
+            position_m: initial_q,
             velocity_m_s: 0.0,
         },
     )?;
@@ -371,7 +475,7 @@ pub(super) fn lower_acoustic_string_family(
             item: scope.clone(),
             source,
         })?,
-        0.0,
+        initial_extension,
     )?;
     let d_node = graph.add_with_tangent_and_residual(
         &d_name,
@@ -930,12 +1034,24 @@ pub(super) fn lower_acoustic_cavity_family(
     let scope = format!("acoustic:{}", ctx.member.name);
     let mut recorder = ProvenanceRecorder::default();
     let compliance = acoustic_param(ctx.member, "acoustic_compliance_m5_n", &mut recorder)?;
+    let initial_pressure = acoustic_optional_initial_value(
+        ctx.member,
+        "initial_pressure_pa",
+        Dims([-1, 1, -2, 0, 0, 0]),
+        &mut recorder,
+    )?;
 
     // Multi-mode standing-wave ModalBank fusion in FluidPressureFlux domain
     // when `mode_count >= 2` is declared on a cavity member.
     if let Some(mode_count) = acoustic_mode_count(ctx.member, &scope, &mut recorder)?
         && mode_count >= 2
     {
+        if initial_pressure.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "initial_pressure_pa requires a lumped cavity; a modal cavity needs a spatial pressure projection".to_owned(),
+            });
+        }
         let targeted_by_duct = ctx.spec.members.iter().any(|other| {
             other.family == "duct" && other.coupled_to.as_deref() == Some(ctx.member.name.as_str())
         });
@@ -1031,6 +1147,12 @@ pub(super) fn lower_acoustic_cavity_family(
         });
     }
 
+    // The acoustic pressure is a signed perturbation about ambient pressure.
+    // Storage owns integrated volume q, with p = q / C and E = q^2 / (2*C).
+    let initial_q = initial_pressure.map(|pressure| compliance * pressure).unwrap_or(0.0);
+    if initial_pressure.is_some() {
+        acoustic_initial_energy(0.5 * initial_q * (initial_q / compliance), &scope)?;
+    }
     let c_name = format!("{}.compliance", ctx.member.name);
     let c_node = graph.add_with_tangent_and_residual(
         &c_name,
@@ -1041,7 +1163,7 @@ pub(super) fn lower_acoustic_cavity_family(
                 source,
             }
         })?,
-        0.0,
+        initial_q,
     )?;
     let c_p = graph.port(c_node, "p")?;
 

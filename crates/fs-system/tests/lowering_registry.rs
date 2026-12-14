@@ -3,6 +3,8 @@
 //! lowering with zero Rust changes, named refusals, receipt completeness, and
 //! `AcousticAssembly` family registry entries.
 
+#[path = "lowering_registry/acoustic_initial_state.rs"]
+mod acoustic_initial_state;
 #[path = "lowering_registry/thermal_contact.rs"]
 mod thermal_contact;
 #[cfg(feature = "slices")]
