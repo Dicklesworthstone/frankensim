@@ -576,3 +576,14 @@ bit-identical to `Coo::assemble`. `Coo::extend_soa` appends pre-validated SoA
 triplet slices in exact insertion order for tiled assemblers, and
 `CsrCompact::spmv_abs` / `Sell::spmv_abs` expose the entrywise absolute-term
 action and longest stored row length matching canonical CSR.
+
+`assemble_banded_tiles` validates the complete band partition before spawning
+workers, then assigns contiguous band ranges to at most the host's available
+parallelism and the matrix row count (with a minimum of one). A single worker
+runs on the calling thread; empty bands share these bounded worker ranges.
+Workers retain tile/insertion order within each band and their results join in
+band order, preserving CSR structure, signed zeros and duplicate-sum bits.
+Tests cover extreme band-count scheduling without creating those bands, plus
+actual empty bands and order-sensitive duplicate chains. This bounds worker
+creation; it does not add cancellation or byte-budget authority to this
+ordinary infallible API.

@@ -41,6 +41,23 @@ fn bounded_worker_count(requested: usize, useful_rows: usize) -> usize {
         .min(host_parallelism)
 }
 
+fn band_worker_ranges(num_bands: usize, nrows: usize) -> Vec<std::ops::Range<usize>> {
+    let workers = bounded_worker_count(num_bands, nrows);
+    let per_worker = num_bands / workers;
+    let extra = num_bands % workers;
+    let mut start = 0;
+    (0..workers)
+        .map(|worker| {
+            // Quotient/remainder partitioning never multiplies band counts,
+            // and each endpoint is bounded by num_bands even at usize::MAX.
+            let end = start + per_worker + usize::from(worker < extra);
+            let range = start..end;
+            start = end;
+            range
+        })
+        .collect()
+}
+
 /// CSR with compact u32 column indices (the SpMV bandwidth diet).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CsrCompact {
@@ -492,6 +509,8 @@ impl TripletBand {
 /// entries are stably sorted by column, duplicate `(row, col)` entries
 /// accumulate in the exact global insertion sequence — bit-identical to
 /// [`Coo::assemble`] for any `num_bands`.
+/// Bands are assigned to at most the host's available parallelism and the
+/// number of rows; a single worker executes directly on the calling thread.
 ///
 /// # Panics
 /// Panics if `band_bounds` is malformed or any triplet index is out of range.
@@ -508,6 +527,10 @@ pub fn assemble_banded_tiles(
             && *band_bounds.last().expect("checked len") == nrows,
         "assemble_banded_tiles: invalid band_bounds"
     );
+    assert!(
+        band_bounds.windows(2).all(|pair| pair[0] <= pair[1]),
+        "assemble_banded_tiles: band_bounds must be nondecreasing"
+    );
     let num_bands = band_bounds.len() - 1;
     for tile in tiles {
         assert_eq!(
@@ -517,29 +540,28 @@ pub fn assemble_banded_tiles(
         );
     }
 
-    let outs: Vec<TileOut> = if num_bands <= 1 {
-        vec![assemble_one_band(0, nrows, ncols, tiles, 0)]
+    let worker_ranges = band_worker_ranges(num_bands, nrows);
+    let assemble_range = |range: std::ops::Range<usize>| {
+        range
+            .map(|b| assemble_one_band(band_bounds[b], band_bounds[b + 1], ncols, tiles, b))
+            .collect::<Vec<_>>()
+    };
+    let outs: Vec<TileOut> = if worker_ranges.len() == 1 {
+        assemble_range(0..num_bands)
     } else {
-        let mut results: Vec<Option<TileOut>> = (0..num_bands).map(|_| None).collect();
         std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(num_bands);
-            for b in 0..num_bands {
-                let row_lo = band_bounds[b];
-                let row_hi = band_bounds[b + 1];
-                assert!(
-                    row_lo <= row_hi,
-                    "assemble_banded_tiles: band_bounds must be nondecreasing"
-                );
-                handles.push((
-                    b,
-                    scope.spawn(move || assemble_one_band(row_lo, row_hi, ncols, tiles, b)),
-                ));
+            let assemble_range = &assemble_range;
+            let mut handles = Vec::with_capacity(worker_ranges.len());
+            for range in worker_ranges {
+                handles.push(scope.spawn(move || assemble_range(range)));
             }
-            for (b, h) in handles {
-                results[b] = Some(h.join().expect("band assembly worker"));
+            let mut results = Vec::with_capacity(num_bands);
+            // Joining contiguous ranges in order preserves global row order.
+            for handle in handles {
+                results.extend(handle.join().expect("band assembly worker"));
             }
-        });
-        results.into_iter().map(|o| o.expect("band filled")).collect()
+            results
+        })
     };
 
     let total_nnz: usize = outs.iter().map(|o| o.vals.len()).sum();
@@ -839,6 +861,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn band_workers_are_bounded_for_extreme_partition_counts() {
+        let host = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        for num_bands in [1, 5, usize::MAX] {
+            for nrows in [0, 1, 3, 7] {
+                let ranges = band_worker_ranges(num_bands, nrows);
+                assert_eq!(ranges.len(), num_bands.min(nrows.max(1)).min(host));
+                assert_eq!(ranges[0].start, 0);
+                assert_eq!(ranges.last().unwrap().end, num_bands);
+                assert!(ranges.iter().all(|range| range.start < range.end));
+                assert!(ranges.windows(2).all(|pair| pair[0].end == pair[1].start));
+                let shortest = ranges.iter().map(|range| range.len()).min().unwrap();
+                let longest = ranges.iter().map(|range| range.len()).max().unwrap();
+                assert!(longest - shortest <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn banded_workers_preserve_empty_bands_and_duplicate_sum_bits() {
+        // Seven bands include leading, internal and trailing empty bands.
+        // The duplicate chain changes value if tile insertion order changes.
+        let bounds = [0, 0, 1, 1, 3, 3, 4, 4];
+        let mut first = vec![TripletBand::default(); 7];
+        let mut second = vec![TripletBand::default(); 7];
+        let mut third = vec![TripletBand::default(); 7];
+        first[1].push(0, 4, 1e16);
+        first[1].push(0, 1, -0.0);
+        first[1].push(0, 4, 1.0);
+        first[3].push(2, 5, 2.0);
+        first[3].push(2, 2, 7.0);
+        second[1].push(0, 4, -1e16);
+        second[1].push(0, 1, -0.0);
+        second[3].push(2, 2, -7.0);
+        third[1].push(0, 4, 3.0);
+        third[3].push(2, 5, 3.0);
+        third[5].push(3, 0, -0.0);
+        let tiles = [first.as_slice(), second.as_slice(), third.as_slice()];
+        let actual = assemble_banded_tiles(4, 6, &bounds, &tiles);
+        assert_eq!(actual.row_ptr(), &[0, 2, 2, 4, 5]);
+        assert_eq!(actual.col_idx(), &[1, 4, 2, 5, 0]);
+        let expected = [-0.0_f64, 3.0, 0.0, 5.0, -0.0];
+        assert_eq!(
+            actual
+                .values()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            expected.map(f64::to_bits),
+        );
+        let checked = crate::assemble_banded_tiles_with_checkpoint(
+            4,
+            6,
+            &bounds,
+            &tiles,
+            crate::SparseBuildLimits::UNLIMITED,
+            || Ok::<(), std::convert::Infallible>(()),
+        )
+        .unwrap();
+        assert_eq!(checked.row_ptr(), actual.row_ptr());
+        assert_eq!(checked.col_idx(), actual.col_idx());
+        assert_eq!(
+            checked
+                .values()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            expected.map(f64::to_bits),
+        );
+
+        let empty = assemble_banded_tiles(0, 6, &[0, 0, 0, 0], &[]);
+        assert_eq!((empty.nrows(), empty.ncols()), (0, 6));
+        assert_eq!(empty.row_ptr(), &[0]);
+        assert_eq!(empty.nnz(), 0);
+    }
+
+    #[test]
     fn compact_shard_bounds_preserve_empty_rows_and_exact_thresholds() {
         // Leading, interior, and trailing empty rows surround an exact first
         // two-way threshold (four of eight stored entries in row 2).
@@ -918,13 +1016,12 @@ mod tests {
                     tile_b[b].push(rows[i], cols[i], vals[i]);
                 }
             }
-            let banded = assemble_banded_tiles(
-                64,
-                64,
-                &bounds,
-                &[tile_a.as_slice(), tile_b.as_slice()],
+            let banded =
+                assemble_banded_tiles(64, 64, &bounds, &[tile_a.as_slice(), tile_b.as_slice()]);
+            assert_eq!(
+                banded, serial,
+                "assemble_banded_tiles({num_bands}) diverged"
             );
-            assert_eq!(banded, serial, "assemble_banded_tiles({num_bands}) diverged");
         }
 
         let x: Vec<f64> = (0..64).map(|i| (i as f64 * 0.37).sin()).collect();
@@ -935,7 +1032,10 @@ mod tests {
             let mut y_par = vec![0.0; 64];
             serial.spmv_sharded(&x, &mut y_par, threads);
             let par_bits: Vec<u64> = y_par.iter().map(|v| v.to_bits()).collect();
-            assert_eq!(par_bits, serial_bits, "Csr::spmv_sharded({threads}) diverged");
+            assert_eq!(
+                par_bits, serial_bits,
+                "Csr::spmv_sharded({threads}) diverged"
+            );
         }
 
         let compact = CsrCompact::from_csr(&serial);
