@@ -19,6 +19,7 @@
 pub mod accelerator_pilot;
 pub mod bsr;
 mod checked_apply;
+pub(crate) mod checked_assembly;
 /// Incremental sparse reverse `L^T * L +/- x * x^T` rank-1 Cholesky updates.
 pub mod chol_update;
 pub mod direct;
@@ -43,6 +44,7 @@ pub use accelerator_pilot::{
 };
 pub use bsr::Bsr;
 pub use checked_apply::{APPLY_CHECKPOINT_WORK, SparseApplyError};
+pub use checked_assembly::{BUILD_CHECKPOINT_WORK, SparseBuildError, SparseBuildLimits};
 pub use direct::{
     DirectOrdering, FactorStats, Inertia, LdltError, LdltFactor, LdltOptions, SymbolicLdlt,
     amd_order,
@@ -51,12 +53,12 @@ pub use direct::{
 pub use interop::{InteropError, WEIGHT_KEY, csr_to_graph_snapshot, graph_snapshot_to_csr};
 #[cfg(feature = "fnp-interop")]
 pub use interop_fnp::{FnpInteropError, csr_to_dense_array, dense_array_to_csr};
-pub use ordering_nd::{NdOptions, NdOrdering, SeparatorTree, nd_order, nd_order_with_coordinates};
 pub use ops::{
     compute_csr_row_supernodes, dot_sparse_nofma, dot_sparse_x2, dot_sparse_x3,
     permute_csr_cols_two_pass, permute_lower_csr_two_pass, permute_symmetric_lower_csr,
     spmv_supernode_nofma,
 };
+pub use ordering_nd::{NdOptions, NdOrdering, SeparatorTree, nd_order, nd_order_with_coordinates};
 pub use perf::{CsrCompact, TripletBand, assemble_banded_tiles};
 pub use sell::{Sell, SellError};
 
@@ -134,71 +136,16 @@ impl Coo {
     /// identical, because duplicates are accumulated in insertion-sequence
     /// order after a stable sort by (row, col). Insertion sequence is LOGICAL
     /// identity (e.g. element id), never thread arrival.
+    /// Counting passes serve populated index ranges; sparse wide ranges use a
+    /// stable merge sort whose scratch does not grow with the column count.
+    /// Use [`Self::assemble_with_checkpoint`] for fallible budgeted construction.
     #[must_use]
     pub fn assemble(&self) -> Csr {
-        let nnz_staged = self.vals.len();
-        // Order triplet INDICES by (row, col) with two stable counting passes
-        // (least-significant key first: column, then row). Each pass is
-        // stable, so equal keys keep insertion order — the canonical
-        // accumulation order — and the permutation equals a stable comparison
-        // sort by (row, col), at O(staged + rows + cols) cost instead of
-        // O(staged log staged). `push` guarantees every key is in range.
-        let by_col = stable_counting_order((0..nnz_staged).collect(), &self.cols, self.ncols);
-        let order = stable_counting_order(by_col, &self.rows, self.nrows);
-
-        // Count the distinct (row, col) keys first, so the column and value
-        // arrays are allocated once at their final length.
-        let key = |i: usize| (self.rows[order[i]], self.cols[order[i]]);
-        let distinct = (0..nnz_staged)
-            .filter(|&i| i == 0 || key(i) != key(i - 1))
-            .count();
-        let mut row_ptr = vec![0usize; self.nrows + 1];
-        let mut col_idx = Vec::with_capacity(distinct);
-        let mut vals = Vec::with_capacity(distinct);
-        let mut i = 0;
-        while i < nnz_staged {
-            let (r, c) = (self.rows[order[i]], self.cols[order[i]]);
-            let mut acc = self.vals[order[i]];
-            i += 1;
-            while i < nnz_staged && self.rows[order[i]] == r && self.cols[order[i]] == c {
-                acc += self.vals[order[i]];
-                i += 1;
-            }
-            row_ptr[r + 1] += 1;
-            col_idx.push(c);
-            vals.push(acc);
-        }
-        for r in 0..self.nrows {
-            row_ptr[r + 1] += row_ptr[r];
-        }
-        Csr {
-            nrows: self.nrows,
-            ncols: self.ncols,
-            row_ptr,
-            col_idx,
-            vals,
-        }
+        self.assemble_with_checkpoint(SparseBuildLimits::UNLIMITED, || {
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|error| panic!("coo assembly: {error}"))
     }
-}
-
-/// Stable counting sort of the triplet indices in `input` by `keys[i]`,
-/// every key below `buckets`: indices with equal keys keep their order in
-/// `input`.
-fn stable_counting_order(input: Vec<usize>, keys: &[usize], buckets: usize) -> Vec<usize> {
-    let mut next = vec![0usize; buckets + 1];
-    for &i in &input {
-        next[keys[i] + 1] += 1;
-    }
-    for k in 0..buckets {
-        next[k + 1] += next[k];
-    }
-    let mut out = vec![0usize; input.len()];
-    for i in input {
-        let slot = &mut next[keys[i]];
-        out[*slot] = i;
-        *slot += 1;
-    }
-    out
 }
 
 // ---------------------------------------------------------------------------

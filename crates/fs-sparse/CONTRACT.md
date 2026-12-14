@@ -45,6 +45,35 @@ oracle, all four formats, original FMA bits, RHS tails, inert NaN padding,
 shape/overflow refusals, zero-work huge RHS counts, wide-row and padded-block
 polling, cancellation at every observed checkpoint, and panic atomicity.
 
+### Cooperative sparse assembly
+
+`Coo::assemble_with_checkpoint(SparseBuildLimits, checkpoint)` constructs a
+complete canonical CSR with fallible allocation, checked storage/work sizes,
+and caller-supplied interruption. Stable counting passes serve populated index
+ranges; wide sparse shapes use a stable merge sort whose scratch scales with
+staged entries, never the declared column range. Ordinary `Coo::assemble()`
+shares this ordering and retains its infallible interface. Both preserve the
+original insertion-order duplicate sums, stored zeros and IEEE value behavior.
+A few-entry matrix may have `usize::MAX` columns; CSR still requires a
+representable row-pointer table.
+
+`SparseBuildLimits` bounds charged work and simultaneously requested new vector
+payload bytes, including scratch and output. Construction admits conservative
+work and sort storage before allocation, then exact distinct-entry output
+storage after sorting. Borrowed input, allocator overhead and excess allocator
+capacity are excluded. `SparseBuildError` distinguishes geometry/size overflow,
+work and memory refusals, reservation failure and the unchanged callback error.
+`BUILD_CHECKPOINT_WORK` bounds traversal, copy and arithmetic gaps to 256 local
+work units, including long duplicate runs, sort merges and empty rows.
+
+The source remains unchanged on interruption or callback unwinding; only a
+complete matrix is returned after the final checkpoint. Allocation/deallocation
+latency, executor memory authority, task draining and root-invocation publication
+are outside this local API. This advances `frankensim-epic-bedrock-6ys.21.3`;
+it does not close the broader sparse Cx migration. The focused
+`checked_assembly::tests` compare independent stable-sort construction bits,
+wide sparse shapes, resource boundaries and every observed interruption point.
+
 ## Public types and semantics
 - `Coo` — triplet staging; duplicates ACCUMULATE (FEM element-assembly
   contract). `assemble()` produces canonical CSR.
