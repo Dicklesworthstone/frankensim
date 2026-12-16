@@ -37,6 +37,7 @@ from phrase import (  # noqa: E402
     ReferenceNotFrozen,
     SR,
     SegmentationMismatch,
+    compare_recordings,
     grade_phrase,
     grade_phrase_arrays,
     load_phrase_index,
@@ -460,14 +461,38 @@ class PhraseGraderTests(unittest.TestCase):
                     "overlap_err_ms": 10.0,
                 }
             }
-            res = grade_phrase(sim_wav, frozen_ref, self.spec, ref_wav_path=ref_wav, ruler=ruler)
+            # A synthetic producer declaration exercises the affirmative route.
+            native_spec = dict(self.spec, native=True)
+            res = grade_phrase(sim_wav, frozen_ref, native_spec, ref_wav_path=ref_wav, ruler=ruler)
+            self.assertEqual(res.render_route, "native")
+            self.assertEqual(res.acoustic_verdict, "pass")
             self.assertEqual(res.verdict, "pass")
             self.assertEqual(len(res.notes), 4)
             self.assertEqual(len(res.transitions), 3)
+            self.assertEqual([[n.ref_onset_s, n.ref_offset_s] for n in res.notes], frozen_ref["segment_times_s"])
+            for interval in ([-0.01, 0.35], [0.05, 99], [0.5, 0.7]):
+                bad = dict(frozen_ref, segment_times_s=[interval, *frozen_ref["segment_times_s"][1:]])
+                with self.assertRaises(ReferenceNotFrozen):
+                    grade_phrase(sim_wav, bad, self.spec, ref_wav_path=ref_wav)
+            silent = dict(frozen_ref, segment_times_s=[[0, 0.04], *frozen_ref["segment_times_s"][1:]])
+            with self.assertRaisesRegex(SegmentationMismatch, "NO_PITCH"):
+                grade_phrase(sim_wav, silent, self.spec, ref_wav_path=ref_wav)
 
             # Without a ruler, verdict stays honest "indeterminate" rather than fabricating "pass".
-            res_no_ruler = grade_phrase(sim_wav, frozen_ref, self.spec, ref_wav_path=ref_wav)
+            res_no_ruler = grade_phrase(sim_wav, frozen_ref, native_spec, ref_wav_path=ref_wav)
             self.assertEqual(res_no_ruler.verdict, "indeterminate")
+
+    def test_matching_audio_does_not_turn_a_splice_into_one_performance(self) -> None:
+        """G3. Keep the acoustic result identical while changing only how the clip was made."""
+        x = _synth_harmonic_phrase(self.base_notes, crossfade_s=0.025)
+        for fields, route in (({"native": False}, "montage"), ({"join": "legato", "native": True}, "montage"),
+                              ({"native": "true"}, "unknown"), ({}, "unknown")):
+            with self.subTest(fields=fields):
+                result = grade_phrase_arrays(x, x, dict(self.spec, **fields), ruler={"next_attack_erb_db": 0.0})
+                self.assertEqual(result.verdict, "indeterminate")
+                self.assertEqual(result.to_dict()["render_route"], route)
+                self.assertEqual(result.to_dict()["acoustic_verdict"], "pass")
+                self.assertEqual([t.next_attack_erb_db for t in result.transitions], [0.0] * 3)
 
     def test_index_json_schema_and_honesty(self) -> None:
         """G0: the phrase index covers all 28 families with real sha256s or BLOCKED."""
@@ -515,6 +540,39 @@ class PhraseGraderTests(unittest.TestCase):
                     if ref.get("segment_times_s") is None:
                         with self.assertRaises(ReferenceNotFrozen):
                             grade_phrase("unused.wav", ref, self.spec)
+
+    def test_low_note_does_not_end_at_a_periodic_level_minimum(self) -> None:
+        """G1. Sustained two-harmonic tones dip below threshold within each cycle."""
+        t = np.arange(SR) / SR
+        for f in (36, 55, 220):
+            phase = 2 * np.pi * f * t
+            x = (np.sin(phase) + 0.5 * np.sin(2 * phase)) * ((t > 0.1) & (t < 0.9))
+            note, = segment_phrase_notes(x, fmin_hz=max(30, 0.6 * f), fmax_hz=1.5 * f)
+            self.assertAlmostEqual(note.onset_s, 0.1, delta=max(0.006, 1 / f))
+            self.assertAlmostEqual(note.offset_s, 0.9, delta=max(0.006, 1 / f))
+
+    def test_indexed_recording_pairs(self) -> None:
+        """G2. Measure the actual pinned takes, including the shared prefix of the cello scale."""
+        root = os.environ.get("FRANKENSIM_REFERENCE_DIR")
+        if not root:
+            self.skipTest("FRANKENSIM_REFERENCE_DIR not set (original Iowa recordings)")
+        files = {f["id"]: Path(root) / f["path"] for f in json.loads(REFS_PATH.read_text())["files"]}
+        for family in ("violin", "cello", "double-bass"):
+            spec = next(s for s in load_phrase_index(INDEX_PATH)["families"][family] if s["kind"] == "scale")
+            ref = spec["reference"]
+            pair = ref["real_vs_real_pair"]
+            with self.subTest(family=family):
+                first, second = (files[r["reference_id"]] for r in (ref, pair))
+                result = compare_recordings(spec, first, second)
+                self.assertEqual(result.render_route, "recordings")
+                self.assertEqual(result.verdict, "indeterminate")
+                self.assertEqual([n.spec_note for n in result.notes], spec["notes"])
+                self.assertEqual([n.onset_s for n in result.notes], [a for a, _ in pair["segment_times_s"]])
+                self.assertEqual([n.ref_onset_s for n in result.notes], [a for a, _ in ref["segment_times_s"]])
+                self.assertEqual(len(result.transitions), 2)
+                json.dumps(result.to_dict(), allow_nan=False)
+                with self.assertRaisesRegex(ReferenceNotFrozen, "sha256 mismatch"):
+                    compare_recordings(spec, second, first)
 
     def test_dominant_second_harmonic_then_true_octave(self) -> None:
         """G1/G3: reject rumble and half-period locks without losing a played octave."""
