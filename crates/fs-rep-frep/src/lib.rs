@@ -38,6 +38,7 @@ pub mod axisymmetric;
 mod axisymmetric_mass;
 pub mod axisymmetric_tessellation;
 mod ival;
+pub mod tin_whistle;
 
 pub use axisymmetric::{
     AxisymmetricChart, AxisymmetricConstructionCertificate, AxisymmetricCurvatureAuthority,
@@ -45,6 +46,10 @@ pub use axisymmetric::{
     AxisymmetricPrincipalCurvatureEstimate, AxisymmetricQuerySession, AxisymmetricSupportAuthority,
     AxisymmetricSupportError, AxisymmetricSupportPoint, MAX_AXISYMMETRIC_SEGMENTS, MeridianPoint,
     MeridianSegment, SquatDiscEdgeTreatment, annular_disc_outer_fillets, squat_disc,
+};
+pub use tin_whistle::{
+    AxialCrossSectionSample, ClareDTinWhistleFrep, ClareDTinWhistleSpec, TIN_WHISTLE_HOLES,
+    ToneHoleSpec, circular_band_area,
 };
 pub use axisymmetric_mass::{
     AxisymmetricMassError, AxisymmetricMassProperties, AxisymmetricMassRoundoffDiagnostics,

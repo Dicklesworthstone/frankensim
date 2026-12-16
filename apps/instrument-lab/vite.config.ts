@@ -104,7 +104,11 @@ export default defineConfig({
     sourcemap: false,
     chunkSizeWarningLimit: 900,
     rollupOptions: {
-      input: { main: resolve(here, "index.html"), assemblies: resolve(here, "assemblies.html") },
+      input: {
+        main: resolve(here, "index.html"),
+        assemblies: resolve(here, "assemblies.html"),
+        tinWhistle: resolve(here, "tin-whistle.html"),
+      },
     },
   },
   // The page imports the drum and cymbal descriptions verbatim from the repo (?raw). The watcher skips the
