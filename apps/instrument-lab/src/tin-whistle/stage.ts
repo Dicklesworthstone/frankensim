@@ -1,7 +1,7 @@
 import * as T from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { type WhistleGeometry } from "./engine";
-import { buildWhistleModel, type WhistleSceneModel } from "./instrument";
+import { type DeviceGeometry } from "./engine";
+import { buildDeviceModel, type DeviceSceneModel } from "./instrument";
 
 export function drawOn(canvas: HTMLCanvasElement) {
   const w = canvas.clientWidth;
@@ -19,12 +19,12 @@ export function drawOn(canvas: HTMLCanvasElement) {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-export class WhistleStage {
+export class DeviceStage {
   private renderer?: T.WebGLRenderer;
   private scene = new T.Scene();
-  private camera = new T.PerspectiveCamera(27, 1, 1, 4000);
+  private camera = new T.PerspectiveCamera(27, 1, 1, 6000);
   private pivot = new T.Group();
-  private model: WhistleSceneModel;
+  private model: DeviceSceneModel;
   private view: "body" | "section" | "labium" = "body";
   private zoom = 1;
   private yaw = -0.32;
@@ -38,9 +38,9 @@ export class WhistleStage {
   constructor(
     private canvas: HTMLCanvasElement,
     private overlay: HTMLCanvasElement,
-    private geom: WhistleGeometry,
+    private geom: DeviceGeometry,
   ) {
-    this.model = buildWhistleModel(geom);
+    this.model = buildDeviceModel(geom);
     const context = canvas.getContext("webgl2", { alpha: true, antialias: true });
     if (!context) {
       return;
@@ -102,13 +102,14 @@ export class WhistleStage {
     };
   }
 
-  replace(g: WhistleGeometry): void {
+  replace(g: DeviceGeometry, resetCamera = false): void {
     this.geom = g;
     this.pivot.remove(this.model.group);
     this.model.dispose();
-    this.model = buildWhistleModel(g);
+    this.model = buildDeviceModel(g);
     this.model.setCutaway(this.view !== "body");
     this.pivot.add(this.model.group);
+    if (resetCamera) this.home();
     this.dirty = true;
   }
 
@@ -120,6 +121,7 @@ export class WhistleStage {
 
   home(): void {
     this.zoom = 1;
+    const lenMm = this.geom.length * 1000;
     if (this.view === "body") {
       this.yaw = -0.26;
       this.pitch = 0.34;
@@ -128,14 +130,13 @@ export class WhistleStage {
     } else if (this.view === "section") {
       this.yaw = 0.0;
       this.pitch = 0.05;
-      this.targetX = -45;
+      this.targetX = -0.17 * lenMm;
       this.targetY = 1;
     } else {
-      // Tight sagittal close-up on the tapered windway, 5.3 mm window, 25° labium, and live jet!
       this.yaw = 0.0;
       this.pitch = 0.02;
       this.targetX = this.model.originOffsetMm + 2;
-      this.targetY = 3.2;
+      this.targetY = this.geom.edgeY * 1000 * 0.85;
     }
     this.dirty = true;
   }
@@ -147,7 +148,7 @@ export class WhistleStage {
   }
 
   magnify(factor: number): void {
-    this.zoom = clamp(this.zoom * factor, 0.55, 4.5);
+    this.zoom = clamp(this.zoom * factor, 0.5, 4.5);
     this.dirty = true;
   }
 
@@ -165,7 +166,14 @@ export class WhistleStage {
 
     this.model.update(s, this.geom);
 
-    const baseDist = this.view === "labium" ? 96 : this.view === "section" ? 410 : 590;
+    const lenScale = Math.max(0.85, this.geom.length / 0.2673);
+    const radScale = Math.max(0.85, (this.geom.boreRadius + this.geom.apertureWall) / 0.0085);
+    const baseDist =
+      this.view === "labium"
+        ? 96 * radScale
+        : this.view === "section"
+          ? 410 * lenScale
+          : 590 * lenScale;
     const dist = baseDist / this.zoom;
     const cx = this.targetX + dist * Math.sin(this.yaw) * Math.cos(this.pitch);
     const cy = this.targetY + dist * Math.sin(this.pitch);
@@ -182,18 +190,54 @@ export class WhistleStage {
   private drawLabels(): void {
     const { ctx, w, h } = drawOn(this.overlay);
     const ox = this.model.originOffsetMm;
+    const g = this.geom;
+    const deg = Math.round((g.wedgeAngleRad * 180) / Math.PI);
+    const rHeadMm = (g.boreRadius + g.apertureWall) * 1000;
+    const midTubeX =
+      g.ports.length > 0
+        ? g.ports[Math.floor(g.ports.length / 2)]!.x * 1000
+        : 0.5 * g.length * 1000;
+    const bodyDesc =
+      g.ports.length > 0
+        ? `${g.ports.length} side ports · ${(g.wallThickness * 1000).toFixed(2)} mm wall`
+        : `0-port open bore · ${(2 * g.boreRadius * 1000).toFixed(1)} mm ID`;
+
     const callouts: { pos: T.Vector3; text: string; dy: number }[] =
       this.view === "labium"
         ? [
-            { pos: new T.Vector3(ox - 15, 7.8, 0), text: "Tapered windway (2.00→1.48 mm)", dy: -22 },
-            { pos: new T.Vector3(ox, 9.5, 0), text: "Window (5.3×8.0 mm)", dy: -26 },
-            { pos: new T.Vector3(ox + 6.5, 6.2, 0), text: "25° Labium wedge (11 mm)", dy: -22 },
-            { pos: new T.Vector3(ox - 6.5, -5.0, 0), text: "8 mm upstream pocket", dy: 24 },
+            {
+              pos: new T.Vector3(ox - g.channelLength * 550, rHeadMm * 0.92, 0),
+              text: `Flue channel (${(g.channelDepthEntry * 1000).toFixed(2)}→${(g.channelDepthExit * 1000).toFixed(2)} mm)`,
+              dy: -22,
+            },
+            {
+              pos: new T.Vector3(ox, rHeadMm * 1.12, 0),
+              text: `Cut-up (${(g.cutupLength * 1000).toFixed(1)}×${(g.apertureWidth * 1000).toFixed(1)} mm)`,
+              dy: -26,
+            },
+            {
+              pos: new T.Vector3(ox + g.cutupLength * 500 + 4.0, g.edgeY * 1000 + 2.2, 0),
+              text: `${deg}° Wedge (${(g.wedgeLength * 1000).toFixed(1)} mm)`,
+              dy: -22,
+            },
+            ...(g.stubLength > 1e-4
+              ? [
+                  {
+                    pos: new T.Vector3(ox - g.stubLength * 700, -g.boreRadius * 800, 0),
+                    text: `${(g.stubLength * 1000).toFixed(1)} mm upstream stub`,
+                    dy: 24,
+                  },
+                ]
+              : []),
           ]
         : [
-            { pos: new T.Vector3(ox - 6, 10, 0), text: "Fipple & 25° labium", dy: -16 },
-            { pos: new T.Vector3(ox + 150, 8, 0), text: "6 drilled holes · 0.30 mm brass wall", dy: -18 },
-            { pos: new T.Vector3(ox + this.geom.length * 1000, -7, 0), text: "Unflanged open foot", dy: 20 },
+            { pos: new T.Vector3(ox - 6, rHeadMm + 2, 0), text: `Flue head & ${deg}° edge`, dy: -16 },
+            { pos: new T.Vector3(ox + midTubeX, g.outerRadius * 1000 + 2, 0), text: bodyDesc, dy: -18 },
+            {
+              pos: new T.Vector3(ox + g.length * 1000, -g.outerRadius * 1000 - 1, 0),
+              text: `Open end (${(g.length * 1000).toFixed(1)} mm)`,
+              dy: 20,
+            },
           ];
 
     ctx.font = '500 11px "Inter Variable", system-ui, sans-serif';

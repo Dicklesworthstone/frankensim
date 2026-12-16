@@ -41,6 +41,7 @@ use fs_sparse::{Coo, Csr};
 // public entry point is re-exported at the crate root and re-surfaced through
 // the `#[wasm_bindgen]` layer at the bottom of this file.
 // ---------------------------------------------------------------------------
+pub mod aeroacoustic_device;
 pub mod brownian;
 pub mod diffusion1d;
 pub mod campaigns;

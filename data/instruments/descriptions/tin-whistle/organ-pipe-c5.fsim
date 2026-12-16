@@ -1,0 +1,93 @@
+; =============================================================================
+; Open C5 Cylindrical Flue Organ Pipe — Declarative Device Description (.fsim)
+; Proof-of-generality test device: 0 side ports, wider 20 mm bore, 300 mm open
+; pipe driven by the exact same generic fs-rep-frep / fs-duct / fs-aeroac /
+; fs-couple / fs-wasm crates with zero organ-pipe code anywhere in Rust.
+; =============================================================================
+(device "Open C5 Flue Organ Pipe (0-port Proof)"
+  (version 1)
+  (units "SI")
+  (seed 0x4F5247414E4335)
+
+  ; Dry bellows room air throughout (organ windchest = 20 C ambient air)
+  (medium "interior-inlet"
+    :density 1.204 :bulk-modulus 141855Pa :kinematic-viscosity 1.511e-5 :prandtl 0.713 :gamma 1.400)
+  (medium "interior-outlet"
+    :density 1.204 :bulk-modulus 141855Pa :kinematic-viscosity 1.511e-5 :prandtl 0.713 :gamma 1.400)
+  (medium "exterior"
+    :density 1.204 :bulk-modulus 141855Pa :kinematic-viscosity 1.511e-5 :prandtl 0.713 :gamma 1.400)
+
+  ; 3D CSG F-rep geometry of a 20 mm ID metal flue pipe with 6.5 mm cut-up & 22 deg upper lip
+  (geometry
+    (region "head-solid" :code 1
+      (difference
+        (x-cylinder -30.0mm 32.0mm 13.0mm)
+        (x-cylinder 12.0mm 33.0mm 10.8mm)
+        (intersect
+          (x-cylinder -3.25mm 12.5mm 10.0mm)
+          (half-space 0 1 0 6.80mm))
+        (intersect
+          (below-line -3.25mm 7.65mm -0.012)
+          (above-line -3.25mm 5.95mm 0.012)
+          (box -16.6mm 6.80mm 0mm 13.5mm 1.8mm 5.5mm))
+        (box 0mm 10.2mm 0mm 3.25mm 4.2mm 5.5mm)
+        (intersect
+          (above-angle 3.25mm 6.80mm 22deg)
+          (box 10.5mm 10.4mm 0mm 7.5mm 4.5mm 5.5mm))))
+
+    (region "tube-solid" :code 2
+      (difference
+        (x-cylinder 12.0mm 274.0mm 10.8mm)
+        (x-cylinder 11.0mm 275.0mm 10.0mm)))
+
+    (region "bore-passage" :code 3
+      (union
+        (x-cylinder 12.0mm 274.0mm 10.0mm)
+        (intersect
+          (x-cylinder -3.25mm 12.5mm 10.0mm)
+          (half-space 0 1 0 6.80mm))))
+
+    (region "fluid-cavity" :code 3
+      (union
+        (x-cylinder 12.0mm 274.0mm 10.0mm)
+        (intersect
+          (x-cylinder -3.25mm 12.5mm 10.0mm)
+          (half-space 0 1 0 6.80mm))
+        (intersect
+          (below-line -3.25mm 7.65mm -0.012)
+          (above-line -3.25mm 5.95mm 0.012)
+          (box -16.6mm 6.80mm 0mm 13.5mm 1.8mm 5.5mm))
+        (box 0mm 10.2mm 0mm 3.25mm 4.2mm 5.5mm))))
+
+  ; Zero side ports — pure open cylindrical flue resonator
+  (duct
+    :length 274.0mm
+    :cells 110
+    :bore-radius 10.00mm
+    :outer-radius 10.80mm
+    :wall-thickness 0.80mm
+    :tube-start 12.0mm
+    :collar-end 32.0mm
+    :stub-length 0mm
+    :termination unflanged)
+
+  (jet-edge
+    :channel-length 26.75mm
+    :channel-width 11.00mm
+    :channel-height-in 2.34mm
+    :channel-height-out 1.70mm
+    :cutup 6.50mm
+    :aperture-width 11.00mm
+    :aperture-wall 3.00mm
+    :edge-offset 0.04mm
+    :wedge-length 16.50mm
+    :wedge-angle 22deg
+    :vena-contracta 0.60
+    :turbulence-gain 0.75)
+
+  (receiver :position (144mm 410mm 285mm) :multi-aperture true)
+
+  ; Mode 1 (fundamental C5) and Mode 2 (overblown octave C6) purely from windchest pressure!
+  (preset "C5"  :register 1 :open-mask 0 :drive 110Pa :reference-hz  523.25Hz :note "Fundamental pipe mode")
+  (preset "C6"  :register 2 :open-mask 0 :drive 660Pa :reference-hz 1046.50Hz :note "Overblown 2nd harmonic mode")
+)

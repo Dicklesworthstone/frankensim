@@ -1,9 +1,40 @@
-import wasmUrl from "./whistle.wasm?url";
+import wasmUrl from "./aeroacoustic.wasm?url";
 import workletSource from "./whistle.worklet.js?raw";
+import clareDFsim from "../../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim?raw";
+import lowGFsim from "../../../../data/instruments/descriptions/tin-whistle/low-g-whistle.fsim?raw";
+import organC5Fsim from "../../../../data/instruments/descriptions/tin-whistle/organ-pipe-c5.fsim?raw";
 
-export interface WhistleNote {
+export interface DeviceCatalogEntry {
+  id: string;
+  label: string;
+  subtitle: string;
+  fsim: string;
+}
+
+export const DEVICE_CATALOG: DeviceCatalogEntry[] = [
+  {
+    id: "clare-d",
+    label: "Clare D Tin Whistle (Davies 2006)",
+    subtitle: "clare-d-davies2006.fsim · 267.3 mm · 6 ports · 0.30 mm brass",
+    fsim: clareDFsim,
+  },
+  {
+    id: "low-g",
+    label: "Low G Brass Whistle (6-Hole Proof)",
+    subtitle: "low-g-whistle.fsim · 403.0 mm · 6 ports · 0.40 mm brass",
+    fsim: lowGFsim,
+  },
+  {
+    id: "organ-c5",
+    label: "Open C5 Flue Organ Pipe (0-Port Proof)",
+    subtitle: "organ-pipe-c5.fsim · 274.0 mm · 0 ports · 20 mm bore",
+    fsim: organC5Fsim,
+  },
+];
+
+export interface DevicePreset {
   name: string;
-  register: 1 | 2;
+  register: number;
   mask: number;
   pressurePa: number;
   nominalHz: number;
@@ -11,32 +42,13 @@ export interface WhistleNote {
   note?: string;
 }
 
-// Mirror of FINGERINGS in crates/fs-whistle-live/src/geometry.rs (Davies 2006 Clare D).
-// `nominalHz` is shown only as a reference label; the solver never receives it.
-export const NOTES: WhistleNote[] = [
-  { name: "D5",  register: 1, mask: 0b000000, pressurePa:  92, nominalHz:  587.33, shortcut: "a" },
-  { name: "E5",  register: 1, mask: 0b000001, pressurePa: 105, nominalHz:  659.26, shortcut: "s" },
-  { name: "F♯5", register: 1, mask: 0b000011, pressurePa: 118, nominalHz:  739.99, shortcut: "d" },
-  { name: "G5",  register: 1, mask: 0b000111, pressurePa: 132, nominalHz:  783.99, shortcut: "f" },
-  { name: "A5",  register: 1, mask: 0b001111, pressurePa: 150, nominalHz:  880.00, shortcut: "g" },
-  { name: "B5",  register: 1, mask: 0b011111, pressurePa: 172, nominalHz:  987.77, shortcut: "h" },
-  { name: "C6",  register: 1, mask: 0b100111, pressurePa: 185, nominalHz: 1046.50, shortcut: "j", note: "Cross-fingered OXXOOO" },
-  { name: "C♯6", register: 1, mask: 0b111111, pressurePa: 200, nominalHz: 1108.73, shortcut: "k" },
-  { name: "D6",  register: 2, mask: 0b100000, pressurePa: 320, nominalHz: 1174.66, shortcut: "a", note: "Vented hole 6 (Davies 2006)" },
-  { name: "D6c", register: 2, mask: 0b000000, pressurePa: 440, nominalHz: 1174.66, shortcut: "s", note: "All-closed overblow" },
-  { name: "E6",  register: 2, mask: 0b000001, pressurePa: 540, nominalHz: 1318.51, shortcut: "d" },
-  { name: "F♯6", register: 2, mask: 0b000011, pressurePa: 680, nominalHz: 1479.98, shortcut: "f" },
-  { name: "G6",  register: 2, mask: 0b000111, pressurePa: 820, nominalHz: 1567.98, shortcut: "g" },
-  { name: "A6",  register: 2, mask: 0b001111, pressurePa: 1020, nominalHz: 1760.00, shortcut: "h" },
-  { name: "B6",  register: 2, mask: 0b011111, pressurePa: 1260, nominalHz: 1975.53, shortcut: "j" },
-];
-
 export interface PlayerConfig {
+  fsim: string;
   flags: number;
   pressure: number;
   useManualPressure: boolean;
-  labiumOffset: number; // meters
-  breathGain: number;
+  edgeOffset: number; // meters
+  turbGain: number;
   vibrato: number;
 }
 
@@ -51,35 +63,51 @@ export interface GestureEvent {
   silentUi?: boolean;
 }
 
-export interface WhistleHole {
+export interface SidePortGeom {
   x: number;
   radius: number;
   chimney: number;
   bore: number;
 }
 
-export interface WhistleGeometry {
+export interface DeviceTelemetryLayout {
+  width: number;
+  boreNodes: number;
+  jetPoints: number;
+  portCount: number;
+  boreStart: number;
+  jetStart: number;
+  liftStart: number;
+  portFlowStart: number;
+  micIdx: number;
+  halfWidthIdx: number;
+}
+
+export interface DeviceGeometry {
+  name: string;
+  layout: DeviceTelemetryLayout;
   length: number;
   boreRadius: number;
-  brassOuterRadius: number;
+  outerRadius: number;
   wallThickness: number;
-  brassLength: number;
-  brassInserted: number;
-  mouthpieceLength: number;
-  flueWidth: number;
-  flueDepthEntry: number;
-  flueDepthExit: number;
-  flueLength: number;
-  windowLength: number;
-  windowWidth: number;
-  windowWall: number;
-  wedgeUpperLength: number;
+  tubeLength: number;
+  collarOverlap: number;
+  headLength: number;
+  channelWidth: number;
+  channelDepthEntry: number;
+  channelDepthExit: number;
+  channelLength: number;
+  cutupLength: number;
+  apertureWidth: number;
+  apertureWall: number;
+  wedgeLength: number;
   wedgeAngleRad: number;
-  pocketLength: number;
-  yLabium: number;
-  labiumOffset: number;
-  xBrassStart: number;
-  holes: WhistleHole[];
+  stubLength: number;
+  edgeY: number;
+  edgeOffset: number;
+  tubeStart: number;
+  ports: SidePortGeom[];
+  presets: DevicePreset[];
 }
 
 export interface CsgSlice {
@@ -92,39 +120,80 @@ export interface CsgSlice {
   data: Uint8Array;
 }
 
-interface WasmExports {
+interface GenericWasmExports {
   memory: WebAssembly.Memory;
-  whistle_init(flags: number, dist: number, labiumOffset: number, breathGain: number): number;
-  whistle_geometry(): number;
-  whistle_fingering_mask(index: number): number;
-  whistle_fingering_pressure(index: number): number;
-  whistle_csg_slice(x0: number, x1: number, y0: number, y1: number, nx: number, ny: number): number;
-  whistle_block(
-    mask: number,
-    pressure: number,
-    labiumOffset: number,
-    tongue: number,
+  device_alloc(len: number): number;
+  device_load_fsim(len: number, flags: number): number;
+  device_header_ptr(): number;
+  device_last_error_ptr(): number;
+  device_last_error_len(): number;
+  device_preset_count(): number;
+  device_preset_mask(index: number): number;
+  device_preset_drive(index: number): number;
+  device_csg_slice(x0: number, x1: number, y0: number, y1: number, nx: number, ny: number): number;
+  device_step_block(
+    openMask: number,
+    drivePa: number,
+    edgeOffsetM: number,
+    articulation: number,
     vibrato: number,
-    breathGain: number,
+    turbGain: number,
   ): number;
 }
 
-// Exact telemetry layout matching crates/fs-whistle-live/src/wasm.rs
 export const RATE = 48_000;
 export const BLOCK = 128;
 export const STRIDE = 8;
 export const SCALARS = 16;
-export const BORE_NODES = 111; // CELLS + 1
-export const JET_POINTS = 25;  // JET_NODES + 1
-export const HOLES = 6;
-export const BORE_START = SCALARS;
-export const JET_START = BORE_START + BORE_NODES;
-export const LIFT_START = JET_START + JET_POINTS;
-export const HOLE_FLOW_START = LIFT_START + HOLES;
-export const MIC_IDX = HOLE_FLOW_START + HOLES;
-export const HALF_WIDTH_IDX = MIC_IDX + 1;
-export const WIDTH = HALF_WIDTH_IDX + 1; // 166 floats
 export const CAPTURE = 256;
+
+const SHORTCUTS = "asdfghjkl;";
+
+/** Extract display name & declarative `(preset ...)` clauses from any `.fsim` file. */
+export function parseFsimMetadata(fsim: string): { name: string; presets: DevicePreset[] } {
+  const nameMatch = fsim.match(/\(device\s+"([^"]+)"/);
+  const name = nameMatch ? nameMatch[1]! : "Aeroacoustic Device";
+  const presets: DevicePreset[] = [];
+  const regCounters = new Map<number, number>();
+
+  for (const line of fsim.split(/\r?\n/)) {
+    const trimmed = line.replace(/;.*$/, "").trim();
+    if (!trimmed.startsWith("(preset ")) continue;
+    const labelM = trimmed.match(/\(preset\s+"([^"]+)"/);
+    if (!labelM) continue;
+    const regM = trimmed.match(/:register\s+(\d+)/);
+    const maskM = trimmed.match(/:open-mask\s+(0b[01]+|0x[0-9a-fA-F]+|\d+)/);
+    const driveM = trimmed.match(/:drive\s+([0-9.]+)(k?Pa)?/);
+    const refM = trimmed.match(/:reference-hz\s+([0-9.]+)(k?Hz)?/);
+    const noteM = trimmed.match(/:note\s+"([^"]+)"/);
+
+    const register = regM ? Number(regM[1]) : 1;
+    const rawMask = maskM ? maskM[1]! : "0";
+    const mask = rawMask.startsWith("0b")
+      ? parseInt(rawMask.slice(2), 2)
+      : rawMask.startsWith("0x")
+        ? parseInt(rawMask.slice(2), 16)
+        : Number(rawMask);
+    const driveScale = driveM?.[2] === "kPa" ? 1000 : 1;
+    const pressurePa = driveM ? Number(driveM[1]) * driveScale : 100;
+    const refScale = refM?.[2] === "kHz" ? 1000 : 1;
+    const nominalHz = refM ? Number(refM[1]) * refScale : 0;
+
+    const slot = regCounters.get(register) ?? 0;
+    regCounters.set(register, slot + 1);
+
+    presets.push({
+      name: labelM[1]!,
+      register,
+      mask,
+      pressurePa,
+      nominalHz,
+      shortcut: SHORTCUTS[slot] ?? "",
+      note: noteM?.[1],
+    });
+  }
+  return { name, presets };
+}
 
 export interface SpectrumReadout {
   binsDb: Float32Array;
@@ -136,9 +205,10 @@ export interface SpectrumReadout {
   splDb: number;
 }
 
-/** Synchronized telemetry & audio ring buffer on the AudioContext frame clock. */
-export class WhistleHistory {
-  private readonly data = new Float32Array(4096 * WIDTH);
+/** Dynamic-width telemetry & audio ring buffer synchronized on the AudioContext clock. */
+export class DeviceHistory {
+  private width = 166;
+  private data = new Float32Array(4096 * 166);
   private first = 0;
   private end = 0;
   private pcm = new Float32Array(RATE * 16);
@@ -151,7 +221,21 @@ export class WhistleHistory {
     return this.recorded;
   }
 
+  reconfigureWidth(newWidth: number): void {
+    if (newWidth !== this.width) {
+      this.width = newWidth;
+      this.data = new Float32Array(4096 * newWidth);
+    }
+    this.first = 0;
+    this.end = 0;
+    this.recentAudio.fill(0);
+    this.recentPos = 0;
+    this.last = undefined;
+  }
+
   insert(frame: number, block: Float32Array, save: boolean): void {
+    const expectedLen = BLOCK + (BLOCK / STRIDE) * this.width;
+    if (block.length !== expectedLen) return;
     if (save && this.recorded && frame > this.end) {
       const gap = Math.min(frame - this.end, this.pcm.length);
       const i = this.recorded % this.pcm.length;
@@ -161,12 +245,11 @@ export class WhistleHistory {
     }
     this.last = undefined;
     if (frame !== this.end) this.first = frame;
-    const index = ((Math.floor(frame / STRIDE) % 4096) + 4096) % 4096 * WIDTH;
+    const index = (((Math.floor(frame / STRIDE) % 4096) + 4096) % 4096) * this.width;
     this.data.set(block.subarray(BLOCK), index);
     this.end = frame + BLOCK;
     this.first = Math.max(this.first, this.end - 4096 * STRIDE);
 
-    // Keep rolling 2048-sample 48 kHz audio buffer for live spectrum & HNR analysis.
     const audio = block.subarray(0, BLOCK);
     for (let i = 0; i < BLOCK; i++) {
       this.recentAudio[this.recentPos] = audio[i]!;
@@ -183,9 +266,9 @@ export class WhistleHistory {
 
   at(frame: number): Float32Array {
     const clamped = Math.max(this.first, Math.min(frame, this.end - STRIDE));
-    const ptr = (((Math.floor(clamped / STRIDE) % 4096) + 4096) % 4096) * WIDTH;
-    if (this.last?.byteOffset === ptr * 4) return this.last;
-    return (this.last = this.data.subarray(ptr, ptr + WIDTH));
+    const ptr = (((Math.floor(clamped / STRIDE) % 4096) + 4096) % 4096) * this.width;
+    if (this.last?.byteOffset === ptr * 4 && this.last.length === this.width) return this.last;
+    return (this.last = this.data.subarray(ptr, ptr + this.width));
   }
 
   capture(frame: number): Float32Array[] {
@@ -195,7 +278,6 @@ export class WhistleHistory {
     );
   }
 
-  /** Compute live 2048-pt FFT spectrum, emergent pitch, H2/H3 ratios, HNR, and SPL from audio. */
   analyzeAudio(): SpectrumReadout {
     const n = 2048;
     const re = new Float64Array(n);
@@ -215,7 +297,7 @@ export class WhistleHistory {
 
     fftRadix2(re, im);
 
-    const binHz = RATE / n; // 23.4375 Hz/bin
+    const binHz = RATE / n;
     const maxHz = 6000;
     const displayBins = Math.min(n / 2, Math.ceil(maxHz / binHz));
     const binsDb = new Float32Array(displayBins);
@@ -223,15 +305,13 @@ export class WhistleHistory {
 
     let peakBin = 0;
     let peakMag = 0;
-    const minPitchBin = Math.floor(420 / binHz);
+    const minPitchBin = Math.floor(260 / binHz);
     const maxPitchBin = Math.ceil(2500 / binHz);
 
     for (let k = 0; k < n / 2; k++) {
       const m = Math.hypot(re[k]!, im[k]!) / (n * 0.25);
       mag[k] = m;
-      if (k < displayBins) {
-        binsDb[k] = 20 * Math.log10(Math.max(m, 1e-6));
-      }
+      if (k < displayBins) binsDb[k] = 20 * Math.log10(Math.max(m, 1e-6));
       if (k >= minPitchBin && k <= maxPitchBin && m > peakMag) {
         peakMag = m;
         peakBin = k;
@@ -242,9 +322,8 @@ export class WhistleHistory {
       return { binsDb, maxHz, pitchHz: 0, hnrDb: 0, h2Db: -60, h3Db: -60, splDb };
     }
 
-    // Subharmonic check (if radiation +6 dB/oct makes H2 or H3 beat H1 momentarily).
     let fundBin = peakBin;
-    if (peakBin * binHz > 950) {
+    if (peakBin * binHz > 720) {
       const b2 = Math.round(peakBin / 2);
       const b3 = Math.round(peakBin / 3);
       const m2 = Math.max(mag[b2 - 1] ?? 0, mag[b2] ?? 0, mag[b2 + 1] ?? 0);
@@ -253,12 +332,11 @@ export class WhistleHistory {
       else if (m2 > 0.35 * peakMag) fundBin = b2;
     }
 
-    // Parabolic interpolation on log-magnitude for crisp pitch readout.
     const a = Math.log(Math.max(mag[fundBin - 1] ?? 1e-9, 1e-9));
     const b = Math.log(Math.max(mag[fundBin] ?? 1e-9, 1e-9));
     const c = Math.log(Math.max(mag[fundBin + 1] ?? 1e-9, 1e-9));
     const denom = a - 2 * b + c;
-    const delta = Math.abs(denom) > 1e-9 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / denom)) : 0;
+    const delta = Math.abs(denom) > 1e-9 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - c)) / denom)) : 0;
     const pitchHz = (fundBin + delta) * binHz;
 
     const peakNear = (f: number) => {
@@ -282,7 +360,6 @@ export class WhistleHistory {
       else noiseP += p;
     }
     const hnrDb = 10 * Math.log10(Math.max(harmP, 1e-18) / Math.max(noiseP, 1e-18));
-
     return { binsDb, maxHz, pitchHz, hnrDb, h2Db, h3Db, splDb };
   }
 
@@ -307,8 +384,7 @@ export class WhistleHistory {
     tag(36, "data");
     long(40, 2 * count);
     for (let i = 0; i < count; i++) {
-      const raw = this.pcm[(this.recorded - count + i) % this.pcm.length]! / 2.5;
-      const s = Math.max(-1, Math.min(1, raw));
+      const s = Math.max(-1, Math.min(1, this.pcm[(this.recorded - count + i) % this.pcm.length]! / 2.5));
       view.setInt16(44 + 2 * i, Math.round(s * 32767), true);
     }
     return new Blob([bytes], { type: "audio/wav" });
@@ -351,84 +427,149 @@ function fftRadix2(re: Float64Array, im: Float64Array): void {
   }
 }
 
-export class WhistleEngine {
-  private preview: WasmExports;
+export class AeroacousticEngine {
+  private preview: GenericWasmExports;
   private context?: AudioContext;
   private node?: AudioWorkletNode;
   private ready?: Promise<void>;
   private serial = 0;
   private pendingRelease = 0;
+  private encoder = new TextEncoder();
+  private fsimBytes = new Uint8Array(0);
   private current: PlayerConfig = {
+    fsim: clareDFsim,
     flags: 0,
     pressure: 92,
     useManualPressure: false,
-    labiumOffset: 0.000055,
-    breathGain: 1.0,
+    edgeOffset: 0.000055,
+    turbGain: 1.0,
     vibrato: 0.03,
   };
-  readonly history = new WhistleHistory();
+  private activeGeometry?: DeviceGeometry;
+  readonly history = new DeviceHistory();
   played = (_index: number) => {};
   failed = (_err: unknown) => {};
 
   private constructor(private module: WebAssembly.Module) {
-    this.preview = new WebAssembly.Instance(module, {}).exports as unknown as WasmExports;
+    this.preview = new WebAssembly.Instance(module, {}).exports as unknown as GenericWasmExports;
   }
 
-  static async load(): Promise<WhistleEngine> {
+  static async load(): Promise<AeroacousticEngine> {
     const res = await fetch(wasmUrl);
-    if (!res.ok) throw Error("Missing whistle.wasm");
-    return new WhistleEngine(await WebAssembly.compile(await res.arrayBuffer()));
+    if (!res.ok) throw Error("Missing aeroacoustic.wasm");
+    return new AeroacousticEngine(await WebAssembly.compile(await res.arrayBuffer()));
   }
 
-  configure(cfg: PlayerConfig): { geometry: WhistleGeometry; csgSlice: CsgSlice } {
-    this.current = cfg;
-    this.node?.port.postMessage({ type: "player", ...cfg });
+  private loadIntoPreview(bytes: Uint8Array, flags: number): number {
     const s = this.preview;
-    const offset = s.whistle_init(cfg.flags, 0.5, cfg.labiumOffset, cfg.breathGain);
-    if (!offset) throw Error("Tin whistle geometry initialization refused.");
-    const hdr = new Float32Array(s.memory.buffer, offset, 28);
-    if (hdr[0] !== 1 || hdr[1] !== RATE || hdr[2] !== BLOCK || hdr[4] !== WIDTH) {
-      throw Error("Unexpected whistle.wasm ABI header.");
+    const ptr = s.device_alloc(bytes.length);
+    new Uint8Array(s.memory.buffer, ptr, bytes.length).set(bytes);
+    const hdrPtr = s.device_load_fsim(bytes.length, flags);
+    if (!hdrPtr) {
+      const ePtr = s.device_last_error_ptr();
+      const eLen = s.device_last_error_len();
+      const msg = eLen
+        ? new TextDecoder().decode(new Uint8Array(s.memory.buffer, ePtr, eLen))
+        : "Generic aeroacoustic engine refused .fsim file.";
+      throw Error(msg);
     }
-    const holeFloats = new Float32Array(s.memory.buffer, offset + 28 * 4, HOLES * 4);
-    const holes: WhistleHole[] = Array.from({ length: HOLES }, (_, j) => ({
-      x: holeFloats[4 * j]!,
-      radius: holeFloats[4 * j + 1]!,
-      chimney: holeFloats[4 * j + 2]!,
-      bore: holeFloats[4 * j + 3]!,
-    }));
-    const geometry: WhistleGeometry = {
-      length: hdr[8]!,
-      boreRadius: hdr[9]!,
-      brassOuterRadius: hdr[10]!,
-      wallThickness: hdr[11]!,
-      brassLength: hdr[12]!,
-      brassInserted: hdr[13]!,
-      mouthpieceLength: hdr[14]!,
-      flueWidth: hdr[15]!,
-      flueDepthEntry: hdr[16]!,
-      flueDepthExit: hdr[17]!,
-      flueLength: hdr[18]!,
-      windowLength: hdr[19]!,
-      windowWidth: hdr[20]!,
-      windowWall: hdr[21]!,
-      wedgeUpperLength: hdr[22]!,
-      wedgeAngleRad: hdr[23]!,
-      pocketLength: hdr[24]!,
-      yLabium: hdr[25]!,
-      labiumOffset: hdr[26]!,
-      xBrassStart: hdr[27]!,
-      holes,
+    return hdrPtr;
+  }
+
+  configure(cfg: PlayerConfig, forceReload = false): { geometry: DeviceGeometry; csgSlice: CsgSlice } {
+    this.current = cfg;
+    const bytes = this.encoder.encode(cfg.fsim);
+    this.fsimBytes = bytes;
+    const hdrPtr = this.loadIntoPreview(bytes, cfg.flags);
+    const s = this.preview;
+    const hdr = new Float32Array(s.memory.buffer, hdrPtr, 28);
+    if (hdr[0] !== 2 || hdr[1] !== RATE || hdr[2] !== BLOCK) {
+      throw Error("Unexpected aeroacoustic.wasm ABI header.");
+    }
+
+    const width = hdr[4]!;
+    const boreNodes = hdr[5]! + 1;
+    const jetPoints = hdr[6]! + 1;
+    const portCount = hdr[7]!;
+    const boreStart = SCALARS;
+    const jetStart = boreStart + boreNodes;
+    const liftStart = jetStart + jetPoints;
+    const portFlowStart = liftStart + portCount;
+    const micIdx = portFlowStart + portCount;
+    const halfWidthIdx = micIdx + 1;
+
+    const layout: DeviceTelemetryLayout = {
+      width,
+      boreNodes,
+      jetPoints,
+      portCount,
+      boreStart,
+      jetStart,
+      liftStart,
+      portFlowStart,
+      micIdx,
+      halfWidthIdx,
     };
 
-    // Sample the exact Rust 3D CSG F-rep sagittal slice around the mouthpiece & labium!
+    const portFloats = new Float32Array(s.memory.buffer, hdrPtr + 28 * 4, portCount * 4);
+    const ports: SidePortGeom[] = Array.from({ length: portCount }, (_, j) => ({
+      x: portFloats[4 * j]!,
+      radius: portFloats[4 * j + 1]!,
+      chimney: portFloats[4 * j + 2]!,
+      bore: portFloats[4 * j + 3]!,
+    }));
+    const meta = parseFsimMetadata(cfg.fsim);
+
+    const geometry: DeviceGeometry = {
+      name: meta.name,
+      layout,
+      length: hdr[8]!,
+      boreRadius: hdr[9]!,
+      outerRadius: hdr[10]!,
+      wallThickness: hdr[11]!,
+      tubeLength: hdr[12]!,
+      collarOverlap: hdr[13]!,
+      headLength: hdr[14]!,
+      channelWidth: hdr[15]!,
+      channelDepthEntry: hdr[16]!,
+      channelDepthExit: hdr[17]!,
+      channelLength: hdr[18]!,
+      cutupLength: hdr[19]!,
+      apertureWidth: hdr[20]!,
+      apertureWall: hdr[21]!,
+      wedgeLength: hdr[22]!,
+      wedgeAngleRad: hdr[23]!,
+      stubLength: hdr[24]!,
+      edgeY: hdr[25]!,
+      edgeOffset: hdr[26]!,
+      tubeStart: hdr[27]!,
+      ports,
+      presets: meta.presets,
+    };
+
+    this.activeGeometry = geometry;
+    this.history.reconfigureWidth(width);
+    this.node?.port.postMessage({
+      type: "player",
+      fsimBytes: forceReload ? bytes : undefined,
+      flags: cfg.flags,
+      pressure: cfg.pressure,
+      useManualPressure: cfg.useManualPressure,
+      edgeOffset: cfg.edgeOffset,
+      turbGain: cfg.turbGain,
+      vibrato: cfg.vibrato,
+      forceReload,
+    });
+
+    // Rasterize the compiled Rust 3D CSG F-rep sagittal slice cleanly framed around this device's head!
     const nx = 220;
     const ny = 88;
-    const x0 = -0.029;
-    const x1 = 0.026;
-    const y0 = -0.010;
-    const y1 = 0.012;
-    const slicePtr = s.whistle_csg_slice(x0, x1, y0, y1, nx, ny);
+    const x0 = -(0.5 * geometry.cutupLength + geometry.channelLength + 0.002);
+    const x1 = Math.max(0.024, geometry.tubeStart + 0.016);
+    const rHead = geometry.boreRadius + geometry.apertureWall;
+    const y0 = -(rHead + 0.0018);
+    const y1 = rHead + 0.0032;
+    const slicePtr = s.device_csg_slice(x0, x1, y0, y1, nx, ny);
     const data = slicePtr
       ? new Uint8Array(s.memory.buffer, slicePtr, nx * ny).slice()
       : new Uint8Array(nx * ny);
@@ -436,35 +577,41 @@ export class WhistleEngine {
     return { geometry, csgSlice: { nx, ny, x0, x1, y0, y1, data } };
   }
 
-  /** Run a silent offline preview of `noteIndex` directly in WASM to populate initial visuals. */
-  demo(noteIndex: number): { capture: Float32Array[]; spectrum: SpectrumReadout } {
+  demo(presetIndex: number): { capture: Float32Array[]; spectrum: SpectrumReadout } {
+    const geom = this.activeGeometry!;
     const s = this.preview;
-    const hist = new WhistleHistory();
-    s.whistle_init(this.current.flags, 0.5, this.current.labiumOffset, this.current.breathGain);
-    const note = NOTES[noteIndex]!;
-    const p = this.current.useManualPressure ? this.current.pressure : note.pressurePa;
+    const hist = new DeviceHistory();
+    hist.reconfigureWidth(geom.layout.width);
+    this.loadIntoPreview(this.fsimBytes, this.current.flags);
+    const preset = geom.presets[presetIndex] ?? geom.presets[0]!;
+    const p = this.current.useManualPressure ? this.current.pressure : preset.pressurePa;
+    const blockLen = BLOCK + (BLOCK / STRIDE) * geom.layout.width;
     for (let i = 0; i < 120; i++) {
-      const offset = s.whistle_block(
-        note.mask,
+      const offset = s.device_step_block(
+        preset.mask,
         p,
-        this.current.labiumOffset,
+        this.current.edgeOffset,
         i < 5 ? 0.85 : 0.0,
         this.current.vibrato,
-        this.current.breathGain,
+        this.current.turbGain,
       );
       if (!offset) throw Error("Preview gesture refused.");
-      hist.insert(
-        i * BLOCK,
-        new Float32Array(s.memory.buffer, offset, BLOCK + (BLOCK / STRIDE) * WIDTH),
-        false,
-      );
+      hist.insert(i * BLOCK, new Float32Array(s.memory.buffer, offset, blockLen), false);
     }
     return { capture: hist.capture(Infinity), spectrum: hist.analyzeAudio() };
   }
 
   player(cfg: PlayerConfig): void {
     this.current = cfg;
-    this.node?.port.postMessage({ type: "player", ...cfg });
+    this.node?.port.postMessage({
+      type: "player",
+      flags: cfg.flags,
+      pressure: cfg.pressure,
+      useManualPressure: cfg.useManualPressure,
+      edgeOffset: cfg.edgeOffset,
+      turbGain: cfg.turbGain,
+      vibrato: cfg.vibrato,
+    });
   }
 
   frame(): number {
@@ -481,20 +628,26 @@ export class WhistleEngine {
     } finally {
       URL.revokeObjectURL(blob);
     }
-    const node = new AudioWorkletNode(ctx, "frankensim-tin-whistle", {
+    const node = new AudioWorkletNode(ctx, "frankensim-aeroacoustic-device", {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [1],
-      processorOptions: { module: this.module, ...this.current },
+      processorOptions: {
+        module: this.module,
+        fsimBytes: this.fsimBytes,
+        flags: this.current.flags,
+        pressure: this.current.pressure,
+        useManualPressure: this.current.useManualPressure,
+        edgeOffset: this.current.edgeOffset,
+        turbGain: this.current.turbGain,
+        vibrato: this.current.vibrato,
+      },
     });
     node.port.onmessage = ({ data }) => {
-      if (data.type === "frame") {
-        this.history.insert(data.at, data.packet, true);
-      } else if (data.type === "played" && data.serial === this.serial) {
-        this.played(data.index);
-      }
+      if (data.type === "frame") this.history.insert(data.at, data.packet, true);
+      else if (data.type === "played" && data.serial === this.serial) this.played(data.index);
     };
-    node.onprocessorerror = () => this.failed(Error("Tin whistle audio thread stopped."));
+    node.onprocessorerror = () => this.failed(Error("Aeroacoustic audio thread stopped."));
     node.connect(ctx.destination);
     this.node = node;
   }
@@ -518,14 +671,15 @@ export class WhistleEngine {
     await this.ready;
     if (this.context.state === "suspended") await this.context.resume();
     if (serial !== this.serial) return;
+    const presets = this.activeGeometry!.presets;
     const resolved = events.map((ev) => {
       if (ev.index < 0) return { frame: ev.frame, index: -1 };
-      const note = NOTES[ev.index]!;
+      const p = presets[ev.index] ?? presets[0]!;
       return {
         frame: ev.frame,
         index: ev.index,
-        mask: ev.mask ?? note.mask,
-        pressure: ev.pressure ?? note.pressurePa,
+        mask: ev.mask ?? p.mask,
+        pressure: ev.pressure ?? p.pressurePa,
         slur: Boolean(ev.slur),
         scale: ev.scale ?? 1.0,
         tongueMs: ev.tongueMs,
@@ -538,49 +692,45 @@ export class WhistleEngine {
     }
   }
 
-  /** Trigger a genuine Irish finger ornament (Cut, Tap, or Roll) on the held note! */
-  ornament(kind: "cut" | "tap" | "roll", noteIndex: number): void {
-    if (!this.node) return;
-    const note = NOTES[noteIndex]!;
-    const baseMask = note.mask;
-    const p = note.pressurePa;
-    // Find highest closed hole to briefly lift (Cut) and lowest open hole to briefly strike (Tap).
+  ornament(kind: "cut" | "tap" | "roll", presetIndex: number): void {
+    const geom = this.activeGeometry;
+    if (!this.node || !geom || geom.ports.length === 0) return;
+    const p = geom.presets[presetIndex] ?? geom.presets[0]!;
+    const baseMask = p.mask;
+    const drive = p.pressurePa;
+    const nPorts = geom.ports.length;
     let cutMask = baseMask;
-    for (let bit = 5; bit >= 0; bit--) {
+    for (let bit = nPorts - 1; bit >= 0; bit--) {
       if ((baseMask & (1 << bit)) === 0) {
         cutMask = baseMask | (1 << bit);
         break;
       }
     }
     let tapMask = baseMask;
-    for (let bit = 0; bit < 6; bit++) {
+    for (let bit = 0; bit < nPorts; bit++) {
       if ((baseMask & (1 << bit)) !== 0) {
         tapMask = baseMask & ~(1 << bit);
         break;
       }
     }
-    // Fall back to bottom hole tap if all holes are closed (D5 -> brief breath dip/tap).
     const ms = (t: number) => Math.round((t / 1000) * RATE);
-    let steps: GestureEvent[];
-    if (kind === "cut") {
-      steps = [
-        { frame: 0, index: noteIndex, mask: cutMask, pressure: p * 1.04, slur: true, silentUi: true },
-        { frame: ms(36), index: noteIndex, mask: baseMask, pressure: p, slur: true, silentUi: true },
-      ];
-    } else if (kind === "tap") {
-      steps = [
-        { frame: 0, index: noteIndex, mask: tapMask, pressure: p * 0.94, slur: true, silentUi: true },
-        { frame: ms(36), index: noteIndex, mask: baseMask, pressure: p, slur: true, silentUi: true },
-      ];
-    } else {
-      // Classic Irish long roll: Cut -> Main -> Tap -> Main!
-      steps = [
-        { frame: 0, index: noteIndex, mask: cutMask, pressure: p * 1.05, slur: true, silentUi: true },
-        { frame: ms(34), index: noteIndex, mask: baseMask, pressure: p, slur: true, silentUi: true },
-        { frame: ms(105), index: noteIndex, mask: tapMask, pressure: p * 0.94, slur: true, silentUi: true },
-        { frame: ms(142), index: noteIndex, mask: baseMask, pressure: p, slur: true, silentUi: true },
-      ];
-    }
+    const steps: GestureEvent[] =
+      kind === "cut"
+        ? [
+            { frame: 0, index: presetIndex, mask: cutMask, pressure: drive * 1.04, slur: true, silentUi: true },
+            { frame: ms(36), index: presetIndex, mask: baseMask, pressure: drive, slur: true, silentUi: true },
+          ]
+        : kind === "tap"
+          ? [
+              { frame: 0, index: presetIndex, mask: tapMask, pressure: drive * 0.94, slur: true, silentUi: true },
+              { frame: ms(36), index: presetIndex, mask: baseMask, pressure: drive, slur: true, silentUi: true },
+            ]
+          : [
+              { frame: 0, index: presetIndex, mask: cutMask, pressure: drive * 1.05, slur: true, silentUi: true },
+              { frame: ms(34), index: presetIndex, mask: baseMask, pressure: drive, slur: true, silentUi: true },
+              { frame: ms(105), index: presetIndex, mask: tapMask, pressure: drive * 0.94, slur: true, silentUi: true },
+              { frame: ms(142), index: presetIndex, mask: baseMask, pressure: drive, slur: true, silentUi: true },
+            ];
     this.node.port.postMessage({ type: "ornament", steps });
   }
 
@@ -596,6 +746,16 @@ export class WhistleEngine {
 
   reset(): void {
     this.serial++;
-    this.node?.port.postMessage({ type: "reset", ...this.current });
+    this.node?.port.postMessage({
+      type: "reset",
+      fsimBytes: this.fsimBytes,
+      flags: this.current.flags,
+      pressure: this.current.pressure,
+      useManualPressure: this.current.useManualPressure,
+      edgeOffset: this.current.edgeOffset,
+      turbGain: this.current.turbGain,
+      vibrato: this.current.vibrato,
+      forceReload: true,
+    });
   }
 }

@@ -1,0 +1,849 @@
+//! Generic time-domain staggered finite-volume viscothermal branched acoustic
+//! duct solver and coherent retarded-time multi-aperture exterior receiver.
+//!
+//! Completely device-agnostic: arbitrary axial area profile `A(x)` (e.g.
+//! integrated directly from an `fs-rep-frep` 3D fluid cavity), arbitrary gas
+//! properties, arbitrary count (`0..=32`) of continuous-opening side branches
+//! with unconditionally A-stable 2x2 implicit Lefebvre–Scavone chimney cells,
+//! optional upstream dead-end stub cavity, and configurable far-end termination.
+
+use fs_math::det;
+use std::f64::consts::{PI, TAU};
+
+const WALL_POLES: usize = 5;
+const FIR_TAPS: usize = 65;
+const DELAY_CAP: usize = 2048;
+
+/// Thermodynamic and transport properties of a compressible acoustic gas medium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GasMedium {
+    /// Mass density `[kg/m^3]`.
+    pub density: f64,
+    /// Adiabatic bulk modulus `gamma * P0` `[Pa]`.
+    pub bulk_modulus: f64,
+    /// Kinematic viscosity `[m^2/s]`.
+    pub kinematic_viscosity: f64,
+    /// Prandtl number `[-]`.
+    pub prandtl: f64,
+    /// Ratio of specific heats `gamma` `[-]`.
+    pub gamma: f64,
+}
+
+impl GasMedium {
+    /// Speed of sound `sqrt(bulk_modulus / density)` `[m/s]`.
+    #[must_use]
+    pub fn sound_speed(self) -> f64 {
+        (self.bulk_modulus / self.density).sqrt()
+    }
+
+    /// Linearly interpolate thermodynamic properties between two axial endpoints.
+    #[must_use]
+    pub fn lerp(a: Self, b: Self, frac: f64) -> Self {
+        let t = frac.clamp(0.0, 1.0);
+        Self {
+            density: a.density + t * (b.density - a.density),
+            bulk_modulus: a.bulk_modulus + t * (b.bulk_modulus - a.bulk_modulus),
+            kinematic_viscosity: a.kinematic_viscosity
+                + t * (b.kinematic_viscosity - a.kinematic_viscosity),
+            prandtl: a.prandtl + t * (b.prandtl - a.prandtl),
+            gamma: a.gamma + t * (b.gamma - a.gamma),
+        }
+    }
+}
+
+/// Far-end acoustic termination of a duct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminationKind {
+    /// Thin-walled unflanged open end (Levine–Schwinger: `delta = 0.6133 a`, `coeff = 0.25`).
+    Unflanged,
+    /// Infinite-baffle flanged open end (`delta = 0.8216 a`, `coeff = 0.50`).
+    Flanged,
+    /// Rigid closed termination (`Q_end = 0`).
+    Closed,
+}
+
+/// Specification of one side-branch orifice / chimney port along a duct.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SideBranchPortSpec {
+    /// Axial center position from the duct inlet `[m]`.
+    pub x_m: f64,
+    /// Circular orifice radius `[m]`.
+    pub radius_m: f64,
+    /// Physical wall / chimney length `[m]`.
+    pub chimney_m: f64,
+    /// Local main-duct inner radius `[m]`.
+    pub main_radius_m: f64,
+    /// Exterior radiation resistance coefficient (`0.25` unflanged .. `0.50` baffled).
+    pub radiation_coeff: f64,
+}
+
+/// Optional closed dead-end upstream stub cavity branching from the inlet junction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StubCavitySpec {
+    /// Total axial length of the dead-end stub `[m]`.
+    pub length_m: f64,
+    /// Mean cross-sectional area of the upstream half `[m^2]`.
+    pub area_near_m2: f64,
+    /// Mean cross-sectional area of the closed-end half `[m^2]`.
+    pub area_far_m2: f64,
+}
+
+/// Complete declarative specification of a generic time-domain branched duct.
+#[derive(Clone, Debug)]
+pub struct BranchedDuctSpec {
+    /// Acoustic length from inlet node (`x = 0`) to far termination (`x = length_m`) `[m]`.
+    pub length_m: f64,
+    /// Number of staggered finite-volume cells along the main duct.
+    pub cells: usize,
+    /// Cross-sectional area sampled at every node `0..=cells` `[m^2]`.
+    pub node_areas_m2: Vec<f64>,
+    /// Interior gas medium at the inlet (`x = 0`).
+    pub gas_inlet: GasMedium,
+    /// Interior gas medium at the far end (`x = length_m`).
+    pub gas_outlet: GasMedium,
+    /// Exterior ambient gas medium surrounding radiation apertures.
+    pub gas_exterior: GasMedium,
+    /// Arbitrary list of side-branch ports along the duct (`0..=32`).
+    pub side_ports: Vec<SideBranchPortSpec>,
+    /// Apply Lefebvre–Scavone inner, outer, matching, and series mass corrections.
+    pub corrected_branches: bool,
+    /// Optional closed dead-end stub cavity connected at the inlet node.
+    pub upstream_stub: Option<StubCavitySpec>,
+    /// Far-end acoustic termination condition.
+    pub termination: TerminationKind,
+}
+
+/// Solve `quad * q * |q| + linear * q = force` exactly and stably for signed `q`.
+#[inline]
+#[must_use]
+pub fn solve_quadratic_flow(force: f64, linear: f64, quad: f64) -> f64 {
+    if quad <= 0.0 {
+        return force / linear;
+    }
+    let abs_f = force.abs();
+    let disc = (linear * linear + 4.0 * quad * abs_f).sqrt();
+    let mag = (2.0 * abs_f) / (linear + disc);
+    force.signum() * mag
+}
+
+/// Positive-real 5-pole diffusive quadrature of `sqrt(s)` for Kirchhoff
+/// wide-tube thermoviscous wall boundary layers spanning `5 Hz .. 50 kHz`.
+struct WallQuadrature {
+    rate: [f64; WALL_POLES],
+    weight: [f64; WALL_POLES],
+    sum: f64,
+}
+
+impl WallQuadrature {
+    fn new(dt: f64) -> Self {
+        let mut w = Self {
+            rate: [0.0; WALL_POLES],
+            weight: [0.0; WALL_POLES],
+            sum: 0.0,
+        };
+        let mut decade = 1.0;
+        for j in 0..WALL_POLES {
+            let pole = TAU * 5.0 * decade;
+            let g = 1.0 / (1.0 + 0.5 * dt * pole);
+            w.rate[j] = dt * pole * g;
+            w.weight[j] = g * pole.sqrt() * det::ln(10.0) / PI;
+            w.sum += w.weight[j];
+            decade *= 10.0;
+        }
+        w
+    }
+}
+
+struct StorageCell {
+    y: f64,
+    gain: f64,
+    drag: f64,
+    memories: [f64; WALL_POLES],
+}
+
+impl StorageCell {
+    fn new(size: f64, factor: f64, wall: &WallQuadrature, dt: f64) -> Self {
+        let scale = dt / (1.0 + 0.5 * dt * factor * wall.sum);
+        Self {
+            y: 0.0,
+            gain: scale / size,
+            drag: factor * scale,
+            memories: [0.0; WALL_POLES],
+        }
+    }
+
+    #[inline(always)]
+    fn loss(&self, wall: &WallQuadrature) -> f64 {
+        let y = self.y;
+        let m = &self.memories;
+        let w = &wall.weight;
+        let sum = w[0] * (m[0] - y)
+            + w[1] * (m[1] - y)
+            + w[2] * (m[2] - y)
+            + w[3] * (m[3] - y)
+            + w[4] * (m[4] - y);
+        self.drag * sum
+    }
+
+    #[inline(always)]
+    fn advance(&mut self, dy: f64, wall: &WallQuadrature) {
+        let mid = self.y + 0.5 * dy;
+        let m = &mut self.memories;
+        let r = &wall.rate;
+        m[0] += r[0] * (mid - m[0]);
+        m[1] += r[1] * (mid - m[1]);
+        m[2] += r[2] * (mid - m[2]);
+        m[3] += r[3] * (mid - m[3]);
+        m[4] += r[4] * (mid - m[4]);
+        self.y += dy;
+    }
+
+    #[inline(always)]
+    fn step_forced(&mut self, forcing: f64, wall: &WallQuadrature) {
+        let y = self.y;
+        let m = &mut self.memories;
+        let w = &wall.weight;
+        let r = &wall.rate;
+        let m0 = m[0];
+        let m1 = m[1];
+        let m2 = m[2];
+        let m3 = m[3];
+        let m4 = m[4];
+        let sum = w[0] * (m0 - y)
+            + w[1] * (m1 - y)
+            + w[2] * (m2 - y)
+            + w[3] * (m3 - y)
+            + w[4] * (m4 - y);
+        let dy = self.gain * forcing + self.drag * sum;
+        let mid = y + 0.5 * dy;
+        m[0] = m0 + r[0] * (mid - m0);
+        m[1] = m1 + r[1] * (mid - m1);
+        m[2] = m2 + r[2] * (mid - m2);
+        m[3] = m3 + r[3] * (mid - m3);
+        m[4] = m4 + r[4] * (mid - m4);
+        self.y = y + dy;
+    }
+}
+
+/// Low-`ka` parallel-RL compact aperture radiation load.
+#[derive(Clone, Copy, Debug)]
+pub struct RadiationRim {
+    /// Inertance update factor `dt * A / (rho * end_correction)`.
+    pub mass_step: f64,
+    /// Radiation resistance `[Pa*s/m^3]`.
+    pub resistance: f64,
+    /// Inertive shunt branch volume flow `[m^3/s]`.
+    pub flow: f64,
+}
+
+impl RadiationRim {
+    /// Construct a low-`ka` radiation load matching `Im(Z/Zc) = end*k` and `Re(Z/Zc) = coeff*(kr)^2`.
+    #[must_use]
+    pub fn new(radius_m: f64, end_correction_m: f64, coeff: f64, exterior: GasMedium, dt: f64) -> Self {
+        let area = PI * radius_m * radius_m;
+        let ratio = end_correction_m / radius_m;
+        Self {
+            mass_step: dt * area / (exterior.density * end_correction_m),
+            resistance: exterior.sound_speed() * exterior.density / area * (ratio * ratio) / coeff,
+            flow: 0.0,
+        }
+    }
+
+    /// Effective discrete one-step parallel impedance `[Pa*s/m^3]`.
+    #[inline]
+    #[must_use]
+    pub fn step_impedance(&self) -> f64 {
+        self.resistance / (1.0 + 0.5 * self.mass_step * self.resistance)
+    }
+}
+
+struct SideBranchCell {
+    node: usize,
+    fraction: f64,
+    incoming: f64,
+    pressure: f64,
+    out: f64,
+    mass: f64,
+    neck: f64,
+    compress: f64,
+    aperture_loss: f64,
+    inner_drag: f64,
+    rim: RadiationRim,
+    impedance: f64,
+}
+
+impl SideBranchCell {
+    fn new(
+        spec: SideBranchPortSpec,
+        gas_int: GasMedium,
+        gas_ext: GasMedium,
+        dx: f64,
+        dt: f64,
+        corrected: bool,
+        series: &mut [f64],
+    ) -> Self {
+        let (b, t, a) = (spec.radius_m, spec.chimney_m, spec.main_radius_m);
+        let area = PI * b * b;
+        let pos = spec.x_m / dx;
+        let max_node = series.len().saturating_sub(2).max(1);
+        let node = (pos.floor() as usize).clamp(1, max_node);
+        let frac = (pos - node as f64).clamp(0.0, 1.0);
+        let d = b / a;
+        let d2 = d * d;
+        let d3 = d2 * d;
+
+        let (matching, inner, end) = if corrected {
+            // Lefebvre & Scavone (2012) JASA 131(5), Eqs. 8, 11, 31, 34.
+            let series_m = (-0.12 - 0.17 * det::tanh(2.4 * t / b)) * b * d2;
+            let correction = gas_int.density * series_m / (PI * a * a);
+            for (idx, weight) in [
+                (node - 1, 0.5 * (1.0 - frac)),
+                (node, 0.5),
+                (node + 1, 0.5 * frac),
+            ] {
+                if idx < series.len() {
+                    series[idx] += correction * weight;
+                }
+            }
+            let tm = b * d * (1.0 + 0.207 * d3) / 8.0;
+            let ti = b * (0.822
+                + d * (-0.095 + d * (-1.566 + d * (2.138 + d * (-1.64 + d * 0.502)))));
+            let tr = b * (0.822 - 0.47 * (b / (a + t)).powf(0.8));
+            (tm, ti, tr)
+        } else {
+            (0.0, 0.0, 0.8216 * b)
+        };
+
+        let length = (t + matching).max(0.0002);
+        let rim = RadiationRim::new(b, end, spec.radiation_coeff, gas_ext, dt);
+        let impedance = rim.step_impedance();
+        let mass = dt * area / (gas_int.density * (0.5 * length + inner));
+
+        Self {
+            node,
+            fraction: frac,
+            incoming: 0.0,
+            pressure: 0.0,
+            out: 0.0,
+            mass,
+            neck: gas_int.density * 0.5 * length / (dt * area),
+            compress: dt * gas_int.bulk_modulus / (area * length),
+            aperture_loss: 0.5 * 2.69 * gas_int.density / (area * area),
+            inner_drag: 8.0 * gas_int.kinematic_viscosity * gas_int.density * length / (b * b * area),
+            rim,
+            impedance,
+        }
+    }
+
+    #[inline]
+    fn step(&mut self, p_duct: f64, opening: f64) {
+        // Unconditionally A-stable simultaneous 2x2 trapezoidal T-cell solve.
+        let two_l_in = 2.0 / self.mass;
+        let z_in = two_l_in + self.inner_drag;
+        let q_in_0 = (two_l_in * self.incoming + p_duct) / z_in;
+
+        let half_c = 0.5 * self.compress;
+        let alpha = 1.0 / (1.0 + half_c / z_in);
+        let p_th = alpha * (self.pressure + half_c * q_in_0);
+        let z_th = alpha * half_c;
+
+        let q_out_mid = if opening > 1e-4 {
+            let force = 2.0 * self.neck * self.out + p_th + self.impedance * self.rim.flow;
+            let mean = solve_quadratic_flow(
+                force,
+                2.0 * self.neck + z_th + self.impedance,
+                self.aperture_loss / (opening * opening),
+            );
+            self.rim.flow += self.rim.mass_step * self.impedance * (mean - self.rim.flow);
+            self.out = 2.0 * mean - self.out;
+            mean
+        } else {
+            self.out = 0.0;
+            self.rim.flow = 0.0;
+            0.0
+        };
+
+        let p_mid = p_th - z_th * q_out_mid;
+        let q_in_mid = q_in_0 - p_mid / z_in;
+        self.incoming = 2.0 * q_in_mid - self.incoming;
+        self.pressure += self.compress * (q_in_mid - q_out_mid);
+    }
+}
+
+struct StubCavity {
+    nodes: [StorageCell; 2],
+    edges: [StorageCell; 2],
+}
+
+impl StubCavity {
+    fn new(spec: StubCavitySpec, gas: GasMedium, dt: f64, wall: &WallQuadrature) -> Self {
+        let dx = (0.5 * spec.length_m).max(0.002);
+        let areas = [spec.area_near_m2.max(2.0e-5), spec.area_far_m2.max(2.0e-5)];
+        let nodes = std::array::from_fn(|i| {
+            let a = areas[i];
+            let r = (a / PI).sqrt();
+            let visc = 2.0 * gas.kinematic_viscosity.sqrt() / r;
+            let therm = visc * (gas.gamma - 1.0) / gas.prandtl.sqrt();
+            StorageCell::new(a * dx / gas.bulk_modulus, therm, wall, dt)
+        });
+        let edges = std::array::from_fn(|i| {
+            let a = if i == 0 {
+                areas[0]
+            } else {
+                0.5 * (areas[0] + areas[1])
+            };
+            let r = (a / PI).sqrt();
+            let visc = 2.0 * gas.kinematic_viscosity.sqrt() / r;
+            StorageCell::new(gas.density * dx / a, visc, wall, dt)
+        });
+        Self { nodes, edges }
+    }
+
+    #[inline]
+    fn step(&mut self, p_junction: f64, wall: &WallQuadrature) -> f64 {
+        let mut p_up = p_junction;
+        for i in 0..2 {
+            let dq = self.edges[i].gain * (p_up - self.nodes[i].y) + self.edges[i].loss(wall);
+            self.edges[i].advance(dq, wall);
+            p_up = self.nodes[i].y;
+        }
+        for i in 0..2 {
+            let q_in = self.edges[i].y;
+            let q_out = if i == 0 { self.edges[1].y } else { 0.0 };
+            let dp = self.nodes[i].gain * (q_in - q_out) + self.nodes[i].loss(wall);
+            self.nodes[i].advance(dp, wall);
+        }
+        self.edges[0].y
+    }
+}
+
+/// Generic real-time finite-volume viscothermal branched acoustic duct.
+pub struct BranchedDuct {
+    nodes: Vec<StorageCell>,
+    edges: Vec<StorageCell>,
+    shunt: Vec<f64>,
+    branches: Vec<SideBranchCell>,
+    stub: Option<StubCavity>,
+    wall: WallQuadrature,
+    termination: TerminationKind,
+    end_rim: RadiationRim,
+    end_flow: f64,
+    inlet_area: f64,
+}
+
+impl BranchedDuct {
+    /// Construct a branched duct from a generic declarative [`BranchedDuctSpec`].
+    #[must_use]
+    pub fn new(spec: &BranchedDuctSpec, dt: f64) -> Self {
+        let cells = spec.cells.max(8);
+        let dx = spec.length_m / cells as f64;
+        let wall = WallQuadrature::new(dt);
+
+        let area_at = |i: usize| -> f64 {
+            spec.node_areas_m2
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| spec.node_areas_m2.last().copied().unwrap_or(1.0e-4))
+                .max(1.0e-6)
+        };
+
+        let mut edge_inertance = vec![0.0; cells];
+        let mut edge_viscous = vec![0.0; cells];
+        for i in 0..cells {
+            let frac = (i as f64 + 0.5) / cells as f64;
+            let area = 0.5 * (area_at(i) + area_at(i + 1));
+            let r = (area / PI).sqrt();
+            let gas = GasMedium::lerp(spec.gas_inlet, spec.gas_outlet, frac);
+            edge_inertance[i] = gas.density * dx / area;
+            edge_viscous[i] = 2.0 * gas.kinematic_viscosity.sqrt() / r;
+        }
+
+        let branches: Vec<SideBranchCell> = spec
+            .side_ports
+            .iter()
+            .map(|&p| {
+                let gas_int = GasMedium::lerp(spec.gas_inlet, spec.gas_outlet, p.x_m / spec.length_m);
+                SideBranchCell::new(
+                    p,
+                    gas_int,
+                    spec.gas_exterior,
+                    dx,
+                    dt,
+                    spec.corrected_branches,
+                    &mut edge_inertance,
+                )
+            })
+            .collect();
+
+        let mut nodes = Vec::with_capacity(cells + 1);
+        for i in 0..=cells {
+            let frac = i as f64 / cells as f64;
+            let area = area_at(i);
+            let r = (area / PI).sqrt();
+            let gas = GasMedium::lerp(spec.gas_inlet, spec.gas_outlet, frac);
+            let span = if i == 0 || i == cells { 0.5 * dx } else { dx };
+            let visc = 2.0 * gas.kinematic_viscosity.sqrt() / r;
+            let therm = visc * (gas.gamma - 1.0) / gas.prandtl.sqrt();
+            nodes.push(StorageCell::new(area * span / gas.bulk_modulus, therm, &wall, dt));
+        }
+
+        let mut edges = Vec::with_capacity(cells);
+        for i in 0..cells {
+            edges.push(StorageCell::new(edge_inertance[i], edge_viscous[i], &wall, dt));
+        }
+
+        let end_r = (area_at(cells) / PI).sqrt();
+        let (end_corr, end_coeff) = match spec.termination {
+            TerminationKind::Unflanged => (0.6133 * end_r, 0.25),
+            TerminationKind::Flanged => (0.8216 * end_r, 0.50),
+            TerminationKind::Closed => (0.6133 * end_r, 0.25),
+        };
+        let end_rim = RadiationRim::new(end_r, end_corr, end_coeff, spec.gas_exterior, dt);
+        let stub = spec
+            .upstream_stub
+            .map(|s| StubCavity::new(s, spec.gas_inlet, dt, &wall));
+
+        Self {
+            nodes,
+            edges,
+            shunt: vec![0.0; cells + 1],
+            branches,
+            stub,
+            wall,
+            termination: spec.termination,
+            end_rim,
+            end_flow: 0.0,
+            inlet_area: area_at(0),
+        }
+    }
+
+    /// Advance the duct by one sub-step, invoking `inlet_solve(p0_mid_free, z0_mid)` to
+    /// obtain the outward midpoint volume flow leaving the inlet aperture (`node 0`).
+    /// Returns the updated inlet acoustic pressure `[Pa]`.
+    #[inline]
+    pub fn step<F>(&mut self, port_openings: &[f64], mut inlet_solve: F) -> f64
+    where
+        F: FnMut(f64, f64) -> f64,
+    {
+        let n = self.edges.len();
+        let wall = &self.wall;
+        for (edge, pair) in self.edges.iter_mut().zip(self.nodes.windows(2)) {
+            edge.step_forced(pair[0].y - pair[1].y, wall);
+        }
+
+        if !self.branches.is_empty() {
+            self.shunt.fill(0.0);
+            for (j, branch) in self.branches.iter_mut().enumerate() {
+                let opening = port_openings.get(j).copied().unwrap_or(0.0);
+                let p_interp = (1.0 - branch.fraction) * self.nodes[branch.node].y
+                    + branch.fraction * self.nodes[branch.node + 1].y;
+                branch.step(p_interp, opening);
+                self.shunt[branch.node] += (1.0 - branch.fraction) * branch.incoming;
+                self.shunt[branch.node + 1] += branch.fraction * branch.incoming;
+            }
+        }
+
+        let q_stub = self
+            .stub
+            .as_mut()
+            .map_or(0.0, |s| s.step(self.nodes[0].y, wall));
+
+        // Far-end boundary at node `n`
+        let p_end_prev = self.nodes[n].y;
+        let q_end_in = self.edges[n - 1].y - self.shunt[n];
+        let dp_end_free = self.nodes[n].gain * q_end_in + self.nodes[n].loss(wall);
+        match self.termination {
+            TerminationKind::Closed => {
+                self.end_flow = 0.0;
+                self.nodes[n].advance(dp_end_free, wall);
+            }
+            TerminationKind::Unflanged | TerminationKind::Flanged => {
+                let imp = self.end_rim.step_impedance();
+                let denom = 1.0 + self.nodes[n].gain / imp;
+                let p_n_new = (p_end_prev + dp_end_free - self.nodes[n].gain * self.end_rim.flow) / denom;
+                let q_end = self.end_rim.flow + p_n_new / imp;
+                self.end_rim.flow += self.end_rim.mass_step * imp * (q_end - self.end_rim.flow);
+                self.end_flow = q_end;
+                self.nodes[n].advance(p_n_new - p_end_prev, wall);
+            }
+        }
+
+        // Interior pressure nodes `1..n` (bounds-check-free fused slice traversal)
+        if self.branches.is_empty() {
+            for (node, pair) in self.nodes[1..n].iter_mut().zip(self.edges.windows(2)) {
+                node.step_forced(pair[0].y - pair[1].y, wall);
+            }
+        } else {
+            for ((node, pair), &shunt) in self.nodes[1..n]
+                .iter_mut()
+                .zip(self.edges.windows(2))
+                .zip(&self.shunt[1..n])
+            {
+                node.step_forced(pair[0].y - pair[1].y - shunt, wall);
+            }
+        }
+
+        // Implicit midpoint coupling with inlet exciter at node 0
+        let q_down = self.edges[0].y + q_stub + self.shunt[0];
+        let dp0_free = -self.nodes[0].gain * q_down + self.nodes[0].loss(wall);
+        let z0 = self.nodes[0].gain;
+        let p0_mid_free = self.nodes[0].y + 0.5 * dp0_free;
+        let q_inlet_mid = inlet_solve(p0_mid_free, 0.5 * z0);
+        let dp0 = dp0_free - z0 * q_inlet_mid;
+        self.nodes[0].advance(dp0, wall);
+        self.nodes[0].y
+    }
+
+    /// Number of pressure nodes (`cells + 1`).
+    #[inline]
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Number of side-branch ports.
+    #[inline]
+    #[must_use]
+    pub fn port_count(&self) -> usize {
+        self.branches.len()
+    }
+
+    /// Acoustic pressure at duct node `index` `[Pa]`.
+    #[inline]
+    #[must_use]
+    pub fn pressure(&self, index: usize) -> f64 {
+        self.nodes.get(index).map_or(0.0, |c| c.y)
+    }
+
+    /// Axial particle velocity at edge `index` `[m/s]`.
+    #[inline]
+    #[must_use]
+    pub fn velocity(&self, index: usize) -> f64 {
+        let q = self.edges.get(index).map_or(self.end_flow, |e| e.y);
+        q / self.inlet_area
+    }
+
+    /// Radiated exterior volume flow out of side port `port` `[m^3/s]`.
+    #[inline]
+    #[must_use]
+    pub fn port_flow(&self, port: usize) -> f64 {
+        self.branches.get(port).map_or(0.0, |b| b.out)
+    }
+
+    /// Radiated exterior volume flow out of the far duct termination `[m^3/s]`.
+    #[inline]
+    #[must_use]
+    pub fn end_flow(&self) -> f64 {
+        self.end_flow
+    }
+}
+
+/// 3D exterior retarded-time receiver configuration.
+#[derive(Clone, Debug)]
+pub struct ApertureReceiverSpec {
+    /// Listener microphone 3D position `[m]`.
+    pub mic_position_m: [f64; 3],
+    /// Inlet radiation aperture 3D position `[m]`.
+    pub inlet_position_m: [f64; 3],
+    /// Far-end radiation aperture 3D position `[m]`.
+    pub end_position_m: [f64; 3],
+    /// Side-branch aperture 3D positions `[m]`.
+    pub port_positions_m: Vec<[f64; 3]>,
+    /// Ambient exterior gas medium.
+    pub exterior: GasMedium,
+    /// Include side ports and far-end radiation coherently (when `false`, inlet aperture only).
+    pub multi_aperture: bool,
+    /// Enable labeled early-reflection timber room bank (OFF for pure anechoic).
+    pub early_reflections: bool,
+}
+
+#[derive(Copy, Clone)]
+struct RetardedPath {
+    lag: usize,
+    first: f64,
+    second: f64,
+    frac: f64,
+    inv_dist: f64,
+}
+
+impl RetardedPath {
+    fn new(src: [f64; 3], dst: [f64; 3], gas: GasMedium, dt: f64) -> Self {
+        let dx = dst[0] - src[0];
+        let dy = dst[1] - src[1];
+        let dz = dst[2] - src[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.05);
+        let samples = (dist / (gas.sound_speed() * dt)).clamp(1.0, (DELAY_CAP - 3) as f64);
+        let weight = gas.density / (4.0 * PI * dist);
+        let frac = samples.fract();
+        Self {
+            lag: samples as usize,
+            first: weight * (1.0 - frac),
+            second: weight * frac,
+            frac,
+            inv_dist: 1.0 / dist,
+        }
+    }
+
+    #[inline]
+    fn send_flow(self, cursor: usize, flow: f64, delay: &mut [f64]) {
+        let j = cursor + self.lag;
+        delay[j % DELAY_CAP] += flow * self.first;
+        delay[(j + 1) % DELAY_CAP] += flow * self.second;
+    }
+
+    #[inline]
+    fn send_direct(self, cursor: usize, p_at_1m: f64, delay: &mut [f64]) {
+        let j = cursor + self.lag;
+        let p = p_at_1m * self.inv_dist;
+        delay[j % DELAY_CAP] += p * (1.0 - self.frac);
+        delay[(j + 1) % DELAY_CAP] += p * self.frac;
+    }
+}
+
+struct EarlyReflections {
+    buf: Vec<f64>,
+    pos: usize,
+    lp: f64,
+}
+
+impl EarlyReflections {
+    fn new() -> Self {
+        Self {
+            buf: vec![0.0; 2048],
+            pos: 0,
+            lp: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, anechoic_pa: f64) -> f64 {
+        const TAPS: [(usize, f64); 6] = [
+            (312, 0.14),
+            (468, -0.11),
+            (691, 0.09),
+            (947, -0.075),
+            (1183, 0.06),
+            (1429, -0.045),
+        ];
+        let len = self.buf.len();
+        let mut wet = 0.0;
+        for &(lag, gain) in &TAPS {
+            wet += gain * self.buf[(self.pos + len - lag) % len];
+        }
+        self.lp += 0.35 * (wet - self.lp);
+        self.buf[self.pos] = anechoic_pa + 0.28 * self.lp;
+        self.pos = (self.pos + 1) % len;
+        anechoic_pa + self.lp
+    }
+}
+
+/// Coherent retarded-time multi-aperture exterior microphone receiver with
+/// anti-aliasing decimation FIR.
+pub struct ApertureReceiver {
+    inlet: RetardedPath,
+    end: RetardedPath,
+    ports: Vec<RetardedPath>,
+    multi_aperture: bool,
+    dt: f64,
+    flow_delay: Vec<f64>,
+    direct_delay: Vec<f64>,
+    base: usize,
+    prev_flow_sum: f64,
+    history: [f64; FIR_TAPS],
+    filter: [f64; FIR_TAPS],
+    pos: usize,
+    room: Option<EarlyReflections>,
+}
+
+impl ApertureReceiver {
+    /// Construct a multi-aperture receiver decimating from `1/dt` to `output_rate_hz`.
+    #[must_use]
+    pub fn new(spec: &ApertureReceiverSpec, dt: f64, output_rate_hz: usize) -> Self {
+        let inlet = RetardedPath::new(spec.inlet_position_m, spec.mic_position_m, spec.exterior, dt);
+        let end = RetardedPath::new(spec.end_position_m, spec.mic_position_m, spec.exterior, dt);
+        let ports = spec
+            .port_positions_m
+            .iter()
+            .map(|&p| RetardedPath::new(p, spec.mic_position_m, spec.exterior, dt))
+            .collect();
+
+        let mut filter = [0.0; FIR_TAPS];
+        let cutoff = 0.40 * output_rate_hz as f64 * dt;
+        for (i, c) in filter.iter_mut().enumerate() {
+            let k = i as f64 - (FIR_TAPS / 2) as f64;
+            let a = TAU * i as f64 / (FIR_TAPS - 1) as f64;
+            let sinc = if k == 0.0 {
+                2.0 * cutoff
+            } else {
+                det::sin(TAU * k * cutoff) / (PI * k)
+            };
+            *c = sinc * (0.42 - 0.5 * det::cos(a) + 0.08 * det::cos(2.0 * a));
+        }
+        let dc: f64 = filter.iter().sum();
+        for c in &mut filter {
+            *c /= dc;
+        }
+
+        Self {
+            inlet,
+            end,
+            ports,
+            multi_aperture: spec.multi_aperture,
+            dt,
+            flow_delay: vec![0.0; DELAY_CAP],
+            direct_delay: vec![0.0; DELAY_CAP],
+            base: 0,
+            prev_flow_sum: 0.0,
+            history: [0.0; FIR_TAPS],
+            filter,
+            pos: 0,
+            room: spec.early_reflections.then(EarlyReflections::new),
+        }
+    }
+
+    /// Accumulate one sub-step of retarded-time aperture flows and direct dipole pressure.
+    #[inline]
+    pub fn step(&mut self, duct: &BranchedDuct, inlet_flow: f64, direct_p_at_1m: f64) {
+        self.inlet.send_flow(self.base, inlet_flow, &mut self.flow_delay);
+        if direct_p_at_1m != 0.0 {
+            self.inlet.send_direct(self.base, direct_p_at_1m, &mut self.direct_delay);
+        }
+        if self.multi_aperture {
+            let q_end = duct.end_flow();
+            if q_end != 0.0 {
+                self.end.send_flow(self.base, q_end, &mut self.flow_delay);
+            }
+            for (j, path) in self.ports.iter().enumerate() {
+                let q = duct.port_flow(j);
+                if q != 0.0 {
+                    path.send_flow(self.base, q, &mut self.flow_delay);
+                }
+            }
+        }
+        let flow_sum = std::mem::take(&mut self.flow_delay[self.base]);
+        let direct_p = std::mem::take(&mut self.direct_delay[self.base]);
+        let monopole_p = (flow_sum - self.prev_flow_sum) / self.dt;
+        self.prev_flow_sum = flow_sum;
+
+        self.history[self.pos] = monopole_p + direct_p;
+        self.pos = (self.pos + 1) % FIR_TAPS;
+        self.base = (self.base + 1) % DELAY_CAP;
+    }
+
+    /// Return the decimated acoustic pressure at the exterior receiver `[Pa]`.
+    #[inline]
+    pub fn decimated_pressure(&mut self) -> f64 {
+        let (older, newer) = self.history.split_at(self.pos);
+        let anechoic: f64 = newer
+            .iter()
+            .chain(older.iter())
+            .zip(self.filter.iter())
+            .map(|(a, b)| a * b)
+            .sum();
+        if let Some(room) = self.room.as_mut() {
+            room.process(anechoic)
+        } else {
+            anechoic
+        }
+    }
+}

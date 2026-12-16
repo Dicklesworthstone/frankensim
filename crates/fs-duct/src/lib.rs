@@ -107,6 +107,9 @@ pub use flanged::{FLANGED_MAX_KA, FLANGED_MAX_MODES, FLANGED_MODES, flanged_pipe
     flanged_pipe_impedance_with_exterior};
 /// Lossless variable-area plane-wave DG in the time domain (M2.2-W3a).
 pub mod dg;
+/// Generic time-domain staggered finite-volume viscothermal branched duct and
+/// coherent retarded-time multi-aperture receiver.
+pub mod live_duct;
 /// One-way diagnostic for periodically driven nonlinear pressure waves.
 pub mod burgers;
 /// Opt-in, finite-expansion Landau first/second sound and thermal counterflow.

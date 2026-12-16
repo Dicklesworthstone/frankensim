@@ -96,6 +96,8 @@ pub mod radioactive {
 }
 
 pub mod acoustic_realize;
+/// Generic declarative `.fsim` aeroacoustic device parser and coupled runtime.
+pub mod aeroacoustic_device;
 /// Drop-in passive exterior acoustic radiation Component adapter (bead .12.6).
 pub mod exterior_observer;
 /// Original local support mechanics coupled to coherent elastic-wave reflection.

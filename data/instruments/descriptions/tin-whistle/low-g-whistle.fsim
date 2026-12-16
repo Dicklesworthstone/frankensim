@@ -1,0 +1,126 @@
+; =============================================================================
+; Low G 6-Hole Brass Whistle — Declarative Device Description (.fsim)
+; Proof-of-generality test device: longer 403 mm / 15.2 mm ID low-register
+; 6-hole whistle built solely by declaring a new .fsim file (zero Rust edits).
+; =============================================================================
+(device "Low G Brass Whistle (6-Hole Proof)"
+  (version 1)
+  (units "SI")
+  (seed 0x4C4F5747343033)
+
+  (medium "interior-inlet"
+    :density 1.132 :bulk-modulus 141247Pa :kinematic-viscosity 1.655e-5 :prandtl 0.720 :gamma 1.394)
+  (medium "interior-outlet"
+    :density 1.162 :bulk-modulus 141450Pa :kinematic-viscosity 1.585e-5 :prandtl 0.717 :gamma 1.396)
+  (medium "exterior"
+    :density 1.204 :bulk-modulus 141855Pa :kinematic-viscosity 1.511e-5 :prandtl 0.713 :gamma 1.400)
+
+  (geometry
+    (region "head-solid" :code 1
+      (difference
+        (blend-intersect 1.8mm
+          (blend-intersect 1.8mm
+            (x-cylinder -33.0mm 42.0mm 10.6mm)
+            (below-line -3.4mm 10.6mm 0.09))
+          (above-line -3.4mm -10.6mm -0.36))
+        (x-cylinder 11.5mm 43.0mm 8.0mm)
+        (intersect
+          (x-cylinder -3.4mm 12.0mm 7.6mm)
+          (half-space 0 1 0 4.80mm))
+        (intersect
+          (x-cylinder -13.4mm -3.2mm 7.6mm)
+          (half-space 0 1 0 3.85mm)
+          (above-line -13.4mm 3.85mm -1.145))
+        (intersect
+          (below-line -3.4mm 5.65mm -0.011)
+          (above-line -3.4mm 3.85mm 0.011)
+          (box -18.2mm 4.75mm 0mm 14.8mm 1.8mm 5.0mm))
+        (box 0mm 8.0mm 0mm 3.4mm 4.8mm 5.0mm)
+        (intersect
+          (above-angle 3.4mm 4.80mm 25deg)
+          (box 10.5mm 8.5mm 0mm 7.2mm 5.0mm 5.0mm))))
+
+    (region "tube-solid" :code 2
+      (difference
+        (x-cylinder 11.5mm 403.0mm 8.0mm)
+        (x-cylinder 10.5mm 404.0mm 7.6mm)
+        (y-cylinder 346.0mm 0mm 10.0mm 4.10mm)
+        (y-cylinder 308.5mm 0mm 10.0mm 4.10mm)
+        (y-cylinder 280.6mm 0mm 10.0mm 3.15mm)
+        (y-cylinder 246.0mm 0mm 10.0mm 3.45mm)
+        (y-cylinder 211.0mm 0mm 10.0mm 3.80mm)
+        (y-cylinder 181.5mm 0mm 10.0mm 3.10mm)))
+
+    (region "bore-passage" :code 3
+      (union
+        (x-cylinder 11.5mm 403.0mm 7.6mm)
+        (intersect
+          (x-cylinder -3.4mm 12.0mm 7.6mm)
+          (half-space 0 1 0 4.80mm))
+        (intersect
+          (x-cylinder -13.4mm -3.2mm 7.6mm)
+          (half-space 0 1 0 3.85mm)
+          (above-line -13.4mm 3.85mm -1.145))))
+
+    (region "fluid-cavity" :code 3
+      (union
+        (x-cylinder 11.5mm 403.0mm 7.6mm)
+        (intersect
+          (x-cylinder -3.4mm 12.0mm 7.6mm)
+          (half-space 0 1 0 4.80mm))
+        (intersect
+          (x-cylinder -13.4mm -3.2mm 7.6mm)
+          (half-space 0 1 0 3.85mm)
+          (above-line -13.4mm 3.85mm -1.145))
+        (intersect
+          (below-line -3.4mm 5.65mm -0.011)
+          (above-line -3.4mm 3.85mm 0.011)
+          (box -18.2mm 4.75mm 0mm 14.8mm 1.8mm 5.0mm))
+        (box 0mm 8.0mm 0mm 3.4mm 4.8mm 5.0mm))))
+
+  (duct
+    :length 403.0mm
+    :cells 136
+    :bore-radius 7.60mm
+    :outer-radius 8.00mm
+    :wall-thickness 0.40mm
+    :tube-start 11.5mm
+    :collar-end 42.0mm
+    :stub-length 13.4mm
+    :termination unflanged
+    (side-port :x 346.0mm :radius 4.10mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38)
+    (side-port :x 308.5mm :radius 4.10mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38)
+    (side-port :x 280.6mm :radius 3.15mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38)
+    (side-port :x 246.0mm :radius 3.45mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38)
+    (side-port :x 211.0mm :radius 3.80mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38)
+    (side-port :x 181.5mm :radius 3.10mm :chimney 0.40mm :bore-radius 7.60mm :radiation-coeff 0.38))
+
+  (jet-edge
+    :channel-length 29.60mm
+    :channel-width 10.00mm
+    :channel-height-in 2.45mm
+    :channel-height-out 1.80mm
+    :cutup 6.80mm
+    :aperture-width 10.00mm
+    :aperture-wall 3.00mm
+    :edge-offset 0.06mm
+    :wedge-length 13.70mm
+    :wedge-angle 25deg
+    :vena-contracta 0.60
+    :turbulence-gain 1.0)
+
+  (receiver :position (200mm 440mm 300mm) :multi-aperture true)
+
+  (preset "G4"  :register 1 :open-mask 0b000000 :drive  78Pa :reference-hz 392.00Hz)
+  (preset "A4"  :register 1 :open-mask 0b000001 :drive  88Pa :reference-hz 440.00Hz)
+  (preset "B4"  :register 1 :open-mask 0b000011 :drive 100Pa :reference-hz 493.88Hz)
+  (preset "C5"  :register 1 :open-mask 0b000111 :drive 112Pa :reference-hz 523.25Hz)
+  (preset "D5"  :register 1 :open-mask 0b001111 :drive 128Pa :reference-hz 587.33Hz)
+  (preset "E5"  :register 1 :open-mask 0b011111 :drive 146Pa :reference-hz 659.26Hz)
+  (preset "F♯5" :register 1 :open-mask 0b111111 :drive 170Pa :reference-hz 739.99Hz)
+  (preset "G5"  :register 2 :open-mask 0b100000 :drive 260Pa :reference-hz 783.99Hz :note "Vented hole 6")
+  (preset "G5c" :register 2 :open-mask 0b000000 :drive 350Pa :reference-hz 783.99Hz :note "All-closed overblow")
+  (preset "A5"  :register 2 :open-mask 0b000001 :drive 430Pa :reference-hz 880.00Hz)
+  (preset "B5"  :register 2 :open-mask 0b000011 :drive 530Pa :reference-hz 987.77Hz)
+  (preset "D6"  :register 2 :open-mask 0b001111 :drive 790Pa :reference-hz 1174.66Hz)
+)

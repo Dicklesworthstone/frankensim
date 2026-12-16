@@ -545,3 +545,41 @@ dialog p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; color: #c7d9d3; 
   cursor: pointer;
 }
 #options input { accent-color: var(--mint); }
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#device-select {
+  font-size: 13px;
+  max-width: 300px;
+}
+#fsim-editor {
+  max-width: 780px;
+}
+#fsim-source {
+  width: 100%;
+  min-height: 320px;
+  background: #070b0e;
+  color: #cfe9e2;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.editor-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.error-msg {
+  font-size: 12px;
+  color: #ff8e8e;
+}

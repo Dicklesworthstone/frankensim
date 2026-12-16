@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Clare D Tin Whistle · FrankenSim Instrument Lab</title>
+  <title>Flue Aeroacoustic Studio · Clare D Tin Whistle (.fsim) · FrankenSim Instrument Lab</title>
   <meta name="theme-color" content="#080c0f">
-  <meta name="description" content="Play a Clare D Irish tin whistle computed from Davies (2006) measured 3D CSG geometry and first-principles flue aeroacoustics. Watch the Bickley jet, 25° labium, Howe vortices, standing waves, and physical forces live.">
+  <meta name="description" content="Play any flue aeroacoustic device described in a declarative .fsim file—defaulting to the Davies (2006) Clare D Tin Whistle—computed by generic FrankenSim crates (fs-rep-frep, fs-duct, fs-aeroac, fs-couple, fs-wasm).">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -17,13 +17,17 @@
         </svg>
         FrankenSim <span>Instrument Lab</span>
       </a>
-      <button class="subtle" id="about"><span aria-hidden="true">ⓘ</span> Physics &amp; Brenner A/B Lab</button>
+      <div class="header-actions">
+        <select id="device-select" aria-label="Select declarative .fsim device description" title="Switch .fsim device file loaded into the generic aeroacoustic.wasm engine"></select>
+        <button class="subtle" id="edit-fsim" disabled title="Inspect or live-edit the declarative .fsim device description">⟨/⟩ .fsim Source</button>
+        <button class="subtle" id="about"><span aria-hidden="true">ⓘ</span> Physics &amp; Brenner A/B Lab</button>
+      </div>
     </header>
 
     <section class="heading" aria-labelledby="title">
       <div>
-        <h1 id="title">Clare <em>D</em> Tin Whistle</h1>
-        <p>Davies, Pinho &amp; English (2006) <span>·</span> 0.30 mm brass bore &amp; Frep CSG fipple <span>·</span> 25° labium jet aeroacoustics</p>
+        <h1 id="title">Clare D Tin Whistle (Davies 2006)</h1>
+        <p id="device-subtitle">Loaded from .fsim · 267.3 mm duct (12.2 mm ID, 0.30 mm wall) · 6 side ports · 25° flue edge</p>
       </div>
       <div class="transport">
         <button id="save" class="subtle" disabled title="Download up to 16 seconds of raw simulated microphone audio">
@@ -35,7 +39,7 @@
     </section>
 
     <div class="workspace">
-      <section class="stage" aria-label="Interactive 3D tin whistle">
+      <section class="stage" aria-label="Interactive 3D aeroacoustic device">
         <div class="tools">
           <div class="switch" role="group" aria-label="Camera view" id="views">
             <button data-view="body" aria-pressed="true">Instrument</button>
@@ -50,9 +54,9 @@
         </div>
 
         <div id="viewport">
-          <canvas id="scene" tabindex="0" aria-label="3D Clare D tin whistle with live standing-wave pressure, oscillating jet ribbon, shed vortices, and force vectors."></canvas>
+          <canvas id="scene" tabindex="0" aria-label="3D flue aeroacoustic device rendered from .fsim geometry with live standing-wave pressure, oscillating Bickley jet ribbon, shed vortices, and force vectors."></canvas>
           <canvas id="labels" aria-hidden="true"></canvas>
-          <span id="loading" role="status">Compiling CSG geometry &amp; warming air column…</span>
+          <span id="loading" role="status">Compiling .fsim CSG geometry &amp; warming air column…</span>
         </div>
 
         <div class="legend">
@@ -62,14 +66,14 @@
 
         <div class="scope">
           <div class="row">
-            <h2>Standing pressure wave along 267.3 mm bore</h2>
+            <h2 id="bore-heading">Standing pressure wave along 267.3 mm bore</h2>
             <span class="scale-legend">
               <span><i class="dot-amber"></i>Compression</span>
               <span><i class="dot-mint"></i>Rarefaction</span>
             </span>
           </div>
-          <canvas id="bore-scope" aria-label="Signed bore pressure along the whistle from window to open foot"></canvas>
-          <div class="row axis"><span>Window (0 mm)</span><span id="bore-scale"></span><span>Open foot (267.3 mm)</span></div>
+          <canvas id="bore-scope" aria-label="Signed bore pressure along the duct from aperture to open end"></canvas>
+          <div class="row axis"><span>Aperture (0 mm)</span><span id="bore-scale"></span><span id="bore-end-label">Open end (267.3 mm)</span></div>
         </div>
 
         <div class="scope">
@@ -87,7 +91,7 @@
 
       <section class="forces" aria-label="Labium jet cross-section and live physical forces">
         <div class="row">
-          <h2>CSG Labium &amp; Bickley Jet</h2>
+          <h2>F-rep CSG Mouth &amp; Bickley Jet</h2>
           <div class="aero-chips">
             <span class="chip" id="jet-speed">0.0 m/s</span>
             <span class="chip amber" id="jet-flow">0.00 L/min</span>
@@ -95,7 +99,7 @@
           </div>
         </div>
 
-        <canvas id="labium-scope" aria-label="Exact Rust CSG F-rep sagittal slice of tapered windway, 8 mm pocket, 25 degree labium wedge, live 25-node jet wave, and Howe vortex"></canvas>
+        <canvas id="labium-scope" aria-label="Exact compiled fs-rep-frep CSG sagittal slice of the loaded .fsim head, live Bickley jet wave, and Howe vortex"></canvas>
 
         <div class="row direction">
           <span>Inward (−y)</span>
@@ -119,42 +123,39 @@
       <div class="row">
         <div class="register-bar">
           <h2>Play</h2>
-          <div class="switch" role="group" aria-label="Octave register" id="register">
-            <button data-reg="1" aria-pressed="true">1st Octave (D5–C♯6)</button>
-            <button data-reg="2" aria-pressed="false">2nd Octave (D6–B6 · Overblown)</button>
-          </div>
+          <div class="switch" role="group" aria-label="Resonance mode" id="register"></div>
           <div class="ornaments">
-            <button id="orn-cut" disabled title="Trigger a 36 ms Irish finger Cut (Key C)">Cut <kbd>C</kbd></button>
-            <button id="orn-tap" disabled title="Trigger a 36 ms Irish finger Tap (Key T)">Tap <kbd>T</kbd></button>
-            <button id="orn-roll" disabled title="Trigger a classic Irish long Roll (Key R)">Roll <kbd>R</kbd></button>
+            <button id="orn-cut" disabled title="Trigger a 36 ms upper-port Cut (Key C)">Cut <kbd>C</kbd></button>
+            <button id="orn-tap" disabled title="Trigger a 36 ms lower-port Tap (Key T)">Tap <kbd>T</kbd></button>
+            <button id="orn-roll" disabled title="Trigger a classic Cut+Tap Roll (Key R)">Roll <kbd>R</kbd></button>
           </div>
         </div>
         <span class="meter"><span id="selected-note">D5</span><output id="pitch">— Hz</output></span>
       </div>
 
-      <div class="keys" id="keys" role="group" aria-label="Clare D tin whistle fingerings"></div>
+      <div class="keys" id="keys" role="group" aria-label="Declarative .fsim device presets"></div>
 
       <div class="parameters">
         <label class="fader">
           <span class="fhead">
-            <span>Breath pressure <input type="checkbox" id="manual-pressure" title="Lock manual breath pressure to sweep continuously across octaves and hear hysteresis!"></span>
+            <span>Drive pressure <input type="checkbox" id="manual-pressure" title="Lock manual drive pressure to sweep continuously across modes and hear hysteresis!"></span>
             <output id="pressure-val"></output>
           </span>
           <input type="range" id="pressure" min="0" max="1400" value="92" step="5">
         </label>
 
         <label class="fader">
-          <span class="fhead"><span>Labium offset y₀</span><output id="offset-val"></output></span>
+          <span class="fhead"><span>Edge offset y₀</span><output id="offset-val"></output></span>
           <input type="range" id="labium-offset" min="-0.25" max="0.25" value="0.055" step="0.005">
         </label>
 
         <label class="fader">
-          <span class="fhead"><span>Breathiness / Chiff</span><output id="breath-val"></output></span>
+          <span class="fhead"><span>Turbulence / Chiff</span><output id="breath-val"></output></span>
           <input type="range" id="breathiness" min="0" max="2.2" value="1.0" step="0.05">
         </label>
 
         <label class="fader">
-          <span class="fhead"><span>Breath vibrato</span><output id="vib-val"></output></span>
+          <span class="fhead"><span>Drive vibrato</span><output id="vib-val"></output></span>
           <input type="range" id="vibrato" min="0" max="12" value="3" step="1">
         </label>
 
@@ -162,37 +163,48 @@
       </div>
 
       <div class="row caption">
-        <span id="tip" role="status">Hold keys A–K (or Space) to blow · Press 1 / 2 for octaves · Hold D5 and drag Breath past 390 Pa to hear natural overblowing &amp; 150 Pa hysteresis!</span>
+        <span id="tip" role="status">Hold keys A–K (or Space) to blow · Press 1 / 2 for modes · Switch .fsim devices in the header or live-edit the .fsim source!</span>
         <button id="reset" class="subtle" disabled>Reset</button>
       </div>
     </section>
 
     <footer>
-      <span>FrankenSim · First-Principles Flue Aeroacoustics · Single-Source Frep CSG Geometry</span>
-      <span>48 kHz audio · 192 kHz FVM/Bickley-jet solve · Zero oscillators, zero pitch targets</span>
+      <span>FrankenSim · Generic <code>fs-rep-frep</code> + <code>fs-duct</code> + <code>fs-aeroac</code> + <code>fs-couple</code> + <code>fs-wasm</code></span>
+      <span>Zero instrument-specific Rust crates · 48 kHz audio · 192 kHz FVM/Bickley-jet solve</span>
     </footer>
+
+    <dialog id="fsim-editor" aria-labelledby="fsim-editor-title">
+      <form method="dialog"><button aria-label="Close .fsim editor" autofocus>×</button></form>
+      <h2 id="fsim-editor-title">Declarative <code>.fsim</code> Device Description</h2>
+      <p>Edit any 3D CSG primitive, duct length, side port, fluid medium, or jet-edge parameter below and click <b>Compile &amp; Apply</b>. The exact same generic <code>aeroacoustic.wasm</code> engine parses the S-expression, builds the <code>fs-rep-frep</code> CSG solid, integrates cross-sections along the duct, and runs the coupled solver live.</p>
+      <textarea id="fsim-source" spellcheck="false" rows="20"></textarea>
+      <div class="editor-footer">
+        <span id="fsim-error" class="error-msg" role="alert"></span>
+        <button id="apply-fsim" class="primary" type="button">Compile &amp; Apply .fsim</button>
+      </div>
+    </dialog>
 
     <dialog id="notes" aria-labelledby="notes-title">
       <form method="dialog"><button aria-label="Close physics notes" autofocus>×</button></form>
-      <h2 id="notes-title">How this Clare D Tin Whistle works (Zero Faking)</h2>
+      <h2 id="notes-title">Generic Declarative <code>.fsim</code> Aeroacoustics (Zero Hardcoded Instruments)</h2>
 
-      <h3>1. Single-source 3D CSG geometry (Davies, Pinho &amp; English 2006)</h3>
-      <p>Every dimension comes straight from the ISVR Southampton specimen (<code>tinwhistle-clare-d-davies2006</code>): a 259 mm brass cylinder (12.2 mm ID, 12.8 mm OD, exact 0.30 mm wall thickness), 6 drilled finger holes at measured stations and diameters, a 59 mm molded plastic fipple with a 24.55 mm tapered rectangular windway (2.00 → 1.48 mm × 8.0 mm), a 5.30 × 8.0 mm window (2.40 mm wall), an 11.0 mm 25° beveled labium wedge reducing the local bore by a flat chord, and an 8.0 mm smoothly tapered upstream pocket. The Labium cross-section canvas rasterizes the live Rust CSG F-rep signed-distance field directly from <code>whistle.wasm</code>.</p>
+      <h3>1. Pure abstract generic crates + declarative <code>.fsim</code> files</h3>
+      <p>There is <b>no</b> tin-whistle crate or organ-pipe crate anywhere in FrankenSim. Every instrument shown here is defined purely in a declarative <code>.fsim</code> file (<code>clare-d-davies2006.fsim</code>, <code>low-g-whistle.fsim</code>, <code>organ-pipe-c5.fsim</code>) loaded at runtime into the generic <code>aeroacoustic.wasm</code> binary built from <code>fs-rep-frep::declarative</code> (3D CSG DAG + cross-section integrator), <code>fs-duct::live_duct</code> (staggered FVM viscothermal branched duct + implicit Lefebvre–Scavone side ports), <code>fs-aeroac::jet_edge</code> (unsteady channel ODE + 24-node Bickley jet + Howe vortex shedding + Strouhal turbulence), and <code>fs-couple::aeroacoustic_device</code>.</p>
 
-      <h3>2. Hear real octave overblowing &amp; 150 Pa hysteresis</h3>
-      <p>Press <b>Hold note</b> on <b>D5</b> (all 6 holes sealed), then drag <b>Breath pressure</b> up from 92 Pa past ~390 Pa: the 24-node spatial Bickley jet speeds up until its convective transit phase drops below a quarter cycle on mode 1 and locks cleanly onto mode 2 (<b>D6c ≈ 1186 Hz</b>). Now drag pressure slowly back down: D6c stays locked all the way down to ~240 Pa before dropping back to D5.</p>
+      <h3>2. Hear real mode-2 overblowing &amp; hysteresis</h3>
+      <p>Press <b>Hold note</b> on <b>D5</b> (or <b>C5</b> on the 0-port Organ Pipe), then drag <b>Drive pressure</b> upward: as the 24-node spatial Bickley jet accelerates, its convective transit phase drops below a quarter cycle on mode 1 and locks naturally onto mode 2—staying locked well below the upward threshold when you drag pressure back down.</p>
 
       <h3>3. Brenner A/B Physics Switches — test every realism hypothesis live</h3>
-      <p>Drag <b>Labium offset y₀</b> from <code>0.055 mm</code> (molded fipple symmetry) to <code>0.203 mm</code> (the old borrowed wooden-recorder offset) and watch <b>H2</b> jump +10 to +20 dB on the live spectrum! Toggle any physical mechanism below while holding a note:</p>
+      <p>Drag <b>Edge offset y₀</b> from <code>0.055 mm</code> to <code>0.203 mm</code> and watch <b>H2</b> jump +10 to +20 dB on the live spectrum! Toggle any physical mechanism below while holding a note:</p>
       <div id="options">
-        <label><input type="checkbox" data-flag="1" checked> Exact 0.30 mm Lefebvre–Scavone holes (vs legacy 1.50 mm)</label>
-        <label><input type="checkbox" data-flag="2" checked> Howe sharp-edge vortex shedding at 25° labium</label>
+        <label><input type="checkbox" data-flag="1" checked> Exact thin-wall Lefebvre–Scavone ports (vs legacy 1.50 mm)</label>
+        <label><input type="checkbox" data-flag="2" checked> Howe sharp-edge vortex shedding at beveled edge</label>
         <label><input type="checkbox" data-flag="4" checked> Dual-path Strouhal jet-edge breathiness &amp; chiff</label>
-        <label><input type="checkbox" data-flag="8" checked> Unsteady tapered-windway fluid inertia (L dU/dt)</label>
-        <label><input type="checkbox" data-flag="16" checked> Warm saturated exhaled breath (vs 20°C dry air)</label>
-        <label><input type="checkbox" data-flag="32" checked> Coherent 8-aperture radiation (window + 6 holes + foot)</label>
-        <label><input type="checkbox" data-flag="128" checked> 8 mm upstream pocket &amp; flat-chord wedge bore</label>
-        <label><input type="checkbox" data-flag="64" data-invert="1"> Subtle timber room early reflections (labeled non-anechoic)</label>
+        <label><input type="checkbox" data-flag="8" checked> Unsteady tapered-channel fluid inertia (L dU/dt)</label>
+        <label><input type="checkbox" data-flag="16" checked> Declared interior fluid medium (vs ambient dry air)</label>
+        <label><input type="checkbox" data-flag="32" checked> Coherent multi-aperture radiation (mouth + ports + open end)</label>
+        <label><input type="checkbox" data-flag="128" checked> CSG-sampled bore cross-section &amp; upstream stub cavity</label>
+        <label><input type="checkbox" data-flag="64" data-invert="1"> Subtle room early reflections (labeled non-anechoic)</label>
       </div>
     </dialog>
   </main>

@@ -1,25 +1,12 @@
 import * as T from "three";
-import {
-  BORE_NODES,
-  BORE_START,
-  HALF_WIDTH_IDX,
-  HOLE_FLOW_START,
-  HOLES,
-  JET_POINTS,
-  JET_START,
-  LIFT_START,
-  type WhistleGeometry,
-} from "./engine";
+import { type DeviceGeometry } from "./engine";
 
-// Coordinate scaling: meters -> millimeters in Three.js world space, centered on bore midpoint.
+// Coordinate scaling: meters -> millimeters in Three.js world space, centered on device midpoint.
 const MM = 1000;
 
 interface Plume {
   mesh: T.Mesh;
   mat: T.MeshBasicMaterial;
-  baseY: number;
-  dirY: number;
-  dirX: number;
 }
 
 interface ForceArrow3D {
@@ -28,50 +15,50 @@ interface ForceArrow3D {
   head: T.Mesh;
   mat: T.MeshBasicMaterial;
   axis: T.Vector3;
-  anchor: T.Vector3;
 }
 
-export interface WhistleSceneModel {
+export interface DeviceSceneModel {
   group: T.Group;
   originOffsetMm: number;
   setCutaway(cutaway: boolean): void;
-  update(s: Float32Array, geom: WhistleGeometry): void;
+  update(s: Float32Array, geom: DeviceGeometry): void;
   dispose(): void;
 }
 
 /**
- * Construct the 3D Clare D Tin Whistle directly from the Rust-exported Davies (2006)
- * geometry (12.2 mm ID / 12.8 mm OD brass tube, 6 measured drilled finger holes,
- * 59 mm molded fipple with 2.00->1.48 mm tapered windway, 5.3x8.0 mm window,
- * 25 deg beveled 11 mm labium wedge, and 8 mm upstream pocket), plus live
- * physics visualizations driven strictly by solver telemetry.
+ * Construct a 3D interactive model of ANY `.fsim` flue aeroacoustic device directly
+ * from the Rust-exported generic geometry header (tube, side-branch ports, head/channel,
+ * aperture cut-up, beveled edge, optional upstream stub cavity), plus live physics
+ * visualizations driven strictly by generic solver telemetry.
  */
-export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
+export function buildDeviceModel(g: DeviceGeometry): DeviceSceneModel {
   const group = new T.Group();
-  const originOffsetMm = -0.5 * (g.length - 0.0272) * MM;
+  const xEntry = (-0.5 * g.cutupLength - g.channelLength) * MM;
+  const originOffsetMm = -0.5 * (g.length * MM + xEntry);
   const xMm = (xMeters: number) => xMeters * MM + originOffsetMm;
 
-  const brassMat = new T.MeshStandardMaterial({
-    color: 0xd8a94a,
+  const isMetalPipe = g.ports.length === 0;
+  const tubeMat = new T.MeshStandardMaterial({
+    color: isMetalPipe ? 0xbecad2 : 0xd8a94a,
     metalness: 0.88,
-    roughness: 0.24,
+    roughness: isMetalPipe ? 0.22 : 0.24,
     side: T.DoubleSide,
   });
-  const brassInnerMat = new T.MeshStandardMaterial({
-    color: 0x8e6b2b,
+  const tubeInnerMat = new T.MeshStandardMaterial({
+    color: isMetalPipe ? 0x6f7c85 : 0x8e6b2b,
     metalness: 0.72,
     roughness: 0.42,
     side: T.DoubleSide,
   });
-  const fippleMat = new T.MeshStandardMaterial({
-    color: 0x164a3e, // Classic Irish Clare emerald-slate molded plastic fipple
-    metalness: 0.08,
+  const headMat = new T.MeshStandardMaterial({
+    color: isMetalPipe ? 0x263f4c : 0x164a3e,
+    metalness: isMetalPipe ? 0.45 : 0.08,
     roughness: 0.34,
     side: T.DoubleSide,
   });
-  const fippleCutMat = new T.MeshStandardMaterial({
-    color: 0x0f322a,
-    metalness: 0.05,
+  const headCutMat = new T.MeshStandardMaterial({
+    color: isMetalPipe ? 0x192b35 : 0x0f322a,
+    metalness: isMetalPipe ? 0.35 : 0.05,
     roughness: 0.48,
     side: T.DoubleSide,
   });
@@ -84,73 +71,68 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
   });
 
   // ------------------------------------------------------------------
-  // 1. Hollow brass tube (xBrassStart .. length), split into back shell
-  //    (always visible) and front shell (hidden in Cutaway / Labium view)
-  //    with recessed tone-hole chimneys at all 6 measured Davies stations.
+  // 1. Hollow cylindrical tube (tubeStart .. length), split into back shell
+  //    (always visible) and front shell (hidden in Cutaway / Labium view).
   // ------------------------------------------------------------------
-  const brassLenMm = g.brassLength * MM;
-  const brassMidX = xMm(g.xBrassStart + 0.5 * g.brassLength);
-  const rOut = g.brassOuterRadius * MM;
+  const tubeLenMm = Math.max(1, g.tubeLength * MM);
+  const tubeMidX = xMm(g.tubeStart + 0.5 * g.tubeLength);
+  const rOut = g.outerRadius * MM;
   const rIn = g.boreRadius * MM;
 
   const makeHalfShell = (thetaStart: number, thetaLen: number, r: number, mat: T.Material) => {
-    const geo = new T.CylinderGeometry(r, r, brassLenMm, 36, 1, true, thetaStart, thetaLen);
+    const geo = new T.CylinderGeometry(r, r, tubeLenMm, 36, 1, true, thetaStart, thetaLen);
     geo.rotateZ(-Math.PI / 2);
     const m = new T.Mesh(geo, mat);
-    m.position.x = brassMidX;
+    m.position.x = tubeMidX;
     return m;
   };
 
-  // Back half (z <= 0) stays solid in cutaway; front half (z >= 0) opens up cleanly.
-  const brassBackOuter = makeHalfShell(Math.PI, Math.PI, rOut, brassMat);
-  const brassBackInner = makeHalfShell(Math.PI, Math.PI, rIn, brassInnerMat);
-  const brassFrontOuter = makeHalfShell(0, Math.PI, rOut, brassMat);
-  const brassFrontInner = makeHalfShell(0, Math.PI, rIn, brassInnerMat);
+  const tubeBackOuter = makeHalfShell(Math.PI, Math.PI, rOut, tubeMat);
+  const tubeBackInner = makeHalfShell(Math.PI, Math.PI, rIn, tubeInnerMat);
+  const tubeFrontOuter = makeHalfShell(0, Math.PI, rOut, tubeMat);
+  const tubeFrontInner = makeHalfShell(0, Math.PI, rIn, tubeInnerMat);
 
-  // Open foot brass rim ring (0.30 mm exact wall thickness).
   const footRingGeo = new T.RingGeometry(rIn, rOut, 40);
   footRingGeo.rotateY(Math.PI / 2);
-  const footRing = new T.Mesh(footRingGeo, brassMat);
+  const footRing = new T.Mesh(footRingGeo, tubeMat);
   footRing.position.x = xMm(g.length);
 
-  group.add(brassBackOuter, brassBackInner, brassFrontOuter, brassFrontInner, footRing);
+  group.add(tubeBackOuter, tubeBackInner, tubeFrontOuter, tubeFrontInner, footRing);
 
-  // Six measured drilled tone holes (dark bore opening + chamfered brass rim + articulated finger pads).
-  const holeDarkMat = new T.MeshBasicMaterial({ color: 0x070a0d, side: T.DoubleSide });
-  const holeRimMat = new T.MeshStandardMaterial({
-    color: 0xe6bf65,
+  // Dynamic side-branch ports (0 for open organ pipe, 6 for whistle, up to 16 generic ports).
+  const portDarkMat = new T.MeshBasicMaterial({ color: 0x070a0d, side: T.DoubleSide });
+  const portRimMat = new T.MeshStandardMaterial({
+    color: isMetalPipe ? 0xd8e2e8 : 0xe6bf65,
     metalness: 0.92,
     roughness: 0.18,
   });
 
-  const fingers: T.Mesh[] = [];
-  const holePlumes: Plume[] = [];
+  const covers: T.Mesh[] = [];
+  const portPlumes: Plume[] = [];
 
-  for (let j = 0; j < HOLES; j++) {
-    const h = g.holes[j]!;
-    const hx = xMm(h.x);
-    const hr = h.radius * MM;
+  for (let j = 0; j < g.ports.length; j++) {
+    const p = g.ports[j]!;
+    const px = xMm(p.x);
+    const pr = p.radius * MM;
 
-    // Dark recessed circular opening conforming slightly to top of cylinder.
-    const holeDisc = new T.Mesh(new T.CylinderGeometry(hr, hr, 0.7, 24), holeDarkMat);
-    holeDisc.position.set(hx, rOut - 0.18, 0);
-    group.add(holeDisc);
+    const portDisc = new T.Mesh(new T.CylinderGeometry(pr, pr, Math.max(0.7, g.wallThickness * MM + 0.4), 24), portDarkMat);
+    portDisc.position.set(px, rOut - 0.18, 0);
+    group.add(portDisc);
 
-    // Subtle metallic drilled rim bevel around each brass hole.
-    const rim = new T.Mesh(new T.TorusGeometry(hr + 0.08, 0.16, 10, 28), holeRimMat);
+    const rim = new T.Mesh(new T.TorusGeometry(pr + 0.08, 0.16, 10, 28), portRimMat);
     rim.rotation.x = Math.PI / 2;
-    rim.position.set(hx, rOut + 0.04, 0);
+    rim.position.set(px, rOut + 0.04, 0);
     group.add(rim);
 
-    // Translucent fingertip pad that smoothly seals/lifts using the exact solver `lifts[j]`.
-    const fingerGeo = new T.SphereGeometry(hr * 1.48, 20, 14);
-    fingerGeo.scale(1.18, 0.48, 1.05);
-    const finger = new T.Mesh(fingerGeo, fingerMat.clone());
-    finger.position.set(hx, rOut + 1.4, 0);
-    group.add(finger);
-    fingers.push(finger);
+    // Translucent sealing pad driven by exact solver `openings[j]`.
+    const coverGeo = new T.SphereGeometry(pr * 1.48, 20, 14);
+    coverGeo.scale(1.18, 0.48, 1.05);
+    const cover = new T.Mesh(coverGeo, fingerMat.clone());
+    cover.position.set(px, rOut + 1.4, 0);
+    group.add(cover);
+    covers.push(cover);
 
-    // Acoustic radiation plume above each open tone hole.
+    // Acoustic radiation plume above each open side port.
     const plumeMat = new T.MeshBasicMaterial({
       color: 0x7ef2d4,
       transparent: true,
@@ -159,60 +141,48 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
       blending: T.AdditiveBlending,
       side: T.DoubleSide,
     });
-    const plumeGeo = new T.ConeGeometry(hr * 1.9, 14, 18, 1, true);
-    plumeGeo.translate(0, 7, 0);
+    const plumeGeo = new T.ConeGeometry(pr * 1.9, Math.max(12, pr * 4.2), 18, 1, true);
+    plumeGeo.translate(0, Math.max(6, pr * 2.1), 0);
     const plume = new T.Mesh(plumeGeo, plumeMat);
-    plume.position.set(hx, rOut + 0.3, 0);
+    plume.position.set(px, rOut + 0.3, 0);
     group.add(plume);
-    holePlumes.push({ mesh: plume, mat: plumeMat, baseY: rOut + 0.3, dirY: 1, dirX: 0 });
+    portPlumes.push({ mesh: plume, mat: plumeMat });
   }
 
   // ------------------------------------------------------------------
-  // 2. Molded plastic fipple mouthpiece built from exact Davies 2006 dimensions:
-  //    collar (xBrassStart..xCollarEnd), sculpted beak (-27.2..-2.65 mm),
-  //    rectangular 5.3x8.0 mm window, 25° beveled 11.0 mm labium wedge,
-  //    tapered 2.00->1.48 mm windway, and 8.0 mm upstream pocket.
+  // 2. Generic flue head / mouth assembly from exported `.fsim` dimensions.
   // ------------------------------------------------------------------
-  const rFipple = (g.boreRadius + g.windowWall) * MM; // 8.50 mm
-  const xEntry = (-0.5 * g.windowLength - g.flueLength) * MM; // -27.20 mm
-  const xExit = -0.5 * g.windowLength * MM; // -2.65 mm
-  const xLab = 0.5 * g.windowLength * MM; // +2.65 mm
-  const xCollarEnd = (g.xBrassStart + g.brassInserted) * MM; // +32.80 mm
-  const yLab = g.yLabium * MM; // ~3.85 mm
-  const yJet = (g.yLabium - g.labiumOffset) * MM;
-  const hIn = g.flueDepthEntry * MM;
-  const hOut = g.flueDepthExit * MM;
-  const xWedgeEnd = xLab + g.wedgeUpperLength * Math.cos(g.wedgeAngleRad) * MM;
-  const xPocketBack = xExit - g.pocketLength * MM;
-  const halfWinZ = 0.5 * g.windowWidth * MM; // 4.0 mm
+  const rHead = (g.boreRadius + g.apertureWall) * MM;
+  const xExit = -0.5 * g.cutupLength * MM;
+  const xLab = 0.5 * g.cutupLength * MM;
+  const xWedgeEnd = xLab + g.wedgeLength * Math.cos(g.wedgeAngleRad) * MM;
+  const xCollarEnd = Math.max(xWedgeEnd, (g.tubeStart + g.collarOverlap) * MM);
+  const yLab = g.edgeY * MM;
+  const yJet = (g.edgeY - g.edgeOffset) * MM;
+  const hIn = g.channelDepthEntry * MM;
+  const hOut = g.channelDepthExit * MM;
+  const xStubBack = xExit - g.stubLength * MM;
+  const halfApZ = Math.min(rHead * 0.88, 0.5 * g.apertureWidth * MM);
 
-  const fippleFrontGroup = new T.Group();
-  const fippleBackGroup = new T.Group();
+  const headFrontGroup = new T.Group();
+  const headBackGroup = new T.Group();
 
-  // Collar cylinder over brass insertion zone (xWedgeEnd .. xCollarEnd)
   const collarLen = xCollarEnd - xWedgeEnd;
-  const collarMid = xMm(0.5 * (xWedgeEnd + xCollarEnd) / MM);
-  const collarBack = new T.Mesh(
-    new T.CylinderGeometry(rFipple, rFipple, collarLen, 32, 1, false, Math.PI, Math.PI).rotateZ(-Math.PI / 2),
-    fippleMat,
-  );
-  collarBack.position.x = collarMid;
-  const collarFront = new T.Mesh(
-    new T.CylinderGeometry(rFipple, rFipple, collarLen, 32, 1, false, 0, Math.PI).rotateZ(-Math.PI / 2),
-    fippleMat,
-  );
-  collarFront.position.x = collarMid;
-  fippleBackGroup.add(collarBack);
-  fippleFrontGroup.add(collarFront);
-
-  // Extruded sagittal fipple upper roof (above tapered windway: xEntry .. xExit)
-  const upperBeakShape = new T.Shape();
-  upperBeakShape.moveTo(xEntry, yJet + 0.5 * hIn);
-  upperBeakShape.lineTo(xExit, yJet + 0.5 * hOut);
-  upperBeakShape.lineTo(xExit, rFipple);
-  upperBeakShape.lineTo(xEntry + 1.5, yJet + 0.5 * hIn + 2.2);
-  upperBeakShape.lineTo(xEntry, yJet + 0.5 * hIn + 1.4);
-  upperBeakShape.closePath();
+  if (collarLen > 0.2) {
+    const collarMid = xMm((0.5 * (xWedgeEnd + xCollarEnd)) / MM);
+    const collarBack = new T.Mesh(
+      new T.CylinderGeometry(rHead, rHead, collarLen, 32, 1, false, Math.PI, Math.PI).rotateZ(-Math.PI / 2),
+      headMat,
+    );
+    collarBack.position.x = collarMid;
+    const collarFront = new T.Mesh(
+      new T.CylinderGeometry(rHead, rHead, collarLen, 32, 1, false, 0, Math.PI).rotateZ(-Math.PI / 2),
+      headMat,
+    );
+    collarFront.position.x = collarMid;
+    headBackGroup.add(collarBack);
+    headFrontGroup.add(collarFront);
+  }
 
   const extrudePart = (shape: T.Shape, z0: number, z1: number, mat: T.Material) => {
     const geo = new T.ExtrudeGeometry(shape, { depth: z1 - z0, bevelEnabled: false });
@@ -220,74 +190,86 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     return new T.Mesh(geo, mat);
   };
 
-  // Lower fipple block (below windway floor & behind 8 mm tapered pocket: xEntry .. xExit)
+  // Upper channel roof (above tapered flue channel: xEntry .. xExit)
+  const upperBeakShape = new T.Shape();
+  upperBeakShape.moveTo(xEntry, yJet + 0.5 * hIn);
+  upperBeakShape.lineTo(xExit, yJet + 0.5 * hOut);
+  upperBeakShape.lineTo(xExit, rHead);
+  upperBeakShape.lineTo(xEntry + 1.5, Math.min(rHead, yJet + 0.5 * hIn + 2.2));
+  upperBeakShape.lineTo(xEntry, Math.min(rHead, yJet + 0.5 * hIn + 1.4));
+  upperBeakShape.closePath();
+
+  // Lower block (below channel floor & optional upstream stub pocket)
   const lowerBeakShape = new T.Shape();
   lowerBeakShape.moveTo(xEntry, yJet - 0.5 * hIn);
   lowerBeakShape.lineTo(xExit, yJet - 0.5 * hOut);
-  lowerBeakShape.lineTo(xPocketBack, yJet - 0.5 * hOut);
+  if (g.stubLength > 1e-4) {
+    lowerBeakShape.lineTo(xStubBack, yJet - 0.5 * hOut);
+  }
   lowerBeakShape.lineTo(xExit, -rIn);
-  lowerBeakShape.lineTo(xExit, -rFipple);
-  lowerBeakShape.lineTo(xEntry, yJet - 0.5 * hIn - 2.6);
+  lowerBeakShape.lineTo(xExit, -rHead);
+  lowerBeakShape.lineTo(xEntry, Math.max(-rHead, yJet - 0.5 * hIn - 2.6));
   lowerBeakShape.closePath();
 
-  // 25° beveled labium wedge solid (xLab .. xWedgeEnd, flat chord yLab underside -> 25° top ramp)
+  // Beveled edge wedge solid (xLab .. xWedgeEnd)
+  const xWedgeFloor = Math.min(xWedgeEnd, Math.max(xLab + 0.3, g.tubeStart * MM));
   const wedgeShape = new T.Shape();
   wedgeShape.moveTo(xLab, yLab);
-  wedgeShape.lineTo(xWedgeEnd, rFipple);
+  wedgeShape.lineTo(xWedgeEnd, rHead);
   wedgeShape.lineTo(xWedgeEnd, rIn);
-  wedgeShape.lineTo(g.xBrassStart * MM, rIn);
-  wedgeShape.lineTo(g.xBrassStart * MM, yLab);
+  if (xWedgeFloor < xWedgeEnd - 0.05) {
+    wedgeShape.lineTo(xWedgeFloor, rIn);
+    wedgeShape.lineTo(xWedgeFloor, yLab);
+  }
   wedgeShape.closePath();
 
-  // Lower mouthpiece housing beneath the window & labium (xExit .. xWedgeEnd, y in [-rFipple, -rIn])
-  const lowerWindowWall = new T.Shape();
-  lowerWindowWall.moveTo(xExit, -rIn);
-  lowerWindowWall.lineTo(xWedgeEnd, -rIn);
-  lowerWindowWall.lineTo(xWedgeEnd, -rFipple);
-  lowerWindowWall.lineTo(xExit, -rFipple);
-  lowerWindowWall.closePath();
+  // Lower mouth housing beneath the aperture & wedge
+  const lowerApertureWall = new T.Shape();
+  lowerApertureWall.moveTo(xExit, -rIn);
+  lowerApertureWall.lineTo(xWedgeEnd, -rIn);
+  lowerApertureWall.lineTo(xWedgeEnd, -rHead);
+  lowerApertureWall.lineTo(xExit, -rHead);
+  lowerApertureWall.closePath();
 
-  // Back half of fipple (z in [-rFipple, 0]) — visible in BOTH solid & cutaway modes!
-  fippleBackGroup.add(
-    extrudePart(upperBeakShape, -halfWinZ, 0, fippleCutMat),
-    extrudePart(lowerBeakShape, -halfWinZ, 0, fippleCutMat),
-    extrudePart(wedgeShape, -halfWinZ, 0, fippleCutMat),
-    extrudePart(lowerWindowWall, -halfWinZ, 0, fippleCutMat),
+  headBackGroup.add(
+    extrudePart(upperBeakShape, -halfApZ, 0, headCutMat),
+    extrudePart(lowerBeakShape, -halfApZ, 0, headCutMat),
+    extrudePart(wedgeShape, -halfApZ, 0, headCutMat),
+    extrudePart(lowerApertureWall, -halfApZ, 0, headCutMat),
   );
-  // Side cheek wall on the far side (-rFipple .. -halfWinZ) enclosing the window & windway.
+
   const cheekShape = new T.Shape();
-  cheekShape.moveTo(xEntry, yJet - 0.5 * hIn - 2.6);
-  cheekShape.lineTo(xExit, -rFipple);
-  cheekShape.lineTo(xWedgeEnd, -rFipple);
-  cheekShape.lineTo(xWedgeEnd, rFipple);
-  cheekShape.lineTo(xExit, rFipple);
-  cheekShape.lineTo(xEntry, yJet + 0.5 * hIn + 1.4);
+  cheekShape.moveTo(xEntry, Math.max(-rHead, yJet - 0.5 * hIn - 2.6));
+  cheekShape.lineTo(xExit, -rHead);
+  cheekShape.lineTo(xWedgeEnd, -rHead);
+  cheekShape.lineTo(xWedgeEnd, rHead);
+  cheekShape.lineTo(xExit, rHead);
+  cheekShape.lineTo(xEntry, Math.min(rHead, yJet + 0.5 * hIn + 1.4));
   cheekShape.closePath();
-  fippleBackGroup.add(extrudePart(cheekShape, -rFipple * 0.92, -halfWinZ, fippleMat));
 
-  // Front half of fipple (z in [0, +rFipple]) — hidden in Cutaway / Labium view so the
-  // tapered windway, 25° labium edge, 8 mm pocket, and oscillating jet are completely exposed!
-  fippleFrontGroup.add(
-    extrudePart(upperBeakShape, 0, halfWinZ, fippleMat),
-    extrudePart(lowerBeakShape, 0, halfWinZ, fippleMat),
-    extrudePart(wedgeShape, 0, halfWinZ, fippleMat),
-    extrudePart(lowerWindowWall, 0, halfWinZ, fippleMat),
-    extrudePart(cheekShape, halfWinZ, rFipple * 0.92, fippleMat),
+  const cheekDepth = Math.max(0.5, rHead * 0.94 - halfApZ);
+  headBackGroup.add(extrudePart(cheekShape, -(halfApZ + cheekDepth), -halfApZ, headMat));
+
+  headFrontGroup.add(
+    extrudePart(upperBeakShape, 0, halfApZ, headMat),
+    extrudePart(lowerBeakShape, 0, halfApZ, headMat),
+    extrudePart(wedgeShape, 0, halfApZ, headMat),
+    extrudePart(lowerApertureWall, 0, halfApZ, headMat),
+    extrudePart(cheekShape, halfApZ, halfApZ + cheekDepth, headMat),
   );
 
-  // Subtle brass ferrule ring at the fipple collar end.
-  const ferrule = new T.Mesh(new T.TorusGeometry(rOut + 0.35, 0.32, 10, 32), holeRimMat);
+  const ferrule = new T.Mesh(new T.TorusGeometry(rOut + 0.35, 0.32, 10, 32), portRimMat);
   ferrule.rotation.y = Math.PI / 2;
   ferrule.position.x = xMm(xCollarEnd / MM);
-  group.add(fippleBackGroup, fippleFrontGroup, ferrule);
+  group.add(headBackGroup, headFrontGroup, ferrule);
 
   // ------------------------------------------------------------------
-  // 3. Live 3D Standing-Wave Air Column inside the bore (colored by p(x)!)
+  // 3. Live 3D Standing-Wave Air Column inside the bore (dynamic boreNodes!)
   // ------------------------------------------------------------------
-  const airSegments = BORE_NODES - 1;
+  const boreNodes = g.layout.boreNodes;
+  const airSegments = Math.max(1, boreNodes - 1);
   const airGeo = new T.CylinderGeometry(rIn * 0.86, rIn * 0.86, g.length * MM, 18, airSegments, true);
   airGeo.rotateZ(-Math.PI / 2);
-  // Shift so x runs from 0 (window) to length (open foot).
   airGeo.translate(xMm(0.5 * g.length), 0, 0);
   const airPos = airGeo.attributes.position as T.BufferAttribute;
   const airColors = new Float32Array(airPos.count * 3);
@@ -304,14 +286,14 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
   group.add(airMesh);
 
   // ------------------------------------------------------------------
-  // 4. Live 3D Oscillating Bickley Jet Ribbon (25 axial stations across
-  //    the 5.30 mm window!) + luminous windway core + Howe vortex puffs!
+  // 4. Live 3D Oscillating Bickley Jet Ribbon (dynamic jetPoints across cut-up!)
   // ------------------------------------------------------------------
+  const jetPoints = g.layout.jetPoints;
   const jetGeo = new T.BufferGeometry();
-  const jetVerts = new Float32Array(JET_POINTS * 2 * 3);
-  const jetCols = new Float32Array(JET_POINTS * 2 * 3);
+  const jetVerts = new Float32Array(jetPoints * 2 * 3);
+  const jetCols = new Float32Array(jetPoints * 2 * 3);
   const jetIndices: number[] = [];
-  for (let i = 0; i < JET_POINTS - 1; i++) {
+  for (let i = 0; i < jetPoints - 1; i++) {
     const a = 2 * i;
     const b = a + 1;
     const c = a + 2;
@@ -332,20 +314,24 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
   const jetRibbon = new T.Mesh(jetGeo, jetMat);
   group.add(jetRibbon);
 
-  // Luminous windway airflow core (visible inside the tapered windway in cutaway).
-  const windwayGlowGeo = new T.BoxGeometry(g.flueLength * MM, 1.35, g.flueWidth * MM * 0.85);
-  const windwayGlowMat = new T.MeshBasicMaterial({
+  // Luminous channel airflow core
+  const channelGlowGeo = new T.BoxGeometry(
+    g.channelLength * MM,
+    Math.max(0.5, g.channelDepthExit * MM * 0.85),
+    g.channelWidth * MM * 0.85,
+  );
+  const channelGlowMat = new T.MeshBasicMaterial({
     color: 0x7ef2d4,
     transparent: true,
     opacity: 0.0,
     depthWrite: false,
     blending: T.AdditiveBlending,
   });
-  const windwayGlow = new T.Mesh(windwayGlowGeo, windwayGlowMat);
-  windwayGlow.position.set(xMm(0.5 * (xEntry + xExit) / MM), yJet, 0);
-  group.add(windwayGlow);
+  const channelGlow = new T.Mesh(channelGlowGeo, channelGlowMat);
+  channelGlow.position.set(xMm((0.5 * (xEntry + xExit)) / MM), yJet, 0);
+  group.add(channelGlow);
 
-  // Glowing Howe vortex ring puffs shed at the sharp 25° labium edge!
+  // Glowing Howe vortex ring puff shed at the sharp edge
   const vortexMat = new T.MeshBasicMaterial({
     color: 0xffb35c,
     transparent: true,
@@ -353,11 +339,15 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     depthWrite: false,
     blending: T.AdditiveBlending,
   });
-  const vortexPuff = new T.Mesh(new T.TorusGeometry(1.4, 0.42, 10, 22), vortexMat);
+  const vortexScaleBase = Math.max(0.9, rIn / 6.1);
+  const vortexPuff = new T.Mesh(
+    new T.TorusGeometry(1.4 * vortexScaleBase, 0.42 * vortexScaleBase, 10, 22),
+    vortexMat,
+  );
   vortexPuff.position.set(xMm(xLab / MM) + 1.2, yLab + 0.9, 0);
   group.add(vortexPuff);
 
-  // Window & open-foot acoustic radiation plumes.
+  // Mouth aperture & open-end acoustic radiation plumes
   const winPlumeMat = new T.MeshBasicMaterial({
     color: 0xffc670,
     transparent: true,
@@ -366,10 +356,11 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     blending: T.AdditiveBlending,
     side: T.DoubleSide,
   });
-  const winPlumeGeo = new T.ConeGeometry(7.5, 22, 20, 1, true);
-  winPlumeGeo.translate(0, 11, 0);
+  const apScale = Math.max(0.8, (g.apertureWidth * MM) / 8.0);
+  const winPlumeGeo = new T.ConeGeometry(7.5 * apScale, 22 * apScale, 20, 1, true);
+  winPlumeGeo.translate(0, 11 * apScale, 0);
   const winPlume = new T.Mesh(winPlumeGeo, winPlumeMat);
-  winPlume.position.set(xMm(0), rFipple + 0.5, 0);
+  winPlume.position.set(xMm(0), rHead + 0.5, 0);
   group.add(winPlume);
 
   const footPlumeMat = new T.MeshBasicMaterial({
@@ -380,17 +371,16 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     blending: T.AdditiveBlending,
     side: T.DoubleSide,
   });
-  const footPlumeGeo = new T.ConeGeometry(8.5, 26, 20, 1, true);
+  const boreScale = Math.max(0.8, rIn / 6.1);
+  const footPlumeGeo = new T.ConeGeometry(8.5 * boreScale, 26 * boreScale, 20, 1, true);
   footPlumeGeo.rotateZ(-Math.PI / 2);
-  footPlumeGeo.translate(13, 0, 0);
+  footPlumeGeo.translate(13 * boreScale, 0, 0);
   const footPlume = new T.Mesh(footPlumeGeo, footPlumeMat);
   footPlume.position.set(xMm(g.length) + 0.4, 0, 0);
   group.add(footPlume);
 
   // ------------------------------------------------------------------
-  // 5. Live 3D Physical Force Arrows floating at the fipple & labium
-  //    (shown clearly in Cutaway & Labium views: Breath Drive, Jet Dipole,
-  //     Bore Back-Pressure, Howe Vortex Force).
+  // 5. Live 3D Physical Force Arrows floating at the mouth & edge
   // ------------------------------------------------------------------
   const makeForceArrow = (color: number, anchor: T.Vector3, axis: T.Vector3): ForceArrow3D => {
     const gArrow = new T.Group();
@@ -400,7 +390,7 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     gArrow.add(shaft, head);
     gArrow.position.copy(anchor);
     group.add(gArrow);
-    return { group: gArrow, shaft, head, mat, axis: axis.clone().normalize(), anchor };
+    return { group: gArrow, shaft, head, mat, axis: axis.clone().normalize() };
   };
 
   const forceArrowsGroup = new T.Group();
@@ -447,75 +437,73 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
     originOffsetMm,
     setCutaway(cutaway: boolean) {
       isCutaway = cutaway;
-      brassFrontOuter.visible = !cutaway;
-      brassFrontInner.visible = !cutaway;
-      fippleFrontGroup.visible = !cutaway;
+      tubeFrontOuter.visible = !cutaway;
+      tubeFrontInner.visible = !cutaway;
+      headFrontGroup.visible = !cutaway;
       airMat.opacity = cutaway ? 0.72 : 0.24;
       forceArrowsGroup.visible = cutaway;
     },
-    update(s: Float32Array, geom: WhistleGeometry) {
-      // 1. Update animated finger pads & open tone-hole radiation plumes.
-      for (let j = 0; j < HOLES; j++) {
-        const lift = s[LIFT_START + j] ?? 0;
-        const flow = s[HOLE_FLOW_START + j] ?? 0;
-        const f = fingers[j]!;
+    update(s: Float32Array, geom: DeviceGeometry) {
+      const L = geom.layout;
+      if (s.length < L.width) return;
+
+      // 1. Update animated side-port covers & radiation plumes.
+      for (let j = 0; j < covers.length; j++) {
+        const lift = s[L.liftStart + j] ?? 0;
+        const flow = s[L.portFlowStart + j] ?? 0;
+        const f = covers[j]!;
         f.position.y = rOut + 0.6 + lift * 9.5;
         (f.material as T.MeshStandardMaterial).opacity = 0.85 - lift * 0.42;
 
-        const pl = holePlumes[j]!;
+        const pl = portPlumes[j]!;
         const intensity = Math.min(1, Math.abs(flow) * 9000);
         pl.mat.opacity = lift * intensity * 0.55;
         pl.mat.color.setHex(flow >= 0 ? 0xffc670 : 0x7ef2d4);
         pl.mesh.scale.set(0.7 + intensity * 0.9, 0.35 + intensity * 1.4, 0.7 + intensity * 0.9);
       }
 
-      // 2. Update standing-wave pressure colors along the 267.3 mm bore!
+      // 2. Update standing-wave pressure colors along the full duct length.
       const posAttr = airGeo.attributes.position as T.BufferAttribute;
       const colAttr = airGeo.attributes.color as T.BufferAttribute;
       let peakP = 220;
-      for (let i = 0; i < BORE_NODES; i++) {
-        peakP = Math.max(peakP, Math.abs(s[BORE_START + i] ?? 0));
+      for (let i = 0; i < L.boreNodes; i++) {
+        peakP = Math.max(peakP, Math.abs(s[L.boreStart + i] ?? 0));
       }
       const xStart = xMm(0);
       const lenMm = geom.length * MM;
       for (let i = 0; i < posAttr.count; i++) {
         const u = Math.max(0, Math.min(1, (posAttr.getX(i) - xStart) / lenMm));
-        const idx = Math.min(BORE_NODES - 1, Math.round(u * (BORE_NODES - 1)));
-        const pNorm = Math.max(-1, Math.min(1, (s[BORE_START + idx] ?? 0) / peakP));
+        const idx = Math.min(L.boreNodes - 1, Math.round(u * (L.boreNodes - 1)));
+        const pNorm = Math.max(-1, Math.min(1, (s[L.boreStart + idx] ?? 0) / peakP));
         const a = Math.abs(pNorm);
         if (pNorm >= 0) {
-          // Warm amber compression
           colAttr.setXYZ(i, 0.96 * a, 0.64 * a, 0.24 * a);
         } else {
-          // Luminous cyan-mint rarefaction
           colAttr.setXYZ(i, 0.30 * a, 0.88 * a, 0.80 * a);
         }
       }
       colAttr.needsUpdate = true;
 
-      // 3. Update live 25-node 3D Bickley jet ribbon deflecting across the 5.30 mm window!
+      // 3. Update live 3D Bickley jet ribbon across the aperture cut-up.
       const uCore = s[3] ?? 0;
       const jetPower = Math.min(1, uCore / 18);
-      windwayGlowMat.opacity = isCutaway ? 0.12 + 0.45 * jetPower : 0.0;
+      channelGlowMat.opacity = isCutaway ? 0.12 + 0.45 * jetPower : 0.0;
       jetMat.opacity = 0.15 + 0.82 * jetPower;
 
       const jPos = jetGeo.attributes.position as T.BufferAttribute;
       const jCol = jetGeo.attributes.color as T.BufferAttribute;
-      const jetW = geom.flueWidth * MM * 0.44;
-      const bLab = (s[HALF_WIDTH_IDX] ?? 0.00113) * MM;
-      const yJ = (geom.yLabium - geom.labiumOffset) * MM;
+      const jetW = geom.channelWidth * MM * 0.44;
+      const bLab = (s[L.halfWidthIdx] ?? 0.00113) * MM;
+      const yJ = (geom.edgeY - geom.edgeOffset) * MM;
 
-      for (let k = 0; k < JET_POINTS; k++) {
-        const frac = k / (JET_POINTS - 1);
-        const xk = xMm((-0.5 * geom.windowLength + frac * geom.windowLength) * 1.0);
-        // Slightly exaggerate vertical jet displacement (1.7x) so the wave over the 25° bevel
-        // is unmistakably readable in 3D while preserving exact sign and node count.
-        const etaMm = (s[JET_START + k] ?? 0) * MM * 1.7;
+      for (let k = 0; k < L.jetPoints; k++) {
+        const frac = k / (L.jetPoints - 1);
+        const xk = xMm(-0.5 * geom.cutupLength + frac * geom.cutupLength);
+        const etaMm = (s[L.jetStart + k] ?? 0) * MM * 1.7;
         const yk = yJ + etaMm;
         jPos.setXYZ(2 * k, xk, yk, -jetW);
         jPos.setXYZ(2 * k + 1, xk, yk, isCutaway ? 0.35 : jetW);
 
-        // Color shifts from electric cyan (inward entering bore) to warm gold (deflected outward).
         const split = Math.tanh(etaMm / Math.max(0.5, bLab));
         const rC = 0.38 + 0.58 * Math.max(0, split);
         const gC = 0.86 - 0.14 * Math.abs(split);
@@ -526,8 +514,8 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
       jPos.needsUpdate = true;
       jCol.needsUpdate = true;
 
-      // 4. Howe vortex-shedding puff pulsing at the 25° labium tip!
-      const fVortex = s[11] ?? 0; // N
+      // 4. Howe vortex-shedding puff pulsing at the beveled edge tip.
+      const fVortex = s[11] ?? 0;
       const vMag = Math.min(1, Math.abs(fVortex) * 2800);
       vortexPhase += 0.12 + 0.35 * jetPower;
       vortexMat.opacity = vMag * 0.72;
@@ -540,7 +528,7 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
         0,
       );
 
-      // 5. Window & foot acoustic radiation plumes.
+      // 5. Aperture & open-end acoustic radiation plumes.
       const qWin = s[6] ?? 0;
       const wInt = Math.min(1, Math.abs(qWin) * 3200);
       winPlumeMat.opacity = wInt * 0.45;
@@ -553,8 +541,8 @@ export function buildWhistleModel(g: WhistleGeometry): WhistleSceneModel {
       footPlumeMat.color.setHex(qFoot >= 0 ? 0xffc670 : 0x7ef2d4);
       footPlume.scale.set(0.35 + fInt * 1.1, 0.75 + fInt * 0.7, 0.75 + fInt * 0.7);
 
-      // 6. Live 3D Physical Force Vectors (shown in Cutaway & Labium close-up!).
-      updateArrow(arrowBreath, (s[8] ?? 0) * 1000, 3.0, isCutaway);      // mN -> mm
+      // 6. Live 3D Physical Force Vectors (shown in Cutaway & Labium close-up).
+      updateArrow(arrowBreath, (s[8] ?? 0) * 1000, 3.0, isCutaway);
       updateArrow(arrowJetDipole, (s[10] ?? 0) * 1000, 12.0, isCutaway);
       updateArrow(arrowVortex, (s[11] ?? 0) * 1000, 26.0, isCutaway);
       updateArrow(arrowBore, (s[9] ?? 0) * 1000, 0.45, isCutaway);

@@ -1,0 +1,163 @@
+; =============================================================================
+; Clare D Tin Whistle — Pure Declarative FrankenSim Device Description (.fsim)
+; Measured specimen: Davies, Pinho & English (2006), ISVR Southampton
+; Source data: data/instruments/geometry/tinwhistle-clare-d-davies2006/
+;
+; Parsed & executed strictly by generic, abstract FrankenSim crates:
+;   fs-rep-frep::declarative  (3D CSG F-rep solids, fluid cavity & bore areas)
+;   fs-duct::live_duct        (192 kHz FVM viscothermal duct & side branches)
+;   fs-aeroac::jet_edge       (unsteady channel + 24-node Bickley jet + Howe edge)
+;   fs-couple::aeroacoustic_device (coupled generic runtime, zero hardcoded notes)
+; =============================================================================
+(device "Clare D Tin Whistle (Davies 2006)"
+  (version 1)
+  (units "SI")
+  (seed 0x434C4152454435)
+
+  ; Exhaled warm saturated breath (34 C mouth -> 27 C foot; Coltman 1966 / Nederveen 1969)
+  (medium "interior-inlet"
+    :density 1.132 :bulk-modulus 141247Pa :kinematic-viscosity 1.655e-5 :prandtl 0.720 :gamma 1.394)
+  (medium "interior-outlet"
+    :density 1.162 :bulk-modulus 141450Pa :kinematic-viscosity 1.585e-5 :prandtl 0.717 :gamma 1.396)
+  ; Dry exterior room air (20 C, 101.325 kPa)
+  (medium "exterior"
+    :density 1.204 :bulk-modulus 141855Pa :kinematic-viscosity 1.511e-5 :prandtl 0.713 :gamma 1.400)
+
+  ; Exact 3D CSG F-rep geometry (origin at window centre on bore axis; +x toward foot, +y upward)
+  (geometry
+    ; Region 1: Molded plastic fipple mouthpiece (59 mm collar + sculpted beak,
+    ; minus brass socket, bore + flat-chord labium constriction, 8 mm pocket,
+    ; 24.55 mm tapered rectangular windway 2.00->1.48 mm, 5.3x8.0 mm window, 25 deg bevel)
+    (region "head-solid" :code 1
+      (difference
+        (blend-intersect 1.5mm
+          (blend-intersect 1.5mm
+            (x-cylinder -27.20mm 32.80mm 8.50mm)
+            (below-line -2.65mm 8.50mm 0.09385))
+          (above-line -2.65mm -8.50mm -0.3705))
+        ; Brass socket bore (inserted 24.5 mm into collar)
+        (x-cylinder 8.30mm 33.80mm 6.40mm)
+        ; Internal bore under window & flat-chord labium wedge (y <= 3.851 mm)
+        (intersect
+          (x-cylinder -2.65mm 8.80mm 6.10mm)
+          (half-space 0 1 0 3.851mm))
+        ; Upstream 8.0 mm smoothly tapered dead-end pocket under flue floor
+        (intersect
+          (x-cylinder -10.65mm -2.45mm 6.10mm)
+          (half-space 0 1 0 3.056mm)
+          (above-line -10.65mm 3.056mm -1.1445))
+        ; Tapered rectangular windway (24.55 mm x 8.0 mm, height 2.00 -> 1.48 mm)
+        (intersect
+          (below-line -2.65mm 4.536mm -0.0105906)
+          (above-line -2.65mm 3.056mm 0.0105906)
+          (box -14.925mm 3.796mm 0mm 12.275mm 1.50mm 4.00mm))
+        ; Rectangular window shaft (5.30 x 8.00 mm)
+        (box 0mm 6.425mm 0mm 2.65mm 4.075mm 4.00mm)
+        ; 25 deg beveled 11.0 mm labium ramp cutout
+        (intersect
+          (above-angle 2.65mm 3.851mm 25deg)
+          (box 8.135mm 7.175mm 0mm 5.485mm 4.325mm 4.00mm))
+        ; Windway-to-window exit bridge
+        (box -2.15mm 3.796mm 0mm 0.60mm 0.74mm 4.00mm)))
+
+    ; Region 2: Cylindrical brass body tube (259.0 mm, 12.2 mm ID / 12.8 mm OD, 0.30 mm wall)
+    ; with all 6 measured Davies (2006) tone holes drilled cleanly through top wall only
+    (region "tube-solid" :code 2
+      (difference
+        (x-cylinder 8.30mm 267.30mm 6.40mm)
+        (x-cylinder 7.30mm 268.30mm 6.10mm)
+        (y-cylinder 229.60mm 0mm 8.40mm 3.305mm)
+        (y-cylinder 204.60mm 0mm 8.40mm 3.300mm)
+        (y-cylinder 186.10mm 0mm 8.40mm 2.485mm)
+        (y-cylinder 163.10mm 0mm 8.40mm 2.725mm)
+        (y-cylinder 140.00mm 0mm 8.40mm 3.015mm)
+        (y-cylinder 120.30mm 0mm 8.40mm 2.470mm)))
+
+    ; Region 3: Internal bore acoustic passage (sampled directly by fs-couple to build FVM duct areas!)
+    (region "bore-passage" :code 3
+      (union
+        (x-cylinder 8.30mm 267.30mm 6.10mm)
+        (intersect
+          (x-cylinder -2.65mm 8.80mm 6.10mm)
+          (half-space 0 1 0 3.851mm))
+        (intersect
+          (x-cylinder -10.65mm -2.45mm 6.10mm)
+          (half-space 0 1 0 3.056mm)
+          (above-line -10.65mm 3.056mm -1.1445))))
+
+    ; Region 4: Full internal fluid cavity (windway + window + bore + pocket + chimneys)
+    (region "fluid-cavity" :code 3
+      (union
+        (x-cylinder 8.30mm 267.30mm 6.10mm)
+        (intersect
+          (x-cylinder -2.65mm 8.80mm 6.10mm)
+          (half-space 0 1 0 3.851mm))
+        (intersect
+          (x-cylinder -10.65mm -2.45mm 6.10mm)
+          (half-space 0 1 0 3.056mm)
+          (above-line -10.65mm 3.056mm -1.1445))
+        (intersect
+          (below-line -2.65mm 4.536mm -0.0105906)
+          (above-line -2.65mm 3.056mm 0.0105906)
+          (box -14.925mm 3.796mm 0mm 12.275mm 1.50mm 4.00mm))
+        (box 0mm 6.425mm 0mm 2.65mm 4.075mm 4.00mm)
+        (y-cylinder 229.60mm 5.10mm 6.40mm 3.305mm)
+        (y-cylinder 204.60mm 5.10mm 6.40mm 3.300mm)
+        (y-cylinder 186.10mm 5.10mm 6.40mm 2.485mm)
+        (y-cylinder 163.10mm 5.10mm 6.40mm 2.725mm)
+        (y-cylinder 140.00mm 5.10mm 6.40mm 3.015mm)
+        (y-cylinder 120.30mm 5.10mm 6.40mm 2.470mm))))
+
+  ; Acoustic duct topology & exact measured 0.30 mm brass side-branch tone holes
+  (duct
+    :length 267.3mm
+    :cells 110
+    :bore-radius 6.10mm
+    :outer-radius 6.40mm
+    :wall-thickness 0.30mm
+    :tube-start 8.30mm
+    :collar-end 32.80mm
+    :stub-length 10.65mm
+    :termination unflanged
+    (side-port :x 229.6mm :radius 3.305mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38)
+    (side-port :x 204.6mm :radius 3.300mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38)
+    (side-port :x 186.1mm :radius 2.485mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38)
+    (side-port :x 163.1mm :radius 2.725mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38)
+    (side-port :x 140.0mm :radius 3.015mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38)
+    (side-port :x 120.3mm :radius 2.470mm :chimney 0.30mm :bore-radius 6.10mm :radiation-coeff 0.38))
+
+  ; Tapered windway & 25 deg beveled labium aeroacoustic exciter
+  (jet-edge
+    :channel-length 24.55mm
+    :channel-width 8.00mm
+    :channel-height-in 2.00mm
+    :channel-height-out 1.48mm
+    :cutup 5.30mm
+    :aperture-width 8.00mm
+    :aperture-wall 2.40mm
+    :edge-offset 0.055mm
+    :wedge-length 11.00mm
+    :wedge-angle 25deg
+    :vena-contracta 0.60
+    :turbulence-gain 1.0)
+
+  ; Coherent 8-aperture exterior listener microphone (0.50 m front-oblique)
+  (receiver :position (130mm 410mm 285mm) :multi-aperture true)
+
+  ; Standard 2-octave Irish D whistle fingering presets (reference-hz is display/grading metadata only)
+  (preset "D5"  :register 1 :open-mask 0b000000 :drive   92Pa :reference-hz  587.33Hz)
+  (preset "E5"  :register 1 :open-mask 0b000001 :drive  105Pa :reference-hz  659.26Hz)
+  (preset "F♯5" :register 1 :open-mask 0b000011 :drive  118Pa :reference-hz  739.99Hz)
+  (preset "G5"  :register 1 :open-mask 0b000111 :drive  132Pa :reference-hz  783.99Hz)
+  (preset "A5"  :register 1 :open-mask 0b001111 :drive  150Pa :reference-hz  880.00Hz)
+  (preset "B5"  :register 1 :open-mask 0b011111 :drive  172Pa :reference-hz  987.77Hz)
+  (preset "C6"  :register 1 :open-mask 0b100111 :drive  185Pa :reference-hz 1046.50Hz :note "Cross-fingered OXXOOO")
+  (preset "C♯6" :register 1 :open-mask 0b111111 :drive  200Pa :reference-hz 1108.73Hz)
+  (preset "D6"  :register 2 :open-mask 0b100000 :drive  320Pa :reference-hz 1174.66Hz :note "Vented hole 6 (Davies 2006)")
+  (preset "D6c" :register 2 :open-mask 0b000000 :drive  440Pa :reference-hz 1174.66Hz :note "All-closed overblow")
+  (preset "E6"  :register 2 :open-mask 0b000001 :drive  540Pa :reference-hz 1318.51Hz)
+  (preset "F♯6" :register 2 :open-mask 0b000011 :drive  680Pa :reference-hz 1479.98Hz)
+  (preset "G6"  :register 2 :open-mask 0b000111 :drive  820Pa :reference-hz 1567.98Hz)
+  (preset "A6"  :register 2 :open-mask 0b001111 :drive 1020Pa :reference-hz 1760.00Hz)
+  (preset "B6"  :register 2 :open-mask 0b011111 :drive 1260Pa :reference-hz 1975.53Hz)
+)

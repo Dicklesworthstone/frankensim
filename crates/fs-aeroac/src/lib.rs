@@ -66,6 +66,8 @@ pub mod curle3d;
 /// Full-wave ideal half-plane diffraction with coherent pressure and velocity.
 pub mod diffraction;
 pub mod forced_jet;
+/// Generic real-time slot-channel, spatial Bickley jet, and sharp-edge aeroacoustic exciter.
+pub mod jet_edge;
 pub mod jetcard;
 pub mod jetlab;
 pub mod material;

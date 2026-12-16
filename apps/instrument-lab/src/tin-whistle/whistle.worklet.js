@@ -1,12 +1,12 @@
-// AudioWorklet running a single live Rust/WASM Clare D Tin Whistle instance
-// on the 48 kHz audio clock (192 kHz internal solver). Schedules only player
-// fingerings, breath pressure, tonguing, and Irish ornament gestures; every
-// oscillation, overblow, chiff, and force emerges strictly from physics.
-class TinWhistleProcessor extends AudioWorkletProcessor {
+// Generic AudioWorkletProcessor executing ANY declarative `.fsim` aeroacoustic
+// device through FrankenSim's device-agnostic `aeroacoustic.wasm` binary.
+// Zero instrument dimensions, presets, or pitch targets live in this processor.
+class AeroacousticDeviceProcessor extends AudioWorkletProcessor {
   constructor({ processorOptions: options }) {
     super();
     this.engine = new WebAssembly.Instance(options.module, {}).exports;
     this.flags = -1;
+    this.fsimBytes = null;
     this.events = [];
     this.start = 0;
     this.serial = 0;
@@ -18,9 +18,10 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
     this.notePressure = 92;
     this.scale = 1;
     this.manualPressure = 0;
-    this.labiumOffset = 0.000055;
-    this.breathGain = 1.0;
+    this.edgeOffset = 0.000055;
+    this.turbGain = 1.0;
     this.vibrato = 0.03;
+    this.count = 0;
     this.setup(options);
 
     this.port.onmessage = ({ data: ev }) => {
@@ -48,8 +49,7 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
           break;
         case "ornament":
           if (this.gate && Array.isArray(ev.steps)) {
-            const base = currentFrame;
-            this.start = base;
+            this.start = currentFrame;
             this.events = ev.steps.map((s) => ({ ...s }));
           }
           break;
@@ -62,23 +62,40 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
     };
   }
 
-  setup({ flags, pressure, labiumOffset, breathGain, vibrato, useManualPressure }) {
-    this.manualPressure = useManualPressure ? pressure : 0;
-    this.labiumOffset = labiumOffset;
-    this.breathGain = breathGain;
-    this.vibrato = vibrato;
-    if (flags === this.flags) return;
-    const offset = this.engine.whistle_init(flags, 0.5, labiumOffset, breathGain);
-    if (!offset) throw Error("Tin whistle engine rejected this setup.");
-    const hdr = new Float32Array(this.engine.memory.buffer, offset, 8);
-    if (hdr[0] !== 1 || hdr[1] !== sampleRate || hdr[2] !== 128) {
-      throw Error("Tin whistle requires 128-frame blocks at 48 kHz.");
+  loadFsimBytes(bytes, flags) {
+    const ptr = this.engine.device_alloc(bytes.length);
+    new Uint8Array(this.engine.memory.buffer, ptr, bytes.length).set(bytes);
+    const hdrPtr = this.engine.device_load_fsim(bytes.length, flags);
+    if (!hdrPtr) {
+      const ePtr = this.engine.device_last_error_ptr();
+      const eLen = this.engine.device_last_error_len();
+      const raw = new Uint8Array(this.engine.memory.buffer, ePtr, eLen);
+      let msg = "Aeroacoustic device rejected .fsim setup.";
+      if (eLen > 0) msg = Array.from(raw, (b) => String.fromCharCode(b)).join("");
+      throw Error(msg);
+    }
+    const hdr = new Float32Array(this.engine.memory.buffer, hdrPtr, 8);
+    if (hdr[0] !== 2 || hdr[1] !== sampleRate || hdr[2] !== 128) {
+      throw Error("Aeroacoustic device requires ABI v2, 128-frame blocks at 48 kHz.");
     }
     this.flags = flags;
+    this.fsimBytes = bytes;
     this.count = hdr[2] + (hdr[2] / hdr[3]) * hdr[4];
     this.buffer = undefined;
     this.release = 0;
     if (this.gate) this.attackEnd = currentFrame + Math.round(0.014 * sampleRate);
+  }
+
+  setup({ fsimBytes, flags, pressure, edgeOffset, turbGain, vibrato, useManualPressure, forceReload }) {
+    this.manualPressure = useManualPressure ? pressure : 0;
+    this.edgeOffset = edgeOffset;
+    this.turbGain = turbGain;
+    this.vibrato = vibrato;
+    const bytes = fsimBytes || this.fsimBytes;
+    if (!bytes) return;
+    if (forceReload || flags !== this.flags || bytes !== this.fsimBytes) {
+      this.loadFsimBytes(bytes, flags);
+    }
   }
 
   off() {
@@ -115,21 +132,25 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
     }
 
     if (!this.gate && currentFrame >= this.release) return true;
+    if (!this.count) return true;
 
     const pTarget = this.gate
-      ? Math.min(1750, Math.max(0, (this.manualPressure > 0 ? this.manualPressure : this.notePressure) * this.scale))
+      ? Math.min(
+          2400,
+          Math.max(0, (this.manualPressure > 0 ? this.manualPressure : this.notePressure) * this.scale),
+        )
       : 0;
-    const tongue = currentFrame < this.attackEnd ? 0.85 : 0.0;
+    const articulation = currentFrame < this.attackEnd ? 0.85 : 0.0;
 
-    const offset = this.engine.whistle_block(
+    const offset = this.engine.device_step_block(
       this.openMask,
       pTarget,
-      this.labiumOffset,
-      tongue,
+      this.edgeOffset,
+      articulation,
       this.gate ? this.vibrato : 0.0,
-      this.breathGain,
+      this.turbGain,
     );
-    if (!offset) throw Error("Tin whistle solver refused an audio block.");
+    if (!offset) throw Error("Aeroacoustic solver refused an audio block.");
     if (
       !this.buffer ||
       this.buffer.byteOffset !== offset ||
@@ -138,11 +159,8 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
       this.buffer = new Float32Array(this.engine.memory.buffer, offset, this.count);
     }
 
-    // Constant playback scale (2.5 Pa full scale -> comfortable listening level
-    // matching 86 dB SPL at 0.5 m without clipping; raw pascals stay in buffer).
     for (let i = 0; i < 128; i++) {
-      const s = this.buffer[i] / 2.5;
-      dest[i] = Math.tanh(s * 0.9);
+      dest[i] = Math.tanh((this.buffer[i] / 2.5) * 0.9);
     }
     const packet = this.buffer.slice();
     this.port.postMessage({ type: "frame", at: currentFrame, packet }, [packet.buffer]);
@@ -150,4 +168,4 @@ class TinWhistleProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor("frankensim-tin-whistle", TinWhistleProcessor);
+registerProcessor("frankensim-aeroacoustic-device", AeroacousticDeviceProcessor);
