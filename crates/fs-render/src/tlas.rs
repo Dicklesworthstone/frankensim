@@ -40,7 +40,7 @@ use crate::motion_bounds::{FiniteLocalAabb, conservative_trajectory_swept_aabb};
 /// Versioned domain for TLAS fingerprints.
 pub const TLAS_FINGERPRINT_DOMAIN: &str = "org.frankensim.fs-render.animated-tlas.v1";
 /// Cancellation poll cadence during construction and traversal.
-const CANCEL_POLL_NODES: usize = 64;
+pub(crate) const CANCEL_POLL_NODES: usize = 64;
 /// Admitted instance budget (v1). Bounds `u32` node/order indexing with a
 /// wide margin and caps the median-split recursion depth near
 /// `log2(budget)`; a larger scene is a typed refusal, never an overflow.
@@ -108,7 +108,7 @@ pub struct TlasTraversalCounters {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum TlasNode {
+pub(crate) enum TlasNode {
     Interior {
         aabb: Aabb,
         left: u32,
@@ -123,7 +123,7 @@ enum TlasNode {
 }
 
 impl TlasNode {
-    const fn aabb(&self) -> &Aabb {
+    pub(crate) const fn aabb(&self) -> &Aabb {
         match self {
             Self::Interior { aabb, .. } | Self::Leaf { aabb, .. } => aabb,
         }
@@ -133,11 +133,12 @@ impl TlasNode {
 /// Deterministic TLAS over one shutter interval.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimatedTlas {
-    nodes: Vec<TlasNode>,
-    order: Vec<u32>,
+    pub(crate) nodes: Vec<TlasNode>,
+    pub(crate) order: Vec<u32>,
     swept: Vec<Aabb>,
     shutter: ShutterInterval,
     fingerprint: ContentHash,
+    fingerprint_domain: &'static str,
 }
 
 fn outward(aabb: Aabb) -> Aabb {
@@ -155,7 +156,7 @@ fn outward(aabb: Aabb) -> Aabb {
     }
 }
 
-fn union(a: &Aabb, b: &Aabb) -> Aabb {
+pub(crate) fn union(a: &Aabb, b: &Aabb) -> Aabb {
     Aabb {
         min: fs_geom::Point3::new(
             a.min.x.min(b.min.x),
@@ -182,7 +183,7 @@ fn finite(aabb: &Aabb) -> bool {
         && aabb.min.z <= aabb.max.z
 }
 
-fn centroid(aabb: &Aabb) -> [f64; 3] {
+pub(crate) fn centroid(aabb: &Aabb) -> [f64; 3] {
     [
         0.5 * (aabb.min.x + aabb.max.x),
         0.5 * (aabb.min.y + aabb.max.y),
@@ -220,7 +221,7 @@ fn slab_hit(aabb: &Aabb, ray: &Ray, t_max: f64) -> bool {
     true
 }
 
-fn swept_instance_bounds(
+pub(crate) fn swept_instance_bounds(
     instances: &[AnimatedGeometryInstance],
     local_bounds: &[FiniteLocalAabb],
     shutter: ShutterInterval,
@@ -289,7 +290,26 @@ impl AnimatedTlas {
             swept,
             shutter,
             fingerprint,
+            fingerprint_domain: TLAS_FINGERPRINT_DOMAIN,
         })
+    }
+
+    pub(crate) fn from_parts(
+        nodes: Vec<TlasNode>,
+        order: Vec<u32>,
+        swept: Vec<Aabb>,
+        shutter: ShutterInterval,
+        fingerprint: ContentHash,
+        fingerprint_domain: &'static str,
+    ) -> Self {
+        Self {
+            nodes,
+            order,
+            swept,
+            shutter,
+            fingerprint,
+            fingerprint_domain,
+        }
     }
 
     /// Structural fingerprint: shutter, ordered instance identities, swept
@@ -362,8 +382,14 @@ impl AnimatedTlas {
             self.nodes[index] = refreshed;
         }
         self.shutter = shutter;
-        self.fingerprint =
-            fingerprint_of(&self.nodes, &self.order, &self.swept, instances, shutter);
+        self.fingerprint = fingerprint_of_with_domain(
+            self.fingerprint_domain,
+            &self.nodes,
+            &self.order,
+            &self.swept,
+            instances,
+            shutter,
+        );
         Ok(max_inflation)
     }
 
@@ -508,6 +534,24 @@ fn fingerprint_of(
     instances: &[AnimatedGeometryInstance],
     shutter: ShutterInterval,
 ) -> ContentHash {
+    fingerprint_of_with_domain(
+        TLAS_FINGERPRINT_DOMAIN,
+        nodes,
+        order,
+        swept,
+        instances,
+        shutter,
+    )
+}
+
+pub(crate) fn fingerprint_of_with_domain(
+    domain: &str,
+    nodes: &[TlasNode],
+    order: &[u32],
+    swept: &[Aabb],
+    instances: &[AnimatedGeometryInstance],
+    shutter: ShutterInterval,
+) -> ContentHash {
     let mut payload = Vec::new();
     payload.extend_from_slice(&shutter.open_s().to_le_bytes());
     payload.extend_from_slice(&shutter.close_s().to_le_bytes());
@@ -538,7 +582,7 @@ fn fingerprint_of(
             }
         }
     }
-    fs_blake3::hash_domain(TLAS_FINGERPRINT_DOMAIN, &payload)
+    fs_blake3::hash_domain(domain, &payload)
 }
 
 /// Conservatively derive one instance's LOCAL bounds from its geometry

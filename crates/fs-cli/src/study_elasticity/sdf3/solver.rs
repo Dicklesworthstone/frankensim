@@ -115,9 +115,13 @@ pub(super) fn correction_spaces(
 }
 
 pub(super) fn setup_budget(error: &GoalRefinementError3) -> bool {
-    matches!(error, GoalRefinementError3::Preconditioner(
-        AdaptivePreconditionError3::Coarse(TwoLevelError::Budget(_))
-            | AdaptivePreconditionError3::Hierarchy(MultilevelError::Budget(_))))
+    matches!(
+        error,
+        GoalRefinementError3::Preconditioner(
+            AdaptivePreconditionError3::Coarse(TwoLevelError::Budget(_))
+                | AdaptivePreconditionError3::Hierarchy(MultilevelError::Budget(_))
+        ) | GoalRefinementError3::Nystrom(fs_solver::nystrom::NystromError::MemoryBudgetExceeded { .. })
+    )
 }
 
 #[cfg(test)]

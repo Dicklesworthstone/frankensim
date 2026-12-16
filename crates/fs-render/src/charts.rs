@@ -33,6 +33,8 @@ pub mod proximity;
 /// Bounded native mesh support for finite-area emission.
 pub mod area_source;
 
+pub use fs_rep_mesh::{BvhBuildError, BvhLayoutKind, SahBuildBudget, SahCostCertificate};
+
 /// Bit-affecting semantics of certified sphere tracing and scalar-BVH
 /// traversal. Downstream image goldens pin this surface separately from the
 /// spectral estimator so geometry changes cannot silently move image bytes.
@@ -2428,6 +2430,56 @@ impl TriMesh {
         }
         mesh.bvh_fingerprint = mesh.calculate_bvh_fingerprint();
         mesh
+    }
+
+    /// Build with the opt-in deterministic 16-bin SAH + Morton + cache-oblivious
+    /// van Emde Boas (vEB) BVH from `fs-rep-mesh`, leaving [`Self::new`] and
+    /// its legacy median-split fingerprints untouched.
+    pub fn new_sah_veb(
+        vertices: Vec<[f64; 3]>,
+        triangles: Vec<[u32; 3]>,
+    ) -> Result<(TriMesh, fs_rep_mesh::SahCostCertificate), fs_rep_mesh::BvhBuildError> {
+        Self::new_sah_veb_budgeted(vertices, triangles, fs_rep_mesh::SahBuildBudget::default())
+    }
+
+    /// Build a SAH+vEB [`TriMesh`] under an explicit [`fs_rep_mesh::SahBuildBudget`].
+    pub fn new_sah_veb_budgeted(
+        vertices: Vec<[f64; 3]>,
+        triangles: Vec<[u32; 3]>,
+        budget: fs_rep_mesh::SahBuildBudget,
+    ) -> Result<(TriMesh, fs_rep_mesh::SahCostCertificate), fs_rep_mesh::BvhBuildError> {
+        let soup = fs_rep_mesh::Soup {
+            positions: vertices
+                .iter()
+                .map(|&[x, y, z]| fs_geom::Point3::new(x, y, z))
+                .collect(),
+            triangles: triangles.clone(),
+        };
+        let (bvh, cert) = fs_rep_mesh::Bvh::build_sah_veb_budgeted(&soup, budget)?;
+        let nodes = bvh
+            .export_flat_nodes()
+            .into_iter()
+            .map(|n| {
+                let is_leaf = n.leaf_count > 0;
+                BvhNode {
+                    lo: [n.bounds.min.x, n.bounds.min.y, n.bounds.min.z],
+                    hi: [n.bounds.max.x, n.bounds.max.y, n.bounds.max.z],
+                    a: n.a,
+                    b: if is_leaf { n.leaf_count } else { n.b },
+                    leaf: is_leaf,
+                }
+            })
+            .collect();
+        let order = bvh.order().to_vec();
+        let mut mesh = TriMesh {
+            vertices,
+            triangles,
+            nodes,
+            order,
+            bvh_fingerprint: 0,
+        };
+        mesh.bvh_fingerprint = mesh.calculate_bvh_fingerprint();
+        Ok((mesh, cert))
     }
 
     /// Stable diagnostic fingerprint of the sorted BVH layout. This is not a

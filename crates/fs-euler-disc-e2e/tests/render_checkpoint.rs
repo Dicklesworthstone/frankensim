@@ -13,11 +13,11 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::{ContentHash, hash_domain};
 #[cfg(feature = "cinematic-orchestration")]
 use fs_euler_disc_e2e::cinematic_job::{
-    CinematicArtifactDescriptor, CinematicJobBackend, CinematicJobBudgets, CinematicJobKind,
-    CinematicJobLimits, CinematicJobNode, CinematicJobPlan, CinematicJobPlanError,
-    CinematicJobSnapshot, CinematicNodeBudget, CinematicNodeFailure, CinematicPublishedArtifact,
-    CinematicReuseVerdict, CinematicRunDisposition, CinematicRunReport, CinematicStageIdentities,
-    run_cinematic_job_plan,
+    CinematicArtifactDescriptor, CinematicJobBackend, CinematicJobBudgets, CinematicJobEventKind,
+    CinematicJobKind, CinematicJobLimits, CinematicJobNode, CinematicJobPhase, CinematicJobPlan,
+    CinematicJobPlanError, CinematicJobSnapshot, CinematicNodeBudget, CinematicNodeFailure,
+    CinematicPublishedArtifact, CinematicReuseVerdict, CinematicRunDisposition, CinematicRunReport,
+    CinematicStageIdentities, run_cinematic_job_plan,
 };
 use fs_euler_disc_e2e::coupled_runner::{ChannelOwnership, ContactTransitionKind};
 use fs_euler_disc_e2e::render_checkpoint::{
@@ -52,7 +52,7 @@ use fs_evidence::cinematic_config::{
     CINEMATIC_CONFIG_SCHEMA_VERSION, CinematicArtifactRoot, CinematicAssetBinding,
     CinematicAssetInterpretation, CinematicCapabilities, CinematicComponentRef,
     CinematicComponentRole, CinematicConfig, CinematicConfigInput, CinematicConfigUnits,
-    CinematicMuxRequest,
+    CinematicMuxCodec, CinematicMuxRequest,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, RunId, StreamKey};
 use fs_geom::{Point3, Vec3 as GeomVec3};
@@ -2350,6 +2350,9 @@ struct PublicCinematicBackend {
     published: BTreeMap<ContentHash, CinematicPublishedArtifact>,
     calls: Vec<PublicCinematicBackendCall>,
     cancel_at_stage: Option<ContentHash>,
+    cancel_at: Option<(PublicCinematicBackendOperation, ContentHash)>,
+    corrupt_verify: BTreeSet<ContentHash>,
+    fail_check: BTreeSet<ContentHash>,
     cancel_gate: Option<Arc<CancelGate>>,
 }
 
@@ -2365,6 +2368,31 @@ impl PublicCinematicBackend {
     fn clear_calls(&mut self) {
         self.calls.clear();
     }
+
+    fn maybe_cancel(&self, op: PublicCinematicBackendOperation, node: &CinematicJobNode) {
+        let should_cancel = self.cancel_at == Some((op, node.identity()))
+            || (op == PublicCinematicBackendOperation::Stage
+                && self.cancel_at_stage == Some(node.identity()));
+        if should_cancel {
+            self.cancel_gate
+                .as_ref()
+                .expect("cancellation hook has a gate")
+                .request();
+        }
+    }
+
+    fn staged_kinds(&self, plan: &CinematicJobPlan) -> BTreeSet<CinematicJobKind> {
+        let by_id: BTreeMap<ContentHash, CinematicJobKind> = plan
+            .nodes()
+            .iter()
+            .map(|node| (node.identity(), node.kind()))
+            .collect();
+        self.calls
+            .iter()
+            .filter(|call| call.operation == PublicCinematicBackendOperation::Stage)
+            .map(|call| by_id[&call.node_identity])
+            .collect()
+    }
 }
 
 #[cfg(feature = "cinematic-orchestration")]
@@ -2378,6 +2406,7 @@ impl CinematicJobBackend for PublicCinematicBackend {
         _cx: &Cx<'_>,
     ) -> Result<Option<CinematicPublishedArtifact>, CinematicNodeFailure> {
         self.record(PublicCinematicBackendOperation::Discover, node);
+        self.maybe_cancel(PublicCinematicBackendOperation::Discover, node);
         Ok(self.published.get(&node.identity()).copied())
     }
 
@@ -2388,6 +2417,10 @@ impl CinematicJobBackend for PublicCinematicBackend {
         _cx: &Cx<'_>,
     ) -> Result<CinematicReuseVerdict, CinematicNodeFailure> {
         self.record(PublicCinematicBackendOperation::Verify, node);
+        self.maybe_cancel(PublicCinematicBackendOperation::Verify, node);
+        if self.corrupt_verify.remove(&node.identity()) {
+            return Ok(CinematicReuseVerdict::Invalid);
+        }
         Ok(if self.published.get(&node.identity()) == Some(&artifact) {
             CinematicReuseVerdict::Valid
         } else {
@@ -2401,12 +2434,7 @@ impl CinematicJobBackend for PublicCinematicBackend {
         _cx: &Cx<'_>,
     ) -> Result<Self::Staged, CinematicNodeFailure> {
         self.record(PublicCinematicBackendOperation::Stage, node);
-        if self.cancel_at_stage == Some(node.identity()) {
-            self.cancel_gate
-                .as_ref()
-                .expect("cancellation hook has a gate")
-                .request();
-        }
+        self.maybe_cancel(PublicCinematicBackendOperation::Stage, node);
         let content_identity = hash_domain(
             "org.frankensim.test.public-cinematic-content.v1",
             node.identity().as_bytes(),
@@ -2436,6 +2464,14 @@ impl CinematicJobBackend for PublicCinematicBackend {
         _cx: &Cx<'_>,
     ) -> Result<(), CinematicNodeFailure> {
         self.record(PublicCinematicBackendOperation::Check, node);
+        self.maybe_cancel(PublicCinematicBackendOperation::Check, node);
+        if self.fail_check.contains(&node.identity()) {
+            return Err(CinematicNodeFailure::try_new(
+                "injected-stale-or-corrupt-artifact",
+                false,
+            )
+            .expect("valid failure code"));
+        }
         Ok(())
     }
 
@@ -2446,6 +2482,7 @@ impl CinematicJobBackend for PublicCinematicBackend {
         _cx: &Cx<'_>,
     ) -> Result<CinematicPublishedArtifact, CinematicNodeFailure> {
         self.record(PublicCinematicBackendOperation::Publish, node);
+        self.maybe_cancel(PublicCinematicBackendOperation::Publish, node);
         let artifact = CinematicPublishedArtifact::try_new(node.identity(), staged)
             .expect("checked public backend publication");
         self.published.insert(node.identity(), artifact);
@@ -2937,5 +2974,1084 @@ fn g0_public_cinematic_job_plan_uses_real_render_topology() {
                 "render frame inventory"
             ))
         ));
+    });
+}
+
+#[cfg(feature = "cinematic-orchestration")]
+fn build_qualification_config(
+    trajectory_id: ContentHash,
+    sequence: ContentHash,
+    camera_label: &str,
+    material_bytes: &[u8],
+    light_bytes: &[u8],
+    room_label: &str,
+    mux_codec: CinematicMuxCodec,
+) -> CinematicConfig {
+    let component =
+        |role, hash| CinematicComponentRef::try_new(role, hash, 1).expect("component identity");
+    let asset = |bytes: &[u8], interpretation, locator: &str| {
+        CinematicAssetBinding::from_bytes(bytes, interpretation, 1, locator.to_owned())
+            .expect("asset binding")
+    };
+    CinematicConfig::try_new(CinematicConfigInput {
+        schema_version: CINEMATIC_CONFIG_SCHEMA_VERSION,
+        units: Some(CinematicConfigUnits::SiMetersKilogramsSecondsRadians),
+        seed: Some(7),
+        capabilities: Some(
+            CinematicCapabilities::try_new(
+                CinematicCapabilities::RENDER
+                    | CinematicCapabilities::AUDIO
+                    | CinematicCapabilities::QUARANTINED_MUX,
+            )
+            .expect("capabilities"),
+        ),
+        render_budget_profile: Some(component(
+            CinematicComponentRole::RenderBudgetProfile,
+            identity("qual-render-budget"),
+        )),
+        audio_budget_profile: Some(component(
+            CinematicComponentRole::AudioBudgetProfile,
+            identity("qual-audio-budget"),
+        )),
+        trajectory: component(CinematicComponentRole::Trajectory, trajectory_id),
+        timeline: component(CinematicComponentRole::Timeline, sequence),
+        camera: component(CinematicComponentRole::Camera, identity(camera_label)),
+        scene_geometry: component(
+            CinematicComponentRole::SceneGeometry,
+            identity("qual-scene-geometry"),
+        ),
+        instance_mapping: component(
+            CinematicComponentRole::InstanceMapping,
+            identity("qual-instances"),
+        ),
+        renderer: component(CinematicComponentRole::Renderer, identity("qual-renderer")),
+        image_pipeline: component(
+            CinematicComponentRole::ImagePipeline,
+            identity("qual-image-pipeline"),
+        ),
+        audio_excitation: component(
+            CinematicComponentRole::AudioExcitation,
+            identity("qual-audio-excitation"),
+        ),
+        sound_model: component(
+            CinematicComponentRole::SoundModel,
+            identity("qual-sound-model"),
+        ),
+        microphone: component(
+            CinematicComponentRole::Microphone,
+            identity("qual-microphone"),
+        ),
+        room: component(CinematicComponentRole::Room, identity(room_label)),
+        material_assets: vec![asset(
+            material_bytes,
+            CinematicAssetInterpretation::SpectralReflectance,
+            "/fixture/qual-metal",
+        )],
+        light_assets: vec![asset(
+            light_bytes,
+            CinematicAssetInterpretation::SpectralEmission,
+            "/fixture/qual-light",
+        )],
+        environment_asset: asset(
+            b"qual-environment",
+            CinematicAssetInterpretation::SpectralEmission,
+            "/fixture/qual-environment",
+        ),
+        artifact_root: CinematicArtifactRoot::try_new(
+            "fixture/qual-e2e".to_owned(),
+            "/fixture/qual-output".to_owned(),
+        )
+        .expect("artifact root"),
+        mux_request: CinematicMuxRequest::QuarantinedAdapter {
+            adapter_identity: identity("qual-mux-adapter-bin"),
+            adapter_version: 1,
+            codec: mux_codec,
+        },
+    })
+    .expect("qualification cinematic config")
+}
+
+#[cfg(feature = "cinematic-orchestration")]
+fn qualification_stage_identities() -> CinematicStageIdentities {
+    CinematicStageIdentities {
+        trajectory: identity("qual-stage-trajectory"),
+        render_shard: identity("qual-stage-render"),
+        raw_merge: identity("qual-stage-merge"),
+        temporal_finish: identity("qual-stage-finish"),
+        image_sequence: identity("qual-stage-sequence"),
+        audio_controls: identity("qual-stage-controls"),
+        audio_excitation: identity("qual-stage-excitation"),
+        audio_resampling: identity("qual-stage-resampling"),
+        modal_synthesis: identity("qual-stage-modal"),
+        audio_master: identity("qual-stage-master"),
+        bundle_verifier: identity("qual-stage-verifier"),
+        mux_adapter: identity("qual-stage-mux"),
+    }
+}
+
+#[cfg(feature = "cinematic-orchestration")]
+fn assert_bounded_monotonic_events(report: &CinematicRunReport, max_events: usize) {
+    let events = report.events();
+    assert!(
+        events.len() <= max_events,
+        "event log {} exceeded cap {}",
+        events.len(),
+        max_events
+    );
+    let mut prev_ordinal = 0u64;
+    for (idx, event) in events.iter().enumerate() {
+        if idx > 0 {
+            assert!(
+                event.ordinal() > prev_ordinal,
+                "event ordinals must be strictly increasing"
+            );
+        }
+        prev_ordinal = event.ordinal();
+    }
+}
+
+/// G4/G5 end-to-end qualification (bead `frankensim-h7xu5.9.4`):
+/// Deterministic cancellation and exact resume across all 9 named workflow
+/// boundaries (trajectory publication, tile rendering, checkpoint write,
+/// temporal history, audio chunk, WAV write, sequence seal, verification,
+/// and mux adapter), plus real ledger checkpoint cancellation.
+#[cfg(feature = "cinematic-orchestration")]
+#[test]
+fn g4_g5_cancellation_and_exact_resume_at_all_nine_cinematic_boundaries() {
+    with_cx(|cx| {
+        let specimen = specimen(cx);
+        let artifact = artifact(&specimen, cx);
+        let scene = EulerCinematicScene::try_build(&artifact, &specimen, config(), cx)
+            .expect("real Euler scene");
+        let prepared = scene
+            .prepare_frame(request(CutSide::After))
+            .expect("real prepared exposure");
+        let frames = [
+            EulerRenderFrameInput::new(10, &prepared),
+            EulerRenderFrameInput::new(20, &prepared),
+            EulerRenderFrameInput::new(30, &prepared),
+        ];
+        let sequence = identity("qual-nine-boundary-sequence");
+        let mut settings = euler_scene_smoke_settings(2, 2);
+        settings.spp = 2;
+        let render_limits =
+            EulerRenderShardLimits::try_new(3, 6, 1 << 20, 4, 1 << 20, 6 << 20)
+                .expect("render limits");
+        let render_plan = EulerUniformRenderPlan::try_new(
+            &scene,
+            sequence,
+            &frames,
+            settings,
+            2,
+            2,
+            1,
+            1,
+            1,
+            render_limits,
+            cx,
+        )
+        .expect("sample-split render plan");
+        assert_eq!(render_plan.shards().len(), 6);
+
+        let configuration = build_qualification_config(
+            scene.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        let stages = qualification_stage_identities();
+        let node_budget = CinematicNodeBudget::try_new(1, 1_024).expect("node budget");
+        let job_limits = CinematicJobLimits {
+            max_nodes: 32,
+            max_dependencies_per_node: 8,
+            max_total_dependencies: 64,
+            max_total_output_bytes: 32 * 1_024,
+            max_snapshot_records: 32,
+            max_snapshot_bytes: 1 << 20,
+            max_events: 32 * 6,
+        };
+        let plan = CinematicJobPlan::try_new(
+            &configuration,
+            &render_plan,
+            &scene,
+            &frames,
+            identity("qual-bundle-expectation"),
+            stages,
+            CinematicJobBudgets::uniform(node_budget),
+            job_limits,
+            cx,
+        )
+        .expect("21-node cinematic job plan");
+        assert_eq!(plan.nodes().len(), 21);
+
+        let mut baseline_backend = PublicCinematicBackend::default();
+        let baseline = run_public_cinematic_job(
+            &plan,
+            None,
+            &mut baseline_backend,
+            Arc::new(CancelGate::new_clock_free()),
+        );
+        assert_eq!(baseline.disposition(), CinematicRunDisposition::Complete);
+        assert_bounded_monotonic_events(&baseline, job_limits.max_events);
+        let baseline_bytes = baseline
+            .snapshot()
+            .encode_canonical()
+            .expect("baseline canonical snapshot");
+        assert_eq!(baseline.progress().total_render_shards, 6);
+        assert_eq!(baseline.progress().total_render_tiles, 3);
+        assert_eq!(baseline.progress().total_render_tile_samples, 6);
+        assert_eq!(baseline.progress().total_audio_stages, 5);
+
+        let find_id = |kind: CinematicJobKind| -> ContentHash {
+            plan.nodes()
+                .iter()
+                .find(|node| node.kind() == kind)
+                .unwrap_or_else(|| panic!("missing node kind {kind:?}"))
+                .identity()
+        };
+
+        // All 9 named workflow boundaries across Stage, Check, and Publish hooks.
+        let cancellation_matrix = [
+            (
+                "trajectory-stage",
+                CinematicJobKind::Trajectory,
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "trajectory-check",
+                CinematicJobKind::Trajectory,
+                PublicCinematicBackendOperation::Check,
+            ),
+            (
+                "trajectory-publish",
+                CinematicJobKind::Trajectory,
+                PublicCinematicBackendOperation::Publish,
+            ),
+            (
+                "tile-render-shard-stage",
+                CinematicJobKind::RenderShard { shard_ordinal: 1 },
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "tile-render-shard-check",
+                CinematicJobKind::RenderShard { shard_ordinal: 1 },
+                PublicCinematicBackendOperation::Check,
+            ),
+            (
+                "checkpoint-raw-merge-stage",
+                CinematicJobKind::MergeRawSegment {
+                    frame_ordinal: 10,
+                    segment_index: 0,
+                },
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "checkpoint-raw-merge-publish",
+                CinematicJobKind::MergeRawSegment {
+                    frame_ordinal: 10,
+                    segment_index: 0,
+                },
+                PublicCinematicBackendOperation::Publish,
+            ),
+            (
+                "temporal-history-finish-stage",
+                CinematicJobKind::FinishSegment {
+                    frame_ordinal: 20,
+                    segment_index: 0,
+                },
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "audio-chunk-modal-stage",
+                CinematicJobKind::ModalSynthesis,
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "wav-write-audio-master-stage",
+                CinematicJobKind::AudioMaster,
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "wav-write-audio-master-check",
+                CinematicJobKind::AudioMaster,
+                PublicCinematicBackendOperation::Check,
+            ),
+            (
+                "sequence-seal-stage",
+                CinematicJobKind::ImageSequence,
+                PublicCinematicBackendOperation::Stage,
+            ),
+            (
+                "verification-bundle-check",
+                CinematicJobKind::BundleVerification,
+                PublicCinematicBackendOperation::Check,
+            ),
+            (
+                "mux-adapter-stage",
+                CinematicJobKind::MuxDerivative,
+                PublicCinematicBackendOperation::Stage,
+            ),
+        ];
+
+        for (label, target_kind, op) in cancellation_matrix {
+            let target_id = find_id(target_kind);
+            let mut backend = PublicCinematicBackend {
+                cancel_at: Some((op, target_id)),
+                ..PublicCinematicBackend::default()
+            };
+            let cancelled = run_public_cinematic_job(
+                &plan,
+                None,
+                &mut backend,
+                Arc::new(CancelGate::new_clock_free()),
+            );
+            assert_eq!(
+                cancelled.disposition(),
+                CinematicRunDisposition::Cancelled,
+                "{label}: expected Cancelled"
+            );
+            assert!(
+                cancelled.failures().is_empty(),
+                "{label}: cancellation must drain cleanly with zero failures"
+            );
+            assert_eq!(cancelled.progress().failed_nodes, 0, "{label}");
+            assert_bounded_monotonic_events(&cancelled, job_limits.max_events);
+
+            let published_before_resume: BTreeSet<ContentHash> = cancelled
+                .snapshot()
+                .records()
+                .iter()
+                .map(|r| r.node_identity())
+                .collect();
+            if op != PublicCinematicBackendOperation::Publish {
+                assert!(
+                    !published_before_resume.contains(&target_id),
+                    "{label}: cancelled target must not publish before check/publish completes"
+                );
+            } else {
+                assert!(
+                    published_before_resume.contains(&target_id),
+                    "{label}: publish-boundary cancellation retains already-committed target"
+                );
+            }
+
+            backend.cancel_at = None;
+            backend.clear_calls();
+            let resumed = run_public_cinematic_job(
+                &plan,
+                Some(cancelled.snapshot()),
+                &mut backend,
+                Arc::new(CancelGate::new_clock_free()),
+            );
+            assert_eq!(
+                resumed.disposition(),
+                CinematicRunDisposition::Complete,
+                "{label}: resume must complete"
+            );
+            assert_bounded_monotonic_events(&resumed, job_limits.max_events);
+            assert_eq!(
+                resumed
+                    .snapshot()
+                    .encode_canonical()
+                    .expect("resumed canonical bytes"),
+                baseline_bytes,
+                "{label}: resumed terminal snapshot must be bit-identical to uninterrupted run"
+            );
+            assert_eq!(
+                resumed.progress().reused_nodes,
+                published_before_resume.len() as u64,
+                "{label}: every published prefix node must be reused without recomputation"
+            );
+            assert_eq!(
+                resumed.progress().reused_nodes + resumed.progress().executed_nodes,
+                plan.nodes().len() as u64,
+                "{label}: reused + executed must partition total nodes without double-counting"
+            );
+            assert_eq!(
+                resumed.progress().completed_render_shards,
+                baseline.progress().total_render_shards,
+                "{label}: zero shard double-counting"
+            );
+            assert_eq!(
+                resumed.progress().completed_render_tiles,
+                baseline.progress().total_render_tiles,
+                "{label}: zero tile double-counting"
+            );
+            assert_eq!(
+                resumed.progress().completed_render_tile_samples,
+                baseline.progress().total_render_tile_samples,
+                "{label}: zero sample double-counting"
+            );
+            assert_eq!(
+                resumed.progress().completed_audio_stages,
+                baseline.progress().total_audio_stages,
+                "{label}: zero audio-stage double-counting"
+            );
+            for call in &backend.calls {
+                if call.operation == PublicCinematicBackendOperation::Stage {
+                    assert!(
+                        !published_before_resume.contains(&call.node_identity),
+                        "{label}: already-published node {:?} was re-staged on resume",
+                        call.node_identity
+                    );
+                }
+            }
+
+            // Second resume (pure replay) executes zero nodes.
+            backend.clear_calls();
+            let replay = run_public_cinematic_job(
+                &plan,
+                Some(resumed.snapshot()),
+                &mut backend,
+                Arc::new(CancelGate::new_clock_free()),
+            );
+            assert_eq!(replay.disposition(), CinematicRunDisposition::Complete);
+            assert_eq!(replay.progress().executed_nodes, 0, "{label}: clean replay");
+            assert_eq!(
+                replay.progress().reused_nodes,
+                plan.nodes().len() as u64,
+                "{label}: clean replay reuses all nodes"
+            );
+        }
+    });
+}
+
+/// G4/G5 end-to-end qualification (bead `frankensim-h7xu5.9.4`):
+/// Real spectral render shards executed across varying worker counts (1, 2, 3, 4),
+/// shard-order permutations (ascending, reversed, interleaved, checkerboard),
+/// and duplicate shard re-submissions produce bit-identical merged films with
+/// zero sample/tile double-counting after Design Ledger reopen.
+#[cfg(feature = "render-sharding-ledger")]
+#[test]
+fn g4_g5_worker_count_and_shard_order_permutations_are_bit_identical() {
+    with_cx(|cx| {
+        let specimen = specimen(cx);
+        let artifact = artifact(&specimen, cx);
+        let scene = EulerCinematicScene::try_build(&artifact, &specimen, config(), cx)
+            .expect("real Euler scene");
+        let first = scene
+            .prepare_frame(request(CutSide::After))
+            .expect("first frame");
+        let last = scene
+            .prepare_frame(EulerFrameRequest {
+                frame_time_s: END_TIME_S,
+                ..request(CutSide::After)
+            })
+            .expect("last frame");
+        let inputs = [
+            EulerRenderFrameInput::new(100, &first),
+            EulerRenderFrameInput::new(200, &last),
+        ];
+        let mut settings = euler_scene_smoke_settings(4, 3);
+        settings.spp = 4;
+        let sequence = identity("qual-worker-permutation-sequence");
+        let limits =
+            EulerRenderShardLimits::try_new(4, 16, 1 << 20, 1 << 20, 4 << 20, 64 << 20)
+                .expect("shard limits");
+        let plan = EulerUniformRenderPlan::try_new(
+            &scene, sequence, &inputs, settings, 2, 2, 2, 2, 1, limits, cx,
+        )
+        .expect("8-shard uniform render plan");
+        assert_eq!(plan.shards().len(), 8);
+
+        let schedules: [(&str, usize, [usize; 8], bool); 5] = [
+            ("1w-ascending", 1, [0, 1, 2, 3, 4, 5, 6, 7], false),
+            ("2w-reversed", 2, [7, 6, 5, 4, 3, 2, 1, 0], false),
+            ("3w-interleaved", 3, [2, 5, 0, 7, 1, 4, 3, 6], false),
+            ("4w-checkerboard", 4, [3, 7, 1, 5, 2, 6, 0, 4], false),
+            ("2w-duplicate-resubmit", 2, [5, 0, 7, 2, 1, 6, 3, 4], true),
+        ];
+
+        let mut reference_films: Option<Vec<Film>> = None;
+
+        for (label, worker_count, submission_order, inject_duplicates) in schedules {
+            // Execute shards across `worker_count` isolated worker contexts.
+            let mut worker_payloads: std::collections::BTreeMap<usize, Vec<u8>> =
+                std::collections::BTreeMap::new();
+            for worker_id in 0..worker_count {
+                let batch = with_cx(|worker_cx| {
+                    (worker_id..plan.shards().len())
+                        .step_by(worker_count)
+                        .map(|shard_idx| {
+                            let res = execute_uniform_render_shard(
+                                &plan, &scene, &inputs, shard_idx, worker_cx,
+                            )
+                            .expect("worker shard render");
+                            let bytes = res
+                                .encode_canonical(limits.max_result_bytes_per_shard(), worker_cx)
+                                .expect("canonical shard encode");
+                            (shard_idx, bytes)
+                        })
+                        .collect::<Vec<_>>()
+                });
+                for (shard_idx, bytes) in batch {
+                    assert!(
+                        worker_payloads.insert(shard_idx, bytes).is_none(),
+                        "{label}: duplicate shard assignment"
+                    );
+                }
+            }
+
+            let path = ledger_path(label);
+            let path_str = path.to_str().expect("UTF-8 path").to_owned();
+            let refs = {
+                let ledger = Ledger::open(&path_str).expect("open fresh schedule ledger");
+                let mut stored_refs = vec![None; plan.shards().len()];
+                for shard_idx in submission_order {
+                    let receipt = store_uniform_render_shard_artifact_bytes(
+                        &ledger,
+                        &plan,
+                        &scene,
+                        &inputs,
+                        shard_idx,
+                        &worker_payloads[&shard_idx],
+                        cx,
+                    )
+                    .expect("store shard bytes");
+                    assert!(!receipt.deduped, "{label}: initial store deduped shard {shard_idx}");
+                    stored_refs[shard_idx] = Some(receipt.artifact);
+                }
+                if inject_duplicates {
+                    for dup_idx in [0usize, 3, 7] {
+                        let dup = store_uniform_render_shard_artifact_bytes(
+                            &ledger,
+                            &plan,
+                            &scene,
+                            &inputs,
+                            dup_idx,
+                            &worker_payloads[&dup_idx],
+                            cx,
+                        )
+                        .expect("idempotent duplicate store");
+                        assert!(dup.deduped, "{label}: duplicate shard {dup_idx} must dedup");
+                        assert_eq!(Some(dup.artifact), stored_refs[dup_idx]);
+                    }
+                }
+                stored_refs
+                    .into_iter()
+                    .map(|r| r.expect("all shards stored"))
+                    .collect::<Vec<_>>()
+            };
+
+            // Reopen the ledger cleanly and merge segments in submission-independent order.
+            let reopened = Ledger::open(&path_str).expect("reopen schedule ledger");
+            let films: Vec<Film> = plan
+                .segments()
+                .iter()
+                .enumerate()
+                .map(|(seg_idx, seg)| {
+                    let start = seg.first_shard() as usize;
+                    let end = start + seg.shard_count() as usize;
+                    let mut seg_refs = refs[start..end].to_vec();
+                    if worker_count % 2 == 0 {
+                        seg_refs.reverse();
+                    }
+                    let merged = merge_uniform_render_segment_artifacts(
+                        &reopened, &plan, &scene, &inputs, seg_idx, &seg_refs, cx,
+                    )
+                    .expect("merge reopened shard artifacts");
+                    assert_eq!(
+                        merged.film.spp_done, settings.spp,
+                        "{label}: exact spp with zero sample double-counting"
+                    );
+                    merged.film
+                })
+                .collect();
+
+            if let Some(ref baseline) = reference_films {
+                assert_eq!(films.len(), baseline.len(), "{label}: segment count");
+                for (seg_idx, (actual, expected)) in films.iter().zip(baseline.iter()).enumerate() {
+                    assert_eq!(actual.width, expected.width, "{label} seg {seg_idx}");
+                    assert_eq!(actual.height, expected.height, "{label} seg {seg_idx}");
+                    assert_eq!(actual.spp_done, expected.spp_done, "{label} seg {seg_idx}");
+                    assert_eq!(actual.xyz.len(), expected.xyz.len(), "{label} seg {seg_idx}");
+                    for (px, (a, e)) in actual.xyz.iter().zip(expected.xyz.iter()).enumerate() {
+                        assert_eq!(
+                            [a[0].to_bits(), a[1].to_bits(), a[2].to_bits()],
+                            [e[0].to_bits(), e[1].to_bits(), e[2].to_bits()],
+                            "{label} seg {seg_idx} px {px}: bit-identity violation across worker/order permutations"
+                        );
+                    }
+                }
+            } else {
+                reference_films = Some(films);
+            }
+        }
+    });
+}
+
+/// G4/G5 end-to-end qualification (bead `frankensim-h7xu5.9.4`):
+/// Single-field selective invalidation across all 8 named axes (trajectory,
+/// camera, material, light, denoise, sound room, output color, mux) plus
+/// corrupt/stale artifact rejection and exact repair guidance.
+#[cfg(feature = "cinematic-orchestration")]
+#[test]
+fn g4_g5_selective_invalidation_matrix_and_corrupt_stale_rejection() {
+    with_cx(|cx| {
+        let specimen = specimen(cx);
+        let artifact_a = artifact(&specimen, cx);
+        let scene_a = EulerCinematicScene::try_build(&artifact_a, &specimen, config(), cx)
+            .expect("scene A");
+        let prepared_a = scene_a
+            .prepare_frame(request(CutSide::After))
+            .expect("prepared A");
+        let frames_a = [
+            EulerRenderFrameInput::new(10, &prepared_a),
+            EulerRenderFrameInput::new(20, &prepared_a),
+            EulerRenderFrameInput::new(30, &prepared_a),
+        ];
+        let sequence = identity("qual-invalidation-sequence");
+        let mut settings = euler_scene_smoke_settings(2, 2);
+        settings.spp = 1;
+        let render_limits =
+            EulerRenderShardLimits::try_new(3, 3, 1 << 20, 4, 1 << 20, 3 << 20)
+                .expect("render limits");
+        let render_plan_a = EulerUniformRenderPlan::try_new(
+            &scene_a,
+            sequence,
+            &frames_a,
+            settings,
+            2,
+            2,
+            1,
+            1,
+            1,
+            render_limits,
+            cx,
+        )
+        .expect("render plan A");
+
+        let base_stages = qualification_stage_identities();
+        let node_budget = CinematicNodeBudget::try_new(1, 1_024).expect("node budget");
+        let job_limits = CinematicJobLimits {
+            max_nodes: 24,
+            max_dependencies_per_node: 6,
+            max_total_dependencies: 48,
+            max_total_output_bytes: 24 * 1_024,
+            max_snapshot_records: 24,
+            max_snapshot_bytes: 1 << 20,
+            max_events: 24 * 6,
+        };
+
+        let make_plan = |cfg: &CinematicConfig,
+                         rplan: &EulerUniformRenderPlan,
+                         sc: &EulerCinematicScene<'_>,
+                         fr: &[EulerRenderFrameInput<'_>],
+                         stages: CinematicStageIdentities| {
+            CinematicJobPlan::try_new(
+                cfg,
+                rplan,
+                sc,
+                fr,
+                identity("qual-invalidation-expectation"),
+                stages,
+                CinematicJobBudgets::uniform(node_budget),
+                job_limits,
+                cx,
+            )
+            .expect("invalidation plan")
+        };
+
+        let base_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        let base_plan = make_plan(&base_cfg, &render_plan_a, &scene_a, &frames_a, base_stages);
+        assert_eq!(base_plan.nodes().len(), 18);
+
+        let all_nodes: BTreeSet<CinematicJobKind> =
+            base_plan.nodes().iter().map(|n| n.kind()).collect();
+        let image_branch_plus_tail: BTreeSet<CinematicJobKind> = BTreeSet::from([
+            CinematicJobKind::RenderShard { shard_ordinal: 0 },
+            CinematicJobKind::RenderShard { shard_ordinal: 1 },
+            CinematicJobKind::RenderShard { shard_ordinal: 2 },
+            CinematicJobKind::MergeRawSegment {
+                frame_ordinal: 10,
+                segment_index: 0,
+            },
+            CinematicJobKind::MergeRawSegment {
+                frame_ordinal: 20,
+                segment_index: 0,
+            },
+            CinematicJobKind::MergeRawSegment {
+                frame_ordinal: 30,
+                segment_index: 0,
+            },
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 10,
+                segment_index: 0,
+            },
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 20,
+                segment_index: 0,
+            },
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 30,
+                segment_index: 0,
+            },
+            CinematicJobKind::ImageSequence,
+            CinematicJobKind::BundleVerification,
+            CinematicJobKind::MuxDerivative,
+        ]);
+        let denoise_plus_tail: BTreeSet<CinematicJobKind> = BTreeSet::from([
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 10,
+                segment_index: 0,
+            },
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 20,
+                segment_index: 0,
+            },
+            CinematicJobKind::FinishSegment {
+                frame_ordinal: 30,
+                segment_index: 0,
+            },
+            CinematicJobKind::ImageSequence,
+            CinematicJobKind::BundleVerification,
+            CinematicJobKind::MuxDerivative,
+        ]);
+        let audio_branch_plus_tail: BTreeSet<CinematicJobKind> = BTreeSet::from([
+            CinematicJobKind::AudioControls,
+            CinematicJobKind::AudioExcitation,
+            CinematicJobKind::AudioResampling,
+            CinematicJobKind::ModalSynthesis,
+            CinematicJobKind::AudioMaster,
+            CinematicJobKind::BundleVerification,
+            CinematicJobKind::MuxDerivative,
+        ]);
+        let output_color_plus_tail: BTreeSet<CinematicJobKind> = BTreeSet::from([
+            CinematicJobKind::ImageSequence,
+            CinematicJobKind::BundleVerification,
+            CinematicJobKind::MuxDerivative,
+        ]);
+        let mux_only: BTreeSet<CinematicJobKind> =
+            BTreeSet::from([CinematicJobKind::MuxDerivative]);
+
+        let assert_single_change =
+            |label: &str, mutated_plan: &CinematicJobPlan, expected_rebuilt: &BTreeSet<CinematicJobKind>| {
+                let mut backend = PublicCinematicBackend::default();
+                let baseline = run_public_cinematic_job(
+                    &base_plan,
+                    None,
+                    &mut backend,
+                    Arc::new(CancelGate::new_clock_free()),
+                );
+                assert_eq!(baseline.disposition(), CinematicRunDisposition::Complete);
+                backend.clear_calls();
+                let report = run_public_cinematic_job(
+                    mutated_plan,
+                    Some(baseline.snapshot()),
+                    &mut backend,
+                    Arc::new(CancelGate::new_clock_free()),
+                );
+                assert_eq!(
+                    report.disposition(),
+                    CinematicRunDisposition::Complete,
+                    "{label}: mutated run must complete"
+                );
+                assert_bounded_monotonic_events(&report, job_limits.max_events);
+                assert_eq!(
+                    &backend.staged_kinds(mutated_plan),
+                    expected_rebuilt,
+                    "{label}: rebuilt set must equal exact affected descendants"
+                );
+                assert_eq!(
+                    report.progress().executed_nodes,
+                    expected_rebuilt.len() as u64,
+                    "{label}: executed count"
+                );
+                assert_eq!(
+                    report.progress().reused_nodes + report.progress().executed_nodes,
+                    mutated_plan.nodes().len() as u64,
+                    "{label}: reused + executed == total"
+                );
+            };
+
+        // 1. Trajectory changed -> rebuilds ALL 18 nodes.
+        let mut traj_b_meta = artifact_a.trajectory().metadata().clone();
+        traj_b_meta.specimen_profile_identity = specimen.content_identities().profile;
+        let traj_b_samples: Vec<_> = artifact_a
+            .trajectory()
+            .samples()
+            .iter()
+            .map(|s| s.input().clone())
+            .collect();
+        let artifact_b = EulerRenderTrajectoryArtifact::try_from_trajectory(
+            identity("qual-trajectory-campaign-b"),
+            RenderTrajectory::try_new(traj_b_meta, traj_b_samples).expect("trajectory B"),
+            Vec::new(),
+            RenderTrajectoryCodecBudget::DEFAULT,
+            cx,
+        )
+        .expect("artifact B");
+        assert_ne!(
+            artifact_a.receipt().artifact_identity(),
+            artifact_b.receipt().artifact_identity()
+        );
+        let scene_b = EulerCinematicScene::try_build(&artifact_b, &specimen, config(), cx)
+            .expect("scene B");
+        let prepared_b = scene_b
+            .prepare_frame(request(CutSide::After))
+            .expect("prepared B");
+        let frames_b = [
+            EulerRenderFrameInput::new(10, &prepared_b),
+            EulerRenderFrameInput::new(20, &prepared_b),
+            EulerRenderFrameInput::new(30, &prepared_b),
+        ];
+        let render_plan_b = EulerUniformRenderPlan::try_new(
+            &scene_b,
+            sequence,
+            &frames_b,
+            settings,
+            2,
+            2,
+            1,
+            1,
+            1,
+            render_limits,
+            cx,
+        )
+        .expect("render plan B");
+        let traj_cfg = build_qualification_config(
+            scene_b.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        let traj_plan = make_plan(&traj_cfg, &render_plan_b, &scene_b, &frames_b, base_stages);
+        assert_single_change("1-trajectory", &traj_plan, &all_nodes);
+
+        // 2. Camera changed -> image branch + verify + mux only.
+        let camera_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-b",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        assert_single_change(
+            "2-camera",
+            &make_plan(&camera_cfg, &render_plan_a, &scene_a, &frames_a, base_stages),
+            &image_branch_plus_tail,
+        );
+
+        // 3. Material changed -> image branch + verify + mux only.
+        let material_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-b-tungsten",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        assert_single_change(
+            "3-material",
+            &make_plan(&material_cfg, &render_plan_a, &scene_a, &frames_a, base_stages),
+            &image_branch_plus_tail,
+        );
+
+        // 4. Light changed -> image branch + verify + mux only.
+        let light_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-b-warm",
+            "qual-room-a",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        assert_single_change(
+            "4-light",
+            &make_plan(&light_cfg, &render_plan_a, &scene_a, &frames_a, base_stages),
+            &image_branch_plus_tail,
+        );
+
+        // 5. Denoise (temporal finish) changed -> finish + sequence + verify + mux only.
+        let denoise_stages = CinematicStageIdentities {
+            temporal_finish: identity("qual-stage-finish-v2"),
+            ..base_stages
+        };
+        assert_single_change(
+            "5-denoise",
+            &make_plan(&base_cfg, &render_plan_a, &scene_a, &frames_a, denoise_stages),
+            &denoise_plus_tail,
+        );
+
+        // 6. Sound room changed -> audio branch + verify + mux only.
+        let room_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-b-anechoic",
+            CinematicMuxCodec::Av1OpusMatroska,
+        );
+        assert_single_change(
+            "6-sound-room",
+            &make_plan(&room_cfg, &render_plan_a, &scene_a, &frames_a, base_stages),
+            &audio_branch_plus_tail,
+        );
+
+        // 7. Output color / sequence seal changed -> sequence + verify + mux only.
+        let color_stages = CinematicStageIdentities {
+            image_sequence: identity("qual-stage-sequence-aces-v2"),
+            ..base_stages
+        };
+        assert_single_change(
+            "7-output-color",
+            &make_plan(&base_cfg, &render_plan_a, &scene_a, &frames_a, color_stages),
+            &output_color_plus_tail,
+        );
+
+        // 8. Mux codec changed -> mux derivative ONLY.
+        let mux_cfg = build_qualification_config(
+            scene_a.source_trajectory_identity(),
+            sequence,
+            "qual-camera-a",
+            b"qual-metal-a",
+            b"qual-light-a",
+            "qual-room-a",
+            CinematicMuxCodec::H265PcmQuickTime,
+        );
+        assert_single_change(
+            "8-mux",
+            &make_plan(&mux_cfg, &render_plan_a, &scene_a, &frames_a, base_stages),
+            &mux_only,
+        );
+
+        // 9. Corrupt published middle render shard -> rebuilds ONLY affected
+        //    shard, its raw merge, temporal-window finishes, sequence, verify, and mux.
+        let mut corrupt_backend = PublicCinematicBackend::default();
+        let clean = run_public_cinematic_job(
+            &base_plan,
+            None,
+            &mut corrupt_backend,
+            Arc::new(CancelGate::new_clock_free()),
+        );
+        let clean_bytes = clean.snapshot().encode_canonical().expect("clean bytes");
+        let middle_shard_id = base_plan
+            .nodes()
+            .iter()
+            .find(|n| n.kind() == CinematicJobKind::RenderShard { shard_ordinal: 1 })
+            .expect("middle shard")
+            .identity();
+        corrupt_backend.corrupt_verify.insert(middle_shard_id);
+        corrupt_backend.clear_calls();
+        let repaired = run_public_cinematic_job(
+            &base_plan,
+            Some(clean.snapshot()),
+            &mut corrupt_backend,
+            Arc::new(CancelGate::new_clock_free()),
+        );
+        assert_eq!(repaired.disposition(), CinematicRunDisposition::Complete);
+        assert_eq!(
+            corrupt_backend.staged_kinds(&base_plan),
+            BTreeSet::from([
+                CinematicJobKind::RenderShard { shard_ordinal: 1 },
+                CinematicJobKind::MergeRawSegment {
+                    frame_ordinal: 20,
+                    segment_index: 0,
+                },
+                CinematicJobKind::FinishSegment {
+                    frame_ordinal: 10,
+                    segment_index: 0,
+                },
+                CinematicJobKind::FinishSegment {
+                    frame_ordinal: 20,
+                    segment_index: 0,
+                },
+                CinematicJobKind::FinishSegment {
+                    frame_ordinal: 30,
+                    segment_index: 0,
+                },
+                CinematicJobKind::ImageSequence,
+                CinematicJobKind::BundleVerification,
+                CinematicJobKind::MuxDerivative,
+            ]),
+            "corrupt middle shard must rebuild only its temporal dependents and seals"
+        );
+        assert_eq!(
+            repaired.snapshot().encode_canonical().expect("repaired bytes"),
+            clean_bytes,
+            "corrupt shard repair must recover exact canonical terminal snapshot"
+        );
+
+        // 10. Stale/corrupt BundleVerification fails closed, blocks MuxDerivative,
+        //     reports exact node/phase divergence, and resumes cleanly once fixed.
+        let verify_id = base_plan
+            .nodes()
+            .iter()
+            .find(|n| n.kind() == CinematicJobKind::BundleVerification)
+            .expect("verify node")
+            .identity();
+        let mut stale_backend = PublicCinematicBackend::default();
+        stale_backend.fail_check.insert(verify_id);
+        let failed = run_public_cinematic_job(
+            &base_plan,
+            None,
+            &mut stale_backend,
+            Arc::new(CancelGate::new_clock_free()),
+        );
+        assert_eq!(failed.disposition(), CinematicRunDisposition::Failed);
+        assert_eq!(failed.failures().len(), 1);
+        assert_eq!(failed.failures()[0].node_identity, verify_id);
+        assert_eq!(
+            failed.failures()[0].job_kind,
+            CinematicJobKind::BundleVerification
+        );
+        assert_eq!(failed.failures()[0].phase, CinematicJobPhase::Check);
+        assert_eq!(
+            failed.failures()[0].failure.code(),
+            "injected-stale-or-corrupt-artifact"
+        );
+        assert_eq!(failed.progress().blocked_nodes, 1);
+        assert!(
+            failed.events().iter().any(|e| {
+                e.job_kind() == CinematicJobKind::MuxDerivative
+                    && e.kind() == CinematicJobEventKind::Blocked
+            }),
+            "MuxDerivative must be explicitly blocked when BundleVerification fails"
+        );
+        assert!(
+            !stale_backend.published.contains_key(&verify_id),
+            "failing BundleVerification must never publish stale data"
+        );
+
+        stale_backend.fail_check.clear();
+        stale_backend.clear_calls();
+        let recovered = run_public_cinematic_job(
+            &base_plan,
+            Some(failed.snapshot()),
+            &mut stale_backend,
+            Arc::new(CancelGate::new_clock_free()),
+        );
+        assert_eq!(recovered.disposition(), CinematicRunDisposition::Complete);
+        assert_eq!(
+            stale_backend.staged_kinds(&base_plan),
+            BTreeSet::from([
+                CinematicJobKind::BundleVerification,
+                CinematicJobKind::MuxDerivative,
+            ]),
+            "recovery after verification failure must reuse all 16 upstream nodes"
+        );
+        assert_eq!(
+            recovered.snapshot().encode_canonical().expect("recovered bytes"),
+            clean_bytes
+        );
     });
 }

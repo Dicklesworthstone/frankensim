@@ -34,6 +34,8 @@ pub mod modal;
 pub mod eigenstrain;
 /// Source-temperature objectives through the original physical density map.
 pub mod thermal;
+/// Re-exported `fs-topo` voxel Betti, 0D-persistence & self-intersection validity gate.
+pub use crate::topo_gate;
 pub use operator::{AdaptiveSdf3Elasticity, Sdf3Elasticity};
 pub(crate) use operator::{
     admit_affine_material_domain, admit_load_space_material_domain, admit_material_domain,

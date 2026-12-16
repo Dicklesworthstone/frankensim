@@ -2247,3 +2247,132 @@ fn g3_scientific_overlay_handles_interpolation_clipping_budgets_and_cancellation
         ));
     });
 }
+
+#[test]
+fn sah_veb_accel_policy_emits_certificate_and_matches_median_legacy_render() {
+    use fs_render::charts::{BvhBuildError, BvhLayoutKind};
+    use fs_render::tlas_sah::{AccelBuildPolicy, TlasSahBudget};
+
+    with_cx(false, |cx| {
+        let specimen = specimen(cx);
+        let artifact = artifact(&specimen, None, false, Vec::new(), cx);
+        let scene_config = config();
+
+        // 1. Default try_build and explicit MedianLegacy are 100% bit-identical.
+        let legacy_default =
+            EulerCinematicScene::try_build(&artifact, &specimen, scene_config.clone(), cx)
+                .expect("legacy default build");
+        let legacy_explicit = EulerCinematicScene::try_build_with_accel_policy(
+            &artifact,
+            &specimen,
+            scene_config.clone(),
+            AccelBuildPolicy::MedianLegacy,
+            cx,
+        )
+        .expect("explicit MedianLegacy build");
+        assert_eq!(legacy_default.accel_policy(), AccelBuildPolicy::MedianLegacy);
+        assert_eq!(legacy_default.disc_sah_certificate(), None);
+        assert_eq!(legacy_default.scene_identity(), legacy_explicit.scene_identity());
+        assert_eq!(
+            legacy_default.preview_mesh_receipt(),
+            legacy_explicit.preview_mesh_receipt()
+        );
+
+        // 2. Opt-in SahVeb builds deterministic SAH+vEB BLAS with certificate,
+        //    distinct scene_identity, and identical rendered radiance.
+        let sah_policy = AccelBuildPolicy::SahVeb(TlasSahBudget::default());
+        let sah_first = EulerCinematicScene::try_build_with_accel_policy(
+            &artifact,
+            &specimen,
+            scene_config.clone(),
+            sah_policy,
+            cx,
+        )
+        .expect("SAH+vEB first build");
+        let sah_replay = EulerCinematicScene::try_build_with_accel_policy(
+            &artifact,
+            &specimen,
+            scene_config.clone(),
+            sah_policy,
+            cx,
+        )
+        .expect("SAH+vEB deterministic replay");
+
+        assert_eq!(sah_first.accel_policy(), sah_policy);
+        assert_eq!(sah_first.scene_identity(), sah_replay.scene_identity());
+        assert_eq!(
+            sah_first.preview_mesh_receipt().bvh_fingerprint,
+            sah_replay.preview_mesh_receipt().bvh_fingerprint
+        );
+        assert_ne!(
+            sah_first.scene_identity(),
+            legacy_default.scene_identity(),
+            "SAH+vEB must domain-separate scene_identity from MedianLegacy"
+        );
+        assert_eq!(
+            sah_first.preview_mesh_receipt().mesh_identity,
+            legacy_default.preview_mesh_receipt().mesh_identity,
+            "mesh geometry identity is unchanged by acceleration layout"
+        );
+        let cert = sah_first
+            .disc_sah_certificate()
+            .expect("SAH+vEB scene must emit a compiled SahCostCertificate");
+        let expected_layout = if cert.used_median_fallback {
+            BvhLayoutKind::MedianFallbackVeb
+        } else {
+            BvhLayoutKind::SahVeb
+        };
+        assert_eq!(cert.layout, expected_layout);
+        assert!(cert.sah_cost.is_finite() && cert.sah_cost > 0.0);
+        assert!(cert.median_baseline_sah_cost.is_finite());
+        assert!(
+            cert.sah_cost <= cert.median_baseline_sah_cost + 1e-12,
+            "SAH cost {} should not exceed median baseline {}",
+            cert.sah_cost,
+            cert.median_baseline_sah_cost
+        );
+        assert!(cert.predicted_speedup >= 1.0 - 1e-12);
+        assert!(cert.node_count > 0 && cert.leaf_count > 0 && cert.retained_bytes > 0);
+
+        let settings = euler_scene_smoke_settings(12, 8);
+        let request = frame_request(ExposureEventPolicy::Refuse);
+        let legacy_film = legacy_default
+            .render_frame(request, &settings, cx)
+            .expect("legacy render");
+        let sah_film = sah_first
+            .render_frame(request, &settings, cx)
+            .expect("SAH+vEB render");
+        let sah_replay_film = sah_replay
+            .render_frame(request, &settings, cx)
+            .expect("SAH+vEB replay render");
+        assert_film_bits_eq(&sah_film, &sah_replay_film, "SAH+vEB deterministic replay");
+        assert_eq!(legacy_film.xyz.len(), sah_film.xyz.len());
+        let mut max_abs_diff = 0.0_f64;
+        for (a, b) in legacy_film.xyz.iter().zip(sah_film.xyz.iter()) {
+            for ch in 0..3 {
+                assert!(b[ch].is_finite(), "non-finite SAH+vEB pixel");
+                max_abs_diff = max_abs_diff.max((a[ch] - b[ch]).abs());
+            }
+        }
+        assert!(
+            max_abs_diff <= 1e-12,
+            "SAH+vEB acceleration must preserve exact geometric ray intersections (max_abs_diff = {max_abs_diff:e})"
+        );
+
+        // 3. Invalid SAH budget fails closed with structured AccelBuild error.
+        let bad_budget = TlasSahBudget {
+            num_bins: 0,
+            ..TlasSahBudget::default()
+        };
+        assert!(matches!(
+            EulerCinematicScene::try_build_with_accel_policy(
+                &artifact,
+                &specimen,
+                scene_config,
+                AccelBuildPolicy::SahVeb(bad_budget),
+                cx,
+            ),
+            Err(EulerSceneError::AccelBuild(BvhBuildError::InvalidBudget(_)))
+        ));
+    });
+}

@@ -650,3 +650,42 @@ decision record updating or superseding `docs/COMPONENT_CONTRACT_V1.md`, a
 migration note, a bump of `COMPONENT_CONTRACT_VERSION`, and matching
 conformance-kit tests. No slice or migration may introduce pairing-specific
 branches in `fs-ports` or `fs-system`.
+
+## Unit-invariant Filtered IQN-ILS, Discrete Energy-Tank Passivity Barrier, and Dirac E-Graph Contraction
+
+Purely additive domain-neutral coupling accelerators and conservative graph
+simplification (Component v1 stays frozen at version `1`):
+
+- `FilteredIqnIls` (`relaxation`): bounded-window (`<= 12` secant columns),
+  running-peak scale-invariant multi-port IQN-ILS with twice-orthogonalized MGS
+  QR rank filtering (`drop_tolerance`), diagonal condition cap, step-norm cap,
+  and monotonic fallback to `BoundedAitkenRelaxation` or damped Picard.
+- `EnergyTankPassivityGuard` (`relaxation`): tracks a finite nonnegative
+  discrete energy tank `E_tank in [0, E_max]` and rejects any extrapolated
+  coupling proposal whose unexplained discrete energy creation
+  `Delta E_stored + D - W_in > E_tank + tol`, falling back safely without
+  draining the tank below zero.
+- `dirac_egraph`: bounded-budget equality saturation (`max_enodes <= 4096`,
+  `max_iters <= 32`) over lossless transformers, gyrators, identities, and
+  0/1-junctions with 2x2 transmission-matrix / power-conservation isomorphism
+  verification (`verify_two_port_equivalence`) and Tarjan SCC + minimal
+  feedback-vertex algebraic-loop tear-set extraction (`find_minimal_tear_set`).
+- No-claim: IQN-ILS convergence does not establish constitutive or physical
+  passivity (which remains audited by `EnergyTankPassivityGuard` and Component
+  v1 energy receipts); exact minimum tear sets apply to cyclic SCCs with at most
+  16 nodes (larger SCCs fall back deterministically to degree-ordered tearing).
+
+
+## Compositional Max-Plus Co-Simulation Schedule Bounds (`schedule_bounds`)
+
+- Additive L3 -> L1 bridge wiring `fs-tropical` onto `fs-ports` multi-rate
+  co-simulation graphs and `dirac_egraph::find_minimal_tear_set` (Component v1
+  contract `COMPONENT_ABI_VERSION == 1` remains untouched).
+- `analyze_cosim_schedule` and `analyze_cosim_schedule_auto_tear` emit
+  `CoSimLatencyCertificate` containing exact acyclic macro-step makespan,
+  per-component slack, honest tied-path detection (`unique_bottleneck = None`
+  whenever parallel critical paths tie), and cyclic Karp `max_cycle_mean` +
+  `critical_circuit` cross-checked against brute-force enumeration for `n <= 10`.
+- Enforces `fs_tropical`'s explicit node/edge/matrix caps (`4096 / 65536 / 256`)
+  and degrades honestly (`CycleAnalysisStatus::ExceedsMatrixCap`) above 256
+  components rather than truncating or failing acyclic makespan analysis.

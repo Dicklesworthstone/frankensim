@@ -16,6 +16,7 @@ fs-iface = { path = "../fs-iface" }
 fs-mms = { path = "../fs-mms" }
 fs-propcheck = { path = "../fs-propcheck" }
 fs-qty = { path = "../fs-qty" }
+fs-tropical = { path = "../fs-tropical" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

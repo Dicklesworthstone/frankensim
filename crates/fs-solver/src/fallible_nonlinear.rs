@@ -18,6 +18,9 @@ use core::fmt;
 
 use fs_exec::Cx;
 
+use crate::gcro_dr::{
+    GcroDrConfig, GcroDrError, GcroDrFallibleError, GcroDrState, RecycledSubspace,
+};
 use crate::krylov::StallDiagnosis;
 use crate::nonlinear::{
     Globalization, GlobalizationDecision, NewtonIteration, NewtonKrylovConfig, NewtonReport,
@@ -708,6 +711,131 @@ fn solve_linear_fgmres<P: FallibleNonlinearProblem>(
     })
 }
 
+/// Deterministic right-preconditioned GCRO-DR directly over
+/// [`FallibleNonlinearProblem`], recycling smallest-singular-value modes across
+/// outer Newton iterations and caller continuation steps.
+///
+/// The right preconditioner is queried at `inner_iteration = 0` so the recycled
+/// operator `J(x_k) M(x_k)^{-1}` stays strictly linear within each Newton step.
+#[allow(clippy::too_many_arguments)]
+fn solve_linear_gcro_dr<P: FallibleNonlinearProblem>(
+    problem: &P,
+    x_point: &[f64],
+    rhs: &[f64],
+    outer_iteration: usize,
+    gcro_config: GcroDrConfig,
+    subspace: &mut RecycledSubspace,
+    max_cycles: usize,
+    tolerance: f64,
+    cx: &Cx<'_>,
+    jac_evals: &mut u64,
+    scratch: &mut LinearWorkspace,
+) -> Result<LinearOutcome, FallibleNewtonError<P::Error>> {
+    let n = problem.dimension();
+    scratch.direction.fill(0.0);
+    let bnorm = norm2(rhs);
+    if !bnorm.is_finite() {
+        return Err(FallibleNewtonError::NonFiniteOperator {
+            iteration: outer_iteration,
+            stage: "rhs norm",
+        });
+    }
+    if bnorm == 0.0 {
+        return Ok(LinearOutcome {
+            iters: 0,
+            rel_residual: 0.0,
+            converged: true,
+            diagnosis: None,
+        });
+    }
+    let mut gcro = GcroDrState::new(rhs, gcro_config).map_err(|err| match err {
+        GcroDrError::MemoryBudgetExceeded { .. } => {
+            FallibleNewtonError::InvalidConfig("GCRO-DR memory budget exceeded")
+        }
+        GcroDrError::InvalidDimensions | GcroDrError::InvalidTolerance => {
+            FallibleNewtonError::InvalidConfig("invalid GCRO-DR configuration")
+        }
+        GcroDrError::DimensionMismatch => FallibleNewtonError::Dimension {
+            problem: n,
+            state: rhs.len(),
+        },
+    })?;
+    let z = &mut scratch.z;
+    let report = match gcro.run_fallible_fn(
+        n,
+        rhs,
+        subspace,
+        tolerance,
+        max_cycles,
+        cx,
+        |v, w, cx| {
+            z.fill(0.0);
+            problem
+                .preconditioner_apply(x_point, outer_iteration, 0, v, z, cx)
+                .map_err(FallibleNewtonError::Problem)?;
+            check_cancel(cx)?;
+            if z.iter().any(|val| !val.is_finite()) {
+                return Err(FallibleNewtonError::NonFiniteOperator {
+                    iteration: outer_iteration,
+                    stage: "preconditioner_apply",
+                });
+            }
+            w.fill(0.0);
+            *jac_evals = jac_evals.saturating_add(1);
+            problem
+                .jacobian_apply(x_point, z, w, cx)
+                .map_err(FallibleNewtonError::Problem)?;
+            check_cancel(cx)?;
+            if w.iter().any(|val| !val.is_finite()) {
+                return Err(FallibleNewtonError::NonFiniteOperator {
+                    iteration: outer_iteration,
+                    stage: "jacobian_apply",
+                });
+            }
+            Ok(())
+        },
+    ) {
+        Ok(report) => report,
+        Err(GcroDrFallibleError::Cancelled) => return Err(FallibleNewtonError::Cancelled),
+        Err(GcroDrFallibleError::Operator(err)) => return Err(err),
+        Err(GcroDrFallibleError::NonFiniteOperator) => {
+            return Err(FallibleNewtonError::NonFiniteOperator {
+                iteration: outer_iteration,
+                stage: "jacobian_apply",
+            });
+        }
+        Err(GcroDrFallibleError::GcroDr(_)) => {
+            return Err(FallibleNewtonError::InvalidConfig(
+                "invalid GCRO-DR solve parameters",
+            ));
+        }
+    };
+    scratch.direction.fill(0.0);
+    problem
+        .preconditioner_apply(
+            x_point,
+            outer_iteration,
+            0,
+            &gcro.x,
+            &mut scratch.direction,
+            cx,
+        )
+        .map_err(FallibleNewtonError::Problem)?;
+    check_cancel(cx)?;
+    if scratch.direction.iter().any(|val| !val.is_finite()) {
+        return Err(FallibleNewtonError::NonFiniteOperator {
+            iteration: outer_iteration,
+            stage: "preconditioner_apply",
+        });
+    }
+    Ok(LinearOutcome {
+        iters: report.iters,
+        rel_residual: report.rel_residual,
+        converged: report.converged,
+        diagnosis: report.diagnosis,
+    })
+}
+
 /// Solve `F(x) = 0` with matrix-free Newton--Krylov and direct typed error propagation.
 ///
 /// The Eisenstat--Walker forcing of each step after the first is never below
@@ -729,7 +857,7 @@ pub fn solve_fallible_newton_krylov<P: FallibleNonlinearProblem>(
 ) -> Result<FallibleNewtonSolution, FallibleNewtonError<P::Error>> {
     let mut workspace = FallibleNewtonWorkspace::default();
     workspace.solution.x = x;
-    solve_prepared(problem, config, max_iterations, &mut workspace, cx)?;
+    solve_prepared(problem, config, max_iterations, &mut workspace, None, cx)?;
     Ok(workspace.solution)
 }
 
@@ -752,7 +880,71 @@ pub fn solve_fallible_newton_krylov_reuse<'w, P: FallibleNonlinearProblem>(
 ) -> Result<&'w mut FallibleNewtonSolution, FallibleNewtonError<P::Error>> {
     workspace.solution.x.clear();
     workspace.solution.x.extend_from_slice(x);
-    solve_prepared(problem, config, max_iterations, workspace, cx)?;
+    solve_prepared(problem, config, max_iterations, workspace, None, cx)?;
+    Ok(&mut workspace.solution)
+}
+
+/// Solve `F(x) = 0` using matrix-free Newton--GCRO-DR, recycling smallest
+/// singular-value search modes across outer Newton steps and caller-owned
+/// parameter continuation sequences.
+///
+/// Reuses the exact same Eisenstat--Walker forcing, globalization, and typed
+/// refusal/cancellation semantics as [`solve_fallible_newton_krylov`], while
+/// updating `subspace` across solves so consecutive slowly varying Jacobians
+/// skip re-discovering small spectral modes.
+///
+/// # Errors
+/// Returns [`FallibleNewtonError`] on invalid Newton or GCRO-DR config,
+/// memory budget refusal, dimension mismatch, cooperative cancellation, or
+/// problem callback refusal.
+pub fn solve_fallible_newton_krylov_recycled<P: FallibleNonlinearProblem>(
+    problem: &P,
+    x: Vec<f64>,
+    config: NewtonKrylovConfig,
+    gcro_config: GcroDrConfig,
+    subspace: &mut RecycledSubspace,
+    max_iterations: usize,
+    cx: &Cx<'_>,
+) -> Result<FallibleNewtonSolution, FallibleNewtonError<P::Error>> {
+    let mut workspace = FallibleNewtonWorkspace::default();
+    workspace.solution.x = x;
+    solve_prepared(
+        problem,
+        config,
+        max_iterations,
+        &mut workspace,
+        Some((gcro_config, subspace)),
+        cx,
+    )?;
+    Ok(workspace.solution)
+}
+
+/// Workspace-reusing variant of [`solve_fallible_newton_krylov_recycled`].
+///
+/// # Errors
+/// Same typed configuration, callback, and cancellation refusals as
+/// [`solve_fallible_newton_krylov_recycled`].
+#[allow(clippy::too_many_arguments)]
+pub fn solve_fallible_newton_krylov_recycled_reuse<'w, P: FallibleNonlinearProblem>(
+    problem: &P,
+    x: &[f64],
+    config: NewtonKrylovConfig,
+    gcro_config: GcroDrConfig,
+    subspace: &mut RecycledSubspace,
+    max_iterations: usize,
+    workspace: &'w mut FallibleNewtonWorkspace,
+    cx: &Cx<'_>,
+) -> Result<&'w mut FallibleNewtonSolution, FallibleNewtonError<P::Error>> {
+    workspace.solution.x.clear();
+    workspace.solution.x.extend_from_slice(x);
+    solve_prepared(
+        problem,
+        config,
+        max_iterations,
+        workspace,
+        Some((gcro_config, subspace)),
+        cx,
+    )?;
     Ok(&mut workspace.solution)
 }
 
@@ -762,9 +954,15 @@ fn solve_prepared<P: FallibleNonlinearProblem>(
     config: NewtonKrylovConfig,
     max_iterations: usize,
     workspace: &mut FallibleNewtonWorkspace,
+    mut recycle: Option<(GcroDrConfig, &mut RecycledSubspace)>,
     cx: &Cx<'_>,
 ) -> Result<(), FallibleNewtonError<P::Error>> {
     validate_config(config)?;
+    if let Some((gcro_cfg, _)) = recycle {
+        gcro_cfg
+            .validate()
+            .map_err(|_| FallibleNewtonError::InvalidConfig("invalid GCRO-DR configuration"))?;
+    }
     let n = problem.dimension();
     let FallibleNewtonWorkspace {
         solution,
@@ -840,18 +1038,34 @@ fn solve_prepared<P: FallibleNonlinearProblem>(
         for (value, r) in rhs.iter_mut().zip(residual.iter()) {
             *value = -*r;
         }
-        let linear = solve_linear_fgmres(
-            problem,
-            x,
-            rhs,
-            iterations,
-            config.linear_restart,
-            config.max_linear_cycles,
-            forcing,
-            cx,
-            jacobian_evaluations,
-            linear_work,
-        )?;
+        let linear = if let Some((gcro_cfg, ref mut subspace)) = recycle {
+            solve_linear_gcro_dr(
+                problem,
+                x,
+                rhs,
+                iterations,
+                gcro_cfg,
+                subspace,
+                config.max_linear_cycles,
+                forcing,
+                cx,
+                jacobian_evaluations,
+                linear_work,
+            )?
+        } else {
+            solve_linear_fgmres(
+                problem,
+                x,
+                rhs,
+                iterations,
+                config.linear_restart,
+                config.max_linear_cycles,
+                forcing,
+                cx,
+                jacobian_evaluations,
+                linear_work,
+            )?
+        };
         if !linear.converged {
             terminal = Some(NewtonStallDiagnosis::LinearSolveFailed(
                 linear.diagnosis.unwrap_or(StallDiagnosis::BudgetExhausted),
@@ -1329,6 +1543,232 @@ mod tests {
                 cx,
             )
             .expect_err("cancelled context aborts blanket adapter");
+            assert!(matches!(err, FallibleNewtonError::Cancelled));
+        });
+    }
+
+    #[test]
+    fn fallible_newton_krylov_recycled_cuts_jacobian_work_across_continuation_and_matches_root() {
+        /// Ill-conditioned nonlinear continuation problem with clustered small
+        /// eigenvalues and mild nonsymmetric coupling, mirroring structural
+        /// tangent continuation where GCRO-DR deflates persistent low modes.
+        struct ShiftedNonlinearSweep {
+            n: usize,
+            load_scale: f64,
+        }
+
+        impl ShiftedNonlinearSweep {
+            fn diag(&self, i: usize) -> f64 {
+                if i < 6 {
+                    // Six persistent small modes that stall short-restart GMRES.
+                    0.02 + 0.008 * (i as f64)
+                } else {
+                    1.0 + 0.15 * ((i - 6) as f64)
+                }
+            }
+        }
+
+        impl FallibleNonlinearProblem for ShiftedNonlinearSweep {
+            type Error = DomainRefusal;
+
+            fn dimension(&self) -> usize {
+                self.n
+            }
+
+            fn residual(
+                &self,
+                x: &[f64],
+                r: &mut [f64],
+                _cx: &Cx<'_>,
+            ) -> Result<(), Self::Error> {
+                for i in 0..self.n {
+                    let prev = if i > 0 { 0.04 * x[i - 1] } else { 0.0 };
+                    let next = if i + 1 < self.n { -0.04 * x[i + 1] } else { 0.0 };
+                    let rhs_i = self.load_scale * (1.0 + 0.25 * ((i % 5) as f64));
+                    r[i] = self.diag(i) * x[i] + prev + next + 0.015 * x[i] * x[i] * x[i] - rhs_i;
+                }
+                Ok(())
+            }
+
+            fn jacobian_apply(
+                &self,
+                x: &[f64],
+                d: &[f64],
+                out: &mut [f64],
+                _cx: &Cx<'_>,
+            ) -> Result<(), Self::Error> {
+                for i in 0..self.n {
+                    let prev = if i > 0 { 0.04 * d[i - 1] } else { 0.0 };
+                    let next = if i + 1 < self.n { -0.04 * d[i + 1] } else { 0.0 };
+                    out[i] = (self.diag(i) + 0.045 * x[i] * x[i]) * d[i] + prev + next;
+                }
+                Ok(())
+            }
+        }
+
+        let n = 48usize;
+        let gate = CancelGate::new_clock_free();
+        let nk_cfg = NewtonKrylovConfig {
+            absolute_tolerance: 1e-10,
+            relative_tolerance: 1e-10,
+            linear_restart: 8,
+            max_linear_cycles: 40,
+            forcing_minimum: 1e-6,
+            forcing_maximum: 1e-3,
+            ..NewtonKrylovConfig::default()
+        };
+        let gcro_cfg = GcroDrConfig {
+            restart: 8,
+            recycle_dim: 6,
+            ..GcroDrConfig::default()
+        };
+
+        let loads = [0.25_f64, 0.50, 0.75, 1.00];
+        with_cx(&gate, |cx| {
+            let mut x_plain = vec![0.0_f64; n];
+            let mut x_gcro = vec![0.0_f64; n];
+            let mut plain_jac = 0u64;
+            let mut gcro_jac = 0u64;
+            let mut subspace = RecycledSubspace::new(n);
+
+            for &load_scale in &loads {
+                let problem = ShiftedNonlinearSweep { n, load_scale };
+                let sol_plain = solve_fallible_newton_krylov(&problem, x_plain, nk_cfg, 25, cx)
+                    .expect("plain Newton-Krylov converges");
+                assert!(sol_plain.report.converged);
+                plain_jac += sol_plain.jacobian_evaluations;
+                x_plain = sol_plain.x;
+
+                let sol_gcro = solve_fallible_newton_krylov_recycled(
+                    &problem,
+                    x_gcro,
+                    nk_cfg,
+                    gcro_cfg,
+                    &mut subspace,
+                    25,
+                    cx,
+                )
+                .expect("recycled Newton-GCRO-DR converges");
+                assert!(sol_gcro.report.converged);
+                gcro_jac += sol_gcro.jacobian_evaluations;
+                x_gcro = sol_gcro.x;
+
+                let max_diff = x_plain
+                    .iter()
+                    .zip(&x_gcro)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                assert!(
+                    max_diff < 1e-8,
+                    "load={load_scale}: recycled root diverged from plain FGMRES by {max_diff:.3e}"
+                );
+            }
+
+            assert!(!subspace.is_empty(), "GCRO-DR must populate recycled subspace");
+            assert!(
+                gcro_jac < plain_jac,
+                "recycled Newton-GCRO-DR ({gcro_jac} Jv) should beat plain restarted FGMRES ({plain_jac} Jv)"
+            );
+        });
+    }
+
+    #[test]
+    fn fallible_newton_krylov_recycled_propagates_owner_error_cancellation_and_bad_config() {
+        struct RefusingTangent;
+        impl FallibleNonlinearProblem for RefusingTangent {
+            type Error = DomainRefusal;
+            fn dimension(&self) -> usize {
+                3
+            }
+            fn residual(
+                &self,
+                x: &[f64],
+                r: &mut [f64],
+                _cx: &Cx<'_>,
+            ) -> Result<(), Self::Error> {
+                for i in 0..3 {
+                    r[i] = x[i] - 1.0;
+                }
+                Ok(())
+            }
+            fn jacobian_apply(
+                &self,
+                _x: &[f64],
+                _d: &[f64],
+                _out: &mut [f64],
+                _cx: &Cx<'_>,
+            ) -> Result<(), Self::Error> {
+                Err(DomainRefusal("tangent refused"))
+            }
+        }
+
+        let gate = CancelGate::new_clock_free();
+        let cfg = NewtonKrylovConfig::default();
+        let mut subspace = RecycledSubspace::new(3);
+
+        with_cx(&gate, |cx| {
+            // Invalid GCRO-DR config fails closed before evaluating problem.
+            let bad = solve_fallible_newton_krylov_recycled(
+                &RefusingTangent,
+                vec![0.0; 3],
+                cfg,
+                GcroDrConfig {
+                    restart: 0,
+                    ..GcroDrConfig::default()
+                },
+                &mut subspace,
+                5,
+                cx,
+            )
+            .expect_err("zero restart refused");
+            assert!(matches!(bad, FallibleNewtonError::InvalidConfig(_)));
+
+            // Tight memory cap fails closed.
+            let mem = solve_fallible_newton_krylov_recycled(
+                &RefusingTangent,
+                vec![0.0; 3],
+                cfg,
+                GcroDrConfig {
+                    max_bytes: 8,
+                    ..GcroDrConfig::default()
+                },
+                &mut subspace,
+                5,
+                cx,
+            )
+            .expect_err("tight memory cap refused");
+            assert!(matches!(mem, FallibleNewtonError::InvalidConfig(_)));
+
+            // Owner tangent refusal propagates verbatim without NaN encoding.
+            let err = solve_fallible_newton_krylov_recycled(
+                &RefusingTangent,
+                vec![0.0; 3],
+                cfg,
+                GcroDrConfig::default(),
+                &mut subspace,
+                5,
+                cx,
+            )
+            .expect_err("owner refusal must propagate");
+            assert!(matches!(
+                err,
+                FallibleNewtonError::Problem(DomainRefusal("tangent refused"))
+            ));
+        });
+
+        // Pre-cancelled Cx immediately returns Cancelled.
+        gate.request();
+        with_cx(&gate, |cx| {
+            let err = solve_fallible_newton_krylov_recycled(
+                &RefusingTangent,
+                vec![0.0; 3],
+                cfg,
+                GcroDrConfig::default(),
+                &mut subspace,
+                5,
+                cx,
+            )
+            .expect_err("cancelled context must abort");
             assert!(matches!(err, FallibleNewtonError::Cancelled));
         });
     }

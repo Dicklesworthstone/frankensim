@@ -83,6 +83,7 @@ pub(super) fn hit_weight(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn direct_contribution(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     settings: &Settings,
@@ -113,6 +114,7 @@ pub(super) fn direct_contribution(
     let shadow_origin = boundary_ray_origin(point, frame.geometric, incoming, boundary_origin)?;
     if !visible_endpoint(
         scene,
+        broad_phase,
         cx,
         ray_time,
         point,
@@ -215,6 +217,7 @@ pub(super) fn direct_contribution(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn visible_endpoint(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     source: Point3,
@@ -231,7 +234,8 @@ pub(super) fn visible_endpoint(
         origin: shadow_origin,
         dir: displacement.scale(1.0 / distance),
     };
-    let Some(hit) = intersect(scene, cx, &ray, ray_time)? else {
+    let Some(hit) = intersect_with_broad_phase(scene, broad_phase, cx, &ray, ray_time, None)?
+    else {
         return Ok(false);
     };
     let coordinate_scale = [source.x, source.y, source.z, target.x, target.y, target.z]

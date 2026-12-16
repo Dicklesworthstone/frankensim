@@ -908,6 +908,7 @@ fn update_stack_after_sample<'scene>(
 fn random_walk<'scene>(
     scene: &'scene Scene,
     chart_departure: Option<&chart_departure::Prepared<'_>>,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     wavelength_nm: f64,
@@ -925,7 +926,9 @@ fn random_walk<'scene>(
     let mut forced_smooth_event_encountered = false;
     while vertices.len() < max_vertices {
         cx.checkpoint()?;
-        let Some(intersection) = intersect(scene, cx, &ray, ray_time)? else {
+        let Some(intersection) =
+            intersect_with_broad_phase(scene, broad_phase, cx, &ray, ray_time, None)?
+        else {
             if stack.last().is_some() {
                 return Err(TracerError::InvalidInput);
             }
@@ -1053,6 +1056,7 @@ fn random_walk<'scene>(
 fn generate_camera_subpaths<'scene>(
     scene: &'scene Scene,
     chart_departure: Option<&chart_departure::Prepared<'_>>,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     settings: &Settings,
     physical_camera: &PhysicalCamera,
@@ -1081,6 +1085,7 @@ fn generate_camera_subpaths<'scene>(
         let outcome = random_walk(
             scene,
             chart_departure,
+            broad_phase,
             cx,
             ray_time,
             wavelength_nm,
@@ -1254,6 +1259,7 @@ fn generate_light_subpath<'scene>(
     let _ = random_walk(
         scene,
         lighting.chart_departure.as_ref(),
+        lighting.broad_phase.as_ref(),
         cx,
         ray_time,
         wavelength_nm,
@@ -1388,8 +1394,10 @@ fn endpoint_primitive(vertex: &Vertex) -> Option<usize> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn segment_transmittance(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     from: &Vertex,
@@ -1419,10 +1427,17 @@ fn segment_transmittance(
         let camera_distance = to.point.delta_from(origin).dot(direction);
         camera_distance.is_finite()
             && camera_distance > 0.0
-            && intersect_primitives(&scene.primitives, cx, &ray, ray_time, Some(camera_distance))?
-                .is_none()
+            && intersect_with_broad_phase(
+                scene,
+                broad_phase,
+                cx,
+                &ray,
+                ray_time,
+                Some(camera_distance),
+            )?
+            .is_none()
     } else {
-        match intersect(scene, cx, &ray, ray_time)? {
+        match intersect_with_broad_phase(scene, broad_phase, cx, &ray, ray_time, None)? {
             None => false,
             Some(hit) => {
                 let distance = distance_squared.sqrt();
@@ -1445,6 +1460,7 @@ fn segment_transmittance(
 
 fn environment_visible(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     from: &Vertex,
@@ -1454,20 +1470,24 @@ fn environment_visible(
         return Ok(false);
     }
     let origin = from.spawn_origin(direction)?;
-    Ok(intersect(
+    Ok(intersect_with_broad_phase(
         scene,
+        broad_phase,
         cx,
         &Ray {
             origin,
             dir: direction,
         },
         ray_time,
+        None,
     )?
     .is_none())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn geometry_term(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     left: &Vertex,
@@ -1487,7 +1507,15 @@ fn geometry_term(
         return Ok(0.0);
     }
     Ok(left_cosine * right_cosine / distance_squared
-        * segment_transmittance(scene, cx, ray_time, left, right, wavelength_nm)?)
+        * segment_transmittance(
+            scene,
+            broad_phase,
+            cx,
+            ray_time,
+            left,
+            right,
+            wavelength_nm,
+        )?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1726,6 +1754,7 @@ fn camera_prefix_is_specular_only(camera_vertices: &[Vertex], t: usize) -> bool 
 #[allow(clippy::too_many_arguments)]
 fn primary_parallel_slab_lane(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     source: &Vertex,
@@ -1745,7 +1774,9 @@ fn primary_parallel_slab_lane(
         origin: source.spawn_origin(direct.direction)?,
         dir: direct.direction,
     };
-    let Some(first_blocker) = intersect(scene, cx, &straight_shadow, ray_time)? else {
+    let Some(first_blocker) =
+        intersect_with_broad_phase(scene, broad_phase, cx, &straight_shadow, ray_time, None)?
+    else {
         return Ok(None);
     };
     if !primitive_is_dielectric(scene, first_blocker.primitive_index) {
@@ -1777,7 +1808,7 @@ fn primary_parallel_slab_lane(
 #[allow(clippy::too_many_arguments)]
 fn primary_slab_emitter_hit_mis_weight(
     scene: &Scene,
-    lighting: &AdmittedLighting<'_>,
+    lighting: &SceneLighting<'_>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     camera_vertices: &[Vertex],
@@ -1842,8 +1873,15 @@ fn primary_slab_emitter_hit_mis_weight(
             normal: emitter.geometric_normal.ok_or(TracerError::MissingNormal)?,
         },
     };
-    let Some((slab, connection)) =
-        primary_parallel_slab_lane(scene, cx, ray_time, source, direct, wavelength_nm)?
+    let Some((slab, connection)) = primary_parallel_slab_lane(
+        scene,
+        lighting.broad_phase.as_ref(),
+        cx,
+        ray_time,
+        source,
+        direct,
+        wavelength_nm,
+    )?
     else {
         return Ok(None);
     };
@@ -1919,7 +1957,14 @@ fn connect_s1(
                 .map_or(1.0, |normal| normal.dot(sample.direction).abs());
             if f <= 0.0
                 || cosine <= 0.0
-                || !environment_visible(scene, cx, ray_time, pt, sample.direction)?
+                || !environment_visible(
+                    scene,
+                    lighting.broad_phase.as_ref(),
+                    cx,
+                    ray_time,
+                    pt,
+                    sample.direction,
+                )?
             {
                 return Ok(None);
             }
@@ -1993,8 +2038,15 @@ fn connect_s1(
                 positive_medium: source_medium,
                 negative_medium: source_medium,
             };
-            let transmittance =
-                segment_transmittance(scene, cx, ray_time, pt, &sampled, wavelength_nm)?;
+            let transmittance = segment_transmittance(
+                scene,
+                lighting.broad_phase.as_ref(),
+                cx,
+                ray_time,
+                pt,
+                &sampled,
+                wavelength_nm,
+            )?;
             if transmittance > 0.0 {
                 let mis = finite_mis_weight(
                     scene,
@@ -2038,8 +2090,15 @@ fn connect_s1(
                     normal: sample.normal,
                 },
             };
-            let Some((_, connection)) =
-                primary_parallel_slab_lane(scene, cx, ray_time, pt, direct, wavelength_nm)?
+            let Some((_, connection)) = primary_parallel_slab_lane(
+                scene,
+                lighting.broad_phase.as_ref(),
+                cx,
+                ray_time,
+                pt,
+                direct,
+                wavelength_nm,
+            )?
             else {
                 return Ok(None);
             };
@@ -2082,7 +2141,7 @@ fn connect_s1(
 #[allow(clippy::too_many_arguments)]
 fn connect_t1(
     scene: &Scene,
-    lighting: &AdmittedLighting<'_>,
+    lighting: &SceneLighting<'_>,
     camera: &PhysicalCamera,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
@@ -2128,8 +2187,15 @@ fn connect_t1(
     if camera_importance_area <= 0.0 {
         return Ok(None);
     }
-    let transmittance =
-        segment_transmittance(scene, cx, ray_time, qs, &camera_vertex, wavelength_nm)?;
+    let transmittance = segment_transmittance(
+        scene,
+        lighting.broad_phase.as_ref(),
+        cx,
+        ray_time,
+        qs,
+        &camera_vertex,
+        wavelength_nm,
+    )?;
     if transmittance <= 0.0 {
         return Ok(None);
     }
@@ -2160,7 +2226,7 @@ fn connect_t1(
 #[allow(clippy::too_many_arguments)]
 fn connect_general(
     scene: &Scene,
-    lighting: &AdmittedLighting<'_>,
+    lighting: &SceneLighting<'_>,
     camera: &PhysicalCamera,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
@@ -2211,7 +2277,15 @@ fn connect_general(
     if qs_f <= 0.0 || pt_f <= 0.0 {
         return Ok(None);
     }
-    let geometry = geometry_term(scene, cx, ray_time, qs, pt, wavelength_nm)?;
+    let geometry = geometry_term(
+        scene,
+        lighting.broad_phase.as_ref(),
+        cx,
+        ray_time,
+        qs,
+        pt,
+        wavelength_nm,
+    )?;
     if geometry <= 0.0 {
         return Ok(None);
     }
@@ -2487,6 +2561,7 @@ fn render_admitted_sample_range(
                 let camera_subpaths = generate_camera_subpaths(
                     scene,
                     lighting.chart_departure.as_ref(),
+                    lighting.broad_phase.as_ref(),
                     &render_cx,
                     settings,
                     &physical,
@@ -3131,7 +3206,7 @@ mod tests {
                     dir: scene.camera.forward };
                 let mut vertices = vec![source];
                 let mut rng = SubpathRng::new(&settings, 0, 0, CAMERA_WALK_DOMAIN, None);
-                random_walk(&scene, lighting.chart_departure.as_ref(), cx, None, 550.0, mode,
+                random_walk(&scene, lighting.chart_departure.as_ref(), lighting.broad_phase.as_ref(), cx, None, 550.0, mode,
                     ray, 1.0, 1.0, 3, &mut vertices, &mut rng, None,
                     MediumStack::new(), source.point).unwrap();
                 assert_eq!(vertices.len(), 3, "the chart must not jump the nearby emitter");
@@ -3365,6 +3440,7 @@ mod tests {
             let paths = generate_camera_subpaths(
                 &scene,
                 None,
+                None,
                 cx,
                 &settings,
                 &physical,
@@ -3396,7 +3472,8 @@ mod tests {
             );
             assert!((vertices[1].beta - det::exp(-0.8)).abs() < 2.0e-14);
             let connection =
-                segment_transmittance(&scene, cx, None, &vertices[1], &vertices[0], 550.0).unwrap();
+                segment_transmittance(&scene, None, cx, None, &vertices[1], &vertices[0], 550.0)
+                    .unwrap();
             assert!(
                 (connection - det::exp(-0.8)).abs() < 2.0e-14,
                 "enclosing wall beyond the camera is not an occluder"
@@ -3424,7 +3501,7 @@ mod tests {
                 let from = Vertex::camera(Point3::new(0.0, 0.0, 0.2));
                 let to = Vertex::camera(scene.camera.eye);
                 let transmission =
-                    segment_transmittance(&scene, cx, None, &from, &to, 550.0).unwrap();
+                    segment_transmittance(&scene, None, cx, None, &from, &to, 550.0).unwrap();
                 assert_eq!(transmission, if expected_visible { 1.0 } else { 0.0 });
             }
         });
@@ -3714,6 +3791,7 @@ mod tests {
             let wavelength_nm = 550.0;
             let paths = generate_camera_subpaths(
                 &scene,
+                None,
                 None,
                 cx,
                 &settings,
@@ -4590,7 +4668,7 @@ mod tests {
                 sampler: Sampler::Iid, strategy: DirectStrategy::Mis, seed: 73 };
             let mut vertices = vec![Vertex::light(launch, 550.0)];
             let mut rng = SubpathRng::new(&settings, 0, 0, LIGHT_WALK_DOMAIN, None);
-            random_walk(&scene, None, cx, None, 550.0, TransportMode::Importance,
+            random_walk(&scene, None, None, cx, None, 550.0, TransportMode::Importance,
                 Ray { origin: Point3::new(0.0, 0.0, 3.0 - RAY_EPS), dir: launch.direction },
                 1.0, launch.pdf_direction_solid_angle, 3, &mut vertices, &mut rng, None,
                 MediumStack::new(), launch.point).unwrap();

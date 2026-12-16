@@ -42,6 +42,12 @@ pub mod product_qmc;
 pub mod product_sensitivity;
 pub mod product_shapley;
 pub mod seismic;
+/// Certified submodular OED (Minoux CELF + Matrix Determinant Lemma + online OPT bounds).
+pub mod submodular_oed;
+/// Weighted CVaR adjoints, 1-Wasserstein DRO dual, Sinkhorn OT, and POT-GPD tail certificates.
+pub mod tail_risk;
+/// Stochastic runner bridge executing `fs-opt` `Expr::Expectation`/`Cvar`/`Quantile` nodes.
+pub mod opt_stochastic;
 
 pub use fs_robust::{EmpiricalCvarReport, RobustError, cvar, empirical_cvar};
 pub use product_batch::{UqBatchExecution, UqBatchInput, UqBatchReport};
@@ -101,6 +107,22 @@ pub use chance::{ChanceSolution, NoFeasibleChanceCandidate, chance_constrained_m
 pub use kl::{CovarianceKind, KlExpansion};
 pub use mlmc::{MlmcReport, mlmc_estimate};
 pub use pce::{PceModel, fit_pce};
+pub use submodular_oed::{
+    BudgetedExperimentConfig, CertifiedExperimentDesignReport, SubmodularOptimalityCertificate,
+    select_experiments_budgeted, select_experiments_certified,
+};
+pub use tail_risk::{
+    GpdTailCertificate, GpdTailDisposition, MAX_SINKHORN_ITERS, MAX_TAIL_RISK_SAMPLES,
+    MIN_GPD_EXCEEDANCES, SinkhornBudget, TailRiskError, TransportPlanCertificate,
+    Wasserstein1dReport, WassersteinDroCertificate, WeightedCvarReport, gpd_tail_certificate,
+    sinkhorn_entropic_ot, wasserstein_1d_exact, wasserstein_dro_cvar, weighted_cvar_with_adjoints,
+    weighted_quantile,
+};
+pub use opt_stochastic::{
+    AdmittedScenarioEnsemble, GradientAvailability, StochasticDescentConfig,
+    StochasticDescentReport, StochasticDescentTermination, StochasticEvalReceipt,
+    StochasticNodeMode, StochasticOptError, StochasticOptRunner, StochasticRunnerBudget,
+};
 pub use seismic::{
     AccelerationUnit, BilinearIdaModel, FragilityPoint, GroundMotionRecord,
     GroundMotionRecordError, GroundMotionSampling, IdaIntensity, KanaiTajimi,

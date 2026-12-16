@@ -9,9 +9,17 @@
 //! the dense assembly is the oracle it must match.
 
 use crate::BemError;
+use fs_exec::Cx;
 use fs_fmm::{Fmm, Kernel};
 use fs_geom::Point3;
 use fs_rep_mesh::shapes::icosphere;
+use fs_solver::gcro_dr::{
+    GcroDrConfig, GcroDrError, GcroDrFallibleError, GcroDrState, RecycledSubspace,
+};
+use fs_solver::hmatrix::{
+    HMatrixBuildBudget, HMatrixCertificate, HMatrixError, HMatrixInverse, HMatrixWorkspace,
+    RefinedSolveReport,
+};
 use fs_solver::krylov::{GmresState, ResidualClaim, SolveReport};
 use fs_solver::op::LinearOp;
 use std::cell::RefCell;
@@ -118,6 +126,8 @@ impl From<BemError> for ExteriorSolveError {
 struct GradKernel {
     c: usize,
 }
+
+static GRAD_KERNELS: [GradKernel; 3] = [GradKernel { c: 0 }, GradKernel { c: 1 }, GradKernel { c: 2 }];
 
 impl Kernel for GradKernel {
     fn eval(&self, x: [f64; 3], y: [f64; 3]) -> f64 {
@@ -596,6 +606,595 @@ fn copied_points(points: &[[f64; 3]], operation: &'static str) -> Result<Vec<[f6
     Ok(copy)
 }
 
+/// Reusable prepared 3D FMM exterior Laplace operator.
+///
+/// Builds the three gradient-component [`Fmm`] octrees (`x`, `y`, `z`) **once**
+/// for a fixed [`SpherePanels`] surface and reuses them across every GMRES /
+/// GCRO-DR / H-matrix-oracle matvec, transpose matvec, and surface-velocity
+/// query without changing a single arithmetic operation.
+pub struct PreparedExteriorFmm<'a> {
+    panels: &'a SpherePanels,
+    order: usize,
+    fmm: [Fmm<'static>; 3],
+}
+
+impl<'a> PreparedExteriorFmm<'a> {
+    /// Validate `panels` and construct the three reusable gradient FMM trees once.
+    pub fn try_new(panels: &'a SpherePanels, order: usize) -> Result<Self, BemError> {
+        panels.validate()?;
+        Fmm::validate_request(&panels.centroids, order, FMM_LEAF_CAPACITY)?;
+        let fmm_x = Fmm::new(
+            &GRAD_KERNELS[0],
+            copied_points(&panels.centroids, "3D prepared FMM points x")?,
+            order,
+            FMM_LEAF_CAPACITY,
+        )?;
+        let fmm_y = Fmm::new(
+            &GRAD_KERNELS[1],
+            copied_points(&panels.centroids, "3D prepared FMM points y")?,
+            order,
+            FMM_LEAF_CAPACITY,
+        )?;
+        let fmm_z = Fmm::new(
+            &GRAD_KERNELS[2],
+            copied_points(&panels.centroids, "3D prepared FMM points z")?,
+            order,
+            FMM_LEAF_CAPACITY,
+        )?;
+        Ok(Self {
+            panels,
+            order,
+            fmm: [fmm_x, fmm_y, fmm_z],
+        })
+    }
+
+    /// Underlying panel surface.
+    #[must_use]
+    pub const fn panels(&self) -> &'a SpherePanels {
+        self.panels
+    }
+
+    /// Configured FMM Chebyshev interpolation order.
+    #[must_use]
+    pub const fn order(&self) -> usize {
+        self.order
+    }
+
+    /// Number of surface panels.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.panels.centroids.len()
+    }
+
+    /// Returns `true` if there are no panels.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.panels.centroids.is_empty()
+    }
+
+    /// Matrix-vector product `A * sigma` bit-identical to [`SpherePanels::fmm_matvec`]
+    /// using the prebuilt FMM octrees.
+    pub fn apply(&self, sigma: &[f64]) -> Result<Vec<f64>, BemError> {
+        let n = self.panels.centroids.len();
+        validate_vector("source densities", sigma, n)?;
+        let weighted = weighted_charges(sigma, &self.panels.areas)?;
+        let mut out = zeroed_f64(n, "3D prepared FMM panel output")?;
+        for c in 0..3 {
+            let comp = self.fmm[c].potentials(&weighted)?;
+            for i in 0..n {
+                out[i] += self.panels.normals[i][c] * comp[i];
+            }
+        }
+        for i in 0..n {
+            out[i] += -0.5 * sigma[i];
+        }
+        if out.iter().any(|value| !value.is_finite()) {
+            return Err(BemError::NonFiniteResult {
+                operation: "3D prepared FMM panel matvec",
+            });
+        }
+        Ok(out)
+    }
+
+    /// Transpose matrix-vector product `A^T * x` bit-identical to
+    /// [`SpherePanels::fmm_transpose_matvec`] using the prebuilt FMM octrees.
+    pub fn apply_transpose(&self, x: &[f64]) -> Result<Vec<f64>, BemError> {
+        let n = self.panels.centroids.len();
+        validate_vector("transpose values", x, n)?;
+        let mut out = zeroed_f64(n, "3D prepared FMM transpose output")?;
+        let mut charges = Vec::new();
+        charges
+            .try_reserve_exact(n)
+            .map_err(|_| BemError::AllocationFailed {
+                operation: "3D prepared transpose charges",
+            })?;
+        for c in 0..3 {
+            charges.clear();
+            charges.extend(
+                x.iter()
+                    .zip(&self.panels.normals)
+                    .map(|(xi, normal)| xi * normal[c]),
+            );
+            let comp = self.fmm[c].potentials(&charges)?;
+            for (oi, (ci, area)) in out.iter_mut().zip(comp.iter().zip(&self.panels.areas)) {
+                *oi -= area * ci;
+            }
+        }
+        for (oi, xi) in out.iter_mut().zip(x) {
+            *oi += -0.5 * xi;
+        }
+        if out.iter().any(|value| !value.is_finite()) {
+            return Err(BemError::NonFiniteResult {
+                operation: "3D prepared FMM transpose matvec",
+            });
+        }
+        Ok(out)
+    }
+
+    /// Solve `A * sigma = rhs` (or `A^T * sigma = rhs` when `transposed == true`)
+    /// via restarted GMRES reusing the prebuilt FMM trees.
+    #[expect(
+        clippy::result_large_err,
+        reason = "ExteriorSolveError preserves the last iterate and full SolveReport"
+    )]
+    pub fn solve_rhs(
+        &self,
+        rhs: &[f64],
+        tol: f64,
+        transposed: bool,
+    ) -> Result<ExteriorSolution, ExteriorSolveError> {
+        validate_tol(tol)?;
+        let n = self.panels.centroids.len();
+        validate_vector("exterior RHS", rhs, n)?;
+        if rhs.iter().all(|value| *value == 0.0) {
+            return Ok(ExteriorSolution {
+                sigma: zeroed_f64(n, "zero-flow exterior solution")?,
+                report: SolveReport::from_claim(
+                    0,
+                    ResidualClaim::TrueEuclidean(0.0),
+                    tol,
+                    Vec::new(),
+                ),
+            });
+        }
+        let op = PreparedFmmOp {
+            prepared: self,
+            first_error: RefCell::new(None),
+        };
+        let mut st = GmresState::new(rhs, 60.min(n));
+        let report = st.run(&op, rhs, tol, 8, transposed);
+        let sigma = st.x;
+        if let Some(source) = op.first_error.into_inner() {
+            return Err(ExteriorSolveError::OperatorRefused {
+                source,
+                sigma,
+                report,
+            });
+        }
+        if report.converged && sigma.iter().all(|value| value.is_finite()) {
+            Ok(ExteriorSolution { sigma, report })
+        } else {
+            Err(ExteriorSolveError::NotConverged { sigma, report })
+        }
+    }
+
+    /// Solve exterior Neumann flow for freestream `u_inf` reusing the prebuilt
+    /// FMM trees (bit-identical to [`solve_exterior`]).
+    #[expect(
+        clippy::result_large_err,
+        reason = "ExteriorSolveError preserves the last iterate and full SolveReport"
+    )]
+    pub fn solve_onset(
+        &self,
+        u_inf: [f64; 3],
+        tol: f64,
+    ) -> Result<ExteriorSolution, ExteriorSolveError> {
+        validate_u_inf(u_inf)?;
+        validate_tol(tol)?;
+        let rhs = onset_rhs(self.panels, u_inf)?;
+        self.solve_rhs(&rhs, tol, false)
+    }
+
+    /// Solve exterior Neumann flow for freestream `u_inf` using GCRO-DR
+    /// recycled GMRES ([`GcroDrState::run_fallible_fn`]) with cooperative [`Cx`]
+    /// cancellation and cross-solve [`RecycledSubspace`] deflation (ideal for
+    /// angle-of-attack sweeps and multi-condition aerodynamic polar runs).
+    #[expect(
+        clippy::result_large_err,
+        reason = "ExteriorSolveError preserves the last iterate and full SolveReport"
+    )]
+    pub fn solve_onset_recycled(
+        &self,
+        u_inf: [f64; 3],
+        tol: f64,
+        gcro_config: GcroDrConfig,
+        subspace: &mut RecycledSubspace,
+        cx: &Cx<'_>,
+    ) -> Result<ExteriorSolution, ExteriorSolveError> {
+        validate_u_inf(u_inf)?;
+        validate_tol(tol)?;
+        if cx.checkpoint().is_err() {
+            return Err(BemError::Cancelled {
+                operation: "3D recycled exterior BEM solve",
+            }
+            .into());
+        }
+        let rhs = onset_rhs(self.panels, u_inf)?;
+        self.solve_rhs_recycled(&rhs, tol, false, gcro_config, subspace, cx)
+    }
+
+    /// Solve a general primal or transposed RHS using GCRO-DR recycled GMRES
+    /// with cooperative [`Cx`] cancellation and verbatim [`BemError`]
+    /// propagation (no `NaN` error smuggling).
+    #[expect(
+        clippy::result_large_err,
+        reason = "ExteriorSolveError preserves the last iterate and full SolveReport"
+    )]
+    pub fn solve_rhs_recycled(
+        &self,
+        rhs: &[f64],
+        tol: f64,
+        transposed: bool,
+        gcro_config: GcroDrConfig,
+        subspace: &mut RecycledSubspace,
+        cx: &Cx<'_>,
+    ) -> Result<ExteriorSolution, ExteriorSolveError> {
+        validate_tol(tol)?;
+        let n = self.panels.centroids.len();
+        validate_vector("exterior RHS", rhs, n)?;
+        if cx.checkpoint().is_err() {
+            return Err(BemError::Cancelled {
+                operation: "3D recycled exterior BEM solve",
+            }
+            .into());
+        }
+        if rhs.iter().all(|value| *value == 0.0) {
+            return Ok(ExteriorSolution {
+                sigma: zeroed_f64(n, "zero-flow exterior solution")?,
+                report: SolveReport::from_claim(
+                    0,
+                    ResidualClaim::TrueEuclidean(0.0),
+                    tol,
+                    Vec::new(),
+                ),
+            });
+        }
+        let mut gcro = GcroDrState::new(rhs, gcro_config).map_err(|err| match err {
+            GcroDrError::MemoryBudgetExceeded { .. } => BemError::AllocationFailed {
+                operation: "3D GCRO-DR exterior BEM subspace",
+            },
+            GcroDrError::InvalidDimensions | GcroDrError::DimensionMismatch => {
+                BemError::InvalidScalar {
+                    name: "GCRO-DR restart/recycle dimension",
+                    value: gcro_config.restart as f64,
+                    requirement: "1 <= restart <= 40, recycle_dim <= 16",
+                }
+            }
+            GcroDrError::InvalidTolerance => BemError::InvalidScalar {
+                name: "GCRO-DR tolerance",
+                value: tol,
+                requirement: "finite and strictly positive",
+            },
+        })?;
+        let report = match gcro.run_fallible_fn(n, rhs, subspace, tol, 16, cx, |v, out, _cx| {
+            let applied = if transposed {
+                self.apply_transpose(v)?
+            } else {
+                self.apply(v)?
+            };
+            out.copy_from_slice(&applied);
+            Ok::<(), BemError>(())
+        }) {
+            Ok(report) => report,
+            Err(GcroDrFallibleError::Cancelled) => {
+                return Err(BemError::Cancelled {
+                    operation: "3D recycled exterior BEM solve",
+                }
+                .into());
+            }
+            Err(GcroDrFallibleError::Operator(source)) => {
+                let report = SolveReport::from_claim(
+                    gcro.iters,
+                    gcro.residual_claim(),
+                    tol,
+                    gcro.history,
+                );
+                return Err(ExteriorSolveError::OperatorRefused {
+                    source,
+                    sigma: gcro.x,
+                    report,
+                });
+            }
+            Err(GcroDrFallibleError::NonFiniteOperator) => {
+                let report = SolveReport::from_claim(
+                    gcro.iters,
+                    gcro.residual_claim(),
+                    tol,
+                    gcro.history,
+                );
+                return Err(ExteriorSolveError::OperatorRefused {
+                    source: BemError::NonFiniteResult {
+                        operation: "3D recycled FMM matvec",
+                    },
+                    sigma: gcro.x,
+                    report,
+                });
+            }
+            Err(GcroDrFallibleError::GcroDr(_)) => {
+                return Err(BemError::InvalidScalar {
+                    name: "GCRO-DR tolerance",
+                    value: tol,
+                    requirement: "finite and strictly positive",
+                }
+                .into());
+            }
+        };
+        let sigma = gcro.x;
+        if report.converged && sigma.iter().all(|value| value.is_finite()) {
+            Ok(ExteriorSolution { sigma, report })
+        } else {
+            Err(ExteriorSolveError::NotConverged { sigma, report })
+        }
+    }
+
+    /// Surface velocity at panel centroids reusing the prebuilt FMM trees
+    /// (bit-identical to [`surface_velocity`]).
+    pub fn surface_velocity(&self, sigma: &[f64], u_inf: [f64; 3]) -> Result<Vec<[f64; 3]>, BemError> {
+        validate_u_inf(u_inf)?;
+        let n = self.panels.centroids.len();
+        validate_vector("source densities", sigma, n)?;
+        let weighted = weighted_charges(sigma, &self.panels.areas)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(n)
+            .map_err(|_| BemError::AllocationFailed {
+                operation: "3D surface velocities",
+            })?;
+        out.resize(n, u_inf);
+        for c in 0..3 {
+            let comp = self.fmm[c].potentials(&weighted)?;
+            for (o, ci) in out.iter_mut().zip(&comp) {
+                o[c] += ci;
+            }
+        }
+        for (o, nrm) in out.iter_mut().zip(&self.panels.normals) {
+            let vn = o[0] * nrm[0] + o[1] * nrm[1] + o[2] * nrm[2];
+            for (oc, nc) in o.iter_mut().zip(nrm) {
+                *oc -= vn * nc;
+            }
+        }
+        if out.iter().flatten().any(|component| !component.is_finite()) {
+            return Err(BemError::NonFiniteResult {
+                operation: "3D surface velocity",
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Failure returned when building or applying an [`ExteriorHMatrix`].
+#[derive(Debug)]
+pub enum ExteriorHMatrixError {
+    /// Invalid geometry, tolerance, or freestream input.
+    Bem(BemError),
+    /// Hierarchical-matrix compression or refinement refusal.
+    HMatrix(HMatrixError),
+    /// FMM operator failed during iterative refinement.
+    OperatorRefused(BemError),
+}
+
+impl core::fmt::Display for ExteriorHMatrixError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Bem(e) => write!(f, "exterior H-matrix BEM input error: {e}"),
+            Self::HMatrix(e) => write!(f, "exterior H-matrix error: {e}"),
+            Self::OperatorRefused(e) => write!(f, "exterior H-matrix FMM refinement refused: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ExteriorHMatrixError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Bem(e) | Self::OperatorRefused(e) => Some(e),
+            Self::HMatrix(e) => Some(e),
+        }
+    }
+}
+
+impl From<BemError> for ExteriorHMatrixError {
+    fn from(e: BemError) -> Self {
+        Self::Bem(e)
+    }
+}
+
+impl From<HMatrixError> for ExteriorHMatrixError {
+    fn from(e: HMatrixError) -> Self {
+        Self::HMatrix(e)
+    }
+}
+
+/// Compressed quadtree Hierarchical Matrix approximation `G_H ≈ A^{-1}` of the
+/// 3D exterior Laplace BEM collocation operator over a fixed [`SpherePanels`]
+/// geometry.
+///
+/// Built once via [`HMatrixInverse::build_general`] over the 3D panel centroids
+/// using [`PreparedExteriorFmm`] as its primal/transpose oracle, then reused
+/// across arbitrary onset directions and RHS vectors via zero-allocation
+/// iterative refinement (`x <- x + G_H (b - A x)`) or as a Krylov `Precond`.
+#[derive(Debug, Clone)]
+pub struct ExteriorHMatrix {
+    hmat: HMatrixInverse,
+    certificate: HMatrixCertificate,
+}
+
+impl ExteriorHMatrix {
+    /// Compress `A^{-1}` for `prepared` using `HMatrixInverse::build_general`.
+    pub fn build(
+        prepared: &PreparedExteriorFmm<'_>,
+        oracle_tol: f64,
+        budget: HMatrixBuildBudget,
+    ) -> Result<(Self, HMatrixCertificate), ExteriorHMatrixError> {
+        validate_tol(oracle_tol)?;
+        let (hmat, certificate) = HMatrixInverse::build_general(
+            &prepared.panels.centroids,
+            budget,
+            |rhs, out| {
+                let sol = prepared
+                    .solve_rhs(rhs, oracle_tol, false)
+                    .map_err(|_| "primal FMM-GMRES oracle failed")?;
+                out.copy_from_slice(&sol.sigma);
+                Ok(())
+            },
+            |rhs, out| {
+                let sol = prepared
+                    .solve_rhs(rhs, oracle_tol, true)
+                    .map_err(|_| "transpose FMM-GMRES oracle failed")?;
+                out.copy_from_slice(&sol.sigma);
+                Ok(())
+            },
+        )?;
+        Ok((Self { hmat, certificate }, certificate))
+    }
+
+    /// Borrow the underlying [`HMatrixInverse`] (which also implements
+    /// `fs_sparse::precond::Precond` for direct Krylov composition).
+    #[must_use]
+    pub const fn hmatrix(&self) -> &HMatrixInverse {
+        &self.hmat
+    }
+
+    /// Compression, rank, and byte-footprint certificate from construction.
+    #[must_use]
+    pub const fn certificate(&self) -> HMatrixCertificate {
+        self.certificate
+    }
+
+    /// Allocate a reusable zero-allocation refinement workspace sized to this
+    /// surface's panel count.
+    #[must_use]
+    pub fn new_workspace(&self) -> HMatrixWorkspace {
+        self.hmat.new_workspace()
+    }
+
+    /// Solve exterior Neumann flow for freestream `u_inf` using iterative
+    /// refinement `x <- x + G_H (b - A x)` with caller-owned `ws`.
+    pub fn solve_onset_refined(
+        &self,
+        prepared: &PreparedExteriorFmm<'_>,
+        u_inf: [f64; 3],
+        target_tol: f64,
+        max_refine_steps: usize,
+        ws: &mut HMatrixWorkspace,
+    ) -> Result<(Vec<f64>, RefinedSolveReport), ExteriorHMatrixError> {
+        validate_u_inf(u_inf)?;
+        validate_tol(target_tol)?;
+        let n = prepared.len();
+        let rhs = onset_rhs(prepared.panels, u_inf)?;
+        let mut sigma = zeroed_f64(n, "3D H-matrix refined exterior solution")?;
+        if rhs.iter().all(|v| *v == 0.0) {
+            return Ok((
+                sigma,
+                RefinedSolveReport {
+                    initial_relative_residual: 0.0,
+                    final_relative_residual: 0.0,
+                    refinement_steps: 0,
+                    converged: true,
+                },
+            ));
+        }
+        let op = PreparedFmmOp {
+            prepared,
+            first_error: RefCell::new(None),
+        };
+        let report =
+            self.hmat
+                .solve_refined(&op, &rhs, &mut sigma, ws, max_refine_steps, target_tol)?;
+        if let Some(err) = op.first_error.into_inner() {
+            return Err(ExteriorHMatrixError::OperatorRefused(err));
+        }
+        Ok((sigma, report))
+    }
+}
+
+fn validate_u_inf(u_inf: [f64; 3]) -> Result<(), BemError> {
+    if u_inf.iter().any(|value| !value.is_finite()) {
+        return Err(BemError::InvalidScalar {
+            name: "exterior freestream component",
+            value: u_inf
+                .iter()
+                .copied()
+                .find(|value| !value.is_finite())
+                .unwrap_or(f64::NAN),
+            requirement: "finite",
+        });
+    }
+    Ok(())
+}
+
+fn validate_tol(tol: f64) -> Result<(), BemError> {
+    if !tol.is_finite() || tol <= 0.0 || tol >= 1.0 {
+        return Err(BemError::InvalidScalar {
+            name: "GMRES relative tolerance",
+            value: tol,
+            requirement: "finite and in (0, 1)",
+        });
+    }
+    Ok(())
+}
+
+fn onset_rhs(panels: &SpherePanels, u_inf: [f64; 3]) -> Result<Vec<f64>, BemError> {
+    let n = panels.centroids.len();
+    let mut rhs = Vec::new();
+    rhs.try_reserve_exact(n)
+        .map_err(|_| BemError::AllocationFailed {
+            operation: "3D exterior RHS",
+        })?;
+    rhs.extend((0..n).map(|i| {
+        -(u_inf[0] * panels.normals[i][0]
+            + u_inf[1] * panels.normals[i][1]
+            + u_inf[2] * panels.normals[i][2])
+    }));
+    Ok(rhs)
+}
+
+/// LinearOp adapter over a prebuilt [`PreparedExteriorFmm`].
+struct PreparedFmmOp<'a, 'p> {
+    prepared: &'a PreparedExteriorFmm<'p>,
+    first_error: RefCell<Option<BemError>>,
+}
+
+impl PreparedFmmOp<'_, '_> {
+    fn apply_fallible(
+        &self,
+        y: &mut [f64],
+        operation: impl FnOnce() -> Result<Vec<f64>, BemError>,
+    ) {
+        if self.first_error.borrow().is_some() {
+            y.fill(f64::NAN);
+            return;
+        }
+        match operation() {
+            Ok(values) => y.copy_from_slice(&values),
+            Err(error) => {
+                *self.first_error.borrow_mut() = Some(error);
+                y.fill(f64::NAN);
+            }
+        }
+    }
+}
+
+impl LinearOp for PreparedFmmOp<'_, '_> {
+    fn n(&self) -> usize {
+        self.prepared.len()
+    }
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        self.apply_fallible(y, || self.prepared.apply(x));
+    }
+    fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
+        self.apply_fallible(y, || self.prepared.apply_transpose(x));
+    }
+}
+
 /// The GMRES operator wrapping the FMM matvec.
 struct FmmOp<'a> {
     panels: &'a SpherePanels,
@@ -678,16 +1277,7 @@ pub fn solve_exterior(
     }
     Fmm::validate_request(&panels.centroids, order, FMM_LEAF_CAPACITY).map_err(BemError::from)?;
     let n = panels.centroids.len();
-    let mut rhs = Vec::new();
-    rhs.try_reserve_exact(n)
-        .map_err(|_| BemError::AllocationFailed {
-            operation: "3D exterior RHS",
-        })?;
-    rhs.extend((0..n).map(|i| {
-        -(u_inf[0] * panels.normals[i][0]
-            + u_inf[1] * panels.normals[i][1]
-            + u_inf[2] * panels.normals[i][2])
-    }));
+    let rhs = onset_rhs(panels, u_inf)?;
     if rhs.iter().all(|value| *value == 0.0) {
         return Ok(ExteriorSolution {
             sigma: zeroed_f64(n, "zero-flow exterior solution")?,
@@ -699,26 +1289,8 @@ pub fn solve_exterior(
             report: SolveReport::from_claim(0, ResidualClaim::TrueEuclidean(0.0), tol, Vec::new()),
         });
     }
-    let op = FmmOp {
-        panels,
-        order,
-        first_error: RefCell::new(None),
-    };
-    let mut st = GmresState::new(&rhs, 60.min(n));
-    let report = st.run(&op, &rhs, tol, 8, false);
-    let sigma = st.x;
-    if let Some(source) = op.first_error.into_inner() {
-        return Err(ExteriorSolveError::OperatorRefused {
-            source,
-            sigma,
-            report,
-        });
-    }
-    if report.converged && sigma.iter().all(|value| value.is_finite()) {
-        Ok(ExteriorSolution { sigma, report })
-    } else {
-        Err(ExteriorSolveError::NotConverged { sigma, report })
-    }
+    let prepared = PreparedExteriorFmm::try_new(panels, order)?;
+    prepared.solve_rhs(&rhs, tol, false)
 }
 
 /// Surface velocity at panel centroids for a solved σ (onset +
@@ -848,5 +1420,158 @@ mod tests {
 
         assert!(output.iter().all(|value| value.is_nan()));
         assert!(op.first_error.into_inner().is_some());
+    }
+
+    #[test]
+    fn prepared_fmm_matches_stateless_matvec_transpose_and_solve_bit_identically() {
+        use super::{PreparedExteriorFmm, solve_exterior, surface_velocity};
+        let panels = SpherePanels::icosphere(1.0, 1).expect("valid icosphere");
+        let n = panels.centroids.len();
+        let prepared = PreparedExteriorFmm::try_new(&panels, 4).expect("prepared FMM");
+        #[allow(clippy::cast_precision_loss)]
+        let x: Vec<f64> = (0..n)
+            .map(|i| fs_math::det::sin((i as f64) * 0.23 + 0.1))
+            .collect();
+
+        let a_stateless = panels.fmm_matvec(&x, 4).expect("stateless matvec");
+        let a_prepared = prepared.apply(&x).expect("prepared matvec");
+        for (s, p) in a_stateless.iter().zip(&a_prepared) {
+            assert_eq!(s.to_bits(), p.to_bits());
+        }
+
+        let at_stateless = panels.fmm_transpose_matvec(&x, 4).expect("stateless transpose");
+        let at_prepared = prepared.apply_transpose(&x).expect("prepared transpose");
+        for (s, p) in at_stateless.iter().zip(&at_prepared) {
+            assert_eq!(s.to_bits(), p.to_bits());
+        }
+
+        let u_inf = [1.0, 0.25, -0.15];
+        let sol_a = solve_exterior(&panels, u_inf, 4, 1e-9).expect("solve_exterior");
+        let sol_b = prepared.solve_onset(u_inf, 1e-9).expect("prepared solve_onset");
+        for (a, b) in sol_a.sigma.iter().zip(&sol_b.sigma) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+
+        let vel_a = surface_velocity(&panels, &sol_a.sigma, u_inf, 4).expect("vel_a");
+        let vel_b = prepared.surface_velocity(&sol_b.sigma, u_inf).expect("vel_b");
+        for (va, vb) in vel_a.iter().zip(&vel_b) {
+            for c in 0..3 {
+                assert_eq!(va[c].to_bits(), vb[c].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_fmm_recycled_gcro_dr_matches_gmres_across_onset_sweep_and_cancels() {
+        use super::{ExteriorSolveError, PreparedExteriorFmm};
+        use crate::BemError;
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+        use fs_solver::gcro_dr::{GcroDrConfig, RecycledSubspace};
+
+        let panels = SpherePanels::icosphere(1.0, 1).expect("valid icosphere");
+        let prepared = PreparedExteriorFmm::try_new(&panels, 4).expect("prepared FMM");
+        let gate = CancelGate::new_clock_free();
+        let pool = ArenaPool::new(ArenaConfig::default());
+
+        let onsets = [[1.0, 0.0, 0.0], [0.95, 0.31, 0.0], [0.85, 0.50, 0.15]];
+        let gcro_cfg = GcroDrConfig {
+            restart: 16,
+            recycle_dim: 6,
+            ..GcroDrConfig::default()
+        };
+
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 31,
+                    kernel_id: 41,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            let mut subspace = RecycledSubspace::new(panels.centroids.len());
+            for &u_inf in &onsets {
+                let ref_sol = prepared.solve_onset(u_inf, 1e-9).expect("GMRES ref");
+                let rec_sol = prepared
+                    .solve_onset_recycled(u_inf, 1e-9, gcro_cfg, &mut subspace, &cx)
+                    .expect("GCRO-DR recycled solve");
+                assert!(rec_sol.report.converged);
+                let max_diff = ref_sol
+                    .sigma
+                    .iter()
+                    .zip(&rec_sol.sigma)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0_f64, f64::max);
+                assert!(
+                    max_diff < 1e-7,
+                    "GCRO-DR mismatch on onset {u_inf:?}: max_diff={max_diff:.3e}"
+                );
+            }
+            assert!(!subspace.is_empty(), "GCRO-DR must retain deflation directions");
+
+            gate.request();
+            let err = prepared
+                .solve_onset_recycled(onsets[0], 1e-9, gcro_cfg, &mut subspace, &cx)
+                .expect_err("cancelled Cx must abort");
+            assert!(matches!(
+                err,
+                ExteriorSolveError::Input(BemError::Cancelled { .. })
+            ));
+        });
+    }
+
+    #[test]
+    fn exterior_hmatrix_compresses_3d_laplace_bem_and_refines_onset_flows() {
+        use super::{ExteriorHMatrix, PreparedExteriorFmm};
+        use fs_solver::hmatrix::HMatrixBuildBudget;
+
+        let panels = SpherePanels::icosphere(1.0, 1).expect("80-panel icosphere");
+        let prepared = PreparedExteriorFmm::try_new(&panels, 4).expect("prepared FMM");
+        let budget = HMatrixBuildBudget {
+            leaf_size: 16,
+            eta: 1.5,
+            eps: 1e-6,
+            max_rank: 16,
+            max_bytes: 8 * 1024 * 1024,
+            max_oracle_solves: 512,
+            allow_dense_demotion: true,
+            ..HMatrixBuildBudget::default()
+        };
+        let (ehmat, cert) =
+            ExteriorHMatrix::build(&prepared, 1e-11, budget).expect("ExteriorHMatrix build");
+        assert!(cert.low_rank_blocks > 0, "expected compressed far-field blocks: {cert:?}");
+        assert!(cert.total_bytes > 0 && cert.total_bytes <= budget.max_bytes);
+
+        let mut ws = ehmat.new_workspace();
+        for u_inf in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, -0.5, 0.62]] {
+            let ref_sol = prepared.solve_onset(u_inf, 1e-10).expect("GMRES reference");
+            let (sigma, rep) = ehmat
+                .solve_onset_refined(&prepared, u_inf, 1e-9, 8, &mut ws)
+                .expect("H-matrix refined solve");
+            assert!(rep.converged, "H-matrix refinement did not converge: {rep:?}");
+            assert!(
+                rep.refinement_steps <= 4,
+                "expected fast iterative refinement, took {} steps",
+                rep.refinement_steps
+            );
+            let ref_norm = ref_sol.sigma.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let err_norm = ref_sol
+                .sigma
+                .iter()
+                .zip(&sigma)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt();
+            assert!(
+                err_norm / ref_norm < 1e-8,
+                "H-matrix refined flow error {:.3e} on {u_inf:?}",
+                err_norm / ref_norm
+            );
+        }
     }
 }

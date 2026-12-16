@@ -1128,3 +1128,14 @@ check physical finite differences, source capacity, Maxwell reciprocity,
 adaptive adjoint work, expansion cooling, stale-state admission and the
 difference between physical entropy and stabilized mechanical thermal work.
 This block supplies physical coupling data, not a thermal time integrator.
+
+
+## Affine-Arithmetic CSG3 Range Tightening (`csg3_affine`)
+
+- `CsgDomain3::enclose_affine` evaluates `csg3` smooth CSG blends using
+  correlated `fs_ivl::affine::{Affine, AffineCtx}` noise symbols `(e_x, e_y, e_z)`,
+  eliminating first-order dependency wrapping in `gap = b - a` and tilted planes.
+- Intersects the affine enclosure with legacy `CutSdf3::enclose` so the range
+  is guaranteed never looser and preserves 100% outward-rounded containment.
+- Caps newly introduced linearization symbols at `MAX_CSG3_AFFINE_SYMBOLS`
+  (`128`) and falls back cleanly to legacy `Interval` on non-finite intermediates.

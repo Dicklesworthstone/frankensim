@@ -71,6 +71,7 @@ fn reflected_thermal_nee_obeys_calibrated_physical_range() {
         let evaluate = |fixtures: Option<&FixtureLighting<'_>>| {
             volume_emission::direct_contribution(
                 &scene,
+                None,
                 &cx,
                 None,
                 &settings,

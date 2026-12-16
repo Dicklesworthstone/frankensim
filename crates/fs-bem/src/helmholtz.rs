@@ -88,7 +88,7 @@ pub use cbie_geometry::PreparedCbieGeometry;
 pub mod iterative;
 pub use iterative::{
     IterativeError, IterativeOptions, IterativeRadiation, IterativeState, Preconditioner,
-    ResourceReceipt, solve_radiation_iterative,
+    ResourceReceipt, solve_radiation_iterative, solve_radiation_iterative_recycled,
 };
 
 /// Locally/nonlocally reacting boundaries on the same Burton-Miller owner.

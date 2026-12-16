@@ -303,7 +303,10 @@ pub use panel2d::{
     Airfoil2d, NACA0012_PRESTALL_MAX_ALPHA_RAD, PanelSolution2d, naca4_symmetric,
     solve_naca0012_prestall,
 };
-pub use panel3d::{ExteriorSolution, ExteriorSolveError, SpherePanels, solve_exterior};
+pub use panel3d::{
+    ExteriorHMatrix, ExteriorHMatrixError, ExteriorSolution, ExteriorSolveError,
+    PreparedExteriorFmm, SpherePanels, solve_exterior,
+};
 pub use wake2d::{WakeSim, WakeStep};
 
 /// Crate version, re-exported for provenance stamping.

@@ -44,7 +44,7 @@ impl core::fmt::Display for CsgError3 {
 impl std::error::Error for CsgError3 {}
 
 #[derive(Debug, Clone, Copy)]
-enum Node {
+pub(crate) enum Node {
     Plane { normal: [f64; 3], offset: f64 },
     Ellipsoid { center: [f64; 3], radii: [f64; 3] },
     Cylinder { axis: usize, center: [f64; 3], radius: f64 },
@@ -143,8 +143,8 @@ impl CsgBuilder3 {
 /// An immutable constructive field accepted by all existing [`CutSdf3`] consumers.
 #[derive(Debug, Clone)]
 pub struct CsgDomain3 {
-    nodes: Vec<Node>,
-    root: usize,
+    pub(crate) nodes: Vec<Node>,
+    pub(crate) root: usize,
 }
 
 fn point(x: f64) -> Interval { Interval::new(x, x) }

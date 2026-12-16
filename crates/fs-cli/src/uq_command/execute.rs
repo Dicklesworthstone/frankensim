@@ -17,6 +17,7 @@ mod mean_control;
 mod polynomial;
 mod importance;
 mod parallel;
+mod tail_risk;
 
 #[derive(Debug, Default)]
 pub(super) struct Options {
@@ -32,6 +33,7 @@ pub(super) struct Options {
     adjoint_mean_control: bool,
     polynomial: Option<polynomial::Settings>,
     importance: Option<importance::Settings>,
+    tail_risk: Option<tail_risk::Settings>,
 }
 
 impl Options {
@@ -52,6 +54,8 @@ impl Options {
                 options.importance = Some(importance::Settings::parse(value)?);
             } else if flag == "--importance-pilot" && options.importance.is_none() {
                 options.importance = Some(importance::Settings::parse_pilot(value)?);
+            } else if flag == "--tail-risk" && options.tail_risk.is_none() {
+                options.tail_risk = Some(tail_risk::Settings::parse(value)?);
             } else if flag == "--pce" && options.polynomial.is_none() {
                 options.polynomial = Some(polynomial::Settings::parse(value)?);
             } else if flag == "--pce-mean" && options.polynomial.is_none() {
@@ -117,6 +121,7 @@ impl Options {
         polynomial::validate_options(&options)?;
         importance::validate_options(&options)?;
         parallel::validate_options(&options)?;
+        tail_risk::validate_options(&options)?;
         Ok(options)
     }
 
@@ -296,6 +301,9 @@ pub(super) fn execute_with_options(worker: &Path, base_text: &str, uq_text: &str
         let mut stdout = render_result(&config, &base, &report)?;
         if let Some(control) = &mean_control {
             stdout = control.attach(stdout, &execution, deadline)?;
+        }
+        if let Some(settings) = &options.tail_risk {
+            stdout = settings.attach(stdout, execution.observations(), config.threshold_k)?;
         }
         return Ok(ExecutionOutput { stdout, exit_code: exit::SUCCESS });
     }

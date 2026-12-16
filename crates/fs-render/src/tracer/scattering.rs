@@ -341,6 +341,7 @@ fn validate_medium_scene(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn direct_contribution(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     settings: &Settings,
@@ -392,9 +393,18 @@ pub(super) fn direct_contribution(
         dir: direction,
     };
     let visible = if let Some((target, primitive)) = endpoint {
-        thermal_lighting::visible_endpoint(scene, cx, ray_time, point, point, target, primitive)?
+        thermal_lighting::visible_endpoint(
+            scene,
+            broad_phase,
+            cx,
+            ray_time,
+            point,
+            point,
+            target,
+            primitive,
+        )?
     } else {
-        intersect(scene, cx, &shadow, ray_time)?.is_none()
+        intersect_with_broad_phase(scene, broad_phase, cx, &shadow, ray_time, None)?.is_none()
     };
     if !visible {
         return Ok(result);

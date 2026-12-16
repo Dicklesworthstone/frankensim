@@ -24,7 +24,10 @@ use fs_render::animated_instances::{
     AnimatedGeometryInstance, AnimatedInstanceError, RigidTransformTrajectory, TransformKeyframe,
 };
 use fs_render::camera::{AnimatedCamera, CameraError, CutSide, KeyframeFocus};
-use fs_render::charts::TriMesh;
+use fs_render::charts::{
+    BvhBuildError, SahBuildBudget, SahCostCertificate, TriMesh,
+};
+use fs_render::tlas_sah::{AccelBuildPolicy, TlasSahBudget};
 use fs_render::conductor::{ConductorError, ConductorOptics, ConductorSurface};
 use fs_render::dielectric::{
     BeerLambertParameters, DielectricError, DielectricGlass, DielectricIor, DielectricSurface,
@@ -892,6 +895,8 @@ pub struct EulerCinematicScene<'artifact> {
     source_configuration_identity: ContentHash,
     scene_identity: ContentHash,
     preview_mesh: EulerPreviewMeshReceipt,
+    accel_policy: AccelBuildPolicy,
+    disc_sah_certificate: Option<SahCostCertificate>,
     primitive_indices: EulerScenePrimitiveIndices,
     subject_bounds_m: Aabb,
     debug_layer: Option<EulerDebugLayer>,
@@ -912,12 +917,32 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         config: EulerSceneConfig,
         cx: &Cx<'_>,
     ) -> Result<Self, EulerSceneError> {
+        Self::try_build_with_accel_policy(
+            artifact,
+            specimen,
+            config,
+            AccelBuildPolicy::MedianLegacy,
+            cx,
+        )
+    }
+
+    /// Build the reference scene under an explicit BLAS/TLAS acceleration policy
+    /// (opt-in [`AccelBuildPolicy::SahVeb`] vs legacy [`AccelBuildPolicy::MedianLegacy`]).
+    ///
+    /// Selecting [`AccelBuildPolicy::MedianLegacy`] is bit-identical to [`Self::try_build`].
+    pub fn try_build_with_accel_policy(
+        artifact: &'artifact EulerRenderTrajectoryArtifact,
+        specimen: &ResolvedDiscProfile,
+        config: EulerSceneConfig,
+        accel_policy: AccelBuildPolicy,
+        cx: &Cx<'_>,
+    ) -> Result<Self, EulerSceneError> {
         if config.disc_material_state.is_some() {
             return Err(EulerSceneError::MaterialStateMismatch(
                 "a bound physical material requires try_build_physical",
             ));
         }
-        Self::try_build_inner(artifact, specimen, config, cx)
+        Self::try_build_inner(artifact, specimen, config, accel_policy, cx)
     }
 
     /// Build a scene whose visible disc response is bound to the same resolved
@@ -926,7 +951,26 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         artifact: &'artifact EulerRenderTrajectoryArtifact,
         specimen: &ResolvedMaterialDiscProfile,
         binding: EulerDiscMaterialStateBinding,
+        config: EulerSceneConfig,
+        cx: &Cx<'_>,
+    ) -> Result<Self, EulerSceneError> {
+        Self::try_build_physical_with_accel_policy(
+            artifact,
+            specimen,
+            binding,
+            config,
+            AccelBuildPolicy::MedianLegacy,
+            cx,
+        )
+    }
+
+    /// Build a physical-material scene under an explicit [`AccelBuildPolicy`].
+    pub fn try_build_physical_with_accel_policy(
+        artifact: &'artifact EulerRenderTrajectoryArtifact,
+        specimen: &ResolvedMaterialDiscProfile,
+        binding: EulerDiscMaterialStateBinding,
         mut config: EulerSceneConfig,
+        accel_policy: AccelBuildPolicy,
         cx: &Cx<'_>,
     ) -> Result<Self, EulerSceneError> {
         if specimen.material.resolved().identity() != binding.mechanical_state_identity
@@ -938,7 +982,7 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         }
         config.disc_material = binding.appearance;
         config.disc_material_state = Some(binding);
-        Self::try_build_inner(artifact, &specimen.profile, config, cx)
+        Self::try_build_inner(artifact, &specimen.profile, config, accel_policy, cx)
     }
 
     /// Build a scene bound to the same density and elastic constitutive state
@@ -947,7 +991,26 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         artifact: &'artifact EulerRenderTrajectoryArtifact,
         specimen: &ResolvedElasticDiscProfile,
         binding: EulerDiscMaterialStateBinding,
+        config: EulerSceneConfig,
+        cx: &Cx<'_>,
+    ) -> Result<Self, EulerSceneError> {
+        Self::try_build_elastic_physical_with_accel_policy(
+            artifact,
+            specimen,
+            binding,
+            config,
+            AccelBuildPolicy::MedianLegacy,
+            cx,
+        )
+    }
+
+    /// Build an elastic physical-material scene under an explicit [`AccelBuildPolicy`].
+    pub fn try_build_elastic_physical_with_accel_policy(
+        artifact: &'artifact EulerRenderTrajectoryArtifact,
+        specimen: &ResolvedElasticDiscProfile,
+        binding: EulerDiscMaterialStateBinding,
         mut config: EulerSceneConfig,
+        accel_policy: AccelBuildPolicy,
         cx: &Cx<'_>,
     ) -> Result<Self, EulerSceneError> {
         if specimen.material_state_identity != binding.mechanical_state_identity
@@ -959,13 +1022,14 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         }
         config.disc_material = binding.appearance;
         config.disc_material_state = Some(binding);
-        Self::try_build_inner(artifact, &specimen.profile, config, cx)
+        Self::try_build_inner(artifact, &specimen.profile, config, accel_policy, cx)
     }
 
     fn try_build_inner(
         artifact: &'artifact EulerRenderTrajectoryArtifact,
         specimen: &ResolvedDiscProfile,
         config: EulerSceneConfig,
+        accel_policy: AccelBuildPolicy,
         cx: &Cx<'_>,
     ) -> Result<Self, EulerSceneError> {
         checkpoint(cx)?;
@@ -978,8 +1042,8 @@ impl<'artifact> EulerCinematicScene<'artifact> {
         validate_contact_base_alignment(artifact, specimen, cx)?;
         validate_camera_coverage(artifact, &config.camera, cx)?;
 
-        let (disc_mesh, preview_mesh) =
-            tessellate_disc(specimen, identities, config.tessellation, cx)?;
+        let (disc_mesh, preview_mesh, disc_sah_certificate) =
+            tessellate_disc(specimen, identities, config.tessellation, accel_policy, cx)?;
         let disc_geometry = SharedGeometry::mesh(disc_mesh);
         let disc_trajectory = disc_transform_trajectory(artifact, cx)?;
         let disc = AnimatedGeometryInstance::try_new(
@@ -1097,6 +1161,7 @@ impl<'artifact> EulerCinematicScene<'artifact> {
                 .map(|(_, geometry_identity, _)| *geometry_identity),
             spin_fiducial.as_ref(),
             &config,
+            accel_policy,
         );
         let debug_layer = build_debug_layer(
             artifact,
@@ -1189,10 +1254,25 @@ impl<'artifact> EulerCinematicScene<'artifact> {
             source_configuration_identity,
             scene_identity,
             preview_mesh,
+            accel_policy,
+            disc_sah_certificate,
             primitive_indices,
             subject_bounds_m,
             debug_layer,
         })
+    }
+
+    /// Acceleration-structure build policy used to construct this scene's meshes.
+    #[must_use]
+    pub const fn accel_policy(&self) -> AccelBuildPolicy {
+        self.accel_policy
+    }
+
+    /// Compiled SAH+vEB cost certificate for the disc mesh when built under
+    /// [`AccelBuildPolicy::SahVeb`]; `None` under [`AccelBuildPolicy::MedianLegacy`].
+    #[must_use]
+    pub const fn disc_sah_certificate(&self) -> Option<SahCostCertificate> {
+        self.disc_sah_certificate
     }
 
     /// Complete deterministic scene identity.
@@ -1850,6 +1930,8 @@ pub enum EulerSceneError {
     Conductor(ConductorError),
     /// Spectral dielectric data or surface response refused.
     Dielectric(DielectricError),
+    /// Opt-in SAH+vEB acceleration-structure construction refused.
+    AccelBuild(BvhBuildError),
 }
 
 impl fmt::Display for EulerSceneError {
@@ -2343,8 +2425,9 @@ fn tessellate_disc(
     specimen: &ResolvedDiscProfile,
     identities: ResolvedDiscProfileIdentities,
     config: EulerTessellationConfig,
+    accel_policy: AccelBuildPolicy,
     cx: &Cx<'_>,
-) -> Result<(TriMesh, EulerPreviewMeshReceipt), EulerSceneError> {
+) -> Result<(TriMesh, EulerPreviewMeshReceipt, Option<SahCostCertificate>), EulerSceneError> {
     checkpoint(cx)?;
     let mut meridian = Vec::new();
     let mut maximum_meridian_chord_error_m = 0.0_f64;
@@ -2518,7 +2601,15 @@ fn tessellate_disc(
         }
     }
     let mesh_identity = mesh_identity.finalize();
-    let mesh = TriMesh::new(vertices, triangles);
+    let (mesh, sah_cert) = match accel_policy {
+        AccelBuildPolicy::MedianLegacy => (TriMesh::new(vertices, triangles), None),
+        AccelBuildPolicy::SahVeb(tlas_budget) => {
+            let sah_budget = sah_budget_from_tlas_policy(tlas_budget);
+            let (mesh, cert) = TriMesh::new_sah_veb_budgeted(vertices, triangles, sah_budget)
+                .map_err(EulerSceneError::AccelBuild)?;
+            (mesh, Some(cert))
+        }
+    };
     let source_support = specimen.chart.support();
     let source_outer_radius_m = source_support.max.x.abs().max(source_support.min.x.abs());
     let receipt = EulerPreviewMeshReceipt {
@@ -2535,7 +2626,19 @@ fn tessellate_disc(
         bvh_fingerprint: mesh.bvh_fingerprint(),
     };
     checkpoint(cx)?;
-    Ok((mesh, receipt))
+    Ok((mesh, receipt, sah_cert))
+}
+
+fn sah_budget_from_tlas_policy(budget: TlasSahBudget) -> SahBuildBudget {
+    SahBuildBudget {
+        num_bins: budget.num_bins,
+        max_depth: budget.max_depth,
+        max_leaf_size: budget.max_leaf_size,
+        max_bytes: budget.max_bytes,
+        c_trav: budget.c_trav,
+        c_isect: budget.c_isect,
+        fallback_to_median_if_worse: budget.fallback_to_median_if_worse,
+    }
 }
 
 fn segment_start(segment: MeridianSegment) -> MeridianPoint {
@@ -3292,6 +3395,7 @@ fn scene_identity(
     support_geometry_identity: Option<ContentHash>,
     spin_fiducial: Option<&EulerSpinFiducialInstance>,
     config: &EulerSceneConfig,
+    accel_policy: AccelBuildPolicy,
 ) -> ContentHash {
     let mut hasher = DomainHasher::new(EULER_RENDER_SCENE_IDENTITY_DOMAIN);
     hasher.update(&EULER_RENDER_SCENE_BRIDGE_VERSION.to_le_bytes());
@@ -3338,6 +3442,21 @@ fn scene_identity(
         hasher.update(fiducial.instance.geometry_identity().as_bytes());
         hasher.update(fiducial.material.content_identity().as_bytes());
         hasher.update(&[1]);
+    }
+    if let AccelBuildPolicy::SahVeb(budget) = accel_policy {
+        // Omit MedianLegacy entirely so frozen reference beauty-scene hashes
+        // remain bit-identical. Opting into SAH+vEB domain-separates the
+        // acceleration layout and budget into scene_identity.
+        hasher.update(&[0xf3]);
+        hasher.update(b"accel-policy-sah-veb.v1");
+        hasher.update(&(budget.num_bins as u64).to_le_bytes());
+        hasher.update(&(budget.max_depth as u64).to_le_bytes());
+        hasher.update(&(budget.max_leaf_size as u64).to_le_bytes());
+        hasher.update(&(budget.max_bytes as u64).to_le_bytes());
+        hasher.update(&budget.c_trav.to_bits().to_le_bytes());
+        hasher.update(&budget.c_isect.to_bits().to_le_bytes());
+        hasher.update(&[u8::from(budget.fallback_to_median_if_worse)]);
+        hasher.update(&preview.bvh_fingerprint.to_le_bytes());
     }
     hasher.finalize()
 }

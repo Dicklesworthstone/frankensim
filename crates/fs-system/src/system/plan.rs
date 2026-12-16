@@ -11,6 +11,10 @@ use core::fmt::{self, Write as _};
 
 use fs_exec::ExecMode;
 use fs_ports::component::Class;
+use fs_ports::schedule_bounds::{
+    CoSimComponentTiming, CoSimCouplingEdge, CoSimLatencyCertificate, ScheduleBoundsError,
+    analyze_cosim_schedule, analyze_cosim_schedule_auto_tear,
+};
 
 use super::System;
 use super::line::{Line, LineTear};
@@ -578,6 +582,94 @@ impl ExecutionPlan {
         }
         out.push_str("]}");
         out
+    }
+
+    /// Compile a certified max-plus latency certificate (`fs_ports::schedule_bounds`)
+    /// over this plan's acyclic block DAG using caller-supplied per-block
+    /// single-microstep durations `block_micro_step_us` (aligned with `self.blocks`),
+    /// uniform inter-block transfer overhead `transfer_overhead_us`, and an upper
+    /// bound `max_loop_iters` applied to looped algebraic blocks (`1` for acyclic
+    /// blocks).
+    ///
+    /// Multirate substep multiplicities are derived deterministically from each
+    /// block's probed `limit_dt_s` against the slowest block's `limit_dt_s`.
+    ///
+    /// # Errors
+    /// Returns [`ScheduleBoundsError`] if `block_micro_step_us.len() != self.blocks.len()`,
+    /// the plan is empty, or any timing/overhead/iteration argument is invalid.
+    pub fn block_schedule_bounds(
+        &self,
+        block_micro_step_us: &[f64],
+        transfer_overhead_us: f64,
+        max_loop_iters: u32,
+    ) -> Result<CoSimLatencyCertificate, ScheduleBoundsError> {
+        if self.blocks.is_empty() || block_micro_step_us.len() != self.blocks.len() {
+            return Err(ScheduleBoundsError::InvalidComponentCount {
+                count: block_micro_step_us.len(),
+            });
+        }
+        let slowest_dt = self
+            .blocks
+            .iter()
+            .filter_map(|b| b.limit_dt_s)
+            .filter(|dt| dt.is_finite() && *dt > 0.0)
+            .reduce(f64::max)
+            .unwrap_or(self.probe_dt_s);
+        let mut components = Vec::with_capacity(self.blocks.len());
+        let mut edges = Vec::new();
+        for (block, &micro_step_us) in self.blocks.iter().zip(block_micro_step_us.iter()) {
+            let substeps = derive_multirate_substeps(block.limit_dt_s, slowest_dt);
+            let max_coupling_iters = if block.looped { max_loop_iters } else { 1 };
+            components.push(CoSimComponentTiming {
+                name: format!("block_{}({})", block.index, block.nodes.join("+")),
+                micro_step_us,
+                substeps,
+                max_coupling_iters,
+            });
+            for &dep in &block.dependencies {
+                edges.push(CoSimCouplingEdge {
+                    from: dep,
+                    to: block.index,
+                    transfer_overhead_us,
+                    is_feedback_tear: false,
+                });
+            }
+        }
+        analyze_cosim_schedule(&components, &edges)
+    }
+
+    /// Convenience static max-plus schedule bound using each block's static
+    /// `cost.estimated_evals_per_step` as work units and zero transfer overhead.
+    ///
+    /// # Errors
+    /// Returns [`ScheduleBoundsError`] if the plan contains zero blocks or
+    /// exceeds the max-plus DAG capacity.
+    pub fn block_schedule_bounds_estimated(
+        &self,
+    ) -> Result<CoSimLatencyCertificate, ScheduleBoundsError> {
+        let costs: Vec<f64> = self
+            .blocks
+            .iter()
+            .map(|b| b.cost.estimated_evals_per_step.max(1) as f64)
+            .collect();
+        self.block_schedule_bounds(&costs, 0.0, 1)
+    }
+}
+
+fn derive_multirate_substeps(limit_dt_s: Option<f64>, slowest_dt: f64) -> u32 {
+    let Some(dt) = limit_dt_s else {
+        return 1;
+    };
+    if !dt.is_finite() || dt <= 0.0 || !slowest_dt.is_finite() || slowest_dt <= dt {
+        return 1;
+    }
+    let ratio = (slowest_dt / dt).ceil();
+    if !ratio.is_finite() || ratio <= 1.0 {
+        1
+    } else if ratio >= f64::from(u32::MAX) {
+        u32::MAX
+    } else {
+        ratio as u32
     }
 }
 
@@ -1171,6 +1263,98 @@ impl System {
             matching,
             algebraic_loops,
         }
+    }
+
+    /// Compile a component-level max-plus latency and cyclic Karp tropical-eigenvalue
+    /// certificate (`fs_ports::schedule_bounds::analyze_cosim_schedule_auto_tear`)
+    /// directly over this sealed system's full directed component coupling graph.
+    ///
+    /// Unlike [`ExecutionPlan::block_schedule_bounds`] (which operates on the
+    /// condensed acyclic Tarjan block DAG), this method preserves intra-block
+    /// feedback edges between individual components, tears minimal feedback sets
+    /// automatically via Wave 1's `dirac_egraph::find_minimal_tear_set`, and
+    /// computes the steady-state cyclic tropical eigenvalue and critical circuit.
+    ///
+    /// # Errors
+    /// Returns [`ScheduleBoundsError`] if `component_micro_step_us.len() != self.nodes.len()`,
+    /// the system has zero components, or any timing/iteration argument is invalid.
+    pub fn component_schedule_bounds(
+        &self,
+        component_micro_step_us: &[f64],
+        transfer_overhead_us: f64,
+        max_loop_iters: u32,
+        probe_dt_s: f64,
+    ) -> Result<CoSimLatencyCertificate, ScheduleBoundsError> {
+        let n = self.nodes.len();
+        if n == 0 || component_micro_step_us.len() != n {
+            return Err(ScheduleBoundsError::InvalidComponentCount {
+                count: component_micro_step_us.len(),
+            });
+        }
+        let probe_dt = if probe_dt_s.is_finite() && probe_dt_s > 0.0 {
+            probe_dt_s
+        } else {
+            1.0
+        };
+        let mut node_in_loop = vec![false; n];
+        for block in &self.blocks {
+            if block.looped() {
+                for &node in &block.nodes {
+                    node_in_loop[node] = true;
+                }
+            }
+        }
+        let mut node_dt = Vec::with_capacity(n);
+        for node in 0..n {
+            let dt = match self.nodes[node].limit_dt_s(self.accepted[node].as_ref(), probe_dt) {
+                Ok(v) if v.is_finite() && v > 0.0 => Some(v.min(probe_dt)),
+                _ => None,
+            };
+            node_dt.push(dt);
+        }
+        let slowest_dt = node_dt
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(f64::max)
+            .unwrap_or(probe_dt);
+
+        let mut components = Vec::with_capacity(n);
+        for node in 0..n {
+            components.push(CoSimComponentTiming {
+                name: self.names[node].clone(),
+                micro_step_us: component_micro_step_us[node],
+                substeps: derive_multirate_substeps(node_dt[node], slowest_dt),
+                max_coupling_iters: if node_in_loop[node] { max_loop_iters } else { 1 },
+            });
+        }
+
+        let output_owner = self.build_output_owners();
+        let mut edge_pairs: Vec<(usize, usize)> = Vec::new();
+        let mut sources = Vec::new();
+        for (input_idx, driver) in self.drivers.iter().enumerate() {
+            let dst = self.input_owner[input_idx];
+            sources.clear();
+            driver.sources(&mut sources);
+            for &src in &sources {
+                let from = output_owner[src];
+                edge_pairs.push((from, dst));
+            }
+        }
+        edge_pairs.sort_unstable();
+        edge_pairs.dedup();
+
+        let edges: Vec<CoSimCouplingEdge> = edge_pairs
+            .into_iter()
+            .map(|(from, to)| CoSimCouplingEdge {
+                from,
+                to,
+                transfer_overhead_us,
+                is_feedback_tear: false,
+            })
+            .collect();
+
+        analyze_cosim_schedule_auto_tear(&components, &edges)
     }
 
     fn build_output_owners(&self) -> Vec<usize> {

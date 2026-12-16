@@ -244,6 +244,18 @@ pub(super) fn lower_acoustic_string_family(
             &scope,
             &mut recorder,
         )?;
+        let modal_damping_ratio = acoustic_optional_nonnegative(
+            ctx.member,
+            "modal_damping_ratio",
+            &scope,
+            &mut recorder,
+        )?;
+        if modal_damping_ratio.is_some() && (stiffness_damping_s.is_some() || damping > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "modal_damping_ratio is mutually exclusive with stiffness_damping_s and nonzero modal_damping_n_s_m".to_owned(),
+            });
+        }
         if !(length_m.is_finite() && length_m > 0.0) {
             return Err(LoweringError::Invalid {
                 item: scope,
@@ -293,9 +305,11 @@ pub(super) fn lower_acoustic_string_family(
                 Some(b) => n2 * k1 * (1.0 + b * n2),
                 None => n2 * k1,
             };
-            let cn = match stiffness_damping_s {
-                Some(beta) => damping + beta * kn,
-                None => damping,
+            let cn = match (modal_damping_ratio, stiffness_damping_s) {
+                (Some(zeta), None) => 2.0 * zeta * (m_mode * kn).sqrt(),
+                (None, Some(beta)) => damping + beta * kn,
+                (None, None) => damping,
+                (Some(_), Some(_)) => unreachable!("rejected above"),
             };
             if !(kn.is_finite() && cn.is_finite()) {
                 return Err(LoweringError::Invalid {
@@ -626,6 +640,18 @@ pub(super) fn lower_acoustic_plate_family(
             &scope,
             &mut recorder,
         )?;
+        let modal_damping_ratio = acoustic_optional_nonnegative(
+            ctx.member,
+            "modal_damping_ratio",
+            &scope,
+            &mut recorder,
+        )?;
+        if modal_damping_ratio.is_some() && (stiffness_damping_s.is_some() || modal_damping > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "modal_damping_ratio is mutually exclusive with stiffness_damping_s and nonzero modal_damping_n_s_m".to_owned(),
+            });
+        }
         let mut masses = Vec::with_capacity(mode_count);
         let mut stiffnesses = Vec::with_capacity(mode_count);
         let mut dampings = Vec::with_capacity(mode_count);
@@ -634,9 +660,11 @@ pub(super) fn lower_acoustic_plate_family(
             let f_pq = modal_freq * ratio;
             let w_pq = 2.0 * PI * f_pq;
             let k_pq = modal_mass * w_pq * w_pq;
-            let c_pq = match stiffness_damping_s {
-                Some(beta) => modal_damping + beta * k_pq,
-                None => modal_damping,
+            let c_pq = match (modal_damping_ratio, stiffness_damping_s) {
+                (Some(zeta), None) => 2.0 * zeta * (modal_mass * k_pq).sqrt(),
+                (None, Some(beta)) => modal_damping + beta * k_pq,
+                (None, None) => modal_damping,
+                (Some(_), Some(_)) => unreachable!("rejected above"),
             };
             masses.push(modal_mass);
             stiffnesses.push(k_pq);
@@ -961,6 +989,15 @@ pub(super) fn lower_acoustic_duct_family(
         });
     }
 
+    if !(resistance.is_finite() && resistance >= 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "viscothermal_resistance must be non-negative finite, got {resistance}"
+            ),
+        });
+    }
+
     let l_name = format!("{}.inertance", ctx.member.name);
     let r_name = format!("{}.resistance", ctx.member.name);
     let l_node = graph.add_with_tangent_and_residual(
@@ -977,31 +1014,42 @@ pub(super) fn lower_acoustic_duct_family(
             velocity_m_s: 0.0,
         },
     )?;
-    let r_node = graph.add_with_tangent_and_residual(
-        &r_name,
-        None,
-        Damper::in_domain(PortKind::FluidPressureFlux, resistance).map_err(|source| {
-            LoweringError::Element {
-                item: scope.clone(),
-                source,
-            }
-        })?,
-        (),
-    )?;
     let l_p = graph.port(l_node, "p")?;
-    let (ra, rb, r_heat) = (
-        graph.port(r_node, "a")?,
-        graph.port(r_node, "b")?,
-        graph.port(r_node, "heat")?,
-    );
-    graph.attach_common_flow(l_p, ra, 1.0);
-    graph.bind_zero_boundary(rb);
-    graph.add_heat_route(
-        r_heat,
-        Vec::new(),
-        Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
-        RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
-    );
+    let mut created_nodes = vec![l_name];
+    let is_coupled_target = ctx
+        .spec
+        .members
+        .iter()
+        .any(|other| other.coupled_to.as_deref() == Some(ctx.member.name.as_str()));
+    if resistance > 0.0 {
+        let r_node = graph.add_with_tangent_and_residual(
+            &r_name,
+            None,
+            Damper::in_domain(PortKind::FluidPressureFlux, resistance).map_err(|source| {
+                LoweringError::Element {
+                    item: scope.clone(),
+                    source,
+                }
+            })?,
+            (),
+        )?;
+        let (ra, rb, r_heat) = (
+            graph.port(r_node, "a")?,
+            graph.port(r_node, "b")?,
+            graph.port(r_node, "heat")?,
+        );
+        graph.attach_common_flow(l_p, ra, 1.0);
+        graph.bind_zero_boundary(rb);
+        graph.add_heat_route(
+            r_heat,
+            Vec::new(),
+            Some(ambient_heat_sink(&scope, ctx.spec.ambient_temperature_k)?),
+            RouteTemperature::Fixed(ctx.spec.ambient_temperature_k),
+        );
+        created_nodes.push(r_name);
+    } else if ctx.member.coupled_to.is_none() && !is_coupled_target {
+        graph.bind_zero_boundary(l_p);
+    }
     if let Some(target_name) = &ctx.member.coupled_to {
         let target_port =
             ctx.member_ports
@@ -1014,13 +1062,13 @@ pub(super) fn lower_acoustic_duct_family(
                     ),
                 })?;
         // Duct inertance `l_p` (EffortIn) joins series FlowIn compliance/cavity
-        // and resistance ports on one common_flow junction.
+        // and optional resistance ports on one common_flow junction.
         graph.attach_common_flow(l_p, target_port, 1.0);
     }
 
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredAcousticMemberOutput {
-        created_nodes: vec![l_name, r_name],
+        created_nodes,
         exposed_port: Some(l_p),
         property_receipts,
         parameter_sources,
@@ -1174,5 +1222,685 @@ pub(super) fn lower_acoustic_cavity_family(
         property_receipts,
         parameter_sources,
     })
+}
+
+// ============================================================================
+// Bridge: fs_scenario::AcousticAssembly -> AcousticAssemblySpec (Do 5)
+// ============================================================================
+
+/// Dry ideal-gas specific gas constant for air [J/(kg K)].
+const DRY_AIR_R_J_KG_K: f64 = 287.058;
+/// Dry ideal-gas ratio of specific heats for diatomic air.
+const DRY_AIR_GAMMA: f64 = 1.4;
+/// Dry-air Prandtl number for Pierce (1981) viscothermal duct boundary losses.
+const DRY_AIR_PRANDTL: f64 = 0.71;
+
+/// Acoustic inertance dimensions: kg / m^4.
+const ACOUSTIC_INERTANCE_DIMS: Dims = Dims([-4, 1, 0, 0, 0, 0]);
+/// Acoustic resistance dimensions: kg / (m^4 s).
+const ACOUSTIC_RESISTANCE_DIMS: Dims = Dims([-4, 1, -1, 0, 0, 0]);
+/// Acoustic compliance dimensions: m^5 / N = m^4 s^2 / kg.
+const ACOUSTIC_COMPLIANCE_DIMS: Dims = Dims([4, -1, 2, 0, 0, 0]);
+/// Linear mass density dimensions: kg / m.
+const LINEAR_DENSITY_DIMS: Dims = Dims([-1, 1, 0, 0, 0, 0]);
+/// Bending stiffness EI dimensions: N m^2 = kg m^3 / s^2.
+const BENDING_STIFFNESS_DIMS: Dims = Dims([3, 1, -2, 0, 0, 0]);
+
+fn dry_air_properties(
+    ambient: fs_scenario::AmbientGas,
+    scope: &str,
+) -> Result<(f64, f64, f64), LoweringError> {
+    if !(ambient.temperature_k.is_finite() && ambient.temperature_k > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!(
+                "ambient.temperature_k must be positive finite, got {}",
+                ambient.temperature_k
+            ),
+        });
+    }
+    if !(ambient.pressure_pa.is_finite() && ambient.pressure_pa > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!(
+                "ambient.pressure_pa must be positive finite, got {}",
+                ambient.pressure_pa
+            ),
+        });
+    }
+    if !(ambient.relative_humidity.is_finite()
+        && (0.0..=1.0).contains(&ambient.relative_humidity))
+    {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!(
+                "ambient.relative_humidity must lie in [0, 1], got {}",
+                ambient.relative_humidity
+            ),
+        });
+    }
+    if ambient.relative_humidity > 0.0 {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: "humid air (relative_humidity > 0) is not yet lowered by the kernel acoustic registry; use relative_humidity = 0.0".to_owned(),
+        });
+    }
+    let t = ambient.temperature_k;
+    let rho = ambient.pressure_pa / (DRY_AIR_R_J_KG_K * t);
+    let c = (DRY_AIR_GAMMA * DRY_AIR_R_J_KG_K * t).sqrt();
+    // Sutherland dynamic viscosity of dry air [Pa s].
+    let mu = 1.458e-6 * t * t.sqrt() / (t + 110.4);
+    let nu = mu / rho;
+    Ok((rho, c, nu))
+}
+
+fn neck_end_correction(radius_m: f64, end: fs_scenario::NeckEnd) -> f64 {
+    match end {
+        fs_scenario::NeckEnd::Flanged => (8.0 / (3.0 * PI)) * radius_m,
+        fs_scenario::NeckEnd::Unflanged => 0.6133 * radius_m,
+    }
+}
+
+fn radiating_plate_member(
+    name: String,
+    rp: fs_scenario::RadiatingPlate,
+    scope: &str,
+) -> Result<AcousticMemberSpec, LoweringError> {
+    if !(rp.area_m2.is_finite() && rp.area_m2 > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("radiating plate '{name}' area_m2 must be positive finite"),
+        });
+    }
+    if !(rp.mass_kg.is_finite() && rp.mass_kg > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("radiating plate '{name}' mass_kg must be positive finite"),
+        });
+    }
+    if !(rp.frequency_hz.is_finite() && rp.frequency_hz > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("radiating plate '{name}' frequency_hz must be positive finite"),
+        });
+    }
+    if !(rp.damping_ratio.is_finite() && rp.damping_ratio >= 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope.to_owned(),
+            detail: format!("radiating plate '{name}' damping_ratio must be non-negative finite"),
+        });
+    }
+    let omega = 2.0 * PI * rp.frequency_hz;
+    let c_modal = 2.0 * rp.damping_ratio * rp.mass_kg * omega;
+    Ok(AcousticMemberSpec {
+        name,
+        family: "plate".to_owned(),
+        material_card: None,
+        parameters: BTreeMap::from([
+            ("modal_mass_kg".to_owned(), (rp.mass_kg, MASS_DIMS)),
+            (
+                "modal_frequency_hz".to_owned(),
+                (rp.frequency_hz, FREQUENCY_DIMS),
+            ),
+            ("modal_damping_n_s_m".to_owned(), (c_modal, DAMPING_DIMS)),
+        ]),
+        coupled_to: None,
+    })
+}
+
+impl AcousticAssemblySpec {
+    /// Translate a typed [`fs_scenario::AcousticAssembly`] into a lowering-ready
+    /// [`AcousticAssemblySpec`] using first-principles linear modal/acoustic
+    /// relations, refusing any feature not yet supported by the kernel acoustic
+    /// family constructors rather than silently dropping physics.
+    ///
+    /// For uniform rigid cylindrical ducts, `duct_mode_count = None` lowers the
+    /// fundamental lumped inertance + Pierce viscothermal resistance; passing
+    /// `Some(n)` with `n >= 2` lowers an `n`-mode standing-wave `ModalBank`.
+    #[allow(clippy::too_many_lines)]
+    pub fn from_acoustic_assembly_with_duct_modes(
+        name: impl Into<String>,
+        assembly: &fs_scenario::AcousticAssembly,
+        duct_mode_count: Option<usize>,
+    ) -> Result<Self, LoweringError> {
+        let name = name.into();
+        let scope = format!("acoustic_assembly:{name}");
+        if name.trim().is_empty() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "assembly name must be non-empty".to_owned(),
+            });
+        }
+        if assembly.sample_rate_hz == 0 {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "sample_rate_hz must be positive".to_owned(),
+            });
+        }
+        if !(assembly.duration_s.is_finite() && assembly.duration_s > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "duration_s must be positive finite, got {}",
+                    assembly.duration_s
+                ),
+            });
+        }
+        if !(assembly.listener.distance_m.is_finite() && assembly.listener.distance_m > 0.0) {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "listener.distance_m must be positive finite, got {}",
+                    assembly.listener.distance_m
+                ),
+            });
+        }
+        if assembly.bow.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "bow exciter lowering is not yet wired in the acoustic registry; lower bowed strings via fs-tribo FrictionInterface".to_owned(),
+            });
+        }
+        if assembly.reed.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "beating-reed exciter lowering is not yet wired in the acoustic registry".to_owned(),
+            });
+        }
+        if assembly.blow.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "volume-velocity blow pulse lowering is not yet wired in the acoustic registry".to_owned(),
+            });
+        }
+        if !assembly.obstacles.is_empty() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "unilateral string obstacle lowering is not yet wired in the acoustic registry".to_owned(),
+            });
+        }
+        if assembly.contact_texture.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "contact_texture lowering is not yet wired in the acoustic registry".to_owned(),
+            });
+        }
+        if !assembly.body_modes.is_empty() && assembly.soundboard.is_none() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "AcousticAssembly declares body_modes without a primary soundboard".to_owned(),
+            });
+        }
+        if assembly.soundboard.is_some() && assembly.plate.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "AcousticAssembly cannot declare both 'soundboard' and 'plate'; thin plate replaces named-Hertz soundboard".to_owned(),
+            });
+        }
+        if let Some(n) = duct_mode_count
+            && !(1..=512).contains(&n)
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!("duct_mode_count must lie in 1..=512, got {n}"),
+            });
+        }
+
+        let (rho_air, c_air, nu_air) = dry_air_properties(assembly.ambient, &scope)?;
+        let mut members: Vec<AcousticMemberSpec> = Vec::new();
+        let mut bridge_target: Option<String> = None;
+
+        // 1. Named-Hertz soundboard & extra body modes (lowered before string).
+        if let Some(sb) = assembly.soundboard {
+            members.push(radiating_plate_member("soundboard".to_owned(), sb, &scope)?);
+            bridge_target = Some("soundboard".to_owned());
+        }
+        for (idx, bm) in assembly.body_modes.iter().copied().enumerate() {
+            members.push(radiating_plate_member(
+                format!("body_mode_{idx}"),
+                bm,
+                &scope,
+            )?);
+        }
+
+        // 2. Simply-supported isotropic Kirchhoff ThinPlate.
+        if let Some(plate) = assembly.plate {
+            if plate.clamped {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "clamped ThinPlate requires FE modal extraction (plate-slices), not closed-form simply-supported Kirchhoff lowering".to_owned(),
+                });
+            }
+            if plate.geometric_nonlinearity {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "von Karman geometric_nonlinearity ThinPlate is not lowered by linear ModalBank".to_owned(),
+                });
+            }
+            if plate.pretension_n_m != 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "prestressed ThinPlate (pretension_n_m != 0) is not lowered by the unloaded Kirchhoff plate family".to_owned(),
+                });
+            }
+            if plate.material_angle_rad != 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "rotated orthotropic ThinPlate (material_angle_rad != 0) is not lowered by the isotropic Kirchhoff plate family".to_owned(),
+                });
+            }
+            if plate.thermoelastic.is_some() || plate.kelvin_voigt_bending.is_some() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "thermoelastic and kelvin_voigt_bending ThinPlate loss laws are not yet lowered by the acoustic registry".to_owned(),
+                });
+            }
+            if !(plate.length_m.is_finite()
+                && plate.length_m > 0.0
+                && plate.width_m.is_finite()
+                && plate.width_m > 0.0
+                && plate.thickness_m.is_finite()
+                && plate.thickness_m > 0.0
+                && plate.density_kg_m3.is_finite()
+                && plate.density_kg_m3 > 0.0
+                && plate.e1_pa.is_finite()
+                && plate.e1_pa > 0.0
+                && plate.e2_pa.is_finite()
+                && plate.e2_pa > 0.0
+                && plate.nu12.is_finite()
+                && plate.nu12 > -1.0
+                && plate.nu12 < 0.5
+                && plate.g12_pa.is_finite()
+                && plate.g12_pa > 0.0
+                && plate.damping_ratio.is_finite()
+                && plate.damping_ratio >= 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "ThinPlate contains invalid or non-finite geometric/material parameters".to_owned(),
+                });
+            }
+            if (plate.e1_pa - plate.e2_pa).abs() > 1.0e-12 * plate.e1_pa {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "orthotropic ThinPlate (e1_pa != e2_pa) is not lowered by the isotropic Kirchhoff plate family".to_owned(),
+                });
+            }
+            let expected_g = plate.e1_pa / (2.0 * (1.0 + plate.nu12));
+            if (plate.g12_pa - expected_g).abs() > 1.0e-6 * expected_g {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "non-isotropic shear modulus g12_pa on ThinPlate is not lowered by the isotropic Kirchhoff plate family".to_owned(),
+                });
+            }
+            if !(1..=512).contains(&plate.n_modes) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!("ThinPlate n_modes must lie in 1..=512, got {}", plate.n_modes),
+                });
+            }
+            let h = plate.thickness_m;
+            let rigidity = plate.e1_pa * h * h * h / (12.0 * (1.0 - plate.nu12 * plate.nu12));
+            let areal_mass = plate.density_kg_m3 * h;
+            let m_modal = 0.25 * areal_mass * plate.length_m * plate.width_m;
+            let inv_a2 = 1.0 / (plate.length_m * plate.length_m);
+            let inv_b2 = 1.0 / (plate.width_m * plate.width_m);
+            let f11 = 0.5 * PI * (rigidity / areal_mass).sqrt() * (inv_a2 + inv_b2);
+            let aspect = plate.length_m / plate.width_m;
+
+            let mut params = BTreeMap::from([
+                ("modal_mass_kg".to_owned(), (m_modal, MASS_DIMS)),
+                ("modal_frequency_hz".to_owned(), (f11, FREQUENCY_DIMS)),
+            ]);
+            if plate.n_modes >= 2 {
+                params.insert("modal_damping_n_s_m".to_owned(), (0.0, DAMPING_DIMS));
+                params.insert(
+                    "modal_damping_ratio".to_owned(),
+                    (plate.damping_ratio, Dims::NONE),
+                );
+                params.insert("mode_count".to_owned(), (plate.n_modes as f64, Dims::NONE));
+                params.insert("aspect_ratio".to_owned(), (aspect, Dims::NONE));
+            } else {
+                let c1 = 2.0 * plate.damping_ratio * m_modal * (2.0 * PI * f11);
+                params.insert("modal_damping_n_s_m".to_owned(), (c1, DAMPING_DIMS));
+            }
+            members.push(AcousticMemberSpec {
+                name: "plate".to_owned(),
+                family: "plate".to_owned(),
+                material_card: None,
+                parameters: params,
+                coupled_to: None,
+            });
+            bridge_target = Some("plate".to_owned());
+        }
+
+        // 3. Linear prestressed string (optionally stiff Euler-Bernoulli, optionally bridge-coupled).
+        if let Some(s) = &assembly.string {
+            if s.axial_stiffness_n != 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "nonlinear Kirchhoff-Carrier string (axial_stiffness_n != 0) is not lowered by linear ModalBank".to_owned(),
+                });
+            }
+            if s.polarization_detune != 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "dual-polarization string (polarization_detune != 0) is not lowered by the single-polarization string family".to_owned(),
+                });
+            }
+            if s.moving_end {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "moving_end Dirac-joined string is not yet lowered by the pinned-string family".to_owned(),
+                });
+            }
+            if s.kelvin_voigt_bending.is_some()
+                || s.relaxation_bending.is_some()
+                || s.tension_loss_factor.is_some()
+                || s.bending_loss_factor.is_some()
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "viscous/Prony/complex-modulus string bending laws are not yet lowered by the acoustic registry".to_owned(),
+                });
+            }
+            if !(s.length_m.is_finite()
+                && s.length_m > 0.0
+                && s.tension_n.is_finite()
+                && s.tension_n > 0.0
+                && s.lin_density_kg_m.is_finite()
+                && s.lin_density_kg_m > 0.0
+                && s.damping_ratio.is_finite()
+                && s.damping_ratio >= 0.0
+                && s.bending_stiffness_n_m2.is_finite()
+                && s.bending_stiffness_n_m2 >= 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "PrestressedString contains invalid or non-finite parameters".to_owned(),
+                });
+            }
+            if !(1..=512).contains(&s.n_modes) {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!(
+                        "PrestressedString n_modes must lie in 1..=512, got {}",
+                        s.n_modes
+                    ),
+                });
+            }
+            if s.n_modes == 1 && s.bending_stiffness_n_m2 > 0.0 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "single-mode stiff string (n_modes == 1, bending_stiffness_n_m2 > 0) requires n_modes >= 2 for Euler-Bernoulli dispersion".to_owned(),
+                });
+            }
+            let m_mode = 0.5 * s.lin_density_kg_m * s.length_m;
+            let k1 = 0.5 * PI * PI * s.tension_n / s.length_m;
+            let omega1 = (k1 / m_mode).sqrt();
+            let mut params = BTreeMap::from([
+                ("length_m".to_owned(), (s.length_m, LENGTH_DIMS)),
+                ("tension_n".to_owned(), (s.tension_n, FORCE_DIMS)),
+                (
+                    "linear_density_kg_m".to_owned(),
+                    (s.lin_density_kg_m, LINEAR_DENSITY_DIMS),
+                ),
+            ]);
+
+            if let Some(rayleigh) = s.rayleigh {
+                if s.damping_ratio > 0.0 {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: "PrestressedString cannot specify both nonzero damping_ratio and RayleighParams".to_owned(),
+                    });
+                }
+                if !(rayleigh.alpha_per_s.is_finite()
+                    && rayleigh.alpha_per_s >= 0.0
+                    && rayleigh.beta_s.is_finite()
+                    && rayleigh.beta_s >= 0.0)
+                {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: "RayleighParams coefficients must be non-negative finite".to_owned(),
+                    });
+                }
+                if s.n_modes >= 2 {
+                    params.insert(
+                        "modal_damping_n_s_m".to_owned(),
+                        (rayleigh.alpha_per_s * m_mode, DAMPING_DIMS),
+                    );
+                    if rayleigh.beta_s > 0.0 {
+                        params.insert(
+                            "stiffness_damping_s".to_owned(),
+                            (rayleigh.beta_s, TIME_DIMS),
+                        );
+                    }
+                } else {
+                    let c1 = rayleigh.alpha_per_s * m_mode + rayleigh.beta_s * k1;
+                    params.insert("modal_damping_n_s_m".to_owned(), (c1, DAMPING_DIMS));
+                }
+            } else if s.n_modes >= 2 {
+                params.insert("modal_damping_n_s_m".to_owned(), (0.0, DAMPING_DIMS));
+                params.insert(
+                    "modal_damping_ratio".to_owned(),
+                    (s.damping_ratio, Dims::NONE),
+                );
+            } else {
+                let c1 = 2.0 * s.damping_ratio * m_mode * omega1;
+                params.insert("modal_damping_n_s_m".to_owned(), (c1, DAMPING_DIMS));
+            }
+
+            if let Some(pluck) = assembly.pluck {
+                if !(pluck.station_frac.is_finite()
+                    && pluck.station_frac > 0.0
+                    && pluck.station_frac < 1.0)
+                {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!(
+                            "pluck.station_frac must lie in (0, 1), got {}",
+                            pluck.station_frac
+                        ),
+                    });
+                }
+                if !pluck.height_m.is_finite() {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!("pluck.height_m must be finite, got {}", pluck.height_m),
+                    });
+                }
+                if s.n_modes >= 2 {
+                    params.insert("pluck_fraction".to_owned(), (pluck.station_frac, Dims::NONE));
+                }
+            }
+            if s.n_modes >= 2 {
+                params.insert("mode_count".to_owned(), (s.n_modes as f64, Dims::NONE));
+                if s.bending_stiffness_n_m2 > 0.0 {
+                    params.insert(
+                        "bending_stiffness_n_m2".to_owned(),
+                        (s.bending_stiffness_n_m2, BENDING_STIFFNESS_DIMS),
+                    );
+                }
+            }
+
+            members.push(AcousticMemberSpec {
+                name: "string".to_owned(),
+                family: "string".to_owned(),
+                material_card: None,
+                parameters: params,
+                coupled_to: bridge_target.clone(),
+            });
+        } else if assembly.pluck.is_some() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "AcousticAssembly declares pluck without a string".to_owned(),
+            });
+        }
+
+        // 4. Lumped Helmholtz cavity (and its neck inertance when no separate duct).
+        let mut cavity_member_name: Option<String> = None;
+        if let Some(cav) = assembly.cavity {
+            if !(cav.volume_m3.is_finite()
+                && cav.volume_m3 > 0.0
+                && cav.neck_radius_m.is_finite()
+                && cav.neck_radius_m > 0.0
+                && cav.neck_length_m.is_finite()
+                && cav.neck_length_m >= 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "HelmholtzCavity dimensions must be finite positive (neck_length_m >= 0)".to_owned(),
+                });
+            }
+            let compliance = cav.volume_m3 / (rho_air * c_air * c_air);
+            members.push(AcousticMemberSpec {
+                name: "cavity".to_owned(),
+                family: "cavity".to_owned(),
+                material_card: None,
+                parameters: BTreeMap::from([(
+                    "acoustic_compliance_m5_n".to_owned(),
+                    (compliance, ACOUSTIC_COMPLIANCE_DIMS),
+                )]),
+                coupled_to: None,
+            });
+            cavity_member_name = Some("cavity".to_owned());
+
+            if assembly.duct.is_none() {
+                let l_eff = cav.neck_length_m
+                    + neck_end_correction(cav.neck_radius_m, cav.inner_end)
+                    + neck_end_correction(cav.neck_radius_m, cav.outer_end);
+                let neck_area = PI * cav.neck_radius_m * cav.neck_radius_m;
+                let neck_inertance = rho_air * l_eff / neck_area;
+                members.push(AcousticMemberSpec {
+                    name: "cavity_neck".to_owned(),
+                    family: "duct".to_owned(),
+                    material_card: None,
+                    parameters: BTreeMap::from([
+                        (
+                            "acoustic_inertance_kg_m4".to_owned(),
+                            (neck_inertance, ACOUSTIC_INERTANCE_DIMS),
+                        ),
+                        (
+                            "viscothermal_resistance".to_owned(),
+                            (0.0, ACOUSTIC_RESISTANCE_DIMS),
+                        ),
+                    ]),
+                    coupled_to: Some("cavity".to_owned()),
+                });
+            }
+        }
+
+        // 5. Uniform rigid cylindrical ViscothermalDuct.
+        if let Some(duct) = &assembly.duct {
+            if duct.segments.len() != 1 {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!(
+                        "multi-segment ViscothermalDuct ({} segments) is not yet lowered by the uniform cylindrical duct family",
+                        duct.segments.len()
+                    ),
+                });
+            }
+            let seg = duct.segments[0];
+            if seg.is_taper() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "tapered (conical) ViscothermalDuct is not yet lowered by the uniform cylindrical duct family".to_owned(),
+                });
+            }
+            if !duct.tone_holes.is_empty() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "ViscothermalDuct with tone_holes is not yet lowered by the uniform cylindrical duct family".to_owned(),
+                });
+            }
+            if duct.wall.is_some() {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "locally reacting duct wall is not yet lowered by the rigid cylindrical duct family".to_owned(),
+                });
+            }
+            if !(seg.radius_m.is_finite()
+                && seg.radius_m > 0.0
+                && seg.length_m.is_finite()
+                && seg.length_m > 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "ViscothermalDuct radius_m and length_m must be positive finite".to_owned(),
+                });
+            }
+            let area = PI * seg.radius_m * seg.radius_m;
+            let (end_cond_flag, l_eff, f1) = match duct.termination {
+                fs_scenario::WaveguideEnd::Closed => (1.0, seg.length_m, c_air / (4.0 * seg.length_m)),
+                fs_scenario::WaveguideEnd::UnflangedOpen => {
+                    let le = seg.length_m + 0.6133 * seg.radius_m;
+                    (0.0, le, c_air / (2.0 * le))
+                }
+                fs_scenario::WaveguideEnd::FlangedOpen => {
+                    let le = seg.length_m + (8.0 / (3.0 * PI)) * seg.radius_m;
+                    (0.0, le, c_air / (2.0 * le))
+                }
+            };
+            let inertance = rho_air * l_eff / area;
+            let omega1 = 2.0 * PI * f1;
+            let thermal_factor = 1.0 + (DRY_AIR_GAMMA - 1.0) / DRY_AIR_PRANDTL.sqrt();
+            let resistance = (2.0 * rho_air * seg.length_m / (area * seg.radius_m))
+                * (0.5 * nu_air * omega1).sqrt()
+                * thermal_factor;
+
+            let mut params = BTreeMap::from([
+                (
+                    "acoustic_inertance_kg_m4".to_owned(),
+                    (inertance, ACOUSTIC_INERTANCE_DIMS),
+                ),
+                (
+                    "viscothermal_resistance".to_owned(),
+                    (resistance, ACOUSTIC_RESISTANCE_DIMS),
+                ),
+            ]);
+            if let Some(n_modes) = duct_mode_count
+                && n_modes >= 2
+            {
+                params.insert("mode_count".to_owned(), (n_modes as f64, Dims::NONE));
+                params.insert("fundamental_frequency_hz".to_owned(), (f1, FREQUENCY_DIMS));
+                params.insert("end_condition".to_owned(), (end_cond_flag, Dims::NONE));
+                params.insert("viscothermal_sqrt_scaling".to_owned(), (1.0, Dims::NONE));
+            }
+            members.push(AcousticMemberSpec {
+                name: "duct".to_owned(),
+                family: "duct".to_owned(),
+                material_card: None,
+                parameters: params,
+                coupled_to: cavity_member_name,
+            });
+        }
+
+        if members.is_empty() {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: "AcousticAssembly requires at least one physical resonator (string, duct, plate, soundboard, body_modes, or cavity)".to_owned(),
+            });
+        }
+
+        Ok(Self {
+            name,
+            sample_rate_hz: assembly.sample_rate_hz,
+            ambient_temperature_k: assembly.ambient.temperature_k,
+            ambient_pressure_pa: assembly.ambient.pressure_pa,
+            members,
+        })
+    }
+
+    /// Translate a typed [`fs_scenario::AcousticAssembly`] into a lowering-ready
+    /// [`AcousticAssemblySpec`] using declared resonator mode counts (lumped
+    /// fundamental for ducts; use [`Self::from_acoustic_assembly_with_duct_modes`]
+    /// to request multi-mode standing-wave duct `ModalBank` lowering).
+    pub fn from_acoustic_assembly(
+        name: impl Into<String>,
+        assembly: &fs_scenario::AcousticAssembly,
+    ) -> Result<Self, LoweringError> {
+        Self::from_acoustic_assembly_with_duct_modes(name, assembly, None)
+    }
 }
 

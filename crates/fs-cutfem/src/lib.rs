@@ -52,6 +52,8 @@ pub mod agg;
 pub mod cond;
 pub mod controlled;
 pub mod csg3;
+/// Correlated affine-arithmetic range enclosure pass for `csg3` smooth blends.
+pub mod csg3_affine;
 pub mod elastic;
 pub mod elastic3;
 pub mod fem;
@@ -65,6 +67,7 @@ pub mod sdf;
 pub use agg::AggPolicy;
 pub use cond::{CondReport, condition_estimate};
 pub use controlled::ControlledElasticitySolution;
+pub use csg3_affine::{AffineCsgDomain3, CsgCellClassificationStats};
 pub use elastic::MAX_PLANE_STRAIN_STIFFNESS_RATIO;
 pub use elastic::{
     BoundaryTraction, CutElasticity, CutElasticityOperator, CutElasticitySolution,

@@ -29,6 +29,7 @@ fs-vfit = { path = "../fs-vfit" }
 fs-vpm = { path = "../fs-vpm" }
 
 [dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
 fs-duct = { path = "../fs-duct" }
 fs-mms = { path = "../fs-mms" }
 

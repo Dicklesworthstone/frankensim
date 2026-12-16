@@ -1102,6 +1102,24 @@ impl LoweringRegistry {
         })
     }
 
+    /// Lower a typed [`fs_scenario::AcousticAssembly`] directly through the
+    /// registered acoustic family constructors by translating it via
+    /// [`AcousticAssemblySpec::from_acoustic_assembly_with_duct_modes`].
+    pub fn lower_acoustic_assembly(
+        &self,
+        name: impl Into<String>,
+        assembly: &fs_scenario::AcousticAssembly,
+        duct_mode_count: Option<usize>,
+        cards: &CardStore,
+    ) -> Result<LoweredSystem, LoweringError> {
+        let spec = AcousticAssemblySpec::from_acoustic_assembly_with_duct_modes(
+            name,
+            assembly,
+            duct_mode_count,
+        )?;
+        self.lower_acoustic_spec(&spec, cards)
+    }
+
     /// Lower an [`AcousticAssemblySpec`] family by family through the
     /// registered [`AcousticFamilyConstructor`] entries (Do 5).
     ///

@@ -1282,3 +1282,41 @@ joint raw-density/temperature/force finite differences, physical body work,
 explicit partials, protected regions, volume, callback count, scale restoration,
 budgets, cancellation and panic unwinding. The authored material curves verify
 discrete implementation, not calibration, continuum error or an optimum.
+
+## 3-D Elasticity Marquee & Proposal D Goodhart Guard (bead `frankensim-5k88`)
+
+Under `cutfem-marquee`, `sdf3::marquee` composes adaptive 3-D raw-SDF CutFEM
+elasticity continuation (`controlled_adaptive_sdf3_continuation`) with:
+
+- Structural zero-remesh accounting (`total_mesh_rebuilds == 0`, counting only
+  background octree splits in `total_background_splits`).
+- 3-D topology and medial-axis-class thickness witness oracles
+  (`compute_design_witness3`) computed deterministically over the exact
+  active-cell face adjacency graph (`Sdf3Elasticity::filter_edges`) for both
+  uniform Cartesian grids and graded adaptive octrees.
+- Addendum Proposal D's Goodhart endpoint falsification guard
+  (`evaluate_goodhart_guard3`): re-solves the final accepted endpoint one
+  refinement rung higher via real two-grid DWR CutFEM enrichment, tests `N`
+  seeded volume-feasible density perturbations, and audits topology/thickness
+  witnesses on both the endpoint and every perturbed family member.
+- No evidence laundering: skipping escalation or failing any falsifier caps
+  the emitted evidence grade at `GoodhartEvidenceGrade3::Estimated`. Passing
+  all escalated falsifiers emits `EscalatedNumericalEstimate` (explicitly
+  numerical scope; `physical_validation: false`, `global_optimum: false`).
+- Deterministic schema-versioned JSONL telemetry (`format_jsonl`) and BLAKE3
+  artifact-only replay verification (`verify_replay_receipt`).
+
+
+
+### Certified Topological Validity Gate (`topo_gate`, `fs-topo`)
+
+- Wires L2 `fs-topo` (`cubical::betti`, `cubical::persistence0`,
+  `cubical::count_persistent`, `self_intersection_certificate`, and
+  `manifold_certificate`) into L4 `fs-topopt` (`topo_gate::verify_sdf_topology`
+  and `sdf3::topo_gate`).
+- Catches disconnected floating material islands (`beta_0 > max_components`,
+  witnessed by exact 0D persistence bars), trapped internal voids (`beta_2 > 0`),
+  and self-intersecting / non-manifold extracted surface shells under explicit
+  `TopoGateBudget` caps.
+- Always records the explicit voxel-resolution caveat so discrete grid homology
+  is never misstated as continuum-exact below cell width `h`.

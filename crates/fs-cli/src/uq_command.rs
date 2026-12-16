@@ -90,7 +90,15 @@ Original samples and reductions retain serial order. Recovery preserves later\n\
 successful siblings behind interrupted calls; worker count may change on resume.\n\
 Use --workers 1 to resume a batch checkpoint serially, retaining its QMC or\n\
 Sobol/Shapley selector. Batch and ordinary serial checkpoint formats differ. Other modes,\n\
-mean controls and sequential decisions conflict. See PARALLEL_UQ.md.\n");
+mean controls and sequential decisions conflict. See PARALLEL_UQ.md.\n\
+\nCertified tail-risk, 1-Wasserstein DRO and POT-GPD reporting:\n\
+--tail-risk ALPHA[,DRO_RADIUS,DRO_LIPSCHITZ[,GPD_TAIL_CONFIDENCE]] attaches exact\n\
+Rockafellar-Uryasev empirical VaR/CVaR (with Clarke subgradient tail summary), optional\n\
+Mohajerin Esfahani-Kuhn 1-Wasserstein DRO worst-case CVaR upper bound, and optional\n\
+Pickands-Balkema-de Haan POT-GPD extreme-tail fit (always Estimated; fails closed to\n\
+empirical max + Wasserstein fallback when exceedances < 20 or shape xi >= 0.5) onto\n\
+completed fixed-count Monte Carlo runs (serial, --workers, --checkpoint/--resume, or\n\
+--mean-control adjoint). Partial/truncated runs never publish tail estimates.\n");
         return CommandOutput {
             exit_code: exit::SUCCESS,
             stdout: if json_mode {

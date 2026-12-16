@@ -10,6 +10,7 @@ use fs_cutfem::octree3::{Octant3, OctreeError3};
 use fs_cutfem::elastic3::adaptive::enrichment::precondition::{
     AdaptiveJacobi3, AdaptivePreconditionError3, AdaptiveMultilevelOptions3, AdaptiveSolveSpace3,
 };
+use fs_solver::nystrom::{NystromConfig, NystromError, NystromPrecond};
 use fs_solver::op::two_level::{AdditiveTwoLevel, TwoLevelBudget, TwoLevelError};
 use fs_solver::op::multilevel::MultilevelError;
 use fs_sparse::precond::Precond;
@@ -66,11 +67,15 @@ pub enum GoalPreconditioner3 {
     /// space; supply still-coarser geometries through the explicit ladder API
     /// when that grid is larger than the bottom-factor allowance.
     Multilevel { options: AdaptiveMultilevelOptions3 },
+    /// Deterministic matrix-free Randomized Nyström SPD spectral preconditioner,
+    /// sketched once for the entire load family without a coarse hierarchy.
+    Nystrom { config: NystromConfig },
 }
 enum PreparedGoal3<'a> {
     Identity,
     Jacobi(AdaptiveJacobi3<'a>),
     TwoLevel(AdditiveTwoLevel<'a, AdaptiveElasticity3>),
+    Nystrom(NystromPrecond),
 }
 impl Precond for PreparedGoal3<'_> {
     fn apply(&self, r: &[f64], z: &mut [f64]) {
@@ -78,6 +83,7 @@ impl Precond for PreparedGoal3<'_> {
             Self::Identity => z.copy_from_slice(r),
             Self::Jacobi(p) => p.apply(r, z),
             Self::TwoLevel(p) => p.apply(r, z),
+            Self::Nystrom(p) => p.apply(r, z),
         }
     }
 }
@@ -111,6 +117,8 @@ pub enum GoalRefinementError3 {
     Background(OctreeError3),
     /// Refused setup size, diagonal, or coarse factorization.
     Preconditioner(AdaptivePreconditionError3),
+    /// Refused Randomized Nyström preconditioner setup (rank, ridge, memory, or nonfinite action).
+    Nystrom(NystromError),
     /// Numerical estimator refused its assumptions or identity.
     Estimate(GoalError3),
     /// Invalid load family or explicit resource limits.
@@ -141,6 +149,14 @@ impl From<AdaptivePreconditionError3> for GoalRefinementError3 {
 impl From<GoalError3> for GoalRefinementError3 {
     fn from(e: GoalError3) -> Self {
         match e { GoalError3::Physics(e) => e.into(), other => Self::Estimate(other) }
+    }
+}
+impl From<NystromError> for GoalRefinementError3 {
+    fn from(e: NystromError) -> Self {
+        match e {
+            NystromError::Cancelled => Self::Evaluation(EvaluationStop::Cancelled),
+            other => Self::Nystrom(other),
+        }
     }
 }
 impl std::fmt::Display for GoalRefinementError3 {
@@ -391,6 +407,23 @@ impl<O: AdaptiveSdf3Elasticity> CutDensityStudy3<O> {
                 });
                 if let Some(stop) = setup_stop { return Err(stop.into()); }
                 PreparedGoal3::TwoLevel(result?)
+            }
+            GoalPreconditioner3::Nystrom { config } => {
+                control.checkpoint("preconditioner-setup")?;
+                let mut setup_stop = None;
+                let result = NystromPrecond::build_controlled(&enriched, config, || {
+                    match control.record_preconditioner_applications(1) {
+                        Ok(()) => ControlFlow::Continue(()),
+                        Err(stop) => {
+                            setup_stop = Some(stop);
+                            ControlFlow::Break(())
+                        }
+                    }
+                });
+                if let Some(stop) = setup_stop {
+                    return Err(stop.into());
+                }
+                PreparedGoal3::Nystrom(result?)
             }
             GoalPreconditioner3::Multilevel { .. } => unreachable!("recursive branch returns above"),
         };

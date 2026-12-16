@@ -43,6 +43,8 @@ pub mod sdf3_goal;
 #[cfg(feature = "newton-design")]
 pub mod simp_newton;
 pub mod simp_second_order;
+/// Certified voxel Betti, 0D persistence, and exact mesh self-intersection gate (`fs-topo`).
+pub mod topo_gate;
 pub mod stress;
 
 pub use continuation::{

@@ -118,6 +118,8 @@ pub use sharding::{
     render_motion_shard, render_static_shard,
 };
 mod bdpt;
+mod broad_phase;
+pub use broad_phase::{SceneBroadPhase, SceneBroadPhaseStats};
 mod coated_diffuse;
 mod initial_medium;
 mod chart_departure;
@@ -175,6 +177,13 @@ pub use scene_exposure::{
     SceneExposure, SceneExposureBudget, SceneExposureError, SceneExposureFilm, SceneFrame,
     render_scene_exposure, render_scene_exposure_range, render_scene_exposure_range_with_execution,
     render_scene_exposure_with_execution,
+};
+mod robust_transport;
+pub use robust_transport::{
+    FIREFLY_DERIVATIVE_DIGEST_DOMAIN, FireflyDerivativeProvenance, FireflyDisplayDerivative,
+    FireflyMitigationConfig, RAW_MASTER_DIGEST_DOMAIN, ROBUST_TRANSPORT_SEMANTICS_VERSION,
+    RobustFilmAccumulator, RobustRenderOutput, RobustTransportConfig, RobustTransportDiagnostics,
+    RobustTransportError, RussianRouletteConfig, digest_film, render_robust, render_robust_range,
 };
 #[cfg(feature = "photometry")]
 pub(crate) mod photometric;
@@ -291,6 +300,7 @@ struct SceneLighting<'scene> {
     has_dielectric_materials: bool,
     initial_media: initial_medium::InitialMedia<'scene>,
     chart_departure: Option<chart_departure::Prepared<'scene>>,
+    broad_phase: Option<broad_phase::SceneBroadPhase>,
 }
 
 impl<'scene> core::ops::Deref for SceneLighting<'scene> {
@@ -309,11 +319,34 @@ impl<'scene> From<AdmittedLighting<'scene>> for SceneLighting<'scene> {
             has_dielectric_materials: false,
             initial_media: initial_medium::InitialMedia::default(),
             chart_departure: None,
+            broad_phase: None,
         }
     }
 }
 
 impl SceneLighting<'_> {
+    #[inline]
+    fn intersect_scene(
+        &self,
+        scene: &Scene,
+        cx: &Cx<'_>,
+        ray: &Ray,
+        ray_time: Option<&PathTime>,
+    ) -> Result<Option<SceneIntersection>, TracerError> {
+        self.intersect_scene_bounded(scene, cx, ray, ray_time, None)
+    }
+
+    #[inline]
+    fn intersect_scene_bounded(
+        &self,
+        scene: &Scene,
+        cx: &Cx<'_>,
+        ray: &Ray,
+        ray_time: Option<&PathTime>,
+        max_t: Option<f64>,
+    ) -> Result<Option<SceneIntersection>, TracerError> {
+        intersect_with_broad_phase(scene, self.broad_phase.as_ref(), cx, ray, ray_time, max_t)
+    }
     fn sample_moving_thermal(
         &self,
         cx: &Cx<'_>,
@@ -736,6 +769,9 @@ struct SpectralPathState<'scene> {
     /// primary and immediate secondary smooth-glass Fresnel roulette; every
     /// child consumes one split so the remaining specular tree stays bounded.
     remaining_smooth_dielectric_splits: u8,
+    /// Deterministic branch identifier for Russian roulette draws across
+    /// recursive dielectric splits (`0` for the primary path).
+    rr_branch_tag: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -10657,6 +10693,7 @@ fn trace_pixel_sample_with_scene_exposure(
         None,
         #[cfg(feature = "volumes")]
         scene_media,
+        None,
     )
 }
 
@@ -14033,6 +14070,7 @@ fn trace_path_with_emitters<'scene>(
         fixtures,
         #[cfg(feature = "volumes")]
         None,
+        None,
     )
 }
 
@@ -14056,6 +14094,7 @@ fn trace_path_with_regions<'scene>(
     #[cfg(feature = "volumes")] medium: Option<PathMedium<'_, '_>>,
     #[cfg(feature = "photometry")] fixtures: Option<&photometric::FixtureLighting<'_>>,
     #[cfg(feature = "volumes")] scene_media: Option<&SceneMedia<'_, '_>>,
+    mut roulette: Option<&mut robust_transport::RouletteRuntime<'_>>,
 ) -> Result<PathTraceSample, TracerError> {
     let legacy_light_weights = lighting.is_legacy_compatibility_path()
         && lighting.moving.is_none()
@@ -14187,6 +14226,7 @@ fn trace_path_with_regions<'scene>(
                                 next_depth: 0,
                                 active_lane: Some(lane),
                                 remaining_smooth_dielectric_splits: SMOOTH_DIELECTRIC_SPLIT_BUDGET,
+                                rr_branch_tag: (lane as u32) + 1,
                             }),
                             #[cfg(feature = "volumes")]
                             medium,
@@ -14194,6 +14234,7 @@ fn trace_path_with_regions<'scene>(
                             fixtures,
                             #[cfg(feature = "volumes")]
                             scene_media,
+                            roulette.as_deref_mut(),
                         )?;
                         add_xyz(&mut result.xyz, child.xyz);
                         if let (Some(total), Some(part)) = (
@@ -14238,7 +14279,7 @@ fn trace_path_with_regions<'scene>(
                     let pending = physical.sample_layered_diffraction_ray(
                         cx, x_tan, y_tan, diffraction_sample, &lambdas,
                     )?;
-                    let hit = intersect(scene, cx, &pending.ray(), ray_time)?;
+                    let hit = lighting.intersect_scene(scene, cx, &pending.ray(), ray_time)?;
                     initial_intersection = Some(hit);
                     pending.resolve_source(cx, hit.map(|value| value.hit.point))?
                 } else {
@@ -14279,6 +14320,7 @@ fn trace_path_with_regions<'scene>(
             next_depth: 0,
             active_lane: None,
             remaining_smooth_dielectric_splits: SMOOTH_DIELECTRIC_SPLIT_BUDGET,
+            rr_branch_tag: 0,
         }
     };
     let mut radiance = [0.0f64; PACKET];
@@ -14295,8 +14337,85 @@ fn trace_path_with_regions<'scene>(
     let mut rng = state.rng;
     let active_lane = state.active_lane;
     let remaining_smooth_dielectric_splits = state.remaining_smooth_dielectric_splits;
+    let rr_branch_tag = state.rr_branch_tag;
+    if let Some(rr) = roulette.as_deref_mut()
+        && rr.initial_ior.is_none()
+    {
+        let mut init_ior = [1.0; PACKET];
+        for (lane, &lambda) in lambdas.iter().enumerate() {
+            init_ior[lane] = medium_ior(medium_stack.last().map(|entry| *entry.glass), lambda)?;
+        }
+        rr.initial_ior = Some(init_ior);
+    }
     for depth in state.next_depth..s.max_depth {
         cx.checkpoint()?;
+        if let Some(rr) = roulette.as_deref_mut() {
+            for &w in &throughput {
+                if !w.is_finite() || w < 0.0 {
+                    rr.non_finite_depth = Some(depth);
+                    return Err(TracerError::InvalidInput);
+                }
+            }
+            if rr.config.is_some() && depth > 0 && throughput.iter().all(|&w| w == 0.0) {
+                rr.diagnostics.zero_throughput_terminations += 1;
+                break;
+            }
+            if let Some(cfg) = rr.config
+                && depth >= cfg.min_depth()
+            {
+                let init_ior = rr.initial_ior.unwrap_or([1.0; PACKET]);
+                let mut max_eff = 0.0_f64;
+                for (lane, &lambda) in lambdas.iter().enumerate() {
+                    if active_lane.is_some() && active_lane != Some(lane) {
+                        continue;
+                    }
+                    let eta_factor = if cfg.eta_scale_compensation() {
+                        let cur_n =
+                            medium_ior(medium_stack.last().map(|entry| *entry.glass), lambda)?;
+                        let ratio = cur_n / init_ior[lane];
+                        ratio * ratio
+                    } else {
+                        1.0
+                    };
+                    let eff = throughput[lane] * eta_factor;
+                    if !eff.is_finite() || eff < 0.0 {
+                        rr.non_finite_depth = Some(depth);
+                        return Err(TracerError::InvalidInput);
+                    }
+                    if eff > max_eff {
+                        max_eff = eff;
+                    }
+                }
+                let p_survive = cfg.survival_probability(max_eff);
+                rr.diagnostics.roulette_evaluations += 1;
+                if p_survive <= 0.0 {
+                    rr.diagnostics.roulette_terminations += 1;
+                    break;
+                }
+                if p_survive < 1.0 {
+                    let u_rr = robust_transport::draw_roulette_u(
+                        key,
+                        pixel,
+                        sample,
+                        depth,
+                        rr_branch_tag,
+                    );
+                    if u_rr >= p_survive {
+                        rr.diagnostics.roulette_terminations += 1;
+                        break;
+                    }
+                    rr.diagnostics.roulette_survivals += 1;
+                    let inv_p = 1.0 / p_survive;
+                    for w in &mut throughput {
+                        *w *= inv_p;
+                    }
+                } else {
+                    rr.diagnostics.roulette_survivals += 1;
+                }
+            }
+            rr.diagnostics.total_bounces_traced += 1;
+            rr.diagnostics.max_depth_reached = rr.diagnostics.max_depth_reached.max(depth + 1);
+        }
         #[cfg(feature = "volumes")]
         let active_region = MediumRegion::incident(&medium_stack, medium, scene_media);
         #[cfg(feature = "volumes")]
@@ -14313,12 +14432,12 @@ fn trace_path_with_regions<'scene>(
                 .geometry
                 .intersect_scene(&scene.primitives, cx, &ray, f64::MAX)?
         } else {
-            intersect(scene, cx, &ray, ray_time)?
+            lighting.intersect_scene(scene, cx, &ray, ray_time)?
         };
         #[cfg(not(feature = "photometry"))]
         let intersection = match initial_intersection.take() {
             Some(hit) => hit,
-            None => intersect(scene, cx, &ray, ray_time)?,
+            None => lighting.intersect_scene(scene, cx, &ray, ray_time)?,
         };
         if depth == 0
             && let Some(camera) = &diffraction_camera
@@ -14478,6 +14597,7 @@ fn trace_path_with_regions<'scene>(
                 if has_volume_source_nee {
                     let direct = volume_emission::direct_contribution(
                         scene,
+                        lighting.broad_phase.as_ref(),
                         cx,
                         ray_time,
                         s,
@@ -14513,6 +14633,7 @@ fn trace_path_with_regions<'scene>(
                     {
                         let direct = scattering::direct_contribution(
                             scene,
+                            lighting.broad_phase.as_ref(),
                             cx,
                             ray_time,
                             s,
@@ -14541,6 +14662,7 @@ fn trace_path_with_regions<'scene>(
                     if let Some(light) = lighting.sample(event.position, u1, u2) {
                         let direct = scattering::direct_contribution(
                             scene,
+                            lighting.broad_phase.as_ref(),
                             cx,
                             ray_time,
                             s,
@@ -15055,6 +15177,7 @@ fn trace_path_with_regions<'scene>(
                 // and a continuation competes only with its outgoing region.
                 let direct = volume_emission::direct_contribution(
                     scene,
+                    lighting.broad_phase.as_ref(),
                     cx,
                     ray_time,
                     s,
@@ -15091,6 +15214,7 @@ fn trace_path_with_regions<'scene>(
             {
                 let direct = thermal_lighting::direct_contribution(
                     scene,
+                    lighting.broad_phase.as_ref(),
                     cx,
                     ray_time,
                     s,
@@ -15126,6 +15250,7 @@ fn trace_path_with_regions<'scene>(
                         if let Some(LightSample::ThermalSurface(light)) = light_sample {
                             let values = thermal_lighting::direct_contribution(
                                 scene,
+                                lighting.broad_phase.as_ref(),
                                 cx,
                                 ray_time,
                                 s,
@@ -15165,7 +15290,8 @@ fn trace_path_with_regions<'scene>(
                                 let shadow = direct.shadow_ray(
                                     intersection.spawn_boundary_ray(frame.geometric, wi)?,
                                 )?;
-                                let shadow_hit = intersect(scene, cx, &shadow, ray_time)?;
+                                let shadow_hit =
+                                    lighting.intersect_scene(scene, cx, &shadow, ray_time)?;
                                 let visible = direct.is_visible(hit.point, shadow_hit);
                                 if visible {
                                     let pdf_nee = direct.pdf_solid_angle;
@@ -15307,6 +15433,7 @@ fn trace_path_with_regions<'scene>(
                     if let Some(LightSample::ThermalSurface(light)) = light_sample {
                         let values = thermal_lighting::direct_contribution(
                             scene,
+                            lighting.broad_phase.as_ref(),
                             cx,
                             ray_time,
                             s,
@@ -15345,7 +15472,8 @@ fn trace_path_with_regions<'scene>(
                             let shadow = direct.shadow_ray(
                                 intersection.spawn_boundary_ray(frame.geometric, wi)?,
                             )?;
-                            let shadow_hit = intersect(scene, cx, &shadow, ray_time)?;
+                            let shadow_hit =
+                                lighting.intersect_scene(scene, cx, &shadow, ray_time)?;
                             let visible = direct.is_visible(hit.point, shadow_hit);
                             // A one-reflection path can return to the same side of
                             // a dielectric without the straight source-light chord
@@ -15798,7 +15926,9 @@ fn trace_path_with_regions<'scene>(
                          child_throughput: [f64; PACKET],
                          child_previous_bsdf: PreviousBsdf,
                          child_medium_stack: MediumStack<'scene>,
-                         child_active_lane: Option<usize>| {
+                         child_active_lane: Option<usize>,
+                         child_rr_branch_tag: u32,
+                         child_roulette: Option<&mut robust_transport::RouletteRuntime<'_>>| {
                             trace_path_with_regions(
                                 scene,
                                 lighting,
@@ -15832,6 +15962,7 @@ fn trace_path_with_regions<'scene>(
                                     active_lane: child_active_lane,
                                     remaining_smooth_dielectric_splits:
                                         child_smooth_dielectric_splits,
+                                    rr_branch_tag: child_rr_branch_tag,
                                 }),
                                 #[cfg(feature = "volumes")]
                                 medium,
@@ -15839,6 +15970,7 @@ fn trace_path_with_regions<'scene>(
                                 fixtures,
                                 #[cfg(feature = "volumes")]
                                 scene_media,
+                                child_roulette,
                             )
                         };
 
@@ -15876,6 +16008,8 @@ fn trace_path_with_regions<'scene>(
                             reflection_previous,
                             medium_stack,
                             active_lane,
+                            robust_transport::next_rr_branch_tag(rr_branch_tag, 1),
+                            roulette.as_deref_mut(),
                         )?;
                         add_xyz(&mut resumed_xyz, child.xyz);
                         if let Some(total) = &mut resumed_contribution_split {
@@ -15924,6 +16058,11 @@ fn trace_path_with_regions<'scene>(
                                 transmission_previous,
                                 child_medium_stack,
                                 Some(lane),
+                                robust_transport::next_rr_branch_tag(
+                                    rr_branch_tag,
+                                    3 + lane as u32,
+                                ),
+                                roulette.as_deref_mut(),
                             )?;
                             add_xyz(&mut resumed_xyz, child.xyz);
                             if let Some(total) = &mut resumed_contribution_split {
@@ -15969,6 +16108,8 @@ fn trace_path_with_regions<'scene>(
                                 transmission_previous,
                                 child_medium_stack,
                                 active_lane,
+                                robust_transport::next_rr_branch_tag(rr_branch_tag, 2),
+                                roulette.as_deref_mut(),
                             )?;
                             add_xyz(&mut resumed_xyz, child.xyz);
                             if let Some(total) = &mut resumed_contribution_split {
@@ -16077,6 +16218,10 @@ fn trace_path_with_regions<'scene>(
                                 next_depth: depth + 1,
                                 active_lane: Some(lane),
                                 remaining_smooth_dielectric_splits,
+                                rr_branch_tag: robust_transport::next_rr_branch_tag(
+                                    rr_branch_tag,
+                                    3 + lane as u32,
+                                ),
                             }),
                             #[cfg(feature = "volumes")]
                             medium,
@@ -16084,6 +16229,7 @@ fn trace_path_with_regions<'scene>(
                             fixtures,
                             #[cfg(feature = "volumes")]
                             scene_media,
+                            roulette.as_deref_mut(),
                         )?;
                         add_xyz(&mut resumed_xyz, child.xyz);
                         if let Some(total) = &mut resumed_contribution_split {
@@ -16273,6 +16419,13 @@ fn trace_path_with_regions<'scene>(
     };
     let mut xyz = to_xyz(radiance);
     add_xyz(&mut xyz, resumed_xyz);
+    if let Some(rr) = roulette.as_deref_mut()
+        && (radiance.iter().any(|v| !v.is_finite() || *v < 0.0)
+            || xyz.iter().any(|v| !v.is_finite()))
+    {
+        rr.non_finite_depth = Some(s.max_depth);
+        return Err(TracerError::InvalidInput);
+    }
     let contribution_split = contribution_radiance.map(|contributions| {
         let mut split = PathContributionSplit {
             direct_xyz: to_xyz(contributions.direct),
@@ -16904,6 +17057,22 @@ impl Settings {
     }
 }
 
+#[inline]
+fn intersect_with_broad_phase(
+    scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
+    cx: &Cx<'_>,
+    ray: &Ray,
+    ray_time: Option<&PathTime>,
+    max_t: Option<f64>,
+) -> Result<Option<SceneIntersection>, TracerError> {
+    if let Some(bp) = broad_phase {
+        bp.intersect(&scene.primitives, cx, ray, ray_time, max_t)
+    } else {
+        intersect_primitives(&scene.primitives, cx, ray, ray_time, max_t)
+    }
+}
+
 fn intersect(
     scene: &Scene,
     cx: &Cx<'_>,
@@ -17199,6 +17368,7 @@ fn validate_scene_with_medium_emission<'scene>(
     let mut lighting = SceneLighting::from(lighting);
     lighting.has_dielectric_materials = has_dielectric_materials;
     lighting.chart_departure = chart_departure::Prepared::for_scene(scene, cx)?;
+    lighting.broad_phase = broad_phase::SceneBroadPhase::for_scene(scene, shutter, cx)?;
     if has_dielectric_materials {
         lighting.initial_media = initial_medium::InitialMedia::try_new(scene, cx)?;
     }
@@ -18765,6 +18935,7 @@ mod tests {
                             next_depth: 0,
                             active_lane: Some(lane),
                             remaining_smooth_dielectric_splits: remaining_after_entry,
+                            rr_branch_tag: 0,
                         }),
                     )
                     .unwrap();
@@ -19286,6 +19457,7 @@ mod tests {
                     next_depth: 0,
                     active_lane: None,
                     remaining_smooth_dielectric_splits: SMOOTH_DIELECTRIC_SPLIT_BUDGET,
+                    rr_branch_tag: 0,
                 }),
             );
             let sample = result.expect(

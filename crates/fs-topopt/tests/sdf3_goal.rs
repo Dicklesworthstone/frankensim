@@ -159,3 +159,162 @@ fn coarse_setup_caps_and_stale_second_load_fail_before_preparation() {
         accelerated_options(),&mut c),Err(GoalRefinementError3::Estimate(_))));
     assert_eq!(c.work().preconditioner_operator_applications,0);assert_eq!(c.work().linear_solves,0);
 }
+
+#[test]
+fn nystrom_setup_is_reused_and_estimates_match_the_original_solver() {
+    use fs_solver::nystrom::NystromConfig;
+    use fs_topopt::sdf3_goal::GoalPreconditioner3;
+
+    let (tree, study, accepted) = setup();
+    let scales = study.operator().scales().to_vec();
+    let mut p = |_| ControlFlow::Continue(());
+    let mut original = SolveControl::new(SolveBudget::default(), &mut p);
+    let reference = study
+        .estimate_compliance_enrichment(
+            enriched(&tree),
+            &loads(),
+            &accepted.displacements,
+            GoalRefinementOptions3::default(),
+            &mut original,
+        )
+        .unwrap();
+
+    let nystrom_cfg = NystromConfig {
+        sketch_rank: 24,
+        ridge: 1.0e-3,
+        ..NystromConfig::default()
+    };
+    let nystrom_opts = GoalRefinementOptions3 {
+        preconditioner: GoalPreconditioner3::Nystrom { config: nystrom_cfg },
+        ..Default::default()
+    };
+    let mut p = |_| ControlFlow::Continue(());
+    let mut control = SolveControl::new(SolveBudget::default(), &mut p);
+    let result = study
+        .estimate_compliance_enrichment(
+            enriched(&tree),
+            &loads(),
+            &accepted.displacements,
+            nystrom_opts,
+            &mut control,
+        )
+        .unwrap();
+
+    assert_eq!(result.work.preconditioner_operator_applications, 24);
+    assert_eq!(result.work.linear_solves, 2);
+    assert!(
+        result.work.linear_iterations < reference.work.linear_iterations,
+        "Nystrom CG iterations ({}) should beat unpreconditioned Identity ({})",
+        result.work.linear_iterations,
+        reference.work.linear_iterations
+    );
+    assert!((result.fine_value - reference.fine_value).abs() < 1e-8 * reference.fine_value.abs());
+    assert!((result.correction - reference.correction).abs() < 1e-8 * reference.fine_value.abs());
+    for (cell, mass) in &reference.marking_mass {
+        assert!((result.marking_mass[cell] - mass).abs() < 1e-8 * reference.fine_value.abs());
+    }
+
+    let again = study
+        .estimate_compliance_enrichment(
+            enriched(&tree),
+            &loads(),
+            &accepted.displacements,
+            nystrom_opts,
+            &mut control,
+        )
+        .unwrap();
+    assert_eq!(again.work.preconditioner_operator_applications, 48);
+    assert_eq!(again.fine_value.to_bits(), result.fine_value.to_bits());
+    assert_eq!(again.marking_mass, result.marking_mass);
+    assert_eq!(study.operator().scales(), scales);
+}
+
+#[test]
+fn nystrom_setup_cancellation_and_budget_refusals_fail_closed() {
+    use fs_solver::nystrom::{NystromConfig, NystromError};
+    use fs_topopt::sdf3_goal::GoalPreconditioner3;
+
+    let (tree, study, accepted) = setup();
+    let scales = study.operator().scales().to_vec();
+
+    // 1. Live cooperative cancellation after exactly 3 sketch matvecs.
+    let mut cancel_at_3 = |progress: SolveProgress| {
+        if progress.work.preconditioner_operator_applications >= 3 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    let mut c = SolveControl::new(SolveBudget::default(), &mut cancel_at_3);
+    let opts = GoalRefinementOptions3 {
+        preconditioner: GoalPreconditioner3::Nystrom {
+            config: NystromConfig {
+                sketch_rank: 16,
+                ..NystromConfig::default()
+            },
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        study.estimate_compliance_enrichment(
+            enriched(&tree),
+            &loads(),
+            &accepted.displacements,
+            opts,
+            &mut c
+        ),
+        Err(GoalRefinementError3::Evaluation(EvaluationStop::Cancelled))
+    ));
+    assert_eq!(c.work().preconditioner_operator_applications, 3);
+    assert_eq!(c.work().linear_solves, 0);
+    assert_eq!(study.operator().scales(), scales);
+
+    // 2. Fail-closed invalid rank and tight memory budget before any matvec.
+    let mut p = |_| ControlFlow::Continue(());
+    let mut c = SolveControl::new(SolveBudget::default(), &mut p);
+    let bad_rank = GoalRefinementOptions3 {
+        preconditioner: GoalPreconditioner3::Nystrom {
+            config: NystromConfig {
+                sketch_rank: 0,
+                ..NystromConfig::default()
+            },
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        study
+            .estimate_compliance_enrichment(
+                enriched(&tree),
+                &loads(),
+                &accepted.displacements,
+                bad_rank,
+                &mut c
+            )
+            .unwrap_err(),
+        GoalRefinementError3::Nystrom(NystromError::InvalidRank { requested: 0 })
+    );
+    let tiny_mem = GoalRefinementOptions3 {
+        preconditioner: GoalPreconditioner3::Nystrom {
+            config: NystromConfig {
+                sketch_rank: 16,
+                max_bytes: 32,
+                ..NystromConfig::default()
+            },
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        study.estimate_compliance_enrichment(
+            enriched(&tree),
+            &loads(),
+            &accepted.displacements,
+            tiny_mem,
+            &mut c
+        ),
+        Err(GoalRefinementError3::Nystrom(
+            NystromError::MemoryBudgetExceeded { .. }
+        ))
+    ));
+    assert_eq!(c.work().preconditioner_operator_applications, 0);
+    assert_eq!(c.work().linear_solves, 0);
+}

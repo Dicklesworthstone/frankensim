@@ -14,6 +14,41 @@ mod sampled;
 #[path = "spec/responses.rs"]
 pub(super) mod responses;
 
+/// Owned constructive CSG domain selecting either legacy interval enclosure
+/// (`constructive-implicit`) or first-order Affine Arithmetic enclosure
+/// (`constructive-implicit-affine`, via `fs_cutfem::AffineCsgDomain3`).
+#[derive(Clone, Debug)]
+pub(super) struct ConstructiveDomain {
+    inner: fs_cutfem::csg3::CsgDomain3,
+    affine: bool,
+}
+
+impl ConstructiveDomain {
+    pub(super) fn node_count(&self) -> usize {
+        self.inner.node_count()
+    }
+    #[cfg(test)]
+    pub(super) fn is_affine(&self) -> bool {
+        self.affine
+    }
+}
+
+impl CutSdf3 for ConstructiveDomain {
+    fn value(&self, p: [f64; 3]) -> f64 {
+        self.inner.value(p)
+    }
+    fn enclose(&self, lo: [f64; 3], hi: [f64; 3]) -> Interval {
+        if self.affine {
+            self.inner.affine_view().enclose(lo, hi)
+        } else {
+            self.inner.enclose(lo, hi)
+        }
+    }
+    fn derivative_enclose(&self, lo: [f64; 3], hi: [f64; 3], axis: HeightAxis) -> Interval {
+        self.inner.derivative_enclose(lo, hi, axis)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Spec {
     pub canonical: String,
@@ -25,7 +60,7 @@ pub(super) struct Spec {
     pub per_solve: usize,
     pub boxes: usize,
     pub points: usize,
-    pub constructive: Option<fs_cutfem::csg3::CsgDomain3>,
+    pub constructive: Option<ConstructiveDomain>,
     pub sampled: Option<sampled::SampledInput>,
     pub physical: bool,
     pub bounds: ([f64; 3], [f64; 3]),
@@ -195,9 +230,13 @@ pub(super) fn parse(source: &str) -> Result<Spec> {
     ]) { word(value, expected)?; }
     word(fields(&items[7], "units", &["storage"])?[0], "SI")?;
     let domain_items = super::super::list(&items[8], "3-D domain")?;
-    let is_constructive = domain_items.get(2).is_some_and(|node| {
-        matches!(&node.kind, NodeKind::Symbol(s) | NodeKind::Str(s) if s == "constructive-implicit")
+    let is_constructive_affine = domain_items.get(2).is_some_and(|node| {
+        matches!(&node.kind, NodeKind::Symbol(s) | NodeKind::Str(s) if s == "constructive-implicit-affine")
     });
+    let is_constructive = is_constructive_affine
+        || domain_items.get(2).is_some_and(|node| {
+            matches!(&node.kind, NodeKind::Symbol(s) | NodeKind::Str(s) if s == "constructive-implicit")
+        });
     let is_sampled = domain_items.get(2).is_some_and(|node| {
         matches!(&node.kind, NodeKind::Symbol(s) | NodeKind::Str(s) if s == "sampled-grid-sdf")
     });
@@ -206,7 +245,14 @@ pub(super) fn parse(source: &str) -> Result<Spec> {
         else if is_sampled { &["type", "bounds", "origin-m", "spacing-m", "shape", "values-m"] }
         else { &["type", "bounds", "height-m", "curvature-per-m"] },
     )?;
-    let constructive = if is_constructive { Some(csg::parse(domain[2])?) } else { None };
+    let constructive = if is_constructive {
+        Some(ConstructiveDomain {
+            inner: csg::parse(domain[2])?,
+            affine: is_constructive_affine,
+        })
+    } else {
+        None
+    };
     let physical = is_constructive || is_sampled || matches!(&domain[0].kind,
         NodeKind::Symbol(s) | NodeKind::Str(s) if s == "physical-curved-height-sdf");
     if !physical { word(domain[0], "curved-height-sdf")?; }

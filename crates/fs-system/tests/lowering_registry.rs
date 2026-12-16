@@ -8055,3 +8055,296 @@ fn stream_gas_volume_and_restriction_lower_and_refuse_bad_inputs() {
         assert!(rev_sys.system.ledger().energy_residual_j().abs() <= 1.0e-8);
     }
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
+    use fs_scenario::{
+        AcousticAssembly, AmbientGas, BeatingReed, BowStroke, CylinderSegment, HelmholtzCavity,
+        Listener, NeckEnd, Pluck, PrestressedString, RadiatingPlate, RayleighParams, ThinPlate,
+        ToneHole, UnilateralObstacle, ViscothermalDuct, VolumeVelocityPulse, WaveguideEnd,
+    };
+
+    let cards = CardStore::new();
+    let registry = LoweringRegistry::with_kernel_defaults();
+
+    // 1. Stiff steel string + simply-supported isotropic Kirchhoff plate +
+    //    Helmholtz cavity lowered directly from typed fs_scenario::AcousticAssembly.
+    let e_iso = 10.0e9;
+    let nu_iso = 0.30;
+    let g_iso = e_iso / (2.0 * (1.0 + nu_iso));
+    let guitar = AcousticAssembly {
+        ambient: AmbientGas::sea_level(),
+        string: Some(PrestressedString {
+            length_m: 0.65,
+            tension_n: 72.0,
+            lin_density_kg_m: 4.0e-4,
+            axial_stiffness_n: 0.0,
+            width_m: 0.0005,
+            n_modes: 8,
+            damping_ratio: 0.002,
+            rayleigh: None,
+            bending_stiffness_n_m2: 1.2e-4,
+            kelvin_voigt_bending: None,
+            relaxation_bending: None,
+            polarization_detune: 0.0,
+            moving_end: false,
+            tension_loss_factor: None,
+            bending_loss_factor: None,
+        }),
+        duct: None,
+        pluck: Some(Pluck {
+            station_frac: 0.2,
+            height_m: 0.002,
+        }),
+        bow: None,
+        blow: None,
+        reed: None,
+        soundboard: None,
+        body_modes: Vec::new(),
+        plate: Some(ThinPlate {
+            length_m: 0.48,
+            width_m: 0.36,
+            thickness_m: 0.003,
+            density_kg_m3: 450.0,
+            e1_pa: e_iso,
+            e2_pa: e_iso,
+            nu12: nu_iso,
+            g12_pa: g_iso,
+            material_angle_rad: 0.0,
+            damping_ratio: 0.015,
+            thermoelastic: None,
+            kelvin_voigt_bending: None,
+            n_modes: 6,
+            geometric_nonlinearity: false,
+            pretension_n_m: 0.0,
+            clamped: false,
+        }),
+        cavity: Some(HelmholtzCavity {
+            volume_m3: 0.016,
+            neck_radius_m: 0.045,
+            neck_length_m: 0.003,
+            inner_end: NeckEnd::Flanged,
+            outer_end: NeckEnd::Flanged,
+        }),
+        obstacles: Vec::new(),
+        contact_texture: None,
+        listener: Listener { distance_m: 1.0 },
+        sample_rate_hz: 48_000,
+        duration_s: 0.01,
+    };
+
+    let spec = AcousticAssemblySpec::from_acoustic_assembly("typed_guitar", &guitar)
+        .expect("typed guitar AcousticAssembly translates cleanly");
+    assert_eq!(spec.members.len(), 4);
+    assert_eq!(spec.members[0].name, "plate");
+    assert_eq!(spec.members[1].name, "string");
+    assert_eq!(spec.members[1].coupled_to.as_deref(), Some("plate"));
+    assert_eq!(spec.members[2].name, "cavity");
+    assert_eq!(spec.members[3].name, "cavity_neck");
+    assert_eq!(spec.members[3].coupled_to.as_deref(), Some("cavity"));
+
+    // Verify exact Helmholtz resonance frequency from lowered compliance & neck inertance.
+    let c_air = (1.4 * 287.058 * 288.15_f64).sqrt();
+    let a = 0.045_f64;
+    let l_eff = 0.003 + 2.0 * (8.0 / (3.0 * std::f64::consts::PI)) * a;
+    let f_helmholtz_exact =
+        (c_air / (2.0 * std::f64::consts::PI)) * ((std::f64::consts::PI * a * a) / (0.016 * l_eff)).sqrt();
+    let comp = spec.members[2].parameters["acoustic_compliance_m5_n"].0;
+    let inert = spec.members[3].parameters["acoustic_inertance_kg_m4"].0;
+    let f_helmholtz_lowered = 1.0 / (2.0 * std::f64::consts::PI * (comp * inert).sqrt());
+    assert!(
+        (f_helmholtz_lowered - f_helmholtz_exact).abs() <= 1.0e-12 * f_helmholtz_exact,
+        "Helmholtz resonance mismatch: lowered={f_helmholtz_lowered} exact={f_helmholtz_exact}"
+    );
+
+    let mut lowered = registry
+        .lower_acoustic_assembly("typed_guitar", &guitar, None, &cards)
+        .expect("typed guitar AcousticAssembly lowers into kernel System");
+    assert!(lowered.node_map.contains_key("plate.modal_bank"));
+    assert!(lowered.node_map.contains_key("string.modal_bank"));
+    assert!(lowered.node_map.contains_key("string.bridge_spring"));
+    assert!(lowered.node_map.contains_key("cavity.compliance"));
+    assert!(lowered.node_map.contains_key("cavity_neck.inertance"));
+
+    let gate = CancelGate::new_clock_free();
+    let dt = 1.0 / 48_000.0;
+    with_cx(&gate, |cx| {
+        for _ in 0..20 {
+            let _ = lowered.system.step(dt, cx).unwrap();
+        }
+    });
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // 2. Closed-open cylindrical clarinet bore with explicit multi-mode duct count + Rayleigh string.
+    let clarinet = AcousticAssembly {
+        ambient: AmbientGas::sea_level(),
+        string: None,
+        duct: Some(ViscothermalDuct {
+            segments: vec![CylinderSegment::cylinder(0.0075, 0.58)],
+            tone_holes: Vec::new(),
+            termination: WaveguideEnd::Closed,
+            wall: None,
+        }),
+        pluck: None,
+        bow: None,
+        blow: None,
+        reed: None,
+        soundboard: None,
+        body_modes: Vec::new(),
+        plate: None,
+        cavity: None,
+        obstacles: Vec::new(),
+        contact_texture: None,
+        listener: Listener { distance_m: 1.0 },
+        sample_rate_hz: 48_000,
+        duration_s: 0.01,
+    };
+    let clarinet_spec =
+        AcousticAssemblySpec::from_acoustic_assembly_with_duct_modes("clarinet", &clarinet, Some(6))
+            .expect("uniform cylindrical clarinet bore translates");
+    let f1_declared = clarinet_spec.members[0].parameters["fundamental_frequency_hz"].0;
+    let f1_exact = c_air / (4.0 * 0.58);
+    assert!((f1_declared - f1_exact).abs() <= 1.0e-12 * f1_exact);
+    assert_eq!(clarinet_spec.members[0].parameters["end_condition"].0, 1.0);
+    assert!(clarinet_spec.members[0].parameters["viscothermal_resistance"].0 > 0.0);
+
+    let mut lowered_clarinet = registry
+        .lower_acoustic_assembly("clarinet", &clarinet, Some(6), &cards)
+        .expect("multi-mode clarinet bore lowers");
+    assert!(lowered_clarinet.node_map.contains_key("duct.modal_bank"));
+    with_cx(&gate, |cx| {
+        for _ in 0..10 {
+            let _ = lowered_clarinet.system.step(dt, cx).unwrap();
+        }
+    });
+    assert!(lowered_clarinet.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+
+    // 3. Rayleigh-damped string + named-Hertz soundboard lowers cleanly.
+    let mut rayleigh_guitar = guitar.clone();
+    rayleigh_guitar.plate = None;
+    rayleigh_guitar.cavity = None;
+    rayleigh_guitar.soundboard = Some(RadiatingPlate {
+        area_m2: 0.14,
+        mass_kg: 0.05,
+        frequency_hz: 195.0,
+        damping_ratio: 0.02,
+    });
+    if let Some(s) = rayleigh_guitar.string.as_mut() {
+        s.damping_ratio = 0.0;
+        s.rayleigh = Some(RayleighParams {
+            alpha_per_s: 1.5,
+            beta_s: 2.0e-6,
+        });
+    }
+    let lowered_rayleigh = registry
+        .lower_acoustic_assembly("rayleigh_guitar", &rayleigh_guitar, None, &cards)
+        .expect("Rayleigh string + RadiatingPlate soundboard lowers");
+    assert!(lowered_rayleigh.node_map.contains_key("soundboard.modal_mass"));
+    assert!(lowered_rayleigh.node_map.contains_key("string.bridge_spring"));
+
+    // 4. Fail-closed refusals: never silently drop unsupported physics or fields.
+    let mut humid = guitar.clone();
+    humid.ambient.relative_humidity = 0.5;
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("humid", &humid).is_err());
+
+    let mut kc_string = guitar.clone();
+    kc_string.string.as_mut().unwrap().axial_stiffness_n = 1.0e4;
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("kc", &kc_string).is_err());
+
+    let mut clamped_plate = guitar.clone();
+    clamped_plate.plate.as_mut().unwrap().clamped = true;
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("clamped", &clamped_plate).is_err());
+
+    let mut ortho_plate = guitar.clone();
+    ortho_plate.plate.as_mut().unwrap().e2_pa = 1.0e9;
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("ortho", &ortho_plate).is_err());
+
+    let mut with_bow = guitar.clone();
+    with_bow.bow = Some(BowStroke {
+        station_frac: 0.12,
+        normal_force_n: 0.5,
+        velocity_m_s: 0.2,
+        mu_static: 0.8,
+        mu_dynamic: 0.3,
+        stribeck_m_s: 0.05,
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("bow", &with_bow).is_err());
+
+    let mut with_reed = clarinet.clone();
+    with_reed.reed = Some(BeatingReed {
+        rest_opening_m: 1.0e-3,
+        width_m: 0.013,
+        closing_pressure_pa: 3500.0,
+        blowing_pressure_pa: 2500.0,
+        attack_s: 0.02,
+        mass_kg: 0.0,
+        stiffness_n_m: 0.0,
+        damping_ratio: 0.0,
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("reed", &with_reed).is_err());
+
+    let mut with_blow = clarinet.clone();
+    with_blow.blow = Some(VolumeVelocityPulse {
+        peak_m3_s: 1.0e-4,
+        duration_s: 0.002,
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("blow", &with_blow).is_err());
+
+    let mut with_obs = guitar.clone();
+    with_obs.obstacles.push(UnilateralObstacle {
+        stations: vec![0.5],
+        gaps_m: vec![0.001],
+        measures_m: vec![0.01],
+        stiffness: 1.0e6,
+        alpha: 1.5,
+        mu_kinetic: 0.0,
+        mu_static: 0.0,
+        friction_regularization_m_s: None,
+        internal_loss: 0.0,
+        provenance: "test".to_owned(),
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("obs", &with_obs).is_err());
+
+    let mut tapered = clarinet.clone();
+    tapered.duct.as_mut().unwrap().segments = vec![CylinderSegment::taper(0.006, 0.012, 0.5)];
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("taper", &tapered).is_err());
+
+    let mut with_hole = clarinet.clone();
+    with_hole.duct.as_mut().unwrap().tone_holes.push(ToneHole {
+        after_segment: 0,
+        radius_m: 0.004,
+        chimney_m: 0.005,
+        open_fraction: 1.0,
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("hole", &with_hole).is_err());
+
+    let mut both_plates = guitar.clone();
+    both_plates.soundboard = Some(RadiatingPlate {
+        area_m2: 0.14,
+        mass_kg: 0.05,
+        frequency_hz: 195.0,
+        damping_ratio: 0.02,
+    });
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("both", &both_plates).is_err());
+
+    let empty = AcousticAssembly {
+        ambient: AmbientGas::sea_level(),
+        string: None,
+        duct: None,
+        pluck: None,
+        bow: None,
+        blow: None,
+        reed: None,
+        soundboard: None,
+        body_modes: Vec::new(),
+        plate: None,
+        cavity: None,
+        obstacles: Vec::new(),
+        contact_texture: None,
+        listener: Listener { distance_m: 1.0 },
+        sample_rate_hz: 48_000,
+        duration_s: 0.01,
+    };
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("empty", &empty).is_err());
+}

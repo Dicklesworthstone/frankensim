@@ -20,6 +20,7 @@ use fs_topopt::{SimpParams,SolveControl,SolveBudget,MultiLoadOcOptions,MultiLoad
 use fs_topopt::pipeline::LoadCase;
 use fs_topopt::sdf3::{CutDensityStudy3,controlled_sdf3_optimality_criteria,inherit_raw_densities3};
 use fs_topopt::sdf3_goal::{GoalBodyLoad3,GoalRefinementOptions3,GoalPreconditioner3};
+use fs_solver::nystrom::NystromConfig;
 use fs_solver::op::two_level::TwoLevelBudget;
 struct Slab;
 impl CutSdf3 for Slab {
@@ -43,7 +44,8 @@ fn main()->Result<(),Box<dyn std::error::Error>> {
         "jacobi"=>GoalPreconditioner3::Jacobi{max_contributions:100_000_000},
         "two-level"=>GoalPreconditioner3::TwoLevel{budget:TwoLevelBudget::default(),max_diagonal_contributions:100_000_000},
         "multilevel"=>GoalPreconditioner3::Multilevel{options:AdaptiveMultilevelOptions3::default()},
-        _=>return Err("enrichment mode must be identity, jacobi, two-level, or multilevel".into()),
+        "nystrom"=>GoalPreconditioner3::Nystrom{config:NystromConfig::default()},
+        _=>return Err("enrichment mode must be identity, jacobi, two-level, multilevel, or nystrom".into()),
     };
     let optimization=args.get(4).map(String::as_str).unwrap_or("jacobi");
     if !matches!(optimization,"jacobi"|"two-level"|"multilevel") {return Err("optimization mode must be jacobi, two-level, or multilevel".into());}

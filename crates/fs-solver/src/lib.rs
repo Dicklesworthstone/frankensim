@@ -35,8 +35,12 @@ pub mod fallible_linear;
 pub mod fallible_nonlinear;
 /// Source-refusing numerical Jacobian actions for the existing nonlinear owner.
 pub mod finite_difference;
+/// Recycled GMRES with smallest-mode / harmonic-Ritz-class deflation (`GCRO-DR`).
+pub mod gcro_dr;
 /// Outward residual evaluation and checked discrete algebraic goal bounds.
 pub mod goal;
+/// Generic quadtree Hierarchical Matrix (H-matrix) elliptic inverse compressor.
+pub mod hmatrix;
 /// Hiptmair–Xu / AMS auxiliary-space preconditioner for 3-D `H(curl)` SPD systems.
 pub mod hx;
 pub mod krylov;
@@ -44,6 +48,8 @@ pub mod least_squares;
 pub mod lsqr;
 pub mod mixed;
 pub mod nonlinear;
+/// Deterministic Randomized Nystrom SPD preconditioner (`Precond`).
+pub mod nystrom;
 pub mod op;
 /// Bounded PSD nonnegative quadratic baseline; no adjoint/uniqueness claim.
 pub mod orthant;
@@ -66,9 +72,19 @@ pub use fallible_linear::{
 };
 pub use fallible_nonlinear::{
     FallibleNewtonError, FallibleNewtonSolution, FallibleNewtonWorkspace, FallibleNonlinearProblem,
-    InfallibleNonlinear, solve_fallible_newton_krylov, solve_fallible_newton_krylov_reuse,
+    InfallibleNonlinear, solve_fallible_newton_krylov, solve_fallible_newton_krylov_recycled,
+    solve_fallible_newton_krylov_recycled_reuse, solve_fallible_newton_krylov_reuse,
 };
 pub use finite_difference::{FiniteDifferenceError, FiniteDifferenceProblem};
+pub use gcro_dr::{
+    DEFAULT_GCRODR_MAX_BYTES, GcroDrConfig, GcroDrError, GcroDrFallibleError, GcroDrState,
+    MAX_GCRODR_RECYCLE, MAX_GCRODR_RESTART, RecycledSubspace,
+};
+pub use hmatrix::{
+    DEFAULT_HMATRIX_MAX_BYTES, DEFAULT_HMATRIX_MAX_ORACLE_SOLVES, HMatrixBuildBudget,
+    HMatrixCertificate, HMatrixError, HMatrixInverse, HMatrixWorkspace, MAX_HMATRIX_BLOCK_RANK,
+    RefinedSolveReport,
+};
 pub use hx::{
     HiptmairXuPreconditioner, HxAssumptions, HxBoundaryClass, HxBudgets, HxComponentStats,
     HxConfig, HxCycle, HxError, HxSmootherKind, HxSolveReport, HxTopologyClass, solve_hx_spd,
@@ -86,6 +102,10 @@ pub use nonlinear::{
     SolverAdmissionError, SolverCallback, SolverCallbackCounts, SolverRunProgress,
     SourceCompatibility, SymmetryEvidence, TrustRegionConfig, VerifiedLinearSystem,
     admit_linear_solver, verify_linear_system,
+};
+pub use nystrom::{
+    DEFAULT_NYSTROM_MAX_BYTES, MAX_NYSTROM_RANK, NystromConfig, NystromError, NystromPrecond,
+    NystromSetupReport,
 };
 pub use op::{CsrOp, LinearOp, OperatorApplyError};
 #[cfg(feature = "feec")]

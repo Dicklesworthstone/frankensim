@@ -1,5 +1,93 @@
 //! Retained numerical fields and stage-local evidence; export performs no solve.
 use super::*;
+use fs_topopt::topo_gate::{
+    TopoGateBudget, TopologyAcceptancePolicy, TopologyDefect, TopologyVerdict,
+    verify_octree_density_topology,
+};
+
+fn topology_validity_json(spec: &Spec, run: &View<'_>) -> String {
+    let Some(last) = &run.report.continuation.last else {
+        return "null".into();
+    };
+    let operator = run.study.operator().elasticity();
+    let policy = TopologyAcceptancePolicy::default();
+    let budget = TopoGateBudget::default();
+    match verify_octree_density_topology(
+        spec.bounds.0,
+        spec.bounds.1,
+        operator.leaves(),
+        &last.projected_rho,
+        0.5,
+        None,
+        policy,
+        budget,
+    ) {
+        Ok(cert) => {
+            let (verdict, defects) = match &cert.verdict {
+                TopologyVerdict::Pass => ("pass", String::new()),
+                TopologyVerdict::Fail(items) => {
+                    let mut out = String::new();
+                    for (idx, defect) in items.iter().enumerate() {
+                        if idx != 0 {
+                            out.push(',');
+                        }
+                        match defect {
+                            TopologyDefect::DisconnectedIsland {
+                                components,
+                                max_allowed,
+                                significant_bars,
+                            } => {
+                                let _ = write!(
+                                    out,
+                                    "{{\"kind\":\"disconnected-island\",\"components\":{components},\"max_allowed\":{max_allowed},\"significant_bars\":{significant_bars}}}"
+                                );
+                            }
+                            TopologyDefect::InternalVoid { cavities } => {
+                                let _ = write!(
+                                    out,
+                                    "{{\"kind\":\"internal-void\",\"cavities\":{cavities}}}"
+                                );
+                            }
+                            TopologyDefect::EmptySolid => {
+                                out.push_str("{\"kind\":\"empty-solid\"}");
+                            }
+                            TopologyDefect::SelfIntersection { witness_pairs } => {
+                                let _ = write!(
+                                    out,
+                                    "{{\"kind\":\"self-intersection\",\"witness_pairs\":{witness_pairs}}}"
+                                );
+                            }
+                            TopologyDefect::NonManifoldMesh { defect_count } => {
+                                let _ = write!(
+                                    out,
+                                    "{{\"kind\":\"non-manifold-mesh\",\"defect_count\":{defect_count}}}"
+                                );
+                            }
+                        }
+                    }
+                    ("fail", out)
+                }
+            };
+            format!(
+                "{{\"schema\":\"sdf3-topology-validity.v1\",\"density_threshold\":0.5,\"betti\":[{},{},{}],\"voxel_dims\":{:?},\"voxel_spacing_m\":[{:.17e},{:.17e},{:.17e}],\"significant_0d_features\":{},\"verdict\":{},\"defects\":[{defects}],\"resolution_caveat\":{}}}",
+                cert.betti.0,
+                cert.betti.1,
+                cert.betti.2,
+                cert.voxel_dims,
+                cert.voxel_spacing[0],
+                cert.voxel_spacing[1],
+                cert.voxel_spacing[2],
+                cert.significant_0d_features,
+                quoted(verdict),
+                quoted(&cert.resolution_caveat),
+            )
+        }
+        Err(error) => format!(
+            "{{\"schema\":\"sdf3-topology-validity.v1\",\"verdict\":\"refused\",\"reason\":{}}}",
+            quoted(&format!("{error:?}"))
+        ),
+    }
+}
 
 fn design(run: &View<'_>) -> Result<String> {
     let Some(last) = &run.report.continuation.last else {
@@ -269,8 +357,9 @@ pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &c
         rejected_gradient(run),
         run.cause.map_or(String::new(), |cause| format!(",\"cause\":{}", quoted(cause)))
     );
+    let topology = topology_validity_json(spec, run);
     let summary = format!(
-        "{{\"driver\":{SDF3_DRIVER:?},\"study_id\":\"{}\",\"status\":{:?}{progress},\"iterations_completed\":{updates},\"stage_models_retained\":{},\"final_compliance_j\":{compliance},\"final_volume_fraction\":{volume},\"active_cells\":{},\"background_cells\":{},\"work\":{work},\"stop\":{stop},\"refinements\":{refinement},\"stage_evidence\":{rows},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"driver\":{SDF3_DRIVER:?},\"study_id\":\"{}\",\"status\":{:?}{progress},\"iterations_completed\":{updates},\"stage_models_retained\":{},\"final_compliance_j\":{compliance},\"final_volume_fraction\":{volume},\"active_cells\":{},\"background_cells\":{},\"work\":{work},\"stop\":{stop},\"refinements\":{refinement},\"stage_evidence\":{rows},\"topology_validity\":{topology},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         spec.id.to_hex(),
         run.status,
         report.stages.len(),

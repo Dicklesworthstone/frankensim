@@ -83,7 +83,11 @@ pub(super) fn execute(
     }
     if let Some(result) = &report.result {
         // Keep exactly the original complete MC result schema and reductions.
-        return Ok(ExecutionOutput { stdout: render_result(config, base, result)?, exit_code: exit::SUCCESS });
+        let mut stdout = render_result(config, base, result)?;
+        if let Some(settings) = &options.tail_risk {
+            stdout = settings.attach(stdout, run.observations(), config.threshold_k)?;
+        }
+        return Ok(ExecutionOutput { stdout, exit_code: exit::SUCCESS });
     }
     let Some(path) = &options.checkpoint else {
         return Err(budget(format!("parallel cooling stopped after {} completed evaluations; no partial distribution; use --checkpoint to retain successful siblings", report.evaluations_accepted)));

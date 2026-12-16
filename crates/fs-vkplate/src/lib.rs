@@ -108,6 +108,13 @@ pub use friction_island::{Controls as FrictionSolveControls, SolveError as Frict
 pub mod mindlin_contact;
 pub use mindlin_contact::{MindlinContact, MindlinContactReport};
 
+/// Strictly opt-in H-matrix Airy stress solver adapter and paired A/B benchmark.
+pub mod airy_hmatrix;
+pub use airy_hmatrix::{
+    AiryHMatrixError, AiryHMatrixSolver, AiryPairedAbReport, DEFAULT_AIRY_HMATRIX_MAX_BYTES,
+    run_paired_ab_benchmark,
+};
+
 #[cfg(test)]
 mod contact_island_tests;
 

@@ -29,8 +29,10 @@ fs-solver = { path = "../fs-solver" }
 fs-solid = { path = "../fs-solid" }
 fs-sparse = { path = "../fs-sparse" }
 fs-spectral = { path = "../fs-spectral" }
+fs-topo = { path = "../fs-topo" }
 
 [dev-dependencies]
+fs-geom = { path = "../fs-geom" }
 fs-rand = { path = "../fs-rand" }
 fs-matdb = { path = "../fs-matdb" }
 fs-evidence = { path = "../fs-evidence" }

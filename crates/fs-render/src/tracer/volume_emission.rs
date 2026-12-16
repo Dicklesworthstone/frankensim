@@ -267,6 +267,7 @@ pub(super) fn continuation_weight(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn direct_contribution(
     scene: &Scene,
+    broad_phase: Option<&broad_phase::SceneBroadPhase>,
     cx: &Cx<'_>,
     ray_time: Option<&PathTime>,
     settings: &Settings,
@@ -327,10 +328,10 @@ pub(super) fn direct_contribution(
             .geometry
             .intersect_scene(&scene.primitives, cx, &ray, f64::MAX)?
     } else {
-        intersect(scene, cx, &ray, ray_time)?
+        intersect_with_broad_phase(scene, broad_phase, cx, &ray, ray_time, None)?
     };
     #[cfg(not(feature = "photometry"))]
-    let intersection = intersect(scene, cx, &ray, ray_time)?;
+    let intersection = intersect_with_broad_phase(scene, broad_phase, cx, &ray, ray_time, None)?;
     // Match the path integrator's physical endpoint convention, retaining
     // thin source cells between a numerical spawn offset and the surface.
     let (physical_direction, distance) =

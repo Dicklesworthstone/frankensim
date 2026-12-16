@@ -33,7 +33,8 @@ use fs_fmm::{
 use fs_la::eigen_complex::{LuComplex, lu_complex};
 use fs_math::c64::C64;
 use fs_solver::{
-    krylov::{GmresState, SolveReport},
+    gcro_dr::{GcroDrConfig, GcroDrError, GcroDrFallibleError, GcroDrState, RecycledSubspace},
+    krylov::{GmresState, ResidualClaim, SolveReport},
     op::LinearOp,
 };
 use std::{
@@ -1677,16 +1678,25 @@ impl<'a> IterativeRadiation<'a> {
         state: &IterativeState,
     ) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
         let (pressure, report, receipt) = self.finish_coordinates(state)?;
+        self.build_radiation_solution(pressure, &state.velocity, report, receipt)
+    }
+
+    fn build_radiation_solution(
+        &self,
+        pressure: Vec<C64>,
+        velocity_input: &[C64],
+        report: SolveReport,
+        receipt: ResourceReceipt,
+    ) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
         let velocity = if let Some(admittance) = self.admittance {
             let absorbed = admittance.image(&pressure)?;
-            state
-                .velocity
+            velocity_input
                 .iter()
                 .zip(absorbed)
                 .map(|(&v, y)| v - y.scale(1.0 / (self.medium.density * self.medium.sound_speed)))
                 .collect()
         } else {
-            state.velocity.clone()
+            velocity_input.to_vec()
         };
         let (radiated_power, radiated_power_roundoff_interval, power_diagnostics) =
             evaluate_radiated_power(&pressure, &velocity, self.surface.areas(), self.medium);
@@ -1708,6 +1718,191 @@ impl<'a> IterativeRadiation<'a> {
             report,
             receipt,
         ))
+    }
+
+    /// Solve the prepared right-preconditioned boundary-integral equation using
+    /// GCRO-DR subspace recycling across consecutive frequency-sweep or
+    /// multi-RHS solves.
+    ///
+    /// Leaves the default restarted-GMRES path (`start` / `advance` / `finish`)
+    /// untouched. Fails closed on invalid `gcro_config`, cancellation, non-finite
+    /// operator output, or non-convergence (never publishing an unconverged
+    /// [`RadiationSolution`]).
+    pub fn solve_recycled(
+        &self,
+        velocity: &[C64],
+        gcro_config: GcroDrConfig,
+        subspace: &mut RecycledSubspace,
+        gate: &CancelGate,
+    ) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
+        self.solve_recycled_controlled(velocity, gcro_config, subspace, gate, &mut |_| false)
+    }
+
+    /// Deterministic cancellation-predicate variant of [`Self::solve_recycled`].
+    ///
+    /// `cancel` is polled immediately before each matrix-vector product with the
+    /// cumulative matvec index (starting at `0`).
+    pub fn solve_recycled_controlled(
+        &self,
+        velocity: &[C64],
+        gcro_config: GcroDrConfig,
+        subspace: &mut RecycledSubspace,
+        gate: &CancelGate,
+        cancel: &mut impl FnMut(usize) -> bool,
+    ) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
+        let validated_config = gcro_config.validate().map_err(|err| match err {
+            GcroDrError::MemoryBudgetExceeded { .. } => IterativeError::Invalid {
+                what: "GCRO-DR workspace exceeds configured max_bytes",
+            },
+            _ => IterativeError::Invalid {
+                what: "invalid GCRO-DR configuration",
+            },
+        })?;
+        let started = Instant::now();
+        let rhs_complex = self.boundary_rhs(velocity, gate)?;
+        if let Some(pool) = &self.pool {
+            pool.with_parked_crew_local(|parked| {
+                self.solve_recycled_loop(
+                    &rhs_complex,
+                    velocity,
+                    validated_config,
+                    subspace,
+                    started,
+                    gate,
+                    cancel,
+                    Some(parked),
+                )
+            })
+        } else {
+            self.solve_recycled_loop::<()>(
+                &rhs_complex,
+                velocity,
+                validated_config,
+                subspace,
+                started,
+                gate,
+                cancel,
+                None,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_recycled_loop<Caps: Send + Sync + 'static>(
+        &self,
+        rhs_complex: &[C64],
+        velocity: &[C64],
+        gcro_config: GcroDrConfig,
+        subspace: &mut RecycledSubspace,
+        started: Instant,
+        gate: &CancelGate,
+        cancel: &mut impl FnMut(usize) -> bool,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
+        let mut rhs = stack(rhs_complex);
+        let mut maximum = 0.0_f64;
+        for chunk in rhs.chunks(256) {
+            poll(gate)?;
+            maximum = chunk.iter().fold(maximum, |a, b| a.max(b.abs()));
+        }
+        let rhs_scale = if maximum == 0.0 { 1.0 } else { maximum };
+        for chunk in rhs.chunks_mut(256) {
+            poll(gate)?;
+            for value in chunk {
+                *value /= rhs_scale;
+            }
+        }
+        if maximum == 0.0 {
+            let pressure = vec![C64::ZERO; self.surface.areas().len()];
+            let report = SolveReport::from_claim(
+                0,
+                ResidualClaim::TrueEuclidean(0.0),
+                self.options.tol,
+                vec![0.0],
+            );
+            let receipt = self.receipt_for(started.elapsed().as_secs_f64(), 0, 0);
+            return self.build_radiation_solution(pressure, velocity, report, receipt);
+        }
+        let effective_config = GcroDrConfig {
+            restart: gcro_config
+                .restart
+                .min(rhs.len())
+                .min(self.options.max_iters)
+                .max(1),
+            ..gcro_config
+        };
+        let mut gcro = GcroDrState::new(&rhs, effective_config).map_err(|err| match err {
+            GcroDrError::MemoryBudgetExceeded { .. } => IterativeError::Invalid {
+                what: "GCRO-DR workspace exceeds configured max_bytes",
+            },
+            _ => IterativeError::Invalid {
+                what: "invalid GCRO-DR configuration",
+            },
+        })?;
+        let max_cycles = self
+            .options
+            .max_iters
+            .div_ceil(effective_config.restart)
+            .max(1);
+        let mut matvecs = 0usize;
+        let run_result = gcro.run_fallible_closure(
+            rhs.len(),
+            &rhs,
+            subspace,
+            self.options.tol,
+            max_cycles,
+            |x, y| {
+                if cancel(matvecs) {
+                    return Err(IterativeError::Cancelled { matvecs });
+                }
+                poll(gate).map_err(|_| IterativeError::Cancelled { matvecs })?;
+                matvecs += 1;
+                let applied = self.apply_with_pool(&self.inverse(&unstack(x)), gate, parked)?;
+                y.copy_from_slice(&stack(&applied));
+                Ok(())
+            },
+        );
+        let report = match run_result {
+            Ok(report) => {
+                if gate.is_requested() {
+                    return Err(IterativeError::Cancelled { matvecs });
+                }
+                report
+            }
+            Err(GcroDrFallibleError::Operator(IterativeError::Cancelled { .. }))
+            | Err(GcroDrFallibleError::Cancelled) => {
+                return Err(IterativeError::Cancelled { matvecs });
+            }
+            Err(GcroDrFallibleError::Operator(other)) => return Err(other),
+            Err(GcroDrFallibleError::NonFiniteOperator) => {
+                return Err(IterativeError::Invalid {
+                    what: "nonfinite boundary-integral application",
+                });
+            }
+            Err(GcroDrFallibleError::GcroDr(GcroDrError::MemoryBudgetExceeded { .. })) => {
+                return Err(IterativeError::Invalid {
+                    what: "GCRO-DR workspace exceeds configured max_bytes",
+                });
+            }
+            Err(GcroDrFallibleError::GcroDr(_)) => {
+                return Err(IterativeError::Invalid {
+                    what: "invalid GCRO-DR configuration",
+                });
+            }
+        };
+        let mut pressure = self.inverse(&unstack(&gcro.x));
+        for value in &mut pressure {
+            *value = value.scale(rhs_scale);
+        }
+        let receipt = self.receipt_for(started.elapsed().as_secs_f64(), matvecs, report.iters);
+        if !report.converged_euclidean() || pressure.iter().any(|v| !finite(*v)) {
+            return Err(IterativeError::NotConverged {
+                pressure,
+                report,
+                receipt,
+            });
+        }
+        self.build_radiation_solution(pressure, velocity, report, receipt)
     }
 
     fn finish_coordinates(
@@ -2631,6 +2826,24 @@ pub fn solve_radiation_iterative(
     operator.finish(&state)
 }
 
+/// One-shot GCRO-DR recycled convenience for multi-frequency or multi-RHS
+/// radiation sweeps carrying a caller-owned [`RecycledSubspace`].
+#[allow(clippy::too_many_arguments)]
+pub fn solve_radiation_iterative_recycled(
+    surface: &SpherePanels,
+    k: f64,
+    medium: Medium,
+    velocity: &[C64],
+    formulation: Formulation,
+    options: &IterativeOptions,
+    gcro_config: GcroDrConfig,
+    subspace: &mut RecycledSubspace,
+    gate: &CancelGate,
+) -> Result<(RadiationSolution, SolveReport, ResourceReceipt), IterativeError> {
+    let operator = IterativeRadiation::prepare(surface, k, medium, formulation, options, gate)?;
+    operator.solve_recycled(velocity, gcro_config, subspace, gate)
+}
+
 #[cfg(test)]
 mod cbie_tests {
     use super::*;
@@ -2909,6 +3122,198 @@ mod cbie_tests {
             ),
             Err(IterativeError::Invalid { what }) if what.contains("already stores")
         ));
+    }
+}
+
+#[cfg(test)]
+mod gcro_dr_recycle_tests {
+    use super::*;
+
+    #[test]
+    fn helmholtz_gcro_dr_frequency_sweep_matches_gmres_and_recycles_subspace() {
+        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
+        let n = surface.areas().len();
+        let medium = Medium {
+            density: 1.225,
+            sound_speed: 343.0,
+        };
+        // Non-uniform multipole velocity profile so Krylov spans multiple modes.
+        let velocity: Vec<C64> = surface
+            .centroids()
+            .iter()
+            .map(|c| C64::new(1.0 + 0.5 * c[2] + 0.25 * (c[0] * c[0] - c[1] * c[1]), 0.2 * c[1]))
+            .collect();
+        let options = IterativeOptions {
+            tol: 1e-8,
+            restart: 30,
+            max_iters: 240,
+            fmm_order: 4,
+            leaf_capacity: 32,
+            ..IterativeOptions::default()
+        };
+        let gcro_config = GcroDrConfig {
+            restart: 20,
+            recycle_dim: 6,
+            ..GcroDrConfig::default()
+        };
+        let gate = CancelGate::new_clock_free();
+        let mut subspace = RecycledSubspace::new(2 * n);
+
+        for k in [1.10_f64, 1.15, 1.20] {
+            let (ref_sol, ref_rep, _) = solve_radiation_iterative(
+                &surface,
+                k,
+                medium,
+                &velocity,
+                Formulation::BurtonMiller,
+                &options,
+                &gate,
+            )
+            .unwrap();
+            assert!(ref_rep.converged_euclidean());
+
+            let (rec_sol, rec_rep, rec_rcpt) = solve_radiation_iterative_recycled(
+                &surface,
+                k,
+                medium,
+                &velocity,
+                Formulation::BurtonMiller,
+                &options,
+                gcro_config,
+                &mut subspace,
+                &gate,
+            )
+            .unwrap();
+            assert!(rec_rep.converged_euclidean());
+            assert!(rec_rcpt.matvecs > 0);
+            assert!(rec_sol.radiated_power.is_finite() && rec_sol.radiated_power > 0.0);
+
+            let max_ref = ref_sol
+                .pressure
+                .iter()
+                .fold(0.0_f64, |m, p| m.max(p.abs()))
+                .max(1e-30);
+            let max_diff = ref_sol
+                .pressure
+                .iter()
+                .zip(&rec_sol.pressure)
+                .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+            assert!(
+                max_diff / max_ref < 1e-6,
+                "k={k}: recycled pressure drift {} exceeds 1e-6",
+                max_diff / max_ref
+            );
+            let power_rel =
+                (rec_sol.radiated_power - ref_sol.radiated_power).abs() / ref_sol.radiated_power.abs().max(1e-30);
+            assert!(
+                power_rel < 1e-6,
+                "k={k}: radiated power drift {power_rel} exceeds 1e-6"
+            );
+        }
+        assert!(
+            !subspace.is_empty(),
+            "frequency sweep should retain harmonic Ritz deflation vectors"
+        );
+    }
+
+    #[test]
+    fn helmholtz_gcro_dr_multi_rhs_zero_drive_and_cancellation_fail_closed() {
+        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
+        let n = surface.areas().len();
+        let medium = Medium {
+            density: 1.225,
+            sound_speed: 343.0,
+        };
+        let k = 1.25;
+        let options = IterativeOptions {
+            tol: 1e-8,
+            restart: 30,
+            max_iters: 240,
+            fmm_order: 4,
+            leaf_capacity: 32,
+            ..IterativeOptions::default()
+        };
+        let gate = CancelGate::new_clock_free();
+        let op = IterativeRadiation::prepare(
+            &surface,
+            k,
+            medium,
+            Formulation::BurtonMiller,
+            &options,
+            &gate,
+        )
+        .unwrap();
+
+        let gcro_config = GcroDrConfig {
+            restart: 16,
+            recycle_dim: 4,
+            ..GcroDrConfig::default()
+        };
+        let mut subspace = RecycledSubspace::new(2 * n);
+
+        // Zero drive returns exact silence in zero matvecs without touching subspace.
+        let zero_vel = vec![C64::ZERO; n];
+        let (z_sol, z_rep, z_rcpt) = op
+            .solve_recycled(&zero_vel, gcro_config, &mut subspace, &gate)
+            .unwrap();
+        assert!(z_rep.converged_euclidean());
+        assert_eq!(z_rcpt.matvecs, 0);
+        assert!(z_sol.pressure.iter().all(|&p| p == C64::ZERO));
+        assert!(subspace.is_empty());
+
+        // Invalid GCRO-DR configuration refuses before any matvec.
+        let bad_cfg = GcroDrConfig {
+            restart: 0,
+            ..gcro_config
+        };
+        let unit_vel = vec![C64::ONE; n];
+        assert!(matches!(
+            op.solve_recycled(&unit_vel, bad_cfg, &mut subspace, &gate),
+            Err(IterativeError::Invalid { .. })
+        ));
+
+        // Deterministic matvec-index cancellation stops cleanly at matvec index 2.
+        let cancel_err = op
+            .solve_recycled_controlled(&unit_vel, gcro_config, &mut subspace, &gate, &mut |mv| {
+                mv >= 2
+            })
+            .unwrap_err();
+        assert!(
+            matches!(cancel_err, IterativeError::Cancelled { matvecs: 2 }),
+            "expected Cancelled {{ matvecs: 2 }}, got {cancel_err:?}"
+        );
+
+        // Multi-RHS solve reuses the same prepared operator & subspace across distinct drives.
+        let rhs_a: Vec<C64> = surface
+            .centroids()
+            .iter()
+            .map(|c| C64::new(1.0 + 0.4 * c[0], -0.3 * c[2]))
+            .collect();
+        let rhs_b: Vec<C64> = surface
+            .centroids()
+            .iter()
+            .map(|c| C64::new(0.6 * c[1] + 0.3 * c[2], 0.8 + 0.2 * c[0]))
+            .collect();
+        for drive in [&rhs_a, &rhs_b] {
+            let mut st = op.start(drive, &gate).unwrap();
+            op.advance(&mut st, options.max_iters + 1, &gate).unwrap();
+            let (ref_sol, _, _) = op.finish(&st).unwrap();
+            let (rec_sol, rec_rep, _) = op
+                .solve_recycled(drive, gcro_config, &mut subspace, &gate)
+                .unwrap();
+            assert!(rec_rep.converged_euclidean());
+            let scale = ref_sol
+                .pressure
+                .iter()
+                .fold(0.0_f64, |m, p| m.max(p.abs()))
+                .max(1e-30);
+            let err = ref_sol
+                .pressure
+                .iter()
+                .zip(&rec_sol.pressure)
+                .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+            assert!(err / scale < 1e-6, "multi-RHS drift {}", err / scale);
+        }
     }
 }
 

@@ -121,3 +121,79 @@ fn constructive_study_precancellation_never_starts_quadrature_or_equilibrium() {
     assert_eq!(error.code, "cli-study-sdf3-cancelled");
     assert_eq!(error.exit, native::exit::CANCELLED);
 }
+
+#[test]
+fn constructive_implicit_affine_wires_affine_enclosure_with_distinct_identity_and_reduced_boxes() {
+    let legacy_src = source(BORED);
+    let affine_src = legacy_src.replace(
+        ":type constructive-implicit ",
+        ":type constructive-implicit-affine ",
+    );
+    let legacy_spec = native::spec::parse(&legacy_src).unwrap();
+    let affine_spec = native::spec::parse(&affine_src).unwrap();
+    assert!(!legacy_spec.constructive.as_ref().unwrap().is_affine());
+    assert!(affine_spec.constructive.as_ref().unwrap().is_affine());
+    assert_ne!(
+        legacy_spec.id, affine_spec.id,
+        "affine enclosure mode must bind distinct replay provenance"
+    );
+
+    let run_with_work = |spec: &native::Spec| -> (f64, f64, usize) {
+        let bounds = native::HexCell::try_new(spec.bounds.0, spec.bounds.1).unwrap();
+        let tree = native::Octree3::uniform(2, 4, 1000).unwrap();
+        let material = native::IsotropicElastic::new(spec.youngs, spec.poisson, 1.0).unwrap();
+        let mut poll = |_| ControlFlow::Continue(());
+        let mut quadrature = native::QuadratureControl3::new(
+            native::QuadratureOptions3::default(),
+            &mut poll,
+        )
+        .unwrap();
+        let placeholder = native::Domain {
+            height: -1.0,
+            curvature: 0.0,
+        };
+        let op = native::loading::build_operator(
+            spec,
+            bounds,
+            &tree,
+            &placeholder,
+            &material,
+            &mut quadrature,
+        )
+        .unwrap();
+        let boxes = quadrature.work().boxes;
+        let volume: f64 = op.volumes().iter().sum();
+        let force = op
+            .body_load(&|_| spec.loads[0].0, || ControlFlow::Continue(()))
+            .unwrap();
+        let mut study = native::CutDensityStudy3::new(op, spec.radius, spec.schedule[0]);
+        let mut poll = |_| ControlFlow::Continue(());
+        let mut control = native::SolveControl::new(native::SolveBudget::default(), &mut poll);
+        let result = study
+            .evaluate(
+                &vec![0.5; study.cells()],
+                &[LoadCase {
+                    force: &force,
+                    weight: 1.0,
+                }],
+                &mut control,
+            )
+            .unwrap();
+        (volume, result.objective.compliance, boxes)
+    };
+
+    let (vol_ia, comp_ia, boxes_ia) = run_with_work(&legacy_spec);
+    let (vol_aa, comp_aa, boxes_aa) = run_with_work(&affine_spec);
+    assert!(
+        (vol_ia - vol_aa).abs() <= 1e-6 * vol_ia.max(1.0),
+        "affine and interval volumes must agree: ia={vol_ia} aa={vol_aa}"
+    );
+    assert!(
+        (comp_ia - comp_aa).abs() <= 1e-5 * comp_ia.max(1.0),
+        "affine and interval compliances must agree: ia={comp_ia} aa={comp_aa}"
+    );
+    assert!(
+        boxes_aa <= boxes_ia,
+        "affine enclosure must never visit more boxes than legacy IA: aa={boxes_aa} vs ia={boxes_ia}"
+    );
+}

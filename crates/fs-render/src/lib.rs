@@ -44,6 +44,8 @@ pub mod surface_detail;
 pub mod temporal_accumulation;
 #[cfg(feature = "chart-backends")]
 pub mod tlas;
+#[cfg(feature = "chart-backends")]
+pub mod tlas_sah;
 
 #[cfg(feature = "tracer")]
 pub mod aov;

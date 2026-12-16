@@ -23,6 +23,8 @@
 //! - [`shapes`]: the public mesh fixture vocabulary (cube, icosphere,
 //!   deterministic corruption).
 
+/// Certified outward-rounded hierarchical dipole solid-angle winding enclosures.
+pub mod certified_winding;
 mod chart;
 mod complex;
 mod contour;
@@ -30,12 +32,17 @@ mod convert;
 mod halfedge;
 mod polygon;
 mod repair;
+pub mod sah_bvh;
 pub mod shapes;
 /// Bounded diffuse enclosure geometry with opaque visibility and explicit
 /// sampling/projection diagnostics; estimates, not topology certificates.
 pub mod view_factors;
 mod winding;
 
+pub use certified_winding::{
+    CertifiedWindingBudget, CertifiedWindingStats, CertifiedWindingTree, IndeterminateReason,
+    SignVerdict, atan2_full_plane_ivl, triangle_winding_enclosure,
+};
 pub use chart::{Bvh, MeshChart, point_triangle_distance, ray_triangle_watertight};
 pub use complex::{
     HexComplex, Incidence, Metric2, Metric2Error, TetComplex, TraceEdge2, TraceMap2, TriComplex2,
@@ -52,6 +59,11 @@ pub use convert::{IncrementalMeshSdf, MeshQuality, MeshSdfError, assess_quality,
 pub use halfedge::{HalfEdge, HalfEdgeMesh, MeshBuildError, NO_FACE};
 pub use polygon::{MAX_POLYGON_VERTICES, MAX_POLYGON_WORK, PolygonError, triangulate_polygon};
 pub use repair::{RepairOutcome, RepairReceipt, repair};
+pub use sah_bvh::{
+    BvhBuildError, BvhFlatNode, BvhHit, BvhLayoutKind, BvhTraversalStats, DEFAULT_SAH_MAX_DEPTH,
+    HARD_SAH_MAX_DEPTH, MAX_SAH_BINS, MIN_SAH_BINS, SAH_MIN_TRIANGLES, SahBuildBudget,
+    SahCostCertificate, aabb_surface_area, morton30_for_point,
+};
 pub use winding::{Soup, WindingOctree, triangle_winding, winding_exact};
 
 /// Crate version, re-exported for provenance stamping.

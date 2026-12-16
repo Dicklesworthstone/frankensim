@@ -124,6 +124,10 @@ pub use lowering::{
     rung_complexity_key, select_budgeted_rung_with_probe, series_discrepancy,
     spiral_spring_stiffness_factor_m3, try_register_kernel_defaults,
 };
+pub use fs_ports::schedule_bounds::{
+    CoSimComponentTiming, CoSimCouplingEdge, CoSimLatencyCertificate, CycleAnalysisStatus,
+    ScheduleBoundsError,
+};
 pub use system::{
     AccountStepReduction, AlgebraicLoopAudit, AnalysisError, AnalysisKind, AnalysisOutcome,
     AnalysisRequest, AppliedReset, BlockClass, BlockCostEstimate, BlockPlan, BoundaryChannel,

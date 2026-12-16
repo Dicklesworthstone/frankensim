@@ -4912,3 +4912,33 @@ standalone solve, near-block inverse and receipt arithmetic remain unchanged.
 The full joint structural/FMM tests in fs-couple exercise these methods with
 exact bare mechanical resonance, independent sphere refinement, directional
 full-Triangle dense comparison, dark modes, resource refusal and cancellation.
+
+### Adaptive Greedy AAA Radiation-Load Frequency Sweep (`radiation_bake::adaptive_aaa`)
+
+- **Claim**: `bake_radiation_load_adaptive` and `bake_radiation_load_adaptive_with`
+  accelerate dense Helmholtz radiation-load frequency sweeps using an
+  overdetermined, conjugate-symmetric barycentric AAA rational interpolant
+  (solved via `fs_la::factor::svd_jacobi` in `fs-bem`'s `e^{-i omega t}`
+  convention) guided by two-order model discrepancy plus a 50x passivity-dip
+  risk weight. Every target wavenumber is pre-checked against `GeometryPolicy`
+  (never extrapolating past `TooCoarse`). Interpolated rows are admitted only
+  after independent held-out midpoint **real BEM solves** clear `rel_tol` and
+  all rows clear `passivity_rel_tol`. Every row records explicit
+  `AdaptiveRowProvenance::{DirectSolve, RationalInterpolated { max_checkpoint_rel_err }}`
+  so interpolated estimates are never laundered as direct solves.
+- **Refusals**: Typed `AdaptiveBakeError::{Helmholtz, Iterative, InvalidOptions, VerificationBudgetExhausted}`
+  — exhausting `max_direct_solves` before held-out verification passes refuses
+  loudly instead of publishing unverified rows; `bake_radiation_load_iterative_recycled`
+  and `bake_radiation_load_adaptive_iterative_recycled` compose the AAA sweep
+  with `solve_radiation_iterative_recycled` (clearing the recycled subspace at
+  any `PlainCbie`/`BurtonMiller` formulation boundary) and propagate
+  `IterativeError` / `CancelGate` refusals verbatim.
+- **No-claim**: Cannot detect an arbitrarily narrow unseeded resonance hidden
+  strictly between both initial anchors and held-out checkpoints; callers with
+  known sharp modal frequencies should supply `AdaptiveBakeOptions::seed_indices`.
+
+### Reusable 3D Exterior FMM Operator, GCRO-DR Recycling & H-Matrix Inverse (`panel3d`, `helmholtz::iterative`)
+
+- **Claim**: `PreparedExteriorFmm` builds the three gradient-component `fs_fmm::Fmm` octrees once per `SpherePanels` surface and reuses them across every matvec, transpose matvec, GMRES solve (`solve_exterior` now routes through it automatically), GCRO-DR recycled solve (`solve_onset_recycled` / `solve_rhs_recycled` carrying `RecycledSubspace` and cooperative `Cx` cancellation with verbatim `BemError` propagation), and surface-velocity query with bit-identical outputs to the stateless FMM path. `ExteriorHMatrix::build` compresses the nonsymmetric 3D exterior Laplace BEM inverse via `fs_solver::HMatrixInverse::build_general` over panel centroids and supports zero-allocation multi-onset iterative refinement (`solve_onset_refined`) plus `Precond` composition. In `helmholtz::iterative`, `IterativeRadiation::solve_recycled`, `IterativeRadiation::solve_recycled_controlled`, and `solve_radiation_iterative_recycled` wire opt-in `fs_solver::GcroDrState` + `RecycledSubspace` Krylov recycling across frequency sweeps and multi-RHS solves on the right-preconditioned Burton–Miller / PlainCBIE operator with exact `CancelGate` polling, parked tile-pool reuse, zero-drive silence handling, and fail-closed non-convergence refusal while leaving default `solve_radiation_iterative` bit-identical.
+- **Refusals**: Typed `ExteriorSolveError` / `ExteriorHMatrixError` / `IterativeError` for invalid geometry/freestream/tolerance/GCRO-DR budgets, `HMatrixError` rank/memory/oracle budgets, `BemError::Cancelled` / `IterativeError::Cancelled` on cooperative cancellation, and `IterativeError::NotConverged` without publishing unconverged pressures.
+- **No-claim**: Retains the existing screening-grade constant-source centroid discretization and FMM order fidelity; `ExteriorHMatrix` targets smooth elliptic Laplace exterior kernels (not high-frequency oscillatory Helmholtz operators), and `solve_radiation_iterative_recycled` does not claim unconditional matvec reduction across disjoint resonance crossings (stale subspaces discard automatically via `GcroDrConfig::stall_discard_ratio`).

@@ -660,3 +660,65 @@ The recorded-motion tests cover a whole-period interval whose endpoints
 hide the true peak, period ordering, SI-unit equivalence, subdivision of
 the same forcing interpolant, explicit tail duration, total work limits,
 admission and cancellation without changing the record.
+
+### Phase E7 UQ & Reliability Gate (`e7.uq_reliability`, `frankensim-ext-uq-reliability-upgrades-pwui`)
+
+`crates/fs-uq/tests/uq_reliability_e7.rs` and
+`tests/e2e/new_domains/contributions/pwui/e7.toml` register the
+`e7.uq_reliability` release gate over the landed `fs-uq` owners:
+- 5-sigma rare-event `ImportanceExecution` (1-D and correlated 2-D joint
+  Gaussian, `< 15%` vs exact `2.8665e-7`, `ESS > 500`, `Color::Estimated`);
+- `GaussianCopulaExecution` + `EmpiricalMarginal` separating correlated
+  (`rho = 0.85`, `var_ratio > 1.65`) from naive independence (`rho = 0`);
+- anytime-valid `assess_bernoulli_compliance` matching
+  `fs_eproc::bernoulli::BernoulliMixtureCs`, zero-failure nonzero lower
+  uncertainty, bit-exact checkpoint/restore, and `RefusedExecution` on NaN;
+- `SobolExecution` additive (`[0.2, 0.8, 0.0]`) and pure-interaction
+  (`[0, 0]` / `[1, 1]`) global variance shares (`< 0.05`);
+- audited `MlmcExecution` backward-Euler cooling ladder telescoping;
+- bitwise BLAKE3 replay and 5/5 hostile typed refusals.
+
+
+
+### Certified Submodular OED (`submodular_oed`)
+
+- `select_experiments_certified` accelerates block D-optimal design
+  `f(S) = log det(I + sum_{g in S} J_g^T J_g / ridge)` via Minoux (1978) Lazy
+  Greedy (`CELF`) + Matrix Determinant Lemma rank-`r` Cholesky marginal gains
+  (`O(r n^2 + r^3)`, scalar `ln(1 + ||v||^2)` when `r == 1`, automatic dense
+  fallback when `r >= n`).
+- Preserves exact selection-order isomorphism with legacy
+  `experimental_design::select_experiments`, including lower-index tie-breaking
+  inside `gain_screen`, and enforces a fail-closed ULP monotonicity guard that
+  triggers deterministic full-round Gram refreshes on any numerical violation.
+- Emits `SubmodularOptimalityCertificate` carrying both the Nemhauser–Wolsey–Fisher
+  `(1 - 1/e)` floor and the sound data-dependent online modular upper bound
+  `OPT <= min_t (f(S_t) + sum of top-K unselected upper bounds)`.
+- `select_experiments_budgeted` adds Leskovec–Krause two-pass knapsack lazy
+  greedy (`0.5 * (1 - 1/e)` floor + fractional-knapsack online OPT bound).
+
+
+### Tail-Risk, 1-Wasserstein DRO Dual, Sinkhorn OT, POT-GPD & `fs-opt` Stochastic Bridge (`tail_risk`, `opt_stochastic`)
+
+- `tail_risk::weighted_cvar_with_adjoints` extends canonical Rockafellar–Uryasev
+  CVaR to arbitrary normalized weights and emits exact Clarke adjoint weights
+  `w_i` (`sum w_i == 1`, `sum w_i * z_i == CVaR`), cross-checked to `< 1e-13`
+  against `fs_robust::empirical_cvar` on uniform weights.
+- `tail_risk::wasserstein_dro_cvar` implements the Mohajerin Esfahani–Kuhn
+  1-Wasserstein DRO dual `CVaR_alpha(P_hat) + (eps * L_Z) / (1 - alpha)` with
+  `fs_robust::weakest_color` headline authority propagation (refusing uncolored
+  inputs).
+- `tail_risk::wasserstein_1d_exact` and `tail_risk::sinkhorn_entropic_ot`
+  compute exact 1D `W_1`/`W_2` and log-domain stabilized Sinkhorn–Knopp plans
+  under explicit `SinkhornBudget` caps without `exp(-C/eps)` underflow.
+- `tail_risk::gpd_tail_certificate` fits Peaks-Over-Threshold GPD via PWM,
+  always tagged `Color::Estimated`, failing closed to
+  `EmpiricalMaxPlusWasserstein` whenever `N_u < 20` or `xi >= 0.5`.
+- `opt_stochastic::StochasticOptRunner` executes `fs-opt` `Expr::Expectation`,
+  `Expr::Cvar`, and `Expr::Quantile` nodes via `ReverseProgram` while keeping
+  `fs-opt`'s deterministic IR evaluator untouched, aggregating exact adjoint
+  gradients on `Expectation`/`Cvar`/`DroCvar` and honestly refusing smooth
+  gradients on `Quantile`. `StochasticOptRunner::minimize` drives projected
+  Armijo backtracking descent over explicit `design_vars` (disjoint from
+  `uncertain_vars`) with optional box bounds, `Cx` cancellation, and
+  `StochasticOptError::GradientUnavailable` refusal on `Quantile`.

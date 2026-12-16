@@ -9,6 +9,11 @@
 
 pub mod adoption;
 pub mod component;
+/// Bounded-budget E-graph contraction and algebraic-loop tear-set extraction
+/// for lossless Dirac / power-port interconnection networks.
+pub mod dirac_egraph;
+/// Compositional max-plus multi-rate co-simulation latency and critical-circuit bounds.
+pub mod schedule_bounds;
 /// Conservative material streams through stationary or moving control surfaces.
 pub mod surface;
 pub use adoption::{
@@ -5851,7 +5856,12 @@ impl EnergyAudit {
 }
 
 mod relaxation;
-pub use relaxation::{AitkenRelaxationError, BoundedAitkenRelaxation};
+pub use relaxation::{
+    AitkenRelaxationError, BoundedAitkenRelaxation, CouplingAction, CouplingStepMode,
+    DiscretePowerAudit, EnergyTankConfig, EnergyTankPassivityGuard, ExpectedLossWeights,
+    FilteredIqnIls, IqnIlsError, IqnIlsOptions, IqnIlsProposal, MAX_IQN_WINDOW,
+    PassivityBarrierReason, PassivityDecision,
+};
 
 /// Scalar Aitken (Δ²) dynamic relaxation for the strongly-coupled interface
 /// fixed point.

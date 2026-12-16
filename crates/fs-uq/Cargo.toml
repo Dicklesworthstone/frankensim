@@ -15,11 +15,17 @@ fs-blake3 = { path = "../fs-blake3" }
 fs-bo = { path = "../fs-bo" }
 fs-eproc = { path = "../fs-eproc" }
 fs-evidence = { path = "../fs-evidence" }
+fs-exec = { path = "../fs-exec" }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-modal = { path = "../fs-modal" }
+fs-opt = { path = "../fs-opt" }
 fs-rand = { path = "../fs-rand" }
 fs-robust = { path = "../fs-robust" }
+
+[dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-qty = { path = "../fs-qty" }
 
 [lints]
 workspace = true

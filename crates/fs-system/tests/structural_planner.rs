@@ -820,3 +820,72 @@ fn block_precision_plan_hash_and_bounded_f32_trajectory() {
     assert!(sys_f32.ledger().energy_residual_j().is_finite());
     assert!(sys_mix.ledger().energy_residual_j().is_finite());
 }
+
+#[test]
+fn execution_plan_and_system_wire_max_plus_schedule_bounds_and_karp_eigenvalue() {
+    use fs_system::{CycleAnalysisStatus, ScheduleBoundsError};
+
+    // 1) Acyclic two-branch parallel thermal network: two independent sources feeding
+    //    two heat capacities (asymmetric costs -> unique bottleneck; symmetric costs -> tied).
+    let mut b = SystemBuilder::new();
+    let h_a = b.add("heater_a", Force::new(Waveform::Constant(1.0)), ()).unwrap();
+    let m_a = b.add("mass_a", Mass::new(1.0), Motion::at_rest()).unwrap();
+    let h_b = b.add("heater_b", Force::new(Waveform::Constant(1.0)), ()).unwrap();
+    let m_b = b.add("mass_b", Mass::new(1.0), Motion::at_rest()).unwrap();
+    b.bond(m_a, "p", h_a, "p").unwrap();
+    b.bond(m_b, "p", h_b, "p").unwrap();
+    let sys_par = b.seal().unwrap();
+    let plan_par = sys_par.execution_plan();
+    assert_eq!(plan_par.block_count, 2);
+
+    let est = plan_par.block_schedule_bounds_estimated().expect("estimated bounds");
+    assert_eq!(est.cycle_status, CycleAnalysisStatus::Acyclic);
+    assert!(est.macro_makespan_us >= 1.0);
+
+    // Asymmetric block timings: block 0 = 25 us, block 1 = 10 us -> unique bottleneck = block 0, slack[1] = 15 us.
+    let asym = plan_par
+        .block_schedule_bounds(&[25.0, 10.0], 0.0, 1)
+        .expect("asymmetric block bounds");
+    assert!((asym.macro_makespan_us - 25.0).abs() < 1e-12);
+    assert!(!asym.tied_critical_paths);
+    assert_eq!(asym.unique_bottleneck, Some(0));
+    assert!((asym.per_component_slack_us[0] - 0.0).abs() < 1e-12);
+    assert!((asym.per_component_slack_us[1] - 15.0).abs() < 1e-12);
+
+    // Symmetric block timings: both 20 us -> tied critical paths, no false unique bottleneck.
+    let sym = plan_par
+        .block_schedule_bounds(&[20.0, 20.0], 0.0, 1)
+        .expect("symmetric block bounds");
+    assert!(sym.tied_critical_paths);
+    assert_eq!(sym.unique_bottleneck, None);
+
+    // Refusal on mismatched length or negative timing.
+    assert!(matches!(
+        plan_par.block_schedule_bounds(&[10.0], 0.0, 1),
+        Err(ScheduleBoundsError::InvalidComponentCount { count: 1 })
+    ));
+    assert!(matches!(
+        plan_par.block_schedule_bounds(&[-1.0, 10.0], 0.0, 1),
+        Err(ScheduleBoundsError::InvalidComponentTiming { component: 0, .. })
+    ));
+
+    // 2) Coupled mass-spring-damper algebraic feedback loop -> component_schedule_bounds
+    //    auto-tears the bidirectional coupling edges and computes Karp's cyclic eigenvalue!
+    let mut b_loop = SystemBuilder::new();
+    let m = b_loop.add("mass", Mass::new(1.0), Motion::at_rest()).unwrap();
+    let k = b_loop.add("spring", Spring::new(100.0), 0.1).unwrap();
+    let d = b_loop.add("damper", Damper::new(2.0), ()).unwrap();
+    b_loop.common_flow(&[(m, "p"), (k, "p"), (d, "p")]).unwrap();
+    let sys_loop = b_loop.seal().unwrap();
+    let comp_cert = sys_loop
+        .component_schedule_bounds(&[12.0, 8.0, 5.0], 1.5, 3, 1.0)
+        .expect("looped component schedule bounds");
+    assert!(comp_cert.tear_edges_used >= 1, "feedback loop must require tearing");
+    assert_eq!(comp_cert.cycle_status, CycleAnalysisStatus::Computed);
+    assert!(comp_cert.verified_against_bruteforce);
+    let eig = comp_cert
+        .tropical_eigenvalue_us
+        .expect("cyclic feedback graph must report finite Karp tropical eigenvalue");
+    assert!(eig.is_finite() && eig > 0.0);
+    assert!(comp_cert.critical_circuit.as_ref().is_some_and(|c| c.len() >= 2));
+}

@@ -6657,3 +6657,8 @@ oracle-verified lowerings:
 - No claim: aeroelastic wing bending, compressible Mach corrections, unsteady
   shed vortex wakes beyond Carpenter–Fridovich uniform axial inflow, or
   rotor-on-wing wash routing without explicit `incident` wiring.
+
+## Typed `AcousticAssembly` Lowering Bridge and Max-Plus `ExecutionPlan` Latency Bounds
+
+- **Acoustic lowering (`lowering::acoustic`, `lowering::registry`)**: `AcousticAssemblySpec::from_acoustic_assembly`, `from_acoustic_assembly_with_duct_modes`, and `LoweringRegistry::lower_acoustic_assembly` translate typed `fs_scenario::AcousticAssembly` values directly into registered acoustic family constructors (`string`, `plate`, `duct`, `cavity`), preserving dry ideal-gas Sutherland/Pierce viscothermal duct loss (including single-mode lumped duct resistance), exact per-mode `modal_damping_ratio`, named-Hertz soundboard/body modes, and simply-supported isotropic Kirchhoff `ThinPlate` lowering alongside `origin/main`'s initial-state and live power-port source extensions.
+- **Max-Plus co-simulation bounds (`system::plan`)**: `ExecutionPlan::block_schedule_bounds`, `block_schedule_bounds_estimated`, and `component_schedule_bounds` wire `fs_ports::schedule_bounds` (`fs-tropical` max-plus critical-circuit analysis and deterministic auto-tearing) directly into `ExecutionPlan` and `System` without altering step execution semantics.

@@ -72,3 +72,10 @@ Unit and verification test modules under `crates/fs-vkplate/src/`:
 - **Loss models:** Preset two-point `(f, T60)` damping parameters are phenomenological fits, not measured material viscosity; CuSn8 anelastic loss (`cusn8-eta`) borrows B20 cast-bell data; Mindlin shear holds normal preload and temperature fixed along one proportional tangent axis without wear or thermal state.
 - **Acoustics:** Lumped cavity / truncated rigid-cylinder cavity modes omit membrane cutout flow and vortex/jet noise; baffled Rayleigh and narrowband mutual radiation omit shell edge diffraction, broadband causal exterior scattering, and `Im(Z)` reactive loading beyond the explicit added-mass terms.
 - **Composition kernel:** `fs-vkplate` is outside the workspace root member list and does not yet expose an `fs-ports::Component` adapter or ledgered `fs-cli` workflow.
+
+## Opt-in H-matrix Airy stress solver adapter (`airy_hmatrix`, `frankensim-alien-w2-root-wbmsu.11`)
+
+- **Claim**: `AiryHMatrixSolver::compile(&Body, HMatrixBuildBudget)` builds a strictly opt-in `fs_solver::hmatrix::HMatrixInverse` over a von Karman `Body`'s exact Airy stress operator (both simply-connected `Band` discs and multiply-connected `AnnularMembrane` plates with affine hole-trace unknowns), exposing zero-allocation `solve`, `Csr`-verified `solve_refined`, and paired both-ordering same-host A/B benchmarking (`run_paired_ab_benchmark`) against `Body::airy_solve`. Default budget caps retained storage at `<= 16 MiB` per plate and targets `eps = 1e-10`.
+- **Lane & non-interference boundary**: Default `Body::airy_solve`, `Band`, `AnnularMembrane`, `Body::step`, and all instrument audio renders remain 100% unchanged; no instrument golden is touched or weakened.
+- **Refusals**: Typed `AiryHMatrixError` for bodies lacking von Karman coupling (`NoVonKarman`), missing core coordinates, dimension mismatches, and underlying `HMatrixError` budget/rank refusals.
+- **No-claim**: Single-core CPU adoption into `Body::step` is gated on measured paired A/B evidence (`>= 2.0x` speedup at `<= 1e-10` relative error) plus separate audio byte-control verification; GPU execution is outside this CPU adapter.

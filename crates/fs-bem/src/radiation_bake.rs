@@ -22,7 +22,10 @@
 
 use fs_math::c64::C64;
 
-use crate::helmholtz::iterative::{IterativeError, IterativeOptions, solve_radiation_iterative};
+use crate::helmholtz::iterative::{
+    IterativeError, IterativeOptions, solve_radiation_iterative,
+    solve_radiation_iterative_recycled,
+};
 use crate::helmholtz::{
     DirectivityTable, Formulation, HelmholtzError, Medium, RadiationSolution, directivity_sh_table,
     solve_radiation,
@@ -30,6 +33,16 @@ use crate::helmholtz::{
 use crate::panel3d::SpherePanels;
 use crate::radiation_policy::GeometryPolicy;
 use fs_exec::CancelGate;
+use fs_solver::gcro_dr::{GcroDrConfig, RecycledSubspace};
+
+/// Adaptive greedy AAA barycentric rational frequency-sweep driver with
+/// mandatory held-out real BEM verification and explicit row provenance.
+pub mod adaptive_aaa;
+pub use adaptive_aaa::{
+    AdaptiveBakeError, AdaptiveBakeOptions, AdaptiveRadiationLoadBake, AdaptiveRadiationLoadRow,
+    AdaptiveRowProvenance, bake_radiation_load_adaptive,
+    bake_radiation_load_adaptive_iterative_recycled, bake_radiation_load_adaptive_with,
+};
 
 /// Declaration-bound refinement over this same radiation-bake owner.
 pub mod declared;
@@ -213,6 +226,58 @@ pub fn bake_radiation_load_iterative(
         |k, formulation, velocity| {
             solve_radiation_iterative(surface, k, medium, velocity, formulation, options, &gate)
                 .map(|(solution, _, _)| solution)
+        },
+    )
+}
+
+/// [`bake_radiation_load_iterative`] carrying a shared [`RecycledSubspace`]
+/// across the frequency sweep via GCRO-DR (`solve_radiation_iterative_recycled`)
+/// with cooperative [`CancelGate`] polling.
+///
+/// Clears the recycled subspace automatically if [`GeometryPolicy`] crosses the
+/// `PlainCbie` -> `BurtonMiller` formulation boundary mid-sweep so stale
+/// directions from the other integral operator never enter refresh matvecs.
+///
+/// # Errors
+/// As [`bake_radiation_load_iterative`], plus [`IterativeError::Cancelled`].
+#[allow(clippy::too_many_arguments)]
+pub fn bake_radiation_load_iterative_recycled(
+    surface: &SpherePanels,
+    driven: &[bool],
+    omegas: &[f64],
+    medium: Medium,
+    l_max: usize,
+    source_id: &str,
+    options: &IterativeOptions,
+    gcro_config: GcroDrConfig,
+    gate: &CancelGate,
+) -> Result<RadiationLoadBake, IterativeError> {
+    let mut subspace = RecycledSubspace::new(2 * surface.areas().len());
+    let mut last_formulation: Option<Formulation> = None;
+    bake_radiation_load_with(
+        surface,
+        driven,
+        omegas,
+        medium,
+        l_max,
+        source_id,
+        |k, formulation, velocity| {
+            if last_formulation.is_some_and(|prev| prev != formulation) {
+                subspace.clear();
+            }
+            last_formulation = Some(formulation);
+            solve_radiation_iterative_recycled(
+                surface,
+                k,
+                medium,
+                velocity,
+                formulation,
+                options,
+                gcro_config,
+                &mut subspace,
+                gate,
+            )
+            .map(|(solution, _, _)| solution)
         },
     )
 }

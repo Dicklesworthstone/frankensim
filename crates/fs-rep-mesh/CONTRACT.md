@@ -329,3 +329,37 @@ schema lint and wire validation remain fail-closed.
   does not provide a global Euclidean proximity upper bound. More specialized
   global theorems or fs-ivl triangle evaluation may tighten the same
   certificate surface later.
+
+
+## Deterministic Binned-SAH + Cache-Oblivious van Emde Boas BVH (`sah_bvh`)
+
+- Opt-in constructors `Bvh::build_sah_veb` and `Bvh::build_sah_veb_budgeted`
+  partition triangles with deterministic 4–32-bin Goldsmith–Salmon SAH splits
+  (strict `(axis, bin, tri_id)` tie-breaking), cluster leaf triangles by 30-bit
+  Morton code (`morton30_for_point`), and permute nodes into a recursive
+  half-height cache-oblivious van Emde Boas (vEB) layout over 64-byte nodes.
+- Legacy `Bvh::build` (median-split DFS layout) and its fingerprints remain
+  untouched.
+- `Bvh::raycast_hit` and `Bvh::raycast_with_stats` traverse front-to-back on a
+  fixed stack (`[u32; 64]`, zero heap allocation for depth <= 63) with
+  inclusive `t_enter <= best_t` culling so exact shared-edge/vertex hits
+  resolve identically (`min t`, then `min tri_index`) to brute-force scan.
+- Every build emits `SahCostCertificate` comparing achieved SAH cost against
+  the deterministic median-split baseline and engages a deterministic median
+  fallback when `n < 64` or SAH cost exceeds `0.98 * median_baseline_sah_cost`.
+- Explicit `SahBuildBudget::max_bytes` preflight refuses oversize builds with
+  `BvhBuildError::BudgetExceeded` prior to allocation; non-finite vertices
+  refuse with `BvhBuildError::NonFiniteGeometry`.
+
+
+## Certified Hierarchical Dipole Winding Enclosure (`certified_winding`)
+
+- `CertifiedWindingTree::classify_sign` encloses Van Oosterom–Strackee solid
+  angles in outward-rounded `fs_ivl::Interval` + `fs_ivl::angle::atan2_upper_half_plane`
+  (NIST DLMF 4.24.3, zero `atan2` ULP assumptions) and bounds admissible
+  far-field dipole clusters (`d_lo > beta * R`) with the exact mean-value
+  Jacobian remainder `(A_C / (4*pi)) * (2 * R / (d_lo - R)^3)`.
+- Expands the highest-error cluster first in a deterministic priority queue and
+  emits `SignVerdict::CertifiedInside` / `CertifiedOutside` strictly when
+  `[w_lo, w_hi]` excludes `0.5`, failing closed to `SignVerdict::Indeterminate`
+  on open holes, on-surface points, `Cx` cancellation, or budget exhaustion.

@@ -234,6 +234,15 @@ fn g1_g5_sdf3_cli_refines_checks_gradients_and_exports_the_solved_density_and_fi
         .map(|cell| number(cell, "cut_volume_m3") * number(cell, "projected_density"))
         .sum();
     assert!((material / volume - number(&report, "final_volume_fraction")).abs() < 1e-12);
+    let topo = report.get("topology_validity").expect("topology validity block");
+    assert_eq!(topo.str_field("schema"), Some("sdf3-topology-validity.v1"));
+    let betti = topo.get("betti").and_then(J::as_array).unwrap();
+    assert_eq!(betti.len(), 3);
+    assert!(matches!(topo.str_field("verdict"), Some("pass" | "fail")));
+    assert!(
+        topo.str_field("resolution_caveat")
+            .is_some_and(|s| s.contains("resolution-bounded"))
+    );
     let nodes = design
         .get("physical_nodes_m")
         .and_then(J::as_array)
