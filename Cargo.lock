@@ -1023,9 +1023,12 @@ dependencies = [
  "fs-airfoil",
  "fs-alloc",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
+ "fs-ga",
  "fs-math",
  "fs-ports",
+ "fs-wing",
 ]
 
 [[package]]
@@ -1118,6 +1121,7 @@ dependencies = [
  "fs-blake3",
  "fs-casebook",
  "fs-duct",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-fmm",
@@ -1756,18 +1760,31 @@ name = "fs-flagship-e2e"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-bem",
+ "fs-cheb",
+ "fs-dfo",
+ "fs-eproc",
+ "fs-evidence",
  "fs-exec",
- "fs-frame",
  "fs-lbm",
  "fs-ledger",
  "fs-marquee",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
  "fs-obs",
- "fs-ornith",
  "fs-qty",
  "fs-race",
+ "fs-render",
+ "fs-robust",
  "fs-scenario",
+ "fs-solid",
+ "fs-sos",
  "fs-surrogate",
- "fs-vessel",
+ "fs-truss",
+ "fs-truss-e2e",
+ "fs-uq",
+ "fs-vpm",
 ]
 
 [[package]]
@@ -1881,25 +1898,6 @@ dependencies = [
  "fs-exec",
  "fs-math",
  "fs-obs",
-]
-
-[[package]]
-name = "fs-frame"
-version = "0.0.1"
-dependencies = [
- "fs-alloc",
- "fs-eproc",
- "fs-evidence",
- "fs-exec",
- "fs-matdb",
- "fs-material",
- "fs-qty",
- "fs-robust",
- "fs-scenario",
- "fs-solid",
- "fs-truss",
- "fs-truss-e2e",
- "fs-uq",
 ]
 
 [[package]]
@@ -2515,21 +2513,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-ornith"
-version = "0.0.1"
-dependencies = [
- "fs-bem",
- "fs-dfo",
- "fs-exec",
- "fs-lbm",
- "fs-math",
- "fs-race",
- "fs-sos",
- "fs-surrogate",
- "fs-vpm",
-]
-
-[[package]]
 name = "fs-package"
 version = "0.0.1"
 dependencies = [
@@ -2897,6 +2880,8 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-evidence",
+ "fs-math",
+ "fs-rand",
 ]
 
 [[package]]
@@ -3443,23 +3428,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-vessel"
-version = "0.0.1"
-dependencies = [
- "fs-cheb",
- "fs-evidence",
- "fs-exec",
- "fs-lbm",
- "fs-matdb",
- "fs-material",
- "fs-math",
- "fs-qty",
- "fs-race",
- "fs-render",
- "fs-robust",
-]
-
-[[package]]
 name = "fs-vfit"
 version = "0.0.1"
 dependencies = [
@@ -3503,6 +3471,7 @@ dependencies = [
  "fs-alloc",
  "fs-atmo",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",
@@ -3554,6 +3523,7 @@ dependencies = [
  "fs-airfoil",
  "fs-alloc",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",

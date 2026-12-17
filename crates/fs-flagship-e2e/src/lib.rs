@@ -38,6 +38,13 @@
 
 use std::fmt::Write as _;
 
+/// Flagship 1 (plan §15.1): ornithoid multi-inlet aircraft study pipeline (consolidated from `fs-ornith`).
+pub mod ornith;
+/// Flagship 2 (plan §15.2): seismic-minimal building frame study pipeline (consolidated from `fs-frame`).
+pub mod frame;
+/// Flagship 3 (plan §15.3): laminar-pour vessel study pipeline (consolidated from `fs-vessel`).
+pub mod vessel;
+
 fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
     for ch in value.chars() {

@@ -24,39 +24,39 @@ pub mod abcompare;
 pub mod adapter;
 pub mod addedmass;
 pub mod addedmasspanel;
-pub mod aerowarp;
+pub use fs_wing::aero_warp as aerowarp;
 pub mod aircraft;
 pub mod assist;
 pub mod atmosphere;
 pub mod augmented;
-pub mod bemscreen;
+pub use fs_bem::screen as bemscreen;
 pub mod campaign;
 pub mod canardmech;
 pub mod checkpoint;
 pub mod cinematic_export;
 pub mod contact;
-pub mod dragledger;
+pub use fs_wing::drag_ledger as dragledger;
 pub mod effectowners;
 pub mod equilibrate;
-pub mod fieldsvc;
+pub use fs_vpm::field_service as fieldsvc;
 pub mod freecontrol;
 pub mod hcampaign;
-pub mod hinference;
-pub mod horchestrator;
+pub use fs_robust::hierarchical as hinference;
+pub use fs_robust::hierarchical::orchestrator as horchestrator;
 pub mod lateral;
 pub mod longitudinal;
 pub mod partitioned;
 pub mod perception;
 pub mod pilot;
 pub mod prelaunch;
-pub mod propcoupling;
+pub use fs_airscrew::wing_coupling as propcoupling;
 pub mod rail;
 pub mod referee;
 pub mod refereeharness;
 pub mod registryaudit;
 pub mod replay;
 pub mod replayenv;
-pub mod robustopt;
+pub use fs_robust::robust_screen as robustopt;
 pub mod sections;
 pub mod simloop;
 pub mod spine;
@@ -94,24 +94,9 @@ pub const PUBLISHED_IYY_KGM2: f64 = 271.0 * 1.355_817_9;
 /// Yaw inertia reference [kg·m²].
 pub const PUBLISHED_IZZ_KGM2: f64 = 1343.0 * 1.355_817_9;
 
-/// A typed refusal (workspace law).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
-    /// Stable machine-readable code.
-    pub code: &'static str,
-    /// Human-readable diagnosis.
-    pub message: String,
-    /// Ranked repairs, most likely fix first.
-    pub ranked_repairs: Vec<String>,
-}
-
-fn refuse(code: &'static str, message: String, repair: &str) -> Refusal {
-    Refusal {
-        code,
-        message,
-        ranked_repairs: vec![repair.into()],
-    }
-}
+/// A typed refusal (workspace law; owned by `fs-evidence::refusal`).
+pub use fs_evidence::refusal::Refusal;
+use fs_evidence::refusal::refuse;
 
 /// 1903 vs later lateral-control wiring (plan Round-2 field).
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -626,6 +626,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-casebook",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-fmm",
@@ -926,6 +927,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-flagship-e2e"
+version = "0.0.1"
+dependencies = [
+ "fs-bem",
+ "fs-cheb",
+ "fs-dfo",
+ "fs-eproc",
+ "fs-evidence",
+ "fs-exec",
+ "fs-lbm",
+ "fs-material",
+ "fs-math",
+ "fs-obs",
+ "fs-qty",
+ "fs-race",
+ "fs-render",
+ "fs-robust",
+ "fs-scenario",
+ "fs-solid",
+ "fs-sos",
+ "fs-surrogate",
+ "fs-truss",
+ "fs-truss-e2e",
+ "fs-uq",
+ "fs-vpm",
+]
+
+[[package]]
 name = "fs-flowcert-e2e"
 version = "0.0.1"
 dependencies = [
@@ -969,21 +998,6 @@ version = "0.0.1"
 dependencies = [
  "fs-exec",
  "fs-math",
-]
-
-[[package]]
-name = "fs-frame"
-version = "0.0.1"
-dependencies = [
- "fs-eproc",
- "fs-evidence",
- "fs-exec",
- "fs-robust",
- "fs-scenario",
- "fs-solid",
- "fs-truss",
- "fs-truss-e2e",
- "fs-uq",
 ]
 
 [[package]]
@@ -1295,21 +1309,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-ornith"
-version = "0.0.1"
-dependencies = [
- "fs-bem",
- "fs-dfo",
- "fs-exec",
- "fs-lbm",
- "fs-math",
- "fs-race",
- "fs-sos",
- "fs-surrogate",
- "fs-vpm",
-]
-
-[[package]]
 name = "fs-phs"
 version = "0.0.1"
 dependencies = [
@@ -1478,7 +1477,10 @@ dependencies = [
 name = "fs-robust"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-evidence",
+ "fs-math",
+ "fs-rand",
 ]
 
 [[package]]
@@ -1776,20 +1778,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-vessel"
-version = "0.0.1"
-dependencies = [
- "fs-cheb",
- "fs-exec",
- "fs-lbm",
- "fs-material",
- "fs-math",
- "fs-race",
- "fs-render",
- "fs-robust",
-]
-
-[[package]]
 name = "fs-vfit"
 version = "0.0.1"
 dependencies = [
@@ -1822,6 +1810,7 @@ version = "0.0.1"
 dependencies = [
  "fs-atmo",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",
@@ -1862,10 +1851,10 @@ dependencies = [
  "fs-fab",
  "fs-feec",
  "fs-fft",
+ "fs-flagship-e2e",
  "fs-flowcert-e2e",
  "fs-flutter-e2e",
  "fs-flux",
- "fs-frame",
  "fs-ga",
  "fs-geom",
  "fs-grammar-e2e",
@@ -1879,7 +1868,6 @@ dependencies = [
  "fs-metamat-e2e",
  "fs-neuroshape-e2e",
  "fs-oed-e2e",
- "fs-ornith",
  "fs-ports",
  "fs-qty",
  "fs-race",
@@ -1906,7 +1894,6 @@ dependencies = [
  "fs-truss",
  "fs-truss-e2e",
  "fs-uq",
- "fs-vessel",
  "fs-viz",
  "fs-voi",
  "fs-vpm",

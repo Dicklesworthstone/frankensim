@@ -549,9 +549,12 @@ version = "0.0.1"
 dependencies = [
  "fs-airfoil",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
+ "fs-ga",
  "fs-math",
  "fs-ports",
+ "fs-wing",
 ]
 
 [[package]]
@@ -576,6 +579,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-casebook",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-fmm",
@@ -1001,7 +1005,10 @@ dependencies = [
 name = "fs-robust"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-evidence",
+ "fs-math",
+ "fs-rand",
 ]
 
 [[package]]
@@ -1169,6 +1176,7 @@ version = "0.0.1"
 dependencies = [
  "fs-atmo",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",
@@ -1190,6 +1198,7 @@ version = "0.0.1"
 dependencies = [
  "fs-airfoil",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",

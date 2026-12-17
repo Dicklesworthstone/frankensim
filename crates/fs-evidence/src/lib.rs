@@ -51,6 +51,8 @@ mod discrepancy;
 pub mod falsify;
 pub mod identity;
 pub mod prediction_bundle;
+/// Shared structured refusal record (`Refusal`, `refuse`) usable across all layers.
+pub mod refusal;
 pub mod uncertainty;
 pub mod useful_bound;
 pub mod vv;

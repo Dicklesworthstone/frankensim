@@ -29,6 +29,8 @@ pub mod oblique;
 pub mod sections;
 pub mod slipstream;
 pub mod swirl;
+/// Generic coupled rotor/propeller–lifting-surface slipstream solver.
+pub mod wing_coupling;
 
 pub use fs_airfoil::Refusal as SectionRefusal;
 pub use sections::{PolarRotorSections, PreparedRotorSections, RotorInput};

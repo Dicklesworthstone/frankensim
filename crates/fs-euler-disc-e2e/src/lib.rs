@@ -12,7 +12,7 @@ pub mod air;
 pub use fs_aeroac::audio_artifact;
 pub mod audio_excitation;
 pub mod audio_resampling;
-pub mod base_response;
+pub use fs_solid::base_response;
 pub mod baseline;
 #[cfg(feature = "cinematic-finalization")]
 pub mod cinematic_finalize;
@@ -26,7 +26,7 @@ pub mod contract;
 pub mod control_stream;
 pub mod convergence;
 pub mod coupled_runner;
-pub mod external_air;
+pub use fs_flux::external_air;
 pub mod mechanics;
 pub mod mechanism_registry;
 pub mod modal_base_response;

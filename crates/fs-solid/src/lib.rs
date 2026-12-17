@@ -72,6 +72,8 @@ pub mod fiber;
 pub mod flex_contact_step;
 /// Coarse-cage interpolated deformables (`flex_interp`): Lagrange solid cages and Coons TFI shell cages.
 pub mod flex_interp;
+/// Reduced flat-plate flexible-base structural response projection.
+pub mod base_response;
 /// Analytic parabolic suspension-cable, beam-deck deflection, and Selberg flutter screening model.
 pub mod suspension_span;
 pub mod frame2d;

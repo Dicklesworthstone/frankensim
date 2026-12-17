@@ -29,6 +29,11 @@
 use fs_evidence::validate_color_payload;
 pub use fs_evidence::{AdmittedColor, Color, ColorPayloadError, ColorRank};
 
+/// Generic hierarchical Bayesian parameter inference engine and staged orchestrator.
+pub mod hierarchical;
+/// Generic evidence-certified robust multiobjective screening.
+pub mod robust_screen;
+
 /// A structured objective-epistemics failure.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RobustError {

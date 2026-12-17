@@ -36,9 +36,9 @@ use fs_eproc::GaussianMixtureCs;
 use fs_exec::KillRegistry;
 use fs_lbm::rheology::Rheology;
 use fs_lbm::{Cell, ContactModel, FreeSurface, Grid, equilibrium};
-use fs_ornith::certify::LdSurrogate;
-use fs_ornith::param::OrnithCandidate;
-use fs_ornith::screen::{PANELS, lift_to_drag};
+use fs_flagship_e2e::ornith::certify::LdSurrogate;
+use fs_flagship_e2e::ornith::param::OrnithCandidate;
+use fs_flagship_e2e::ornith::screen::{PANELS, lift_to_drag};
 use fs_qty::{Dims, QtyAny};
 use fs_race::{LossSpan, RaceSettings, race_field};
 use fs_rand::StreamKey;
@@ -115,7 +115,7 @@ fn slope_fd(foil: &Airfoil2d, alpha: f64) -> f64 {
     (plus.cl - minus.cl) / (2.0 * h)
 }
 
-/// A trap-free replica of `fs_ornith::certify::certify` that uses the 2-solve
+/// A trap-free replica of `fs_flagship_e2e::ornith::certify::certify` that uses the 2-solve
 /// slope in place of the expensive adjoint-assisted derivative (the battery certifies
 /// adjoint ≈ FD to < 1e-6). Returns `(k, d, p11, p12, p22, cstar, roa,
 /// maneuver, certified)`.
@@ -228,7 +228,7 @@ pub fn run_ornithoid(seed: u32) -> Vec<f64> {
     let adj_rel_err = ((dcl_adjoint - dcl_fd) / dcl_adjoint.abs().max(1e-30)).abs();
     let dcl_dthickness = hero.cl_gradient(PANELS)[1];
 
-    // ---- STAGE 2: e-race (mirrors fs_ornith::screen::screen_generation) --
+    // ---- STAGE 2: e-race (mirrors fs_flagship_e2e::ornith::screen::screen_generation) --
     let base: Vec<f64> = lds.iter().map(|&ld| -ld).collect();
     let minb = base.iter().copied().fold(f64::INFINITY, f64::min);
     let spread = base.iter().copied().fold(f64::NEG_INFINITY, f64::max) - minb;
@@ -613,7 +613,7 @@ fn ornithoid_lbm(c: &OrnithCandidate, nx: usize, ny: usize) -> (Vec<f64>, f64, f
 /// grid/curve use a cheaper `n` for interactivity, the headline uses the real
 /// one). Worst (max) growth rate over `stations` film-Reynolds stations.
 fn growth_mm(
-    prof: &fs_vessel::stability::VesselProfile,
+    prof: &fs_flagship_e2e::vessel::stability::VesselProfile,
     rate: f64,
     visc: f64,
     stations: usize,
@@ -653,7 +653,7 @@ fn canonical_cvar_or_nan(losses: &[f64], beta: f64) -> f64 {
 ///   - `[10]` `spectral_growth_minmax` — worst SAMPLED Orr–Sommerfeld growth
 ///     rate at the input lip: the max over 4 film-Reynolds stations and the
 ///     first 4 modes at the fixed wavenumber `α = 1.02056`, `n = 32`
-///     collocation (real `fs_vessel::stability::growth_objective`). A
+///     collocation (real `fs_flagship_e2e::vessel::stability::growth_objective`). A
 ///     floating-point eigensolve, `Estimated`: not an enclosure, no outward
 ///     rounding, no eigen-residual or collocation-convergence certificate, and
 ///     NOT a maximum over `α` — so it is not a min-max over the wavenumber axis
@@ -681,7 +681,7 @@ fn canonical_cvar_or_nan(losses: &[f64], beta: f64) -> f64 {
 pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
     let lip = (f64::from(lip_x1000) / 1000.0).clamp(0.5, 3.0);
     let beta = 0.8f64;
-    let prof = fs_vessel::stability::VesselProfile::carafe(lip);
+    let prof = fs_flagship_e2e::vessel::stability::VesselProfile::carafe(lip);
 
     // sizes.
     let p = 128usize; // profile samples
@@ -691,7 +691,7 @@ pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
     let frames = 8usize;
     let render_res = 128usize;
     let l = 13usize; // cvar lip samples
-    let band = fs_vessel::robust::fluid_band();
+    let band = fs_flagship_e2e::vessel::robust::fluid_band();
     let bcount = band.len();
 
     // ---- STAGE 1: profile r(z) ------------------------------------------
@@ -700,7 +700,7 @@ pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
     let profile: Vec<(f64, f64)> = zs.iter().map(|&z| (z, prof.radius.eval(z))).collect();
 
     // ---- STAGE 2: spectral min-max + per-station growth curve -----------
-    let growth_minmax = fs_vessel::stability::growth_objective(&prof, 1.0, 1.0, 4, 4); // real, n=32
+    let growth_minmax = fs_flagship_e2e::vessel::stability::growth_objective(&prof, 1.0, 1.0, 4, 4); // real, n=32
     let re_nom = prof.film_reynolds(1.0, 1.0, s);
     let re_off = prof.film_reynolds(1.3, 0.6, s);
     let curve = |re: f64| {
@@ -732,14 +732,14 @@ pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
     // ---- STAGE 4: CVaR robustification over the fluid band --------------
     let lips = linspace(0.5, 3.0, l);
     let band_losses = |lp: f64| -> Vec<f64> {
-        let p = fs_vessel::stability::VesselProfile::carafe(lp);
+        let p = fs_flagship_e2e::vessel::stability::VesselProfile::carafe(lp);
         band.iter()
             .map(|&(r, v)| growth_mm(&p, r, v, 3, 3, 16))
             .collect()
     };
     let mut cvar_rows: Vec<(f64, f64, f64)> = Vec::with_capacity(l);
     for &lp in &lips {
-        let pr = fs_vessel::stability::VesselProfile::carafe(lp);
+        let pr = fs_flagship_e2e::vessel::stability::VesselProfile::carafe(lp);
         let nominal = growth_mm(&pr, 1.0, 1.0, 3, 3, 16);
         let losses = band_losses(lp);
         let cvar = canonical_cvar_or_nan(&losses, beta);
@@ -757,7 +757,7 @@ pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .map_or(lip, |r| r.0);
     let offband = |lp: f64| -> f64 {
-        let pr = fs_vessel::stability::VesselProfile::carafe(lp);
+        let pr = fs_flagship_e2e::vessel::stability::VesselProfile::carafe(lp);
         band.iter()
             .filter(|g| off_center(g))
             .map(|&(r, v)| growth_mm(&pr, r, v, 3, 3, 16))
@@ -825,7 +825,7 @@ pub fn run_vessel(lip_x1000: u32) -> Vec<f64> {
     out
 }
 
-/// One free-surface pour outcome (inline transcription of `fs_vessel::pour`).
+/// One free-surface pour outcome (inline transcription of `fs_flagship_e2e::vessel::pour`).
 struct PourOut {
     frames: Vec<f64>,
     mass_field: Vec<f64>,
@@ -851,7 +851,7 @@ fn pour_inline(
     let steps = 300u32;
     let lip_x = nx * 5 / 8;
     let lip_h = (ny * 2 / 5).min(ny - 2);
-    let rig = fs_vessel::pour::PourRig {
+    let rig = fs_flagship_e2e::vessel::pour::PourRig {
         nx,
         ny,
         lip_x,
@@ -921,7 +921,7 @@ fn pour_inline(
     let mut drift = 0.0f64;
     for step in 0..steps {
         rig.prepare_step(&mut sim.grid, step, pivot).ok()?;
-        fs_vessel::pour::advance_pour_liquid(&mut sim, law, step).ok()?;
+        fs_flagship_e2e::vessel::pour::advance_pour_liquid(&mut sim, law, step).ok()?;
         let dr = (sim.ledger_mass() - m0).abs() / m0;
         drift = drift.max(dr);
         if capture_at.contains(&step) {
@@ -1019,7 +1019,7 @@ pub fn render_vessel_transmittance(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourOpticalView {
+    fs_flagship_e2e::vessel::pour::PourOpticalView {
         wavelength_nm,
         mass_absorption_m2_kg,
         density_unit_kg_m3,
@@ -1076,7 +1076,7 @@ pub fn render_vessel_spectral_transmittance(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         density_unit_kg_m3,
@@ -1173,7 +1173,7 @@ pub fn render_vessel_indexed_spectral_transmittance(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourIndexedSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourIndexedSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         cell_materials,
@@ -1239,7 +1239,7 @@ pub fn render_vessel_spectral_radiance(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         density_unit_kg_m3,
@@ -1290,7 +1290,7 @@ pub fn render_vessel_spectral_xyz(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         density_unit_kg_m3,
@@ -1340,7 +1340,7 @@ pub fn render_vessel_indexed_spectral_radiance(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourIndexedSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourIndexedSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         cell_materials,
@@ -1390,7 +1390,7 @@ pub fn render_vessel_indexed_spectral_xyz(
     ) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourIndexedSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourIndexedSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         cell_materials,
@@ -1455,7 +1455,7 @@ pub fn deposit_vessel_spectral_beam(
     let (Ok(nx), Ok(ny)) = (usize::try_from(nx), usize::try_from(ny)) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         density_unit_kg_m3,
@@ -1506,7 +1506,7 @@ pub fn deposit_vessel_indexed_spectral_beam(
     let (Ok(nx), Ok(ny)) = (usize::try_from(nx), usize::try_from(ny)) else {
         return Vec::new();
     };
-    fs_vessel::pour::PourIndexedSpectralOpticalView {
+    fs_flagship_e2e::vessel::pour::PourIndexedSpectralOpticalView {
         wavelengths_nm,
         mass_absorption_m2_kg,
         cell_materials,
@@ -2003,24 +2003,24 @@ fn frame_ensemble(seed: u32, members: u32, duration: f64, dt: f64) -> Stochastic
 /// Native checked history, including the explicit initial row for the wire
 /// format's one-to-one alignment with the original acceleration samples.
 fn story_history(
-    params: &fs_frame::StoryParams,
+    params: &fs_flagship_e2e::frame::StoryParams,
     ag: &[f64],
     dt: f64,
-) -> Result<(Vec<f64>, Vec<f64>, f64), fs_frame::HistoryError> {
-    let mut frame = fs_frame::StoryFrame::new(*params);
+) -> Result<(Vec<f64>, Vec<f64>, f64), fs_flagship_e2e::frame::HistoryError> {
+    let mut frame = fs_flagship_e2e::frame::StoryFrame::new(*params);
     let k0 = frame.initial_stiffness();
     let initial_x = frame.x;
     let initial_shear = frame.restoring(initial_x).0;
     let response = frame.run_from_time_zero(
-        fs_frame::GroundMotion::new(ag, dt),
-        fs_frame::HistoryLimits::new(ag.len(), 30, 1e-12, 1.0),
+        fs_flagship_e2e::frame::GroundMotion::new(ag, dt),
+        fs_flagship_e2e::frame::HistoryLimits::new(ag.len(), 30, 1e-12, 1.0),
     )?;
     let (mut xs, mut shears) = (response.displacement_m, response.restoring_shear_n);
     xs.try_reserve(1)
-        .map_err(|_| fs_frame::HistoryError::AllocationFailed { samples: ag.len() })?;
+        .map_err(|_| fs_flagship_e2e::frame::HistoryError::AllocationFailed { samples: ag.len() })?;
     shears
         .try_reserve(1)
-        .map_err(|_| fs_frame::HistoryError::AllocationFailed { samples: ag.len() })?;
+        .map_err(|_| fs_flagship_e2e::frame::HistoryError::AllocationFailed { samples: ag.len() })?;
     xs.insert(0, initial_x);
     shears.insert(0, initial_shear);
     Ok((xs, shears, k0))
@@ -2120,7 +2120,7 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
     // ---- STAGES 3–5 need the ensemble; validate it never traps ----------
     let (members, duration, dt) = (48u32, 8.0f64, 0.02f64);
     let ensemble = frame_ensemble(seed, members, duration, dt);
-    let base = fs_frame::StoryParams::default();
+    let base = fs_flagship_e2e::frame::StoryParams::default();
     // guard: a realization error would panic the real stage APIs (trap on
     // wasm) — probe once and bail to a NaN body if the ensemble is malformed.
     let Ok(rep0) = ensemble.realize(0) else {
@@ -2133,19 +2133,19 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
         return frame_nan_body(seed);
     };
     let ns_hist = ag.len();
-    let peak = fs_frame::peak_drift(&xs, base.h);
+    let peak = fs_flagship_e2e::frame::peak_drift(&xs, base.h);
     let vy = vs.iter().fold(0.0f64, |m, &v| m.max(v.abs()));
 
-    let history_limits = fs_frame::HistoryLimits::new(ag.len(), 30, 1e-12, 1.0);
+    let history_limits = fs_flagship_e2e::frame::HistoryLimits::new(ag.len(), 30, 1e-12, 1.0);
     let drift_limit = FRAME_DRIFT_LIMIT_RATIO;
 
     // ---- STAGE 4: FRAGILITY (real e-stopped anytime CS + MLMC) ----------
     let (alpha, margin) = (0.1f64, 0.30f64);
     let Ok(frag) = with_certificate_cx(|cx| {
-        fs_frame::try_e_stopped_fragility(
+        fs_flagship_e2e::frame::try_e_stopped_fragility(
             &ensemble,
             base,
-            fs_frame::FragilityControls {
+            fs_flagship_e2e::frame::FragilityControls {
                 drift_limit,
                 alpha,
                 margin,
@@ -2164,8 +2164,8 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
         let Ok(record) = ensemble.realize(member) else {
             return frame_nan_body(seed);
         };
-        let Ok(response) = fs_frame::StoryFrame::new(base).run_from_time_zero(
-            fs_frame::GroundMotion::new(&record.values, dt),
+        let Ok(response) = fs_flagship_e2e::frame::StoryFrame::new(base).run_from_time_zero(
+            fs_flagship_e2e::frame::GroundMotion::new(&record.values, dt),
             history_limits,
         ) else {
             return frame_nan_body(seed);
@@ -2190,7 +2190,7 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
     let beta = 0.9f64;
     let mut cvar_curve: Vec<(f64, f64)> = Vec::with_capacity(cvar_catalog.len());
     for &s in &cvar_catalog {
-        match fs_frame::try_ensemble_cvar(&ens_cvar, base, s, beta) {
+        match fs_flagship_e2e::frame::try_ensemble_cvar(&ens_cvar, base, s, beta) {
             Ok(c) if c.is_finite() => cvar_curve.push((s, c)),
             _ => return frame_nan_body(seed),
         }
@@ -2201,7 +2201,7 @@ pub fn run_frame(seed: u32) -> Vec<f64> {
         .map_or(f64::NAN, |&(_, c)| c);
     let limit = FRAME_DRIFT_LIMIT_RATIO;
     let design = if cvar_at_4.is_finite() && cvar_at_4 <= limit {
-        fs_frame::try_cvar_mass_min(&ens_cvar, base, beta, limit, &cvar_catalog).ok()
+        fs_flagship_e2e::frame::try_cvar_mass_min(&ens_cvar, base, beta, limit, &cvar_catalog).ok()
     } else {
         None
     };
@@ -2687,7 +2687,7 @@ mod tests {
     #[test]
     fn browser_physical_pour_view_matches_native_optics_and_source_wavelength() {
         let mass = [0.0, 0.25, 0.5, 1.0];
-        let optics = fs_vessel::pour::PourOpticalView {
+        let optics = fs_flagship_e2e::vessel::pour::PourOpticalView {
             wavelength_nm: 550.0,
             mass_absorption_m2_kg: 0.4,
             density_unit_kg_m3: 1000.0,
@@ -2759,7 +2759,7 @@ mod tests {
         let mass = [0.0, 0.25, 0.5, 1.0];
         let wavelengths = [450.0, 550.0, 650.0];
         let coefficients = [0.0, 0.4, 1000.0];
-        let optics = fs_vessel::pour::PourSpectralOpticalView {
+        let optics = fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
             wavelengths_nm: &wavelengths,
             mass_absorption_m2_kg: &coefficients,
             density_unit_kg_m3: 1000.0,
@@ -2974,7 +2974,7 @@ mod tests {
             0.0,
             2.0 * core::f64::consts::LN_2,
         ];
-        let native = fs_vessel::pour::PourIndexedSpectralOpticalView {
+        let native = fs_flagship_e2e::vessel::pour::PourIndexedSpectralOpticalView {
             wavelengths_nm: &wavelengths,
             mass_absorption_m2_kg: &coefficients,
             cell_materials: &materials,
@@ -3156,7 +3156,7 @@ mod tests {
         let coefficients = [core::f64::consts::LN_2, 2.0 * core::f64::consts::LN_2];
         let background = [2.0, 4.0, 10.0, 20.0];
         let weights = [20.0, 40.0];
-        let optics = fs_vessel::pour::PourSpectralOpticalView {
+        let optics = fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
             wavelengths_nm: &wavelengths,
             mass_absorption_m2_kg: &coefficients,
             density_unit_kg_m3: 1000.0,
@@ -3393,7 +3393,7 @@ mod tests {
         let coefficients = [k, 2.0 * k];
         let irradiance = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0];
         let weights = [20.0, 40.0];
-        let native = fs_vessel::pour::PourSpectralOpticalView {
+        let native = fs_flagship_e2e::vessel::pour::PourSpectralOpticalView {
             wavelengths_nm: &wavelengths,
             mass_absorption_m2_kg: &coefficients,
             density_unit_kg_m3: 1000.0,
@@ -3749,13 +3749,13 @@ mod tests {
 
     #[test]
     fn frame_history_preserves_initial_rows_and_native_checked_response() {
-        let params = fs_frame::StoryParams::default();
+        let params = fs_flagship_e2e::frame::StoryParams::default();
         let acceleration = [0.8, 0.2, -0.4, 0.1, 0.3, -0.2];
         let dt = 0.01;
-        let native = fs_frame::StoryFrame::new(params)
+        let native = fs_flagship_e2e::frame::StoryFrame::new(params)
             .run_from_time_zero(
-                fs_frame::GroundMotion::new(&acceleration, dt),
-                fs_frame::HistoryLimits::new(acceleration.len(), 30, 1e-12, 1.0),
+                fs_flagship_e2e::frame::GroundMotion::new(&acceleration, dt),
+                fs_flagship_e2e::frame::HistoryLimits::new(acceleration.len(), 30, 1e-12, 1.0),
             )
             .unwrap();
         let (displacement, shear, stiffness) = story_history(&params, &acceleration, dt).unwrap();
@@ -3767,7 +3767,7 @@ mod tests {
         assert_eq!(&shear[1..], native.restoring_shear_n.as_slice());
         assert_eq!(
             stiffness,
-            fs_frame::StoryFrame::new(params).initial_stiffness()
+            fs_flagship_e2e::frame::StoryFrame::new(params).initial_stiffness()
         );
         assert!(story_history(&params, &[0.0, f64::NAN], dt).is_err());
     }

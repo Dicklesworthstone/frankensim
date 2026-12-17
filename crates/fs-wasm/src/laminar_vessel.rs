@@ -6,7 +6,7 @@
 //! to a physical study. Results are local Newtonian long-wave model estimates.
 
 use fs_lbm::film::{FilmError, FilmMaterial, LongWaveLimits, NusseltFilm};
-use fs_vessel::{
+use fs_flagship_e2e::vessel::{
     LaminarFilmBandStudy, LaminarFilmSection, LaminarPourConditions, LaminarRobustError,
     robustify_laminar,
 };

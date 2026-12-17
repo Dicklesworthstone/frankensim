@@ -46,6 +46,9 @@ pub mod ns;
 pub mod osmosis;
 #[cfg(feature = "continuum")]
 pub mod reduced_aero;
+/// Generic exterior free-gas aerodynamic wrench adapter over `reduced_aero`.
+#[cfg(feature = "continuum")]
+pub mod external_air;
 /// Reciprocal quasistatic Reynolds pressure for deforming thin-gap interfaces.
 #[path = "gas_film/resistive.rs"]
 pub mod resistive_film;

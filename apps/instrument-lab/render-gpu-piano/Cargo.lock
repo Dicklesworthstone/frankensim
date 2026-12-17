@@ -639,6 +639,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-casebook",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-fmm",
@@ -1474,6 +1475,7 @@ version = "0.0.1"
 dependencies = [
  "fs-atmo",
  "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
  "fs-la",

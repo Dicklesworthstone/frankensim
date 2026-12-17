@@ -9,15 +9,15 @@ use std::time::Instant;
 
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_flagship_e2e::{StageArtifact, Tier, artifact, lbm_core_roll_hash, log_row, notebook};
-use fs_frame::history::StoryParams;
-use fs_frame::{e_stopped_fragility, layout_and_size};
-use fs_ornith::param::OrnithCandidate;
-use fs_ornith::screen::{lift_to_drag, screen_generation};
+use fs_flagship_e2e::frame::history::StoryParams;
+use fs_flagship_e2e::frame::{e_stopped_fragility, layout_and_size};
+use fs_flagship_e2e::ornith::param::OrnithCandidate;
+use fs_flagship_e2e::ornith::screen::{lift_to_drag, screen_generation};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::ensemble::{SpectrumModel, StochasticEnsemble};
 use fs_surrogate::{Decision, certify_or_escalate};
-use fs_vessel::pour::{PourRig, run_pour};
-use fs_vessel::robustify;
+use fs_flagship_e2e::vessel::pour::{PourRig, run_pour};
+use fs_flagship_e2e::vessel::robustify;
 
 const SUITE: &str = "fs-flagship-e2e/e2e-battery";
 const FIXED_INPUT_SEED: u64 = 0;
@@ -173,7 +173,7 @@ fn vessel_smoke() -> (StageArtifact, f64) {
         surface_tension: 0.0,
         ..PourRig::default()
     };
-    let out = fs_vessel::pour::run_pour_rotating_gravity(
+    let out = fs_flagship_e2e::vessel::pour::run_pour_rotating_gravity(
         &rig,
         fs_lbm::ContactModel::Neutral,
         fs_lbm::Rheology::Newtonian { nu: 0.0167 },
@@ -210,13 +210,13 @@ fn ornith_smoke() -> (StageArtifact, f64) {
     };
     let generation: Vec<OrnithCandidate> = (0..12)
         .map(|_| {
-            let g: Vec<f64> = (0..fs_ornith::GENE_DIM).map(|_| lcg()).collect();
+            let g: Vec<f64> = (0..fs_flagship_e2e::ornith::GENE_DIM).map(|_| lcg()).collect();
             OrnithCandidate::from_genes(&g)
         })
         .collect();
     let rep = screen_generation(&generation, ORNITH_INPUT_SEED).expect("normalized screen losses");
     let winner = generation[rep.winner];
-    let cert = fs_ornith::certify(&winner);
+    let cert = fs_flagship_e2e::ornith::certify(&winner);
     // roa is BACK in the hashed stream (6ure closed): the divergence was
     // platform libm (macOS vs glibc sin/cos/atan2/ln/sqrt/hypot) in the
     // fs-bem panel kernel feeding the ROA proxy's adjoint lift slope;
@@ -403,7 +403,7 @@ fn fe2e_005_shared_lbm_core_audit() {
     );
 }
 
-/// The ornithoid's declared race span (`fs_ornith::screen`): its
+/// The ornithoid's declared race span (`fs_flagship_e2e::ornith::screen`): its
 /// normalized base losses lie in `[0, 1.5]` and the jitter has total
 /// width `0.02`. Reconstructed here so the suite can drive the SHARED
 /// race core under the consumer's own convention and compare.
@@ -416,7 +416,7 @@ const ORNITH_NORMALIZED_CEILING: f64 = 1.5;
 /// from its documented contract (`−L/D`, shifted to zero and scaled onto
 /// `[0, ceiling]`, plus the ±0.01 jitter, raced under `span`).
 ///
-/// This is the audit's independent side: `fs_ornith::screen_generation`
+/// This is the audit's independent side: `fs_flagship_e2e::ornith::screen_generation`
 /// is the consumer, this is the core driven the way the consumer says it
 /// drives it. If the consumer's normalization or declared span moves,
 /// the two disagree — which is the drift the audit exists to catch.
@@ -478,9 +478,9 @@ impl VesselConvention {
     /// The convention `fs-vessel` actually ships.
     fn declared() -> Self {
         VesselConvention {
-            scale: fs_vessel::race::SCREEN_SCALE,
-            jitter_width: fs_vessel::race::SCREEN_JITTER_WIDTH,
-            span_slack: fs_vessel::race::SCREEN_JITTER_WIDTH,
+            scale: fs_flagship_e2e::vessel::race::SCREEN_SCALE,
+            jitter_width: fs_flagship_e2e::vessel::race::SCREEN_JITTER_WIDTH,
+            span_slack: fs_flagship_e2e::vessel::race::SCREEN_JITTER_WIDTH,
         }
     }
 }
@@ -533,7 +533,7 @@ type RaceTriple = (usize, u64, usize);
 fn vessel_wrapper_agrees_with_core(
     conv: VesselConvention,
 ) -> (bool, RaceTriple, Result<RaceTriple, fs_race::RaceError>) {
-    let wrapper = fs_vessel::race::screen_lips(&VESSEL_SCREEN_LIPS, VESSEL_SCREEN_SEED)
+    let wrapper = fs_flagship_e2e::vessel::race::screen_lips(&VESSEL_SCREEN_LIPS, VESSEL_SCREEN_SEED)
         .expect("the vessel lip fixture admits a verdict");
     let a = (wrapper.winner, wrapper.evaluations_used, wrapper.eliminated);
     let core = erace_core_under_vessel_convention(&wrapper.losses, VESSEL_SCREEN_SEED, conv)
@@ -544,11 +544,11 @@ fn vessel_wrapper_agrees_with_core(
 /// BOTH consumers' declared conventions over ONE shared loss table.
 ///
 /// The table is the ornithoid's OWN screening losses (`−L/D` per
-/// candidate), taken straight off `fs_ornith::screen_generation`'s
+/// candidate), taken straight off `fs_flagship_e2e::ornith::screen_generation`'s
 /// report, so the two consumers provably race the same numbers. The
 /// ornithoid side is its public wrapper; the vessel side is driven
 /// under `conv` so a drift can be seeded — at `VesselConvention::declared()`
-/// this reproduces the shipped `fs_vessel::race::race_base_losses`
+/// this reproduces the shipped `fs_flagship_e2e::vessel::race::race_base_losses`
 /// wrapper bit-for-bit, which fe2e-006 asserts rather than assumes.
 fn shared_table_consumer_outcomes(
     conv: VesselConvention,
@@ -587,7 +587,7 @@ fn erace_audit_generation() -> Vec<OrnithCandidate> {
     };
     (0..12)
         .map(|_| {
-            let g: Vec<f64> = (0..fs_ornith::GENE_DIM).map(|_| lcg()).collect();
+            let g: Vec<f64> = (0..fs_flagship_e2e::ornith::GENE_DIM).map(|_| lcg()).collect();
             OrnithCandidate::from_genes(&g)
         })
         .collect()
@@ -614,11 +614,11 @@ fn ornith_wrapper_agrees_with_core(
 /// 1. REPLAY DETERMINISM of the shared race core on a fixed normalized
 ///    loss table under a fixed declared span (one closure, one seed, run
 ///    twice — a same-process replay check, and labelled as one).
-/// 2. CONSUMER/CORE AGREEMENT, ornithoid: `fs_ornith::screen_generation`
+/// 2. CONSUMER/CORE AGREEMENT, ornithoid: `fs_flagship_e2e::ornith::screen_generation`
 ///    must produce the same winner, evaluation count and elimination
 ///    count as the shared core driven under the ornithoid's own declared
 ///    span and normalization.
-/// 3. CONSUMER/CORE AGREEMENT, vessel: `fs_vessel::race::screen_lips`
+/// 3. CONSUMER/CORE AGREEMENT, vessel: `fs_flagship_e2e::vessel::race::screen_lips`
 ///    must likewise agree with the shared core driven under the VESSEL's
 ///    declared convention (`SCREEN_SCALE × (base + jitter)`, support
 ///    `SCREEN_SCALE × (spread + jitter width)`).
@@ -639,7 +639,7 @@ fn ornith_wrapper_agrees_with_core(
 /// (bead `frankensim-extreal-program-f85xj.2.31`).
 ///
 /// The vessel's convention became auditable only when it moved out of
-/// `crates/fs-vessel/tests/battery.rs` into the `fs_vessel::race`
+/// `crates/fs-vessel/tests/battery.rs` into the `fs_flagship_e2e::vessel::race`
 /// library surface: a convention that exists only in a test cannot be
 /// driven by anyone else, which is exactly why the original case could
 /// claim a cross-flagship audit while invoking neither flagship.
@@ -687,11 +687,11 @@ fn fe2e_006_erace_cross_consumer_audit() {
         ornith_wrapper_agrees_with_core(ORNITH_DECLARED_SPAN, ORNITH_NORMALIZED_CEILING);
 
     // (3) The vessel consumer vs the core under the VESSEL's own declared
-    // convention — the half that did not exist until `fs_vessel::race`
+    // convention — the half that did not exist until `fs_flagship_e2e::vessel::race`
     // took ownership of the 200x normalization and its data-derived span.
     let declared = VesselConvention::declared();
     let (vessel_agrees, vessel_wrapper, vessel_core) = vessel_wrapper_agrees_with_core(declared);
-    let vessel_report = fs_vessel::race::screen_lips(&VESSEL_SCREEN_LIPS, VESSEL_SCREEN_SEED)
+    let vessel_report = fs_flagship_e2e::vessel::race::screen_lips(&VESSEL_SCREEN_LIPS, VESSEL_SCREEN_SEED)
         .expect("the vessel lip fixture admits a verdict");
 
     // (4) CROSS-CONSUMER SELECTION over one shared loss table. The
@@ -702,7 +702,7 @@ fn fe2e_006_erace_cross_consumer_audit() {
     let shared_table = screen_generation(&erace_audit_generation(), ORNITH_INPUT_SEED)
         .expect("normalized screen losses")
         .losses;
-    let shared_vessel_wrapper = fs_vessel::race::race_base_losses(&shared_table, ORNITH_INPUT_SEED)
+    let shared_vessel_wrapper = fs_flagship_e2e::vessel::race::race_base_losses(&shared_table, ORNITH_INPUT_SEED)
         .expect("the shared loss table admits a vessel verdict");
     let shared_vessel = (
         shared_vessel_wrapper.winner,
@@ -777,9 +777,9 @@ fn fe2e_006_erace_cross_consumer_audit() {
         &format!(
             "race core replays identically on a fixed normalized loss table (span 1.32): \
              winner {}, {} evals, {} eliminated in both runs. BOTH public consumers agree with \
-             the shared core under their OWN declared conventions: fs_ornith::screen_generation \
+             the shared core under their OWN declared conventions: fs_flagship_e2e::ornith::screen_generation \
              {ornith_wrapper:?} vs core {ornith_core:?} at span {ORNITH_DECLARED_SPAN}/ceiling \
-             {ORNITH_NORMALIZED_CEILING}; fs_vessel::race::screen_lips {vessel_wrapper:?} vs core \
+             {ORNITH_NORMALIZED_CEILING}; fs_flagship_e2e::vessel::race::screen_lips {vessel_wrapper:?} vs core \
              {vessel_core:?} at scale {} / jitter width {} / declared span {:.5} (suite \
              reconstruction reproduces the shipped wrapper: {reconstruction_is_the_wrapper}). \
              CROSS-CONSUMER, one shared {}-candidate loss table (the ornithoid's own -L/D scores) \
@@ -984,7 +984,7 @@ const LBM_REFINE_BUDGET: usize = 1;
 /// surrogate + conformal band, then `CAMPAIGN_CANDIDATES` fresh
 /// candidates form the mini-campaign. One LCG, one seed, so the drills
 /// and their regression tests see identical inputs.
-fn surrogate_and_campaign_fixture() -> (fs_ornith::LdSurrogate, Vec<OrnithCandidate>) {
+fn surrogate_and_campaign_fixture() -> (fs_flagship_e2e::ornith::LdSurrogate, Vec<OrnithCandidate>) {
     let mut seed = SURROGATE_INPUT_SEED;
     let mut lcg = move || {
         seed = seed
@@ -994,15 +994,15 @@ fn surrogate_and_campaign_fixture() -> (fs_ornith::LdSurrogate, Vec<OrnithCandid
     };
     let train: Vec<(OrnithCandidate, f64)> = (0..40)
         .map(|_| {
-            let g: Vec<f64> = (0..fs_ornith::GENE_DIM).map(|_| lcg()).collect();
+            let g: Vec<f64> = (0..fs_flagship_e2e::ornith::GENE_DIM).map(|_| lcg()).collect();
             let c = OrnithCandidate::from_genes(&g);
             (c, lift_to_drag(&c))
         })
         .collect();
-    let surrogate = fs_ornith::LdSurrogate::fit(&train, 0.1);
+    let surrogate = fs_flagship_e2e::ornith::LdSurrogate::fit(&train, 0.1);
     let campaign: Vec<OrnithCandidate> = (0..CAMPAIGN_CANDIDATES)
         .map(|_| {
-            let g: Vec<f64> = (0..fs_ornith::GENE_DIM).map(|_| lcg()).collect();
+            let g: Vec<f64> = (0..fs_flagship_e2e::ornith::GENE_DIM).map(|_| lcg()).collect();
             OrnithCandidate::from_genes(&g)
         })
         .collect();
@@ -1025,7 +1025,7 @@ struct BudgetExhaustion {
 /// Run the campaign under a finite LBM refinement budget. `fund` is the
 /// high-fidelity lane; it returns `None` when it cannot answer.
 fn run_budget_exhaustion_drill(
-    surrogate: &fs_ornith::LdSurrogate,
+    surrogate: &fs_flagship_e2e::ornith::LdSurrogate,
     campaign: &[OrnithCandidate],
     budget: usize,
     fund: &mut dyn FnMut(&OrnithCandidate) -> Option<f64>,
@@ -1219,7 +1219,7 @@ struct ModelFormEscalation {
 /// on it: an escalated query is served by `serve` (the funded lane), not
 /// by the surrogate.
 fn run_model_form_escalation_drill(
-    surrogate: &fs_ornith::LdSurrogate,
+    surrogate: &fs_flagship_e2e::ornith::LdSurrogate,
     campaign: &[OrnithCandidate],
     serve: &mut dyn FnMut(&OrnithCandidate) -> Option<f64>,
 ) -> ModelFormEscalation {
@@ -1319,7 +1319,7 @@ fn fe2e_007_failure_drills() {
     let (sur, campaign) = surrogate_and_campaign_fixture();
     // The funded lane is the ornithoid's real LBM refinement.
     let mut fund = |c: &OrnithCandidate| {
-        let report = fs_ornith::refine(c);
+        let report = fs_flagship_e2e::ornith::refine(c);
         (report.lift.is_finite() && report.drag.is_finite() && report.steadiness.is_finite())
             .then_some(report.lift)
     };
@@ -1375,7 +1375,7 @@ fn fe2e_007_failure_drills() {
     // predicate with no escalation machinery anywhere in the drill (bead
     // `frankensim-extreal-program-f85xj.2.32`).
     let mut serve = |c: &OrnithCandidate| {
-        let report = fs_ornith::refine(c);
+        let report = fs_flagship_e2e::ornith::refine(c);
         (report.lift.is_finite() && report.drag.is_finite() && report.steadiness.is_finite())
             .then_some(report.lift)
     };
@@ -1647,7 +1647,7 @@ fn fe2e_mid_stages() {
     .expect("MID fluid remains representable");
     assert!(out.mass_drift < 1e-10 && out.poured_mass > 1.0);
     let c = OrnithCandidate::from_genes(&[0.4, 0.6, 0.5, 0.2, 0.5]);
-    let rep = fs_ornith::refine(&c);
+    let rep = fs_flagship_e2e::ornith::refine(&c);
     assert!(rep.lift.signum() == rep.panel_cl.signum() && rep.steadiness < 1e-4);
 }
 

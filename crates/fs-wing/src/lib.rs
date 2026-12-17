@@ -22,8 +22,12 @@
 
 use fs_math::det;
 
+/// Generic reduced aeroelastic spanwise wing-twist / warp coupling.
+pub mod aero_warp;
 #[cfg(feature = "component")]
 pub mod component;
+/// Generic component-wise aerodynamic parasite-drag and required-power ledger.
+pub mod drag_ledger;
 pub mod hinge;
 pub mod images;
 pub mod nonlinear;

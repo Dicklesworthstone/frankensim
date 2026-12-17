@@ -71,9 +71,7 @@ fs-lbm = { path = "../fs-lbm" }
 # ── FLAGSHIP crates (Tier V): the three live end-to-end campaign pipelines
 # (ornithoid / vessel / frame) and the leaf crates their stages compose. Each
 # compiles to wasm32 so the flagships run live in the browser. ──
-fs-ornith = { path = "../fs-ornith" }
-fs-vessel = { path = "../fs-vessel" }
-fs-frame = { path = "../fs-frame" }
+fs-flagship-e2e = { path = "../fs-flagship-e2e" }
 fs-bem = { path = "../fs-bem" }
 fs-vpm = { path = "../fs-vpm" }
 fs-race = { path = "../fs-race" }
