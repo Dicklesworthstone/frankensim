@@ -149,24 +149,7 @@ pub enum Phase {
     Ended(TerminalEvent),
 }
 
-/// Why the run ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalEvent {
-    /// Touched the ground (the historical ending).
-    GroundContact,
-    /// Ran off the rail without lifting.
-    RailEndWithoutLift,
-    /// Tick budget exhausted (still flying!).
-    MaxTicks,
-    /// The flight left the certified aero envelope: a physics solve
-    /// refused mid-run (receipt kept via `envelope_refusal`).
-    EnvelopeExceeded,
-    /// A swept-feature strike (blade/hub) whose continuation would
-    /// need an unavailable breakage model: the physical run closes at
-    /// the LOCALIZED event time (E3.4b; cinematic continuation is
-    /// presentation, never physics).
-    DamageModelUnavailable,
-}
+pub use fs_airscrew::swept_events::TerminalEvent;
 
 /// The scenario (enters RunIntentId).
 #[derive(Clone, Debug, PartialEq)]

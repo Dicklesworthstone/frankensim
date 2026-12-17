@@ -7,8 +7,8 @@
 //! - FieldBackendId separation (CPU/wasm stays canonical).
 //! - Structural assertion: no physics/validation consumer exists.
 
-use crate::Refusal;
-use crate::fieldsvc::{FieldSourceStateV1, GridSpec, sample_field};
+use fs_evidence::refusal::Refusal;
+use super::{FieldSourceStateV1, GridSpec, sample_field};
 
 /// Identifier for field compute backends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

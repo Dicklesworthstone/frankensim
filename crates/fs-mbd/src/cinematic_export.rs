@@ -5,8 +5,8 @@
 //! - Produces hero clip receipts under the quarantined adapter boundary.
 //! - Hostile identity-tamper twin verification.
 
-use crate::replay::InputTrace;
-use crate::{Refusal, refuse};
+use crate::state_replay::InputTrace;
+use fs_evidence::refusal::{Refusal, refuse};
 
 /// Quarantined mux adapter identifier for external ffmpeg/ProRes packaging.
 pub const QUARANTINED_MUX_ADAPTER: &str = "fs-quarantined-mux-adapter.v1";

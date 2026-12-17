@@ -32,6 +32,8 @@ pub mod swirl;
 /// Generic coupled rotor/propeller–lifting-surface slipstream solver.
 /// Lifting-surface circulation driven by moving articulated rigid-body link geometry.
 pub mod articulated_aero;
+/// Swept critical-feature (rotor blade/hub/skid) terrain-strike event localization.
+pub mod swept_events;
 pub mod wing_coupling;
 
 pub use fs_airfoil::Refusal as SectionRefusal;

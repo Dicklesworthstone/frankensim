@@ -33,6 +33,8 @@ pub mod assembly;
 pub mod channel_mechanics;
 /// Typed multi-channel mechanical composition declarations and exactly-once energy receipts.
 pub mod channel_ports;
+/// Replay-to-native cinematic trajectory export and content-addressed manifest.
+pub mod cinematic_export;
 pub mod component;
 /// Crossover-class human-in-the-loop neuromuscular/remanent pilot controller.
 pub mod crossover_pilot;

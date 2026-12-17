@@ -33,7 +33,7 @@ pub use fs_bem::screen as bemscreen;
 pub mod campaign;
 pub use fs_wing::control_linkage as canardmech;
 pub use fs_evidence::checkpoint;
-pub mod cinematic_export;
+pub use fs_mbd::cinematic_export;
 pub use fs_contact::skid as contact;
 pub use fs_wing::drag_ledger as dragledger;
 pub use fs_wing::effect_owners as effectowners;
@@ -60,8 +60,8 @@ pub use fs_robust::robust_screen as robustopt;
 pub mod sections;
 pub mod simloop;
 pub mod spine;
-pub mod sweptevents;
-pub mod webgpu_experiment;
+pub use fs_airscrew::swept_events as sweptevents;
+pub use fs_vpm::field_service::webgpu_experiment;
 
 /// Identity domain for design digests.
 pub const DESIGN_DIGEST_DOMAIN: &str = "org.frankensim.fs-flyer.design.v1";

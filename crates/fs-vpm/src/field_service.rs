@@ -22,6 +22,8 @@
 //!     only its prescribed horseshoe; it does not synthesize a wake history.
 
 use fs_evidence::refusal::{Refusal, refuse};
+/// WebGPU vs CPU differential field-compute parity experiment.
+pub mod webgpu_experiment;
 use fs_atmo::{Atmosphere, DEC17_AIR, FlatSiteLogLaw, TurbulenceField};
 use fs_blake3::hash_domain;
 use fs_math::det;

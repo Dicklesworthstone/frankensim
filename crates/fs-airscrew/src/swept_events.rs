@@ -21,9 +21,28 @@
 //! is the fs-flyer primitive; the offline fs-contact pass stays the
 //! certified referee.
 
-use crate::prelaunch::TerrainGrid;
-use crate::{Refusal, simloop::TerminalEvent};
-use fs_airscrew::Rotor;
+use crate::Rotor;
+use fs_evidence::refusal::Refusal;
+use fs_mbd::prelaunch::TerrainGrid;
+
+/// Why the run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalEvent {
+    /// Touched the ground (the historical ending).
+    GroundContact,
+    /// Ran off the rail without lifting.
+    RailEndWithoutLift,
+    /// Tick budget exhausted (still flying!).
+    MaxTicks,
+    /// The flight left the certified aero envelope: a physics solve
+    /// refused mid-run (receipt kept via `envelope_refusal`).
+    EnvelopeExceeded,
+    /// A swept-feature strike (blade/hub) whose continuation would
+    /// need an unavailable breakage model: the physical run closes at
+    /// the LOCALIZED event time (E3.4b; cinematic continuation is
+    /// presentation, never physics).
+    DamageModelUnavailable,
+}
 use fs_blake3::hash_domain;
 use fs_math::det;
 
