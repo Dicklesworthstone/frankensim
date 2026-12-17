@@ -6,10 +6,10 @@
 
 use fs_ivl::Interval;
 
-pub(super) const LINEAR_ROTATION_DOT: f64 = 1.0 - 1.0e-12;
+pub const LINEAR_ROTATION_DOT: f64 = 1.0 - 1.0e-12;
 
 /// Share the exact double-cover choice and branch predicate with the sampler.
-pub(super) fn shortest_rotation(
+pub fn shortest_rotation(
     first: [f64; 4],
     mut second: [f64; 4],
 ) -> ([f64; 4], f64) {
@@ -28,7 +28,7 @@ pub(super) fn shortest_rotation(
 }
 
 /// Fixed work and storage; alpha bounds enclose the selected span endpoints.
-pub(super) fn pose_speed_bounds(
+pub fn pose_speed_bounds(
     position: [[f64; 3]; 2],
     velocity: [[f64; 3]; 2],
     orientation: [[f64; 4]; 2],

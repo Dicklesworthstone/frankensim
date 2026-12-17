@@ -18,7 +18,7 @@ use core::fmt;
 
 use fs_exec::Cx;
 use fs_geom::{Chart, Point3, Vec3 as GeomVec3};
-use fs_mbd::{MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
+use crate::{MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
 use fs_rep_frep::{
     AxisymmetricChart, AxisymmetricCurvatureError, AxisymmetricIdentity, AxisymmetricMassError,
     AxisymmetricMassProperties, AxisymmetricPrincipalCurvatureEstimate, AxisymmetricQuerySession,
@@ -554,7 +554,7 @@ pub fn profile_contact_geometry(
 }
 
 /// Uses one admitted chart session for a support-only production query.
-pub(crate) fn profile_contact_geometry_from_query_session(
+pub fn profile_contact_geometry_from_query_session(
     session: &AxisymmetricQuerySession<'_>,
     mass: AxisymmetricMassProperties,
     pose: Pose,
@@ -609,7 +609,7 @@ fn profile_contact_geometry_from_support(
 /// [`profile_contact_geometry`]; post-support curvature and cancellation
 /// refusals retain the checked patch path's curvature variant. The geometry
 /// arithmetic is shared with the checked support path.
-pub(crate) fn profile_contact_patch_geometry_from_query_session(
+pub fn profile_contact_patch_geometry_from_query_session(
     session: &AxisymmetricQuerySession<'_>,
     profile_identity: AxisymmetricIdentity,
     mass: AxisymmetricMassProperties,
@@ -669,7 +669,7 @@ pub fn profile_contact_patch_geometry(
     profile_contact_patch_geometry_from_mass(chart, mass, pose, cx)
 }
 
-pub(crate) fn profile_contact_patch_geometry_from_mass(
+pub fn profile_contact_patch_geometry_from_mass(
     chart: &AxisymmetricChart,
     mass: AxisymmetricMassProperties,
     pose: Pose,
@@ -702,7 +702,7 @@ pub(crate) fn profile_contact_patch_geometry_from_mass(
     })
 }
 
-pub(crate) fn profile_mass_to_mbd(
+pub fn profile_mass_to_mbd(
     mass: AxisymmetricMassProperties,
 ) -> Result<MassProperties, ContactDynamicsError> {
     finite_scalar(mass.mass, "profile_mass")?;
@@ -2070,7 +2070,7 @@ fn checked_div(left: f64, right: f64, field: &'static str) -> Result<f64, Contac
     Ok(value)
 }
 
-fn rigid_refusal(error: fs_mbd::DynamicsError) -> ContactDynamicsError {
+fn rigid_refusal(error: crate::DynamicsError) -> ContactDynamicsError {
     ContactDynamicsError::RigidBodyRefusal {
         detail: error.to_string(),
     }

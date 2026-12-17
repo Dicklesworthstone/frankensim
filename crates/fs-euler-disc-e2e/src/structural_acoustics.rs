@@ -78,8 +78,8 @@ use crate::{
 
 mod prony;
 mod receiver;
-mod reconstruction;
-mod retarded_clock;
+use fs_aeroac::fractional_delay as reconstruction;
+use fs_aeroac::retarded_clock;
 pub use prony::{
     StructuralPronyAudioBudget, StructuralPronyAudioError, StructuralPronyAudioModel,
     StructuralPronyAudioRequest, StructuralPronyPressureFrame,

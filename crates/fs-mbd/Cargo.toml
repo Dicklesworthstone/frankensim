@@ -25,6 +25,7 @@ fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
 fs-query = { path = "../fs-query" }
 fs-rand = { path = "../fs-rand" }
+fs-rep-frep = { path = "../fs-rep-frep" }
 fs-simd = { path = "../fs-simd" }
 fs-solver = { path = "../fs-solver", default-features = false }
 fs-sparse = { path = "../fs-sparse" }

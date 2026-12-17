@@ -43,6 +43,8 @@ pub mod escapement;
 pub mod skid;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
+/// Interval-certified continuous speed bounds for Hermite/SLERP rigid-body pose arcs.
+pub mod pose_bounds;
 /// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,
 /// cylinder, box) over the shared `fs-query` primitive kernels.
 pub mod primitives;

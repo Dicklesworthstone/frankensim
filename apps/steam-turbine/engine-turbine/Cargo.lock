@@ -840,6 +840,7 @@ dependencies = [
  "fs-phs",
  "fs-ports",
  "fs-rand",
+ "fs-rep-frep",
  "fs-simd",
  "fs-solver",
  "fs-sparse",

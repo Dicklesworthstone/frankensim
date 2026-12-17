@@ -68,6 +68,8 @@ pub mod curle3d;
 /// Full-wave ideal half-plane diffraction with coherent pressure and velocity.
 pub mod diffraction;
 pub mod forced_jet;
+/// Bounded windowed-sinc fractional-delay reconstruction on a source emission clock.
+pub mod fractional_delay;
 /// Generic real-time slot-channel, spatial Bickley jet, and sharp-edge aeroacoustic exciter.
 pub mod jet_edge;
 /// Generic turbulent jet/slot broadband aeroacoustic noise source.
@@ -82,6 +84,8 @@ pub mod monopole;
 pub mod noisetable;
 pub mod observation;
 pub mod regime;
+/// Bounded scalar retarded-time emission and reception-window clocks.
+pub mod retarded_clock;
 /// Generic 3D image-source and reverberation room acoustics model.
 pub mod room;
 pub mod slot_jet_3d;

@@ -4,7 +4,7 @@
 //! subsonic bounds make these residuals monotone; this module only inverts them.
 
 #[derive(Debug, PartialEq)]
-pub(super) enum RetardedClockError<E> {
+pub enum RetardedClockError<E> {
     Query(E),
     InvalidBracket,
     NonFinite,
@@ -20,7 +20,7 @@ pub(super) enum RetardedClockError<E> {
 /// Every solve uses at most `maximum_iterations + 4` residual queries, including
 /// the two prediction probes before a fallback. Failed queries retain state.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RetardedEmissionCursor {
+pub struct RetardedEmissionCursor {
     emission_interval_s: [f64; 2],
     maximum_source_time_rate: f64,
     previous: Option<(f64, [f64; 2])>,
@@ -28,7 +28,7 @@ pub(super) struct RetardedEmissionCursor {
 
 impl RetardedEmissionCursor {
     /// Parameters are checked by `solve` before querying the original history.
-    pub(super) const fn new(emission_interval_s: [f64; 2], maximum_source_time_rate: f64) -> Self {
+    pub const fn new(emission_interval_s: [f64; 2], maximum_source_time_rate: f64) -> Self {
         Self {
             emission_interval_s,
             maximum_source_time_rate,
@@ -36,7 +36,7 @@ impl RetardedEmissionCursor {
         }
     }
 
-    pub(super) fn solve<E>(
+    pub fn solve<E>(
         &mut self,
         reception_s: f64,
         tolerance_s: f64,
@@ -97,7 +97,7 @@ impl RetardedEmissionCursor {
 
 /// Return an enclosing bracket; an exactly represented root collapses it.
 /// Callers choosing a finite-history cut select the appropriate INNER endpoint.
-pub(super) fn bisect_root_bracket<E>(
+pub fn bisect_root_bracket<E>(
     mut low: f64,
     mut high: f64,
     tolerance_s: f64,
@@ -155,7 +155,7 @@ pub(super) fn bisect_root_bracket<E>(
 /// `t - (tau_endpoint + distance(receiver(t), source(tau_endpoint))/c)`.
 /// It increases strictly for a subsonic receiver. The first wave must already
 /// have arrived; the last must not yet have arrived. No history is extrapolated.
-pub(super) fn clip_reception_window<E>(
+pub fn clip_reception_window<E>(
     receiver_interval_s: [f64; 2],
     tolerance_s: f64,
     maximum_iterations: u32,

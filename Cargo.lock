@@ -2229,6 +2229,7 @@ dependencies = [
  "fs-qty",
  "fs-query",
  "fs-rand",
+ "fs-rep-frep",
  "fs-simd",
  "fs-solver",
  "fs-sparse",

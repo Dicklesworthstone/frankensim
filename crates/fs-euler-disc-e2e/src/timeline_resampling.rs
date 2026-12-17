@@ -10,7 +10,7 @@ use core::fmt;
 use fs_ivl::Interval;
 use fs_mbd::{Pose, RigidBodyState, UnitQuaternion, Vec3};
 
-mod kinematics;
+use fs_contact::pose_bounds as kinematics;
 
 use crate::render_trajectory::{
     MAX_RENDER_TRAJECTORY_SAMPLES, RenderBaseModeState, RenderContactBranch,

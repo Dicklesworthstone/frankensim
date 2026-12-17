@@ -13,14 +13,14 @@ pub use fs_aeroac::audio_artifact;
 pub mod audio_excitation;
 pub mod audio_resampling;
 pub use fs_solid::base_response;
-pub mod baseline;
+pub use fs_mbd::rolling_disc_baseline as baseline;
 #[cfg(feature = "cinematic-finalization")]
 pub mod cinematic_finalize;
 #[cfg(feature = "cinematic-render")]
 pub mod cinematic_fixture;
 #[cfg(feature = "cinematic-orchestration")]
 pub mod cinematic_job;
-pub mod contact_dynamics;
+pub use fs_mbd::disc_contact as contact_dynamics;
 #[cfg(feature = "scientific-contract")]
 pub mod contract;
 pub mod control_stream;

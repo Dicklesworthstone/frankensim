@@ -34,6 +34,8 @@ pub mod component;
 pub mod crossover_pilot;
 pub mod daimler;
 pub mod davinci;
+/// Bounded dynamic unilateral-contact rigid-disc solver over FRep geometry and tribology.
+pub mod disc_contact;
 /// Coupled normal/Coulomb events on native rigid-body momenta.
 pub mod frictional_impact;
 pub mod goddard;
@@ -72,6 +74,8 @@ pub mod robot_models;
 pub mod rocket;
 /// Generic world-frame rolling and contour-loss contact wrench adapter over `fs-tribo`.
 pub mod rolling_contact;
+/// Ideal-conservative contact-constrained rolling-disc rigid-body baseline.
+pub mod rolling_disc_baseline;
 pub mod roomba;
 /// Full-mass rotor-bearing spectra, forced response and momentum-aware trajectories.
 pub mod rotordynamics;

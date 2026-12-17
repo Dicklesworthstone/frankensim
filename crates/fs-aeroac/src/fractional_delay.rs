@@ -14,7 +14,7 @@ pub enum RetardedReconstructionWindow {
 }
 
 /// One reusable allocation-free stencil; all source channels share its weights.
-pub(super) struct PreparedWindowedSinc {
+pub struct PreparedWindowedSinc {
     radius: usize,
     window: RetardedReconstructionWindow,
     step_sine: f64,
@@ -23,7 +23,7 @@ pub(super) struct PreparedWindowedSinc {
 }
 
 impl PreparedWindowedSinc {
-    pub(super) fn new(radius: u8, window: RetardedReconstructionWindow) -> Option<Self> {
+    pub fn new(radius: u8, window: RetardedReconstructionWindow) -> Option<Self> {
         if !matches!(radius, 8 | 16 | 32 | 64) {
             return None;
         }
@@ -37,11 +37,11 @@ impl PreparedWindowedSinc {
         })
     }
 
-    pub(super) fn radius(&self) -> usize {
+    pub fn radius(&self) -> usize {
         self.radius
     }
 
-    pub(super) fn tap_count(&self) -> usize {
+    pub fn tap_count(&self) -> usize {
         2 * self.radius
     }
 
@@ -49,7 +49,7 @@ impl PreparedWindowedSinc {
     /// Five deterministic scalar trig evaluations suffice for any admitted
     /// radius (one sine and two shared sine/cosine reductions). Recurrences
     /// run outward from the nearest samples to avoid cancellation near them.
-    pub(super) fn weights(&mut self, phase: f64) -> Option<&[f64]> {
+    pub fn weights(&mut self, phase: f64) -> Option<&[f64]> {
         if !(phase.is_finite() && (0.0..1.0).contains(&phase)) {
             return None;
         }

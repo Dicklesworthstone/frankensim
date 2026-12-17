@@ -10,7 +10,7 @@
 //! physical-video correspondence.
 
 use fs_ga::{Quat, So3, Vec3 as GaVec3};
-use fs_mbd::{
+use crate::{
     Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, UnitQuaternion, Vec3,
 };
 use fs_time::{so3_body_exp_step, so3_space_exp_step};
@@ -655,7 +655,7 @@ fn equilibrium_receipt(
 fn mbd_diagnostics(
     input: &SquatDiscInput,
     state: BaselineState,
-) -> Option<fs_mbd::DynamicsDiagnostics> {
+) -> Option<crate::DynamicsDiagnostics> {
     let orientation = UnitQuaternion::new(
         state.orientation_body_to_world[0],
         state.orientation_body_to_world[1],
