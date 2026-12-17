@@ -71,7 +71,7 @@ fs-lbm = { path = "../fs-lbm" }
 # ── FLAGSHIP crates (Tier V): the three live end-to-end campaign pipelines
 # (ornithoid / vessel / frame) and the leaf crates their stages compose. Each
 # compiles to wasm32 so the flagships run live in the browser. ──
-fs-flagship-e2e = { path = "../fs-flagship-e2e" }
+fs-flagship-e2e = { path = "../fs-flagship-e2e", default-features = false }
 fs-bem = { path = "../fs-bem" }
 fs-vpm = { path = "../fs-vpm" }
 fs-race = { path = "../fs-race" }
@@ -82,18 +82,10 @@ fs-material = { path = "../fs-material" }
 fs-alloc = { path = "../fs-alloc" }
 fs-exec = { path = "../fs-exec" }
 fs-qty = { path = "../fs-qty" }
-# ── The end-to-end CAMPAIGN crates themselves (Tier IV): each composes the
-# leaf crates above into a certified pipeline, and each compiles to wasm32. ──
-fs-robustopt-e2e = { path = "../fs-robustopt-e2e" }
-fs-metamat-e2e = { path = "../fs-metamat-e2e" }
-fs-flutter-e2e = { path = "../fs-flutter-e2e" }
-fs-schedule-e2e = { path = "../fs-schedule-e2e" }
-fs-truss-e2e = { path = "../fs-truss-e2e" }
+# ── The end-to-end CAMPAIGN crates themselves (Tier IV): 9 single-campaign
+# crates are consolidated into `fs-flagship-e2e::campaigns`; `fs-oed-e2e` stays
+# separate while its sibling edits settle. ──
 fs-oed-e2e = { path = "../fs-oed-e2e" }
-fs-neuroshape-e2e = { path = "../fs-neuroshape-e2e" }
-fs-grammar-e2e = { path = "../fs-grammar-e2e" }
-fs-adaptbo-e2e = { path = "../fs-adaptbo-e2e" }
-fs-flowcert-e2e = { path = "../fs-flowcert-e2e" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Native-only budget witness for the actual browser-wrapper function. This is

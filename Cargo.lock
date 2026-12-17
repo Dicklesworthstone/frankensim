@@ -920,15 +920,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-adaptbo-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-bo",
- "fs-eproc",
- "fs-evidence",
-]
-
-[[package]]
 name = "fs-adjoint"
 version = "0.0.1"
 dependencies = [
@@ -1618,17 +1609,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-epi-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-checker",
- "fs-evidence",
- "fs-opt",
- "fs-package",
- "fs-robust",
-]
-
-[[package]]
 name = "fs-eproc"
 version = "0.0.1"
 dependencies = [
@@ -1759,13 +1739,24 @@ dependencies = [
 name = "fs-flagship-e2e"
 version = "0.0.1"
 dependencies = [
+ "asupersync 0.5.0",
+ "fs-adjoint",
  "fs-alloc",
+ "fs-archive",
  "fs-bem",
+ "fs-bo",
  "fs-cheb",
+ "fs-checker",
+ "fs-couple",
  "fs-dfo",
  "fs-eproc",
  "fs-evidence",
  "fs-exec",
+ "fs-fab",
+ "fs-govern",
+ "fs-iface",
+ "fs-ivl",
+ "fs-lattice",
  "fs-lbm",
  "fs-ledger",
  "fs-marquee",
@@ -1773,39 +1764,29 @@ dependencies = [
  "fs-material",
  "fs-math",
  "fs-obs",
+ "fs-opt",
+ "fs-package",
+ "fs-plan",
  "fs-qty",
  "fs-race",
  "fs-render",
+ "fs-rep-neural",
+ "fs-report",
  "fs-robust",
  "fs-scenario",
+ "fs-shapeprog",
  "fs-solid",
  "fs-sos",
- "fs-surrogate",
- "fs-truss",
- "fs-truss-e2e",
- "fs-uq",
- "fs-vpm",
-]
-
-[[package]]
-name = "fs-flowcert-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-archive",
- "fs-evidence",
- "fs-lbm",
-]
-
-[[package]]
-name = "fs-flutter-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-couple",
- "fs-evidence",
- "fs-ivl",
- "fs-math",
- "fs-sos",
+ "fs-sparse",
  "fs-spectral",
+ "fs-surrogate",
+ "fs-symmetry",
+ "fs-tropical",
+ "fs-truss",
+ "fs-uq",
+ "fs-viz",
+ "fs-voi",
+ "fs-vpm",
 ]
 
 [[package]]
@@ -1990,16 +1971,6 @@ dependencies = [
  "fs-report",
  "fs-vvreg",
  "fs-wedge",
-]
-
-[[package]]
-name = "fs-grammar-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-archive",
- "fs-evidence",
- "fs-fab",
- "fs-shapeprog",
 ]
 
 [[package]]
@@ -2330,15 +2301,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-metamat-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-lattice",
- "fs-sos",
-]
-
-[[package]]
 name = "fs-mms"
 version = "0.0.1"
 dependencies = [
@@ -2399,15 +2361,6 @@ dependencies = [
  "fs-ports",
  "fs-qty",
  "fs-thermochem",
-]
-
-[[package]]
-name = "fs-neuroshape-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-exec",
- "fs-rep-neural",
- "fs-viz",
 ]
 
 [[package]]
@@ -2885,16 +2838,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-robustopt-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-ivl",
- "fs-robust",
- "fs-sos",
-]
-
-[[package]]
 name = "fs-roofline"
 version = "0.0.1"
 dependencies = [
@@ -2968,30 +2911,6 @@ dependencies = [
  "fs-ga",
  "fs-geom",
  "fs-query",
-]
-
-[[package]]
-name = "fs-schedule-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-tropical",
- "fs-voi",
-]
-
-[[package]]
-name = "fs-selfknow-e2e"
-version = "0.0.1"
-dependencies = [
- "asupersync 0.5.0",
- "fs-adjoint",
- "fs-evidence",
- "fs-iface",
- "fs-ledger",
- "fs-plan",
- "fs-spectral",
- "fs-surrogate",
- "fs-symmetry",
 ]
 
 [[package]]
@@ -3230,18 +3149,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-thrust-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-archive",
- "fs-evidence",
- "fs-govern",
- "fs-report",
- "fs-surrogate",
- "fs-vpm",
-]
-
-[[package]]
 name = "fs-tilelang"
 version = "0.0.1"
 dependencies = [
@@ -3380,19 +3287,6 @@ dependencies = [
  "fs-solid",
  "fs-solver",
  "fs-sparse",
-]
-
-[[package]]
-name = "fs-truss-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-alloc",
- "fs-evidence",
- "fs-exec",
- "fs-ivl",
- "fs-sparse",
- "fs-tropical",
- "fs-truss",
 ]
 
 [[package]]

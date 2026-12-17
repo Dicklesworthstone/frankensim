@@ -53,7 +53,7 @@ use fs_scenario::ensemble::{SpectrumModel, StochasticEnsemble};
 use fs_sos::lyapunov_certifies_stability;
 use fs_sparse::{Coo, Csr};
 use fs_truss::{LayoutCertificateLimits, LayoutCertificateProblem, PdhgSettings};
-use fs_truss_e2e::{
+use fs_flagship_e2e::campaigns::truss::{
     estimated_optimality_color, optimality_color_from_certificate, rescale_optimality_color,
 };
 use fs_vpm::{VortexParticle, advect};

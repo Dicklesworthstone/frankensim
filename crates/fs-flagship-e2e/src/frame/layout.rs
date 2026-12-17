@@ -15,7 +15,7 @@ use fs_truss::ground::{GroundLimits, GroundRules, GroundStructure, TrussConstruc
 use fs_truss::lp::{LayoutCase, LayoutLimits, LayoutLp, PdhgError, PdhgSettings};
 use fs_truss::sizing::{CatalogAudit, size_and_snap};
 use fs_truss::{LayoutCertificateError, LayoutCertificateLimits, LayoutCertificateProblem};
-use fs_truss_e2e::{optimality_color_from_certificate, rescale_optimality_color};
+use crate::campaigns::truss::{optimality_color_from_certificate, rescale_optimality_color};
 
 /// Structured failure from the frame layout and sizing composition.
 #[derive(Debug)]

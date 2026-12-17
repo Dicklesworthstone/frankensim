@@ -536,15 +536,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-adaptbo-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-bo",
- "fs-eproc",
- "fs-evidence",
-]
-
-[[package]]
 name = "fs-adjoint"
 version = "0.0.1"
 dependencies = [
@@ -930,12 +921,18 @@ dependencies = [
 name = "fs-flagship-e2e"
 version = "0.0.1"
 dependencies = [
+ "fs-archive",
  "fs-bem",
+ "fs-bo",
  "fs-cheb",
+ "fs-couple",
  "fs-dfo",
  "fs-eproc",
  "fs-evidence",
  "fs-exec",
+ "fs-fab",
+ "fs-ivl",
+ "fs-lattice",
  "fs-lbm",
  "fs-material",
  "fs-math",
@@ -943,35 +940,20 @@ dependencies = [
  "fs-qty",
  "fs-race",
  "fs-render",
+ "fs-rep-neural",
  "fs-robust",
  "fs-scenario",
+ "fs-shapeprog",
  "fs-solid",
  "fs-sos",
- "fs-surrogate",
- "fs-truss",
- "fs-truss-e2e",
- "fs-uq",
- "fs-vpm",
-]
-
-[[package]]
-name = "fs-flowcert-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-archive",
- "fs-evidence",
- "fs-lbm",
-]
-
-[[package]]
-name = "fs-flutter-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-couple",
- "fs-evidence",
- "fs-ivl",
- "fs-sos",
  "fs-spectral",
+ "fs-surrogate",
+ "fs-tropical",
+ "fs-truss",
+ "fs-uq",
+ "fs-viz",
+ "fs-voi",
+ "fs-vpm",
 ]
 
 [[package]]
@@ -1027,16 +1009,6 @@ dependencies = [
  "fs-evidence",
  "fs-vvreg",
  "fs-wedge",
-]
-
-[[package]]
-name = "fs-grammar-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-archive",
- "fs-evidence",
- "fs-fab",
- "fs-shapeprog",
 ]
 
 [[package]]
@@ -1206,15 +1178,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-metamat-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-lattice",
- "fs-sos",
-]
-
-[[package]]
 name = "fs-mms"
 version = "0.0.1"
 dependencies = [
@@ -1245,15 +1208,6 @@ dependencies = [
  "fs-ivl",
  "fs-math",
  "fs-query",
-]
-
-[[package]]
-name = "fs-neuroshape-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-exec",
- "fs-rep-neural",
- "fs-viz",
 ]
 
 [[package]]
@@ -1484,16 +1438,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-robustopt-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-ivl",
- "fs-robust",
- "fs-sos",
-]
-
-[[package]]
 name = "fs-scenario"
 version = "0.0.1"
 dependencies = [
@@ -1517,15 +1461,6 @@ dependencies = [
  "fs-ga",
  "fs-geom",
  "fs-query",
-]
-
-[[package]]
-name = "fs-schedule-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-tropical",
- "fs-voi",
 ]
 
 [[package]]
@@ -1752,17 +1687,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-truss-e2e"
-version = "0.0.1"
-dependencies = [
- "fs-evidence",
- "fs-exec",
- "fs-ivl",
- "fs-tropical",
- "fs-truss",
-]
-
-[[package]]
 name = "fs-uq"
 version = "0.0.1"
 dependencies = [
@@ -1833,7 +1757,6 @@ version = "0.0.1"
 dependencies = [
  "asupersync",
  "fs-ad",
- "fs-adaptbo-e2e",
  "fs-alloc",
  "fs-archive",
  "fs-assimilate",
@@ -1852,12 +1775,9 @@ dependencies = [
  "fs-feec",
  "fs-fft",
  "fs-flagship-e2e",
- "fs-flowcert-e2e",
- "fs-flutter-e2e",
  "fs-flux",
  "fs-ga",
  "fs-geom",
- "fs-grammar-e2e",
  "fs-ivl",
  "fs-la",
  "fs-lattice",
@@ -1865,8 +1785,6 @@ dependencies = [
  "fs-material",
  "fs-math",
  "fs-mbd",
- "fs-metamat-e2e",
- "fs-neuroshape-e2e",
  "fs-oed-e2e",
  "fs-ports",
  "fs-qty",
@@ -1876,10 +1794,8 @@ dependencies = [
  "fs-rep-mesh",
  "fs-rep-neural",
  "fs-robust",
- "fs-robustopt-e2e",
  "fs-scenario",
  "fs-scene",
- "fs-schedule-e2e",
  "fs-shapeprog",
  "fs-solid",
  "fs-solver",
@@ -1892,7 +1808,6 @@ dependencies = [
  "fs-toleralloc",
  "fs-tropical",
  "fs-truss",
- "fs-truss-e2e",
  "fs-uq",
  "fs-viz",
  "fs-voi",

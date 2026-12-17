@@ -38,6 +38,8 @@
 
 use std::fmt::Write as _;
 
+/// Consolidated single-campaign verification and discovery suites (12 former `fs-*-e2e` crates).
+pub mod campaigns;
 /// Flagship 1 (plan §15.1): ornithoid multi-inlet aircraft study pipeline (consolidated from `fs-ornith`).
 pub mod ornith;
 /// Flagship 2 (plan §15.2): seismic-minimal building frame study pipeline (consolidated from `fs-frame`).

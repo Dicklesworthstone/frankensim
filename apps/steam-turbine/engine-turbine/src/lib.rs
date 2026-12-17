@@ -26,7 +26,7 @@ pub mod matdb_src;
 pub mod materials;
 pub mod rotordynamics;
 pub mod stage_meanline;
-pub mod steam;
+pub use fs_multiphase::steam_stream as steam;
 pub mod system_assembly;
 
 use core::f64::consts::PI;

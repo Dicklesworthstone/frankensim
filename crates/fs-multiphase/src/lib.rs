@@ -40,6 +40,9 @@ pub mod condensation;
 /// Closed-loop Peng--Robinson vapor-compression cycle components and air-cooled ice harvester.
 pub mod cycle;
 
+/// Exact IAPWS-IF97 steam/water thermodynamic helpers and canonical `fs-ports` steam streams.
+pub mod steam_stream;
+
 /// Stirred multiphase liquid/vapor/oil/emulsion vessel [`fs_ports::component::Component`].
 pub mod vessel;
 

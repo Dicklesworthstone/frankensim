@@ -37,6 +37,8 @@ pub mod broad_phase;
 /// Canonical symmetric narrowphase pair dispatcher unifying `primitives`,
 /// `multiccd`, `heightfield` (incl. `ConvexHull`), and `sdf`.
 pub mod dispatch;
+/// Planar impulse/contact dynamics for lever escapements over `fs-contact` and `fs-tribo`.
+pub mod escapement;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
 /// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,

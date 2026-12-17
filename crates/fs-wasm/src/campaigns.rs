@@ -37,17 +37,17 @@ use fs_eproc::{BettingEProcess, GaussianMixtureCs};
 use fs_evidence::{Color, ColorRank};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_lbm::{Lbm, plan_scaling, poiseuille_analytic};
-use fs_neuroshape_e2e::{
+use fs_flagship_e2e::campaigns::neuroshape::{
     CancellationDetail, ComponentCountEvidence, LocalizationStage,
     NEUROSHAPE_COMPONENT_EVIDENCE_SCHEMA_VERSION, NEUROSHAPE_LOCALIZATION_SCHEMA_VERSION,
     NeuroShapeReport, StageDetail, SurfaceLocalization, SurfaceLocalizationStatus,
 };
 use fs_rep_neural::{Layer, MlpSdf, SafeStepStatus};
-use fs_schedule_e2e::{ScheduleDisposition, Study};
+use fs_flagship_e2e::campaigns::schedule::{ScheduleDisposition, Study};
 use fs_shapeprog::max_sdf_discrepancy;
 use fs_sparse::{Coo, Csr};
 use fs_truss::{LayoutCertificateLimits, LayoutCertificateProblem, PdhgSettings};
-use fs_truss_e2e::{
+use fs_flagship_e2e::campaigns::truss::{
     LOAD_PATH_ACTIVE_FORCE_FLOOR, LOAD_PATH_ACTIVE_RELATIVE_THRESHOLD, LoadPathCertificateStatus,
     analyze_load_path, certify_load_path, estimated_optimality_color,
     load_path_color_from_certificate, optimality_color_from_certificate,
@@ -125,7 +125,7 @@ fn linspace(lo: f64, hi: f64, n: usize) -> Vec<f64> {
 /// ([`fs_robust`]). The lowest-nominal family is not the robust winner — a
 /// flatter family wins under CVaR — and both facts carry honest colors
 /// ([`fs_evidence`]): the nominal optimum is `Verified`, the CVaR is
-/// `Estimated`. Runs the real `fs_robustopt_e2e::run_campaign` on the fixed
+/// `Estimated`. Runs the real `fs_flagship_e2e::campaigns::robustopt::run_campaign` on the fixed
 /// `demo_families()` (curvatures 1.0 / 0.5 / 2.0, all with `x* = 2`).
 ///
 /// `alpha` — CVaR confidence (clamped `0.5..=0.999`); `sigma` — tolerance
@@ -149,8 +149,8 @@ pub fn proofrobust(alpha: f64, sigma: f64, n: usize) -> Vec<f64> {
     let sigma = sigma.clamp(0.0, 5.0);
     let n = n.clamp(3, 201);
 
-    let families = fs_robustopt_e2e::demo_families();
-    let report = fs_robustopt_e2e::run_campaign(&families, alpha, sigma, n);
+    let families = fs_flagship_e2e::campaigns::robustopt::demo_families();
+    let report = fs_flagship_e2e::campaigns::robustopt::run_campaign(&families, alpha, sigma, n);
     let idx_of = |name: &str| -> f64 {
         report
             .families
@@ -188,7 +188,7 @@ pub fn proofrobust(alpha: f64, sigma: f64, n: usize) -> Vec<f64> {
 /// an effective Voigt tensor and density; every point is PROVEN PSD-stable
 /// (`fs_sos::is_psd`) and Voigt-admissible (`fs_lattice::voigt_bound`). An
 /// all-stable, all-admissible frontier is `Verified`. Runs the real
-/// `fs_metamat_e2e::run_campaign` on `radii = linspace(0, rmax, points)`.
+/// `fs_flagship_e2e::campaigns::metamat::run_campaign` on `radii = linspace(0, rmax, points)`.
 ///
 /// `n` — unit-cell resolution (clamped `6..=14`); `points` — frontier
 /// resolution (clamped `2..=12`); `rmax` — max hole radius (clamped
@@ -211,7 +211,7 @@ pub fn metamatcert(n: usize, points: usize, rmax: f64) -> Vec<f64> {
     let rmax = rmax.clamp(0.05, 0.45);
     let radii = linspace(0.0, rmax, points);
 
-    let report = fs_metamat_e2e::run_campaign(n, &radii);
+    let report = fs_flagship_e2e::campaigns::metamat::run_campaign(n, &radii);
     let p = report.frontier.len();
     let mut out = Vec::with_capacity(7 + 6 * p);
     out.push(p as f64);
@@ -259,7 +259,7 @@ pub fn metamatcert(n: usize, points: usize, rmax: f64) -> Vec<f64> {
 /// independent evidence, and it is not serialized here. A partitioned coupled
 /// solve ([`fs_couple`]) shows naive staggering diverges early while Aitken
 /// relaxation reaches the boundary. Runs the real
-/// `fs_flutter_e2e::run_campaign`.
+/// `fs_flagship_e2e::campaigns::flutter::run_campaign`.
 ///
 /// `lo`/`hi` — μ sweep bounds (clamped `lo ∈ 0.05..=2.9`,
 /// `hi ∈ lo+0.1..=3.0`); `steps` — samples (clamped `2..=200`). Default
@@ -281,7 +281,7 @@ pub fn metamatcert(n: usize, points: usize, rmax: f64) -> Vec<f64> {
 /// - `[8]` — `witness_decay_rate_verified` (0/1): the witness carries a
 ///   `Verified` enclosure of ONE named quantity — the LARGEST eigenvalue real
 ///   part of `A(witness_mu)`, the asymptotic decay rate — whose endpoints are
-///   `fs_flutter_e2e::spectral_abscissa_interval`'s outward-rounded ones. It is
+///   `fs_flagship_e2e::campaigns::flutter::spectral_abscissa_interval`'s outward-rounded ones. It is
 ///   NOT an enclosure of the operator's spectrum: for `μ > 1` the second
 ///   eigenvalue's real part `−1 − √(μ−1)` lies strictly below it. The endpoints
 ///   themselves are not serialized in this layout.
@@ -294,7 +294,7 @@ pub fn fluttercert(lo: f64, hi: f64, steps: usize) -> Vec<f64> {
     let hi = hi.clamp(lo + 0.1, 3.0);
     let steps = steps.clamp(2, 200);
 
-    let report = fs_flutter_e2e::run_campaign(lo, hi, steps);
+    let report = fs_flagship_e2e::campaigns::flutter::run_campaign(lo, hi, steps);
     let s = report.samples.len();
     let mut out = Vec::with_capacity(9 + 5 * s);
     out.push(s as f64);
@@ -333,7 +333,7 @@ pub fn fluttercert(lo: f64, hi: f64, steps: usize) -> Vec<f64> {
 /// tropical (max-plus) critical path ([`fs_tropical`]) — `Verified` by an
 /// enclosure —
 /// plus an EVPI-driven Act/Stop recommendation over the candidate designs
-/// ([`fs_voi`]). The canonical [`fs_schedule_e2e::run_campaign`] admission path
+/// ([`fs_voi`]). The canonical [`fs_flagship_e2e::campaigns::schedule::run_campaign`] admission path
 /// supplies the per-study slack vector and typed disposition for the viz.
 ///
 /// Fixed scenario (studies `surrogate-B(2)`, `hifi-B(8,[0])`,
@@ -434,7 +434,7 @@ pub fn schedule_campaign(
         },
     ];
 
-    let Ok(report) = fs_schedule_e2e::run_campaign(&studies, &designs, &actions, thr) else {
+    let Ok(report) = fs_flagship_e2e::campaigns::schedule::run_campaign(&studies, &designs, &actions, thr) else {
         let mut out = vec![f64::NAN; 12];
         out[3] = n as f64;
         out[4] = 0.0;
@@ -1151,7 +1151,7 @@ const COMPONENT_EVIDENCE_CERTIFIED_LOWER_BOUND: f64 = 1.0;
 /// refuses this payload instead of reading the new `[5]` under the old meaning.
 /// Version `3` keeps every version-2 field at its position and extends the
 /// header to 30 slots so the report's typed zero-set localization outcome
-/// (`fs_neuroshape_e2e::SurfaceLocalization`, bead frankensim-o33vo) crosses the
+/// (`fs_flagship_e2e::campaigns::neuroshape::SurfaceLocalization`, bead frankensim-o33vo) crosses the
 /// ABI: stable status code at `[26]` (previously the reserved zero), producing
 /// stage code at `[27]`, and `NEUROSHAPE_LOCALIZATION_SCHEMA_VERSION` at `[28]`;
 /// `[29]` stays a reserved zero. Version `4` preserves `[0..=28]`, expands the
@@ -1188,7 +1188,7 @@ fn safe_step_status_code(status: SafeStepStatus) -> f64 {
     }
 }
 
-/// Wire codes for `fs_neuroshape_e2e::SurfaceLocalizationStatus` in slot
+/// Wire codes for `fs_flagship_e2e::campaigns::neuroshape::SurfaceLocalizationStatus` in slot
 /// `[26]`. `0` stays the reserved no-claim code, matching the other status
 /// slots; a conforming v4 producer never serializes it.
 const LOCALIZATION_STATUS_LOCALIZED: f64 = 1.0;
@@ -1200,7 +1200,7 @@ const LOCALIZATION_STATUS_CANCELLED: f64 = 6.0;
 const LOCALIZATION_STATUS_ALLOCATION_REFUSED: f64 = 7.0;
 const LOCALIZATION_STATUS_INTERNAL_FAULT: f64 = 8.0;
 
-/// Wire codes for `fs_neuroshape_e2e::LocalizationStage` in slot `[27]`.
+/// Wire codes for `fs_flagship_e2e::campaigns::neuroshape::LocalizationStage` in slot `[27]`.
 /// `0` means success (no single refusing stage).
 const LOCALIZATION_STAGE_NONE: f64 = 0.0;
 const LOCALIZATION_STAGE_GRID_CONSTRUCTION: f64 = 1.0;
@@ -1320,7 +1320,7 @@ fn neuro_net(lift: f64) -> MlpSdf {
 /// critical point or minimum and never upgrades that lower bound into an exact
 /// count. The frame is a proof, not a mesh, and is strictly stronger than
 /// spot-checking discrete ring boxes.
-/// Runs the real `fs_neuroshape_e2e::run_campaign` for the certificate, then
+/// Runs the real `fs_flagship_e2e::campaigns::neuroshape::run_campaign` for the certificate, then
 /// renders a 64×64 SDF field for the viz.
 ///
 /// `lift` — output bias (clamped `2.0..=12.0`, default 6.5; past ≈8.23 the
@@ -1375,7 +1375,7 @@ fn neuro_net(lift: f64) -> MlpSdf {
 ///   (`NEUROSHAPE_COMPONENT_EVIDENCE_SCHEMA_VERSION`, currently `1`) — the
 ///   topology-semantics version gating `[16]`, `[17]`, `[20]`, and `[21]`.
 /// - `[26]` — `surface_localization_status`: stable
-///   `fs_neuroshape_e2e::SurfaceLocalizationStatus` code (`1` localized,
+///   `fs_flagship_e2e::campaigns::neuroshape::SurfaceLocalizationStatus` code (`1` localized,
 ///   `2` valid-empty, `3` invalid input, `4` unrepresentable, `5` resource
 ///   refused, `6` cancelled, `7` allocation refused, `8` internal fault).
 ///   This is the authoritative localization record; `[6]`, `[7]`, and `[15]`
@@ -1409,7 +1409,7 @@ pub fn neuroshape(lift: f64, ring_r: f64, inner: f64) -> Vec<f64> {
     let net = neuro_net(lift);
     // The fallible admission path: a browser call must never trap, and a
     // refusal must not be serialized as a campaign that ran.
-    let Ok(report) = fs_neuroshape_e2e::try_run_campaign(&net, ring_r, inner) else {
+    let Ok(report) = fs_flagship_e2e::campaigns::neuroshape::try_run_campaign(&net, ring_r, inner) else {
         return Vec::new();
     };
 
@@ -1561,7 +1561,7 @@ fn grammar_sample_points() -> Vec<[f64; 3]> {
 /// - `[19]`,`[20]` — `repr_lo` (-2), `repr_hi` (2).
 /// - `[21]` — clamped local simplification radius threshold.
 /// - `[22]` — maximum admitted outward finite-sample simplification check.
-/// - `[23]` — aggregate [`fs_grammar_e2e::SimplificationCheckStatus::wire_code`].
+/// - `[23]` — aggregate [`fs_flagship_e2e::campaigns::grammar::SimplificationCheckStatus::wire_code`].
 /// - `[24]` — observed simplification-assessment count (must equal `[2]`).
 /// - `[25]` — transactional simplifier-refusal count.
 /// - `[26]` — non-finite certificate count.
@@ -1581,10 +1581,10 @@ pub fn grammarforge(match_tol: f64, simplify_radius_threshold: f64) -> Vec<f64> 
     // The headline and every certificate/status field come from the native
     // campaign. The browser keeps its grid only as visualization data; it
     // must not independently recompute the campaign decision that users see.
-    let report = fs_grammar_e2e::run_campaign(match_tol, simplify_radius_threshold);
+    let report = fs_flagship_e2e::campaigns::grammar::run_campaign(match_tol, simplify_radius_threshold);
     let simplification = &report.simplification;
 
-    let target = fs_grammar_e2e::target();
+    let target = fs_flagship_e2e::campaigns::grammar::target();
     let samples = grammar_sample_points();
 
     let r_vals = [0.7, 0.9, 1.0, 1.1];
@@ -1596,7 +1596,7 @@ pub fn grammarforge(match_tol: f64, simplify_radius_threshold: f64) -> Vec<f64> 
         for &r2 in &r_vals {
             for &d in &d_vals {
                 for &o in &o_vals {
-                    let prog = fs_grammar_e2e::build_program(r1, r2, d, o);
+                    let prog = fs_flagship_e2e::campaigns::grammar::build_program(r1, r2, d, o);
                     let disc = max_sdf_discrepancy(&prog, &target, &samples);
                     let fitness = 1.0 / (1.0 + disc);
                     if fitness.is_finite() && fitness >= 0.0 {
@@ -1617,7 +1617,7 @@ pub fn grammarforge(match_tol: f64, simplify_radius_threshold: f64) -> Vec<f64> 
 
     // Representative shape: best program z=0 slice, 64×64 over [-2,2]².
     let repr_n = 64usize;
-    let repr = fs_grammar_e2e::build_program(
+    let repr = fs_flagship_e2e::campaigns::grammar::build_program(
         report.best_params[0],
         report.best_params[1],
         report.best_params[2],
@@ -1720,7 +1720,7 @@ pub fn anytimebo(max_iters: usize, delta: f64, alpha: f64) -> Vec<f64> {
 
     let grid: Vec<f64> = (0..=80).map(|i| 4.0 * f64::from(i) / 80.0).collect();
     let mut xs: Vec<Vec<f64>> = vec![vec![0.4], vec![2.6], vec![3.6]];
-    let mut ys: Vec<f64> = xs.iter().map(|x| fs_adaptbo_e2e::objective(x[0])).collect();
+    let mut ys: Vec<f64> = xs.iter().map(|x| fs_flagship_e2e::campaigns::adaptbo::objective(x[0])).collect();
 
     let kernel = Kernel {
         family: Matern::FiveHalves,
@@ -1748,7 +1748,7 @@ pub fn anytimebo(max_iters: usize, delta: f64, alpha: f64) -> Vec<f64> {
                 x_next = g;
             }
         }
-        let y_next = fs_adaptbo_e2e::objective(x_next);
+        let y_next = fs_flagship_e2e::campaigns::adaptbo::objective(x_next);
         xs.push(vec![x_next]);
         ys.push(y_next);
 
@@ -1782,11 +1782,11 @@ pub fn anytimebo(max_iters: usize, delta: f64, alpha: f64) -> Vec<f64> {
     out.push(fon(ci_radius));
     out.push(3.0);
     out.push(0.4);
-    out.push(fon(fs_adaptbo_e2e::objective(0.4)));
+    out.push(fon(fs_flagship_e2e::campaigns::adaptbo::objective(0.4)));
     out.push(2.6);
-    out.push(fon(fs_adaptbo_e2e::objective(2.6)));
+    out.push(fon(fs_flagship_e2e::campaigns::adaptbo::objective(2.6)));
     out.push(3.6);
-    out.push(fon(fs_adaptbo_e2e::objective(3.6)));
+    out.push(fon(fs_flagship_e2e::campaigns::adaptbo::objective(3.6)));
     out.push(i as f64);
     for r in &iter_rows {
         out.push(fon(r[0]));
@@ -1797,7 +1797,7 @@ pub fn anytimebo(max_iters: usize, delta: f64, alpha: f64) -> Vec<f64> {
     out.push(g as f64);
     for &x in &grid {
         out.push(x);
-        out.push(fon(fs_adaptbo_e2e::objective(x)));
+        out.push(fon(fs_flagship_e2e::campaigns::adaptbo::objective(x)));
     }
     out
 }
@@ -1815,7 +1815,7 @@ pub fn anytimebo(max_iters: usize, delta: f64, alpha: f64) -> Vec<f64> {
 /// `accurate` bit was `profile_error <= tol` on whatever transient the budget
 /// happened to produce, and its `map_color_rank` was recomputed in the browser
 /// rather than read from the campaign. Version `2` runs the native
-/// [`fs_flowcert_e2e::run_campaign`], so `accurate` is gated on `converged`,
+/// [`fs_flagship_e2e::campaigns::flowcert::run_campaign`], so `accurate` is gated on `converged`,
 /// appends `converged`/`steps_run` to every point block (the payload can now
 /// express an unresolved point), and adds this version plus an `all_converged`
 /// bit to the header.
@@ -1839,7 +1839,7 @@ struct FlowProfiles {
 }
 
 /// Re-march ONE operating point with the same chunked steady-state loop as
-/// `fs_flowcert_e2e::certify_point`, capturing the numeric & analytic velocity
+/// `fs_flagship_e2e::campaigns::flowcert::certify_point`, capturing the numeric & analytic velocity
 /// profiles the native `OperatingPoint` does not carry.
 ///
 /// The loop is a literal transcription of `certify_point`'s march — chunks of
@@ -1888,7 +1888,7 @@ fn flow_profiles(reynolds: f64, ny: usize, u_lattice: f64, max_steps: usize) -> 
 }
 
 /// **FlowCert**: a certified credibility map for a lattice-Boltzmann channel
-/// flow. The campaign itself is [`fs_flowcert_e2e::run_campaign`]: each
+/// flow. The campaign itself is [`fs_flagship_e2e::campaigns::flowcert::run_campaign`]: each
 /// (Reynolds × resolution) operating point is marched to STEADY STATE in chunks
 /// ([`fs_lbm`]), capped at `steps`, and compared to the ANALYTIC Poiseuille
 /// solution (a manufactured-solution accuracy certificate); the scaling planner
@@ -1950,7 +1950,7 @@ pub fn flowcert(steps: usize, tol: f64) -> Vec<f64> {
 
     // The campaign, not a transcription of it: `accurate` is gated on
     // `converged` and `credibility_color` is minted inside fs-flowcert-e2e.
-    let report = fs_flowcert_e2e::run_campaign(&reynolds, &resolutions, max_steps, tol);
+    let report = fs_flagship_e2e::campaigns::flowcert::run_campaign(&reynolds, &resolutions, max_steps, tol);
     let points = &report.points;
     let n = points.len();
     let all_converged = points.iter().all(|p| p.converged);
@@ -2013,8 +2013,8 @@ pub fn flowcert(steps: usize, tol: f64) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fs_grammar_e2e::SimplificationCheckStatus;
-    use fs_neuroshape_e2e::{
+    use fs_flagship_e2e::campaigns::grammar::SimplificationCheckStatus;
+    use fs_flagship_e2e::campaigns::neuroshape::{
         CancellationKind, LocalizationCancellationPhase, LocalizationDiagnostic,
     };
 
@@ -2131,7 +2131,7 @@ mod tests {
     #[test]
     fn fluttercert_witness_flag_tracks_the_named_outward_rounded_decay_rate() {
         let v = fluttercert(1.2, 1.9, 8);
-        let native = fs_flutter_e2e::run_campaign(1.2, 1.9, 8);
+        let native = fs_flagship_e2e::campaigns::flutter::run_campaign(1.2, 1.9, 8);
         let mu = native.witness_mu.expect("the bead's repro has a witness");
         assert_eq!(v[7].to_bits(), mu.to_bits(), "witness_mu");
         assert!(mu > 1.0, "the reaching input must be on the real branch");
@@ -2140,12 +2140,12 @@ mod tests {
             panic!("expected a Verified decay-rate enclosure");
         };
         assert_eq!(v[8], 1.0, "witness_decay_rate_verified");
-        let enclosure = fs_flutter_e2e::spectral_abscissa_interval(mu);
+        let enclosure = fs_flagship_e2e::campaigns::flutter::spectral_abscissa_interval(mu);
         assert_eq!(lo.to_bits(), enclosure.lo().to_bits());
         assert_eq!(hi.to_bits(), enclosure.hi().to_bits());
         // The endpoints are outward of the nearest-rounded diagnostic, and the
         // second eigenvalue is deliberately outside the named claim.
-        let nearest = fs_flutter_e2e::spectral_abscissa(mu);
+        let nearest = fs_flagship_e2e::campaigns::flutter::spectral_abscissa(mu);
         assert!(lo < nearest && nearest < hi, "[{lo}, {hi}] vs {nearest}");
         assert!(
             -1.0 - (mu - 1.0).sqrt() < lo,
@@ -2185,7 +2185,7 @@ mod tests {
         assert!(claim[2] > 0.0 && claim[2] <= claim[3]);
 
         let native = with_certificate_cx(|cx| {
-            fs_truss_e2e::run_campaign(4, 3, 4.0, 2.0, 1e-4, cx).expect("native TrussPath campaign")
+            fs_flagship_e2e::campaigns::truss::run_campaign(4, 3, 4.0, 2.0, 1e-4, cx).expect("native TrussPath campaign")
         });
         let native_claim = verified_bounds(&native.optimality_color);
         assert_eq!(claim[0], rank_code(native.optimality_color.rank()));
@@ -2343,7 +2343,7 @@ mod tests {
         let v = neuroshape(6.5, 2.5, 0.3);
         assert_eq!(require_supported_neuroshape_schema(&v), Ok(()));
         let net = neuro_net(6.5);
-        let native = fs_neuroshape_e2e::run_campaign(&net, 2.5, 0.3);
+        let native = fs_flagship_e2e::campaigns::neuroshape::run_campaign(&net, 2.5, 0.3);
 
         assert_eq!(native.safe_step.status(), SafeStepStatus::SignSeparated);
         assert_eq!(v[24], SAFE_STEP_SIGN_SEPARATED, "safe-step status code");
@@ -2397,7 +2397,7 @@ mod tests {
             ],
             1.0,
         );
-        let report = fs_neuroshape_e2e::run_campaign(&flat, 2.5, 0.3);
+        let report = fs_flagship_e2e::campaigns::neuroshape::run_campaign(&flat, 2.5, 0.3);
         assert_eq!(
             report.safe_step.status(),
             SafeStepStatus::NoFiniteSignMargin
@@ -2419,7 +2419,7 @@ mod tests {
     /// exactly as `try_run_campaign` would leave them.
     fn encoded_with_localization(localization: SurfaceLocalization) -> Vec<f64> {
         let net = neuro_net(6.5);
-        let mut report = fs_neuroshape_e2e::run_campaign(&net, 2.5, 0.3);
+        let mut report = fs_flagship_e2e::campaigns::neuroshape::run_campaign(&net, 2.5, 0.3);
         let (crossings, max_r, nearest_r) = match &localization {
             SurfaceLocalization::Localized {
                 crossings,
@@ -2450,7 +2450,7 @@ mod tests {
     /// the native report.
     #[test]
     fn neuroshape_wire_carries_every_typed_localization_outcome() {
-        use fs_neuroshape_e2e::{
+        use fs_flagship_e2e::campaigns::neuroshape::{
             CancellationDetail, CancellationKind, LocalizationDiagnostic, StageDetail,
         };
 
@@ -2694,7 +2694,7 @@ mod tests {
     #[test]
     fn neuroshape_live_valid_empty_is_not_a_refusal() {
         let net = neuro_net(12.0);
-        let report = fs_neuroshape_e2e::run_campaign(&net, 2.5, 0.3);
+        let report = fs_flagship_e2e::campaigns::neuroshape::run_campaign(&net, 2.5, 0.3);
         assert_eq!(
             report.surface_localization,
             SurfaceLocalization::ValidEmpty,
@@ -2843,7 +2843,7 @@ mod tests {
     #[test]
     fn grammarforge_defaults() {
         let v = grammarforge(0.2, 0.03);
-        let native = fs_grammar_e2e::run_campaign(0.2, 0.03);
+        let native = fs_flagship_e2e::campaigns::grammar::run_campaign(0.2, 0.03);
         let summary = native.simplification;
         assert_eq!(v[2], 18.0, "num_elites");
         assert_eq!(v[3], 24.0, "capacity");
@@ -2906,7 +2906,7 @@ mod tests {
     #[test]
     fn grammarforge_serializes_invalid_threshold_as_typed_refusal() {
         let v = grammarforge(0.2, f64::NAN);
-        let native = fs_grammar_e2e::run_campaign(0.2, f64::NAN).simplification;
+        let native = fs_flagship_e2e::campaigns::grammar::run_campaign(0.2, f64::NAN).simplification;
         assert_eq!(v[15], 0.0, "refusal is not simplification soundness");
         assert_eq!(v[17], 0.0, "refusal cannot promote the headline");
         assert!(v[21].is_nan(), "invalid threshold sentinel");
@@ -2980,7 +2980,7 @@ mod tests {
     fn flowcert_payload_is_the_native_campaigns() {
         let v = flowcert(12_000, 0.03);
         let native =
-            fs_flowcert_e2e::run_campaign(&[20.0, 60.0, 120.0], &[16, 24, 32], 12_000, 0.03);
+            fs_flagship_e2e::campaigns::flowcert::run_campaign(&[20.0, 60.0, 120.0], &[16, 24, 32], 12_000, 0.03);
 
         let n = native.points.len();
         assert_eq!(v[0], n as f64, "P");
@@ -3102,7 +3102,7 @@ mod tests {
     fn flowcert_spotlight_march_matches_native() {
         let max_steps = 12_000;
         let native =
-            fs_flowcert_e2e::run_campaign(&[20.0, 60.0, 120.0], &[16, 24, 32], max_steps, 0.03);
+            fs_flagship_e2e::campaigns::flowcert::run_campaign(&[20.0, 60.0, 120.0], &[16, 24, 32], max_steps, 0.03);
         for (re, ny) in [(20.0f64, 32usize), (120.0f64, 32usize)] {
             let p = native
                 .points

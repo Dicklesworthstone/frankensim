@@ -28,7 +28,7 @@
 //! synced to the continuum and sampled at a 3D virtual condenser microphone.
 
 pub mod acoustics;
-pub mod escapement;
+pub use fs_contact::escapement;
 pub mod horology;
 pub mod matdb_src;
 pub mod materials;

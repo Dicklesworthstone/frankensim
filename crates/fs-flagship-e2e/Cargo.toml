@@ -10,35 +10,84 @@ description = "Flagship e2e suite (bead mye.5): staged smoke/mid/full golden led
 [package.metadata.frankensim]
 layer = "L6"
 
+[features]
+default = ["full-campaigns"]
+# Full native-only E2E campaigns (`epi`, `thrust`, `selfknow`). Disabled by
+# `fs-wasm` (`default-features = false`) to keep the browser graph lean.
+full-campaigns = [
+    "dep:fs-checker",
+    "dep:fs-govern",
+    "dep:fs-opt",
+    "dep:fs-package",
+    "dep:fs-report",
+]
+# Opt-in Layer-4 self-knowledge integration battery (former `fs-selfknow-e2e`).
+selfknow-e2e = ["full-campaigns"]
+
 [dependencies]
+fs-archive = { path = "../fs-archive" }
 fs-bem = { path = "../fs-bem" }
+fs-bo = { path = "../fs-bo" }
 fs-cheb = { path = "../fs-cheb" }
+fs-checker = { path = "../fs-checker", optional = true }
+fs-couple = { path = "../fs-couple" }
 fs-dfo = { path = "../fs-dfo" }
 fs-eproc = { path = "../fs-eproc" }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-fab = { path = "../fs-fab" }
+fs-govern = { path = "../fs-govern", optional = true }
+fs-ivl = { path = "../fs-ivl" }
+fs-lattice = { path = "../fs-lattice" }
 fs-lbm = { path = "../fs-lbm" }
 fs-material = { path = "../fs-material" }
 fs-math = { path = "../fs-math" }
 fs-obs = { path = "../fs-obs" }
+fs-opt = { path = "../fs-opt", optional = true }
+fs-package = { path = "../fs-package", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-race = { path = "../fs-race" }
 fs-render = { path = "../fs-render", features = ["volumes"] }
+fs-rep-neural = { path = "../fs-rep-neural" }
+fs-report = { path = "../fs-report", optional = true }
 fs-robust = { path = "../fs-robust" }
 fs-scenario = { path = "../fs-scenario" }
+fs-shapeprog = { path = "../fs-shapeprog" }
 fs-solid = { path = "../fs-solid" }
 fs-sos = { path = "../fs-sos" }
+fs-spectral = { path = "../fs-spectral" }
 fs-surrogate = { path = "../fs-surrogate" }
+fs-tropical = { path = "../fs-tropical" }
 fs-truss = { path = "../fs-truss" }
-fs-truss-e2e = { path = "../fs-truss-e2e" }
 fs-uq = { path = "../fs-uq" }
+fs-viz = { path = "../fs-viz" }
+fs-voi = { path = "../fs-voi" }
 fs-vpm = { path = "../fs-vpm" }
 
 [dev-dependencies]
+asupersync = { path = "../../../asupersync", features = ["test-internals"] }
+fs-adjoint = { path = "../fs-adjoint", features = ["explanation-objects"] }
 fs-alloc = { path = "../fs-alloc" }
+fs-iface = { path = "../fs-iface" }
 fs-ledger = { path = "../fs-ledger" }
 fs-marquee = { path = "../fs-marquee" }
 fs-matdb = { path = "../fs-matdb" }
+fs-plan = { path = "../fs-plan", features = ["voi-queries"] }
+fs-sparse = { path = "../fs-sparse" }
+fs-surrogate = { path = "../fs-surrogate", features = ["abstraction-ladder"] }
+fs-symmetry = { path = "../fs-symmetry" }
+
+[[test]]
+name = "campaign_epi"
+required-features = ["full-campaigns"]
+
+[[test]]
+name = "campaign_thrust"
+required-features = ["full-campaigns"]
+
+[[test]]
+name = "campaign_selfknow"
+required-features = ["selfknow-e2e"]
 
 [lints]
 workspace = true
