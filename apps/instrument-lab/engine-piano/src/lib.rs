@@ -11,7 +11,7 @@
 //! with a FIXED declared full scale. There is no sample, no assigned pitch,
 //! no normalization, no AGC, no EQ and no reverb anywhere in this crate.
 pub mod audio;
-pub mod dense;
+pub use fs_modal::small_dense as dense;
 pub mod fastfelt;
 pub mod kernel;
 pub mod preparation;

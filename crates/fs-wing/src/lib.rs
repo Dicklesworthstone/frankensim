@@ -27,7 +27,11 @@ pub mod aero_warp;
 #[cfg(feature = "component")]
 pub mod component;
 /// Generic component-wise aerodynamic parasite-drag and required-power ledger.
+/// Hard-bounded rate-damper stability augmentation with calibration-subset isolation.
+pub mod control_assist;
 pub mod drag_ledger;
+/// Set-valued equilibrium, stiction, and sliding branch semantics for released control surfaces.
+pub mod free_control;
 pub mod hinge;
 pub mod images;
 pub mod nonlinear;

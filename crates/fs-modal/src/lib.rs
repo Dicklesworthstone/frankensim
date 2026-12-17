@@ -55,7 +55,10 @@ pub mod harmonic;
 pub mod quadratic_modes;
 
 /// Complete mechanical spectra with explicit Maxwell material relaxation.
+pub mod bank_flow;
 pub mod relaxation_modes;
+pub mod shared_pad;
+pub mod small_dense;
 
 mod windows;
 pub use windows::{MultiSliceReport, SliceTimingReceipt, WindowPlan, slice_windows};

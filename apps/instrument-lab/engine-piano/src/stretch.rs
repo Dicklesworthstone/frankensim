@@ -32,9 +32,7 @@ use fs_math::det;
 use fs_modal::time::{LinearForceTransition, ModalAcousticState};
 use fs_nlmodal::{KcStringParams, kirchhoff_carrier_string, longitudinal::LongitudinalString};
 
-#[path = "stretch_flow.rs"]
-mod flow;
-use flow::AxialMean;
+use fs_nlmodal::axial_mean::AxialMean;
 
 /// Exact transition of y'' + c y' + w2 y = 0 over `dt` for (y, y'), underdamped.
 pub(crate) fn damped_transition(w2: f64, c: f64, dt: f64) -> [f64; 4] {

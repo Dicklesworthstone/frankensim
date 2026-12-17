@@ -7,12 +7,8 @@
 //!   its bank partials to the dynamic set, returning them when it retires, and a re-strike.
 use fs_live_piano::{Config, Description, LivePiano};
 
-// The library deliberately excludes the embedded reference's unit tests.
-// Exercise the actual small production flows without enabling that suite.
-#[path = "../src/shared_pad.rs"]
-mod shared_pad;
-#[path = "../src/modal_flow.rs"]
-mod modal_flow;
+// Note: the unit tests for `fs_modal::shared_pad` and `fs_modal::bank_flow`
+// now live and execute directly in `crates/fs-modal`.
 
 const RATE: u32 = 48_000;
 

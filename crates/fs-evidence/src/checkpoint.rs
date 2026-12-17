@@ -12,7 +12,7 @@
 //! a subsystem silently dropping out of a run is itself a localized
 //! divergence, never a quiet match.
 
-use crate::Refusal;
+use crate::refusal::Refusal;
 use fs_blake3::hash_domain;
 
 /// Identity domain for per-subsystem tick digests.

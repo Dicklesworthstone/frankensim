@@ -14,7 +14,7 @@
 //!   tanh keeps the force smooth through zero slip (no stick chatter at
 //!   the tick rate) while saturating at μ·N.
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_math::det;
 
 /// Penetration cap [m] — beyond this the model is out of its domain

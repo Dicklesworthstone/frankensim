@@ -2195,9 +2195,9 @@ fn whole_path_source_cone_root(
     push_hash(&mut bytes, producer.dependency_source_root());
     push_hash(&mut bytes, producer.workspace_manifest_root());
     for source in [
-        &include_bytes!("acceptance.rs")[..],
+        &include_bytes!("campaign_flywheel_acceptance.rs")[..],
         &include_bytes!("../Cargo.toml")[..],
-        &include_bytes!("../src/lib.rs")[..],
+        &include_bytes!("../src/campaigns/flywheel.rs")[..],
         &include_bytes!("../../../Cargo.toml")[..],
         &include_bytes!("../../fs-ir/Cargo.toml")[..],
         &include_bytes!("../../fs-ir/src/lib.rs")[..],

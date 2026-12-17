@@ -55,12 +55,8 @@ use fs_material::{Uniaxial, WoolFelt};
 use fs_math::{c64::C64, det};
 use std::f64::consts::{PI, TAU};
 
-#[path = "shared_pad.rs"]
-mod shared_pad;
-use self::shared_pad::PadPoint;
-#[path = "modal_flow.rs"]
-mod modal_flow;
-use self::modal_flow::ModalFlow;
+use fs_modal::bank_flow::{self as modal_flow, ModalFlow};
+use fs_modal::shared_pad::{self, PadPoint};
 
 /// Idealized backcheck/rest gap, as in the reference engine.
 const CATCH_DISTANCE: f64 = 0.020;

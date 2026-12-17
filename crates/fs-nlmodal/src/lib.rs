@@ -49,6 +49,7 @@ use fs_phs::{
 mod membrane;
 pub use membrane::{VkSampledPlateParams, von_karman_sampled_plate_with_membrane};
 
+pub mod axial_mean;
 pub mod backbone;
 pub mod component;
 pub mod loaded;

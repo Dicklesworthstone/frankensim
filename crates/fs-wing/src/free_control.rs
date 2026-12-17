@@ -17,7 +17,7 @@
 //! near the center ... tendency to turn itself'. Quantitative levels
 //! remain Estimated (A7a is the only promotion path).
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_blake3::hash_domain;
 
 /// Sweep sample caps (absurd-input guards).

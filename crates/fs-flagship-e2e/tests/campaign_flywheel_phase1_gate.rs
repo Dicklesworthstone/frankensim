@@ -6,7 +6,7 @@
 //! CHECKPOINT FIXTURE — machinery conformance on a deliberately
 //! favorable linear θ-family. The six-month ACTIVATION claim (accept
 //! rate > 30% AND median warm-start savings ≥ 1.5× on customer-realistic
-//! corpora) is adjudicated exclusively by `fs_flywheel_e2e::activation`
+//! corpora) is adjudicated exclusively by `fs_flagship_e2e::campaigns::flywheel::activation`
 //! (bead sj31i.18): preregistered sampling frame, independent holdout,
 //! exact denominators, anytime-valid e-process bounds. This fixture can
 //! never activate anything.
@@ -248,7 +248,7 @@ fn p1_004_the_checkpoint_fixture_is_conformance_not_activation() {
     // NOT a sampling frame. It proves the speculation economy runs and
     // that the measurement can fail (hostile control); it mints no
     // activation authority. Activation is adjudicated exclusively by
-    // `fs_flywheel_e2e::activation` on preregistered holdout corpora.
+    // `fs_flagship_e2e::campaigns::flywheel::activation` on preregistered holdout corpora.
     let (accept_rate, median_savings, _, _) = run_checkpoint(24, 0.05);
     let median_savings =
         median_savings.expect("the conformance fixture must produce warm-started measurements");
@@ -287,7 +287,7 @@ fn p1_005_the_fixture_can_never_activate() {
     // adjudicator, refuse structurally: they are development-tagged
     // (holdout leakage) and nowhere near a preregistered frame's
     // minimum counts.
-    use fs_flywheel_e2e::activation::{
+    use fs_flagship_e2e::campaigns::flywheel::activation::{
         ActivationRefusal, ActivationThresholds, Outcome, Partition, Sample, SamplingFrame,
         StratumSpec, adjudicate,
     };

@@ -21,8 +21,6 @@
 //! determinism (G5: identical input-bound report and evidence commitments),
 //! and a cancellation storm (G4: a mid-loop cancel leaves consistent event
 //! and evidence prefixes with no residue).
-#![cfg(feature = "flywheel-e2e")]
-
 use std::collections::BTreeMap;
 
 use fs_evidence::{Color, IntervalOp, NumericalCertificate, NumericalKind, verified_from};

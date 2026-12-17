@@ -39,6 +39,8 @@ pub mod broad_phase;
 pub mod dispatch;
 /// Planar impulse/contact dynamics for lever escapements over `fs-contact` and `fs-tribo`.
 pub mod escapement;
+/// Penetration-spring + plastic-sink + regularized Coulomb skid/terrain contact.
+pub mod skid;
 /// Solver-independent finite-patch normal laws and their generic port embedding.
 pub mod normal_patch;
 /// Symmetric analytic primitive narrowphase (plane, sphere, capsule, ellipsoid,

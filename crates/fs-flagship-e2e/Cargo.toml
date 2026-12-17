@@ -23,10 +23,20 @@ full-campaigns = [
 ]
 # Opt-in Layer-4 self-knowledge integration battery (former `fs-selfknow-e2e`).
 selfknow-e2e = ["full-campaigns"]
+# Opt-in whole-loop flywheel E2E harness (former `fs-flywheel-e2e`).
+flywheel-e2e = [
+    "dep:fs-benchmark",
+    "dep:fs-geom",
+    "dep:fs-ledger",
+    "dep:fs-recompute",
+    "dep:fs-spececo",
+    "dep:fs-verify",
+]
 
 [dependencies]
 fs-archive = { path = "../fs-archive" }
 fs-bem = { path = "../fs-bem" }
+fs-benchmark = { path = "../fs-benchmark", optional = true }
 fs-bo = { path = "../fs-bo" }
 fs-cheb = { path = "../fs-cheb" }
 fs-checker = { path = "../fs-checker", optional = true }
@@ -36,10 +46,12 @@ fs-eproc = { path = "../fs-eproc" }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-fab = { path = "../fs-fab" }
+fs-geom = { path = "../fs-geom", features = ["sheaf-merge"], optional = true }
 fs-govern = { path = "../fs-govern", optional = true }
 fs-ivl = { path = "../fs-ivl" }
 fs-lattice = { path = "../fs-lattice" }
 fs-lbm = { path = "../fs-lbm" }
+fs-ledger = { path = "../fs-ledger", optional = true }
 fs-material = { path = "../fs-material" }
 fs-math = { path = "../fs-math" }
 fs-obs = { path = "../fs-obs" }
@@ -47,6 +59,7 @@ fs-opt = { path = "../fs-opt", optional = true }
 fs-package = { path = "../fs-package", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-race = { path = "../fs-race" }
+fs-recompute = { path = "../fs-recompute", features = ["tolerance-invalidation"], optional = true }
 fs-render = { path = "../fs-render", features = ["volumes"] }
 fs-rep-neural = { path = "../fs-rep-neural" }
 fs-report = { path = "../fs-report", optional = true }
@@ -55,11 +68,13 @@ fs-scenario = { path = "../fs-scenario" }
 fs-shapeprog = { path = "../fs-shapeprog" }
 fs-solid = { path = "../fs-solid" }
 fs-sos = { path = "../fs-sos" }
+fs-spececo = { path = "../fs-spececo", optional = true }
 fs-spectral = { path = "../fs-spectral" }
 fs-surrogate = { path = "../fs-surrogate" }
 fs-tropical = { path = "../fs-tropical" }
 fs-truss = { path = "../fs-truss" }
 fs-uq = { path = "../fs-uq" }
+fs-verify = { path = "../fs-verify", features = ["certified-speculation"], optional = true }
 fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
 fs-vpm = { path = "../fs-vpm" }
@@ -68,14 +83,21 @@ fs-vpm = { path = "../fs-vpm" }
 asupersync = { path = "../../../asupersync", features = ["test-internals"] }
 fs-adjoint = { path = "../fs-adjoint", features = ["explanation-objects"] }
 fs-alloc = { path = "../fs-alloc" }
+fs-asbuilt = { path = "../fs-asbuilt" }
+fs-blake3 = { path = "../fs-blake3" }
+fs-checker = { path = "../fs-checker" }
 fs-iface = { path = "../fs-iface" }
+fs-ir = { path = "../fs-ir", features = ["ladder-planner"] }
 fs-ledger = { path = "../fs-ledger" }
 fs-marquee = { path = "../fs-marquee" }
 fs-matdb = { path = "../fs-matdb" }
+fs-package = { path = "../fs-package" }
 fs-plan = { path = "../fs-plan", features = ["voi-queries"] }
 fs-sparse = { path = "../fs-sparse" }
 fs-surrogate = { path = "../fs-surrogate", features = ["abstraction-ladder"] }
 fs-symmetry = { path = "../fs-symmetry" }
+fs-time = { path = "../fs-time", features = ["time-slabs"] }
+fs-verify = { path = "../fs-verify", features = ["certified-speculation"] }
 
 [[test]]
 name = "campaign_epi"
@@ -88,6 +110,42 @@ required-features = ["full-campaigns"]
 [[test]]
 name = "campaign_selfknow"
 required-features = ["selfknow-e2e"]
+
+[[test]]
+name = "campaign_flywheel_acceptance"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_activation_stats"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_cal"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_dbg"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_e2e"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_phase1_gate"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_phase2_gate"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_phase3_gate"
+required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "campaign_flywheel_pi_semantics"
+required-features = ["flywheel-e2e"]
 
 [lints]
 workspace = true

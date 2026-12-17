@@ -10,7 +10,7 @@
 #![cfg(feature = "flywheel-e2e")]
 
 use fs_evidence::{Color, IntervalOp, ValidityDomain};
-use fs_flywheel_e2e::{LoopConfig, run_loop, speedups};
+use fs_flagship_e2e::campaigns::flywheel::{LoopConfig, run_loop, speedups};
 
 fn verdict(case: &str, detail: &str) {
     println!(
@@ -295,7 +295,7 @@ fn fw_003_g5_whole_loop_determinism() {
         negative_zero.trace_hash(),
         "the G5 hash preserves signed-zero bit identity"
     );
-    let assert_sensitive = |label: &str, mutate: &dyn Fn(&mut fs_flywheel_e2e::LoopReport)| {
+    let assert_sensitive = |label: &str, mutate: &dyn Fn(&mut fs_flagship_e2e::campaigns::flywheel::LoopReport)| {
         let mut changed = run_loop(&LoopConfig::baseline(), 0, 991);
         mutate(&mut changed);
         assert_ne!(base_hash, changed.trace_hash(), "the G5 hash binds {label}");
@@ -460,7 +460,7 @@ fn fw_005_telemetry_completeness() {
     );
 }
 
-fn events_with_stage<'a>(report: &'a fs_flywheel_e2e::LoopReport, stage: &str) -> Vec<&'a str> {
+fn events_with_stage<'a>(report: &'a fs_flagship_e2e::campaigns::flywheel::LoopReport, stage: &str) -> Vec<&'a str> {
     report
         .events
         .iter()
@@ -469,7 +469,7 @@ fn events_with_stage<'a>(report: &'a fs_flywheel_e2e::LoopReport, stage: &str) -
         .collect()
 }
 
-fn solve_event_costs(report: &fs_flywheel_e2e::LoopReport) -> Vec<f64> {
+fn solve_event_costs(report: &fs_flagship_e2e::campaigns::flywheel::LoopReport) -> Vec<f64> {
     events_with_stage(report, "stage=solve")
         .into_iter()
         .map(|event| {
@@ -599,7 +599,7 @@ fn fw_007_cancellation_charges_every_completed_branch_prefix() {
 
 #[test]
 fn fw_008_zero_work_speedups_are_neutral_and_finite() {
-    let (isolated, composed) = fs_flywheel_e2e::speedups(0, 0x5eed);
+    let (isolated, composed) = fs_flagship_e2e::campaigns::flywheel::speedups(0, 0x5eed);
     assert_eq!(isolated.len(), 4);
     assert!(
         isolated
@@ -611,7 +611,7 @@ fn fw_008_zero_work_speedups_are_neutral_and_finite() {
 
 #[test]
 fn fw_010_admitted_headline_carries_lineage_and_refuses_estimated() {
-    use fs_flywheel_e2e::HeadlineAdmissionRefusal;
+    use fs_flagship_e2e::campaigns::flywheel::HeadlineAdmissionRefusal;
     use fs_ledger::colors::ColorAdmissionRefusal;
 
     // No speculation: the headline stays positive and must convert to

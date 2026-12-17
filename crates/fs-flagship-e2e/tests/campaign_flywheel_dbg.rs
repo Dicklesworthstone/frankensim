@@ -3,7 +3,7 @@
 //! check behind the measured fw-001 compounding assertion).
 #![cfg(feature = "flywheel-e2e")]
 
-use fs_flywheel_e2e::{LoopConfig, run_loop};
+use fs_flagship_e2e::campaigns::flywheel::{LoopConfig, run_loop};
 
 #[test]
 fn config_sweep_smoke() {

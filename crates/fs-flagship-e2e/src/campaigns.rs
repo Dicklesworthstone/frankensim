@@ -1,6 +1,6 @@
 //! Consolidated single-campaign verification and discovery suites.
 //!
-//! Consolidates 12 former standalone single-campaign `fs-*-e2e` crates into
+//! Consolidates 13 former standalone single-campaign `fs-*-e2e` crates into
 //! `fs-flagship-e2e::campaigns` while keeping browser-exposed campaigns
 //! wasm32-clean when `default-features = false`.
 
@@ -31,3 +31,6 @@ pub mod epi;
 /// Consolidated from `fs-thrust-e2e`.
 #[cfg(feature = "full-campaigns")]
 pub mod thrust;
+/// Consolidated from `fs-flywheel-e2e`.
+#[cfg(feature = "flywheel-e2e")]
+pub mod flywheel;

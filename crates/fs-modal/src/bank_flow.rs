@@ -7,18 +7,18 @@
 //! This adapter allocates nothing and introduces no additional retained-state model.
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ModalFlow {
-    pub(crate) c1: f64,
-    pub(crate) c2: f64,
-    pub(crate) c3: f64,
-    pub(crate) qq: f64,
-    pub(crate) qv: f64,
-    pub(crate) vq: f64,
-    pub(crate) vv: f64,
-    pub(crate) ha: f64,
-    pub(crate) bqa: f64,
-    pub(crate) bva: f64,
-    pub(crate) cross: f64,
+pub struct ModalFlow {
+    pub c1: f64,
+    pub c2: f64,
+    pub c3: f64,
+    pub qq: f64,
+    pub qv: f64,
+    pub vq: f64,
+    pub vv: f64,
+    pub ha: f64,
+    pub bqa: f64,
+    pub bva: f64,
+    pub cross: f64,
 }
 
 impl ModalFlow {
@@ -26,7 +26,7 @@ impl ModalFlow {
     /// Modal loss can be negative during exchange with the bridge; the common
     /// loss solve adds the reciprocal board change before booking physical heat.
     #[inline]
-    pub(crate) fn loss(&self, velocity: f64, bridge_mid_velocity: f64) -> [f64; 3] {
+    pub fn loss(&self, velocity: f64, bridge_mid_velocity: f64) -> [f64; 3] {
         let next = self.c1 * velocity + self.c2 * bridge_mid_velocity;
         [next, (velocity - next) * (velocity + next), self.c3 * velocity]
     }
@@ -34,7 +34,7 @@ impl ModalFlow {
     /// Free endpoint after the intrinsic pre-half-flow, followed by exact ZOH.
     /// The reaction's bridge-dependent part is included in the common Schur.
     #[inline]
-    pub(crate) fn predict(&self, q: f64, v: f64, bridge_mid_velocity: f64) -> ([f64; 2], [f64; 3]) {
+    pub fn predict(&self, q: f64, v: f64, bridge_mid_velocity: f64) -> ([f64; 2], [f64; 3]) {
         let [velocity, loss, drag] = self.loss(v, bridge_mid_velocity);
         let fq = self.qq * q + self.qv * velocity;
         let fv = self.vq * q + self.vv * velocity;
@@ -44,7 +44,7 @@ impl ModalFlow {
     /// Finish against the SAME accepted average bridge displacement as active
     /// strings. Return the reciprocal average force and post-loss source.
     #[inline]
-    pub(crate) fn finish(&self, q: f64, fq: f64, fv: f64, bridge_mid_position: f64)
+    pub fn finish(&self, q: f64, fq: f64, fv: f64, bridge_mid_position: f64)
         -> ([f64; 2], [f64; 2]) {
         let next_q = fq + self.bqa * bridge_mid_position;
         let next_v = fv + self.bva * bridge_mid_position;

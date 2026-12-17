@@ -7,7 +7,7 @@ use fs_math::det;
 /// The bank stores other modal state beside velocity; the active prefix uses
 /// a contiguous velocity slice. This projection keeps the shared flow generic
 /// without packing or allocating on the audio path.
-pub(crate) trait ModalVelocity {
+pub trait ModalVelocity {
     fn velocity(&self) -> f64;
     fn add_velocity(&mut self, increment: f64);
 }
@@ -18,19 +18,19 @@ impl ModalVelocity for f64 {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PadPoint {
-    pub(crate) shape: Vec<f64>,
-    pub(crate) lift: f64,
-    pub(crate) norm_string: f64,
+pub struct PadPoint {
+    pub shape: Vec<f64>,
+    pub lift: f64,
+    pub norm_string: f64,
     /// expm1(-drag*norm*duration)/norm for the current engagement and basis.
-    pub(crate) coef: f64,
-    pub(crate) norm: f64,
+    pub coef: f64,
+    pub norm: f64,
 }
 
 impl PadPoint {
     /// Refresh when engagement or the loaded board basis changes. Finite
     /// nonnegative drag is admitted by the physical pad specification.
-    pub(crate) fn prepare(&mut self, drag: f64, bridge_norm2: f64, duration: f64) {
+    pub fn prepare(&mut self, drag: f64, bridge_norm2: f64, duration: f64) {
         self.norm = self.norm_string + self.lift * self.lift * bridge_norm2;
         self.coef = if self.norm == 0.0 || drag == 0.0 { 0.0 }
             else { det::expm1(-drag * self.norm * duration) / self.norm };
@@ -41,7 +41,7 @@ impl PadPoint {
     /// impulse multiplying the bridge row and the physical dissipated heat.
     /// The caller carries that impulse into the bridge velocity before another
     /// station acts, and may accumulate its vector update once per course.
-    pub(crate) fn apply<T: ModalVelocity>(&self, active: &mut [f64], bank: &mut [T], bridge_speed: f64) -> (f64, f64) {
+    pub fn apply<T: ModalVelocity>(&self, active: &mut [f64], bank: &mut [T], bridge_speed: f64) -> (f64, f64) {
         debug_assert_eq!(self.shape.len(), active.len() + bank.len());
         if self.coef == 0.0 {
             return (0.0, 0.0);

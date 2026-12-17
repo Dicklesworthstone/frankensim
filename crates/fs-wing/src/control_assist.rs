@@ -11,7 +11,7 @@
 //! typed refusal, executed by the battery, so assist tuning can never
 //! leak into historical claims.
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 
 /// Authority cap: |assist command| ≤ frac × canard travel.
 pub const MAX_AUTHORITY_FRAC: f64 = 0.5;

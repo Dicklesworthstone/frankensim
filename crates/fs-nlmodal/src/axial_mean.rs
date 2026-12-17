@@ -9,13 +9,13 @@
 //! geometry, so this mean gives its exact integrated reciprocal impulse.
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct AxialMean {
+pub struct AxialMean {
     velocity_gain_s: f64,
     residual_gain_s2: f64,
 }
 
 impl AxialMean {
-    pub(crate) fn try_new(held_displacement: f64, ramp_displacement: f64,
+    pub fn try_new(held_displacement: f64, ramp_displacement: f64,
         duration_s: f64) -> Option<Self> {
         if !duration_s.is_finite() || duration_s <= 0.0
             || [held_displacement, ramp_displacement].iter().any(|x| !x.is_finite() || *x < 0.0) {
@@ -30,7 +30,7 @@ impl AxialMean {
     /// Original mass-normalized displacement, velocity and held acceleration.
     /// The caller checks representability before publishing a physical state.
     #[inline]
-    pub(crate) fn displacement(self, q: f64, v: f64, force: f64, omega2: f64) -> f64 {
+    pub fn displacement(self, q: f64, v: f64, force: f64, omega2: f64) -> f64 {
         q + self.velocity_gain_s * v + self.residual_gain_s2 * (force - omega2 * q)
     }
 }

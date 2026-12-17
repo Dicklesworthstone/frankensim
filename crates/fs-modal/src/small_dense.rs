@@ -1,6 +1,6 @@
 //! Small dense symmetric kernels for the COLD voice-set change.
 //!
-//! Why this exists: the offline reference uses `fs_modal::eigh_gen_dense` for
+//! Why this exists: the offline reference uses `crate::eigh_gen_dense` for
 //! every small pencil, and so does this crate at construction. Inside the
 //! browser, however, that routine (and everything built on `f64::mul_add`)
 //! runs on a software fused multiply-add: measured 1.79 ms per 25x25 pencil

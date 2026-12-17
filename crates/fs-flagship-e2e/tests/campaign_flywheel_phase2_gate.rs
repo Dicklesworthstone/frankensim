@@ -434,13 +434,13 @@ fn p2_001_adjoint_beats_derivative_free() {
     // Anytime-valid paired claim: shares the activation module\'s
     // preregistered e-process primitive (canonical row order; the
     // running maximum makes optional stopping sound).
-    let e_value = fs_flywheel_e2e::activation::e_process(outcomes.values().copied(), 0.5, 0.5);
+    let e_value = fs_flagship_e2e::campaigns::flywheel::activation::e_process(outcomes.values().copied(), 0.5, 0.5);
     // Order invariance: the canonical BTreeMap order IS the preregistered
     // path; rebuilding from shuffled insertion replays identically.
     let mut shuffled: Vec<((usize, u64), bool)> = outcomes.iter().map(|(k, v)| (*k, *v)).collect();
     shuffled.rotate_left(7);
     let replay: std::collections::BTreeMap<(usize, u64), bool> = shuffled.into_iter().collect();
-    let replay_e = fs_flywheel_e2e::activation::e_process(replay.values().copied(), 0.5, 0.5);
+    let replay_e = fs_flagship_e2e::campaigns::flywheel::activation::e_process(replay.values().copied(), 0.5, 0.5);
     assert!(
         (e_value - replay_e).abs() == 0.0,
         "row order must not move the claim"

@@ -5,7 +5,7 @@
 //! (the crate is feature-gated at the root); the statistical authority
 //! itself has no loop dependencies.
 
-use fs_flywheel_e2e::activation::{
+use fs_flagship_e2e::campaigns::flywheel::activation::{
     ActivationRefusal, ActivationThresholds, Outcome, Partition, Sample, SamplingFrame,
     StratumSpec, adjudicate,
 };

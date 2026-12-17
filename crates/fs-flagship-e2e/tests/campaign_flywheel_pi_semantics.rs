@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use fs_flywheel_e2e::{
+use fs_flagship_e2e::campaigns::flywheel::{
     KINEMATIC_VISCOSITY_DIMS, WEDGE_ROLE_DENSITY, WEDGE_ROLE_DYNAMIC_VISCOSITY, WEDGE_ROLE_LENGTH,
     WEDGE_ROLE_VELOCITY, WedgeMaterial, WedgeRoleError, wedge_descriptor,
 };

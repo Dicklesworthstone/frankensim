@@ -45,6 +45,8 @@ pub mod cinematic_budget;
 pub mod cinematic_config;
 pub mod cinematic_config_codec;
 pub mod cinematic_sound;
+/// Per-tick per-subsystem causal-order determinism checkpoints.
+pub mod checkpoint;
 pub mod claim_class;
 pub mod color;
 mod discrepancy;
