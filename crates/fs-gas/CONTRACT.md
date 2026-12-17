@@ -1,5 +1,32 @@
 # fs-gas contract
 
+## Conservative 0-D gas control volumes, choked orifice events & interval p-V lane (`control_volume`)
+
+`control_volume` implements Phase E5 (`frankensim-ext-gas-control-volumes-fuet`,
+`e5.control_volume`) with `#![forbid(unsafe_code)]`, 100% `fs_math::det`
+transcendentals, and zero forbidden crate edges (wall heat enters via typed cards/ports
+without depending on `fs-thermal`, and `V(theta)` enters as geometry data without
+depending on `fs-motion`):
+
+- **Conservative state & double-count guard (`ControlVolumeState`):** tracks mass,
+  species, volume, and internal/total energy (`LumpedInternalEnergy` or
+  `TotalEnergyWithMomentum` with explicit potential datum). Enforces
+  `EnergyAccountingConvention`: `TotalChemicalEnergy` refuses nonzero explicit reaction
+  heat, and `SensiblePlusReactionSource` refuses nonzero species formation energies.
+- **Certified compressible orifice flow (`evaluate_isentropic_orifice_flow`,
+  `certify_choke_transition_event`):** bidirectional isentropic nozzle with discharge
+  coefficient `C_d` and safeguarded bisection locating `r(t) = r_crit` branch crossings.
+- **Cycle closures & First-Law ledger (`simulate_closed_cylinder_cycle`,
+  `simulate_air_standard_cycle`):** Woschni/Annand wall heat and Wiebe combustion cards
+  with explicit `ClosureAuthority` (refusing calibration-as-validation reuse), crevice,
+  blow-by, evaporation, and FMEP friction, closing the per-cycle First-Law ledger and
+  matching closed-form Otto/Diesel/Atkinson air-standard efficiencies.
+- **Interval p-V lane (`propagate_interval_pv_cycle`):** propagates parameter intervals
+  to certified pressure/work envelopes with strictly separated `numerical_enclosure_j`,
+  `parametric_uncertainty_j`, and `model_form_discrepancy_j` components; refuses
+  `IndependentRss` when `independence_evidence_ref` is empty.
+  Verified by `crates/fs-gas/tests/control_volume_e5.rs`.
+
 ## Purpose and layer
 
 L3 gas evolution over thermochemical source owners, from source-backed
@@ -10575,3 +10602,27 @@ v1 elements migrated out of `fs-material`:
   `2 H2 + O2 -> 2 H2O` with exact H/O/N element balance, selective H2/N2
   membrane enrichment (`observed_order = 1.999256`), and full 3-owner coupled
   process-train composition with `fs_porous::adsorption_bed::AdsorptionBed`.
+
+## Phase E5 Combustion Chemistry Ladder (`frankensim-ext-gas-chemistry-ladder-paqh`, `e5.chemistry`)
+
+`fs_gas::chemistry::combustion_ladder` provides the explicit D6/D9 combustion
+fidelity ladder over `fs_gas::chemistry::IsochoricReactor` and
+`fs_gas::control_volume::WiebeCombustionCard`:
+
+- **`MechanismProvenanceReceipt`**: pins mechanism identifier, source commit,
+  blob hash, caloric convention, and uncertainty disclosure, strictly refusing
+  bare `"latest"` / mutable / unpinned tags (`UnpinnedMechanismProvenance`).
+- **`CalibrationSplit` / `validate_wiebe_calibration_split`**: mechanically
+  enforces disjoint calibration vs blind-validation cycle IDs and dataset refs
+  (`ValidationLaundering` on any overlap); promotes authority from `Estimated`
+  to `ValidatedPerDataset` only when blind validation passes within declared
+  error bounds.
+- **`LivengoodWuKnockCard` / `evaluate_livengood_wu_knock` (`[F]`)**: Douaud &
+  Eyzat (1978) / Arrhenius ignition-delay autoignition integral with explicit
+  `(p, T, ON)` validity domain refusal (`ValidityDomainBreach`, zero silent
+  extrapolation) and exact piecewise-linear knock-onset interpolation.
+- **`audit_stiff_work_precision`**: compares `BackwardEuler` and `Sdirk2` on
+  `IsochoricReactor` with element, energy, and Second-Law entropy accounting.
+- **No-claim boundary**: homogeneous 0-D kinetics and fitted knock/Wiebe cards
+  never claim resolved multi-D flame propagation, spray breakup, or emissions
+  certification.

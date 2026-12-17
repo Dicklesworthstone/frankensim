@@ -315,3 +315,25 @@ determinism.
   implements those rungs. The bottom rung's cost is likewise a hint: a
   conjugate correlation-rung solve costs one inner conduction solve per outer
   iteration, which the consumer measures, not this crate.
+
+## Phase E6 `ModelCrosswalk`, `FidelitySheaf`, and `ProofCarryingMachineTwin` (`e6.crosswalk_router`, bead `frankensim-ext-fidelity-crosswalk-t2td`)
+
+- `crosswalk_sheaf::evaluate_model_crosswalk` measures exact naturality defects on
+  declared conserved quantities and QoIs between two model representations with
+  explicit lifting/projection artifact references and unit-match admission; it
+  carries `CROSSWALK_LOCAL_NO_CLAIM` and never claims global equivalence.
+- `crosswalk_sheaf::solve_fidelity_sheaf` assigns locally admissible models over
+  operating-regime/spacetime cells via `FidelityGraph`, detects overlap glueing
+  `SheafObstruction`s when adjacent models fail crosswalk budgets, escalates
+  obstructed cells deterministically along admitted graph edges (or refuses
+  fail-closed), and strictly enforces evidence monotonicity (`ColorRank` of any
+  routed output or glued overlap may never exceed its weakest input rank).
+- `crosswalk_sheaf::audit_router_trajectory` and `compare_router_vs_fixed_fidelity`
+  enforce minimum-dwell / switch-rate anti-thrashing guards and adjudicate
+  compute-cost savings at bounded decision error against a fixed-fidelity replay.
+- `crosswalk_sheaf::ProofCarryingMachineTwin` retains content-addressed geometry,
+  material posterior, controller, model graph, sensor history, crosswalks,
+  unresolved discrepancies, acyclic claim provenance with downstream-only
+  invalidation on `ingest_measurement`, and value-per-cost OED experiment ranking.
+- Canonical Phase E6 release gate: `crates/fs-ladder/tests/fidelity_crosswalk_e6.rs`
+  (`e6_crosswalk_router_end_to_end_gate`, manifest `tests/e2e/new_domains/contributions/t2td/e6.toml`).

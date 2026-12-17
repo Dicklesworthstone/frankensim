@@ -1679,3 +1679,1633 @@ fn encode_skips(bytes: &mut Vec<u8>, skips: &[TypedSkip]) {
         skip.encode(bytes);
     }
 }
+
+/// Wire schema identifier for bounded redacted `fs-obs` journey projections.
+pub const JOURNEY_PROJECTION_SCHEMA: &str = "frankensim.fs-obs.journey-projection.v1";
+/// Projection rule version bound into every emitted JSONL and pretty record.
+pub const JOURNEY_PROJECTION_RULE_VERSION: u32 = 1;
+/// Domain tag separating journey projection digests from receipt digests.
+pub const JOURNEY_PROJECTION_DOMAIN: &str = "org.frankensim.fs-vmanifest.journey-projection.v1";
+/// Domain tag separating expanded per-profile campaign run specs.
+pub const CAMPAIGN_RUN_SPEC_DOMAIN: &str = "org.frankensim.fs-vmanifest.campaign-run-spec.v1";
+/// Hard byte cap for one serialized JSONL or pretty projection record.
+pub const MAX_PROJECTION_WIRE_BYTES: usize = 65_536;
+/// Hard cap on retained diagnostic strings per projection record.
+pub const MAX_PROJECTION_DIAGNOSTICS: usize = 64;
+
+/// Explicit phase-control actions tested across every [`JourneyPhase`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum PhaseControlAction {
+    /// Request cancellation transition (`-> Cancel`).
+    Cancel = 0,
+    /// Request pause transition (`-> Pause`).
+    Pause = 1,
+    /// Request migration transition (`-> Migrate`).
+    Migrate = 2,
+    /// Request resume transition (`-> Resume`).
+    Resume = 3,
+    /// Request fork transition (`-> Fork`).
+    Fork = 4,
+}
+
+impl PhaseControlAction {
+    /// Target phase named by this control action.
+    #[must_use]
+    pub const fn target_phase(self) -> JourneyPhase {
+        match self {
+            Self::Cancel => JourneyPhase::Cancel,
+            Self::Pause => JourneyPhase::Pause,
+            Self::Migrate => JourneyPhase::Migrate,
+            Self::Resume => JourneyPhase::Resume,
+            Self::Fork => JourneyPhase::Fork,
+        }
+    }
+}
+
+impl JourneyCursor {
+    /// Apply one phase-control action (`Cancel`, `Pause`, `Migrate`, `Resume`,
+    /// or `Fork`). Illegal transitions refuse without mutating cursor state.
+    pub fn apply_control(&mut self, action: PhaseControlAction) -> Result<(), JourneyError> {
+        self.transition(action.target_phase())
+    }
+}
+
+/// Validate a proposed phase-transition edge list against the production
+/// journey phase graph.
+///
+/// Refuses empty graphs, self-loops, duplicate edges, transitions disallowed by
+/// [`JourneyPhase::allows`], graphs missing [`JourneyPhase::Discover`], and any
+/// vertex unreachable from [`JourneyPhase::Discover`].
+pub fn validate_phase_graph(edges: &[(JourneyPhase, JourneyPhase)]) -> Result<(), JourneyError> {
+    if edges.is_empty() {
+        return Err(JourneyError::new(
+            "journey-malformed-phase-graph",
+            "phase graph must contain at least one edge",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut vertices = BTreeSet::new();
+    let mut adj: std::collections::BTreeMap<JourneyPhase, Vec<JourneyPhase>> =
+        std::collections::BTreeMap::new();
+    for &(from, to) in edges {
+        if from == to {
+            return Err(JourneyError::new(
+                "journey-malformed-phase-graph",
+                format!("self-loop on phase {from:?} is forbidden"),
+            ));
+        }
+        if !from.allows(to) {
+            return Err(JourneyError::new(
+                "journey-malformed-phase-graph",
+                format!("disallowed phase graph edge {from:?} -> {to:?}"),
+            ));
+        }
+        if !seen.insert((from, to)) {
+            return Err(JourneyError::new(
+                "journey-malformed-phase-graph",
+                format!("duplicate phase graph edge {from:?} -> {to:?}"),
+            ));
+        }
+        vertices.insert(from);
+        vertices.insert(to);
+        adj.entry(from).or_default().push(to);
+    }
+    if !vertices.contains(&JourneyPhase::Discover) {
+        return Err(JourneyError::new(
+            "journey-malformed-phase-graph",
+            "phase graph must include Discover as its entry vertex",
+        ));
+    }
+    let mut reachable = BTreeSet::new();
+    let mut stack = vec![JourneyPhase::Discover];
+    while let Some(node) = stack.pop() {
+        if reachable.insert(node) {
+            if let Some(nexts) = adj.get(&node) {
+                for &nxt in nexts {
+                    if !reachable.contains(&nxt) {
+                        stack.push(nxt);
+                    }
+                }
+            }
+        }
+    }
+    if reachable.len() != vertices.len() {
+        return Err(JourneyError::new(
+            "journey-malformed-phase-graph",
+            format!(
+                "phase graph has {} unreachable vertex/vertices from Discover",
+                vertices.len() - reachable.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// One expanded, single-profile campaign run derived from a multi-profile suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CampaignRunSpec {
+    /// Deterministic stable run identifier (`<journey>/<profile>`).
+    pub run_id: String,
+    /// Exact governing journey manifest bound to this single atomic or composite profile.
+    pub manifest: JourneyManifest,
+    /// Content digest of `manifest`.
+    pub manifest_digest: ContentHash,
+    /// Domain-separated content digest of this expanded run spec.
+    pub run_digest: ContentHash,
+}
+
+/// Expand a multi-profile suite request into separate single-profile
+/// [`CampaignRunSpec`] entries, each producing its own separately retained
+/// [`CampaignReceipt`].
+///
+/// Refuses empty profile lists, duplicate rendered profiles, or invalid
+/// composite definitions.
+pub fn expand_campaign_runs(
+    base: &JourneyManifest,
+    requested_profiles: &[ProfileId],
+) -> Result<Vec<CampaignRunSpec>, JourneyError> {
+    base.validate()?;
+    if requested_profiles.is_empty() {
+        return Err(JourneyError::new(
+            "journey-profile-expansion-empty",
+            "multi-profile expansion requires at least one profile",
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(requested_profiles.len());
+    for profile in requested_profiles {
+        validate_profile(profile)?;
+        let rendered = profile.render();
+        if !seen.insert(rendered.clone()) {
+            return Err(JourneyError::new(
+                "journey-duplicate-profile-expansion",
+                format!("duplicate profile {rendered:?} in multi-profile expansion"),
+            ));
+        }
+        let mut run_manifest = base.clone();
+        run_manifest.profile = profile.clone();
+        let manifest_digest = run_manifest.digest()?;
+        let safe_profile = rendered.replace('@', "-");
+        let run_id = format!("{}/{safe_profile}", base.journey.as_str());
+        validate_id("campaign-run", &run_id)?;
+        let mut bytes = Vec::new();
+        push_text(&mut bytes, &run_id);
+        push_hash(&mut bytes, manifest_digest);
+        let run_digest = hash_domain(CAMPAIGN_RUN_SPEC_DOMAIN, &bytes);
+        out.push(CampaignRunSpec {
+            run_id,
+            manifest: run_manifest,
+            manifest_digest,
+            run_digest,
+        });
+    }
+    Ok(out)
+}
+
+/// Mutation-testable guard mask covering every fail-closed V.4.1 projection,
+/// receipt, promotion, and redaction invariant. Production code ALWAYS runs
+/// [`JourneyGuardMask::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JourneyGuardMask {
+    /// Enforce nonblank Five Explicits on `JourneyManifest`.
+    pub check_five_explicits: bool,
+    /// Enforce consistency between terminal `ExecutionDisposition` and `RequestedPredicateOutcome`.
+    pub check_outcome_consistency: bool,
+    /// Enforce fail-closed scientific promotion conjunction.
+    pub check_promotion_conjunction: bool,
+    /// Enforce `EvidenceIntegrity::Failed` precedence over favorable adjudication.
+    pub check_integrity_precedence: bool,
+    /// Keep `TimedOutFinalized` and `BudgetExhaustedFinalized` strictly distinct.
+    pub check_timeout_vs_budget_separation: bool,
+    /// Enforce `OperationVerb::Prove` returning `Unsatisfied` on `Refuted`/`Failed`.
+    pub check_prove_refutation_unsatisfied: bool,
+    /// Derive `Unsupported` strictly from `OutsideDomain` or `MissingCapability`.
+    pub check_unsupported_derivation: bool,
+    /// Require `EvidenceCompleteness::Complete` before projecting favorable truth.
+    pub check_completeness_required_for_truth: bool,
+    /// Refuse deleted/empty `requested_predicate` on scoped receipts.
+    pub check_deleted_predicate_refusal: bool,
+    /// Redact declared secret material from JSONL and pretty projections.
+    pub check_secret_redaction: bool,
+}
+
+impl JourneyGuardMask {
+    /// All V.4.1 guards active (mandatory for production calls).
+    pub const ALL: Self = Self {
+        check_five_explicits: true,
+        check_outcome_consistency: true,
+        check_promotion_conjunction: true,
+        check_integrity_precedence: true,
+        check_timeout_vs_budget_separation: true,
+        check_prove_refutation_unsatisfied: true,
+        check_unsupported_derivation: true,
+        check_completeness_required_for_truth: true,
+        check_deleted_predicate_refusal: true,
+        check_secret_redaction: true,
+    };
+}
+
+/// Validate a [`JourneyManifest`] under an explicit [`JourneyGuardMask`]
+/// (production callers use [`JourneyManifest::validate`]).
+pub fn validate_manifest_with_mask(
+    manifest: &JourneyManifest,
+    mask: JourneyGuardMask,
+) -> Result<(), JourneyError> {
+    if manifest.schema_version == 0 {
+        return Err(JourneyError::new(
+            "journey-schema-version",
+            "journey schema version must be nonzero",
+        ));
+    }
+    if mask.check_five_explicits {
+        for (field, value) in [
+            ("units", manifest.explicits.units),
+            ("seeds", manifest.explicits.seeds),
+            ("budgets", manifest.explicits.budgets),
+            ("versions", manifest.explicits.versions),
+            ("capabilities", manifest.explicits.capabilities),
+        ] {
+            validate_text(field, value).map_err(|_| {
+                JourneyError::new(
+                    "journey-five-explicits",
+                    format!("Five Explicits field {field} is missing or out of bounds"),
+                )
+            })?;
+        }
+    }
+    manifest.artifact_sandbox.validate()?;
+    manifest.public_surface.validate()?;
+    manifest.scale.validate()?;
+    manifest.defaults.validate()?;
+    validate_profile(&manifest.profile)
+}
+
+/// Validate a [`ReceiptOutcome`] under an explicit [`JourneyGuardMask`].
+pub fn validate_outcome_with_mask(
+    outcome: ReceiptOutcome,
+    mask: JourneyGuardMask,
+) -> Result<(), JourneyError> {
+    if !mask.check_outcome_consistency {
+        return Ok(());
+    }
+    outcome.validate()
+}
+
+/// Validate a [`ScientificAssessment`] under an explicit [`JourneyGuardMask`].
+pub fn validate_science_with_mask(
+    science: &ScientificAssessment,
+    mask: JourneyGuardMask,
+) -> Result<(), JourneyError> {
+    science.claim.normalized_graph()?;
+    if mask.check_promotion_conjunction {
+        return science.validate();
+    }
+    Ok(())
+}
+
+/// Project an [`OperationReceipt`] referencing `job` under an explicit
+/// [`JourneyGuardMask`] for mutation testing of every projection edge.
+pub fn project_operation_for_job_with_mask(
+    operation_id: impl Into<String>,
+    verb: OperationVerb,
+    phase: JourneyPhase,
+    job: &JobReceipt,
+    mask: JourneyGuardMask,
+) -> Result<OperationReceipt, JourneyError> {
+    if mask.check_deleted_predicate_refusal {
+        validate_id("job requested predicate", &job.requested_predicate)?;
+    }
+    validate_id("job", &job.job_id)?;
+    validate_outcome_with_mask(job.outcome, mask)?;
+    validate_hash_references("job attempts", &job.attempts)?;
+    validate_science_with_mask(&job.science, mask)?;
+    validate_skips(&job.skips)?;
+
+    let predicate = match verb {
+        OperationVerb::Status | OperationVerb::Cancel => RequestedPredicateOutcome::Satisfied,
+        OperationVerb::Prove | OperationVerb::Adjudicate => {
+            predicate_for_science_with_mask(verb, job, mask)
+        }
+        OperationVerb::Execute
+        | OperationVerb::Verify
+        | OperationVerb::Share
+        | OperationVerb::Replay => job.outcome.predicate,
+    };
+    let receipt = OperationReceipt {
+        operation_id: operation_id.into(),
+        journey: job.journey.clone(),
+        verb,
+        phase,
+        outcome: ReceiptOutcome {
+            execution: ExecutionDisposition::Completed,
+            predicate,
+        },
+        referenced_receipt: Some(if mask.check_deleted_predicate_refusal {
+            job.digest()?
+        } else {
+            hash_domain(JOB_RECEIPT_DOMAIN, job.job_id.as_bytes())
+        }),
+        skips: Vec::new(),
+    };
+    validate_id("operation", &receipt.operation_id)?;
+    validate_outcome_with_mask(receipt.outcome, mask)?;
+    Ok(receipt)
+}
+
+fn predicate_for_science_with_mask(
+    verb: OperationVerb,
+    job: &JobReceipt,
+    mask: JourneyGuardMask,
+) -> RequestedPredicateOutcome {
+    if mask.check_integrity_precedence && job.science.integrity == EvidenceIntegrity::Failed {
+        return RequestedPredicateOutcome::IntegrityOrSecurityFailure;
+    }
+    match job.outcome.execution {
+        ExecutionDisposition::CancelledAndDrained => {
+            return RequestedPredicateOutcome::CancelledAndDrained;
+        }
+        ExecutionDisposition::TimedOutFinalized => {
+            return RequestedPredicateOutcome::TimeoutFinalized;
+        }
+        ExecutionDisposition::InfrastructureFailed => {
+            return RequestedPredicateOutcome::InfrastructureError;
+        }
+        ExecutionDisposition::BudgetExhaustedFinalized => {
+            return if mask.check_timeout_vs_budget_separation {
+                RequestedPredicateOutcome::BudgetExhaustedFinalized
+            } else {
+                RequestedPredicateOutcome::TimeoutFinalized
+            };
+        }
+        _ => {}
+    }
+    if mask.check_unsupported_derivation
+        && (job.science.domain == DomainApplicability::OutsideDomain
+            || job.science.support == OperationalSupport::MissingCapability)
+    {
+        return RequestedPredicateOutcome::Unsupported;
+    }
+    if job.science.domain == DomainApplicability::Indeterminate
+        || (mask.check_integrity_precedence && job.science.integrity == EvidenceIntegrity::Unknown)
+        || (mask.check_completeness_required_for_truth
+            && job.science.completeness != EvidenceCompleteness::Complete)
+    {
+        return RequestedPredicateOutcome::IndeterminateOrIncomplete;
+    }
+    match (verb, job.science.adjudication) {
+        (OperationVerb::Prove, ClaimAdjudication::Supported) => {
+            RequestedPredicateOutcome::Satisfied
+        }
+        (OperationVerb::Prove, ClaimAdjudication::Failed | ClaimAdjudication::Refuted) => {
+            if mask.check_prove_refutation_unsatisfied {
+                RequestedPredicateOutcome::Unsatisfied
+            } else {
+                RequestedPredicateOutcome::Satisfied
+            }
+        }
+        (
+            OperationVerb::Adjudicate,
+            ClaimAdjudication::Supported | ClaimAdjudication::Failed | ClaimAdjudication::Refuted,
+        ) => RequestedPredicateOutcome::Satisfied,
+        _ => RequestedPredicateOutcome::IndeterminateOrIncomplete,
+    }
+}
+
+/// Distinct scope tag carried by durable wire projections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum ReceiptScopeKind {
+    /// One user-requested operation (the sole scope that carries `process_code`).
+    Operation = 0,
+    /// One concrete execution attempt.
+    Attempt = 1,
+    /// One aggregate job and exact claim revision.
+    Job = 2,
+    /// One single-profile campaign run.
+    Campaign = 3,
+}
+
+impl ReceiptScopeKind {
+    /// Stable lowercase wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Operation => "operation",
+            Self::Attempt => "attempt",
+            Self::Job => "job",
+            Self::Campaign => "campaign",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self, JourneyError> {
+        match s {
+            "operation" => Ok(Self::Operation),
+            "attempt" => Ok(Self::Attempt),
+            "job" => Ok(Self::Job),
+            "campaign" => Ok(Self::Campaign),
+            other => Err(JourneyError::new(
+                "journey-wire-invalid",
+                format!("unknown receipt scope {other:?}"),
+            )),
+        }
+    }
+}
+
+/// Owned copy of [`FiveExplicits`] retained in durable wire projections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FiveExplicitsOwned {
+    /// Declared unit system and conventions.
+    pub units: String,
+    /// Declared deterministic RNG stream/seed specification.
+    pub seeds: String,
+    /// Declared time/memory/accuracy budgets.
+    pub budgets: String,
+    /// Declared schema/toolchain/fixture versions.
+    pub versions: String,
+    /// Declared admitted runtime capabilities.
+    pub capabilities: String,
+}
+
+impl From<FiveExplicits> for FiveExplicitsOwned {
+    fn from(value: FiveExplicits) -> Self {
+        Self {
+            units: value.units.to_owned(),
+            seeds: value.seeds.to_owned(),
+            budgets: value.budgets.to_owned(),
+            versions: value.versions.to_owned(),
+            capabilities: value.capabilities.to_owned(),
+        }
+    }
+}
+
+/// Oracle, TCB, tolerance derivation, diagnostics, and replay metadata retained
+/// in bounded redacted `fs-obs` JSONL/pretty logs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OracleTcbContext {
+    /// Independent oracle or checker identity.
+    pub oracle_id: String,
+    /// Declared trusted-computing-base boundary.
+    pub tcb_boundary: String,
+    /// Tolerance derivation or rule reference.
+    pub tolerance_derivation: String,
+    /// Replay pointer or command reference.
+    pub replay_pointer: String,
+    /// Bounded diagnostic notes (redacted before emission).
+    pub diagnostics: Vec<String>,
+}
+
+impl OracleTcbContext {
+    /// Validate nonblank, control-free oracle/TCB/tolerance/replay fields and diagnostic count cap.
+    pub fn validate(&self) -> Result<(), JourneyError> {
+        for (field, value) in [
+            ("oracle_id", self.oracle_id.as_str()),
+            ("tcb_boundary", self.tcb_boundary.as_str()),
+            ("tolerance_derivation", self.tolerance_derivation.as_str()),
+            ("replay_pointer", self.replay_pointer.as_str()),
+        ] {
+            validate_text(field, value)?;
+            if value.chars().any(char::is_control) {
+                return Err(JourneyError::new(
+                    "journey-wire-control-char",
+                    format!("{field} cannot contain control characters"),
+                ));
+            }
+        }
+        if self.diagnostics.len() > MAX_PROJECTION_DIAGNOSTICS {
+            return Err(JourneyError::new(
+                "journey-wire-cap",
+                format!(
+                    "diagnostic count {} exceeds cap {MAX_PROJECTION_DIAGNOSTICS}",
+                    self.diagnostics.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Projected scientific axes retained on `Job` and `Campaign` wire records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedScienceSummary {
+    /// Exact claim subject revision digest hex.
+    pub claim_subject_hex: String,
+    /// Normalized claim record + relation graph digest hex.
+    pub claim_digest_hex: String,
+    /// Scientific adjudication label.
+    pub adjudication: &'static str,
+    /// Ordered admitted evidence method labels.
+    pub methods: Vec<&'static str>,
+    /// Epistemic grade label.
+    pub grade: &'static str,
+    /// Domain applicability label.
+    pub domain: &'static str,
+    /// Operational support label.
+    pub support: &'static str,
+    /// Evidence completeness label.
+    pub completeness: &'static str,
+    /// Evidence integrity label.
+    pub integrity: &'static str,
+    /// Authority promotion effect label.
+    pub promotion: &'static str,
+}
+
+/// Complete durable wire/log projection for one scoped V.4.1 receipt, supporting
+/// bounded redacted `fs-obs` JSONL and semantically equivalent human pretty output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JourneyProjectionRecord {
+    /// Wire schema identifier ([`JOURNEY_PROJECTION_SCHEMA`]).
+    pub schema: &'static str,
+    /// Process-projection rule version ([`JOURNEY_PROJECTION_RULE_VERSION`]).
+    pub projection_rule_version: u32,
+    /// Receipt scope (`operation`, `attempt`, `job`, or `campaign`).
+    pub scope: ReceiptScopeKind,
+    /// Stable receipt identifier at this scope.
+    pub receipt_id: String,
+    /// Hex-encoded content digest of the exact underlying receipt.
+    pub receipt_digest_hex: String,
+    /// Governing journey identifier.
+    pub journey_id: String,
+    /// Optional governing manifest digest hex.
+    pub manifest_digest_hex: Option<String>,
+    /// Optional claim stratum (`core` or `max`).
+    pub stratum: Option<&'static str>,
+    /// Optional manifest-resolved profile name.
+    pub profile: Option<String>,
+    /// Optional Five Explicits bound into the governing manifest.
+    pub explicits: Option<FiveExplicitsOwned>,
+    /// Optional operation verb (`Some` only for `Operation` scope).
+    pub verb: Option<&'static str>,
+    /// Journey phase at receipt emission.
+    pub phase: &'static str,
+    /// Scoped execution disposition.
+    pub execution: &'static str,
+    /// Scoped requested predicate outcome.
+    pub requested_predicate_outcome: &'static str,
+    /// Optional scoped requested predicate identifier (Attempt/Job/Campaign).
+    pub requested_predicate_id: Option<String>,
+    /// Projected numeric process exit code (`Some` ONLY for `Operation` scope).
+    pub process_code: Option<u8>,
+    /// Optional scientific axes (`Some` for `Job` and `Campaign` scopes).
+    pub science: Option<ProjectedScienceSummary>,
+    /// Optional oracle/TCB/tolerance/replay/diagnostics context.
+    pub oracle_tcb: Option<OracleTcbContext>,
+    /// Bounded hex digests of referenced child/target receipts.
+    pub referenced_receipts: Vec<String>,
+    /// Bounded retained typed skip IDs.
+    pub skip_ids: Vec<String>,
+    /// Bounded hex digests of produced artifacts.
+    pub artifact_digests: Vec<String>,
+}
+
+/// Parsed representation produced identically by [`parse_jsonl_projection`] and
+/// [`parse_pretty_projection`] to verify machine/human semantic equivalence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedJourneyProjection {
+    /// Parsed schema identifier.
+    pub schema: String,
+    /// Parsed projection rule version.
+    pub projection_rule_version: u32,
+    /// Parsed receipt scope.
+    pub scope: ReceiptScopeKind,
+    /// Parsed receipt identifier.
+    pub receipt_id: String,
+    /// Parsed receipt digest hex (64 lowercase hex chars).
+    pub receipt_digest_hex: String,
+    /// Parsed journey identifier.
+    pub journey_id: String,
+    /// Parsed optional manifest digest hex.
+    pub manifest_digest_hex: Option<String>,
+    /// Parsed optional stratum name.
+    pub stratum: Option<String>,
+    /// Parsed optional profile name.
+    pub profile: Option<String>,
+    /// Parsed optional operation verb.
+    pub verb: Option<String>,
+    /// Parsed journey phase name.
+    pub phase: String,
+    /// Parsed execution disposition name.
+    pub execution: String,
+    /// Parsed requested predicate outcome name.
+    pub requested_predicate_outcome: String,
+    /// Parsed optional requested predicate identifier.
+    pub requested_predicate_id: Option<String>,
+    /// Parsed optional process code (present iff `scope == ReceiptScopeKind::Operation`).
+    pub process_code: Option<u8>,
+    /// Parsed optional claim adjudication (Job/Campaign).
+    pub claim_adjudication: Option<String>,
+    /// Parsed optional completeness axis (Job/Campaign).
+    pub completeness: Option<String>,
+    /// Parsed optional integrity axis (Job/Campaign).
+    pub integrity: Option<String>,
+    /// Parsed optional promotion axis (Job/Campaign).
+    pub promotion: Option<String>,
+    /// Parsed optional oracle identifier.
+    pub oracle_id: Option<String>,
+    /// Parsed optional replay pointer.
+    pub replay_pointer: Option<String>,
+    /// Parsed projection digest hex (64 lowercase hex chars).
+    pub projection_digest_hex: String,
+}
+
+impl JourneyProjectionRecord {
+    /// Project an [`OperationReceipt`] into a durable wire/log record.
+    pub fn from_operation(
+        receipt: &OperationReceipt,
+        manifest: Option<&JourneyManifest>,
+        oracle_tcb: Option<OracleTcbContext>,
+    ) -> Result<Self, JourneyError> {
+        let receipt_digest = receipt.digest()?;
+        let (manifest_digest_hex, stratum, profile, explicits) = extract_manifest_meta(manifest)?;
+        if let Some(ctx) = &oracle_tcb {
+            ctx.validate()?;
+        }
+        Ok(Self {
+            schema: JOURNEY_PROJECTION_SCHEMA,
+            projection_rule_version: JOURNEY_PROJECTION_RULE_VERSION,
+            scope: ReceiptScopeKind::Operation,
+            receipt_id: receipt.operation_id.clone(),
+            receipt_digest_hex: receipt_digest.to_hex(),
+            journey_id: receipt.journey.as_str().to_owned(),
+            manifest_digest_hex,
+            stratum,
+            profile,
+            explicits,
+            verb: Some(verb_name(receipt.verb)),
+            phase: phase_name(receipt.phase),
+            execution: execution_name(receipt.outcome.execution),
+            requested_predicate_outcome: predicate_outcome_name(receipt.outcome.predicate),
+            requested_predicate_id: None,
+            process_code: Some(receipt.process_code().value()),
+            science: None,
+            oracle_tcb,
+            referenced_receipts: receipt
+                .referenced_receipt
+                .into_iter()
+                .map(|h| h.to_hex())
+                .collect(),
+            skip_ids: receipt.skips.iter().map(|s| s.id.clone()).collect(),
+            artifact_digests: Vec::new(),
+        })
+    }
+
+    /// Project an [`AttemptReceipt`] into a durable wire/log record (`process_code = None`).
+    pub fn from_attempt(
+        receipt: &AttemptReceipt,
+        manifest: Option<&JourneyManifest>,
+        oracle_tcb: Option<OracleTcbContext>,
+    ) -> Result<Self, JourneyError> {
+        let receipt_digest = receipt.digest()?;
+        let (manifest_digest_hex, stratum, profile, explicits) = extract_manifest_meta(manifest)?;
+        if let Some(ctx) = &oracle_tcb {
+            ctx.validate()?;
+        }
+        Ok(Self {
+            schema: JOURNEY_PROJECTION_SCHEMA,
+            projection_rule_version: JOURNEY_PROJECTION_RULE_VERSION,
+            scope: ReceiptScopeKind::Attempt,
+            receipt_id: receipt.attempt_id.clone(),
+            receipt_digest_hex: receipt_digest.to_hex(),
+            journey_id: receipt.journey.as_str().to_owned(),
+            manifest_digest_hex,
+            stratum,
+            profile,
+            explicits,
+            verb: None,
+            phase: phase_name(receipt.phase),
+            execution: execution_name(receipt.outcome.execution),
+            requested_predicate_outcome: predicate_outcome_name(receipt.outcome.predicate),
+            requested_predicate_id: Some(receipt.requested_predicate.clone()),
+            process_code: None,
+            science: None,
+            oracle_tcb,
+            referenced_receipts: receipt
+                .parent_attempt
+                .into_iter()
+                .map(|h| h.to_hex())
+                .collect(),
+            skip_ids: Vec::new(),
+            artifact_digests: receipt.artifacts.iter().map(ContentHash::to_hex).collect(),
+        })
+    }
+
+    /// Project a [`JobReceipt`] into a durable wire/log record (`process_code = None`).
+    pub fn from_job(
+        receipt: &JobReceipt,
+        manifest: Option<&JourneyManifest>,
+        oracle_tcb: Option<OracleTcbContext>,
+    ) -> Result<Self, JourneyError> {
+        let receipt_digest = receipt.digest()?;
+        let (manifest_digest_hex, stratum, profile, explicits) = extract_manifest_meta(manifest)?;
+        if let Some(ctx) = &oracle_tcb {
+            ctx.validate()?;
+        }
+        Ok(Self {
+            schema: JOURNEY_PROJECTION_SCHEMA,
+            projection_rule_version: JOURNEY_PROJECTION_RULE_VERSION,
+            scope: ReceiptScopeKind::Job,
+            receipt_id: receipt.job_id.clone(),
+            receipt_digest_hex: receipt_digest.to_hex(),
+            journey_id: receipt.journey.as_str().to_owned(),
+            manifest_digest_hex,
+            stratum,
+            profile,
+            explicits,
+            verb: None,
+            phase: phase_name(receipt.phase),
+            execution: execution_name(receipt.outcome.execution),
+            requested_predicate_outcome: predicate_outcome_name(receipt.outcome.predicate),
+            requested_predicate_id: Some(receipt.requested_predicate.clone()),
+            process_code: None,
+            science: Some(project_science(&receipt.science)?),
+            oracle_tcb,
+            referenced_receipts: receipt.attempts.iter().map(ContentHash::to_hex).collect(),
+            skip_ids: receipt.skips.iter().map(|s| s.id.clone()).collect(),
+            artifact_digests: Vec::new(),
+        })
+    }
+
+    /// Project a [`CampaignReceipt`] into a durable wire/log record (`process_code = None`).
+    pub fn from_campaign(
+        receipt: &CampaignReceipt,
+        manifest: Option<&JourneyManifest>,
+        oracle_tcb: Option<OracleTcbContext>,
+    ) -> Result<Self, JourneyError> {
+        let receipt_digest = receipt.digest()?;
+        let (_, _, _, explicits) = extract_manifest_meta(manifest)?;
+        if let Some(ctx) = &oracle_tcb {
+            ctx.validate()?;
+        }
+        Ok(Self {
+            schema: JOURNEY_PROJECTION_SCHEMA,
+            projection_rule_version: JOURNEY_PROJECTION_RULE_VERSION,
+            scope: ReceiptScopeKind::Campaign,
+            receipt_id: receipt.campaign_id.clone(),
+            receipt_digest_hex: receipt_digest.to_hex(),
+            journey_id: receipt.journey.as_str().to_owned(),
+            manifest_digest_hex: Some(receipt.manifest_digest.to_hex()),
+            stratum: Some(receipt.stratum.name()),
+            profile: Some(receipt.profile.render()),
+            explicits,
+            verb: None,
+            phase: phase_name(receipt.phase),
+            execution: execution_name(receipt.outcome.execution),
+            requested_predicate_outcome: predicate_outcome_name(receipt.outcome.predicate),
+            requested_predicate_id: Some(receipt.requested_predicate.clone()),
+            process_code: None,
+            science: Some(project_science(&receipt.science)?),
+            oracle_tcb,
+            referenced_receipts: receipt.jobs.iter().map(ContentHash::to_hex).collect(),
+            skip_ids: receipt.skips.iter().map(|s| s.id.clone()).collect(),
+            artifact_digests: Vec::new(),
+        })
+    }
+
+    /// Deterministic domain-separated BLAKE3 digest of this redacted projection.
+    #[must_use]
+    pub fn projection_digest(&self, secrets: &[&str], redact: bool) -> ContentHash {
+        let mut bytes = Vec::new();
+        push_text(&mut bytes, self.schema);
+        bytes.extend_from_slice(&self.projection_rule_version.to_be_bytes());
+        bytes.push(self.scope as u8);
+        push_text(&mut bytes, &self.receipt_id);
+        push_text(&mut bytes, &self.receipt_digest_hex);
+        push_text(&mut bytes, &self.journey_id);
+        push_opt_text(&mut bytes, self.manifest_digest_hex.as_deref());
+        push_opt_text(&mut bytes, self.stratum);
+        push_opt_text(&mut bytes, self.profile.as_deref());
+        push_opt_text(&mut bytes, self.verb);
+        push_text(&mut bytes, self.phase);
+        push_text(&mut bytes, self.execution);
+        push_text(&mut bytes, self.requested_predicate_outcome);
+        push_opt_text(&mut bytes, self.requested_predicate_id.as_deref());
+        encode_optional_tag(&mut bytes, self.process_code);
+        if let Some(sci) = &self.science {
+            bytes.push(1);
+            push_text(&mut bytes, &sci.claim_subject_hex);
+            push_text(&mut bytes, &sci.claim_digest_hex);
+            push_text(&mut bytes, sci.adjudication);
+            push_text(&mut bytes, sci.grade);
+            push_text(&mut bytes, sci.domain);
+            push_text(&mut bytes, sci.support);
+            push_text(&mut bytes, sci.completeness);
+            push_text(&mut bytes, sci.integrity);
+            push_text(&mut bytes, sci.promotion);
+        } else {
+            bytes.push(0);
+        }
+        if let Some(ctx) = &self.oracle_tcb {
+            bytes.push(1);
+            push_text(&mut bytes, &redact_str(&ctx.oracle_id, secrets, redact));
+            push_text(&mut bytes, &redact_str(&ctx.tcb_boundary, secrets, redact));
+            push_text(
+                &mut bytes,
+                &redact_str(&ctx.tolerance_derivation, secrets, redact),
+            );
+            push_text(
+                &mut bytes,
+                &redact_str(&ctx.replay_pointer, secrets, redact),
+            );
+        } else {
+            bytes.push(0);
+        }
+        hash_domain(JOURNEY_PROJECTION_DOMAIN, &bytes)
+    }
+
+    /// Render a bounded, secret-redacted `fs-obs` JSONL record (production redaction active).
+    pub fn render_jsonl(&self, secrets: &[&str]) -> Result<String, JourneyError> {
+        self.render_jsonl_with_mask(secrets, JourneyGuardMask::ALL)
+    }
+
+    /// Render a bounded JSONL record under an explicit [`JourneyGuardMask`].
+    pub fn render_jsonl_with_mask(
+        &self,
+        secrets: &[&str],
+        mask: JourneyGuardMask,
+    ) -> Result<String, JourneyError> {
+        if (self.scope == ReceiptScopeKind::Operation) != self.process_code.is_some() {
+            return Err(JourneyError::new(
+                "journey-wire-scope-code",
+                "process_code is permitted if and only if scope is operation",
+            ));
+        }
+        let redact = mask.check_secret_redaction;
+        let digest_hex = self.projection_digest(secrets, redact).to_hex();
+        let mut out = String::with_capacity(512);
+        out.push('{');
+        push_json_kv(&mut out, "schema", self.schema, false);
+        push_json_num(
+            &mut out,
+            "projection_rule_version",
+            u64::from(self.projection_rule_version),
+            true,
+        );
+        push_json_kv(&mut out, "scope", self.scope.as_str(), true);
+        push_json_kv(&mut out, "receipt_id", &self.receipt_id, true);
+        push_json_kv(&mut out, "receipt_digest", &self.receipt_digest_hex, true);
+        push_json_kv(&mut out, "journey", &self.journey_id, true);
+        push_json_opt_kv(
+            &mut out,
+            "manifest_digest",
+            self.manifest_digest_hex.as_deref(),
+            true,
+        );
+        push_json_opt_kv(&mut out, "stratum", self.stratum, true);
+        push_json_opt_kv(&mut out, "profile", self.profile.as_deref(), true);
+        push_json_opt_kv(&mut out, "verb", self.verb, true);
+        push_json_kv(&mut out, "phase", self.phase, true);
+        push_json_kv(&mut out, "execution", self.execution, true);
+        push_json_kv(
+            &mut out,
+            "requested_predicate_outcome",
+            self.requested_predicate_outcome,
+            true,
+        );
+        push_json_opt_kv(
+            &mut out,
+            "requested_predicate_id",
+            self.requested_predicate_id.as_deref(),
+            true,
+        );
+        match self.process_code {
+            Some(code) => push_json_num(&mut out, "process_code", u64::from(code), true),
+            None => out.push_str(",\"process_code\":null"),
+        }
+        if let Some(exp) = &self.explicits {
+            let u = redact_str(&exp.units, secrets, redact);
+            let s = redact_str(&exp.seeds, secrets, redact);
+            let b = redact_str(&exp.budgets, secrets, redact);
+            let v = redact_str(&exp.versions, secrets, redact);
+            let c = redact_str(&exp.capabilities, secrets, redact);
+            push_json_kv(&mut out, "explicits_units", &u, true);
+            push_json_kv(&mut out, "explicits_seeds", &s, true);
+            push_json_kv(&mut out, "explicits_budgets", &b, true);
+            push_json_kv(&mut out, "explicits_versions", &v, true);
+            push_json_kv(&mut out, "explicits_capabilities", &c, true);
+        }
+        if let Some(sci) = &self.science {
+            push_json_kv(&mut out, "claim_subject", &sci.claim_subject_hex, true);
+            push_json_kv(&mut out, "claim_digest", &sci.claim_digest_hex, true);
+            push_json_kv(&mut out, "claim_adjudication", sci.adjudication, true);
+            let methods_joined = sci.methods.join(",");
+            push_json_kv(&mut out, "evidence_methods", &methods_joined, true);
+            push_json_kv(&mut out, "epistemic_grade", sci.grade, true);
+            push_json_kv(&mut out, "domain_applicability", sci.domain, true);
+            push_json_kv(&mut out, "operational_support", sci.support, true);
+            push_json_kv(&mut out, "evidence_completeness", sci.completeness, true);
+            push_json_kv(&mut out, "evidence_integrity", sci.integrity, true);
+            push_json_kv(&mut out, "promotion_effect", sci.promotion, true);
+        } else {
+            out.push_str(",\"claim_adjudication\":null,\"evidence_completeness\":null,\"evidence_integrity\":null,\"promotion_effect\":null");
+        }
+        if let Some(ctx) = &self.oracle_tcb {
+            let oid = redact_str(&ctx.oracle_id, secrets, redact);
+            let tcb = redact_str(&ctx.tcb_boundary, secrets, redact);
+            let tol = redact_str(&ctx.tolerance_derivation, secrets, redact);
+            let rep = redact_str(&ctx.replay_pointer, secrets, redact);
+            let diags: Vec<String> = ctx
+                .diagnostics
+                .iter()
+                .take(MAX_PROJECTION_DIAGNOSTICS)
+                .map(|d| redact_str(d, secrets, redact))
+                .collect();
+            push_json_kv(&mut out, "oracle_id", &oid, true);
+            push_json_kv(&mut out, "tcb_boundary", &tcb, true);
+            push_json_kv(&mut out, "tolerance_derivation", &tol, true);
+            push_json_kv(&mut out, "replay_pointer", &rep, true);
+            push_json_kv(&mut out, "diagnostics", &diags.join(" | "), true);
+        } else {
+            out.push_str(",\"oracle_id\":null,\"replay_pointer\":null");
+        }
+        push_json_kv(
+            &mut out,
+            "referenced_receipts",
+            &self.referenced_receipts.join(","),
+            true,
+        );
+        push_json_kv(&mut out, "skip_ids", &self.skip_ids.join(","), true);
+        push_json_kv(
+            &mut out,
+            "artifact_digests",
+            &self.artifact_digests.join(","),
+            true,
+        );
+        push_json_kv(&mut out, "projection_digest", &digest_hex, true);
+        out.push('}');
+        if out.len() > MAX_PROJECTION_WIRE_BYTES {
+            return Err(JourneyError::new(
+                "journey-wire-cap",
+                format!(
+                    "JSONL projection length {} exceeds cap {MAX_PROJECTION_WIRE_BYTES}",
+                    out.len()
+                ),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Render a bounded, secret-redacted human pretty projection semantically
+    /// equivalent to [`Self::render_jsonl`].
+    pub fn render_pretty(&self, secrets: &[&str]) -> Result<String, JourneyError> {
+        if (self.scope == ReceiptScopeKind::Operation) != self.process_code.is_some() {
+            return Err(JourneyError::new(
+                "journey-wire-scope-code",
+                "process_code is permitted if and only if scope is operation",
+            ));
+        }
+        let digest_hex = self.projection_digest(secrets, true).to_hex();
+        let mut lines = Vec::with_capacity(24);
+        lines.push(format!("schema={}", self.schema));
+        lines.push(format!(
+            "projection_rule_version={}",
+            self.projection_rule_version
+        ));
+        lines.push(format!("scope={}", self.scope.as_str()));
+        lines.push(format!("receipt_id={}", self.receipt_id));
+        lines.push(format!("receipt_digest={}", self.receipt_digest_hex));
+        lines.push(format!("journey={}", self.journey_id));
+        lines.push(format!(
+            "manifest_digest={}",
+            self.manifest_digest_hex.as_deref().unwrap_or("none")
+        ));
+        lines.push(format!("stratum={}", self.stratum.unwrap_or("none")));
+        lines.push(format!(
+            "profile={}",
+            self.profile.as_deref().unwrap_or("none")
+        ));
+        lines.push(format!("verb={}", self.verb.unwrap_or("none")));
+        lines.push(format!("phase={}", self.phase));
+        lines.push(format!("execution={}", self.execution));
+        lines.push(format!(
+            "requested_predicate_outcome={}",
+            self.requested_predicate_outcome
+        ));
+        lines.push(format!(
+            "requested_predicate_id={}",
+            self.requested_predicate_id.as_deref().unwrap_or("none")
+        ));
+        lines.push(match self.process_code {
+            Some(c) => format!("process_code={c}"),
+            None => "process_code=none".to_owned(),
+        });
+        if let Some(sci) = &self.science {
+            lines.push(format!("claim_adjudication={}", sci.adjudication));
+            lines.push(format!("evidence_completeness={}", sci.completeness));
+            lines.push(format!("evidence_integrity={}", sci.integrity));
+            lines.push(format!("promotion_effect={}", sci.promotion));
+        } else {
+            lines.push("claim_adjudication=none".to_owned());
+            lines.push("evidence_completeness=none".to_owned());
+            lines.push("evidence_integrity=none".to_owned());
+            lines.push("promotion_effect=none".to_owned());
+        }
+        if let Some(ctx) = &self.oracle_tcb {
+            lines.push(format!(
+                "oracle_id={}",
+                sanitize_pretty_line(&redact_str(&ctx.oracle_id, secrets, true))
+            ));
+            lines.push(format!(
+                "replay_pointer={}",
+                sanitize_pretty_line(&redact_str(&ctx.replay_pointer, secrets, true))
+            ));
+        } else {
+            lines.push("oracle_id=none".to_owned());
+            lines.push("replay_pointer=none".to_owned());
+        }
+        lines.push(format!("projection_digest={digest_hex}"));
+        let out = lines.join("\n");
+        if out.len() > MAX_PROJECTION_WIRE_BYTES {
+            return Err(JourneyError::new(
+                "journey-wire-cap",
+                format!(
+                    "pretty projection length {} exceeds cap {MAX_PROJECTION_WIRE_BYTES}",
+                    out.len()
+                ),
+            ));
+        }
+        Ok(out)
+    }
+}
+
+/// Strictly parse one bounded `fs-obs` JSONL projection line emitted by
+/// [`JourneyProjectionRecord::render_jsonl`].
+pub fn parse_jsonl_projection(line: &str) -> Result<ParsedJourneyProjection, JourneyError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_PROJECTION_WIRE_BYTES {
+        return Err(JourneyError::new(
+            "journey-wire-cap",
+            "JSONL projection line is empty or exceeds wire byte cap",
+        ));
+    }
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return Err(JourneyError::new(
+            "journey-wire-invalid",
+            "JSONL projection must be a single JSON object",
+        ));
+    }
+    let map = parse_flat_json_object(trimmed)?;
+    build_parsed_projection(&map)
+}
+
+/// Strictly parse one bounded human pretty projection emitted by
+/// [`JourneyProjectionRecord::render_pretty`].
+pub fn parse_pretty_projection(text: &str) -> Result<ParsedJourneyProjection, JourneyError> {
+    if text.trim().is_empty() || text.len() > MAX_PROJECTION_WIRE_BYTES {
+        return Err(JourneyError::new(
+            "journey-wire-cap",
+            "pretty projection is empty or exceeds wire byte cap",
+        ));
+    }
+    let mut map: std::collections::BTreeMap<String, Option<String>> =
+        std::collections::BTreeMap::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(JourneyError::new(
+                "journey-wire-invalid",
+                format!("malformed pretty projection line {line:?}"),
+            ));
+        };
+        let opt_val = if v == "none" {
+            None
+        } else {
+            Some(v.to_owned())
+        };
+        if map.insert(k.to_owned(), opt_val).is_some() {
+            return Err(JourneyError::new(
+                "journey-wire-invalid",
+                format!("duplicate key {k:?} in pretty projection"),
+            ));
+        }
+    }
+    build_parsed_projection(&map)
+}
+
+/// Verify machine/human semantic equivalence between a JSONL projection and its
+/// pretty projection; refuses on any semantic divergence.
+pub fn verify_jsonl_pretty_equivalence(
+    jsonl: &str,
+    pretty: &str,
+) -> Result<ParsedJourneyProjection, JourneyError> {
+    let from_jsonl = parse_jsonl_projection(jsonl)?;
+    let from_pretty = parse_pretty_projection(pretty)?;
+    if from_jsonl != from_pretty {
+        return Err(JourneyError::new(
+            "journey-projection-divergence",
+            "JSONL and pretty projections disagree on semantic fields",
+        ));
+    }
+    Ok(from_jsonl)
+}
+
+/// Verify both JSONL/pretty semantic equivalence and exact `projection_digest`
+/// integrity against the source [`JourneyProjectionRecord`].
+pub fn verify_projection_integrity(
+    record: &JourneyProjectionRecord,
+    secrets: &[&str],
+    jsonl: &str,
+    pretty: &str,
+) -> Result<ParsedJourneyProjection, JourneyError> {
+    let parsed = verify_jsonl_pretty_equivalence(jsonl, pretty)?;
+    let expected = record.projection_digest(secrets, true).to_hex();
+    if parsed.projection_digest_hex != expected {
+        return Err(JourneyError::new(
+            "journey-projection-tampered",
+            format!(
+                "projection digest mismatch: expected {expected}, observed {}",
+                parsed.projection_digest_hex
+            ),
+        ));
+    }
+    Ok(parsed)
+}
+
+fn build_parsed_projection(
+    map: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<ParsedJourneyProjection, JourneyError> {
+    let req = |key: &str| -> Result<String, JourneyError> {
+        map.get(key)
+            .and_then(|v| v.clone())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                JourneyError::new(
+                    "journey-wire-missing",
+                    format!("missing required wire field {key:?}"),
+                )
+            })
+    };
+    let opt = |key: &str| -> Option<String> { map.get(key).and_then(|v| v.clone()) };
+
+    let schema = req("schema")?;
+    if schema != JOURNEY_PROJECTION_SCHEMA {
+        return Err(JourneyError::new(
+            "journey-wire-schema",
+            format!("unsupported journey projection schema {schema:?}"),
+        ));
+    }
+    let rule_ver_str = req("projection_rule_version")?;
+    let projection_rule_version: u32 = rule_ver_str.parse().map_err(|_| {
+        JourneyError::new(
+            "journey-wire-invalid",
+            format!("invalid projection_rule_version {rule_ver_str:?}"),
+        )
+    })?;
+    if projection_rule_version != JOURNEY_PROJECTION_RULE_VERSION {
+        return Err(JourneyError::new(
+            "journey-wire-schema",
+            format!("unsupported projection_rule_version {projection_rule_version}"),
+        ));
+    }
+    let scope = ReceiptScopeKind::parse(&req("scope")?)?;
+    let receipt_digest_hex = req("receipt_digest")?;
+    validate_hex64("receipt_digest", &receipt_digest_hex)?;
+    let projection_digest_hex = req("projection_digest")?;
+    validate_hex64("projection_digest", &projection_digest_hex)?;
+
+    let process_code = match opt("process_code") {
+        Some(raw) => {
+            let parsed: u8 = raw.parse().map_err(|_| {
+                JourneyError::new(
+                    "journey-wire-invalid",
+                    format!("invalid process_code {raw:?}"),
+                )
+            })?;
+            Some(parsed)
+        }
+        None => None,
+    };
+    if (scope == ReceiptScopeKind::Operation) != process_code.is_some() {
+        return Err(JourneyError::new(
+            "journey-wire-scope-code",
+            "process_code presence disagrees with receipt scope",
+        ));
+    }
+    let manifest_digest_hex = opt("manifest_digest");
+    if let Some(hex) = &manifest_digest_hex {
+        validate_hex64("manifest_digest", hex)?;
+    }
+
+    Ok(ParsedJourneyProjection {
+        schema,
+        projection_rule_version,
+        scope,
+        receipt_id: req("receipt_id")?,
+        receipt_digest_hex,
+        journey_id: req("journey")?,
+        manifest_digest_hex,
+        stratum: opt("stratum"),
+        profile: opt("profile"),
+        verb: opt("verb"),
+        phase: req("phase")?,
+        execution: req("execution")?,
+        requested_predicate_outcome: req("requested_predicate_outcome")?,
+        requested_predicate_id: opt("requested_predicate_id"),
+        process_code,
+        claim_adjudication: opt("claim_adjudication"),
+        completeness: opt("evidence_completeness"),
+        integrity: opt("evidence_integrity"),
+        promotion: opt("promotion_effect"),
+        oracle_id: opt("oracle_id"),
+        replay_pointer: opt("replay_pointer"),
+        projection_digest_hex,
+    })
+}
+
+fn validate_hex64(field: &str, value: &str) -> Result<(), JourneyError> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(JourneyError::new(
+            "journey-wire-invalid",
+            format!("{field} must be 64 lowercase hex characters"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_flat_json_object(
+    src: &str,
+) -> Result<std::collections::BTreeMap<String, Option<String>>, JourneyError> {
+    let bytes = src.as_bytes();
+    let mut i = 1usize; // skip '{'
+    let end = bytes.len() - 1; // index of '}'
+    let mut map = std::collections::BTreeMap::new();
+    while i < end {
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let key = parse_json_str(src, &mut i)?;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= end || bytes[i] != b':' {
+            return Err(JourneyError::new(
+                "journey-wire-invalid",
+                "expected ':' after JSON object key",
+            ));
+        }
+        i += 1;
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if src[i..end].starts_with("null") {
+            i += 4;
+            None
+        } else if i < end && bytes[i] == b'"' {
+            Some(parse_json_str(src, &mut i)?)
+        } else {
+            let start = i;
+            while i < end && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == start {
+                return Err(JourneyError::new(
+                    "journey-wire-invalid",
+                    format!("unexpected JSON value token for key {key:?}"),
+                ));
+            }
+            Some(src[start..i].to_owned())
+        };
+        if map.insert(key.clone(), val).is_some() {
+            return Err(JourneyError::new(
+                "journey-wire-invalid",
+                format!("duplicate JSON key {key:?}"),
+            ));
+        }
+        while i < end && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < end {
+            if bytes[i] != b',' {
+                return Err(JourneyError::new(
+                    "journey-wire-invalid",
+                    "expected ',' between JSON fields",
+                ));
+            }
+            i += 1;
+        }
+    }
+    Ok(map)
+}
+
+fn parse_json_str(src: &str, idx: &mut usize) -> Result<String, JourneyError> {
+    let bytes = src.as_bytes();
+    if *idx >= bytes.len() || bytes[*idx] != b'"' {
+        return Err(JourneyError::new(
+            "journey-wire-invalid",
+            "expected opening '\"' for JSON string",
+        ));
+    }
+    *idx += 1;
+    let mut out = String::new();
+    while *idx < bytes.len() {
+        let ch = src[*idx..]
+            .chars()
+            .next()
+            .ok_or_else(|| JourneyError::new("journey-wire-invalid", "unterminated JSON string"))?;
+        *idx += ch.len_utf8();
+        match ch {
+            '"' => return Ok(out),
+            '\\' => {
+                let esc = src[*idx..].chars().next().ok_or_else(|| {
+                    JourneyError::new("journey-wire-invalid", "truncated JSON escape")
+                })?;
+                *idx += esc.len_utf8();
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        return Err(JourneyError::new(
+                            "journey-wire-invalid",
+                            format!("unsupported JSON escape \\{other}"),
+                        ));
+                    }
+                }
+            }
+            c if c.is_control() => {
+                return Err(JourneyError::new(
+                    "journey-wire-invalid",
+                    "unescaped control character in JSON string",
+                ));
+            }
+            c => out.push(c),
+        }
+    }
+    Err(JourneyError::new(
+        "journey-wire-invalid",
+        "unterminated JSON string",
+    ))
+}
+
+fn extract_manifest_meta(
+    manifest: Option<&JourneyManifest>,
+) -> Result<
+    (
+        Option<String>,
+        Option<&'static str>,
+        Option<String>,
+        Option<FiveExplicitsOwned>,
+    ),
+    JourneyError,
+> {
+    if let Some(m) = manifest {
+        let digest_hex = m.digest()?.to_hex();
+        Ok((
+            Some(digest_hex),
+            Some(m.stratum.name()),
+            Some(m.profile.render()),
+            Some(FiveExplicitsOwned::from(m.explicits)),
+        ))
+    } else {
+        Ok((None, None, None, None))
+    }
+}
+
+fn project_science(
+    science: &ScientificAssessment,
+) -> Result<ProjectedScienceSummary, JourneyError> {
+    science.validate()?;
+    Ok(ProjectedScienceSummary {
+        claim_subject_hex: science.claim.subject.to_hex(),
+        claim_digest_hex: science.claim.digest()?.to_hex(),
+        adjudication: adjudication_name(science.adjudication),
+        methods: science.methods.iter().map(method_name).collect(),
+        grade: grade_name(science.grade),
+        domain: domain_name(science.domain),
+        support: support_name(science.support),
+        completeness: completeness_name(science.completeness),
+        integrity: integrity_name(science.integrity),
+        promotion: promotion_name(science.promotion),
+    })
+}
+
+fn push_opt_text(bytes: &mut Vec<u8>, value: Option<&str>) {
+    match value {
+        Some(v) => {
+            bytes.push(1);
+            push_text(bytes, v);
+        }
+        None => bytes.push(0),
+    }
+}
+
+fn redact_str(input: &str, secrets: &[&str], redact: bool) -> String {
+    let mut out = input.to_owned();
+    if redact {
+        for &sec in secrets {
+            if !sec.is_empty() {
+                out = out.replace(sec, "[REDACTED]");
+            }
+        }
+    }
+    out
+}
+
+fn sanitize_pretty_line(input: &str) -> String {
+    input.replace(['\n', '\r'], " ")
+}
+
+fn escape_json(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn push_json_kv(out: &mut String, key: &str, val: &str, comma: bool) {
+    if comma {
+        out.push(',');
+    }
+    out.push('"');
+    out.push_str(key);
+    out.push_str("\":\"");
+    out.push_str(&escape_json(val));
+    out.push('"');
+}
+
+fn push_json_opt_kv(out: &mut String, key: &str, val: Option<&str>, comma: bool) {
+    match val {
+        Some(v) => push_json_kv(out, key, v, comma),
+        None => {
+            if comma {
+                out.push(',');
+            }
+            out.push('"');
+            out.push_str(key);
+            out.push_str("\":null");
+        }
+    }
+}
+
+fn push_json_num(out: &mut String, key: &str, val: u64, comma: bool) {
+    use core::fmt::Write as _;
+    if comma {
+        out.push(',');
+    }
+    let _ = write!(out, "\"{key}\":{val}");
+}
+
+const fn phase_name(phase: JourneyPhase) -> &'static str {
+    match phase {
+        JourneyPhase::Discover => "discover",
+        JourneyPhase::Preflight => "preflight",
+        JourneyPhase::Author => "author",
+        JourneyPhase::Import => "import",
+        JourneyPhase::Validate => "validate",
+        JourneyPhase::Estimate => "estimate",
+        JourneyPhase::Plan => "plan",
+        JourneyPhase::Submit => "submit",
+        JourneyPhase::Admit => "admit",
+        JourneyPhase::Queue => "queue",
+        JourneyPhase::Execute => "execute",
+        JourneyPhase::Observe => "observe",
+        JourneyPhase::Checkpoint => "checkpoint",
+        JourneyPhase::Pause => "pause",
+        JourneyPhase::Migrate => "migrate",
+        JourneyPhase::Cancel => "cancel",
+        JourneyPhase::Resume => "resume",
+        JourneyPhase::Fork => "fork",
+        JourneyPhase::Inspect => "inspect",
+        JourneyPhase::Verify => "verify",
+        JourneyPhase::Report => "report",
+        JourneyPhase::Share => "share",
+        JourneyPhase::Replay => "replay",
+    }
+}
+
+const fn verb_name(verb: OperationVerb) -> &'static str {
+    match verb {
+        OperationVerb::Status => "status",
+        OperationVerb::Cancel => "cancel",
+        OperationVerb::Prove => "prove",
+        OperationVerb::Adjudicate => "adjudicate",
+        OperationVerb::Execute => "execute",
+        OperationVerb::Verify => "verify",
+        OperationVerb::Share => "share",
+        OperationVerb::Replay => "replay",
+    }
+}
+
+const fn execution_name(exec: ExecutionDisposition) -> &'static str {
+    match exec {
+        ExecutionDisposition::Pending => "pending",
+        ExecutionDisposition::Queued => "queued",
+        ExecutionDisposition::Running => "running",
+        ExecutionDisposition::Paused => "paused",
+        ExecutionDisposition::Migrated => "migrated",
+        ExecutionDisposition::Completed => "completed",
+        ExecutionDisposition::Failed => "failed",
+        ExecutionDisposition::CancelledAndDrained => "cancelled-and-drained",
+        ExecutionDisposition::TimedOutFinalized => "timed-out-finalized",
+        ExecutionDisposition::InfrastructureFailed => "infrastructure-failed",
+        ExecutionDisposition::BudgetExhaustedFinalized => "budget-exhausted-finalized",
+    }
+}
+
+const fn predicate_outcome_name(pred: RequestedPredicateOutcome) -> &'static str {
+    match pred {
+        RequestedPredicateOutcome::Satisfied => "satisfied",
+        RequestedPredicateOutcome::Unsatisfied => "unsatisfied",
+        RequestedPredicateOutcome::InvalidSchemaOrAdmission => "invalid-schema-or-admission",
+        RequestedPredicateOutcome::IndeterminateOrIncomplete => "indeterminate-or-incomplete",
+        RequestedPredicateOutcome::Unsupported => "unsupported",
+        RequestedPredicateOutcome::CancelledAndDrained => "cancelled-and-drained",
+        RequestedPredicateOutcome::TimeoutFinalized => "timeout-finalized",
+        RequestedPredicateOutcome::InfrastructureError => "infrastructure-error",
+        RequestedPredicateOutcome::IntegrityOrSecurityFailure => "integrity-or-security-failure",
+        RequestedPredicateOutcome::BudgetExhaustedFinalized => "budget-exhausted-finalized",
+    }
+}
+
+const fn adjudication_name(adj: ClaimAdjudication) -> &'static str {
+    match adj {
+        ClaimAdjudication::Pending => "pending",
+        ClaimAdjudication::Supported => "supported",
+        ClaimAdjudication::Failed => "failed",
+        ClaimAdjudication::Refuted => "refuted",
+        ClaimAdjudication::Unknown => "unknown",
+    }
+}
+
+const fn method_name(m: EvidenceMethod) -> &'static str {
+    match m {
+        EvidenceMethod::Unit => "unit",
+        EvidenceMethod::Property => "property",
+        EvidenceMethod::ManufacturedSolution => "manufactured-solution",
+        EvidenceMethod::Benchmark => "benchmark",
+        EvidenceMethod::Metamorphic => "metamorphic",
+        EvidenceMethod::Chaos => "chaos",
+        EvidenceMethod::DeterminismAudit => "determinism-audit",
+        EvidenceMethod::IndependentOracle => "independent-oracle",
+        EvidenceMethod::FormalProof => "formal-proof",
+    }
+}
+
+const fn grade_name(g: EpistemicGrade) -> &'static str {
+    match g {
+        EpistemicGrade::None => "none",
+        EpistemicGrade::Exploratory => "exploratory",
+        EpistemicGrade::Corroborated => "corroborated",
+        EpistemicGrade::Certified => "certified",
+    }
+}
+
+const fn domain_name(d: DomainApplicability) -> &'static str {
+    match d {
+        DomainApplicability::Admitted => "admitted",
+        DomainApplicability::OutsideDomain => "outside-domain",
+        DomainApplicability::Indeterminate => "indeterminate",
+    }
+}
+
+const fn support_name(s: OperationalSupport) -> &'static str {
+    match s {
+        OperationalSupport::Supported => "supported",
+        OperationalSupport::MissingCapability => "missing-capability",
+    }
+}
+
+const fn completeness_name(c: EvidenceCompleteness) -> &'static str {
+    match c {
+        EvidenceCompleteness::Complete => "complete",
+        EvidenceCompleteness::Partial => "partial",
+        EvidenceCompleteness::None => "none",
+    }
+}
+
+const fn integrity_name(i: EvidenceIntegrity) -> &'static str {
+    match i {
+        EvidenceIntegrity::Verified => "verified",
+        EvidenceIntegrity::Failed => "failed",
+        EvidenceIntegrity::Unknown => "unknown",
+    }
+}
+
+const fn promotion_name(p: PromotionEffect) -> &'static str {
+    match p {
+        PromotionEffect::Promote => "promote",
+        PromotionEffect::Hold => "hold",
+        PromotionEffect::Block => "block",
+        PromotionEffect::Revoke => "revoke",
+    }
+}

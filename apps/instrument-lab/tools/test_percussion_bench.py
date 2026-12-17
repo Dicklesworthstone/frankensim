@@ -5,7 +5,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from percussion_bench import RANGES, bench, check_piece, render, validate_reference
+import numpy as np
+
+from percussion_bench import RANGES, bench, check_piece, check_shot, render, shot_metrics, validate_reference
 from percussion_cases import PIECES, SAMPLE_RATE, cases, public_piece
 
 
@@ -14,6 +16,22 @@ def records():
 
 
 class AcceptanceBenchTests(unittest.TestCase):
+    def test_custom_kit_switches_only_the_wires_at_every_strike(self):
+        """G3. Both renderer modes dispatch the native disengaged bank."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = public_piece("snare", root)
+            for mode in ("wav", "mic"):
+                card = dict(spec, command="snare-" + mode, mic=[] if mode == "wav" else spec["mic"])
+                on, off = [list(cases(p, card, root, root)) for p in ("snare", "snare-off")]
+                self.assertEqual(len(on), 4)
+                for a, b in zip(on, off, strict=True):
+                    self.assertEqual(a["args"][0], "snare-" + mode)
+                    self.assertEqual(b["args"][0], "snare-off-" + mode)
+                    self.assertEqual(a["args"][1:], b["args"][1:])
+            with self.assertRaisesRegex(ValueError, "snare wire command"):
+                list(cases("snare", dict(spec, command="snare-off-mic"), root, root))
+
     def test_public_matrix_drives_the_native_commands(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -141,6 +159,20 @@ class AcceptanceBenchTests(unittest.TestCase):
                         centroid_states={late: state})
             check_piece([shot], ref, "fraction_above_2000")
             self.assertEqual(bool(shot["errors"]), state != "quiet")
+
+    def test_g3_digital_gate_cannot_pass_the_closed_hat_quiet_check(self):
+        late = "centroid_1000ms_hz"
+        ref = records()["pieces"]["hihat-closed"]
+        t = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
+        tone = np.cos(2 * np.pi * 1000 * t)
+        for tail, expected in ((0, "short"), (10, "quiet"), (10000, "observed")):
+            with self.subTest(tail=tail):
+                samples = (tone * np.where(t < .4, 10000, tail)).astype(np.int16)
+                shot = shot_metrics(np.column_stack((samples, -samples)), "hihat-closed")
+                shot["errors"] = []
+                check_shot(shot, ref)
+                self.assertEqual(shot["centroid_states"][late], expected)
+                self.assertEqual(any(e["metric"] == late for e in shot["errors"]), expected != "quiet")
 
     def test_subprocess_timeout_and_missing_receipt_fail_with_elapsed_time(self):
         with tempfile.TemporaryDirectory() as tmp:

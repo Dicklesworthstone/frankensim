@@ -216,16 +216,13 @@ impl ThermalMaterialStringRuntime {
         feedback::admit::<E>(exchange)?;
         let mut mechanical = self.mechanical.clone();
         let vibration = mechanical.step(cx, forces)?;
-        let gas_source = heat.gas_heat_j + vibration.dissipation.air_loss_j;
-        if !gas_source.is_finite()
-            || (vibration.dissipation.air_loss_j != 0.0 && gas_source == heat.gas_heat_j)
-            || (heat.gas_heat_j != 0.0 && gas_source == vibration.dissipation.air_loss_j)
-        {
-            return Err(FiniteGasStringError::Admission(
-                "gas thermal sources overflow or disappear when combined",
-            )
-            .into());
-        }
+        let (gas_source, pending) = self.drag_transfer(
+            cx,
+            gas,
+            controls.gas,
+            vibration.dissipation.air_loss_j,
+            heat.gas_heat_j,
+        )?;
         let mut total_trials = 0usize;
         // Every reversible-heat proposal restarts this SAME finite-gas exchange
         // from the accepted reservoirs. Neither the parcel nor the string is
@@ -345,6 +342,7 @@ impl ThermalMaterialStringRuntime {
             ..
         } = solved;
         let mut candidate = self.clone();
+        candidate.pending_drag_heat_j = pending;
         let string = candidate
             .finish_thermal_step(
                 cx,

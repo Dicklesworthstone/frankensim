@@ -1,0 +1,66 @@
+{
+  "schema": "frankensim.g2_structures_envelopes.v1",
+  "bead": "frankensim-g42o",
+  "tier": "G2",
+  "note": "Published literature and benchmark reference values with explicit coarse-CI tolerance envelopes and documented discretization/constitutive differences. Pointwise G2 bands, not a posteriori error enclosures.",
+  "envelopes": [
+    {
+      "id": "nafems-le1-elliptic-membrane",
+      "crate": "fs-solid",
+      "test": "crates/fs-solid/tests/battery.rs::sol_le1_nafems_elliptic_membrane_envelope",
+      "quantity": "sigma_yy_at_D_MPa",
+      "reference_value": 92.7,
+      "band_min": 85.0,
+      "band_max": 100.0,
+      "citation": "NAFEMS, The Standard NAFEMS Benchmarks (TNSB Rev. 3, 1990), Test LE1: Elliptic Membrane, sigma_yy(2,0) = 92.7 MPa.",
+      "model_differences": "Q4 bilinear quads evaluated at the 2x2 Gauss point nearest D=(2,0) at coarse CI ladder (8x4, 16x8, 32x16); monotone error reduction enforced; fine-mesh convergence belongs in perf lane."
+    },
+    {
+      "id": "nafems-plate-bending-thin-ssss",
+      "crate": "fs-plate",
+      "test": "crates/fs-plate/tests/nafems_plate_bending_g2.rs::g2_nafems_square_plate_bending_thin_thick_ssss_and_clamped_cccc",
+      "quantity": "normalized_center_deflection_wD_over_qa4",
+      "reference_value": 0.00406235,
+      "band_min": 0.004001,
+      "band_max": 0.004124,
+      "max_rel_err": 0.015,
+      "citation": "Timoshenko & Woinowsky-Krieger, Theory of Plates and Shells (2nd ed., 1959), Table 8, p. 116 (w_center = 0.00406235 q a^4 / D); cross-checked against 61-term Reissner-Mindlin Navier double-sine series (Reddy, 2004, Ch. 5).",
+      "model_differences": "MITC3+ Reissner-Mindlin triangles (t/a = 0.005, kappa = 5/6) with consistent vertex pressure loads on n = 4, 8, 16 alternating-diagonal meshes; verifies absence of transverse shear locking."
+    },
+    {
+      "id": "nafems-plate-bending-thick-ssss",
+      "crate": "fs-plate",
+      "test": "crates/fs-plate/tests/nafems_plate_bending_g2.rs::g2_nafems_square_plate_bending_thin_thick_ssss_and_clamped_cccc",
+      "quantity": "normalized_center_deflection_wD_over_qa4",
+      "reference_value": 0.00427284,
+      "band_min": 0.004208,
+      "band_max": 0.004338,
+      "max_rel_err": 0.015,
+      "citation": "Reissner-Mindlin Navier double-sine series for hard simply-supported square plate at t/a = 0.10, nu = 0.3, kappa = 5/6 (Reddy, Mechanics of Laminated Composite Plates and Shells, 2nd ed., 2004, Ch. 5): 100 D w / (q a^4) = 0.427284 (+5.18% shear flexibility over Kirchhoff 0.406235).",
+      "model_differences": "MITC3+ 3-node Reissner-Mindlin shell elements on n = 4, 8, 16 meshes; verifies physical transverse shear flexibility strictly exceeds Kirchhoff limit by >4%."
+    },
+    {
+      "id": "nafems-plate-bending-thin-cccc",
+      "crate": "fs-plate",
+      "test": "crates/fs-plate/tests/nafems_plate_bending_g2.rs::g2_nafems_square_plate_bending_thin_thick_ssss_and_clamped_cccc",
+      "quantity": "normalized_center_deflection_wD_over_qa4",
+      "reference_value": 0.00126532,
+      "band_min": 0.001233,
+      "band_max": 0.001297,
+      "max_rel_err": 0.025,
+      "citation": "Timoshenko & Woinowsky-Krieger, Theory of Plates and Shells (2nd ed., 1959), Table 35, p. 202 (all-edges-clamped square plate w_center = 0.00126532 q a^4 / D).",
+      "model_differences": "MITC3+ Reissner-Mindlin triangles at t/a = 0.005 on n = 4, 8, 16 alternating-diagonal meshes with clamped boundary rotations (w = theta_x = theta_y = 0)."
+    },
+    {
+      "id": "el-centro-opensees-example3-portal",
+      "crate": "fs-solid",
+      "test": "crates/fs-solid/tests/el_centro_portal_g2.rs::g2_el_centro_opensees_example3_fiber_portal_envelope_and_replay",
+      "quantity": "peak_roof_displacement_m",
+      "reference_value": 0.062778132,
+      "band_min": 0.030,
+      "band_max": 0.120,
+      "citation": "PEER/OpenSees Gallery Example3 (portal.tcl SHA-256 b5b6e08cec39d6b1826a9d27778c3aa1f76adfb115d7ba66fb6eaf1bc7c6dd02; elCentro.AT2 SHA-256 e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab; out/disp.out SHA-256 b1f6f933b71e543e85deea342aca54d3389e0435fd6bccdf9e0da595490efdef, commit fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2, BSD-3-Clause): peak roof displacement 2.47158 in = 0.062778132 m (drift 0.01716375).",
+      "model_differences": "FrankenSim uses ManderConcrete (smooth Popovics envelope with hard eps_cu refusal rather than Concrete01 zero-stress spalling plateau; cover eps_cu = 0.025 in full-record run, strict 0.006 refusal tested separately) + MenegottoPintoSteel (Bauschinger rounding vs bilinear Steel01) + uniform Corotational geometry (vs PDelta columns + Linear girder) + initial-tangent Rayleigh a1 = 0.000625 (vs committed-tangent betaKcomm). No published OpenSees total base-shear oracle exists."
+    }
+  ]
+}

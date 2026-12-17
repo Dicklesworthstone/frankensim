@@ -1,0 +1,19 @@
+# 2yy3's release case contribution. The E6 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e6"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e6.reacting_moving_domain"
+version = 1
+purpose = "Multi-D reacting moving-domain escalation rung (fs-flux): 3-D ALE + SDIRK2 Cantera H2/O2/N2 + Lennard-Jones molecular dissipation closing GCL free-stream, piston compression mass/element/First-Law energy, moving shear-wall heat/work balance, bitwise BLAKE3 replay, and 5/5 hostile refusals."
+owning_bead = "frankensim-ext-highfid-multid-reacting-2yy3"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-flux --no-default-features --features experimental-compressible --test reacting_moving_domain_e6 e6_reacting_moving_domain_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E6_REACTING_MOVING_DOMAIN_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E6_REACTING_MOVING_DOMAIN_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "GCL vel < 1e-10 m/s; mass and H/O/N/Ar < 1e-13; First-Law energy < 1e-7 J; positive piston work and H2 radical formation; hot/cool isothermal moving no-slip wall heat + shear work balance < 1e-9 J; bitwise BLAKE3 replay; 5/5 fail-closed typed refusals."

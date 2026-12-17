@@ -30,6 +30,17 @@ impl Retryable for SolutionMoistureError {
             _ => false,
         }
     }
+
+    fn retry_fraction(&self) -> f64 {
+        // A closed-form solvent root between floats is a quantization
+        // failure. Halving repeatedly shrinks the transfer relative to the
+        // inventory ulp. Change the transfer by a smaller fraction instead.
+        if matches!(self, Self::NotConverged { iterations: 0, .. }) {
+            15.0 / 16.0
+        } else {
+            0.5
+        }
+    }
 }
 impl<R: WaterStep<N>, const N: usize> WaterStep<N> for AtmosphereMoistureStep<R, N> {
     fn boundary_water(&self) -> [f64; N] {

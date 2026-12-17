@@ -19,6 +19,7 @@ const MEASURES = {
   hnr_db: ['The energy in the harmonics against the noise between them.', 'a tone that is too clean (no breath or bow noise) or too noisy'],
   attack_log2: ['The time the note takes to rise from 10 % to 90 %, compared in octaves of time (twice as long = 1).', 'onsets that are too abrupt or too slow'],
   decay_db_s: ['How fast each partial dies away, in dB per second.', 'a struck or plucked note that rings too long or dies too fast'],
+  tail_db: ['The level at 300–350 ms relative to the loudest of the first seven 50 ms blocks. The grader checks each signal before trimming the listening clips.', 'a strike that dies away early. A block within 3 dB of the noise floor gives only a limit'],
   centroid_st: ['The brightness (spectral centroid) over the note, in semitones.', 'brightness that is wrong or does not move the way a real note opens up'],
   flux_db: ['How much the spectrum changes from frame to frame.', 'a frozen, synthetic steady state; this is also the Q2 "alive" measure'],
 };

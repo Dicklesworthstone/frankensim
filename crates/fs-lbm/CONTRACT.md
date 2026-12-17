@@ -15,6 +15,20 @@
 >   check that `git diff --stat` shows no large deletion here before you commit.
 > - The ten required sections are in the parts named under their headings at the end of this file.
 
+## Single-grid in-place AA-pattern D3Q19 duct (`d3q19::AaDuct`)
+
+`d3q19::AaDuct` provides an opt-in single-buffer AA-pattern D3Q19 BGK + Guo
+axial-force duct with halfway bounce-back `x`/`y` walls and periodic `z`
+boundaries, cutting population heap memory by 50% compared to two-grid
+`d3q19::Duct` while keeping `Duct` and its frozen `D3Q19_BIT_SEMANTICS_VERSION`
+golden completely untouched. Even steps execute cell-local collide-and-swap in
+place; odd steps execute fused disjoint gather-collide-scatter over the exact
+same 19 slots per cell. Parity-aware `density` and `velocity` match two-grid
+`Duct` to `< 1e-14` on both odd and even steps and match `duct_analytic`
+within `< 3%` while conserving total mass. No-claim: SIMD vectorization of the
+odd fused scatter pass and general curved/immersed boundary grids remain scoped
+to `Duct`/`BoundaryGrid3`.
+
 ## Component v1 bridge for validated laminar CHT (`conjugate::component`)
 
 Under feature `component`, `fs_lbm::conjugate::component::VoxelChtDomain`

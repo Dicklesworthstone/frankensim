@@ -18,6 +18,8 @@
 pub mod forecast;
 #[path = "ensemble/correlated.rs"]
 pub mod correlated;
+#[path = "ensemble/diagnostics.rs"]
+pub mod diagnostics;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EnsembleError {

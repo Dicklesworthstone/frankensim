@@ -21,7 +21,7 @@ correlation.
 
 ## Public types and semantics
 
-- `CorrelationId` names twenty-five implemented relations: circular-duct 3.66 and
+- `CorrelationId` names twenty-six implemented relations: circular-duct 3.66 and
   4.36 limits; a thermally developing circular-duct relation; rectangular-
   duct constant-temperature and constant-flux limits; one simultaneously
   developing constant-temperature rectangular-duct table slice at
@@ -42,7 +42,8 @@ correlation.
   bulk/surface viscosity correction; and Hollands horizontal enclosed air-layer
   transfer, including gas conduction and stable/subcritical limits; and Hollands
   inclined air-gap transfer with the explicit source inclination correction; and
-  Wright vertical air-cavity transfer with its finite-height correction.
+  Wright vertical air-cavity transfer with its finite-height correction, and
+  the wide-Prandtl-number forced-sphere relation.
 - `CorrelationCard` combines an `fs-evidence::ModelCard`, bibliographic
   provenance, and `DiscrepancyBasis`.
 - `CorrelationInputs` makes Re, Pr, L/Dh, aspect ratio, Ra, bulk/surface
@@ -378,6 +379,44 @@ None. Workspace unsafe-code denial applies.
   it is neither a statistical confidence interval nor independent validation.
   Analytic Re, Pr and viscosity-ratio partials are available only when the
   corresponding input does not move a validity endpoint.
+
+- `WidePrandtlSphere` gives the mean forced transfer for one isolated sphere.
+  [International Journal of Heat and Mass Transfer (2005), Eq. (11)](https://doi.org/10.1016/j.ijheatmasstransfer.2005.05.025)
+  gives `Nu = 2 + 0.47 sqrt(Re) Pr^0.36` for `100 <= Re <= 50000` and
+  `0.003 <= Pr <= 10`. Use the same diameter in Re and in `h = Nu k/D`.
+  Hold fluid properties at the declared state and count the conductive term
+  once. The 20% engineering allowance reflects the scale of comparisons in
+  liquids. It gives no error bound for air. The G0 checks in
+  `tests/forced_sphere.rs` cover the endpoints, both input derivatives and
+  a 400 K Robin boundary at Pr 0.68. Selecting this card leaves the other
+  sphere cards' validity domains unchanged.
+
+  For `frankensim-jm0o9.1.5`, packed, nonspherical, evaporating food in a
+  confined oven is **outside the model domain** even when Re and Pr pass.
+  Any such sensitivity study is ungraded. The two reference appliances
+  retain their original apparent coefficient until a separate model change.
+
+  The screening assumptions below were fixed in comments 11242–11243
+  before any oven regrade. Use 1–1.5 m/s measured 10–15 mm from the food
+  in a [household fan oven](https://doi.org/10.1007/s11694-026-04106-2)
+  as a proxy. Actual speeds in both reference ovens are unknown.
+  [Report 501322014.02-R0](https://www.caenergywise.com/report-library/convection-ovens/)
+  maps to the F1496 unit whose specification lists a 304 stainless liner.
+  F2861 report 501322027.00-R0 lists a stainless interior without a grade.
+  Use emissivities 0.12–0.17 from [clean 304 specimens at 400 K](https://doi.org/10.1016/j.ijthermalsci.2024.109408).
+  Neither appliance has a measured finish or in-service emissivity here.
+
+  With 400 K dry air at 101325 Pa and a 73.421 mm equivalent sphere,
+  the convective estimate spans 10.91–13.16 W/(m² K). For a 448.15 K
+  liner, 300–373 K food of emissivity 0.96 and food/wall area ratios
+  1.18 and 1.07 respectively, varying shading from complete to absent
+  gives total coefficients of 10.91–15.49 and 10.91–15.69 W/(m² K).
+  Scaling throughput by `q = (h / 27.5)^0.6` before fixed handling time
+  predicts relative drops of 29.1–42.6% and 28.6–42.6%. For fixed useful
+  energy and a constant heat leak, the efficiency ratio is
+  `(1 + r) / (1 + r/q)` for baseline loss/useful energy ratio `r >= 0`.
+  This implies a 0–42.6% relative drop for either scenario. Changes in
+  evaporation, duty and storage fall outside this sensitivity calculation.
 
 - `ManningQureshiAidingVerticalPlate` implements the **average**, aiding-only
   isothermal vertical-plate correlation in Manning and Qureshi, Journal of Heat

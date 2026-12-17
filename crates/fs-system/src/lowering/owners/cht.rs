@@ -7,12 +7,10 @@
 //! streamwise, `y in [0, y_fl]` air channel + `y in [y_fl, ly]` solid fin,
 //! `z in [0, lz]` fin height with isothermal base on `z_min`).
 //!
-//! Solid thermophysical properties (`density`, `specific_heat_capacity`,
-//! `thermal_conductivity`) are queried from the part's solid material card
-//! (with optional `"solid-conductivity"` override source when an alloy value
-//! differs from the base bulk card). Fluid properties come either from a second
-//! USSA-1976 dry-air / fluid material card on the part or from explicit
-//! constant port sources (`"fluid-density"`, `"fluid-specific-heat"`,
+//! The solid card supplies density and specific heat capacity. It supplies
+//! thermal conductivity only when the assembly omits `"solid-conductivity"`.
+//! Fluid properties come from required constant port sources
+//! (`"fluid-density"`, `"fluid-specific-heat"`,
 //! `"fluid-conductivity"`, `"fluid-kinematic-viscosity"`).
 //!
 //! Enforces the L4 validated laminar flat-strip fin envelope
@@ -23,7 +21,7 @@
 #![deny(unsafe_code)]
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_exec::{Budget, Cx, ExecMode, StreamKey};
 use fs_lbm::conjugate::component::{MAX_LAMINAR_FLAT_FIN_RE, VoxelChtDomain, VoxelChtState};
 use fs_lbm::conjugate::{
     ConvectionScheme, EnergyConfig, FluidProperties, FvBoundary, MomentumReconstruction,
@@ -33,8 +31,8 @@ use fs_lbm::d3q19::Face3;
 use fs_matdb::MaterialCard;
 use fs_qty::Dims;
 use fs_scenario::assembly::draft::{
-    DraftGeometrySource, DraftPartKind, FidelityRung, PhysicsDomain, PrimitiveShape, SourceTarget,
-    TimeHistory,
+    DraftGeometrySource, DraftPartKind, FidelityRung, PhysicsDomain, PrimitiveShape, ProbeKind,
+    SourceTarget, TimeHistory,
 };
 
 use crate::lowering::{
@@ -205,14 +203,9 @@ fn lower_voxel_cht(
         &["specific_heat_capacity", "specific-heat-capacity"],
     )
     .unwrap_or("specific_heat_capacity");
-    let k_prop = pick_property_name(card, &["thermal_conductivity", "thermal-conductivity"])
-        .unwrap_or("thermal_conductivity");
-
     let (rho_s, _) = ctx.query_material(&mut recorder, 0, rho_prop, "solid.density")?;
     let (cp_s, _) =
         ctx.query_material(&mut recorder, 0, cp_prop, "solid.specific_heat_capacity")?;
-    let (k_s_card, _) =
-        ctx.query_material(&mut recorder, 0, k_prop, "solid.thermal_conductivity")?;
 
     let node_name = format!("{}.cht", ctx.part.name);
     let y_fl = consume_constant_port_param(
@@ -262,7 +255,16 @@ fn lower_voxel_cht(
         &scope,
         &node_name,
     )?;
-    let k_solid = k_s_override.unwrap_or(k_s_card.value);
+    let k_solid = match k_s_override {
+        Some(k) => k,
+        None => {
+            let prop = pick_property_name(card, &["thermal_conductivity", "thermal-conductivity"])
+                .unwrap_or("thermal_conductivity");
+            let (k, _) =
+                ctx.query_material(&mut recorder, 0, prop, "solid.thermal_conductivity")?;
+            k.value
+        }
+    };
 
     let rho_f = consume_constant_port_param(
         ctx,
@@ -323,6 +325,30 @@ fn lower_voxel_cht(
         &scope,
         &node_name,
     )?;
+    let mut observed_base = None;
+    for probe in &ctx.draft.input().probes {
+        if let ProbeKind::FieldQuantity {
+            target, quantity, ..
+        } = &probe.kind
+            && *target == ctx.part.entity
+            && quantity.name == "heat_rate"
+        {
+            if quantity.dims != crate::lowering::POWER_DIMS {
+                return Err(LoweringError::Invalid {
+                    item: probe.name.clone(),
+                    detail: "heat_rate requires watt dimensions (2 1 -3 0 0 0)".to_owned(),
+                });
+            }
+            if base_temp.is_none() {
+                return Err(LoweringError::Invalid {
+                    item: probe.name.clone(),
+                    detail: "voxel heat_rate needs a prescribed base-temp for the initial flux"
+                        .to_owned(),
+                });
+            }
+            observed_base = base_temp;
+        }
+    }
     let inlet_temp = consume_constant_port_param(
         ctx,
         graph,
@@ -397,6 +423,41 @@ fn lower_voxel_cht(
     let b_full = 2.0 * y_fl;
     let d_h = 2.0 * b_full * h_f / (b_full + h_f);
     let re = v_inlet * d_h / nu_f;
+    if !(re.is_finite() && re > 0.0) {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "Reynolds number must be finite and positive".to_owned(),
+        });
+    }
+    if re > MAX_LAMINAR_FLAT_FIN_RE {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "Reynolds number {re:.3} exceeds laminar CHT ceiling {MAX_LAMINAR_FLAT_FIN_RE:.3}"
+            ),
+        });
+    }
+    let Some(gate) = ctx.setup_gate else {
+        recorder.record_declared_field(
+            "voxel_count",
+            total_cells as f64,
+            Dims::NONE,
+            &scope,
+            "nx * (ny_fluid + ny_solid) * nz",
+        );
+        let (property_receipts, parameter_sources) = recorder.finish();
+        return Ok(LoweredPartOutput {
+            created_nodes: Vec::new(),
+            property_receipts,
+            parameter_sources,
+        });
+    };
+    if gate.is_requested() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "cancelled before laminar flow setup".to_owned(),
+        });
+    }
 
     let wx = vec![l_x / (nx as f64); nx];
     let mut wy = Vec::with_capacity(ny);
@@ -461,7 +522,6 @@ fn lower_voxel_cht(
         max_iterations: 50_000,
     };
 
-    let gate = CancelGate::new_clock_free();
     let pool = ArenaPool::new(ArenaConfig::default());
     let cht = pool.scope(|arena| {
         let key = StreamKey {
@@ -470,7 +530,7 @@ fn lower_voxel_cht(
             tile: 0,
             iteration: 0,
         };
-        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        let cx = Cx::new(gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
         VoxelChtDomain::from_laminar_flow(
             domain,
             fluid,
@@ -528,6 +588,9 @@ fn lower_voxel_cht(
         "nx * (ny_fluid + ny_solid) * nz",
     );
 
+    // At t=0 there is no accepted port output. Use the owner's identical
+    // half-cell conduction law on the initial state, before moving it.
+    let initial_w = observed_base.map(|tb| cht.base_face_inflow_w(&state.temperature_k, tb));
     let node = graph.add_with_tangent(&node_name, Some(ctx.part.entity), cht, state)?;
     let base_port = graph.port(node, "base_heat")?;
     let conv_port = graph.port(node, "convection_sink")?;
@@ -558,7 +621,21 @@ fn lower_voxel_cht(
                 .iter()
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
-            max_t.is_finite().then_some(Observed::Cell(max_t))
+            if !max_t.is_finite() {
+                return None;
+            }
+            let Some(initial_w) = initial_w else {
+                return Some(Observed::Cell(max_t));
+            };
+            let base_heat_w = if sys.steps() == 0 {
+                initial_w
+            } else {
+                *sys.last_output(base_port).first()?
+            };
+            base_heat_w.is_finite().then_some(Observed::VoxelCht {
+                peak_temperature_k: max_t,
+                base_heat_w,
+            })
         }),
     );
 

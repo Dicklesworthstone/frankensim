@@ -179,7 +179,10 @@ fn original_material_twist_and_directional_force_torque_ports_survive_the_shared
     with_cx(|cx, gate| {
         let source = source(7800.0, 200e9, 3).with_torsion("G", "eta_s", 2).unwrap()
             .with_transverse_polarizations(directions([0.6,0.8],[1.0,0.0])).unwrap();
-        let image = source.into_nonlinear(cx, gas(), TORSION_RATE_HZ, 0.2,
+        // Both twist modes and their damping bound reach 34,874 rad/s.
+        // Double the clock and the step count to preserve the load duration.
+        let rate = 2 * TORSION_RATE_HZ;
+        let image = source.into_nonlinear(cx, gas(), rate, 0.2,
             vec![ModalAcousticState::default();8], gate).unwrap();
         assert_eq!(image.transverse_mode_count(), 6);
         assert_eq!(image.mode_count(), 8);
@@ -211,9 +214,9 @@ fn original_material_twist_and_directional_force_torque_ports_survive_the_shared
         assert_eq!(&opposite[..6], &surface[..6]);
         assert_eq!(radial, normal);
         for i in 6..8 { assert_eq!(opposite[i], -surface[i]); }
-        let mut run = image.prepare(vec![],vec![],vec![],vec![],config_at(TORSION_RATE_HZ),gate).unwrap();
+        let mut run = image.prepare(vec![],vec![],vec![],vec![],config_at(rate),gate).unwrap();
         let load: Vec<_> = normal.iter().map(|x| 0.01*x).collect();
-        for _ in 0..48 { run.step(&load,gate).unwrap(); }
+        for _ in 0..96 { run.step(&load,gate).unwrap(); }
         assert!(run.state()[..12].iter().any(|x| *x != 0.0));
         assert!(run.state()[12..].iter().all(|x| *x == 0.0));
         assert!(run.system().string_observation(0).is_some());

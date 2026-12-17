@@ -1,7 +1,8 @@
 //! Joint thermal/dead-load equilibrium and native membrane prestress of MITC shells.
 //!
 //! The original elastic shell pencils and thermal condensed loads are assembled
-//! through the existing junction transformation. Equilibrium is solved once in
+//! through the existing junction transformation. A conforming coplanar weld
+//! shares one numerical spin gauge per node. Equilibrium is solved once in
 //! that shared space; each original thermal owner then recovers the SAME physical
 //! displacement and supplies its signed planar membrane initial-stress tangent.
 //! The original junction rows assemble that tangent without rebuilding ties or
@@ -21,8 +22,7 @@ use fs_modal::{MultiSliceReport, SliceOptions, WindowPlan, slice_windows};
 use fs_plate::PlateError;
 use fs_plate::shell::arching::ReferenceLoadState;
 use fs_plate::shell::junction::{
-    EdgeTie, FaceTie, RotationCoupling, ShellComponent, TieBudget, TieKind, TiedShellModel,
-    tie_shells_with_faces,
+    EdgeTie, FaceTie, RotationCoupling, TieBudget, TieKind, TiedShellModel, tie_planar_mitc_shells,
 };
 use fs_plate::shell::mitc::PreparedShellStatic;
 use fs_plate::shell::mitc::thermal::PreparedThermalShell;
@@ -94,7 +94,7 @@ impl PrestressedShellBody<'_> {
 
     /// Each component's `K_c q_c - f_thermal,c - f_dead,c` in original free
     /// coordinates, before junction forces. Nonzero entries are balanced by
-    /// rigid/compliant interfaces; these are not essential-support reactions.
+    /// rigid/compliant interfaces and any change to the shared drilling gauge.
     pub fn component_free_residuals(&self) -> &[Vec<f64>] {
         &self.component_free_residuals
     }
@@ -239,16 +239,10 @@ pub fn equilibrate_thermal_shell_body<'a>(
     check_slave_supports(components, edge_ties, face_ties)?;
     let parts: Vec<_> = components
         .iter()
-        .enumerate()
-        .map(|(id, part)| ShellComponent {
-            id,
-            mesh: part.thermal.model().original_geometry().0,
-            model: part.thermal.model().pencil(),
-            nodal_thickness_m: part.nodal_thickness_m,
-        })
+        .map(|part| (part.thermal.model(), part.nodal_thickness_m))
         .collect();
     let mut assembly =
-        tie_shells_with_faces(&parts, edge_ties, face_ties, budget.ties, &mut cancelled)?;
+        tie_planar_mitc_shells(&parts, edge_ties, face_ties, budget.ties, &mut cancelled)?;
     let loads: Vec<Vec<f64>> = components
         .iter()
         .map(|part| {
@@ -314,14 +308,14 @@ pub fn equilibrate_thermal_shell_body<'a>(
         .collect::<Result<_, _>>()?;
     let mut joint_residual =
         assembly.project_loads(&full_residuals.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
-    let glue_force = original_residual(
-        &assembly.glue_stiffness,
-        &coordinates,
-        &vec![0.0; coordinates.len()],
-        &mut cancelled,
-    )?;
-    for (residual, glue) in joint_residual.iter_mut().zip(glue_force) {
-        *residual = (Dd::from_f64(*residual) + Dd::from_f64(glue)).to_f64();
+    let zero = vec![0.0; coordinates.len()];
+    for interface in
+        std::iter::once(&assembly.glue_stiffness).chain(assembly.drilling_stiffness_change())
+    {
+        let force = original_residual(interface, &coordinates, &zero, &mut cancelled)?;
+        for (residual, value) in joint_residual.iter_mut().zip(force) {
+            *residual = (Dd::from_f64(*residual) + Dd::from_f64(value)).to_f64();
+        }
     }
     residual_force_n = residual_force_n.max(scaled_residual(
         &assembly,

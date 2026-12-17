@@ -80,6 +80,14 @@ fn base(cx:&Cx<'_>,gate:&CancelGate,rho:f64)->ReciprocalStringBank {
     base_with_body_density(cx,gate,rho,7800.0)
 }
 fn base_with_body_density(cx:&Cx<'_>,gate:&CancelGate,rho:f64,body_rho:f64)->ReciprocalStringBank {
+    observed_bank(cx, gate, vec![source(7800.0), source(rho)], body_rho)
+}
+fn observed_bank(
+    cx: &Cx<'_>,
+    gate: &CancelGate,
+    strings: Vec<MaterialStringSource>,
+    body_rho: f64,
+) -> ReciprocalStringBank {
     let plate=with_uniform_plate_material_state(ThinPlate {length_m:0.4,width_m:0.3,thickness_m:1.0,density_kg_m3:1.0,
         e1_pa:1.0,e2_pa:1.0,nu12:0.0,g12_pa:1.0,material_angle_rad:0.0,damping_ratio:0.0,thermoelastic:None,
         kelvin_voigt_bending:None,n_modes:2,geometric_nonlinearity:false,pretension_n_m:0.0,clamped:false},
@@ -93,7 +101,7 @@ fn base_with_body_density(cx:&Cx<'_>,gate:&CancelGate,rho:f64,body_rho:f64)->Rec
         neck_radius_m:0.006,neck_length_m:0.02,inner_end:fs_scenario::NeckEnd::Flanged,
         outer_end:fs_scenario::NeckEnd::Flanged},gas,CavityNeckLoss::Resistance(1000.0)).unwrap(),
         modal_budget:ModalAcousticTimeBudget::audible_reference(),listener_m:1.0};
-    ReciprocalStringBank::from_material_plate_with_cavity(cx,vec![source(7800.0),source(rho)],gas,body,cavity,law(),options(),gate).unwrap()
+    ReciprocalStringBank::from_material_plate_with_cavity(cx, strings, gas, body, cavity, law(), options(), gate).unwrap()
 }
 fn joint(cx:&Cx<'_>,gate:&CancelGate,rho:f64)->MultiBowStringBank {
     base(cx,gate,rho).with_additional_bows(vec![extra()],joint_limits(),gate).unwrap()

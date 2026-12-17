@@ -9,7 +9,7 @@ Covers every named unit test in `frankensim-irp-v5-instrument-realism-pexfp.12`:
   - test_tongued_vs_slurred_attack (G1)
   - test_dtw_alignment_with_extra_note (G0)
   - test_identity_and_invariance (G3)
-  - test_real_vs_real_string_scales (G2, requires IRP_UIOWA_WAV48)
+  - test_real_vs_real_string_scales (G2, IRP_UIOWA_WAV48 or FRANKENSIM_REFERENCE_DIR)
   - test_blocked_reference_refused (G0)
 plus frozen-reference hash/segment enforcement and `data/instruments/phrases/index.json` honesty.
 """
@@ -21,6 +21,7 @@ import math
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -206,12 +207,18 @@ class PhraseGraderTests(unittest.TestCase):
             try:
                 phrasekit.JOBS = phrasekit.OUT = root
                 result = phrasekit.render_planned("test/repeat", plan)
-                self.assertFalse(result["native"])
+                self.assertIs(result["native"], False)
+                self.assertEqual(result["join"], "tongued")
                 self.assertTrue(result["notes"][1]["continues"])
                 self.assertAlmostEqual(result["notes"][1]["f0_hz"], 460, delta=1)
                 audio, _ = phrasekit.load(result["audio"])
                 raw, _ = phrasekit.load("pair.wav")
                 np.testing.assert_allclose(audio, raw / np.max(abs(raw)) * 10 ** (-1 / 20), atol=2 / 32768)
+                # Reusing the very same WAV from its start begins a separate render.
+                repeat = dict(notes[0], at=1)
+                mixed = phrasekit.render_planned("test/mixed", dict(plan, notes=[*notes, repeat]))
+                self.assertEqual([n.get("continues") for n in mixed["notes"]], [None, True, False])
+                self.assertAlmostEqual(mixed["notes"][2]["f0_hz"], 440, delta=1)
                 notes[1]["dur"] = .75
                 with self.assertRaisesRegex(ValueError, "ends before"):
                     phrasekit.render_planned("test/short", plan)
@@ -226,9 +233,15 @@ class PhraseGraderTests(unittest.TestCase):
                 rested[:SR] = 0
                 _write_wav_f32(root / "played.wav", played)
                 _write_wav_f32(root / "rested.wav", rested)
-                comparison = phrasekit.render_planned("test/gap", dict(
+                native_plan = dict(
                     family="recorder", kind="pressure-change", title="After rest", start_s=0, entry_s=1,
-                    native="played.wav", rest="rested.wav", seq=[("A4", .5), ("A4", .5)]))
+                    native="played.wav", rest="rested.wav", seq=[("A4", .5), ("A4", .5)])
+                with self.assertRaisesRegex(ValueError, "native.*join"):
+                    phrasekit.render_planned("test/ambiguous", dict(native_plan, join="legato"))
+                with self.assertRaisesRegex(ValueError, "native.*join"):
+                    phrasekit.render_planned("test/unspecified", {k: v for k, v in plan.items() if k != "join"})
+                comparison = phrasekit.render_planned("test/gap", native_plan)
+                self.assertIs(comparison["native"], True)
                 self.assertEqual([n["at"] for n in comparison["notes"]], [0, 1])
                 self.assertAlmostEqual(comparison["notes"][1]["f0_hz"], 460, delta=1)
                 a, _ = phrasekit.load(comparison["audio"])
@@ -551,6 +564,20 @@ class PhraseGraderTests(unittest.TestCase):
             self.assertAlmostEqual(note.onset_s, 0.1, delta=max(0.006, 1 / f))
             self.assertAlmostEqual(note.offset_s, 0.9, delta=max(0.006, 1 / f))
 
+    def test_recording_cli_requires_a_complete_pair(self) -> None:
+        env = dict(os.environ, FRANKENSIM_REFERENCE_DIR=str(_HERE / "fixtures"))
+        for extra, reason in [([], "reference audio not found"), (["--first", "one.aiff"], "together"),
+                              (["--second", "two.aiff"], "together"),
+                              (["--reference-dir", ".", "--first", "a", "--second", "b"], "Choose")]:
+            with self.subTest(extra=extra):
+                proc = subprocess.run(
+                    [sys.executable, str(_HERE / "phrase.py"), "compare-recordings", "violin-scale-v1", *extra],
+                    env=env, capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn(reason, proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
     def test_indexed_recording_pairs(self) -> None:
         """G2. Measure the actual pinned takes, including the shared prefix of the cello scale."""
         root = os.environ.get("FRANKENSIM_REFERENCE_DIR")
@@ -570,7 +597,12 @@ class PhraseGraderTests(unittest.TestCase):
                 self.assertEqual([n.onset_s for n in result.notes], [a for a, _ in pair["segment_times_s"]])
                 self.assertEqual([n.ref_onset_s for n in result.notes], [a for a, _ in ref["segment_times_s"]])
                 self.assertEqual(len(result.transitions), 2)
-                json.dumps(result.to_dict(), allow_nan=False)
+                proc = subprocess.run(
+                    [sys.executable, str(_HERE / "phrase.py"), "compare-recordings", spec["phrase_id"]],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(json.loads(proc.stdout), json.loads(json.dumps(result.to_dict(), allow_nan=False)))
                 with self.assertRaisesRegex(ReferenceNotFrozen, "sha256 mismatch"):
                     compare_recordings(spec, second, first)
 
@@ -593,20 +625,38 @@ class PhraseGraderTests(unittest.TestCase):
     def test_real_vs_real_string_scales(self) -> None:
         """G2: pre-2012 vs 2012 UIowa violin scale -> finite transition descriptors (skipped without corpus)."""
         root_env = os.environ.get("IRP_UIOWA_WAV48")
-        if not root_env:
-            self.skipTest("IRP_UIOWA_WAV48 not set (off-repo UIowa WAV48 corpus required for G2 real-vs-real ruler)")
-        root = Path(root_env)
+        originals = os.environ.get("FRANKENSIM_REFERENCE_DIR")
         # references.json excludes the undocumented .stereo derivative.
         # A wildcard could also compare two copies of the same session.
         stem = "Violin.arco.mf.sulG.G3B3"
-        earlier = next(root.rglob(stem + ".wav"), None)
-        centre = next(root.rglob(stem + ".mono.wav"), None)
-        if earlier is None or centre is None:
-            self.skipTest(f"paired earlier and 2012 centre-mic violin G3-B3 scales not found under {root}")
-        from instrgrade import load as load_wav
+        if root_env:
+            from instrgrade import load as load_wav
+
+            root = Path(root_env)
+            earlier = next(root.rglob(stem + ".wav"), None)
+            centre = next(root.rglob(stem + ".mono.wav"), None)
+            if earlier is None or centre is None:
+                self.skipTest(f"paired earlier and 2012 centre-mic violin G3-B3 scales not found under {root}")
+            first, second = load_wav(earlier), load_wav(centre)
+        elif originals:
+            from convert_refs import decode_aiff
+
+            files = {f["id"]: f for f in json.loads(REFS_PATH.read_text())["files"]}
+
+            def take(key: str) -> np.ndarray:
+                entry = files[key]
+                self.assertTrue(entry["gradable"])
+                data = (Path(originals) / entry["path"]).read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+                return np.frombuffer(decode_aiff(entry, data), dtype="<f4").astype(np.float64)
+
+            first = take("uiowa-violin-violin-arco-mf-sulg-g3b3")
+            second = take("uiowa-violin2012-violin-arco-mf-sulg-g3b3-mono")
+        else:
+            self.skipTest("G2 violin scales require IRP_UIOWA_WAV48 or FRANKENSIM_REFERENCE_DIR")
 
         spec = {"phrase_id": "uiowa-violin-sulg-g3b3", "notes": ["G3", "Ab3", "A3", "Bb3", "B3"], "max_extra_notes": 1}
-        res = grade_phrase_arrays(load_wav(earlier), load_wav(centre), spec, sr=SR)
+        res = grade_phrase_arrays(first, second, spec, sr=SR)
         self.assertEqual(len(res.notes), 5)
         self.assertEqual(len(res.transitions), 4)
         self.assertEqual(res.alignment["extra_sim_notes"], [])

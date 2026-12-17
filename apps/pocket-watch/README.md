@@ -43,6 +43,11 @@ npm run dev             # Launches the interactive 3D lab (?engine=assembly runs
 
 ## Origin of each subsystem
 
+In `?engine=assembly` the timegrapher and scene use the balance angle (`turn`)
+and angular velocity (`spin`, rad/s) from the same solver step, including the
+initial state. If an older staged assembly lacks `spin`, restage the assembly
+assets with `npm run wasm:assembly`.
+
 The table uses three classes:
 - **core solve**: a FrankenSim crate advances, composes, or solves the subsystem.
 - **component model**: an `fs-ports` `Component` in `engine-watch` advances the domain state inside `fs_system::System`, calling the listed FrankenSim crates for leaf physics and solvers.

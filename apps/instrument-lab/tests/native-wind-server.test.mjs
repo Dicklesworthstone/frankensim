@@ -8,6 +8,9 @@ import {join, isAbsolute} from 'node:path';
 import http from 'node:http';
 import {nativeGasRegions, editNativeGasRegion} from '../src/native-gas-records.mjs';
 import {serializeNativeExperiment} from '../src/native-experiment.mjs';
+import {renderNativePerformance} from '../src/native-wind-client.mjs';
+import {bridgeTracePlan, compareSourceAt, readBridgeTrace, sourceReadings, traceBands, windWindow,
+  readFlueTrace, readReedTrace, reedTracePlan} from '../src/native-flue-trace.mjs';
 import {createNativeWindServer} from '../tools/serve-native-wind.mjs';
 import {MAX_SOURCE_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENT_FILE_BYTES, validateInput, validateSource} from '../tools/native-wind-protocol.mjs';
 
@@ -18,8 +21,26 @@ const bundle = (bytes = source(), files = []) => Buffer.from(JSON.stringify({
 }));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn) { for (let i = 0; i < 400; i++) { if (await fn()) return; await pause(10); } throw new Error('Timed out waiting for test condition.'); }
+const flueSource = 'frankensim-flue-performance-v1\nclock 96000 48000\noutput 2 5 1000000\n';
+const reedSource = 'frankensim-reed-performance-v1\naudio 96000 4 20\n';
+const stringCard = 'frankensim-material-strings-v3\naudio 96000 4 20 128\n';
+const forceRows = 'sample\tconnection_0_n\tconnection_1_n\n1\t-3e0\t0e0\n2\t4e0\t2e0\n3\t0e0\t1e-6\n4\t0e0\t-2e0\n';
+const bladeRows = '4e-4 -3e-2\n0e0 0e0\n-1e-6 -2e-3\n2e-4 1e0\n';
+const flowHeader = `frankensim-aperture-flows-v3
+mechanics_rate_hz 96000
+output_rate_hz 48000
+window_frames 4
+aperture outlet node 1 center_m 0e0 0e0
+values outward_volume_flow_m3_s f64le aperture_order_per_mechanical_frame
+labium values eta_m offset_m f64le after_apertures_per_mechanical_frame
+labium cut_half_width_m 1e-4
+labium forced_jet_half_width_m none
+work f64le after_labium_per_mechanical_frame inlet_positive_into_bore
+work values inlet_m3_s inlet_pa cut_m3_s volume_pa jet_pa noise_pa contraction_pa inertia_pa load_pa mouth_storage_change_j radiation_j numerical_j bore_inlet_work_j bore_storage_change_j interior_loss_j terminal_loss_j coupled_terminal_work_j driven_work_j
+data
+`;
 async function setup(options = {}) {
-  const {withStrings = false, withFiniteGasString = false, withMaterialCompiler = false, ...serverOptions} = options;
+  const {withStrings = false, withVoiceRig = false, withFiniteGasString = false, withMaterialCompiler = false, ...serverOptions} = options;
   const dir = await mkdtemp(join(tmpdir(), 'native-wind-test-')), dist = join(dir, 'dist'), tempRoot = join(dir, 'jobs');
   await mkdir(dist); await mkdir(tempRoot); await writeFile(join(dist, 'index.html'), '<title>Synthetic adapter test</title>');
   const receipt = join(dir, 'receipt.json'), engine = join(dir, 'fixture.mjs');
@@ -54,9 +75,47 @@ wav.writeUInt32LE(96000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34
 if (text.includes('test-wrong-rate')) { wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28); }
 const nativeRate = /^# test-native-rate (\\d+)$/m.exec(text);
 if (nativeRate) { wav.writeUInt32LE(Number(nativeRate[1]), 24); wav.writeUInt32LE(2 * Number(nativeRate[1]), 28); }
+if (args.length === 2 && text.includes('frankensim-voice-performance-v1')) {
+ const hz = Number(/^audio (\\d+) /m.exec(text)[1]);
+ wav.writeUInt32LE(hz, 24); wav.writeUInt32LE(2 * hz, 28);
+ console.log(JSON.stringify({suite:'voice-rig', site_clip:false, output_rate_hz:hz,
+  samples:text.includes('test-mismatch') ? 3 : 2, clipped:1, rms_pa:0.125, mean_glottal_flow_last_2_s_m3_s:0.0003}));
+}
 writeFileSync(outputPath, wav);
-if (['lip', 'voice', 'plate'].includes(args[0])) writeFileSync(outputPath.replace(/\\.wav$/, '.provenance.json'), JSON.stringify({
+const force = args.indexOf('--bridge-force');
+if (force >= 0) {
+ const data = ${JSON.stringify(forceRows)};
+ writeFileSync(args[force+1], text.includes('truncated') ? data.slice(0,-1) : data);
+}
+const trace = args.indexOf('--glottal-trace');
+const flows = args.indexOf('--aperture-flows');
+const reed = text.startsWith(${JSON.stringify(reedSource)});
+if (flows >= 0 && reed) {
+ const data = ${JSON.stringify(bladeRows)};
+ writeFileSync(args[flows+1], text.includes('truncated') ? data.slice(0,-1) : data);
+} else if (flows >= 0) {
+ const rows = Buffer.alloc(4 * 21 * 8);
+ rows.writeDoubleLE(-3, (2 * 21 + 4) * 8);
+ rows.writeDoubleLE(4, (3 * 21 + 4) * 8);
+ writeFileSync(args[flows+1], Buffer.concat([Buffer.from(${JSON.stringify(flowHeader)}), text.includes('truncated') ? rows.subarray(1) : rows]));
+}
+const wavDigest = 'a'.repeat(64), inputDigest = 'b'.repeat(64);
+if (trace >= 0) {
+ const binary = args[trace + 1], data = Buffer.alloc(64);
+ data.writeFloatLE(0.00037, 0);
+ writeFileSync(binary, data);
+ writeFileSync(binary.replace(/\\.f32$/, '.json'), JSON.stringify({
+  schema:'frankensim-voice-glottal-trace-v1', columns:['gap_m','flow_m3_s','x_lower_m','x_upper_m'],
+  dtype:'f32le', rows:4, rate_hz:96000, fold_length_m:0.014, input_blake3:inputDigest,
+  wav_blake3:text.includes('wrong-trace') ? 'c'.repeat(64) : wavDigest,
+ }));
+}
+if (reed || text.startsWith('frankensim-flue-performance-v1') || ['lip', 'voice', 'plate'].includes(args[0])) writeFileSync(outputPath.replace(/\\.wav$/, '.provenance.json'), JSON.stringify({
  schema:'frankensim-music-render-provenance-v1', sample_rate_hz:wav.readUInt32LE(24), samples:2,
+ ...(trace >= 0 ? {fixture:'voice-input',wav_blake3:wavDigest,voice_input:{blake3:inputDigest,mechanics_rate_hz:96000}} : {}),
+ ...(reed ? {reed_input:{massive_reed:!text.includes('massless')}} : {}),
+ ...(reed || flows >= 0 ? {fixture:reed ? 'reed-input' : 'flue-input',observation:{mechanics_sample_rate_hz:text.includes('clock-mismatch') ? 48000 : 96000,
+   mechanics_samples:4,output_sample_rate_hz:48000}} : {}),
  full_scale_pa:args[0] === 'plate' ? 1 : 20, clipped_samples:0,
 }));
 if (!finite && offset === 0) console.error('samples=2; rate_Hz=' + wav.readUInt32LE(24) + '; clips=0; full_scale_Pa=20');
@@ -88,6 +147,7 @@ writeFileSync(output, Buffer.concat([Buffer.from('compiled transport witness\\0'
 if (source.toString().includes('compile-large')) truncateSync(output, ${MAX_ATTACHMENT_FILE_BYTES + 1});
 `, {mode:0o700});
   const app = createNativeWindServer({engine, materialCompiler:withMaterialCompiler ? compiler : null, stringsEngine:withStrings ? engine : null,
+    voiceRigEngine:withVoiceRig ? engine : null,
     finiteGasStringEngine:withFiniteGasString ? engine : null, dist, tempRoot, ...serverOptions});
   await new Promise((accept, reject) => {app.server.once('error', reject); app.server.listen(0, '127.0.0.1', accept);});
   const url = `http://127.0.0.1:${app.server.address().port}`;
@@ -101,10 +161,167 @@ if (source.toString().includes('compile-large')) truncateSync(output, ${MAX_ATTA
 }
 const native = {skip:process.platform === 'win32'};
 
+test('reed blade capture uses the plain opening tap, retaining native WAV and mechanical frames', native, async () => {
+  const app = await setup();
+  try {
+    const render = async (suffix, reedTrace = true) => {
+      await until(async () => !(await app.status()).busy);
+      return renderNativePerformance(reedSource + suffix, [], app.initial, {reedTrace, decimate:true},
+        undefined, (path, options) => fetch(app.url + path, options));
+    };
+    const plain = await render('', false), result = await render('');
+    const {args,cwd} = JSON.parse(await readFile(app.receipt,'utf8'));
+    assert.deepEqual(args.slice(-3), ['--decimate','--aperture-flows',join(cwd,'.output.flows')]);
+    assert.equal(plain.reedTrace, undefined);
+    assert.deepEqual(await result.wave.arrayBuffer(), await plain.wave.arrayBuffer());
+    assert.deepEqual(result.receipt, plain.receipt);
+    assert.equal(result.receipt.samples, 2);
+    assert.equal(result.reedTrace.rows, 4);
+    assert.equal(Buffer.from(result.reedTrace.bytes).toString(), bladeRows);
+    await assert.rejects(render('truncated\n'), /reed frame 3/);
+    await assert.rejects(render('clock-mismatch\n'), /reed trace clock/);
+    await assert.rejects(render('massless\n'), /reed trace clock/);
+    await assert.rejects(renderNativePerformance(reedSource, [], {...app.initial,supportsReedTrace:false},
+      {reedTrace:true, decimate:true}), /reed trace support/);
+  } finally { await app.cleanup(); }
+});
+
+test('G3 reed traces keep signed blade positions and end-of-step times on the solver clock', () => {
+  const plan = reedTracePlan(reedSource, true);
+  const read = text => readReedTrace(Buffer.from(text), plan);
+  const a = read(bladeRows), b = read(bladeRows.replace('-1e-6', '0e0'));
+  const {series:[opening],firstDifference} = windWindow(a,b,0,1,4);
+  assert.deepEqual(opening.x, [2,3,4].map(i => i * 1000 / 96000));
+  assert.deepEqual(opening.y, [0,-0.001,0.2]);
+  assert.deepEqual([opening.minimum,opening.maximum,opening.zero,opening.negative], [-0.001,0.2,1,1]);
+  assert.equal(firstDifference,2);
+  assert.deepEqual(windWindow(a,b,1,0,4).series[0].y, [-0.03,0,-0.002,1]);
+  assert.equal(windWindow(a,b,1,0,4).firstDifference,null);
+  const slower = readReedTrace(Buffer.from(bladeRows), reedTracePlan(reedSource.replace('96000','48000')));
+  assert.throws(() => windWindow(a,slower,0,0,4), /clocks/);
+  for (const bad of ['NaN','1e999','0x1','', '4e-4 2e0']) assert.throws(() => read(bladeRows.replace('4e-4',bad)), /frame 0/);
+  assert.throws(() => read(bladeRows + '0e0 0e0\n'), /Extra/);
+  assert.throws(() => reedTracePlan(reedSource), /decimation/);
+  assert.throws(() => reedTracePlan(reedSource.replace(' 4 ', ' 5 '),true), /frames/);
+  assert.throws(() => reedTracePlan(reedSource.replace(' 4 ', ' 999998 '),true), /32 MiB/);
+});
+
+test('G3 · each source uses the same 150 ms as the WAV, including after decimation', () => {
+  const wav = {renderer:'wind', sampleRateHz:48000, samples:7202};
+  for (const ratio of [1, 2, 4]) {
+    const plan = reedTracePlan(`frankensim-reed-performance-v1\naudio ${48000*ratio} ${7202*ratio} 20\n`, ratio > 1);
+    const outside = '1e0 1e0\n'.repeat(ratio);
+    const trace = readReedTrace(Buffer.from(outside + '-1e-6 -2e0\n' +
+      '4e-4 2e0\n'.repeat(7200*ratio - 2) + '0e0 2e0\n' + outside), plan);
+    // Rounding on the solver clock first would include an extra outlier at 4x.
+    assert.deepEqual(sourceReadings(trace,wav,0.6/48000), {
+      'Minimum opening (mm)':-0.001, 'Maximum opening (mm)':0.4,
+      'Steps at zero':1, 'Steps below zero':1, 'Blade speed (m/s RMS)':2,
+    });
+    assert.throws(() => sourceReadings(trace,wav,3/48000), /150 ms/);
+    assert.throws(() => sourceReadings(trace,{...wav,samples:7201},0), /duration/);
+    const narrow = {...wav,receiverBandHz:1000};
+    const blade = compareSourceAt(trace,narrow,trace,narrow,0.6/48000,0,true);
+    assert.equal(blade.upperHz,1000);
+    assert.ok(Math.abs(blade.a.rms - 2) < 1e-9);
+    assert.equal(blade.a.high,null);
+  }
+});
+
+test('G3 · opposite inlet flows retain RMS while signed work cancels over the selected steps', () => {
+  const header = flowHeader.replace('window_frames 4','window_frames 14404');
+  const data = Buffer.alloc(14404 * 21 * 8);
+  for (let i = 0; i < 14404; i++) {
+    data.writeDoubleLE(i % 2 ? 1e-6 : -1e-6,(i*21+3)*8);
+    data.writeDoubleLE(3,(i*21+4)*8);
+  }
+  for (const [i,value] of [[1,1],[2,-3e-6],[14401,1e-6],[14402,1]])
+    data.writeDoubleLE(value,(i*21+15)*8);
+  const trace = readFlueTrace(Buffer.concat([Buffer.from(header),data]));
+  const levels = sourceReadings(trace,{renderer:'wind',sampleRateHz:48000,samples:7202},1/48000);
+  assert.equal(levels['Inlet pressure (Pa RMS)'],3);
+  assert.ok(Math.abs(levels['Inlet flow (mL/s RMS)'] - 1) < 1e-12);
+  assert.ok(Math.abs(levels['Net work into bore (µJ)'] + 2) < 1e-12);
+  assert.throws(() => traceBands(trace,15,2), /per-step work/);
+  const wav = {renderer:'wind',sampleRateHz:48000,samples:7202};
+  assert.ok(Math.abs(compareSourceAt(trace,wav,trace,wav,1/48000).a.rms - 3) < 1e-10);
+  for (let i = 0; i < 14404; i++) trace.data.setFloat64(i * trace.stride + 3 * 8, 2e-6, true);
+  assert.ok(Math.abs(compareSourceAt(trace,wav,trace,wav,1/48000,1).a.rms - 2) < 1e-10);
+});
+
+test('flue capture keeps WAV and calibration, reaches mouth work and rejects incompatible traces', native, async () => {
+  const app = await setup();
+  try {
+    const request = (path, options) => fetch(app.url + path, options);
+    const render = (text, flueTrace) => renderNativePerformance(text, [], app.initial, {flueTrace}, undefined, request);
+    const plain = await render(flueSource, false);
+    assert.equal(plain.flueTrace, undefined);
+    await until(async () => !(await app.status()).busy);
+    const result = await render(flueSource, true);
+    const {args,cwd} = JSON.parse(await readFile(app.receipt,'utf8'));
+    assert.deepEqual(args.slice(-3), ['--aperture-flows',join(cwd,'.output.flows'),'--mouth-work']);
+    assert.deepEqual(await result.wave.arrayBuffer(), await plain.wave.arrayBuffer());
+    assert.deepEqual(result.receipt, plain.receipt);
+    const trace = result.flueTrace;
+    assert.equal(trace.channels[trace.inlet].unit, 'Pa');
+    assert.deepEqual(windWindow(trace,null,trace.inlet,2,4).series[0].y, [-3,4]);
+    await until(async () => !(await app.status()).busy);
+    await assert.rejects(render(flueSource + '# truncated\n',true), /trace length/);
+    await until(async () => !(await app.status()).busy);
+    await assert.rejects(render(flueSource + '# clock-mismatch\n',true), /trace clock/);
+    await assert.rejects(render(source().toString(),true), /flue v1/);
+    await assert.rejects(render(flueSource.replace('output 2','output 999999'),true), /32 MiB/);
+    await assert.rejects(renderNativePerformance(flueSource, [], {...app.initial,supportsFlueTrace:false}, {flueTrace:true}), /trace support/);
+  } finally { await app.cleanup(); }
+});
+
+test('G3 · compare raw flue frames before the selected window and keep signed flows and work', () => {
+  const rows = Buffer.alloc(4 * 21 * 8);
+  const read = (header = flowHeader) => readFlueTrace(Buffer.concat([Buffer.from(header),rows]));
+  const a = read();
+  rows.writeDoubleLE(-0.000003, 0);
+  rows.writeDoubleLE(5, (21+4)*8);
+  rows.writeDoubleLE(-0.000002, (2*21+20)*8);
+  const b = read();
+  assert.equal(windWindow(a,b,a.inlet,2,4).firstDifference, 1);
+  assert.equal(windWindow(a,b,a.inlet,0,4).series[1].rms, 2.5);
+  assert.equal(windWindow(b,null,0,0,2).series[0].y[0], -3);
+  assert.equal(windWindow(b,null,20,0,4).series[0].sum, -2);
+  assert.throws(() => windWindow(a,read(flowHeader.replace('node 1','node 2')),0,0,2), /apertures/);
+  assert.throws(() => read(flowHeader.replace('inlet_pa','jet_pa')), /channel order/);
+  rows.writeDoubleLE(NaN, 8);
+  assert.throws(() => read(), /Nonfinite/);
+});
+
+test('fold capture is opt-in, pairs the original files to the voice render and keeps ordinary PCM identical', native, async () => {
+  const app = await setup();
+  try {
+    const source = 'frankensim-voice-performance-v1\naudio 48000 2 2\n';
+    const request = (path, options) => fetch(app.url + path, options);
+    const capture = {renderer:'voice', glottalTrace:true};
+    const render = (text, options) => renderNativePerformance(text, [], app.initial, options, undefined, request);
+    const plain = await render(source, {renderer:'voice'});
+    assert.equal(plain.voiceTrace, undefined);
+    await until(async () => !(await app.status()).busy);
+    const result = await render(source, capture);
+    const {args, cwd} = JSON.parse(await readFile(app.receipt, 'utf8'));
+    assert.deepEqual(args.slice(-2), ['--glottal-trace', join(cwd, 'output.glottal.f32')]);
+    assert.deepEqual(await result.wave.arrayBuffer(), await plain.wave.arrayBuffer());
+    assert.deepEqual(result.receipt, plain.receipt);
+    assert.equal(result.voiceTrace.header.rate_hz, 96000);
+    assert.equal(result.voiceTrace.bytes.length, 64);
+    assert.equal(Buffer.from(result.voiceTrace.bytes).readFloatLE(), Math.fround(0.00037));
+    await until(async () => !(await app.status()).busy);
+    await assert.rejects(render(source + '# wrong-trace\n', capture), /calibration/);
+    await assert.rejects(renderNativePerformance(source, [], {...app.initial, supportsGlottalTrace:false}, capture), /trace support/);
+    await assert.rejects(render(source, {...capture, renderer:'wind'}), /sung voice/);
+  } finally { await app.cleanup(); }
+});
+
 test('material strings reuse the exact source packet, gas associations and explicit profile paths', native, async () => {
   const app = await setup({withStrings:true, engine:null});
   try {
-    assert.deepEqual(app.initial.renderers, {wind:false, strings:true, resolved:false, lip:false, voice:false, plate:false, 'finite-gas-string':false});
+    assert.deepEqual(app.initial.renderers, {wind:false, strings:true, resolved:false, lip:false, voice:false, 'voice-rig':false, plate:false, 'finite-gas-string':false});
     assert.equal(app.initial.supportsCoatingStrainGuard, true);
     assert.equal(app.initial.available, true);
     assert.ok(app.initial.supportedSchemas.includes('frankensim-material-strings-v3'));
@@ -129,6 +346,81 @@ test('material strings reuse the exact source packet, gas associations and expli
     await until(async () => !(await app.status()).busy);
     assert.equal((await app.run()).status, 503, 'a configured string performer must not substitute for a missing wind performer');
   } finally { await app.cleanup(); }
+});
+
+test('G3 · string forces retain signed connection order and every pre-decimation step', native, async () => {
+  const app = await setup({withStrings:true, engine:null});
+  try {
+    const render = async (text, bridgeTrace = true) => {
+      await until(async () => !(await app.status()).busy);
+      return renderNativePerformance(text, [], app.initial, {renderer:'strings', decimate:true, bridgeTrace},
+        undefined, (path, opts) => fetch(app.url + path, opts));
+    };
+    const plain = await render(stringCard, false), result = await render(stringCard);
+    const {args,cwd} = JSON.parse(await readFile(app.receipt,'utf8'));
+    assert.deepEqual(args.slice(-3), ['--decimate','--bridge-force',join(cwd,'.output.forces.tsv')]);
+    assert.equal(plain.bridgeTrace,undefined);
+    assert.deepEqual(await result.wave.arrayBuffer(), await plain.wave.arrayBuffer());
+    assert.deepEqual(result.receipt,plain.receipt);
+    assert.equal(result.receipt.samples,2);
+    const trace = result.bridgeTrace;
+    assert.equal(Buffer.from(trace.bytes).toString(), forceRows);
+    const data = windWindow(trace,undefined,0,0,4).series[0];
+    assert.deepEqual(data.x,[1,2,3,4].map(i => i * 1000 / 96000));
+    assert.deepEqual(data.y,[-3,4,0,0]);
+    assert.equal(data.rms,2.5);
+    assert.deepEqual(windWindow(trace,undefined,1,2,4).series[0].y,[1e-6,-2]);
+    await assert.rejects(render(stringCard+'# truncated\n'), /line end/);
+    await assert.rejects(render(stringCard.replace('96000','192000')), /clock and duration/);
+  } finally { await app.cleanup(); }
+});
+
+test('G3 · force windows use the native string clock even without receiver bandwidth', () => {
+  const plan = bridgeTracePlan(stringCard.replace('96000 4', '44100 6616'));
+  const rows = Array.from({length:6616},(_,i) => `${i+1}\t${i ? '-2e0' : '7e0'}\n`);
+  const trace = readBridgeTrace(Buffer.from('sample\tconnection_0_n\n' + rows.join('')),plan);
+  assert.deepEqual(sourceReadings(trace,{renderer:'strings',sampleRateHz:44100,samples:6616},1/44100),
+    {'Connection 0 (N RMS)':2});
+  assert.ok(Math.abs(traceBands(trace,0,1).rms - 2) < 1e-10);
+  assert.throws(() => traceBands(trace,0,2), /150 ms/);
+});
+
+test('G3 · same high force, weaker low band and a different solver clock change only the share', () => {
+  const wav = {renderer:'strings',sampleRateHz:48000,samples:14400};
+  const force = (rate, low) => {
+    const rows = rate * 3 / 10;
+    const data = Array.from({length:rows},(_,i) => {
+      const t = (i+1) / rate;
+      const n = i < rows / 2 ? 10 : low*Math.sin(2*Math.PI*1000*t) + 3*Math.sin(2*Math.PI*6000*t);
+      return `${i+1}\t0e0\t${n.toExponential().replace('e+','e')}\n`;
+    });
+    return readBridgeTrace(Buffer.from('sample\tconnection_0_n\tconnection_1_n\n' + data.join('')), {rate,rows});
+  };
+  const a = force(48000,4), b = force(96000,1);
+  const result = compareSourceAt(a,wav,b,wav,0.15,1);
+  assert.equal(result.upperHz,12000);
+  for (const [side,total] of [[result.a,25],[result.b,10]]) {
+    assert.ok(Math.abs(side.rms - Math.sqrt(total/2)) < 1e-8);
+    assert.ok(Math.abs(side.high - 3/Math.SQRT2) < 1e-8);
+    assert.ok(Math.abs(side.highShare - 9/total) < 1e-8);
+  }
+  assert.deepEqual(compareSourceAt(a,wav,b,wav,0.15).a, {rms:0, high:0, highShare:null});
+  assert.throws(() => compareSourceAt(a,wav,b,wav,0,1,true), /receiver band/);
+  assert.throws(() => compareSourceAt(a,wav,b,wav,0,2), /source channel/);
+  assert.throws(() => compareSourceAt(a,wav,b,wav,0.151), /150 ms/);
+});
+
+test('connection force import rejects shifted columns, skipped or extra samples and incomplete clocks', () => {
+  const plan = bridgeTracePlan(stringCard);
+  assert.equal(plan.outputRate,96000);
+  assert.equal(plan.samples,4);
+  const read = text => readBridgeTrace(Buffer.from(text),plan);
+  assert.throws(() => read(forceRows.replace('_1_n','_2_n')),/network order/);
+  assert.throws(() => read(forceRows.replace('\n3\t','\n4\t')),/sample 3/);
+  assert.throws(() => read(forceRows.replace('1e-6','1e999')),/Invalid connection/);
+  assert.throws(() => read(forceRows+'5\t0e0\t0e0\n'),/Extra/);
+  assert.throws(() => bridgeTracePlan(stringCard.replace(' 4 ',' 3 '),true),/complete/);
+  assert.throws(() => bridgeTracePlan(stringCard.replace(' 4 ',' 5000000 ')),/32 MiB/);
 });
 
 test('material-string HTTP output retains authored clocks and calibration without changing native source bytes', native, async () => {
@@ -252,6 +544,34 @@ test('lip, voice and plate refuse unsupported decimation and unbound sources bef
     const response = await app.runBundle(serializeNativeExperiment('frankensim-lip-performance-v1\n# test-refuse\n', [], {renderer:'lip'}));
     assert.equal(response.status, 400);
     assert.match((await response.json()).error, /synthetic parser refusal/);
+  } finally { await app.cleanup(); }
+});
+
+test('research voice rig preserves original inputs, reports flow and keeps its WAV outside calibrated site comparisons', native, async () => {
+  const app = await setup({withVoiceRig:true, engine:null});
+  try {
+    assert.equal(app.initial.renderers.voice, false);
+    assert.equal(app.initial.renderers['voice-rig'], true);
+    const request = (path, options) => fetch(app.url + path, options);
+    const options = {renderer:'voice-rig'};
+    for (const [name, hz] of [['11-bass-s-rig-1003mW-stevens', 40000], ['12-schoen-sh-rig-501mW-stevens', 26000]]) {
+      const original = await readFile(new URL(`../../../data/instruments/descriptions/voice/dvtd-s1-${name}.performance`, import.meta.url), 'utf8');
+      const result = await renderNativePerformance(original, [], app.initial, options, undefined, request);
+      const record = JSON.parse(await readFile(app.receipt, 'utf8'));
+      assert.deepEqual(record.args, [join(record.cwd, 'input.performance'), join(record.cwd, 'output.wav')]);
+      assert.equal(record.bytes, Buffer.from(original).toString('base64'));
+      assert.equal(Buffer.from(await result.wave.arrayBuffer()).readUInt32LE(24), hz);
+      assert.equal(result.receipt, null);
+      assert.equal(result.voiceRig.output_rate_hz, hz);
+      assert.equal(result.voiceRig.clipped, 1);
+      assert.equal(result.voiceRig.mean_glottal_flow_last_2_s_m3_s, 0.0003);
+      await until(async () => !(await app.status()).busy);
+    }
+    const card = 'frankensim-voice-performance-v1\naudio 40000 120000 1\n# test-mismatch\n';
+    await assert.rejects(renderNativePerformance(card, [], app.initial, options, undefined, request), /measurements do not match/);
+    await assert.rejects(renderNativePerformance(card, [], {...app.initial, renderers:{}}, options), /FSIM_VOICE_RIG/);
+    assert.throws(() => validateInput(Buffer.from(serializeNativeExperiment(card, [], {...options, decimate:true})), true), /decimation/);
+    assert.throws(() => validateInput(Buffer.from(serializeNativeExperiment(card, [{path:'gas', bytes:source()}], options)), true), /self-contained/);
   } finally { await app.cleanup(); }
 });
 
@@ -485,7 +805,13 @@ test('one active render; native refusal, malformed WAV and output/log limits nev
 test('bounded source uploads including chunked bodies', native, async () => {
   const app = await setup();
   try {
-    assert.equal((await app.run(Buffer.alloc(MAX_SOURCE_BYTES + 1))).status, 413);
+    const complete = [];
+    app.server.prependListener('request', (req, res) => {
+      if (req.method === 'POST') res.once('finish', () => complete.push(req.complete));
+    });
+    const fixed = await app.run(Buffer.alloc(MAX_SOURCE_BYTES + 1));
+    assert.equal(fixed.status, 413);
+    assert.match((await fixed.json()).error, /request limit/);
     const result = await new Promise((accept, reject) => {
       const req = http.request(app.url + '/api/native-wind/render', {method:'POST', headers:{
         'Content-Type':'text/plain', 'X-Native-Wind-Token':app.initial.token, 'Transfer-Encoding':'chunked'}}, res => {
@@ -493,7 +819,28 @@ test('bounded source uploads including chunked bodies', native, async () => {
       req.on('error', reject); req.write(Buffer.alloc(MAX_SOURCE_BYTES)); req.end(Buffer.from('x'));
     });
     assert.equal(result, 413); await until(async () => !(await app.status()).busy);
+    assert.deepEqual(complete, [true, true], 'closing during a write can reset the client before it reads the 413');
     assert.deepEqual(await readdir(app.tempRoot), []);
+    await assert.rejects(readFile(app.receipt), {code:'ENOENT'});
+    assert.equal((await app.run()).status, 200);
+  } finally { await app.cleanup(); }
+});
+
+test('a stalled oversized upload gets a bounded refusal without occupying the renderer', native, async () => {
+  const app = await setup({timeoutMs:200});
+  try {
+    const status = await new Promise((accept, reject) => {
+      const req = http.request(app.url + '/api/native-wind/render', {method:'POST', signal:AbortSignal.timeout(3000),
+        headers:{'Content-Type':'text/plain', 'X-Native-Wind-Token':app.initial.token,
+          'Content-Length':MAX_SOURCE_BYTES + 1}}, res => {
+        res.resume(); res.once('end', () => accept(res.statusCode));
+      });
+      req.on('error', reject);
+      req.flushHeaders();
+    });
+    assert.equal(status, 413);
+    assert.equal((await app.status()).busy, false);
+    await assert.rejects(readFile(app.receipt), {code:'ENOENT'});
   } finally { await app.cleanup(); }
 });
 

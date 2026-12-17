@@ -375,6 +375,44 @@ fn check_forcing_speed(q: f64, forcing_area: f64, s_m: f64, sound_speed: f64) ->
     Ok(())
 }
 
+// Planar elliptical rim, centred jet. The far rim recedes from its
+// midpoint by a (1 - sqrt(1 - (z/b)^2)) along the window. Projecting
+// onto the jet normal increases the outside offset by sin(incidence)
+// times this distance. Use a single transverse displacement at all z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct JetEdge {
+    size_m: [f64; 2],
+    incidence_rad: f64,
+    projected_radius_m: f64,
+}
+
+impl JetEdge {
+    // Each pair is the extra offset [m] and the fraction of span it represents.
+    fn strips(self, span_m: f64) -> impl Iterator<Item = (f64, f64)> {
+        // Positive half of the 8-point Gauss-Legendre rule. Reflection
+        // about the centre cancels the 1/2 from averaging over the span.
+        // A convex average preserves the straight cut's derivative bound.
+        [
+            (0.1834346424956498, 0.3626837833783620),
+            (0.5255324099163290, 0.3137066458778873),
+            (0.7966664774136267, 0.2223810344533745),
+            (0.9602898564975363, 0.1012285362903763),
+        ].into_iter().map(move |(x, weight)| {
+            let r = x * (span_m / self.size_m[1]);
+            let sag = self.projected_radius_m * (r * r / (1.0 + (1.0 - r * r).sqrt()));
+            (sag, weight)
+        })
+    }
+
+    fn fraction(self, displacement_m: f64, half_width_m: f64, span_m: f64) -> f64 {
+        let mut fraction = 0.0;
+        for (sag, weight) in self.strips(span_m) {
+            fraction += weight * (0.5 * (1.0 + ((displacement_m - sag) / half_width_m).tanh()));
+        }
+        fraction.clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct JetStepCoefficients {
     q_max: f64,
@@ -400,9 +438,9 @@ struct JetTrial {
     source_pa: f64,
 }
 
-/// The labium displacement one accepted sample's cut used: the jet flow was
-/// `0.5 q_max (1 + tanh((eta_m - offset_m)/b))` with b half the flue height (the Bickley 2h/5
-/// behind the Auvray jet), whichever voice (relay chain, forced jet or published transfer) set eta.
+/// The accepted displacement and centre offset. A straight edge takes
+/// `0.5 q_max (1 + tanh((eta_m - offset_m)/b))` at the current cut half-width.
+/// An elliptical edge averages this split over the exposed jet span.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LabiumSample {
     pub(crate) eta_m: f64,
@@ -648,6 +686,8 @@ pub enum FlueControl {
     /// Free jet span along the edge [m]. The fixed-height planar jet carries
     /// volume and momentum across this width. The acoustic window stays fixed.
     SetJetWidth(f64),
+    /// Height of a free sheet [m] inside its declared cold domain.
+    SetJetHeight(f64),
     /// Nonnegative physical closing force at an explicitly bound graph endpoint.
     /// The existing mechanical/contact state evolves on subsequent samples.
     SetBoundaryClosingForce {
@@ -747,6 +787,44 @@ pub struct CardCentrelineSpeed {
     pub law: &'static str,
 }
 
+// Estimate through-flow from ACCEPTED velocities, never from a root trial.
+// One boxcar over a bore round trip rejects the harmonics of an ideal
+// open cylinder. Cascading two gives a double zero, reducing leakage into
+// the mean when vent lengths and dispersion shift those frequencies.
+struct JetThroughFlow {
+    path_m: f64,
+    history: Vec<[f64; 2]>,
+    head: usize,
+    sum: [f64; 2],
+    fresh: [f64; 2],
+}
+
+impl JetThroughFlow {
+    fn mean_m_s(&self) -> f64 {
+        self.sum[1] / self.history.len() as f64
+    }
+
+    fn accept(&mut self, velocity_m_s: f64) {
+        let n = self.history.len();
+        let mut input = velocity_m_s;
+        for stage in 0..2 {
+            let old = &mut self.history[self.head][stage];
+            self.sum[stage] += input - *old;
+            self.fresh[stage] += input;
+            *old = input;
+            input = self.sum[stage] / n as f64;
+        }
+        self.head += 1;
+        if self.head == n {
+            // Rebase once per turn so a long performance cannot accumulate
+            // subtraction error across every note.
+            self.head = 0;
+            self.sum = self.fresh;
+            self.fresh = [0.0; 2];
+        }
+    }
+}
+
 /// One flue voice: the island, its mouth loop, and its wind line.
 pub struct FlueVoice {
     island: JetIsland,
@@ -764,11 +842,14 @@ pub struct FlueVoice {
     jet_swing_limit: Option<jet_swing_limit::JetSwingLimit>,
     // Opt-in `jet_cut_width station`: the cut takes the forced jet's own width and the printed swing.
     jet_cut_width_station: bool,
+    jet_edge: Option<JetEdge>,
+    jet_through_flow: Option<JetThroughFlow>,
     // Whether a jet-length track may move the jet: a lip jet (`admit_jet_length`).
     jet_length_admitted: bool,
     // Span of the blown sheet, separate from the acoustic mouth and the
     // transverse Bickley profile width. Initially the flue row's width.
     jet_width_m: f64,
+    jet_height_domain: Option<(f64, f64)>,
     viscous_windway: Option<crate::bernoulli_aperture::viscous::ViscousSlit>,
     // Shah's developing-flow law and its state at the held note's pressure.
     developing_windway: Option<(DevelopingSlit, DevelopingSlitState)>,
@@ -930,8 +1011,11 @@ impl FlueVoice {
             jet_forcing_area_m2: s_m,
             jet_swing_limit: None,
             jet_cut_width_station: false,
+            jet_edge: None,
+            jet_through_flow: None,
             jet_length_admitted: false,
             jet_width_m: geometry.flue_width_m,
+            jet_height_domain: None,
             viscous_windway: None,
             developing_windway: None,
             unsteady_windway: None,
@@ -1040,6 +1124,14 @@ impl FlueVoice {
                 self.validate_jet_width(width)?;
                 self.jet_width_m = width;
             }
+            FlueControl::SetJetHeight(height) => {
+                self.validate_jet_height(height)?;
+                let jet = self.forced.as_mut().ok_or(FlueError::Invalid { what: JET_LENGTH_NEEDS_LIP_JET })?;
+                let b = forced_jet::UNIFORM_HALF_WIDTH_OVER_HEIGHT * height;
+                jet.read_station(jet.jet_length_m(), b).map_err(|what| FlueError::Invalid { what })?;
+                self.geometry.flue_height_m = height;
+                self.move_swing_limit_lip()?;
+            }
             FlueControl::SetBoundaryClosingForce { node, force_n } => {
                 self.set_boundary_closing_force(node, force_n)?;
             }
@@ -1061,6 +1153,9 @@ impl FlueVoice {
     /// Nonfinite direction, an angle outside (-pi/2, pi/2), or a geometric
     /// offset that cannot be represented in the jet's transverse coordinate.
     pub fn validate_jet_angle(&self, angle_rad: f64) -> Result<(), FlueError> {
+        if self.jet_edge.is_some() && angle_rad != 0.0 {
+            return Err(FlueError::Invalid { what: "elliptical jet edge requires fixed incidence" });
+        }
         let mut geometry = self.jet_geometry();
         geometry.jet_angle_rad = angle_rad;
         geometry.validate()?;
@@ -1118,16 +1213,59 @@ impl FlueVoice {
     /// Vary only the free lip jet. A duct or an upstream flow solver would
     /// also have to see its moving walls and their work.
     fn validate_jet_width(&self, width_m: f64) -> Result<(), FlueError> {
+        if self.jet_edge.is_some_and(|edge| width_m > edge.size_m[1]) {
+            return Err(FlueError::Invalid { what: "jet span exceeds the elliptical mouth length" });
+        }
         if !self.jet_length_admitted || self.viscous_windway.is_some()
             || self.developing_windway.is_some() || self.unsteady_windway.is_some()
             || self.upstream_airway.is_some() {
             return Err(FlueError::Invalid { what: "jet-width requires an admitted free lip jet" });
         }
-        let area = width_m * self.geometry.flue_height_m;
-        if !(area > 0.0 && area.is_normal() && (area * self.gas.sound_speed).is_finite()) {
+        let h = self.geometry.flue_height_m;
+        let (lo, hi) = self.jet_height_domain.unwrap_or((h, h));
+        if !(width_m > 0.0 && (width_m * lo).is_normal() && (width_m * hi * self.gas.sound_speed).is_finite()) {
             return Err(FlueError::Invalid { what: "jet-width requires a positive finite exit area" });
         }
         Ok(())
+    }
+
+    /// Current lip separation [m]. The acoustic window is independent of this height.
+    #[must_use]
+    pub const fn jet_height_m(&self) -> f64 { self.geometry.flue_height_m }
+
+    /// Declared minimum and reference (maximum) slit heights, when enabled.
+    #[must_use]
+    pub const fn jet_height_domain_m(&self) -> Option<(f64, f64)> { self.jet_height_domain }
+
+    fn validate_jet_height(&self, h: f64) -> Result<(), FlueError> {
+        if !self.jet_height_domain.is_some_and(|(lo, hi)| (lo..=hi).contains(&h)) {
+            return Err(FlueError::Invalid { what: "jet-height requires jet_height_min and a value inside the prepared domain" });
+        }
+        Ok(())
+    }
+
+    /// Prepare a free Kutta lip jet at the reference height and Reynolds
+    /// number. Narrower exits use the same dimensionless response at W/b.
+    ///
+    /// # Errors
+    /// Requires a cold free sheet, bounded by the recorded response window.
+    pub fn prepare_jet_sheet(&mut self, near: f64, far: f64, min_h: f64) -> Result<(), FlueError> {
+        self.validate_jet_length(near)?;
+        self.validate_jet_length(far)?;
+        self.validate_jet_width(self.jet_width_m)?;
+        let h = self.geometry.flue_height_m;
+        let b = forced_jet::UNIFORM_HALF_WIDTH_OVER_HEIGHT * min_h;
+        let jet = self.forced.as_mut().ok_or(FlueError::Invalid { what: JET_LENGTH_NEEDS_LIP_JET })?;
+        if self.poisoned || self.samples != 0 || jet.exit_law() != forced_jet::JetExitLaw::Kutta
+            || !(near <= self.geometry.cut_up_m && self.geometry.cut_up_m <= far
+                && min_h > 0.0 && min_h <= h && (min_h * self.jet_width_m).is_normal()
+                && far / b <= jet.spec().window)
+        {
+            return Err(FlueError::Invalid { what: "jet_height_min requires a cold free Kutta jet and W/b within the response window" });
+        }
+        jet.span_sheet(near, far, b).map_err(|what| FlueError::Invalid { what })?;
+        self.jet_height_domain = Some((min_h, h));
+        self.move_swing_limit_lip()
     }
 
     /// The jet length `W` [m] the jet runs at now: the flue row's cut-up until a track moves it.
@@ -1562,6 +1700,54 @@ impl FlueVoice {
     /// Whether the card's `jet_cut_width station` row is attached.
     #[must_use]
     pub const fn jet_cut_width_station(&self) -> bool { self.jet_cut_width_station }
+
+    /// One-way open bore path [m] and averaging length [mechanical samples].
+    #[must_use]
+    pub fn jet_feedback_path(&self) -> Option<(f64, usize)> {
+        self.jet_through_flow.as_ref().map(|mean| (mean.path_m, mean.history.len()))
+    }
+
+    fn set_acoustic_jet_feedback(&mut self, path_m: f64) -> Result<(), FlueError> {
+        self.validate_jet_width(self.jet_width_m)?;
+        let samples = (2.0 * path_m / (self.gas.sound_speed * self.dt)).round();
+        if self.samples != 0 || self.forced.is_none()
+            || !(samples >= 2.0 && samples <= self.history.len() as f64)
+        {
+            return Err(FlueError::Invalid { what: "acoustic feedback needs a free forced jet and a bore round trip between two samples and the retained history" });
+        }
+        self.jet_through_flow = Some(JetThroughFlow {
+            path_m, history: vec![[0.0; 2]; samples as usize], head: 0,
+            sum: [0.0; 2], fresh: [0.0; 2],
+        });
+        Ok(())
+    }
+
+    /// Bounding width and length [m] and fixed jet incidence to the window [rad].
+    #[must_use]
+    pub fn elliptical_jet_edge(&self) -> Option<([f64; 2], f64)> {
+        self.jet_edge.map(|e| (e.size_m, e.incidence_rad))
+    }
+
+    fn set_elliptical_jet_edge(&mut self, size_m: [f64; 2], incidence_rad: f64) -> Result<(), FlueError> {
+        self.validate_jet_width(self.jet_width_m)?;
+        if self.samples != 0 || !self.jet_cut_width_station
+            || self.geometry.jet_angle_rad != 0.0 || !size_m.iter().all(|d| d.is_finite() && *d > 0.0)
+            || self.jet_width_m > size_m[1] || !(0.0..core::f64::consts::FRAC_PI_2).contains(&incidence_rad)
+        {
+            return Err(FlueError::Invalid { what: "elliptical edge needs a centred free station cut within the mouth length and fixed incidence in [0, pi/2)" });
+        }
+        self.jet_edge = Some(JetEdge { size_m, incidence_rad,
+            projected_radius_m: 0.5 * size_m[0] * fs_math::det::sin(incidence_rad) });
+        Ok(())
+    }
+
+    fn jet_cut_m3_s(&self, eta_m: f64, c: JetStepCoefficients) -> f64 {
+        if let Some(edge) = self.jet_edge.filter(|edge| edge.incidence_rad != 0.0) {
+            c.q_max * edge.fraction(eta_m - c.offset_m, c.half_width_m, self.jet_width_m)
+        } else {
+            0.5*c.q_max*(1.0+((eta_m-c.offset_m)/c.half_width_m).tanh())
+        }
+    }
 
     /// Evaluate the default source coefficient `rho 0.61 sqrt(A/pi) / A` on `area_m2` instead of `S_m`.
     ///
@@ -2009,9 +2195,9 @@ impl FlueVoice {
             },
         };
         let flow_m3_s = if c.q_max > 0.0 {
-            0.5*c.q_max*(1.0+((eta_m-c.offset_m)/c.half_width_m).tanh())
+            self.jet_cut_m3_s(eta_m, c)
         } else { 0.0 };
-        let source_pa = self.jet_source_pa(flow_m3_s, c)?;
+        let source_pa = self.jet_source_pa(flow_m3_s, c, Some(eta_m))?;
         if ![velocity, band_state[0], band_state[1], hp_out, displacement_m,
             eta_m, flow_m3_s, source_pa].iter().all(|v| v.is_finite()) {
             return Err(FlueError::Invalid { what: "jet trial left the finite physical domain" });
@@ -2212,7 +2398,7 @@ impl FlueVoice {
         // The cut jet lies between zero and Qmax. The lossless responses at
         // those extremes, extended to zero, bracket every passive-loss root.
         let linear = |flow| solve_mouth_port(boundary,
-            self.jet_source_pa(flow, c)?-radiation_history, self.q_prev, l, r, zc, dt);
+            self.jet_source_pa(flow, c, None)?-radiation_history, self.q_prev, l, r, zc, dt);
         let mut lo = linear(0.0)?.flow_m3_s.min(0.0);
         let mut hi = linear(c.q_max)?.flow_m3_s.max(0.0);
         if let Some(loss) = &self.mouth_contraction {
@@ -2497,7 +2683,14 @@ impl FlueVoice {
             let (delayed, chain_seed) = match &mut self.forced {
                 Some(kernel) => {
                     if kernel.prepare(u).map_err(|what| FlueError::Invalid { what })?.is_some() {
-                        (RetardedVelocity { past_m_s: chain_seed, ..delayed }, 0.0)
+                        // Only the transverse acoustic perturbation excites
+                        // the jet. The past mean is known, so the derivative
+                        // with respect to this sample's flow stays 1/area.
+                        let past_m_s = match &self.jet_through_flow {
+                            Some(mean) => chain_seed - mean.mean_m_s(),
+                            None => chain_seed,
+                        };
+                        (RetardedVelocity { past_m_s, ..delayed }, 0.0)
                     } else if below_edge {
                         declared = true;
                         (rest, 0.0)
@@ -2609,6 +2802,9 @@ impl FlueVoice {
             }
             self.q_prev = q;
             // Mouth transverse velocity into the history ring.
+            if let Some(mean) = &mut self.jet_through_flow {
+                mean.accept(q / forcing_area);
+            }
             self.history[self.head] = q / forcing_area;
             self.head = (self.head + 1) % self.history.len();
             if self.history_moving > 0 || q / forcing_area != 0.0 {

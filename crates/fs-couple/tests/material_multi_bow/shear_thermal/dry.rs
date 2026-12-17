@@ -186,10 +186,7 @@ fn solve_controls() -> LayerThermalSolve {
     }
 }
 fn guesses(heat: &DepositionSimulation<'_>) -> Vec<f64> {
-    heat.cells()
-        .values()
-        .map(|c| c.mass_kg * c.specific_h_j_kg)
-        .collect()
+    guesses_from_cells(heat.cells())
 }
 fn motion_limits() -> BowStationMotionLimits {
     BowStationMotionLimits {
@@ -270,10 +267,8 @@ fn stationary_contact_conducts_without_slip_and_release_switches_off_both_fluxes
     });
 }
 fn guesses_from_cells(cells: &BTreeMap<CellId, DepositedCell>) -> Vec<f64> {
-    cells
-        .values()
-        .map(|c| c.mass_kg * c.specific_h_j_kg)
-        .collect()
+    // Mirror the renderer's initial guess for the per-step energy increments.
+    vec![0.0; cells.len()]
 }
 
 #[test]

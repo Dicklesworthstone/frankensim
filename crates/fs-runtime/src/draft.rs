@@ -11,7 +11,7 @@ use fs_ports::PortKind;
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftAssemblyInput, DraftInterfaceDecl, DraftInterfaceKind, DraftPartKind,
-    SourceDecl, SourceTarget, TimeHistory,
+    PhysicsDomain, SourceDecl, SourceTarget, TimeHistory,
 };
 use fs_scenario::{EntityDeclaration, InterfacePair, Scenario};
 use fs_system::lowering::PowerPortSchemaCard;
@@ -175,18 +175,25 @@ fn collect_live_specs(
         let promoted = match (&src.target, &src.history) {
             (SourceTarget::Port { entity, port }, TimeHistory::Constant(q)) => {
                 let part = inp.parts.iter().find(|p| p.entity == *entity);
-                part.is_some_and(|p| p.kind != DraftPartKind::DrivenBody)
-                    .then(|| infer_port_kind(q.dims))
-                    .flatten()
-                    .map(|domain| LiveInputSpec {
-                        name: src.name.clone(),
-                        target: *entity,
-                        target_name: part.map_or_else(|| entity.token(), |p| p.name.clone()),
-                        port: port.clone(),
-                        domain,
-                        dims: q.dims,
-                        default_value: q.value,
-                    })
+                // These flow-owner parameters are required during lowering.
+                // Units alone would turn inlet speed into a mechanical driver
+                // and the elastic flag's Young modulus into a pressure source.
+                part.is_some_and(|p| {
+                    let flow_parameter = p.physics.contains(&PhysicsDomain::Fluid)
+                        && matches!(port.as_str(), "inlet-velocity" | "flag-young-modulus");
+                    p.kind != DraftPartKind::DrivenBody && !flow_parameter
+                })
+                .then(|| infer_port_kind(q.dims))
+                .flatten()
+                .map(|domain| LiveInputSpec {
+                    name: src.name.clone(),
+                    target: *entity,
+                    target_name: part.map_or_else(|| entity.token(), |p| p.name.clone()),
+                    port: port.clone(),
+                    domain,
+                    dims: q.dims,
+                    default_value: q.value,
+                })
             }
             _ => None,
         };

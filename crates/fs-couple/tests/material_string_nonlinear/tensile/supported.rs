@@ -17,6 +17,10 @@ use fs_couple::render::plate::impact::{
 use fs_exec::{CancelGate, Cx};
 
 const RATE: u32 = 1_536_000;
+// The second and third axial harmonics raise the coupled rate bound to
+// 64–98 krad/s. Resolve them at <= 0.04 rad/step without changing the
+// original single-mode, single-step impulse and rollback cases.
+const MULTIMODE_RATE: u32 = 2 * RATE;
 #[path = "supported/hereditary.rs"]
 mod hereditary;
 
@@ -35,6 +39,7 @@ fn rail(position: f64) -> TranslatingSupport {
 fn polar(
     cx: &Cx<'_>,
     gate: &CancelGate,
+    rate: u32,
     source: MaterialStringSource,
     amplitude: [f64; 2],
     bridge: [f64; 2],
@@ -44,7 +49,7 @@ fn polar(
     source
         .with_transverse_polarizations(TransverseDirections::try_new([1.0, 0.0], bridge).unwrap())
         .unwrap()
-        .into_nonlinear(cx, gas(), RATE, 0.2, state, gate)
+        .into_nonlinear(cx, gas(), rate, 0.2, state, gate)
         .unwrap()
 }
 
@@ -99,7 +104,7 @@ fn g1_sparse_axial_peak_and_actual_endpoint_extension_govern_tensile_admission()
         let displacement = 2e-5;
         let amplitudes = [1e-5, 2e-6];
         let axial: Vec<_> = amplitudes.iter().map(|&a| initial(1, a)[0]).collect();
-        let source = polar(cx, gate, tensile_source(1e9), [0.0; 2], [1.0, 0.0])
+        let source = polar(cx, gate, RATE, tensile_source(1e9), [0.0; 2], [1.0, 0.0])
             .with_tensile_limit(LIMIT)
             .unwrap();
         let ea = source.axial_rigidity_n();
@@ -133,7 +138,7 @@ fn g1_sparse_axial_peak_and_actual_endpoint_extension_govern_tensile_admission()
 
         // The original fixed-end state and the mean stress both pass. Only the
         // retained local axial wave makes this initial supported image fail.
-        let source = polar(cx, gate, tensile_source(limit), [0.0; 2], [1.0, 0.0])
+        let source = polar(cx, gate, RATE, tensile_source(limit), [0.0; 2], [1.0, 0.0])
             .with_tensile_limit(LIMIT)
             .unwrap();
         let error = image(
@@ -200,7 +205,7 @@ fn g3_layered_two_plane_tensile_envelope_keeps_the_endpoint_and_frame_physics() 
                 ],
             ),
         ] {
-            let source = polar(cx, gate, source.clone(), transverse, bridge)
+            let source = polar(cx, gate, RATE, source.clone(), transverse, bridge)
                 .with_tensile_limit(LIMIT)
                 .unwrap();
             let loaded = image(
@@ -267,7 +272,7 @@ fn g3_layered_two_plane_tensile_envelope_keeps_the_endpoint_and_frame_physics() 
 fn g0_axial_wave_tensile_crossing_rolls_back_native_and_prepared_support_steps() {
     with_cx(|cx, gate| {
         let limit = 20.0 / (core::f64::consts::PI * RADIUS * RADIUS) + 5e6;
-        let original = polar(cx, gate, tensile_source(limit), [0.0; 2], [1.0, 0.0]);
+        let original = polar(cx, gate, RATE, tensile_source(limit), [0.0; 2], [1.0, 0.0]);
         let axial = vec![ModalAcousticState {
             displacement_m_sqrt_kg: 0.0,
             velocity_m_sqrt_kg_per_s: 0.5,
@@ -329,7 +334,14 @@ fn g0_axial_wave_tensile_crossing_rolls_back_native_and_prepared_support_steps()
 #[test]
 fn g0_supported_tensile_keeps_accepted_dynamics_and_refuses_unassessed_history() {
     with_cx(|cx, gate| {
-        let source = polar(cx, gate, tensile_source(1e9), [1e-4, -2e-4], [1.0, 0.0]);
+        let source = polar(
+            cx,
+            gate,
+            MULTIMODE_RATE,
+            tensile_source(1e9),
+            [1e-4, -2e-4],
+            [1.0, 0.0],
+        );
         let selection = attachment(&[1, 2], vec![initial(1, 1e-6)[0]; 2], [1.0, 0.0]);
         let plain = image(source.clone(), selection.clone(), rail(1e-5), gate).unwrap();
         let guarded = image(
@@ -375,9 +387,19 @@ fn g0_supported_tensile_keeps_accepted_dynamics_and_refuses_unassessed_history()
         assert!(format!("{error:?}").contains("layer memory stresses"));
 
         let force = vec![0.0; guarded.mode_count()];
-        let mut a = plain.prepare(config_at(RATE), gate).unwrap();
-        let mut b = guarded.prepare(config_at(RATE), gate).unwrap();
-        for _ in 0..16 {
+        assert!(matches!(
+            ImpactSystem::new(
+                plain.bodies().to_vec(),
+                vec![],
+                vec![],
+                vec![],
+                config_at(RATE)
+            ),
+            Err(ImpactError::TimeResolution(_))
+        ));
+        let mut a = plain.prepare(config_at(MULTIMODE_RATE), gate).unwrap();
+        let mut b = guarded.prepare(config_at(MULTIMODE_RATE), gate).unwrap();
+        for _ in 0..32 {
             assert_eq!(
                 a.step(&force, gate).unwrap().stored_energy_j,
                 b.step(&force, gate).unwrap().stored_energy_j

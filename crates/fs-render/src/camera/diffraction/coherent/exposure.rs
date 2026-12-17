@@ -292,7 +292,15 @@ impl PhysicalCamera {
             });
             tone_groups.push(group);
         }
-        let band_modes = shutter.0.band_mode_count_hz(&frequencies[..group_count])?;
+        // Wide-band and one/two-tone coherent optical exposures retain the
+        // analytic pair kernels; multi-tone (>= 3) narrow bands use the shared
+        // positive modal factor to preserve weak higher-order nulls without
+        // inflating two-tone work budgets.
+        let band_modes = if group_count >= 3 {
+            shutter.0.band_mode_count_hz(&frequencies[..group_count])?
+        } else {
+            None
+        };
         let component_work = band_modes.map_or(group_count * (group_count + 1) / 2, |modes| {
             modes * (group_count + 1)
         });
@@ -307,7 +315,11 @@ impl PhysicalCamera {
             contractions,
             limits.maximum_pair_contractions,
         )?;
-        let band = shutter.0.prepare_band_hz(&frequencies[..group_count])?;
+        let band = if group_count >= 3 {
+            shutter.0.prepare_band_hz(&frequencies[..group_count])?
+        } else {
+            None
+        };
         let mut prepared = Vec::with_capacity(tones.len());
         let mut groups = Vec::with_capacity(group_count);
         let mut minimum_scale = f64::INFINITY;

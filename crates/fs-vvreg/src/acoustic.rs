@@ -63,6 +63,8 @@ pub enum AcousticFamily {
     VowelTract,
     /// Porous-absorber normal-incidence absorption references.
     PorousAbsorber,
+    /// Measurements on an instrument or exciter driven by a controlled apparatus.
+    MachinePlayer,
 }
 
 impl AcousticFamily {
@@ -76,6 +78,7 @@ impl AcousticFamily {
             Self::BarAnalytic => "bar-analytic",
             Self::VowelTract => "vowel-tract",
             Self::PorousAbsorber => "porous-absorber",
+            Self::MachinePlayer => "machine-player",
         }
     }
 }
@@ -454,6 +457,48 @@ const fn foam02(
     }
 }
 
+// Gazengel et al., §§3.1, 4.3 and 5.2. Ar converts lip force to a pressure
+// contribution. It is neither the geometric contact area nor the jet section.
+const TL5_RIG: &[AcousticContext] = &[
+    ctx("tip-opening", LENGTH_DIMS, 0.002_05),
+    ctx("table-length", LENGTH_DIMS, 0.023),
+    ctx("lip-position-x", LENGTH_DIMS, 0.003_5),
+    ctx("lip-length", LENGTH_DIMS, 0.030),
+    ctx("lip-width", LENGTH_DIMS, 0.010),
+    ctx("lip-height", LENGTH_DIMS, 0.010),
+    AcousticContext {
+        name: "relative-humidity",
+        dims: Dims::NONE,
+        lo: 0.45,
+        hi: 0.55,
+    },
+];
+
+const fn tl5_area(
+    id: &'static str,
+    title: &'static str,
+    area_m2: f64,
+    spread: f64,
+) -> AcousticCase {
+    AcousticCase {
+        id,
+        title,
+        family: AcousticFamily::MachinePlayer,
+        level: AcousticLevel::PublishedExperiment,
+        metric: "equivalent-reed-area",
+        metric_dims: Dims([2, 0, 0, 0, 0, 0]),
+        reference_value_si: area_m2,
+        formula: "Ar in generalized pressure drop = pressure drop + F/Ar, opening phase",
+        acceptance: AcousticAcceptance::Relative { rtol: spread },
+        context: TL5_RIG,
+        source: "Gazengel et al., Acta Acustica 9:5 (2025), section 5.2, doi:10.1051/aacus/2024082",
+        license: "CC-BY-4.0",
+        retention: "TL5 reed type means and reported spreads converted to SI and fractions",
+        no_claim_reason: "Tenor TL5 population evidence only. No individual reed, alto saxophone, clarinet or oscillation threshold claim.",
+        status: "reference-only",
+    }
+}
+
 const CASES: &[AcousticCase] = &[
     ernoult(
         "acoustic-ernoult-2021-xxxx",
@@ -612,9 +657,135 @@ const CASES: &[AcousticCase] = &[
         "measured mean absorption at 750 Hz, Pinta Plano Polar (polyester fleece) 50 mm, \
          rigid backing, 98 mm sample",
     ),
+    tl5_area(
+        "acoustic-tl5-classic-cane",
+        "Tenor saxophone Vandoren TL5, classic cane reeds",
+        3.37e-4,
+        0.015,
+    ),
+    tl5_area(
+        "acoustic-tl5-jazz-cane",
+        "Tenor saxophone Vandoren TL5, jazz cane reeds",
+        3.08e-4,
+        0.01,
+    ),
+    tl5_area(
+        "acoustic-tl5-classic-synthetic",
+        "Tenor saxophone Vandoren TL5, classic synthetic reeds",
+        2.9e-4,
+        0.03,
+    ),
+    tl5_area(
+        "acoustic-tl5-american-synthetic",
+        "Tenor saxophone Vandoren TL5, American synthetic reeds",
+        2.94e-4,
+        0.014,
+    ),
 ];
 
+// The gate code in unblocks also keys the corresponding Qualification row in
+// Instrument Explorer. Identify the actual missing observable, not a default band.
+const fn machine_gap(
+    id: &'static str,
+    unblocks: &'static str,
+    what: &'static str,
+    why: &'static str,
+) -> AcousticAbsence {
+    AcousticAbsence {
+        id,
+        title: what,
+        what,
+        why,
+        unblocks,
+    }
+}
+
 const ABSENCES: &[AcousticAbsence] = &[
+    AcousticAbsence {
+        id: "acoustic-absent-m30-threshold-spread",
+        title: "Clarinet M30 artificial-mouth oscillation threshold",
+        what: "measured onset pressure and spread for a named M30 reed and lip setting",
+        why: "Taillard 2018 Fig. 4.12 reports static flow. Plot reading errors cannot bound onset variability.",
+        unblocks: "M-CL-QP1",
+    },
+    machine_gap(
+        "acoustic-absent-alto-onset",
+        "M-SX-QP1",
+        "onset pressure and spread for the alto mouthpiece and reed",
+        "Gazengel et al. measured quasi-static opening on a tenor TL5. Its equivalent area cannot establish an alto onset.",
+    ),
+    machine_gap(
+        "acoustic-absent-double-reed-onset",
+        "M-DR-QP1",
+        "onset pressure and spread for each oboe and bassoon reed",
+        "Grothe reports mechanical parameters for a synthetic bassoon reed. Closing pressure alone cannot predict the attack.",
+    ),
+    machine_gap(
+        "acoustic-absent-brass-onset",
+        "M-BR-QP1",
+        "onset pressure and spread for the mounted lips and brass bore",
+        "Bromage measures how lip area varies with height. Video resolution gives no onset pressure uncertainty.",
+    ),
+    machine_gap(
+        "acoustic-absent-horn-onset",
+        "M-HN-QP1",
+        "onset pressure and spread for the horn at each lip setting",
+        "The Schmid horn study supplies the bore profile. It provides no paired artificial-lip thresholds in this collection.",
+    ),
+    machine_gap(
+        "acoustic-absent-tuba-onset",
+        "M-TU-QP1",
+        "onset pressure and spread for a tuba and its lip fixture",
+        "The shared brass recipe uses a trombone mouthpiece. No matching tuba experiment is in the ledger.",
+    ),
+    machine_gap(
+        "acoustic-absent-monochord-spread",
+        "X-Bw0",
+        "repeat measurements of both bow force limits at fixed speed and position",
+        "Schoonderwaldt et al. report standard errors of fitted coefficients. These do not give trial spread at each bow position.",
+    ),
+    machine_gap(
+        "acoustic-absent-violin-attack",
+        "M-VN-QP1",
+        "bowing-machine attack and slip ranges on the assembled violin",
+        "Demoucron records player gestures. The force traces alone cannot bound the time until regular string motion begins.",
+    ),
+    machine_gap(
+        "acoustic-absent-recorder-scatter",
+        "X-Rc1",
+        "register transition spread for each fingering and ramp direction",
+        "The 5 Pa allowance on Terrien Fig. 10 describes reading the plot. The experiment used a different Zen-On recorder.",
+    ),
+    machine_gap(
+        "acoustic-absent-flute-onset",
+        "M-FL-QP1",
+        "flute onset pressure and spread at controlled jet geometry",
+        "Fletcher reports pressure during playing by four flutists. Their variation does not measure the threshold of a fixed jet.",
+    ),
+    machine_gap(
+        "acoustic-absent-phonation-spread",
+        "M-VO-QP1",
+        "phonation threshold spread for a named fold and tract setup",
+        "Fant and Kruckenberg describe speech onset in one reader. Fold configuration and repeatability on a rig are missing.",
+    ),
+    machine_gap(
+        "acoustic-absent-duduk-onset",
+        "M-DK-QP1",
+        "onset pressure spread at fixed reed humidity and regulator position",
+        "Maugeais and Dalmont observed about 30% closing pressure drift over 50 seconds. The 30% uncertainties in Table 2 apply to reed opening and stiffness.",
+    ),
+    machine_gap(
+        "acoustic-absent-whistle-spread",
+        "M-TW-QP1",
+        "transition flow spread for a Clare D whistle at each fingering",
+        "Davies et al. report flows for pitches in tune. The two D5 values in Table 1 and Fig. 2 do not define a repeatability band.",
+    ),
+    machine_gap(
+        "acoustic-absent-panpipe-onset",
+        "M-PP-QP1",
+        "onset pressure and spread for the pipe rim and jet offset",
+        "Fletcher gives jet speed ranges and geometry for Eastern European panpipes. The Andean setup needs its own thresholds.",
+    ),
     AcousticAbsence {
         id: "acoustic-refused-openwind-curves",
         title: "openwind measured impedance curves",

@@ -10,7 +10,9 @@ use std::time::Instant;
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_exec::CancelGate;
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, LedgerError, OpOutcome};
-use fs_marquee::study::{PlateWithHoles, StudyAdvance, StudyConfig, StudyRunner};
+use fs_marquee::study::{
+    PlateWithHoles, StudyAdvance, StudyConfig, StudyRunner, TemperatureMap, ThermalSource,
+};
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_project::study::{StudySpec, parse_study_strict, print_study_sexpr};
 use fs_session::{CapabilityToken, Charge, Enforcement, Governor, SessionId};
@@ -73,6 +75,7 @@ struct Admitted {
     source: String,
     id: ContentHash,
     config: StudyConfig,
+    initial: StudyRunner,
     wall_s: f64,
     memory_bytes: u64,
 }
@@ -100,10 +103,23 @@ fn admit(source: &str, json: bool) -> Result<Admitted> {
             "only thermal-poisson-2d-normalized is implemented; elasticity/topology remains q61wp.16",
         ));
     }
+    let heat = match (scenario.load_region.as_str(), scenario.affine_source) {
+        ("domain-unit-source", None) => ThermalSource::UNIT,
+        ("domain-affine-source", Some([constant, x_slope, y_slope])) => ThermalSource {
+            constant,
+            x_slope,
+            y_slope,
+        },
+        _ => {
+            return Err(fail(
+                "cli-study-model",
+                "declare domain-unit-source or domain-affine-source with three heat coefficients",
+            ));
+        }
+    };
     if domain.domain_type != "sdf-plate-with-holes"
         || domain.bounds != ([0.0, 0.0], [1.0, 1.0])
         || scenario.fixed_boundary != "all-boundaries-zero"
-        || scenario.load_region != "domain-unit-source"
         || objective.objective_type != "compliance"
         || objective.sense != "minimize"
         || objective.unit != "1"
@@ -112,7 +128,7 @@ fn admit(source: &str, json: bool) -> Result<Admitted> {
     {
         return Err(fail(
             "cli-study-model",
-            "declare the normalized unit plate, unit domain source, zero temperature on all boundaries, dimensionless compliance and projected-gradient optimizer",
+            "declare the normalized unit plate, zero temperature on all boundaries, dimensionless compliance and projected-gradient optimizer",
         ));
     }
     let caps = spec.capabilities.as_ref().expect("capabilities");
@@ -187,13 +203,17 @@ fn admit(source: &str, json: bool) -> Result<Admitted> {
     );
     let wall_s = wall.value;
     // Admission includes the actual projection, so no invalid layout creates a ledger.
-    StudyRunner::new(design(&spec), config.clone())
+    let mut initial = StudyRunner::new_with_source(design(&spec), config.clone(), heat)
         .map_err(|e| fail("cli-study-geometry", e.to_string()))?;
+    initial
+        .enable_temperature_map()
+        .map_err(|e| fail("cli-study-model", e.to_string()))?;
     Ok(Admitted {
         spec,
         source: canonical,
         id,
         config,
+        initial,
         wall_s,
         memory_bytes,
     })
@@ -391,8 +411,7 @@ fn drive(
     {
         return Ok(retained);
     }
-    let mut runner = StudyRunner::new(design(&a.spec), a.config.clone())
-        .map_err(|e| fail("cli-study-geometry", e.to_string()))?;
+    let mut runner = a.initial.clone();
     let mut used_wall = 0.0;
     let mut last_observed_clock = 0.0;
     let mut predecessor = None;
@@ -604,6 +623,78 @@ fn drive(
     }
 }
 
+/// Both projections use the same accepted samples. The first maximum in
+/// bottom-up raster order wins ties. No interpolation across holes.
+fn temperature_view(field: Option<&TemperatureMap>) -> (String, String) {
+    let Some(field) = field else {
+        return ("null".into(), String::new());
+    };
+    let n = field.side;
+    let mut peak = None;
+    let mut low = f64::INFINITY;
+    let mut values = String::new();
+    for (i, sample) in field.samples.iter().enumerate() {
+        if i > 0 {
+            values.push(',');
+        }
+        if let Some(v) = *sample {
+            low = low.min(v);
+            if peak.is_none_or(|(_, old)| v > old) {
+                peak = Some((i as u32, v));
+            }
+            let _ = write!(values, "{v:.17e}");
+        } else {
+            values.push_str("null");
+        }
+    }
+    let json = |maximum: &str| {
+        format!(
+            "{{\"side\":{n},\"units\":\"normalized\",\"sampling\":\"cell-centers\",\"order\":\"row-major-y-up\",\"samples\":[{values}],\"sampled_max\":{maximum}}}"
+        )
+    };
+    let Some((index, high)) = peak else {
+        return (
+            json("null"),
+            "<p>No sample center lies in the plate material.</p>".into(),
+        );
+    };
+    let side = f64::from(n);
+    let x = (f64::from(index % n) + 0.5) / side;
+    let y = (f64::from(index / n) + 0.5) / side;
+    let maximum = format!("{{\"x\":{x},\"y\":{y},\"value\":{high:.17e}}}");
+    let colors = [
+        "#440154", "#482878", "#3e4989", "#31688e", "#26828e", "#1f9e89", "#35b779", "#6ece58",
+        "#b5de2b", "#fde725",
+    ];
+    let mut cells = String::new();
+    for (i, sample) in field.samples.iter().enumerate() {
+        let Some(v) = *sample else { continue };
+        let col = i as u32 % n;
+        let row = i as u32 / n;
+        let fraction = if high > low {
+            (v - low) / (high - low)
+        } else {
+            0.0
+        };
+        let color = colors[((fraction * colors.len() as f64) as usize).min(colors.len() - 1)];
+        let _ = write!(
+            cells,
+            "<rect x=\"{col}\" y=\"{}\" width=\"1\" height=\"1\" fill=\"{color}\"><title>x = {}, y = {}, u = {v:.8e}</title></rect>",
+            n - 1 - row,
+            (f64::from(col) + 0.5) / side,
+            (f64::from(row) + 0.5) / side,
+        );
+    }
+    let html = format!(
+        "<figure style=\"width:min(100%,320px);margin:0\"><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {n} {n}\" width=\"100%\" role=\"img\" aria-label=\"Normalized temperature on the accepted plate\" shape-rendering=\"crispEdges\"><rect width=\"{n}\" height=\"{n}\" fill=\"white\"/>{cells}</svg>\
+         <figcaption><div style=\"height:.75rem;background:linear-gradient(to right,{})\"></div>\
+         <div style=\"display:flex;justify-content:space-between\"><span>{low:.5e}</span><span>{high:.5e}</span></div>\
+         Normalized temperature at {n} × {n} cell centers. White marks cooling holes. The highest sample is {high:.5e} at ({x}, {y}). The continuous peak may differ.</figcaption></figure>",
+        colors.join(",")
+    );
+    (json(&maximum), html)
+}
+
 fn persist(
     a: &Admitted,
     ledger: &Ledger,
@@ -656,8 +747,16 @@ fn persist(
             ),
         ));
     }
+    let affine = a
+        .spec
+        .scenario
+        .as_ref()
+        .expect("admitted scenario")
+        .affine_source;
+    let heat_json = affine.map_or_else(String::new, |v| format!("\"affine_source\":{v:?},"));
+    let (field_json, field_html) = temperature_view(runner.temperature_map());
     let summary = format!(
-        "{{\"study_id\":\"{}\",\"status\":{status:?},\"iterations_completed\":{n},\"target_iterations\":{},\"final_compliance\":{final_compliance},\"final_area\":{:.17e},\"trace_hash\":\"{}\",\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"study_id\":\"{}\",\"status\":{status:?},\"iterations_completed\":{n},\"target_iterations\":{},{heat_json}\"temperature_field\":{field_json},\"final_compliance\":{final_compliance},\"final_area\":{:.17e},\"trace_hash\":\"{}\",\"authority\":\"Estimated\",\"no_claim\":{}}}",
         a.id.to_hex(),
         a.config.steps,
         report.design.area(),
@@ -676,8 +775,11 @@ fn persist(
             radius
         );
     }
+    let heat_html = affine.map_or_else(String::new, |[c, a, b]| {
+        format!("<p>Normalized heat source f(x,y) = {c} + ({a})x + ({b})y.</p>")
+    });
     let geometry_svg = format!(
-        "<figure><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-0.02 -0.02 1.04 1.04\" width=\"320\" role=\"img\" aria-label=\"Final accepted cooling-hole geometry\"><rect width=\"1\" height=\"1\" fill=\"#2563eb\"/>{holes}</svg><figcaption>Accepted geometry in normalized coordinates; white circles are cooling holes.</figcaption></figure>"
+        "{heat_html}<div style=\"display:flex;flex-wrap:wrap;gap:1rem;align-items:start\"><figure style=\"width:min(100%,320px);margin:0\"><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\" width=\"100%\" role=\"img\" aria-label=\"Final accepted cooling-hole geometry\"><rect width=\"1\" height=\"1\" fill=\"#2563eb\"/>{holes}</svg><figcaption>Accepted geometry in normalized coordinates. White circles are cooling holes.</figcaption></figure>{field_html}</div>"
     );
     let scale = report
         .iterations
@@ -954,6 +1056,9 @@ pub(crate) fn export(
             &[
                 ("report_html", "study-report-html", "html"),
                 ("report_json", "study-report-json", "json"),
+                ("source", "study-source", "fsim"),
+                ("design", "study-design", "design.json"),
+                ("iterations", "study-iterations", "iterations.json"),
             ]
         };
         for &(key, kind, extension) in fields {
@@ -996,6 +1101,9 @@ pub(crate) fn export(
                     "study_status",
                     "report_html",
                     "report_json",
+                    "source",
+                    "design",
+                    "iterations",
                     "package",
                     "checker",
                     "checker_authority",
@@ -1096,6 +1204,89 @@ mod tests {
     }
 
     #[test]
+    fn g5_affine_heat_replays_from_ledger_and_matches_native_runner() {
+        let unit = short_source();
+        let source = unit.replace(
+            "\"domain-unit-source\"",
+            "\"domain-affine-source\" :affine-source (1 0.5 -0.25)",
+        );
+        let a = admit(&source, false).unwrap();
+        assert_ne!(a.id, admit(&unit, false).unwrap().id);
+        let json = fs_project::study::print_study_json(&a.spec);
+        assert_eq!(admit(&json, true).unwrap().id, a.id);
+        let mut native = StudyRunner::new_with_source(
+            design(&a.spec),
+            a.config.clone(),
+            ThermalSource {
+                constant: 1.0,
+                x_slope: 0.5,
+                y_slope: -0.25,
+            },
+        )
+        .unwrap();
+        native.enable_temperature_map().unwrap();
+        while native.advance().unwrap() {}
+        let expected = native.report();
+
+        let ledger = Ledger::open(":memory:").unwrap();
+        let gate = CancelGate::new_clock_free();
+        let first = drive(&a, &ledger, Some(1), &gate, &|| 0.0, None).unwrap();
+        let saved = load(&ledger, &first.pointer).unwrap();
+        let bytes = linked(&ledger, &saved.value, "source", "study-source").unwrap();
+        let retained = admit(std::str::from_utf8(&bytes).unwrap(), false).unwrap();
+        let last = drive(&retained, &ledger, None, &gate, &|| 0.0, Some(&saved)).unwrap();
+        let done = load(&ledger, &last.pointer).unwrap();
+        assert_eq!(
+            done.value.str_field("trace_hash"),
+            Some(expected.trace_hash.as_str())
+        );
+        let bytes = linked(&ledger, &done.value, "report_json", "study-report-json").unwrap();
+        let report = JsonValue::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            report.f64_field("final_compliance"),
+            Some(expected.iterations[1].accepted_compliance)
+        );
+        let coefficients = report.get("affine_source").unwrap().as_array().unwrap();
+        assert_eq!(
+            coefficients
+                .iter()
+                .map(JsonValue::as_f64)
+                .collect::<Vec<_>>(),
+            [Some(1.0), Some(0.5), Some(-0.25)]
+        );
+        let field = report.get("temperature_field").unwrap();
+        assert_eq!(field.f64_field("side"), Some(8.0));
+        let samples = field.get("samples").unwrap().as_array().unwrap();
+        let expected = &native.temperature_map().unwrap().samples;
+        assert_eq!(samples.len(), 64);
+        assert!(samples.contains(&JsonValue::Null));
+        for (sample, value) in samples.iter().zip(expected) {
+            assert_eq!(sample.as_f64(), *value);
+        }
+        let high = expected.iter().flatten().copied().reduce(f64::max).unwrap();
+        let index = expected.iter().position(|&v| v == Some(high)).unwrap();
+        let peak = field.get("sampled_max").unwrap();
+        assert_eq!(peak.f64_field("value"), Some(high));
+        assert_eq!(peak.f64_field("x"), Some(((index % 8) as f64 + 0.5) / 8.0));
+        assert_eq!(peak.f64_field("y"), Some(((index / 8) as f64 + 0.5) / 8.0));
+    }
+
+    #[test]
+    fn g0_temperature_view_preserves_orientation_holes_and_first_maximum() {
+        let (json, html) = temperature_view(Some(&TemperatureMap {
+            side: 2,
+            samples: vec![Some(1.0), None, Some(3.0), Some(3.0)],
+        }));
+        let field = JsonValue::parse(&json).unwrap();
+        let peak = field.get("sampled_max").unwrap();
+        assert_eq!(peak.f64_field("x"), Some(0.25));
+        assert_eq!(peak.f64_field("y"), Some(0.75));
+        assert!(html.contains("<rect x=\"0\" y=\"1\""));
+        assert!(!html.contains("<rect x=\"1\" y=\"1\""));
+        assert!(html.contains("x = 0.25, y = 0.75, u = 3.00000000e0"));
+    }
+
+    #[test]
     fn g3_cli_budget_resume_report_and_package_use_real_iterates() {
         let dir = scratch();
         let source = dir.join("study.fsim");
@@ -1133,7 +1324,28 @@ mod tests {
         let html_path = report_json.str_field("report_html").unwrap();
         let html = std::fs::read_to_string(html_path).unwrap();
         assert!(html.contains("<polyline") && html.contains("DWR estimate"));
+        assert!(html.contains("Normalized temperature on the accepted plate"));
         assert_eq!(html.matches("<circle ").count(), 2);
+        let retained_source = report_json.str_field("source").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(retained_source).unwrap(),
+            admit(&short_source(), false).unwrap().source
+        );
+        let read_export = |key| {
+            let path = report_json.str_field(key).unwrap();
+            JsonValue::parse(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let geometry = read_export("design");
+        assert_eq!(geometry.f64_field("area"), summary.f64_field("final_area"));
+        assert_eq!(geometry.get("radii").unwrap().as_array().unwrap().len(), 2);
+        let history = read_export("iterations");
+        assert_eq!(history.str_field("study_id"), summary.str_field("study_id"));
+        let rows = history.get("iterations").unwrap().as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[1].f64_field("accepted_compliance"),
+            summary.f64_field("final_compliance")
+        );
         let exported = cli(&["--json", "package", pointer, db.to_str().unwrap()]);
         assert_eq!(exported.exit_code, exit::SUCCESS, "{}", exported.stderr);
         let exported_json = value(&exported);
@@ -1145,7 +1357,7 @@ mod tests {
         let full = cli(&[
             "--json",
             "study",
-            source.to_str().unwrap(),
+            retained_source,
             full_db.to_str().unwrap(),
         ]);
         assert_eq!(full.exit_code, exit::SUCCESS, "{}", full.stderr);
@@ -1287,6 +1499,9 @@ mod tests {
         assert_eq!(exhausted_resume.exit, exit::BUDGET);
         let initial = StudyRunner::new(design(&a.spec), a.config.clone()).unwrap().report();
         assert_eq!(saved.value.str_field("trace_hash"), Some(initial.trace_hash.as_str()));
+        let bytes = linked(&ledger, &saved.value, "report_json", "study-report-json").unwrap();
+        let summary = JsonValue::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert_eq!(summary.get("temperature_field"), Some(&JsonValue::Null));
         let package = linked(&ledger, &saved.value, "package", "study-package").unwrap();
         let package = EvidencePackage::from_json(std::str::from_utf8(&package).unwrap()).unwrap();
         assert!(package.declared_claims_unverified().is_empty());

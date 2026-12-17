@@ -793,6 +793,7 @@ dependencies = [
  "fs-math",
  "fs-obs",
  "fs-qty",
+ "fs-solver",
 ]
 
 [[package]]
@@ -813,6 +814,7 @@ dependencies = [
  "fs-mms",
  "fs-propcheck",
  "fs-qty",
+ "fs-tropical",
 ]
 
 [[package]]
@@ -871,6 +873,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-geom",
+ "fs-ivl",
  "fs-obs",
  "fs-rep-sdf",
 ]
@@ -885,6 +888,7 @@ dependencies = [
  "fs-geom",
  "fs-ivl",
  "fs-math",
+ "fs-rep-mesh",
 ]
 
 [[package]]
@@ -1028,6 +1032,10 @@ dependencies = [
  "fs-phs",
  "fs-solver",
 ]
+
+[[package]]
+name = "fs-tropical"
+version = "0.0.1"
 
 [[package]]
 name = "futures-core"

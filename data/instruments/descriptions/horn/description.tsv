@@ -8,6 +8,12 @@ head_bb_hand_v2_db5	data/instruments/descriptions/horn/horn-bb-hand-v2-db5.head	
 head_bb_open	data/instruments/descriptions/horn/horn-bb-open.head	path	published-model	Open Bb Schmid + Kruspe bell without cupped hand-in-bell (used by render.sh discovery/final/gesture stages)
 lip.model	Authored horn player lip for 16.6 mm Paxman 3A cup (fL1=220 Hz, QL1=10.5, 1/mu=0.16 m2/kg, b=8.0 mm, H0=0.25 mm)	-	authored-estimate	Informed by Yoshikawa (1995) and Newton, Campbell & Gilbert (2008); replaces borrowed trombone-rig latex lip
 hand_in_bell.model	3D cupped right hand mesh (hand-in-bell-cupped.obj) + equivalent-area bell profile (depth 150 mm, palm area 55 cm2, exit radius 55 mm)	-	authored-estimate	Produces Dell et al. (ISMA 2010) / Watts (2009) lowering of upper resonances and +3-4 dB boost in partials 8-11 enabling high-register Db5/D5/Eb5 speech
+control.bore.bb.open	bore-bb.tsv	path	published-model	Open B-flat bore in specimen_dir, all valves up
+control.bore.bb.cupped	bore-bb-hand.tsv	path	authored-estimate	B-flat bore with equivalent-area cupped exit fitted to Dell et al. (ISMA 2010), all valves up
+control.bore.f.open	bore-f.tsv	path	authored-estimate	Open F bore in specimen_dir, all valves up
+control.bore.f.cupped	bore-f-hand.tsv	path	authored-estimate	F bore with equivalent-area cupped exit fitted to Dell et al. (ISMA 2010), all valves up
+control.receiver	1.524 45 40 128 2300	m,deg,count,count,Hz	authored	Common distance, second angle from bell axis, radial and angular quadrature, resolved band. The one-way receiver observes a circular aperture without 3D hand diffraction.
+control.rate_hz	19200	Hz	authored	Open horn clock from horn/render.sh, common upper rate for both exits. At the open rim (157.15 mm) the 24 kHz hand clock would exceed the flanged load limit ka <= 28 at Nyquist.
 audio.rate_hz	24000	Hz	authored	STAGE=hand 24 kHz mechanics & output clock (resolves up to 4800 Hz on 55 mm cupped exit; matches horn/render.sh)
 audio.duration_s	3	s	authored	STAGE=hand render duration (3 s; matches horn/render.sh)
 gesture.control_rate_hz	700	Hz	authored	Lip/blowing gesture control clock

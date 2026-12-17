@@ -42,6 +42,12 @@ pub mod knowledge_gradient;
 /// tropical schedule slack weighting, and `EOL < $25/wk` STOP gate; `KM7.2`).
 pub mod kitchen_sensing;
 
+/// Decision-priced sensor placement and experiment-design optimization
+/// (thermocouple A-vs-B, unified priced action menu, correlated noise,
+/// feasibility/budget/cancellation governance, and realized-vs-predicted
+/// calibration tracking; bead `frankensim-extreal-program-f85xj.12.7`).
+pub mod sensor_design;
+
 /// Semantic version of the decision algebra. Bump this whenever a change can
 /// alter opportunity-loss result bits, best/runner-up selection, uncertainty
 /// composition, or the Gaussian helper semantics.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pathlib
+import struct
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,25 @@ import string_instrument_description as sid
 
 
 class StringInstrumentDescriptionTests(unittest.TestCase):
+    def test_g3_bow_return_uses_shared_pressure_scale_and_exact_entry(self):
+        # The opening and the sample after the window must not enter the difference.
+        entry = 48000
+        opening = struct.pack("<h", 120) * entry
+        a = struct.pack("<h", -1200) * 3840
+        b = struct.pack("<h", 800) * 3840
+        played = opening + a + b"\x01\x00"
+        rested = bytes(len(opening)) + b + bytes(2)
+        rms = sid.bow_return_rms_mpa
+        self.assertAlmostEqual(rms(played, rested, entry, .04), 2000 * 40 / 32767)
+        self.assertEqual(rms(opening + b + bytes(2), rested, entry, .04), 0)
+        # Compare opposite directions, stopping before the differing lift sample.
+        forward = struct.pack("<h", -800) * 3840 + b"\x01\x00"
+        self.assertEqual(sid.bow_symmetry_misses(forward, rested, entry, 3840), 0)
+        self.assertEqual(sid.bow_symmetry_misses(forward, played, entry, 3840), 3840)
+        for pair in ((played, played), (rested, rested), (played, rested[:-2]), (opening, opening)):
+            with self.assertRaises(ValueError):
+                rms(*pair, entry, .04)
+
     def test_g3_bow_motion_preserves_travel_force_and_lift(self):
         desc = sid.StringInstrumentDescription.load(DESC_ROOT / "cello/description.tsv")
         path = DESC_ROOT / "players/cello-open-strings-bow-kinematics-pamies-vila-2024.tsv"

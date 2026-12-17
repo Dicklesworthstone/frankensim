@@ -150,17 +150,47 @@ fn phase_error_controls_latent_storage_while_body_temperature_is_flat() {
 
 #[test]
 fn budget_source_failure_and_cancellation_publish_no_partial_window() {
+    use fs_couple::finite_gas_thermal::{ConvectionError, Error};
+
     scope(|cx, gate| {
         let source = sources(2.0, 1000.0, false, false);
         let reservoir = gas(300.0, 1e-6);
         let saved = reservoir.clone();
         let body = boundary(&source, 100.0);
         let input = input(&source, 320.0, 0.02);
-        let environment = FiniteGasThermalEnvironment { gas: &reservoir, body: &body, gas_heat_j: 0.0,
-            gas_solve: gas_solve(), exchange: exchange(1.0), maximum_gas_temperature_increment_k: 100.0 };
-        assert!(matches!(environment.advance_adaptive(cx, input, FiniteGasWindowSolve {
-            maximum_attempts: 1, ..controls(input.duration_s, 1e-6)
-        }), Err(FiniteGasWindowError::WorkLimit { .. })));
+        let wide = FiniteGasThermalEnvironment {
+            gas: &reservoir,
+            body: &body,
+            gas_heat_j: 0.0,
+            gas_solve: gas_solve(),
+            exchange: exchange(1.0),
+            maximum_gas_temperature_increment_k: 100.0,
+        };
+        let one_attempt = FiniteGasWindowSolve {
+            maximum_attempts: 1,
+            ..controls(input.duration_s, 1e-6)
+        };
+        // The full 100 K gas bracket leaves the body's caloric table during
+        // the first solve. Keep this distinct from exhaustion at the half step.
+        assert!(matches!(
+            wide.advance_adaptive(cx, input, one_attempt),
+            Err(FiniteGasWindowError::Step(ConvectionError::Thermal(
+                Error::Interface(_)
+            )))
+        ));
+        // No sources. The gas cannot warm past the initial hot body.
+        let environment = FiniteGasThermalEnvironment {
+            maximum_gas_temperature_increment_k: input.initial.temperature_k()
+                - reservoir.state().state().temperature,
+            ..wide
+        };
+        assert!(matches!(
+            environment.advance_adaptive(cx, input, one_attempt),
+            Err(FiniteGasWindowError::WorkLimit {
+                attempted_intervals: 1,
+                accepted_time_s: 0.0
+            })
+        ));
         let mut calls = 0;
         let refused = environment.advance_adaptive_with_convection(cx, input, controls(input.duration_s, 1e-6), |_| {
             calls += 1;

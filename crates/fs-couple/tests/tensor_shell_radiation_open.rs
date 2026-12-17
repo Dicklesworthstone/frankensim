@@ -469,6 +469,24 @@ fn acoustic_refinement_changes_the_load_without_changing_original_shell_coordina
                     .unwrap();
             assert_eq!(geometry.surface().triangles().len(), 4 * 4usize.pow(level));
             assert_eq!(geometry.normal_velocity_rows().len(), 6);
+            let surface = geometry.surface();
+            assert_eq!(surface.unknowns(), [1, 5, 25][level as usize]);
+            let boundary = (0..surface.vertices().len())
+                .filter(|&v| surface.is_free_edge_vertex(v))
+                .count();
+            assert_eq!(boundary, 4 * 2usize.pow(level));
+            for (panel, tri) in surface.triangles().iter().enumerate() {
+                let points = tri.map(|v| surface.vertices()[v]);
+                let (area, normal) = area_normal(points);
+                assert!(normal[2] > 0.0);
+                assert!((area * 4usize.pow(level) as f64 - 0.03).abs() < 1e-15);
+                for (p, value) in points
+                    .into_iter()
+                    .zip(geometry.normal_velocity_rows()[2][panel])
+                {
+                    assert!((center_shape(p) - value).abs() < 2e-15);
+                }
+            }
             let prepared = geometry.prepare(2000.0, boundary_options(), cx).unwrap();
             let loaded = prepared
                 .prepare_frequency(OMEGA, frequency_controls(), cx)
@@ -479,6 +497,8 @@ fn acoustic_refinement_changes_the_load_without_changing_original_shell_coordina
                 result.motion().average_viscous_power_w + result.radiated_power_w(),
             );
             let z = loaded.impedance()[2 * 6 + 2];
+            let jump = loaded.radiation().solutions()[2].pressure_jump_pa();
+            near(z, projected_effort(surface, jump)[2]);
             assert!(
                 z.re > 0.0 && z.im < 0.0,
                 "radiation resistance and added mass: {z:?}"

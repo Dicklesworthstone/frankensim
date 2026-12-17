@@ -5,9 +5,12 @@ Run from the repository root with:
     python3 -B data/instruments/descriptions/test_lower_reed_performance.py
 These tests exercise declaration lowering, not acoustic or specimen validation.
 """
+import csv
 import importlib.util
 import math
+import os
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -279,6 +282,79 @@ class OptionalCardRows(unittest.TestCase):
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("no fingering zz9", proc.stderr)
+
+
+class BodyComparison(unittest.TestCase):
+    """G3 input control. The two bodies retain distinct charts and one common player."""
+
+    def setUp(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(Path(__file__).resolve().parents[3])
+
+    def test_second_body_invalid_holes_refuse_before_writing_either_card(self):
+        directory = Path(__file__).parent / "bassoon"
+        original = (directory / "description-d2.tsv").read_text()
+        for holes, reason in (("1,01", "repeats hole 1"), ("1,2_0", "invalid hole"), ("1,", "invalid hole")):
+            with self.subTest(holes=holes), tempfile.TemporaryDirectory() as tmp:
+                other = Path(tmp) / "other.tsv"
+                other.write_text(original + f"\nfingering.f4\tF4 F4 second {holes}\n")
+                out = Path(tmp) / "paired"
+                with self.assertRaisesRegex(SystemExit, "f4.*" + reason):
+                    lower.main(["lower", directory / "description.tsv", out, "f4", "--compare-body",
+                                other, "293.15", "101325"])
+                self.assertFalse(out.exists())
+
+    def test_same_air_reed_and_drive_on_each_bodys_own_holes(self):
+        for family, alt, keys, counts in (
+            ("bassoon", "description-d2.tsv", "d2,c3", {"d2": (26, 23), "c3": (26, 23)}),
+            ("oboe", "description-conservatoire-v1.tsv", "d4,g5", {"d4": (20, 23), "g5": (21, 23)}),
+        ):
+            with self.subTest(family=family), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(__file__).parent / family
+                out = Path(tmp) / "paired"
+                lower.main(["lower", directory / "description.tsv", out, keys, "--compare-body",
+                            directory / alt, "293.15", "101325"])
+                with (out / "index.tsv").open() as handle:
+                    rows = list(csv.DictReader(handle, delimiter="\t"))
+                self.assertEqual(len(rows), 4)
+                for key, holes in counts.items():
+                    pair = [r for r in rows if r["fingering"] == key]
+                    self.assertEqual(tuple(int(r["tone_holes"]) for r in pair), holes)
+                    self.assertNotEqual(pair[0]["open_holes"], pair[1]["open_holes"])
+                    shared = []
+                    for row in pair:
+                        lines = (out / row["file"]).read_text().splitlines()
+                        self.assertIn("ambient 293.15 101325.0 0", lines)
+                        # The native reader requires a continuous gas field for
+                        # both of these rows. Paired air is uniform instead.
+                        for prefix in ("gas_field ", "gas_station ", "open_hole_interaction ", "tonehole_lengths "):
+                            self.assertFalse(any(s.startswith(prefix) for s in lines), (key, prefix))
+                        n = sum(s.startswith("hole ") and s.endswith(" 1") for s in lines)
+                        self.assertEqual(n, len(row["open_holes"].split(",")))
+                        shared.append([s for s in lines if not s.startswith(("segments ", "cone ", "cylinder ", "hole "))])
+                    self.assertEqual(shared[0], shared[1])
+
+    def test_crossed_charts_missing_holes_and_wrong_concert_pitch_refuse(self):
+        directory = Path(__file__).parent / "bassoon"
+        modern = directory / "description.tsv"
+        old = directory / "description-d2.tsv"
+        historical = lower.read_description(old)
+        with self.assertRaisesRegex(SystemExit, "absent from the specimen"):
+            lower.duct_records(historical, lower.dimensions(historical["specimen_dir"]), {25, 26})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "paired"
+            bad = Path(tmp) / "crossed.tsv"
+            bad.write_text(modern.read_text().replace(
+                lower.read_description(modern)["fingering_chart"], historical["fingering_chart"]))
+            with self.assertRaisesRegex(SystemExit, "does not belong"):
+                lower.main(["lower", bad, out, "c3"])
+            wrong = Path(tmp) / "pitch.tsv"
+            wrong.write_text(old.read_text() + "\nfingering.f4\tF4 Gb4 second 1,2\n")
+            with self.assertRaisesRegex(SystemExit, "concert pitch"):
+                lower.main(["lower", wrong, out, "f4"])
+            with self.assertRaisesRegex(SystemExit, "concert pitch"):
+                lower.main(["lower", modern, out, "f4", "--compare-body", wrong, "293.15", "101325"])
+            self.assertFalse(out.exists())
 
 
 class ClarinetCardsAreGenerated(unittest.TestCase):

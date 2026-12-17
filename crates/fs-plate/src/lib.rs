@@ -1046,10 +1046,16 @@ pub fn dkt_stiffness(
     let (curvature, twice_area) = dkt_curvature_quadrature(x, y, element)?;
     let area = 0.5 * twice_area;
     let mut k = [0.0f64; 81];
+    // For symmetric D the two entries of BᵀDB are the same integral.
+    // Independent accumulation can cancel to zero on only one side, so
+    // the sparse matrix loses its transpose entry. The public kernel also
+    // accepts general D, for which both contractions are necessary.
+    let symmetric = d[1] == d[3] && d[2] == d[6] && d[5] == d[7];
     for b in &curvature {
         let w = area / 3.0;
         for r in 0..9 {
-            for c in 0..9 {
+            let first = if symmetric { r } else { 0 };
+            for c in first..9 {
                 let mut acc = 0.0;
                 for p in 0..3 {
                     for q in 0..3 {
@@ -1057,6 +1063,13 @@ pub fn dkt_stiffness(
                     }
                 }
                 k[r * 9 + c] += w * acc;
+            }
+        }
+    }
+    if symmetric {
+        for r in 1..9 {
+            for c in 0..r {
+                k[r * 9 + c] = k[c * 9 + r];
             }
         }
     }
@@ -1967,6 +1980,23 @@ mod tests {
     }
 
     #[test]
+    fn dkt_preserves_unpaired_constitutive_terms() {
+        let x = [0.1, 1.3, 0.4];
+        let y = [-0.2, 0.1, 0.9];
+        let mut d = [0.0; 9];
+        d[1] = 1.0;
+        let (k, _) = dkt_stiffness(&x, &y, &d, 0).unwrap();
+        d.swap(1, 3);
+        let (kt, _) = dkt_stiffness(&x, &y, &d, 0).unwrap();
+        assert_ne!(k, kt);
+        for r in 0..9 {
+            for c in 0..9 {
+                assert_eq!(k[r * 9 + c], kt[c * 9 + r]);
+            }
+        }
+    }
+
+    #[test]
     fn element_rigid_body_and_constant_curvature_patch_tests() {
         // Deliberately irregular triangle.
         let x = [0.1, 1.3, 0.4];
@@ -1977,8 +2007,11 @@ mod tests {
         // Symmetry.
         for r in 0..9 {
             for c in 0..9 {
-                let s = (ke[r * 9 + c] - ke[c * 9 + r]).abs();
-                assert!(s < 1e-6 * ke[0].abs().max(1.0), "K symmetry at ({r},{c})");
+                assert_eq!(
+                    ke[r * 9 + c].to_bits(),
+                    ke[c * 9 + r].to_bits(),
+                    "K symmetry at ({r},{c})"
+                );
             }
         }
         // Rigid-body motions: w = 1; w = x (wx = 1); w = y (wy = 1) — zero

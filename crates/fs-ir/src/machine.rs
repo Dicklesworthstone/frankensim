@@ -37,6 +37,7 @@ pub mod codec;
 pub mod interop;
 pub mod lowering;
 pub mod manufacturing;
+pub mod safety_emc;
 pub mod semantics;
 
 use core::fmt;

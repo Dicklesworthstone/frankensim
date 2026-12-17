@@ -260,7 +260,9 @@ fn full_strain_layer_heat_is_independent_complete_and_atomic_through_late_refusa
         let mut force = vec![0.0; bank.system().mode_count()];
         force[first] = 20.0;
         force[first + 2] = 10.0;
-        let drives = [drive(0.0, 0.0)]; // Source-body heat only; the film still conducts.
+        // The retained film requires compression even at zero bow speed.
+        // Fiber motion can still do plastic work against the stationary bow.
+        let drives = [drive(0.0, 0.1)];
         let memory = bank.system().nonlinear_material_memory().iter().map(|m| m.to_vec()).collect::<Vec<_>>();
 
         // No source may heat twice, even within one destination.
@@ -290,6 +292,7 @@ fn full_strain_layer_heat_is_independent_complete_and_atomic_through_late_refusa
 
         let mut layer_heat = [0.0; 2];
         let mut routed = 0.0;
+        let mut film_heat = 0.0;
         for _ in 0..8 {
             let initial = [BODY, CellId(12)].map(|id| {
                 let cell = &heat.cells()[&id]; cell.mass_kg * cell.specific_h_j_kg
@@ -318,9 +321,11 @@ fn full_strain_layer_heat_is_independent_complete_and_atomic_through_late_refusa
             }
             assert!((step_heat - frame.routed_material_heat_j).abs() < 2e-12);
             routed += frame.routed_material_heat_j;
+            film_heat += frame.routed_plastic_heat_j + frame.routed_relaxation_heat_j
+                + frame.routed_reversible_heat_j;
             assert!(frame.total_energy_residual_j.abs() <= controls(3).total_energy_tolerance_j);
         }
         assert!(layer_heat[0] > 0.0 && layer_heat[1] > 0.0 && layer_heat[0] != layer_heat[1]);
-        assert!((total_heat(&heat) - routed).abs() < 2e-11);
+        assert!((total_heat(&heat) - routed - film_heat).abs() < 2e-11);
     });
 }

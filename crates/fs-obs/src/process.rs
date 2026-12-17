@@ -1137,3 +1137,538 @@ impl ProcessClosure {
         }
     }
 }
+
+/// One sink endpoint participating in multi-sink fan-out capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkEndpointState {
+    /// Stable sink identifier (e.g., `"ledger-durable"`, `"pretty-tty"`).
+    pub sink_id: String,
+    /// Current sink availability.
+    pub availability: SinkAvailability,
+    /// Whether proof-critical frames MUST commit to this sink before admission.
+    pub required_for_critical: bool,
+}
+
+/// Deterministic multi-sink admission result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiSinkDecision {
+    /// Effective availability passed into [`ProcessCapture::offer`].
+    pub effective: SinkAvailability,
+    /// Sink IDs that acknowledged readiness.
+    pub ready_sinks: Vec<String>,
+    /// Optional/non-blocking sink IDs that failed without blocking admission.
+    pub degraded_sinks: Vec<(String, SinkFailure)>,
+    /// Blocking sink IDs whose failure caused `effective` to fail closed.
+    pub failed_blocking_sinks: Vec<(String, SinkFailure)>,
+}
+
+/// Evaluate multiple concurrent sinks for one frame loss class.
+///
+/// - An empty sink list always fails closed with [`SinkFailure::Unavailable`].
+/// - For [`ProcessEventClass::Critical`], at least one sink must be marked
+///   `required_for_critical`, and EVERY such sink must be [`SinkAvailability::Ready`].
+/// - For [`ProcessEventClass::Diagnostic`] and [`ProcessEventClass::Telemetry`],
+///   at least one sink must be ready; optional slow/dead sinks are recorded in
+///   `degraded_sinks` without blocking healthy sinks.
+#[must_use]
+pub fn evaluate_multi_sink(
+    sinks: &[SinkEndpointState],
+    class: ProcessEventClass,
+) -> MultiSinkDecision {
+    let mut ready_sinks = Vec::new();
+    let mut degraded_sinks = Vec::new();
+    let mut failed_blocking_sinks = Vec::new();
+
+    if sinks.is_empty() {
+        return MultiSinkDecision {
+            effective: SinkAvailability::Failed(SinkFailure::Unavailable),
+            ready_sinks,
+            degraded_sinks,
+            failed_blocking_sinks,
+        };
+    }
+
+    let mut any_required_for_critical = false;
+    for sink in sinks {
+        if sink.required_for_critical {
+            any_required_for_critical = true;
+        }
+        match sink.availability {
+            SinkAvailability::Ready => ready_sinks.push(sink.sink_id.clone()),
+            SinkAvailability::Failed(failure) => {
+                if class == ProcessEventClass::Critical && sink.required_for_critical {
+                    failed_blocking_sinks.push((sink.sink_id.clone(), failure));
+                } else {
+                    degraded_sinks.push((sink.sink_id.clone(), failure));
+                }
+            }
+        }
+    }
+
+    let effective = match class {
+        ProcessEventClass::Critical => {
+            if !any_required_for_critical {
+                SinkAvailability::Failed(SinkFailure::Unavailable)
+            } else if let Some((_, first_failure)) = failed_blocking_sinks.first() {
+                SinkAvailability::Failed(*first_failure)
+            } else {
+                SinkAvailability::Ready
+            }
+        }
+        ProcessEventClass::Diagnostic | ProcessEventClass::Telemetry => {
+            if !ready_sinks.is_empty() {
+                SinkAvailability::Ready
+            } else {
+                let first_failure = degraded_sinks
+                    .first()
+                    .map_or(SinkFailure::Unavailable, |(_, f)| *f);
+                failed_blocking_sinks.append(&mut degraded_sinks);
+                SinkAvailability::Failed(first_failure)
+            }
+        }
+    };
+
+    MultiSinkDecision {
+        effective,
+        ready_sinks,
+        degraded_sinks,
+        failed_blocking_sinks,
+    }
+}
+
+/// Staged, NOT-YET-COMMITTED durable spill state.
+///
+/// A [`DurableArtifactPointer`] CANNOT be constructed from a staged spill until
+/// [`DurableSpillStage::verify_and_commit`] observes both durable flush and an
+/// exact content-hash match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DurableSpillStage {
+    artifact_id: String,
+    payload_bytes: usize,
+    expected_hash: String,
+}
+
+/// Refusal when attempting to promote a staged spill into a committed pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpillCommitError {
+    /// Artifact identifier was malformed.
+    InvalidArtifactId {
+        /// Rejected identifier.
+        artifact_id: String,
+    },
+    /// Store has not durably flushed the staged bytes yet.
+    NotDurablyFlushed {
+        /// Staged artifact identifier.
+        artifact_id: String,
+    },
+    /// Observed durable store digest did not match staged payload digest.
+    HashMismatch {
+        /// Staged artifact identifier.
+        artifact_id: String,
+        /// Digest computed from staged payload.
+        expected: String,
+        /// Digest reported by external store.
+        observed: String,
+    },
+    /// Committed pointer validation failed.
+    Pointer(ArtifactPointerError),
+}
+
+impl fmt::Display for SpillCommitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidArtifactId { artifact_id } => {
+                write!(f, "invalid staged spill artifact id: {artifact_id:?}")
+            }
+            Self::NotDurablyFlushed { artifact_id } => write!(
+                f,
+                "staged spill {artifact_id:?} cannot mint artifact pointer before durable flush"
+            ),
+            Self::HashMismatch {
+                artifact_id,
+                expected,
+                observed,
+            } => write!(
+                f,
+                "staged spill {artifact_id:?} hash mismatch: expected {expected}, observed {observed}"
+            ),
+            Self::Pointer(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl core::error::Error for SpillCommitError {}
+
+impl DurableSpillStage {
+    /// Stage an oversized payload before durable storage commit.
+    ///
+    /// # Errors
+    /// [`SpillCommitError::InvalidArtifactId`] if `artifact_id` is invalid.
+    pub fn stage(artifact_id: impl Into<String>, payload: &[u8]) -> Result<Self, SpillCommitError> {
+        let artifact_id = artifact_id.into();
+        if !valid_bounded_text(&artifact_id, 512) {
+            return Err(SpillCommitError::InvalidArtifactId { artifact_id });
+        }
+        let expected_hash = format!("{:016x}", crate::fnv1a64(payload));
+        Ok(Self {
+            artifact_id,
+            payload_bytes: payload.len(),
+            expected_hash,
+        })
+    }
+
+    /// Staged artifact identifier.
+    #[must_use]
+    pub fn artifact_id(&self) -> &str {
+        &self.artifact_id
+    }
+
+    /// Exact payload length in bytes.
+    #[must_use]
+    pub const fn payload_bytes(&self) -> usize {
+        self.payload_bytes
+    }
+
+    /// Expected 16-char lowercase FNV-1a hex digest of the staged payload.
+    #[must_use]
+    pub fn expected_hash(&self) -> &str {
+        &self.expected_hash
+    }
+
+    /// Promote this staged spill to a [`DurableArtifactPointer`] ONLY AFTER the
+    /// external store reports durable flush AND an exact digest match.
+    ///
+    /// # Errors
+    /// [`SpillCommitError`] if not durably flushed or if the hash mismatches.
+    pub fn verify_and_commit(
+        self,
+        observed_store_hash: &str,
+        durably_flushed: bool,
+    ) -> Result<DurableArtifactPointer, SpillCommitError> {
+        if !durably_flushed {
+            return Err(SpillCommitError::NotDurablyFlushed {
+                artifact_id: self.artifact_id,
+            });
+        }
+        if !observed_store_hash.eq_ignore_ascii_case(&self.expected_hash) {
+            return Err(SpillCommitError::HashMismatch {
+                artifact_id: self.artifact_id,
+                expected: self.expected_hash,
+                observed: observed_store_hash.to_string(),
+            });
+        }
+        DurableArtifactPointer::committed(self.artifact_id, self.expected_hash)
+            .map_err(SpillCommitError::Pointer)
+    }
+}
+
+/// Deterministic crash-recovery summary reconciling committed spills against
+/// any uncommitted staged spills left behind after a crash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillRecoveryReport {
+    /// Committed durable pointers surviving crash recovery.
+    pub recovered_committed: Vec<DurableArtifactPointer>,
+    /// Artifact IDs of staged spills that never completed durable commit.
+    pub uncommitted_orphans: Vec<String>,
+    /// Total bytes lost in uncommitted staged spills.
+    pub lost_staged_bytes: u128,
+    /// Optional non-eligible receipt impact whenever any uncommitted spill existed.
+    pub impact: Option<ReceiptImpact>,
+}
+
+/// Reconcile committed spill pointers and uncommitted staged spills after crash.
+#[must_use]
+pub fn recover_durable_spills(
+    committed: &[DurableArtifactPointer],
+    uncommitted_staged: &[DurableSpillStage],
+) -> SpillRecoveryReport {
+    let mut orphans: Vec<String> = uncommitted_staged
+        .iter()
+        .map(|s| s.artifact_id.clone())
+        .collect();
+    orphans.sort();
+    let lost_staged_bytes: u128 = uncommitted_staged
+        .iter()
+        .map(|s| s.payload_bytes as u128)
+        .sum();
+    let impact = if orphans.is_empty() {
+        None
+    } else {
+        Some(ReceiptImpact::non_eligible())
+    };
+    SpillRecoveryReport {
+        recovered_committed: committed.to_vec(),
+        uncommitted_orphans: orphans,
+        lost_staged_bytes,
+        impact,
+    }
+}
+
+/// Mutation-testable guard mask for process stream reconciliation and gap audits.
+///
+/// Production callers MUST ALWAYS use [`ProcessAuditGuardMask::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessAuditGuardMask {
+    /// Verify emitted `ProcessGap` dropped/omitted totals match `CaptureMetrics`.
+    pub enforce_gap_count_conservation: bool,
+    /// Verify every emitted event passes `lint_failure_record` and `validate_line`.
+    pub enforce_event_lint: bool,
+    /// Demote closure whenever `metrics.critical_failures > 0`.
+    pub enforce_critical_closure: bool,
+    /// Require a `ProcessClosure::Reconciled` final receipt for clean closure.
+    pub enforce_final_receipt_reconciliation: bool,
+}
+
+impl ProcessAuditGuardMask {
+    /// All audit guards active (required for every production audit).
+    pub const ALL: Self = Self {
+        enforce_gap_count_conservation: true,
+        enforce_event_lint: true,
+        enforce_critical_closure: true,
+        enforce_final_receipt_reconciliation: true,
+    };
+}
+
+/// Refusal returned when a process stream fails conservation or lint checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessAuditError {
+    /// Emitted event failed canonical failure-record lint or JSONL schema validation.
+    InvalidEvent {
+        /// Index of the failing event.
+        index: usize,
+        /// Validation diagnostic.
+        detail: String,
+    },
+    /// Emitted `ProcessGap` dropped frame sum diverged from `CaptureMetrics`
+    /// (catches favorable gap-count deletion or tampering).
+    DroppedCountMismatch {
+        /// Cumulative drops reported by `CaptureMetrics`.
+        metrics_dropped: u128,
+        /// Sum of `dropped_count` across emitted `ProcessGap` events.
+        emitted_gap_dropped: u128,
+    },
+    /// Emitted `ProcessGap` omitted byte sum diverged from `CaptureMetrics`.
+    OmittedBytesMismatch {
+        /// Cumulative omitted inline bytes reported by `CaptureMetrics`.
+        metrics_omitted_bytes: u128,
+        /// Sum of `omitted_inline_bytes` across emitted `ProcessGap` events.
+        emitted_gap_omitted_bytes: u128,
+    },
+}
+
+impl fmt::Display for ProcessAuditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidEvent { index, detail } => {
+                write!(f, "process stream event[{index}] invalid: {detail}")
+            }
+            Self::DroppedCountMismatch {
+                metrics_dropped,
+                emitted_gap_dropped,
+            } => write!(
+                f,
+                "gap dropped-count conservation violated: metrics={metrics_dropped} vs emitted_gaps={emitted_gap_dropped}"
+            ),
+            Self::OmittedBytesMismatch {
+                metrics_omitted_bytes,
+                emitted_gap_omitted_bytes,
+            } => write!(
+                f,
+                "gap omitted-bytes conservation violated: metrics={metrics_omitted_bytes} vs emitted_gaps={emitted_gap_omitted_bytes}"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for ProcessAuditError {}
+
+/// Verified summary of an emitted process stream + termination closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessStreamAudit {
+    /// Total `ProcessFrame` events verified.
+    pub verified_frames: usize,
+    /// Total `ProcessGap` events verified.
+    pub verified_gaps: usize,
+    /// Total dropped frames accounted for by `ProcessGap` records.
+    pub accounted_dropped_frames: u128,
+    /// Total omitted inline bytes accounted for by `ProcessGap` records.
+    pub accounted_omitted_bytes: u128,
+    /// Whether closure is clean enough for promotion eligibility (never true on
+    /// critical failures or missing final receipt).
+    pub closure_complete: bool,
+    /// Mandatory fail-closed impact whenever `closure_complete` is false.
+    pub impact: Option<ReceiptImpact>,
+}
+
+/// Audit a stream of emitted canonical `Event`s against [`CaptureMetrics`] and
+/// [`ProcessClosure`] with all [`ProcessAuditGuardMask::ALL`] guards active.
+///
+/// # Errors
+/// [`ProcessAuditError`] if any event fails lint/validation or if gap drop/byte
+/// counts do not conserve `CaptureMetrics`.
+pub fn audit_process_stream(
+    events: &[crate::Event],
+    metrics: CaptureMetrics,
+    closure: &ProcessClosure,
+) -> Result<ProcessStreamAudit, ProcessAuditError> {
+    audit_process_stream_with_mask(events, metrics, closure, ProcessAuditGuardMask::ALL)
+}
+
+/// Audit an emitted process stream under an explicit [`ProcessAuditGuardMask`].
+///
+/// # Errors
+/// [`ProcessAuditError`] if an enabled conservation or lint guard fails.
+pub fn audit_process_stream_with_mask(
+    events: &[crate::Event],
+    metrics: CaptureMetrics,
+    closure: &ProcessClosure,
+    mask: ProcessAuditGuardMask,
+) -> Result<ProcessStreamAudit, ProcessAuditError> {
+    let mut verified_frames = 0usize;
+    let mut verified_gaps = 0usize;
+    let mut emitted_gap_dropped: u128 = 0;
+    let mut emitted_gap_omitted_bytes: u128 = 0;
+
+    for (index, event) in events.iter().enumerate() {
+        if mask.enforce_event_lint {
+            crate::lint_failure_record(event).map_err(|err| ProcessAuditError::InvalidEvent {
+                index,
+                detail: err.to_string(),
+            })?;
+            let line = event.to_jsonl();
+            crate::validate_line(&line).map_err(|err| ProcessAuditError::InvalidEvent {
+                index,
+                detail: err.to_string(),
+            })?;
+        }
+        match &event.kind {
+            crate::EventKind::ProcessFrame { .. } => {
+                verified_frames += 1;
+            }
+            crate::EventKind::ProcessGap {
+                dropped_count,
+                omitted_inline_bytes,
+                ..
+            } => {
+                verified_gaps += 1;
+                emitted_gap_dropped = emitted_gap_dropped.saturating_add(*dropped_count);
+                emitted_gap_omitted_bytes =
+                    emitted_gap_omitted_bytes.saturating_add(*omitted_inline_bytes);
+            }
+            _ => {}
+        }
+    }
+
+    if mask.enforce_gap_count_conservation {
+        if emitted_gap_dropped != metrics.dropped_frames {
+            return Err(ProcessAuditError::DroppedCountMismatch {
+                metrics_dropped: metrics.dropped_frames,
+                emitted_gap_dropped,
+            });
+        }
+        if emitted_gap_omitted_bytes != metrics.omitted_inline_bytes {
+            return Err(ProcessAuditError::OmittedBytesMismatch {
+                metrics_omitted_bytes: metrics.omitted_inline_bytes,
+                emitted_gap_omitted_bytes,
+            });
+        }
+    }
+
+    let critical_failed = mask.enforce_critical_closure && metrics.critical_failures > 0;
+    let missing_receipt = mask.enforce_final_receipt_reconciliation
+        && matches!(closure, ProcessClosure::ObservationGap { .. });
+
+    let closure_complete = !critical_failed && !missing_receipt;
+    let impact = if closure_complete {
+        None
+    } else {
+        Some(ReceiptImpact::non_eligible())
+    };
+
+    Ok(ProcessStreamAudit {
+        verified_frames,
+        verified_gaps,
+        accounted_dropped_frames: emitted_gap_dropped,
+        accounted_omitted_bytes: emitted_gap_omitted_bytes,
+        closure_complete,
+        impact,
+    })
+}
+
+/// Render a human-readable CLI projection directly from a typed `ProcessFrame`
+/// or `ProcessGap` [`crate::Event`].
+///
+/// Pretty CLI output is always derived from the canonical typed event, never
+/// from ad hoc parallel printing. Non-UTF-8 payload bytes render as safe hex.
+#[must_use]
+pub fn render_process_event_pretty(event: &crate::Event) -> Option<String> {
+    match &event.kind {
+        crate::EventKind::ProcessFrame {
+            process,
+            stream,
+            ordinal,
+            class,
+            payload,
+            original_bytes,
+            artifact,
+        } => {
+            let mut hex = String::with_capacity(payload.len() * 2);
+            for b in payload {
+                use core::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+            }
+            let art = match artifact {
+                Some(ptr) => format!(" artifact={}#{}", ptr.artifact(), ptr.content_hash()),
+                None => String::new(),
+            };
+            Some(format!(
+                "[frame seq={} proc={} stream={} ord={} class={} bytes={}/{}{}] hex={}",
+                event.seq,
+                process.as_str(),
+                stream.name(),
+                ordinal,
+                class.name(),
+                payload.len(),
+                original_bytes,
+                art,
+                hex,
+            ))
+        }
+        crate::EventKind::ProcessGap {
+            process,
+            stream,
+            class,
+            first_ordinal,
+            last_ordinal,
+            original_count,
+            emitted_count,
+            dropped_count,
+            omitted_inline_bytes,
+            reason,
+            policy_version,
+            artifact,
+        } => {
+            let art = match artifact {
+                Some(ptr) => format!(" artifact={}#{}", ptr.artifact(), ptr.content_hash()),
+                None => " artifact=none".to_string(),
+            };
+            Some(format!(
+                "[gap seq={} proc={} stream={} ord={}..={} class={} orig={} emit={} drop={} omitted_bytes={} reason={} policy_v={}{}]",
+                event.seq,
+                process.as_str(),
+                stream.name(),
+                first_ordinal,
+                last_ordinal,
+                class.name(),
+                original_count,
+                emitted_count,
+                dropped_count,
+                omitted_inline_bytes,
+                reason.name(),
+                policy_version,
+                art,
+            ))
+        }
+        _ => None,
+    }
+}

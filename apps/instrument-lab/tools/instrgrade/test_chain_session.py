@@ -1,7 +1,6 @@
 """chain.py against a real UIowa session's fetched files (the synthetic tests are test_chain.py).
 
   FRANKENSIM_REFERENCE_DIR   the directory fetch-references.sh filled (UIowa AIFFs, never committed)
-  IRP_LIBRARY                decompose's library JSON (file, start, end of every segmented note), for the gaps
   IRP_REFS_WAV48             convert_refs.py's output, for the resampler check
   FRANKENSIM_REFERENCES_MANIFEST   optional; default data/instruments/references.json of this checkout
 
@@ -61,30 +60,36 @@ class SessionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.refdir = need("FRANKENSIM_REFERENCE_DIR")
-        lib = need("IRP_LIBRARY")
-        import json
-        cls.ch = Chain.from_references(manifest(), SESSION, cls.refdir, json.loads(lib.read_text()))
+        cls.ch = Chain.from_references(manifest(), SESSION, cls.refdir, [])
+
+    def test_ambient_cannot_be_extended(self):
+        for n in (self.ch.capacity + 1, 20 * self.ch.fs):
+            with self.subTest(samples=n), self.assertRaisesRegex(chain.ChainError, "IRPCHAIN_FLOOR_TOO_SHORT"):
+                self.ch.floor(n, "over capacity")
 
     def test_chain_floor_matches_measured_floor(self):
-        """G2: the emulated floor's third-octave PSD matches the session's measured ambient PSD within 1 dB per band, 20 Hz to
-        20 kHz, each band printed with the 95 % interval of the difference from the frames' scatter in both."""
+        """Check the 1 dB point estimate on this single take. The shared source precludes independent G2 validation."""
         amb = next(s for s in self.ch.sources if s["role"] == "ambient")
         ambient = self.ch._audio[amb["path"]]
-        fl, _ = self.ch.floor(20 * self.ch.fs, "test_chain_floor_matches_measured_floor")
+        fl, picks = self.ch.floor(self.ch.capacity, "test_chain_floor_matches_measured_floor")
+        self.assertEqual(len(picks), 1)
+        s, = self.ch.stretches
+        np.testing.assert_array_equal(fl, ambient[s.start:s.end])
         q, _ = chain.quantize(fl, self.ch.bits)  # what a graded file holds: the floor as recorded, on the 16-bit grid
         ma, ha = band_psd(ambient, self.ch.fs)
         me, he = band_psd(q / 32768.0, self.ch.fs)
         d = me - ma
         ci = np.sqrt(ha ** 2 + he ** 2)
-        print(f"\n  session {self.ch.id} (floor_source {self.ch.floor_source}): ambient {len(ambient) / self.ch.fs:.2f} s, emulated 20 s "
+        print(f"\n  session {self.ch.id} (floor_source {self.ch.floor_source}): ambient {len(ambient) / self.ch.fs:.2f} s, emulated {len(fl) / self.ch.fs:.2f} s "
               f"from {len(self.ch.stretches)} clean stretch(es)")
         bad = []
         for fc, a, e, dd, c in zip(BANDS, ma, me, d, ci):
             ok = abs(dd) <= TOL_DB
-            print(f"  {fc:8.1f} Hz  ambient {a:7.2f}  emulated {e:7.2f}  diff {dd:+6.2f} dB  (95 % +-{c:.2f})  {'ok' if ok else 'MISMATCH'}")
+            print(f"  {fc:8.1f} Hz  ambient {a:7.2f}  emulated {e:7.2f}  diff {dd:+6.2f} dB  (nominal 95 % +-{c:.2f})  {'ok' if ok else 'MISMATCH'}")
             if not ok:
                 bad.append(float(round(fc, 1)))
         print(f"  bands off by more than {TOL_DB} dB: {bad}")
+        print(f"  nominal intervals inside ±{TOL_DB} dB: {np.count_nonzero(abs(d) + ci <= TOL_DB)}/{len(d)} (shared source)")
         self.assertEqual(bad, [])
 
     def test_a_session_with_an_ambient_file_takes_its_floor_from_it_alone(self):

@@ -21,9 +21,12 @@
 //!   original model, and every round is re-certified.
 use crate::model::{PoleTerm, RationalModel, normal_pole_reciprocal};
 use crate::passivity::{CertificateClass, PassivityError};
+#[cfg(test)]
+use crate::vf::fixed_sigma_direct;
 use crate::vf::{
     FitOptions, FitReport, VfError, WeightPreset, basis_columns, conjugate_close, initial_poles,
-    magnitude_scale, pole_movement, solve_ls_equilibrated, terms_with_residues,
+    magnitude_scale, pole_movement, solve_ls_equilibrated, solve_relaxed_sigma,
+    terms_with_residues,
 };
 use fs_la::eigen::jacobi_eigh;
 use fs_la::eigen_complex::{EigFailure, eig, lu_complex};
@@ -764,23 +767,8 @@ fn relocate_shared(
     let mut rhs = vec![0.0f64; nrows];
     let mean_wt = weights.iter().sum::<f64>() / weights.len() as f64;
     rhs[nrows - 1] = mean_wt * omega.len() as f64;
-    let sample_rows = a[..(nrows - 1) * ncols].to_vec();
-    let mut x = solve_ls_equilibrated(&mut a, nrows, ncols, &rhs);
-    if x.iter().any(|v| !v.is_finite()) {
-        return Err(VfError::SigmaCollapse);
-    }
-    let mut d_tilde = x[ncols - 1];
-    let floor = 1.0e-12_f64;
-    if d_tilde.abs() < floor {
-        // Relaxed VF (Gustavsen 2006, as in vectfit3) does not use a vanishing
-        // sigma direct term: it solves the sample rows again without the
-        // relaxation row, with d_tilde fixed at the floor and its own sign.
-        d_tilde = floor.copysign(d_tilde);
-        x = fixed_sigma_direct(&sample_rows, nrows - 1, ncols, d_tilde);
-        if x.iter().any(|v| !v.is_finite()) {
-            return Err(VfError::SigmaCollapse);
-        }
-    }
+    let x = solve_relaxed_sigma(&mut a, nrows, ncols, &rhs)?;
+    let d_tilde = x[ncols - 1];
     let sigma = crate::model::RationalModel {
         terms: terms_with_residues(terms, &x[..order]),
         d: d_tilde,
@@ -806,21 +794,6 @@ fn relocate_shared(
     let next = conjugate_close(&zeros);
     let movement = pole_movement(terms, &next);
     Ok((next, movement))
-}
-
-/// The relaxed sample rows (`rows x ncols`, `d_tilde`'s column last) solved
-/// with `d_tilde` fixed: the other unknowns, then `d_tilde` itself.
-fn fixed_sigma_direct(sample_rows: &[f64], rows: usize, ncols: usize, d_tilde: f64) -> Vec<f64> {
-    let free = ncols - 1;
-    let mut a = vec![0.0f64; rows * free];
-    let mut rhs = vec![0.0f64; rows];
-    for r in 0..rows {
-        a[r * free..(r + 1) * free].copy_from_slice(&sample_rows[r * ncols..r * ncols + free]);
-        rhs[r] = -d_tilde * sample_rows[r * ncols + free];
-    }
-    let mut x = solve_ls_equilibrated(&mut a, rows, free, &rhs);
-    x.push(d_tilde);
-    x
 }
 
 /// Unconstrained residue pass for one response at fixed poles.

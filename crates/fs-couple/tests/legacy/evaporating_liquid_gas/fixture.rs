@@ -33,6 +33,7 @@ pub const CP: f64 = 4200.0;
 pub const LATENT: f64 = 2.44e6;
 pub const DT: f64 = 0.001;
 pub const INTERFACE: [usize; 3] = [3, 3, 3];
+pub const SINGLE_FRONT: [([usize; 3], f64, f64); 1] = [(INTERFACE, 0.4, 300.0)];
 
 /// Manufactured water-like phase law with the SAME original gas/liquid caloric
 /// gap. It tests coupling; these authored coefficients are not empirical water.
@@ -259,6 +260,32 @@ pub fn with_liquid_interfaces_pressure<R>(
     run: impl FnOnce(&MaterialFreeSurfaceEnthalpy3<'_, '_>, &CancelGate) -> R,
 ) -> R {
     with_liquid_configuration(datum, interfaces, pressure_reference, false, run)
+}
+
+/// Keep the sampled faces exposed under shear and isolate the gas-link
+/// moment from the momentum subsequently redistributed by overfull cells.
+/// Preserve each authored patch's mass and temperature.
+pub fn with_planar_front<R>(
+    patches: &[([usize; 3], f64, f64)],
+    pressure_reference: Option<f64>,
+    run: impl FnOnce(&MaterialFreeSurfaceEnthalpy3<'_, '_>, &CancelGate) -> R,
+) -> R {
+    let mut interfaces = patches.to_vec();
+    for z in 1..=6 {
+        for y in 1..=6 {
+            // D3Q19 diagonal links also reach the four transverse sides.
+            for x in 0..=3 {
+                if x < 3 && (2..=5).contains(&y) && (2..=5).contains(&z) {
+                    continue;
+                }
+                let cell = [x, y, z];
+                if !patches.iter().any(|p| p.0 == cell) {
+                    interfaces.push((cell, 0.4, 300.0));
+                }
+            }
+        }
+    }
+    with_liquid_interfaces_pressure(0.0, &interfaces, pressure_reference, run)
 }
 
 /// The same phase fixture with an explicitly sourced conducting liquid bundle.

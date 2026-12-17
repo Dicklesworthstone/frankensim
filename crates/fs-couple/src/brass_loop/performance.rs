@@ -1480,6 +1480,54 @@ impl LipDescription {
         })
     }
 
+    fn modal_receiver(
+        &self,
+        radius: f64,
+        options: ModalOutletOptions,
+    ) -> Result<(BaffledPressure, ModalOutletReport, Option<GasPropagationReport>), String> {
+        let modes = fs_duct::modal::ModeCount(self.modes);
+        let rate = self.rate_hz;
+        let gas = self.ambient_gas();
+        if let Some(propagation) = &self.observer_gas {
+            let (receiver, report, gas_report) =
+                BaffledPressure::circular_modal_outlet_multirate_gas_differentiating(
+                    radius, modes, rate, rate, self.microphone, gas, options, propagation, || false,
+                ).map_err(|error| format!("observer_gas refused: {error}"))?;
+            Ok((receiver, report, Some(gas_report)))
+        } else {
+            let (receiver, report) = BaffledPressure::circular_modal_outlet_multirate_differentiating(
+                radius, modes, rate, rate, self.microphone, gas, options, || false,
+            )?;
+            Ok((receiver, report, None))
+        }
+    }
+
+    /// Make a one-way probe of this performance's signed modal volume flows.
+    /// Only the alternate duct's last discrete radius is borrowed. The source
+    /// keeps its own load, gas, propagation law, microphone and quadrature.
+    /// Holding U_n [m³/s] fixed changes velocity per area when the radius
+    /// changes. This is neither a second reaction nor a 3D scattering model.
+    ///
+    /// # Errors
+    /// Requires matched linear modal views and an admitted alternate receiver.
+    pub fn bell_projection(&self, aperture: &Self) -> Result<(BaffledPressure, f64, ContentHash), String> {
+        let Some(options) = self.modal_baffle else {
+            return Err("bell projection requires a modal_baffle source".into());
+        };
+        if aperture.modal_baffle.is_none() || self.modes != aperture.modes
+            || self.rate_hz != aperture.rate_hz || self.microphone != aperture.microphone
+            || self.ambient_gas() != aperture.ambient_gas()
+        {
+            return Err("bell projection requires matched modal basis, rate, microphone and room".into());
+        }
+        let geometry = fs_duct::modal::PreparedModalDuct::new(
+            &aperture.duct, aperture.modes, aperture.extra_slices,
+        ).map_err(|e| e.to_string())?;
+        let radius = geometry.mouth_radius_m();
+        let (receiver, _, _) = self.modal_receiver(radius, options)?;
+        Ok((receiver, radius, aperture.input_hash))
+    }
+
     /// Realize the bore (the lines, or the nonlinear gas bore when the file
     /// declares one) and the microphone.
     ///
@@ -1510,19 +1558,7 @@ impl LipDescription {
             let geometry = fs_duct::modal::PreparedModalDuct::new(&self.duct,
                 self.modes, self.extra_slices).map_err(|e| e.to_string())?;
             let radius = geometry.mouth_radius_m();
-            let (receiver, report, propagation) = if let Some(propagation) = &self.observer_gas {
-                let (receiver, report, gas_report) =
-                    BaffledPressure::circular_modal_outlet_multirate_gas_differentiating(
-                        radius, fs_duct::modal::ModeCount(self.modes), self.rate_hz,
-                        self.rate_hz, self.microphone, gas, options, propagation, || false,
-                    ).map_err(|error| format!("observer_gas refused: {error}"))?;
-                (receiver, report, Some(gas_report))
-            } else {
-                let (receiver, report) = BaffledPressure::circular_modal_outlet_multirate_differentiating(
-                    radius, fs_duct::modal::ModeCount(self.modes), self.rate_hz,
-                    self.rate_hz, self.microphone, gas, options, || false)?;
-                (receiver, report, None)
-            };
+            let (receiver, report, propagation) = self.modal_receiver(radius, options)?;
             Some((radius, receiver, report, propagation))
         } else { None };
         // What the bore, cup and lip hold; `gas` stays the exterior (the room) for the radiation load and the receiver.
@@ -2452,7 +2488,11 @@ impl LipPerformance {
         Ok(())
     }
 
-    fn advance(&mut self, output: &mut [f64]) -> Result<(), String> {
+    fn advance(
+        &mut self,
+        output: &mut [f64],
+        mut observe: impl FnMut(&[f64], f64) -> Result<(), String>,
+    ) -> Result<(), String> {
         let rate = u64::from(self.info.sample_rate_hz);
         let control = u64::from(self.info.control_rate_hz);
         let mut done = 0usize;
@@ -2513,6 +2553,7 @@ impl LipPerformance {
                     Engine::Nonlinear(_) => &self.trace[i * self.ratio..(i + 1) * self.ratio],
                 };
                 output[done + i] = self.receiver.step_trace(frame)?;
+                observe(frame, output[done + i])?;
             }
             done += chunk;
         }
@@ -2555,6 +2596,24 @@ impl PressureRenderer for LipPerformance {
     }
 
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> {
+        self.block_observed(output, |_, _| Ok(()))
+    }
+}
+
+impl LipPerformance {
+    /// Render one block, observing the exact signed outlet flow frame [m³/s]
+    /// consumed by the microphone and its pressure [Pa] before quantization.
+    /// Linear modal frames contain U_0, U_1, ... in basis order. Nonlinear
+    /// frames contain each successive mechanics substep's total flow.
+    ///
+    /// # Errors
+    /// Same admission as a normal block. A failed observer poisons the
+    /// performance just like a receiver failure after the source has advanced.
+    pub fn block_observed(
+        &mut self,
+        output: &mut [f64],
+        observe: impl FnMut(&[f64], f64) -> Result<(), String>,
+    ) -> Result<(), RenderError> {
         if self.poisoned {
             return Err(RenderError::Poisoned);
         }
@@ -2567,7 +2626,7 @@ impl PressureRenderer for LipPerformance {
             });
         }
         self.validate_sample_count(output.len() as u64)?;
-        match self.advance(output) {
+        match self.advance(output, observe) {
             Ok(()) => Ok(()),
             Err(what) => {
                 // A failed physical callback leaves a prefix advanced.

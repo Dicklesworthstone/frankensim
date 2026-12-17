@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createPianoEngine } from '../public/live/piano/engine-factory.js';
-import { pianoBinding, pianoEnergy, playScore } from '../../instrument-explorer/tools/phrases/piano.mjs';
+import { pianoBinding, pianoEnergy, playScore, restartScore } from '../../instrument-explorer/tools/phrases/piano.mjs';
 
 const at = (path) => new URL(path, import.meta.url);
 const wasm = new URL('engine_bg.wasm', pianoBinding);
@@ -32,6 +32,16 @@ function refusal(run) {
   try { run(); } catch (error) { return String(error?.message ?? error); }
   assert.fail('expected the Rust owner to refuse');
 }
+
+test('G3: a reset carries pedal travel and keeps simultaneous events in score order', () => {
+  const rows = [[0, 'sustain', 0, 1], [7, 'note_on', 57, 2], [8, 'sustain', 0, 0.5],
+    [9, 'note_off', 57, 0], [10, 'note_on', 64, 2], [10, 'sustain', 0, 0], [14, 'note_off', 64, 0]];
+  assert.deepEqual(restartScore(rows, 10), [[0, 'sustain', 0, 0.5], [0, 'note_on', 64, 2],
+    [0, 'sustain', 0, 0], [4, 'note_off', 64, 0]]);
+  assert.throws(() => restartScore(rows, 9), /strike/);
+  assert.throws(() => restartScore(rows.filter(([at]) => at !== 9), 10), /held key/);
+  assert.throws(() => restartScore([[0, 'sostenuto', 0, 1], ...rows], 10), /sostenuto/);
+});
 
 test('G3/G5: a copied ringing piano plays the same E4 across block boundaries', { skip }, async () => {
   const Engine = await engine();
@@ -63,8 +73,11 @@ test('G3/G5: a copied ringing piano plays the same E4 across block boundaries', 
     assert.ok(rested.subarray(0, entry).every(x => x === 0));
     assert.ok(rested.subarray(entry).some(x => x !== 0));
     // A cold start with the same pedal and E4 must reproduce the rested attack.
-    const attack = playScore(cold, [[0, 'sustain', 0, 1], [0, 'note_on', 64, 2]], 4800);
-    assert.deepEqual(attack, rested.slice(entry, entry + attack.length));
+    assert.equal(pianoEnergy(cold).storedJ, 0);
+    const reset = playScore(cold, restartScore(score, entry), end - entry);
+    assert.deepEqual(reset.slice(0, 4800), rested.slice(entry, entry + 4800));
+    assert.equal(cold.stats()[10], 1);
+    assert.equal(pianoEnergy(cold).inputJ, pianoEnergy(rest).inputJ);
     assert.ok(whole.subarray(entry, entry + 4800).some((x, i) => x !== rested[entry + i]));
     assert.equal(piano.stats()[10], 2);
     assert.equal(rest.stats()[10], 1);

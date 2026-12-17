@@ -1,0 +1,31 @@
+{
+  "schema": "frankensim.cooling-cht.v1",
+  "size_m": [0.016, 0.008, 0.006],
+  "voxel_m": 0.001,
+  "fluid": "dry-air-300k",
+  "materials": [{"name": "aluminium", "conductivity_w_m_k": 167.0}],
+  "solids": [{"material": "aluminium", "heatsink": {
+    "base_min_m": [0.003, 0.0, 0.0],
+    "base_size_m": [0.01, 0.008, 0.001],
+    "fin_count": 2,
+    "fin_thickness_m": 0.001,
+    "fin_height_m": 0.003,
+    "fins_along": "x"
+  }}],
+  "sources": [{"name": "chip", "power_w": 0.2, "min_m": [0.006, 0.0, 0.0], "max_m": [0.01, 0.008, 0.001]}],
+  "faces": {
+    "x-": {"type": "inlet", "velocity_m_s": [0.5, 0.0, 0.0], "temperature_k": 300.0},
+    "x+": {"type": "opening", "ambient_k": 300.0}
+  },
+  "solver": {"tolerance": 1e-7},
+  "limits": {"wall_seconds": 4},
+  "study": {
+    "parameters": [
+      {"name": "fins", "path": ["solids", 0, "heatsink", "fin_count"], "values": [2, 3, 4, 5]},
+      {"name": "inlet_m_s", "path": ["faces", "x-", "velocity_m_s", 0], "values": [0.25, 0.5, 0.75]}
+    ],
+    "objective": {"minimize": "inflow_m3_s"},
+    "constraints": [{"quantity": "source:chip", "max": 330}],
+    "parallelism": 1
+  }
+}

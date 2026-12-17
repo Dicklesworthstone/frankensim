@@ -1,0 +1,19 @@
+# e0cr's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.power_devices"
+version = 1
+purpose = "Power-electronic semiconductor device cards (SiC/IGBT/GaN) with T_j validity & stray-inductance SOA refusals, PO-2 anti-double-counting loss reconciliation, and unified 3-lane buck/boost/3-phase SVPWM inverter execution with dead-time 5th/7th harmonic distortion."
+owning_bead = "frankensim-ext-power-devices-e0cr"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-phs --test power_devices_e4 e4_power_devices_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_POWER_DEVICES_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_POWER_DEVICES_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Temperature-dependent SiC/IGBT/GaN cards, L_bus*di/dt overshoot SOA refusal, PO-2 anti-double-counting, 3-lane buck/boost inter-lane discrepancy, 3-phase SVPWM dead-time 5th/7th distortion, bit-exact replay, and 3/3 hostile refusals."

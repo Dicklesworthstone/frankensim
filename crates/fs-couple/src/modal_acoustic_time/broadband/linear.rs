@@ -138,12 +138,7 @@ impl BroadbandModalObserver {
                 let difference = force_end[i] - force_start[i];
                 for (row, &gain) in ramp.iter().enumerate() {
                     let r = (row + 2) * filter.n;
-                    let mut value =
-                        filter.transition[r] * filter.q_scale * old.displacement_m_sqrt_kg
-                            + filter.transition[r + 1] * old.velocity_m_sqrt_kg_per_s;
-                    for (j, &state) in filter.state.iter().enumerate() {
-                        value += filter.transition[r + j + 2] * state;
-                    }
+                    let mut value = filter.history(row, old);
                     value += filter.transition[r + filter.n - 1] * force_start[i];
                     value += if difference.is_finite() {
                         gain * difference

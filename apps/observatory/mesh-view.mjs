@@ -1,6 +1,6 @@
 // WebGL display of recorded surface/field data. CPU doubles remain authoritative
 // for picking/probes; normalized float buffers are rendering intermediates only.
-import {boundsOf,fieldValue,fieldRange} from './mesh-data.mjs';
+import {boundsOf,fieldValue,fieldExtrema} from './mesh-data.mjs';
 import {rasterize} from './mesh-raster.mjs';
 import {createSectioner,sectionValue,sectionSourcePoint} from './mesh-section.mjs';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -104,8 +104,8 @@ export class MeshView {
     }
     gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.disable(gl.CULL_FACE);
   }
-  reset(){
-    this.yaw=-.45;this.pitch=.48;this.zoom=1.2;this.pan=[0,0];
+  reset({alongX=false}={}){
+    this.yaw=alongX?Math.PI/2:-.45;this.pitch=alongX?0:.48;this.zoom=1.2;this.pan=[0,0];
     if(this.bounds&&this.options.mesh){
       const {center,span}=this.bounds,camera={yaw:this.yaw,pitch:this.pitch,zoom:1,aspect:1},aspect=Math.max(1,this.canvas.clientWidth)/Math.max(1,this.canvas.clientHeight);let x=0,y=0;
       for(const p of this.options.mesh.positions_m){const q=projectPoint(p.map((v,k)=>(v-center[k])/span*1.6),camera);x=Math.max(x,Math.abs(q[0]));y=Math.max(y,Math.abs(q[1]));}
@@ -115,15 +115,22 @@ export class MeshView {
   }
   zoomBy(f){this.zoom=clamp(this.zoom*f,.1,8);this.invalidate();}
   set(options) {
+    if(this.options.difference!==options.difference){this.key=null;this.softwareKey=null;}
     const changed=this.options.mesh!==options.mesh;this.options=options;this.visible=!!options.mesh;
     if(changed){this.softwareKey=null;this.lastError=null;this.sectioner=null;this.sectionGeometry=null;this.bounds=options.mesh?boundsOf(options.mesh.positions_m):null;this.key=null;this.reset();}
     if(this.visible){this.upload();this.invalidate();}
   }
-  range() {
-    const {mesh,fieldIndex,component='magnitude'}=this.options,field=mesh?.fields[fieldIndex];if(!field)return [0,1];
+  sourceExtrema() {
+    const {mesh,fieldIndex,component='magnitude'}=this.options,field=mesh?.fields[fieldIndex];if(!field)return null;
     let ranges=this.ranges.get(field);if(!ranges){ranges=new Map();this.ranges.set(field,ranges);}
-    if(!ranges.has(component))ranges.set(component,fieldRange(field,component));
-    const range=ranges.get(component);
+    if(!ranges.has(component))ranges.set(component,fieldExtrema(field,component));
+    return ranges.get(component);
+  }
+  range() {
+    if(this.options.difference){const {limit}=this.options.difference;return [-limit,limit];}
+    const limits=this.sourceExtrema();if(!limits)return [0,1];
+    const {mesh,fieldIndex,component='magnitude'}=this.options,field=mesh.fields[fieldIndex];
+    const range=[limits.min.value,limits.max.value];
     // Vector interpolation can cancel below every original nodal magnitude.
     // A fixed zero lower bound remains valid for every section and frame.
     return this.options.section&&field.association==='point'&&field.components===3&&component==='magnitude'?[0,range[1]]:range;
@@ -139,7 +146,16 @@ export class MeshView {
       if(this.sectionGeometry?.key!==sectionKey)this.sectionGeometry={key:sectionKey,value:this.sectioner(section.axis,section.position)};
       geometry=this.sectionGeometry.value;
     }
-    const field=mesh.fields[fieldIndex],displacement=displacementIndex!=null?mesh.fields[displacementIndex]:null;
+    let field=mesh.fields[fieldIndex];
+    const displacement=displacementIndex!=null?mesh.fields[displacementIndex]:null;
+    if(this.options.difference){
+      // Interpolate scalar source changes on cuts. In magnitude mode this
+      // is |current| - |pinned|, never |current - pinned|.
+      const pinned=this.options.difference.field;
+      const row=new Float64Array(field.values[frame].length/field.components);
+      for(let i=0;i<row.length;i++)row[i]=fieldValue(field,frame,i,component)-fieldValue(pinned,frame,i,component);
+      field={association:field.association,components:1,values:{[frame]:row}};
+    }
     const {center,span}=this.bounds;
     const points=geometry.positions_m.map((p,i)=>p.map((v,k)=>{
       const offset=displacement?(geometry.samples?sectionValue(displacement,frame,geometry.samples[i],String(k)):displacement.values[frame][i*3+k]):0;

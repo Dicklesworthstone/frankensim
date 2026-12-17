@@ -32,6 +32,7 @@ SECONDS_ARG="0.25"
 ENFORCE_BASELINE=0
 DRY_RUN=0
 QUALIFICATION_LOG=""
+CHAIN_PAGE=""
 
 usage() {
   printf '%s\n' \
@@ -41,6 +42,8 @@ usage() {
     '  --binary PATH        music_render executable (default: auto-discover under' \
     '                       $CARGO_TARGET_DIR or target/, debug then release).' \
     '  --seconds S          Render length in seconds (default 0.25).' \
+    '  --chain PAGE         Process the replay through this Iowa session in FRANKENSIM_REFERENCE_DIR.' \
+    '                       Requires Python with NumPy, ffmpeg and IRP_LIBRARY for gap-only sessions.' \
     '  --qualification-log PATH  Native baffled_pressure test stdout (required for reed-flanged-baffled).' \
     '  --enforce-baseline   Fail (not note) on baseline hash drift for this host lane.' \
     '  --dry-run            Validate inputs, print the plan, create nothing.' \
@@ -62,6 +65,7 @@ while [[ $# -gt 0 ]]; do
     --out-dir) [[ $# -ge 2 ]] || die '--out-dir requires a path'; OUT_DIR="$2"; shift 2 ;;
     --binary)  [[ $# -ge 2 ]] || die '--binary requires a path'; BINARY="$2"; shift 2 ;;
     --seconds) [[ $# -ge 2 ]] || die '--seconds requires a number'; SECONDS_ARG="$2"; shift 2 ;;
+    --chain) [[ $# -ge 2 && -n "$2" ]] || die '--chain requires a session page'; CHAIN_PAGE="$2"; shift 2 ;;
     --qualification-log) [[ $# -ge 2 ]] || die '--qualification-log requires a path'; QUALIFICATION_LOG="$2"; shift 2 ;;
     --enforce-baseline) ENFORCE_BASELINE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -76,6 +80,11 @@ case "$FIXTURE" in
 esac
 [[ -n "$OUT_DIR" ]] || die '--out-dir is required'
 [[ ! -e "$OUT_DIR" ]] || die "refusing to overwrite existing out dir: $OUT_DIR"
+if [[ -n "$CHAIN_PAGE" ]]; then
+  [[ "$FIXTURE" != midi-reed && "$FIXTURE" != modal-broadband ]] || die '--chain requires a single replay WAV'
+  [[ -d "${FRANKENSIM_REFERENCE_DIR:-}" ]] || die 'IRPCHAIN_AMBIENT_MISSING: set FRANKENSIM_REFERENCE_DIR'
+  [[ "$CHAIN_PAGE" != -* ]] || die '--chain requires a session page'
+fi
 ON_AXIS_ERROR=""
 if [[ "$FIXTURE" == "reed-flanged-baffled" ]]; then
   [[ "$SECONDS_ARG" == "0.25" ]] || die 'reed-flanged-baffled duration is pinned to 0.25 s in its performance file'
@@ -138,8 +147,8 @@ if [[ "$FIXTURE" == "reed-flanged-baffled" ]]; then
   RUN_COMMAND="$BINARY wind crates/fs-couple/examples/reed-flanged-baffled.performance OUT.wav --acceptance"
 fi
 receipt() {
-  python3 -I -c 'import json,sys; row=json.loads(sys.argv[1]); row.update(git_sha=sys.argv[2],dirty=int(sys.argv[3])!=0,host=sys.argv[4],command=sys.argv[5],profile="supplied-binary",elapsed_s=int(sys.argv[6])); row.setdefault("contact_law_source","none/contact-free-string-control" if row.get("lane")=="string" else "not-retained-in-this-receipt"); [row.setdefault(key,None) for key in ("k_per_measure","alpha","chi","weight_measure","card_hash")]; print(json.dumps(row,separators=(",",":")))' \
-    "$1" "$RUN_HEAD" "$RUN_DIRTY" "$RUN_HOST" "$RUN_COMMAND" "$SECONDS" | tee -a "$RECEIPTS"
+  python3 -I -c 'import json,sys; row=json.loads(sys.argv[1]); row.setdefault("lane", sys.argv[7]); row.update(git_sha=sys.argv[2],dirty=int(sys.argv[3])!=0,host=sys.argv[4],command=sys.argv[5],profile="supplied-binary",elapsed_s=int(sys.argv[6])); row.setdefault("contact_law_source","none/contact-free-string-control" if row.get("lane")=="string" else "not-retained-in-this-receipt"); [row.setdefault(key,None) for key in ("k_per_measure","alpha","chi","weight_measure","card_hash")]; print(json.dumps(row,separators=(",",":")))' \
+    "$1" "$RUN_HEAD" "$RUN_DIRTY" "$RUN_HOST" "$RUN_COMMAND" "$SECONDS" "$FIXTURE" | tee -a "$RECEIPTS"
 }
 
 render() {
@@ -170,6 +179,14 @@ HASH_B="$(hash_field "$OUT_DIR/$FIXTURE-b.provenance.json")"
 cmp -s "$OUT_DIR/$FIXTURE-a.wav" "$OUT_DIR/$FIXTURE-b.wav" || \
   die 'replay byte mismatch: WAV files differ despite matching sidecars'
 receipt "{\"stage\":\"replay\",\"lane\":\"$FIXTURE\",\"verdict\":\"bit-identical\",\"wav_blake3\":\"$HASH_A\",\"seconds\":$SECONDS_ARG}"
+
+# The replay and baseline always refer to the unprocessed source.
+if [[ -n "$CHAIN_PAGE" ]]; then
+  CHAIN_ROW="$(python3 -I apps/instrument-lab/tools/instrgrade/chain.py apply \
+    "$OUT_DIR/$FIXTURE-a.wav" "$OUT_DIR/$FIXTURE-chain.wav" "$CHAIN_PAGE" \
+    --description "$FIXTURE/$HASH_A")" || die 'recording chain refused the replay'
+  RUN_COMMAND="$RUN_COMMAND --chain $CHAIN_PAGE" receipt "$CHAIN_ROW"
+fi
 
 # Stage 3: the never-overwrite refusal arm must fire.
 if render "$OUT_DIR/$FIXTURE-a.wav" \
@@ -238,4 +255,5 @@ fi
 STAGES='["replay","refusal-arm","baseline"]'
 if [[ "$FIXTURE" == "reed-flanged-baffled" ]]; then STAGES='["replay","refusal-arm","baseline","observation"]'; fi
 if [[ "$FIXTURE" == "reed-graph" ]]; then STAGES='["replay","refusal-arm","baseline","parity"]'; fi
+if [[ -n "$CHAIN_PAGE" ]]; then STAGES="${STAGES/\"replay\"/\"replay\",\"chain\"}"; fi
 receipt "{\"stage\":\"terminal\",\"lane\":\"$FIXTURE\",\"verdict\":\"green\",\"stages\":$STAGES,\"wav_blake3\":\"$HASH_A\",\"baseline\":\"$BASELINE_VERDICT\",\"elapsed_s\":$SECONDS}"

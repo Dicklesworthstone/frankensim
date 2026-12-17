@@ -1595,7 +1595,12 @@ loss remains in the native mechanical factor. Actual facet-local P1 normal
 velocity and its exact triangle-mass transpose exchange work; the pressure jump
 already represents both faces. Supported facets remain in the acoustic mesh.
 Conforming planar quartering preserves source topology and the original P1
-trace, without welding, capping or replacing the shell by modal radiators.
+trace. In the first refinement, edges with two boundary or two interior
+endpoints are bisected. A mixed facet splits along the median from its odd
+vertex to the opposite midpoint and bisects that median, placing an active
+pressure sample inside the facet. Every child has one quarter of the area.
+Later refinements bisect all three edges. Wavelength admission uses the actual
+longest edge, which can remain at its original length after the first split.
 
 One boundary factor prepares all physical velocity columns at a frequency;
 one loaded material factor then serves repeated force/torque vectors. The same

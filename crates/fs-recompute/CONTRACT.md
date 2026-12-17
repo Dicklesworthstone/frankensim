@@ -244,3 +244,19 @@ reimplementation must pass the suite unchanged.
   `BLAKE3(artifact_bytes)` address. No legacy artifact-hash migration or
   mixed-version admission is claimed; legacy snapshot v2 is refused rather
   than guessed or upgraded.
+
+## S3-FIFO eviction (`s3fifo`) and tolerance-slack provenance semiring (`semiring`)
+
+- **Claim (`s3fifo`)**: `S3FifoCache<V>` provides deterministic, pin-respecting,
+  byte-budgeted S3-FIFO eviction (Small probationary queue + Main second-chance
+  queue + bounded Ghost key queue) keyed by `ContentHash`. Pinned evidence and
+  contract nodes are never evicted; if pinned bytes alone exceed `max_bytes`,
+  admission fails closed with `S3FifoError::CacheFullOfPins`.
+- **Claim (`semiring`)**: `SlackProvenance` implements the tolerance-slack
+  provenance semiring `(error_bound, EvidenceRank, upstream_nodes)` with
+  additive composition (`oplus`), Lipschitz propagation (`propagate`), and
+  anti-laundering skip admission (`admit_skip`), where rank composes via `min`
+  so an `Estimate` can never be laundered into `NumericalBound` or
+  `CertifiedInterval`.
+- **No-claim**: `S3FifoCache` is an in-memory eviction policy and does not alter
+  `Store::put` determinism checks or snapshot v3 serialization.

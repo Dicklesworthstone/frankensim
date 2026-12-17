@@ -436,6 +436,26 @@ fn the_prepared_product_is_bit_identical_on_declared_workers_and_cancels_at_a_bl
     }
 }
 
+#[test]
+fn prepared_work_counts_the_four_upper_block_products_for_every_loss() {
+    // Two strings with all 50 dissipative links, their summed loss and the
+    // component loss. Keep the observed-port reserve even before observation.
+    let terms = 186_u64.pow(3) * (52 * (80 * 4 + 2 * 48 + 2) + 2 * 80 + 2 * 48 + 16)
+        + 50 * 62 * 62 * 8;
+    let mut budget = PreparedModalBudget {
+        max_modes: 64,
+        max_dense_bytes: 64 << 20,
+        max_multiply_terms: terms,
+    };
+    assert!(budget.admit(62, 52, 50, 0, None).is_ok());
+    budget.max_multiply_terms -= 1;
+    assert!(matches!(
+        budget.admit(62, 52, 50, 0, None),
+        Err(ModalCouplingError::Budget { value, limit, .. })
+            if value == terms as f64 && limit == (terms - 1) as f64
+    ));
+}
+
 /// A refused admission prints the bytes (or multiply terms) it asked for and the limit it was held to, not only that
 /// the limit was exceeded: the card's author needs the figure to set the limit.
 #[test]

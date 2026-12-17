@@ -1,0 +1,34 @@
+{
+  "schema": "frankensim.cooling-cht.v1",
+  "size_m": [0.010, 0.004, 0.002],
+  "voxel_m": 0.001,
+  "materials": [
+    {"name": "board", "conductivity_w_m_k": 200, "volumetric_heat_capacity_j_m3_k": 2400000}
+  ],
+  "solids": [
+    {"material": "board", "min_m": [0, 0, 0], "max_m": [0.010, 0.001, 0.002]}
+  ],
+  "components": [
+    {
+      "name": "U1", "min_m": [0.002, 0.001, 0], "max_m": [0.004, 0.002, 0.002],
+      "board_side": "y-", "power_w": 0.02, "heat_capacity_j_k": 0.5,
+      "junction_to_case_k_w": 40, "junction_to_board_k_w": 15
+    },
+    {
+      "name": "U2", "min_m": [0.006, 0.001, 0], "max_m": [0.008, 0.002, 0.002],
+      "board_side": "y-", "power_w": 0, "heat_capacity_j_k": 0.5,
+      "junction_to_case_k_w": 40, "junction_to_board_k_w": 15
+    }
+  ],
+  "faces": {
+    "x-": {"type": "inlet", "velocity_m_s": [0.1, 0, 0], "temperature_k": 300},
+    "x+": {"type": "opening", "ambient_k": 300}
+  },
+  "transient": {
+    "time_step_s": 0.25, "steps": 100, "initial_temperature_k": 300,
+    "power_schedule": [[0, 1], [10, 1], [10.25, 0]]
+  },
+  "solver": {"tolerance": 1e-8},
+  "limits": {"wall_seconds": 10},
+  "output": {"vtk": "board.vtr"}
+}

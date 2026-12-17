@@ -141,6 +141,9 @@ pub fn fused_mul_add_emulated(a: f64, b: f64, c: f64) -> Option<f64> {
     let virt = th - c;
     let tl = (c - (th - virt)) + (p - virt);
     let s = tl + e;
+    if s.to_bits() & TAIL_MASK != 0 {
+        return Some(th + s);
+    }
     let virt = s - tl;
     let err = (tl - (s - virt)) + (e - virt);
     let v = if err != 0.0 && s.to_bits() & 1 == 0 {
@@ -155,6 +158,16 @@ pub fn fused_mul_add_emulated(a: f64, b: f64, c: f64) -> Option<f64> {
     };
     Some(th + v)
 }
+
+// Only a midpoint of the final addition can need rounding to odd.
+// If tl == 0 then tl + e is exact. Otherwise |p| <= 2|th| by Sterbenz
+// (closer cancellation would be exact). So |tl + e| <= 3 ulps of th.
+// Within this range each midpoint offset from th is a multiple of a
+// quarter ulp, including at a binade boundary. These offsets are exactly
+// representable: rounding tl + e to nearest can land on one but cannot
+// cross it. All have at most four significant bits, so any set bit in
+// the low 48 fraction bits of s rules them out.
+const TAIL_MASK: u64 = 0x0000_ffff_ffff_ffff;
 
 /// Add a scaled vector in place, rounding each element once as in [`fused_mul_add`].
 ///
@@ -234,18 +247,77 @@ fn wasm_axpy_pairs(a: f64, x: &[[f64; 2]], y: &mut [[f64; 2]]) {
         let e = add(sub(mul(ah, bh), p), mul(ah, bl));
         let e = add(add(e, mul(al, bh)), mul(al, bl));
         let (th, tl) = sum(c, p);
-        let (s, err) = sum(tl, e);
-        // Round to odd. A nonzero error moves an even s one bit up in
-        // magnitude for equal signs and one bit down for opposite signs.
-        let one = i64x2_splat(1);
-        let even = i64x2_eq(v128_and(s, one), i64x2_splat(0));
-        let adjust = v128_and(even, f64x2_ne(err, splat(0.0)));
-        let step = v128_or(one, i64x2_shr(v128_xor(s, err), 63));
-        let z = add(th, i64x2_add(s, v128_and(adjust, step)));
+        let s = add(tl, e);
+        // As in fused_mul_add_emulated. A zero sum is exact too.
+        let low = v128_and(s, i64x2_splat(TAIL_MASK as i64));
+        let v = if i64x2_all_true(v128_or(low, f64x2_eq(s, splat(0.0)))) {
+            s
+        } else {
+            let (_, err) = sum(tl, e);
+            let one = i64x2_splat(1);
+            let even = i64x2_eq(v128_and(s, one), i64x2_splat(0));
+            let adjust = v128_and(even, f64x2_ne(err, splat(0.0)));
+            let step = v128_or(one, i64x2_shr(v128_xor(s, err), 63));
+            i64x2_add(s, v128_and(adjust, step))
+        };
+        let z = add(th, v);
         // The zero lane already has the right answer. An extra +0
         // correction could turn (-0) + (-0) into +0.
         let z = v128_bitselect(z, th, both);
         *dst = [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
+    }
+}
+
+/// The platform hypotenuse, avoiding software FMA in the normal Wasm range.
+/// Native calls and undecided roundings use `f64::hypot`. For a common
+/// cross-platform algorithm use [`crate::det::hypot`] instead.
+#[inline]
+#[must_use]
+pub fn hypot(x: f64, y: f64) -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(h) = nearest_norm(x, y) {
+        return h;
+    }
+    x.hypot(y)
+}
+
+// Certify the nearest norm from the squared residual. In this range all
+// three squares have exact Dekker tails and sum - hh is exact by Sterbenz.
+// With u = 2^-53, the tails and sum rounding each have magnitude <= 2u h²,
+// and |sum - hh| <= 4u h². The four additions forming r therefore cost
+// < 64u² h² in total. For a non-binade-boundary h the squared distances
+// to its rounding boundaries differ from h*spacing by spacing²/4. The
+// guard covers both errors since u*h <= spacing <= 2u*h. Beyond either
+// boundary, |r| < 2*edge still cannot reach the next midpoint (at least
+// 1.25 spacings away, even across a binade). Defer ambiguous cases.
+#[cfg(any(test, target_arch = "wasm32"))]
+#[inline]
+fn nearest_norm(x: f64, y: f64) -> Option<f64> {
+    const LO: f64 = f64::from_bits((1023 - 400) << 52);
+    const HI: f64 = f64::from_bits((1023 + 400) << 52);
+    if !(LO..=HI).contains(&x.abs()) || !(LO..=HI).contains(&y.abs()) {
+        return None;
+    }
+    let xx = x * x;
+    let yy = y * y;
+    let (sum, tail) = two_sum(xx, yy);
+    let h = sum.sqrt();
+    let hh = h * h;
+    let low = (dekker_tail(x, x, xx) + dekker_tail(y, y, yy)) - dekker_tail(h, h, hh);
+    let r = (sum - hh) + (tail + low);
+    let bits = h.to_bits();
+    let exponent = bits & (0x7ff_u64 << 52);
+    let spacing = f64::from_bits(exponent - (52_u64 << 52));
+    let edge = h * spacing;
+    let guard = edge * (64.0 * f64::EPSILON);
+    if bits == exponent || (r.abs() - edge).abs() <= guard {
+        None
+    } else if r.abs() < edge {
+        Some(h)
+    } else if r.abs() < 2.0 * edge {
+        Some(if r < 0.0 { h.next_down() } else { h.next_up() })
+    } else {
+        None
     }
 }
 
@@ -361,6 +433,63 @@ mod tests {
             y.map(f64::to_bits),
             [expected, -expected, expected].map(f64::to_bits)
         );
+    }
+
+    #[test]
+    fn norm_certificates_bracket_the_exact_integer_sum_of_squares() {
+        // All adjacent floats times 256 are integers for these inputs.
+        // Compare squared midpoints in u128, independent of libm.
+        let mut state = 71_u64;
+        let mut integer = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            u128::from((state >> 11) | (1 << 46))
+        };
+        let mut certified = 0;
+        for _ in 0..100_000 {
+            let (x, y) = (integer(), integer());
+            let Some(h) = nearest_norm(x as f64, y as f64) else {
+                continue;
+            };
+            let scaled = |v: f64| (v * 256.0) as u128;
+            let exact = (x * x + y * y) * 512 * 512;
+            assert!((scaled(h.next_down()) + scaled(h)).pow(2) < exact);
+            assert!(exact < (scaled(h) + scaled(h.next_up())).pow(2));
+            certified += 1;
+        }
+        assert!(certified > 99_000);
+        // 5k is an odd integer in a binade of spacing two. Both legs
+        // of this Pythagorean triple are exactly representable.
+        let k = ((1_u64 << 51) - 1) as f64;
+        assert_eq!(nearest_norm(3.0 * k, 4.0 * k), None);
+        for x in [0.0, f64::MIN_POSITIVE, f64::MAX, f64::INFINITY, f64::NAN] {
+            assert_eq!(nearest_norm(x, 1.0), None);
+            assert_eq!(nearest_norm(1.0, x), None);
+        }
+    }
+
+    #[test]
+    fn fused_rounding_resolves_both_sides_of_a_midpoint() {
+        let eps = f64::EPSILON;
+        let a = 1.0 + eps;
+        let odd = 1.0 + eps;
+        let below = 1.0 - eps / 2.0;
+        // (1+eps)(1-eps) is just below one. Adding half an ulp
+        // times this product must leave the odd significand alone.
+        // (1+eps)(1-eps/2) is just above one. Subtracting a quarter
+        // ulp times this product must cross the midpoint below one.
+        let x = (1.0 - eps) * (eps / 2.0);
+        let y = -below * (eps / 4.0);
+        let inputs = [x, y, -y, -x, x];
+        let mut values = [odd, 1.0, -1.0, -odd, odd];
+        let expected = [odd, below, -below, -odd, odd].map(f64::to_bits);
+        for i in 0..values.len() {
+            assert_eq!(
+                fused_mul_add_emulated(a, inputs[i], values[i]).map(f64::to_bits),
+                Some(expected[i])
+            );
+        }
+        fused_axpy(a, &inputs, &mut values);
+        assert_eq!(values.map(f64::to_bits), expected);
     }
 
     #[test]

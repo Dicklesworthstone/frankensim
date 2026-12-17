@@ -1702,6 +1702,20 @@ pub struct StratifiedOpeningComponent {
     layout: PortLayout,
 }
 
+#[test]
+fn g1_saturated_doorway_tangent_stays_on_its_phase_at_freezing() {
+    // Both cold states are on the saturated branch for this warm, humid feed.
+    let p = STANDARD_ATMOSPHERE_PA;
+    let y = kitchen_moist_air_wire_fractions(298.15, 0.8, p).unwrap();
+    for (t, step) in [(FREEZING_POINT_K, 1e-5), (FREEZING_POINT_K - 1e-6, -1e-5)] {
+        let side = StratifiedOpeningComponent::side_deriv(t, &y, p).unwrap();
+        let slope = (saturation_vapor_pressure_moist_air_pa(t + step).unwrap()
+            - saturation_vapor_pressure_moist_air_pa(t).unwrap())
+            / step;
+        assert!((side.dpv_dt - slope).abs() < 1e-6 * slope);
+    }
+}
+
 /// Decoded inputs + Gosney–Olama solution for [`StratifiedOpeningComponent`].
 struct OpeningEvaluation {
     h_a: f64,
@@ -1836,7 +1850,11 @@ impl StratifiedOpeningComponent {
         let m0 = KITCHEN_GAS_WIRE_SPECS[SLOT_GAS_H2O].molar_mass_kg_mol;
         let x_w = (y[SLOT_GAS_H2O] / m0) / inv_m;
         let pv_raw = x_w * p_atm;
-        let p_sat = saturation_vapor_pressure_moist_air_pa(t_k)?;
+        let (p_sat, dp_sat_dt) = fs_thermochem::psychrometrics::wagner_pressure_and_slope(t_k)
+            .map_err(|_| OpeningError::InvalidTemperature {
+                side: "psychrometric",
+                temperature_k: t_k,
+            })?;
 
         let (pv, dpv_dp_atm, dpv_dt, dpv_dy) = if pv_raw < p_sat {
             let mut dy = [0.0_f64; KITCHEN_GAS_SPECIES_COUNT];
@@ -1849,12 +1867,9 @@ impl StratifiedOpeningComponent {
             }
             (pv_raw, x_w, 0.0, dy)
         } else {
-            // Saturated branch: p_v = p_sat(T) — evaluate centered derivative over 1e-4 K.
-            let dt_eps = 1.0e-4;
-            let p_plus = saturation_vapor_pressure_moist_air_pa(t_k + dt_eps)?;
-            let p_minus = saturation_vapor_pressure_moist_air_pa(t_k - dt_eps)?;
-            let dp_dt = (p_plus - p_minus) / (2.0 * dt_eps);
-            (p_sat, 0.0, dp_dt, [0.0_f64; KITCHEN_GAS_SPECIES_COUNT])
+            // Differentiate the selected phase only. A centered difference
+            // across freezing includes the jump between the two curves.
+            (p_sat, 0.0, dp_sat_dt, [0.0_f64; KITCHEN_GAS_SPECIES_COUNT])
         };
 
         let pd = p_atm - pv;

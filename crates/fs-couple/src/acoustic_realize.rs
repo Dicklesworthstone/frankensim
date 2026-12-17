@@ -3603,6 +3603,8 @@ pub struct ThermalMaterialStringRuntime {
     thermal: EquilibriumPhaseState,
     maximum_temperature_increment_k: f64,
     thermoelastic: Option<thermoelastic::ThermoelasticString>,
+    // Aerodynamic loss still on the string side of the gas interface.
+    pending_drag_heat_j: f64,
 }
 
 /// One accepted thermal/mechanical sample, with a single publication epoch.
@@ -3821,6 +3823,7 @@ impl ThermalMaterialStringRuntime {
             thermal,
             maximum_temperature_increment_k,
             thermoelastic,
+            pending_drag_heat_j: 0.0,
         };
         // Validate the initial law against its original receipt. Pinning an
         // already selected claim changes the query-policy receipt identity;

@@ -104,6 +104,14 @@ fn moments() -> [f64; 2] {
     let a = core::f64::consts::PI * RADIUS[0].powi(4) / 4.0;
     [a, core::f64::consts::PI * RADIUS[1].powi(4) / 4.0 - a]
 }
+
+fn tip_rotation_inertia() -> f64 {
+    // For unit tip rotation, v = L(x³ - x²) and theta = 3x² - 2x on
+    // x in [0,1]. Their squared integrals are L²/105 and 2/15.
+    RHO * (areas().iter().sum::<f64>() * LENGTH.powi(3) / 105.0
+        + moments().iter().sum::<f64>() * LENGTH * (2.0 / 15.0))
+}
+
 fn point(t: f64) -> QueryPoint {
     QueryPoint::new()
         .with_quantity("T", QuantitySpec::dimensional(Temperature::DIMS), t)
@@ -952,7 +960,7 @@ fn bending_heat_uses_original_eta_i_and_both_curvature_ports() {
             let inertia = moments();
             // Only the end rotation is free: exact Hermite consistent inertia,
             // bending stiffness and viscous moment coefficient, all in physical SI.
-            let mass = RHO * area.iter().sum::<f64>() * LENGTH.powi(3) / 105.0;
+            let mass = tip_rotation_inertia();
             let stiffness = 4.0 * YOUNG * inertia.iter().sum::<f64>() / LENGTH;
             let local: [f64; 2] =
                 std::array::from_fn(|i| 4.0 * specs[i].bending * inertia[i] / LENGTH);

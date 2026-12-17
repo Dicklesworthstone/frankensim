@@ -163,7 +163,6 @@ pub struct StudioKitchenKernel {
     sim_time_s: f64,
     step_count: u64,
     frost_mass_kg: f64,
-    steady_dirty: bool,
     steady_buf: Vec<f64>,
     steady_mdot_moist: f64,
     steady_infil_total_w: f64,
@@ -224,7 +223,6 @@ impl StudioKitchenKernel {
             sim_time_s: 0.0,
             step_count: 0,
             frost_mass_kg: 0.14,
-            steady_dirty: true,
             steady_buf: vec![0.0; STUDIO_SNAPSHOT_LEN],
             steady_mdot_moist: 0.0,
             steady_infil_total_w: 0.0,
@@ -233,7 +231,7 @@ impl StudioKitchenKernel {
             snapshot_buf: vec![0.0; STUDIO_SNAPSHOT_LEN],
             audio_buf: vec![0.0; 1024],
         };
-        kernel.refresh_snapshot(false, 0.0);
+        kernel.refresh_steady().expect("default kitchen sensor conditions");
         kernel
     }
 
@@ -266,8 +264,8 @@ impl StudioKitchenKernel {
         self.frost_mass_kg = 0.14;
         self.eproc = BettingEProcess::new(0.20);
         self.acoustics = KitchenAcousticSynth::new();
-        self.steady_dirty = true;
-        self.refresh_snapshot(false, 0.0);
+        // Reset leaves all sensor inputs at their previously admitted values.
+        self.refresh_steady().expect("previously admitted kitchen sensor conditions");
     }
 
     /// Configure the active commercial kitchen archetype physical geometry and installed equipment load.
@@ -283,8 +281,9 @@ impl StudioKitchenKernel {
         swappable_hot_rated_kw: f64,
         cold_rated_kw: f64,
         other_elec_rated_kw: f64,
-    ) {
+    ) -> Result<(), String> {
         let d = StudioKitchenSpec::default();
+        let previous = self.spec;
         let total_hot = sanitize_clamp(total_hot_rated_kw, d.total_hot_rated_kw, 5.0, 500.0);
         self.spec = StudioKitchenSpec {
             exemplar_code,
@@ -297,8 +296,7 @@ impl StudioKitchenKernel {
             cold_rated_kw: sanitize_clamp(cold_rated_kw, d.cold_rated_kw, 0.5, 80.0),
             other_elec_rated_kw: sanitize_clamp(other_elec_rated_kw, d.other_elec_rated_kw, 0.0, 120.0),
         };
-        self.steady_dirty = true;
-        self.refresh_snapshot(false, 0.0);
+        self.refresh_steady().inspect_err(|_| self.spec = previous)
     }
 
     /// Push canonical ParamBus operating parameters into the live WASM kernel.
@@ -317,8 +315,9 @@ impl StudioKitchenKernel {
         pan_depth_in: f64,
         walkin_staggered: bool,
         rush_orders_per_hr: f64,
-    ) {
+    ) -> Result<(), String> {
         let d = StudioParams::default();
+        let previous = self.params;
         self.params = StudioParams {
             fuel_induction,
             burner_firing_frac: sanitize_clamp(burner_firing_frac, d.burner_firing_frac, 0.0, 1.0),
@@ -333,8 +332,7 @@ impl StudioKitchenKernel {
             walkin_staggered,
             rush_orders_per_hr: sanitize_clamp(rush_orders_per_hr, d.rush_orders_per_hr, 10.0, 300.0),
         };
-        self.steady_dirty = true;
-        self.refresh_snapshot(false, 0.0);
+        self.refresh_steady().inspect_err(|_| self.params = previous)
     }
 
     /// Mode P Law 8 callable `step(dt_s)` export: advances the stateful coupled kitchen
@@ -360,7 +358,6 @@ impl StudioKitchenKernel {
     /// Stateless What-If evaluation using the exact same live FrankenSim physics owners
     /// without mutating active studio frost / e-process / acoustic state (used by Split-Screen Diff).
     #[allow(clippy::too_many_arguments)]
-    #[must_use]
     pub fn evaluate_whatif(
         &self,
         fuel_induction: bool,
@@ -375,7 +372,7 @@ impl StudioKitchenKernel {
         pan_depth_in: f64,
         walkin_staggered: bool,
         rush_orders_per_hr: f64,
-    ) -> Vec<f64> {
+    ) -> Result<Vec<f64>, String> {
         let d = StudioParams::default();
         let p = StudioParams {
             fuel_induction,
@@ -392,14 +389,14 @@ impl StudioKitchenKernel {
             rush_orders_per_hr: sanitize_clamp(rush_orders_per_hr, d.rush_orders_per_hr, 10.0, 300.0),
         };
         let mut out = vec![0.0; STUDIO_SNAPSHOT_LEN];
-        let _ = self.compute_physics_into(&p, self.frost_mass_kg, self.sim_time_s, &mut out);
+        self.compute_physics_into(&p, self.frost_mass_kg, self.sim_time_s, &mut out)?;
         out[46] = self.eproc.log_e_value();
         out[47] = if self.eproc.rejects_at(0.01) { 1.0 } else { 0.0 };
         out[48] = self.acoustics.last_spl_db;
         out[49] = self.acoustics.last_loudness_sone;
         out[50] = self.acoustics.last_loudness_phon;
         out[51] = self.acoustics.last_sharpness_acum;
-        out
+        Ok(out)
     }
 
     /// Render `frames` mono 48 kHz PCM audio samples from `KitchenAcousticSynth`
@@ -525,20 +522,23 @@ impl StudioKitchenKernel {
         })
     }
 
-    fn refresh_snapshot(&mut self, advance_dynamics: bool, dt_s: f64) {
-        if self.steady_dirty {
-            let mut sbuf = vec![0.0_f64; STUDIO_SNAPSHOT_LEN];
-            let (mdot_moist, infil_total_w, cop_cap_factor, fb_mask) =
-                self.compute_physics_into(&self.params, self.frost_mass_kg, self.sim_time_s, &mut sbuf);
-            self.steady_buf = sbuf;
-            self.steady_mdot_moist = mdot_moist;
-            self.steady_infil_total_w = infil_total_w;
-            self.steady_cop_cap_factor = cop_cap_factor;
-            self.steady_fallback_mask = fb_mask;
-            self.steady_dirty = false;
-            self.refresh_acoustics_meter();
-        }
+    // Publish a parameter or geometry edit only after both sensors solve.
+    // A refused edit must leave the prior snapshot and anomaly monitor intact.
+    fn refresh_steady(&mut self) -> Result<(), String> {
+        let mut sbuf = vec![0.0_f64; STUDIO_SNAPSHOT_LEN];
+        let (mdot_moist, infil_total_w, cop_cap_factor, fb_mask) =
+            self.compute_physics_into(&self.params, self.frost_mass_kg, self.sim_time_s, &mut sbuf)?;
+        self.steady_buf = sbuf;
+        self.steady_mdot_moist = mdot_moist;
+        self.steady_infil_total_w = infil_total_w;
+        self.steady_cop_cap_factor = cop_cap_factor;
+        self.steady_fallback_mask = fb_mask;
+        self.refresh_acoustics_meter();
+        self.refresh_snapshot(false, 0.0);
+        Ok(())
+    }
 
+    fn refresh_snapshot(&mut self, advance_dynamics: bool, dt_s: f64) {
         let mut buf = [0.0_f64; STUDIO_SNAPSHOT_LEN];
         buf.copy_from_slice(&self.steady_buf);
         buf[0] = self.sim_time_s;
@@ -587,7 +587,7 @@ impl StudioKitchenKernel {
         frost_mass_kg: f64,
         sim_time_s: f64,
         out: &mut [f64],
-    ) -> (f64, f64, f64, u32) {
+    ) -> Result<(f64, f64, f64, u32), String> {
         let mut fallback_mask: u32 = 0;
         let lib = library();
         let oil_mat = lib.oil("canola");
@@ -804,41 +804,18 @@ impl StudioKitchenKernel {
         let air_speed_cook = (0.22 + 0.45 * v_crossdraft_m_s).clamp(0.12, 2.0);
         let air_speed_upper = (0.35 + 0.50 * plume_vel_m_s.min(1.5)).clamp(0.15, 2.5);
 
-        let (lower_wbgt_c, cook_globe_c, cook_wet_bulb_c) = match solve_indoor_wbgt(
-            WbgtInputs::new(
-                (t_amb_k + air_rise_lower_k).clamp(280.0, 350.0),
-                p.ambient_rh,
-                mrt_lower_k,
-                air_speed_cook,
-            )
-            .with_barometric_pressure_pa(p_atm),
-        ) {
-            Ok(w) => (
-                w.wbgt_indoor_k - 273.15,
-                w.globe_temperature_k - 273.15,
-                w.natural_wet_bulb_k - 273.15,
-            ),
-            Err(_) => {
-                fallback_mask |= 1 << 4;
-                (p.ambient_c + 1.5, mrt_lower_k - 273.15, p.ambient_c - 3.0)
-            }
+        // The zone model supplies sensible heat only. Both locations share
+        // the inlet vapor pressure until a moisture source is modeled.
+        let sensor = |rise_k, mrt_k, speed| {
+            WbgtInputs::new(t_amb_k, p.ambient_rh, mrt_k, speed)
+                .with_barometric_pressure_pa(p_atm)
+                .after_sensible_heating(t_amb_k + rise_k)
+                .and_then(solve_indoor_wbgt)
         };
-
-        let upper_wbgt_c = match solve_indoor_wbgt(
-            WbgtInputs::new(
-                (t_amb_k + air_rise_upper_k).clamp(282.0, 360.0),
-                (p.ambient_rh * 0.94).clamp(0.15, 0.92),
-                mrt_upper_k,
-                air_speed_upper,
-            )
-            .with_barometric_pressure_pa(p_atm),
-        ) {
-            Ok(w) => (w.wbgt_indoor_k - 273.15).max(lower_wbgt_c + 1.2),
-            Err(_) => {
-                fallback_mask |= 1 << 5;
-                lower_wbgt_c + 3.2
-            }
-        };
+        let lower = sensor(air_rise_lower_k, mrt_lower_k, air_speed_cook)
+            .map_err(|e| format!("cookline WBGT unavailable ({e})"))?;
+        let upper = sensor(air_rise_upper_k, mrt_upper_k, air_speed_upper)
+            .map_err(|e| format!("upper-zone WBGT unavailable ({e})"))?;
 
         // 5. REAL IAPWS-95 Altitude Boiling Point (`fs-porous`)
         let t_boil_c = water_boiling_point_c(p_atm);
@@ -999,10 +976,10 @@ impl StudioKitchenKernel {
         out[6] = eta_cap;
         out[7] = spillage_frac;
         out[8] = baffle_grease_eff;
-        out[9] = lower_wbgt_c;
-        out[10] = upper_wbgt_c;
-        out[11] = cook_globe_c;
-        out[12] = cook_wet_bulb_c;
+        out[9] = lower.wbgt_indoor_k - 273.15;
+        out[10] = upper.wbgt_indoor_k - 273.15;
+        out[11] = lower.globe_temperature_k - 273.15;
+        out[12] = lower.natural_wet_bulb_k - 273.15;
         out[13] = t_boil_c;
         out[14] = rho_air;
         out[15] = if p.fuel_induction { 0.0 } else { gas_t_ad_c };
@@ -1041,7 +1018,7 @@ impl StudioKitchenKernel {
         out[54] = glow_rgb[2];
         out[55] = if backdraft_warn { 1.0 } else { 0.0 };
 
-        (mdot_moist, infil_total_w, cop_cap_factor, fallback_mask)
+        Ok((mdot_moist, infil_total_w, cop_cap_factor, fallback_mask))
     }
 }
 
@@ -1052,13 +1029,13 @@ mod tests {
     #[test]
     fn studio_kernel_proves_gas_vs_induction_gri_mech_and_em_skin_depth() {
         let mut k = StudioKitchenKernel::new();
-        k.set_kitchen_spec(3, 88.3, 3.3, 2.05, 5_200.0, 128.0, 88.0, 7.5, 11.0);
-        k.set_params(false, 0.85, 5_200.0, 10.0, 24.0, STANDARD_ATMOSPHERE_PA, 0.50, 0.15, 25, 4.0, false, 90.0);
+        k.set_kitchen_spec(3, 88.3, 3.3, 2.05, 5_200.0, 128.0, 88.0, 7.5, 11.0).unwrap();
+        k.set_params(false, 0.85, 5_200.0, 10.0, 24.0, STANDARD_ATMOSPHERE_PA, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(k.fallback_mask(), 0, "gas mode must converge all real physics owners with zero fallbacks");
         assert!(k.step(1.0 / 60.0) > 0.0);
         let gas = k.evaluate_snapshot();
 
-        k.set_params(true, 0.85, 5_200.0, 10.0, 24.0, STANDARD_ATMOSPHERE_PA, 0.50, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(true, 0.85, 5_200.0, 10.0, 24.0, STANDARD_ATMOSPHERE_PA, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(k.fallback_mask(), 0, "induction mode must converge all real physics owners with zero fallbacks");
         let ind = k.evaluate_snapshot();
 
@@ -1086,21 +1063,21 @@ mod tests {
     fn studio_kernel_proves_denver_altitude_and_phoenix_transcritical_r744() {
         let mut k = StudioKitchenKernel::new();
         // Sea Level 75 F
-        k.set_params(false, 0.78, 4_800.0, 8.0, 23.9, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(false, 0.78, 4_800.0, 8.0, 23.9, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(k.fallback_mask(), 0, "sea-level mode must converge all owners");
         let sea = k.evaluate_snapshot();
         assert!((sea[13] - 100.0).abs() < 0.15, "Sea level T_boil={} C", sea[13]);
         assert!((sea[14] - 1.188).abs() < 0.03, "Sea level rho={} kg/m^3", sea[14]);
 
         // Denver 5,280 ft (83.5 kPa)
-        k.set_params(false, 0.78, 4_800.0, 8.0, 24.0, 83_500.0, 0.40, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(false, 0.78, 4_800.0, 8.0, 24.0, 83_500.0, 0.40, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(k.fallback_mask(), 0, "Denver altitude mode must converge all owners");
         let den = k.evaluate_snapshot();
         assert!((den[13] - 94.64).abs() < 0.20, "Denver 83.5 kPa T_boil={} C", den[13]);
         assert!(den[14] < sea[14] * 0.85, "Denver air density {} vs sea {}", den[14], sea[14]);
 
         // Phoenix 115 F (46.1 C, 97.6 kPa) -> Peng-Robinson R-744 goes transcritical!
-        k.set_params(false, 0.78, 4_800.0, 8.0, 46.1, 97_600.0, 0.22, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(false, 0.78, 4_800.0, 8.0, 46.1, 97_600.0, 0.22, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(k.fallback_mask(), 0, "Phoenix transcritical mode must converge all owners");
         let phx = k.evaluate_snapshot();
         assert_eq!(phx[30], 1.0, "Phoenix 115 F must drive Peng-Robinson R-744 transcritical!");
@@ -1110,12 +1087,31 @@ mod tests {
     }
 
     #[test]
+    fn g3_sensible_heating_uses_the_same_sensors_in_live_and_whatif() {
+        let mut k = StudioKitchenKernel::new();
+        let before = k.state_digest_hex();
+        let trial = k.evaluate_whatif(
+            false, 0.1, 16_000.0, 0.0, 30.0, 101_325.0, 0.15, 0.0, 25, 4.0, false, 90.0,
+        ).unwrap();
+        assert_eq!(before, k.state_digest_hex());
+        k.set_params(
+            false, 0.1, 16_000.0, 0.0, 30.0, 101_325.0, 0.15, 0.0, 25, 4.0, false, 90.0,
+        ).unwrap();
+        let live = k.evaluate_snapshot();
+        assert_eq!(&live[9..=12], &trial[9..=12]);
+        assert!((live[9] - (0.7 * live[12] + 0.3 * live[11])).abs() < 1e-10);
+        // Subtracting two Celsius readings can round a forced +1.2 K down by a few ulps.
+        let gap = live[10] - live[9];
+        assert!(gap > 0.0 && gap < 1.2 - 1e-10, "unexpected zone gap {gap} K");
+    }
+
+    #[test]
     fn studio_kernel_proves_hood_capture_wbgt_gosney_olama_and_q32_surrogate_ood() {
         let mut k = StudioKitchenKernel::new();
         // 1. Hood CFM reduction drops ASHRAE 154 capture efficiency & raises ISO 7243 WBGT
-        k.set_params(false, 0.85, 5_200.0, 8.0, 25.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(false, 0.85, 5_200.0, 8.0, 25.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         let hi_hood = k.evaluate_snapshot();
-        k.set_params(false, 0.85, 900.0, 8.0, 25.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0);
+        k.set_params(false, 0.85, 900.0, 8.0, 25.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         let lo_hood = k.evaluate_snapshot();
         assert!(
             hi_hood[6] > lo_hood[6] + 0.25,
@@ -1132,17 +1128,17 @@ mod tests {
         assert!(hi_hood[8] > 0.30 && hi_hood[8] <= 1.0, "Stokes grease baffle eff {}", hi_hood[8]);
 
         // 2. Gosney-Olama walk-in infiltration responds sharply to door duty
-        let closed = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 25.0, 101_325.0, 0.50, 0.0, 25, 4.0, false, 90.0);
-        let open = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 25.0, 101_325.0, 0.50, 0.30, 25, 4.0, false, 90.0);
+        let closed = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 25.0, 101_325.0, 0.50, 0.0, 25, 4.0, false, 90.0).unwrap();
+        let open = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 25.0, 101_325.0, 0.50, 0.30, 25, 4.0, false, 90.0).unwrap();
         assert!(open[21] > closed[21] + 500.0, "Gosney-Olama open={} W vs closed={} W", open[21], closed[21]);
         assert!(open[24] > closed[24] + 0.5, "Walk-in air temp open={} C vs closed={} C", open[24], closed[24]);
 
         // 3. Real fs-surrogate Q32 pure-i128: 25-pan 4" FAIL > 41 F, T-1/T-0 2" PASS <= 41 F, 35-pan ESCALATE OOD!
-        let dump25 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0);
+        let dump25 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
         assert_eq!(dump25[36], 1.0, "25-pan 4in dump is in certified 5D hull");
         assert_eq!(dump25[43], 0.0, "25-pan 4in dump must FAIL > 41 F (peak={} dF)", dump25[37]);
 
-        let t1t0 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.10, 25, 2.0, true, 90.0);
+        let t1t0 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.10, 25, 2.0, true, 90.0).unwrap();
         assert_eq!(t1t0[36], 1.0, "T-1/T-0 2in schedule is in certified 5D hull");
         assert_eq!(
             t1t0[43], 1.0,
@@ -1155,7 +1151,7 @@ mod tests {
             t1t0[38], t1t0[42]
         );
 
-        let ood = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.10, 35, 2.0, true, 90.0);
+        let ood = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.10, 35, 2.0, true, 90.0).unwrap();
         assert_eq!(ood[36], 0.0, "35 hot pans must fail-closed ESCALATE OOD even when staggered");
     }
 
@@ -1194,12 +1190,12 @@ mod tests {
             (gas_spl - streamed_spl).abs() < 2.5,
             "muted probe SPL ({gas_spl:.2} dB) must agree within 2.5 dB of continuous streaming ({streamed_spl:.2} dB)"
         );
-        c.set_params(true, 0.25, 1_400.0, 4.0, 24.0, 101_325.0, 0.50, 0.05, 12, 2.0, true, 40.0);
+        c.set_params(true, 0.25, 1_400.0, 4.0, 24.0, 101_325.0, 0.50, 0.05, 12, 2.0, true, 40.0).unwrap();
         let quiet_spl = c.evaluate_snapshot()[48];
         assert!(quiet_spl < gas_spl, "low-fire induction + low hood CFM ({quiet_spl} dB) must be quieter than high gas ({gas_spl} dB)");
 
         // Non-finite FFI inputs must sanitize safely to finite bounds with zero owner fallbacks
-        c.set_params(false, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 25, f64::NAN, false, f64::NAN);
+        c.set_params(false, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 25, f64::NAN, false, f64::NAN).unwrap();
         assert_eq!(c.fallback_mask(), 0, "NaN/Inf inputs must sanitize cleanly without breaking physics owners");
         assert!(c.evaluate_snapshot().iter().all(|v| v.is_finite()), "all snapshot fields must remain finite after NaN input");
     }

@@ -1253,3 +1253,19 @@ refinement + partials vs central differences.
   remain explicit successor work.
 - G¹ cross-seam continuity is measured, not enforced; pole rows are
   least-squares-collapsed, not pinned.
+
+
+## Certified Affine-Arithmetic NURBS Distance & Homotopy Sign (`certified_distance`, `certified_sign`)
+
+- `certified_distance::certified_distance_nurbs_surface` evaluates Cox–de Boor
+  basis functions over admitted knot spans in correlated `fs_ivl::affine::Affine`
+  arithmetic with outward-rounded Chebyshev positive-weight reciprocals (`O(h^2)`
+  wrapping instead of `O(h)` plain-interval explosion), strict positive-weight
+  preflight (`WeightEnclosureNonPositive`), coverage-complete best-first B&B,
+  and outward-rounded witness evaluation.
+- `certified_sign::certified_signed_distance_nurbs_shell` combines certified
+  unsigned NURBS distance bounds with `fs_rep_mesh::CertifiedWindingTree` under
+  the strict homotopy guard `d_lo > cage_hausdorff_ub`, returning
+  `CertifiedInside`/`CertifiedOutside` only when both distance and winding
+  bounds separate cleanly and returning honest `IndeterminateSign` otherwise.
+- Both modules are purely additive and leave `sdf.rs` and `closest.rs` untouched.

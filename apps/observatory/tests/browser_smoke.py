@@ -1,6 +1,8 @@
 """Optional real-Chromium interaction smoke test. Requires Python Playwright.
 
-The API responses below are explicitly synthetic test doubles, not Rust physics.
+--assembly-wasm uses the loopback server and a real Rust assembly worker.
+--assembly-native uses the loopback server and the native frankensim CLI.
+Other API responses below are synthetic test doubles.
 Normal mode exercises served assets; --in-memory loads identical assets with only
 module/stylesheet URLs rewritten when browser navigation is prohibited by the test host.
 That mode does not establish browser/HTTP/CSP integration or persistent storage.
@@ -20,6 +22,9 @@ ROOT = Path(__file__).resolve().parents[1]
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument('--url', default='http://127.0.0.1:7070')
 args.add_argument('--in-memory', action='store_true')
+args.add_argument('--assembly-wasm', action='store_true', help='Run the real .fsim round trip')
+args.add_argument('--assembly-native', action='store_true', help='Compare real stationary .fsim reports')
+args.add_argument('--system-native', action='store_true', help='Run an edited system example through the native CLI')
 args.add_argument('--browser', default=os.environ.get('CHROMIUM_PATH'))
 args.add_argument('--screenshots', type=Path)
 options = args.parse_args()
@@ -47,12 +52,782 @@ def module(path):
             lambda _: "link.href='data:text/css;base64," + css + "'", text)
     return 'data:text/javascript;base64,' + base64.b64encode(text.encode()).decode()
 
+def assembly_round_trip(page):
+    """G5. An edited source file must replay independently of the run library."""
+    posts = []
+    page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    page.goto(options.url)
+    source = (ROOT.parents[1] / 'examples/assemblies/two_mass_chain.fsim').read_text()
+    edited = source.replace('constant 10N', 'constant 20N')
+    assert edited != source
+
+    def download(button):
+        with page.expect_download() as event:
+            page.locator(button).click()
+        return event.value.path().read_bytes()
+
+    def solve():
+        page.locator('#assembly-browser').click()
+        expect(page.locator('#dialog')).not_to_be_visible(timeout=15000)
+        expect(page.locator('#assembly-inspector')).to_be_visible()
+        return json.loads(download('#export-json'))
+
+    page.locator('#file-input').set_input_files({'name': 'renamed.fsim', 'mimeType': 'text/plain',
+                                                  'buffer': source.encode()})
+    expect(page.locator('#assembly-select')).to_have_value('two_mass_chain')
+    editor = page.locator('#assembly-source')
+    expect(editor).to_have_value(source)
+    expect(page.locator('#assembly-inspector')).not_to_be_visible()
+    editor.fill(edited)
+    assert download('#assembly-save') == edited.encode()
+    page.locator('#assembly-file').set_input_files({'name': 'unknown.fsim', 'mimeType': 'text/plain',
+                                                   'buffer': b'(assembly "no_such_model")'})
+    expect(page.locator('#assembly-notice')).to_contain_text('gallery assembly ID')
+    page.locator('#assembly-file').set_input_files({'name': 'other.fsim', 'mimeType': 'text/plain',
+                                                   'buffer': source.encode()})
+    expect(page.locator('#assembly-notice')).to_contain_text('pending edits')
+    expect(editor).to_have_value(edited)
+    first = solve()
+    assert first['assembly']['source'] == edited and first['assembly']['steps'] == 1000
+    assert len(first['traces']['time_s']) == 1001
+    assert max(first['traces']['series'][0]['values']) > 0
+    ledger = first['assembly']['ledger_json'].encode()
+    page.locator('#assembly-ledger summary').click()
+    expect(page.locator('#assembly-energy dd')).to_have_count(6)
+    assert download('#ledger-download') == ledger
+    page.reload()
+    expect(page.locator('#assembly-origin')).to_contain_text('Restored')
+    expect(page.locator('#assembly-precision')).to_have_text('f64')
+    expect(page.locator('#precision-edit')).to_be_hidden()
+    expect(page.locator('#step-check')).to_be_hidden()
+    expect(page.locator('#assembly-inputs')).not_to_be_visible()
+    page.locator('#assembly-ledger summary').click()
+    assert download('#ledger-download') == ledger
+    saved = download('#assembly-download')
+    assert saved == edited.encode()
+    page.locator('#file-input').set_input_files({'name': 'invalid.fsim', 'mimeType': 'text/plain',
+                                               'buffer': b'\xff'})
+    expect(page.locator('#notification')).to_contain_text('UTF-8')
+    assert json.loads(download('#export-json')) == first
+    page = page.context.browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    page.goto(options.url)
+    page.evaluate("""source => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([source], 'copy.FSIM'));
+        document.dispatchEvent(new DragEvent('drop', {dataTransfer}));
+    }""", saved.decode())
+    expect(page.locator('#assembly-source')).to_have_value(edited)
+    again = solve()
+    assert again['traces'] == first['traces'] and again['assembly'] == first['assembly']
+    # Change the actual force at a sampled instant. Keep the original as a
+    # pinned comparison, and replay the saved step without any viewer state.
+    panel = page.locator('#assembly-inputs')
+    expect(panel).to_be_visible()
+    panel.locator('summary').click()
+    expect(page.locator('#source-input option:checked')).to_contain_text('load')
+    value = page.locator('#source-value')
+    expect(value).to_have_value('20')
+    page.locator('#source-review').click()
+    expect(page.locator('#notification')).to_contain_text('different input')
+    value.fill('-5')
+    cursor = page.locator('#cursor')
+    cursor.fill('1000')
+    expect(page.locator('#source-review')).to_be_disabled()
+    cursor.fill('500')
+    expect(page.locator('#source-time')).to_contain_text('0.5 s')
+    page.locator('#assembly-reopen').click()
+    editor = page.locator('#assembly-source')
+    expect(editor).to_be_enabled()
+    editor.fill(edited + '; separate pending edit')
+    page.locator('#close-dialog').click()
+    page.locator('#source-review').click()
+    expect(page.locator('#assembly-notice')).to_contain_text('pending edits')
+    expect(editor).to_have_value(edited + '; separate pending edit')
+    expect(page.locator('#baseline-label')).to_have_text('No baseline selected')
+    page.locator('#close-dialog').click()
+    page.locator('#assembly-solver summary').click()
+    expect(page.locator('#assembly-rungs')).to_contain_text('outer · lumped')
+    page.locator('#precision-review').click()
+    expect(editor).to_have_value(edited + '; separate pending edit')
+    expect(page.locator('#baseline-label')).to_have_text('No baseline selected')
+    editor.fill(edited)
+    page.locator('#close-dialog').click()
+    page.locator('#source-review').click()
+    changed = edited.replace('(constant 20N)', '(step :t 0.5s :before 20N :after -5N)')
+    expect(page.locator('#assembly-source')).to_have_value(changed)
+    assert download('#assembly-save') == changed.encode()
+    variant = solve()
+    assert 'load → -5 N' in variant['title']
+    expect(page.locator('#baseline-label')).to_have_text(first['title'])
+    expect(panel).not_to_be_visible()
+    base_times, changed_times = first['traces']['time_s'], variant['traces']['time_s']
+    assert changed_times[:501] == base_times[:501] and changed_times[500] == 0.5
+    for a, b in zip(base_times[501:], changed_times[501:], strict=True):
+        assert abs(a - b) <= math.ulp(a), (a, b)
+    for original, branch in zip(first['traces']['series'], variant['traces']['series'], strict=True):
+        assert branch['values'][:500] == original['values'][:500]
+        # A scheduled event can cap the interval at the switch itself.
+        at_switch = original['values'][500]
+        assert abs(branch['values'][500] - at_switch) <= math.ulp(at_switch)
+        assert branch['values'][-1] != original['values'][-1]
+    saved_step = download('#assembly-download')
+    assert saved_step == changed.encode()
+    page = page.context.browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    page.goto(options.url)
+    page.locator('#file-input').set_input_files({'name': 'reversal.fsim', 'mimeType': 'text/plain',
+                                                  'buffer': saved_step})
+    expect(page.locator('#assembly-source')).to_have_value(changed)
+    replay = solve()
+    assert replay['traces'] == variant['traces'] and replay['assembly'] == variant['assembly']
+    prefixed = changed.replace(':horizon 1.0s :dt 0.001s :sample-rate 1000Hz',
+                               ':sample-rate 1kHz :dt 1000us :horizon 1000ms')
+    assert prefixed != changed
+    page.locator('#assembly-reopen').click()
+    expect(page.locator('#assembly-source')).to_be_enabled()
+    page.locator('#assembly-source').fill(prefixed)
+    equivalent = solve()
+    assert equivalent['assembly']['source'] == prefixed
+    assert equivalent['traces'] == replay['traces']
+    assert equivalent['assembly']['ledger_json'] == replay['assembly']['ledger_json']
+    page.locator('#assembly-solver summary').click()
+    page.locator('#precision-mode').select_option('mixed')
+    page.locator('#precision-review').click()
+    mixed = prefixed.replace('(version 1)', '(version 1) (precision mixed)')
+    expect(page.locator('#assembly-source')).to_have_value(mixed)
+    lower = solve()
+    assert lower['assembly']['solver']['precision'] == 'mixed'
+    expect(page.locator('#baseline-label')).to_have_text(equivalent['title'])
+    expect(page.locator('#assembly-precision')).to_have_text('mixed')
+    peaks = page.locator('#probe-peaks button')
+    expect(peaks).to_have_count(2)
+    times = lower['traces']['time_s']
+    assert times == equivalent['traces']['time_s']
+    for j, (a, b) in enumerate(zip(equivalent['traces']['series'], lower['traces']['series'], strict=True)):
+        delta = [abs(x - y) for x, y in zip(a['values'], b['values'], strict=True)]
+        peak = max(delta)
+        assert peak > 0 and a['label'] == b['label']
+        instant = times[delta.index(peak)]
+        expect(peaks.nth(j)).to_contain_text(b['label'])
+        expect(peaks.nth(j)).to_contain_text(f'{peak:.2e}'.replace('e-0', 'e-') + ' m')
+        peaks.nth(j).click()
+        expect(page.locator('#cursor-value')).to_have_text(f'{instant:g} s')
+        expect(page.locator('#trace')).to_be_focused()
+    saved_mixed = download('#assembly-download')
+    assert saved_mixed == mixed.encode()
+    page = page.context.browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    page.goto(options.url)
+    page.locator('#file-input').set_input_files({'name': 'mixed.fsim', 'mimeType': 'text/plain',
+                                                 'buffer': saved_mixed})
+    expect(page.locator('#assembly-source')).to_have_value(mixed)
+    replayed = solve()
+    assert replayed['assembly'] == lower['assembly'] and replayed['traces'] == lower['traces']
+
+    # Cancel after the first solve has finished. Neither run should be added.
+    page.locator('#assembly-reopen').click()
+    page.locator('#assembly-source').fill(edited)
+    coarse = solve()
+    page.locator('#run-assembly').click()
+    page.locator('#assembly-source').fill(prefixed)
+    page.locator('#close-dialog').click()
+    page.locator('#step-check summary').click()
+    page.evaluate("""() => {
+        const button = document.querySelector('#check-step');
+        const observer = new MutationObserver(() => {
+            if (!button.textContent.includes('2 of 2')) return;
+            observer.disconnect();
+            document.querySelector('#cancel').click();
+        });
+        observer.observe(button, {childList:true});
+    }""")
+    page.locator('#check-step').click()
+    expect(page.locator('#notification')).to_contain_text('Step check cancelled')
+    cards = page.locator('#run-list button')
+    expect(cards).to_have_count(2)
+    expect(page.locator('#baseline-label')).to_have_text('No baseline selected')
+    assert json.loads(download('#export-json')) == coarse
+    page.locator('#check-step').click()
+    expect(cards).to_have_count(4, timeout=15000)
+    expect(page.locator('#step-results')).to_contain_text('0.001 → 0.0005 → 0.00025')
+    fine = json.loads(download('#export-json'))
+    cards.nth(1).click()
+    half = json.loads(download('#export-json'))
+    expect(page.locator('#baseline-label')).to_have_text(half['title'])
+    cards.first.click()
+    for snapshot, count, token in [(half, 2000, '0.0005s'), (fine, 4000, '0.00025s')]:
+        assert snapshot['assembly']['steps'] == count
+        assert snapshot['assembly']['source'] == edited.replace(':dt 0.001s', ':dt ' + token)
+        assert snapshot['traces']['time_s'] == coarse['traces']['time_s']
+    for a, b, c in zip(*(s['traces']['series'] for s in (coarse, half, fine)), strict=True):
+        deltas = [max(abs(x - y) for x, y in zip(u['values'], v['values'], strict=True))
+                  for u, v in [(a, b), (b, c)]]
+        changes = ' → '.join(f'{value:.2e}'.replace('e-0', 'e-') for value in deltas)
+        expect(page.locator('#step-results')).to_contain_text(a['label'] + ' · ' + changes + ' m')
+    page.locator('#run-assembly').click()
+    expect(page.locator('#assembly-source')).to_have_value(prefixed)
+    page.locator('#assembly-source').fill(fine['assembly']['source'])
+    repeated = solve()
+    assert repeated['traces'] == fine['traces'] and repeated['assembly'] == fine['assembly']
+
+    # The gallery design example's velocity cap excludes the nearest displacement.
+    page = page.context.browser.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+    page.goto(options.url)
+    oscillator = (ROOT.parents[1] / 'examples/assemblies/forced_oscillator.fsim').read_text()
+    page.locator('#file-input').set_input_files({'name': 'oscillator.fsim', 'mimeType': 'text/plain',
+                                                'buffer': oscillator.encode()})
+    original = solve()
+    page.locator('#run-assembly').click()
+    draft = oscillator.replace('constant 10N', 'constant 11N')
+    page.locator('#assembly-source').fill(draft)
+    page.locator('#close-dialog').click()
+    page.locator('#trial-panel summary').click()
+    run = page.locator('#run-trials')
+    results = page.locator('#trial-results')
+    cards = page.locator('#run-list button')
+    page.locator('#trial-target').fill('0.009')
+    page.locator('#trial-cap-probe').select_option(label='mass_vel (m/s)')
+    page.locator('#trial-cap').fill('0.32')
+    page.locator('#trial-values').fill('13,13')
+    run.click()
+    expect(page.locator('#notification')).to_contain_text('distinct')
+    page.locator('#trial-values').fill('13, 14, 15')
+    page.evaluate("""() => {
+        document.querySelector('#run-trials').click();
+        document.querySelector('#cancel').click();
+    }""")
+    expect(page.locator('#notification')).to_contain_text('Trial comparison cancelled')
+    expect(cards).to_have_count(1)
+    expect(page.locator('#trial-values')).to_have_value('13, 14, 15')
+    run.click()
+    expect(results).to_contain_text('Closest within limit · load = 13 N', timeout=15000)
+    expect(cards).to_have_count(4)
+    expect(page.locator('#baseline-label')).to_have_text(original['title'])
+    selected = json.loads(download('#export-json'))
+    saved = download('#assembly-download')
+    assert saved == oscillator.replace('constant 10N', 'constant 13N').encode()
+    trial_rows = results.locator('button')
+    expect(trial_rows).to_have_count(4)
+    for i, force in enumerate([10, 13, 14, 15]):
+        expect(trial_rows.nth(i)).to_contain_text('over limit' if force > 13 else 'within limit')
+        trial_rows.nth(i).click()
+        actual = json.loads(download('#export-json'))
+        for ref, channel in zip(original['traces']['series'], actual['traces']['series'], strict=True):
+            final = channel['values'][-1]
+            assert math.isclose(final, ref['values'][-1] * force / 10, rel_tol=1e-10)
+            expect(trial_rows.nth(i)).to_contain_text(f'{final:.7g}')
+    # Changing the goal must reuse the same four real runs even from row four.
+    workers = []
+    page.on('worker', lambda w: workers.append(w.url))
+    page.locator('#trial-cap').fill('0.2')
+    run.click()
+    expect(results).to_contain_text('No trial meets the limit.')
+    assert json.loads(download('#export-json')) == original
+    page.locator('#trial-cap-probe').select_option(label='No limit')
+    run.click()
+    expect(results).to_contain_text('Closest · load = 15 N')
+    expect(cards).to_have_count(4)
+    assert not workers, workers
+    page.locator('#trial-values').fill('13, 14, 12')
+    run.click()
+    expect(results).to_contain_text('Closest · load = 14 N')
+    expect(cards).to_have_count(5)
+    assert len(workers) == 1 and workers[0].endswith('/assembly-worker.mjs'), workers
+    assert not posts, posts
+    if options.assembly_native:
+        # Run from a trial row. The study starts at the original 10 N, leaving
+        # both the unrelated 11 N draft and the trial group intact.
+        page.locator('#trial-values').fill('2, 25')
+        page.locator('#trial-cap-probe').select_option(label='mass_vel (m/s)')
+        optimize = page.locator('#run-study')
+        page.locator('#trial-cap').fill('0')
+        optimize.click()
+        expect(page.locator('#notification')).to_contain_text('Study budget exhausted', timeout=15000)
+        expect(cards).to_have_count(5)
+        expect(results).to_contain_text('Closest · load = 14 N')
+        expect(page.locator('#trial-cap')).to_have_value('0')
+        assert len(workers) == 1
+        page.locator('#trial-cap').fill('0.32')
+        page.evaluate("""() => {
+            const button = document.querySelector('#run-study');
+            const observer = new MutationObserver(() => {
+                if (!button.textContent.startsWith('Replaying')) return;
+                observer.disconnect();
+                document.querySelector('#cancel').click();
+            });
+            observer.observe(button, {childList:true});
+            button.click();
+        }""")
+        expect(page.locator('#notification')).to_contain_text('Design study cancelled', timeout=15000)
+        expect(cards).to_have_count(5)
+        expect(results).to_contain_text('Closest · load = 14 N')
+        expect(page.locator('#trial-values')).to_have_value('2, 25')
+        with page.expect_response('**/api/assembly/study') as response:
+            optimize.click()
+        study = page.locator('#study-result')
+        expect(study).to_contain_text('Nominally within limit · robustness indeterminate', timeout=15000)
+        expect(study).to_contain_text('kkt-converged')
+        expect(page.locator('#baseline-label')).to_have_text(original['title'])
+        expect(cards).to_have_count(6)
+        assert response.value.request.post_data_json['model']['source'] == oscillator
+        report = download('#study-download')
+        assert report == response.value.json()['report'].encode()
+        receipt = json.loads(report)['receipt']
+        best = receipt['best_design']
+        load = best['x'][0]
+        assert 13 < load < 14 and receipt['gradient_verification']['pass']
+        selected_source = download('#assembly-download')
+        assert selected_source == oscillator.replace('constant 10N', f'constant {load}N').encode()
+        measured = json.loads(download('#export-json'))
+        x, v = [channel['values'][-1] for channel in measured['traces']['series']]
+        assert math.isclose(x, best['raw_objective_qoi'], abs_tol=1e-12, rel_tol=0)
+        assert math.isclose(v, best['constraint_values'][0], abs_tol=1e-12, rel_tol=0) and v <= 0.32
+        page.locator('#run-assembly').click()
+        expect(page.locator('#assembly-source')).to_have_value(draft)
+        page.locator('#assembly-source').fill(selected_source.decode())
+        assert solve()['traces'] == measured['traces']
+        print(f'case=source-study native={load:.8g}N final={x:.8g}m velocity={v:.8g}m/s robust=indeterminate budget=withheld cancel=atomic replay=match')
+    page.locator('#run-assembly').click()
+    if not options.assembly_native:
+        expect(page.locator('#assembly-source')).to_have_value(draft)
+    page.locator('#assembly-source').fill(saved.decode())
+    again = solve()
+    assert again['traces'] == selected['traces'] and again['assembly'] == selected['assembly']
+    print('case=input-trials closest=13N rows=4/4 cap=0.32 no-match=0.2 cap-only=0-workers changed=1-worker cancel=atomic draft=retained replay=match')
+    assert len(posts) == (3 if options.assembly_native else 0) and all(url.endswith('/api/assembly/study') for url in posts), posts
+    print('case=step-check steps=1000/2000/4000 samples=1001 peaks=2/2 abort-second=atomic draft=retained replay=match')
+    print('case=precision f64->mixed peak-values+cursor=2/2 source+traces+ledger=match')
+    print('case=unit-equivalence dt=1000us rate=1kHz horizon=1000ms traces+ledger=match')
+    print('case=cursor-step force=20N->-5N time=0.5s before=500/500 switch<=1ulp replay=match')
+    print('case=assembly-round-trip model=two_mass_chain steps=1000 samples=1001 source+traces+ledger=match restored=match posts=0')
+
+
+def system_gallery(page):
+    """G1/G5. The heat pulse should half-melt the store, then replay from saved JSON."""
+    submitted = []
+    page.on('request', lambda r: submitted.append(r.post_data_json['scene'])
+            if r.url.endswith('/api/system/run') and r.method == 'POST' else None)
+    page.goto(options.url)
+    page.locator('#run-system').click()
+    editor = page.locator('#system-scene-text')
+    picker = page.locator('#system-example')
+    editor.fill('unfinished local input')
+    picker.select_option('phase_change_store')
+    source = (ROOT.parents[1] / 'examples/system/phase_change_store.json').read_text()
+    expect(editor).to_have_value(source)
+    edited = source.replace('10000.0', '5000.0')
+    assert edited != source
+    editor.fill(edited)
+    picker.select_option('radiative_exchange')
+    expect(editor).to_have_value(re.compile('gray_radiation'))
+    picker.select_option('')
+    expect(editor).to_have_value('unfinished local input')
+    picker.select_option('phase_change_store')
+    expect(editor).to_have_value(edited)
+
+    def download(button):
+        with page.expect_download() as event:
+            page.locator(button).click()
+        return event.value.path().read_bytes()
+
+    assert download('#system-save-draft') == edited.encode()
+    page.locator('#system-run').click()
+    expect(page.locator('#import-channels')).to_contain_text('store.specific_enthalpy_j_kg (J/kg)')
+    page.locator('#confirm-signal-import').click()
+    expect(page.locator('#system-inspector')).to_be_visible()
+    expect(page.locator('#experiment-heading')).to_be_hidden()
+    expect(page.locator('#system-steps')).to_contain_text('96 steps')
+    expect(page.locator('#system-residual')).to_have_text('0 J')
+    expect(page.locator('#system-energy')).to_contain_text('Stored energy change')
+    report = download('#export-native-report')
+    final = json.loads(report)['samples'][-1]['values']
+    assert final['store.temperature_k'] == 300 and final['store.liquid_mass_fraction'] == 0.5
+    page.locator('#run-system').click()
+    editor.fill(source)
+    page.locator('#close-dialog').click()
+    page.locator('#system-reselect').click()
+    page.locator('#import-channels button').filter(has_text='heater.energy_in_j').click()
+    page.locator('#confirm-signal-import').click()
+    traces = json.loads(download('#export-json'))['traces']
+    assert len(traces['series']) == 4 and all(s['label'] != 'heater.energy_in_j' for s in traces['series'])
+    saved = download('#system-download')
+    assert submitted == [edited] and saved == edited.encode() and download('#export-native-report') == report
+    page.reload()
+    expect(page.locator('#system-origin')).to_contain_text('unverified')
+    expect(page.locator('#system-download')).to_be_hidden()
+    page.locator('#run-system').click()
+    page.locator('#system-file-input').set_input_files({'name': 'saved.json', 'mimeType': 'application/json', 'buffer': saved})
+    expect(editor).to_have_value(edited)
+    page.locator('#system-run').click()
+    page.locator('#confirm-signal-import').click()
+    assert submitted == [edited, edited]
+    assert json.loads(download('#export-native-report'))['samples'] == json.loads(report)['samples']
+    print('case=system-gallery phase-change=0.5 at 300K drafts=retained channels=5->4 posts=2 replay=match')
+
+
+def geometry_design(page):
+    """G3. Replay the selected geometry, including a target beyond the allowed range."""
+    page.goto(options.url)
+    page.locator('#run-assembly').click()
+    select = page.locator('#assembly-select')
+    editor = page.locator('#assembly-source')
+    target = page.locator('#geometry-target')
+    size = page.locator('#geometry-run')
+    result = page.locator('#geometry-result')
+    def reopen(panel):
+        with page.expect_download() as saved:
+            panel.get_by_text('Download study', exact=True).click()
+        posts = []
+        def record(request):
+            if request.method == 'POST':
+                posts.append(request.url)
+        page.on('request', record)
+        page.locator('#assembly-file').set_input_files(
+            {'name': 'renamed.fsim', 'mimeType': 'text/plain', 'buffer': saved.value.path().read_bytes()})
+        expect(page.locator('#assembly-notice')).to_contain_text('Study opened')
+        page.remove_listener('request', record)
+        assert not posts, posts
+
+    select.select_option('gas_piston')
+    expect(page.locator('#assembly-geometry')).not_to_be_visible()
+    page.locator('#assembly-analysis').select_option('modal')
+    page.set_viewport_size({'width': 375, 'height': 812})
+    target.fill('0')
+    expect(size).to_be_disabled()
+    target.fill('30')
+    size.click()
+    expect(result).to_contain_text('120 mm · lower bound', timeout=15000)
+    expect(result).to_contain_text('Target 30 Hz · replay 15.52')
+    expect(result).to_contain_text('/20 evaluations · Search interval narrowed to tolerance')
+    expect(result).to_contain_text('ruchardt_freq · at-least 11.5 Hz · indeterminate')
+    assert page.locator('#dialog').evaluate('d => d.scrollWidth <= d.clientWidth')
+    if options.screenshots:
+        options.screenshots.mkdir(parents=True, exist_ok=True)
+        page.locator('#assembly-geometry').screenshot(path=str(options.screenshots / 'design-phone.png'))
+    target.fill('13.5')
+    expect(page.locator('#geometry-hint')).to_contain_text('different target')
+    with page.expect_request('**/api/assembly/study'):
+        size.click()
+    page.wait_for_function("async () => (await (await fetch('/api/status')).json()).busy")
+    # Retry at the first opportunity, before a second user interaction can mask a busy child.
+    with page.expect_response('**/api/assembly/study', timeout=15000) as resumed:
+        prior = size.evaluate("""button => new Promise((resolve, reject) => {
+            const watch = new MutationObserver(() => {
+                if (button.disabled) return;
+                watch.disconnect();
+                clearTimeout(bound);
+                resolve(['assembly-notice', 'geometry-result', 'geometry-target'].map(id => {
+                    const el = document.getElementById(id);
+                    return el.value ?? el.innerText;
+                }));
+                button.click();
+            });
+            const bound = setTimeout(() => {
+                watch.disconnect();
+                reject(new Error('Sizing controls stayed disabled after cancellation'));
+            }, 4000);
+            watch.observe(button, {attributes:true, attributeFilter:['disabled']});
+            document.getElementById('assembly-cancel').click();
+        })""")
+    assert 'cancelled' in prior[0] and 'Target 30 Hz' in prior[1] and prior[2] == '13.5', prior
+    assert resumed.value.ok, resumed.value.text()
+    expect(result).to_contain_text('Target 13.5 Hz')
+    print('case=cancel-restart previous=retained draft=13.5Hz immediate=ok')
+    target.fill('26')
+    reopen(result)
+    expect(target).to_have_value('13.5')
+    expect(target).to_be_focused()
+    expect(page.locator('#assembly-analysis')).to_have_value('modal')
+    select.select_option('balance_hairspring')
+    expect(page.locator('#assembly-geometry')).to_contain_text('40 µm to 65 µm')
+    original = (ROOT.parents[1] / 'examples/assemblies/balance_hairspring.fsim').read_text()
+    expect(editor).to_have_value(original)
+    with page.expect_response('**/api/assembly/study', timeout=15000) as response:
+        size.click()
+    assert response.value.ok, response.value.text()
+    expect(result).to_contain_text('Target 4 Hz · replay 4.0017', timeout=15000)
+    expect(result).to_contain_text('28812 beats per hour')
+    expect(result).to_contain_text('swing_cap · at-most 4.5 rad · indeterminate')
+    with page.expect_download() as receipt:
+        result.get_by_text('Download design receipt').click()
+    best = json.loads(receipt.value.path().read_bytes())['receipt']['best_design']
+    with page.expect_download() as saved:
+        result.get_by_text('Download selected .fsim').click()
+    selected = saved.value.path().read_text()
+    blade = re.search(r':blade-thickness (\S+)m ', selected).group(1)
+    assert float(blade) == best['x'][0] and selected == original.replace('0.00005m', blade + 'm')
+    expect(editor).to_have_value(original)
+    assert page.locator('#dialog').evaluate('d => d.scrollWidth <= d.clientWidth')
+    if options.screenshots:
+        page.locator('#assembly-geometry').screenshot(path=str(options.screenshots / 'balance.png'))
+    target.fill('8')
+    size.click()
+    expect(result).to_contain_text('65 µm · upper bound', timeout=15000)
+    expect(result).to_contain_text('Target 8 Hz · replay 5.')
+    target.fill('4')
+    reopen(result)
+    expect(target).to_have_value('8')
+    print(f"case=balance-rate replay={best['raw_objective_qoi']:.6f}Hz upper=65um export=exact")
+    select.select_option('pires_fonseca_laminar_fin_cht')
+    original = (ROOT.parents[1] / 'examples/assemblies/pires_fonseca_laminar_fin_cht.fsim').read_text()
+    expect(editor).to_have_value(original)
+    for goal, width in [('fin_peak_temp', '1.1'), ('base_power', '0.9525')]:
+        page.locator('#size-' + goal).click()
+        panel = page.locator('#result-' + goal)
+        expect(panel).to_contain_text(f'Channel half-width · {width} mm', timeout=15000)
+        expect(panel).to_contain_text('fin_temp_cap · at-most 313.15 K · indeterminate')
+        expect(panel).to_contain_text('At 20 s')
+        with page.expect_download() as saved:
+            panel.get_by_text('Download selected .fsim').click()
+        assert goal in saved.value.suggested_filename
+        assert saved.value.path().read_text() == original.replace('0.00093m', str(float(width) / 1000) + 'm')
+        reopen(panel)
+        expect(page.locator('#size-' + goal)).to_be_focused()
+    with page.expect_response('**/api/assembly/study', timeout=15000) as rerun:
+        page.keyboard.press('Enter')
+    assert rerun.value.ok and rerun.value.request.post_data_json == {
+        'model': {'id': 'pires_fonseca_laminar_fin_cht', 'analysis': 'transient'}, 'objective': 'base_power'}
+    print('case=design-reopen saved-targets=2/2 fin-actions=2/2 auto-run=no rerun=base_power')
+    expect(page.locator('#result-fin_peak_temp')).to_contain_text('313.07569 K')
+    expect(page.locator('#result-base_power')).to_contain_text('0.927018 W')
+    expect(editor).to_have_value(original)
+    assert page.locator('#dialog').evaluate('d => d.scrollWidth <= d.clientWidth')
+    if options.screenshots:
+        page.set_viewport_size({'width': 375, 'height': 1200})
+        page.locator('#assembly-geometry').screenshot(path=str(options.screenshots / 'fin.png'))
+    print('case=fin-spacing goals=2/2 replay=20s export=exact')
+    page.set_viewport_size({'width': 1600, 'height': 1200})
+    select.select_option('srm1453_slab')
+    original = (ROOT.parents[1] / 'examples/assemblies/srm1453_slab.fsim').read_text()
+    expect(editor).to_have_value(original)
+    expect(target).to_have_value('3.16')
+    compare = page.locator('#slab-compare')
+    expect(compare).not_to_be_visible()
+    target.fill('3.2')
+    size.click()
+    expect(page.locator('#uncertainty-hint')).to_contain_text('outside 12.86–13.88 mm', timeout=15000)
+    expect(compare).to_be_disabled()
+    target.fill('3.16')
+    size.click()
+    expect(result).to_contain_text('Target 3.16 W', timeout=15000)
+    expect(result).to_contain_text('Optimality tolerance met')
+    expect(result).to_contain_text('slab_heat_limit · at-most 3.35 W · indeterminate')
+    expect(editor).to_have_value(original)
+    target.fill('3.22')
+    reopen(result)
+    expect(target).to_have_value('3.16')
+    page.set_viewport_size({'width': 375, 'height': 812})
+    limit = page.locator('#uncertainty-limit')
+    limit.fill('3.13')
+    with page.expect_response('**/api/assembly/study') as request:
+        compare.click()
+    pair = request.value.json()
+    selected_result = page.locator('#slab-selected')
+    board = json.loads(pair['comparison']['report'])['receipt']
+    base = json.loads(pair['report'])['receipt']
+    assert board['compliance_prob'] < base['compliance_prob']
+    expect(selected_result).to_contain_text(f"{board['compliance_prob']:.2%} at or below 3.13 W")
+    expect(page.locator('#uncertainty-result')).to_contain_text(f"13.43 mm · {base['compliance_prob']:.2%}")
+    assert page.locator('#dialog').evaluate('d => d.scrollWidth <= d.clientWidth')
+    if options.screenshots:
+        page.locator('#uncertainty-result').screenshot(path=str(options.screenshots / 'boards.png'))
+    limit.fill('3.35')
+    expect(selected_result).not_to_be_visible()
+    limit.fill('3.13')
+    with page.expect_request('**/api/assembly/study'):
+        compare.click()
+    page.locator('#assembly-cancel').click()
+    expect(page.locator('#assembly-notice')).to_contain_text('cancelled')
+    expect(selected_result).to_contain_text(f"{board['compliance_prob']:.2%}")
+    target.fill('3.17')
+    expect(selected_result).not_to_be_visible()
+    target.fill('3.16')
+    expect(selected_result).to_be_visible()
+    page.set_viewport_size({'width': 1600, 'height': 1200})
+    print(f"case=slab-tolerance original={base['compliance_prob']:.2%} selected={board['compliance_prob']:.2%} limit=3.13W")
+    with page.expect_download() as saved:
+        result.get_by_text('Download selected .fsim').click()
+    selected = saved.value.path().read_bytes()
+    with page.expect_download() as receipt:
+        result.get_by_text('Download design receipt').click()
+    best = json.loads(receipt.value.path().read_bytes())['receipt']['best_design']
+    assert best['x'][0] == pair['comparison']['thickness_m']
+    assert selected.decode() == original.replace('0.01343m', str(best['x'][0]) + 'm')
+    result.get_by_text('View replay').click()
+    expect(page.locator('#analysis-requirements [data-part=table] .outcome-indeterminate')).to_be_visible()
+    with page.expect_download() as exported:
+        page.locator('#export-native-report').click()
+    replay = json.loads(exported.value.path().read_bytes())
+    assert replay['qoi_budget']['requirements'][0]['nominal'] == best['raw_objective_qoi']
+    page.locator('#run-assembly').click()
+    page.locator('#assembly-file').set_input_files(
+        {'name': 'selected.fsim', 'mimeType': 'text/plain', 'buffer': selected})
+    expect(editor).to_have_value(selected.decode())
+    expect(size).to_be_disabled()
+    expect(result).not_to_be_visible()
+    print('case=geometry-design piston=bounded cancellation=retained slab=adjoint replay=matched reopen=exact')
+
+
+def slab_comparison(page):
+    """G3. Compare fixed and independently varying faces at identical nominal heat flow."""
+    page.goto(options.url)
+    page.locator('#run-assembly').click()
+    page.locator('#assembly-select').select_option('gas_piston')
+    page.set_viewport_size({'width': 375, 'height': 812})
+    page.locator('#uncertainty-limit').fill('300')
+    page.locator('#uncertainty-run').click()
+    expect(page.locator('#uncertainty-result')).to_contain_text('50.00% at or below 300 K', timeout=15000)
+    expect(page.locator('#uncertainty-result')).to_contain_text('First-order estimate')
+    assert page.locator('#dialog').evaluate('d => d.scrollWidth <= d.clientWidth')
+    if options.screenshots:
+        options.screenshots.mkdir(parents=True, exist_ok=True)
+        page.locator('#assembly-uncertainty').screenshot(path=str(options.screenshots / 'piston-phone.png'))
+    page.locator('#assembly-analysis').select_option('modal')
+    expect(page.locator('#assembly-uncertainty')).not_to_be_visible()
+    page.set_viewport_size({'width': 1600, 'height': 1200})
+    page.locator('#assembly-select').select_option('srm1453_slab')
+    editor = page.locator('#assembly-source')
+    fixed = page.locator('#slab-fixed')
+    tracked = (ROOT.parents[1] / 'examples/assemblies/srm1453_slab.fsim').read_text()
+    expect(editor).to_have_value(tracked)
+    study = page.locator('#uncertainty-run')
+    result = page.locator('#uncertainty-result')
+    page.locator('#uncertainty-limit').fill('3.13')
+    study.click()
+    expect(result).to_contain_text('95% anytime confidence', timeout=15000)
+    with page.expect_download() as receipt:
+        result.get_by_text('Download receipt').click()
+    recorded = receipt.value.path().read_bytes()
+    r = json.loads(recorded)['receipt']
+    assert r['requirement_limit'] == 3.13 and r['unit'] == 'W'
+    expect(result).to_contain_text(f"{r['compliance_prob']:.2%}")
+    if options.screenshots:
+        page.locator('#assembly-uncertainty').screenshot(path=str(options.screenshots / 'slab.png'))
+    with page.expect_download() as spec:
+        result.get_by_text('Download study').click()
+    original = (ROOT.parents[1] / 'examples/studies/srm1453_slab_uq.fsim').read_bytes()
+    saved = spec.value.path().read_bytes()
+    assert saved == original.replace(b'3.35W', b'3.13W')
+    posts = []
+    def record_post(request):
+        if request.method == 'POST':
+            posts.append(request.post_data_json)
+    page.on('request', record_post)
+    def reopen(data):
+        page.locator('#assembly-file').set_input_files(
+            {'name': 'renamed.fsim', 'mimeType': 'text/plain', 'buffer': data})
+    notice = page.locator('#assembly-notice')
+    reopen(saved.replace(b'packs/', b'elsewhere/'))
+    expect(notice).to_contain_text('differs from the gallery')
+    expect(result).to_contain_text(f"{r['compliance_prob']:.2%}")
+    expect(editor).to_have_value(tracked)
+    editor.fill(tracked.replace('3.35W', '3.20W'))
+    expect(study).to_be_disabled()
+    expect(result).not_to_be_visible()
+    expect(fixed).to_be_disabled()
+    reopen(saved)
+    expect(notice).to_contain_text('pending edits')
+    expect(editor).to_have_value(tracked.replace('3.35W', '3.20W'))
+    page.locator('#assembly-reset').click()
+    expect(editor).to_have_value(tracked)
+    # Start with no cached results and a different assembly and analysis.
+    page.reload()
+    page.evaluate("""text => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(new File([text], 'saved.json'));
+        document.dispatchEvent(new DragEvent('drop', {dataTransfer}));
+    }""", recorded.decode())
+    dialog = page.locator('#dialog')
+    expect(dialog).to_contain_text('Unverified import')
+    expect(dialog).to_contain_text(f"{r['compliance_prob']:.2%} at or below 3.13 W")
+    expect(dialog.get_by_text('Download study')).to_have_count(0)
+    with page.expect_download() as copy_receipt:
+        dialog.get_by_text('Download receipt').click()
+    assert copy_receipt.value.path().read_bytes() == recorded
+    page.locator('#close-dialog').click()
+    page.locator('#run-assembly').click()
+    page.locator('#assembly-select').select_option('gas_piston')
+    page.locator('#assembly-analysis').select_option('modal')
+    expect(editor).to_be_enabled()
+    reopen(saved)
+    expect(notice).to_contain_text('Study opened')
+    expect(page.locator('#assembly-analysis')).to_have_value('stationary')
+    expect(page.locator('#uncertainty-limit')).to_have_value('3.13')
+    expect(editor).to_have_value(tracked)
+    expect(result).to_be_empty()
+    assert not posts
+    study.click()
+    expect(result).to_contain_text('95% anytime confidence', timeout=15000)
+    assert posts == [{'model': {'id': 'srm1453_slab', 'analysis': 'stationary'}, 'limit': {'value': 3.13, 'unit': 'W'}}]
+    page.remove_listener('request', record_post)
+    with page.expect_download() as replay:
+        result.get_by_text('Download receipt').click()
+    rerun = json.loads(replay.value.path().read_bytes())['receipt']
+    for key in ('study_id', 'source', 'assembly_source', 'trace_hash', 'anytime_cs', 'mean', 'q05', 'q50', 'q95'):
+        assert rerun[key] == r[key], key
+    print('case=study-replay reimport=renamed edited=refused draft=protected auto-run=no post=limit-only')
+    page.locator('#assembly-run').click()
+    expect(page.locator('#dialog')).not_to_be_visible(timeout=15000)
+    requirements = page.locator('#analysis-requirements')
+    expect(requirements.locator('[data-part=table] .outcome-indeterminate')).to_be_visible()
+    expect(requirements.locator('[data-part=terms]')).to_contain_text('Independent face inputs span 19.9 to 20.1 K')
+    with page.expect_download() as exported:
+        page.locator('#export-native-report').click()
+    report = json.loads(exported.value.path().read_bytes())
+    page.locator('#pin-baseline').click()
+    page.locator('#run-assembly').click()
+    fixed.click()
+    assert ':target "environment.ambient-temp"' in editor.input_value()
+    expect(fixed).to_be_disabled()
+    page.locator('#assembly-run').click()
+    expect(page.locator('#dialog')).not_to_be_visible(timeout=15000)
+    expect(requirements.locator('[data-part=compare-table] tbody td')).to_have_text([
+        'slab_heat_limit', 'Same definition', 'INDETERMINATE', 'PASS', '0 W'])
+    model = requirements.locator('[data-part=terms] tbody tr').filter(has=page.get_by_text('model-form', exact=True))
+    expect(model.locator('td').nth(1)).to_have_text('negligible')
+    expect(model.locator('td').nth(5)).to_have_text('no-data')
+    expect(model.locator('td').nth(6)).to_have_text('No data')
+    # Editing only the verdict must not make the missing allowance disappear.
+    report['qoi_budget']['requirements'][0]['outcome'] = 'pass'
+    page.locator('#file-input').set_input_files({'name': 'contradiction.json',
+        'mimeType': 'application/json', 'buffer': json.dumps(report).encode()})
+    expect(requirements.locator('[data-part=summary]')).to_contain_text('unmeasured terms')
+    expect(requirements.locator('[data-part=compare-table]')).not_to_be_visible()
+    expect(requirements.locator('[data-part=csv]')).to_be_disabled()
+    heat = page.locator('#analysis-stationary-table tbody tr').filter(has_text='slab_heat_rate')
+    expect(heat).to_be_visible()
+    assert math.isclose(float(heat.locator('td').last.inner_text()), 3.122100707371556, rel_tol=1e-12)
+    with page.expect_download() as retained:
+        page.locator('#export-native-report').click()
+    assert json.loads(retained.value.path().read_bytes()) == report
+    print('case=slab-comparison native=2/2 tracked=indeterminate fixed=pass margin-change=0W draft=protected invalid-pass=withheld')
+
+
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(headless=True, executable_path=options.browser)
     page = browser.new_page(viewport={'width': 1600, 'height': 1200}, reduced_motion='reduce')
     page.set_default_timeout(4000)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    if options.assembly_wasm or options.assembly_native or options.system_native:
+        if options.in_memory:
+            args.error('Real engine checks require the loopback server')
+        if options.system_native:
+            system_gallery(page)
+        if options.assembly_native:
+            geometry_design(page)
+            slab_comparison(page)
+        if options.assembly_wasm:
+            assembly_round_trip(page)
+        assert not errors, errors
+        browser.close()
+        raise SystemExit(0)
     setup = """data => {
       const original = window.fetch.bind(window);
       window.qa = {ready:false, delay:20, reject:false, data};
@@ -89,6 +864,20 @@ with sync_playwright() as playwright:
     load(fixture)
     expect(page.locator('#scene-state')).to_have_text('IMPORTED · HOT PHYSICAL STATE')
     expect(page.locator('#metric-temperature')).to_have_text('307.3K')
+    if not options.in_memory:
+        template = (ROOT.parents[1] / 'examples/heatsink-fan/heatsink-compliance.fsim').read_text()
+        quick = template.replace(':samples 32', ':samples 8').replace('600s', '50s')
+        target = page.locator('#cooling-target')
+        for value in ('50', '80'):
+            load(quick.replace('0.8 :alpha', f'{int(value) / 100} :alpha'), 'renamed.fsim')
+            expect(page.locator('#cooling-case')).to_have_value('heatsink-compliance')
+            expect(target).to_have_value(value)
+            expect(target).to_be_focused()
+        load(quick.replace('heatsink.stl', 'other.stl'), 'changed.fsim')
+        expect(page.locator('#notification')).to_contain_text('eight-sample heatsink study')
+        expect(target).to_have_value('80')
+        expect(page.locator('#metric-temperature')).to_have_text('307.3K')
+        print('case=heatsink-reopen targets=2/2 changed-mesh=refused current=retained')
     page.locator('#cold').click()
     expect(page.locator('#metric-temperature')).to_have_text('300K')
     page.locator('#hot').click()

@@ -251,13 +251,22 @@ fn warm_shear_thermoelastic_refusal_preserves_complete_coefficients_and_retry() 
             );
             // The source shear/fibre strain envelope is a real late mechanical
             // refusal; it cannot install part of the proposed thermoelastic state.
-            let torque = 10.0 * owner.basis().modes()[0].displacement[5];
-            assert!(matches!(
-                owner.step(&mut thermal, &[torque], solve(), &[0.0; 2], &gate),
-                Err(CircuitEnthalpyError::Source(
-                    fs_couple::frame_vibration::thermal::FrameThermalSourceError::Material(_)
-                ))
-            ));
+            // With the section's rotary inertia the 10 N m pulse gives
+            // about 0.033 shear strain. At 20 N m it exceeds 0.05.
+            let tip_rotation = owner.basis().modes()[0].displacement[5];
+            let torque = 20.0 * tip_rotation;
+            let refusal = owner
+                .step(&mut thermal, &[torque], solve(), &[0.0; 2], &gate)
+                .err();
+            assert!(
+                matches!(
+                    refusal,
+                    Some(CircuitEnthalpyError::Source(
+                        fs_couple::frame_vibration::thermal::FrameThermalSourceError::Material(_)
+                    ))
+                ),
+                "{refusal:?}"
+            );
             assert_eq!(owner.mechanical().components()[0].states(), motion);
             assert_eq!(thermal.cells(), &cells);
             assert_eq!(thermal.time_s(), clock);
@@ -276,19 +285,20 @@ fn warm_shear_thermoelastic_refusal_preserves_complete_coefficients_and_retry() 
                 owner.members()[0].viscosity.transverse(),
                 members[0].viscosity.transverse()
             );
-            for _ in 0..4 {
+            // Compare each clean retry and then the original admissible pulse.
+            for load in [0.0, 0.0, 0.0, 0.0, 10.0 * tip_rotation] {
                 owner
-                    .step(&mut thermal, &[0.0], solve(), &[0.0; 2], &gate)
+                    .step(&mut thermal, &[load], solve(), &[0.0; 2], &gate)
                     .unwrap();
                 reference
-                    .step(&mut reference_thermal, &[0.0], solve(), &[0.0; 2], &gate)
+                    .step(&mut reference_thermal, &[load], solve(), &[0.0; 2], &gate)
                     .unwrap();
+                assert_eq!(
+                    owner.mechanical().components()[0].states(),
+                    reference.mechanical().components()[0].states()
+                );
+                assert_eq!(thermal.cells(), reference_thermal.cells());
             }
-            assert_eq!(
-                owner.mechanical().components()[0].states(),
-                reference.mechanical().components()[0].states()
-            );
-            assert_eq!(thermal.cells(), reference_thermal.cells());
         },
     );
 }
@@ -323,8 +333,11 @@ fn affine_modulus_changes_axial_and_bending_motion_with_exact_caloric_internal_e
                                 &gate,
                             )
                             .unwrap();
-                        let mass = RHO * areas().iter().sum::<f64>() * LENGTH
-                            / if bending { 105.0 } else { 3.0 };
+                        let mass = if bending {
+                            tip_rotation_inertia()
+                        } else {
+                            RHO * areas().iter().sum::<f64>() * LENGTH / 3.0
+                        };
                         let geometry = if bending {
                             moments().map(|i| 4.0 * i / LENGTH)
                         } else {

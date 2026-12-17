@@ -1164,6 +1164,17 @@ pub fn evaluate_multislice_skew_machine(
 
     let aspect_ratio_l_over_d = total_stack_length_m / end.airgap_diameter_m;
     let total_ohmic_loss_w = active_ohmic_loss_w + end.end_ohmic_loss_w;
+    if !total_stack_length_m.is_finite()
+        || !total_torque_nm.is_finite()
+        || !active_ohmic_loss_w.is_finite()
+        || !active_magnetic_energy_j.is_finite()
+        || !aspect_ratio_l_over_d.is_finite()
+        || !total_ohmic_loss_w.is_finite()
+    {
+        return Err(MovingConductorError::InvalidInput(
+            "multislice aggregation overflowed representable finite range",
+        ));
+    }
     let end_loss_fraction = if total_ohmic_loss_w > 0.0 {
         end.end_ohmic_loss_w / total_ohmic_loss_w
     } else {

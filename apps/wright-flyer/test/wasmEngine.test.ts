@@ -5,10 +5,8 @@
 // `fs-atmo` gusts with bit-for-bit replay, and lattice lateral response to warp.
 
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { browserEngine, skipBrowser } from "./flyerTestEngine.ts";
 
 import { describeRun } from "../src/hud.ts";
 import { accumulate, emptyFacts, parseCard } from "../src/kernel/engineClient.ts";
@@ -20,25 +18,14 @@ import {
   decodeSnapshot,
 } from "../src/kernel/protocol.ts";
 
-const here = dirname(fileURLToPath(import.meta.url));
-const wasmPath = join(here, "../src/wasm-pkg/fs_flyer_wasm_bg.wasm");
-const hasWasm = existsSync(wasmPath);
-
-async function loadPkg() {
-  const pkg = await import("../src/wasm-pkg/fs_flyer_wasm.js");
-  const bytes = readFileSync(wasmPath);
-  await pkg.default({ module_or_path: bytes });
-  return pkg;
-}
-
 const wordBits = (arr: Float64Array): bigint[] =>
   Array.from(new BigUint64Array(arr.buffer, arr.byteOffset, arr.length));
 
 test(
   "rebuilt fs-flyer-wasm runs Dec-17 ground-effect liftoff, bit-exact seeded gusts, and lattice warp response",
-  { skip: !hasWasm && `src/wasm-pkg not built at ${wasmPath}; run npm run wasm` },
+  { skip: skipBrowser },
   async () => {
-    const pkg = await loadPkg();
+    const pkg = await browserEngine();
     let steady: InstanceType<typeof pkg.FlyerDynamicAircraft> | undefined;
     let gustA: InstanceType<typeof pkg.FlyerDynamicAircraft> | undefined;
     let gustB: InstanceType<typeof pkg.FlyerDynamicAircraft> | undefined;
@@ -134,9 +121,9 @@ test(
 
 test(
   "hands-off Dec-17 ground-effect flight records railExitTimeS and air time after leaving the rail",
-  { skip: !hasWasm && `src/wasm-pkg not built at ${wasmPath}; run npm run wasm` },
+  { skip: skipBrowser },
   async () => {
-    const pkg = await loadPkg();
+    const pkg = await browserEngine();
     let sim: InstanceType<typeof pkg.FlyerDynamicAircraft> | undefined;
     try {
       sim = new pkg.FlyerDynamicAircraft(SCENARIO.kittyHawkDec17, 12.07);

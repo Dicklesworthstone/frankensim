@@ -1,0 +1,201 @@
+{
+  "runs": 2,
+  "breaks": [
+    {
+      "id": "B1",
+      "file": "apps/instrument-lab/tools/string_instrument_description.py",
+      "claim": "Cello export retains canonical filenames",
+      "tripwire": true,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "test_cello_export_and_bow_reversal": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": true,
+          "message": "E AssertionError: Items in the first set but not the second:"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_cello_export_and_bow_reversal"
+        ],
+        "gone": [],
+        "reached": true,
+        "real": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_cello_export_and_bow_reversal"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "B2",
+      "file": "apps/instrument-lab/tools/string_instrument_description.py",
+      "claim": "Bow speed changes sign at reversal",
+      "tripwire": true,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "test_cello_export_and_bow_reversal": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": true,
+          "message": "E AssertionError: 'even[13 chars]5e-1\\tbow\\t1.5e-1\\t7.506356125108694e-1\\t9.090909090909091e-2' != 'even[13 chars]5e-1\\tbow\\t-1.5e-1\\t7.5063"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_cello_export_and_bow_reversal",
+          "apps.instrument-lab.tools.test_string_instrument_description.StringInstrumentDescriptionTests::test_bow_change_keeps_contact_and_identical_return_after_rest"
+        ],
+        "gone": [],
+        "reached": true,
+        "real": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_cello_export_and_bow_reversal"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "B3",
+      "file": "apps/instrument-lab/tools/flue_instrument_description.py",
+      "claim": "Recorder batch exports preserve complete card bytes",
+      "tripwire": true,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "test_recorder_export_and_pressure_return": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": true,
+          "message": "E AssertionError: b'fra[3779 chars]pressure-pa\\t1.65e2\\nevent\\t2.2e0\\t1.05e-2\\tpressure-pa\\t0e0' != b'fra[3779 chars]pressure-pa\\t1.65e2\\nev"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_recorder_export_and_pressure_return"
+        ],
+        "gone": [],
+        "reached": true,
+        "real": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_recorder_export_and_pressure_return"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "B4",
+      "file": "apps/instrument-lab/tools/flue_instrument_description.py",
+      "claim": "A requested return retraces the pressure ramp",
+      "tripwire": true,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "test_recorder_export_and_pressure_return": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": true,
+          "message": "E AssertionError: 0 == 0 : accepted recorder ('--return-ramp', '--config', 'recorder-bb1-held')"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_recorder_export_and_pressure_return"
+        ],
+        "gone": [],
+        "reached": true,
+        "real": [
+          "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_recorder_export_and_pressure_return"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    }
+  ],
+  "baseline": {
+    "test_cello_export_and_bow_reversal": {
+      "status": "ok",
+      "failed": 0,
+      "runs": 2
+    },
+    "test_recorder_export_and_pressure_return": {
+      "status": "ok",
+      "failed": 0,
+      "runs": 2
+    },
+    "suite": {
+      "pass": 20,
+      "fail": 0,
+      "skip": 0,
+      "passed_both_runs": 20,
+      "left_out": [],
+      "match_real": 2
+    }
+  },
+  "final": {
+    "named_not_passing": {},
+    "suite_not_passing": []
+  },
+  "restored": true,
+  "left_behind_listed": null,
+  "reading": {
+    "unguarded_breaks": [],
+    "breaks_no_test_ran": [],
+    "breaks_unsettled": [],
+    "breaks_no_test_failed": [],
+    "test_cello_export_and_bow_reversal": {
+      "tags": [],
+      "noticed": [
+        "B1",
+        "B2"
+      ],
+      "noticed_sometimes": [],
+      "failed_without_running_it": [],
+      "invalid": [],
+      "ran_and_missed": [],
+      "reach_unknown": [],
+      "never_ran": [],
+      "alone_on": [],
+      "a_real_test_also_failed_on": [],
+      "only_other_tests_failed_on": [],
+      "covered_by": {}
+    },
+    "test_recorder_export_and_pressure_return": {
+      "tags": [],
+      "noticed": [
+        "B3",
+        "B4"
+      ],
+      "noticed_sometimes": [],
+      "failed_without_running_it": [],
+      "invalid": [],
+      "ran_and_missed": [],
+      "reach_unknown": [],
+      "never_ran": [],
+      "alone_on": [],
+      "a_real_test_also_failed_on": [],
+      "only_other_tests_failed_on": [],
+      "covered_by": {}
+    },
+    "suite_sole_detectors": {
+      "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_cello_export_and_bow_reversal": [
+        "B1"
+      ],
+      "apps.instrument-lab.tools.test_performance_cli.PerformanceCliTests::test_recorder_export_and_pressure_return": [
+        "B3",
+        "B4"
+      ]
+    }
+  }
+}

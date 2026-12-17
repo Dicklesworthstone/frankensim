@@ -21,7 +21,10 @@ Choose a fresh output directory and one piece for each worker invocation.
 The underlying Python CLI also accepts the whole kit when `--piece` is omitted.
 Each stick or beater plays every combination of two launch
 speeds and two strike positions. The snare shard renders both wire states at
-all four combinations. For the foot-operated hat the stick stays still and
+all four combinations. Production snare cards use the same strike, head,
+receiver and wire inputs for each pair. The bench switches `snare-mic` to
+`snare-off-mic` or `snare-wav` to `snare-off-wav` for the disengaged take.
+For the foot-operated hat the stick stays still and
 the same pedal force curve runs at 55% and 100% amplitude. The public kit
 renders 9 s for crash and ride, 8 s for open hat, 4.5 s for the toms and
 2.25 s for kick, snare, closed hat and pedal hat.
@@ -69,7 +72,10 @@ The command returns a nonzero exit status if an input is invalid or a measured
 gate fails. `wav-check.json` records each file's digest, frame count, measured
 values, failed intervals and the optional wire comparison. It uses the same
 analysis horizon and recording limits as a newly rendered shot. A short file
-contributes only its observed audio. The full render grid and its native
+that already ends quietly uses the reference extension rule for the FFT and
+decay horizon. The report gives the extension in `quiet_extension_frames`.
+Only recorded samples establish a centroid observation or a decay fit.
+The full render grid and its native
 receipts are required to establish a passing instrument claim.
 
 For a 48 kHz floating-point WAV whose samples are pressure in pascals, such as
@@ -116,6 +122,23 @@ velocity and position pairs, and checks the wire contrast when both snare
 states have matching strike and receiver arguments. A missing file, incomplete
 receipt, clipped render or failed observed comparison returns a nonzero exit.
 
+For an `fs-vkplate` pressure bank, keep the strike CSVs in `drums/` and
+declare one fixed PCM scale in pascals for the entire performance.
+
+```sh
+python3 apps/instrument-lab/tools/percussion_bank.py \
+    --work production/vkplate-work --out results/vkplate-bank \
+    --pressure-full-scale-pa 200
+```
+
+The checker verifies the planned CPU or CUDA backend against the completed
+render, checks the fitted head declaration on drums, and checks each strike
+score against the input hash in the plan. It retains the PCM16 copies beside
+the report and records both the original and converted hashes. A native
+preset has one strike position. A snare wire comparison also needs identical
+strike score bytes at the same velocity and duration. Fitted heads cannot
+establish a prediction of absolute pitch.
+
 `bank-check.json` names absent pieces, unobserved variation axes and unpaired
 snare strikes. Its `audio_verdict` applies to this performance's available
 layers. A score that uses only one kick velocity provides no kick velocity
@@ -140,10 +163,21 @@ stereo recordings with opposite-polarity channels.
 A silent file, invalid samples or less than 20 ms after onset cannot be
 measured. The bench records each centroid window as `observed`, `quiet`
 (window power at least 50 dB below peak half-millisecond RMS power) or `short`
-(the file ends before the window). A quiet candidate is acceptable only where
-at least two independent reference takes support a quiet window. A short
+(the recording ends before the window is complete). Trailing digital zeros
+lasting at least 10 ms and any added padding cannot complete a centroid window.
+This applies to reference recordings and candidate renders alike, even if
+PCM quantization caused the silence. A quiet candidate is acceptable only
+where at least two independent reference takes support a quiet window. A short
 candidate fails a required checkpoint. Required decay fits need numerical
 observations even when later centroid windows are quiet.
+
+Octave fits require energy in the input as well as in the causal filter
+output. A sharp onset alone can make the filter ring. The bench checks
+the unpadded signal with Blackman–Harris windows spanning up to 12 cycles
+at 63 Hz. Each octave must exceed one millionth of the total spectral power.
+Trailing digital silence of at least 10 ms cannot establish a 40 dB drop.
+Even when the quiet-tail rule below permits extension, each EDT or T20 fit
+must be measurable before extension to count at the calibrated horizon.
 
 ## Reference recordings
 
@@ -168,8 +202,8 @@ contribute to its numerical range.
 
 Each numerical range spans measurements from at least two recordings in its
 group. Across the 12 kit states, 333 of 336 single-hit ranges are numerical.
-At one second, the remaining three groups have no measurable centroid. Seven
-of eight wires-on snare recordings, six of six wires-off recordings and eight
+At one second, the remaining three groups have no measurable centroid. Six
+of eight wires-on snare recordings, six of six wires-off recordings and three
 of nine closed-hat recordings support quiet windows. Those three controls
 therefore require a quiet window. The source and range files identify where
 both an audible centroid and a quiet window were observed across different

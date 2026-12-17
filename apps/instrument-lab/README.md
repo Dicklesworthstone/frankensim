@@ -163,14 +163,31 @@ export. An older engine is refused rather than silently replacing the shared
 pair with independent open/closed presets. The shared pair currently has no
 grid-specific loudness table; its declared gain is left unscaled.
 
+## Live snare
+
+Select **Wires on** or **Wires off** and tap the snare or press **S**.
+The choice applies to the next strike, including strokes from MIDI snare
+pads. Both versions use the same stick speed and strike coordinates for the
+same gesture. Each has its own worker, so an earlier stroke can ring out.
+The drawing shows the most recently struck version. No mechanical change
+of wire tension during a stroke is modeled.
+
+The two workers share atmosphere and material inputs. Each chooses a grid at
+startup and uses its own playback gain. The loaded snare must reach the
+solver's quiet state within 8.4 simulated seconds before joining the mix.
+The level generator uses the same preparation. Earlier tables leave the
+wires-on gain uncorrected. For pressure comparisons use the same grid and a
+common pressure scale before playback gain.
+
 ## Live MIDI controllers
 
 Start the live kit, open **MIDI drum controller**, and choose **Connect MIDI**.
 Select an input and channel; channel 10 is the drum default. Supported General
 MIDI pads play the existing physical pieces, with velocity setting stick speed
 and the same strike locations used by the MIDI-file player. Hardware hits are
-not thinned or randomized. Unsupported notes, including the separate wires-off
-snare, are reported instead of silently substituted.
+not thinned or randomized. As in the file player, timbale notes 65 and 66 always
+use the wires-off snare. They leave the wire buttons unchanged. The kit reports
+unsupported notes.
 
 CC4 maps 0–127 to 0–80 N of hi-hat pull-rod force. After a channel supplies CC4,
 notes 42/46 preserve its continuous pedal position, and note 44 adds no second
@@ -358,7 +375,7 @@ the native model's explicit limitations.
 
 ### String starters with their original material sources
 
-The ten **Strings** starters include their original material manifests and
+The **Strings** starters include their original material manifests and
 tables. Required body and stop profiles are loaded and selected with them.
 Configure the existing `xtask matdb-pack` compiler as well as the string renderer:
 
@@ -376,6 +393,22 @@ change a regional atmosphere or a performance gesture, and render again to
 compare the resulting physical pressure. **Save experiment** retains the
 editable originals and their bindings. Loading a different starter replaces the
 complete input set; a failed source load leaves the current experiment intact.
+
+Under **Double bass · open strings**, choose E1, A1, D2 or G2. Each opens the
+[original bowed performance and its own bridge point](../../data/instruments/descriptions/double-bass/description.tsv)
+on the same [mapped shell](../../data/instruments/geometry/double-bass-johannsson-shell/README.md).
+These are offline studies. When the renderer reports retained dry modes, the
+Lab shows their count and range before coupling. The 5 kHz search limit and
+the highest retained mode do not establish the receiver bandwidth.
+
+Select **Record string connection forces on render** or open a saved
+`--bridge-force` TSV with its matching card. Choose a connection and **First
+150 ms** to measure the attack. Any complete 150 ms selection shows the
+Hann-windowed RMS and high-frequency share on the solver clock. Check the
+connection order before comparing runs. For paired native renders, **Match
+receiver frequency limits** restricts both spectra to the common observation
+band when that band is narrower. A larger share can result from less
+low-frequency energy, so compare the high-band RMS too.
 
 These are the existing native examples: pluck/bow, measured cello-G coefficients,
 nonlinear preload with or without a stop, tensor body memory, plate microphone,

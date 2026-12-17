@@ -50,7 +50,18 @@ test('mesh plates preserve original geometry and force data while material and a
 });
 
 test('complete canonical string and reed starters reach the native request with original physical sources', async () => {
-  const strings = JSON.parse(await readFile(new URL('../src/native-string-starters.json', import.meta.url), 'utf8'));
+  const {'double-bass':bass, ...strings} = JSON.parse(await readFile(new URL('../src/native-string-starters.json', import.meta.url), 'utf8'));
+  const description = await readOriginal('data/instruments/descriptions/double-bass/description.tsv');
+  const rows = Object.fromEntries(description.split(/\r?\n/).map(line => line.split('\t')));
+  assert.equal(rows['instrument.default_notes'], 'E1,A1,D2,G2');
+  for (const note of rows['instrument.default_notes'].split(',')) {
+    const name = rows[`note.${note}.performance`], assembly = rows[`note.${note}.assembly_options`];
+    assert.ok(name.endsWith('-' + note + '.material-strings'));
+    assert.ok(assembly.endsWith('-' + note[0] + '-lb.assembly'));
+    strings[name] = {...bass, sources:{...bass.sources,
+      [bass.stringProfiles.shellTablePath]:rows['instrument.shell_table'],
+      [bass.stringProfiles.shellOptionsPath]:assembly}};
+  }
   const reeds = JSON.parse(await readFile(new URL('../src/native-reed-starters.json', import.meta.url), 'utf8'));
   assert.equal(Object.keys(reeds).length, 7);
   assert.ok(reeds['material_modal_valve/paired-spatial.performance']);
@@ -62,7 +73,7 @@ test('complete canonical string and reed starters reach the native request with 
     maximumAttachmentBytes:MAX_ATTACHMENT_BYTES, maximumRequestBytes:MAX_REQUEST_BYTES,
     supportsMaterialManifests:true};
   for (const [name, inputs] of Object.entries(starters)) {
-    const source = await readOriginal('crates/fs-couple/examples/' + name);
+    const source = await readOriginal(name.startsWith('data/') ? name : 'crates/fs-couple/examples/' + name);
     const reed = Object.hasOwn(reeds, name);
     const decimate = name === 'material_strings/cannone-dominant-g3.material-strings'
       || reed && !['material_modal_valve/paired-walls.performance',

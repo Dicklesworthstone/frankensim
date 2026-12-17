@@ -521,8 +521,29 @@ fn binary_package_coverage_all_four_standards_default_unchanged_and_study_refuse
     assert_eq!(jstr(&bj, "merkle_root"), heatsink_golden::PACKAGE_ROOT);
     assert!(bj.contains("\"checker\":\"pass\"") && !bj.contains("\"coverage\""));
 
-    let pkg = EvidencePackage::from_json(&std::fs::read_to_string(jstr(&bj, "package")).unwrap())
-        .unwrap();
+    // G3: check the actual file against a root retained independently of the
+    // exporting process. Even a well-formed re-export must not replace it.
+    let bytes = std::fs::read_to_string(jstr(&bj, "package")).unwrap();
+    let pinned = fs_checker::ContentHash::from_hex(heatsink_golden::PACKAGE_ROOT).unwrap();
+    let checked = fs_checker::check_json(&bytes, Some(pinned), None);
+    assert!(checked.passed(), "{:?}", checked.findings());
+    let pkg = EvidencePackage::from_json(&bytes).unwrap();
+    let mut substituted = pkg.clone();
+    substituted.provenance.code_version.push_str("-revised");
+    let revised = substituted.to_json().unwrap();
+    assert!(fs_checker::check_json(&revised, None, None).passed());
+    let refused = fs_checker::check_json(&revised, Some(pinned), None);
+    assert!(!refused.passed());
+    assert_eq!(
+        refused.integrity_status(),
+        fs_checker::IntegrityStatus::Refused
+    );
+    assert!(
+        refused
+            .findings()
+            .iter()
+            .any(|f| f.kind == "content-address-mismatch")
+    );
     let verified = pkg
         .into_verified()
         .expect("heatsink package verifies under deny-all");

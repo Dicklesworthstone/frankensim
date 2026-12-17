@@ -1,8 +1,5 @@
 //! G0/G3 coverage for the thin rolling/contour world-wrench adapter.
 
-#[path = "../src/rolling_contact.rs"]
-mod rolling_contact;
-
 use fs_mbd::Vec3;
 use fs_tribo::{
     ApplicabilityRange, InputAuthority, InterfaceMedium, InterfaceSystemRef,
@@ -13,7 +10,7 @@ use fs_tribo::{
         RollingPatchReceipt, RollingWorkOwnership, ViscousContourCard,
     },
 };
-use rolling_contact::{
+use fs_euler_disc_e2e::rolling_contact::{
     ROLLING_CONTACT_ADAPTER_ID, RollingContactError, RollingContactIdentity, RollingContactInput,
     RollingContactState, SpinMicroslipAvailability, commit_rolling_contact,
     evaluate_rolling_contact, prepare_rolling_contact, rollback_rolling_contact,
@@ -350,7 +347,7 @@ fn g0_spin_only_is_typed_no_mechanism_and_bad_axes_refuse() {
 
 #[test]
 fn g0_source_has_no_target_fields() {
-    let source = include_str!("../src/rolling_contact.rs").to_ascii_lowercase();
+    let source = include_str!("../../fs-mbd/src/rolling_contact.rs").to_ascii_lowercase();
     for forbidden in ["mould", "video", "stop_time", "edge_optimum"] {
         assert!(
             !source.contains(forbidden),

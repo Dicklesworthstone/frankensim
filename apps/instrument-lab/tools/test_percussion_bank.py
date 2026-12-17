@@ -6,8 +6,11 @@ import unittest
 from unittest.mock import patch
 import wave
 
+import numpy as np
+from scipy.io import wavfile
+
 import percussion_bank as bank
-from percussion_bench import digest
+from percussion_bench import digest, grade_wavs
 
 
 def planned(label, velocity, pos, command):
@@ -32,6 +35,79 @@ def production(work, jobs):
 
 
 class ProductionBank(unittest.TestCase):
+    def test_pressure_bank_uses_the_exported_wav_scale_and_matching_strike(self):
+        """G3. A moved bank agrees with the individual pressure check."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "drums").mkdir()
+            (work / "logs").mkdir()
+            jobs = [planned("snare", 64, 0, "snare"), planned("snare", 80, 0, "snare"),
+                    planned("snare-off", 64, 0, "snare-off")]
+            doc = production(work, jobs)
+            doc["input_sha256"] = {}
+            wavs = []
+            for job, hz in zip(jobs, (3600, 3600, 900), strict=True):
+                name = job["name"]
+                score = work / "drums" / (name + ".csv")
+                score.write_text("time_s,speed_m_s\n0,2.5\n")
+                old_score = "/old/render/drums/" + score.name
+                doc["input_sha256"][old_score] = digest(score)
+                job.update(renderer="vkplate-cpu", frames=24000, full_scale_pa=1.0,
+                           drum_head_model="preset-recording-fitted",
+                           argv=[job["argv"][0], old_score, "{OUT}", "0.5", "--preset-heads",
+                                 "--backend", "cpu", "--airy", "f64"])
+                wav = work / "drums" / (name + ".wav")
+                t = np.arange(job["frames"]) / 48000
+                wavfile.write(wav, 48000, (2 * np.sin(2*np.pi*hz*t) * np.exp(-12*t)).astype(np.float32))
+                wavs.append(wav)
+                record = dict(name=name, accepted=True, exit=0, clipped_samples=0,
+                              binary_sha256="a"*64, out_sha256=digest(wav), full_scale_pa=1.0,
+                              drum_head_model=job["drum_head_model"],
+                              percussion_accelerator=dict(backend="cpu", device="CPU", simulations=1, seconds=.5))
+                log = work / "logs" / (name + ".json")
+                log.write_text(json.dumps(record))
+            (work / "plan.json").write_text(json.dumps(doc))
+            identity = dict(sha256="a"*64, renderer="vkplate-cpu", required_backend="cpu")
+            (work / "binaries.json").write_text(json.dumps({"percussion": identity}))
+            self.assertIn("--pressure-full-scale-pa", bank.grade_bank(work)["errors"][0])
+            direct = grade_wavs("snare", wavs[0], wavs[-1], work / "direct", 4)
+            def grade():
+                out = Path(tempfile.mkdtemp(dir=work))
+                return bank.grade_bank(work, out=out, pressure_full_scale_pa=4)
+            report = grade()
+            for shot in direct["shots"]:
+                row = report["pieces"][shot["id"]]["shots"][0]
+                self.assertEqual(row["strike_speed_m_s"], 2.5)
+                self.assertEqual(row["pcm_sha256"], shot["wav_sha256"])
+                self.assertEqual(row["metrics"], shot["metrics"])
+            self.assertEqual(report["snare_wire_comparisons"][0]["value"], direct["snare_wire_comparison"]["value"])
+            self.assertEqual(report["pieces"]["snare"]["unobserved_axes"], ["velocity", "position"])
+            self.assertEqual(report["pieces"]["snare"]["variation"], [])
+            layer = jobs[1]["argv"][1]
+            layer_score = work / "drums" / Path(layer).name
+            layer_score.write_text("time_s,speed_m_s\n0,2.75\n")
+            doc["input_sha256"][layer] = digest(layer_score)
+            (work / "plan.json").write_text(json.dumps(doc))
+            comparison, = grade()["pieces"]["snare"]["variation"]
+            self.assertEqual(comparison["axis"], "velocity")
+            self.assertTrue(comparison["errors"], "same audio at genuinely different speeds still fails")
+            for change in (dict(drum_head_model=None), dict(percussion_accelerator=dict(
+                    record["percussion_accelerator"], backend="cuda")), dict(out_sha256="b"*64)):
+                log.write_text(json.dumps(dict(record, **change)))
+                self.assertNotIn("metrics", grade()["pieces"]["snare-off"]["shots"][0])
+            log.write_text(json.dumps(record))
+            score.write_text("time_s,speed_m_s\n0,3\n")
+            self.assertIn("strike score", grade()["pieces"]["snare-off"]["shots"][0]["errors"][0])
+            doc["input_sha256"][old_score] = digest(score)
+            (work / "plan.json").write_text(json.dumps(doc))
+            self.assertEqual(grade()["snare_wire_comparisons"], [])
+            for events in ("0,2.5\n0.05,2.5", "0.1,2.5", "0,inf", "0,0"):
+                score.write_text("time_s,speed_m_s\n" + events + "\n")
+                doc["input_sha256"][old_score] = digest(score)
+                (work / "plan.json").write_text(json.dumps(doc))
+                rejected, = grade()["pieces"]["snare-off"]["shots"]
+                self.assertIn("one strike", rejected["errors"][0])
+
     def test_inventory_refuses_missing_duplicate_and_unmixed_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)

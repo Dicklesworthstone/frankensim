@@ -222,14 +222,42 @@ fn g1_nonuniform_heat_retains_equilibrated_cross_shear_in_native_shell() {
     assert_ne!(section.shear_pa_m(), reference.shear_pa_m());
     let h = section.shear_pa_m();
     assert!(h[1].abs() > 1e-3 * h[0]);
-    for gamma in [[0.002, 0.003], [0.002, -0.003]] {
-        let displacement: Vec<_> = owner.discretization().mesh.nodes.iter().flat_map(|p|
-            [0.0, 0.0, gamma[0] * p[0] + gamma[1] * p[1], 0.0, 0.0, 0.0]).collect();
-        // Constant transverse shear, zero membrane/bending strain: native
-        // mechanical work must include the sign-sensitive off-diagonal term.
-        let expected = 0.5 * AREA * (h[0] * gamma[0] * gamma[0]
-            + 2.0 * h[1] * gamma[0] * gamma[1] + h[3] * gamma[1] * gamma[1]);
-        close(step.shell.model().strain_energy(&displacement).unwrap(), expected, 2e-11 * expected);
+    let (mesh, _, sections) = step.shell.model().original_geometry();
+    // The two right triangles share the same mean gradient products for
+    // b = 27 λ₁λ₂λ₃. Integrating the quartics gives
+    // <grad b ⊗ grad b> = (81/20) Σ grad λᵢ ⊗ grad λᵢ.
+    let width = mesh.nodes[1][0];
+    let height = mesh.nodes[2][1];
+    let xx = 8.1 / (width * width);
+    let yy = 8.1 / (height * height);
+    let xy = -4.05 / (width * height);
+    let d = section.d_pa_m3();
+    // A bubble director v adds shear v/2 at all three tying points.
+    // In coordinates v/2 its stiffness is H + 4 times the bending block.
+    let a = h[0] + 4.0 * (d[0] * xx + 2.0 * d[2] * xy + d[8] * yy);
+    let b = h[1] + 4.0 * ((d[1] + d[8]) * xy + d[2] * xx + d[5] * yy);
+    let c = h[3] + 4.0 * (d[4] * yy + 2.0 * d[5] * xy + d[8] * xx);
+    for [x, y] in [[0.002, 0.003], [0.002, -0.003]] {
+        let displacement: Vec<_> = mesh
+            .nodes
+            .iter()
+            .flat_map(|p| [0.0, 0.0, x * p[0] + y * p[1], 0.0, 0.0, 0.0])
+            .collect();
+        let unrelaxed = 0.5 * AREA * (h[0] * x * x + 2.0 * h[1] * x * y + h[3] * y * y);
+        for facet in sections {
+            let [s, t, u] = facet.principal_transverse_shear_n_m();
+            let work = 0.5 * AREA * (s * x * x + 2.0 * t * x * y + u * y * y);
+            close(work, unrelaxed, 2e-11 * unrelaxed);
+        }
+        // Minimize the complete quadratic over the two free internal
+        // rotations, independently of the assembled shell operator.
+        let q = h[0] * x + h[1] * y;
+        let r = h[1] * x + h[3] * y;
+        let release = (c * q * q - 2.0 * b * q * r + a * r * r) / (a * c - b * b);
+        let expected = unrelaxed - 0.5 * AREA * release;
+        assert!(0.0 < expected && expected < unrelaxed);
+        let actual = step.shell.model().strain_energy(&displacement).unwrap();
+        close(actual, expected, 2e-11 * expected);
     }
     close(step.thermal.energy_j(), initial.energy_j(), 1e-8);
     assert_eq!(initial.time_s(), 0.0);

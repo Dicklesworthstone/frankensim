@@ -2205,11 +2205,21 @@ fn invert_hx_coil_temp(
 pub struct CondenserEvaporatorHXComponent {
     config: CondenserEvaporatorHXConfig,
     fluid: RefrigerantModelV1,
+    // Derived from this immutable fluid and target approach. Never part of
+    // accepted storage, the state codec or the stepping history.
+    prepared_evap: Option<(f64, EvaporatorPoint)>,
     ports: Vec<PortSpec>,
     layout: PortLayout,
     moisture_port: Option<usize>,
     drain_port: Option<usize>,
     probes_port: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EvaporatorPoint {
+    midpoint_k: f64,
+    outlet_k: f64,
+    outlet_j_kg: f64,
 }
 
 impl CondenserEvaporatorHXComponent {
@@ -2283,11 +2293,46 @@ impl CondenserEvaporatorHXComponent {
         Ok(Self {
             config,
             fluid,
+            prepared_evap: None,
             ports,
             layout,
             moisture_port,
             drain_port,
             probes_port,
+        })
+    }
+
+    /// Prepare an evaporator's repeated isobaric flash. A different port
+    /// pressure still uses the full equation of state at that pressure.
+    ///
+    /// # Errors
+    /// Refuses a non-evaporator or a pressure outside the fluid model.
+    pub fn prepare_evaporator(&mut self, pressure_pa: f64) -> Result<(), CycleErrorV1> {
+        if self.config.mode != HxModeV1::FrostingEvaporator {
+            return Err(CycleErrorV1::InvalidConfig {
+                parameter: "mode",
+                reason: "preparing an evaporator requires frosting evaporator mode",
+            });
+        }
+        self.prepared_evap = Some((pressure_pa, self.evaporator_point(pressure_pa)?));
+        Ok(())
+    }
+
+    fn evaporator_point(&self, pressure_pa: f64) -> Result<EvaporatorPoint, CycleErrorV1> {
+        if let Some((p, point)) = self.prepared_evap
+            && p.to_bits() == pressure_pa.to_bits()
+        {
+            return Ok(point);
+        }
+        let env = self.fluid.bubble_dew_at_pressure(pressure_pa)?;
+        let outlet_k = env.t_dew_k + self.config.target_approach_k;
+        let vapor = self
+            .fluid
+            .state_pt(outlet_k, pressure_pa, PengRobinsonPhaseV1::Vapor)?;
+        Ok(EvaporatorPoint {
+            midpoint_k: 0.5 * (env.t_bubble_k + env.t_dew_k),
+            outlet_k,
+            outlet_j_kg: vapor.enthalpy_j_kg,
         })
     }
 
@@ -2637,13 +2682,10 @@ impl Component for CondenserEvaporatorHXComponent {
                         // Active cooling: refrigerant boils inside tubes (UA_ref = 2.5 * UA_clean)
                         // absorbing both box air heat and frost deposition latent heat, keeping
                         // T_coil pinned near T_evap while frost monotonically degrades UA_air.
-                        let env = self.fluid.bubble_dew_at_pressure(p_ref)?;
-                        let t_evap_mid = 0.5 * (env.t_bubble_k + env.t_dew_k);
-                        let t_out_target = env.t_dew_k + self.config.target_approach_k;
-                        let sup_pt =
-                            self.fluid
-                                .state_pt(t_out_target, p_ref, PengRobinsonPhaseV1::Vapor)?;
-                        let q_ref_max = m_dot_ref * (sup_pt.enthalpy_j_kg - h_ref_in).max(0.0);
+                        let point = self.evaporator_point(p_ref)?;
+                        let t_evap_mid = point.midpoint_k;
+                        let t_out_target = point.outlet_k;
+                        let q_ref_max = m_dot_ref * (point.outlet_j_kg - h_ref_in).max(0.0);
                         let ua_ref = if m_dot_ref > 1.0e-12 {
                             2.5 * self.config.ua_clean_w_k
                         } else {

@@ -2,6 +2,287 @@
 
 > **Plan status (2026-11-24):** Superseded as the active execution plan by convergence epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`); retained as historical September 2026 bridge evidence.
 
+## 2026-12-13 reality check
+
+**A user can now describe, run and optimize a device. The next question is
+whether a second engineer can act on the exported result.** A small numerical
+residual, a completed search and a decision that survives variation answer
+three different questions. Test those distinctions on the existing forced
+oscillator, insulating slab and fin channel before adding more model families.
+
+Start with two defects that affect the answer itself. A compiled probability
+calculation missed a known percentile. The slab budget can understate the
+effect of simultaneous changes. The original 3.35 W limit survives the
+arithmetic check, but a closer limit exposes the gap. The numerical examples
+below give independent controls for both repairs.
+
+This assessment uses main at `d6e2ccac6cec28d03965265c80fc022aaa11aacf`.
+The checkout also contained staged, unstaged and untracked work. The September
+plan and December 11 observations below are historical. RC abbreviates
+`frankensim-rc-1109-root-3gc12`, Sep abbreviates `frankensim-rc-root-q61wp`
+and E abbreviates `frankensim-extreal-program-f85xj`. Other short IDs omit
+`frankensim-`. The convergence epic remains the execution plan.
+
+### What changed in two days
+
+All twelve RC.17 tasks closed. The changes include dimensional admission
+(`8d94330f62`), study work limits (`042df99f43`), uncertainty semantics
+(`b8b2599d0c`), separate incumbent and terminal optimality diagnostics
+(`9c4581e413`), and paid-prefix replay (`f19fcb6809`, `3053666497`).
+The closure cites 8 study unit, 23 assembly integration and 12 script tests.
+It also records split runs of the six studies, a card swap and a forced stop.
+These are earlier runs. The defects below concern cases these checks missed.
+
+The gallery now covers **35/35 assembly files** in 34 summary entries. All
+61 input hashes and the runner hash in `examples/assemblies/summary-receipt.json`
+match the reference commit. The receipt records ten refusals, clean replay and
+idempotent resume. Among the 47 recorded outcome fields, including separate
+analysis modes and excluding negative drills, **one passes and 46 are
+indeterminate**. Only `slab_heat_limit` passes. All 46 lack geometry,
+parameter, boundary-condition, model-form and measurement contributions.
+Sixteen also lack roundoff and two lack discretization. These counts describe
+engineering decisions. A test can pass by correctly withholding a verdict.
+
+### Decisions to repair first
+
+| Priority | Finding and consequence | Smallest useful change and proof |
+|---|---|---|
+| P0 | The tangent study can return the wrong probability even when the linearized model is exactly right. `study_assembly/engine.rs:4329–4540` switches quadrature at a width ratio of 0.01. Its high-dimensional test checks its inverse against itself. | Condition analytically on the widest uniform where possible. Control the integration error elsewhere or expose it as unavailable. Check probability and quantiles against an independent distribution across the switch. |
+| P0 | Two variables with different names can write the same physical input. `spec.rs:1484,2025` checks names. `eval.rs:93–263` overwrites the same slot in declaration order. An optimizer or sampler can pay for a variable that does nothing. | Resolve each target once before evaluation. Reject duplicate physical destinations with both names and the field. Exercise source, geometry, joint, initial-state and discrete-card cases in both orders. |
+| P0 | Resolving units can run the flow solver before admission. `spec.rs:455–467,1361` requests metadata before intersecting limits or checking memory. `assembly_run.rs:1922–1930` lowers the model. `fs-system/src/lowering/owners/cht.rs:464–486` creates a private gate and unlimited context, then `fs-lbm/src/conjugate/component.rs:347` calls `simple_flow`. | Determine static probe dimensions without a solve. Admit limits and grants before any numerical work. Charge necessary setup to the caller and propagate cancellation through lower, evaluate and resume. Keep the 32,768-cell ceiling. Count actual solver entries on refused calls. |
+| P0 | A structurally sound package can report zero uncertainty without a measurement. `study_assembly/mod.rs:896–928,1134–1171` uses joules of energy imbalance as design dispersion and substitutes zero for missing residual or unavailable sample spread. `fs-package/src/lib.rs:3678–3725` adds that scalar to the error magnitude. | Keep energy balance as a diagnostic. Quantify the named output in its own unit or use the existing unquantified representation. Export the objective sense and target, constraint directions and UQ threshold with the chosen point. Test the decoded package and report without the solver. |
+| P1 | The oscillator's search constrains final velocity. Its assembly requirement checks maximum displacement. The latter cannot certify the former. The fin study optimizes peak temperature at variable spacing, outside the quantity and geometry of the sole L4 comparison. | Carry the actual design constraint to the selected-point check. Show which inputs could change the decision and test a changed device. Keep the fin study Estimated and distinguish the validated heat-transfer comparison from a spacing recommendation. |
+| P0 | The slab's three separate corner sweeps omit mixed terms by construction (`assembly_run/budget.rs:661–699,1294–1334`). The resulting intervals feed the decisive comparison. Model coverage is checked at the nominal faces. | Enclose simultaneous changes where the physics allows it. Without a bound on the interaction or support for the perturbed state, keep the sensitivity and withhold the joint conclusion. |
+
+### Three independent checks a recipient can repeat
+
+**Probability.** Take independent uniforms on [−1,1] and form
+X = U₁ + b(U₂ + … + U₆). Conditional on the last five, the threshold for
+the first uniform stays in [−1,1] for |x| ≤ 1 − 5b. Averaging the conditional
+probability gives F(x) = (x + 1)/2 throughout that interval. The exact values
+in the next table are therefore 0.95 and 0.9 for every row.
+
+| b | Computed F(0.9) | Computed 95th percentile |
+|---:|---:|---:|
+| 0.00999 | 0.950000000000 | 0.900000000000 |
+| 0.01000 | 0.950586944363 | 0.898918765644 |
+| 0.01001 | 0.950586931977 | 0.898918771722 |
+
+This is a compiled reproduction of the committed numerical functions in
+isolation (`engine.rs:4284–4518`). At b = 0.01 they also give F(1.04) = 1.
+The true upper tail is the volume of a simplex of deficits from the six
+upper endpoints, 0.01⁶ / (6! × 2 × 0.02⁵) = 2.17014 × 10⁻⁷. A central
+shortcut alone leaves that error. The finite Fourier integration at lines
+4457–4478 loses the tail. Inverting the same approximate CDF can hide both errors.
+The separate question of how accurately the tangent represents the nonlinear
+device needs forward evaluations.
+
+**Slab.** The sole recorded pass deserves the closest scrutiny. Use
+`examples/assemblies/srm1453_slab.fsim`, its EPS pack and the independent
+law in `scripts/e2e/assemblies.sh:402`. At the stated density and temperature,
+k = 0.03354385 W/(m K) and Q₀ = k A ΔT / L = 3.122100707 W. Give the
+inputs exactly their declared rectangular ranges for this calculation.
+Set g = (0.2505/0.25)² × 0.01343/0.01318. The largest geometry effect is
+Q₀(g−1), conductivity adds 1.5% and the face difference adds 0.5%.
+Include the stated 0.005 W observation allowance once.
+
+| Calculation | Upper value |
+|---|---:|
+| Separate deviations, Q₀(g + 0.015 + 0.005) + 0.005 W | 3.261501154 W |
+| Simultaneous endpoint, Q₀ g × 1.015 × 1.005 + 0.005 W | 3.263179878 W |
+
+Both clear **3.35 W** under that arithmetic. At **3.262 W** the separate
+estimate clears the limit and the joint interval straddles it. This is an
+analytic counterexample to treating the sum as an enclosure, without a CLI
+rerun or a claim that the real board fails. Even holding ΔT fixed leaves
+a 0.001079 W geometry–conductivity interaction. Further, the model-form
+waiver at `budget.rs:832–856` requires ΔT = 20 K. Independent face variations
+reach 19.9 and 20.1 K. Establish the actual dependence or restrict the
+claim. The file describes the apparatus tolerances as assumptions.
+An expanded uncertainty also needs its stated coverage interpretation.
+
+**Oscillator.** A different device can expose a problem without changing the
+physics code. For a step force from rest at t = 0.05 s let β = 4/(2m) and
+ω = √(200/m − β²). Then v/F = exp(−βt) sin(ωt)/(mω) and
+x/F = [1 − exp(−βt)(cos(ωt) + β sin(ωt)/ω)]/200. The 9 mm target would
+take 14.83623 N at nominal mass. The 0.32 m/s cap binds first at
+13.70924 N, giving x = 8.31634 mm. Change just the box length in the
+description and carry the same unrounded load to the new device.
+
+| Box length | Mass | v at the nominal limiting load | Limiting load |
+|---:|---:|---:|---:|
+| 99 mm | 1.9305 kg | 0.322926 m/s | 13.58502 N |
+| 100 mm | 1.9500 kg | 0.320000 m/s | 13.70924 N |
+| 101 mm | 1.9695 kg | 0.317126 m/s | 13.83347 N |
+
+These are predictions for three declared cases. **13.5 N** clears the
+velocity test in all three in the analytic model. Require agreement under
+step refinement and show lost displacement alongside added clearance. No
+continuous robustness, manufacturing distribution or measured performance
+follows from three points. A useful second decision can be conditional even
+while a physical requirement remains indeterminate.
+
+### Vision checklist and work already owned
+
+The sources here are the README sections on use, architecture, maturity and
+limitations, the constitution §§7–16 and addendum, and the domain plans.
+Priorities refer to work order. P0–P6 in the constitution describe historical
+phases. H abbreviates `frankensim-epic-foundations-huq`. Paths beginning
+with a crate name are relative to `crates/`.
+
+| # | User outcome and source | Current assessment | Next evidence and owner |
+|---|---|---|---|
+| 1 | Build from declared pins, README Quick Start | **Unproven at this revision.** 201 manifests and 201 contracts, 179 native and 22 standalone. A working metadata graph omits standalone execution. | P0 · RC.1.1–.3, .1.5, vxnd3, w6rji. At the pinned revisions count compiled, executed, failed, ignored and excluded targets by feature group. Keep bootstrap and distribution evidence distinct. |
+| 2 | Correct, reproducible kernels, §§12–14 | **Partial.** Focused quantity and evidence tests pass. No current dual-ISA determinism or cancellation result here. | P0 · H.21–.22. On each ISA compare one and several workers by exact bits, inject cancellation during a tile, drain and replay. Repeat ledger GC with pinned storage. |
+| 3 | Geometry and import, §§7, 16 P1 | **Partial.** Strict faceted STEP and mesh admission exist. `fs-geom/src/sheaf.rs:1–21` explicitly limits the seam claim to samples. | P1 · H.10, E.6.11. Preserve units, groups and edge-specific certificates to the cooling solve. Try opposite winding and a hole between samples against an independent oracle. Time the preview at a stated resolution. |
+| 4 | One assembly path, README Command Reference | **Working for retained examples.** Dispatch in `fs-cli/src/lib.rs:398–429` reaches six stages. `fs-ports/src/component.rs` defines v1 and `fs-system/src/system.rs:6505` advances the state. Ledger-backed scenes also have run/report/package/compare tests in `fs-cli/tests/system_ledger.rs:53`. | P0 · RC.11, .18.3. Prove admission before work and consistent probe metadata across file, script and resumed execution. Replace the obsolete AGENTS inventory statement that no CLI runs coupled assemblies. |
+| 5 | Composition over pairings, AGENTS operating rules | **Partial.** A separate source count following `xtask/src/enumeration.rs:61–150` found 1,210 matching functions vs 1,200 and 113 traits vs 110 in fs-couple, 425 vs 424 functions in fs-material. The other five counts match. | P1 · RC.8.3, .10.5. Confirm with the native check, move live behavior to existing owners and connections, compare against retained references and keep the ceilings. |
+| 6 | Study inputs and work limits, §§9, 11 | **Partial.** Unit checks now exist. Two writers and early numerical lowering remain possible. | P0 · RC.18.2–.3. Require zero solver entries on refusal and equivalent admitted studies in both variable orders. |
+| 7 | Credible optimization and UQ, §§8.7–9.9 | **Incorrect on a numerical control.** The tangent CDF fails above. A valid gradient check cannot rule that out. Marginal corner estimates also miss joint changes. | P0 · RC.18.1, .5. Compare against analytic laws, carry missing terms and distinguish a probability model from an enclosure. |
+| 8 | A decision at the selected device, README Study | **Partial.** The assembly's evaluation and the study constraints can describe different quantities. | P1 · RC.18.6. Change geometry, check the actual signed velocity margin at the incumbent and compare to the independent solution above. |
+| 9 | Portable evidence and revocation, §11 and addendum | **Partial.** Structural checking exists. Dispersion and missing question fields can mislead a recipient. Trusted-root and release-capability checks in fs-checker are separate operations. | P0 · RC.18.4, ext-epic-gov-rjoq.7.4 and .7.6. Decode without a solver, compare the exact question, then try a substituted root, revoked support and altered artifact. |
+| 10 | Cooling from an imported device, Journey A | **Partial.** The seven-stage path exists. The registered conduction receipt still predates its producer. A verified mean cannot bound a peak on its own. | P1 · Sep.7, .11, E.6.11. Re-run base and refined solutions, material change and missing-card refusal. Check all eight terms with the same quantity through export. |
+| 11 | Experimentally anchored cooling, README L4 | **Working in a narrow domain.** Four mean Nusselt comparisons at fixed geometry pass. Spacing and peak-temperature transfer are unproven. | P1 · RC.17.11 closed the original comparison. RC.18 tests scope at a new width and the value of the design objective. |
+| 12 | Shape optimization, §§9, 16 P2 | **Partial.** The raw-SDF example and feature-gated `sdf3-study` path have different scopes. | P1 · H.11, Sep.15, .19. Carry the composed error to the chosen shape, check gradients independently and re-evaluate volume and loads at finer resolution. |
+| 13 | State-dependent materials and new domains | **Partial.** Lowering consumes material and interface packs. Static assignment alone cannot prove causal state updates or general mechanism closure. | P1 · RC.11.11, material-reality-ui2if.1.5, .1.8, .8.13, ext-e1-test-battery-2rqi. Heat, unload and change a specimen, check atomicity and operator invalidation. Require independent closure and dry-contact controls before the Geneva progression. |
+| 14 | Instruments and music building blocks | **Partial.** All 28 descriptions exist. A kept grade can describe older inputs. Generic engine replacement and perceptual equivalence remain open. | P1 · RC.10.1, .11.14, .12.5, .12.7, .12.8.5. Bind rendered pressure to exact inputs, compare excitation and decay with same-binary controls, then held-out notes, blind Q4 and phrase Q5. |
+| 15 | Browser, Flyer and robotics | **Partial.** Real bindings and trajectories exist. `fs-runtime/src/robotics_world.rs:5491,7024,8013` reaches preparation and stepping. Earlier rigid and flex parity has limited revision scope. | P1 · RC.13.1–.4, lhv7v.6, Sep.29, .33. Compare the shipped artifact to native trajectories through contact, perturbations and replay. Separate assistance from unassisted flight and test an output that was never an input. |
+| 16 | Kitchen design and native clients | **Partial.** Kitchen Lab executes. `kitchen-claims.json` has 19 ungated rows, zero live defaults. SwiftUI and the Rust bridge need runtime qualification. | P1 · 2scha, jm0o9, hzfis.17, Sep.32, .64, .66. Compare identical appliance inputs, then held-out measurements. Keep the pre-operational boundary. Verify export, motion and accessibility across the three Apple layouts. |
+| 17 | Throughput and allocation, §14 | **Unproven today.** The September rebaseline under Sep.28 stands. Five one-thread debug receipts mark the machine axes implausible. | P1 · RC.15.4, H.21. Separate setup, accepted steps and output costs. Compare matched release workloads with a credible bandwidth denominator within owner limits. |
+| 18 | Vessel, frame and aircraft, §§15–16 P3–P5 | **Partial with a placeholder.** `fs-flagship-e2e/tests/e2e_battery.rs:272–359` has smoke tests. Ignored MID at 1634 runs a pour and one aircraft refinement. FULL at 1659 calls a 200-member fragility helper checking only the count. | P2 · H.12–.14. Seek independent pour mass and trajectory, frame fragility coverage under stopping, and screened versus refined aircraft ranking. Keep `tests/production_scale.rs:633` separate and respect the resource cap. |
+| 19 | Render real outputs and allocate error, §§10–11, 16 P6 | **Unproven across campaigns.** An image or a reduced Euler-disc decay run cannot show physical calibration or better budget allocation. | P2 · 44gd, epic-lumen-qfx, euler-disc-emergent-flagship-t6314, H.15, epic-gauntlet-6nb.7. Render the actual ledger field, compare equal-cost planner and manual choices on the three campaigns, challenge certificates under drift. Keep [M] flagged off absent evidence. |
+| 20 | Supported distribution, README maturity | **Unproven.** Of 34 registered capabilities, 16 are L1, 17 L2, zero L3, one L4 and zero L5. | P2 · E.18. Require an install-to-decision demonstration on named platforms, a support owner and a migration period. |
+
+
+### What the evidence supports
+
+**Cooling.** The new Level C receipt names `eaf9d139020a`, binary
+`3fdda0782eb0`. RC.17.11 records 12/12 maturity tests and negative controls.
+I recomputed (computed Nu / measured Nu − 1) from the retained points in
+`data/vv-corpus/level-c/receipts-v1.jsonl`. For Re 820, 1200, 1600 and
+2000 the errors are **+7.59%, +9.81%, +8.08%, +6.49%**. All four are high.
+The project allowance is 0.03 + 0.52 × 0.052 + 0.15/Nu + 0.52 × 75/Re.
+The narrowest clearance is 2.47 percentage points at 1200. The reported
+last-grid mean drift is 0.0249%. Refinement alone is unlikely to explain
+the signed discrepancy. Keep that uncertainty visible before ranking designs.
+
+`examples/studies/heatsink_fin_spacing_study.fsim` moves the channel
+half-width from an initial 0.93 mm within [0.70, 1.10] mm. At fixed inlet
+speed the Reynolds number also changes. Its objective is final peak
+temperature. The assembly's cap is a time maximum at the same temperature
+as the imposed 313.15 K base. Check whether the ranking survives refinement
+and whether that quantity can distinguish useful cooling. If the ranking
+does not resolve, state that. A new physical claim needs measurements of
+the new quantity at the proposed geometry.
+
+**Existing designs worth reusing.** The cooling-network selector in
+`fs-cli/src/uq_command/execute/design.rs:37–133` binds the finite candidate
+family, allocates alpha across it and distinguishes qualified from selected
+when a preferable candidate is unresolved. The scan study in
+`fs-ascent/src/scan_design/constraints/value/scenarios.rs:195–271` retains
+each case's residuals and constraint offsets. These are useful precedents
+for comparing the three oscillator cases. Keep the descriptive inputs and
+generic run path. A weighted mean across cases cannot establish a per-case
+limit. The projected response optimizer in `fs-topopt/src/sdf3/response/projected.rs`
+and batch probe planner in `fs-assimilate/src/groups/stream/design/batch.rs`
+also separate proposed designs or measurements from their actual evaluation.
+
+**Music.** `instrument-claims.json` has 23 green, 49 ungated, one refused
+and zero live defaults. Of 2,237 grade records, 177 were kept across 26 of
+28 families, 129 tuned and 48 held out. Duduk and snare lack kept rows.
+For 47 held-out version-7 rows across 22 families the descriptor counts are
+348 within the observed range, 228 outside, 116 without a reference and 18
+unvoiced entries marked inapplicable. Recomputing the family directory
+hashes using the reference revision's `grade_ledger.py:124–140` over tracked
+paths matched **24/177 kept and 6/47 version-7 held-out**. A directory can
+change for reasons unrelated to a rendered note. That mismatch limits reuse
+of the historical grades. An audible regression would require a listening test.
+RC.12.8.5 already addresses the binding. Prioritize a reproducible held-out
+phrase on the actual binary over extra tuning on the graded notes.
+
+**Robotics and flight.** The RC.17.12 closure at `57edd8dcec` reports
+560 pose and 640 sensor values matching bitwise on the rigid trajectory,
+plus 210 pose, 180 sensor and 720 node values on the flex trajectory.
+The runtime has changed since. On an existing local Flyer WASM artifact
+(`34db5437a949`, build revision unknown), Kitty Hawk Dec 17 at 27 mph
+left the rail after 5.033 s with assistance off and on. At 6.133 s the
+heights were 2.977 m and 2.751 m respectively. The registry's shortfall
+description, the app's 5.37 s statement and these observations need explicit
+build, input, gust and ground-effect settings before comparison. See
+`fs-flyer-wasm/src/system.rs:972,3487,5470,5659`. This establishes behavior
+of that binary only. It cannot establish historical flight accuracy.
+
+**Performance.** The September P0 decision accepted measured GEMM fractions
+of 0.39 and 0.33 on the two platforms. The original 0.75 in §14.1 remains
+a stretch target. The five retained coupled runs in
+`perf-baselines/coupled-workloads/` range from 0.731 s for the piston to
+21.399 s for the voxel channel. The piston record counts 14,298.675
+allocations per step over the measured workload. Check the counted region
+against the warmed driver before interpreting that number as a regression.
+A debug run on a loaded machine cannot establish a release speedup.
+
+### Verification boundaries on December 13
+
+| Evidence | Result and scope |
+|---|---|
+| Source and tracker | Read AGENTS and README in full, surveyed 36 plan, design and specification paths and traced representative implementations, tests, stored results and recent changes. This is a risk-based review. A clean keyword or syntax search for unfinished macros in the driver cannot establish completeness. |
+| Cargo | Locked offline metadata resolved 181 workspace members including xtask and 464 packages in the working tree, which also contained untracked fs-kinematics work. The committed inventory has 6,827 test sources under crate test directories, the index had 6,808 and the README listed 6,803. |
+| Native focused run | **101/101** across seven integration targets, one job and one test thread. `cargo ltest -j 1 --offline --locked -p fs-qty -p fs-evidence --test conformance --test uncertainty --test useful_bound --test electrical_kinds --test falsify --test balance` under a 110 s timeout. Neither this run nor the isolated CDF reproduction exercised the native CLI. |
+| Node on checked-in WASM | **13/13** selected cases. Kitchen Lab engine 5/5, Pocket Watch layout, replay, readouts and convergence 4/4, Steam Turbine engine and worker geometry, power, clock and overload 4/4. No browser interaction, fresh WASM build or Apple device run. |
+| Public deployment | The [public build record](https://frankensim.org/fs-wasm/BUILD.json) identifies November 26 revision `c45e5a3723` with an extended lock. Both served JS and WASM SHA-256 values matched it. This checks artifact identity only. |
+| Native qualification | DSR recognized the repository. The dry run was stopped at 126 s during index enumeration. The sibling verifier timed out at 30 s. All seven sibling tips descended from and differed from their pins. RCH attempt `30152259505487945` stopped at transfer with exit 120. No current pinned suite, release or full gallery rerun. The root suite receipt records 7,621 passed, 95 failed and 38 ignored on dirty `88b188833608` on August 1. Those results cannot diagnose the present tree. |
+
+**Two records need reconciliation.** RC.17.10 cites binary `69fa2b91bbfe`
+and byte agreement with `d4207bf20f`. The retained gallery there and at
+the reference revision names `338638293180`. The runner writes the digest
+into `source_identity` at lines 113 and 1040. Identical numerical results are
+possible. Full byte identity across different embedded digests is not.
+Compare the numerical payload and the producer metadata separately on the
+next affected run. The README schema table lists project/assembly/ledger
+versions 17/1/20. Policy declares 18/2/21 and also lists kitchen v1. The
+limitations section denies registered cooling evidence, while the registry
+grants the narrow L4 above. Recheck replay and GC at the pins before
+repeating old failure claims for closed 4fs7g and f2jag. These corrections
+belong to RC.3.2.
+
+
+### Would closing the existing backlog deliver the vision?
+
+**No.** At intake, Beads held 4,921 issues excluding tombstones. Of these,
+2,384 were closed, 1,186 deferred, 1,102 open, 196 in progress and 53
+explicitly blocked. The convergence family had 173 closed, 51 open and
+13 in progress. Of the last 100 crate-touching commits at the reference
+revision, 24 touched fs-runtime, 16 fs-runtime-wasm, 15 fs-control, 11 each
+fs-mbd and fs-cli and 9 fs-contact, with overlap. Robotics is landing
+quickly. Assign the next available study work to the decision errors above.
+There is no defensible finish date from task counts.
+
+The review found broad owners for all 20 goals but no direct open coverage
+for the specific counterexamples above. **RC.18** adds the missing work.
+The two existing assignments RC.3.2 and RC.8.3 carry the documentation and
+enumeration findings. Keep owner-retired Sep.40–.43 deferred. Even a
+completed software backlog cannot supply uncollected physical observations,
+blind listening outcomes or a support commitment.
+
+| Order | Change → companion check | What must be different for the user |
+|---|---|---|
+| First | .18.1 → .18.7 | Correct the reproduced probability error. Run the six-input slab tangent with k half-width 0.015 Q₀ in output units, geometry fractional widths 0.015 b and face widths 20 × 0.015 b K. Check against the independent distribution. |
+| First | .18.5 → .18.11 | Enclose joint changes or withhold a verdict. For positive products, telescope the changes one factor at a time, bounding each against previously varied factors. Charge each interaction once. Check both inequality directions. |
+| First | .18.4 → .18.10 | Export an exact question, signed comparisons and dimensionally meaningful evidence. Change a nonbinding threshold by less than display precision and detect it after decode. |
+| First | .18.2 → .18.8 | Identify conflicting writes before a solve, including `velocity-x` and `velocity_x` in `eval.rs:490–515`. Retain independent fields. |
+| First | .18.3 → .18.9 | Count actual solver calls on denial, cancellation, partial explanation and restart. At `engine.rs:153–162,856–881` restoring a previous winner can call the physical evaluator outside the search count. Account separately for actual reconstruction and logical evaluations. |
+| Then | .18.4 → .18.6, then .18.5 + .18.6 + .18.10 → .18.12 | Compare the oscillator at three lengths on one identified binary. Show the constraint even if the base assembly declares no requirements. Keep the numerical conclusion apart from the physical evidence still missing. |
+| Then | .18.3 + .18.4 → .18.13 | Check a changed fin spacing, its operating point and the ranking against refinement. Expose the limit of the original experimental comparison in the exported result. |
+
+Start with **.18.1** for the shortest reproduced failure and **.18.4** for
+the most downstream work. Coordinate edits to the admission code shared by
+.18.2 and .18.3. The label `reality-check-2026-12-13` has 14 open records
+with zero cycles. `br ready` lists the five independent fixes. The filtered
+`bv` plan includes their parent as a sixth actionable record and eight
+waiting for dependencies. Use the existing assembly and study tests, retain
+their refusal cases and compare actual work across interruption. None of
+the proposed repairs has been implemented as part of this assessment.
+
 ## 2026-12-11 reality check
 
 **FrankenSim can run a described device and optimize it. Can an engineer trust

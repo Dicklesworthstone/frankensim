@@ -146,6 +146,10 @@ fn real_gas_equilibrium_keeps_inventory_and_elastic_state_on_the_accepted_clock(
     with_cx(|cx| {
         let gas = parcel();
         let wall = motion(1000.0, 0.0, 0.0, AREA, RATE, cx);
+        // The valve advances in whole samples of the stored period. Dividing
+        // the ordinal by the rate instead rounds differently at sample three.
+        let period_s = 1.0 / f64::from(RATE);
+        assert_eq!(wall.model().sample_period_s(), period_s);
         let states = wall.model().states().to_vec();
         let mut run = GasValveMotion::new(gas.clone(), wall, cx).unwrap();
         for step in 1..=4 {
@@ -158,7 +162,8 @@ fn real_gas_equilibrium_keeps_inventory_and_elastic_state_on_the_accepted_clock(
             assert_eq!(run.motion().accepted_steps(), step);
             assert_eq!(report.gas.work_by_gas_j, 0.0);
             assert_eq!(report.total_energy_residual_j, 0.0);
-            assert_eq!(report.motion.time_s, step as f64 / RATE as f64);
+            assert_eq!(report.motion.time_s, step as f64 * period_s);
+            assert_eq!(run.motion().time_s(), report.motion.time_s);
         }
     });
 }

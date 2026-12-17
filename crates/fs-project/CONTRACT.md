@@ -362,7 +362,11 @@ bindings; it runs no solves and admits no scenarios itself.
   `ProjectMigrationReceipt` (old/new hashes + rule, `verifies()`). Version 18
   adds the optional `(scenario-assembly ...)` section lowering to `Scenario`,
   `AssemblyInput` / frozen v2 `AssemblyDescription`, and optional `Performance`
-  via `MigrationRule::ScenarioAssemblyV18`; pre-v18 payloads declaring
+  via `MigrationRule::ScenarioAssemblyV18`. After field validation, declared
+  assemblies must lower successfully. Performance validation uses the same
+  bounded MIDI importer as lowering, so malformed files and notes outside
+  the configuration chart refuse even when the hex is well formed. The
+  input limit is 65,536 decoded bytes. Pre-v18 payloads declaring
   `(scenario-assembly ...)` refuse migration. The registered rules preserve
   released v1–v17 inputs through named optional accretions; a synthetic
   version-0 proof rule also exercises the machinery.

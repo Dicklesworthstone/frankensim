@@ -173,10 +173,24 @@ fn rigid_observer_wrong_control_and_mismatched_clock_are_not_silently_mixed() {
     assert!(context.apply_controls(&[force(0, 0.5), force(1, 0.5)]).is_err());
     assert!(context.control_log().is_empty());
     assert!(context.apply_controls(&[ControlDelta::SetBlowingPressure { voice: 1, pressure_pa: 100.0 }]).is_err());
-    let wrong_clock = ScheduledRenderer::new(RenderContext::new(vec![
-        modal_voice(), bow_voice(true, 44_100, 64, 64),
-    ], 64), vec![], 0).unwrap();
-    assert!(wrong_clock.validate_sample_rate(48_000).is_err());
+    let mixed_clocks = RenderContext::new(
+        vec![modal_voice(), bow_voice(true, 44_100, 64, 64)],
+        64,
+    );
+    assert!(matches!(
+        ScheduledRenderer::new(mixed_clocks, vec![], 0),
+        Err(RenderError::Control { .. })
+    ));
+
+    // Only a coherent ensemble can reach the independent sink clock check.
+    let renderer = mixed(1024, 64);
+    renderer.validate_sample_rate(48_000).unwrap();
+    assert!(matches!(
+        renderer.validate_sample_rate(44_100),
+        Err(RenderError::Control { .. })
+    ));
+    assert_eq!(renderer.samples_rendered(), 0);
+    assert!(renderer.applied_controls().is_empty());
 }
 
 #[test]

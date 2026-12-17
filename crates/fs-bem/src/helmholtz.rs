@@ -1110,6 +1110,131 @@ pub fn solve_radiation_batch(
     Ok(operator.solve_all(velocity_fields))
 }
 
+/// Burton–Miller radiation on a surface invariant under two coordinate
+/// reflections. The normal velocity can be arbitrary, including complex.
+///
+/// Supply four equal triangle blocks in order I, R0, R1, R0 R1. Each R
+/// negates its coordinate about zero and swaps vertices 1 and 2 to keep
+/// the outward winding. The two axes must be distinct. Each triangle
+/// must have four distinct images. As in [`solve_radiation_batch`], the
+/// caller supplies a closed surface. Admission uses the full panel count
+/// and longest edge. Results agree with the full solve up to roundoff.
+///
+/// # Errors
+/// Refuses invalid reflection order, missing triangles, ordinary dense
+/// admission failures or a singular parity block.
+pub fn solve_radiation_batch_reflected(
+    surface: &SpherePanels,
+    k: f64,
+    medium: Medium,
+    velocity_fields: &[&[C64]],
+    axes: [usize; 2],
+) -> Result<Vec<RadiationSolution>, HelmholtzError> {
+    let ppw = admit_operator(surface, k, medium, velocity_fields)?;
+    let bad = HelmholtzError::BadParameter {
+        what: "expected four ordered triangle images under two distinct coordinate reflections",
+    };
+    let triangles = surface.triangles().ok_or_else(|| bad.clone())?;
+    let n = triangles.len();
+    let m = n / 4;
+    if m == 0 || n != 4 * m || axes[0] == axes[1] || axes.iter().any(|&a| a >= 3) {
+        return Err(bad);
+    }
+    for (i, &base) in triangles[..m].iter().enumerate() {
+        for image in 1..4 {
+            let mut t = base;
+            for (bit, axis) in axes.into_iter().enumerate() {
+                if image & (1 << bit) != 0 {
+                    for v in &mut t {
+                        v[axis] = -v[axis];
+                    }
+                    t.swap(1, 2);
+                }
+            }
+            if t != triangles[image * m + i] || t.iter().all(|p| base.contains(p)) {
+                return Err(bad);
+            }
+        }
+    }
+    // A[g,h] = A[0,g XOR h] and likewise for B. Assemble only the first
+    // block row, including the full static self sums. The four characters
+    // diagonalize both operators, so each field needs four m-by-m solves.
+    let alpha = alpha_for(Formulation::BurtonMiller, k);
+    let (a, b) = assemble_leading_rows(surface, k, alpha, None, m);
+    let mut pressures = vec![vec![C64::ZERO; n]; velocity_fields.len()];
+    let mut condition = 1.0_f64;
+    for parity in 0usize..4 {
+        let sign = |image: usize| {
+            if (parity & image).count_ones() % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            }
+        };
+        let project = |v: &[C64], j: usize| {
+            (v[j] + v[m + j].scale(sign(1)))
+                + (v[2 * m + j].scale(sign(2)) + v[3 * m + j].scale(sign(3)))
+        };
+        let mut ap = vec![C64::ZERO; m * m];
+        let mut bp = vec![C64::ZERO; m * m];
+        fill_rows(&mut ap, &mut bp, m, &|i, ar, br| {
+            for j in 0..m {
+                ar[j] = project(&a[i * n..], j);
+                br[j] = project(&b[i * n..], j);
+            }
+        });
+        let lu = lu_complex(&ap, m).map_err(|_| HelmholtzError::Singular)?;
+        // Restricting both the operator and its inverse to an invariant
+        // subspace gives lower bounds on their respective induced norms.
+        condition = condition.max(condition_lower_bound(&ap, m, &lu));
+        let iq = C64::new(0.0, k * medium.sound_speed * medium.density);
+        let mut rhs = vec![C64::ZERO; m];
+        for (&v, p) in velocity_fields.iter().zip(&mut pressures) {
+            let q: Vec<_> = (0..m).map(|j| project(v, j).scale(0.25) * iq).collect();
+            for (value, row) in rhs.iter_mut().zip(bp.chunks_exact(m)) {
+                *value = row.iter().zip(&q).fold(C64::ZERO, |s, (&x, &y)| s + x * y);
+            }
+            lu.solve(&mut rhs);
+            for (image, block) in p.chunks_exact_mut(m).enumerate() {
+                for (value, &x) in block.iter_mut().zip(&rhs) {
+                    *value = *value + x.scale(sign(image));
+                }
+            }
+        }
+    }
+    Ok(pressures
+        .into_iter()
+        .zip(velocity_fields)
+        .map(|(p, &v)| radiation_solution(surface, k, medium, ppw, condition, v, p))
+        .collect())
+}
+
+fn radiation_solution(
+    surface: &SpherePanels,
+    k: f64,
+    medium: Medium,
+    panels_per_wavelength: f64,
+    condition_lower_bound: f64,
+    velocity: &[C64],
+    pressure: Vec<C64>,
+) -> RadiationSolution {
+    let (radiated_power, radiated_power_roundoff_interval, power_diagnostics) =
+        evaluate_radiated_power(&pressure, velocity, surface.areas(), medium);
+    RadiationSolution {
+        pressure,
+        velocity: velocity.to_vec(),
+        k,
+        medium,
+        surface_fingerprint: surface_fingerprint(surface),
+        panels_per_wavelength,
+        radiated_power,
+        radiated_power_roundoff_interval,
+        power_diagnostics,
+        condition_lower_bound,
+        dense_cap_utilization: velocity.len() as f64 / MAX_DENSE_PANELS as f64,
+    }
+}
+
 /// One admitted and factorized exterior-radiation operator. Keeping this
 /// private makes it impossible to mix a factorization with a different
 /// surface, medium, frequency, or formulation.
@@ -1178,22 +1303,15 @@ impl<'a> RadiationOperator<'a> {
         }
         self.lu.solve(&mut pressure);
 
-        let (radiated_power, radiated_power_roundoff_interval, power_diagnostics) =
-            evaluate_radiated_power(&pressure, velocity, self.surface.areas(), self.medium);
-
-        RadiationSolution {
+        radiation_solution(
+            self.surface,
+            self.k,
+            self.medium,
+            self.panels_per_wavelength,
+            self.condition_lower_bound,
+            velocity,
             pressure,
-            velocity: velocity.to_vec(),
-            k: self.k,
-            medium: self.medium,
-            surface_fingerprint: surface_fingerprint(self.surface),
-            panels_per_wavelength: self.panels_per_wavelength,
-            radiated_power,
-            radiated_power_roundoff_interval,
-            power_diagnostics,
-            condition_lower_bound: self.condition_lower_bound,
-            dense_cap_utilization: n as f64 / MAX_DENSE_PANELS as f64,
-        }
+        )
     }
 
     /// Every field against the one factorization, in input order, on this
@@ -1501,7 +1619,7 @@ fn assemble_dense(surface: &SpherePanels, k: f64, alpha: C64) -> (Vec<C64>, Vec<
     assemble_dense_with_static(surface, k, alpha, None)
 }
 
-/// Fill a row-major n x n pair row by row on this thread's declared dense
+/// Fill a row-major pair with n columns on this thread's declared dense
 /// workers ([`with_dense_workers`]). `fill_row(i, a_row, b_row)` must write
 /// row i from shared data only, so the worker count never changes a bit.
 fn fill_rows(
@@ -1510,7 +1628,8 @@ fn fill_rows(
     n: usize,
     fill_row: &(impl Fn(usize, &mut [C64], &mut [C64]) + Sync),
 ) {
-    let workers = DENSE_WORKERS.with(core::cell::Cell::get).min(n);
+    let rows = amat.len() / n.max(1);
+    let workers = DENSE_WORKERS.with(core::cell::Cell::get).min(rows);
     if workers <= 1 {
         for (i, (arow, brow)) in amat
             .chunks_exact_mut(n.max(1))
@@ -1523,7 +1642,7 @@ fn fill_rows(
         let (mut a_rest, mut b_rest) = (amat, bmat);
         std::thread::scope(|scope| {
             for p in 0..workers {
-                let (start, end) = (p * n / workers, (p + 1) * n / workers);
+                let (start, end) = (p * rows / workers, (p + 1) * rows / workers);
                 let entries = (end - start) * n;
                 let (a_head, a_tail) = core::mem::take(&mut a_rest).split_at_mut(entries);
                 let (b_head, b_tail) = core::mem::take(&mut b_rest).split_at_mut(entries);
@@ -1548,6 +1667,16 @@ fn assemble_dense_with_static<K: WaveNumber>(
     alpha: C64,
     static_layers: Option<&[(f64, f64)]>,
 ) -> (Vec<C64>, Vec<C64>) {
+    assemble_leading_rows(surface, k, alpha, static_layers, surface.centroids().len())
+}
+
+fn assemble_leading_rows<K: WaveNumber>(
+    surface: &SpherePanels,
+    k: K,
+    alpha: C64,
+    static_layers: Option<&[(f64, f64)]>,
+    rows: usize,
+) -> (Vec<C64>, Vec<C64>) {
     let centroids = surface.centroids();
     let normals = surface.normals();
     let areas = surface.areas();
@@ -1563,8 +1692,8 @@ fn assemble_dense_with_static<K: WaveNumber>(
     let n = centroids.len();
     debug_assert!(static_layers.is_none_or(|layers| layers.len() == n * n));
     let half = C64::new(0.5, 0.0);
-    let mut amat = vec![C64::ZERO; n * n];
-    let mut bmat = vec![C64::ZERO; n * n];
+    let mut amat = vec![C64::ZERO; rows * n];
+    let mut bmat = vec![C64::ZERO; rows * n];
     // Each row reads only shared geometry and writes only its own entries, so
     // rows split across the declared workers give the same bits.
     let fill_row = |i: usize, arow: &mut [C64], brow: &mut [C64]| {
@@ -3994,6 +4123,68 @@ mod tests {
             a.condition_lower_bound.to_bits(),
             b.condition_lower_bound.to_bits()
         );
+    }
+
+    #[test]
+    fn g0_reflections_preserve_arbitrary_radiation_and_refuse_wrong_panel_order() {
+        let x = [1.0, 0.0, 0.0];
+        let y = [0.0, 1.0, 0.0];
+        let mut triangles = Vec::new();
+        for image in 0..4 {
+            for mut t in [[x, y, [0.0, 0.0, 1.0]], [x, [0.0, 0.0, -1.0], y]] {
+                for axis in 0..2 {
+                    if image & (1 << axis) != 0 {
+                        for p in &mut t {
+                            p[axis] = -p[axis];
+                        }
+                        t.swap(1, 2);
+                    }
+                }
+                triangles.push(t);
+            }
+        }
+        let surface = SpherePanels::from_triangles(triangles.clone()).unwrap();
+        let uniform = uniform_velocity(8);
+        let mixed: Vec<_> = (0..8)
+            .map(|j| C64::new((j * j + 3) as f64 / 40.0, (j % 3) as f64 - 0.4))
+            .collect();
+        let fields = [uniform.as_slice(), mixed.as_slice()];
+        let air = Medium::air();
+        let full =
+            solve_radiation_batch(&surface, 0.5, air, &fields, Formulation::BurtonMiller).unwrap();
+        let solve =
+            || solve_radiation_batch_reflected(&surface, 0.5, air, &fields, [0, 1]).unwrap();
+        let reduced = with_dense_workers(1, solve);
+        let replay = with_dense_workers(3, solve);
+        assert_eq!(reduced.len(), fields.len());
+        for (i, (actual, expected)) in reduced.iter().zip(&full).enumerate() {
+            assert_solution_bitwise_equal(actual, &replay[i]);
+            let close = |a: C64, b: C64| {
+                assert!((a - b).abs() <= 1e-11 * b.abs().max(1.0), "{a:?} vs {b:?}");
+            };
+            for (&a, &b) in actual.pressure.iter().zip(&expected.pressure) {
+                close(a, b);
+            }
+            close(
+                C64::from_re(actual.radiated_power),
+                C64::from_re(expected.radiated_power),
+            );
+            let receiver =
+                |s| exterior_pressure_at_points(&surface, s, air, &[[1.2, -1.5, 2.1]]).unwrap()[0];
+            close(receiver(actual), receiver(expected));
+        }
+        triangles.swap(6, 7);
+        let shuffled = SpherePanels::from_triangles(triangles).unwrap();
+        for (s, axes) in [(&shuffled, [0, 1]), (&surface, [0, 0]), (&surface, [0, 3])] {
+            assert!(matches!(
+                solve_radiation_batch_reflected(s, 0.5, air, &fields, axes),
+                Err(HelmholtzError::BadParameter { .. })
+            ));
+        }
+        assert!(matches!(
+            solve_radiation_batch_reflected(&surface, 1.0, air, &fields, [0, 1]),
+            Err(HelmholtzError::TooCoarse { .. })
+        ));
     }
 
     #[test]

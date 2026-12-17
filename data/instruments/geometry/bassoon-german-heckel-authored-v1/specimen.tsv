@@ -4,7 +4,13 @@ specimen_id	bassoon-german-heckel-authored-v1
 maker	Heckel-class German system (authored-estimate)
 model	Modern German Heckel-class bassoon with #2 bocal and 55 mm conical cane reed channel
 family	bassoon
-nominal_pitch	C (A4=440 Hz, compass Bb1-Eb5; verified D2 through C5)
+nominal_pitch	C (A4=440 Hz, nominal compass Bb1-Eb5)
+serial	inapplicable to an authored fixture
+year	inapplicable to an authored fixture
+system	German Heckel-class bassoon
+holder	no physical specimen
+environment	unstated
+target_relation	Authored example with a partial fingering chart. No measured match to a recording instrument or bocal.
 reference_state	assembled
 length_m	2.555
 source_ids	heckel-german-bassoon-authored-v1

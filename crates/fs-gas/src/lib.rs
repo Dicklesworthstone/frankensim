@@ -17,6 +17,9 @@ pub mod burner;
 
 pub mod chemistry;
 
+/// Conservative 0-D gas control volumes, certified choked-orifice events, and interval p-V lane.
+pub mod control_volume;
+
 /// Closed source-backed gas storage with pressure-work and heat ports.
 #[cfg(feature = "component")]
 pub mod component;

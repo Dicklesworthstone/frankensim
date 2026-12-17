@@ -7,6 +7,71 @@ physical pressure phrase, not a synthesizer preset. It implements the shared
 object when resuming; extracting/reconstructing a bare voice would lose the
 control, filter and finite-horizon contract.
 
+## Inspect a fingering before rendering
+
+From the repository root, compare two fingerings in the same air. Each command
+writes one JSON object to stdout and creates no performance or WAV file.
+
+```sh
+desc=data/instruments/descriptions/bassoon/description.tsv
+music_render instrument "$desc" --impedance d2 20 620 1201 293.15 101325 1
+music_render instrument "$desc" --impedance c3 20 620 1201 293.15 101325 1
+```
+
+After the fingering, supply the lower and upper frequencies in Hz, sample
+count (3–8193, inclusive endpoints), temperature in K, static pressure in Pa
+and subdivisions per cone (1–16). The sweep allows at most two million
+segment-frequency pairs. A subdivision count of 1 uses the performance
+card's stations, bore radii and binary hole states. Higher counts split each
+linear taper at equal distances to check the loss integration. They add no
+measured stations. Descriptions with `chart.pitch_basis` set to `concert`
+require the written and sounding pitches to agree and the key to be that
+pitch in lowercase. This check also runs before performance cards are written.
+
+`frankensim.passive-impedance.v1` reports the description, specimen, chart,
+fingering source (null for a description-only row), open holes and solver
+settings. Each sample contains frequency and the real and imaginary parts
+of inlet pressure divided by volume flow in Pa·s/m³. `peak_indices` gives
+zero-based indices of strict interior maxima of the sampled magnitude.
+Narrow the frequency interval to resolve a peak more precisely.
+
+By default every instrument uses the engine's compact chimney model with
+independent radiation. Append `--described-holes` to apply the description's
+linear tone-hole laws. For example, these two oboe fingerings differ only
+at octave vent 3.
+
+```sh
+oboe=data/instruments/descriptions/oboe/description-conservatoire-v1.tsv
+music_render instrument "$oboe" --impedance g4 200 1000 801 293.15 101325 1 --described-holes
+music_render instrument "$oboe" --impedance g5 200 1000 801 293.15 101325 1 --described-holes
+```
+
+`hole_lengths` identifies the engine or Lefebvre–Scavone lengths after
+per-note overrides. `open_hole_interaction` gives the TMMI parameters
+or null for independent radiation. Mutual radiation requires an open hole.
+`independent_fallback_indices` lists the zero-based samples where the coupled
+solve gave negative input resistance and the solver used independent
+radiation. Compare specimens with identical settings to isolate geometry.
+The Python lowerer's `--compare-body` mode uses the default compact model
+for both bodies. It omits the station field and its line ladder. Ordinary
+single-body cards retain the corrections and ladder declared by the author.
+
+Both passive modes keep uniform dry air, Bessel losses and a flanged opening.
+They bypass the performance's gas fields, outlet, nonlinear orifice losses,
+reed and player, and refuse `--gas-*` overrides. A passive peak does not
+predict the played pitch. The modern bassoon above is an authored fixture.
+The historical `description-d2.tsv` combines a Heckel body and a Grenser bocal
+from different instruments. Its D2 is a stand-in transcription. The archived description
+says C3 is unavailable. The current chart supplies an authored C3
+reconstruction with its own source ID.
+
+The historical bores fail the 2-cent source-resolution check. At 293.15 K
+and 101325 Pa, restoring every other axial station shifted the first peak by
+8.48 cents for bassoon D2, 31.91 for C3, 28.29 for oboe A4 and 40.36 for C5.
+The test `passive_historical_station_ladder` retains the end stations, holes
+and diameters reported at holes in all three runs. Run it explicitly with
+`--ignored`. Increasing cone subdivisions cannot recover missing measurements.
+
 ## Source format
 
 `reed-duct.performance` is a complete example. Header records are in this order:

@@ -60,8 +60,10 @@
 //! With `--rush <tickets.csv> <menu_routes.json>` (`frankensim-hzfis.5.3`), the base and every
 //! option are also replayed through [`kitchen-rush`](crate::kitchen_rush) on the same tickets:
 //! each report gains a `rush` section, so the diff and the ranking carry the p90 ticket time,
-//! the covers per hour the kitchen holds at the operator's target, and the binding station of
-//! each 15 minutes, next to the bill when the request has a tariff. A second fryer is an
+//! the binding station of each 15 minutes and the bill when the request has a tariff.
+//! Rank by `rush.achievable.completed_covers_per_hour` to include the time to finish every
+//! check at the p90 target. `rush.achievable.covers_per_hour` measures the arrival burst.
+//! `rush.tickets.completed_covers_per_hour` uses the original service. A second fryer is an
 //! `add_fixture`, its model under `operation.rush.models` and a `set_routes` putting it in the
 //! fry station's `fixtures`; a higher-input fryer is a `swap_fixture` and its model; one more
 //! cook is a `set_operation` on `rush.cooks`; a staggering rule or a griddle section is a

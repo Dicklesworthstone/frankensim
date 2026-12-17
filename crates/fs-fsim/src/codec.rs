@@ -1280,6 +1280,7 @@ fn parse_controller(
 fn parse_probe(
     items: &[Node],
     parts: &BTreeMap<String, EntityId>,
+    interfaces: &[DraftInterfaceDecl],
 ) -> Result<ProbeDecl, SolveRefusal> {
     let name = as_str(
         items.get(1).ok_or_else(|| err("probe missing name"))?,
@@ -1292,6 +1293,7 @@ fn parse_probe(
         &[
             "kind",
             "target",
+            "interface",
             "sample-rate",
             "time-constant",
             "threshold",
@@ -1319,6 +1321,11 @@ fn parse_probe(
             .ok_or_else(|| err(format!("{scope} unknown target `{tn}`")))
     };
     let kind_sym = as_sym(req(&kw, "kind", &scope)?, "probe.kind")?;
+    if kw.contains_key("interface") && (kind_sym != "field-quantity" || kw.contains_key("target")) {
+        return Err(err(format!(
+            "{scope} :interface requires :kind field-quantity and excludes :target"
+        )));
+    }
     if kind_sym != "microphone" && kw.contains_key("pattern") {
         return Err(err(format!("{scope} :pattern requires :kind microphone")));
     }
@@ -1341,14 +1348,40 @@ fn parse_probe(
                 Some(o) => return Err(err(format!("unknown timing edge `{o}`"))),
             },
         },
-        "field-quantity" => ProbeKind::FieldQuantity {
-            target: target()?,
-            position: zero,
-            quantity: ParameterKey::new(
-                as_str(req(&kw, "quantity", &scope)?, "quantity")?.to_string(),
-                parse_dims(req(&kw, "dims", &scope)?)?,
-            ),
-        },
+        "field-quantity" => {
+            let quantity = as_str(req(&kw, "quantity", &scope)?, "quantity")?;
+            let dims = parse_dims(req(&kw, "dims", &scope)?)?;
+            let entity = if quantity == "reaction" {
+                let name = as_str(req(&kw, "interface", &scope)?, "interface")?;
+                let interface = interfaces
+                    .iter()
+                    .find(|i| i.name == name)
+                    .ok_or_else(|| err(format!("{scope} unknown interface `{name}`")))?;
+                if dims != FORCE
+                    || !matches!(
+                        interface.kind,
+                        DraftInterfaceKind::HertzContact { .. } | DraftInterfaceKind::Rope { .. }
+                    )
+                {
+                    return Err(err(format!(
+                        "{scope} reaction requires a hertz-contact or rope interface and force dimensions (1 1 -2 0 0 0)"
+                    )));
+                }
+                interface.entity
+            } else {
+                if kw.contains_key("interface") {
+                    return Err(err(format!(
+                        "{scope} :interface requires quantity reaction"
+                    )));
+                }
+                target()?
+            };
+            ProbeKind::FieldQuantity {
+                target: entity,
+                position: zero,
+                quantity: ParameterKey::new(quantity.to_string(), dims),
+            }
+        }
         "strain-gauge" => ProbeKind::StrainGauge {
             target: target()?,
             position: zero,
@@ -2105,7 +2138,13 @@ pub(crate) fn admit_canonical_ast(
                     let kw_start = if is_earth_base { 2 } else { 1 };
                     let kw = kwargs(
                         &items[kw_start..],
-                        &["ambient-temp", "ambient-pressure", "relative-humidity", "wind"],
+                        &[
+                            "ambient-temp",
+                            "ambient-pressure",
+                            "relative-humidity",
+                            "wind",
+                            "gravity",
+                        ],
                         "environment",
                     )?;
                     if let Some(t) = kw.get("ambient-temp") {
@@ -2116,6 +2155,10 @@ pub(crate) fn admit_canonical_ast(
                     }
                     if let Some(rh) = kw.get("relative-humidity") {
                         e.relative_humidity = as_f64(rh, "relative-humidity")?;
+                    }
+                    if let Some(g) = kw.get("gravity") {
+                        // DraftAssembly checks the acceleration dimensions of each component.
+                        e.base.gravity = as_qty3(g, "environment.gravity")?;
                     }
                     if let Some(w) = kw.get("wind") {
                         let [u, v, vz] = as_qty3(w, "environment.wind")?;
@@ -2968,7 +3011,7 @@ pub(crate) fn admit_canonical_ast(
                     history: parse_history(req(&kw, "history", &scope)?)?,
                 });
             }
-            "probe" => probes.push(parse_probe(items, &by_name)?),
+            "probe" => probes.push(parse_probe(items, &by_name, &interfaces)?),
             "controller" => controllers.push(parse_controller(items, &by_name)?),
             "gear-mesh" => gear_meshes.push(parse_gear_mesh(items, &parts, packs, &mut families)?),
             "requirement" => {

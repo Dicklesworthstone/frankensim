@@ -359,11 +359,12 @@ fn build_exact_mortar_overlap(
         }
     }
 
+    let r_rot = rotor.radius_m();
     let mut rotor_segs: Vec<(usize, usize, f64, f64, f64, f64)> = Vec::with_capacity(nr + 1);
     for b in 0..nr {
         let b_next = (b + 1) % nr;
         let phi0 = wrap_angle(rotor.angles_rad[b] + theta_rad);
-        let dphi = rotor.arc_lengths_m[b] / r;
+        let dphi = rotor.arc_lengths_m[b] / r_rot;
         let phi1 = phi0 + dphi;
         if phi1 <= TAU + 1.0e-14 {
             rotor_segs.push((b, b_next, phi0, phi1.min(TAU), phi0, dphi));
@@ -637,8 +638,8 @@ impl SlidingInterface {
                 }
                 let q_s = self.static_trace.solve_mass(&rhs_s)?;
 
-                // Stability inf-sup estimate: ratio ||T(theta) u_s||_{M_r} / ||u_s||_{M_s} (or 1.0 for zero input),
-                // plus structural bound checking uniform overlap row sums.
+                // Stability norm-retention estimate: honest un-clamped ratio ||T(theta) u_s||_{M_r} / ||u_s||_{M_s}
+                // (provably <= 1 for exact L2 mortar projection; reporting un-clamped prevents masking instability).
                 let norm_s = self
                     .static_trace
                     .inner_product(u_static, u_static)?
@@ -646,7 +647,7 @@ impl SlidingInterface {
                     .sqrt();
                 let norm_r = self.rotating_trace.inner_product(&u_r, &u_r)?.max(0.0).sqrt();
                 let inf_sup = if norm_s > 1.0e-15 {
-                    (norm_r / norm_s).min(1.0)
+                    norm_r / norm_s
                 } else {
                     1.0
                 };
@@ -673,7 +674,7 @@ impl SlidingInterface {
                     .sqrt();
                 let norm_r = self.rotating_trace.inner_product(&u_r, &u_r)?.max(0.0).sqrt();
                 let inf_sup = if norm_s > 1.0e-15 {
-                    (norm_r / norm_s).min(1.0)
+                    norm_r / norm_s
                 } else {
                     1.0
                 };
@@ -727,6 +728,15 @@ impl SlidingInterface {
         let sign = self.orientation.sign();
         let p_rotor = sign * self.axial_length_m * work_rotor;
         let p_stator = sign * self.axial_length_m * work_stator;
+        if !p_rotor.is_finite()
+            || !p_stator.is_finite()
+            || !primal_dual_adjointness_defect.is_finite()
+            || !normal_flux_defect.is_finite()
+        {
+            return Err(SlidingInterfaceError::InvalidInput(
+                "interface power or flux conservation terms overflowed finite range",
+            ));
+        }
         let interface_power_defect_w = (p_rotor - p_stator).abs();
 
         let exact_circ = TAU * self.static_trace.radius_m();
@@ -769,9 +779,21 @@ impl SlidingInterface {
         power_tolerance_w: f64,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<f64, SlidingInterfaceError> {
-        if !power_tolerance_w.is_finite() || power_tolerance_w < 0.0 {
+        if cancelled() {
+            return Err(SlidingInterfaceError::Cancelled);
+        }
+        if !power_tolerance_w.is_finite() || power_tolerance_w < 0.0 || !theta_rad.is_finite() {
             return Err(SlidingInterfaceError::InvalidInput(
-                "power_tolerance_w must be finite non-negative",
+                "power_tolerance_w must be finite non-negative and theta_rad finite",
+            ));
+        }
+        if u_dot_stator.iter().any(|v| !v.is_finite())
+            || q_stator.iter().any(|v| !v.is_finite())
+            || u_dot_rotor.iter().any(|v| !v.is_finite())
+            || q_rotor.iter().any(|v| !v.is_finite())
+        {
+            return Err(SlidingInterfaceError::InvalidInput(
+                "interface power audit field entries must be finite",
             ));
         }
         let p_stator = self.orientation.sign()
@@ -780,10 +802,16 @@ impl SlidingInterface {
         let p_rotor = self.orientation.sign()
             * self.axial_length_m
             * self.rotating_trace.inner_product(u_dot_rotor, q_rotor)?;
+        if !p_stator.is_finite() || !p_rotor.is_finite() {
+            return Err(SlidingInterfaceError::InvalidInput(
+                "interface power overflowed representable finite range",
+            ));
+        }
         let defect = p_rotor - p_stator;
-        if defect.abs() > power_tolerance_w {
-            // Localize worst rotating-side node by comparing transferred u_dot_stator * q_rotor vs u_dot_rotor * q_rotor.
-            let (u_dot_transferred, _, _) =
+        if !defect.is_finite() || defect.abs() > power_tolerance_w {
+            // Localize worst rotating-side node from primal mismatch; if primal traces agree,
+            // fall back to transferring the stator flux discrepancy onto the rotating side.
+            let (u_dot_transferred, q_expected_stator, _) =
                 self.transfer(u_dot_stator, None, q_rotor, theta_rad, cancelled)?;
             let mut worst_node = 0usize;
             let mut worst_val = -1.0_f64;
@@ -792,6 +820,22 @@ impl SlidingInterface {
                 if d > worst_val {
                     worst_val = d;
                     worst_node = j;
+                }
+            }
+            if worst_val <= 1.0e-15 * defect.abs().max(1.0) {
+                let dq_s: Vec<f64> = q_expected_stator
+                    .iter()
+                    .zip(q_stator)
+                    .map(|(a, b)| a - b)
+                    .collect();
+                let (dq_r, _, _) = self.transfer(&dq_s, None, q_rotor, theta_rad, cancelled)?;
+                worst_val = -1.0_f64;
+                for j in 0..self.rotating_trace.len() {
+                    let d = (u_dot_rotor[j] * dq_r[j]).abs();
+                    if d > worst_val {
+                        worst_val = d;
+                        worst_node = j;
+                    }
                 }
             }
             return Err(SlidingInterfaceError::SpuriousPowerDetected {
@@ -824,9 +868,15 @@ impl SlidingInterface {
         }
         // `trace.inner_product` integrates `B_r * B_t * R dphi`; multiply by `R * L_z / mu_0`.
         let integral_r_dphi = trace.inner_product(b_radial_t, b_tangential_t)?;
-        Ok(self.orientation.sign()
+        let torque = self.orientation.sign()
             * (self.axial_length_m * trace.radius_m() / MU_0_H_M)
-            * integral_r_dphi)
+            * integral_r_dphi;
+        if !torque.is_finite() {
+            return Err(SlidingInterfaceError::InvalidInput(
+                "airgap Maxwell torque overflowed representable finite range",
+            ));
+        }
+        Ok(torque)
     }
 }
 
@@ -841,8 +891,10 @@ fn fourier_rotate_transfer(u_s: &[f64], n_r: usize, max_harmonic: usize, theta_r
     for m in 1..=max_harmonic {
         let mut a = 0.0_f64;
         let mut b = 0.0_f64;
+        let n_s_u128 = n_s as u128;
         for (i, &val) in u_s.iter().enumerate() {
-            let ang = TAU * ((m * i) as f64) * inv_ns;
+            let idx = (((m as u128) * (i as u128)) % n_s_u128) as f64;
+            let ang = TAU * idx * inv_ns;
             a += val * det::cos(ang);
             b += val * det::sin(ang);
         }
@@ -883,10 +935,12 @@ fn fourier_rotate_adjoint_raw(w_r: &[f64], n_s: usize, max_harmonic: usize, thet
         a_sin[m] = as_;
     }
 
+    let n_s_u128 = n_s as u128;
     let mut out = vec![a_cos[0] * inv_ns; n_s];
     for (i, slot) in out.iter_mut().enumerate() {
         for m in 1..=max_harmonic {
-            let ang = TAU * ((m * i) as f64) * inv_ns;
+            let idx = (((m as u128) * (i as u128)) % n_s_u128) as f64;
+            let ang = TAU * idx * inv_ns;
             *slot += 2.0 * inv_ns * (a_cos[m] * det::cos(ang) + a_sin[m] * det::sin(ang));
         }
     }
@@ -981,9 +1035,9 @@ pub fn transfer_single_sector_bloch(
     let n_full = n_sec
         .checked_mul(k_fold)
         .ok_or(SlidingInterfaceError::InvalidInput("sector count overflow"))?;
-    if n_full > MAX_SLIDING_NODES || n_rotor_full > MAX_SLIDING_NODES || n_rotor_full < 3 {
+    if n_full < 3 || n_full > MAX_SLIDING_NODES || n_rotor_full > MAX_SLIDING_NODES || n_rotor_full < 3 {
         return Err(SlidingInterfaceError::InvalidInput(
-            "expanded circumference exceeds MAX_SLIDING_NODES or invalid rotor count",
+            "expanded circumference must lie in 3..=MAX_SLIDING_NODES",
         ));
     }
     if max_harmonic == 0 || 2 * max_harmonic >= n_full.min(n_rotor_full) {
@@ -991,7 +1045,7 @@ pub fn transfer_single_sector_bloch(
             "invalid max_harmonic for single-sector harmonic transfer",
         ));
     }
-    let sign = bloch_phase.re;
+    let sign = if bloch_phase.re >= 0.0 { 1.0 } else { -1.0 };
     let mut full = Vec::with_capacity(n_full);
     let mut sector_mult = 1.0_f64;
     for _ in 0..k_fold {

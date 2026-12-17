@@ -270,6 +270,12 @@ changes with it.
   Negative relative compliance refuses. For nonnegative compliance, the
   elastic secant and nonnegative loss factor are monotone in final closure,
   so the reaction at zero trial reaction bounds the same scalar root.
+  With internal loss, one unused iteration may refine an accepted midpoint
+  by linear interpolation of the bracketing residuals. The contact law is
+  evaluated again strictly inside the bracket. The trial replaces the
+  midpoint only if it reduces the absolute residual and meets its own
+  tolerance. This limits force jumps seen by coupled neighbours while
+  preserving the conservative modal bisection and the iteration budget.
   With zero compliance the step is `propose`'s, to the bit.
 - `ContactSolve` carries the fields and admission of fs-couple's
   `ModalContactConfig`: `max_iterations` in `1..=128`, positive finite force

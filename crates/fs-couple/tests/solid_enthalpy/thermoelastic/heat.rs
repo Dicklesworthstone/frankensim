@@ -329,7 +329,13 @@ fn with_network<R>(
     })
 }
 
-fn flux(t: [f64; 2], emissivity: f64, scale: f64, resistance: f64, integrated: bool) -> f64 {
+fn flux_and_step(
+    t: [f64; 2],
+    emissivity: f64,
+    scale: f64,
+    resistance: f64,
+    integrated: bool,
+) -> (f64, f64) {
     let k = [0.4 * scale, 0.8 * scale];
     let conduction = if integrated {
         let primitive = t.map(|x| (x - 300.0) + 0.5 * BETA * (x - 300.0).powi(2));
@@ -343,9 +349,13 @@ fn flux(t: [f64; 2], emissivity: f64, scale: f64, resistance: f64, integrated: b
         emissivity + 0.0005 * (t[0] - 300.0),
         0.6 + 0.0005 * (t[1] - 300.0),
     ];
-    let radiation =
-        5.670374419e-8 * (t[0].powi(4) - t[1].powi(4)) / (1.0 / e[0] + 1.0 / e[1] - 1.0);
-    conduction + radiation
+    let sigma = 5.670374419e-8;
+    let radiation = sigma * (t[0].powi(4) - t[1].powi(4)) / (1.0 / e[0] + 1.0 / e[1] - 1.0);
+    // Each closed unit-area plate sees only its partner, so the reflection
+    // amplification is one. The Fourier link alone never limits 25 ms for
+    // these conductivities. Add the frozen radiative decay in inverse time.
+    let decay = 4.0 * sigma * t[0].max(t[1]).powi(3) * (e[0] / CAPACITY[0]).max(e[1] / CAPACITY[1]);
+    (conduction + radiation, 1.0 / (1.0 / 0.025 + decay / 0.8))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -359,7 +369,7 @@ fn reference(
     resistance: f64,
     integrated: bool,
     inertial: bool,
-) -> ([f64; 2], f64, f64, [f64; 2]) {
+) -> ([f64; 2], f64, f64, [f64; 2], usize) {
     let dt: f64 = 0.1;
     let evaluate = |t: [f64; 2]| {
         let u = if inertial {
@@ -387,25 +397,32 @@ fn reference(
             0.5 * VOLUME * (a.0 + b.0) * (u - old_u) - (b.1 - a.1)
         });
         let mut predicted = old_t;
-        for _ in 0..4 {
-            let q = flux(predicted, emissivity, scale, resistance, integrated);
+        let mut remaining = dt;
+        let mut substeps = 0;
+        while remaining > 0.0 {
+            let (q, limit) = flux_and_step(predicted, emissivity, scale, resistance, integrated);
+            let step = remaining.min(limit);
+            assert!(step > 0.0 && substeps < 1000);
             predicted = [0, 1].map(|i| {
                 predicted[i]
-                    + 0.025 / CAPACITY[i] * (POWER[i] + heat[i] / dt + if i == 0 { -q } else { q })
+                    + step / CAPACITY[i] * (POWER[i] + heat[i] / dt + if i == 0 { -q } else { q })
             });
+            remaining -= step;
+            substeps += 1;
         }
         (
             [0, 1].map(|i| CAPACITY[i] * (t[i] - predicted[i])),
             u,
             v,
             heat,
+            substeps,
         )
     };
     let mut t = old_t;
     for _ in 0..40 {
-        let (r, u, v, heat) = evaluate(t);
+        let (r, u, v, heat, substeps) = evaluate(t);
         if r[0].abs().max(r[1].abs()) < 1e-12 {
-            return (t, u, v, heat);
+            return (t, u, v, heat, substeps);
         }
         let mut jac = [[0.0; 2]; 2];
         for col in 0..2 {
@@ -586,6 +603,7 @@ fn run_case(e: f64, k: f64, r: f64, integrated: bool, inertial: bool) -> ([f64; 
                 near(audit.thermal_residual_j, 0.0, solve().energy_tolerance_j);
                 near(audit.combined_residual_j, 0.0, solve().energy_tolerance_j);
                 assert!(next_record.count >= (n + 1) * 4);
+                assert_eq!(next_record.count - record.count, expected.4);
                 thermal = next_thermal;
                 record = next_record;
                 old_t = temperatures;

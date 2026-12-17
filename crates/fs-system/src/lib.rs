@@ -68,6 +68,7 @@ pub mod circuit;
 pub mod commutated_drive;
 #[cfg(feature = "constitutive")]
 pub mod constitutive;
+pub mod cosim;
 pub mod diagnostics;
 pub mod elements;
 mod erased;
@@ -145,7 +146,7 @@ pub use system::{
     SensitivityConfig, SlowInterpolation, SolveConfig, StateMap, StateSpaceLinearization,
     StationaryConfig, StationarySolution, StepAdjointSensitivity, StepObjective, StepReport,
     StepTangentSensitivity, System, SystemBuilder, SystemError, SystemImage, TearStrategy,
-    TimeScaleGroup, TimeScaleTier, TrajectoryAdjointResult, TrajectoryStepPartials, WavePlan,
-    effusivity_partition, heat_sink, thermal_effusivity,
+    TimeScaleGroup, TimeScaleTier, TrajectoryAdjointResult, TrajectoryObservation,
+    TrajectoryStepPartials, WavePlan, effusivity_partition, heat_sink, thermal_effusivity,
 };
 pub use wiring::{AdmissionError, HeatSink, NodeId, PortRef, RouteTemperature};

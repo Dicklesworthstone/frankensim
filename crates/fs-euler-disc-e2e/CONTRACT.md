@@ -94,7 +94,14 @@ record, and its own manifest. The closed cases use a declared 2/4/8/16/32 s
 continuation policy. Any case still live at 32 s remains right-censored; that
 bound is never reported as a spin duration. The finest predeclared 20/10/5
 microsecond triplet owns the convergence decision while 80 and 40 microseconds
-remain visible as pre-asymptotic sentinels. Both manifests are deterministic
+remain visible as pre-asymptotic sentinels. For each specimen, all three
+assessed outcomes must be like-kind events within the declared window or all
+must be censored at that window's end (0.2 s for state convergence, 2 s for
+ranking). Only checkpoint roundoff is allowed on a censor bound. The relative
+timing band applies to the fine/reference pair of observed events. A numerical
+refusal cannot count as censoring. Ranking additionally requires a conclusive
+ordering at each assessed resolution and agreement across all three.
+Both manifests are deterministic
 digests, not validation certificates.
 
 This contract deliberately records no output path, digest, or numerical value
@@ -108,6 +115,32 @@ is restartable and atomic across its accepted adapters, but it is intentionally
 not an impact/event owner. Thin-gap gas-film work has exact-once transactional
 ownership and typed continuum/applicability refusals; it is not rarefied-gas or
 resolved body-base FSI evidence.
+
+### Nominal stationary dry air
+
+`euler_disc_campaign --probes-only` runs the nine numerical probes and
+their digest without starting the closed-trajectory sweep. The exterior
+wrench uses `air::NominalDryAir` at 293.15 K and 101325 Pa absolute.
+It reports those controls and the density, dynamic viscosity and sound
+speed passed to the correlation. The other reference laws retain their
+own declared inputs.
+
+The nominal card uses `fs_material::gas::GasSpec::dry_air_ussa1976`
+and the engineering window of `data/matdb/seed-v1/air-dry-ussa1976`
+(273.15–313.15 K, 80000–110000 Pa, inclusive). The v1 identity fixes
+dry reference composition, zero ambient velocity, ideal gas, Sutherland
+viscosity and USSA conductivity. It binds model parameters and the
+resolved state. This path uses the built-in material model directly.
+It does not authenticate a measured sample or assign covariance.
+
+`bind_film` initializes an isothermal film at the same absolute pressure,
+uses that pressure as the gauge reference, and transports sensible
+enthalpy with the convention h = cp T. The film identity also binds a
+caller-specified mean free path at that state and either sealed ends or a
+sealed center with a rim open to that atmosphere. G0/G1/G3 checks cover
+the EOS, state limits, equilibrium load, mutated inputs and restart.
+Other bath topologies remain available through the explicit caller-declared
+film API. Neither route establishes a slip law or physical decay mechanism.
 
 ## Public types and semantics
 
@@ -822,6 +855,84 @@ the recorded case, resolve its logical artifacts, or establish physical
 evidence.
 
 ## Parameterized material specimen and contact ingress
+
+### Nominal rigid cylinders from MatDB
+
+`euler_disc_campaign --bulk-card PACK HASH RADIUS_M THICKNESS_M [AXIS=VALUE_SI ...]`
+computes the mass and two centroidal principal inertias of a sharp cylinder.
+This independent command emits one `euler-disc-bulk-v1` record. It does not
+change the default campaign or enter its physical validation results.
+For example, compile the ET95 reference to a new path, then use the
+independently pinned pack hash for this exact source and revision.
+
+```bash
+cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/elmet-et95-as-sintered/manifest.tsv \
+  --material-state Elmet-ET95 solid as-sintered 0 --out et95.matdb
+cargo run -p fs-euler-disc-e2e --bin euler_disc_campaign -- \
+  --bulk-card et95.matdb b189cad7e4d3c1f19a93e6217db82cebcc1c651a4e1fd8d4774ea51193f2490a \
+  0.038 0.006 source-grade-elmet-et95=1 as-sintered=1 \
+  source-test-temperature-known=0 source-pressure-known=0
+```
+
+The 38 mm radius, 6 mm thick example gives about 0.48994 kg at the
+producer's nominal 18.0 g/cm³. Unknown source conditions remain unknown.
+The two Elmet sources disagree on the metric yield minimum, so the card
+omits yield. The source manifest records both references.
+
+Other seed candidates use the same command with their own pack hash.
+The two state fields below surround the literal phase `solid` in
+`--material-state CHEMISTRY solid PROCESS 0`. Dimensions describe a
+comparison cylinder. Source stock restrictions still apply independently.
+
+| Candidate and seed directory | Chemistry and process | Density query in SI |
+| --- | --- | --- |
+| Disc, `stainless-301-annealed-mil-hdbk-5j` | `AISI-301`, `annealed-AMS5901` | `temperature=294` |
+| Disc, `stainless-301-full-hard-mil-hdbk-5j` | `AISI-301`, `full-hard-AMS5519` | `temperature=294` |
+| Grade reference, `stainless-316-20c-engineering-reference` | `UNS-S31600`, `engineering-reference-20C` | `T=293.15 source-pressure-known=0` |
+| Base, `pilkington-float-glass-reference` | `Pilkington-soda-lime-silica`, `annealed-float-reference` | `engineering-reference-model=1 source-temperatures-matched=0 reference-annealed-glass=1 temperature=298.15` |
+| Comparison base, `aluminum-6082-t6-hydro-2019` | `Hydro-6082`, `T6-extrusion` | `temperature=293.15 nominal-thickness=0.006 hydro-6082-t6-extrusion=1 engineering-reference-model=1 source-temperatures-matched=0` |
+| Housing, `aluminum-6063-t6-hydro-2026` | `Hydro-6063`, `T6-extrusion` | `temperature=293.15 nominal-thickness=0.002 hydro-6063-t6-extrusion=1 engineering-reference-model=1 source-temperatures-matched=0` |
+| Support, `ensinger-tecamid-12-natural` | `TECAMID-12-natural`, `as-machined-stock` | `source-grade-tecamid-12-natural=1 immediately-after-machining=1 source-test-temperature-known=0 source-moisture-condition-known=0 source-pressure-known=0` |
+
+G0/G3 admission requires a verified named solid card up to 1 MiB, exactly
+one positive mass density in kg/m³ after normalization, and all its declared
+validity coordinates exactly once (up to 64). Each alternative is a separate
+query. No averaging or implicit choice among density claims is permitted.
+The card and resolved state distinguish equal-density processes even when
+the geometric mass identities agree. The state is a caller declaration.
+The pin checks content, without establishing a supplier certificate, coupon
+history, actual specimen identity or joint uncertainty. Rigid properties
+alone confer no authority for elasticity, contact, dissipation or decay.
+
+### Independent cylindrical rims
+
+`DiscProfileSpec::RimmedCylinder` describes a nominal solid or bored cylinder
+in metres. Its manifest family is `rimmed-cylinder-v1`. The body z axis
+points from the lower cap at −thickness/2 to the upper cap at +thickness/2.
+The origin lies midway between the caps. The mass integral determines the
+generally different center of mass used for contact arms.
+
+Each of `lower_outer_edge` and `upper_outer_edge` is sharp, a tangent
+quarter-circle fillet, or a straight chamfer. `require_symmetric` enforces
+equal families and dimensions when true. A bore is either absent or has
+strictly positive radius. Each radial inset must be smaller than the cap
+span from bore (or axis) to outer radius. The two axial runs together
+must be less than the thickness. A fillet uses its positive radius for
+both runs. Chamfer runs are independently positive. These strict limits
+preserve the two flat caps and the cylindrical band.
+
+The counterclockwise meridian keeps material on the left and orders the
+lower cap, lower cut if present, band, upper cut if present, upper cap,
+and bore or axis closure. The chart keeps the first feature at a shared
+support point and refuses distinct tied minimizers. Equal retained
+geometry shares the same chart identity regardless of the symmetry
+constraint. The manifest retains that constraint. G0/G1/G3 tests check
+fit, reflection, contact after inversion, and uniform scaling. These are
+nominal geometry estimates. They establish neither as-built dimensions
+nor structural mesh support for asymmetric rims.
+
+### Structural and contact properties
 
 `DiscProfileSpec` remains the geometry authority for solid, annular, filleted,
 chamfered, and tapered axisymmetric specimens. `resolve_with_material_state`

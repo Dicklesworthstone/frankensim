@@ -12,10 +12,12 @@
 //! are acoustically-inverted family averages and claiming tighter
 //! would be false precision.
 
-use fs_couple::bakeoff::{BakeoffOutcome, BakeoffReceipt, ContenderResult};
-use fs_couple::glottis::{FoldCard, GlottalIsland, glottal_qois};
+use fs_couple::glottis::{
+    FoldCard, GlottalIsland, GlottalQoiOptions, GlottalQois, glottal_qois_with_options,
+};
 use fs_couple::tract::TractChart;
 use fs_duct::Termination;
+use fs_govern::bakeoff::{BakeoffOutcome, BakeoffReceipt, ContenderResult};
 use fs_material::gas::{GasSpec, GasState};
 use std::collections::BTreeMap;
 
@@ -56,10 +58,6 @@ fn render_vowel(
         flow.push(frame.flow_m3_s);
     }
     (pressure, flow)
-}
-
-fn f0_of(signal: &[f64]) -> f64 {
-    glottal_qois(signal, &vec![1.0; signal.len()], f64::from(RATE)).f0_hz
 }
 
 #[test]
@@ -107,8 +105,11 @@ fn vw_001_formant_class_gate_and_the_shifted_falsifier() {
     );
 }
 
+// Keep the ten separate half-second renders in the existing opt-in suite.
+#[cfg(feature = "frozen-audio-unreached")]
 #[test]
 fn vw_002_sung_interaction_pulls_near_the_first_formant() {
+    use fs_couple::glottis::glottal_qois;
     // THE FLAGSHIP EMERGENT GATE: sweep the folds' natural frequency
     // through F1 of the /u/ tract and log the deviation of the
     // PHONATED f0 from the isolated-fold reference. Near F0 ~ F1 the
@@ -129,7 +130,7 @@ fn vw_002_sung_interaction_pulls_near_the_first_formant() {
         let k_scale = (1.30f64).powi(i);
         let (_, flow) = render_vowel(&TractChart::assaneo_u(), 900.0 * k_scale, 0.5, k_scale);
         let tail = &flow[flow.len() / 2..];
-        let f0 = f0_of(tail);
+        let f0 = glottal_qois(tail, &vec![1.0; tail.len()], f64::from(RATE)).f0_hz;
         // Isolated two-mass in-phase mode (m1+m2 on k1+k2; coupling
         // cancels in phase): f_free = sqrt((k1+k2)/(m1+m2))/2pi.
         let f_free = ((k_scale * (base.stiffness_lower_n_m + base.stiffness_upper_n_m))
@@ -175,61 +176,127 @@ fn vw_002_sung_interaction_pulls_near_the_first_formant() {
     }
 }
 
-#[test]
-#[ignore = "minting run: measures both islands and writes the receipt"]
-#[allow(clippy::too_many_lines)] // one coherent minting run
-fn mint_glottis_bakeoff_receipt() {
-    // The .8.2-prepared fixture, executed into a receipt: identical
-    // /u/ tract + licensed card, spectral QoIs, KeepBoth expected —
-    // the receipt decides.
+const BAKEOFF_STEPS: usize = RATE as usize * 3 / 5;
+
+fn measure_glottis(card: FoldCard, two_mass: bool, p_sub: f64) -> (GlottalQois, usize) {
     let chart = TractChart::assaneo_u();
-    let measure = |two_mass: bool, p_sub: f64| -> BTreeMap<String, f64> {
-        let card = FoldCard::two_mass_standard();
-        let mut island = GlottalIsland::new(
-            card,
-            two_mass,
-            &chart.to_duct_for_test(),
-            &air(),
-            Termination::IdealOpen,
-            RATE,
-        )
-        .expect("island");
-        let n = (0.6 * f64::from(RATE)) as usize;
-        let mut flow = Vec::with_capacity(n);
-        let mut gaps = Vec::with_capacity(n);
-        for k in 0..n {
-            let attack = (k as f64 / (0.04 * f64::from(RATE))).min(1.0);
-            let frame = island.step(p_sub * attack).expect("step");
-            flow.push(frame.flow_m3_s);
-            gaps.push(frame.gap_m);
-        }
-        let tail = n / 2;
-        let q = glottal_qois(&flow[tail..], &gaps[tail..], f64::from(RATE));
-        let mut m = BTreeMap::new();
-        m.insert("f0_hz".to_string(), q.f0_hz);
-        m.insert("open_quotient".to_string(), q.open_quotient);
-        m.insert("spectral_slope_db_oct".to_string(), q.spectral_slope_db_oct);
-        m.insert("jitter".to_string(), q.jitter);
-        m.insert(
-            "onset_pa_class".to_string(),
-            if two_mass { 500.0 } else { 5800.0 },
-        );
-        m
+    let mut island = GlottalIsland::new(
+        card,
+        two_mass,
+        &chart.to_duct_for_test(),
+        &air(),
+        Termination::IdealOpen,
+        RATE,
+    )
+    .expect("island");
+    let n = BAKEOFF_STEPS;
+    let mut flow = Vec::with_capacity(n);
+    let mut gaps = Vec::with_capacity(n);
+    for k in 0..n {
+        let attack = (k as f64 / (0.04 * f64::from(RATE))).min(1.0);
+        let frame = island.step(p_sub * attack).expect("step");
+        flow.push(frame.flow_m3_s);
+        gaps.push(frame.gap_m);
+    }
+    let tail = n / 2;
+    let q = glottal_qois_with_options(
+        &flow[tail..],
+        &gaps[tail..],
+        f64::from(RATE),
+        GlottalQoiOptions::default(),
+    )
+    .expect("measure the stationary tail");
+    // Only the two-mass image uses Newton. The explicit image also counts
+    // force evaluations, but those are not implicit solver iterations.
+    let iterations = if two_mass {
+        usize::try_from(island.force_passes().1).expect("Newton pass count")
+    } else {
+        0
     };
-    let one = measure(false, 7200.0);
-    let two = measure(true, 1400.0);
-    println!("one-dof: {one:?}");
-    println!("two-mass: {two:?}");
+    (q, iterations)
+}
+
+fn live_glottis_bakeoff() -> BakeoffReceipt {
+    let card = FoldCard::two_mass_standard();
+    let (single, explicit_iterations) = measure_glottis(card, false, 7200.0);
+    let (double, newton_iterations) = measure_glottis(card, true, 1400.0);
+    let folds = [single, double];
+    // Both contenders must have exactly the same finite comparison columns.
+    // Keep the fitted spectrum even when its residual precludes a slope.
+    let compare_jitter = folds.iter().all(|q| q.jitter.is_finite());
+    let compare_slope = folds.iter().all(|q| q.spectral_slope_db_oct.is_finite());
+    let [one, two] = folds.map(|q| {
+        assert!(q.f0_hz.is_finite() && q.f0_hz > 0.0, "{q:?}");
+        assert!(q.open_quotient > 0.0 && q.open_quotient <= 1.0, "{q:?}");
+        let mut row = BTreeMap::from([
+            ("f0_hz".to_string(), q.f0_hz),
+            ("open_quotient".to_string(), q.open_quotient),
+            (
+                "resolved_harmonics".to_string(),
+                q.resolved_harmonics as f64,
+            ),
+            ("fit_residual_rms_m3_s".to_string(), q.harmonic_residual_rms),
+            (
+                "crossing_intervals".to_string(),
+                q.crossing_intervals as f64,
+            ),
+            (
+                "inconsistent_intervals".to_string(),
+                q.inconsistent_intervals as f64,
+            ),
+        ]);
+        // All six fitted orders are below Nyquist throughout this fixture.
+        for (i, peak) in q.harmonic_peak_amplitudes.iter().enumerate() {
+            row.insert(format!("h{}_peak_m3_s", i + 1), *peak);
+        }
+        if compare_slope {
+            row.insert("spectral_slope_db_oct".to_string(), q.spectral_slope_db_oct);
+        }
+        if compare_jitter {
+            row.insert("jitter".to_string(), q.jitter);
+        }
+        row
+    });
+    let [a, b] = folds.map(|q| {
+        let jitter = if q.crossing_intervals < 3 || q.inconsistent_intervals != 0 {
+            assert!(q.jitter.is_nan(), "{q:?}");
+            format!(
+                "unavailable ({} intervals, {} inconsistent)",
+                q.crossing_intervals, q.inconsistent_intervals
+            )
+        } else {
+            assert!(q.jitter.is_finite() && q.jitter >= 0.0, "{q:?}");
+            q.jitter.to_string()
+        };
+        let slope = if q.resolved_harmonics < 2 {
+            assert!(q.spectral_slope_db_oct.is_nan(), "{q:?}");
+            format!(
+                "unavailable (resolved harmonics = {})",
+                q.resolved_harmonics
+            )
+        } else {
+            assert!(q.spectral_slope_db_oct.is_finite(), "{q:?}");
+            format!("{} dB/oct", q.spectral_slope_db_oct)
+        };
+        format!("crossing jitter = {jitter}, spectral slope = {slope}")
+    });
     let mut cards = Vec::new();
-    for v in [0.125e-3f64, 0.025e-3, 80.0, 8.0, 25.0, 1.4e-2] {
+    for v in [
+        card.mass_lower_kg,
+        card.mass_upper_kg,
+        card.stiffness_lower_n_m,
+        card.stiffness_upper_n_m,
+        card.coupling_n_m,
+        card.fold_length_m,
+    ] {
         cards.extend_from_slice(&v.to_bits().to_le_bytes());
     }
     let rationale = format!(
-        "Measured on the identical fixture above each island's own threshold. one-dof: {one:?}. \
-         two-mass: {two:?}. The onset classes differ 10x (5.8 vs 0.5 kPa under the corrected \
-         volume-normalized load) — the budget/realism split D21 keeps both for."
+        "D21 retains both scopes. The two-mass simulation supplies the reference column. \
+         One-DOF {a}. Two-mass {b}. The historical onset \
+         classes (5.8 and 0.5 kPa) come from a separate pressure sweep."
     );
-    let receipt = BakeoffReceipt {
+    BakeoffReceipt {
         filling: "voice-glottis".to_string(),
         fixture: "crates/fs-couple/tests/vowel_gates.rs: identical licensed two-mass card + \
                   Assaneo /u/ tract; each island driven above ITS OWN corrected-load threshold \
@@ -243,13 +310,13 @@ fn mint_glottis_bakeoff_receipt() {
                 owner_crates: vec!["fs-couple".to_string(), "fs-phs".to_string()],
                 measured: one,
                 states: 2,
-                steps: 28_800,
-                solver_iterations: 0,
+                steps: BAKEOFF_STEPS,
+                solver_iterations: explicit_iterations,
                 failure_modes: vec![
                     "loud-pressure onset class (~5.8 kPa under the corrected tract load) and \
                      non-monotone onset-vs-stiffness (fixed mucosal delay phase tuning)"
                         .to_string(),
-                    "rough source (jitter ~0.1) — character, not solo smoothness".to_string(),
+                    "Extra flow crossings can prevent cycle labeling.".to_string(),
                 ],
             },
             ContenderResult {
@@ -261,25 +328,29 @@ fn mint_glottis_bakeoff_receipt() {
                 ],
                 measured: two,
                 states: 4,
-                steps: 28_800,
-                solver_iterations: 0,
-                failure_modes: vec![
-                    "flow skew near-symmetric without glottal-duct inertance (named upgrade)"
-                        .to_string(),
-                ],
+                steps: BAKEOFF_STEPS,
+                solver_iterations: newton_iterations,
+                failure_modes: Vec::new(),
             },
         ],
         outcome: BakeoffOutcome::KeepBoth {
             scope_a: "one-dof-surface-wave keeps the cheap-ensemble scope: 2 states, robust \
-                      limit cycle, loud-pressure onset class, rough-source character"
+                      limit cycle, loud-pressure onset class"
                 .to_string(),
             scope_b: "two-mass keeps the solo-realism scope: physiological onset pressures, \
-                      the vertical-phase mechanism, low jitter — the voice claims build on it"
+                      the vertical-phase mechanism"
                 .to_string(),
         },
         rationale,
         listening_receipts: Vec::new(),
-    };
+    }
+}
+
+#[test]
+#[ignore = "minting run: measures both islands and writes the receipt"]
+fn mint_glottis_bakeoff_receipt() {
+    let receipt = live_glottis_bakeoff();
+    println!("{}", receipt.rationale);
     let bytes = receipt.to_canonical_bytes().expect("canonical");
     println!("receipt hash: {}", receipt.content_hash().expect("hash"));
     std::fs::write(
@@ -303,12 +374,28 @@ fn vw_003_committed_glottis_receipt_decides() {
     let receipt = BakeoffReceipt::from_canonical_bytes(&bytes).expect("decode");
     receipt.validate().expect("valid");
     assert_eq!(receipt.filling, "voice-glottis");
-    match &receipt.outcome {
-        BakeoffOutcome::KeepBoth { scope_a, scope_b } => {
-            assert!(scope_a.contains("cheap-ensemble"));
-            assert!(scope_b.contains("solo-realism"));
+    // The stored D21 decision predates the current fold law. Exercise today's
+    // producer, including its canonical encoder, without rewriting that record.
+    let live = live_glottis_bakeoff();
+    let current = live.to_canonical_bytes().expect("current measurements");
+    let replay = BakeoffReceipt::from_canonical_bytes(&current).expect("current decode");
+    assert_eq!(replay.shared_cards, receipt.shared_cards);
+    assert_eq!(replay, live);
+    assert_eq!(replay.reference, replay.contenders[1].measured);
+    assert!(replay.contenders[1].solver_iterations >= BAKEOFF_STEPS);
+    for (row, stored) in replay.contenders.iter().zip(&receipt.contenders) {
+        assert_eq!(row.image, stored.image);
+        println!("{}: {:?}", row.image, row.measured);
+    }
+    println!("{}", live.rationale);
+    for outcome in [&receipt.outcome, &replay.outcome] {
+        match outcome {
+            BakeoffOutcome::KeepBoth { scope_a, scope_b } => {
+                assert!(scope_a.contains("cheap-ensemble"));
+                assert!(scope_b.contains("solo-realism"));
+            }
+            other => panic!("expected KeepBoth, found {other:?}"),
         }
-        other => panic!("expected KeepBoth, found {other:?}"),
     }
     // D21: both glottis rows remain in the live registry.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,8 +407,9 @@ fn vw_003_committed_glottis_receipt_decides() {
     assert!(registry.contains("\"image\": \"one-dof-surface-wave\""));
     assert!(registry.contains("\"image\": \"two-mass\""));
     println!(
-        "{{\"suite\":\"fs-couple\",\"case\":\"vw-003-receipt\",\"verdict\":\"pass\",\"hash\":\"{}\"}}",
-        receipt.content_hash().expect("hash")
+        "{{\"suite\":\"fs-couple\",\"case\":\"vw-003-receipt\",\"verdict\":\"pass\",\"hash\":\"{}\",\"live_hash\":\"{}\"}}",
+        receipt.content_hash().expect("hash"),
+        live.content_hash().expect("live hash")
     );
 }
 

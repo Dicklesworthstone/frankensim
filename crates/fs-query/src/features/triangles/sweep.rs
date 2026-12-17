@@ -3,7 +3,8 @@
 //! A fixed separating plane is checked at BOTH endpoints of a subwindow.
 //! Every vertex and the sphere centre are affine in time, so this proves
 //! separation throughout that window. Closest-point samples only suggest plane
-//! directions; they never admit a path. Windows without a proof are subdivided
+//! directions; they never admit a path. At exact axis contact a tilting plane
+//! can also certify recession. Windows without a proof are subdivided
 //! and eventually return PossibleContact, including unresolved grazing. This
 //! certifies the declared linear coordinate interpolation, not a curved flow.
 
@@ -347,7 +348,7 @@ fn linear_sphere_triangle_with_radii(
         // interval proof. Its whole-path result remains valid for this window.
         if lo == 0.0
             && hi == 1.0
-            && exact_axis_separation(
+            && axis_or_tilting_separation(
                 center_start,
                 center_end,
                 radii,
@@ -564,7 +565,7 @@ fn affine_hull(a: Interval, b: Interval, lo: f64, hi: f64) -> Interval {
     Interval::new(x.lo().min(y.lo()), x.hi().max(y.hi()))
 }
 
-fn exact_axis_separation(
+fn axis_or_tilting_separation(
     c0: [f64; 3],
     c1: [f64; 3],
     radii: [f64; 2],
@@ -585,7 +586,7 @@ fn exact_axis_separation(
     }
     for axis in 0..3 {
         for sign in [1.0, -1.0] {
-            let separated = [(c0, a), (c1, b)].into_iter().all(|(c, triangle)| {
+            let separated = |c: [f64; 3], triangle: [[f64; 3]; 3]| {
                 triangle.into_iter().all(|vertex| {
                     let mut difference = diff_expansion(c[axis], vertex[axis]);
                     if sign < 0.0 {
@@ -600,13 +601,69 @@ fn exact_axis_separation(
                     }
                     expansion_sign(&difference) >= 0
                 })
-            });
-            if separated {
+            };
+            if !separated(c0, a) {
+                continue;
+            }
+            if separated(c1, b)
+                || (radii[1] == 0.0 && tilting_separation(c0, c1, radii[0], a, b, axis, sign))
+            {
                 return true;
             }
         }
     }
     false
+}
+
+// A face can tilt away from a touching sphere even as one corner approaches.
+// Interpolate an initial signed axis n0 and a candidate final normal n1.
+// Both have the same signed axial component, so n(t) can never vanish.
+// For each vertex, d(t) = centre(t) - vertex(t) is affine. By convexity,
+// |n(t)| <= 1-t + t |n1|. Thus it suffices to bound the quadratic
+// d(t)·n(t) - r (1-t + t |n1|) by its three Bernstein coefficients.
+// The caller proved the first exactly. Check twice the middle and the
+// last with directed bounds, including the length of the rounded normal.
+fn tilting_separation(
+    c0: [f64; 3],
+    c1: [f64; 3],
+    radius: f64,
+    a: [[f64; 3]; 3],
+    b: [[f64; 3]; 3],
+    axis: usize,
+    sign: f64,
+) -> bool {
+    let Ok(face) = closest_triangle_point(c1, b) else {
+        return false;
+    };
+    let pivot = face.unit_normal[axis];
+    if pivot == 0.0 || !pivot.is_finite() {
+        return false;
+    }
+    let normal = face.unit_normal.map(|x| sign * (x / pivot));
+    if !normal.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let n = normal.map(Interval::point);
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let r = Interval::point(radius);
+    let support = r * length;
+    if !support.hi().is_finite() {
+        return false;
+    }
+    let project = |c: [f64; 3], p: [f64; 3]| {
+        (0..3).fold(Interval::point(0.0), |sum, j| {
+            sum + (Interval::point(c[j]) - Interval::point(p[j])) * n[j]
+        })
+    };
+    a.into_iter().zip(b).all(|(start, end)| {
+        let axial =
+            (Interval::point(c1[axis]) - Interval::point(end[axis])) * Interval::point(sign);
+        let middle = project(c0, start) + axial - r - support;
+        let last = project(c1, end) - support;
+        [middle, last]
+            .into_iter()
+            .all(|x| x.lo().is_finite() && x.lo() >= 0.0)
+    })
 }
 
 fn lerp(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
@@ -895,6 +952,48 @@ mod tests {
             ));
         });
     }
+    #[test]
+    fn tilting_face_proves_recession_but_not_overlap_or_mid_path_penetration() {
+        run(|_, cx| {
+            let start = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+            let end = [
+                [0.0, 0.0, 1.0 / 64.0],
+                [1.0, 0.0, 1.0 / 512.0],
+                [0.0, 1.0, 1.0 / 512.0],
+            ];
+            let sweep = |a, b, c, d| {
+                linear_sphere_triangle(c, d, 0.125, a, b, Default::default(), cx).unwrap()
+            };
+            let c = [0.25, 0.25, -0.125];
+            let d = [0.25, 0.25, -0.12];
+            for indices in [[0, 1, 2], [1, 0, 2]] {
+                let result = sweep(indices.map(|i| start[i]), indices.map(|i| end[i]), c, d);
+                assert_eq!(result.examined_windows, 1);
+                assert_eq!(
+                    result.verdict,
+                    LinearSweepVerdict::Clear {
+                        minimum_clearance: 0.0
+                    }
+                );
+            }
+            // Starting one ULP inside must still fail, even though the gap grows.
+            // The diagonal slide starts on a slower part of the face, penetrates
+            // immediately and ends clear over the fast corner.
+            for (from, to) in [
+                ([0.25, 0.25, (-0.125_f64).next_up()], d),
+                ([0.75, 0.125, -0.125], [0.125, 0.125, -0.119]),
+            ] {
+                assert!(matches!(
+                    sweep(start, end, from, to).verdict,
+                    LinearSweepVerdict::PossibleContact {
+                        fraction_start: 0.0,
+                        ..
+                    }
+                ));
+            }
+        });
+    }
+
     #[test]
     fn endpoint_positive_tetrahedra_can_collapse_twice_between_endpoints() {
         run(|_, cx| {

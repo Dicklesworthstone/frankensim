@@ -14,7 +14,7 @@
 use fs_bem::helmholtz::{Formulation, Medium, exterior_pressure_at_points, solve_radiation_batch};
 use fs_bem::panel3d::SpherePanels;
 use fs_couple::modal_acoustic_time::broadband::{
-    BroadbandModalControls, BroadbandModalObserver, ModalTransferSamples,
+    BroadbandModalControls, BroadbandModalError, BroadbandModalObserver, ModalTransferSamples,
 };
 use fs_couple::modal_acoustic_time::{
     ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel, ModalAcousticWorkspace,
@@ -25,10 +25,12 @@ use fs_material::gas::GasState;
 use fs_material::gas_species::input::read_gas_state;
 use fs_math::{c64::C64, det};
 use fs_modal::{
-    ModePair, SliceOptions, SliceReport, WindowPlan, eigh_gen_dense, slice_window, slice_windows,
+    ModePair, SliceOptions, SliceReport, WindowPlan, eigh_gen_dense, slice_window,
+    slice_windows_refined,
 };
 use fs_solid::linear3::tet10::{
-    BoundaryProjection, QuadraticTetProblem, TetQuadrature, promote_p1_to_p2,
+    BoundaryProjection, QuadraticTetProblem, TET10_EDGES, TetQuadrature, promote_p1_to_p2,
+    tet10_shapes,
 };
 use fs_solid::linear3::{
     TetAssemblyBudget, TetElasticAssembly, TetElasticError, TetElasticMaterial,
@@ -1232,13 +1234,42 @@ fn boundary(mesh: &Mesh) -> Vec<[usize; 3]> {
     faces
 }
 
-/// Restrict the finest P1 boundary displacement to nested boundary nodes.
-/// This keeps the structural mode fixed while the BEM axis changes. Every
-/// selected coarse node has an exact corresponding finest node; no nearest
-/// point search or shape-fit can fabricate pressure convergence.
-fn surface_and_shapes(ladder: &Ladder, refinement: usize) -> (SpherePanels, Vec<Vec<f64>>) {
+/// Hold the finest structural field fixed while changing the BEM mesh.
+fn surface_and_shapes(ladder: &Ladder, counts: [usize; 3]) -> (SpherePanels, Vec<Vec<f64>>) {
     let modes: Vec<&ModePair> = ladder.selected.iter().map(|&m| &ladder.modes[m]).collect();
-    surface_for(ladder.design, &ladder.mesh, &modes, refinement)
+    surface_for(ladder.design, &ladder.mesh, &modes, counts)
+}
+
+/// Evaluate a fixed TET10 mode in the same reference chart used by `mesh`.
+/// The structured tetrahedra follow the chain of decreasing fractional
+/// coordinates. Ties lie on a shared face, so either adjacent trace agrees.
+fn trace_weights(
+    fine: [usize; 3],
+    u: [f64; 3],
+    midpoints: &std::collections::BTreeMap<[usize; 2], usize>,
+) -> Vec<(usize, f64)> {
+    let index = |[i, j, k]: [usize; 3]| (i * (fine[1] + 1) + j) * (fine[2] + 1) + k;
+    let x: [f64; 3] = core::array::from_fn(|a| u[a] * fine[a] as f64);
+    let mut cell = core::array::from_fn(|a| (x[a] as usize).min(fine[a] - 1));
+    let t: [f64; 3] = core::array::from_fn(|a| x[a] - cell[a] as f64);
+    let mut axes = [0, 1, 2];
+    axes.sort_by(|&a, &b| t[b].total_cmp(&t[a]));
+    let [a, b, c] = axes.map(|i| t[i]);
+    let (weights, _) = tet10_shapes([1.0 - a, a - b, b - c, c]);
+    let mut nodes = [0; 10];
+    nodes[0] = index(cell);
+    for (j, axis) in axes.into_iter().enumerate() {
+        cell[axis] += 1;
+        nodes[j + 1] = index(cell);
+    }
+    for (e, [i, j]) in TET10_EDGES.into_iter().enumerate() {
+        nodes[e + 4] = midpoints[&[nodes[i], nodes[j]]];
+    }
+    nodes
+        .into_iter()
+        .zip(weights)
+        .filter(|&(_, w)| w != 0.0)
+        .collect()
 }
 
 /// [`surface_and_shapes`] for any list of finest-rung modes.
@@ -1246,23 +1277,210 @@ fn surface_for(
     design: Design,
     finest: &Mesh,
     modes: &[&ModePair],
-    refinement: usize,
+    counts: [usize; 3],
 ) -> (SpherePanels, Vec<Vec<f64>>) {
-    let counts = [12 * refinement, 2 * refinement, refinement];
     let coarse = mesh(counts, design);
     let faces = boundary(&coarse);
-    let surface =
-        SpherePanels::from_triangles(faces.iter().map(|f| f.map(|v| coarse.nodes[v])).collect())
-            .unwrap();
-    let fine = finest.counts;
-    let map: Vec<_> = (0..coarse.nodes.len())
+    let vertices = (0..coarse.nodes.len())
         .map(|node| {
             let k = node % (counts[2] + 1);
             let j = node / (counts[2] + 1) % (counts[1] + 1);
             let i = node / ((counts[1] + 1) * (counts[2] + 1));
-            assert!(fine.iter().zip(counts).all(|(a, b)| a % b == 0));
-            ((i * fine[0] / counts[0]) * (fine[1] + 1) + j * fine[1] / counts[1]) * (fine[2] + 1)
-                + k * fine[2] / counts[2]
+            [i, j, k]
+        })
+        .collect();
+    trace_surface(
+        design,
+        finest,
+        modes,
+        counts,
+        vertices,
+        faces,
+        &coarse.nodes,
+    )
+}
+
+/// A staggered grid avoids the long cell diagonals of a rectangular
+/// triangulation. The same row runs across each corner of the undercut.
+/// Integer chart coordinates keep both symmetry planes and all seams exact.
+fn band_surface(
+    design: Design,
+    finest: &Mesh,
+    modes: &[&ModePair],
+) -> (SpherePanels, Vec<Vec<f64>>) {
+    const DEN: [usize; 3] = [168, 20, 10];
+    let line = |r: usize, x| match r {
+        0..=5 => [x, 10 + 2 * r, 0],
+        6..=10 => [x, 20, 2 * (r - 5)],
+        _ => [x, 20 - 2 * (r - 10), 10],
+    };
+    let mut quarter = Vec::new();
+    for r in 0..15 {
+        let plain = |i: usize| line(r + r % 2, 84 + 2 * i);
+        let shifted = |i: usize| line(r + 1 - r % 2, (83 + 2 * i).clamp(84, 168));
+        let mut add = |mut t: [[usize; 3]; 3]| {
+            if r % 2 == 1 {
+                t.swap(1, 2);
+            }
+            quarter.push(t);
+        };
+        for i in 0..42 {
+            add([plain(i), shifted(i + 1), plain(i + 1)]);
+        }
+        for i in 0..=42 {
+            add([plain(i), shifted(i), shifted(i + 1)]);
+        }
+    }
+    // Each end cell is a four-triangle fan, keeping every edge short.
+    for y in (10..20).step_by(2) {
+        for z in (0..10).step_by(2) {
+            let corners = [
+                [168, y, z],
+                [168, y + 2, z],
+                [168, y + 2, z + 2],
+                [168, y, z + 2],
+            ];
+            for i in 0..4 {
+                quarter.push([[168, y + 1, z + 1], corners[i], corners[(i + 1) % 4]]);
+            }
+        }
+    }
+    let mut indices = std::collections::BTreeMap::new();
+    let mut vertices = Vec::new();
+    let mut nodes = Vec::new();
+    let mut faces = Vec::new();
+    for image in 0..4 {
+        for t in &quarter {
+            let mut face = t.map(|v| {
+                let mut u = v;
+                let mut p = design.point(core::array::from_fn(|a| v[a] as f64 / DEN[a] as f64));
+                p[0] -= 0.5 * L * design.scale;
+                for a in 0..2 {
+                    if image & (1 << a) != 0 {
+                        u[a] = DEN[a] - u[a];
+                        p[a] = -p[a];
+                    }
+                }
+                *indices.entry(u).or_insert_with(|| {
+                    vertices.push(u);
+                    nodes.push(p);
+                    nodes.len() - 1
+                })
+            });
+            if image == 1 || image == 2 {
+                face.swap(1, 2);
+            }
+            faces.push(face);
+        }
+    }
+    // Every directed edge has exactly one oppositely oriented neighbour.
+    let mut edges = std::collections::BTreeSet::new();
+    for &[a, b, c] in &faces {
+        for edge in [(a, b), (b, c), (c, a)] {
+            assert!(edges.insert(edge));
+        }
+    }
+    assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
+    trace_surface(design, finest, modes, DEN, vertices, faces, &nodes)
+}
+
+#[test]
+fn staggered_bar_resolves_the_band_and_preserves_quadratic_trace() {
+    let design = Design {
+        depth: 0.23,
+        scale: 0.78,
+    };
+    let grid = mesh([12, 2, 1], design);
+    let nodes = with_cx(|cx| {
+        promote_p1_to_p2(&grid.nodes, &grid.tets, Some(&DesignSurface(design)), cx)
+            .unwrap()
+            .0
+    });
+    let field = |x: f64, y: f64| [x * x, x * y, 1.0 + y * y];
+    let mode = ModePair {
+        phi: nodes.iter().flat_map(|v| field(v[0], v[1])).collect(),
+        lambda: 1.0,
+        residual: 0.0,
+        interval: (1.0, 1.0),
+    };
+    let (s, trace) = band_surface(design, &grid, &[&mode]);
+    assert_eq!(s.centroids().len(), 5500);
+    assert!(
+        medium().sound_speed / (RECEIVER_BAND_HZ * s.resolution_length())
+            >= fs_bem::helmholtz::MIN_PANELS_PER_WAVELENGTH
+    );
+    for ((t, normal), &actual) in s
+        .triangles()
+        .unwrap()
+        .iter()
+        .zip(s.normals())
+        .zip(&trace[0])
+    {
+        let expected = t
+            .iter()
+            .map(|p| {
+                let v = field(p[0] + 0.5 * L * design.scale, p[1]);
+                (0..3).map(|i| v[i] * normal[i]).sum::<f64>()
+            })
+            .sum::<f64>()
+            / 3.0;
+        assert!((expected - actual).abs() < 1e-14);
+    }
+    let volume = s
+        .centroids()
+        .iter()
+        .zip(s.normals())
+        .zip(s.areas())
+        .map(|((x, n), a)| x[0] * n[0] * a)
+        .sum::<f64>();
+    let exact = L * W * T * design.scale.powi(3) * (1.0 - 0.6 * 8.0 / 15.0 * design.depth);
+    assert!((volume / exact - 1.0).abs() < 1e-3);
+}
+
+fn trace_surface(
+    design: Design,
+    finest: &Mesh,
+    modes: &[&ModePair],
+    counts: [usize; 3],
+    vertices: Vec<[usize; 3]>,
+    faces: Vec<[usize; 3]>,
+    nodes: &[[f64; 3]],
+) -> (SpherePanels, Vec<Vec<f64>>) {
+    let surface =
+        SpherePanels::from_triangles(faces.iter().map(|f| f.map(|v| nodes[v])).collect()).unwrap();
+    let fine = finest.counts;
+    let nested = fine.iter().zip(counts).all(|(a, b)| a % b == 0);
+    let mut midpoints = std::collections::BTreeMap::new();
+    if !nested {
+        let (_, elements) = with_cx(|cx| {
+            promote_p1_to_p2(
+                &finest.nodes,
+                &finest.tets,
+                Some(&DesignSurface(design)),
+                cx,
+            )
+            .expect("original TET10 connectivity")
+        });
+        for element in elements {
+            for (e, [i, j]) in TET10_EDGES.into_iter().enumerate() {
+                let mut edge = [element[i], element[j]];
+                edge.sort_unstable();
+                midpoints.insert(edge, element[e + 4]);
+            }
+        }
+    }
+    let map: Vec<_> = vertices
+        .into_iter()
+        .map(|[i, j, k]| {
+            if nested {
+                let v = ((i * fine[0] / counts[0]) * (fine[1] + 1) + j * fine[1] / counts[1])
+                    * (fine[2] + 1)
+                    + k * fine[2] / counts[2];
+                vec![(v, 1.0)]
+            } else {
+                let u = core::array::from_fn(|a| [i, j, k][a] as f64 / counts[a] as f64);
+                trace_weights(fine, u, &midpoints)
+            }
         })
         .collect();
     let shapes = modes
@@ -1275,7 +1493,13 @@ fn surface_for(
                     face.iter()
                         .map(|&v| {
                             (0..3)
-                                .map(|c| mode.phi[3 * map[v] + c] * normal[c])
+                                .map(|c| {
+                                    map[v]
+                                        .iter()
+                                        .map(|&(n, w)| w * mode.phi[3 * n + c])
+                                        .sum::<f64>()
+                                        * normal[c]
+                                })
                                 .sum::<f64>()
                         })
                         .sum::<f64>()
@@ -1288,28 +1512,51 @@ fn surface_for(
 }
 
 struct RadiationLadder {
-    pressures: Vec<[C64; 5]>,
-    panel_counts: Vec<usize>,
+    pressures: [[C64; 5]; 3],
+    panel_counts: [[usize; 3]; 5],
+    refinements: [[usize; 3]; 5],
 }
 
 fn radiation() -> &'static RadiationLadder {
     RADIATION.get_or_init(|| {
         let ladder = undercut();
-        let mut pressures = Vec::new();
-        let mut panel_counts = Vec::new();
-        for refinement in [1, 2, 4] {
+        let mut pressures = [[C64::ZERO; 5]; 3];
+        let mut panel_counts = [[0; 3]; 5];
+        let mut refinements = [[1, 2, 4]; 5];
+        // Keep every admitted rung. Only when the first mesh fails acoustic
+        // resolution, extend that mode to 6x (5472 panels). The next
+        // doubling to 8x would exceed the dense operator's 8192-panel cap.
+        for r in [1, 2, 4, 6] {
+            if !refinements.iter().any(|rs| rs.contains(&r)) {
+                continue;
+            }
             let started = Instant::now();
-            let (surface, shapes) = surface_and_shapes(ladder, refinement);
-            let mut p = [C64::ZERO; 5];
+            let (surface, shapes) = surface_and_shapes(ladder, [12 * r, 2 * r, r]);
             for mode in 0..5 {
+                let Some(slot) = refinements[mode].iter().position(|&step| step == r) else {
+                    continue;
+                };
                 let omega = TAU * ladder.rungs[3].frequencies[mode];
                 // Unit generalized modal velocity, NOT displacement. H has
                 // units Pa s/(m sqrt(kg)); physical exp(-iwt) velocity of a
                 // unit displacement is -i*w*phi, and the corresponding
                 // displacement transfer is therefore -i*w*H.
                 let velocity: Vec<_> = shapes[mode].iter().map(|&phi| C64::from_re(phi)).collect();
-                let solved = solve_radiation_batch(&surface, omega / medium().sound_speed,
-                    medium(), &[velocity.as_slice()], Formulation::BurtonMiller).unwrap();
+                let result = fs_bem::helmholtz::with_dense_workers(4, || {
+                    solve_radiation_batch(&surface, omega / medium().sound_speed,
+                        medium(), &[velocity.as_slice()], Formulation::BurtonMiller)
+                });
+                let solved = match result {
+                    Err(fs_bem::helmholtz::HelmholtzError::TooCoarse { panels_per_wavelength }) if r == 1 => {
+                        row("Burton-Miller-modal-receiver", KINDS[mode], "refuse",
+                            &format!("{{\"panel_count\":{},\"panels_per_wavelength\":{panels_per_wavelength}}}", surface.centroids().len()), started);
+                        refinements[mode] = [2, 4, 6];
+                        continue;
+                    }
+                    other => other.expect("resolved modal radiation"),
+                };
+                panel_counts[mode][slot] = surface.centroids().len();
+                let p = &mut pressures[slot];
                 p[mode] = exterior_pressure_at_points(&surface, &solved[0], medium(), &[RECEIVER]).unwrap()[0];
                 assert!(p[mode].re.is_finite() && p[mode].im.is_finite());
                 let displacement = p[mode] * C64::new(0.0, -omega);
@@ -1318,14 +1565,13 @@ fn radiation() -> &'static RadiationLadder {
                     surface.centroids().len(), omega / TAU, p[mode].re, p[mode].im,
                     displacement.re, displacement.im, solved[0].panels_per_wavelength), started);
             }
-            panel_counts.push(surface.centroids().len());
-            pressures.push(p);
         }
-        RadiationLadder { pressures, panel_counts }
+        assert!(panel_counts.iter().flatten().all(|&n| n > 0));
+        RadiationLadder { pressures, panel_counts, refinements }
     })
 }
 
-/// .362: the bar's radiation follows the declared gas. On the coarse rung, the
+/// .362: the bar's radiation follows the declared gas. On one common mesh, the
 /// receiver pressure of each mode per unit modal velocity is rho-linear to
 /// 1e-12 at equal c (0.7 atm), as the linear BEM requires at fixed k. CO2 and
 /// 80/20 He-O2 move k as well; the bar is not compact (kL near 3 even for the
@@ -1342,7 +1588,10 @@ fn bar_radiation_follows_the_declared_gas() {
         (air.density.to_bits(), air.sound_speed.to_bits())
     );
     let ladder = undercut();
-    let (surface, shapes) = surface_and_shapes(ladder, 1);
+    // The shortest wavelength is vertical-3 in CO2. Restrict the original
+    // 96 × 8 × 4 vertices by strides 3, 2, 2 so even the longest triangle
+    // edge resolves that wavelength. Use identical panels for every gas.
+    let (surface, shapes) = surface_and_shapes(ladder, [32, 4, 2]);
     let gases = [
         ("reference", *ambient()),
         ("0.7 atm", gas_record("293.15 70927.5 0")),
@@ -1419,12 +1668,24 @@ fn bem_panel_ladder_converges_modal_radiated_pressure() {
         let p: Vec<_> = radiation.pressures.iter().map(|r| r[mode]).collect();
         let differences: Vec<f64> = p.windows(2).map(|w| (w[1] - w[0]).abs()).collect();
         let [d0, d1] = [differences[0], differences[1]];
-        let order = det::ln(d0 / d1) / det::ln(2.0);
+        let r = radiation.refinements[mode];
         assert!(
             d0.is_finite() && d1.is_finite() && d0 > d1 && d1 > 0.0,
             "{kind} complex receiver pressure must converge: {p:?}; differences {differences:?}"
         );
-        let uncertainty = d1 / (d0 / d1 - 1.0);
+        // Complex differences retain phase. For unequal spacings invert
+        // |P0-P1|/|P1-P2| = (h0^p-h1^p)/(h1^p-h2^p) with h proportional to 1/r.
+        let (order, uncertainty) = if r == [1, 2, 4] {
+            (det::ln(d0 / d1) / det::ln(2.0), d1 / (d0 / d1 - 1.0))
+        } else {
+            let h = r.map(|n| 1.0 / n as f64);
+            let order = observed_order(h, [d0, 0.0, -d1]);
+            assert!(
+                order.is_finite(),
+                "{kind} has no observed order on {r:?}: {differences:?}"
+            );
+            (order, d1 / (h_pow(h[1] / h[2], order) - 1.0))
+        };
         let bound = finest[mode].abs() + uncertainty;
         // A mode that is not resolved to 10% of itself may still be claimed
         // as a near-null radiator, only if its whole bound |p| + u lies under
@@ -1447,7 +1708,7 @@ fn bem_panel_ladder_converges_modal_radiated_pressure() {
             if relative <= 0.1 { "pass" } else { "fail" },
             &format!(
                 "{{\"panel_counts\":{:?},\"differences_pa_per_unit_modal_velocity\":{differences:?},\"observed_order\":{order},\"uncertainty_pa_per_unit_modal_velocity\":{uncertainty},\"claim\":\"{claim}\",\"gate_scale_pa_per_unit_modal_velocity\":{scale},\"dominant_pa_per_unit_modal_velocity\":{dominant},\"near_null_fraction\":{NEAR_NULL_FRACTION},\"bound_pa_per_unit_modal_velocity\":{bound},\"relative_uncertainty\":{relative},\"tolerance_relative\":0.1,\"uncertainty_kind\":\"three-rung Richardson estimate; phase retained\"}}",
-                radiation.panel_counts
+                radiation.panel_counts[mode]
             ),
             started,
         );
@@ -1849,12 +2110,13 @@ fn write_artifacts(
                 <= 1.0
     });
     let metadata = format!(
-        "{{\"bar_id\":\"B-undercut\",\"rung_h_m\":{},\"n_tets\":{},\"f_modes_hz\":{:?},\"observed_order\":{:?},\"panel_count\":{},\"p_receiver_pa\":{p:?},\"contact_time_s\":{contact_time},\"wav_blake3\":\"{hash}\",\"sample_rate_hz\":{RATE},\"full_scale_pa\":{FULL_SCALE_PA},\"clipped_samples\":0,\"rigid_contact_coordinates\":6,\"direct_rigid_acceleration_radiation\":\"not modelled\",\"grader_json_path\":\"data/instruments/grades/bars/bar-s1-after.json\",\"before_db\":28.4,\"after_db\":null,\"targeted_ratio\":3,\"targeted_et_note\":\"Db5\",\"cut_depth_fraction\":{},\"uniform_geometry_scale\":{},\"same_specimen\":false,\"element\":\"TET10\",\"numerical_one_cent_band\":{},\"band_refusal_route\":\"finer TET10 rung\",\"wood_loss\":\"unknown:M8-W2c\",\"decay_prediction\":\"unknown\",\"radiation_feedback\":false,\"supports\":false,\"resonator\":false,\"mallet\":\"ideal elastic silicone sphere; no shaft; unknown rate loss\",\"material_scenario\":\"Indian rosewood E_L with bounded correlated hardwood transverse-ratio scenarios\",\"receiver_m\":{RECEIVER:?},\"observer\":\"narrow-band modal transfer at five retained elastic poles\",\"acceptance\":false}}\n",
+        "{{\"bar_id\":\"B-undercut\",\"rung_h_m\":{},\"n_tets\":{},\"f_modes_hz\":{:?},\"observed_order\":{:?},\"panel_count\":{},\"panel_counts_by_mode\":{:?},\"p_receiver_pa\":{p:?},\"contact_time_s\":{contact_time},\"wav_blake3\":\"{hash}\",\"sample_rate_hz\":{RATE},\"full_scale_pa\":{FULL_SCALE_PA},\"clipped_samples\":0,\"rigid_contact_coordinates\":6,\"direct_rigid_acceleration_radiation\":\"not modelled\",\"grader_json_path\":\"data/instruments/grades/bars/bar-s1-after.json\",\"before_db\":28.4,\"after_db\":null,\"targeted_ratio\":3,\"targeted_et_note\":\"Db5\",\"cut_depth_fraction\":{},\"uniform_geometry_scale\":{},\"same_specimen\":false,\"element\":\"TET10\",\"numerical_one_cent_band\":{},\"band_refusal_route\":\"finer TET10 rung\",\"wood_loss\":\"unknown:M8-W2c\",\"decay_prediction\":\"unknown\",\"radiation_feedback\":false,\"supports\":false,\"resonator\":false,\"mallet\":\"ideal elastic silicone sphere; no shaft; unknown rate loss\",\"material_scenario\":\"Indian rosewood E_L with bounded correlated hardwood transverse-ratio scenarios\",\"receiver_m\":{RECEIVER:?},\"observer\":\"narrow-band modal transfer at five retained elastic poles\",\"acceptance\":false}}\n",
         finest.h,
         finest.n_tets,
         finest.frequencies,
         est.orders,
-        radiation().panel_counts.last().unwrap(),
+        radiation().panel_counts.iter().map(|n| n[2]).max().unwrap(),
+        radiation().panel_counts.map(|n| n[2]),
         ladder.design.depth,
         ladder.design.scale,
         band
@@ -1994,22 +2256,48 @@ fn bar_s1_rosewood_loss_scenario_render_replays_and_decays() {
     let started = Instant::now();
     let ladder = undercut();
     let transfer = *radiation().pressures.last().unwrap();
-    let finest = *SUBSTEPS.last().unwrap();
-    let (signal, contact) = render_with(ladder, transfer, finest, 0.0, true);
-    let (replay, replay_contact) = render_with(ladder, transfer, finest, 0.0, true);
-    let (coarser, _) = render_with(ladder, transfer, SUBSTEPS[2], 0.0, true);
-    let energy: f64 = signal.iter().map(|p| p * p).sum();
-    let change: f64 = signal
-        .iter()
-        .zip(&coarser)
-        .map(|(a, b)| (a - b) * (a - b))
-        .sum();
-    let time_axis = (change / energy).sqrt();
+    // The damped note puts more weight on the attack. Resolve its timing
+    // independently of the six-second lossless comparison.
+    let substeps = [8, 16, 32, 64];
+    let mut differences = Vec::new();
+    let (mut signal, mut contact) = render_with(ladder, transfer, substeps[0], 0.0, true);
+    for &steps in &substeps[1..] {
+        let (next, time) = render_with(ladder, transfer, steps, 0.0, true);
+        assert_eq!(signal.len(), next.len());
+        let energy = next.iter().map(|p| p * p).sum::<f64>();
+        let change = next
+            .iter()
+            .zip(&signal)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>();
+        differences.push((change / energy).sqrt());
+        (signal, contact) = (next, time);
+    }
+    let time_axis = *differences.last().unwrap();
+    let (replay, replay_contact) =
+        render_with(ladder, transfer, *substeps.last().unwrap(), 0.0, true);
+    assert_eq!(contact.to_bits(), replay_contact.to_bits());
+    assert_eq!(signal.len(), replay.len());
+    assert!(
+        signal
+            .iter()
+            .zip(&replay)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "same-host exact replay"
+    );
+    assert!(
+        differences.windows(2).all(|w| w[1] < w[0]) && time_axis < 0.01,
+        "strike time step needs refinement: {differences:?}"
+    );
     let rate = RATE as usize;
     let rms = |from: usize, to: usize| {
         (signal[from..to].iter().map(|p| p * p).sum::<f64>() / (to - from) as f64).sqrt()
     };
     let (early, late) = (rms(0, rate / 4), rms(rate, signal.len()));
+    assert!(
+        early > 0.0 && late < 1e-3 * early,
+        "loss law must damp the note"
+    );
     let frequencies = ladder.rungs[3].frequencies;
     let zetas: Vec<f64> = frequencies
         .iter()
@@ -2035,7 +2323,7 @@ fn bar_s1_rosewood_loss_scenario_render_replays_and_decays() {
         let cache =
             std::env::var("BAR_S1_DESIGN_CACHE").map_or("null".to_owned(), |p| format!("\"{p}\""));
         let metadata = format!(
-            "{{\"bar_id\":\"B-undercut\",\"f_modes_hz\":{frequencies:?},\"damping_ratio\":{zetas:?},\"amplitude_decay_rate_per_s\":{rates:?},\"loss_law\":\"1/tau_d = a0 + a2 f^2, a0 = gamma_B/2, a2 = 2 pi^2 eta; Chaigne and Doutaut 1997 JASA 101(1) 539 Table I rosewood bar, Eqs. 18-19\",\"loss_is_scenario\":\"constants measured on another rosewood bar (E 21.3 GPa, 1015 kg/m3); mallet head loss unknown\",\"design_depth\":{},\"design_scale\":{},\"design_cache\":{cache},\"contact_time_s\":{contact},\"time_axis_relative_l2_substeps_8_to_16\":{time_axis},\"early_rms_pa_first_quarter_s\":{early},\"late_rms_pa_after_1_s\":{late},\"wav_blake3\":\"{hash}\",\"sample_rate_hz\":{RATE},\"full_scale_pa\":{FULL_SCALE_PA},\"encoding\":\"float32\",\"receiver_m\":{RECEIVER:?},\"observer\":\"narrow-band modal transfer at five retained elastic poles, Burton-Miller\",\"supports\":false,\"resonator\":false,\"same_specimen\":false,\"acceptance\":false}}\n",
+            "{{\"bar_id\":\"B-undercut\",\"f_modes_hz\":{frequencies:?},\"damping_ratio\":{zetas:?},\"amplitude_decay_rate_per_s\":{rates:?},\"loss_law\":\"1/tau_d = a0 + a2 f^2, a0 = gamma_B/2, a2 = 2 pi^2 eta; Chaigne and Doutaut 1997 JASA 101(1) 539 Table I rosewood bar, Eqs. 18-19\",\"loss_is_scenario\":\"constants measured on another rosewood bar (E 21.3 GPa, 1015 kg/m3); mallet head loss unknown\",\"design_depth\":{},\"design_scale\":{},\"design_cache\":{cache},\"contact_time_s\":{contact},\"substeps\":{substeps:?},\"relative_l2_differences\":{differences:?},\"time_axis_relative_l2\":{time_axis},\"early_rms_pa_first_quarter_s\":{early},\"late_rms_pa_after_1_s\":{late},\"wav_blake3\":\"{hash}\",\"sample_rate_hz\":{RATE},\"full_scale_pa\":{FULL_SCALE_PA},\"encoding\":\"float32\",\"receiver_m\":{RECEIVER:?},\"observer\":\"narrow-band modal transfer at five retained elastic poles, Burton-Miller\",\"supports\":false,\"resonator\":false,\"same_specimen\":false,\"acceptance\":false}}\n",
             ladder.design.depth, ladder.design.scale
         );
         std::fs::write(out.join("bar-s1-loss-render.json"), metadata).unwrap();
@@ -2045,25 +2333,9 @@ fn bar_s1_rosewood_loss_scenario_render_replays_and_decays() {
         "loss",
         "pass",
         &format!(
-            "{{\"damping_ratio\":{zetas:?},\"amplitude_decay_rate_per_s\":{rates:?},\"time_axis_relative_l2\":{time_axis},\"early_rms_pa\":{early},\"late_rms_pa\":{late},\"contact_time_s\":{contact},\"acceptance\":false}}"
+            "{{\"damping_ratio\":{zetas:?},\"amplitude_decay_rate_per_s\":{rates:?},\"substeps\":{substeps:?},\"relative_l2_differences\":{differences:?},\"time_axis_relative_l2\":{time_axis},\"early_rms_pa\":{early},\"late_rms_pa\":{late},\"contact_time_s\":{contact},\"acceptance\":false}}"
         ),
         started,
-    );
-    assert_eq!(contact.to_bits(), replay_contact.to_bits());
-    assert!(
-        signal
-            .iter()
-            .zip(&replay)
-            .all(|(a, b)| a.to_bits() == b.to_bits()),
-        "same-host exact replay"
-    );
-    assert!(
-        time_axis < 0.01,
-        "strike time step needs refinement: {time_axis}"
-    );
-    assert!(
-        early > 0.0 && late < 1e-3 * early,
-        "loss law must damp the note"
     );
 }
 
@@ -2436,10 +2708,11 @@ fn boxwood_contact_on_coarse_rung_against_measured_duration_and_silicone_levels(
 const RECEIVER_BAND_HZ: f64 = 16_000.0;
 /// Lower edge of the elastic window: above the six rigid modes, below the first elastic one.
 const ELASTIC_LOW_HZ: f64 = 20.0;
-/// Ordered parallel slicing windows across the band (one worker each).
+/// Ordered slicing windows across the band. Limit simultaneous factors
+/// independently of the number of frequency intervals.
 const BAND_WINDOWS: usize = 8;
 /// Parallel BEM frequency solves.
-const BEM_THREADS: usize = 16;
+const BEM_THREADS: usize = 2;
 /// Transfer training grid: log-spaced to the split, then a linear step that keeps
 /// several samples per period of the path-difference ripple across a 0.3 m bar.
 const GRID_LOW_HZ: f64 = 50.0;
@@ -2471,8 +2744,7 @@ fn band_options() -> SliceOptions {
     let mut o = options();
     // A window holds a few modes: a bounded Krylov budget per window.
     o.max_lanczos = 512;
-    // The window plan admits every window's factor at this cap: 1 GiB each (the finest
-    // rung's factor is 248 MB), so eight windows stay inside the 64 GiB plan.
+    // The finest rung's factor is 248 MB. Bound each worker separately.
     o.ldlt.max_factor_bytes = Some(1 << 30);
     o
 }
@@ -2493,9 +2765,9 @@ fn band_modes() -> &'static BandModes {
                     .windows(2)
                     .map(|w| ((TAU * w[0]).powi(2), (TAU * w[1]).powi(2)))
                     .collect(),
-                threads: BAND_WINDOWS,
+                threads: 3,
                 maximum_windows: BAND_WINDOWS,
-                maximum_bytes: 64 << 30,
+                maximum_bytes: 14 << 30,
                 maximum_relative_halfwidth: 1e-8,
                 coordinates: None,
             };
@@ -2507,7 +2779,7 @@ fn band_modes() -> &'static BandModes {
                 cx.checkpoint().expect("cancel before rung");
                 let mesh = mesh([24 * r, 2 * r, r], design);
                 let (nodes, n_tets, a) = tet10_assemble(&mesh, design, &mat, cx);
-                let report = slice_windows(&a.stiffness, &a.mass, &plan, &band_options(), cx)
+                let report = slice_windows_refined(&a.stiffness, &a.mass, &plan, &band_options(), cx)
                     .expect("certified band windows");
                 let (nnz, wall) = (report.symbolic_nnz_l, report.receipt.wall_s);
                 let mut modes: Vec<ModePair> =
@@ -2524,8 +2796,9 @@ fn band_modes() -> &'static BandModes {
                     "h",
                     "pass",
                     &format!(
-                        "{{\"bar_id\":\"B-undercut\",\"element\":\"TET10\",\"rung_h_m\":{h},\"n_tets\":{n_tets},\"free_dofs\":{},\"band_hz\":[{ELASTIC_LOW_HZ},{RECEIVER_BAND_HZ}],\"windows\":{BAND_WINDOWS},\"mode_count\":{},\"f_modes_hz\":{frequencies:?},\"eigen_uncertainty_hz\":{errors:?},\"symbolic_nnz_l\":{nnz},\"slice_wall_s\":{wall}}}",
+                        "{{\"bar_id\":\"B-undercut\",\"element\":\"TET10\",\"rung_h_m\":{h},\"n_tets\":{n_tets},\"free_dofs\":{},\"band_hz\":[{ELASTIC_LOW_HZ},{RECEIVER_BAND_HZ}],\"windows\":{BAND_WINDOWS},\"max_relative_halfwidth\":{},\"mode_count\":{},\"f_modes_hz\":{frequencies:?},\"eigen_uncertainty_hz\":{errors:?},\"symbolic_nnz_l\":{nnz},\"slice_wall_s\":{wall}}}",
                         a.free_dofs.len(),
+                        report.receipt.maximum_relative_halfwidth,
                         frequencies.len()
                     ),
                     started,
@@ -2592,9 +2865,9 @@ fn band_estimates(b: &BandModes) -> Option<Vec<Estimate>> {
 /// exp(-iwt)), plus the BEM panel ladder where the coarser surface is admitted.
 struct BandRadiation {
     samples: ModalTransferSamples,
-    panel_counts: [usize; 2],
-    /// (Hz, max over modes of |H_fine - H_coarse| / max over modes of |H_fine|).
-    ladder_change: Vec<(f64, f64)>,
+    panel_counts: [usize; 3],
+    /// [Hz, max over modes of |H_fine - H_middle| / max over modes of |H_fine|].
+    ladder_change: Vec<[f64; 2]>,
     /// Panels per wavelength of the fine surface at the top training frequency.
     top_panels_per_wavelength: f64,
 }
@@ -2622,19 +2895,31 @@ fn band_grid() -> (Vec<f64>, Vec<f64>) {
 
 /// Receiver pressure of every field at one frequency, or `None` when the surface
 /// is below the BEM panels-per-wavelength floor there.
-fn band_solve(surface: &SpherePanels, shapes: &[Vec<f64>], hz: f64) -> Option<(Vec<C64>, f64)> {
+fn band_solve(
+    surface: &SpherePanels,
+    shapes: &[Vec<f64>],
+    hz: f64,
+    center_x: Option<f64>,
+) -> Option<(Vec<C64>, f64)> {
     let fields: Vec<Vec<C64>> = shapes
         .iter()
         .map(|s| s.iter().map(|&v| C64::from_re(v)).collect())
         .collect();
     let refs: Vec<&[C64]> = fields.iter().map(Vec::as_slice).collect();
     let k = TAU * hz / medium().sound_speed;
-    match solve_radiation_batch(surface, k, medium(), &refs, Formulation::BurtonMiller) {
+    let mut receiver = RECEIVER;
+    let solved = if let Some(x) = center_x {
+        receiver[0] -= x;
+        fs_bem::helmholtz::solve_radiation_batch_reflected(surface, k, medium(), &refs, [0, 1])
+    } else {
+        solve_radiation_batch(surface, k, medium(), &refs, Formulation::BurtonMiller)
+    };
+    match solved {
         Ok(solved) => {
             let ppw = solved[0].panels_per_wavelength;
             let p = solved
                 .iter()
-                .map(|s| exterior_pressure_at_points(surface, s, medium(), &[RECEIVER]).unwrap()[0])
+                .map(|s| exterior_pressure_at_points(surface, s, medium(), &[receiver]).unwrap()[0])
                 .collect();
             Some((p, ppw))
         }
@@ -2648,10 +2933,17 @@ fn band_radiation() -> &'static BandRadiation {
         let started = Instant::now();
         let b = band_modes();
         let modes: Vec<&ModePair> = b.modes.iter().collect();
-        let coarse = surface_for(b.design, &b.mesh, &modes, 2);
-        let fine = surface_for(b.design, &b.mesh, &modes, 4);
+        let coarse = surface_for(b.design, &b.mesh, &modes, [24, 4, 2]);
+        let middle = surface_for(b.design, &b.mesh, &modes, [48, 8, 4]);
+        let fine = band_surface(b.design, &b.mesh, &modes);
+        let panel_counts = [&coarse, &middle, &fine].map(|s| s.0.centroids().len());
+        assert!(panel_counts[2] <= fs_bem::helmholtz::MAX_DENSE_PANELS);
+        let top_ppw = medium().sound_speed / (RECEIVER_BAND_HZ * fine.0.resolution_length());
+        assert!(top_ppw >= fs_bem::helmholtz::MIN_PANELS_PER_WAVELENGTH,
+            "fine mesh resolves {RECEIVER_BAND_HZ} Hz with only {top_ppw} panels per wavelength");
         let (training, held) = band_grid();
         let all: Vec<f64> = training.iter().chain(&held).copied().collect();
+        eprintln!("band radiation {panel_counts:?} panels, {top_ppw} ppw, {} frequencies", all.len());
         let next = AtomicUsize::new(0);
         let results: Vec<Mutex<Option<BandSolve>>> = all.iter().map(|_| Mutex::new(None)).collect();
         std::thread::scope(|scope| {
@@ -2662,10 +2954,17 @@ fn band_radiation() -> &'static BandRadiation {
                         if i >= all.len() {
                             break;
                         }
-                        let (p_fine, ppw) =
-                            band_solve(&fine.0, &fine.1, all[i]).expect("fine BEM surface admitted");
-                        let p_coarse = band_solve(&coarse.0, &coarse.1, all[i]).map(|(p, _)| p);
-                        *results[i].lock().unwrap() = Some((p_fine, p_coarse, ppw));
+                        let solved = fs_bem::helmholtz::with_dense_workers(4, || {
+                            let hz = all[i];
+                            let (p, ppw) = band_solve(&fine.0, &fine.1, hz, Some(0.5 * L * b.design.scale))
+                                .expect("fine BEM surface admitted");
+                            let previous = [&coarse, &middle].map(|s| band_solve(&s.0, &s.1, hz, None).map(|(p, _)| p));
+                            (p, previous, ppw)
+                        });
+                        *results[i].lock().unwrap() = Some(solved);
+                        if i % 10 == 0 {
+                            eprintln!("band radiation index {i} at {:.2}s", started.elapsed().as_secs_f64());
+                        }
                     }
                 });
             }
@@ -2678,19 +2977,27 @@ fn band_radiation() -> &'static BandRadiation {
         let row_of = |p: &[C64]| -> Vec<C64> {
             p.iter().copied().chain(std::iter::repeat_n(C64::ZERO, rigid)).collect()
         };
+        let mut original_change = Vec::new();
         let mut ladder_change = Vec::new();
-        for (hz, (p_fine, p_coarse, _)) in all.iter().zip(&solved) {
-            if let Some(p_coarse) = p_coarse {
-                let scale = p_fine.iter().map(|p| p.abs()).fold(0.0, f64::max);
-                let change = p_fine
+        for (&hz, (p_fine, [coarse, middle], _)) in all.iter().zip(&solved) {
+            let change = |a: &[C64], b: &[C64]| {
+                let scale = a.iter().map(|p| p.abs()).fold(0.0, f64::max);
+                assert!(scale > 0.0 && scale.is_finite());
+                a
                     .iter()
-                    .zip(p_coarse)
+                    .zip(b)
                     .map(|(a, b)| (*a - *b).abs())
                     .fold(0.0, f64::max)
-                    / scale;
-                ladder_change.push((*hz, change));
+                    / scale
+            };
+            if let Some(mid) = middle {
+                ladder_change.push([hz, change(p_fine, mid)]);
+                if let Some(low) = coarse {
+                    original_change.push([hz, change(mid, low)]);
+                }
             }
         }
+        assert!(!original_change.is_empty() && original_change.len() < ladder_change.len());
         let modes_total = b.modes.len() + rigid;
         let mut per_mode = vec![Vec::with_capacity(training.len()); modes_total];
         for (p_fine, _, _) in &solved[..training.len()] {
@@ -2712,17 +3019,32 @@ fn band_radiation() -> &'static BandRadiation {
             RECEIVER[2].clamp(-0.5 * extent[2], 0.5 * extent[2]),
         ];
         let distance = det::sqrt((0..3).map(|i| (RECEIVER[i] - nearest[i]).powi(2)).sum::<f64>());
-        let producer = ladder_change.iter().map(|c| c.1).fold(0.0, f64::max);
+        let producer = ladder_change.iter().chain(&original_change).map(|c| c[1]).fold(0.0, f64::max);
+        // Retain the actual complex samples even if a later fit refuses.
+        // A diagnostic export is never read back by the acceptance test.
+        if let Some(out) = artifact_dir() {
+            use std::io::Write;
+            std::fs::create_dir_all(&out).unwrap();
+            let file = std::fs::File::create(out.join("bar-s1-band-transfers.csv")).unwrap();
+            let mut csv = std::io::BufWriter::new(file);
+            writeln!(csv, "grid,omega_rad_s,mode,real,imag,delay_s").unwrap();
+            for (i, (&hz, (p, _, _))) in all.iter().zip(&solved).enumerate() {
+                let grid = if i < training.len() { "train" } else { "held" };
+                for (mode, value) in row_of(p).iter().enumerate() {
+                    writeln!(csv, "{grid},{},{mode},{},{},{}", TAU * hz,
+                        value.re, value.im, distance / medium().sound_speed).unwrap();
+                }
+            }
+            csv.flush().unwrap();
+        }
         let top = solved[training.len() - 1].2;
         row(
             "band-radiation",
             "bem",
             "pass",
             &format!(
-                "{{\"panel_counts\":[{},{}],\"training_hz\":{training:?},\"held_out_hz\":{held:?},\"ladder_change\":{ladder_change:?},\"coarse_admitted_up_to_hz\":{},\"top_panels_per_wavelength\":{top},\"propagation_delay_s\":{},\"formulation\":\"BurtonMiller\",\"rigid_transfers\":\"zero: direct rigid-body radiation not modelled\"}}",
-                coarse.0.centroids().len(),
-                fine.0.centroids().len(),
-                ladder_change.iter().map(|c| c.0).fold(0.0, f64::max),
+                "{{\"panel_counts\":{panel_counts:?},\"training_hz\":{training:?},\"held_out_hz\":{held:?},\"coarse_to_middle\":{original_change:?},\"ladder_change\":{ladder_change:?},\"coarse_admitted_up_to_hz\":{},\"top_panels_per_wavelength\":{top},\"propagation_delay_s\":{},\"formulation\":\"BurtonMiller\",\"rigid_transfers\":\"zero: direct rigid-body radiation not modelled\"}}",
+                original_change.iter().map(|c| c[0]).fold(0.0, f64::max),
                 distance / medium().sound_speed
             ),
             started,
@@ -2739,23 +3061,22 @@ fn band_radiation() -> &'static BandRadiation {
                 propagation_delay_s: distance / medium().sound_speed,
                 producer_relative_error_estimate: producer,
             },
-            panel_counts: [coarse.0.centroids().len(), fine.0.centroids().len()],
+            panel_counts,
             ladder_change,
             top_panels_per_wavelength: top,
         }
     })
 }
 
-/// (fine-surface receiver pressures, coarse ones when admitted, fine panels per wavelength).
-type BandSolve = (Vec<C64>, Option<Vec<C64>>, f64);
+/// Receiver pressures on the fine and both admitted earlier meshes, plus fine ppw.
+type BandSolve = (Vec<C64>, [Option<Vec<C64>>; 2], f64);
 
 fn band_controls(order: usize) -> BroadbandModalControls {
     BroadbandModalControls {
         fit_order: order,
         fit_iterations: 32,
         delay_kernel_half_len: 32,
-        // Every fit is built and reported; the declared budget is asserted afterwards.
-        max_held_out_rel_error: 1e9,
+        max_held_out_rel_error: FIT_BUDGET,
     }
 }
 
@@ -2789,14 +3110,13 @@ fn render_band(
     stroke: &Stroke<'_>,
 ) -> (Vec<f64>, f64, f64, f64) {
     let rate = RATE * substeps;
-    let mut body = band_body(b, rate);
+    let body = band_body(b, rate);
     let (mut observer, report) =
         BroadbandModalObserver::build(&body, &radiation.samples, band_controls(order), rate)
             .expect("band observer");
     let node = strike_node(&b.mesh);
     let mut phi: Vec<f64> = b.modes.iter().map(|m| -m.phi[3 * node + 2]).collect();
     phi.extend_from_slice(&b.rigid_projectors);
-    let mut workspace = ModalAcousticWorkspace::new(&body);
     let mut forces = vec![0.0; phi.len()];
     let h = 1.0 / f64::from(rate);
     let (mut position, mut speed) = (0.0, stroke.speed);
@@ -2805,7 +3125,10 @@ fn render_band(
     for sample in 0..6 * RATE as usize {
         let mut pressure = 0.0;
         for substep in 0..substeps {
-            let displacement: f64 = body
+            // The observer commits this same mechanical step with each
+            // accepted acoustic sample. Read its pre-step contact state.
+            let displacement: f64 = observer
+                .model()
                 .states()
                 .iter()
                 .zip(&phi)
@@ -2825,8 +3148,6 @@ fn render_band(
             for (f, p) in forces.iter_mut().zip(&phi) {
                 *f = p * load;
             }
-            body.step_into(&forces, &mut workspace)
-                .expect("band strike on 3-D modes");
             pressure = observer.step(&forces).expect("broadband observation");
             speed -= h * load / stroke.mass;
             position += h * speed;
@@ -2887,36 +3208,38 @@ fn bar_s1_band_modes_broadband_boxwood_render() {
         started,
     );
     let radiation = band_radiation();
-    let fits: Vec<(usize, f64)> = FIT_ORDERS
-        .iter()
-        .map(|&order| {
-            let rate = RATE * BAND_SUBSTEPS[0];
-            let body = band_body(b, rate);
-            let (_, report) = BroadbandModalObserver::build(
-                &body,
-                &radiation.samples,
-                band_controls(order),
-                rate,
-            )
-            .expect("band observer fit");
-            (order, report.held_out_max_rel_error)
-        })
-        .collect();
-    let order = fits
-        .iter()
-        .find(|f| f.1 <= FIT_BUDGET)
-        .or_else(|| fits.iter().min_by(|a, c| a.1.total_cmp(&c.1)))
-        .unwrap()
-        .0;
-    row(
-        "band-fit-orders",
-        "fit",
-        "pass",
-        &format!(
-            "{{\"held_out_max_rel_error_by_order\":{fits:?},\"order_used\":{order},\"budget\":{FIT_BUDGET}}}"
-        ),
-        started,
-    );
+    let rate = RATE * BAND_SUBSTEPS[0];
+    let body = band_body(b, rate);
+    let mut admitted = None;
+    for order in FIT_ORDERS {
+        match BroadbandModalObserver::build(&body, &radiation.samples, band_controls(order), rate) {
+            Ok((_, report)) => {
+                let error = report.held_out_max_rel_error;
+                assert!(error.is_finite() && error <= FIT_BUDGET);
+                admitted.get_or_insert(order);
+                row(
+                    "band-fit-orders",
+                    "fit",
+                    "pass",
+                    &format!(
+                        "{{\"order\":{order},\"held_out_max_rel_error\":{error},\"budget\":{FIT_BUDGET}}}"
+                    ),
+                    started,
+                );
+            }
+            Err(e @ (BroadbandModalError::Fit(_) | BroadbandModalError::HeldOut { .. })) => {
+                row(
+                    "band-fit-orders",
+                    "fit",
+                    "refuse",
+                    &format!("{{\"order\":{order},\"reason\":\"{e:?}\",\"budget\":{FIT_BUDGET}}}"),
+                    started,
+                );
+            }
+            Err(e) => panic!("band observer setup at order {order}: {e}"),
+        }
+    }
+    let order = admitted.expect("no broadband fit satisfied the held-out budget");
 
     let card = fs_matdb::ContactLawCard::parse(BOXWOOD_CONTACT_PACK, BOXWOOD_CONTACT)
         .expect("boxwood contact card");
@@ -3076,9 +3399,8 @@ fn bar_s1_band_modes_broadband_boxwood_render() {
         estimates.is_some(),
         "the three finest rungs disagree on the band mode count: {counts:?}"
     );
-    let held = fits.iter().find(|f| f.0 == order).unwrap().1;
     assert!(
-        held <= FIT_BUDGET,
-        "broadband fit outside its declared budget: {held} > {FIT_BUDGET}"
+        renders.iter().all(|r| r.3.is_finite() && r.3 <= FIT_BUDGET),
+        "broadband fit outside its declared budget at a render clock"
     );
 }

@@ -374,6 +374,36 @@ class BlindSpotsAndDescriptors(unittest.TestCase):
         with self.assertRaises(desc_mod.MissingBandSplitFrequency):
             desc_mod.band_split_statistics(x, [], None)
 
+    def test_low_harmonic_contrasts(self):
+        """G0/G3: measure each line relative to H1, retaining weak even harmonics."""
+        levels = np.array([-2, -24, -6, -90, -9, -12], dtype=float)
+        for gain in (0, -18):
+            np.testing.assert_equal(desc_mod.low_harmonics(dict(harm_db=levels + gain)), [-22, -4, -60, -7])
+        for invalid in (levels[:4], levels - 48, [0, -24, np.nan, -90, -9]):
+            self.assertIsNone(desc_mod.low_harmonics(dict(harm_db=invalid)))
+        ref = dict(harm_db=levels)
+        model = dict(harm_db=levels + [0, 6, -3, 2, 1, 99])
+        result = desc_mod._harmonic_comparison(ref, model, [], {"tone": ref})
+        self.assertEqual(result["candidate_minus_reference_db"], [6, -3, 0, 1])
+        self.assertEqual(result["candidate_mae_db"], 2.5)
+        self.assertIsNone(result["null_minus_dynamic_db"]["tone"])
+
+    def test_clarinet_low_harmonic_ordering(self):
+        """G2: a separate H2–5 check on the low concert D and E, independent of spec_db."""
+        scratch = Path(required_env("IRP_GRADE_SCRATCH"))
+        lib = json.loads(required_file(scratch / "grade" / os.environ.get("LIBFILE", "library.json")).read_text())
+        for name in ("D3", "E3"):
+            with self.subTest(note=name):
+                t = ig.find(lib, "clarinet", ig.midi_of(name), dyn="mf")[0]
+                other = [e for e in lib if ig.same_condition(e, t) and e["note"] == t["note"]
+                         and e["dyn"] in ("pp", "ff")]
+                self.assertEqual({e["dyn"] for e in other}, {"pp", "ff"})
+                b = desc_mod.null_baselines(t["desc"], harmonic_candidate=t["desc"], other_dynamics=other)
+                low = b["h2_to_h5_re_h1"]
+                self.assertEqual(low["candidate_mae_db"], 0.0)
+                for tone in ("sine", "1/n", "odd_1/n", "1/n2"):
+                    self.assertGreater(low["null_minus_dynamic_db"][tone], 0.0, tone)
+
     def test_baseline_ordering(self):
         """G2: for every graded reference note, real-vs-real dynamics ruler < every null baseline distance."""
         self.assertIsNotNone(desc_mod, "descriptors module required")

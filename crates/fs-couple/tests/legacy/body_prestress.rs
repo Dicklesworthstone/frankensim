@@ -11,6 +11,7 @@ use fs_plate::PlateError;
 use fs_plate::shell::arching::ReferenceLoadState;
 use fs_plate::shell::junction::{
     EdgeTie, FaceTie, GlueLine, RotationCoupling, TieBudget, TieKind, TieOffset, TieSide,
+    tie_planar_mitc_shells,
 };
 use fs_plate::shell::mitc::thermal::prestress::MembranePrestressLimits;
 use fs_plate::shell::mitc::thermal::{FacetThermalStrain, ShellThermalStrain};
@@ -259,16 +260,14 @@ fn analytic_tension_compression_and_negative_modes_remain_signed() {
         assert_eq!(body.assembly().model.m.row(0), model.pencil().m.row(0));
         let span = 0.25 * expected.abs();
         with_cx(|cx| {
-            let modes = body
-                .eigen_windows(
-                    &window(expected - span, expected + span),
-                    &SliceOptions {
-                        mass_diagonal_equilibration: true,
-                        ..SliceOptions::default()
-                    },
-                    cx,
-                )
-                .unwrap();
+            let plan = window(expected - span, expected + span);
+            let mut options = SliceOptions {
+                mass_diagonal_equilibration: true,
+                ..SliceOptions::default()
+            };
+            // Reserve room for the shared pencil and shifts within the plan.
+            options.ldlt.max_factor_bytes = Some(plan.maximum_bytes / 4);
+            let modes = body.eigen_windows(&plan, &options, cx).unwrap();
             assert_eq!(modes.spectrum().reports[0].modes.len(), 1);
             let actual = modes.spectrum().reports[0].modes[0].lambda;
             near(actual, expected, 2e-11, 1e-9);
@@ -288,8 +287,71 @@ fn analytic_tension_compression_and_negative_modes_remain_signed() {
 
 #[test]
 fn tied_native_panels_match_monolithic_equilibrium_tangent_and_virtual_work() {
+    check_welded_panels([1., 1., 0.]);
+}
+
+#[test]
+fn unequal_area_weld_shares_one_area_weighted_spin_and_inertia() {
+    check_welded_panels([1.5, 1., 0.]);
+}
+
+#[test]
+fn chained_welds_share_a_single_corner_gauge() {
     let mesh = ShellMesh::new(
-        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]],
+        vec![
+            [0., 0., 0.],
+            [1., 0., 0.],
+            [0., 1., 0.],
+            [-1., 0., 0.],
+            [0., -1.5, 0.],
+        ],
+        vec![[0, 1, 2], [0, 2, 3], [0, 3, 4]],
+    )
+    .unwrap();
+    let panels: Vec<_> = mesh
+        .tris
+        .iter()
+        .map(|tri| ShellMesh::new(tri.map(|i| mesh.nodes[i]).to_vec(), vec![[0, 1, 2]]).unwrap())
+        .collect();
+    let seams = [0, 1].map(|i| EdgeTie {
+        a: TieSide {
+            component: i,
+            nodes: vec![0, 2],
+        },
+        b: TieSide {
+            component: i + 1,
+            nodes: vec![0, 1],
+        },
+        offset: TieOffset::Midsurface,
+        rotations: RotationCoupling::Full,
+        kind: TieKind::Rigid,
+    });
+    // At node zero the middle piece is both a slave and a master. Its
+    // gauge must be removed once, including when the root is supported.
+    for supports in [vec![fixed(1)], vec![fixed(1), fixed(0)]] {
+        let whole = model(&mesh, &supports);
+        let first = model(&panels[0], &supports);
+        let middle = model(&panels[1], &[]);
+        let last = model(&panels[2], &[]);
+        let tied = tie_planar_mitc_shells(
+            &[
+                (&first, &[0.01; 3]),
+                (&middle, &[0.01; 3]),
+                (&last, &[0.01; 3]),
+            ],
+            &seams,
+            &[],
+            budget().ties,
+            || false,
+        )
+        .unwrap();
+        matrices(whole.pencil(), &tied.model);
+    }
+}
+
+fn check_welded_panels(far_corner: [f64; 3]) {
+    let mesh = ShellMesh::new(
+        vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], far_corner],
         vec![[0, 1, 2], [1, 3, 2]],
     )
     .unwrap();
@@ -354,6 +416,18 @@ fn tied_native_panels_match_monolithic_equilibrium_tangent_and_virtual_work() {
     .unwrap();
     matrices(&body.assembly().model, original.pencil());
     let physical = body.displacements().unwrap();
+    assert!(body.assembly().drilling_stiffness_change().is_some());
+    let elastic = body.elastic_stiffness();
+    for i in 0..monolithic.pencil().free {
+        for j in 0..monolithic.pencil().free {
+            near(
+                entry(elastic, i, j),
+                entry(&monolithic.pencil().k, i, j),
+                2e-11,
+                2e-9,
+            );
+        }
+    }
     for (component, map) in [(0, vec![0, 1, 2]), (1, vec![1, 3, 2])] {
         for (node, original_node) in map.into_iter().enumerate() {
             for d in 0..6 {
@@ -507,6 +581,7 @@ fn compliant_interface_is_retained_once_in_equilibrium_and_tangent() {
     .unwrap();
     let assembly = body.assembly();
     assert_eq!(assembly.model.free, 2);
+    assert!(assembly.drilling_stiffness_change().is_none());
     let k0 = entry(&model.pencil().k, 0, 0);
     let kg = entry(&assembly.glue_stiffness, 0, 0);
     assert!(kg > 0.0);

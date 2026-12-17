@@ -53,7 +53,7 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
 }
 
 /// The fixture's friction, as the module lowers its Stribeck declaration.
-fn dry_law() -> FrictionLaw {
+pub(super) fn dry_law() -> FrictionLaw {
     FrictionLaw::Stribeck {
         static_mu: MU_S,
         kinetic_mu: MU_D,
@@ -67,7 +67,7 @@ fn law_at(_: f64) -> Result<HystereticFriction, TriboError> {
 }
 
 /// Unit-mass mode shapes at the bow station, as the module forms them.
-fn shapes_at(modes: usize, beta: f64) -> Vec<f64> {
+pub(super) fn shapes_at(modes: usize, beta: f64) -> Vec<f64> {
     let norm = (DENSITY_KG_M * length_m() * 0.5).sqrt();
     (1..=modes)
         .map(|k| {
@@ -124,7 +124,7 @@ fn play(rate: u32, modes: usize, beta: f64, force_n: f64, until_s: f64) -> Playe
     let mut builder = SystemBuilder::new();
     let port = |builder: &SystemBuilder, node, name: &str| builder.port(node, name).unwrap();
     let string_node = builder
-        .add_with_tangent("string", structure, helmholtz_start(modes, beta))
+        .add_with_tangent("string", structure, helmholtz_start(modes, beta, force_n))
         .unwrap();
     let load = InterfaceLoad {
         normal_n: force_n,

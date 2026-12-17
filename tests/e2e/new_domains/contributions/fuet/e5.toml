@@ -1,0 +1,19 @@
+# fuet's release case contribution. The E5 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e5"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e5.control_volume"
+version = 1
+purpose = "Conservative 0-D gas control volumes with chemical double-count guard, air-standard Otto/Diesel/Atkinson closed-form oracles, certified compressible isentropic orifice choke-transition event bracketing, closed-cycle slider-crank/Wankel First-Law energy balance ledger across Woschni/Wiebe/blow-by/crevice/evaporation/FMEP closures, and [F]-lane interval p-V propagation with strictly separated typed uncertainty budgets."
+owning_bead = "frankensim-ext-gas-control-volumes-fuet"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-gas --test control_volume_e5 e5_control_volume_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E5_CONTROL_VOLUME_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E5_CONTROL_VOLUME_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Air-standard Otto/Diesel/Atkinson efficiency errors <1e-5 with First-Law residual <1e-11 J, exact isentropic choke event (<1e-11), fired cycle ledger defect <1e-10 J, separated numerical/parametric/model-form uncertainty budget, bit-exact replay, and 4/4 hostile refusals (double-count, calibration reuse, unverified RSS independence, cancellation)."

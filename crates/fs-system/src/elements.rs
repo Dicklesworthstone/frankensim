@@ -800,8 +800,12 @@ impl Component for Mass {
         cx.checkpoint()?;
         inputs_finite(inputs)?;
         let force_n = inputs[0];
-        let velocity = old.velocity_m_s + dt_s * force_n / self.mass_kg;
-        let mean = 0.5 * (old.velocity_m_s + velocity);
+        // Evaluate the midpoint from the same impulse as the endpoint.
+        // Averaging the rounded endpoint with the start rounds twice. In
+        // a held load line that bias can alternate until the next release.
+        let delta = dt_s * force_n / self.mass_kg;
+        let velocity = old.velocity_m_s + delta;
+        let mean = 0.5_f64.mul_add(delta, old.velocity_m_s);
         *new = Motion {
             position_m: old.position_m + dt_s * mean,
             velocity_m_s: velocity,

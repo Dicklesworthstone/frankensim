@@ -341,16 +341,14 @@ pub enum HumidityReference {
 /// # Errors
 /// [`MaterialError::Parameters`] outside the fit's quoted window.
 pub fn saturation_pressure_water_pa(temperature: f64) -> Result<f64, MaterialError> {
-    if !((253.15..=323.15).contains(&temperature)) {
-        return Err(MaterialError::Parameters {
+    fs_thermochem::psychrometrics::buck_liquid_pressure(temperature).map_err(|_| {
+        MaterialError::Parameters {
             what: format!(
                 "temperature {temperature} K outside the Buck-1996 liquid-water \
                  window [253.15, 323.15] K (−20..+50 °C)"
             ),
-        });
-    }
-    let t = temperature - 273.15;
-    Ok(611.21 * det::exp((18.678 - t / 234.5) * t / (257.14 + t)))
+        }
+    })
 }
 
 /// Pure-phase saturation pressure [Pa] on an explicitly chosen humidity basis.

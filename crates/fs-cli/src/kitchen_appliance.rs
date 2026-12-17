@@ -4928,6 +4928,50 @@ pub enum DayAppliance {
 }
 
 impl DayAppliance {
+    /// Label a completed operating day. F1361 specifies the total food dropped
+    /// together into one vat, including both baskets. Use the actual drop times
+    /// on the solver clock, not the sum of a day's food or a per-basket mean.
+    pub(crate) fn day_basis(&self, family: &str, day: &OperatingDay, trace: &DayTrace) -> String {
+        let point = self.day_envelope_point(day, Some(trace));
+        let Self::Fryer(spec) = self else {
+            return basis_at("appliance-day", family, &point);
+        };
+        let drops: Vec<_> = trace
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                DayEvent::LoadIn { at_s, load } => Some((*at_s, &day.loads[*load])),
+                _ => None,
+            })
+            .collect();
+        if drops.is_empty() {
+            // An idle day can still carry the preheat and idle references.
+            return basis_at("appliance-day", family, &point.axis("load_over_oil", 0.0));
+        }
+        let oil_kg = spec.active_oil_kg + spec.coldzone_oil_kg;
+        let batches: Vec<_> = drops
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|batch| {
+                let kg: f64 = batch.iter().map(|(_, load)| load.mass_kg).sum();
+                let frozen_fries = batch.iter().all(|(_, load)| {
+                    let card = &load.food.card;
+                    card.id == "potato-fry-shoestring-frozen"
+                        && card.get("proximate", "t_f_k").is_ok_and(|t| load.t0_k < t)
+                });
+                let food = if frozen_fries {
+                    "frozen french fries"
+                } else {
+                    "other"
+                };
+                point
+                    .clone()
+                    .axis("load_over_oil", kg / oil_kg)
+                    .category("food", food)
+            })
+            .collect();
+        basis_at_all("appliance-day", family, &batches)
+    }
+
     /// Where one unit of this appliance sits for the grade-envelope label
     /// (frankensim-jm0o9.2.5).
     #[must_use]
@@ -5096,8 +5140,10 @@ pub struct DayTotals {
     pub steam_water_kg: f64,
     /// Water the food gave off [kg] (negative when steam condensed on it).
     pub food_water_out_kg: f64,
-    /// Oil the food took up [kg].
+    /// Total oil removed by food, including the surface film [kg].
     pub oil_uptake_kg: f64,
+    /// The part of `oil_uptake_kg` still on the surface after draining [kg].
+    pub oil_film_kg: f64,
     /// Total polar materials of a fryer's oil at the end of the day, from fresh oil at its start
     /// [%]: the vat's thermo-oxidative and polymerisation aging at every step's oil temperature.
     /// `None` on a range top.
@@ -5505,7 +5551,7 @@ struct InOil {
     account: FoodAccount,
 }
 
-/// The energy and mass account of a load while it was in the oil.
+/// The energy and mass account of a load through immersion and draining.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FoodAccount {
     /// Load enthalpy when it went in, on the solver's formation datum [J].
@@ -5517,8 +5563,11 @@ pub struct FoodAccount {
     pub stream_enthalpy_in_j: f64,
     /// Water the load gave off [kg].
     pub water_out_kg: f64,
-    /// Oil the load took up [kg].
+    /// Oil that entered the food body, including uptake during draining [kg].
     pub oil_in_kg: f64,
+    /// Residual oil on the surface after draining [kg]. It leaves the vat but stays
+    /// outside the food body's mass and enthalpy balances.
+    pub oil_film_kg: f64,
     /// Worst relative solver mass defect of a step.
     pub max_mass_defect: f64,
     /// Worst relative solver enthalpy defect of a step.
@@ -5533,13 +5582,13 @@ pub struct Lifted {
     pub body: FoodBody,
     /// When it went in, from the start of the run [s].
     pub in_at_s: f64,
-    /// Its energy and mass account while in.
+    /// Its energy and mass account through the end of draining.
     pub account: FoodAccount,
 }
 
 impl Lifted {
     /// `|enthalpy change - heat in - stream enthalpy in| / heat in`: the food side of the first
-    /// law over the whole time in the oil.
+    /// law over immersion and draining.
     #[must_use]
     pub fn energy_residual_rel(&self) -> f64 {
         let a = &self.account;
@@ -6018,6 +6067,8 @@ impl FryerRun {
                     self.p_pa,
                     cx,
                 )?;
+                f.account.oil_film_kg = film_kg;
+                trace.totals.oil_film_kg += film_kg;
                 trace.totals.oil_uptake_kg += drawn_kg + film_kg;
                 // The film and what the drain drew in left the vat with the load.
                 self.lifted_oil_kg += drawn_kg + film_kg;
@@ -7321,6 +7372,11 @@ mod tests {
                 let v1 = run.vat().state.clone();
                 let [water_kg, water_j, oil_kg] = run.vat_streams_total();
                 let totals = run.trace().totals;
+                // G0. The surface film leaves the vat once, outside the food's pores.
+                let a = lifted.account;
+                assert!(a.oil_film_kg > 0.0 && a.oil_in_kg > 0.0);
+                assert_eq!(totals.oil_film_kg, a.oil_film_kg);
+                assert!((oil_kg - a.oil_in_kg - a.oil_film_kg).abs() < 1.0e-9 * oil_kg);
 
                 let water_gap =
                     (water_kg + held(&v0) + bound(&v0)) - (vented_kg + held(&v1) + bound(&v1));
@@ -7783,6 +7839,47 @@ mod tests {
             );
             assert_eq!(basis_for(output, family), basis(family));
         }
+    }
+
+    /// G0/G3: two baskets per F1361 load, independent of their event order.
+    #[test]
+    fn f1361_day_requires_every_drop_to_match_the_food_and_load_ratio() {
+        let fryer = DayAppliance::Fryer(fryer());
+        let mut fries = russet_fries();
+        let id = "potato-fry-shoestring-frozen";
+        fries.food.card = crate::kitchen_food::FoodCard::parse(
+            id,
+            crate::kitchen_food::embedded_food_card(id).expect("F1361 food"),
+        )
+        .expect("frozen shoestring card");
+        fries.mass_kg = 3.0 * LB_KG;
+        let mut d = day(600.0);
+        d.loads = vec![fries.clone(), fries.clone(), fries];
+        d.loads[1].basket = 1;
+        let label = |day: &OperatingDay, events: &[(f64, usize)]| {
+            let mut trace = DayTrace::new();
+            trace.events = events
+                .iter()
+                .map(|&(at_s, load)| DayEvent::LoadIn { at_s, load })
+                .collect();
+            let basis = fryer.day_basis("commercial-deep-fryers", day, &trace);
+            assert!(basis.contains("astm-f1361-preheat: verified-loose-only"));
+            assert!(basis.contains("astm-f1361-idle-energy-rate: outside"));
+            basis
+        };
+        let pair = [(100.0, 0), (100.0, 1)];
+        let full = label(&d, &pair);
+        assert!(full.contains("astm-f1361-heavy-load: outside"), "{full}");
+        assert_eq!(label(&d, &[pair[1], pair[0]]), full);
+        let idle = label(&d, &[]);
+        assert!(!idle.contains("astm-f1361-heavy-load"), "{idle}");
+        assert_eq!(label(&d, &[(100.0, 0), (300.0, 1)]), idle);
+        assert_eq!(label(&d, &[pair[0], pair[1], (300.0, 2)]), idle);
+        d.loads[1].t0_k = 280.0;
+        assert_eq!(label(&d, &pair), idle);
+        d.loads[1].food = russet_fries().food;
+        d.loads[1].t0_k = d.loads[0].t0_k;
+        assert_eq!(label(&d, &pair), idle);
     }
 
     /// A grade is lent only inside its reference's envelope (frankensim-jm0o9.2.5): the 17 kW,

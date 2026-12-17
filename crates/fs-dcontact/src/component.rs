@@ -35,8 +35,9 @@
 //! nonnegative Hunt–Crossley factor are monotone in the end closure. With
 //! nonnegative relative compliance, `R - law(x(R))` is increasing and has one root in
 //! `[0, law(x(0))]`. That bracket is bisected exactly as fs-couple's modal
-//! impact owner bisects it (`bracket_reaction`): the root is accepted at the
-//! first evaluated reaction whose residual is within
+//! impact owner bisects it (`bracket_reaction`). A lossy contact may use
+//! one spare iteration to refine an accepted midpoint by interpolation.
+//! The returned reaction must have a residual within
 //! `force_absolute_tolerance_n + force_relative_tolerance max(|R|, |law|)`.
 //! The search refuses ([`DContactError::Reaction`]) when the iterations run
 //! out, when the bisection runs out of representable midpoints first, or
@@ -370,32 +371,51 @@ impl ContactInterface {
         if at_zero.residual == 0.0 {
             return Ok(at_zero);
         }
-        let mut lo = 0.0;
         // The secant and the nonnegative loss factor are monotone in the
         // closure, so the reaction at no reaction bounds the root.
-        let mut hi = (-at_zero.residual).min(self.solve.maximum_force_n);
-        let at_hi = evaluate(hi)?;
+        let at_hi = evaluate((-at_zero.residual).min(self.solve.maximum_force_n))?;
         if at_hi.residual.abs() <= at_hi.tolerance {
             return Ok(at_hi);
         }
         if at_hi.residual < 0.0 {
             return Err(DContactError::Reaction {
                 what: "the reaction passes maximum_force_n",
-                value: hi - at_hi.residual,
+                value: at_hi.reaction - at_hi.residual,
                 limit: self.solve.maximum_force_n,
             });
         }
+        let (mut lo, mut hi) = (at_zero, at_hi);
         let mut last = at_hi;
-        for _ in 1..=self.solve.max_iterations {
-            let mid = f64::midpoint(lo, hi);
+        for iteration in 1..=self.solve.max_iterations {
+            let mid = f64::midpoint(lo.reaction, hi.reaction);
             let trial = evaluate(mid)?;
             if trial.residual.abs() <= trial.tolerance {
+                // A bisection jump inside this tolerance can still stall a
+                // coupled solve. For lossy laws try the zero of the chord
+                // through the two bracketing residuals, then check the law
+                // again. Keep the conservative modal path bit-identical.
+                if self.law.internal_loss() > 0.0
+                    && trial.residual != 0.0
+                    && iteration < self.solve.max_iterations
+                {
+                    let other = if trial.residual < 0.0 { hi } else { lo };
+                    let t = trial.residual / (trial.residual - other.residual);
+                    let r = mid + t * (other.reaction - mid);
+                    if r > mid.min(other.reaction) && r < mid.max(other.reaction) {
+                        let refined = evaluate(r)?;
+                        if refined.residual.abs() < trial.residual.abs()
+                            && refined.residual.abs() <= refined.tolerance
+                        {
+                            return Ok(refined);
+                        }
+                    }
+                }
                 return Ok(trial);
             }
             // Exact on purpose, as in `bracket_reaction`: the midpoint has
             // rounded onto an end of the bracket.
             #[allow(clippy::float_cmp)]
-            let exhausted = mid == lo || mid == hi;
+            let exhausted = mid == lo.reaction || mid == hi.reaction;
             if exhausted {
                 return Err(DContactError::Reaction {
                     what: "the bisection ran out of representable midpoints",
@@ -404,9 +424,9 @@ impl ContactInterface {
                 });
             }
             if trial.residual < 0.0 {
-                lo = mid;
+                lo = trial;
             } else {
-                hi = mid;
+                hi = trial;
             }
             last = trial;
         }

@@ -187,6 +187,34 @@ fn compensated_heat_implicit_actual_storage_retains_small_cell_energy() {
 }
 
 #[test]
+fn generated_heat_below_one_ulp_survives_both_residuals() {
+    let large = 9_007_199_254_740_992.0;
+    let old = simulation(&LATENT, vec![cell(1, large, 40.0)], None, vec![]);
+    let step = BackwardEulerStep::new(&old, 1.0, || Ok(())).unwrap();
+    let trial = step
+        .evaluate_with_generated_sources(
+            &[large],
+            |_| -> Result<_, DepositionError> {
+                let applied = StepCoefficients {
+                    sources_w: [(CellId(1), large)].into(),
+                    conductances_w_k: BTreeMap::new(),
+                    payload: (),
+                };
+                Ok((applied, [(CellId(1), 1.0)].into()))
+            },
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(trial.residual_j(), &[-1.0]);
+    assert_eq!(trial.audit().residual_j, -1.0);
+    assert!(matches!(
+        trial.accept(0.0, 0.0, || Ok(())),
+        Err(DepositionError::EnergyBalance(-1.0))
+    ));
+    assert_eq!(old.cells()[&CellId(1)].specific_h_j_kg, 40.0);
+}
+
+#[test]
 fn compensated_heat_implicit_rounded_reports_cannot_hide_lost_supply() {
     let large = 9_007_199_254_740_992.0;
     let mut body = cell(1, large, 40.0);

@@ -42,7 +42,7 @@ pub(crate) fn accepts(path: &ParameterPath, value: &GestureValue) -> bool {
         return false;
     }
     match path.parameter.name.as_str() {
-        "inserted_length" | "slide_length" | "rest_aperture" | "jet_length" | "jet_width" => {
+        "inserted_length" | "slide_length" | "rest_aperture" | "jet_length" | "jet_width" | "jet_height" => {
             matches!(value, GestureValue::LengthM(_))
         }
         "open_fraction" | "sustain" | "una_corda" | "sostenuto_hold" => {
@@ -157,6 +157,7 @@ pub fn legacy_alias(target: &GestureTarget) -> Option<LegacyAlias> {
         GestureTarget::JetAngle => ("jet_angle", Dims::NONE, 0),
         GestureTarget::JetLength => ("jet_length", LENGTH, 0),
         GestureTarget::JetWidth => ("jet_width", LENGTH, 0),
+        GestureTarget::JetHeight => ("jet_height", LENGTH, 0),
         GestureTarget::Parameter(_) => return None,
     };
     Some(LegacyAlias {

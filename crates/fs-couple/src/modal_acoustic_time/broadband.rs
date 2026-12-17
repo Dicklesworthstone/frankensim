@@ -3,7 +3,8 @@
 //! the actual within-sample modal trajectory. Held and continuous harmonic or
 //! multi-tone loads retain the original mechanical owner's state/work/heat.
 use super::{
-    ModalAcousticFrame, ModalAcousticMode, ModalAcousticTimeModel, ModalAcousticWorkspace,
+    ModalAcousticFrame, ModalAcousticMode, ModalAcousticState, ModalAcousticTimeModel,
+    ModalAcousticWorkspace,
 };
 pub use crate::broadband_radiation::modal::{
     BroadbandModalControls, BroadbandModalError, BroadbandModalReport, ModalTransferSamples,
@@ -24,6 +25,7 @@ pub const MAX_MODAL_AUGMENTED_MATRIX_ENTRIES: usize = 4_194_304;
 struct ExactFilter {
     n: usize,
     transition: Vec<f64>,
+    history_spans: Vec<core::ops::Range<usize>>,
     state: Vec<f64>,
     candidate: Vec<f64>,
     c: Vec<f64>,
@@ -55,9 +57,18 @@ impl ExactFilter {
         }
         let transition =
             fs_phs::linear_exact::exponential(&a, n).map_err(BroadbandModalError::Exact)?;
+        // Real poles have one state and conjugate pairs have two. Inspect
+        // the actual exponential so even a tiny off-block term survives.
+        let history_spans = transition
+            .chunks_exact(n)
+            .skip(2)
+            .take(ss.n)
+            .map(|row| Self::history_span(&row[2..n - 1]))
+            .collect();
         Ok(Self {
             n,
             transition,
+            history_spans,
             state: vec![0.0; ss.n],
             candidate: vec![0.0; ss.n],
             c: ss.c,
@@ -65,6 +76,42 @@ impl ExactFilter {
             q_scale,
             model,
         })
+    }
+
+    fn history_span(row: &[f64]) -> core::ops::Range<usize> {
+        let end = row.iter().rposition(|&v| v != 0.0).map_or(0, |j| j + 1);
+        let start = row[..end].iter().position(|&v| v != 0.0).unwrap_or(0);
+        start..end
+    }
+
+    /// Common homogeneous part of the held, ramp and harmonic updates.
+    /// Committed states are finite. Adding a product with a zero weight
+    /// can only affect the bits of a negative zero accumulator.
+    #[inline]
+    fn history(&self, row: usize, state: ModalAcousticState) -> f64 {
+        let offset = (row + 2) * self.n;
+        let tr = &self.transition[offset..offset + self.n];
+        let mut x = tr[0] * self.q_scale * state.displacement_m_sqrt_kg
+            + tr[1] * state.velocity_m_sqrt_kg_per_s;
+        let weights = &tr[2..self.n - 1];
+        let span = &self.history_spans[row];
+        let start = if x.to_bits() == (-0.0_f64).to_bits() {
+            0
+        } else {
+            span.start
+        };
+        for (&weight, &value) in weights[start..span.end]
+            .iter()
+            .zip(&self.state[start..span.end])
+        {
+            x += weight * value;
+        }
+        if x.to_bits() == (-0.0_f64).to_bits() {
+            for (&weight, &value) in weights[span.end..].iter().zip(&self.state[span.end..]) {
+                x += weight * value;
+            }
+        }
+        x
     }
 }
 pub(crate) struct Delay {
@@ -363,11 +410,7 @@ impl BroadbandModalObserver {
                 let next = self.model.advance_exact_zoh_step(i, old, f);
                 for row in 0..filter.state.len() {
                     let r = (row + 2) * filter.n;
-                    let mut x = filter.transition[r] * filter.q_scale * old.displacement_m_sqrt_kg
-                        + filter.transition[r + 1] * old.velocity_m_sqrt_kg_per_s;
-                    for (j, &value) in filter.state.iter().enumerate() {
-                        x += filter.transition[r + j + 2] * value;
-                    }
+                    let mut x = filter.history(row, old);
                     x += filter.transition[r + filter.n - 1] * f;
                     if !x.is_finite() {
                         return Err(BroadbandModalError::NonFinite {
@@ -418,6 +461,83 @@ impl BroadbandModalObserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn computed_pole_spans_preserve_dense_bits_including_signed_zero() {
+        use fs_vfit::{PoleTerm, RationalModel};
+        let pair = PoleTerm::Pair {
+            pole: C64::new(-41.0, 1700.0),
+            residue: C64::new(1.0, -0.5),
+        };
+        let mut terms = vec![pair; 23];
+        terms.push(PoleTerm::Real {
+            pole: -17.0,
+            residue: 0.5,
+        });
+        terms.push(PoleTerm::Real {
+            pole: -91.0,
+            residue: -0.75,
+        });
+        let mut filter = ExactFilter::try_new(
+            ModalAcousticMode {
+                angular_frequency_rad_s: 6400.0,
+                damping_ratio: 0.01,
+                pressure_per_modal_velocity: C64::ZERO,
+            },
+            128.0,
+            RationalModel {
+                terms,
+                d: 0.25,
+                e: 0.0,
+            },
+            1.0 / 384_000.0,
+        )
+        .unwrap();
+        assert_eq!(
+            filter.history_spans.iter().map(|s| s.len()).sum::<usize>(),
+            94
+        );
+        assert_eq!(ExactFilter::history_span(&[-0.0, 0.0]), 0..0);
+        assert_eq!(
+            ExactFilter::history_span(&[0.0, f64::from_bits(1), 0.0, 1.0]),
+            1..4
+        );
+        for step in 0..128 {
+            let input = |i: usize| match step {
+                0 => -0.0,
+                1..=48 => {
+                    if step == i + 1 {
+                        0.0
+                    } else {
+                        -0.0
+                    }
+                }
+                _ => det::cos((step * 53 + i) as f64 * 0.133),
+            };
+            let state = ModalAcousticState {
+                displacement_m_sqrt_kg: input(48),
+                velocity_m_sqrt_kg_per_s: input(49),
+            };
+            for (i, value) in filter.state.iter_mut().enumerate() {
+                *value = input(i);
+            }
+            for row in 0..filter.state.len() {
+                let r = (row + 2) * filter.n;
+                let mut expected =
+                    filter.transition[r] * filter.q_scale * state.displacement_m_sqrt_kg
+                        + filter.transition[r + 1] * state.velocity_m_sqrt_kg_per_s;
+                for (j, &value) in filter.state.iter().enumerate() {
+                    expected += filter.transition[r + j + 2] * value;
+                }
+                assert_eq!(
+                    filter.history(row, state).to_bits(),
+                    expected.to_bits(),
+                    "row {row}, step {step}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn integer_delay_copies_bits_and_history_cap_refuses_plus_one() {
         let mut delay = Delay::new(7.0, 1).unwrap();

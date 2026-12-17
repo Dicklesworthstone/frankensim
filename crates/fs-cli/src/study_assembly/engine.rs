@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use fs_adjoint::verify::{GradientVerdict, verify_gradient};
 use fs_alloc::{ArenaConfig, ArenaPool};
@@ -30,17 +31,17 @@ use super::adjoint::{
     objective_verification_directions_with_scales,
 };
 use super::eval::{
-    CardUncertaintyParam, DesignEvalPoint, discover_card_uncertainties, evaluate_design_point,
-    evaluate_optimum_verdict_table, evaluate_uq_sample, scalarize_objective,
+    CardUncertaintyParam, DesignEvalPoint, evaluate_design_point, evaluate_optimum_verdict_table,
+    evaluate_uq_sample, scalarize_objective,
 };
 use super::spec::{AdmittedStudy, Failure, OptimizerMethod, ProbeStatistic, Result, UqMethod};
 use crate::assembly_run::StudyEvalOutcome;
-use crate::assembly_run::budget::EvaluatedQoiBudget;
+use crate::assembly_run::budget::BudgetEvalOut;
 
 /// Semantics version for assembly UQ statistical outputs (`3gc12.17.3`):
 /// - v1 (legacy): tangent centered at `:initial`, boolean `compliance_prob`, card drop, overloaded `standard_error`.
 /// - v2: tangent expanded about distribution mean `mu`, mixed card+continuous propagation (or explicit refusal),
-///   separated `nominal_value`/`nominal_compliant`, exact linearized-uniform CDF/quantiles, distinct `variance`,
+///   separated `nominal_value`/`nominal_compliant`, linearized-uniform CDF/quantiles, distinct `variance`,
 ///   model spread `std_dev`, honest `standard_error` (+ reason when `None`), explicit `anytime_cs.half_width`,
 ///   and `None` + reason for unsupported small-sample empirical tails (`n < 20`).
 pub(super) const UQ_SEMANTICS_VERSION: u32 = 2;
@@ -70,9 +71,7 @@ pub(super) trait StudyEvaluator {
         discrete: &[usize],
         probe: &str,
         stat: ProbeStatistic,
-    ) -> std::result::Result<(), String> {
-        check_probe_adjoint_eligibility(study, x, discrete, probe, stat)
-    }
+    ) -> std::result::Result<(), String>;
 
     fn evaluate_design(
         &mut self,
@@ -97,13 +96,7 @@ pub(super) trait StudyEvaluator {
         card_params: &[CardUncertaintyParam],
         probe: &str,
         stat: ProbeStatistic,
-    ) -> std::result::Result<(f64, Vec<f64>), String> {
-        if card_params.is_empty() {
-            self.evaluate_probe_adjoint(study, x_cont, &[], probe, stat)
-        } else {
-            compute_uq_tangent_gradient(study, x_cont, card_params, probe, stat)
-        }
-    }
+    ) -> std::result::Result<(f64, Vec<f64>), String>;
 
     fn evaluate_uq(
         &mut self,
@@ -120,7 +113,7 @@ pub(super) trait StudyEvaluator {
         analysis: AssemblyAnalysisMode,
         eval: &StudyEvalOutcome,
         consumed_wall_s: f64,
-    ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+    ) -> Result<Option<BudgetEvalOut>> {
         evaluate_optimum_verdict_table(asm, analysis, eval, consumed_wall_s)
     }
 
@@ -131,22 +124,33 @@ pub(super) trait StudyEvaluator {
         _study: &AdmittedStudy,
         _best: &DesignEvalPoint,
         _consumed_wall_s: f64,
-    ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+    ) -> Result<Option<BudgetEvalOut>> {
         Ok(None)
     }
 }
 
 /// Production evaluator backed directly by `assembly_run` and `fs-system` adjoints.
-pub(super) struct LiveStudyEvaluator;
+pub(super) struct LiveStudyEvaluator(std::sync::Arc<CancelGate>);
 
 impl StudyEvaluator for LiveStudyEvaluator {
+    fn check_adjoint_eligibility(
+        &mut self,
+        study: &AdmittedStudy,
+        x: &[f64],
+        discrete: &[usize],
+        probe: &str,
+        stat: ProbeStatistic,
+    ) -> std::result::Result<(), String> {
+        check_probe_adjoint_eligibility(study, x, discrete, probe, stat, &self.0)
+    }
+
     fn evaluate_design(
         &mut self,
         study: &AdmittedStudy,
         x: &[f64],
         discrete: &[usize],
     ) -> Result<(DesignEvalPoint, Option<(AdmittedAssembly, StudyEvalOutcome)>)> {
-        let (pt, asm, outcome) = evaluate_design_point(study, x, discrete)?;
+        let (pt, asm, outcome) = evaluate_design_point(study, x, discrete, &self.0)?;
         Ok((pt, Some((asm, outcome))))
     }
 
@@ -155,9 +159,21 @@ impl StudyEvaluator for LiveStudyEvaluator {
         study: &AdmittedStudy,
         best: &DesignEvalPoint,
         consumed_wall_s: f64,
-    ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
-        let (_, opt_asm, opt_eval) = evaluate_design_point(study, &best.x, &best.discrete)?;
-        evaluate_optimum_verdict_table(&opt_asm, study.spec.analysis, &opt_eval, consumed_wall_s)
+    ) -> Result<Option<BudgetEvalOut>> {
+        let start = Instant::now();
+        let rebuilt = evaluate_design_point(study, &best.x, &best.discrete, &self.0);
+        let spent = consumed_wall_s + start.elapsed().as_secs_f64();
+        if spent >= study.effective_wall_budget_s {
+            return Ok(None);
+        }
+        let (actual, opt_asm, opt_eval) = rebuilt?;
+        if actual != *best {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                "reconstructed design disagrees with the retained winner. Run the study afresh.",
+            ));
+        }
+        evaluate_optimum_verdict_table(&opt_asm, study.spec.analysis, &opt_eval, spent)
     }
 
     fn evaluate_probe_adjoint(
@@ -168,7 +184,7 @@ impl StudyEvaluator for LiveStudyEvaluator {
         probe: &str,
         stat: ProbeStatistic,
     ) -> std::result::Result<(f64, Vec<f64>), String> {
-        compute_probe_adjoint_gradient(study, x, discrete, probe, stat)
+        compute_probe_adjoint_gradient(study, x, discrete, probe, stat, &self.0)
     }
 
     fn evaluate_uq_tangent_adjoint(
@@ -179,7 +195,7 @@ impl StudyEvaluator for LiveStudyEvaluator {
         probe: &str,
         stat: ProbeStatistic,
     ) -> std::result::Result<(f64, Vec<f64>), String> {
-        compute_uq_tangent_gradient(study, x_cont, card_params, probe, stat)
+        compute_uq_tangent_gradient(study, x_cont, card_params, probe, stat, &self.0)
     }
 
     fn evaluate_uq(
@@ -190,7 +206,7 @@ impl StudyEvaluator for LiveStudyEvaluator {
         probe: &str,
         stat: ProbeStatistic,
     ) -> Result<(f64, String, Option<f64>)> {
-        evaluate_uq_sample(study, x_cont, card_edits, probe, stat)
+        evaluate_uq_sample(study, x_cont, card_edits, probe, stat, &self.0)
     }
 }
 
@@ -218,7 +234,7 @@ enum Guarded<T, E> {
 }
 
 /// Enforces `max_evals`, per-invocation `--budget` ceilings, and wall-clock
-/// limits BEFORE every single forward, adjoint, verification, or trial call.
+/// limits around every forward, adjoint, verification, or trial call.
 struct BudgetGuard<'a, E: StudyEvaluator> {
     eval: &'a mut E,
     evals_used: usize,
@@ -313,6 +329,23 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         }
     }
 
+    // An attempt consumes its slot even if the solver returns too late.
+    // A result exactly on the deadline counts, but cannot start another call.
+    fn finish_eval<T, ErrT>(&mut self, result: std::result::Result<T, ErrT>) -> Guarded<T, ErrT> {
+        let elapsed = self.wall_elapsed_total();
+        if elapsed > self.wall_budget_s || (result.is_err() && elapsed >= self.wall_budget_s) {
+            self.failed_trial_evals += 1;
+            return Guarded::Stopped(BudgetStop::WallExhausted);
+        }
+        match result {
+            Ok(out) => Guarded::Ok(out),
+            Err(e) => {
+                self.failed_trial_evals += 1;
+                Guarded::Err(e)
+            }
+        }
+    }
+
     fn spend_design(
         &mut self,
         study: &AdmittedStudy,
@@ -328,13 +361,8 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         if is_verification {
             self.verification_evals += 1;
         }
-        match self.eval.evaluate_design(study, x, discrete) {
-            Ok(out) => Guarded::Ok(out),
-            Err(e) => {
-                self.failed_trial_evals += 1;
-                Guarded::Err(e)
-            }
-        }
+        let result = self.eval.evaluate_design(study, x, discrete);
+        self.finish_eval(result)
     }
 
     fn spend_probe_adjoint(
@@ -354,16 +382,10 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         if is_verification {
             self.verification_evals += 1;
         }
-        match self
+        let result = self
             .eval
-            .evaluate_probe_adjoint(study, x, discrete, probe, stat)
-        {
-            Ok(out) => Guarded::Ok(out),
-            Err(msg) => {
-                self.failed_trial_evals += 1;
-                Guarded::Err(msg)
-            }
-        }
+            .evaluate_probe_adjoint(study, x, discrete, probe, stat);
+        self.finish_eval(result)
     }
 
     fn spend_uq_tangent_adjoint(
@@ -383,16 +405,10 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         if is_verification {
             self.verification_evals += 1;
         }
-        match self
+        let result = self
             .eval
-            .evaluate_uq_tangent_adjoint(study, x_cont, card_params, probe, stat)
-        {
-            Ok(out) => Guarded::Ok(out),
-            Err(msg) => {
-                self.failed_trial_evals += 1;
-                Guarded::Err(msg)
-            }
-        }
+            .evaluate_uq_tangent_adjoint(study, x_cont, card_params, probe, stat);
+        self.finish_eval(result)
     }
 
     fn spend_uq(
@@ -412,16 +428,10 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         if is_verification {
             self.verification_evals += 1;
         }
-        match self
+        let result = self
             .eval
-            .evaluate_uq(study, x_cont, card_edits, probe, stat)
-        {
-            Ok(out) => Guarded::Ok(out),
-            Err(e) => {
-                self.failed_trial_evals += 1;
-                Guarded::Err(e)
-            }
-        }
+            .evaluate_uq(study, x_cont, card_edits, probe, stat);
+        self.finish_eval(result)
     }
 }
 
@@ -551,10 +561,12 @@ pub(super) struct DesignRunOutcome {
     pub(super) status: &'static str,
     pub(super) stop_reason: String,
     pub(super) checkpoint: DesignCheckpoint,
-    pub(super) optimum_budget: Option<(EvaluatedQoiBudget, String)>,
+    pub(super) optimum_budget: Option<BudgetEvalOut>,
     /// Explicitly identifies which design point received the 8-term QoI uncertainty budget
     /// (`Some("accepted-incumbent")` when evaluated at `checkpoint.best_point`, else `None`).
     pub(super) optimum_budget_target: Option<&'static str>,
+    /// Extra forward solve for a retained winner, separate from optimizer trials.
+    pub(super) incumbent_rebuilt: bool,
     pub(super) budget: BudgetSummary,
 }
 
@@ -608,15 +620,18 @@ pub(super) fn run_design_study(
     consumed_wall_s: f64,
     wall_elapsed_fn: &dyn Fn() -> f64,
 ) -> Result<DesignRunOutcome> {
-    let mut live = LiveStudyEvaluator;
-    run_design_study_with_evaluator(
-        study,
-        resume_from,
-        step_limit_this_invocation,
-        consumed_wall_s,
-        wall_elapsed_fn,
-        &mut live,
-    )
+    let gate = std::sync::Arc::new(CancelGate::new_clock_free());
+    let remaining = study.effective_wall_budget_s - consumed_wall_s - wall_elapsed_fn();
+    crate::assembly_run::with_wall_limit(&gate, remaining, || {
+        run_design_study_with_evaluator(
+            study,
+            resume_from,
+            step_limit_this_invocation,
+            consumed_wall_s,
+            wall_elapsed_fn,
+            &mut LiveStudyEvaluator(gate.clone()),
+        )
+    })
 }
 
 /// Execute or resume a design study through an explicit `StudyEvaluator`.
@@ -725,6 +740,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             checkpoint: ckpt,
             optimum_budget: None,
             optimum_budget_target: None,
+            incumbent_rebuilt: false,
             budget,
         });
     }
@@ -810,6 +826,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     checkpoint: ckpt,
                     optimum_budget: None,
                     optimum_budget_target: None,
+                    incumbent_rebuilt: false,
                     budget,
                 });
             }
@@ -858,18 +875,24 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     // When the incumbent came from an earlier resumed invocation, re-materialize its
     // verdict table via `evaluate_optimum_budget_at_best` without charging an extra
     // design evaluation so split and uninterrupted runs report identical `evals_used`.
-    let has_base_reqs = !study.base_assembly.requirements.is_empty();
+    let has_requirements =
+        !study.base_assembly.requirements.is_empty() || !study.spec.constraints.is_empty();
+    let mut incumbent_rebuilt = false;
     let optimum_budget = if status == "completed"
-        && has_base_reqs
+        && has_requirements
         && !guard.wall_exhausted()
         && let Some(best) = &ckpt.best_point
     {
         let wall_now = guard.wall_elapsed_total();
         if let Some((opt_asm, opt_eval)) = best_artifacts {
-            guard
-                .eval
-                .evaluate_optimum_budget(&opt_asm, study.spec.analysis, &opt_eval, wall_now)?
+            guard.eval.evaluate_optimum_budget(
+                &opt_asm,
+                study.spec.analysis,
+                &opt_eval,
+                wall_now,
+            )?
         } else {
+            incumbent_rebuilt = true;
             guard
                 .eval
                 .evaluate_optimum_budget_at_best(study, best, wall_now)?
@@ -883,6 +906,11 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     ckpt.failed_trial_evals = guard.failed_trial_evals;
     let optimum_budget_target = optimum_budget.as_ref().map(|_| "accepted-incumbent");
     let budget = guard.summary();
+    let (status, stop_reason) = if status == "completed" && budget.wall_remaining_s <= 0.0 {
+        ("budget-exhausted", "wall-time budget exhausted".to_owned())
+    } else {
+        (status, stop_reason)
+    };
 
     Ok(DesignRunOutcome {
         status,
@@ -890,6 +918,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         checkpoint: ckpt,
         optimum_budget,
         optimum_budget_target,
+        incumbent_rebuilt,
         budget,
     })
 }
@@ -979,6 +1008,33 @@ pub(super) fn validate_design_checkpoint(
             return Err(Failure::refused(
                 "cli-assembly-study-resume",
                 format!("checkpoint `{label}` constraint dimension != admitted {m}"),
+            ));
+        }
+        let mut violation = 0.0_f64;
+        for ((c, &value), &residual) in study
+            .spec
+            .constraints
+            .iter()
+            .zip(&pt.constraint_values)
+            .zip(&pt.constraint_violations)
+        {
+            if residual != super::eval::constraint_residual(c, value) || !residual.is_finite() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-resume-corrupt",
+                    format!(
+                        "checkpoint `{label}` disagrees with constraint `{}`",
+                        c.name
+                    ),
+                ));
+            }
+            violation = violation.max(residual);
+        }
+        if pt.max_violation != violation || pt.feasible != (violation == 0.0) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                format!(
+                    "checkpoint `{label}` has inconsistent nominal feasibility. Run the study afresh."
+                ),
             ));
         }
         if !pt.raw_objective_qoi.is_finite()
@@ -1088,6 +1144,14 @@ pub(super) fn validate_design_checkpoint(
             ));
         }
         check_discrete(&r.discrete, "iterate")?;
+        if r.max_violation < 0.0 || r.feasible != (r.max_violation == 0.0) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-corrupt",
+                format!(
+                    "iterate {idx} has inconsistent nominal feasibility. Run the study afresh."
+                ),
+            ));
+        }
         if idx > 0 && (r.iter < prev_iter || r.evals_used < prev_evals) {
             return Err(Failure::refused(
                 "cli-assembly-study-resume",
@@ -1216,16 +1280,23 @@ pub(super) fn validate_design_checkpoint(
             ));
         }
     } else {
-        let combos = enumerate_discrete_combos(study);
+        let combo_count = study.discrete_combos;
+        if let Some(first) = ckpt.iterates.first()
+            && first.discrete != discrete_combo(study, 0)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-version",
+                "checkpoint did not start with the declared card choices. Run the study afresh.",
+            ));
+        }
         if n == 0 {
-            if ckpt.completed_iters > combos.len() || ckpt.iterates.len() != ckpt.completed_iters {
+            if ckpt.completed_iters > combo_count || ckpt.iterates.len() != ckpt.completed_iters {
                 return Err(Failure::refused(
                     "cli-assembly-study-resume",
                     format!(
-                        "discrete sweep cursor mismatch: completed_iters={}, iterates={}, combos={}",
+                        "discrete sweep cursor mismatch: completed_iters={}, iterates={}, combos={combo_count}",
                         ckpt.completed_iters,
-                        ckpt.iterates.len(),
-                        combos.len()
+                        ckpt.iterates.len()
                     ),
                 ));
             }
@@ -1236,13 +1307,12 @@ pub(super) fn validate_design_checkpoint(
                 ));
             }
         } else {
-            if ckpt.dfo_combo_idx > combos.len() {
+            if ckpt.dfo_combo_idx > combo_count {
                 return Err(Failure::refused(
                     "cli-assembly-study-resume",
                     format!(
-                        "DFO checkpoint combo cursor {} exceeds {} discrete combinations",
-                        ckpt.dfo_combo_idx,
-                        combos.len()
+                        "DFO checkpoint combo cursor {} exceeds {combo_count} discrete combinations",
+                        ckpt.dfo_combo_idx
                     ),
                 ));
             }
@@ -1265,7 +1335,7 @@ pub(super) fn validate_design_checkpoint(
                     ),
                 ));
             }
-            if ckpt.dfo_combo_idx == combos.len() {
+            if ckpt.dfo_combo_idx == combo_count {
                 if !ckpt.dfo_combo_entries.is_empty() {
                     return Err(Failure::refused(
                         "cli-assembly-study-resume",
@@ -1274,7 +1344,7 @@ pub(super) fn validate_design_checkpoint(
                 }
             } else {
                 let dfo_total = study.spec.max_evals.saturating_sub(ckpt.verification_evals);
-                let combo_budget = dfo_combo_budget(dfo_total, combos.len(), ckpt.dfo_combo_idx);
+                let combo_budget = dfo_combo_budget(dfo_total, combo_count, ckpt.dfo_combo_idx);
                 if ckpt.dfo_combo_entries.len() > combo_budget
                     || ckpt.dfo_combo_entries.len() > ckpt.completed_iters
                 {
@@ -1358,24 +1428,33 @@ fn select_design_solver<E: StudyEvaluator>(
         .as_ref()
         .ok_or_else(|| Failure::refused("cli-assembly-study-admit", "study has no objective"))?;
 
-    // Pure structural + kernel capability precheck (0 evaluations charged).
-    let mut structural_refusal = guard
-        .eval
-        .check_adjoint_eligibility(study, x0, d0, &obj.probe, obj.stat)
-        .err();
-    if structural_refusal.is_none() {
-        for c in &study.spec.constraints {
-            if let Err(reason) = guard
-                .eval
-                .check_adjoint_eligibility(study, x0, d0, &c.probe, c.stat)
-            {
-                structural_refusal = Some(format!("constraint `{}`: {reason}", c.name));
-                break;
-            }
+    // Eligibility lowers the model without charging a solve. A timeout
+    // during lowering says nothing about the model's differentiability.
+    let constraints = study
+        .spec
+        .constraints
+        .iter()
+        .map(|c| (&c.probe, c.stat, Some(&c.name)));
+    for (probe, stat, name) in std::iter::once((&obj.probe, obj.stat, None)).chain(constraints) {
+        let result = guard
+            .eval
+            .check_adjoint_eligibility(study, x0, d0, probe, stat);
+        if guard.wall_exhausted() {
+            let (status, reason) = BudgetStop::WallExhausted.status_and_reason();
+            return Ok(SolverSelection::Stopped {
+                status,
+                stop_reason: reason.to_owned(),
+                gradient_verification: None,
+                probe_gradient_verifications: Vec::new(),
+            });
         }
-    }
-    if let Some(reason) = structural_refusal {
-        return fallback_or_refuse_adjoint(study, reason, None, Vec::new(), false);
+        if let Err(reason) = result {
+            let reason = match name {
+                Some(name) => format!("constraint `{name}`: {reason}"),
+                None => reason,
+            };
+            return fallback_or_refuse_adjoint(study, reason, None, Vec::new(), false);
+        }
     }
 
     // 1. Objective adjoint gradient solve (charged explicitly as verification work).
@@ -1727,13 +1806,9 @@ pub(super) fn evaluate_kkt_state(
 }
 
 pub(super) fn same_design_point(pt: &DesignEvalPoint, x: &[f64], discrete: &[usize]) -> bool {
-    pt.discrete == discrete
-        && pt.x.len() == x.len()
-        && pt
-            .x
-            .iter()
-            .zip(x)
-            .all(|(&a, &b)| (a - b).abs() <= 1.0e-12 * a.abs().max(b.abs()).max(1.0))
+    // Retained coordinates round-trip exactly. A convergence tolerance
+    // cannot establish ownership of a forward solve or its KKT residual.
+    pt.discrete == discrete && pt.x == x
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1784,7 +1859,6 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                     best_artifacts,
                     &pt,
                     &mut art,
-                    &lambda,
                     &mut ckpt.incumbent_kkt,
                 ) {
                     cur_artifacts = art;
@@ -1958,7 +2032,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             let promote_kkt = match &ckpt.best_point {
                 None => true,
                 Some(b) if same_design_point(b, &x, &discrete) => true,
-                Some(b) if !b.feasible => true,
+                Some(b) if b.max_violation > kkt_tol => true,
                 Some(b) if !incumbent_already_kkt => {
                     let lb = lag_val(b);
                     let lc = lag_val(&cur_pt);
@@ -2254,7 +2328,6 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             best_artifacts,
             &next_pt,
             &mut next_art,
-            &lambda,
             &mut ckpt.incumbent_kkt,
         ) {
             cur_artifacts = None;
@@ -2426,34 +2499,14 @@ fn update_best(
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
     cand: &DesignEvalPoint,
     artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
-    lambda: &[f64],
     incumbent_kkt: &mut Option<KktState>,
 ) -> bool {
-    let merit = |p: &DesignEvalPoint| -> f64 {
-        let pen: f64 = p
-            .constraint_violations
-            .iter()
-            .enumerate()
-            .map(|(i, &g)| {
-                let w = lambda.get(i).copied().map_or(1.0, f64::abs) * 1.05 + 1.0e-3;
-                w * g.max(0.0)
-            })
-            .sum();
-        p.scalar_objective + pen
-    };
-    let replace = match best {
-        None => true,
-        Some(cur) => match (cand.feasible, cur.feasible) {
-            (true, false) => true,
-            (false, true) => false,
-            (true, true) => merit(cand) < merit(cur),
-            (false, false) => {
-                cand.max_violation < cur.max_violation
-                    || (cand.max_violation <= cur.max_violation + 1.0e-12
-                        && cand.scalar_objective < cur.scalar_objective)
-            }
-        },
-    };
+    // Feasible points have zero violation. Prefer them to every violation,
+    // then minimize the objective, keeping the first point on an exact tie.
+    // Penalties steer trial generation only.
+    let replace = best.as_ref().is_none_or(|cur| {
+        (cand.max_violation, cand.scalar_objective) < (cur.max_violation, cur.scalar_objective)
+    });
     if replace {
         let changed_point = best
             .as_ref()
@@ -2471,23 +2524,26 @@ fn update_best(
     replace
 }
 
-fn enumerate_discrete_combos(study: &AdmittedStudy) -> Vec<Vec<usize>> {
-    if study.spec.discrete_vars.is_empty() {
-        return vec![Vec::new()];
+/// Visit the declared starting tuple first, then the remaining options in
+/// declaration order, last variable varying fastest. Admission checked the
+/// full product and every index, so the mixed-radix rank fits in usize.
+fn discrete_combo(study: &AdmittedStudy, cursor: usize) -> Vec<usize> {
+    debug_assert!(cursor < study.discrete_combos);
+    let vars = &study.spec.discrete_vars;
+    let initial = vars
+        .iter()
+        .fold(0, |rank, v| rank * v.option_paths.len() + v.initial_index);
+    let mut rank = match cursor {
+        0 => initial,
+        i if i <= initial => i - 1,
+        i => i,
+    };
+    let mut choices = vec![0; vars.len()];
+    for (choice, v) in choices.iter_mut().zip(vars).rev() {
+        *choice = rank % v.option_paths.len();
+        rank /= v.option_paths.len();
     }
-    let mut combos = vec![Vec::new()];
-    for dv in &study.spec.discrete_vars {
-        let mut next = Vec::new();
-        for base in &combos {
-            for idx in 0..dv.option_paths.len() {
-                let mut row = base.clone();
-                row.push(idx);
-                next.push(row);
-            }
-        }
-        combos = next;
-    }
-    combos
+    choices
 }
 
 fn run_discrete_only_sweep<E: StudyEvaluator>(
@@ -2497,9 +2553,8 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
 ) -> Result<(&'static str, String)> {
-    let combos = enumerate_discrete_combos(study);
     let mut ran_now = 0usize;
-    while ckpt.completed_iters < combos.len() {
+    while ckpt.completed_iters < study.discrete_combos {
         if guard.wall_exhausted() {
             if let Some(best) = &ckpt.best_point {
                 ckpt.discrete_cur.clone_from(&best.discrete);
@@ -2520,8 +2575,8 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
             }
             return Ok(("paused", "iteration-limit-this-invocation".to_owned()));
         }
-        let disc = &combos[ckpt.completed_iters];
-        let (pt, mut art) = match guard.spend_design(study, &[], disc, false) {
+        let disc = discrete_combo(study, ckpt.completed_iters);
+        let (pt, mut art) = match guard.spend_design(study, &[], &disc, false) {
             Guarded::Ok(pair) => pair,
             Guarded::Stopped(stop) => {
                 if let Some(best) = &ckpt.best_point {
@@ -2534,20 +2589,19 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
         };
         ckpt.completed_iters += 1;
         ran_now += 1;
-        ckpt.discrete_cur.clone_from(disc);
+        ckpt.discrete_cur.clone_from(&disc);
         let _ = update_best(
             &mut ckpt.best_point,
             best_artifacts,
             &pt,
             &mut art,
-            &ckpt.multipliers,
             &mut ckpt.incumbent_kkt,
         );
         ckpt.iterates.push(DesignIterate {
             iter: ckpt.completed_iters,
             evals_used: guard.evals_used,
             x: Vec::new(),
-            discrete: disc.clone(),
+            discrete: disc,
             raw_objective_qoi: pt.raw_objective_qoi,
             scalar_objective: pt.scalar_objective,
             max_violation: pt.max_violation,
@@ -2573,9 +2627,8 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
 ) -> Result<(&'static str, String)> {
-    let combos = enumerate_discrete_combos(study);
     let n = lo.len();
-    if ckpt.dfo_combo_idx >= combos.len() {
+    if ckpt.dfo_combo_idx >= study.discrete_combos {
         if let Some(best) = &ckpt.best_point {
             ckpt.x_cur.clone_from(&best.x);
             ckpt.discrete_cur.clone_from(&best.discrete);
@@ -2617,7 +2670,7 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
     let x_tol = study.spec.optimizer.kkt_tol.max(1.0e-9);
     let mut last_stop = "dfo-complete";
 
-    while ckpt.dfo_combo_idx < combos.len() {
+    while ckpt.dfo_combo_idx < study.discrete_combos {
         if guard.wall_exhausted() {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
@@ -2642,8 +2695,8 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
         }
 
         let combo_idx = ckpt.dfo_combo_idx;
-        let disc = &combos[combo_idx];
-        let combo_budget = dfo_combo_budget(dfo_total_budget, combos.len(), combo_idx);
+        let disc = discrete_combo(study, combo_idx);
+        let combo_budget = dfo_combo_budget(dfo_total_budget, study.discrete_combos, combo_idx);
         if combo_budget == 0 {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
@@ -2757,8 +2810,13 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                 f64,
                 String,
             > {
-                match guard.spend_design(study, cand, disc, false) {
+                match guard.spend_design(study, cand, &disc, false) {
                     Guarded::Ok((pt, mut art)) => {
+                        let merit =
+                            pt.scalar_objective + 1.0e4 * pt.max_violation * pt.max_violation;
+                        if !merit.is_finite() {
+                            return Err("non-finite penalized DFO objective".to_owned());
+                        }
                         ckpt.completed_iters += 1;
                         let prev_best_x = ckpt.best_point.as_ref().map(|b| b.x.clone());
                         let _ = update_best(
@@ -2766,7 +2824,6 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                             best_artifacts,
                             &pt,
                             &mut art,
-                            &ckpt.multipliers,
                             &mut ckpt.incumbent_kkt,
                         );
                         let step_n = prev_best_x.map_or(0.0, |bx| {
@@ -2789,9 +2846,6 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                             step_norm: step_n,
                             energy_residual_j: pt.energy_residual_j,
                         });
-                        // Penalize constraint violations cleanly while tracking strictly feasible best.
-                        let merit =
-                            pt.scalar_objective + 1.0e4 * pt.max_violation * pt.max_violation;
                         ckpt.dfo_combo_entries.push(DfoReplayEntry {
                             coords: cand.to_vec(),
                             merit,
@@ -2810,7 +2864,7 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
             Ok(rep) => {
                 if let Some(best_nm) = rep.best {
                     ckpt.x_cur = best_nm.coordinates;
-                    ckpt.discrete_cur.clone_from(disc);
+                    ckpt.discrete_cur.clone_from(&disc);
                 }
                 last_stop = match rep.stop {
                     NelderMeadStop::TargetReached => "dfo-target-reached",
@@ -3025,11 +3079,7 @@ pub(super) fn verify_uq_checkpoint_for_resume(
     })?;
     validate_uq_checkpoint(study, uq, ckpt)?;
 
-    let card_params: Vec<CardUncertaintyParam> = if uq.propagate_cards {
-        discover_card_uncertainties(study)?
-    } else {
-        Vec::new()
-    };
+    let card_params = &study.card_params;
     let mut uq_params: Vec<ParameterUncertainty> = Vec::new();
     for v in &study.spec.continuous_vars {
         let unit = fs_fsim::dims_to_unit(v.initial.dims)
@@ -3042,7 +3092,7 @@ pub(super) fn verify_uq_checkpoint_for_resume(
             &unit,
         ));
     }
-    for cp in &card_params {
+    for cp in card_params {
         let lo = cp.nominal - cp.half_width;
         let hi = cp.nominal + cp.half_width;
         uq_params.push(ParameterUncertainty::uniform(&cp.name, lo, hi, &cp.unit));
@@ -3213,15 +3263,18 @@ pub(super) fn run_uncertainty_study_resuming(
     consumed_wall_s: f64,
     wall_elapsed_fn: &dyn Fn() -> f64,
 ) -> Result<UqRunOutcome> {
-    let mut live = LiveStudyEvaluator;
-    run_uncertainty_study_with_evaluator_resuming(
-        study,
-        resume_from,
-        step_limit_this_invocation,
-        consumed_wall_s,
-        wall_elapsed_fn,
-        &mut live,
-    )
+    let gate = std::sync::Arc::new(CancelGate::new_clock_free());
+    let remaining = study.effective_wall_budget_s - consumed_wall_s - wall_elapsed_fn();
+    crate::assembly_run::with_wall_limit(&gate, remaining, || {
+        run_uncertainty_study_with_evaluator_resuming(
+            study,
+            resume_from,
+            step_limit_this_invocation,
+            consumed_wall_s,
+            wall_elapsed_fn,
+            &mut LiveStudyEvaluator(gate.clone()),
+        )
+    })
 }
 
 /// Execute an uncertainty study through an explicit `StudyEvaluator`.
@@ -3275,11 +3328,7 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
         validate_uq_checkpoint(study, uq, prev)?;
     }
 
-    let card_params: Vec<CardUncertaintyParam> = if uq.propagate_cards {
-        discover_card_uncertainties(study)?
-    } else {
-        Vec::new()
-    };
+    let card_params = &study.card_params;
 
     // Build joint parameter list: continuous study vars first, then discovered card claims.
     let mut uq_params: Vec<ParameterUncertainty> = Vec::new();
@@ -3296,7 +3345,7 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
         ));
         param_meta.push((v.name.clone(), v.lower.value, v.upper.value, unit));
     }
-    for cp in &card_params {
+    for cp in card_params {
         let lo = cp.nominal - cp.half_width;
         let hi = cp.nominal + cp.half_width;
         uq_params.push(ParameterUncertainty::uniform(&cp.name, lo, hi, &cp.unit));
@@ -3937,7 +3986,7 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
                 .spec
                 .continuous_vars
                 .iter()
-                .map(|v| 0.5 * (v.lower.value + v.upper.value))
+                .map(|v| v.lower.value.midpoint(v.upper.value))
                 .collect();
             let x_init: Vec<f64> = study
                 .spec
@@ -3945,18 +3994,17 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
                 .iter()
                 .map(|v| v.initial.value)
                 .collect();
-            let is_asymmetric = study.spec.continuous_vars.iter().zip(&mu_cont).any(|(v, &m)| {
-                let span = (v.upper.value - v.lower.value).abs().max(1.0e-12);
-                (v.initial.value - m).abs() > 1.0e-12 * span
-            });
+            // A distinct nominal input can cross an inclusive requirement
+            // even when its distance to the midpoint is tiny.
+            let is_asymmetric = x_init != mu_cont;
             let mut mu_joint = mu_cont.clone();
             let mut half_widths: Vec<f64> = study
                 .spec
                 .continuous_vars
                 .iter()
-                .map(|v| 0.5 * (v.upper.value - v.lower.value))
+                .map(|v| v.upper.value.midpoint(-v.lower.value))
                 .collect();
-            for cp in &card_params {
+            for cp in card_params {
                 mu_joint.push(cp.nominal);
                 half_widths.push(cp.half_width);
             }
@@ -3966,7 +4014,7 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
             let (_q_adj, grad) = match guard.spend_uq_tangent_adjoint(
                 study,
                 &mu_cont,
-                &card_params,
+                card_params,
                 &uq.probe,
                 uq.stat,
                 false,
@@ -4100,15 +4148,41 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
                 // For Uniform(-hw, +hw), Var(g * X) = (g * 2*hw)^2 / 12 = a^2 / 3.
                 var_sum += (a * a) / 3.0;
                 half_span += a;
-                if a > 0.0 && a.is_finite() {
+                if !a.is_finite() || (a == 0.0 && g != 0.0 && hw != 0.0) {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-uq",
+                        "unrepresentable tangent contribution. Rescale the inputs or use sampling.",
+                    ));
+                }
+                if a > 0.0 {
                     active_half_widths.push(a);
                 }
             }
+            if !var_sum.is_finite()
+                || (!active_half_widths.is_empty() && var_sum == 0.0)
+                || !(mean_val.abs() + half_span).is_finite()
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-uq",
+                    "tangent variance or support exceeds numeric range",
+                ));
+            }
             let std_dev = var_sum.sqrt();
+            let offset =
+                uniform_quantile_offset(&active_half_widths, 0.05, || guard.wall_exhausted());
+            if guard.wall_exhausted() {
+                return Ok(empty_stopped(
+                    &guard,
+                    "budget-exhausted",
+                    "wall-time budget exhausted",
+                    1,
+                    param_meta,
+                ));
+            }
             let (q05, q50, q95) = (
-                Some(linear_uniform_quantile(mean_val, &active_half_widths, 0.05)),
+                offset.is_finite().then_some(mean_val + offset),
                 Some(mean_val),
-                Some(linear_uniform_quantile(mean_val, &active_half_widths, 0.95)),
+                offset.is_finite().then_some(mean_val - offset),
             );
             let (comp_prob, comp_model) = match &uq.requirement {
                 Some(req) => {
@@ -4123,7 +4197,14 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
                     } else {
                         "linearized-uniform-tangent"
                     };
-                    (Some(p), Some(model.to_owned()))
+                    if p.is_finite() {
+                        (Some(p), Some(model.to_owned()))
+                    } else {
+                        (
+                            None,
+                            Some("unavailable: tangent inversion accuracy budget".to_owned()),
+                        )
+                    }
                 }
                 None => (None, None),
             };
@@ -4162,7 +4243,8 @@ pub(super) fn run_uncertainty_study_with_evaluator_resuming<E: StudyEvaluator>(
                 q05,
                 q50,
                 q95,
-                tail_quantiles_reason: None,
+                tail_quantiles_reason: (!offset.is_finite())
+                    .then(|| "tangent inversion accuracy budget exceeded".to_owned()),
                 compliance_prob: comp_prob,
                 compliance_prob_model: comp_model,
                 anytime_cs: None,
@@ -4326,217 +4408,180 @@ fn sinc(u: f64) -> f64 {
     }
 }
 
-/// Exact CDF `P(sum_j a_j U_j <= x)` for independent `U_j ~ Uniform(-1, 1)`
-/// and positive half-widths `a_j > 0`, free of scale-ratio cancellation.
-pub(super) fn linear_uniform_cdf_centered(x: f64, half_widths: &[f64]) -> f64 {
-    let mut active: Vec<f64> = half_widths
-        .iter()
-        .copied()
-        .filter(|&a| a.is_finite() && a > 0.0)
-        .collect();
-    if active.is_empty() {
-        return if x >= 0.0 { 1.0 } else { 0.0 };
-    }
-    active.sort_by(|a, b| b.total_cmp(a));
-    let total: f64 = active.iter().sum();
-    if x <= -total {
+// G1. For S a sum of independent centered uniforms, integrate the widest
+// variable first. H_p(x) = E[(x+S)_+^p]/p! satisfies
+// H_p(x) = (H_{p+1}(x+a) - H_{p+1}(x-a))/(2a) on the remaining variables.
+// Stop as soon as the entire suffix lies on one side of zero. In particular,
+// never subtract nearly equal powers across a narrow width far from a knot.
+const EXACT_UNIFORM_DIM: usize = 10;
+
+fn uniform_positive_part(x: f64, a: &[f64], p: usize) -> f64 {
+    let radius = a.iter().sum::<f64>();
+    if x <= -radius {
         return 0.0;
     }
-    if x >= total {
-        return 1.0;
+    if x >= radius {
+        // Coefficient of t^p in exp(x t) product sinh(a_i t)/(a_i t).
+        // All terms are nonnegative. Descend to convolve in place.
+        let mut c = [1.0; EXACT_UNIFORM_DIM + 1];
+        for k in 1..=p {
+            c[k] = c[k - 1] * x / k as f64;
+        }
+        for &width in a {
+            for k in (2..=p).rev() {
+                let mut term = 1.0;
+                for j in (2..=k).step_by(2) {
+                    term *= width * width / (j * (j + 1)) as f64;
+                    c[k] += term * c[k - j];
+                }
+            }
+        }
+        return c[p];
     }
+    let width = a[0];
+    let rest = &a[1..];
+    (uniform_positive_part(x + width, rest, p + 1) - uniform_positive_part(x - width, rest, p + 1))
+        / (2.0 * width)
+}
+
+// Higher dimensions use bounded Fourier inversion. For any m leading factors,
+// |sinc(a t)| <= min(1,1/(a t)) bounds the omitted integral above T by
+// 1/(pi m T^m product(a_1..a_m)). Integrating sin((x+S)t)/t is equivalent
+// to integrating cos(u t) for u between zero and x+S. Limiting panel phase
+// to 2 bounds the GL8 truncation per panel by 2^17 (8!)^4 / (17^2 (16!)^3).
+// These are numerical estimates for the tangent law, not interval certificates.
+fn uniform_fourier(x: f64, a: &[f64], radius: f64) -> f64 {
+    let mut log_product = 0.0;
+    let mut cutoff = f64::INFINITY;
+    for (i, &width) in a.iter().enumerate() {
+        let m = (i + 1) as f64;
+        log_product += width.ln();
+        cutoff = cutoff.min(((-(std::f64::consts::PI * m * 1e-13).ln() - log_product) / m).exp());
+    }
+    let panels = (cutoff * (x.abs() + radius) / 2.0).ceil() as usize;
+    if panels == 0 || panels.saturating_mul(a.len()) > 131_072 {
+        return f64::NAN;
+    }
+    let step = cutoff / panels as f64;
+    let (mut sum, mut correction) = (0.0, 0.0);
+    for i in 0..panels {
+        let area = gl8_integrate(i as f64 * step, (i + 1) as f64 * step, |t| {
+            x * sinc(x * t) * a.iter().map(|w| sinc(w * t)).product::<f64>()
+        });
+        let y = area - correction;
+        let next = sum + y;
+        correction = (next - sum) - y;
+        sum = next;
+    }
+    0.5 + sum / std::f64::consts::PI
+}
+
+fn normalized_uniform_widths(widths: &[f64]) -> Option<(f64, Vec<f64>)> {
+    if widths.iter().any(|&a| !a.is_finite() || a < 0.0) {
+        return None;
+    }
+    let scale = widths.iter().copied().fold(0.0, f64::max);
+    let mut a: Vec<_> = widths
+        .iter()
+        .copied()
+        .filter(|&w| w > 0.0)
+        .map(|w| w / scale)
+        .collect();
+    a.sort_by(|x, y| y.total_cmp(x));
+    // The widest normalized uniform bounds the density by 1/2. Omitting
+    // this entire suffix changes any probability by at most EPSILON/2.
+    let floor = f64::EPSILON / a.len().max(1) as f64;
+    a.retain(|&w| w > floor);
+    Some((scale, a))
+}
+
+fn uniform_cdf_sorted(x: f64, a: &[f64]) -> f64 {
+    // A nonempty sum is continuous and symmetric even when the numerical
+    // inversion away from the center would exceed its work limit.
     if x == 0.0 {
         return 0.5;
     }
-    let cutoff = 1.0e-13 * total;
-    active.retain(|&a| a > cutoff);
-    if active.is_empty() {
+    let radius: f64 = a.iter().sum();
+    if x.abs() >= radius {
+        return if x < 0.0 { 0.0 } else { 1.0 };
+    }
+    if x.abs() <= a[0] - a[1..].iter().sum::<f64>() {
+        return (x + a[0]) / (2.0 * a[0]);
+    }
+    let tail = if a.len() <= EXACT_UNIFORM_DIM {
+        uniform_positive_part(-x.abs(), a, 0)
+    } else {
+        uniform_fourier(-x.abs(), a, radius)
+    };
+    if !(-1e-12..=0.5 + 1e-12).contains(&tail) {
+        return f64::NAN;
+    }
+    let tail = tail.clamp(0.0, 0.5);
+    if x > 0.0 { 1.0 - tail } else { tail }
+}
+
+pub(super) fn linear_uniform_cdf_centered(x: f64, half_widths: &[f64]) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    let Some((scale, a)) = normalized_uniform_widths(half_widths) else {
+        return f64::NAN;
+    };
+    if a.is_empty() {
         return if x >= 0.0 { 1.0 } else { 0.0 };
     }
-    linear_uniform_cdf_sorted(x, &active)
+    uniform_cdf_sorted(x / scale, &a)
 }
 
-fn linear_uniform_cdf_sorted(x: f64, a: &[f64]) -> f64 {
-    let s: f64 = a.iter().sum();
-    if x <= -s {
+#[cfg(test)]
+fn linear_uniform_quantile(mean: f64, half_widths: &[f64], p: f64) -> f64 {
+    mean + uniform_quantile_offset(half_widths, p, || false)
+}
+
+fn uniform_quantile_offset(half_widths: &[f64], p: f64, expired: impl Fn() -> bool) -> f64 {
+    let Some((scale, a)) = normalized_uniform_widths(half_widths) else {
+        return f64::NAN;
+    };
+    if a.is_empty() || p == 0.5 {
         return 0.0;
     }
-    if x >= s {
-        return 1.0;
+    let mut lo = -a.iter().sum::<f64>();
+    let mut hi = 0.0;
+    let target = p.min(1.0 - p);
+    if target > 0.0 {
+        for _ in 0..64 {
+            if expired() {
+                return f64::NAN;
+            }
+            let mid = lo.midpoint(hi);
+            let cdf = uniform_cdf_sorted(mid, &a);
+            if !cdf.is_finite() {
+                return f64::NAN;
+            }
+            if cdf < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        lo = lo.midpoint(hi);
     }
-    match a.len() {
-        0 => {
-            if x >= 0.0 {
-                1.0
-            } else {
-                0.0
-            }
-        }
-        1 => ((x + a[0]) / (2.0 * a[0])).clamp(0.0, 1.0),
-        2 => {
-            let b_max = 2.0 * a[0];
-            let b_min = 2.0 * a[1];
-            let z = x + a[0] + a[1];
-            if z <= 0.0 {
-                0.0
-            } else if z <= b_min {
-                (0.5 * z * z / (b_min * b_max)).clamp(0.0, 1.0)
-            } else if z <= b_max {
-                ((z - 0.5 * b_min) / b_max).clamp(0.0, 1.0)
-            } else if z < b_min + b_max {
-                let r = b_min + b_max - z;
-                (1.0 - 0.5 * r * r / (b_min * b_max)).clamp(0.0, 1.0)
-            } else {
-                1.0
-            }
-        }
-        3..=5 => {
-            let a0 = a[0];
-            let rest = &a[1..];
-            let s_rest: f64 = rest.iter().sum();
-            let u_lo = x - a0;
-            let u_hi = x + a0;
-            let ones_len = (u_hi - u_lo.max(s_rest)).max(0.0);
-            let int_lo = u_lo.max(-s_rest);
-            let int_hi = u_hi.min(s_rest);
-            let integral = if int_hi > int_lo {
-                if rest.len() == 2 {
-                    let b_min = 2.0 * rest[1];
-                    let knots = [-s_rest, -s_rest + b_min, s_rest - b_min, s_rest];
-                    let mut pts = vec![int_lo];
-                    for k in knots {
-                        if k > int_lo && k < int_hi {
-                            pts.push(k);
-                        }
-                    }
-                    pts.push(int_hi);
-                    pts.windows(2)
-                        .map(|w| gl8_integrate(w[0], w[1], |r| linear_uniform_cdf_sorted(r, rest)))
-                        .sum()
-                } else {
-                    let panels = 4usize;
-                    let step = (int_hi - int_lo) / panels as f64;
-                    let mut sum = 0.0;
-                    for p in 0..panels {
-                        let p0 = int_lo + p as f64 * step;
-                        let p1 = if p + 1 == panels { int_hi } else { p0 + step };
-                        sum += gl8_integrate(p0, p1, |r| linear_uniform_cdf_sorted(r, rest));
-                    }
-                    sum
-                }
-            } else {
-                0.0
-            };
-            ((ones_len + integral) / (2.0 * a0)).clamp(0.0, 1.0)
-        }
-        _ => {
-            let a0 = a[0];
-            let rest = &a[1..];
-            if rest[0] < 1.0e-2 * a0 {
-                let s_rest: f64 = rest.iter().sum();
-                let u_lo = x - a0;
-                let u_hi = x + a0;
-                let ones_len = (u_hi - u_lo.max(s_rest)).max(0.0);
-                let int_lo = u_lo.max(-s_rest);
-                let int_hi = u_hi.min(s_rest);
-                let integral = if int_hi > int_lo {
-                    let panels = 4usize;
-                    let step = (int_hi - int_lo) / panels as f64;
-                    (0..panels)
-                        .map(|p| {
-                            let p0 = int_lo + p as f64 * step;
-                            let p1 = if p + 1 == panels { int_hi } else { p0 + step };
-                            gl8_integrate(p0, p1, |r| linear_uniform_cdf_sorted(r, rest))
-                        })
-                        .sum()
-                } else {
-                    0.0
-                };
-                return ((ones_len + integral) / (2.0 * a0)).clamp(0.0, 1.0);
-            }
-            let sigma = (a.iter().map(|&v| v * v).sum::<f64>() / 3.0).sqrt();
-            let w_max = 18.0 / sigma;
-            let panels = 32usize;
-            let dw = w_max / panels as f64;
-            let mut integral = 0.0;
-            for p in 0..panels {
-                let w0 = p as f64 * dw;
-                let w1 = if p + 1 == panels { w_max } else { w0 + dw };
-                integral += gl8_integrate(w0, w1, |w| {
-                    let mut phi = 1.0;
-                    for &aj in a {
-                        phi *= sinc(aj * w);
-                    }
-                    let sx = if (w * x).abs() < 1.0e-4 {
-                        x * sinc(w * x)
-                    } else {
-                        (w * x).sin() / w
-                    };
-                    sx * phi
-                });
-            }
-            (0.5 + integral / std::f64::consts::PI).clamp(0.0, 1.0)
-        }
-    }
+    scale * if p < 0.5 { lo } else { -lo }
 }
 
-/// Exact quantile `Q(p)` of `Y = mean + sum_j a_j U_j` (`U_j ~ Uniform(-1, 1)`).
-pub(super) fn linear_uniform_quantile(mean: f64, half_widths: &[f64], p: f64) -> f64 {
-    let active: Vec<f64> = half_widths
-        .iter()
-        .copied()
-        .filter(|&a| a.is_finite() && a > 0.0)
-        .collect();
-    if active.is_empty() {
-        return mean;
-    }
-    let s: f64 = active.iter().sum();
-    if active.len() == 1 {
-        return mean - active[0] + p.clamp(0.0, 1.0) * (2.0 * active[0]);
-    }
-    if p <= 0.0 {
-        return mean - s;
-    }
-    if p >= 1.0 {
-        return mean + s;
-    }
-    if (p - 0.5).abs() <= 1.0e-15 {
-        return mean;
-    }
-    let mut lo = -s;
-    let mut hi = s;
-    for _ in 0..64 {
-        let mid = 0.5 * (lo + hi);
-        if linear_uniform_cdf_centered(mid, &active) < p {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    mean + 0.5 * (lo + hi)
-}
-
-/// Exact linearized-uniform compliance probability for both `AtMost` (`Y <= limit`)
-/// and `AtLeast` (`Y >= limit`), handling continuous and deterministic-degenerate cases.
 pub(super) fn linear_uniform_compliance_prob(
     mean: f64,
     half_widths: &[f64],
     relation: RequirementRelation,
     limit: f64,
 ) -> f64 {
-    let has_spread = half_widths.iter().any(|&a| a.is_finite() && a > 0.0);
-    if !has_spread {
-        let pass = match relation {
-            RequirementRelation::AtMost => mean <= limit,
-            RequirementRelation::AtLeast => mean >= limit,
-        };
-        return if pass { 1.0 } else { 0.0 };
-    }
-    let cdf = linear_uniform_cdf_centered(limit - mean, half_widths);
-    match relation {
-        RequirementRelation::AtMost => cdf,
-        RequirementRelation::AtLeast => (1.0 - cdf).clamp(0.0, 1.0),
-    }
+    // Reflect the entire centered law so tiny upper tails survive, and
+    // equality at a deterministic atom counts for either inclusive limit.
+    let x = match relation {
+        RequirementRelation::AtMost => limit - mean,
+        RequirementRelation::AtLeast => mean - limit,
+    };
+    linear_uniform_cdf_centered(x, half_widths)
 }
 
 fn compute_empirical_pass_prob(vals: &[f64], passes: impl Fn(f64) -> Option<bool>) -> Option<f64> {
@@ -4611,6 +4656,65 @@ mod budget_and_limits_tests {
         )
     }
 
+    #[test]
+    fn study_deadline_reaches_transient_and_stationary_adjoints() {
+        // G4. No timing race. The watchdog requests cancellation before
+        // the real kernels see the gate, including the tangent UQ route.
+        let oscillator = admit_oscillator_study(
+            include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim"),
+            None,
+            vec![],
+        )
+        .unwrap();
+        let slab = admit_slab_study(
+            include_str!("../../../../examples/studies/srm1453_slab_adjoint.fsim"),
+            None,
+        )
+        .unwrap();
+        let gate = std::sync::Arc::new(CancelGate::new_clock_free());
+        let mut live = LiveStudyEvaluator(gate.clone());
+        crate::assembly_run::with_wall_limit(&gate, 0.0, || {
+            assert!(gate.is_requested());
+            let stat = ProbeStatistic::Final;
+            for result in [
+                live.evaluate_probe_adjoint(&oscillator, &[10.0], &[], "mass_pos", stat),
+                live.evaluate_uq_tangent_adjoint(&slab, &[0.0133], &[], "slab_heat_rate", stat),
+            ] {
+                let err = result.unwrap_err();
+                assert!(err.to_lowercase().contains("cancel"), "{err}");
+            }
+        });
+    }
+
+    #[test]
+    fn eligibility_deadline_precedes_refusal_and_fallback() {
+        // G4. A non-smooth constraint would normally force refusal or DFO.
+        // Expire during that check, before any forward or reverse solve.
+        let mut study = admit_oscillator_study(
+            include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim"),
+            None,
+            vec![],
+        )
+        .unwrap();
+        study.spec.constraints[0].stat = ProbeStatistic::Max;
+        for method in [OptimizerMethod::Adjoint, OptimizerMethod::Auto] {
+            study.spec.optimizer.method = method;
+            let mut eval = CountedEvaluator::new(0);
+            let clock = Cell::new(0.0);
+            eval.clock = Some(&clock);
+            eval.eligibility_cost_s = study.effective_wall_budget_s / 2.0;
+            let elapsed = || clock.get();
+            let out = run_design_study_with_evaluator(&study, None, None, 0.0, &elapsed, &mut eval)
+                .unwrap();
+            assert_eq!(out.status, "budget-exhausted");
+            assert_eq!(out.stop_reason, "wall-time budget exhausted");
+            assert_eq!(out.budget.evals_used, 0);
+            assert_eq!(clock.get(), study.effective_wall_budget_s);
+            assert!(out.checkpoint.best_point.is_none());
+            assert_eq!(eval.total_calls(), 0);
+        }
+    }
+
     /// Strict counted evaluator with hard ceiling assertion, optional clock ticking,
     /// optional injected failures, and optional deliberately wrong adjoint gradient.
     struct CountedEvaluator<'a> {
@@ -4622,6 +4726,7 @@ mod budget_and_limits_tests {
         wrong_adjoint: bool,
         clock: Option<&'a Cell<f64>>,
         clock_step_s: f64,
+        eligibility_cost_s: f64,
         recorded_uq_coords: Vec<Vec<f64>>,
     }
 
@@ -4636,6 +4741,7 @@ mod budget_and_limits_tests {
                 wrong_adjoint: false,
                 clock: None,
                 clock_step_s: 0.0,
+                eligibility_cost_s: 0.0,
                 recorded_uq_coords: Vec::new(),
             }
         }
@@ -4673,6 +4779,9 @@ mod budget_and_limits_tests {
             _probe: &str,
             stat: ProbeStatistic,
         ) -> std::result::Result<(), String> {
+            if let Some(clock) = self.clock {
+                clock.set(clock.get() + self.eligibility_cost_s);
+            }
             if !study.spec.discrete_vars.is_empty() {
                 return Err("discrete card variables require derivative-free outer search".to_owned());
             }
@@ -4719,7 +4828,7 @@ mod budget_and_limits_tests {
                     constraint_units: c_units,
                     constraint_violations: c_viols,
                     max_violation: max_viol,
-                    feasible: max_viol <= 1.0e-12,
+                    feasible: max_viol == 0.0,
                     energy_residual_j: Some(0.0),
                     steps: 1,
                     plan_hash: "0".repeat(64),
@@ -4949,7 +5058,7 @@ mod budget_and_limits_tests {
             assert_eq!(err.code, "cli-assembly-study-budget", "{bad_lhs}: {}", err.message);
         }
 
-        // 5. Tangent max-evals below atomic requirement (2 + 2*3 = 8) & partial --budget < 8.
+        // The slab's decimal lx differs by one ULP from the computed midpoint.
         let tangent_ok_src = uq_base
             .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
             .replace(":method anytime-pass-prob", ":method tangent")
@@ -4957,16 +5066,23 @@ mod budget_and_limits_tests {
         let tangent_small_max =
             admit_slab_study(&tangent_ok_src.replace("(max-evals 128)", "(max-evals 5)"), None)
                 .err()
-                .expect("tangent with max-evals=5 < 8 must refuse preflight");
+                .expect("tangent with max-evals=5 < 9 must refuse preflight");
         assert_eq!(tangent_small_max.code, "cli-assembly-study-budget");
 
         let tangent_admitted = admit_slab_study(&tangent_ok_src, None).unwrap();
         let bad_partial = validate_step_override(&tangent_admitted, Some("4"))
             .err()
-            .expect("tangent --budget 4 < 8 must refuse preflight");
+            .expect("tangent --budget 4 < 9 must refuse preflight");
         assert_eq!(bad_partial.code, "cli-assembly-study-budget");
+        assert!(validate_step_override(&tangent_admitted, Some("8")).is_err());
         assert_eq!(
-            validate_step_override(&tangent_admitted, Some("8")).unwrap(),
+            validate_step_override(&tangent_admitted, Some("9")).unwrap(),
+            Some(9)
+        );
+        let centered = tangent_ok_src.replace("0.01343m", "0.013430000000000001m");
+        let centered = admit_slab_study(&centered, None).unwrap();
+        assert_eq!(
+            validate_step_override(&centered, Some("8")).unwrap(),
             Some(8)
         );
         assert_eq!(
@@ -5034,6 +5150,29 @@ mod budget_and_limits_tests {
             assert_eq!(out.budget.evals_used, 0, "{method}");
             assert_eq!(out.budget.evals_remaining, max_evals, "{method}");
             assert_eq!(out.budget.wall_remaining_s, 0.0, "{method}");
+        }
+
+        // G4. The final draw finishes at 64 s on a 60 s grant. Charge the
+        // attempt but keep just the seven timely observations in both states.
+        let check = super::super::check_completion_wall;
+        assert!(check("completed", 60.0, 60.0).is_ok());
+        assert!(check("completed", 64.0, 60.0).is_err());
+        assert!(check("budget-exhausted", 64.0, 60.0).is_ok());
+        for method in ["lhs", "qmc", "anytime-pass-prob"] {
+            let study = make_uq(method, 8, 8, "");
+            let clk = Cell::new(0.0);
+            let mut eval = CountedEvaluator::new(8);
+            eval.clock = Some(&clk);
+            eval.clock_step_s = 8.0;
+            let out =
+                run_uncertainty_study_with_evaluator(&study, None, 0.0, &|| clk.get(), &mut eval)
+                    .unwrap();
+            assert_eq!(out.status, "budget-exhausted", "{method}");
+            assert_eq!(out.budget.evals_used, 8, "{method}");
+            assert_eq!(out.budget.failed_trial_evals, 1, "{method}");
+            assert_eq!(out.samples_completed, 7, "{method}");
+            verify_uq_checkpoint_for_resume(&study, out.checkpoint.as_ref().unwrap(), false)
+                .unwrap();
         }
 
         // 2. LHS & QMC: max_evals ceiling < planned samples, partial --budget, mid-run clock stop,
@@ -5199,10 +5338,10 @@ mod budget_and_limits_tests {
         );
         assert_eq!(eval_err.total_calls(), 2);
 
-        // 4. Tangent UQ: charges 1 adjoint + 2*3 verification + 1 nominal = 8 evals,
+        // 4. Tangent UQ: 1 adjoint + 2*3 verification + mean + distinct nominal,
         //    and stops cleanly mid-verification when clock expires.
         let tan_study = make_uq("tangent", 8, 12, "(allow \"fs-adjoint\")");
-        let mut eval_tan = CountedEvaluator::new(8);
+        let mut eval_tan = CountedEvaluator::new(9);
         let out_tan = run_uncertainty_study_with_evaluator(
             &tan_study,
             None,
@@ -5212,10 +5351,10 @@ mod budget_and_limits_tests {
         )
         .unwrap();
         assert_eq!(out_tan.status, "completed");
-        assert_eq!(eval_tan.total_calls(), 8);
-        assert_eq!(out_tan.budget.evals_used, 8);
+        assert_eq!(eval_tan.total_calls(), 9);
+        assert_eq!(out_tan.budget.evals_used, 9);
         assert_eq!(out_tan.budget.verification_evals, 6);
-        assert_eq!(out_tan.budget.evals_remaining, 4);
+        assert_eq!(out_tan.budget.evals_remaining, 3);
         assert!(out_tan.tangent_verification.as_ref().unwrap().pass);
 
         let clk_tan = Cell::new(0.0_f64);
@@ -5619,13 +5758,57 @@ mod budget_and_limits_tests {
             "extreme scale ratio drift: got={got_skew}"
         );
 
-        // 7. k = 6 Gil-Pelaez path: exact symmetry F(x) + F(-x) == 1 and monotone quantile inversion.
+        // 7. k = 6: symmetry F(x) + F(-x) == 1 and monotone quantile inversion.
         let a6 = [0.5; 6];
         let p_neg = linear_uniform_cdf_centered(-0.8, &a6);
         let p_pos = linear_uniform_cdf_centered(0.8, &a6);
         assert!((p_neg + p_pos - 1.0).abs() < 1.0e-10);
         let q05 = linear_uniform_quantile(10.0, &a6, 0.05);
         assert!((linear_uniform_cdf_centered(q05 - 10.0, &a6) - 0.05).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn uniform_probability_matches_conditional_and_simplex_oracles() {
+        // G1/G3. Conditioning on the other five uniforms leaves a linear
+        // CDF through the entire central band. No numerical inverse as oracle.
+        for b in [0.00999, 0.01, 0.01001] {
+            for scale in [1e-110, 1.0, 1e110] {
+                let w = b * scale;
+                let a = [w, w, 0.0, scale, w, w, w];
+                let p = linear_uniform_cdf_centered(0.9 * scale, &a);
+                assert!((p - 0.95).abs() < 1e-12, "b={b}, scale={scale}, p={p}");
+                for (prob, expected) in [(0.05, -0.9), (0.95, 0.9)] {
+                    let q = linear_uniform_quantile(0.0, &a, prob) / scale;
+                    assert!((q - expected).abs() < 1e-12, "b={b}, scale={scale}, q={q}");
+                }
+            }
+        }
+        let widths = [1.0, 0.01, 0.01, 0.01, 0.01, 0.01];
+        let tail = 0.01_f64.powi(6) / (720.0 * 2.0 * 0.02_f64.powi(5));
+        let got = linear_uniform_compliance_prob(0.0, &widths, RequirementRelation::AtLeast, 1.04);
+        assert!((got - tail).abs() < 1e-18, "got={got}, tail={tail}");
+        // Irwin-Hall on the first two intervals, including the Fourier path.
+        for n in [6_usize, 10, 11, 15] {
+            let factorial = (1..=n).product::<usize>() as f64;
+            let expected =
+                (1.75_f64.powi(n as i32) - n as f64 * 0.75_f64.powi(n as i32)) / factorial;
+            let got = linear_uniform_cdf_centered(1.75 - n as f64 / 2.0, &vec![0.5; n]);
+            assert!((got - expected).abs() < 1e-12, "n={n}: {got} vs {expected}");
+        }
+        assert!(uniform_quantile_offset(&widths, 0.05, || true).is_nan());
+        assert!(linear_uniform_cdf_centered(0.0, &[1.0, f64::INFINITY]).is_nan());
+        assert!(linear_uniform_cdf_centered(f64::NAN, &widths).is_nan());
+        let mut unequal = [1e-8; 12];
+        unequal[0] = 1.0;
+        // Outside the linear central band the Fourier work budget is insufficient.
+        assert!(linear_uniform_cdf_centered(1.0, &unequal).is_nan());
+        unequal[1] = 1.0;
+        for relation in [RequirementRelation::AtMost, RequirementRelation::AtLeast] {
+            assert_eq!(
+                linear_uniform_compliance_prob(7.0, &unequal, relation, 7.0),
+                0.5
+            );
+        }
     }
 
     #[test]
@@ -5640,6 +5823,27 @@ mod budget_and_limits_tests {
         //    nominal_compliant reflect the declared initial point honestly!
         struct AffineUnitEval;
         impl StudyEvaluator for AffineUnitEval {
+            fn check_adjoint_eligibility(
+                &mut self,
+                _: &AdmittedStudy,
+                _: &[f64],
+                _: &[usize],
+                _: &str,
+                _: ProbeStatistic,
+            ) -> std::result::Result<(), String> {
+                unreachable!()
+            }
+            fn evaluate_uq_tangent_adjoint(
+                &mut self,
+                study: &AdmittedStudy,
+                x: &[f64],
+                cards: &[CardUncertaintyParam],
+                probe: &str,
+                stat: ProbeStatistic,
+            ) -> std::result::Result<(f64, Vec<f64>), String> {
+                assert!(cards.is_empty());
+                self.evaluate_probe_adjoint(study, x, &[], probe, stat)
+            }
             fn evaluate_design(
                 &mut self,
                 _: &AdmittedStudy,
@@ -5700,6 +5904,21 @@ mod budget_and_limits_tests {
 
         let zero_clk = || 0.0;
         let mut affine_eval = AffineUnitEval;
+        for (initial, compliant, calls) in [("1K", true, 4), ("1.000000000001K", false, 5)] {
+            let study = make_affine(initial, "at-most", "1W");
+            let out = run_uncertainty_study_with_evaluator(
+                &study,
+                None,
+                0.0,
+                &zero_clk,
+                &mut affine_eval,
+            )
+            .unwrap();
+            assert_eq!(out.nominal_compliant, Some(compliant));
+            assert_eq!(out.compliance_prob, Some(0.5));
+            assert_eq!(study.tangent_required_evals, calls);
+            assert_eq!(out.budget.evals_used, calls);
+        }
 
         let s_lo = make_affine("0.25K", "at-most", "1.0W");
         let o_lo =
@@ -5980,7 +6199,7 @@ mod budget_and_limits_tests {
                     constraint_units: c_units,
                     constraint_violations: c_viols,
                     max_violation: max_viol,
-                    feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
+                    feasible: max_viol == 0.0,
                     energy_residual_j: Some(0.0),
                     steps: 1,
                     plan_hash: "0".repeat(64),
@@ -6038,7 +6257,7 @@ mod budget_and_limits_tests {
             _analysis: AssemblyAnalysisMode,
             _eval: &StudyEvalOutcome,
             _consumed_wall_s: f64,
-        ) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+        ) -> Result<Option<BudgetEvalOut>> {
             Ok(None)
         }
     }
@@ -6359,6 +6578,8 @@ mod budget_and_limits_tests {
             steps: 1,
             plan_hash: "0".repeat(64),
         };
+        assert!(same_design_point(&earlier_best, &[0.0], &[]));
+        assert!(!same_design_point(&earlier_best, &[5.0e-13], &[]));
         let earlier_kkt = evaluate_kkt_state(
             &[0.0],
             &[],

@@ -17,6 +17,7 @@ fs-exec = { path = "../fs-exec" }
 fs-geom = { path = "../fs-geom" }
 fs-ivl = { path = "../fs-ivl" }
 fs-math = { path = "../fs-math" }
+fs-rep-mesh = { path = "../fs-rep-mesh" }
 
 [dev-dependencies]
 asupersync = { path = "../../../asupersync" }

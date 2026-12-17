@@ -1,4 +1,4 @@
-//! Exact reverse-mode discrete adjoint sensitivities and mandatory
+//! Reverse-mode discrete adjoint sensitivities and mandatory
 //! `fs_adjoint::verify::verify_gradient` verification gate (`3gc12.11.12`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,17 +8,19 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode};
 use fs_gas::component::ClosedGasParcel;
 use fs_scenario::assembly::draft::{
-    DraftGeometrySource, PrimitiveShape, ProbeKind, SourceTarget, StepPolicy,
+    DraftGeometrySource, DraftPartDecl, DraftPartKind, PhysicsDomain, PrimitiveShape, ProbeDecl,
+    ProbeKind, SourceTarget, StepPolicy,
 };
 use fs_system::elements::Motion;
 use fs_system::{
     AnalysisError, AnalysisKind, LoweredSystem, NodeId, SensitivityConfig, StateMap, StepObjective,
-    System,
+    System, TrajectoryObservation,
 };
 
 use super::eval::{CardUncertaintyParam, materialize_assembly};
 use super::spec::{AdmittedStudy, ProbeStatistic, StudySpec, VarTarget};
-use crate::assembly_run::lowering_registry_with_boundary_sources;
+use crate::assembly_run::report::{fixed_probe_stride, fixed_sample_tolerance};
+use crate::assembly_run::{lowering_registry_with_boundary_sources, turns};
 
 /// Retained `fs_adjoint::verify::verify_gradient` telemetry.
 #[derive(Debug, Clone)]
@@ -46,15 +48,87 @@ pub(super) struct ProbeGradientVerification {
 
 /// Full transient state map exposing BOTH `Motion::position_m` and
 /// `Motion::velocity_m_s`, scalar `f64` states, and `ClosedGasParcel` states
-/// for checkpointed reverse-mode `System::trajectory_adjoint`.
+/// for checkpointed reverse-mode `System::trajectory_adjoint_to`.
 struct FullTransientStateMap {
     entries: Vec<FullStateEntry>,
 }
 
 enum FullStateEntry {
-    Motion { node: NodeId, part: String },
-    Scalar { node: NodeId, part: String },
-    Gas { node: NodeId, part: String },
+    Motion {
+        node: NodeId,
+        part: String,
+    },
+    Scalar {
+        node: NodeId,
+        part: String,
+    },
+    Gas {
+        node: NodeId,
+        part: String,
+        reference_m3: f64,
+    },
+}
+
+enum InputAxis {
+    Boundary(usize),
+    Initial(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Reading {
+    State(usize),
+    Gas {
+        node: NodeId,
+        volume: usize,
+        reference_m3: f64,
+        quantity: GasQuantity,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum GasQuantity {
+    Volume,
+    Pressure,
+    InternalEnergy,
+}
+
+impl Reading {
+    fn gas_value(self, system: &System, seed: &mut [f64]) -> Result<f64, AnalysisError> {
+        let Self::Gas {
+            node,
+            volume: i,
+            reference_m3,
+            quantity,
+        } = self
+        else {
+            return Err(AnalysisError::Invalid {
+                what: "expected gas reading",
+            });
+        };
+        let parcel = system
+            .state::<ClosedGasParcel>(node)
+            .ok_or(AnalysisError::Invalid {
+                what: "missing terminal gas parcel",
+            })?;
+        let gas = parcel.gas_state();
+        // Closed ideal gas, fixed mass and composition. State order is (V/V0,T).
+        // p = m R T / V and dU = m (cp(T) - R) dT, including variable cp.
+        match quantity {
+            GasQuantity::Volume => {
+                seed[i] = reference_m3;
+                Ok(parcel.volume_m3())
+            }
+            GasQuantity::Pressure => {
+                seed[i] = -gas.pressure * (reference_m3 / parcel.volume_m3());
+                seed[i + 1] = gas.pressure / gas.temperature;
+                Ok(gas.pressure)
+            }
+            GasQuantity::InternalEnergy => {
+                seed[i + 1] = parcel.mass_kg() * (gas.specific_heat_cp - gas.specific_gas_constant);
+                Ok(parcel.mass_kg() * parcel.specific_internal_energy_j_kg())
+            }
+        }
+    }
 }
 
 impl FullTransientStateMap {
@@ -71,47 +145,185 @@ impl FullTransientStateMap {
                     node,
                     part: name.clone(),
                 });
-            } else if lowered.system.state::<ClosedGasParcel>(node).is_some() {
+            } else if let Some(parcel) = lowered.system.state::<ClosedGasParcel>(node) {
+                // The default centered difference has a unit-scale floor.
+                // In m³ that would cross zero for volumes below 10 mL.
                 entries.push(FullStateEntry::Gas {
                     node,
                     part: name.clone(),
+                    reference_m3: parcel.volume_m3(),
                 });
             }
         }
         Self { entries }
     }
 
-    fn slot_of_motion(&self, node: NodeId, velocity: bool) -> Option<usize> {
+    // A thermo-mechanical part owns separate motion and heat storage.
+    // Resolve the unique matching state independently of node order.
+    fn reading(
+        &self,
+        lowered: &LoweredSystem,
+        part: &DraftPartDecl,
+        quantity: &str,
+    ) -> Option<Reading> {
+        let nodes = lowered.entity_nodes.get(&part.entity)?;
         let mut off = 0usize;
+        let mut found = None;
         for e in &self.entries {
-            match e {
-                FullStateEntry::Motion { node: n, .. } => {
-                    if *n == node {
-                        return Some(off + usize::from(velocity));
+            let candidate = match e {
+                FullStateEntry::Motion { node, .. } if nodes.contains(node) => {
+                    match (turns(&lowered.system, *node), quantity) {
+                        (false, "position" | "displacement") | (true, "angle") => {
+                            Some(Reading::State(off))
+                        }
+                        (false, "velocity") | (true, "angular-velocity") => {
+                            Some(Reading::State(off + 1))
+                        }
+                        _ => None,
                     }
-                    off += 2;
                 }
-                FullStateEntry::Scalar { .. } => off += 1,
-                FullStateEntry::Gas { .. } => off += 2,
+                FullStateEntry::Scalar { node, .. }
+                    if quantity == "temperature"
+                        && part.physics.contains(&PhysicsDomain::Thermal)
+                        && nodes.contains(node) =>
+                {
+                    Some(Reading::State(off))
+                }
+                FullStateEntry::Gas {
+                    node, reference_m3, ..
+                } if part.kind == DraftPartKind::Cavity && nodes.contains(node) => {
+                    let gas = |quantity| {
+                        Some(Reading::Gas {
+                            node: *node,
+                            volume: off,
+                            reference_m3: *reference_m3,
+                            quantity,
+                        })
+                    };
+                    match quantity {
+                        "volume" => gas(GasQuantity::Volume),
+                        "temperature" => Some(Reading::State(off + 1)),
+                        "pressure" => gas(GasQuantity::Pressure),
+                        "internal-energy" => gas(GasQuantity::InternalEnergy),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(slot) = candidate
+                && found.replace(slot).is_some()
+            {
+                return None;
             }
+            off += if matches!(e, FullStateEntry::Scalar { .. }) {
+                1
+            } else {
+                2
+            };
         }
-        None
+        found
     }
 
-    fn slot_of_scalar(&self, node: NodeId) -> Option<usize> {
-        let mut off = 0usize;
-        for e in &self.entries {
-            match e {
-                FullStateEntry::Motion { .. } | FullStateEntry::Gas { .. } => off += 2,
-                FullStateEntry::Scalar { node: n, .. } => {
-                    if *n == node {
-                        return Some(off);
-                    }
-                    off += 1;
-                }
+    fn probe(
+        &self,
+        asm: &AdmittedAssembly,
+        lowered: &LoweredSystem,
+        probe: &ProbeDecl,
+    ) -> Result<Reading, String> {
+        let (entity, quantity) = match &probe.kind {
+            ProbeKind::FieldQuantity {
+                target, quantity, ..
+            } => (target, quantity.name.as_str()),
+            ProbeKind::Thermocouple { location, .. } => (location, "temperature"),
+            _ => {
+                return Err(format!(
+                    "probe `{}` has no differentiable state",
+                    probe.name
+                ));
             }
+        };
+        asm.draft
+            .input()
+            .parts
+            .iter()
+            .find(|p| p.entity == *entity)
+            .and_then(|p| self.reading(lowered, p, quantity))
+            .ok_or_else(|| {
+                format!(
+                    "probe `{}` has no unique state for `{quantity}`",
+                    probe.name
+                )
+            })
+    }
+
+    // Resolve inputs before taking a step, both for automatic solver
+    // selection and direct tangent calls. The reverse sweep uses this order.
+    fn inputs(
+        &self,
+        study: &AdmittedStudy,
+        asm: &AdmittedAssembly,
+        lowered: &LoweredSystem,
+    ) -> Result<Vec<InputAxis>, String> {
+        let channels = lowered.system.boundary_channels();
+        let mut axes = Vec::with_capacity(study.spec.continuous_vars.len());
+        for v in &study.spec.continuous_vars {
+            let axis = match &v.target {
+                VarTarget::Source { name } => {
+                    InputAxis::Boundary(find_source_boundary_index(asm, lowered, &channels, name)?)
+                }
+                VarTarget::Initial { part, field } => {
+                    let target = asm
+                        .draft
+                        .input()
+                        .parts
+                        .iter()
+                        .find(|p| p.name == *part)
+                        .ok_or_else(|| format!("unknown initial-state part `{part}`"))?;
+                    // Axis suffixes refer to initial conditions here. On
+                    // probes they are reserved for network body components.
+                    let quantity = match field.as_str() {
+                        "position-x" => "position",
+                        "velocity-x" => "velocity",
+                        "angular-velocity-z" => "angular-velocity",
+                        "temperature"
+                            if target.kind == DraftPartKind::Cavity
+                                && target.physics.contains(&PhysicsDomain::Fluid) =>
+                        {
+                            return Err(format!(
+                                "initial temperature of `{part}` changes the gas mass at prescribed pressure"
+                            ));
+                        }
+                        other => other,
+                    };
+                    let Some(Reading::State(slot)) = self.reading(lowered, target, quantity) else {
+                        return Err(format!(
+                            "initial-state `{part}.{field}` has no unique matching coordinate"
+                        ));
+                    };
+                    InputAxis::Initial(slot)
+                }
+                VarTarget::Geometry { part, field } => {
+                    return Err(format!(
+                        "transient variable `{}` targets geometry `{part}.{field}` without symbolic lowering pullback",
+                        v.name
+                    ));
+                }
+                VarTarget::Joint { name, field } => {
+                    return Err(format!(
+                        "transient variable `{}` targets joint `{name}.{field}` without symbolic lowering pullback",
+                        v.name
+                    ));
+                }
+                VarTarget::Card { part } => {
+                    return Err(format!(
+                        "variable `{}` targets discrete card on `{part}`",
+                        v.name
+                    ));
+                }
+            };
+            axes.push(axis);
         }
-        None
+        Ok(axes)
     }
 }
 
@@ -144,12 +356,14 @@ impl StateMap for FullTransientStateMap {
                     out[i] = *system.state::<f64>(*node).ok_or(inv("missing f64"))?;
                     i += 1;
                 }
-                FullStateEntry::Gas { node, .. } => {
+                FullStateEntry::Gas {
+                    node, reference_m3, ..
+                } => {
                     let g = system
                         .state::<ClosedGasParcel>(*node)
                         .ok_or(inv("missing gas"))?;
-                    out[i] = g.volume_m3();
-                    out[i + 1] = g.state().state().temperature;
+                    out[i] = g.volume_m3() / reference_m3;
+                    out[i + 1] = g.gas_state().temperature;
                     i += 2;
                 }
             }
@@ -177,14 +391,25 @@ impl StateMap for FullTransientStateMap {
                     system.set_accepted_state(*node, state[i])?;
                     i += 1;
                 }
-                FullStateEntry::Gas { node, .. } => {
+                FullStateEntry::Gas {
+                    node, reference_m3, ..
+                } => {
                     let g = system
                         .state::<ClosedGasParcel>(*node)
                         .ok_or(inv("missing gas"))?;
-                    let next = g
-                        .at_volume_temperature(state[i], state[i + 1])
-                        .map_err(|_| inv("gas"))?;
-                    system.set_accepted_state(*node, next)?;
+                    // Preserve an untouched coordinate bit-for-bit during
+                    // a perturbation of a different state.
+                    let volume = if state[i] == g.volume_m3() / reference_m3 {
+                        g.volume_m3()
+                    } else {
+                        state[i] * reference_m3
+                    };
+                    if volume != g.volume_m3() || state[i + 1] != g.gas_state().temperature {
+                        let next = g
+                            .at_volume_temperature(volume, state[i + 1])
+                            .map_err(|_| inv("gas"))?;
+                        system.set_accepted_state(*node, next)?;
+                    }
                     i += 2;
                 }
             }
@@ -202,13 +427,58 @@ impl StateMap for FullTransientStateMap {
                 }
                 FullStateEntry::Scalar { part, .. } => out.push(format!("{part}.state")),
                 FullStateEntry::Gas { part, .. } => {
-                    out.push(format!("{part}.volume_m3"));
+                    out.push(format!("{part}.volume_ratio"));
                     out.push(format!("{part}.temperature_k"));
                 }
             }
         }
         out
     }
+}
+
+/// A final-value adjoint terminates at the last observation, which can
+/// precede the horizon. Both eligibility and execution use this same grid.
+fn final_sample<'a>(
+    asm: &'a AdmittedAssembly,
+    probe_name: &str,
+) -> std::result::Result<(&'a ProbeDecl, f64, Option<f64>), String> {
+    let input = asm.draft.input();
+    let tp = &input.time_plan;
+    let StepPolicy::Fixed { dt } = tp.step_policy else {
+        return Err("trajectory adjoint requires fixed step policy".to_owned());
+    };
+    let dt_s = dt.value;
+    let horizon = tp.horizon.value;
+    let limit = crate::assembly_run::MAX_TRANSIENT_STEPS;
+    if (horizon / dt_s).ceil() > (limit + 1) as f64 {
+        return Err(format!(
+            "trajectory exceeds the {limit} accepted-step limit"
+        ));
+    }
+    let probe = input
+        .probes
+        .iter()
+        .find(|p| p.name == probe_name)
+        .ok_or_else(|| format!("unknown probe `{probe_name}`"))?;
+    let stride = fixed_probe_stride(probe, dt_s).map_err(|e| e.what)?;
+    // Full-rate probes keep a horizon-capped last step. Slower probes
+    // retain complete ticks, including a final tick within the forward
+    // sampler's tolerance of an endpoint just short of it.
+    if stride <= 1.0 {
+        return Ok((probe, dt_s, None));
+    }
+    let period = stride * dt_s;
+    let ticks = (horizon / period).floor();
+    let next = (ticks + 1.0) * period;
+    let last = if (horizon - next).abs() <= fixed_sample_tolerance(dt_s) {
+        next
+    } else {
+        ticks * period
+    };
+    if !(last > 0.0 && last.is_finite()) {
+        return Err(format!("probe `{probe_name}` has only its initial sample"));
+    }
+    Ok((probe, dt_s, Some(last)))
 }
 
 /// Structural and kernel-capability precheck for adjoint differentiation
@@ -219,7 +489,11 @@ pub(super) fn check_probe_adjoint_eligibility(
     discrete: &[usize],
     probe_name: &str,
     stat: ProbeStatistic,
+    gate: &CancelGate,
 ) -> std::result::Result<(), String> {
+    if study.voxel_bytes > 0 {
+        return Err("voxel temperatures have no trajectory-adjoint state map".to_owned());
+    }
     if !study.spec.discrete_vars.is_empty() {
         return Err("discrete card variables require derivative-free outer search".to_owned());
     }
@@ -249,7 +523,7 @@ pub(super) fn check_probe_adjoint_eligibility(
         })
         .collect();
     let lowered = lowering_registry_with_boundary_sources(boundary_sources)
-        .lower(&asm.draft, &asm.card_store)
+        .lower_scoped(&asm.draft, &asm.card_store, gate)
         .map_err(|e| format!("lowering for adjoint failed: {e}"))?;
 
     if let Err(err) = lowered
@@ -261,96 +535,10 @@ pub(super) fn check_probe_adjoint_eligibility(
 
     match study.spec.analysis {
         AssemblyAnalysisMode::Transient => {
-            for v in &study.spec.continuous_vars {
-                match &v.target {
-                    VarTarget::Source { .. } | VarTarget::Initial { .. } => {}
-                    VarTarget::Geometry { part, field } => {
-                        return Err(format!(
-                            "transient variable `{}` targets geometry `{part}.{field}` without symbolic lowering pullback",
-                            v.name
-                        ));
-                    }
-                    VarTarget::Joint { name, field } => {
-                        return Err(format!(
-                            "transient variable `{}` targets joint `{name}.{field}` without symbolic lowering pullback",
-                            v.name
-                        ));
-                    }
-                    VarTarget::Card { part } => {
-                        return Err(format!(
-                            "variable `{}` targets discrete card on `{part}`",
-                            v.name
-                        ));
-                    }
-                }
-            }
-            let tp = &asm.draft.input().time_plan;
-            let StepPolicy::Fixed { dt } = tp.step_policy else {
-                return Err("trajectory adjoint requires fixed step policy".to_owned());
-            };
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let steps = (tp.horizon.value / dt.value).round() as usize;
-            if steps == 0
-                || ((steps as f64) * dt.value - tp.horizon.value).abs()
-                    > 1.0e-9 * tp.horizon.value.max(1.0)
-            {
-                return Err(
-                    "trajectory adjoint requires horizon to be a positive integer multiple of dt"
-                        .to_owned(),
-                );
-            }
+            let (probe_decl, _, _) = final_sample(&asm, probe_name)?;
             let smap = FullTransientStateMap::from_lowered(&lowered);
-            if smap.dim() == 0 {
-                return Err(
-                    "transient assembly has zero differentiable state coordinates".to_owned(),
-                );
-            }
-            let probe_decl = asm
-                .draft
-                .input()
-                .probes
-                .iter()
-                .find(|p| p.name == probe_name)
-                .ok_or_else(|| format!("unknown probe `{probe_name}`"))?;
-            let slot = match &probe_decl.kind {
-                ProbeKind::FieldQuantity { target, quantity, .. } => {
-                    let node = *lowered
-                        .entity_nodes
-                        .get(target)
-                        .and_then(|ns| ns.first())
-                        .ok_or_else(|| {
-                            format!("probe `{probe_name}` target entity has no kernel node")
-                        })?;
-                    match quantity.name.as_str() {
-                        "position" | "angle" => smap.slot_of_motion(node, false),
-                        "velocity" => smap.slot_of_motion(node, true),
-                        "temperature" => smap.slot_of_scalar(node),
-                        other => {
-                            return Err(format!(
-                                "transient adjoint does not cover probe quantity `{other}` on `{probe_name}`"
-                            ));
-                        }
-                    }
-                }
-                ProbeKind::Thermocouple { location, .. } => {
-                    let node = *lowered
-                        .entity_nodes
-                        .get(location)
-                        .and_then(|ns| ns.first())
-                        .ok_or_else(|| format!("thermocouple `{probe_name}` target has no node"))?;
-                    smap.slot_of_scalar(node)
-                }
-                _ => {
-                    return Err(format!(
-                        "probe `{probe_name}` kind is not differentiable via trajectory_adjoint"
-                    ));
-                }
-            };
-            if slot.is_none() {
-                return Err(format!(
-                    "probe `{probe_name}` does not map to a differentiable state slot"
-                ));
-            }
+            smap.inputs(study, &asm, &lowered)?;
+            smap.probe(&asm, &lowered, probe_decl)?;
         }
         AssemblyAnalysisMode::Stationary => {
             let probe_decl = asm
@@ -511,9 +699,10 @@ pub(super) fn compute_uq_tangent_gradient(
     card_params: &[CardUncertaintyParam],
     probe_name: &str,
     stat: ProbeStatistic,
+    gate: &CancelGate,
 ) -> std::result::Result<(f64, Vec<f64>), String> {
     if card_params.is_empty() {
-        return compute_probe_adjoint_gradient(study, x_cont, &[], probe_name, stat);
+        return compute_probe_adjoint_gradient(study, x_cont, &[], probe_name, stat, gate);
     }
     check_tangent_card_support_for(&study.spec, &study.base_assembly, card_params)?;
     let asm = materialize_assembly(study, x_cont, &[], &BTreeMap::new()).map_err(|e| e.message)?;
@@ -527,7 +716,7 @@ pub(super) fn compute_uq_tangent_gradient(
         })
         .collect();
     let mut lowered = lowering_registry_with_boundary_sources(boundary_sources)
-        .lower(&asm.draft, &asm.card_store)
+        .lower_scoped(&asm.draft, &asm.card_store, gate)
         .map_err(|e| format!("lowering for adjoint failed: {e}"))?;
     if let Err(err) = lowered
         .system
@@ -535,12 +724,11 @@ pub(super) fn compute_uq_tangent_gradient(
     {
         return Err(format!("kernel adjoint capability refused: {err}"));
     }
-    compute_stationary_probe_adjoint_with_cards(study, &asm, &mut lowered, probe_name, card_params)
+    compute_stationary_probe_adjoint(study, &asm, &mut lowered, probe_name, card_params, gate)
 }
 
-/// Compute the exact reverse-mode discrete adjoint gradient of a single probe
-/// QoI `q(x)` with respect to all continuous study variables `x`, returning
-/// `Ok(grad)` or `Err(reason)` naming why the adjoint tier cannot cover `(probe, stat, vars)`.
+/// Return the reading and its gradient in continuous variable order.
+/// The transient driver uses centered differences for state transitions.
 #[allow(clippy::too_many_lines)]
 pub(super) fn compute_probe_adjoint_gradient(
     study: &AdmittedStudy,
@@ -548,7 +736,11 @@ pub(super) fn compute_probe_adjoint_gradient(
     discrete: &[usize],
     probe_name: &str,
     stat: ProbeStatistic,
+    gate: &CancelGate,
 ) -> std::result::Result<(f64, Vec<f64>), String> {
+    if study.voxel_bytes > 0 {
+        return Err("voxel temperatures have no trajectory-adjoint state map".to_owned());
+    }
     if !study.spec.discrete_vars.is_empty() {
         return Err("discrete card variables require derivative-free outer search".to_owned());
     }
@@ -569,7 +761,7 @@ pub(super) fn compute_probe_adjoint_gradient(
         })
         .collect();
     let mut lowered = lowering_registry_with_boundary_sources(boundary_sources)
-        .lower(&asm.draft, &asm.card_store)
+        .lower_scoped(&asm.draft, &asm.card_store, gate)
         .map_err(|e| format!("lowering for adjoint failed: {e}"))?;
 
     // Check kernel PortTangent capability explicitly.
@@ -582,10 +774,10 @@ pub(super) fn compute_probe_adjoint_gradient(
 
     match study.spec.analysis {
         AssemblyAnalysisMode::Transient => {
-            compute_transient_probe_adjoint(study, &asm, &mut lowered, probe_name)
+            compute_transient_probe_adjoint(study, &asm, &mut lowered, probe_name, gate)
         }
         AssemblyAnalysisMode::Stationary => {
-            compute_stationary_probe_adjoint(study, &asm, &mut lowered, probe_name)
+            compute_stationary_probe_adjoint(study, &asm, &mut lowered, probe_name, &[], gate)
         }
         other => Err(format!(
             "analysis `{}` has no reverse-mode trajectory/stationary adjoint driver",
@@ -600,100 +792,37 @@ fn compute_transient_probe_adjoint(
     asm: &AdmittedAssembly,
     lowered: &mut LoweredSystem,
     probe_name: &str,
+    gate: &CancelGate,
 ) -> std::result::Result<(f64, Vec<f64>), String> {
-    // Verify all continuous variables are supported by transient trajectory_adjoint.
-    for v in &study.spec.continuous_vars {
-        match &v.target {
-            VarTarget::Source { .. } | VarTarget::Initial { .. } => {}
-            VarTarget::Geometry { part, field } => {
-                return Err(format!(
-                    "transient variable `{}` targets geometry `{part}.{field}` without symbolic lowering pullback",
-                    v.name
-                ));
-            }
-            VarTarget::Joint { name, field } => {
-                return Err(format!(
-                    "transient variable `{}` targets joint `{name}.{field}` without symbolic lowering pullback",
-                    v.name
-                ));
-            }
-            VarTarget::Card { part } => {
-                return Err(format!(
-                    "variable `{}` targets discrete card on `{part}`",
-                    v.name
-                ));
-            }
-        }
-    }
-
-    let tp = &asm.draft.input().time_plan;
-    let StepPolicy::Fixed { dt } = tp.step_policy else {
-        return Err("trajectory adjoint requires fixed step policy".to_owned());
-    };
-    let dt_s = dt.value;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let steps = (tp.horizon.value / dt_s).round() as usize;
-    if steps == 0
-        || ((steps as f64) * dt_s - tp.horizon.value).abs() > 1.0e-9 * tp.horizon.value.max(1.0)
-    {
-        return Err(
-            "trajectory adjoint requires horizon to be a positive integer multiple of dt"
-                .to_owned(),
-        );
-    }
+    let (probe_decl, dt_s, elapsed_s) = final_sample(asm, probe_name)?;
 
     let smap = FullTransientStateMap::from_lowered(lowered);
-    if smap.dim() == 0 {
-        return Err("transient assembly has zero differentiable state coordinates".to_owned());
-    }
-    let probe_decl = asm
-        .draft
-        .input()
-        .probes
-        .iter()
-        .find(|p| p.name == probe_name)
-        .ok_or_else(|| format!("unknown probe `{probe_name}`"))?;
-    let target_slot = match &probe_decl.kind {
-        ProbeKind::FieldQuantity { target, quantity, .. } => {
-            let node = *lowered
-                .entity_nodes
-                .get(target)
-                .and_then(|ns| ns.first())
-                .ok_or_else(|| format!("probe `{probe_name}` target entity has no kernel node"))?;
-            match quantity.name.as_str() {
-                "position" | "angle" => smap.slot_of_motion(node, false),
-                "velocity" => smap.slot_of_motion(node, true),
-                "temperature" => smap.slot_of_scalar(node),
-                other => {
-                    return Err(format!(
-                        "transient adjoint does not cover probe quantity `{other}` on `{probe_name}`"
-                    ));
-                }
-            }
+    let axes = smap.inputs(study, asm, lowered)?;
+    let reading = smap.probe(asm, lowered, probe_decl)?;
+    let derived = |sys: &System, seed: &mut [f64]| reading.gas_value(sys, seed);
+    let mut seed;
+    let observation = match (reading, &probe_decl.kind) {
+        (
+            Reading::State(slot),
+            ProbeKind::Thermocouple {
+                time_constant: Some(tau),
+                ..
+            },
+        ) => TrajectoryObservation::FirstOrder {
+            slot,
+            tau_s: tau.value,
+        },
+        (Reading::State(slot), _) => {
+            seed = vec![0.0; smap.dim()];
+            seed[slot] = 1.0;
+            TrajectoryObservation::Terminal(&seed)
         }
-        ProbeKind::Thermocouple { location, .. } => {
-            let node = *lowered
-                .entity_nodes
-                .get(location)
-                .and_then(|ns| ns.first())
-                .ok_or_else(|| format!("thermocouple `{probe_name}` target has no node"))?;
-            smap.slot_of_scalar(node)
-        }
-        _ => {
-            return Err(format!(
-                "probe `{probe_name}` kind is not differentiable via trajectory_adjoint"
-            ));
-        }
-    }
-    .ok_or_else(|| format!("probe `{probe_name}` does not map to a differentiable state slot"))?;
+        _ => TrajectoryObservation::Derived(&derived),
+    };
 
-    let mut terminal_dj_ds = vec![0.0_f64; smap.dim()];
-    terminal_dj_ds[target_slot] = 1.0;
-
-    let gate = CancelGate::new_clock_free();
     let res = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
-            &gate,
+            gate,
             arena,
             StreamKey {
                 seed: asm.seed,
@@ -704,54 +833,33 @@ fn compute_transient_probe_adjoint(
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        lowered.system.trajectory_adjoint(
+        let origin = lowered.system.time_s();
+        let end_s = origin + asm.draft.input().time_plan.horizon.value;
+        let sample = elapsed_s.map(|t| (origin + t, fixed_sample_tolerance(dt_s)));
+        lowered.system.trajectory_adjoint_to(
             &smap,
+            end_s,
+            sample,
             dt_s,
-            steps,
-            &terminal_dj_ds,
-            &[],
-            SensitivityConfig::default(),
+            crate::assembly_run::MAX_TRANSIENT_STEPS,
+            observation,
+            SensitivityConfig::default().with_checkpoint_budget(128),
             &cx,
         )
     });
-    let adj = res.map_err(|e| format!("System::trajectory_adjoint failed: {e}"))?;
-    let q_final = adj.final_state[target_slot];
-
-    // Map each continuous study variable onto its boundary channel or initial state slot.
-    let channels = lowered.system.boundary_channels();
-    let mut grad = Vec::with_capacity(study.spec.continuous_vars.len());
-    for var in &study.spec.continuous_vars {
-        let g = match &var.target {
-            VarTarget::Source { name } => {
-                let b_idx = find_source_boundary_index(asm, lowered, &channels, name)?;
-                adj.grad_boundary_total[b_idx]
-            }
-            VarTarget::Initial { part, field } => {
-                let node = *lowered.node_map.get(part).ok_or_else(|| {
-                    format!(
-                        "initial-state variable `{}` part `{part}` not in node_map",
-                        var.name
-                    )
-                })?;
-                let slot = match field.as_str() {
-                    "position-x" | "position_x" => smap.slot_of_motion(node, false),
-                    "velocity-x" | "velocity_x" | "angular-velocity-z" | "angular_velocity_z" => {
-                        smap.slot_of_motion(node, true)
-                    }
-                    "temperature" => smap.slot_of_scalar(node),
-                    other => {
-                        return Err(format!(
-                            "initial-state field `{other}` unsupported by adjoint"
-                        ));
-                    }
-                }
-                .ok_or_else(|| format!("initial-state `{part}.{field}` has no state slot"))?;
-                adj.grad_initial_state[slot]
-            }
-            _ => unreachable!(),
-        };
-        grad.push(g);
-    }
+    let adj = res.map_err(|e| format!("System::trajectory_adjoint_to failed: {e}"))?;
+    let q_final = match (adj.observed_value, reading) {
+        (Some(value), _) => value,
+        (None, Reading::State(slot)) => adj.final_state[slot],
+        _ => return Err("missing derived terminal value".to_owned()),
+    };
+    let grad = axes
+        .into_iter()
+        .map(|axis| match axis {
+            InputAxis::Boundary(i) => adj.grad_boundary_total[i],
+            InputAxis::Initial(i) => adj.grad_initial_state[i],
+        })
+        .collect();
     Ok((q_final, grad))
 }
 
@@ -765,17 +873,8 @@ fn compute_stationary_probe_adjoint(
     asm: &AdmittedAssembly,
     lowered: &mut LoweredSystem,
     probe_name: &str,
-) -> std::result::Result<(f64, Vec<f64>), String> {
-    compute_stationary_probe_adjoint_with_cards(study, asm, lowered, probe_name, &[])
-}
-
-#[allow(clippy::too_many_lines)]
-fn compute_stationary_probe_adjoint_with_cards(
-    study: &AdmittedStudy,
-    asm: &AdmittedAssembly,
-    lowered: &mut LoweredSystem,
-    probe_name: &str,
     card_params: &[CardUncertaintyParam],
+    gate: &CancelGate,
 ) -> std::result::Result<(f64, Vec<f64>), String> {
     let probe_decl = asm
         .draft
@@ -827,10 +926,9 @@ fn compute_stationary_probe_adjoint_with_cards(
         dj_dy,
         dj_db: Vec::new(),
     };
-    let gate = CancelGate::new_clock_free();
     let step_adj = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
-            &gate,
+            gate,
             arena,
             StreamKey {
                 seed: asm.seed,

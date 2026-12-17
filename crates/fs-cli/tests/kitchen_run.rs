@@ -445,11 +445,8 @@ fn rolling_15min_peak_matches_the_duty_schedule() {
     assert!((num(at(&report, &["demand", "energy_kwh"])) - 1.44).abs() < 1.0e-3);
 }
 
-#[test]
-fn rolling_peak_between_duty_samples_is_reported() {
-    // At t=900 s the 10.8 kW combi has run for 600 s at full power
-    // and 300 s at half power. Both sampled endpoint averages are 7.2 kW.
-    let op = o(&[(
+fn combi_duty_profile() -> JsonValue {
+    o(&[(
         "duty_profile",
         o(&[
             ("step_s", n(600.0)),
@@ -458,18 +455,31 @@ fn rolling_peak_between_duty_samples_is_reported() {
                 o(&[("combi-6pan-1", JsonValue::Array(vec![n(1.0), n(0.5)]))]),
             ),
         ]),
-    )]);
-    let report = screen(exemplar("mall_qsr_400"), Some(op));
+    )])
+}
+
+#[test]
+fn rolling_peak_between_duty_samples_is_reported() {
+    // At t=900 s the 10.8 kW combi has run for 600 s at full power
+    // and 300 s at half power. Both sampled endpoint averages are 7.2 kW.
+    let report = screen(exemplar("mall_qsr_400"), Some(combi_duty_profile()));
     assert!((num(at(&report, &["demand", "peak_15min_kw"])) - 9.0).abs() < 1.0e-3);
     assert!((num(at(&report, &["demand", "energy_kwh"])) - 2.7).abs() < 1.0e-3);
 }
 
 #[test]
 fn cli_writes_the_report_file() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kitchen_run_cli");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kitchen_run_cli_{}", std::process::id()));
     let req = dir.join("request.json");
     fs::create_dir_all(&dir).expect("mkdir");
-    fs::write(&req, request(exemplar("mall_qsr_400"), None)).expect("write request");
+    // G1: 10.8 kW for ten minutes, then half power for ten. The peak
+    // fifteen-minute window ends between samples.
+    fs::write(
+        &req,
+        request(exemplar("mall_qsr_400"), Some(combi_duty_profile())),
+    )
+    .expect("write request");
     let out = Command::new(env!("CARGO_BIN_EXE_frankensim"))
         .arg("--json")
         .arg("kitchen-run")
@@ -485,10 +495,15 @@ fn cli_writes_the_report_file() {
     let written = fs::read_to_string(dir.join("out/kitchen_run.json")).expect("report file");
     let report = parse_canonical_json(&written).expect("report json");
     assert_eq!(at(&report, &["assembly_id"]), &s("mall_qsr_400"));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("\"command\":\"kitchen-run\"") && stdout.contains("report_blake3"),
-        "{stdout}"
+    assert_eq!(at(&report, &["demand", "basis"]), &s("duty_profile"));
+    assert!((num(at(&report, &["demand", "peak_15min_kw"])) - 9.0).abs() < 1.0e-3);
+    assert!((num(at(&report, &["demand", "energy_kwh"])) - 2.7).abs() < 1.0e-3);
+    let receipt = parse_canonical_json(std::str::from_utf8(&out.stdout).unwrap()).unwrap();
+    assert_eq!(at(&receipt, &["command"]), &s("kitchen-run"));
+    assert_eq!(at(&receipt, &["report"]), &report);
+    assert_eq!(
+        at(&receipt, &["report_blake3"]),
+        &s(&fs_blake3::hash_bytes(written.as_bytes()).to_string())
     );
 }
 

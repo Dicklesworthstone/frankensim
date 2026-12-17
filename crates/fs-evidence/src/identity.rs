@@ -16,6 +16,8 @@
 
 use core::fmt;
 
+/// Shared framing and nominal IDs for owners defining evidence schemas.
+pub use fs_blake3::identity as canonical;
 pub use fs_blake3::identity::{
     CancellationProbe as EvidenceIdentityCancellationProbe,
     CanonicalLimits as EvidenceIdentityLimits, TrustState as EvidenceIdentityTrustState,

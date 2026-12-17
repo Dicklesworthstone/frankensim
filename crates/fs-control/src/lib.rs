@@ -28,6 +28,11 @@
 /// Fixed-period synchronous current control with physical inverter modulation.
 pub mod synchronous;
 
+/// Sampled-data control runtime: typed Clarke/Park convention battery, MTPA +
+/// field-weakening allocation, superdense multirate scheduling, Q16.16 replay,
+/// PLL/Kalman observers with fault-isolation receipts, and PO-23 stability honesty.
+pub mod runtime;
+
 /// Relative-shaft speed regulation with signed torque/power limits.
 pub mod speed;
 

@@ -174,8 +174,15 @@ fn parse_request(args: &[String], allow_run_options: bool) -> CliResult<(Request
 
 impl Request {
     fn required_evaluations(&self) -> u64 {
-        let per_step = if self.config.step_size == 0.0 { 1 } else { MAX_ARMIJO_BACKTRACKS as u64 + 2 };
-        self.config.steps as u64 * per_step
+        if self.config.steps == 0 {
+            return 0;
+        }
+        // Grade the initial design once. Each accepted trial supplies the
+        // starting grade for the next transition, including a retained design.
+        if self.config.step_size == 0.0 {
+            return 1;
+        }
+        1 + self.config.steps as u64 * (MAX_ARMIJO_BACKTRACKS as u64 + 1)
     }
 
     fn admit(&self) -> CliResult<StudyRunner> {

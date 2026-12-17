@@ -1,6 +1,7 @@
 //! Harmonic mutual radiation: two capped openings, one duct graph and one BEM.
 //! Synthetic geometry; this is NOT a flute/clarinet anatomy or a rendered note.
 //! cargo run --release -p fs-couple --example network_exterior > exterior.csv
+//! Add `-- --partition` for complex opening contributions at two microphones.
 //!
 //! Bind different gases without changing physics code:
 //! --edge-gas stem stem.gas --edge-gas left left.gas --edge-gas right right.gas
@@ -43,7 +44,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         duct:Duct{segments:vec![Segment::Cylinder{radius,length}]},corrections:JunctionCorrections::Disabled};
     let graph=DuctNetwork{nodes:vec![port("inlet"),NetworkNode{id:"junction".into(),boundary:NodeBoundary::Junction},
         port("left"),port("right")],edges:vec![edge("stem",0,1,0.13),edge("left",1,2,0.09),edge("right",1,3,0.09)]};
-    let media=read_media(&graph,&std::env::args().skip(1).collect::<Vec<_>>())?;
+    let mut args = std::env::args().skip(1).peekable();
+    let partition = args.next_if(|arg| arg == "--partition").is_some();
+    let media = read_media(&graph, &args.collect::<Vec<_>>())?;
     let id=|s:&str|StableId::new(s).unwrap();
     let schema=PortKind::FluidPressureFlux.scalar_seed_schema(id("synthetic-radiating-graph"),
         CoordinateBinding::new(id("pressure-volume-flow"),id("inlet-plane"),PortOrientation::OutwardFromOwner),
@@ -56,14 +59,55 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let provenance:ContentHash=hash.finalize();
     let gate=CancelGate::new_clock_free();
     let budget=ExteriorNetworkBudget{max_panels:128,max_field_entries:4096,max_solve_terms:2_000_000};
-    let receivers=vec![[0.13,0.05,0.11]];
+    let mut receivers = vec![[0.13, 0.05, 0.11]];
+    if partition {
+        receivers.push([-0.1, 0.12, 0.04]);
+    }
     let model=match media {
         Some(media)=>RadiatingNetwork::new_regional(driver,surface,patches,media,receivers,0.001,provenance,budget,&gate)?,
         None=>RadiatingNetwork::new(driver,surface,patches,gas,receivers,0.001,provenance,budget,&gate)?,
     };
+    let flow = C64::from_re(1e-6);
+    let frequencies = [400.0, 800.0, 1200.0, 1600.0];
+    if partition {
+        use fs_bem::observation_transfers::HarmonicField;
+        use fs_duct::network::{PortExcitation, PortSource};
+
+        let sources = [PortSource {
+            label: "inlet".into(),
+            excitation: PortExcitation::VolumeFlow(flow),
+        }];
+        let mut fields = vec![HarmonicField::default(); model.receivers().len()];
+        println!(
+            "frequency_hz,opening,port_pa_re,port_pa_im,outward_m3_s_re,outward_m3_s_im,x_m,y_m,z_m,term_pa_re,term_pa_im,total_pa_re,total_pa_im"
+        );
+        for hz in frequencies {
+            let omega = core::f64::consts::TAU * hz;
+            let prepared =
+                model.prepare_sources(omega, LossModel::Bessel, &sources, None, &[], &gate)?;
+            let mut row = prepared.response_buffer();
+            prepared.drive_into(prepared.default_excitations(), &mut row, &gate)?;
+            let totals = row.receiver_fields().ok_or("missing receiver fields")?;
+            let flows = row.outward_flows_m3_s().ok_or("missing opening flows")?;
+            for (i, patch) in model.patches().iter().enumerate() {
+                let p = row.opening_pressure_pa(i).ok_or("missing port pressure")?;
+                let q = flows[i];
+                row.opening_receiver_fields_into(i, &mut fields, &gate)?;
+                for (j, [x, y, z]) in model.receivers().iter().enumerate() {
+                    let term = fields[j].pressure_pa;
+                    let total = totals[j].pressure_pa;
+                    println!(
+                        "{hz},{},{},{},{},{},{x},{y},{z},{},{},{},{}",
+                        patch.port, p.re, p.im, q.re, q.im, term.re, term.im, total.re, total.im
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
     println!("frequency_hz,inlet_z_re,inlet_z_im,left_flow_re,left_flow_im,microphone_pa_re,microphone_pa_im,exterior_power_w");
-    for hz in [400.0,800.0,1200.0,1600.0] {
-        let row=model.solve(core::f64::consts::TAU*hz,LossModel::Bessel,C64::from_re(1e-6),&gate)?;
+    for hz in frequencies {
+        let row = model.solve(core::f64::consts::TAU * hz, LossModel::Bessel, flow, &gate)?;
         let z=row.response.impedance;let q=row.outward_flows_m3_s[0];let p=row.receiver_fields[0].pressure_pa;
         println!("{hz},{},{},{},{},{},{},{}",z.re,z.im,q.re,q.im,p.re,p.im,row.exterior_surface_power_w);
     }

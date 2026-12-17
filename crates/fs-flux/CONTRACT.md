@@ -12189,3 +12189,53 @@ formatter. The ten production/test owners outside the three narrow existing
 registration/export parents passed rustfmt --check; those parents retain
 unrelated pre-existing formatting differences. Native FEM/material test
 execution remains unverified in the current restored environment.
+
+## Phase E5 Hydraulic Networks Companion (`frankensim-ext-flux-lbm-moving-4v7w`, `e5.moving_boundary_lbm`)
+
+Under the default `continuum` feature, `fs_flux::hydraulics` provides the
+hydraulic/pneumatic networks companion on the shared stream/storage/dissipation
+contract:
+
+- **`HydraulicFluidCard`**: typed density, bulk modulus, vapor pressure,
+  dynamic viscosity, specific heat, entrained/dissolved gas effective bulk
+  modulus `K_eff(p)`, explicit `(p, T)` validity window, and D6
+  `FluidCardAuthority` (forbidding calibration reuse).
+- **`CompliantPipeSpec` / `simulate_water_hammer_moc`**: Korteweg-Moens
+  compliant-line wave speed and exact Courant=1 1-D Method-of-Characteristics
+  water-hammer solver verified against the Joukowsky rapid-closure oracle
+  `Delta_p = rho * a * u_0`, with `CavitationPolicy::RefuseBelowVaporPressure`.
+- **`HydraulicAccumulator` / `evaluate_hydraulic_valve` /
+  `evaluate_pump_accumulator_cylinder_step`**: polytropic gas-charged
+  accumulators, sharp-edged orifices, spool/check/relief valves, annular
+  clearance leakage, and coupled pump-accumulator-cylinder First-Law hydraulic-
+  to-mechanical-to-thermal power closure.
+- **No-claim boundary**: lumped 1-D MOC pipelines and cavitation inception cards
+  do not model resolved 3-D vapor-cavity collapse or fluid-structure tube
+  buckling.
+
+## Phase E6 Multi-D Reacting Moving-Domain Gate (`frankensim-ext-highfid-multid-reacting-2yy3`, `e6.reacting_moving_domain`)
+
+Under `--no-default-features --features experimental-compressible`, the
+production 3-D reacting moving-domain stack in
+`fs_flux::compressible::spatial::mixture::reactive` (`ReactingEuler3d::step_moving`
+and `ReactingEuler3d::step_moving_with_dissipation`) is wired to canonical
+Phase E6 release gate `tests/reacting_moving_domain_e6.rs`
+(`tests/e2e/new_domains/contributions/2yy3/e6.toml`):
+
+- **3-D GCL free-stream preservation**: rigid `MeshMotion` translation of a
+  periodic 10-species Cantera `H2/O2/N2` box preserves grid spacing, exact
+  origin shift, velocity (`< 1e-10 m/s`), and total mass (`< 1e-14 kg`).
+- **3-D moving-piston reacting compression**: `3x3x3` closed `H2/O2/N2` chamber
+  with a `1350 K` ignition core compressed along `x` at `-25 m/s` closes volume
+  contraction, total mass (`< 1e-13 kg`), elemental `H/O/N/Ar` (`< 1e-13 mol`),
+  inert `N2` fraction (`< 1e-11`), First-Law physical energy with positive
+  moving-piston work (`< 1e-7 J`), finite-rate radical/product formation, and
+  non-negative chemical entropy production.
+- **Moving-domain molecular heat and shear work**: `step_moving_with_dissipation`
+  with Cantera `h2o2` Lennard-Jones transport and isothermal moving no-slip
+  walls closes wall heat + viscous work to `< 1e-9 J`.
+- **Fail-closed no-claim boundary**: simultaneous multi-axis deformation, open
+  transmissive boundaries, invalid CFL/duration, and cooperative cancellation
+  refuse without partial state mutation; coarse cell counts do not claim
+  resolved detonation/flame thickness or experimental validation.
+

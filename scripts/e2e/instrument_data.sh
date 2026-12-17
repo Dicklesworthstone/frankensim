@@ -42,6 +42,9 @@ readonly -a EXPECTED_TESTS=(
   "fs-duct:specimen_geometry:falsifier_buffet_hole_shift_moves_the_peak"
   "fs-duct:specimen_geometry:buffet_hole_index_corresponds_to_the_fingering_source"
   "fs-duct:specimen_geometry:buffet_ledger_rows_cover_every_source"
+  "fs-vvreg:acoustic:machine_player_rows_name_apparatus_and_specimen"
+  "fs-vvreg:acoustic:machine_player_rows_or_absences_cover_every_q1_family"
+  "fs-vvreg:acoustic:machine_player_acceptance_is_the_measurement_spread"
 )
 
 exec python3 -I - "$REPO_ROOT" "${1:---check}" "${EXPECTED_TESTS[@]}" <<'PY'

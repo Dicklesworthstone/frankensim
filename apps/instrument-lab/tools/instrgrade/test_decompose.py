@@ -355,6 +355,17 @@ class FluxTests(unittest.TestCase):
 
 
 class FloorTests(unittest.TestCase):
+    def test_block_floor_keeps_the_recording_grid_across_partial_frames(self):
+        hop = int(0.02 * SR)
+        x = np.random.default_rng(17).standard_normal(9 * hop + 37)
+        for block in (hop // 3, hop, 2 * hop + 11):
+            with self.subTest(block=block):
+                joined = np.concatenate([dc.highpass(x[i:i + block], 60) for i in range(0, len(x), block)])
+                self.assertEqual(dc.floor_of_file(x, 60, block), dc.floor_of(joined))
+        self.assertEqual(dc.floor_of_file(x[:2 * hop - 1], 60, hop // 3), -120.0)
+        with self.assertRaisesRegex(ValueError, "block size"):
+            dc.floor_of_file(x, 60, -1)
+
     def test_block_wise_floor_matches_the_whole_file_floor_and_is_faster(self):
         import time
         rng = np.random.default_rng(3)
@@ -362,14 +373,17 @@ class FloorTests(unittest.TestCase):
         for k in range(14):  # a range file: notes of 2.2 s with 0.6 s gaps of room noise
             parts += [tone(f0=F0 * 2 ** (k / 12), dur=2.2, lead=0.0, attack=0.05, noise_db=-70, seed=k), 10 ** (-72 / 20) * rng.standard_normal(int(0.6 * SR))]
         x = np.concatenate(parts)
-        t = time.time()
-        whole = dc.floor_of(dc.highpass(x, F0))
-        t_whole = time.time() - t
-        t = time.time()
-        blocks = dc.floor_of_file(x, F0, block=1 << 17)
-        t_blocks = time.time() - t
+        # Compare paired timings so a single scheduling stall cannot decide the result.
+        ratios = []
+        for _ in range(3):
+            start = time.perf_counter()
+            whole = dc.floor_of(dc.highpass(x, F0))
+            split = time.perf_counter()
+            blocks = dc.floor_of_file(x, F0, block=1 << 17)
+            end = time.perf_counter()
+            ratios.append((end - split) / (split - start))
         self.assertLess(abs(whole - blocks), 2.0, f"{whole} vs {blocks}")
-        self.assertLess(t_blocks, t_whole * 1.5)  # small files are not a speed test; the point is it never costs more
+        self.assertLess(np.median(ratios), 1.5, ratios)
 
     @staticmethod
     def struck(f0=1046.5, dur=2.0, lead=0.0, dust_db=None, seed=5):
@@ -473,6 +487,11 @@ class ListeningOnlyTests(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         d = root / "pan-pipes" / "C5"
         pj = json.loads((d / "pair.json").read_text())
+        import hashlib
+        self.assertEqual(pj["ours"]["raw_wav_sha256"], hashlib.sha256(Path(c["wav"]).read_bytes()).hexdigest())
+        self.assertEqual(pj["audio"]["ours_sha256"], hashlib.sha256((d / "ours.wav").read_bytes()).hexdigest())
+        with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_MISMATCH"):
+            dc.run_listening(dict(c, raw_wav_sha256="0"*64), root)
         self.assertIsNone(pj["real"])
         self.assertTrue(pj["no_reference"]["reason"].strip())
         self.assertIsNone(pj["alignment"])
@@ -507,7 +526,56 @@ class ListeningOnlyTests(unittest.TestCase):
         a = load(root / "violin" / "reference" / "ours.wav")
         b = load(root / "violin" / "changed" / "ours.wav")
         np.testing.assert_allclose(b, 0.25 * a, rtol=1e-7, atol=1e-9)
+        # A producer-supplied scale must control the gain before the pair is written.
+        bar = dict(meta, render_record=dict(producer="bar-strike", full_scale_pa=2.0))
+        pj = dc.write_listening(root, "xylophone", "C5", signal * 0.25, {"onset_s": 0.05},
+                                bar, "Manufactured pressure comparison.")
+        self.assertEqual(pj["audio"]["gain_db"], 0.0)
+        np.testing.assert_array_equal(load(root / "xylophone" / "C5" / "ours.wav"), b)
         self.assertAlmostEqual(float(np.sqrt(np.mean(b * b) / np.mean(a * a))), 0.25, places=7)
+
+    def test_music_render_listening_uses_only_a_valid_pressure_record(self):
+        """G3. Retain the native scale even for a quiet note. Legacy WAVs carry no inferred pascals."""
+        import json
+        import shutil
+        import subprocess
+        import wave
+
+        root = Path(tempfile.mkdtemp())
+        wav = root / "quiet.wav"
+        samples = (tone(f0=523.25, dur=1.2, lead=0.05) * 1000).astype("<i2")
+        with wave.open(str(wav), "wb") as f:
+            f.setparams((1, 2, SR, 0, "NONE", ""))
+            f.writeframes(samples.tobytes())
+        c = dict(wav=str(wav), family="string", note="C5", git_sha="fixture", observer="1 m",
+                 recipe="tone", reason="Manufactured note")
+        path = wav.with_suffix(".provenance.json")
+        record = dict(schema="frankensim-music-render-provenance-v1", fixture="string",
+                      sample_rate_hz=SR, samples=len(samples), clipped_samples=0)
+        path.write_text(json.dumps(record))
+        self.assertNotIn("render_record", dc.render_audio(dc.music_render_candidate(c))[1])
+        for invalid in (True, 0, -1, None, "200"):
+            path.write_text(json.dumps(dict(record, full_scale_pa=invalid)))
+            with self.assertRaisesRegex(dc.GraderRefusalError, "pressure scale"):
+                dc.run_listening(c, root)
+        if not shutil.which("b3sum"):
+            self.skipTest("music_render records require b3sum")
+        digest = subprocess.check_output(["b3sum", "--num-threads", "1", "--derive-key",
+                                          "org.frankensim.fs-couple.music-render-wav.v1", "--no-names"],
+                                         input=wav.read_bytes(), timeout=15).decode().strip()
+        path.write_text(json.dumps(dict(record, full_scale_pa=200, wav_blake3=digest)))
+        pair = dc.run_listening(c, root)
+        self.assertEqual(pair["ours"]["full_scale_pa"], 200)
+        self.assertEqual(pair["audio"]["gain_db"], 0)
+        self.assertEqual(pair["ours"]["render_record"]["wav_blake3"], digest)
+        # The older listening writer uses the same schema and field for
+        # normalized bridge velocity. Its hash proves identity, not pascals.
+        legacy = subprocess.check_output(["b3sum", "--num-threads", "1", "--derive-key",
+                                          "org.frankensim.music-render.wav.v1", "--no-names"],
+                                         input=wav.read_bytes(), timeout=15).decode().strip()
+        path.write_text(json.dumps(dict(record, full_scale_pa=200, wav_blake3=legacy)))
+        _, meta = dc.render_audio(dc.music_render_candidate(c))
+        self.assertNotIn("full_scale_pa", meta["render_record"])
 
     def test_invalid_listening_pressure_scales_refuse_before_staging(self):
         root = Path(tempfile.mkdtemp())
@@ -540,6 +608,90 @@ class ListeningOnlyTests(unittest.TestCase):
 
 
 class StrictRulerTests(unittest.TestCase):
+    def test_explorer_level_motion_removes_swell_without_changing_the_grade(self):
+        """G1/G3. Known residual orthogonal to both constant gain and a linear dB ramp."""
+        import json
+        from test_grade_ledger import site_build
+
+        block = SR // 20
+        t = np.arange(16 * block) / SR
+        tone = 0.1 * np.sin(2 * np.pi * 400 * t)
+        swell = tone * np.repeat(10 ** (np.arange(16) / 40), block)
+        residual = np.array([1, -1, 1, -1, 0, 0, -1, 1, -1, 1])
+        moving = swell.copy()
+        moving[6 * block:] *= np.repeat(10 ** (residual / 20), block)
+        root = Path(tempfile.mkdtemp())
+        dc.write_wav(root / "ours.wav", swell)
+        dc.write_wav(root / "real.wav", moving * 0.25)
+        pair = dict(ours={"sample_rate": SR}, real={"file": "take"}, alignment={"onset_ours_s": 0, "onset_real_s": .5},
+                    audio=dict(ours="ours.wav", real="real.wav"), metrics=[dict(id="pitch", gap=0.0, ruler=[])])
+        (root / "pair.json").write_text(json.dumps(pair))
+        built = site_build.build_pair("trombone", "Ab4", root, site_build.Media(root), "analysis")
+        self.assertEqual(built["level_sd_db"], {"ours": 0.0, "real": round(math.sqrt(0.8), 3)})
+        self.assertEqual(built["tally"]["measures"], 1)
+        self.assertEqual(built["tally"], built["history"][-1]["tally"])
+        # Unvoiced rigs have an alignment record but no detected onsets.
+        rig = root / "rig"
+        rig.mkdir()
+        for side in ("ours", "real"):
+            pair["alignment"][f"onset_{side}_s"] = None
+            dc.write_wav(rig / pair["audio"][side], tone)
+        (rig / "pair.json").write_text(json.dumps(pair))
+        unvoiced = site_build.build_pair("voice", "s", rig, site_build.Media(root), "analysis")
+        self.assertIsNone(unvoiced.get("level_sd_db"))
+        silent = moving.copy()
+        silent[8 * block:9 * block] = 0
+        for i, x in enumerate((moving[:-1], silent, moving * np.nan)):
+            path = root / f"invalid-{i}.wav"
+            dc.write_wav(path, x)
+            self.assertIsNone(site_build.wav_info(path, motion=True).get("level_sd_db"))
+
+    def test_strike_tail_keeps_early_extinction_separate_from_a_short_file(self):
+        """G0/G3. Six 50 ms blocks at full level, then a known level or a missing block."""
+        import grade_ledger
+
+        block = SR // 20
+        wave = np.sin(2 * np.pi * 500 * np.arange(8 * block) / SR)
+        def strike(last, gain=1.0, floor=-90.0):
+            y = wave * gain
+            y[6 * block:] *= last
+            return dc.Note(y, 500, "decaying", True, info={"floor_db": floor}, comparison_samples=6 * block)
+
+        real = strike(0.1)
+        def row(ours):
+            ruler = {"other_take": [dict(label="repeat", gaps={"tail_db": 2.0})]}
+            rows = dc.metric_rows(dc.compare(ours, real), real, ours, ruler)
+            return next(m for m in rows if m["id"] == "tail_db")
+
+        exact = row(strike(0.1, gain=0.25))
+        self.assertAlmostEqual(exact["gap"], 0.0)
+        self.assertTrue(exact["inside_strict"])
+        quiet = row(strike(0.001))
+        self.assertAlmostEqual(quiet["real"], -20)
+        self.assertAlmostEqual(quiet["ours"], -60)
+        self.assertAlmostEqual(quiet["signed_gap"], -40)
+        self.assertFalse(quiet["inside_strict"])
+
+        short = dc.Note(wave[:7 * block - 1], 500, "decaying", True, info={"floor_db": -90})
+        for candidate, why in ((short, "truncated"), (strike(0), "below floor"),
+                               (strike(0.001, floor=-65), "below floor")):
+            m = row(candidate)
+            self.assertIn(why, m["not_applicable"])
+            self.assertIsNone(m["gap"])
+            self.assertIsNone(m["inside_strict"])
+            self.assertEqual(m["ruler"], [])
+            self.assertEqual(grade_ledger.normalize_measures([m])[0]["not_applicable"], m["not_applicable"])
+        self.assertIn("at least 63.9", row(strike(0))["not_applicable"])
+        self.assertNotIn("at least", row(short)["not_applicable"])
+        # Even beyond the common map, the tail uses only the declared band.
+        full = wave.copy()
+        full[6 * block:] *= 0.1
+        hiss = np.sin(2 * np.pi * 10000 * np.arange(len(full)) / SR)
+        def limited(y):
+            return dc.Note(y, 500, "decaying", True, info={"floor_db": -90},
+                           comparison_samples=6 * block, band_hz=3000).tail_db
+        self.assertAlmostEqual(limited(full), limited(full + hiss))
+
     def test_input_hash_follows_the_render_before_resampling(self):
         import hashlib
         root = Path(tempfile.mkdtemp())
@@ -556,6 +708,209 @@ class StrictRulerTests(unittest.TestCase):
         dc.write_wav(changed, tone(cents=4), sr=24000)
         with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_MISMATCH"):
             dc.read_render(dict(meta, wav=changed))
+
+    def test_bar_pressure_requires_its_own_digest(self):
+        """G3. A quiet Float32 tail survives grading independently of its clipped PCM sibling."""
+        import json, shutil, subprocess
+        import grade_ledger as gl
+
+        if not shutil.which("b3sum"):
+            self.skipTest("bar render receipts require b3sum")
+        root = Path(tempfile.mkdtemp())
+        wav, receipt = root / "renamed.wav", root / "bar.json"
+        dc.write_wav(wav, np.array([1.25, 0.0, 2.0**-25]))
+        data = wav.read_bytes()
+        domain = "org.frankensim.bar-strike.pressure-f32.wav.v1"
+        digest = subprocess.check_output(["b3sum", "--num-threads", "1", "--derive-key", domain,
+                                          "--no-names"], input=data, timeout=15).decode().strip()
+        record = dict(suite="bar-strike", case="strike-render", bar="blank", sample_rate_hz=SR,
+                      full_scale_pa=2, receiver_m=[0, 0.2, 1], frames=3, clipped_samples=1,
+                      wav_blake3="b"*64, f32_wav_blake3=digest)
+        receipt.write_text(json.dumps(record))
+        candidate = dict(wav=wav, render_receipt=receipt)
+        raw, meta = dc.render_audio(candidate)
+        np.testing.assert_array_equal(raw, [1.25, 0.0, 2.0**-25])
+        result = meta["render_record"]
+        self.assertEqual((result["encoding"], result["full_scale_pa"], result["receiver_m"]),
+                         ("float32", 2, [0, 0.2, 1]))
+        self.assertEqual(result["pcm16_clipped_samples"], 1)
+        self.assertNotIn("clipped_samples", result)
+        dc.write_pair_record(root, dict(ours=dict(raw_wav_sha256=meta["raw_wav_sha256"]), audio={}), meta)
+        pair = json.loads((root / "pair.json").read_text())
+        row = gl.ledger_row_from_pair("xylophone", "B4", pair, split="tuned", variant_status="dropped",
+                                      variant_id="test", graded_utc="2026-12-13T00:00:00Z")
+        self.assertEqual(row["render_record"], result)
+        self.assertEqual(row["binary_id"], "unrecorded")
+        self.assertEqual(row["observation"]["full_scale_pa"], 2)
+        pinned = dict(candidate, renderer_blake3="a"*64)
+        with self.assertRaisesRegex(dc.GraderRefusalError, "executable digest"):
+            dc.render_audio(pinned)
+        inputs = dict.fromkeys(("wood_density", "wood_youngs_longitudinal", "wood_ratios",
+                                "gas", "mallet_contact", "mallet_properties", "loss"), "b"*64)
+        inputs.update(card="c"*64, configuration="d"*64, description="e"*64)
+        current = dict(record, renderer_blake3="a"*64, inputs_blake3=inputs,
+                       build=dict(fs_instruments="0.0.1", arch="x86_64", os="linux", debug_assertions=True),
+                       observer="modal", mallet_mass_kg=0.01, mallet_speed_m_s=1, strike_x_m=0.2,
+                       loss="declared scenario from the card")
+        receipt.write_text(json.dumps(current))
+        _, meta = dc.render_audio(pinned)
+        pair["ours"]["render_record"] = meta["render_record"]
+        pair["metrics"] = [dict(id="spec_db", gap=2, ruler=[{"value": 1}])]
+        bound = gl.ledger_row_from_pair("xylophone", "B4", pair, split="tuned", variant_status="superseded",
+                                        variant_id="first", graded_utc="2026-12-13T00:00:00Z")
+        self.assertEqual(bound["binary_id"], "blake3:" + "a"*64)
+        self.assertEqual(bound["description_hash"], "blake3:" + "e"*64)
+        self.assertEqual(bound["card_hashes"]["card"], "blake3:" + "c"*64)
+        self.assertEqual(gl.verify_row(bound), [])
+        for change in (dict(card_hashes={}), dict(description_hash="unrecorded"), dict(binary_id="unrecorded"),
+                       dict(observation={"full_scale_pa": 12})):
+            self.assertTrue(gl.verify_row(dict(bound, **change)))
+        for wrong in (dict(current, renderer_blake3="f"*64), dict(current, inputs_blake3={}),
+                      dict(current, inputs_blake3=dict(inputs, gas="bad")), dict(current, build=None)):
+            receipt.write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+                dc.render_audio(pinned)
+        legacy = dict(record, wav_blake3=digest)
+        del legacy["f32_wav_blake3"]
+        for wrong in (legacy, dict(record, f32_wav_blake3="b"*64), dict(record, frames=2),
+                      dict(record, sample_rate_hz=44100), dict(record, full_scale_pa=0)):
+            receipt.write_text(json.dumps(wrong))
+            with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+                dc.render_audio(candidate)
+
+    def test_percussion_receipt_matches_bytes_and_expected_renderer(self):
+        """G3. Identical bytes can move. A substituted binary or WAV cannot."""
+        import hashlib
+        import json
+        import wave
+
+        root = Path(tempfile.mkdtemp())
+        wav = root / "moved.wav"
+        with wave.open(str(wav), "wb") as f:
+            f.setparams((1, 2, SR, 0, "NONE", ""))
+            f.writeframes(np.arange(1200, dtype="<i2").tobytes())
+        receipt = root / "original.receipt.json"
+        data = dict(schema="frankensim-percussion-wav-receipt-v1", command="snare-wav", frames=1200,
+                    sample_rate_hz=SR, channels=1, renderer_sha256="a"*64,
+                    wav_sha256=hashlib.sha256(wav.read_bytes()).hexdigest())
+        receipt.write_text(json.dumps(data))
+        candidate = dict(wav=wav, render_receipt=receipt, renderer_sha256="a"*64)
+        _, meta = dc.render_audio(candidate)
+        self.assertEqual(meta["render_record"]["renderer_sha256"], candidate["renderer_sha256"])
+        self.assertEqual(meta["render_record"]["receipt_sha256"], hashlib.sha256(receipt.read_bytes()).hexdigest())
+        for changed in (dict(renderer_sha256="b"*64), dict(wav_sha256="c"*64), dict(frames=1201)):
+            receipt.write_text(json.dumps(dict(data, **changed)))
+            with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+                dc.render_audio(candidate)
+
+    def test_kit_comparison_uses_the_matched_wavs_on_both_sides(self):
+        """G3. Produce the real AAC and WAV outputs, then change each input independently."""
+        import json, shutil, subprocess
+        import kitgrade as kit
+        from test_grade_ledger import site_build, gl
+        if not shutil.which("ffmpeg"):
+            self.skipTest("kitgrade AAC encoding requires ffmpeg")
+        root = Path(tempfile.mkdtemp())
+        (root / "source.json").write_text('{"commit":"synthetic"}')
+        renders, oh, grade = root / "renders", root / "oh", root / "grade"
+        renders.mkdir()
+        oh.mkdir()
+        t = np.arange(SR) / SR
+        for i, name in enumerate(kit.PIECES[0][2:6]):
+            x = np.sin(2*np.pi*(60 + i*3)*t) * np.exp(-6*t)
+            ((renders if i == 0 else oh) / f"{name}.wav").write_bytes(kit.V.listening_wav(x))
+        subprocess.run([sys.executable, "-B", kit.__file__, renders, oh, grade], check=True,
+                       capture_output=True, timeout=30)
+        g = json.loads((grade / "data/kit.json").read_text())["pairs"][0]
+        pair, = site_build.kit_pairs(root, site_build.Media(root))
+        self.assertEqual(pair["kind"], "compared")
+        raw = renders / "kick.wav"
+        self.assertEqual(pair["ours"]["raw_wav_sha256"], gl.sha256_file(raw))
+        clips = [grade / Path(g["audio"][s]).with_suffix(".wav") for s in ("real", "ours")]
+        for side, clip in zip(("real", "ours"), clips):
+            self.assertTrue((grade / g["audio"][side]).is_file())
+            self.assertIn(gl.sha256_file(clip), pair["audio"][side])
+        for wav in [*clips, raw]:
+            before = wav.read_bytes()
+            wav.write_bytes(before[:-1] + bytes([before[-1] ^ 1]))
+            media = site_build.Media(root)
+            self.assertEqual(site_build.kit_pairs(root, media), [])
+            self.assertFalse(media.jobs)
+            wav.write_bytes(before)
+
+    def test_piano_report_follows_pressure_through_gate_and_pair(self):
+        """G3/G5. The bench's synthetic stereo fixture tests the transport, not piano fidelity."""
+        import json
+        from types import SimpleNamespace
+        import gate_run
+        import grade_ledger as gl
+        from test_piano_bench import PianoBenchTests
+
+        bench = PianoBenchTests()
+        bench.root = root = Path(tempfile.mkdtemp())
+        code, report = bench.invoke(bench.renderer("extensible"), extra=["--repeats", "2"])
+        self.assertEqual(code, 0)
+        receipt = root / "out/report.json"
+        row = next(r for r in report["runs"] if r["variant"] == "candidate")
+        moved = root / "renamed.wav"
+        moved.write_bytes(Path(row["wav"]).read_bytes())
+        c = dict(family="piano", note="A3", dyn="mf", wav=str(moved), git_sha="synthetic",
+                 render_receipt=str(receipt), renderer_sha256=report["renderer_sha256"])
+        raw, meta = dc.render_audio(c)
+        record = meta["render_record"]
+        self.assertEqual((record["variant"], record["repeats"]), ("candidate", [1, 2]))
+        self.assertEqual(record["performance_sha256"], report["performance_sha256"])
+        self.assertEqual(record["microphone_m"], [0.2, 0.8, 1.0])
+        self.assertNotIn(str(root), json.dumps(record))
+        # Opposite channels would cancel in a stereo average.
+        self.assertGreater(np.abs(raw).max(), 1)
+        np.testing.assert_array_equal(raw, -dc.decode_wav(moved.read_bytes(), moved, 1)[0])
+        pair = dict(ours=dict(raw_wav_sha256=meta["raw_wav_sha256"]), audio={})
+        dc.write_pair_record(root, pair, meta)
+        saved = json.loads((root / "pair.json").read_text())
+        self.assertEqual(saved["ours"]["input_channel"], 0)
+        self.assertEqual(gl.recorded_binary(saved["ours"]), "sha256:" + c["renderer_sha256"])
+        self.assertEqual(saved["ours"]["full_scale_pa"], 2.0)
+        control = next(r for r in report["runs"] if r["variant"] == "control")
+        _, original = dc.render_audio(dict(c, wav=control["wav"]))
+        self.assertEqual(original["render_record"]["variant"], "control")
+
+        piano = root / "piano.json"
+        piano.write_text(json.dumps([c, dict(c, renderer_sha256="b"*64)]))
+        jobs, _ = gate_run.build_candidates(SimpleNamespace(certify=[], piano=piano, analysis=root), dict(iowa=[]))
+        good, bad = map(gate_run.cand_job, jobs)
+        self.assertEqual(good["render_record"], record)
+        self.assertNotIn("render_receipt", good)
+        conflict = gate_run.cand_job(dict(jobs[0], render_record=dict(record, renderer_sha256="b"*64)))
+        self.assertIn("RENDER_RECEIPT", conflict["refused"])
+        self.assertIn("RENDER_RECEIPT", bad["refused"])
+        self.assertNotIn("features", bad)
+        # Replaying a saved grade must retain the producer identity even if
+        # the original benchmark directory is no longer mounted.
+        replay = dict(jobs[0], **saved["ours"])
+        del replay["render_receipt"], replay["renderer_sha256"]
+        self.assertEqual(gate_run.cand_job(replay)["render_record"], record)
+        for change in (dict(input_channel=1), dict(note="B3"), dict(raw_wav_sha256="0"*64)):
+            result = gate_run.cand_job(dict(replay, **change))
+            self.assertIn("refused", result)
+            self.assertNotIn("features", result)
+        for change in (dict(note="B3"), dict(family="cello"), dict(full_scale_pa=1)):
+            with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+                dc.render_audio(dict(c, **change))
+        for change in (dict(status="failed"), dict(performance_sha256="e"*64), dict(runs=report["runs"][:-1]),
+                       dict(analysis_kind="excerpt_total_ratios"), dict(render_frames=24001)):
+            receipt.write_text(json.dumps(dict(report, **change)))
+            with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+                dc.render_audio(c)
+        control["measurement"]["sha256"] = record["raw_wav_sha256"]
+        receipt.write_text(json.dumps(report))
+        with self.assertRaisesRegex(dc.GraderRefusalError, "ambiguous"):
+            dc.render_audio(c)
+        control["measurement"]["sha256"] = original["raw_wav_sha256"]
+        row["command"] = ["different"]
+        receipt.write_text(json.dumps(report))
+        with self.assertRaisesRegex(dc.GraderRefusalError, "RENDER_RECEIPT"):
+            dc.render_audio(c)
 
     def test_strike_roll_release_populations(self):
         """G3: the actual JSON reader must recover old labels before selection."""
@@ -596,6 +951,23 @@ class StrictRulerTests(unittest.TestCase):
         sets = refs.ruler_set(target)
         self.assertEqual([e["file"] for e in sets["other_dynamic"]], [soft["file"]])
         self.assertEqual(sets["other_take"], [])
+        context = [refs.label("other_articulation", e, target) for e in sets["other_articulation"]]
+        self.assertEqual(context, ["roll hardrubber against plain hardrubber", "plain rosewood against plain hardrubber"])
+        metric = self.rows(5, dict(other_articulation=[dict(label=context[0], gaps=dict(spec_db=100))]))["spec_db"]
+        self.assertEqual(metric["other_instruments_and_articulations"][0]["value"], 100)
+        self.assertIsNone(metric["inside_loose"])
+        self.assertIsNone(metric["inside_strict"])
+        # A renamed or re-encoded strike is still the target, even under a new file ID.
+        aliases = [plain] + [dict(plain, file=name + ".wav", mallet="hardrubber")
+                             for name in ("copy", "recoded", "unidentified", "repeat")]
+        lib2, manifest = root / "takes.json", root / "manifest.json"
+        lib2.write_text(json.dumps(aliases))
+        identities = [("a", "1"), ("a", "2"), ("b", "1"), (None, None), ("c", "3")]
+        manifest.write_text(json.dumps({"files": [
+            dict(path=e["file"], page="p", chain="c", id=e["file"], sha256=sha * 64 if sha else None, take_id=take)
+            for e, (sha, take) in zip(aliases, identities)]}))
+        takes = dc.Refs(lib2, root, manifest)
+        self.assertEqual([e["file"] for e in takes.ruler_set(takes.lib[0])["other_take"]], ["repeat.wav"])
         self.assertEqual(ig.find(refs.lib, "xylophone", high["note"]), [])
         for key, selector in (("B4", "roll"), ("B5", None)):
             with self.assertRaisesRegex(SystemExit, "REFERENCE_MISSING"):
@@ -724,6 +1096,253 @@ class ContractTests(unittest.TestCase):
         self.assertNotIn("neighbour", " ".join(r["label"] for r in by["f0_cents"]["ruler"]))  # pitch-absolute: same note only
         self.assertTrue(any("neighbouring" in r["label"] for r in by["attack_log2"]["ruler"]))
 
+    def test_batch_archives_trials_and_keeps_each_slot_in_input_order(self):
+        """G3. The same slot can have two selected revisions, a trial and a refusal."""
+        import json, subprocess
+        from test_grade_ledger import gl, site_build
+        mirror = self.tmp / "batch-trials"
+        root = mirror / "analysis"
+        base = dict(family="syn", note="Bb3", slot="Bb3-test", observer="test", recipe="synthetic",
+                    wav=str(self.render))
+        candidates = [dict(base, git_sha="first"),
+                      dict(base, slot="other", git_sha="other", listening_only=True, reason="Other slot."),
+                      dict(base, git_sha="kept"),
+                      dict(base, git_sha="try", variant_status="dropped"),
+                      dict(base, git_sha="bad", variant_status="dropped", raw_wav_sha256="0"*64),
+                      dict(base, git_sha="listen", variant_status="superseded", listening_only=True,
+                           reason="Separate audition without a comparison.")]
+        source = self.tmp / "batch-trials.json"
+        source.write_text(json.dumps(candidates))
+        cmd = [sys.executable, "-B", "-I", dc.__file__, "batch", "--lib", self.tmp / "lib.json",
+               "--refs-json", self.tmp / "refs.json", "--wav-dir", self.tmp / "wav", "--out", root,
+               "--jobs", "2", source]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=75)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        results = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([r["ok"] for r in results], [True, True, True, True, False, True], result.stderr)
+        self.assertEqual([r["note"] for r in results], [c["slot"] for c in candidates])
+        self.assertIn("RENDER_MISMATCH", results[4]["error"])
+        note = root / "syn/Bb3-test"
+        for result in results[3:]:
+            self.assertTrue((note / "superseded" / result["variant_id"] / "pair.json").is_file())
+        current = json.loads((note / "pair.json").read_text())
+        self.assertEqual(current["ours"]["git_sha"], "kept")
+        history = site_build.history_of(note, current)
+        self.assertEqual(sum(s["dropped"] for s in history), 2)
+        self.assertEqual(sum(bool(s["refused"]) for s in history), 1)
+        self.assertEqual(len(list((note / "superseded").glob("*/pair.json"))), 4)
+        rows, _ = gl.export_from_mirror(mirror, mirror, mirror / "rows.jsonl", mirror / "splits.json")
+        self.assertEqual({r["commit"]: r["variant_status"] for r in rows},
+                         {"first": "superseded", "kept": "kept", "try": "dropped"})
+
+    def test_dropped_trial_never_replaces_the_selected_pair(self):
+        """G3. A scored trial and a refusal both stay outside the selected note."""
+        import json, subprocess
+        from test_grade_ledger import gl, site_build
+        mirror = self.tmp / "trials"
+        root = mirror / "analysis"
+        cmd = [sys.executable, "-B", "-I", dc.__file__, "pair", "--lib", self.tmp / "lib.json",
+               "--refs-json", self.tmp / "refs.json", "--wav-dir", self.tmp / "wav", "--out", root,
+               "--family", "syn", "--note", "Bb3", "--observer", "test", "--recipe", "synthetic",
+               "--render", self.render, "--append-ledger", mirror / "appended.jsonl"]
+        def trial(status, *args):
+            return subprocess.run([*cmd, "--git-sha", status, "--variant-status", status, *args],
+                                  capture_output=True, text=True, timeout=45)
+        original = trial("kept")
+        self.assertEqual(original.returncode, 0, original.stderr)
+        note = root / "syn/Bb3"
+        selected = (note / "pair.json").read_bytes()
+        dropped = trial("dropped")
+        self.assertEqual(dropped.returncode, 0, dropped.stderr)
+        failed = trial("dropped", "--raw-wav-sha256", "0"*64)
+        self.assertIn("RENDER_MISMATCH", failed.stderr)
+        self.assertEqual((note / "pair.json").read_bytes(), selected)
+        history = site_build.history_of(note, json.loads(selected))
+        self.assertEqual(sum(s["dropped"] for s in history), 2)
+        self.assertEqual(sum(bool(s["refused"]) for s in history), 1)
+        self.assertEqual(history[-1]["git_sha"], "kept")
+        rows, _ = gl.export_from_mirror(mirror, mirror, mirror / "rows.jsonl", mirror / "splits.json")
+        appended = [json.loads(s) for s in (mirror / "appended.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted(r["row_id"] for r in rows), sorted(r["row_id"] for r in appended))
+        self.assertEqual([r["variant_status"] for r in rows], ["dropped", "kept"])
+        clip, = (note / "superseded").glob("dropped-*/ours.wav")
+        clip.write_bytes(b"changed")
+        self.assertEqual(sum(bool(s["refused"]) for s in site_build.history_of(note, json.loads(selected))), 2)
+        with self.assertRaisesRegex(ValueError, "listening WAV"):
+            gl.export_from_mirror(mirror, mirror, mirror / "invalid.jsonl", mirror / "invalid-splits.json")
+
+    def test_gate_rejects_substitution_before_feature_extraction(self):
+        """G3. Even a completely playable WAV cannot replace the one that was graded."""
+        from types import SimpleNamespace
+        import gate_run
+        import json
+        root = self.tmp / "gate"
+        c = dict(family="syn", note="Bb3", dyn="mf", wav=str(self.render), git_sha="abc", observer="test", recipe="r.sh")
+        pj = dc.run_pair(self.refs, c, root)
+        sha = pj["ours"]["raw_wav_sha256"]
+        piano = root / "piano.json"
+        piano.write_text(json.dumps([dict(c, raw_wav_sha256=sha)]))
+        args = SimpleNamespace(certify=[], piano=piano, analysis=root)
+        candidates, _ = gate_run.build_candidates(args, dict(iowa=self.refs.lib))
+        self.addCleanup(gate_run._R.pop, "iowa")
+        gate_run._R["iowa"] = self.refs
+        self.assertEqual([p["raw_wav_sha256"] for p in candidates], [sha, sha])
+        self.assertEqual(gate_run.cand_job(candidates[-1])["sha256"], sha)
+        entry = candidates[-1]["ref_entry"]
+        self.assertEqual(candidates[-1]["reference_wav_sha256"], self.refs.wav_sha256[entry["file"]])
+        shorter = dict(entry, end=entry["start"] + 0.2)
+        for lib in ([shorter, entry], [entry, shorter]):
+            replay, _ = gate_run.build_candidates(args, dict(iowa=lib))
+            self.assertEqual(replay[-1]["ref_entry"], entry)
+        missing, _ = gate_run.build_candidates(args, dict(iowa=[shorter]))
+        self.assertIn("IRPGATE_REFERENCE", gate_run.cand_job(missing[-1])["refused"])
+        wrong = dict(candidates[-1], reference_wav_sha256="0" * 64)
+        self.assertIn("IRPGATE_REFERENCE", gate_run.cand_job(wrong)["refused"])
+        for candidate in candidates:
+            result = gate_run.cand_job(dict(candidate, wav=str(root / "syn/Bb3/ours.wav")))
+            self.assertIn("RENDER_MISMATCH", result["refused"])
+            self.assertNotIn("features", result)
+
+    def test_requested_string_survives_pair_and_gate_selection(self):
+        """G3. Two strings can sound the same pitch at the same dynamic."""
+        import json
+        from types import SimpleNamespace
+        import gate_run
+
+        root = self.tmp / "named-string"
+        refs = dc.Refs(self.tmp / "lib.json", self.tmp / "wav", self.tmp / "refs.json")
+        for entry in refs.lib:
+            entry["sul"] = "sulA" if entry["dyn"] == "ff" else "sulD"
+            entry["dyn"] = "mf"
+        c = dict(family="syn", note="Bb3", dyn="mf", art="", sul="sulD", wav=str(self.render),
+                 git_sha="abc", observer="test", recipe="r.sh")
+        pair = dc.run_pair(refs, c, root)
+        self.assertEqual(pair["real"]["condition"]["sul"], "sulD")
+        self.assertEqual(pair["decompose"]["candidate"]["sul"], "sulD")
+        controls = root / "controls.json"
+        controls.write_text(json.dumps([c, dict(c, sul="sulG")]))
+        args = SimpleNamespace(certify=[controls], piano=None, analysis=root)
+        (real, missing, replay), _ = gate_run.build_candidates(args, dict(iowa=refs.lib))
+        self.assertEqual(real["ref_entry"]["sul"], "sulD")
+        self.assertEqual(replay["ref_entry"], real["ref_entry"])
+        self.assertIsNone(missing["ref_entry"])
+
+    def test_gate_needs_a_graded_result_for_each_null_control(self):
+        """G0. No passing nulls is only meaningful when every control ran."""
+        import gate_run as gate
+
+        real = dict(source="real", family="cello", reference="A3", q2=dict(recognisable=True),
+                    shift=dict(q2=dict(recognisable=True), margin_change_db=0.2))
+        results = {name: dict(recognisable=False) for name in gate.freeze.NULLS}
+        rows = [real, dict(source="null", family="cello", reference="A3", nulls=results)]
+        self.assertIn("GATE VALID", gate.report(rows, {}, None))
+        for name in gate.freeze.NULLS:
+            with self.subTest(control=name):
+                results[name] = dict(recognisable=None, refused="insufficient reference set")
+                self.assertIn("GATE NOT VALID", gate.report(rows, {}, None))
+                results[name] = dict(recognisable=True)
+                self.assertIn("GATE NOT VALID", gate.report(rows, {}, None))
+                results[name] = dict(recognisable=False)
+
+    def test_gate_controls_cannot_stand_in_for_another_note(self):
+        """G3. Each graded recording needs its shift, and each distinct reference needs all five nulls."""
+        import gate_run as gate
+
+        real = dict(source="real", family="violin", which="iowa", reference="G3", q2=dict(recognisable=True),
+                    shift=dict(q2=dict(recognisable=True), margin_change_db=0.15))
+        null = dict(source="null", family="violin", which="iowa", reference="G3",
+                    nulls={name: dict(recognisable=False) for name in gate.freeze.NULLS})
+        other, controls = dict(real, reference="A3"), dict(null, reference="A3")
+        # Distinct real takes may share a reference. A refused real take has no shift to check.
+        refused = dict(source="real", family="violin", refused="no onset")
+        self.assertIn("GATE VALID", gate.report([real, dict(real), null, other, controls, refused], {}, None))
+        for shift in (None, dict(real["shift"], margin_change_db=None), dict(real["shift"], margin_change_db=float("nan"))):
+            with self.subTest(shift=shift):
+                self.assertIn("GATE NOT VALID", gate.report([real, null, dict(other, shift=shift), controls], {}, None))
+        incomplete = dict(controls, nulls=dict(controls["nulls"], sine=dict(recognisable=None)))
+        for extra in ([], [null], [dict(controls, which="voice")], [incomplete]):
+            with self.subTest(extra=extra):
+                self.assertIn("GATE NOT VALID", gate.report([real, null, other, *extra], {}, None))
+
+    def test_gate_refuses_every_null_when_the_reference_cut_is_silent(self):
+        """G0. A bad source cut must survive table assembly as five ungraded controls."""
+        import gate_run as gate
+
+        self.addCleanup(gate._R.pop, "iowa")
+        gate._R["iowa"] = self.refs
+        entry = dict(self.refs.find("syn", 57, "mf")[0], start=0.05, end=0.16)
+        row = gate.cand_job(dict(source="null", which="iowa", family="syn", inst="syn",
+                                 note="A3", kind="sustained", ref_entry=entry))
+        self.assertIn("IRPDECOMP_NO_SIGNAL", row["refused"])
+        self.assertEqual(set(row["nulls"]), set(gate.freeze.NULLS))
+        for control in row["nulls"].values():
+            self.assertEqual(control, {"refused": row["refused"]})
+
+    def test_gate_never_scores_an_unobserved_render_after_chain_refusal(self):
+        """G3. The same WAV is gradable raw, but its requested session is undocumented."""
+        import gate_run as gate
+
+        self.addCleanup(gate._R.pop, "iowa")
+        gate._R["iowa"] = self.refs
+        c = dict(source="render", which="iowa", family="syn", inst="syn", kind="sustained",
+                 note="Bb3", label="syn Bb3", wav=str(self.render), git_sha="abc",
+                 ref_entry=self.refs.find("syn", 58, "mf")[0])
+        self.assertIn("features", gate.cand_job(c))
+        result = gate.cand_job(dict(c, chain_refdir=str(self.tmp)))
+        self.assertIn("IRPCHAIN_UNKNOWN_SESSION", result["chain"]["refused"])
+        self.assertNotIn("features", result)
+        self.assertIn("IRPCHAIN_UNKNOWN_SESSION", result["refused"])
+        self.assertIn("1 refused", gate.report([result], {}, None))
+        with self.assertRaisesRegex(ValueError, "IRPGATE_CHAIN"):
+            gate.report([dict(result, slot="Bb3", q2={"recognisable": True})], {}, None)
+
+    def test_gate_observes_the_same_band_limited_render_as_the_pair(self):
+        """G5. The seed, gain and passband must survive a trip through pair.json."""
+        import json
+        from types import SimpleNamespace
+        import gate_run as gate
+        from test_chain import RefusalTests, aiff_bytes, floor_noise
+
+        root = self.tmp / "gate-session"
+        manifest = RefusalTests.manifest(root, aiff_bytes(floor_noise(4, -68, 24)))
+        data = json.loads(manifest.read_text())
+        data["files"][0]["chain"] = "c1"
+        data["files"].append(dict(id="syn-mf", path="Syn.mf.A3B3.aiff", page="P.html", chain="c1",
+                                  kind="chromatic-scale", gradable=True))
+        manifest.write_text(json.dumps(data))
+        refs = dc.Refs(self.tmp / "lib.json", self.tmp / "wav", manifest)
+        self.addCleanup(gate._R.pop, "iowa")
+        gate._R["iowa"] = refs
+        render = root / "input.wav"
+        render.write_bytes(self.render.read_bytes())
+        c = dict(family="syn", note="Bb3", slot="Bb3-band", dyn="mf", wav=str(render), git_sha="abc",
+                 observer="test", recipe="r.sh", band_hz=4000, chain_refdir=str(root))
+        pair = dc.run_pair(refs, c, root)
+        piano = root / "piano.json"
+        piano.write_text("[]")
+        jobs, _ = gate.build_candidates(SimpleNamespace(analysis=root, piano=piano, certify=[]), dict(iowa=refs.lib))
+        job = dict(jobs[0], chain_refdir=str(root))
+        result = gate.cand_job(job)
+        self.assertEqual(result["chain"], pair["chain"])
+        stored = json.loads((root / "syn" / "Bb3-band" / "pair.json").read_text())
+        self.assertEqual(json.loads(json.dumps(result["chain"], allow_nan=False)), stored["chain"])
+        powers = result["chain"]["floor_db_per_band"]
+        self.assertIsNone(powers[-1])  # 25.4 kHz lies above the recorder's Nyquist frequency
+        self.assertTrue(all(math.isfinite(p) for p in powers[:-1]))
+        self.assertTrue(math.isfinite(result["features"]["mean_flux_db"]))
+        missing = gate.cand_job(dict(job, chain_refdir=str(root / "missing")))
+        self.assertIn("IRPCHAIN_AMBIENT_MISSING", missing["chain"]["refused"])
+        self.assertNotIn("features", missing)
+        # The saved producer record can outlive the adjacent sidecar.
+        record = dict(raw_wav_sha256=result["sha256"], receipt_sha256="a"*64, producer="music-render", clipped_samples=1)
+        replay = gate.cand_job(dict(job, render_record=record))
+        self.assertIn("IRPCHAIN_CLIPS", replay["chain"]["refused"])
+        self.assertNotIn("features", replay)
+        render.with_suffix(".provenance.json").write_text('{"clipped_samples":10}')
+        clipped = gate.cand_job(job)
+        self.assertIn("IRPCHAIN_CLIPS", clipped["chain"]["refused"])
+        self.assertNotIn("features", clipped)
+
     def test_a_render_through_its_sessions_chain_says_so_in_the_pair(self):
         """With a chain (chain.py) the render is graded as the session would have recorded it, and pair.json records which
         chain, from which floor (and the hashes of its files), with which flags, at which level match. P8 still accepts it."""
@@ -737,12 +1356,26 @@ class ContractTests(unittest.TestCase):
         pj = dc.run_pair(self.refs, c, root)
         self.validate(root, "syn", "Bb3")
         rc = pj["chain"]
+        import grade_ledger
+        row = grade_ledger.ledger_row_from_pair("syn", "Bb3", pj, split="tuned", variant_status="kept",
+                                                variant_id="current", graded_utc="2026-12-13T00:00:00Z")
+        observation = row["observation"]
+        self.assertEqual((observation["input_channel"], observation["chain_id"]), (0, rc["chain_id"]))
+        for key in ("ambient_sha256", "flags", "level_match_db", "floor_samples", "fs_hz", "bits"):
+            self.assertEqual(observation["chain"][key], rc[key])
+        self.assertEqual(observation["listening_gain_db"], pj["audio"]["gain_db"])
+        self.assertEqual(observation["alignment"], pj["alignment"])
         print(f"\n  chain {rc['chain_id']}: floor {rc['floor_source']}, ambient {rc['ambient_sha256']}, {rc['bits']} bit at {rc['fs_hz']} Hz, "
               f"level match {rc['level_match_db']:+.2f} dB, flags {[f['flag'] for f in rc['flags']]}")
         self.assertEqual((rc["chain_id"], rc["floor_source"], rc["ambient_sha256"]), ("syn-chain@p.html", "ambient", ["a" * 64]))
         self.assertAlmostEqual(rc["level_match_db"], 20 * math.log10(1 / 0.3), delta=1.0)  # the render was 0.3 of the library's level
         plain = dc.run_pair(self.refs, dict(c, chain=None), self.tmp / "plain")
         self.assertNotIn("chain", plain)  # no chain unless one is asked for
+        clipped = self.tmp / "clipped.wav"
+        clipped.write_bytes(self.render.read_bytes())
+        clipped.with_suffix(".provenance.json").write_text('{"clipped_samples":1}')
+        with self.assertRaisesRegex(chn.ChainError, "IRPCHAIN_CLIPS.*before recording"):
+            dc.run_pair(self.refs, dict(c, wav=str(clipped)), self.tmp / "clipped")
 
     def test_a_chain_for_a_session_with_no_record_refuses_the_pair(self):
         c = dict(family="syn", note="Bb3", dyn="mf", wav=str(self.render), git_sha="abc", observer="test", recipe="r.sh",
@@ -1035,6 +1668,15 @@ class ContractTests(unittest.TestCase):
         import json
         s = json.dumps(dc.clean({"a": float("nan"), "b": np.float32(1.5), "c": [np.inf]}), allow_nan=False)
         self.assertEqual(json.loads(s), {"a": None, "b": 1.5, "c": [None]})
+
+    def test_saved_grade_preserves_a_close_miss_and_segment_boundary(self):
+        import grade_ledger
+        import json
+        pair = dict(real=dict(segment_s=[14.4044, 14.9044]),
+                    metrics=[dict(id="spec_db", gap=1.000004, ruler=[dict(label="repeat", value=1.000003)])])
+        saved = json.loads(json.dumps(dc.clean(pair), allow_nan=False))
+        self.assertEqual(saved, pair)
+        self.assertFalse(grade_ledger.normalize_measures(saved["metrics"])[0]["inside_loose"])
 
 
 class SubframeOnsetTests(unittest.TestCase):
@@ -1349,6 +1991,70 @@ class FileFloorOrderTests(unittest.TestCase):
         by = {n: refs.find("syn", m, "mf")[0] for n, m, _ in self.NOTES}
         return {n: refs.aligned(by[n]) for n in order}
 
+    def test_same_onset_different_cuts_keep_their_own_decay(self):
+        """G3. An earlier, shorter cut must not truncate a subsequent analysis."""
+        import gate_run
+        import identity_eval
+        full = self.refs().find("syn", 69, "mf")[0]
+        short = dict(full, end=full["start"] + 0.7)
+        long_y = self.refs().note(full).y
+        short_y = self.refs().note(short).y
+        self.assertGreater(len(long_y), len(short_y))
+        for order in ((short, full), (full, short)):
+            refs = self.refs()
+            refs.lib = list(order)
+            with self.assertRaisesRegex(SystemExit, "REFERENCE_AMBIGUOUS"):
+                dc.pick_entry(refs, "syn", full["name"], "mf", full["art"])
+            for e in order:
+                self.assertIs(dc.pick_entry(refs, "syn", full["name"], "mf", full["art"],
+                                            expected_key=dc.reference_key(e)), e)
+                np.testing.assert_array_equal(refs.note(e).y, short_y if e is short else long_y)
+        for other in (short, dict(full, start=full["start"] + 1 / SR), dict(full, kind="decaying"),
+                      dict(full, art="roll")):
+            self.assertNotEqual(gate_run.ekey(full), gate_run.ekey(other))
+            self.assertNotEqual(identity_eval.key(full), identity_eval.key(other))
+        self.assertNotEqual(gate_run.ekey(full, 3000), gate_run.ekey(full, 3000.4))
+        alias = dict(short, file="renamed.wav")
+        next_note = dict(full, start=full["end"], end=full["end"] + 0.5)
+        digests = {full["file"]: "a" * 64, alias["file"]: "a" * 64}
+        for order in ([short, alias, full, next_note], [next_note, full, alias, short]):
+            self.assertCountEqual(dc.distinct_recordings(order, digests), [full, next_note])
+            target = dict(short, desc={"f0_sd_cents": float("nan")})
+            self.assertCountEqual(dc.distinct_recordings(order, digests, target), [short, next_note])
+            refs.lib = [e for e in order if e is not alias]
+            neighbour = dict(next_note, note=70, name="Bb4")
+            self.assertEqual(refs.ruler_set(neighbour)["neighbour"], [full])
+
+    def test_gate_refreshes_features_and_refusals_when_the_recording_changes(self):
+        import gate_run as gate
+        import os
+
+        e = self.refs().find("syn", 69, "mf")[0]
+        root = Path(tempfile.mkdtemp())
+        wav = root / e["file"]
+        wav.write_bytes((self.wav / e["file"]).read_bytes())
+        stamp = wav.stat()
+        libs = {"iowa": dict(wav=root)}
+        want = {("iowa", gate.ekey(e, b)): ("iowa", e, b) for b in (None, 3000)}
+        todo, digests = gate.pending_members(want, {}, libs)
+        self.assertEqual(len(todo), 2)
+        sha = digests["iowa"][e["file"]]
+        cache = {}
+        for (_, key), (_, _, band) in want.items():
+            status = dict(features=dict(version=gate.idn.IDENTITY_VERSION)) if band is None else dict(
+                refused="prior cut", version=gate.idn.IDENTITY_VERSION)
+            cache["iowa:" + key] = dict(status, wav_sha256=sha, decompose=dc.DECOMPOSE_VERSION)
+        self.assertEqual(gate.pending_members(want, cache, libs)[0], [])
+        # Replace one sample, preserving both file length and modification time.
+        data = wav.read_bytes()
+        wav.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        os.utime(wav, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        self.assertEqual(gate.pending_members(want, cache, libs)[0], todo)
+        refs = dc.Refs(self.tmp / "lib.json", root)
+        refs.wav_sha256.update(digests["iowa"])
+        with self.assertRaisesRegex(OSError, "changed during grading"):
+            refs.note(e)
+
     def test_a_note_is_aligned_the_same_whichever_note_of_its_file_was_asked_first(self):
         first_hi, first_lo = self.graded(["hi", "hi2", "lo"]), self.graded(["lo", "hi", "hi2"])
         for n, _, _ in self.NOTES:
@@ -1467,6 +2173,7 @@ class UnvoicedTests(unittest.TestCase):
             self.assertIn("another recording", m["ruler"][0]["label"])
             self.assertEqual(m["ruler"], m["ruler_strict"])  # no neighbouring note: the loose ruler is the strict one
         self.assertNotIn("decay_db_s", by)
+        self.assertNotIn("tail_db", by)
         self.assertEqual(set(by), set(dc.UNVOICED_NA) | set(UNVOICED_COMPUTED) | {"level_db"})
         self.assertEqual(pj["verdicts"]["measures"], 7)
         self.assertEqual(sum(pj["verdicts"]["loose"].values()), 7)
@@ -1487,6 +2194,12 @@ class UnvoicedTests(unittest.TestCase):
         self.assertGreater(env["gap"], 3 * env["ruler"][0]["value"])
         self.assertFalse(env["inside_loose"])
         self.assertLess(cen["signed_gap"], -3.0)  # the peak moved down by more than an octave: the centroid falls
+
+    def test_same_noise_cut_retains_its_declared_pressure_scale(self):
+        e = self.refs.unvoiced[0]
+        first = self.refs.unvoiced_note(dict(e, full_scale_pa=1.0))
+        second = self.refs.unvoiced_note(dict(e, full_scale_pa=2.0))
+        self.assertAlmostEqual(second.spl_db - first.spl_db, 20 * math.log10(2))
 
     def test_the_level_row_reads_the_planted_pressure_and_nothing_else_moves(self):
         from instrgrade import write_wav
@@ -1521,6 +2234,36 @@ class UnvoicedTests(unittest.TestCase):
         dc._REFS = None
         self.assertFalse(res["ok"])
         self.assertIn("IRPDECOMP_NO_PITCH", json.loads((root / "rig" / "s1-11-s-rig" / "pair.json").read_text())["refused"]["reason"])
+
+    def test_unvoiced_kit_needs_the_commanded_stroke_and_a_repeat_at_the_same_dynamic(self):
+        """G3. Selecting a file must not supply the render's missing pedal state."""
+        import json
+        root = self.tmp / "kit-strokes"
+        lib = self.tmp / "kit.json"
+        hit = dict(self.refs.unvoiced[0], inst="kit", name="hi-hat", art="stick", pedal="closed", release="free")
+        loud = dict(hit, file="noise-b.wav", dyn="ff")
+        opened = dict(hit, file="noise-seg.wav", pedal="open", start=0.0, end=2.0)
+        unknown = dict(hit, file="unspecified.wav", dyn="not stated")
+        lib.write_text(json.dumps([hit, loud, opened, unknown]))
+        refs = dc.Refs(lib, self.tmp / "wav", self.tmp / "refs.json")
+        c = self.c(family="kit", note="hi-hat", art="stick", dyn="mf", pedal="closed", release="free")
+        for change in (dict(art=None), dict(art="brush"), dict(pedal=None), dict(pedal="open"),
+                       dict(release="choked"), dict(dyn="pp"), dict(ref_file="noise-seg.wav"),
+                       dict(ref_file="unspecified.wav", dyn="not stated")):
+            with self.subTest(change=change), self.assertRaisesRegex(dc.GraderRefusalError, "CONDITION_MISMATCH"):
+                dc.run_unvoiced(refs, dict(c, **change), root)
+        pair = dc.run_unvoiced(refs, c, root)
+        self.assertEqual(pair["real"]["condition"]["pedal"], "closed")
+        import grade_ledger
+        self.assertEqual(pair["audio"]["ours_sha256"], grade_ledger.sha256_file(root / "kit" / (c.get("slot") or c["note"]) / "ours.wav"))
+        candidate = pair["decompose"]["candidate"]
+        for field in ("art", "dyn", "pedal", "release"):
+            self.assertEqual(candidate[field], c[field])
+        self.assertEqual(pair["ruler_with"]["other_take"], [])
+        self.assertEqual(len(pair["ruler_with"]["other_dynamic"]), 1)
+        v = pair["verdicts"]
+        self.assertEqual(v["strict"]["no_ruler"], v["measures"])
+        self.assertGreater(v["loose"]["inside"] + v["loose"]["outside"], 0)
 
     def test_a_voiced_tone_grades_through_the_old_path_beside_unvoiced_entries(self):
         from instrgrade import write_wav

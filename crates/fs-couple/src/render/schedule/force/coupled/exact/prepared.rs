@@ -295,10 +295,13 @@ impl PreparedModalBudget {
             .and_then(|n| n.checked_add(links.checked_mul(core::mem::size_of::<Option<Vec<f64>>>())?))
             .ok_or_else(|| invalid("prepared dense byte overflow"))?;
         let cube = (d as u64).checked_pow(3).ok_or_else(|| invalid("prepared dense work overflow"))?;
-        // A 2d Van Loan exponential per nonzero channel; two d transition
-        // exponentials for the independent h versus h/2 check; Gramian
-        // doubling, energy-identity validation and all physical assembly.
-        let products = (losses as u64).checked_mul(80 * 8 + 2 * MAX_SCALES as u64 + 2)
+        // gramian uses UpperBlocks::product: A*A, A*B, B*C, C*C for
+        // [[A,B],[0,C]]. Each of the 32 Taylor and 48 squaring steps costs
+        // four d-cubed products. Retain both products per Gramian doubling
+        // and the independent h vs h/2 transition check. Even one loss
+        // reserves 418 + 272 products, covering fs-phs's separate 2d
+        // exponential admission (80 * 8). Its byte and dimension gates stay intact.
+        let products = (losses as u64).checked_mul(80 * 4 + 2 * MAX_SCALES as u64 + 2)
             .and_then(|n| n.checked_add(2 * 80 + 2 * MAX_SCALES as u64 + 16))
             .ok_or_else(|| invalid("prepared product work overflow"))?;
         // Householder tridiagonalization and QL with vectors are about 9 n^3; each damping column is two n^2 products.

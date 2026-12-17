@@ -31,29 +31,18 @@
 
 use core::fmt;
 use fs_math::det;
+use fs_thermochem::psychrometrics::{self, Mode, Spec};
 
-use crate::wbgt::{
-    STANDARD_ATMOSPHERE_PA, STANDARD_GRAVITY_M_S2, saturation_vapor_pressure_water_pa,
-};
+use crate::wbgt::{STANDARD_ATMOSPHERE_PA, STANDARD_GRAVITY_M_S2};
 
 /// Gosney & Olama (1975) doorway discharge coefficient (`C_d / 3 = 0.221`).
 pub const GOSNEY_OLAMA_CD: f64 = 0.663;
 
-const DRY_AIR_GAS_CONSTANT_J_KG_K: f64 = 8.314_462_618 / 0.028_964_7;
-const WATER_AIR_MOLAR_MASS_RATIO: f64 = 18.015_28 / 28.964_7;
 const CP_DRY_AIR_J_KG_K: f64 = 1006.0;
 const CP_WATER_VAPOR_J_KG_K: f64 = 1860.0;
 const LATENT_HEAT_VAPORIZATION_0C_J_KG: f64 = 2_501_000.0;
 const LATENT_HEAT_FUSION_ICE_J_KG: f64 = 333_550.0;
 const FREEZING_POINT_K: f64 = 273.15;
-const WATER_TRIPLE_POINT_K: f64 = 273.16;
-const WATER_TRIPLE_PRESSURE_PA: f64 = 611.657;
-const ICE_SUBLIMATION_A1: f64 = -21.214_400_6;
-const ICE_SUBLIMATION_B1: f64 = 0.003_333_333_333_333_333_5;
-const ICE_SUBLIMATION_A2: f64 = 27.320_381_9;
-const ICE_SUBLIMATION_B2: f64 = 1.206_666_666_666_666_8;
-const ICE_SUBLIMATION_A3: f64 = -6.105_981_30;
-const ICE_SUBLIMATION_B3: f64 = 1.703_333_333_333_333_4;
 const MIN_TEMPERATURE_K: f64 = 180.0;
 const MAX_TEMPERATURE_K: f64 = 600.0;
 const MIN_PRESSURE_PA: f64 = 10_000.0;
@@ -328,31 +317,27 @@ impl std::error::Error for OpeningError {}
 /// Saturation vapor pressure of water over liquid (`T >= 273.15 K`, Wagner–Pruss
 /// IAPWS-95) or Ice Ih (`T < 273.15 K`, Wagner–Riethmann–Feistel 2011) [Pa].
 pub fn saturation_vapor_pressure_moist_air_pa(temperature_k: f64) -> Result<f64, OpeningError> {
-    if !temperature_k.is_finite()
-        || !(MIN_TEMPERATURE_K..=MAX_TEMPERATURE_K).contains(&temperature_k)
-    {
-        return Err(OpeningError::InvalidTemperature {
+    Mode::IdealGasWagner
+        .saturation_pressure(temperature_k)
+        .map_err(|_| OpeningError::InvalidTemperature {
             side: "psychrometric",
             temperature_k,
-        });
-    }
-    if temperature_k >= FREEZING_POINT_K {
-        saturation_vapor_pressure_water_pa(temperature_k).map_err(|_| OpeningError::NonFinite {
-            stage: "liquid saturation vapor pressure",
         })
-    } else {
-        let theta = temperature_k / WATER_TRIPLE_POINT_K;
-        let exponent = (ICE_SUBLIMATION_A1 * det::pow(theta, ICE_SUBLIMATION_B1)
-            + ICE_SUBLIMATION_A2 * det::pow(theta, ICE_SUBLIMATION_B2)
-            + ICE_SUBLIMATION_A3 * det::pow(theta, ICE_SUBLIMATION_B3))
-            / theta;
-        let p_sat = WATER_TRIPLE_PRESSURE_PA * det::exp(exponent);
-        if !p_sat.is_finite() || p_sat <= 0.0 {
-            return Err(OpeningError::NonFinite {
-                stage: "ice sublimation vapor pressure",
-            });
-        }
-        Ok(p_sat)
+}
+
+// The counterflow transports kg of the complete mixture. Both humidity
+// conventions arrive from the thermochemical owner per kg of dry air.
+fn mixture_properties(air: psychrometrics::MoistAirState) -> MoistAirProperties {
+    let mass = 1.0 + air.humidity_ratio;
+    MoistAirProperties {
+        temperature_k: air.temperature_k,
+        relative_humidity: air.relative_humidity,
+        vapor_pressure_pa: air.vapor_pressure_pa,
+        humidity_ratio_kg_kg_da: air.humidity_ratio,
+        vapor_mass_fraction: air.humidity_ratio / mass,
+        density_kg_m3: mass / air.specific_volume_m3_per_kg_dry_air,
+        enthalpy_j_kg_dry_air: air.enthalpy_j_per_kg_dry_air,
+        enthalpy_j_kg_moist_air: air.enthalpy_j_per_kg_dry_air / mass,
     }
 }
 
@@ -396,45 +381,21 @@ pub fn evaluate_moist_air(
         });
     }
 
-    let dry_pressure_pa = barometric_pressure_pa - vapor_pressure_pa;
-    let humidity_ratio_kg_kg_da =
-        WATER_AIR_MOLAR_MASS_RATIO * (vapor_pressure_pa / dry_pressure_pa);
-    let vapor_mass_fraction = humidity_ratio_kg_kg_da / (1.0 + humidity_ratio_kg_kg_da);
-    let density_kg_m3 = (barometric_pressure_pa
-        / (DRY_AIR_GAS_CONSTANT_J_KG_K * state.temperature_k))
-        * (1.0 - (1.0 - WATER_AIR_MOLAR_MASS_RATIO) * (vapor_pressure_pa / barometric_pressure_pa));
-
-    let t_c = state.temperature_k - FREEZING_POINT_K;
-    let enthalpy_j_kg_dry_air = CP_DRY_AIR_J_KG_K * t_c
-        + humidity_ratio_kg_kg_da
-            * (LATENT_HEAT_VAPORIZATION_0C_J_KG + CP_WATER_VAPOR_J_KG_K * t_c);
-    let enthalpy_j_kg_moist_air = enthalpy_j_kg_dry_air / (1.0 + humidity_ratio_kg_kg_da);
-
-    if ![
-        humidity_ratio_kg_kg_da,
-        vapor_mass_fraction,
-        density_kg_m3,
-        enthalpy_j_kg_dry_air,
-        enthalpy_j_kg_moist_air,
-    ]
-    .iter()
-    .all(|v| v.is_finite())
-        || density_kg_m3 <= 0.0
-    {
-        return Err(OpeningError::NonFinite {
-            stage: "moist-air property evaluation",
-        });
-    }
-
+    let air = psychrometrics::state(
+        Mode::IdealGasWagner,
+        barometric_pressure_pa,
+        state.temperature_k,
+        state.relative_humidity,
+        Spec::TPhi,
+    )
+    .map_err(|_| OpeningError::NonFinite {
+        stage: "moist-air property evaluation",
+    })?;
+    // Preserve the measured coordinates exactly rather than rounding through W.
     Ok(MoistAirProperties {
-        temperature_k: state.temperature_k,
         relative_humidity: state.relative_humidity,
         vapor_pressure_pa,
-        humidity_ratio_kg_kg_da,
-        vapor_mass_fraction,
-        density_kg_m3,
-        enthalpy_j_kg_dry_air,
-        enthalpy_j_kg_moist_air,
+        ..mixture_properties(air)
     })
 }
 
@@ -532,26 +493,12 @@ pub fn solve_gosney_olama_with_psychrometrics(
     ambient: (fs_thermochem::psychrometrics::Spec, f64, f64),
     enclosure: (fs_thermochem::psychrometrics::Spec, f64, f64),
 ) -> Result<PsychrometricOpeningSolution, PsychrometricOpeningError> {
-    use fs_thermochem::psychrometrics::{Mode, state};
-
     validate_doorway(doorway).map_err(PsychrometricOpeningError::Opening)?;
     let mode = Mode::IdealGasHw;
     let resolve = |side, (spec, a, b)| -> Result<MoistAirProperties, PsychrometricOpeningError> {
-        let air = state(mode, doorway.barometric_pressure_pa, a, b, spec)
-            .map_err(|source| PsychrometricOpeningError::AirState { side, source })?;
-        // Properties from the canonical solver use a kg-dry-air basis. The
-        // counterflow law transports kg of the complete moist-air mixture.
-        let moist_mass_per_kg_dry = 1.0 + air.humidity_ratio;
-        Ok(MoistAirProperties {
-            temperature_k: air.temperature_k,
-            relative_humidity: air.relative_humidity,
-            vapor_pressure_pa: air.vapor_pressure_pa,
-            humidity_ratio_kg_kg_da: air.humidity_ratio,
-            vapor_mass_fraction: air.humidity_ratio / moist_mass_per_kg_dry,
-            density_kg_m3: moist_mass_per_kg_dry / air.specific_volume_m3_per_kg_dry_air,
-            enthalpy_j_kg_dry_air: air.enthalpy_j_per_kg_dry_air,
-            enthalpy_j_kg_moist_air: air.enthalpy_j_per_kg_dry_air / moist_mass_per_kg_dry,
-        })
+        psychrometrics::state(mode, doorway.barometric_pressure_pa, a, b, spec)
+            .map(mixture_properties)
+            .map_err(|source| PsychrometricOpeningError::AirState { side, source })
     };
     let amb = resolve("ambient", ambient)?;
     let enc = resolve("enclosure", enclosure)?;

@@ -81,6 +81,7 @@ impl Loss {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Mallet {
     pub mass_kg: f64,
     pub speed_m_s: f64,
@@ -98,10 +99,159 @@ impl Mallet {
     }
 }
 
+/// Force along the strike direction, held for one solver step starting at step zero.
+/// After the last entry the load is exactly zero. No resampling or peak matching.
+pub struct ForceHistory {
+    pub step_hz: u32,
+    pub force_n: Vec<f64>,
+}
+
+fn step_rate(card: &Card) -> Result<u32, String> {
+    card.rate_hz
+        .checked_mul(card.substeps)
+        .filter(|&rate| rate > 0)
+        .ok_or_else(|| "rate_hz times substeps must fit a positive u32".into())
+}
+
+impl ForceHistory {
+    pub fn parse(text: &str, card: &Card) -> Result<Self, String> {
+        let mut lines = text.lines();
+        let step_hz = lines
+            .next()
+            .and_then(|s| s.strip_prefix("step_hz\t"))
+            .and_then(|v| v.parse().ok())
+            .ok_or("expected step_hz and the solver rate in Hz")?;
+        if lines.next() != Some("step\tforce_n") {
+            return Err("expected step and force_n columns".into());
+        }
+        let mut force_n = Vec::new();
+        for (step, row) in lines.enumerate() {
+            let value = row
+                .split_once('\t')
+                .filter(|(i, _)| i.parse::<usize>().ok() == Some(step))
+                .and_then(|(_, f)| f.parse::<f64>().ok())
+                .ok_or_else(|| format!("expected step {step} and force in N"))?;
+            force_n.push(value);
+        }
+        let history = Self { step_hz, force_n };
+        history.validate(card)?;
+        Ok(history)
+    }
+
+    fn validate(&self, card: &Card) -> Result<(), String> {
+        let rate = step_rate(card)?;
+        if self.step_hz != rate {
+            return Err(format!(
+                "force history needs {rate} Hz, got {} Hz",
+                self.step_hz
+            ));
+        }
+        let frames = (card.duration_s * f64::from(card.rate_hz)).round() as usize;
+        if self.force_n.is_empty()
+            || self.force_n.len() > frames.saturating_mul(card.substeps as usize)
+        {
+            return Err("force history must contain at least one step and fit the render".into());
+        }
+        if let Some(i) = self.force_n.iter().position(|f| !f.is_finite() || *f < 0.0) {
+            return Err(format!(
+                "expected a finite compressive force in N at step {i}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn write(&self, mut out: impl std::io::Write) -> std::io::Result<()> {
+        writeln!(out, "step_hz\t{}\nstep\tforce_n", self.step_hz)?;
+        for (step, force) in self.force_n.iter().enumerate() {
+            writeln!(out, "{step}\t{force}")?;
+        }
+        out.flush()
+    }
+}
+
+pub enum Drive {
+    Free(Mallet),
+    Prescribed(ForceHistory),
+}
+
 pub struct Stroke {
     pub samples: Vec<f64>,
-    pub contact_time_s: f64,
+    pub force: ForceHistory,
+    /// Separation time exists only for a freely moving mallet.
+    pub contact_time_s: Option<f64>,
     pub peak_force_n: f64,
+    pub decay: Vec<DecayPoint>,
+}
+
+/// Mass-normalized bar at a sample boundary. Work and losses accumulate from rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BarEnergy {
+    pub work_j: f64,
+    pub kinetic_j: f64,
+    pub strain_j: f64,
+    pub rigid_j: f64,
+    pub loss_j: f64,
+    /// The explicit self-radiation part of loss_j, already removed from the bar.
+    pub self_radiation_j: f64,
+}
+
+impl BarEnergy {
+    pub fn residual_j(&self) -> f64 {
+        self.work_j - self.kinetic_j - self.strain_j - self.rigid_j - self.loss_j
+    }
+}
+
+pub struct DecayPoint {
+    pub end_frame: usize,
+    pub bar: BarEnergy,
+    pub contact: Option<ContactEnergy>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ContactEnergy {
+    pub mallet_j: f64,
+    pub contact_j: f64,
+    pub contact_residual_j: f64,
+}
+
+impl Stroke {
+    pub fn write_decay(&self, mut out: impl std::io::Write, rate_hz: u32) -> std::io::Result<()> {
+        writeln!(
+            out,
+            "end_frame\ttime_s\tpressure_rms_pa\twork_j\tkinetic_j\tstrain_j\trigid_j\tloss_j\tself_radiation_in_loss_j\tbar_residual_j\tmallet_j\tcontact_j\tcontact_residual_j"
+        )?;
+        let mut start = 0;
+        for point in &self.decay {
+            let end = point.end_frame;
+            let time = end as f64 / f64::from(rate_hz);
+            // A single pressure sample every millisecond can fall on the same zero crossing.
+            let interval = &self.samples[start..end];
+            let rms = (interval.iter().map(|p| p * p).sum::<f64>() / interval.len() as f64).sqrt();
+            let b = point.bar;
+            write!(
+                out,
+                "{end}\t{time}\t{rms}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                b.work_j,
+                b.kinetic_j,
+                b.strain_j,
+                b.rigid_j,
+                b.loss_j,
+                b.self_radiation_j,
+                b.residual_j()
+            )?;
+            if let Some(c) = point.contact {
+                writeln!(
+                    out,
+                    "\t{}\t{}\t{}",
+                    c.mallet_j, c.contact_j, c.contact_residual_j
+                )?;
+            } else {
+                writeln!(out, "\t\t\t")?;
+            }
+            start = end;
+        }
+        out.flush()
+    }
 }
 
 /// The audible reference ceilings except the displacement one: the bar has no supports, so after a hard
@@ -171,6 +321,10 @@ pub trait Body {
     fn step(&mut self, forces: &[f64]) -> Result<(), String>;
     /// Receiver pressure after the substeps just taken; called once per output sample.
     fn sample(&mut self) -> f64;
+    /// Coupled bodies need their own storage and exchange terms.
+    fn direct_energy(&self) -> Option<BarEnergy> {
+        None
+    }
     /// The narrow-band receiver's samples, when this body also keeps them apart from the ones it returns.
     fn take_narrow(&mut self) -> Vec<f64> {
         Vec::new()
@@ -182,19 +336,49 @@ pub struct DirectBody {
     body: ModalAcousticTimeModel,
     workspace: ModalAcousticWorkspace,
     pressure: f64,
+    energy: BarEnergy,
+    radiation_shares: Vec<f64>,
 }
 
 impl DirectBody {
-    pub fn new(card: &Card, modes: Vec<ModalAcousticMode>) -> Result<DirectBody, String> {
-        let rate = card.rate_hz * card.substeps;
+    pub fn new(
+        card: &Card,
+        modes: Vec<ModalAcousticMode>,
+        self_radiation: Option<&[f64]>,
+    ) -> Result<DirectBody, String> {
+        let rate = step_rate(card)?;
         let body =
             ModalAcousticTimeModel::try_new_with_free_coordinates(rate, modes, strike_budget())
                 .map_err(|e| format!("modal body: {e:?}"))?;
         let workspace = ModalAcousticWorkspace::new(&body);
+        let mut radiation_shares = Vec::new();
+        if let Some(weights) = self_radiation {
+            let elastic = body
+                .modes()
+                .iter()
+                .take_while(|m| m.angular_frequency_rad_s > 0.0);
+            if weights.len() != elastic.clone().count() {
+                return Err("self-radiation needs one weight per elastic mode".into());
+            }
+            for (mode, &w) in elastic.zip(weights) {
+                // Both losses multiply the same integral of squared modal velocity.
+                let ratio = w.max(0.0) / mode.angular_frequency_rad_s;
+                if !w.is_finite() || ratio > mode.damping_ratio {
+                    return Err("invalid self-radiation share of modal loss".into());
+                }
+                radiation_shares.push(if ratio > 0.0 {
+                    ratio / mode.damping_ratio
+                } else {
+                    0.0
+                });
+            }
+        }
         Ok(DirectBody {
             body,
             workspace,
             pressure: 0.0,
+            energy: BarEnergy::default(),
+            radiation_shares,
         })
     }
 
@@ -225,6 +409,10 @@ impl ObservedBody {
 }
 
 impl Body for ObservedBody {
+    fn direct_energy(&self) -> Option<BarEnergy> {
+        self.direct.direct_energy()
+    }
+
     fn strike_displacement(&self, projection: &[f64]) -> f64 {
         self.direct.strike_displacement(projection)
     }
@@ -250,6 +438,21 @@ impl Body for ObservedBody {
 }
 
 impl Body for DirectBody {
+    fn direct_energy(&self) -> Option<BarEnergy> {
+        let mut energy = self.energy;
+        for (state, mode) in self.body.states().iter().zip(self.body.modes()) {
+            let kinetic = 0.5 * state.velocity_m_sqrt_kg_per_s.powi(2);
+            if mode.angular_frequency_rad_s == 0.0 {
+                energy.rigid_j += kinetic;
+            } else {
+                energy.kinetic_j += kinetic;
+                energy.strain_j +=
+                    0.5 * (mode.angular_frequency_rad_s * state.displacement_m_sqrt_kg).powi(2);
+            }
+        }
+        Some(energy)
+    }
+
     fn strike_displacement(&self, projection: &[f64]) -> f64 {
         self.body
             .states()
@@ -265,6 +468,15 @@ impl Body for DirectBody {
             .step_into(forces, &mut self.workspace)
             .map_err(|e| format!("modal step: {e:?}"))?;
         self.pressure = frame.observer_pressure_pa;
+        self.energy.work_j += frame.input_work_j;
+        self.energy.loss_j += frame.viscous_dissipation_j;
+        for (share, loss) in self
+            .radiation_shares
+            .iter()
+            .zip(&frame.modal_viscous_losses)
+        {
+            self.energy.self_radiation_j += share * loss.energy_j;
+        }
         Ok(())
     }
 
@@ -279,40 +491,92 @@ pub fn render(
     card: &Card,
     body: &mut dyn Body,
     projection: &[f64],
-    mallet: &Mallet,
+    drive: Drive,
 ) -> Result<Stroke, String> {
     let substeps = card.substeps;
-    let h = 1.0 / f64::from(card.rate_hz * substeps);
+    let step_hz = step_rate(card)?;
+    let h = 1.0 / f64::from(step_hz);
+    let (mallet, mut force) = match drive {
+        Drive::Free(m) => (
+            Some(m),
+            ForceHistory {
+                step_hz,
+                force_n: Vec::new(),
+            },
+        ),
+        Drive::Prescribed(history) => {
+            history.validate(card)?;
+            (None, history)
+        }
+    };
     let mut forces = vec![0.0; projection.len()];
-    let (mut position, mut speed) = (0.0, mallet.speed_m_s);
-    let (mut detached, mut contact_time, mut peak_force) = (false, 0.0, 0.0_f64);
+    let (mut position, mut speed) = (0.0, mallet.map_or(0.0, |m| m.speed_m_s));
+    let (mut contact_time_s, mut peak_force) = (None, 0.0_f64);
     let frames = (card.duration_s * f64::from(card.rate_hz)).round() as usize;
     let mut samples = Vec::with_capacity(frames);
+    let mut decay = Vec::new();
+    let stride = (card.rate_hz / 1000).max(1) as usize;
+    let mut step = 0;
     for sample in 0..frames {
-        for substep in 0..substeps {
-            let overlap = position - body.strike_displacement(projection);
-            if !detached && overlap < 0.0 && speed < 0.0 {
-                detached = true;
-                contact_time = (sample as f64 * f64::from(substeps) + f64::from(substep)) * h;
+        for _ in 0..substeps {
+            if let Some(m) = mallet
+                && contact_time_s.is_none()
+            {
+                let overlap = position - body.strike_displacement(projection);
+                if overlap < 0.0 && speed < 0.0 {
+                    contact_time_s = Some(step as f64 * h);
+                } else {
+                    force.force_n.push(m.force(overlap));
+                }
             }
-            let load = if detached { 0.0 } else { mallet.force(overlap) };
+            let load = force.force_n.get(step).copied().unwrap_or(0.0);
             peak_force = peak_force.max(load);
             for (f, p) in forces.iter_mut().zip(projection) {
                 *f = p * load;
             }
             body.step(&forces)
                 .map_err(|e| format!("{e} at sample {sample}"))?;
-            speed -= h * load / mallet.mass_kg;
-            position += h * speed;
+            if let Some(m) = mallet {
+                speed -= h * load / m.mass_kg;
+                position += h * speed;
+            }
+            step += 1;
         }
         samples.push(body.sample());
+        let end_frame = sample + 1;
+        if (step <= force.force_n.len() || end_frame % stride == 0 || end_frame == frames)
+            && let Some(bar) = body.direct_energy()
+        {
+            let contact = mallet.map(|m| {
+                let overlap = if contact_time_s.is_some() {
+                    0.0
+                } else {
+                    (position - body.strike_displacement(projection)).max(0.0)
+                };
+                let initial_j = 0.5 * m.mass_kg * m.speed_m_s.powi(2);
+                let contact_j = m.force(overlap) * overlap / (m.alpha + 1.0);
+                let mallet_j = 0.5 * m.mass_kg * speed.powi(2);
+                ContactEnergy {
+                    mallet_j,
+                    contact_j,
+                    contact_residual_j: initial_j - mallet_j - contact_j - bar.work_j,
+                }
+            });
+            decay.push(DecayPoint {
+                end_frame,
+                bar,
+                contact,
+            });
+        }
     }
-    if !(detached && contact_time > 0.0) {
+    if mallet.is_some() && !contact_time_s.is_some_and(|time| time > 0.0) {
         return Err("the mallet never separated within the render".into());
     }
     Ok(Stroke {
         samples,
-        contact_time_s: contact_time,
+        decay,
+        force,
+        contact_time_s,
         peak_force_n: peak_force,
     })
 }

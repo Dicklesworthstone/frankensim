@@ -419,7 +419,7 @@ class FlueInstrumentDescription:
             )
         return self.configs[config]
 
-    def lower_card(self, config: str, *, seed: Optional[int] = None,
+    def lower_card(self, config: str, *, seed: Optional[int] = None, window_cells: Optional[int] = None,
                    clare_dimensions: Optional[pathlib.Path] = None, correct_closed_holes: bool = False) -> str:
         spec = self._require_config(config)
         scalars = dict(self.defaults)
@@ -469,6 +469,15 @@ class FlueInstrumentDescription:
             if self.family != "tin-whistle":
                 raise ValueError("the Clare specimen applies only to tin-whistle")
             _clare_holes(clare_dimensions, scalars, multis, correct_closed_holes)
+
+        if window_cells is not None:
+            window = scalars.get("window", "").split()
+            if len(window) < 2 or window[0] not in ("wall-cut", "embouchure"):
+                raise ValueError("--window-cells needs a wall-cut or embouchure window")
+            if not 2 <= window_cells <= 32:
+                raise ValueError("the native window requires 2 to 32 axial cells")
+            window[1] = str(window_cells)
+            scalars["window"] = " ".join(window)
 
         if seed is not None and "jet" in scalars:
             parts = scalars["jet"].split()
@@ -526,20 +535,43 @@ class FlueInstrumentDescription:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="For two breaths on one fingering, try data/instruments/descriptions/flute/description.tsv "
+               "--config flute-d4 --breath 0 .46 --breath .5 .96 --duration-s 1.26. "
+               "Save stdout as a .performance file for music_render wind or Instrument Lab.",
+    )
     parser.add_argument("description", type=pathlib.Path, help="path to description.tsv")
     parser.add_argument("--seed", type=int, help="optional jet noise seed override")
+    parser.add_argument("--window-cells", type=int, metavar="N",
+                        help="set the starting axial grid for the window solve (2 to 32 cells). "
+                             "Coarse grids are for exploratory comparisons.")
     parser.add_argument("--clare-holes", choices=("wall", "corrected"),
                         help="use the measured whistle wall and open chimneys, optionally correcting closed holes too")
-    parser.add_argument("--return-ramp", action="store_true",
-                        help="with --config, retrace the crescendo before release at the same pressure rate")
+    pressure = parser.add_mutually_exclusive_group()
+    pressure.add_argument("--return-ramp", action="store_true",
+                          help="with --config, retrace the crescendo before release at the same pressure rate")
+    pressure.add_argument("--breath", nargs=2, type=float, action="append", metavar=("START_S", "RELEASE_S"),
+                          help="repeat the configured pressure curve and start its shutoff at RELEASE_S. "
+                               "Repeat for more breaths in the same solve. Both times are absolute.")
+    parser.add_argument("--duration-s", type=float,
+                        help="total audio span including ringdown with --breath (default: card duration)")
+    parser.add_argument("--jet-angle", nargs=3, type=float, action="append",
+                        metavar=("START_S", "RAMP_S", "TARGET_RAD"),
+                        help="turn a free lip jet independently of pressure. Repeat for more turns.")
+    parser.add_argument("--receiver-turn-deg", type=float, metavar="DEGREES",
+                        help="rotate the microphone around the radiating mouth from +z toward +x, "
+                             "keeping its distance and the player's controls fixed")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--list", action="store_true", help="list declared configurations")
     group.add_argument("--lower", type=pathlib.Path, metavar="OUT_DIR", help="lower all configurations to OUT_DIR")
     group.add_argument("--config", help="print one lowered configuration to stdout")
     args = parser.parse_args(argv)
-    if (args.return_ramp or args.clare_holes) and not args.config:
-        parser.error("--return-ramp and --clare-holes need a single --config")
+    if args.duration_s is not None and not args.breath:
+        parser.error("--duration-s requires --breath")
+    if (args.return_ramp or args.clare_holes or args.breath or args.jet_angle
+            or args.window_cells is not None or args.receiver_turn_deg is not None) and not args.config:
+        parser.error("geometry and gesture overrides require a single --config")
 
     desc = FlueInstrumentDescription.load(args.description)
     if args.list:
@@ -552,11 +584,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         dims = None
         if args.clare_holes:
             dims = args.description.resolve().parents[2] / "geometry/tinwhistle-clare-d-davies2006/dimensions.tsv"
-        card = desc.lower_card(args.config, seed=args.seed, clare_dimensions=dims,
+        card = desc.lower_card(args.config, seed=args.seed, window_cells=args.window_cells, clare_dimensions=dims,
                                correct_closed_holes=args.clare_holes == "corrected")
         if args.return_ramp:
             from wind_phrase import return_ramp
             card = return_ramp(card)
+        elif args.breath:
+            from wind_phrase import wind_phrase
+            card = wind_phrase(card, args.breath, duration_s=args.duration_s)
+        if args.jet_angle:
+            from wind_phrase import jet_angle
+            card = jet_angle(card, args.jet_angle)
+        if args.receiver_turn_deg is not None:
+            from wind_phrase import flute_receiver
+            card = flute_receiver(card, args.receiver_turn_deg)
         sys.stdout.write(card)
     return 0
 

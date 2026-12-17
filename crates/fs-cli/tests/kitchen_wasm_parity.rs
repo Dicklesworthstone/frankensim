@@ -57,8 +57,10 @@ use fs_cli::kitchen_run::KITCHEN_RUN_REPORT_FILE;
 use fs_cli::kitchen_whatif::{KITCHEN_WHATIF_FILE, KITCHEN_WHATIF_HTML};
 use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
-const EXEMPLARS: [&str; 13] = [
+const FROST_EXEMPLAR: &str = "commissary_frost_3200";
+const EXEMPLARS: [&str; 15] = [
     "mall_qsr_400",
+    "mall_fan_400",
     "freestanding_qsr_1450",
     "fast_casual_1100",
     "fine_dining_950",
@@ -71,6 +73,7 @@ const EXEMPLARS: [&str; 13] = [
     "commissary_griddle_3200",
     "commissary_cabinet_3200",
     "commissary_combi_3200",
+    FROST_EXEMPLAR,
 ];
 
 /// The exemplar whose appliances run their physics models.
@@ -98,7 +101,7 @@ const COMBI_EXEMPLAR: &str = "commissary_combi_3200";
 /// an infrared propane range, the fourth with an induction range, the fifth with an oven model
 /// too, the sixth with a griddle model too, the seventh with three cabinet models too, the
 /// eighth with a combination oven's model too).
-const PHYSICS_EXEMPLARS: [&str; 8] = [
+const PHYSICS_EXEMPLARS: [&str; 9] = [
     PHYSICS_EXEMPLAR,
     "commissary_fried_3200",
     LPG_EXEMPLAR,
@@ -107,6 +110,7 @@ const PHYSICS_EXEMPLARS: [&str; 8] = [
     GRIDDLE_EXEMPLAR,
     CABINET_EXEMPLAR,
     COMBI_EXEMPLAR,
+    FROST_EXEMPLAR,
 ];
 
 /// One therm [kWh] (105.505585 MJ, the HHV therm the bill uses).
@@ -351,6 +355,48 @@ fn rows_of(report: &JsonValue, id: &str) -> Vec<JsonValue> {
         .collect()
 }
 
+// G0/G3: the humid day must actually deposit, melt, drain and regain capacity.
+// The same room with the door shut is the zero-ingress control.
+#[test]
+fn walk_in_door_moisture_costs_capacity_and_defrost_recovers_it() {
+    let request = json_file(&fixtures().join(format!("{FROST_EXEMPLAR}.request.json")));
+    let report = report_of(&run_report("freezer-frost", &request));
+    let array = |v: &JsonValue, k: &str| match key(v, k) {
+        Some(JsonValue::Array(a)) => a.clone(),
+        _ => panic!("missing {k}"),
+    };
+    let rooms = array(key(&report, "cold_rooms").expect("cold rooms"), "rooms");
+    let days = array(
+        key(&rooms[0], "door_discipline").expect("door days"),
+        "days",
+    );
+    assert_eq!(days.len(), 5);
+    for day in &days {
+        let frost = key(day, "frost").expect("evaporator ran");
+        assert_eq!(
+            key(frost, "basis"),
+            Some(&JsonValue::String("ungraded".into()))
+        );
+        let value = |k| match key(frost, k) {
+            Some(JsonValue::Number(n)) => *n,
+            _ => panic!("missing {k}"),
+        };
+        assert_eq!(value("steps"), 1440.0);
+        assert!(value("energy_defect_j") < 1e-4);
+        assert!(value("water_defect_kg") < 1e-10);
+        assert_eq!(value("coil_defrost_kwh"), 2.4);
+        if matches!(key(day, "variant"), Some(JsonValue::String(v)) if v == "doors_shut") {
+            assert_eq!(value("drained_kg"), 0.0);
+            assert_eq!(value("min_air_capacity_w"), value("clean_air_capacity_w"));
+        } else {
+            assert!(value("peak_frost_kg") > 0.0 && value("drained_kg") > 0.0);
+            assert!(value("min_air_capacity_w") <= value("before_defrost_air_capacity_w"));
+            assert!(value("before_defrost_air_capacity_w") < value("after_defrost_air_capacity_w"));
+            assert!(value("after_defrost_air_capacity_w") <= value("clean_air_capacity_w"));
+        }
+    }
+}
+
 /// Schema of `parity.json`.
 const PARITY_SCHEMA: &str = "frankensim.kitchen_wasm_parity.v1";
 
@@ -408,7 +454,15 @@ fn native_reports_match_the_digests_the_wasm_build_is_checked_against() {
             fs::read(&request).expect("request"),
             fs::read(&changes).expect("changes"),
         );
-        let physics = physics_coverage(&json_file(&request), &report_of(&run_json))
+        let report = report_of(&run_json);
+        if name == "mall_fan_400" {
+            let vent = key(&report, "ventilation").expect("ventilation ran");
+            let Some(JsonValue::Array(hoods)) = key(vent, "hoods") else { panic!("no hoods") };
+            let fan = key(&hoods[0], "exhaust_fan").expect("fan ran");
+            assert!(matches!(key(fan, "volume_flow_m3_s"), Some(JsonValue::Number(q)) if (q - 2.0).abs() < 1e-9));
+            assert!(matches!(key(fan, "electrical_power_w"), Some(JsonValue::Number(w)) if *w > 0.0));
+        }
+        let physics = physics_coverage(&json_file(&request), &report)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         if PHYSICS_EXEMPLARS.contains(&name) {
             let models = match name {

@@ -1,0 +1,19 @@
+# r56j's release case contribution. The E0b phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e0b"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e0b.manifest_cycle_gate"
+version = 1
+purpose = "Canonical crate-edge manifest and directed cycle gate: validates frozen positive DAG and minimal seeded hostile-cycle twin, deterministic canonicalization and BLAKE3 content identity, v1->v2 feature-preserving migration, layer-direction and forbidden-lateral rules, bounded cancellation/budget safety, and independent replay verification."
+owning_bead = "frankensim-ext-manifest-fixture-r56j"
+gauntlet_tier = "G0"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p xtask --test manifest_cycle_gate_e0b e0b_manifest_cycle_gate_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E0B_MANIFEST_CYCLE_GATE_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E0B_MANIFEST_CYCLE_GATE_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Governance-only binary gate (scientific_claim_authority=false): positive DAG admitted with exact canonical BLAKE3 digest & topological order, seeded hostile twin refused with REFUSED_DIRECTED_CYCLE and frozen witness fs-contact->fs-machine->fs-mbd->fs-contact, v1->v2 migration bit-identical, and independent replay tamper refusals."

@@ -21,7 +21,7 @@ far-field-power integral or time-window energy certificate.
 
 ## Construction and use
 
-1. Declare a `NetworkDrivingPoint::new_with_coupled_ports` with one active inlet,
+1. Declare a `NetworkDrivingPoint::new_coupled` with one active inlet,
    independent scalar loads where explicitly needed, and the exact ordered labels
    for all coupled openings. These sets must be disjoint and cover every port.
 2. Supply a closed outward `SpherePanels` mesh with retained triangles, including
@@ -50,6 +50,20 @@ sphere. Branch circles have the same area as the caps; this is a scalar port
 coupling fixture, **not** proof of three-dimensional junction or real instrument
 geometry equivalence. CSV values are harmonic pressure and flow, not audio samples.
 There is no default gain adjustment or fitting to a recording.
+
+To see how the two openings interfere, put `--partition` before any gas options.
+
+```bash
+cargo run --release -p fs-couple --example network_exterior -- --partition
+```
+
+This uses the same 1e-6 m³/s inlet drive and adds a second receiver. Each row
+pairs one opening with one receiver. The port pressure and outward flow are
+peak phasors from the full loaded solve. At each frequency and position, add
+the complex `term_pa` values across openings to recover the repeated `total_pa`.
+Adding squared magnitudes would discard interference. A quiet microphone
+can therefore coexist with substantial opening flow. Isolating an observation
+leaves the load fixed. Physically closing a port would require a new solve.
 
 ## Limits and refinement
 

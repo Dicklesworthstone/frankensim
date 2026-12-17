@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 680" role="img" aria-labelledby="violin-title violin-desc">
+<title id="violin-title">The coupled instrument</title><desc id="violin-desc">An illustrative violin drawing separates strings, wooden body and radiated air. This is conceptual line art, not a measured specimen or solver output.</desc>
+<defs>
+  <linearGradient id="wood" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f3cf9d"/><stop offset=".45" stop-color="#be8555"/><stop offset="1" stop-color="#734c37"/></linearGradient>
+  <radialGradient id="aura"><stop stop-color="#d89d62" stop-opacity=".12"/><stop offset="1" stop-color="#d89d62" stop-opacity="0"/></radialGradient>
+  <pattern id="grid" width="35" height="35" patternUnits="userSpaceOnUse"><path d="M35 0H0V35" fill="none" stroke="#d9c6a0" stroke-opacity=".07" stroke-width=".6"/></pattern>
+  <path id="outline" d="M324 228C295 204 259 216 248 243C236 271 249 294 273 309L281 322C261 319 246 324 242 336C268 349 275 365 259 383C232 407 215 436 221 468C227 510 277 540 350 540C423 540 473 510 479 468C485 436 468 407 441 383C425 365 432 349 458 336C454 324 439 319 419 322L427 309C451 294 464 271 452 243C441 216 405 204 376 228Z"/>
+  <clipPath id="body-clip"><use href="#outline"/></clipPath>
+</defs>
+<rect width="700" height="680" fill="url(#grid)"/><ellipse cx="350" cy="355" rx="295" ry="290" fill="url(#aura)"/>
+<g class="art-air" fill="none" stroke="#89b7a9">
+  <ellipse cx="350" cy="403" rx="200" ry="115" stroke-opacity=".3" transform="rotate(-24 350 403)"/>
+  <ellipse cx="350" cy="403" rx="238" ry="141" stroke-opacity=".23" transform="rotate(-24 350 403)"/>
+  <ellipse cx="350" cy="403" rx="278" ry="168" stroke-opacity=".18" transform="rotate(-24 350 403)"/>
+  <ellipse cx="350" cy="403" rx="318" ry="195" stroke-opacity=".12" transform="rotate(-24 350 403)"/>
+  <path d="M79 487l-9-4 4-10M610 306l9 4-4 10" stroke-width="1.4"/>
+</g>
+<g transform="rotate(19 350 345)">
+<g class="art-body">
+  <use href="#outline" transform="translate(12 15)" fill="#1c1c16" stroke="#96704d" stroke-width="1.5"/>
+  <path d="M221 468l12 15M248 243l12 15M479 468l12 15M350 540l12 15M452 243l12 15" stroke="#b48659"/>
+  <use href="#outline" fill="#1e2119" stroke="url(#wood)" stroke-width="2"/>
+  <g clip-path="url(#body-clip)" fill="none" stroke="#c39662" stroke-width=".8">
+    <ellipse cx="350" cy="380" rx="117" ry="170" opacity=".35"/><ellipse cx="350" cy="380" rx="105" ry="164" opacity=".4"/><ellipse cx="350" cy="380" rx="91" ry="158" opacity=".45"/><ellipse cx="350" cy="380" rx="77" ry="152" opacity=".5"/><ellipse cx="350" cy="380" rx="63" ry="146" opacity=".6"/><ellipse cx="350" cy="380" rx="49" ry="139" opacity=".55"/><ellipse cx="350" cy="380" rx="35" ry="130" opacity=".45"/><ellipse cx="350" cy="380" rx="21" ry="116" opacity=".35"/>
+    <path d="M205 420Q350 380 495 420M211 445Q350 405 489 445M220 470Q350 435 480 470M243 495Q350 465 457 495M255 260Q350 295 445 260M250 285Q350 320 450 285" opacity=".23"/>
+  </g>
+  <use href="#outline" transform="translate(350 380) scale(.95) translate(-350 -380)" fill="none" stroke="#b68552" stroke-width=".7"/>
+  <path d="M302 329C285 323 279 343 292 355C306 369 305 394 288 400M289 340l17-3M284 389l18-4M398 329C415 323 421 343 408 355C394 369 395 394 412 400M411 340l-17-3M416 389l-18-4" fill="none" stroke="#deb780" stroke-width="3"/>
+  <circle cx="301" cy="329" r="4" fill="#cba16e"/><circle cx="288" cy="400" r="4" fill="#cba16e"/><circle cx="399" cy="329" r="4" fill="#cba16e"/><circle cx="412" cy="400" r="4" fill="#cba16e"/>
+  <path d="M330 75h40l-7 173h-26Z" fill="#25251a" stroke="#b78b59"/>
+  <path d="M336 70C311 60 320 31 342 32C368 24 386 46 375 63L368 74M337 60C326 52 332 39 345 40C361 38 366 51 357 56C349 61 340 53 346 48" fill="none" stroke="#d1a26e" stroke-width="2"/>
+  <path d="M325 91h-16m69 0h13M324 113h-15m69 0h13" stroke="#c59a64" stroke-width="5" stroke-linecap="round"/>
+  <path d="M335 141h30l8 206h-46Z" fill="#111714" stroke="#a3845c"/>
+  <path d="M325 421Q350 411 375 421L363 494H337Z" fill="#141a16" stroke="#c6a177"/>
+  <path d="M350 495v45M342 540h16" stroke="#bd9164" stroke-width="2"/>
+  <path d="M318 391Q350 378 382 391L379 409h-9l-2-14q-18-7-36 0l-2 14h-9Z" fill="#b78c5a" fill-opacity=".2" stroke="#e9c590" stroke-width="1.5"/>
+</g>
+<g class="art-strings" fill="none" stroke="#f7dab0">
+  <path d="M340 80L339 390L342 479M347 80L346 390L347 479M354 80L353 390L352 479M361 80L360 390L357 479" stroke-width="1.2"/>
+  <path d="M340 144Q325 270 339 390M347 144Q363 270 346 390M354 144Q336 270 353 390M361 144Q376 270 360 390" stroke-width=".7" opacity=".4"/>
+  <path d="M177 342L520 367M178 346L518 371" stroke="#ead0ab" stroke-width="1.5"/><path d="M170 337l20 1-1 15-20-2Z" fill="#302a1d"/><path d="M520 367l9 5-11-1" stroke-width="2"/>
+</g>
+</g>
+<g fill="none" stroke="#a89e81" stroke-opacity=".55" stroke-width=".7">
+  <path d="M395 173h121l28-28h52"/><circle cx="395" cy="173" r="3" fill="#e2bc87"/>
+  <path d="M262 363H143l-27-26H54"/><circle cx="262" cy="363" r="3" fill="#e2bc87"/>
+  <path d="M406 494h120l29 29h66"/><circle cx="406" cy="494" r="3" fill="#89b7a9"/>
+</g>
+<g font-family="monospace" font-size="11" letter-spacing="1.5" fill="#bfb79f"><text x="507" y="135">01 / STRINGS</text><text x="54" y="326">02 / BODY</text><text x="528" y="546">03 / AIR</text></g>
+<g fill="none" stroke="#a19679" stroke-width=".8" opacity=".5"><path d="M38 45h22M49 34v22M640 45h22M651 34v22M38 625h22M49 614v22M640 625h22M651 614v22"/></g>
+<text x="350" y="625" text-anchor="middle" fill="#b7a48a" font-family="monospace" font-size="10" letter-spacing="3">GEOMETRY · MATERIAL · INTERACTION</text>
+</svg>

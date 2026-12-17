@@ -655,7 +655,9 @@ fn native_late_liquid_speed_refusal_preserves_wall_and_liquid_together() {
         .unwrap()
         .free_surface3(
             MaterialFreeSurfaceDomain3 {
-                gravity_m_s2: [0.0, 0.0, -100.0],
+                // 100 m/s² times DT lands on the permitted 0.02 m/s boundary.
+                // Drive the interior to 0.025 m/s while the wall stays at rest.
+                gravity_m_s2: [0.0, 0.0, -125.0],
                 ..domain()
             },
             |_, _, z| z < 4,
@@ -679,7 +681,11 @@ fn native_late_liquid_speed_refusal_preserves_wall_and_liquid_together() {
     c.midpoint_speed_bracket_m_s = [-0.005, 0.005];
     assert!(matches!(
         motion.step_candidate(0.0, c, &gate),
-        Err(GuidedWallError::Fluid(_))
+        Err(GuidedWallError::Fluid(
+            fs_lbm::material::MaterialLbmError::Invalid(
+                "rigid wall-driven liquid exceeds the original material scenario speed"
+            )
+        ))
     ));
     assert_eq!(motion.body(), old_body);
     assert_eq!(motion.liquid().lattice().grid().state_bits(), bits);

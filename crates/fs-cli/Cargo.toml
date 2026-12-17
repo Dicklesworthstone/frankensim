@@ -82,6 +82,7 @@ fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
 
 [dev-dependencies]
+fs-lbm = { path = "../fs-lbm", features = ["flow-test-hooks"] }
 fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
 
 [features]

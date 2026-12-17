@@ -434,7 +434,19 @@ fs-ivl, fs-alloc, fs-obs, fs-sparse.
   accessors prevent callers from fabricating route authority.
   Oracle reads are fallible and scoped to the exact `ConverterSpec`; one-pass
   read snapshots are identity-bound into opaque `RoutePlan`s and rechecked
-  before and after execution. `CostOracle::record_batch` is fallible:
+  before and after execution. `RoutePlan::oracle_snapshot_root()` returns
+  a typed 32-byte `OracleSnapshotIdV1`. It binds the full name-ordered
+  registry, measurement presence, observed values and effective models.
+  The former 64-bit root cannot be converted to this ID. Replan from the
+  registry and oracle. Certified edges never consult learned errors.
+  `RoutePlan::id()` and `ChainOutcome::plan_id()` identify the same decision.
+  This binds the snapshot, chart kinds, scale, budgets, policy, ordered
+  winning edges, predictions and declared certification. Each filter runs
+  once per edge in name order. Even a fallback retains the preferred mask
+  in its identity. This identifies a decision over chart kinds only. It
+  authenticates neither source geometry, runner code nor a certificate.
+  A cancellation observed after the final oracle read prevents publication.
+  `CostOracle::record_batch` is fallible:
   invalid/nonfinite/overflowing/capacity-
   exceeding evidence returns `CostOracleError`, and `execute()` propagates it
   as edge-attributed `ExecuteErrorKind::OracleRecord` instead of reporting a

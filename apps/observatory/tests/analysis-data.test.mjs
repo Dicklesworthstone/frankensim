@@ -2,11 +2,61 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ANALYSIS_SCHEMA, PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot,
-  analysisCSV, matchAnalysisProbes,
+  analysisCSV, matchAnalysisProbes, readPlateSensitivity, PROBABILITY_SCHEMA,
 } from '../analysis-data.mjs';
 import {readImport} from '../import-files.mjs';
 
 // Synthetic transport fixtures exercise data fidelity, not native physics.
+test('G0 plate sensitivity uses only base variance and preserves unclipped effects on import',async()=>{
+  // T = air + 2*power. With two reversed pairs the four base values
+  // are 306,308,308,306 (sample variance 4/3). Hybrids are 302 and 312.
+  const observations=[[6,294],[4,300],[4,294],[6,300],[4,300],[6,294],[6,300],[4,294]]
+    .map((parameters,ordinal)=>({ordinal,parameters,value_k:parameters[1]+2*parameters[0],
+      run:String(ordinal).repeat(64),project_hash:'a'.repeat(64),qoi_receipt:'b'.repeat(64)}));
+  const r={schema:PROBABILITY_SCHEMA,driver:'native-cooling-uncertainty-v1',study_id:'c'.repeat(64),
+    authority:'Estimated',method:'sobol-sensitivity',correlation:'independent',seed:'29',unit:'K',
+    qoi:'temperature-max',temperature_observation:'native-final-state',statistics:null,failure:null,
+    status:'completed',termination:'fixed-sensitivity-design',samples_planned:8,samples_evaluated:8,
+    evaluations_attempted:8,observations,sensitivity:{estimator:'jansen-pick-freeze',sampler:'philox',
+      parameter_order:['power','ambient'],row_order:'A,B,A_with_B_i_in_parameter_order',
+      base_rows_planned:2,completed_rows:2,evaluations_per_row:4,evaluations_planned:8,
+      evaluations_accepted:8,partial_row_evaluations:0,unavailable_reason:null,
+      estimate:{base_output_std_dev_k:Math.sqrt(4/3),effects:[
+        {parameter:'power',parameter_unit:'W',index_unit:'1',first_order:-12.5,total_order:6},
+        {parameter:'ambient',parameter_unit:'K',index_unit:'1',first_order:-5,total_order:13.5},
+      ]}}};
+  const text=JSON.stringify(r,null,2)+'\n';
+  let opened;
+  assert.equal(await readImport([new File([text],'study.json')],{
+    onSensitivity:(raw,result)=>{opened={raw,result};},
+    onProbability:()=>assert.fail('A dependent design cannot provide a pass probability'),
+  }),null);
+  assert.equal(opened.raw,text);
+  assert.deepEqual(opened.result,{report:r,complete:true,paused:false});
+  for(const edit of [x=>x.observations[6].parameters[1]++,x=>x.observations[3].value_k++,
+    x=>x.observations[2].ordinal=1,x=>x.sensitivity.estimate.effects[0].first_order=0,
+    x=>x.sensitivity.estimate.effects[1].parameter_unit='W',x=>x.sensitivity.estimate.base_output_std_dev_k=1,
+    x=>x.compliance={},x=>x.sensitivity.completed_rows=1]){
+    const altered=structuredClone(r);edit(altered);
+    assert.throws(()=>readPlateSensitivity(altered),/hybrid|sensitivity/i);
+  }
+  const flat=structuredClone(r);
+  flat.observations.forEach(o=>{o.value_k=300;});
+  assert.throws(()=>readPlateSensitivity(flat),/undefined/);
+  flat.sensitivity.estimate=null;
+  flat.sensitivity.unavailable_reason='zero variance';
+  assert.equal(readPlateSensitivity(flat).complete,true);
+  r.samples_evaluated=r.evaluations_attempted=r.sensitivity.evaluations_accepted=3;
+  r.observations.length=3;
+  Object.assign(r.sensitivity,{completed_rows:0,partial_row_evaluations:3});
+  r.status='budget-exhausted';r.termination='invocation-sample-budget';
+  assert.throws(()=>readPlateSensitivity(r),/unfinished/);
+  r.sensitivity.estimate=null;
+  assert.equal(readPlateSensitivity(r).paused,true);
+  r.termination='wall-budget';
+  assert.deepEqual(readPlateSensitivity(r),{report:r,complete:false,paused:false});
+});
+
 const probe = (name, values, unit = 'K', kind = 'temperature') => ({
   name, kind, unit, count:values.length, final:values.at(-1) ?? 0,
   peak:values.length ? Math.max(...values) : 0, values,

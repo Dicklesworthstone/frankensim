@@ -603,6 +603,129 @@ fn mall_hood_line_is_searched_and_its_make_up_air_priced_by_season() {
     );
 }
 
+/// G0/G3. At reference density the static curve is 600 - 200 Q, velocity pressure
+/// is 0.6 Q², and the clean system needs 50.6 Q². The positive root is Q = 2.
+#[test]
+fn exhaust_fan_balances_power_and_prices_only_deliverable_flow() {
+    // The two-season fixture intentionally refuses annual totals. Supply one mild day
+    // per month to check the full annual comparison, including its what-if metrics.
+    let climate = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fan_year.csv");
+    let mut csv = String::from("month,day,hour,dry_bulb_c,rh_percent\n");
+    for month in 1..=12 {
+        for hour in 0..24 {
+            csv.push_str(&format!("{month},1,{hour},20,40\n"));
+        }
+    }
+    fs::write(&climate, csv).expect("test year");
+    let fixture = read_json("crates/fs-cli/tests/kitchen_wasm_parity/mall_fan_400.request.json");
+    let base = at(
+        &fixture,
+        &["operation", "ventilation", "hoods", HOOD, "exhaust_fan"],
+    );
+    let run = |case, filter, exhaust_k, speed| {
+        let mut fan = base.clone();
+        let m = obj_mut(&mut fan);
+        m.insert("filter_pa_s2_m6".into(), n(filter));
+        m.insert("exhaust_k".into(), n(exhaust_k));
+        m.insert("min_speed_ratio".into(), n(speed));
+        let mut req =
+            parse_canonical_json(&request(&climate, true, heat_release())).expect("request");
+        let op = obj_mut(obj_mut(&mut req).get_mut("operation").expect("operation"));
+        // Flat rate and no other fan, so full-speed dollars have a hand calculation.
+        obj_mut(op.get_mut("tariff").expect("tariff"))
+            .insert("tou".into(), JsonValue::Array(vec![]));
+        let vent = obj_mut(op.get_mut("ventilation").expect("ventilation"));
+        vent.remove("fans");
+        let hoods = obj_mut(vent.get_mut("hoods").expect("hoods"));
+        obj_mut(hoods.get_mut(HOOD).expect("hood")).insert("exhaust_fan".into(), fan);
+        kitchen_run(case, &write_canonical_json(&req).expect("encode"))
+    };
+    let solve = |case, filter, exhaust_k, speed| {
+        let (code, log, report, _) = run(case, filter, exhaust_k, speed);
+        assert_eq!(code, Some(0), "{log}");
+        let report = report.expect("report");
+        let hood = &arr(at(&report, &["ventilation", "hoods"]))[0];
+        let fan = at(hood, &["exhaust_fan"]);
+        let value = |k| num(at(fan, &[k]));
+        let q = value("volume_flow_m3_s");
+        let mass = value("mass_flow_kg_s");
+        let w = value("electrical_power_w");
+        let pa = (40.6 + filter) * q * q * (mass / q) / 1.2;
+        assert!((value("total_pressure_pa") - pa).abs() < 1e-6);
+        assert!((w - pa * q / (0.7 * 0.9)).abs() < 1e-5);
+        assert!((w - value("gas_heat_w") - value("rejected_heat_w")).abs() < 1e-8);
+        assert!((value("rejected_heat_w") / w - (0.1 + 0.9 * 0.3 * 0.2)).abs() < 1e-10);
+        let cfm = q * 297.15 / exhaust_k / 0.000_471_947_443;
+        assert!((num(at(hood, &["installed_exhaust_cfm"])) - cfm).abs() < 0.001);
+        let top = arr(at(&report, &["hoods"]))
+            .iter()
+            .find(|h| st(at(h, &["hood_id"])) == HOOD)
+            .expect("same hood");
+        assert!((num(at(top, &["exhaust_cfm"])) - cfm).abs() < 0.001);
+        let rows = arr(at(hood, &["annual", "scenarios"]));
+        assert_eq!(rows.len(), 4);
+        let hours = 12.0 * num(at(&rows[0], &["running_h_per_month"]));
+        assert!(hours > 0.0);
+        assert!((num(at(&rows[0], &["fans"])) - w * hours * 0.11 / 1000.0).abs() < 0.01);
+        let short = cfm < num(at(hood, &["current", "recommended_cfm"]));
+        assert_eq!(
+            flags_of(&report).contains(&format!("HOOD_FAN_BELOW_REQUIREMENT:{HOOD}")),
+            short
+        );
+        let has_cost = arr(at(&report, &["metrics"])).iter().any(|m| {
+            st(at(m, &["path"])) == "ventilation.hoods[hood-type1-1].annual[installed].total"
+        });
+        assert_eq!(has_cost, !short);
+        if short || speed == 1.0 {
+            for row in rows {
+                assert_eq!(at(row, &["meets_design"]), &JsonValue::Bool(!short));
+                assert!((num(at(row, &["delivered_cfm"])) - cfm).abs() < 0.001);
+                assert_eq!(at(row, &["fans"]), at(&rows[0], &["fans"]));
+            }
+        }
+        println!("case={case} exhaust_m3_s={q} room_cfm={cfm} mass_kg_s={mass} fan_w={w}");
+        (q, mass, w)
+    };
+    let clean = solve("fan-clean", 10.0, 320.0, 1.0);
+    let hot = solve("fan-hot", 10.0, 352.0, 0.2);
+    let loaded = solve("fan-loaded", 8_000.0, 320.0, 0.2);
+    assert!((clean.0 - 2.0).abs() < 1e-9 && loaded.0 < clean.0);
+    assert!((hot.0 - clean.0).abs() < 1e-9);
+    assert!((hot.1 * 1.1 / clean.1 - 1.0).abs() < 1e-8);
+    assert!((hot.2 * 1.1 / clean.2 - 1.0).abs() < 1e-8);
+    // Missing heat input blocks the capture claim, but not the independent fan balance.
+    let mut partial = fixture.clone();
+    let op = obj_mut(
+        obj_mut(&mut partial)
+            .get_mut("operation")
+            .expect("operation"),
+    );
+    obj_mut(op.get_mut("heat_release").expect("heat")).remove("toaster-1");
+    let mut v = op.get_mut("ventilation").expect("ventilation");
+    for k in ["hoods", HOOD, "exhaust_fan"] {
+        v = obj_mut(v).get_mut(k).expect("fan path");
+    }
+    obj_mut(v).insert("motor_in_airstream".into(), JsonValue::Bool(true));
+    let (_, log, partial, _) =
+        kitchen_run("fan-only", &write_canonical_json(&partial).expect("encode"));
+    let partial = partial.unwrap_or_else(|| panic!("{log}"));
+    let hood = &arr(at(&partial, &["ventilation", "hoods"]))[0];
+    assert_eq!(at(hood, &["computed"]), &JsonValue::Bool(false));
+    let fan = at(hood, &["exhaust_fan"]);
+    assert!(!obj(fan).contains_key("current_shortfall_cfm"));
+    let w = num(at(fan, &["electrical_power_w"]));
+    assert!((w - clean.2).abs() < 1e-8);
+    assert!((num(at(fan, &["gas_heat_w"])) / w - (1.0 - 0.9 * 0.3 * 0.2)).abs() < 1e-10);
+    for (case, filter, why) in [
+        ("fan-invalid", -1.0, "filter_pa_s2_m6"),
+        ("fan-stall", 1.0e6, "NoOperatingPoint"),
+    ] {
+        let (code, log, _, _) = run(case, filter, 320.0, 0.2);
+        assert_ne!(code, Some(0));
+        assert!(log.contains("exhaust_fan") && log.contains(why), "{log}");
+    }
+}
+
 #[test]
 fn a_missing_input_is_named_and_a_climate_without_a_tariff_refuses() {
     let climate = climate_path();

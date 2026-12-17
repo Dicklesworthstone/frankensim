@@ -1,0 +1,22 @@
+[package]
+name = "fs-machine"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Machine-element continuum (bearings, seals, shafts, springs, dampers, couplings, bolts, clutches/brakes, belts/chains/capstans, screws, unilateral ratchets/freewheels) and gear families (planar involute/cycloidal/circular-arc, SE(3) spatial screw-theory meshing, Law-of-Gearing ratio certificates, 3-quantity TE decomposition, Weber-Banaschek + cyclic-sector mesh stiffness, ISO 6336/AGMA 2101 conformance, and planetary Willis composition)."
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[dependencies]
+fs-evidence = { path = "../fs-evidence" }
+fs-exec = { path = "../fs-exec" }
+fs-kinematics = { path = "../fs-kinematics" }
+fs-obs = { path = "../fs-obs" }
+fs-qty = { path = "../fs-qty" }
+fs-symmetry = { path = "../fs-symmetry" }
+
+[lints]
+workspace = true

@@ -7,6 +7,11 @@
 - `ast::{CountUnit, CountValue, Node, NodeKind, Span}`: span-bearing typed AST over `fs-qty` dimensions.
 - `sexpr` and `json`: deterministic total parsers and canonical checked printers with lossless round-trip isomorphism.
 - `IrError`, `IrErrorKind`: structured syntax and shape refusals carrying byte spans and fix hints.
+- The optional environment `:gravity` sets three world-frame accelerations
+  (`m/s^2`) in the existing scenario and draft. Omission preserves Earth lab
+  gravity. Zero is explicit and valid. A scalar motion needs a declared
+  prismatic axis to project weight. Three-dimensional network owners consume
+  the vector directly.
 - `codec::{AdmittedAssembly, AssemblyAnalysisMode, CodecRefusal, MAX_PACK_BYTES, MAX_PACKS, PackCatalog, PackEntry, PackKind, admit_assembly_source}`: single shared `.fsim` parser, Five Explicits admission, and `fs-matdb` card-pack store builder used by both `fs-cli` and `fs-runtime`. Supports `:kind shell`, `:fidelity (modal <mode_count>)`, and `(tensioned-disk :radius <m> :thickness <m> :tension <N/m> :radial-intervals <int> :azimuths <int>)`, refusing missing attributes or wrong tension dimensions (`N`/`Pa`) by name. Parses `(controller "<name>" :sensor ("<part>" "<signal>") :actuator ("<part>" "<port>") :sample-rate <Hz> :law (pid :kp .. :ki .. :kd .. :setpoint ..))` into a `ControllerDecl`; unsupported laws, an unknown part or a malformed pair refuse by name, and the gains' units are checked when the assembly lowers. Parses `(gear :teeth <int> :module <m> :face-width <m> :pressure-angle <rad> [:profile-shift <x>] :bore-radius <m>)` geometry into a `GearGenerator` (profile shift 0 unless declared) and `(gear-mesh "<name>" :driver "<part>" :driven "<part>" :pressure-angle <rad> :center-distance <m> [:backlash <m>] :card "<interface card>")` into a `GearMeshDecl` whose tooth counts are the two parts' own and whose card is bound to the `involute-gear-mesh` family; a part declared below the mesh, a part without gear geometry or a missing card refuses by name. Parses `(spiral-spring :inner-radius <m> :outer-radius <m> :turns <x> :blade-thickness <m> :blade-height <m>)` geometry into a `SpiralSpringGenerator`, and a joint's `:spring "<part>"` into `JointDecl::spring`, the spring-beam part declared above the joint that the joint mounts; an unknown part refuses by name, and draft admission refuses the rest (see fs-system's CONTRACT).
 - A rope: `(interface "<name>" :kind rope :a "<part>" :b "<part>" :point
   (<m> <m> <m>) :normal (<x> <y> <z>) :diameter <m> :length <m> :maximum-force
@@ -14,6 +19,11 @@
   whose one card is its own material card, read at `:query-temp` (293.15 K
   unless declared). Any other key on a rope, and `:diameter`, `:length`,
   `:material` or `:query-temp` on another kind, refuse by name.
+- A field-quantity probe for `"reaction"` names a previously declared
+  `hertz-contact` or `rope` via `:interface` and has dimensions
+  `(1 1 -2 0 0 0)` (N). This disambiguates an interface and a part with
+  the same name. The codec rejects mixed targets, incompatible kinds and
+  incorrect dimensions. The runtime reads the interface's step force.
 - A latch: `(interface "<name>" :kind latch :a "<part>" :b "<part>")` admits a
   `DraftInterfaceKind::Latch`, which takes no card or state (any other key
   refuses by name); a `(source ... :interface "<name>" :port "closed" ...)`

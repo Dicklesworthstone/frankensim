@@ -1259,8 +1259,29 @@ pub(super) fn flue_provenance(p: &FlueFilePerformance) -> String {
                 json_string(fs_couple::flue_loop::forced_jet::JET_LENGTH_HELD),
                 json_string(stated[0]), json_string(stated[1]), json_string(stated[2]))
         })));
+    let jet_json = match renderer.voice().elliptical_jet_edge() {
+        None => jet_json,
+        Some(([across, along], angle)) => format!("{jet_json},\"jet_edge\":{{\"shape\":\"ellipse\",\"across_m\":{across:e},\"along_m\":{along:e},\"incidence_rad\":{angle:e},\"law\":\"projected far rim, centred sheet, eight-point Gauss-Legendre span average, common station and delay, unchanged acoustic window\"}}"),
+    };
+    let jet_json = match renderer.voice().jet_feedback_path() {
+        None => jet_json,
+        Some((path, n)) => format!("{jet_json},\"jet_feedback\":{{\"kind\":\"acoustic\",\"path_m\":{path:e},\"round_trip_samples\":{n},\"law\":\"subtract two cascaded past round-trip means from transverse velocity only, fixed bore path, approximate through-flow\"}}"),
+    };
+    let jet_json = if renderer.voice().bickley_momentum_drive().is_some()
+        && renderer.voice().elliptical_jet_edge().is_some_and(|(_, angle)| angle != 0.0)
+    {
+        format!("{jet_json},\"jet_edge_momentum\":\"eight-point span average of local Bickley momentum differences at the volume cut nodes\"")
+    } else {
+        jet_json
+    };
+    let height_domain = renderer.voice().jet_height_domain_m();
+    let jet_json = match height_domain {
+        None => jet_json,
+        Some((lo, hi)) => format!("{jet_json},\"jet_height\":{{\"target\":\"jet-height\",\"domain_m\":[{lo:e},{hi:e}],\"law\":\"free Kutta sheet, b=0.75 h, station W/b, accepted convective increments U dt/b, Reynolds number frozen at reference pressure and maximum height, no moving-wall work\"}}"),
+    };
     let jet_json = match renderer.jet_width_span_m() {
         None => jet_json,
+        Some((lo, hi)) if height_domain.is_some() => format!("{jet_json},\"jet_width\":{{\"target\":\"jet-width\",\"span_m\":[{lo:e},{hi:e}],\"law\":\"instantaneous planar sheet span in volume and momentum at current exit height, fixed acoustic window, contraction and forcing area, no lateral edge flow\"}}"),
         Some((lo, hi)) => format!("{jet_json},\"jet_width\":{{\"target\":\"jet-width\",\"span_m\":[{lo:e},{hi:e}],\"law\":\"instantaneous planar sheet span in volume and momentum at fixed exit height, acoustic window, contraction and forcing area, no lateral edge flow\"}}"),
     };
     let momentum_json = flue_momentum_json(

@@ -136,9 +136,13 @@ impl FlueOutletPerformance {
 
     /// The same tap, schema v2: after each frame's apertures it writes the jet
     /// displacement `eta_m` and labium offset `offset_m` [m] that the frame's
-    /// accepted cut `0.5 q_max (1 + tanh((eta_m - offset_m)/b))` used, b being
-    /// the header's cut half-width. The header also gives the forced jet's
-    /// exit half-width, or `none`.
+    /// accepted cut `0.5 q_max (1 + tanh((eta_m - offset_m)/b))` used, where
+    /// b is the cut half-width at this frame. For an elliptical rim these
+    /// are the centre values. The accepted flow averages the displaced
+    /// cuts across the sheet, available directly in v3. In both versions the header
+    /// records the cold cut and exit widths before the first control. For
+    /// moving jets, use the performance's height, distance and spreading
+    /// law to recover b, or read the accepted cut flow directly in v3.
     ///
     /// # Errors
     /// As [`Self::with_aperture_flow_tap`].

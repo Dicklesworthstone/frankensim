@@ -10,7 +10,7 @@ import {
   type ComparisonDiffReport,
   type ComparisonPresetId,
 } from "./ComparisonEngine.ts";
-import { runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
+import { buildCanonicalWhatIfFsim, runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
 
 /**
  * Interactive What-If Scenario Customizer & Split-Screen Diff Comparison Panel (`KM10.9`).
@@ -26,7 +26,6 @@ import { runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
 
 export interface WhatIfPanelCallbacks {
   readonly onParamUpdated: () => void;
-  readonly onNativeVerified: (verified: boolean) => void;
   readonly onCompareModeChanged?: (enabled: boolean) => void;
   readonly getWasmAdapter?: () => StudioWasmAdapter | null;
 }
@@ -45,7 +44,7 @@ export class WhatIfPanel {
   private lastComparisonReport: ComparisonDiffReport | null;
   private lastComparisonKey: string;
   private lastSnapshot: StudioFrameSnapshot | null;
-  private manualLoopbackAttempted: boolean;
+  private validation: symbol | null = null;
 
   private readonly fuelBtns: Map<number, HTMLButtonElement>;
   private readonly climateBtns: Map<number, HTMLButtonElement>;
@@ -67,7 +66,6 @@ export class WhatIfPanel {
     this.lastComparisonReport = null;
     this.lastComparisonKey = "";
     this.lastSnapshot = null;
-    this.manualLoopbackAttempted = false;
     this.cleanup = [];
     this.fuelBtns = new Map();
     this.climateBtns = new Map();
@@ -87,6 +85,7 @@ export class WhatIfPanel {
     this.compareOverlay.hidden = true;
 
     this.buildWhatIfDom();
+    this.cleanup.push(this.paramBus.subscribe(() => { this.validation = null; }));
     this.buildCompareDom();
     this.syncControlsFromBus();
   }
@@ -101,6 +100,7 @@ export class WhatIfPanel {
   }
 
   setExemplar(slug: ExemplarSlug): void {
+    this.validation = null;
     this.activeExemplar = slug;
     this.lastComparisonKey = "";
     this.syncControlsFromBus();
@@ -191,7 +191,7 @@ export class WhatIfPanel {
     this.climateMetricsEl.textContent =
       `P_atm ${cSpec.pressureKpa.toFixed(1)} kPa · T_boil ${tBoil.toFixed(1)}°C · ρ ${rho.toFixed(3)} kg/m³ · Ice ×${ice.toFixed(2)} · R-744 COP ${r744Cop.toFixed(2)}${co2Tag}`;
 
-    if (!this.manualLoopbackAttempted) {
+    if (!this.validation) {
       if (snap.origin.wasmExportVerified && snap.plume.state_digest_hex) {
         this.loopbackStatusEl.textContent =
           `Origin: Core Solve [WASM] · 21 crates · BLAKE3 ${snap.plume.state_digest_hex.slice(0, 12)}…`;
@@ -390,21 +390,32 @@ export class WhatIfPanel {
     nativeBtn.type = "button";
     nativeBtn.className = "btn";
     nativeBtn.setAttribute("data-testid", "native-loopback-btn");
-    nativeBtn.textContent = "Probe Native .fsim Loopback";
+    nativeBtn.textContent = "Validate cookline project";
+    const download = document.createElement("a");
+    download.className = "btn";
+    download.href = "#";
+    download.textContent = "Download .fsim";
+    download.title = "Cookline thermal study with illustrative geometry and material references";
+    this.listen(download, "click", () => {
+      const source = buildCanonicalWhatIfFsim(this.activeExemplar, this.paramBus.snapshot());
+      download.download = `${this.activeExemplar}-cookline.fsim`;
+      download.href = `data:text/plain;charset=utf-8,${encodeURIComponent(source)}`;
+    });
     this.loopbackStatusEl = document.createElement("span");
     this.loopbackStatusEl.className = "mono-readout";
     this.loopbackStatusEl.setAttribute("data-testid", "native-loopback-status");
     this.loopbackStatusEl.textContent = "Origin: Certified Surrogate (local loopback idle)";
     this.listen(nativeBtn, "click", () => {
-      this.manualLoopbackAttempted = true;
-      this.loopbackStatusEl.textContent = "Probing /api/status...";
+      const request = Symbol();
+      this.validation = request;
+      nativeBtn.disabled = true;
+      this.loopbackStatusEl.textContent = "Checking the local validator…";
       const activeBadge = this.lastSnapshot?.origin.badge ?? "Certified Surrogate [Reduced Rung]";
       void runNativeStudioLoopback(this.activeExemplar, this.paramBus.snapshot(), "", activeBadge).then((res) => {
-        this.loopbackStatusEl.textContent = `[${res.mode}] ${res.summary}`;
-        this.cb.onNativeVerified(res.ok && res.mode === "native_verified");
-      });
+        if (this.validation === request) this.loopbackStatusEl.textContent = res.summary;
+      }).finally(() => { nativeBtn.disabled = false; });
     });
-    nativeRow.append(nativeBtn, this.loopbackStatusEl);
+    nativeRow.append(nativeBtn, download, this.loopbackStatusEl);
 
     this.whatIfDrawer.append(row1, climateGroup, sliderGrid, this.surrogateBannerEl, nativeRow);
   }
@@ -457,14 +468,19 @@ export class WhatIfPanel {
       const lbl = document.createElement("span");
       lbl.textContent = side.label;
       const badge = document.createElement("span");
-      badge.className = side.walkinPass41F ? "compare-badge compare-badge--pass" : "compare-badge compare-badge--fail";
+      badge.className = "compare-badge";
+      if (side.walkinPass41F !== null) {
+        badge.classList.add(side.walkinPass41F ? "compare-badge--pass" : "compare-badge--fail");
+      } else if (side.surrogate.escalate_reason) {
+        badge.title = side.surrogate.escalate_reason;
+      }
       badge.textContent = side.badge;
       h.append(lbl, badge);
 
       const grid = document.createElement("div");
       grid.className = "compare-metrics";
       for (const [k, v] of [
-        ["Peak Walk-In", `${side.peakWalkinF.toFixed(1)}°F`],
+        ["Peak Walk-In", side.peakWalkinF === null ? "Unavailable" : `${side.peakWalkinF.toFixed(1)}°F`],
         ["RTU Cooling", `${side.rtuCoolingKw.toFixed(1)} kW`],
         ["15-min Demand", `${side.peakDemand15MinKw.toFixed(1)} kW`],
         ["Aisle Wait", `${side.aisleWaitSec.toFixed(1)} s`],
@@ -489,16 +505,17 @@ export class WhatIfPanel {
     const deltaStrip = document.createElement("div");
     deltaStrip.className = "compare-deltas";
     deltaStrip.setAttribute("data-testid", "compare-deltas");
-    for (const [k, v, good] of [
-      ["Δ Peak Walk-In", fmtDelta(r.deltaPeakWalkinF, "°F"), r.deltaPeakWalkinF <= 0],
-      ["Δ RTU Cooling", fmtDelta(r.deltaRtuCoolingKw, "kW"), r.deltaRtuCoolingKw <= 0],
-      ["Δ 15-min Peak kW", fmtDelta(r.deltaPeakDemand15MinKw, "kW"), r.deltaPeakDemand15MinKw <= 0],
-      ["Δ Aisle Wait", fmtDelta(r.deltaAisleWaitSec, "s"), r.deltaAisleWaitSec <= 0],
-      ["Δ Upper WBGT", fmtDelta(r.deltaUpperWbgtC, "°C"), r.deltaUpperWbgtC <= 0],
+    for (const [k, v, unit] of [
+      ["Δ Peak Walk-In", r.deltaPeakWalkinF, "°F"],
+      ["Δ RTU Cooling", r.deltaRtuCoolingKw, "kW"],
+      ["Δ 15-min Peak kW", r.deltaPeakDemand15MinKw, "kW"],
+      ["Δ Aisle Wait", r.deltaAisleWaitSec, "s"],
+      ["Δ Upper WBGT", r.deltaUpperWbgtC, "°C"],
     ] as const) {
       const chip = document.createElement("div");
-      chip.className = `delta-chip ${good ? "delta-chip--good" : "delta-chip--warn"}`;
-      chip.textContent = `${k}: ${v}`;
+      chip.className = "delta-chip";
+      if (v !== null) chip.classList.add(v <= 0 ? "delta-chip--good" : "delta-chip--warn");
+      chip.textContent = `${k}: ${v === null ? "Unavailable" : fmtDelta(v, unit)}`;
       deltaStrip.appendChild(chip);
     }
 

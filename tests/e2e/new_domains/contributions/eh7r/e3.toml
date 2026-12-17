@@ -1,0 +1,19 @@
+# eh7r's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.machine_elements"
+version = 1
+purpose = "Machine-element continuum (fs-machine): rolling-element Stribeck/Harris bearings with analytic/AD/FD stiffness verification, fs-symmetry cyclic load zones, defect-order excitation with clock/phase conventions, and ISO 281 cards; journal, magnetic, and compliant bearings; bushings; Wahl springs; passive dampers; elastic shafts; misalignment couplings; VDI 2230 bolts; dry/wet clutches; Euler-Eytelwein belts; chordal chains; self-locking screws; unilateral ratchets/freewheels; and dynamic seals."
+owning_bead = "frankensim-ext-machine-elements-eh7r"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-machine --test machine_elements_e3 e3_machine_elements_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E3_MACHINE_ELEMENTS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E3_MACHINE_ELEMENTS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Lossless canonical schema round-trips, Stribeck ball (4.37) & roller (4.08) closed forms, analytic==AD (<1e-12)==FD (<1e-5) bearing stiffness, fs-symmetry cyclic load zone, defect orders FTF/BPFO/BPFI/BSF, ratchet complementarity event bracketing (<1e-12), failure-card linting, permutation-invariant assembly identity, bit-exact replay, and 4/4 hostile refusals."

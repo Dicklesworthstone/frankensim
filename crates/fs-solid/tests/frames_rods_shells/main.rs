@@ -14,6 +14,8 @@ mod buckling_scaling;
 mod buckling_sensitivity;
 #[path = "../deposition_layer_energy.rs"]
 mod deposition_layer_energy;
+#[path = "../el_centro_portal_g2.rs"]
+mod el_centro_portal_g2;
 #[path = "../fiber_chaboche_branches.rs"]
 mod fiber_chaboche_branches;
 #[path = "../fiber_ductile_evolution.rs"]

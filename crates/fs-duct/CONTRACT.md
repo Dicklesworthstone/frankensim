@@ -762,6 +762,12 @@ continuity; G0/G3 cover identical-gas bits, closed-hole isolation, pressure
 scaling, invalid media, a warm field feeding a complete hole cluster, and the
 mutual law across a gradient (gas-independent `t_m`, continuity in the
 gradient, supersaturated chords and inexact fractions still refusing).
+`GasFieldDuct::uniform(duct, gas)` binds a coherent material snapshot to
+the same uniform propagation path. This permits dry-air controls with either
+hole law below. It carries no axial station data or species provenance.
+A G3 test compares input impedance and outlet flow against a constant
+source field with both laws enabled and rejects inconsistent density.
+
 `GasFieldDuct::with_open_hole_interaction(OpenHoleInteraction::new(eps))` is an
 opt-in law and off unless declared. The open holes and the bell radiate into
 one exterior and are coupled through the monopole mutual radiation impedance of

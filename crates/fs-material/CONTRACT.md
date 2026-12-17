@@ -17,6 +17,27 @@
 
 ## New sections (newest first)
 
+## Phase E6 Active-Materials Release Gate (`e6.active_materials`, `frankensim-ext-active-materials-wccu`)
+
+`crates/fs-material/tests/active_materials_e6.rs` (wired into the consolidated
+`em_piezo_optics` integration binary) and
+`tests/e2e/new_domains/contributions/wccu/e6.toml` register the `e6.active_materials`
+release gate over the landed production constitutive owners without adding new
+`src/` symbols or violating the `fs-material` enumeration ratchet:
+- **Piezoelectric (`LongitudinalPiezoelectric`, `TensorPiezoelectric`):** card-identity
+  lineage, convex stored-energy identity (`< 1e-13`), Maxwell cross-derivative
+  reciprocity (`< 1e-11`), and 3-D `SO(3)` Mandel frame-rotation equivariance
+  (`< 1e-11`, improper reflection refused);
+- **Magnetostrictive (`LongitudinalMagnetostrictive`):** explicit nonzero `bias_H`
+  (`A/m`), positive perturbation energy (`< 1e-13`), Maxwell symmetry (`< 1e-11`),
+  and zero-bias / unstable-coupling refusals;
+- **Thermoelectric (`ResolvedSeebeckSpan`):** variable piecewise-linear absolute
+  `S(T)` integral EMF (`< 1e-14`), Kelvin First-Law energy and Second-Law entropy
+  closure across terminals and bulk store (`< 1e-13`), nonzero distributed Thomson
+  bulk heat vs exact zero constant-`S` control, and nonzero-`B` / `T <= 0` refusals;
+- **Replay & refusals:** independent bitwise BLAKE3 replay and 6/6 hostile typed
+  refusals. Synthetic fixtures make no measured-material claim.
+
 ## Process simulator migration to L3 physics owners (`frankensim-rc-1109-root-3gc12.9.7`)
 
 Time-marching process simulation leaves `fs-material` for L3 physics owners (`fs-gas`,

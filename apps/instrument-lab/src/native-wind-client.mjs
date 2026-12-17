@@ -1,5 +1,9 @@
 // Transport only. Source parsing, material laws and synthesis belong to the selected native performer.
-import {NATIVE_WAVE_LIMIT, PRESSURE_RECEIPT_HEADER, inspectNativeWave, verifyPressureReceipt} from './native-wave.mjs';
+import {NATIVE_WAVE_LIMIT, PRESSURE_RECEIPT_HEADER, VOICE_RIG_HEADER, inspectNativeWave, verifyPressureReceipt, voiceRigSummary} from './native-wave.mjs';
+import {TRACE_LIMIT, TRACE_HEADER_LIMIT, TRACE_RESULT, voiceTracePlan, readVoiceTrace} from './native-voice-trace.mjs';
+import {LIP_RESULT, LIP_PROVENANCE_LIMIT, readLipWindows} from './native-lip-windows.mjs';
+import {FLUE_LIMIT, FLUE_RESULT, REED_RESULT, BRIDGE_RESULT, bridgeTracePlan, readBridgeTrace,
+  flueTracePlan, readFlueTrace, reedTracePlan, readReedTrace} from './native-flue-trace.mjs';
 import {MAX_HISTORY_BYTES, FINITE_GAS_STRING_RESULT_FORMAT,
   serializeNativeExperiment, validateInput} from './native-experiment.mjs';
 
@@ -67,8 +71,8 @@ async function boundedResponse(response, maximumBytes, label, type) {
 
 async function boundedWave(response, maximumBytes, renderer, decimate) {
   const wave = await boundedResponse(response, maximumBytes, 'WAV', 'audio/wav');
-  inspectNativeWave(new Uint8Array(await wave.arrayBuffer()), maximumBytes, renderer, decimate);
-  return wave;
+  const info = inspectNativeWave(new Uint8Array(await wave.arrayBuffer()), maximumBytes, renderer, decimate);
+  return {wave, info};
 }
 
 function resultBytes(value, limit, label) {
@@ -85,12 +89,50 @@ function resultBytes(value, limit, label) {
   return bytes;
 }
 
-async function finiteGasStringResult(response, status) {
-  const limit = 4 * Math.ceil((status.maximumOutputBytes + status.maximumHistoryBytes) / 3) + 65536;
+async function bundledResult(response, status, renderer, plan) {
+  const extra = renderer === 'lip' ? LIP_PROVENANCE_LIMIT
+    : plan ? (renderer === 'voice' ? TRACE_LIMIT : FLUE_LIMIT) : status.maximumHistoryBytes;
+  const limit = 4 * Math.ceil((status.maximumOutputBytes + extra) / 3) + 65536;
   const encoded = await boundedResponse(response, limit, 'result', 'application/json');
   let result;
   try { result = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(await encoded.arrayBuffer())); }
-  catch { throw new Error('The native finite-gas string result is not valid UTF-8 JSON.'); }
+  catch { throw new Error('The native result is not valid UTF-8 JSON.'); }
+  if (renderer === 'lip') {
+    if (result?.format !== LIP_RESULT) throw new Error('Expected a native brass result with lip measurements.');
+    const wave = resultBytes(result.wave, status.maximumOutputBytes, 'WAV');
+    const receipt = await verifyPressureReceipt(result.receipt, wave, 'lip');
+    const lipWindows = readLipWindows(resultBytes(result.provenance, LIP_PROVENANCE_LIMIT, 'lip provenance'), receipt);
+    return {wave:new Blob([wave], {type:'audio/wav'}), receipt, lipWindows};
+  }
+  if (plan) {
+    if (renderer === 'strings') {
+      if (result?.format !== BRIDGE_RESULT) throw new Error('Expected a native string force trace.');
+      const wave = resultBytes(result.wave, status.maximumOutputBytes, 'WAV');
+      const receipt = await verifyPressureReceipt(result.receipt, wave, renderer);
+      if (receipt.sampleRateHz !== plan.outputRate || receipt.samples !== plan.samples)
+        throw new Error('Force trace clock or duration disagrees with the WAV.');
+      const bridgeTrace = readBridgeTrace(resultBytes(result.trace, FLUE_LIMIT, 'connection forces'), plan);
+      return {wave:new Blob([wave], {type:'audio/wav'}), receipt, bridgeTrace};
+    }
+    if (renderer === 'wind') {
+      const reed = plan.kind === 'reed';
+      if (result?.format !== (reed ? REED_RESULT : FLUE_RESULT)) throw new Error(`Expected a native ${plan.kind} trace result.`);
+      const wave = resultBytes(result.wave, status.maximumOutputBytes, 'WAV');
+      const receipt = await verifyPressureReceipt(result.receipt, wave, 'wind');
+      if (receipt.samples !== plan.samples) throw new Error('Wind trace duration does not match the WAV.');
+      const bytes = resultBytes(result.trace, FLUE_LIMIT, plan.kind + ' trace');
+      const trace = reed ? {reedTrace:readReedTrace(bytes, plan)} : {flueTrace:readFlueTrace(bytes, plan)};
+      return {wave:new Blob([wave], {type:'audio/wav'}), receipt, ...trace};
+    }
+    if (result?.format !== TRACE_RESULT) throw new Error('Expected a native voice result with a fold trace.');
+    const wave = resultBytes(result.wave, status.maximumOutputBytes, 'WAV');
+    const receipt = await verifyPressureReceipt(result.receipt, wave, 'voice');
+    if (receipt.samples * (plan.rate / receipt.sampleRateHz) !== plan.rows)
+      throw new Error('The fold trace duration does not match the WAV.');
+    const voiceTrace = readVoiceTrace(resultBytes(result.header, TRACE_HEADER_LIMIT, 'trace header'),
+      resultBytes(result.trace, TRACE_LIMIT, 'fold trace'), plan);
+    return {wave:new Blob([wave], {type:'audio/wav'}), receipt, voiceTrace};
+  }
   if (!result || result.format !== FINITE_GAS_STRING_RESULT_FORMAT
       || Object.keys(result).some(key => !['format', 'wave', 'history', 'receipt'].includes(key)))
     throw new Error('The native finite-gas string result has an unsupported format.');
@@ -119,7 +161,9 @@ export async function renderNativePerformance(source, attachments, status, optio
 
 async function sendNativeWind(source, attachments, status, options, signal, request) {
   const renderer = options.renderer === undefined ? 'wind' : options.renderer;
-  if (!['wind', 'strings', 'resolved', 'finite-gas-string', 'lip', 'voice', 'plate'].includes(renderer)) throw new Error("Choose a supported native physical performer.");
+  if (!['wind', 'strings', 'resolved', 'finite-gas-string', 'lip', 'voice', 'voice-rig', 'plate'].includes(renderer)) throw new Error("Choose a supported native physical performer.");
+  if (renderer === 'voice-rig' && status.renderers?.[renderer] !== true)
+    throw new Error('Configure FSIM_VOICE_RIG on the local server to run the research voice rig.');
   if (['lip', 'voice', 'plate'].includes(renderer) && status.renderers?.[renderer] !== true) {
     throw new Error(`The ${renderer} renderer is unavailable. Update music_render and the local server.`);
   }
@@ -153,7 +197,7 @@ async function sendNativeWind(source, attachments, status, options, signal, requ
   if (options.decimate !== undefined && typeof options.decimate !== 'boolean') {
     throw new Error("Choose whether to use native decimation explicitly.");
   }
-  if (options.decimate && ['lip', 'voice', 'plate'].includes(renderer))
+  if (options.decimate && ['lip', 'voice', 'voice-rig', 'plate'].includes(renderer))
     throw new Error('Lip, voice and plate performances keep their declared native output clock; external decimation is unavailable.');
   if (options.gasSources !== undefined) {
     if (!options.gasSources || typeof options.gasSources !== "object"
@@ -198,30 +242,68 @@ async function sendNativeWind(source, attachments, status, options, signal, requ
     if (new TextEncoder().encode(body).byteLength > status.maximumRequestBytes) {
       throw new Error("The complete experiment exceeds the renderer's request limit.");
     }
-    if (['finite-gas-string', 'lip', 'voice', 'plate'].includes(renderer)
+    if (['finite-gas-string', 'lip', 'voice', 'voice-rig', 'plate'].includes(renderer)
         || options.finiteGasString !== undefined || options.coatingStrainGuard !== undefined || options.materialManifests !== undefined)
       validateInput(new TextEncoder().encode(body), true);
   }
+  let plan;
+  if (options.bridgeTrace) {
+    if (renderer !== 'strings' || !status.supportsBridgeTrace)
+      throw new Error('Recording requires material strings and a local server with bridge force support.');
+    if (options.stringProfiles?.contactThermalPath)
+      throw new Error('Run force capture separately from a contact heat profile.');
+    if (!positiveInteger(status.maximumOutputBytes) || status.maximumOutputBytes > NATIVE_WAVE_LIMIT)
+      throw new Error('Invalid string WAV output limit.');
+    plan = bridgeTracePlan(source, options.decimate);
+  }
+  if (options.flueTrace || options.reedTrace) {
+    if (options.flueTrace && options.reedTrace) throw new Error('Choose either flue or reed capture.');
+    const kind = options.reedTrace ? 'reed' : 'flue';
+    if (renderer !== 'wind' || (options.reedTrace ? status.supportsReedTrace : status.supportsFlueTrace) !== true)
+      throw new Error(`Recording requires the wind renderer and a local server with ${kind} trace support.`);
+    if (!positiveInteger(status.maximumOutputBytes) || status.maximumOutputBytes > NATIVE_WAVE_LIMIT)
+      throw new Error('Invalid wind WAV output limit.');
+    plan = options.reedTrace ? reedTracePlan(source, options.decimate) : flueTracePlan(source, options.decimate);
+  }
+  if (options.glottalTrace) {
+    if (renderer !== 'voice' || status.supportsGlottalTrace !== true)
+      throw new Error('Recording a fold trace requires the sung voice renderer and a local server with trace support.');
+    if (!positiveInteger(status.maximumOutputBytes) || status.maximumOutputBytes > NATIVE_WAVE_LIMIT)
+      throw new Error('Invalid voice WAV output limit.');
+    plan = voiceTracePlan(source);
+  }
+  if (renderer === 'lip' && (!positiveInteger(status.maximumOutputBytes) || status.maximumOutputBytes > NATIVE_WAVE_LIMIT))
+    throw new Error('Invalid brass WAV output limit.');
   const response = await request(RENDER_URL, {
     method: "POST", signal, cache: "no-store", credentials: "same-origin",
     headers: { "Content-Type": contentType, Accept: "audio/wav, application/json",
-      "X-Native-Wind-Token": status.token },
+      "X-Native-Wind-Token": status.token, ...(options.glottalTrace ? {"X-Native-Glottal-Trace": "1"} : {}),
+      ...(options.flueTrace ? {"X-Native-Flue-Trace": "1"} : {}),
+      ...(options.reedTrace ? {"X-Native-Reed-Trace": "1"} : {}),
+      ...(options.bridgeTrace ? {"X-Native-Bridge-Force": "1"} : {}),
+      ...(renderer === 'lip' ? {"X-Native-Lip-Windows": "1"} : {}) },
     body,
   });
   if (!response.ok) throw new Error(await refusal(response));
-  if (renderer === 'finite-gas-string') {
-    if (response.headers.get('content-type')?.split(';')[0]?.trim() !== 'application/json') {
+  const responseType = response.headers.get('content-type')?.split(';')[0]?.trim();
+  if (plan || renderer === 'finite-gas-string' || (renderer === 'lip' && responseType === 'application/json')) {
+    if (responseType !== 'application/json') {
       await response.body?.cancel();
+      if (plan) throw new Error(`The native renderer did not return the requested ${renderer === 'voice' ? 'fold' : plan.kind} trace.`);
       throw new Error('The native finite-gas string renderer returned an unexpected response.');
     }
-    return finiteGasStringResult(response, status);
+    return bundledResult(response, status, renderer, plan);
   }
-  if (response.headers.get("content-type")?.split(";")[0]?.trim() !== "audio/wav") {
+  if (responseType !== "audio/wav") {
     await response.body?.cancel();
     throw new Error("The native renderer returned an unexpected response instead of audio.");
   }
-  const wave = await boundedWave(response, status.maximumOutputBytes, renderer, options.decimate);
+  const {wave, info} = await boundedWave(response, status.maximumOutputBytes, renderer, options.decimate);
   const header = response.headers.get(PRESSURE_RECEIPT_HEADER);
+  if (renderer === 'voice-rig') {
+    if (header !== null) throw new Error('Unexpected pressure calibration for research voice rig output.');
+    return {wave, receipt:null, voiceRig:voiceRigSummary(response.headers.get(VOICE_RIG_HEADER), info)};
+  }
   let receipt = null;
   if (header !== null) {
     let value;

@@ -1,6 +1,7 @@
 import { KITCHEN_ARCHETYPES, type ExemplarSlug } from "../sim/KitchenSpecs.ts";
 import { STUDIO_PARAM_SPECS, type CanonicalParamKey, type ParamBus } from "../sim/ParamBus.ts";
 import { type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
+import { RUSH_SECONDS } from "../sim/TickScheduler.ts";
 import { type StudioWasmAdapter } from "../sim/StudioWasmBridge.ts";
 import { type ComparisonDiffReport, type ComparisonPresetId } from "../controls/ComparisonEngine.ts";
 import { WhatIfPanel } from "../controls/WhatIfPanel.ts";
@@ -28,7 +29,6 @@ export interface StudioHudActions {
   readonly onSeek: (timeSec: number) => void;
   readonly onParamChange: (key: CanonicalParamKey, value: number) => void;
   readonly onRefreshFromParams?: () => void;
-  readonly onNativeVerified?: (verified: boolean) => void;
   readonly onToggleAudio?: () => boolean;
   readonly getWasmAdapter?: () => StudioWasmAdapter | null;
 }
@@ -85,9 +85,6 @@ export class StudioHud {
       onParamUpdated: () => {
         this.syncParamSlidersFromBus();
         this.actions.onRefreshFromParams?.();
-      },
-      onNativeVerified: (verified) => {
-        this.actions.onNativeVerified?.(verified);
       },
       onCompareModeChanged: (enabled) => {
         this.compareToggleBtn?.setAttribute("aria-pressed", enabled ? "true" : "false");
@@ -198,7 +195,7 @@ export class StudioHud {
     this.kpiWalkinEl.textContent = `${wiTemp.toFixed(1)}°C`;
     this.kpiWalkinEl.className = `kpi-val ${wiTemp <= 5.0 ? "kpi-val--ok" : wiTemp <= 6.5 ? "kpi-val--warn" : "kpi-val--danger"}`;
 
-    const sec = snapshot.sim_time_sec % 180;
+    const sec = snapshot.sim_time_sec;
     const mins = Math.floor(sec / 60);
     const rem = Math.floor(sec % 60);
     this.timeReadout.textContent = `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")} / 03:00`;
@@ -366,7 +363,7 @@ export class StudioHud {
     this.timelineSlider.type = "range";
     this.timelineSlider.className = "timeline-slider";
     this.timelineSlider.min = "0";
-    this.timelineSlider.max = "180";
+    this.timelineSlider.max = String(RUSH_SECONDS);
     this.timelineSlider.step = "0.5";
     this.timelineSlider.value = "0";
     this.timelineSlider.setAttribute("aria-label", "Simulation rush timeline seconds");

@@ -34,6 +34,7 @@ fn check_projects_without_a_solve_or_a_complete_claim() {
     assert!(output.status.success(), "{:?}", output);
     let text = stdout(&output);
     assert!(text.contains("\"event\":\"admitted\""));
+    assert!(text.contains("\"worst_case_evaluations\":0,"));
     assert!(!text.contains("\"event\":\"iteration\""));
     assert!(!text.contains("\"event\":\"complete\""));
     assert!(text.contains("\"rng\":\"none\""));
@@ -92,6 +93,24 @@ fn armijo_budget_accounts_for_the_current_solve_and_all_trials() {
     assert_eq!(call(&args).status.code(), Some(2));
     replace(&mut args, "--max-evaluations", "10");
     assert!(call(&args).status.success());
+    replace(&mut args, "--steps", "2");
+    replace(&mut args, "--max-evaluations", "18");
+    assert_eq!(call(&args).status.code(), Some(2));
+    replace(&mut args, "--max-evaluations", "19");
+    let output = call(&args);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("\"worst_case_evaluations\":19,"));
+}
+
+#[test]
+fn stationary_run_needs_one_evaluation_for_all_steps() {
+    let mut args = arguments("run", 3);
+    replace(&mut args, "--max-evaluations", "1");
+    let output = call(&args);
+    assert!(output.status.success(), "{output:?}");
+    let text = stdout(&output);
+    assert!(text.contains("\"worst_case_evaluations\":1,"));
+    assert_eq!(text.matches("\"event\":\"iteration\"").count(), 3);
 }
 
 #[test]

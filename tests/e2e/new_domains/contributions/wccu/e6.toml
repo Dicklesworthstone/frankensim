@@ -1,0 +1,19 @@
+# wccu's release case contribution. The E6 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e6"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e6.active_materials"
+version = 1
+purpose = "Active-material coupled constitutive laws (piezoelectric, magnetostrictive, thermoelectric): source-card lineage, convex reciprocal energy potentials, exact Maxwell cross-derivative symmetry, 3-D SO(3) Mandel frame-rotation equivariance, DC-biased magnetostrictive tangent reciprocity, piecewise-linear variable-S(T) Kelvin First/Second Law balance with distributed Thomson bulk heat, bitwise BLAKE3 replay, and 6/6 hostile typed refusals."
+owning_bead = "frankensim-ext-active-materials-wccu"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-material --test em_piezo_optics active_materials_e6::e6_active_materials_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E6_ACTIVE_MATERIALS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E6_ACTIVE_MATERIALS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "1-D/3-D piezoelectric reciprocal energy (<1e-13), Maxwell symmetry (<1e-11), and SO(3) Mandel frame equivariance (<1e-11); DC-biased magnetostrictive energy (<1e-13) and Maxwell symmetry (<1e-11); variable-S(T) thermoelectric integral EMF (<1e-14), First/Second Law Kelvin balance (<1e-13), nonzero Thomson bulk heat vs zero constant-S control, bit-exact BLAKE3 replay, and 6/6 hostile refusals."

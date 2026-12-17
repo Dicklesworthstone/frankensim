@@ -16,9 +16,19 @@ mass-normalized damped modes (`time`, moved from fs-couple under owner decision 
   `neg(K − high·M) − neg(K − low·M)` via `fs_sparse::direct` Sylvester
   inertia, then harvests exactly that many eigenpairs by shift-invert
   Lanczos in the M-inner product (full reorthogonalization, deterministic
-  integer-LCG start vectors, RESTART-WITH-DEFLATION so degenerate clusters
-  are recovered), and certifies each value with the M⁻¹-norm residual
-  bound. One symbolic analysis serves every shift (union pattern). When
+  integer-LCG starts and deflation), and certifies each value with the
+  M⁻¹-norm residual bound. When the step budget covers the certified count,
+  the solver first looks for M-orthogonal coordinate modes if that count
+  exceeds the available scalar starts. It also checks for these modes when
+  the window contains between 2 and n−1 modes and the first sweep can use
+  all n steps of an n-step budget. That sweep could otherwise leave no
+  steps for a restart to recover a repeated direction. Proportional
+  rows are candidates only. Each must pass the relative shift-invert
+  residual test and each shifted solve consumes a Lanczos step, including
+  rejected probes. An exhausted sweep that found no new mode can double
+  the next sweep width up to the original basis bound. The total step
+  and restart ceilings still apply. One symbolic analysis serves every
+  shift (union pattern). When
   the input CSR patterns match exactly, this also serves the mass factor.
   The parallel-window receipt counts only separate mass-only analyses in
   `mass_symbolic_analyses`.
@@ -1634,6 +1644,15 @@ share one count. Endpoints coinciding with an eigenvalue continue to refuse.
 Each window uses the same serial slicing body, seeds and accumulation order;
 results are collected in window order independently of worker scheduling.
 Wasm executes windows sequentially through the same body without spawning.
+
+`slice_windows_refined` optionally spends one remaining shifted solve per
+overwide mode. The correction uses the existing factor and projects out the
+window's mass-normalized modes. It retains the Ritz value and replaces a vector
+only when its original-pencil residual decreases. The solve counts against
+`max_lanczos` and appears in `lanczos_iters`. All original admission limits,
+inertia counts and final certificate checks still apply. If normalization or
+the absolute residual cannot be represented, the window is unresolved.
+The ordinary `slice_windows` entry point performs no such correction.
 
 `MultiSliceReport` returns all slices, symbolic nnz(L), and timing/work/memory
 accounting. `maximum_relative_halfwidth` is enforced against every explicit

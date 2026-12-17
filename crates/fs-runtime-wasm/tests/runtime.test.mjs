@@ -16,6 +16,52 @@ const { WasmRuntime } = require(path.join(pkgDir, "fs_runtime_wasm.js"));
 const f64Bits = (arr, idx) => new BigUint64Array(arr.buffer, arr.byteOffset, arr.length)[idx];
 const f32Bits = (arr, idx) => new Uint32Array(arr.buffer, arr.byteOffset, arr.length)[idx];
 
+test("G1: gravity drives 3D networks and projects onto a declared piston guide", () => {
+  const dir = path.join(repoRoot, "examples/assemblies");
+  const read = name => fs.readFileSync(path.join(dir, name + ".fsim"), "utf8");
+  const steel = "steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk";
+  const aluminum = "aluminum-pure-nbs-c447-sensible-heat.fsmcdpk";
+  const sample = (source, files, dt) => {
+    const packs = files.map(file => fs.readFileSync(path.join(dir, "packs", file)));
+    const rt = WasmRuntime.load(Buffer.from(source), Buffer.concat(packs),
+      Uint32Array.from(packs, p => p.length), undefined);
+    try {
+      const snap = new Float64Array(rt.snapshot_len());
+      rt.step(dt);
+      rt.read_probes(snap);
+      return Object.fromEntries(JSON.parse(rt.probes()).probes.map(p => [p.name, snap[p.offset]]));
+    } finally { rt.free(); }
+  };
+
+  // The opposing torques and the rubber's x drive leave vertical free fall unchanged.
+  for (const [name, files, bodies, dt, g] of [
+    ["shear_film_pair", [aluminum, "dowfrost-pg50-40-60c.fsmcdpk"], ["lower", "upper"], 0.01, 1.62],
+    ["rubber_mount_creep_298k", [steel, aluminum, "rouleau-2015-self-adhesive-rubber-shear.fsintpk"],
+      ["fixed_clamp", "moving_clamp"], 0.25, 0],
+  ]) {
+    const probes = bodies.map(b => `(probe "${b}_v" :kind field-quantity :target "${b}"
+      :quantity "velocity-z" :dims (1 0 -1 0 0 0) :sample-rate ${1/dt}Hz)`).join("\n");
+    const source = read(name).trimEnd().slice(0, -1) + probes + ")";
+    const result = sample(source.replace("earth-lab-air", `earth-lab-air :gravity (0m/s^2 0m/s^2 ${g}m/s^2)`), files, dt);
+    for (const b of bodies) assert.ok(Math.abs(result[b + "_v"] - g * dt) < 1e-12, b);
+  }
+
+  // Initially balanced pressure, so the initial acceleration is just g dot n.
+  const piston = (gravity, axis) => {
+    const guide = axis ? `(joint "guide" :kind prismatic :parent root :child "piston" :axis (${axis}))` : "";
+    const source = read("gas_piston").replace("(environment ", `(environment :gravity (${gravity}) `)
+      .replace('(interface "face"', guide + ' (interface "face"');
+    const dt = 1e-6;
+    return sample(source, [steel, "nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk"], dt).piston_vel / dt;
+  };
+  const tilted = "3m/s^2 -4m/s^2 0m/s^2";
+  assert.equal(piston(tilted), 0);
+  assert.ok(Math.abs(piston(tilted, "3 -4 0") - 5) < 1e-6);
+  assert.ok(Math.abs(piston(tilted, "-3 4 0") + 5) < 1e-6);
+  assert.throws(() => piston("0m/s^2 1m/s 0m/s^2"), /gravity.*dimension/);
+  assert.throws(() => piston("0m/s^2 0m/s^2"), /gravity.*3 elements/);
+});
+
 test("checkpoint restores staged inputs, render history and refusal state", () => {
   const fsim = fs.readFileSync(path.join(repoRoot, "examples/assemblies/forced_oscillator.fsim"));
   const steel = fs.readFileSync(
@@ -217,9 +263,26 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
   const dt = 1.0 / 1048576.0; // 2^-20 s, exact binary floating point
   const totalSteps = 23552; // 0.0224609375 s horizon
 
-  const rt = WasmRuntime.load(enc.encode(fsimText), packs, lens, undefined);
-  const rtNoLeaf = WasmRuntime.load(enc.encode(noLeafText), packs, lens, undefined);
-  let ckpt;
+  const loads = ["rope", "plate0", "plate1", "plate2", "plate3"];
+  const probes = loads.map(name =>
+    `(probe "${name}_N" :kind field-quantity :interface "${name}" :quantity "reaction" :dims (1 1 -2 0 0 0) :sample-rate 1048576Hz)`
+  ).join("\n");
+  const load = (text, extra = probes) => WasmRuntime.load(
+    enc.encode(text.trimEnd().slice(0, -1) + extra + ")"), packs, lens, undefined);
+  for (const [bad, why] of [
+    [':interface "missing"', /unknown interface/],
+    [':interface "shoes"', /hertz-contact or rope/],
+    [':interface "rope" :target "fitting"', /excludes :target/],
+    [':interface "rope" :quantity "reaction" :dims (1 0 0 0 0 0)', /force dimensions/],
+  ]) {
+    const extra = bad.includes("dims")
+      ? probes.replace(':interface "rope" :quantity "reaction" :dims (1 1 -2 0 0 0)', bad)
+      : probes.replace(':interface "rope"', bad);
+    assert.throws(() => load(fsimText, extra), why);
+  }
+  const rt = load(fsimText);
+  const rtNoLeaf = load(noLeafText);
+  let ckpt, impact, forceBits;
   try {
     // Dynamic SnapshotDescriptor discovery (zero hard-coded snapshot offsets).
     const desc = JSON.parse(rt.probes());
@@ -227,12 +290,27 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
     assert.equal(desc.assembly, "elevator");
     const fall = desc.probes.find((p) => p.name === "fall");
     const turn = desc.probes.find((p) => p.name === "turn");
+    const platform = desc.probes.find((p) => p.name === "platform_down");
+    const fitting = desc.probes.find((p) => p.name === "fitting_down");
+    const [rope, ...plates] = loads.map(name => {
+      const p = desc.probes.find(p => p.name === name + "_N");
+      assert.equal(p.target, name);
+      assert.equal(p.unit, "N");
+      return p.offset;
+    });
+    const peaks = plates.map(() => 0);
+    assert.equal(platform.unit, "m/s");
+    assert.equal(fitting.unit, "m/s");
     assert.ok(fall && turn && fall.offset !== turn.offset);
     assert.equal(fall.unit, "m");
     assert.equal(turn.unit, "1");
 
     const snap = new Float64Array(rt.snapshot_len());
     let heldMaxM = 0;
+    let heldSpeed = 0;
+    let previousSpeed = 0;
+    let peakDeceleration = 0;
+    let reversalStep = 0;
     let maxFallM = 0;
     let maxFallStep = 0;
     let minTurnRad = Infinity;
@@ -240,16 +318,34 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
     let arrestedFallM = 0;
     let ckptTargetFallBits = 0n;
     let ckptTargetTurnBits = 0n;
+    let ckptTargetSpeedBits = 0n;
 
+    rt.read_probes(snap);
+    assert.equal(snap[rope], 0); // No accepted step yet.
     for (let k = 1; k <= totalSteps; k++) {
       rt.step(dt);
+      assert.equal(rt.read_probes(snap), rt.snapshot_len());
+      if (k === 1) assert.ok(snap[rope] > 0);
+      const v = snap[platform.offset];
+      if (previousSpeed > 0 && v > 0) {
+        peakDeceleration = Math.max(peakDeceleration, (previousSpeed - v) / dt);
+      }
+      previousSpeed = v;
+      plates.forEach((slot, j) => { peaks[j] = Math.max(peaks[j], snap[slot]); });
+      if (!impact && snap[plates[1]] > 0) {
+        impact = rt.checkpoint();
+        forceBits = f64Bits(snap, plates[1]);
+      }
       if (k === 20000) {
         ckpt = rt.checkpoint();
       }
       if (k <= 32 || (k >= 21000 && k <= 22000) || k % 64 === 0 || k === 20500 || k === totalSteps) {
-        assert.equal(rt.read_probes(snap), rt.snapshot_len());
         const f = snap[fall.offset];
         const a = snap[turn.offset];
+        // G2: both prismatic axes point down. The fitting is released while
+        // the pawl reverses the platform at maximum displacement.
+        if (k <= 32) heldSpeed = Math.max(heldSpeed, Math.abs(v), Math.abs(snap[fitting.offset]));
+        if (k >= 21000 && v < 0 && !reversalStep) reversalStep = k;
         if (k <= 32) heldMaxM = Math.max(heldMaxM, Math.abs(f));
         if (f > maxFallM) {
           maxFallM = f;
@@ -260,6 +356,7 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
         if (k === 20500) {
           ckptTargetFallBits = f64Bits(snap, fall.offset);
           ckptTargetTurnBits = f64Bits(snap, turn.offset);
+          ckptTargetSpeedBits = f64Bits(snap, platform.offset);
         }
         if (k === totalSteps) arrestedFallM = f;
       }
@@ -267,6 +364,21 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
 
     // 1. Held stationary before the rope cut at step 32 (30.5 us).
     assert.ok(heldMaxM < 1e-9, `platform moved before rope cut: ${heldMaxM} m`);
+    assert.ok(heldSpeed < 1e-12, `motion before cut: ${heldSpeed} m/s`);
+    assert.ok(Math.abs(reversalStep - maxFallStep) <= 1, "reversal must bracket peak fall");
+    assert.ok(snap[platform.offset] < 0 && snap[fitting.offset] > 0, "only platform rebounds");
+    assert.equal(snap[rope], 0, "released rope goes slack");
+    // G2: the hand calculation in fs-system/tests/otis predicts the second
+    // plate and a 2076.096 N vertex. Here we read sampled step forces.
+    assert.deepEqual([peaks[0], peaks[2], peaks[3]], [0, 0, 0]);
+    const handPeakN = 2076.096;
+    assert.ok(Math.abs(peaks[1] - handPeakN) < 0.25, `plate1 peak ${peaks[1]} N`);
+    // During descent with slack rope the rack and kinetic friction both act
+    // upward. Compare velocity differences to the independent force balance.
+    const massKg = 7805.73312827728 * 0.1 * 0.05 * 0.05;
+    const expectedDeceleration = (handPeakN + 0.195 * 5) / massKg - 9.80665;
+    assert.ok(Math.abs(peakDeceleration - expectedDeceleration) < 0.25 / massKg,
+      `peak deceleration ${peakDeceleration} m/s²`);
     // 2. Pawl swings out and steel-on-steel Hertz contact arrests fall near 1.8405 mm (<= 1.9 mm).
     assert.ok(
       maxTurnRad - minTurnRad > 0.05,
@@ -302,14 +414,25 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
     rt.read_probes(snap);
     assert.equal(f64Bits(snap, fall.offset), ckptTargetFallBits);
     assert.equal(f64Bits(snap, turn.offset), ckptTargetTurnBits);
+    assert.equal(f64Bits(snap, platform.offset), ckptTargetSpeedBits);
+    rt.restore(impact);
+    rt.read_probes(snap);
+    assert.equal(f64Bits(snap, plates[1]), forceBits);
 
     // 4. Counterfactual assembly edit (Do 3): removing the leaf spring prevents arrest -> free fall.
     const descNoLeaf = JSON.parse(rtNoLeaf.probes());
     const fallNoLeaf = descNoLeaf.probes.find((p) => p.name === "fall");
     const snapNoLeaf = new Float64Array(rtNoLeaf.snapshot_len());
-    for (let k = 1; k <= totalSteps; k++) rtNoLeaf.step(dt);
-    rtNoLeaf.read_probes(snapNoLeaf);
+    const freePlates = descNoLeaf.probes.filter(p => p.name.startsWith("plate") && p.unit === "N");
+    assert.equal(freePlates.length, 4);
+    for (let k = 1; k <= totalSteps; k++) {
+      rtNoLeaf.step(dt);
+      rtNoLeaf.read_probes(snapNoLeaf);
+      for (const p of freePlates) assert.equal(snapNoLeaf[p.offset], 0);
+    }
     const freeFallM = snapNoLeaf[fallNoLeaf.offset];
+    const freeSpeed = descNoLeaf.probes.find((p) => p.name === "platform_down");
+    assert.ok(snapNoLeaf[freeSpeed.offset] > 0, "without the spring the platform keeps falling");
     assert.ok(
       freeFallM > 0.0022,
       `without leaf spring platform must fall freely past 2.2 mm, got ${freeFallM * 1e3} mm`,
@@ -317,6 +440,7 @@ test("elevator.fsim wasm arrests falling platform from pawl-rack contact and fre
     const noLeafLedger = JSON.parse(rtNoLeaf.ledger());
     assert.ok(Math.abs(noLeafLedger.totals.energy_residual_j) < 1e-11);
   } finally {
+    impact?.free();
     ckpt?.free();
     rt.free();
     rtNoLeaf.free();

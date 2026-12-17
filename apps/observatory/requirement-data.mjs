@@ -68,6 +68,11 @@ function requirementFrom(raw, index) {
     || unmeasured_terms.length !== noData.length
     || noData.some(kind => !unmeasured_terms.includes(kind)))
     fail(label + ' unmeasured terms must match its no-data uncertainty kinds.');
+  const outcome = choice(raw.outcome, outcomes, label + ' outcome');
+  // Native v1 only lists unmeasured terms on an indeterminate assessment.
+  // The converse need not hold when a complete interval straddles the limit.
+  if (unmeasured_terms.length && outcome !== 'indeterminate')
+    fail(label + ' has unmeasured terms and must report an indeterminate outcome.');
   return {
     id:text(raw.id, label + ' identifier'),
     probe:text(raw.probe, label + ' probe'),
@@ -78,7 +83,7 @@ function requirementFrom(raw, index) {
     limit:number(raw.limit, label + ' limit'),
     nominal:number(raw.nominal, label + ' nominal'),
     nominal_margin:number(raw.nominal_margin, label + ' nominal margin'),
-    outcome:choice(raw.outcome, outcomes, label + ' outcome'),
+    outcome,
     budget_hash:text(raw.budget_hash, label + ' claimed budget hash'),
     decision_headroom:raw.decision_headroom === null ? null : number(raw.decision_headroom, label + ' decision headroom', true),
     unmeasured_terms, terms,

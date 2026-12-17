@@ -90,3 +90,16 @@ sensitivity, deterministic identity, and fail-closed completeness auditing.
   escalations, refusals, and type conflicts on retained trials.
 - Coupling to the base-plan Gauntlet G1/G2 registries + fs-roofline for the
   cost model is a downstream integration.
+
+## Phase E7 `CompetitiveCapabilityLedger` (`e7.competitive_ledger`, bead `frankensim-ext-competitive-ledger-9651`)
+
+- `competitive_ledger::CompetitiveCapabilityLedger` admits frozen whole-machine
+  and single-physics comparison rows pinned to exact named tool versions,
+  hardware fingerprints, settings digests, matched QoI units/bands, and
+  `CompetitorIsolationMode::BlackBoxExternalOracle`.
+- Unversioned tool strings (`""`, `"latest"`, `"unversioned"`), license-violating
+  internal inspection, universal-superiority claims, unmatched QoI errors/units,
+  tampered canonical binary transport bytes, and cooperative cancellation all
+  refuse fail-closed.
+- Canonical Phase E7 release gate: `crates/fs-benchmark/tests/competitive_ledger_e7.rs`
+  (`e7_competitive_ledger_end_to_end_gate`, manifest `tests/e2e/new_domains/contributions/9651/e7.toml`).

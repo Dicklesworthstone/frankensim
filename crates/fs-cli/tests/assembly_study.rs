@@ -86,6 +86,29 @@ fn forced_oscillator_adjoint_verifies_gradient_converges_kkt_resumes_and_package
     );
     let run1 = extract_str(&p1.stdout, "run");
 
+    // G3. A direct simulation can reuse the study's exact model and pack in
+    // the same ledger. Its input edges must not break source-free resume.
+    let assembly = root.join("examples/assemblies/forced_oscillator.fsim");
+    let steel =
+        root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let direct = run_cli(&[
+        "frankensim",
+        "--json",
+        "run",
+        assembly.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+        "--materials",
+        steel.to_str().unwrap(),
+        "--analysis",
+        "transient",
+    ]);
+    assert_eq!(
+        direct.exit_code,
+        exit::SUCCESS,
+        "shared ledger: {}",
+        direct.stderr
+    );
+
     let resumed = run_cli(&[
         "frankensim",
         "--json",
@@ -152,6 +175,21 @@ fn forced_oscillator_adjoint_verifies_gradient_converges_kkt_resumes_and_package
     assert!(rep_json.contains("\"gradient_verification\":{\"pass\":true"));
     assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
     assert!(rep_json.contains("\"stop_reason\":\"kkt-converged\""));
+    assert!(rep_json.contains("\"wall_s_metric\":\"driver.budget.step_halving.wall_s\""));
+    assert!(
+        !rep_json.contains("\"wall_s\":"),
+        "timing entered the hashed report"
+    );
+    let db = fs_ledger::Ledger::open(ledger.to_str().unwrap()).unwrap();
+    let ops = db.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap();
+    let metrics = db.metrics_for_op(*ops.last().unwrap()).unwrap();
+    assert!(
+        metrics.iter().any(|(_, name, value)| {
+            name == "driver.budget.step_halving.wall_s" && value.is_finite() && *value >= 0.0
+        }),
+        "{metrics:?}"
+    );
+    drop(db);
 
     let pkg = run_cli(&[
         "frankensim",
@@ -174,7 +212,7 @@ fn forced_oscillator_adjoint_verifies_gradient_converges_kkt_resumes_and_package
 }
 
 #[test]
-fn srm1453_slab_stationary_adjoint_achieves_verified_gradient_and_determinate_pass_verdict() {
+fn srm1453_slab_stationary_adjoint_verifies_gradient_and_respects_source_limits() {
     let root = repo_root();
     let study = root.join("examples/studies/srm1453_slab_adjoint.fsim");
     let dir = scratch_dir("srm-adj");
@@ -216,10 +254,507 @@ fn srm1453_slab_stationary_adjoint_achieves_verified_gradient_and_determinate_pa
     );
     assert!(
         out.stdout
-            .contains("\"optimum_verdicts\":\"slab_heat_limit:pass\""),
-        "expected determinate PASS 8-term verdict table at optimum: {}",
+            .contains("\"optimum_verdicts\":\"slab_heat_limit:indeterminate\""),
+        "independent face tolerances leave the certificate domain at the optimum: {}",
         out.stdout
     );
+}
+
+#[test]
+fn forced_oscillator_adjoint_uses_each_probes_last_sample() {
+    // G3. At 250 Hz the last sample is at 48 ms. The other probe keeps
+    // the 50 or 50.5 ms endpoint. Check both against forward differences.
+    use json_read::JsonValue as J;
+    let root = repo_root();
+    let dir = scratch_dir("adjoint-clock");
+    let model = include_str!("../../../examples/assemblies/forced_oscillator.fsim");
+    let study = include_str!("../../../examples/studies/forced_oscillator_adjoint.fsim");
+    for (field, end) in [
+        ("position", "0.05s"),
+        ("velocity", "0.05s"),
+        ("position", "0.0505s"),
+        ("velocity", "0.0505s"),
+        ("displacement", "0.0505s"),
+    ] {
+        let tag = format!("{field}-{end}");
+        let assembly = dir.join(format!("{tag}.fsim"));
+        let path = dir.join(format!("{tag}-study.fsim"));
+        let model = model.replace(":horizon 0.05s", &format!(":horizon {end}"));
+        let model = if field == "displacement" {
+            model.replace(":quantity \"position\"", ":quantity \"displacement\"")
+        } else {
+            model
+        };
+        assert!(model.contains(&format!(":horizon {end}")));
+        let start = model.find(&format!(":quantity \"{field}\"")).unwrap();
+        let mut slow = model.to_owned();
+        let rate = start + model[start..].find("1000Hz").unwrap();
+        slow.replace_range(rate..rate + "1000Hz".len(), "250Hz");
+        std::fs::write(&assembly, slow).unwrap();
+        let input = study.replace(
+            "../assemblies/forced_oscillator.fsim",
+            assembly.to_str().unwrap(),
+        );
+        std::fs::write(&path, rewrite_assembly_paths(&root, &input)).unwrap();
+        let out = run_cli(&[
+            "--json",
+            "study",
+            path.to_str().unwrap(),
+            dir.join(format!("{tag}.db")).to_str().unwrap(),
+            "--budget",
+            "1",
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag}: {}", out.stderr);
+        let json = J::parse(&out.stdout).unwrap();
+        let receipt = json.get("receipt").unwrap();
+        let revision = if field == "displacement" {
+            "assembly-decision-v8"
+        } else {
+            "assembly-decision-v7"
+        };
+        assert_eq!(receipt.str_field("decision_revision"), Some(revision));
+        let checks = receipt
+            .get("probe_gradient_verifications")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(checks.len(), 2);
+        for check in checks {
+            let verification = check.get("verification").unwrap();
+            assert_eq!(verification.get("pass"), Some(&J::Bool(true)));
+            assert_eq!(verification.f64_field("informative_directions"), Some(1.0));
+        }
+    }
+}
+
+#[test]
+fn balance_angular_velocity_adjoint_matches_midpoint_rotation() {
+    // G1. Initial speed scales the spin by cos(n phi) for the linear
+    // balance with zero initial twist. phi is the midpoint rotation.
+    use json_read::JsonValue as J;
+    let dir = scratch_dir("balance-spin");
+    let model = dir.join("balance.fsim");
+    let input = include_str!("../../../examples/assemblies/balance_hairspring.fsim")
+        .replace(":horizon 1s", ":horizon 0.02s")
+        .replace(
+            "(probe \"turn\"",
+            r#"(probe "spin" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0))
+  (probe "turn""#,
+        );
+    std::fs::write(&model, input).unwrap();
+    let study = dir.join("spin.fsim");
+    let source = include_str!("../../../examples/studies/hairspring_rate_study.fsim");
+    let (header, _) = source.split_once("(variables").unwrap();
+    let source = format!(
+        r#"{header}(variables
+    (var "release" :target (initial "balance" "angular-velocity-z")
+      :initial 80rad/s :bounds (60rad/s 100rad/s)))
+  (objective :probe "spin" :stat final :sense minimize)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 5))"#
+    )
+    .replace(
+        "../assemblies/balance_hairspring.fsim",
+        model.to_str().unwrap(),
+    );
+    std::fs::write(&study, rewrite_assembly_paths(&repo_root(), &source)).unwrap();
+    let out = run_cli(&[
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        dir.join("spin.db").to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(out.exit_code, exit::SUCCESS, "{}", out.stderr);
+    let json = J::parse(&out.stdout).unwrap();
+    let receipt = json.get("receipt").unwrap();
+    let check = receipt.get("gradient_verification").unwrap();
+    assert_eq!(check.get("pass"), Some(&J::Bool(true)));
+    let gradient = check.get("gradient").unwrap().as_array().unwrap();
+    let phi = 2.0 * (balance_omega() * 0.001 / 2.0).atan();
+    assert!((gradient[0].as_f64().unwrap() - (20.0 * phi).cos()).abs() < 1e-7);
+}
+
+fn balance_omega() -> f64 {
+    let length = std::f64::consts::TAU * 0.0015 * 12.0;
+    let k = 2.12e11 * 0.0003 * 0.00005_f64.powi(3) / (12.0 * length);
+    let inertia = 7800.0 * 0.01 * 0.01 * 0.001 * (2.0 * 0.01 * 0.01) / 12.0;
+    (k / inertia).sqrt()
+}
+
+#[test]
+fn lagged_thermocouple_adjoint_follows_each_accepted_step_before_sampling() {
+    // G1/G3. A stationary slider with constant heating has a linear
+    // temperature ramp. Its heat capacity cancels in the ratio of slopes.
+    use json_read::JsonValue as J;
+    let dir = scratch_dir("thermocouple");
+    let model = dir.join("sensor.fsim");
+    let input = include_str!("../../../examples/assemblies/thermo_mech_slider.fsim")
+        .replace(":horizon 0.05s", ":horizon 0.0105s")
+        .replace(
+            "(harmonic :amplitude 15N :frequency 3Hz :phase 0.25 :offset 5N)",
+            "(constant 0N)",
+        )
+        .replace(
+            "(probe \"slider_temp\"",
+            r#"(source "heater" :part "slider" :port "thermal" :history (constant 5000W))
+  (probe "slow" :kind thermocouple :target "slider" :sample-rate 250Hz :time-constant 0.005s)
+  (probe "slider_temp""#,
+        );
+    std::fs::write(&model, input).unwrap();
+    let study = dir.join("study.fsim");
+    let source = include_str!("../../../examples/studies/forced_oscillator_adjoint.fsim");
+    let (header, _) = source.split_once("(variables").unwrap();
+    let source = format!(
+        r#"{header}(variables
+    (var "power" :target (source "heater") :initial 5000W :bounds (2000W 8000W))
+    (var "start" :target (initial "slider" "temperature") :initial 293K :bounds (290K 296K)))
+  (objective :probe "slider_temp" :stat final :sense minimize)
+  (constraint "slow_limit" :probe "slow" :stat final :relation at-most :limit 300K)
+  (constraint "raw_limit" :probe "slider_temp_raw" :stat final :relation at-most :limit 300K)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 5))"#
+    )
+    .replace(
+        "../assemblies/forced_oscillator.fsim",
+        model.to_str().unwrap(),
+    );
+    std::fs::write(&study, rewrite_assembly_paths(&repo_root(), &source)).unwrap();
+    let out = run_cli(&[
+        "--json",
+        "study",
+        study.to_str().unwrap(),
+        dir.join("study.db").to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "{} {}",
+        out.stderr,
+        out.stdout
+    );
+    let json = J::parse(&out.stdout).unwrap();
+    let receipt = json.get("receipt").unwrap();
+    assert_eq!(
+        receipt.str_field("decision_revision"),
+        Some("assembly-decision-v8")
+    );
+    let checks = receipt
+        .get("probe_gradient_verifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(checks.len(), 3);
+    let slope = |i: usize| {
+        let v = checks[i].get("verification").unwrap();
+        assert_eq!(v.get("pass"), Some(&J::Bool(true)));
+        let grad = v.get("gradient").unwrap().as_array().unwrap();
+        assert!((grad[1].as_f64().unwrap() - 1.0).abs() < 1e-7);
+        grad[0].as_f64().unwrap()
+    };
+    let raw = slope(2);
+    assert!(raw > 0.0);
+    // Each ramp increment persists until the sampled time (all times in ms).
+    for (i, end_ms) in [(0, 10.5_f64), (1, 8.0_f64)] {
+        let response: f64 = (0..end_ms.ceil() as u32)
+            .map(|k| {
+                let remaining = end_ms - f64::from(k);
+                remaining.min(1.0) * (1.0 - (-remaining / 5.0).exp())
+            })
+            .sum();
+        let ratio = slope(i) / raw;
+        assert!(
+            (ratio - response / 10.5).abs() < 1e-6,
+            "{ratio} at {end_ms} ms"
+        );
+    }
+}
+
+#[test]
+fn transient_adjoint_refuses_unmapped_initial_coordinates_before_verification() {
+    // G0. A zero on an absent axis can pass primal lowering. It cannot
+    // seed the *other* velocity. Gas mass also depends on its initial T.
+    let dir = scratch_dir("initial-axes");
+    for (name, part, field, value, bounds, probe, reason) in [
+        (
+            "forced_oscillator",
+            "mass",
+            "angular-velocity-z",
+            "0rad/s",
+            "-1rad/s 1rad/s",
+            "mass_pos",
+            "no unique matching coordinate",
+        ),
+        (
+            "balance_hairspring",
+            "balance",
+            "velocity-x",
+            "0m/s",
+            "-1m/s 1m/s",
+            "turn",
+            "no unique matching coordinate",
+        ),
+        (
+            "gas_piston",
+            "gas",
+            "temperature",
+            "300K",
+            "298K 302K",
+            "gas_temp",
+            "changes the gas mass",
+        ),
+    ] {
+        let base = include_str!("../../../examples/studies/gas_cavity_modal_tuning.fsim");
+        let header = base
+            .split_once("(variables")
+            .unwrap()
+            .0
+            .replace("gas_piston.fsim", &format!("{name}.fsim"))
+            .replace(":analysis modal", ":analysis transient")
+            .replace("fs-dfo", "fs-adjoint");
+        let source = format!(
+            r#"{header}(variables
+    (var "release" :target (initial "{part}" "{field}") :initial {value} :bounds ({bounds})))
+  (objective :probe "{probe}" :stat final :sense minimize)
+  (optimizer :method adjoint :max-iters 2))"#
+        );
+        let path = dir.join(format!("{name}.fsim"));
+        std::fs::write(&path, rewrite_assembly_paths(&repo_root(), &source)).unwrap();
+        let out = run_cli(&[
+            "--json",
+            "study",
+            path.to_str().unwrap(),
+            dir.join(format!("{name}.db")).to_str().unwrap(),
+        ]);
+        let msg = format!("{} {}", out.stderr, out.stdout);
+        assert_eq!(out.exit_code, exit::REFUSED, "{msg}");
+        assert!(
+            msg.contains("cli-assembly-study-adjoint-unavailable") && msg.contains(reason),
+            "{name}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn gas_piston_tangent_temperature_spread_matches_linearized_motion() {
+    // G1. At equilibrium, linearizing the insulated gas gives an oscillator
+    // with k = gamma p0 A / h and dT/dx = -(gamma - 1) T0 / h.
+    use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+    use json_read::JsonValue as J;
+    let card = fs_matdb::NormalizedMaterialCardPack::from_bytes(include_bytes!(
+        "../../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk"
+    ))
+    .unwrap();
+    let spec = |kind| fs_qty::QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static));
+    let point = fs_matdb::QueryPoint::new()
+        .with_quantity(
+            "temperature",
+            spec(QuantityKind::AbsoluteTemperature),
+            300.0,
+        )
+        .unwrap()
+        .with_quantity("pressure", spec(QuantityKind::Pressure), 90000.0)
+        .unwrap();
+    let area = std::f64::consts::PI * 0.15 * 0.15;
+    let gas =
+        fs_gas::component::parcel_from_material_card(card.card(), point, area * 0.20).unwrap();
+    let state = gas.gas_state();
+    let gamma = state.specific_heat_cp / (state.specific_heat_cp - state.specific_gas_constant);
+    let k = gamma * 90000.0 * area / 0.20;
+    // Implicit midpoint rotates by 2 atan(omega dt / 2) per step.
+    let phi = 2.0 * ((k / 7.8).sqrt() * 0.0005 / 2.0).atan();
+    let dx_df = (1.0 - (40.0 * phi).cos()) / k;
+    let sigma = (gamma - 1.0) * 300.0 / 0.20 * dx_df * 60.0 / 3.0_f64.sqrt();
+
+    let path = repo_root().join("examples/studies/gas_piston_temperature_uq.fsim");
+    let db = scratch_dir("piston-uq").join("uq.db");
+    let out = run_cli(&[
+        "--json",
+        "study",
+        path.to_str().unwrap(),
+        db.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "{} {}",
+        out.stderr,
+        out.stdout
+    );
+    let json = J::parse(&out.stdout).unwrap();
+    assert_eq!(json.str_field("authority"), Some("Estimated"));
+    let rec = json.get("receipt").unwrap();
+    assert_eq!(
+        rec.str_field("decision_revision"),
+        Some("assembly-decision-v9")
+    );
+    assert!((rec.f64_field("mean").unwrap() - 300.0).abs() < 1.0e-8);
+    let actual = rec.f64_field("std_dev").unwrap();
+    assert!((actual / sigma - 1.0).abs() < 1e-5, "{actual} vs {sigma}");
+}
+
+#[test]
+fn gas_piston_adjoint_obeys_closed_parcel_work_and_pressure_laws() {
+    // G1/G3. Differentiate about the force-balanced, insulated piston.
+    // At rest the first-order work is -p0 dV and pV/T stays constant.
+    // Shrinking piston area, mass and bias force together preserves dV/dF.
+    let large = piston_volume_slope(0.15, 0.10);
+    let small = piston_volume_slope(0.003, 0.002);
+    assert!((small / large - 1.0).abs() < 1e-5, "{small}, {large}");
+}
+
+fn piston_volume_slope(radius: f64, width: f64) -> f64 {
+    use json_read::JsonValue as J;
+    let dir = scratch_dir("piston-gradient");
+    let model = dir.join("gas.fsim");
+    let v0 = std::f64::consts::PI * radius * radius * 0.20;
+    let force = -90000.0 * std::f64::consts::PI * radius * radius;
+    let input = include_str!("../../../examples/assemblies/gas_piston.fsim")
+        .replace("box 0.1m 0.1m", &format!("box {width}m {width}m"))
+        .replace("cylinder 0.15m", &format!("cylinder {radius}m"))
+        .replace("-6361.725123519331N", &format!("{force}N"))
+        .replace(":horizon 0.02s", ":horizon 0.004s")
+        .replace(
+            "(analysis-options",
+            r#"(probe "p" :kind field-quantity :target "gas"
+    :quantity "pressure" :dims (-1 1 -2 0 0 0) :sample-rate 2000Hz)
+  (probe "v" :kind field-quantity :target "gas"
+    :quantity "volume" :dims (3 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "u" :kind field-quantity :target "gas"
+    :quantity "internal-energy" :dims (2 1 -2 0 0 0) :sample-rate 2000Hz)
+  (analysis-options"#,
+        );
+    std::fs::write(&model, input).unwrap();
+    let base = include_str!("../../../examples/studies/gas_cavity_modal_tuning.fsim");
+    let header = base
+        .split_once("(variables")
+        .unwrap()
+        .0
+        .replace("../assemblies/gas_piston.fsim", model.to_str().unwrap())
+        .replace(":analysis modal", ":analysis transient")
+        .replace("fs-dfo", "fs-adjoint");
+    let source = format!(
+        r#"{header}(variables
+    (var "force" :target (source "ambient_pressure")
+      :initial {force}N :bounds ({lower}N {upper}N)))
+  (objective :probe "p" :stat final :sense minimize)
+  (constraint "volume" :probe "v" :stat final :relation at-most :limit 0.02m^3)
+  (constraint "thermal" :probe "gas_temp" :stat final :relation at-most :limit 310K)
+  (constraint "energy" :probe "u" :stat final :relation at-most :limit 10000J)
+  (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 2))"#,
+        lower = 1.25 * force,
+        upper = 0.75 * force,
+    );
+    let path = dir.join("piston.fsim");
+    std::fs::write(&path, rewrite_assembly_paths(&repo_root(), &source)).unwrap();
+    let out = run_cli(&[
+        "--json",
+        "study",
+        path.to_str().unwrap(),
+        dir.join("piston.db").to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(
+        out.exit_code,
+        exit::SUCCESS,
+        "{} {}",
+        out.stderr,
+        out.stdout
+    );
+    let json = J::parse(&out.stdout).unwrap();
+    let receipt = json.get("receipt").unwrap();
+    assert_eq!(
+        receipt.str_field("decision_revision"),
+        Some("assembly-decision-v9")
+    );
+    let checks = receipt
+        .get("probe_gradient_verifications")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(checks.len(), 4);
+    let slope = |name: &str| {
+        let check = checks
+            .iter()
+            .find(|c| c.str_field("probe") == Some(name))
+            .unwrap();
+        let v = check.get("verification").unwrap();
+        assert_eq!(v.get("pass"), Some(&J::Bool(true)));
+        v.get("gradient").unwrap().as_array().unwrap()[0]
+            .as_f64()
+            .unwrap()
+    };
+    let (dp, dv, dt, du) = (slope("p"), slope("v"), slope("gas_temp"), slope("u"));
+    assert!(dv > 0.0 && dp < 0.0 && dt < 0.0 && du < 0.0);
+    assert!((du + 90000.0 * dv).abs() < 1e-5 * du.abs(), "{du}, {dv}");
+    assert!(
+        (dp - 90000.0 * (dt / 300.0 - dv / v0)).abs() < 1e-5 * dp.abs(),
+        "{dp}, {dv}, {dt}"
+    );
+    dv
+}
+
+#[test]
+fn beat_frequency_uses_the_probe_clock_on_fixed_and_adaptive_traces() {
+    // G2/G3. The same wire and balance give the same rate at two output
+    // rates and with internal adaptive steps. f = sqrt(k/I) / (2 pi).
+    use std::f64::consts::TAU;
+    let expected = balance_omega() / TAU;
+    let root = repo_root();
+    let dir = scratch_dir("beat-clocks");
+    let model = include_str!("../../../examples/assemblies/balance_hairspring.fsim");
+    let slow = model.replace(
+        ":target \"balance\" :sample-rate 1000Hz",
+        ":target \"balance\" :sample-rate 250Hz",
+    );
+    assert_ne!(slow, model);
+    let adaptive = slow.replace(
+        ":dt 0.001s :sample-rate 1000Hz",
+        ":dt-initial 0.001s :dt-min 0.000000001s :dt-max 0.001s :relative-tol 0.0001 :order 2 :sample-rate 250Hz",
+    );
+    assert_ne!(adaptive, slow);
+    let study = include_str!("../../../examples/studies/hairspring_rate_study.fsim");
+    for (tag, src) in [
+        ("full", model),
+        ("slow", slow.as_str()),
+        ("adaptive", adaptive.as_str()),
+    ] {
+        let path = dir.join(format!("{tag}.fsim"));
+        let assembly = dir.join(format!("{tag}-balance.fsim"));
+        std::fs::write(&assembly, src).unwrap();
+        let input = study.replace(
+            "../assemblies/balance_hairspring.fsim",
+            assembly.to_str().unwrap(),
+        );
+        std::fs::write(&path, rewrite_assembly_paths(&root, &input)).unwrap();
+        let out = run_cli(&[
+            "--json",
+            "study",
+            path.to_str().unwrap(),
+            dir.join(format!("{tag}.db")).to_str().unwrap(),
+            "--budget",
+            "1",
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{tag}: {}", out.stderr);
+        let json = json_read::JsonValue::parse(&out.stdout).unwrap();
+        let receipt = json.get("receipt").unwrap();
+        assert_eq!(
+            receipt.str_field("decision_revision"),
+            Some("assembly-decision-v6")
+        );
+        let hz = receipt
+            .get("best_design")
+            .unwrap()
+            .f64_field("raw_objective_qoi")
+            .unwrap();
+        assert!(
+            (hz - expected).abs() < 0.001,
+            "{tag}: {hz} vs {expected} Hz"
+        );
+    }
 }
 
 #[test]
@@ -312,6 +847,8 @@ fn hairspring_rate_study_falls_back_to_dfo_with_recorded_refusal_and_tunes_frequ
 #[test]
 #[allow(clippy::too_many_lines)]
 fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_card_swaps() {
+    use json_read::JsonValue as J;
+
     let root = repo_root();
     let dir = scratch_dir("nonsmooth-dfo");
 
@@ -402,7 +939,7 @@ fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_c
         root = root.display()
     );
     let path = dir.join("card_swap.fsim");
-    std::fs::write(&path, card_study).unwrap();
+    std::fs::write(&path, &card_study).unwrap();
     let out = run_cli(&[
         "frankensim",
         "--json",
@@ -438,6 +975,170 @@ fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_c
         "expected lighter aluminum option 1: {}",
         out.stdout
     );
+    let bytes =
+        include_bytes!("../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let pack = fs_matdb::NormalizedMaterialCardPack::from_bytes(bytes).unwrap();
+    let material = pack.card().content_hash().to_hex();
+    let artifact = fs_blake3::hash_bytes(bytes).to_hex();
+    assert_ne!(material, artifact);
+    let parsed = json_read::JsonValue::parse(&out.stdout).unwrap();
+    let receipt = parsed.get("receipt").unwrap();
+    assert_eq!(
+        receipt.str_field("decision_revision"),
+        Some("assembly-decision-v4")
+    );
+    let choice = &receipt.get("card_variables").unwrap().as_array().unwrap()[0];
+    assert_eq!(choice.str_field("card_hash"), Some(material.as_str()));
+    assert_eq!(choice.str_field("pack_hash"), Some(artifact.as_str()));
+    let ledger = dir.join("card_swap.db");
+    let report = run_cli(&[
+        "--json",
+        "report",
+        parsed.str_field("run").unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(report.exit_code, exit::SUCCESS, "{}", report.stderr);
+    let html = std::fs::read_to_string(extract_str(&report.stdout, "report_html")).unwrap();
+    assert!(html.contains(&format!(
+        "mass_material on mass = card {material}, pack {artifact}"
+    )));
+    let cached = run_cli(&[
+        "--json",
+        "study",
+        path.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(cached.exit_code, exit::SUCCESS, "{}", cached.stderr);
+    assert_eq!(cached.stdout, out.stdout);
+
+    // G3. Use the observed displacement of the unconstrained aluminum winner.
+    let aluminum = receipt
+        .get("best_design")
+        .unwrap()
+        .f64_field("raw_objective_qoi")
+        .unwrap();
+    let steel_pack = include_bytes!(
+        "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+    );
+    let steel_hash = fs_blake3::hash_bytes(steel_pack).to_hex();
+    let execute = |args: &[&str]| {
+        let out = run_cli(args);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{args:?}: {}", out.stderr);
+        json_read::JsonValue::parse(&out.stdout).unwrap()
+    };
+
+    // A one-call prefix must evaluate the requested material at the
+    // declared load, including when the continuous simplex is paused.
+    let start = card_study.replace(":initial 0))", ":initial 1))");
+    let mixed = start.replace(
+        "(variables",
+        r#"(variables
+    (var "load" :target (source "load") :initial 10N :bounds (2N 25N))"#,
+    );
+    for (tag, source, calls) in [("card", start, 2.0), ("mixed", mixed, 8.0)] {
+        let path = dir.join(format!("initial-{tag}.fsim"));
+        std::fs::write(&path, source).unwrap();
+        let path = path.to_str().unwrap();
+        let split = dir.join(format!("initial-{tag}.db"));
+        let split = split.to_str().unwrap();
+        let first = execute(&["--json", "study", path, split, "--budget", "1"]);
+        let prefix = first.get("receipt").unwrap();
+        assert_eq!(
+            prefix.str_field("decision_revision"),
+            Some("assembly-decision-v5")
+        );
+        assert_eq!(prefix.str_field("status"), Some("paused"));
+        assert_eq!(prefix.f64_field("evaluations_used"), Some(1.0));
+        assert_eq!(prefix.get("card_variables"), receipt.get("card_variables"));
+        assert_eq!(
+            prefix
+                .get("best_design")
+                .unwrap()
+                .f64_field("raw_objective_qoi"),
+            Some(aluminum)
+        );
+        let resumed = execute(&[
+            "--json",
+            "study",
+            "--resume",
+            first.str_field("run").unwrap(),
+            split,
+        ]);
+        let db = dir.join(format!("initial-{tag}-full.db"));
+        let full = execute(&["--json", "study", path, db.to_str().unwrap()]);
+        let a = full.get("receipt").unwrap();
+        let b = resumed.get("receipt").unwrap();
+        assert_eq!(b.str_field("status"), Some("completed"));
+        assert_eq!(b.f64_field("evaluations_used"), Some(calls));
+        assert_eq!(b.get("trace_hash"), a.get("trace_hash"));
+        assert_eq!(b.get("best_design"), a.get("best_design"));
+        assert_eq!(
+            b.get("terminal_iterate").unwrap().get("discrete"),
+            Some(&J::parse("[0]").unwrap())
+        );
+    }
+
+    // Aluminum violates both caps. Steel must win regardless of KKT tolerance.
+    for (tag, limit, tolerance) in [
+        ("loose", 0.01, " :kkt-tol 0.01"),
+        ("default", aluminum - 5e-7, ""),
+    ] {
+        let source = card_study.replace(
+            "(optimizer :method auto",
+            &format!(
+                "(constraint \"travel\" :probe \"mass_pos\" :stat final :relation at-most :limit {limit:.17e}m)\n  (optimizer :method auto{tolerance}"
+            ),
+        );
+        let study = dir.join(format!("{tag}.fsim"));
+        std::fs::write(&study, source).unwrap();
+        let study = study.to_str().unwrap();
+        let db = dir.join(format!("{tag}.db"));
+        let full = execute(&["--json", "study", study, db.to_str().unwrap()]);
+        let split = dir.join(format!("{tag}-split.db"));
+        let split = split.to_str().unwrap();
+        let first = execute(&["--json", "study", study, split, "--budget", "1"]);
+        assert_eq!(first.str_field("study_status"), Some("paused"));
+        let resumed = execute(&[
+            "--json",
+            "study",
+            "--resume",
+            first.str_field("run").unwrap(),
+            split,
+        ]);
+        let a = full.get("receipt").unwrap();
+        let b = resumed.get("receipt").unwrap();
+        assert_eq!(b.str_field("status"), Some("completed"));
+        assert_eq!(b.get("best_design"), a.get("best_design"));
+        assert_eq!(b.get("card_variables"), a.get("card_variables"));
+        assert_eq!(b.get("trace_hash"), a.get("trace_hash"));
+        assert_eq!(b.f64_field("evaluations_used"), Some(2.0));
+        assert_eq!(b.get("incumbent_rebuilt"), Some(&J::Bool(true)));
+        let best = b.get("best_design").unwrap();
+        assert!(best.f64_field("raw_objective_qoi").unwrap() < limit);
+        assert_eq!(best.get("feasible"), Some(&J::Bool(true)));
+        let last = b.get("terminal_iterate").unwrap();
+        assert!(last.f64_field("max_violation").unwrap() > 0.0);
+        assert_eq!(last.get("feasible"), Some(&J::Bool(false)));
+        let steel = &b.get("card_variables").unwrap().as_array().unwrap()[0];
+        assert_eq!(steel.str_field("pack_hash"), Some(steel_hash.as_str()));
+        let cap = &b.get("constraints").unwrap().as_array().unwrap()[0];
+        assert_eq!(cap.get("nominal_compliant"), best.get("feasible"));
+    }
+
+    let overflow = dir.join("overflow.fsim");
+    std::fs::write(
+        &overflow,
+        card_study.replace(":sense maximize", ":sense target :target 1e200m"),
+    )
+    .unwrap();
+    let refused = run_cli(&[
+        "--json",
+        "study",
+        overflow.to_str().unwrap(),
+        dir.join("overflow.db").to_str().unwrap(),
+    ]);
+    assert_eq!(refused.exit_code, exit::REFUSED, "{}", refused.stdout);
+    assert!(format!("{}{}", refused.stdout, refused.stderr).contains("finite numeric range"));
 }
 
 #[test]
@@ -563,6 +1264,170 @@ fn heatsink_fin_spacing_cht_study_optimizes_channel_width_with_verdict_table() {
     let rep_json = std::fs::read_to_string(extract_str(&rep.stdout, "report_json")).unwrap();
     assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
     assert!(rep_json.contains("\"fin_temp_cap\""));
+    let q = json_read::JsonValue::parse(&rep_json).unwrap();
+    assert_eq!(q.str_field("authority"), Some("Estimated"));
+    assert_eq!(q.str_field("objective_unit"), Some("K"));
+    assert_eq!(q.str_field("objective_stat"), Some("final"));
+    let winner = q.get("best_design").unwrap();
+    let half_width = winner.get("x").unwrap().as_array().unwrap()[0]
+        .as_f64()
+        .unwrap();
+    let diameter = 4.0 * half_width * 0.0113 / (2.0 * half_width + 0.0113);
+    let re = 5.695713163720512 * diameter / 1.516e-5;
+    assert!((re - 1383.7).abs() < 0.1, "half_width={half_width} Re={re}");
+    let req = &q
+        .get("optimum_qoi_budget")
+        .unwrap()
+        .get("requirements")
+        .unwrap()
+        .as_array()
+        .unwrap()[0];
+    assert_eq!(req.str_field("stat"), Some("max"));
+    assert_eq!(
+        req.f64_field("nominal"),
+        winner.f64_field("raw_objective_qoi")
+    );
+    assert_eq!(req.str_field("outcome"), Some("indeterminate"));
+    assert!(
+        req.get("unmeasured_terms")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t.as_str() == Some("model-form"))
+    );
+    assert!(
+        q.str_field("no_claim")
+            .unwrap()
+            .contains("changed geometry")
+    );
+    let export = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &run_id,
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(export.exit_code, exit::SUCCESS, "{}", export.stderr);
+    let raw = std::fs::read_to_string(extract_str(&export.stdout, "package")).unwrap();
+    let pkg = fs_package::EvidencePackage::from_json(&raw).unwrap();
+    assert!(fs_checker::check(&pkg).passed());
+    assert_eq!(
+        pkg.declared_claims_unverified()[0]
+            .statement()
+            .lines()
+            .last(),
+        Some(rep_json.trim())
+    );
+
+    // G3. Increasing the imposed inlet speed takes the same device above
+    // the laminar ceiling. Refuse before creating a study ledger.
+    let name = "pires_fonseca_laminar_fin_cht.fsim";
+    let model = root.join("examples/assemblies").join(name);
+    let hot = dir.join("supercritical.fsim");
+    let src = std::fs::read_to_string(&model)
+        .unwrap()
+        .replace("5.695713163720512m/s", "12m/s");
+    std::fs::write(&hot, src).unwrap();
+    let candidate = dir.join("outside.fsim");
+    let text = rewrite_assembly_paths(&root, &std::fs::read_to_string(study).unwrap());
+    std::fs::write(
+        &candidate,
+        text.replace(model.to_str().unwrap(), hot.to_str().unwrap()),
+    )
+    .unwrap();
+    let refused = dir.join("outside.db");
+    let fail = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        candidate.to_str().unwrap(),
+        refused.to_str().unwrap(),
+    ]);
+    assert_eq!(fail.exit_code, exit::REFUSED, "{}", fail.stdout);
+    assert!(format!("{}{}", fail.stdout, fail.stderr).contains("exceeds laminar CHT ceiling"));
+    assert!(!refused.exists());
+}
+
+#[test]
+fn fin_study_exports_one_rebuild_when_the_first_trial_stays_best() {
+    use fs_lbm::conjugate::FLOW_SWEEP;
+    use json_read::JsonValue as J;
+    thread_local! {
+        static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let root = repo_root();
+    let dir = scratch_dir("early-winner");
+    let path = dir.join("target.fsim");
+    let original = include_str!("../../../examples/studies/heatsink_fin_spacing_study.fsim");
+    // Target the measured numerical baseline to keep the first candidate.
+    let input = rewrite_assembly_paths(&root, original).replace(
+        ":sense minimize",
+        r#":sense target :target 313.1061678711162K)
+  (constraint "heating" :probe "base_power" :stat final :relation at-least :limit 0W"#,
+    );
+    std::fs::write(&path, input).unwrap();
+    FLOW_SWEEP.set(Some(|i, _| {
+        if i == 0 {
+            STARTS.set(STARTS.get() + 1);
+        }
+    }));
+    let execute = |args: &[&str]| {
+        let out = run_cli(args);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{}", out.stderr);
+        J::parse(&out.stdout).unwrap()
+    };
+    let db = dir.join("hops.db");
+    let two = db.to_str().unwrap();
+    let whole = execute(&[
+        "--json",
+        "study",
+        path.to_str().unwrap(),
+        dir.join("full.db").to_str().unwrap(),
+    ]);
+    let full_count = STARTS.replace(0);
+    let mut split = execute(&[
+        "--json",
+        "study",
+        path.to_str().unwrap(),
+        two,
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(STARTS.get(), 1);
+    let mut wall = split.f64_field("wall_consumed_s").unwrap();
+    for partial in [true, false] {
+        let mut cmd = vec![
+            "--json",
+            "study",
+            "--resume",
+            split.str_field("run").unwrap(),
+            two,
+        ];
+        if partial {
+            cmd.extend(["--budget", "1"]);
+        }
+        split = execute(&cmd);
+        let used = split.f64_field("wall_consumed_s").unwrap();
+        assert!(used >= wall);
+        assert!((used + split.f64_field("wall_remaining_s").unwrap() - 120.0).abs() < 1e-8);
+        wall = used;
+        if partial {
+            assert_eq!(STARTS.get(), 2);
+        }
+    }
+    FLOW_SWEEP.set(None);
+    let a = whole.get("receipt").unwrap();
+    let b = split.get("receipt").unwrap();
+    assert_eq!(a.get("best_design"), b.get("best_design"));
+    assert_eq!(a.get("budget_summary"), b.get("budget_summary"));
+    assert_eq!(a.get("incumbent_rebuilt"), Some(&J::Bool(false)));
+    assert_eq!(b.get("incumbent_rebuilt"), Some(&J::Bool(true)));
+    assert_eq!(STARTS.get(), full_count + 1, "one extra forward solve");
+    let heat = &b.get("constraints").unwrap().as_array().unwrap()[0];
+    assert_eq!(heat.str_field("unit"), Some("W"));
+    assert!(heat.f64_field("value").unwrap() > 0.0);
+    assert_eq!(a.get("constraints"), b.get("constraints"));
 }
 
 #[test]
@@ -571,6 +1436,21 @@ fn gas_cavity_modal_tuning_study_hits_target_frequency_with_verdict_table() {
     let study = root.join("examples/studies/gas_cavity_modal_tuning.fsim");
     let dir = scratch_dir("gas-modal");
     let ledger = dir.join("study.db");
+
+    let invalid = dir.join("modal-beat.fsim");
+    let source = std::fs::read_to_string(&study)
+        .unwrap()
+        .replace(":stat max", ":stat beat-frequency");
+    std::fs::write(&invalid, rewrite_assembly_paths(&root, &source)).unwrap();
+    let bad = run_cli(&[
+        "--json",
+        "study",
+        invalid.to_str().unwrap(),
+        ledger.to_str().unwrap(),
+    ]);
+    assert_eq!(bad.exit_code, exit::REFUSED);
+    assert!(format!("{}{}", bad.stderr, bad.stdout).contains("sampled transient signal"));
+    assert!(!ledger.exists());
 
     let out = run_cli(&[
         "frankensim",
@@ -828,6 +1708,126 @@ fn oscillator_target_and_velocity_constraint_units_admit_rescale_refuse_and_surv
     let pkg_json = std::fs::read_to_string(extract_str(&pkg.stdout, "package")).unwrap();
     assert!(pkg_json.contains("objective=mass_pos.final[m]"), "{pkg_json}");
     assert!(pkg_json.contains("constraints=[final_vel_cap:m/s]"), "{pkg_json}");
+    let decoded = fs_package::EvidencePackage::from_json(&pkg_json).unwrap();
+    assert!(fs_checker::check(&decoded).passed());
+    let root = decoded.try_merkle_root().unwrap();
+    assert!(fs_checker::check_json(&pkg_json, Some(root), None).passed());
+    let other = fs_blake3::ContentHash::from_hex(&"01".repeat(32)).unwrap();
+    assert!(!fs_checker::check_json(&pkg_json, Some(other), None).passed());
+    let altered = pkg_json.replace("at-most", "at-least");
+    assert_ne!(pkg_json, altered);
+    assert!(!fs_checker::check_json(&altered, Some(root), None).passed());
+    assert!(
+        decoded
+            .magnitude_budget()
+            .unwrap()
+            .estimated_dispersion
+            .is_infinite()
+    );
+    let statement = decoded.declared_claims_unverified()[0].statement();
+    assert_eq!(statement.lines().last().unwrap(), rep_json.trim());
+    let question = json_read::JsonValue::parse(&rep_json).unwrap();
+    assert_eq!(question.str_field("objective_sense"), Some("target"));
+    assert!((question.f64_field("objective_target").unwrap() - 0.009).abs() < 1e-16);
+    let row = &question.get("constraints").unwrap().as_array().unwrap()[0];
+    assert_eq!(row.f64_field("limit"), Some(0.32));
+    assert_eq!(row.str_field("relation"), Some("at-most"));
+    assert_eq!(row.str_field("robust_status"), Some("indeterminate"));
+    assert_eq!(
+        row.f64_field("nominal_margin"),
+        Some(0.32 - row.f64_field("value").unwrap())
+    );
+    let rows = question
+        .get("optimum_qoi_budget")
+        .unwrap()
+        .get("requirements")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(rows[0].str_field("id"), Some("pos_limit"));
+    let assessed = rows
+        .iter()
+        .find(|r| r.str_field("id") == row.str_field("budget_id"))
+        .unwrap();
+    assert_eq!(assessed.str_field("stat"), Some("final"));
+    assert_eq!(assessed.str_field("probe"), Some("mass_vel"));
+    assert_eq!(assessed.f64_field("nominal"), row.f64_field("value"));
+    assert!(
+        !assessed
+            .get("unmeasured_terms")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Same name as a base requirement, different probe, statistic and direction.
+    // Both caps are inactive at the first DFO point. Only the question changes.
+    let mut first = None;
+    for limit in [0.10, 0.15] {
+        let src = base
+            .replace(":method adjoint", ":method dfo")
+            .replace(":max-iters 30", ":max-iters 4")
+            .replace("final_vel_cap", "pos_limit")
+            .replace(
+                ":stat final :relation at-most :limit 0.32m/s",
+                &format!(":stat max :relation at-least :limit {limit}m/s"),
+            );
+        let path = dir.join(format!("lower-{limit}.fsim"));
+        std::fs::write(&path, src).unwrap();
+        let out = run_cli(&[
+            "frankensim",
+            "--json",
+            "study",
+            path.to_str().unwrap(),
+            conv_db.to_str().unwrap(),
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{}", out.stderr);
+        let id = extract_str(&out.stdout, "run");
+        let export = run_cli(&[
+            "frankensim",
+            "--json",
+            "package",
+            &id,
+            conv_db.to_str().unwrap(),
+        ]);
+        assert_eq!(export.exit_code, exit::SUCCESS, "{}", export.stderr);
+        let raw = std::fs::read_to_string(extract_str(&export.stdout, "package")).unwrap();
+        let pkg = fs_package::EvidencePackage::from_json(&raw).unwrap();
+        let claim = pkg.declared_claims_unverified()[0].statement();
+        let q = json_read::JsonValue::parse(claim.lines().last().unwrap()).unwrap();
+        let c = &q.get("constraints").unwrap().as_array().unwrap()[0];
+        assert_eq!(c.str_field("name"), Some("pos_limit"));
+        assert_eq!(c.str_field("relation"), Some("at-least"));
+        assert_eq!(c.f64_field("limit"), Some(limit));
+        assert_eq!(
+            c.f64_field("nominal_margin"),
+            Some(c.f64_field("value").unwrap() - limit)
+        );
+        let reqs = q
+            .get("optimum_qoi_budget")
+            .unwrap()
+            .get("requirements")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(reqs[0].str_field("probe"), Some("mass_pos"));
+        assert_ne!(c.str_field("budget_id"), Some("pos_limit"));
+        let bound = reqs
+            .iter()
+            .find(|r| r.str_field("id") == c.str_field("budget_id"))
+            .unwrap();
+        assert_eq!(bound.str_field("probe"), Some("mass_vel"));
+        assert_eq!(bound.str_field("stat"), Some("max"));
+        assert_eq!(bound.str_field("relation"), Some("at-least"));
+        assert_eq!(bound.f64_field("limit"), Some(limit));
+        let winner = q.get("best_design").unwrap().get("x").unwrap().clone();
+        if let Some((point, prior)) = &first {
+            assert_eq!(point, &winner);
+            assert!(!fs_checker::check_against_root(&pkg, *prior).passed());
+        }
+        first = Some((winner, pkg.try_merkle_root().unwrap()));
+    }
 }
 
 #[test]
@@ -1243,6 +2243,32 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
         );
     };
 
+    for (tag, src, duplicate) in [
+        (
+            "fo_duplicate",
+            &fo_src,
+            r#"(var "shadow" :target (source "load") :initial 9N :bounds (2N 25N))"#,
+        ),
+        (
+            "srm_duplicate",
+            &srm_src,
+            r#"(var "shadow" :target (geometry "slab" "lx") :initial 0.01343m :bounds (0.01318m 0.01368m))"#,
+        ),
+    ] {
+        assert_refusal(
+            tag,
+            "study",
+            "shadow",
+            "SI",
+            "single writer",
+            "admission",
+            &src.replace("(variables", &format!("(variables {duplicate}")),
+            &[],
+            "cli-assembly-study-duplicate-target",
+            "shadow",
+        );
+    }
+
     // 1. Wrong-unit twins of forced_oscillator_adjoint and srm1453_slab_uq through the actual binary.
     assert_refusal(
         "fo_wrong_target_unit",
@@ -1439,7 +2465,7 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
         "tangent",
         "slab_heat_rate",
         "[L=2, M=1, T=-3, Theta=0, I=0, N=0]",
-        "budget=4<required=8",
+        "budget=4<required=9",
         "preflight-budget",
         &srm_src
             .replace("(allow \"fs-uq\")", "(allow \"fs-uq\") (allow \"fs-adjoint\")")
@@ -1447,7 +2473,7 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
             .replace(":propagate-cards true", ":propagate-cards false"),
         &["--budget", "4"],
         "cli-assembly-study-budget",
-        "at least 8 atomic evaluations",
+        "at least 9 atomic evaluations",
     );
 
     // 5. Bounded partial UQ (`--budget 3`), budget-exhausted UQ (`max-evals 6` on 8-sample QMC),
@@ -1479,6 +2505,37 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
     );
     let lhs_val = J::parse(&lhs_part.stdout).unwrap();
     assert_eq!(lhs_val.str_field("study_status"), Some("paused"));
+    let one_db = dir.join("one_sample.db");
+    let single = run_bin(&[
+        "--json",
+        "study",
+        lhs_path.to_str().unwrap(),
+        one_db.to_str().unwrap(),
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(single.exit_code, exit::SUCCESS, "{}", single.stderr);
+    let paused = J::parse(&single.stdout).unwrap();
+    let receipt = paused.get("receipt").unwrap();
+    assert_eq!(receipt.f64_field("samples_completed"), Some(1.0));
+    assert_eq!(receipt.get("std_dev"), Some(&J::Null));
+    let export = run_bin(&[
+        "--json",
+        "package",
+        paused.str_field("run").unwrap(),
+        one_db.to_str().unwrap(),
+    ]);
+    assert_eq!(export.exit_code, exit::SUCCESS, "{}", export.stderr);
+    let raw = std::fs::read_to_string(extract_str(&export.stdout, "package")).unwrap();
+    let package = fs_package::EvidencePackage::from_json(&raw).unwrap();
+    assert!(fs_checker::check(&package).passed());
+    assert!(
+        package
+            .magnitude_budget()
+            .unwrap()
+            .estimated_dispersion
+            .is_infinite()
+    );
     let lhs_rec = lhs_val.get("receipt").unwrap();
     assert_eq!(lhs_rec.f64_field("samples_completed"), Some(3.0));
     assert_eq!(lhs_rec.f64_field("samples_planned"), Some(8.0));
@@ -1625,6 +2682,118 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
 }
 
 #[test]
+fn six_input_slab_tangent_retains_asymmetric_tail_and_exact_central_band() {
+    use json_read::JsonValue as J;
+    let root = repo_root();
+    let dir = scratch_dir("six-input");
+    let base = rewrite_assembly_paths(
+        &root,
+        &std::fs::read_to_string(root.join("examples/studies/srm1453_slab_uq.fsim")).unwrap(),
+    );
+    let b = 0.01001_f64;
+    let d = b * 0.015;
+    let mut vars = String::new();
+    for (axis, length) in [("lx", 0.01343), ("ly", 0.25), ("lz", 0.25)] {
+        vars.push_str(&format!(
+            r#"(var "{axis}" :target (geometry "slab" "{axis}") :initial {length}m :bounds ({:.17}m {:.17}m)) "#,
+            length * (1.0 - d), length * (1.0 + d),
+        ));
+    }
+    for (name, temp) in [("hot_face", 307.15), ("cold_face", 287.15)] {
+        vars.push_str(&format!(
+            r#"(var "{name}" :target (source "{name}") :initial {temp}K :bounds ({:.17}K {:.17}K)) "#,
+            temp - 20.0 * d, temp + 20.0 * d,
+        ));
+    }
+    let src = format!(
+        "{}(variables {vars}) {}",
+        &base[..base.find("(variables").unwrap()],
+        &base[base.find("(uncertainty").unwrap()..]
+    )
+    .replace(":method anytime-pass-prob", ":method tangent");
+    let q0 = (0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15) * 0.25 * 0.25 * 20.0 / 0.01343;
+    let scale = 0.015 * q0;
+    let tail = b.powi(6) / (720.0 * 2.0 * (2.0 * b).powi(5));
+    for (tag, relation, x, expected) in [
+        ("denied", "at-most", 0.9, 0.95),
+        ("center", "at-most", 0.9, 0.95),
+        ("tail", "at-least", 1.0 + 4.0 * b, tail),
+    ] {
+        let file = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        let mut input = src
+            .replace("at-most", relation)
+            .replace("3.35W", &format!("{:.17}W", q0 + x * scale));
+        if tag != "denied" {
+            input = input.replace(
+                "(allow \"fs-uq\")",
+                "(allow \"fs-uq\") (allow \"fs-adjoint\")",
+            );
+        }
+        std::fs::write(&file, input).unwrap();
+        let out = run_bin(&[
+            "--json",
+            "study",
+            file.to_str().unwrap(),
+            db.to_str().unwrap(),
+        ]);
+        if tag == "denied" {
+            assert_eq!(out.exit_code, exit::REFUSED);
+            assert!(format!("{}{}", out.stdout, out.stderr).contains("fs-adjoint"));
+            assert!(!db.exists());
+            continue;
+        }
+        assert_eq!(
+            out.exit_code,
+            exit::SUCCESS,
+            "{tag}: {} {}",
+            out.stderr,
+            out.stdout
+        );
+        let env = J::parse(&out.stdout).unwrap();
+        let rec = env.get("receipt").unwrap();
+        let gradient = rec
+            .get("tangent_verification")
+            .unwrap()
+            .get("gradient")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let k = q0 * 0.01343 / (0.25 * 0.25 * 20.0);
+        let widths = [
+            0.01343 * d,
+            0.25 * d,
+            0.25 * d,
+            20.0 * d,
+            20.0 * d,
+            k * 0.015,
+        ];
+        assert_eq!(gradient.len(), widths.len());
+        for (i, (g, hw)) in gradient.iter().zip(widths).enumerate() {
+            let actual = g.as_f64().unwrap().abs() * hw / scale;
+            let reference = if i == 5 { 1.0 } else { b };
+            assert!(
+                (actual - reference).abs() < 1e-10,
+                "input {i}: {actual} vs {reference}"
+            );
+        }
+        for (key, want) in [("q05", -0.9), ("mean", 0.0), ("q95", 0.9)] {
+            let got = (rec.f64_field(key).unwrap() - q0) / scale;
+            assert!(
+                (got - want).abs() < 1e-9,
+                "{tag} {key}: {got} vs {want}, scale={scale}"
+            );
+        }
+        let got = rec.f64_field("compliance_prob").unwrap();
+        assert!(
+            (got - expected).abs() < 1e-11,
+            "{tag}: {got} vs {expected}, {}",
+            out.stdout
+        );
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() {
     use json_read::JsonValue as J;
@@ -1757,6 +2926,14 @@ fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() 
     assert_eq!(checked_pkg.breakdown().verified, 0);
     assert_eq!(checked_pkg.breakdown().validated, 0);
     assert!(pkg_txt.contains("uq_v=2"));
+    let statement = parsed_pkg.declared_claims_unverified()[0].statement();
+    assert_eq!(statement.lines().last().unwrap(), rep_json_txt.trim());
+    assert_eq!(rep_json.str_field("requirement_relation"), Some("at-most"));
+    assert_eq!(rep_json.f64_field("requirement_limit"), Some(3.16));
+    assert_eq!(
+        parsed_pkg.magnitude_budget().unwrap().estimated_dispersion,
+        rec.f64_field("std_dev").unwrap()
+    );
 
     // 4. Legacy v1 receipt compatibility: seed a legacy v1 UQ receipt (no `uq_semantics_version`,
     //    `assembly-study-uq-report.v1`) for the same study_id in a fresh ledger, verify `report`
@@ -1988,6 +3165,7 @@ fn independent_proof_of_affine_and_real_slab_uq_statistics_cards_and_unsupported
     for (tag, init_k, expected_nom, expected_nom_pass) in [
         ("affine_init_lo", "297.40K", 0.25_f64, true),
         ("affine_init_hi", "298.90K", 1.75_f64, false),
+        ("affine_near_cut", "298.150000000001K", 1.000000000001, false),
     ] {
         let sp = dir.join(format!("{tag}.fsim"));
         let db = dir.join(format!("{tag}.db"));
@@ -2018,6 +3196,7 @@ fn independent_proof_of_affine_and_real_slab_uq_statistics_cards_and_unsupported
             Some("linearized-uniform-tangent")
         );
         assert!((rec.f64_field("nominal_value").unwrap() - expected_nom).abs() < 1.0e-10);
+        assert_eq!(rec.f64_field("evaluations_used"), Some(5.0));
         assert_eq!(rec.get("nominal_compliant"), Some(&J::Bool(expected_nom_pass)));
         assert!(matches!(rec.get("standard_error"), Some(J::Null)));
         assert!(rec.str_field("standard_error_reason").is_some());
@@ -2938,6 +4117,14 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
         .str_field("run")
         .unwrap()
         .to_owned();
+    let cached = run_cli(&[
+        "--json",
+        "study",
+        tan_sp.to_str().unwrap(),
+        tan_db.to_str().unwrap(),
+    ]);
+    assert_eq!(cached.exit_code, exit::SUCCESS, "{}", cached.stderr);
+    assert_eq!(cached.stdout, tan_run.stdout);
     let tan_res = run_cli(&[
         "frankensim",
         "--json",
@@ -2962,6 +4149,28 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
         tan_db.to_str().unwrap(),
     ]);
     assert_eq!(tan_rep.exit_code, exit::SUCCESS, "{}", tan_rep.stderr);
+
+    // A sealed receipt with a different mean cannot stand in for the paid draw.
+    let tan_hash = ContentHash::from_hex(tan_id.strip_prefix("study-").unwrap()).unwrap();
+    let bytes = Ledger::open(tan_db.to_str().unwrap())
+        .unwrap()
+        .get_artifact_bounded(&tan_hash, 16 * 1024 * 1024)
+        .unwrap()
+        .unwrap();
+    let raw = std::str::from_utf8(&bytes).unwrap();
+    let tan = J::parse(raw).unwrap();
+    let mean = tan.get("mean").unwrap().number_raw().unwrap();
+    let forged = raw.replacen(&format!(r#""mean":{mean}"#), r#""mean":999"#, 1);
+    assert_ne!(forged, raw);
+    seal_synthetic_receipt(&tan_db, tan.str_field("study_id").unwrap(), &[], &forged);
+    let refused = run_cli(&[
+        "--json",
+        "study",
+        tan_sp.to_str().unwrap(),
+        tan_db.to_str().unwrap(),
+    ]);
+    assert_eq!(refused.exit_code, exit::REFUSED, "{}", refused.stdout);
+    assert!(refused.stderr.contains("cli-assembly-study-resume-corrupt"));
 
     // -------------------------------------------------------------------------
     // 4. Legacy version refusals (v1 design checkpoint + pre-checkpoint UQ) while
@@ -3290,6 +4499,26 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
         r_uq_bad.stderr
     );
 
+    // A valid checkpoint and trace cannot authorize a different displayed decision.
+    for (key, replacement) in [("best_design", "{}"), ("card_variables", "[{}]")] {
+        let changed = fo_p1_rec_raw.replacen(
+            &format!("\"{key}\":"),
+            &format!("\"{key}\":{replacement},\"original\":"),
+            1,
+        );
+        assert_ne!(changed, fo_p1_rec_raw);
+        let pointer = seal_synthetic_receipt(&fo_db_split, &fo_sid, &[], &changed);
+        let refused = run_cli(&[
+            "--json",
+            "study",
+            "--resume",
+            &pointer,
+            fo_db_split.to_str().unwrap(),
+        ]);
+        assert_eq!(refused.exit_code, exit::REFUSED, "{}", refused.stdout);
+        assert!(refused.stderr.contains("cli-assembly-study-resume-corrupt"));
+    }
+
     // 5f. Tampered design receipt status (`"paused"` -> `"completed"` while keeping
     //     non-terminal stop_reason) must refuse with `cli-assembly-study-resume-corrupt`!
     let bad_status_rec =
@@ -3312,6 +4541,28 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
         "{}",
         r_status.stderr
     );
+    // Repeating the original command must not turn that same forged
+    // completion into a cache hit or silently reset a conflicting charge.
+    let replay = || {
+        run_cli(&[
+            "--json",
+            "study",
+            fo_study_a.to_str().unwrap(),
+            fo_db_split.to_str().unwrap(),
+        ])
+    };
+    let rejected = replay();
+    assert_eq!(rejected.exit_code, exit::REFUSED, "{}", rejected.stdout);
+    assert!(
+        rejected
+            .stderr
+            .contains("cli-assembly-study-resume-corrupt")
+    );
+    let bad_wall = bad_status_rec.replacen('{', r#"{"consumed_wall_s":99.0,"#, 1);
+    seal_synthetic_receipt(&fo_db_split, &fo_sid, &[], &bad_wall);
+    let conflict = replay();
+    assert_eq!(conflict.exit_code, exit::BUDGET, "{}", conflict.stdout);
+    assert!(conflict.stderr.contains("wall metric conflicts"));
 
     // 5g. Tampered UQ receipt status (`"paused"` -> `"budget-exhausted"` while keeping
     //     pause stop_reason) must refuse with `cli-assembly-study-resume-corrupt`!
@@ -3343,7 +4594,7 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn all_six_tracked_studies_plus_discrete_and_forced_stop_match_unbroken_vs_split() {
+fn all_six_tracked_resumable_studies_plus_discrete_and_forced_stop_match_unbroken_vs_split() {
     use fs_ledger::{Ledger, MAIN_BRANCH};
     use json_read::JsonValue as J;
 
@@ -3733,8 +4984,3 @@ fn all_six_tracked_studies_plus_discrete_and_forced_stop_match_unbroken_vs_split
         forced_again.stderr
     );
 }
-
-
-
-
-

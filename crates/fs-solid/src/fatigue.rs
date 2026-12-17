@@ -41,6 +41,9 @@ use crate::loads3::{LoadError3, TetLoadCase3, TetLoadSolution3};
 
 /// Chronological Mode-I crack growth from the original elastic stress solves.
 pub mod crack_growth;
+/// PO-24 competing failure-mode reliability, blind-holdout validation ladder, and
+/// conservative internal-state remesh transfer (`e3.solid_life_holdout`).
+pub mod life_ladder;
 
 /// An explicitly calibrated fixed-plane observation at one original element.
 #[derive(Debug, Clone)]

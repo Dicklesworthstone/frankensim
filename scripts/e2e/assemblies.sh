@@ -262,11 +262,14 @@ expect_refusal srm_bad_dt 4 "face temperature difference must be 20 K" --json ru
 SRM_BAD_LX="$ARTIFACT_DIR/srm1453_bad_lx.fsim"
 sed 's/0.01343m/0.0254m/' "$ASM_DIR/srm1453_slab.fsim" > "$SRM_BAD_LX"
 expect_refusal srm_bad_lx 4 "outside SRM 1453 production-run range" --json run "$SRM_BAD_LX" "$ARTIFACT_DIR/ledgers/ref6.db" --materials "$SRM_PACK" --analysis stationary
+SRM_FIXED="$ARTIFACT_DIR/srm1453_fixed.fsim"
+sed -e '/envelope boundary-conditions.*"cold_face"/d' -e 's/:target "hot_face"/:target "environment.ambient-temp"/' "$ASM_DIR/srm1453_slab.fsim" > "$SRM_FIXED"
+run_case srm1453_fixed "$SRM_FIXED" --materials "$SRM_PACK" --analysis stationary
 SRM_FAIL="$ARTIFACT_DIR/srm1453_fail.fsim"
-sed 's/3.35W/2.95W/' "$ASM_DIR/srm1453_slab.fsim" > "$SRM_FAIL"
+sed 's/3.35W/2.95W/' "$SRM_FIXED" > "$SRM_FAIL"
 run_case srm1453_fail "$SRM_FAIL" --materials "$SRM_PACK" --analysis stationary
 SRM_IND="$ARTIFACT_DIR/srm1453_ind.fsim"
-sed 's/3.35W/3.20W/' "$ASM_DIR/srm1453_slab.fsim" > "$SRM_IND"
+sed 's/3.35W/3.20W/' "$SRM_FIXED" > "$SRM_IND"
 run_case srm1453_ind "$SRM_IND" --materials "$SRM_PACK" --analysis stationary
 BOB_OOD="$ARTIFACT_DIR/block_on_belt_ood_n.fsim"
 sed 's/:normal-force 5N/:normal-force 6N/' "$ASM_DIR/block_on_belt.fsim" > "$BOB_OOD"
@@ -405,11 +408,19 @@ k_srm = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15
 q_srm = k_srm * (0.25 * 0.25 / 0.01343) * 20.0
 srm_rel = abs(psrm["slab_heat_rate"][0] - q_srm) / q_srm
 assert srm_rel <= 1e-12 and psrm["stationary.residual_norm"][0] == 0.0, (srm_rel, psrm)
-r_pass = e_srm["qoi_budget"]["requirements"][0]
-byk_srm = {t["kind"]: t for t in r_pass["terms"]}
-assert r_pass["outcome"] == "pass" and r_pass["unmeasured_terms"] == [] and [t["kind"] for t in r_pass["terms"]] == CANON_TERMS, r_pass
-assert byk_srm["discretization"]["state"] == "negligible" and byk_srm["model-form"]["state"] == "negligible", byk_srm
+r_srm = e_srm["qoi_budget"]["requirements"][0]
+byk_srm = {t["kind"]: t for t in r_srm["terms"]}
+assert r_srm["outcome"] == "indeterminate" and r_srm["unmeasured_terms"] == ["model-form"], r_srm
+assert [t["kind"] for t in r_srm["terms"]] == CANON_TERMS and byk_srm["model-form"]["state"] == "no-data", r_srm
 assert all(byk_srm[k]["state"] == "measured" and byk_srm[k]["value"] > 0.0 for k in ("roundoff", "parameters", "geometry", "boundary-conditions", "measurement")), byk_srm
+joint_hi = 1.015 * k_srm * 0.2505**2 * 20.1 / 0.01318 + 0.005
+assert abs(q_srm + sum(byk_srm[k]["value"] for k in ("parameters", "geometry", "boundary-conditions", "measurement")) - joint_hi) < 1e-11, byk_srm
+# Fixed prescribed temperatures with only the ambient air varying keep ΔT at 20 K.
+r_pass = ld("srm1453_fixed.explain.json")["qoi_budget"]["requirements"][0]
+byk_fixed = {t["kind"]: t for t in r_pass["terms"]}
+assert r_pass["outcome"] == "pass" and r_pass["unmeasured_terms"] == [] and [t["kind"] for t in r_pass["terms"]] == CANON_TERMS, r_pass
+assert byk_srm["discretization"]["state"] == byk_fixed["discretization"]["state"] == byk_fixed["model-form"]["state"] == "negligible", byk_fixed
+assert byk_fixed["boundary-conditions"]["state"] == "measured" and byk_fixed["boundary-conditions"]["value"] == 0.0, byk_fixed
 r_fail = ld("srm1453_fail.explain.json")["qoi_budget"]["requirements"][0]
 r_ind = ld("srm1453_ind.explain.json")["qoi_budget"]["requirements"][0]
 assert r_fail["outcome"] == "fail" and r_fail["unmeasured_terms"] == [], r_fail
@@ -1051,7 +1062,8 @@ receipt = {
       "errors": {"free_pair_dissipated_rel": sf_q, "ledger_accounts_rel": sf_acc, "energy_residual_j": wres(e_sf),
                  "disc_spin_rel": sf_w, "cell_heat_over_2ulp_floor": sf_c}},
     "srm1453_slab": {"run": ld("srm1453.run.json")["run"],
-      "verdict": {"id": r_pass["id"], "outcome": r_pass["outcome"], "fail_drill": r_fail["outcome"], "indeterminate_drill": r_ind["outcome"], "unmeasured_terms": r_pass["unmeasured_terms"]},
+      "verdict": {"id": r_srm["id"], "outcome": r_srm["outcome"], "unmeasured_terms": r_srm["unmeasured_terms"],
+                  "fixed_faces": {"pass_drill": r_pass["outcome"], "fail_drill": r_fail["outcome"], "indeterminate_drill": r_ind["outcome"]}},
       "errors": {"heat_rate_rel": srm_rel, "stationary_residual_norm": psrm["stationary.residual_norm"][0]}},
     "two_mass_chain": {"runs": {m: ld(f"tmc_{m}.run.json")["run"] for m in ("modal", "stationary", "transient", "half")}, "added_as_file_only": True,
       "mode_verdicts": {"modal": bv_tm_m, "stationary": bv_tm_s, "transient": bv_tm_t, "half": bv_tm_h},

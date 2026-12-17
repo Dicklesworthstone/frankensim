@@ -8,13 +8,15 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
+use fs_blake3::{ContentHash, DomainHasher};
 use fs_flux::{
     ContactExclusionMask, GasFilmApplicability, GasFilmBoundaryTopology, GasFilmBudget,
     GasFilmCheckpoint, GasFilmError, GasFilmGrid1d, GasFilmIdentity, GasFilmInput,
-    GasFilmInputAuthority, GasFilmReceipt, GasFilmUncertainty, IsothermalIdealGas, MovingWallInput,
-    RoughnessPolicy, SlipPolicy, isothermal_compressible_reynolds_model_id,
+    GasFilmInputAuthority, GasFilmReceipt, GasFilmUncertainty, GasPropertyCard, IsothermalIdealGas,
+    MovingWallInput, RoughnessPolicy, SlipPolicy, Vec3, isothermal_compressible_reynolds_model_id,
     solve_isothermal_gas_film_1d,
 };
+use fs_material::gas::{GasSpec, GasState};
 
 /// Stable identity for this declared independent-sector approximation.
 pub const TILTED_DISC_GAS_FILM_ADAPTER_ID: &str = "euler-disc-tilted-sector-gas-film-v1";
@@ -138,6 +140,166 @@ impl fmt::Display for AirFilmError {
 }
 
 impl std::error::Error for AirFilmError {}
+
+/// A stationary, nominal USSA-1976 dry-air state. Humidity is explicitly
+/// zero. This is a model input, with no measured or calibration authority.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NominalDryAir {
+    state: GasState,
+    identity: ContentHash,
+}
+
+impl NominalDryAir {
+    /// Freeze a single operating point in the engineering window of
+    /// `data/matdb/seed-v1/air-dry-ussa1976`. Do not extrapolate into vacuum.
+    pub fn try_new(temperature_k: f64, absolute_pressure_pa: f64) -> Result<Self, AirFilmError> {
+        if !(273.15..=313.15).contains(&temperature_k) {
+            return Err(AirFilmError::InvalidInput {
+                field: "temperature_k",
+            });
+        }
+        if !(80_000.0..=110_000.0).contains(&absolute_pressure_pa) {
+            return Err(AirFilmError::InvalidInput {
+                field: "absolute_pressure_pa",
+            });
+        }
+        let spec = GasSpec::dry_air_ussa1976();
+        let state = GasState::try_new(&spec, temperature_k, absolute_pressure_pa)
+            .map_err(|_| AirFilmError::InvalidInput { field: "dry_air" })?;
+        state
+            .validate_coherence()
+            .map_err(|_| AirFilmError::NonFiniteDerived { field: "dry_air" })?;
+        // The domain fixes the EOS, USSA conductivity fit, composition,
+        // validity window, zero ambient velocity and nominal authority.
+        let mut hash = DomainHasher::new("org.frankensim.euler.nominal-still-dry-air-ussa1976.v1");
+        for value in [
+            spec.molar_mass,
+            spec.gamma,
+            spec.sutherland_beta,
+            spec.sutherland_s,
+            state.temperature,
+            state.pressure,
+            state.specific_gas_constant,
+            state.density,
+            state.dynamic_viscosity,
+            state.sound_speed,
+            state.specific_heat_cp,
+            state.thermal_conductivity,
+        ] {
+            hash.update(&value.to_le_bytes());
+        }
+        Ok(Self {
+            state,
+            identity: hash.finalize(),
+        })
+    }
+
+    /// Thermodynamic and transport values derived together by `fs-material`.
+    #[must_use]
+    pub const fn state(&self) -> &GasState {
+        &self.state
+    }
+
+    /// Quiescent far field for the exterior force and Mach-number calculation.
+    #[must_use]
+    pub fn exterior_card(&self) -> GasPropertyCard {
+        GasPropertyCard {
+            source_id: format!("ussa1976/dry-still-v1/{}", self.identity),
+            density_kg_per_m3: Some(self.state.density),
+            dynamic_viscosity_pa_s: Some(self.state.dynamic_viscosity),
+            speed_of_sound_m_per_s: Some(self.state.sound_speed),
+            velocity_world_m_per_s: Vec3::ZERO,
+        }
+    }
+
+    /// Replace the gas, initial and reference pressures, sound speed and
+    /// mean free path in a strip request. The caller supplies the path at
+    /// this exact operating point. Keep the caller's wall rules, uncertainty,
+    /// motion, boundary topology and authority. Only ambient baths are admitted.
+    pub fn bind_film(
+        &self,
+        mut input: TiltedDiscAirFilmInput,
+        mean_free_path_m: f64,
+    ) -> Result<TiltedDiscAirFilmInput, AirFilmError> {
+        let id = self.film_id(input.boundary, mean_free_path_m)?;
+        input.identity.gas_species_id = id;
+        input.identity.eos_id = Self::EOS.into();
+        input.identity.viscosity_source_id = Self::VISCOSITY.into();
+        input.identity.thermal_model_id = Self::THERMAL.into();
+        input.gas = self.film_gas();
+        input.initial_absolute_pressure_pa = self.state.pressure;
+        input.gauge_reference_absolute_pressure_pa = self.state.pressure;
+        input.applicability.speed_of_sound_m_per_s = self.state.sound_speed;
+        input.applicability.mean_free_path_m = mean_free_path_m;
+        Ok(input)
+    }
+
+    const PREFIX: &str = "ussa1976/dry-film-v1/";
+    const EOS: &str = "ussa1976/ideal-gas-v1";
+    const VISCOSITY: &str = "ussa1976/sutherland-v1";
+    const THERMAL: &str = "ussa1976/isothermal-cpT-v1";
+
+    fn film_gas(&self) -> IsothermalIdealGas {
+        IsothermalIdealGas {
+            specific_gas_constant_j_kg_k: self.state.specific_gas_constant,
+            temperature_k: self.state.temperature,
+            dynamic_viscosity_pa_s: self.state.dynamic_viscosity,
+            declared_density_kg_m3: self.state.density,
+            // Calorically perfect gas, sensible enthalpy referenced to 0 K.
+            declared_specific_enthalpy_j_kg: self.state.specific_heat_cp * self.state.temperature,
+        }
+    }
+
+    fn film_id(
+        &self,
+        boundary: GasFilmBoundaryTopology,
+        path: f64,
+    ) -> Result<String, AirFilmError> {
+        positive(path, "mean_free_path_m")?;
+        let topology = match boundary {
+            GasFilmBoundaryTopology::Sealed => "sealed",
+            GasFilmBoundaryTopology::MixedEnds {
+                left_absolute_pressure_pa: None,
+                right_absolute_pressure_pa: Some(p),
+            } if p.to_bits() == self.state.pressure.to_bits() => "open-rim",
+            _ => {
+                return Err(AirFilmError::Unavailable {
+                    reason: "nominal-dry-air-requires-sealed-or-ambient-rim",
+                });
+            }
+        };
+        Ok(format!(
+            "{}{}/{topology}/{:016x}",
+            Self::PREFIX,
+            self.identity,
+            path.to_bits()
+        ))
+    }
+
+    // Public film requests can be edited between binding and solving. A
+    // retained nominal identity must still describe the entire gas input.
+    fn check_binding(input: &TiltedDiscAirFilmInput) -> Result<(), AirFilmError> {
+        let id = &input.identity;
+        if !id.gas_species_id.starts_with(Self::PREFIX) && id.thermal_model_id != Self::THERMAL {
+            return Ok(());
+        }
+        let air = Self::try_new(input.gas.temperature_k, input.initial_absolute_pressure_pa)?;
+        if id.gas_species_id != air.film_id(input.boundary, input.applicability.mean_free_path_m)?
+            || id.eos_id != Self::EOS
+            || id.viscosity_source_id != Self::VISCOSITY
+            || id.thermal_model_id != Self::THERMAL
+            || input.gas != air.film_gas()
+            || input.gauge_reference_absolute_pressure_pa.to_bits() != air.state.pressure.to_bits()
+            || input.applicability.speed_of_sound_m_per_s.to_bits()
+                != air.state.sound_speed.to_bits()
+        {
+            return Err(AirFilmError::StateIdentityMismatch {
+                field: "nominal_dry_air",
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Provenance that remains caller-declared/synthetic and never becomes an admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -397,6 +559,7 @@ impl AirFilmTransactionState {
         canonical(&state_id, "air_film_transaction_state_id")?;
         canonical(&ownership.owner_id, "air_film_work_owner_id")?;
         input.validate()?;
+        NominalDryAir::check_binding(input)?;
         if maximum_accepted_exchange_keys == 0 {
             return Err(AirFilmError::InvalidInput {
                 field: "maximum_accepted_exchange_keys",
@@ -773,6 +936,7 @@ pub fn solve_tilted_disc_air_film(
     checkpoint: Option<&AirFilmCheckpoint>,
 ) -> Result<AirFilmStep, AirFilmError> {
     let normal = input.validate()?;
+    NominalDryAir::check_binding(input)?;
     if let Some(state) = checkpoint {
         if state.adapter_model_id != input.identity.adapter_model_id {
             return Err(AirFilmError::CheckpointMismatch {

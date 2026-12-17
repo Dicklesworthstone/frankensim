@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MESH_LIMITS, probe} from '../mesh-data.mjs';
+import {readFile} from 'node:fs/promises';
+import {MESH_LIMITS, joinFrames, probe} from '../mesh-data.mjs';
 import {parsePVD, parseVTK} from '../import-vtu.mjs';
 import {importKind, readImport} from '../import-files.mjs';
 
@@ -17,6 +18,182 @@ const collection=rows=>`<?xml version="1.0"?><VTKFile type="Collection" version=
 const entry=(time,file,extra='')=>`<DataSet timestep="${time}" file="${file}" ${extra}/>`;
 const file=(name,contents,path='')=>({name,webkitRelativePath:path,size:new TextEncoder().encode(contents).length,text:async()=>contents});
 const options={lengthUnit:'m',timeUnit:'s'};
+
+// G0. Actual --json study output for srm1453_slab_uq.fsim at 3.13 W.
+// Inspecting a saved estimate must work on a machine without a solver.
+test('offline slab receipt preserves all bytes and refuses contradictory sampling data', async () => {
+  const text = await readFile(new URL('./srm1453_slab_uq.json', import.meta.url), 'utf8');
+  const imports = [];
+  const open = source => readImport([new File([source], 'saved.json')], {
+    onGalleryStudy:(original, study, receipt) => imports.push({original, study, receipt}),
+  });
+  assert.equal(await open(text), null);
+  const [{original, study, receipt}] = imports;
+  assert.equal(original, text);
+  assert.equal(study.name, 'srm1453_slab_uq');
+  assert.equal(receipt.requirement_limit, 3.13);
+  assert.equal(receipt.compliance_prob, 59 / 108);
+  const changed = JSON.parse(text);
+  changed.receipt.anytime_cs.n--;
+  await assert.rejects(open(JSON.stringify(changed)), /confidence sequence/);
+  assert.equal(imports.length, 1);
+});
+
+// Small, synthetic steady export. The hottest node is not node zero.
+const run='a'.repeat(64);
+const field=vtk(1).replace('Name="temperature" Unit="K"','Name="region_label"')
+  .replace('</Piece>','<PointData><DataArray type="Float64" Name="temperature" Unit="K" format="ascii">300 320.1234564 310 300</DataArray></PointData></Piece>');
+function cooling() {
+  const qoi='temperature-max';
+  return {schema:'frankensim.report.engineering.v1',run_id:run,
+    stages:[{stage:'conduction',summary:{vertices:'4',elements:'1',temperature_min:'300',temperature_max:'320.1234564'}}],
+    qois:[{name:qoi,value:320.123456,unit:'kelvin',color:'Estimated',total_budget:null}],
+    requirements:[{qoi,unit:'kelvin',region:'board',effective_limit:350,required_margin:5,nominal_margin:29.876544,
+      outcome:'indeterminate',unmeasured_terms:['geometry'],decision_headroom:22.876544}],
+    budget_terms:['roundoff','solver-algebraic','discretization','geometry','parameters','boundary-conditions','model-form','measurement']
+      .map(kind=>({kind,qoi,...(kind==='geometry'?{state:'no-data',value:null}:kind==='parameters'
+        ?{state:'interval',value:2}:{state:'negligible',value:0})}))};
+}
+const pair=(report=cooling(),xml=field)=>[file(run+'.report.json',JSON.stringify(report)),file(run+'.field.vtu',xml)];
+test('cooling report follows the source mesh across either input order and snapshot restoration',async()=>{
+  const files=pair();
+  const result=await readImport(files,options);
+  assert.deepEqual(await readImport(files.reverse(),options),result);
+  assert.equal(result.cooling_report,JSON.stringify(cooling()));
+  assert.equal(result.cooling.point,1);
+  assert.equal(result.cooling.peakCount,1);
+  // Both values round to the reported maximum. Only the second is an exact tie.
+  for (const [other,count] of [['320.1234563',1],['320.1234564',2]]) {
+    const trial=await readImport(pair(cooling(),field.replace(' 310 ', ' '+other+' ')),options);
+    assert.equal(trial.cooling.peakCount,count);
+  }
+  assert.equal(probe(result.mesh,result.cooling.field,result.cooling.point).series[0].values[0],320.1234564);
+  assert.equal(result.cooling.outcome,'indeterminate');
+  result.cooling.outcome='satisfied';
+  result.cooling.peakCount=4;
+  const restore=()=>readImport([file('mesh.json',JSON.stringify(result))]);
+  const restored=await restore();
+  assert.equal(restored.cooling.outcome,'indeterminate');
+  assert.equal(restored.cooling.peakCount,1);
+  result.mesh.fields[result.cooling.field].values[0][1]+=1e-7;
+  await assert.rejects(restore(),/extrema/);
+});
+test('G0 gray surface heat flows retain signs and require a consistent magnitude share',async()=>{
+  const read=async changes=>{
+    const r=cooling();
+    Object.assign(r.stages[0].summary,{radiation_model:'area-mean-gray-surface-to-black-reservoir',
+      radiative_out_w:'-1',convective_out_w:'3',radiative_magnitude_share:'0.25'},changes);
+    return (await readImport(pair(r),options)).cooling.radiation;
+  };
+  assert.deepEqual(await read({}),{out:-1,convection:3,share:0.25,storage:null});
+  assert.equal((await read({radiative_out_w:'0',convective_out_w:'0',radiative_magnitude_share:undefined})).share,null);
+  for(const change of [{radiative_magnitude_share:'0.5'},{radiative_out_w:' '},{convective_out_w:undefined},
+    {radiative_out_w:'0',convective_out_w:'0'}])
+    await assert.rejects(read(change),/radiation/i);
+});
+test('only the matching run, original units and full-precision conduction field can accompany a report',async()=>{
+  const [report,mesh]=pair();
+  await assert.rejects(readImport([report]),/together/);
+  await assert.rejects(readImport([report,mesh],{lengthUnit:'mm'}),/metres/);
+  await assert.rejects(readImport([report,{...mesh,name:'other.field.vtu'}],options),/same run/);
+  await assert.rejects(readImport([{...report,size:8388609},mesh],options),/8 MiB/);
+  await assert.rejects(readImport(pair(cooling(),field.replace('Unit="K"','Unit="C"')),options),/point temperature/);
+  await assert.rejects(readImport(pair(cooling(),vtk(320.1234564)),options),/point temperature/);
+  await assert.rejects(readImport(pair(cooling(),field.replace('300 320','290 320')),options),/extrema/);
+  for (const [change,reason] of [
+    [r=>r.run_id='b'.repeat(64),/run ID/],
+    [r=>r.stages[0].summary.elements='2',/mesh counts/],
+    [r=>r.stages[0].summary.transient_final_time_s='2',/transient/],
+    [r=>r.qois[0].value+=0.000001,/temperature-max/],
+    [r=>r.qois.push(r.qois[0]),/temperature-max/],
+    [r=>r.requirements[0].nominal_margin=30,/margin/],
+    [r=>r.requirements[0].outcome='satisfied',/unmeasured/],
+    [r=>r.requirements[0].decision_headroom=29,/headroom/],
+    [r=>r.requirements[0].unmeasured_terms=[],/unmeasured/],
+    [r=>r.budget_terms[3]=r.budget_terms[2],/duplicate/],
+  ]) {
+    const r=cooling(); change(r);
+    await assert.rejects(readImport(pair(r),options),reason);
+  }
+});
+test('fan comparison needs both unambiguous SI estimates and retains true zero power',async()=>{
+  const pressure={name:'pressure-drop',value:4,unit:'pascal',color:'Estimated'};
+  const power={name:'fan-power',value:0,unit:'watt',color:'Estimated'};
+  const read=async extra=>{
+    const report=cooling();
+    report.qois.push(...extra);
+    return (await readImport(pair(report),options)).cooling;
+  };
+  assert.deepEqual((await read([pressure,power])).fan,{pressure:4,power:0});
+  for(const rows of [[power],[pressure],[pressure,power,power],[pressure,{...power,value:-1}],
+    [pressure,{...power,value:null}],[power,{...pressure,unit:'bar'}],[power,{...pressure,color:'Verified'}]]){
+    const c=await read(rows);
+    assert.equal(c.fan,undefined);
+    assert.equal(c.outcome,'indeterminate');
+  }
+});
+test('one cooling endpoint retains its time and distinguishes unresolved temporal error from zero',async()=>{
+  const r=cooling(),summary=r.stages[0].summary;
+  Object.assign(summary,{transient_final_time_s:'2.5',transient_temporal_error_status:'estimated-order-one',
+    transient_temporal_half_width_k:'7.5e-3'});
+  const result=await readImport(pair(r),options);
+  assert.deepEqual(result.cooling.endpoint,{time:2.5,halfWidth:.0075});
+  assert.deepEqual(probe(result.mesh,result.cooling.field,1).time_s,[2.5]);
+  assert.throws(()=>joinFrames([result,result],[0,2.5]),/single report/);
+  result.mesh.time_s[0]=0;
+  await assert.rejects(readImport([file('mesh.json',JSON.stringify(result))]),/Field time/);
+  summary.transient_temporal_error_status='no-resolved-time-difference';
+  await assert.rejects(readImport(pair(r),options),/transient temporal/);
+  delete summary.transient_temporal_half_width_k;
+  assert.equal((await readImport(pair(r),options)).cooling.endpoint.halfWidth,null);
+  for (const time of ['0','-1','Infinity',2.5,null]) {
+    summary.transient_final_time_s=time;
+    await assert.rejects(readImport(pair(r),options),/final_time_s/);
+  }
+});
+test('adaptive temperature reports distinguish an unresolved mesh from missing engineering inputs',async()=>{
+  const r=cooling(), summary=r.stages[0].summary;
+  const read=async()=> (await readImport(pair(r),options)).cooling;
+  Object.assign(summary,{adaptive_status:'observed-tolerance-met',adaptive_stop:'enriched-maximum-comparison',
+    adaptive_solved_meshes:'2',adaptive_tolerance_k:'0.01',adaptive_estimated_change_k:'0.002'});
+  const term=r.budget_terms[2], q=r.qois[0], req=r.requirements[0];
+  Object.assign(term,{state:'interval',value:0.004});
+  q.discretization_error=0.004;
+  req.decision_headroom-=0.004;
+  assert.equal((await read()).adaptive.halfWidth,0.004);
+  for (const change of [{adaptive_solved_meshes:'1'}, {adaptive_estimated_change_k:'0.02'},
+    {adaptive_tolerance_k:'Infinity'}, {adaptive_status:'unresolved'}]) {
+    const original={...summary};
+    Object.assign(summary,change);
+    await assert.rejects(read(),/adaptive/i);
+    Object.assign(summary,original);
+  }
+  q.discretization_error=0.005;
+  await assert.rejects(read(),/adaptive/i);
+  q.discretization_error=null;
+  Object.assign(term,{state:'no-data',value:null});
+  req.unmeasured_terms.push(term.kind);
+  req.decision_headroom+=0.004;
+  Object.assign(summary,{adaptive_solved_meshes:'1',adaptive_status:'unresolved',adaptive_stop:'memory-budget'});
+  delete summary.adaptive_tolerance_k;
+  delete summary.adaptive_estimated_change_k;
+  const unresolved=await read();
+  assert.equal(unresolved.adaptive.halfWidth,null);
+  assert.equal(unresolved.outcome,'indeterminate');
+});
+
+test('a fully measured budget retains only a consistent reported estimate',async()=>{
+  const r=cooling();
+  Object.assign(r.budget_terms[3],{state:'interval',value:1});
+  r.qois[0].total_budget=3;
+  const req=r.requirements[0];
+  Object.assign(req,{outcome:'satisfied',unmeasured_terms:[],decision_headroom:null});
+  assert.equal((await readImport(pair(r),options)).cooling.outcome,'satisfied');
+  req.required_margin=35;
+  await assert.rejects(readImport(pair(r),options),/decision/);
+  req.outcome='violated';
+  assert.equal((await readImport(pair(r),options)).cooling.outcome,'violated');
+});
 
 test('browser file boundary opens native VTR instead of treating it as JSON',async()=>{
   const selected=file('cooling.VTR',vtr(350));

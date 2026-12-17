@@ -1400,8 +1400,11 @@ energetic owner. No additional heat fraction or cyclic calibration is inferred.
 `PlaneStressReduction<L>` enforces zero zz/yz/zx stress using the original law
 and frozen accepted history throughout local Newton and line search. It returns
 full tensor strain/history and the Schur-condensed consistent tangent in tensor-
-shear order [xx, yy, xy]. Existing Perzyna laws advance one physical interval;
-local iterations do not accumulate material time. `PlaneStressWorkspace` reuses
+shear order [xx, yy, xy]. During unloading a warm start can meet the absolute
+stress tolerance while its transverse residual exceeds every in-plane stress
+magnitude. In that case the first available Newton step tests a correction
+and retains it only if the transverse residual strictly decreases. Existing
+Perzyna laws advance one physical interval. `PlaneStressWorkspace` reuses
 the original dense factorization storage. Failed admission or iteration changes
 no accepted state. These are small-strain material reductions; nonlinear shell
 assembly, finite-strain plasticity, damage and experimental calibration are

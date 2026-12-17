@@ -6,7 +6,7 @@ use fs_couple::liquid_gas::evaporation::{
 };
 use fs_exec::CancelGate;
 use fs_lbm::material::free_surface::enthalpy::{
-    FreeSurfaceMassExchangeControls, MaterialFreeSurfaceEnthalpy3,
+    FreeSurfaceEnthalpyError, FreeSurfaceMassExchangeControls, MaterialFreeSurfaceEnthalpy3,
 };
 use fs_material::evaporation::gas::{
     GasEvaporationSolve, GasFilmHeatSolve, GasFilmHeatStep, GasLiquidBinding,
@@ -168,7 +168,7 @@ fn g1_condensation_credits_actual_vof_and_upstream_vapor_heat_on_one_clock() {
 
 #[test]
 fn g1_dry_gas_evaporates_native_liquid_and_continuation_uses_finite_backpressure() {
-    with_liquid(0.0, 0.4, |liquid, gate| {
+    with_planar_front(&SINGLE_FRONT, None, |liquid, gate| {
         let source = source(-13.4e6);
         let gas = gas(&source, 300.0, 0.0);
         let binding = binding(&source, 0.0);
@@ -204,6 +204,40 @@ fn g1_dry_gas_evaporates_native_liquid_and_continuation_uses_finite_backpressure
             0.0,
             controls().energy_tolerance_j,
         );
+    });
+}
+
+#[test]
+fn g4_shear_covering_the_gas_face_refuses_stale_geometry_without_publication() {
+    with_liquid(0.0, 0.4, |liquid, gate| {
+        let source = source(-13.4e6);
+        let gas = gas(&source, 300.0, 0.0);
+        let binding = binding(&source, 0.0);
+        let face = surface(&Phase, &binding);
+        let first = advance_liquid_with_gas(liquid, &gas, &source, face, controls(), gate).unwrap();
+        let flow = first.liquid().flow();
+        assert!(flow.sample_at_si(4, 3, 3).unwrap().unwrap().fill_fraction > 0.0);
+        let before = flow.lattice().grid().state_bits();
+        let parcel = first.gas().clone();
+        assert!(matches!(
+            advance_liquid_with_gas(
+                first.liquid(),
+                first.gas(),
+                first.catalog(),
+                face,
+                controls(),
+                gate,
+            ),
+            Err(EvaporatingLiquidGasError::Liquid(
+                FreeSurfaceEnthalpyError::Invalid(
+                    "phase exchange needs a bounded exposed patch and adjacent gas cell"
+                )
+            ))
+        ));
+        assert_eq!(flow.lattice().grid().state_bits(), before);
+        assert_eq!(flow.lattice().grid().steps(), 1);
+        assert_eq!(first.liquid().accepted_steps(), 1);
+        assert_eq!(first.gas(), &parcel);
     });
 }
 

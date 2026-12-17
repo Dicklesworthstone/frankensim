@@ -4548,6 +4548,10 @@ fn g0_prony_admission_checks_total_stiffness_and_each_active_rate() {
     let law = string.relaxation_bending.as_mut().unwrap();
     law.omega_band_rad_s = (1.0, 20_000.0);
     law.branches[2].relaxation_time_s = 1.0e-9;
+    // The fixed-end ZOH propagates every Maxwell coordinate. The
+    // moving-end midpoint path still has to resolve each active pole.
+    assert!(realize_assembly(&resolved(string.clone())).is_ok());
+    string.moving_end = true;
     assert!(
         realize_assembly(&resolved(string.clone()))
             .unwrap_err()
@@ -4855,12 +4859,21 @@ fn g0_sls_realization_checks_instantaneous_band_nyquist_and_polarizations() {
         .unwrap()
         .omega_band_rad_s
         .1 = 1.0e9;
-    assert!(
-        realize_assembly(&resolved(too_stiff)).is_err(),
-        "material band cannot license aliased modes"
-    );
+    let stiffness =
+        too_stiff.relaxation_bending.as_ref().unwrap().branches[0].relaxing_stiffness_n_m2;
+    let k = core::f64::consts::PI / too_stiff.length_m;
+    let instant = (w * w + stiffness * k.powi(4) / too_stiff.lin_density_kg_m).sqrt();
+    let aliased = assembly(too_stiff.clone());
+    assert!(instant > core::f64::consts::PI * f64::from(aliased.sample_rate_hz));
+    assert!(matches!(
+        realize_assembly(&aliased),
+        Err(AcousticRealizeError::InvalidDescription { what }) if what.contains("Nyquist")
+    ));
+    assert!(realize_assembly(&resolved(too_stiff)).is_ok());
     let mut fast = string.clone();
     fast.relaxation_bending.as_mut().unwrap().branches[0].relaxation_time_s = 1.0e-6;
+    assert!(realize_assembly(&resolved(fast.clone())).is_ok());
+    fast.moving_end = true;
     assert!(
         realize_assembly(&resolved(fast))
             .unwrap_err()
@@ -4878,6 +4891,8 @@ fn g0_sls_realization_checks_instantaneous_band_nyquist_and_polarizations() {
         .unwrap()
         .branches[0]
         .relaxation_time_s = 0.05;
+    assert!(realize_assembly(&coarse).is_ok());
+    coarse.string.as_mut().unwrap().moving_end = true;
     assert!(
         realize_assembly(&coarse)
             .unwrap_err()
@@ -5311,10 +5326,11 @@ fn g0_material_bending_loss_does_not_freeze_a_sampled_frequency_curve() {
         let sampled =
             with_uniform_circular_material_state(loss_template(), 0.0005, &material).unwrap();
         let error = sampled.with_kelvin_voigt_bending_loss().unwrap_err();
-        assert!(
-            error.to_string().contains("validity-wide scalar constants"),
-            "{error}"
-        );
+        assert!(matches!(
+            error,
+            AcousticRealizeError::InvalidDescription { what }
+                if what.contains("no frequency-valued or unowned response law")
+        ));
     }
 }
 

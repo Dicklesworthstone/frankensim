@@ -13,7 +13,6 @@ use fs_material::laminate::ReferenceSurface;
 use fs_material::thermal::transport::stack::transient::implicit::{
     LayeredThermalSolveControls, LayeredThermalWorkspace,
 };
-use fs_plate::shell::mitc::{ConstraintFrame, ShellConstraint};
 
 const ALPHA: f64 = 1e-5;
 const T0: f64 = 300.0;
@@ -139,21 +138,11 @@ fn g1_restrained_heating_uses_caloric_plus_elastic_capacity_with_zero_mechanical
     let bound = body.bind(&laws, ids()).unwrap();
     let input_heat = 6000.0;
     let thermal = initial_with_sources(&bound, &[T0], &[input_heat]);
-    let mut mesh = discretization();
-    // Restrain both in-plane strains everywhere, retaining native bending
-    // unknowns and the original corner support for a nonsingular solve.
-    for node in 1..4 {
-        mesh.constraints.push(ShellConstraint {
-            node,
-            mask: [true, true, false, false, false, true],
-            frame: ConstraintFrame::Global,
-        });
-    }
     let shell = LayeredThermalShell::try_new(
         &bound,
         mechanical(&cards),
         ReferenceSurface::Midsurface,
-        mesh,
+        restrained_discretization(),
         limits(),
         || false,
     )

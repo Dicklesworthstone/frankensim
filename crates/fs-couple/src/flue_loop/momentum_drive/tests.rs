@@ -202,7 +202,7 @@ fn without_the_row_the_source_is_the_original_expression_bit_for_bit() {
     for flow in [0.0, 1e-5, 5.3e-5, 1.99e-4, -3e-5] {
         let original = v.source_coeff * (flow - v.flow_prev) / v.dt;
         assert_eq!(
-            v.jet_source_pa(flow, c).unwrap().to_bits(),
+            v.jet_source_pa(flow, c, None).unwrap().to_bits(),
             original.to_bits(),
             "flow {flow}"
         );

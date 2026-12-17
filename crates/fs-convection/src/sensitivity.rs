@@ -275,6 +275,10 @@ fn input_elasticity(
             "mu_bulk_over_surface" => 0.25 * (nu - 2.0) / nu,
             _ => 0.0,
         },
+        CorrelationId::WidePrandtlSphere => match axis {
+            "Pr" => 0.36 * (nu - 2.0) / nu,
+            _ => 0.0,
+        },
         // Signed/zero-Rayleigh, angle and finite-height partials are evaluated above.
         CorrelationId::HollandsHorizontalAirLayer
         | CorrelationId::HollandsInclinedAirLayer
@@ -439,6 +443,7 @@ impl NusseltEvaluation {
                 AidingVerticalPlate::new(group("Re")?, self.groups()["Ra"], group("Pr")?)
                     .elasticity("Re")
             }
+            CorrelationId::WidePrandtlSphere => 0.5 * (nu - 2.0) / nu,
             CorrelationId::WhitakerSphere => {
                 let re = group("Re")?;
                 let laminar = 0.4 * det::sqrt(re);

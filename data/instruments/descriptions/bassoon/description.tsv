@@ -1,9 +1,10 @@
 frankensim.wind-description.v1
 key	value	unit	status	source
 description_id	bassoon-german-heckel-authored-v1	-	authored	-
+chart.pitch_basis	concert	-	authored	Fingering keys name written and sounding pitch.
 family	bassoon, double reed, modern German-system Heckel conical bore (2.555 m including 55 mm conical reed channel) with 26 tone holes; resolves D2 at mf, C3, Bb3, and C5	-	authored	-
 specimen_dir	data/instruments/geometry/bassoon-german-heckel-authored-v1	path	authored-estimate	Modern German-system Heckel-class bore, 26 tone holes, conical reed channel (1.48 cm3), and 3D folded OBJ mesh (bassoon-german-heckel.obj); constructed from open acoustics literature without using restricted Burton (1975) dissertation tables
-fingering_chart	data/instruments/geometry/bassoon-german-heckel-authored-v1/fingerings.tsv	path	authored-estimate	Complete chromatic chart Bb1 through C5 (including D2, C3, Bb3, C5); historical Heckel1 chart also resolved for Almenraeder r10/r11 boot F# and A-up/Bb-up keys
+fingering_chart	data/instruments/geometry/bassoon-german-heckel-authored-v1/fingerings.tsv	path	authored-estimate	24 selected German-system fingerings from Bb1 through C5, including D2, C3 and Bb3. The historical Heckel1 composite has a separate chart and hole numbering.
 bore.interpolation	linear radius between consecutive stations (cone), cylinder when equal	-	authored	Conical cane reed channel (0..55 mm) + Heckel #2 bocal (55..379 mm) + wing + boot U-bend + long joint + bell (2.555 m total)
 tonehole.diameter_quantity	hole-diameter	-	authored-estimate	bassoon-german-heckel-authored-v1/dimensions.tsv (26 holes including whisper vent & high-A/C/D wing speaker vents)
 tonehole.height_quantity	chimney-height	-	authored-estimate	Oblique wing/boot chimneys (11-31 mm) and short long-joint/bell pad chimneys (5-8 mm)

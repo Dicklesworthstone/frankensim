@@ -686,15 +686,24 @@ impl ExactBlock {
                 source_rows.extend_from_slice(&row);
                 Some(row)
             };
-            link_loss_rows.push(row);
             for a in 0..count {
                 rest_force[a] += link.stiffness_n_m * link.rest_extension_m * column[a];
                 for b in 0..count {
                     q[(2 * a) * n + 2 * b] += link.stiffness_n_m * column[a] * column[b];
-                    connection_r[(2 * a + 1) * n + 2 * b + 1] +=
-                        link.damping_n_s_m * damping_column[a] * damping_column[b];
+                }
+                // Each dashpot dissipates (row · v)^2. Assemble its reaction
+                // from the same row as its heat. Rounding c*a*b separately
+                // on each side can swamp a weak cross term when two signed
+                // projections nearly cancel, and can even break symmetry.
+                if let Some(row) = &row {
+                    let i = 2 * a + 1;
+                    for j in (1..=i).step_by(2) {
+                        connection_r[i * n + j] += row[i] * row[j];
+                        connection_r[j * n + i] = connection_r[i * n + j];
+                    }
                 }
             }
+            link_loss_rows.push(row);
         }
         for (value, extra) in r.iter_mut().zip(&connection_r) {
             *value += extra;
@@ -756,8 +765,8 @@ impl ExactBlock {
         // Additional material/air states do not alter these dashpot columns.
         // Embed their source rows alongside the unchanged channel matrix so
         // both the summed account and each original link use the full trajectory.
-        let connection_entries = link_loss_rows.iter().filter(|row| row.is_some()).count()
-            .checked_mul(augmented)
+        let dashpots = link_loss_rows.iter().flatten().count();
+        let connection_entries = dashpots.checked_mul(augmented)
             .ok_or_else(|| invalid("augmented source resistance row extent"))?;
         let mut connection_rows = Vec::with_capacity(connection_entries);
         for row in link_loss_rows.iter_mut().flatten() {
@@ -788,7 +797,9 @@ impl ExactBlock {
             radiation_r,
             memory_indices: Vec::new(),
             radiation_indices: Vec::new(),
-            heat: HeatCache::new(),
+            // Total, component, connection, material and radiation losses
+            // plus each independently integrated physical dashpot.
+            heat: HeatCache::with_factor_capacity(dashpots.saturating_add(5)),
             verdicts: ChannelVerdicts::default(),
         })
     }

@@ -119,6 +119,18 @@ pub fn smooth_clamp(x: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
+// Wagner-Pruss liquid branch, in order of powers 1, 1.5, 3, 3.5, 4, 7.5 of 1 - T/Tc.
+const WATER_CRITICAL_K: f64 = 647.096;
+const WATER_CRITICAL_PA: f64 = 22.064e6;
+const WATER_WAGNER: [f64; 6] = [
+    -7.859_517_83,
+    1.844_082_59,
+    -11.786_649_7,
+    22.680_741_1,
+    -15.961_871_9,
+    1.801_225_02,
+];
+
 /// Saturation vapor pressure of pure water [Pa] using Wagner-Pruss IAPWS-95
 /// (`T >= 273.15 K`) and Wagner-Riethmann-Feistel (2011) Ice Ih sublimation
 /// (`T < 273.15 K`), strictly via [`fs_math::det`].
@@ -126,8 +138,6 @@ pub fn smooth_clamp(x: f64, lo: f64, hi: f64) -> f64 {
 pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> f64 {
     const T_T: f64 = 273.16;
     const P_T: f64 = 611.657;
-    const T_C: f64 = 647.096;
-    const P_C: f64 = 22.064e6;
     if !temperature_k.is_finite() || temperature_k <= 100.0 {
         return 0.0;
     }
@@ -141,12 +151,32 @@ pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> f64 {
         return P_T * exp((ln_p / theta).clamp(-700.0, 80.0));
     }
     // Wagner & Pruss (2002) IAPWS-95 liquid-vapor saturation curve.
-    let tau = (1.0 - t_k / T_C).max(1.0e-9);
-    let poly = -7.859_517_83 * tau + 1.844_082_59 * pow(tau, 1.5) - 11.786_649_7 * tau * tau * tau
-        + 22.680_741_1 * pow(tau, 3.5)
-        - 15.961_871_9 * tau * tau * tau * tau
-        + 1.801_225_02 * pow(tau, 7.5);
-    P_C * exp(((T_C / t_k) * poly).clamp(-700.0, 80.0))
+    let tau = (1.0 - t_k / WATER_CRITICAL_K).max(1.0e-9);
+    let [a, b, c, d, e, f] = WATER_WAGNER;
+    let poly = a * tau
+        + b * pow(tau, 1.5)
+        + c * tau * tau * tau
+        + d * pow(tau, 3.5)
+        + e * tau * tau * tau * tau
+        + f * pow(tau, 7.5);
+    WATER_CRITICAL_PA * exp(((WATER_CRITICAL_K / t_k) * poly).clamp(-700.0, 80.0))
+}
+
+/// Liquid branch only, 273.16..640 K. Invert in log space without evaluating
+/// three full pressure curves per Newton step. For g = ln(p_sat/Pc) = Tc F(τ)/T,
+/// τ = 1 - T/Tc gives dg/dT = -(g + F'(τ))/T.
+fn boiling_log_pressure(t: f64) -> (f64, f64) {
+    let [a, b, c, d, e, f] = WATER_WAGNER;
+    let tau = 1.0 - t / WATER_CRITICAL_K;
+    let root = sqrt(tau);
+    let tau2 = tau * tau;
+    let tau3 = tau2 * tau;
+    let high = f * tau3 * tau3 * root;
+    let poly = tau * (a + b * root + tau2 * (c + d * root + e * tau) + high);
+    let derivative =
+        a + 1.5 * b * root + tau2 * (3.0 * c + 3.5 * d * root + 4.0 * e * tau) + 7.5 * high;
+    let g = (WATER_CRITICAL_K / t) * poly;
+    (g, -(g + derivative) / t)
 }
 
 /// Boiling point [K] of water at activity `a_w` under gas pressure `p_pa`, the temperature where
@@ -157,28 +187,42 @@ pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> f64 {
 pub fn boiling_point_k(p_pa: f64, a_w: f64) -> (f64, f64) {
     const T_LO: f64 = 273.16;
     const T_HI: f64 = 640.0;
-    let ln_psat = |t: f64| ln(saturation_vapor_pressure_water_pa(t).max(1.0e-30));
-    let slope = |t: f64| (ln_psat(t + 1.0e-3) - ln_psat(t - 1.0e-3)) / 2.0e-3;
+    // Use the forward curve's exact cutoffs, including at the two endpoints.
+    static LIMITS: std::sync::LazyLock<(f64, f64)> = std::sync::LazyLock::new(|| {
+        (
+            saturation_vapor_pressure_water_pa(T_LO),
+            saturation_vapor_pressure_water_pa(T_HI),
+        )
+    });
     if !(p_pa.is_finite() && p_pa > 0.0) {
         return (T_LO, 0.0);
     }
-    let target = ln(p_pa / a_w.clamp(1.0e-4, 1.0));
-    if target <= ln_psat(T_LO) {
+    let pressure = p_pa / a_w.clamp(1.0e-4, 1.0);
+    if pressure <= LIMITS.0 {
         return (T_LO, 0.0);
     }
-    if target >= ln_psat(T_HI) {
+    if pressure >= LIMITS.1 {
         return (T_HI, 0.0);
     }
+    let target = ln(pressure / WATER_CRITICAL_PA);
     let (mut lo, mut hi) = (T_LO, T_HI);
     let mut t = 373.15;
     for _ in 0..60 {
-        let f = ln_psat(t) - target;
+        let (g, slope) = boiling_log_pressure(t);
+        let f = g - target;
+        let correction = f / slope;
+        // At a rounded root the Newton proposal can equal t. Test it before
+        // tightening the bracket or the safeguard would bisect away from the root.
+        if correction.abs() <= 1.0e-10 {
+            t = (t - correction).clamp(lo, hi);
+            break;
+        }
         if f < 0.0 {
             lo = t;
         } else {
             hi = t;
         }
-        let mut next = t - f / slope(t);
+        let mut next = t - correction;
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
         }
@@ -188,7 +232,7 @@ pub fn boiling_point_k(p_pa: f64, a_w: f64) -> (f64, f64) {
             break;
         }
     }
-    (t, 1.0 / (p_pa * slope(t)))
+    (t, 1.0 / (p_pa * boiling_log_pressure(t).1))
 }
 
 /// Saturation vapor pressure of pure ethanol `C2H5OH` [Pa] (Antoine fit valid

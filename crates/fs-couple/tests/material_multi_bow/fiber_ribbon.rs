@@ -738,26 +738,15 @@ fn normal_fiber_bank_with_receiver_scale(
     };
     use fs_couple::render::schedule::force::coupled::contact::ModalContactConfig;
     use fs_couple::render::schedule::force::coupled::contact::friction::multiple::obstacles::FrictionObstacleConfig;
-    let original = base(cx, gate, 7800.0);
-    let mut members = original.source().strings().to_vec();
-    members[0].source = members[0]
-        .source
-        .clone()
+    // Polarize before reduction so the plate and cavity acceleration
+    // weights address the expanded string basis. Raw links omit the listener.
+    let played = source(7800.0)
         .with_transverse_polarizations(
             TransverseDirections::try_new([1.0, 0.0], [1.0, 0.0]).unwrap(),
         )
         .unwrap();
-    let raw = ReciprocalStringBank::with_body_connections(
-        cx,
-        members,
-        *original.source().gas(),
-        original.system().components()[2..].to_vec(),
-        original.source().body_connections().to_vec(),
-        law(),
-        options(),
-        gate,
-    )
-    .unwrap();
+    let raw = observed_bank(cx, gate, vec![played, source(7800.0)], 7800.0);
+    assert!(raw.system().acceleration_pressure_weights().is_some());
     let bank = raw
         .with_tensioned_fiber_ribbon(
             fibers(3, 2, 1300.0, 3e9, 50.0, tension, 48000, gate),

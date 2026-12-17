@@ -1,0 +1,19 @@
+# htfy's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.descriptor_mna"
+version = 1
+purpose = "Descriptor Modified Nodal Analysis (MNA) with exact integer incidence and Tellegen pairing, structural DAE index & rank diagnostics, PO-12 distributional impulse projection with explicit energy-defect receipts, certified diode/switch commutation ModeLedger, Zeno guard, and regularized Dirac pHS export."
+owning_bead = "frankensim-ext-circuit-descriptor-mna-htfy"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-phs --test descriptor_mna_e4 e4_descriptor_mna_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_DESCRIPTOR_MNA_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_DESCRIPTOR_MNA_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Exact integer incidence KCL/KVL/Tellegen (<1e-13), index-0/1/2 & singular diagnostics, 2nd-order RLC convergence, PO-12 two-cap & two-inductor distributional impulse vs naive continuity and regularized Dirac pHS limit, certified diode ModeLedger replay, Zeno refusal, and 3/3 hostile refusals."

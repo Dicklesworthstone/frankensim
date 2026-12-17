@@ -42,6 +42,14 @@
 pub mod constellation_admission;
 #[path = "../../../xtask/src/constellation_cleanliness.rs"]
 mod constellation_cleanliness;
+#[path = "../../../xtask/src/constellation_exec_security.rs"]
+pub mod constellation_exec_security;
+#[path = "../../../xtask/src/constellation_path_admission.rs"]
+pub mod constellation_path_admission;
+#[path = "../../../xtask/src/constellation_process_supervisor.rs"]
+pub mod constellation_process_supervisor;
+#[path = "../../../xtask/src/constellation_publication_tx.rs"]
+pub mod constellation_publication_tx;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

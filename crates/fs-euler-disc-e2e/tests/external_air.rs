@@ -1,7 +1,4 @@
-#[path = "../src/external_air.rs"]
-mod external_air;
-
-use external_air::{
+use fs_euler_disc_e2e::external_air::{
     EulerDiscBodyFrame, EulerDiscExteriorGeometry, EulerDiscExteriorState, EulerExternalAirInput,
     EulerExternalAirWorkState, EulerExternalAirWorkWindow, ExteriorAirHeatDisposition,
     ExteriorAirPressure, ExteriorAirPressureScaling, ExternalAirDomain, ExternalAirError,

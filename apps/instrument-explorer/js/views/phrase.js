@@ -1,7 +1,7 @@
 // A phrase (scale, double stops, melody, groove, a row of notes): its player, its spectrogram with the notes it asks
 // for drawn on it, the measured pitch of every note, and how it was made. Shared by the home gallery and family pages.
 import { h, fmt, link, DATA } from '../app.js';
-import { Player, controls, playButton } from '../audio.js';
+import { Player, controls, phraseRoute, playButton } from '../audio.js';
 import { mapFrame, pitchClass, silentCounts, silentShort, unpitched } from '../spectro.js';
 
 export const KIND_LABEL = {
@@ -25,22 +25,56 @@ export const FILTERS = [
 
 const players = new Map();
 
+export function phraseKind(p) {
+  if (p.flute_exterior) return 'flute exterior';
+  if (p.kind === 'jet-width') {
+    if (p.timing === 'aim') return 'jet aim';
+    if (p.timing === 'repeat') return 'repeated attack';
+    if (p.timing === 'entry') return 'breath between notes';
+    if (p.timing === 'feedback') return 'jet feedback';
+    if (p.timing === 'edge') return 'blowing edge';
+    if (p.timing === 'drive' || p.timing === 'rim-drive') return KIND_LABEL['jet-drive'];
+    if (p.timing === 'loss') return KIND_LABEL['mouth-loss'];
+  }
+  return KIND_LABEL[p.kind] || p.kind;
+}
+
 export function renderKind(p) {
-  if (p.bow_motion) return p.bow_motion.shell ? 'Four-string cello · coupled shell' : 'Cello · single body resonance';
+  const route = phraseRoute(p);
+  if (route === 'unknown') return 'Listening only · continuity unverified';
+  if (route === 'montage') {
+    return p.notes?.some(n => n.continues === true)
+      ? 'Joined renders · some beats share a run' : 'Joined note renders';
+  }
+  if (p.bow_motion) return p.bow_motion.shell
+    ? 'Four-string cello · continuous simulation with coupled shell'
+    : 'Cello · continuous simulation with one body resonance';
   if (p.piano) return 'Reduced piano · continuous simulation';
-  if (p.notes?.some(n => n.continues)) return 'Repeated notes share a simulation · fingerings joined';
-  return p.native === true ? 'One simulation per performance' : p.native === false ? 'Joined note renders' : 'Listening example';
+  return 'One simulation per performance';
 }
 
 export function simulationLabel(p) {
+  if (p.flute_exterior) return 'Rigid shell';
   if (p.kind === 'microphone') return 'Off axis';
-  if (p.kind === 'jet-drive') return 'Profile';
+  if (p.kind === 'jet-drive' || p.timing === 'drive' || p.timing === 'rim-drive') return 'Profile';
+  if (p.kind === 'mouth-loss' || p.timing === 'loss') return 'Exposed strip';
+  if (p.kind === 'jet-length' && p.timing === 'pressure') return '4 ms';
+  if (p.kind === 'jet-length' && p.timing === 'height') return '0.78 mm';
+  if (p.kind === 'jet-length' && p.timing === 'played') return 'Moving lips';
   if (p.kind === 'jet-length') return p.timing === 'return' ? 'Longer jet' : 'Together';
+  if (p.timing === 'aim') return 'Scaled offset';
+  if (p.timing === 'repeat') return 'After G5';
+  if (p.timing === 'entry') return 'Trailing air';
+  if (p.timing === 'feedback') return 'Acoustic flow';
+  if (p.timing === 'edge') return 'Curved edge';
+  if (p.kind === 'jet-width' && p.timing === 'sheet') return 'Moving height';
+  if (p.kind === 'jet-width' && p.timing === 'shape') return '0.78 mm';
+  if (p.kind === 'jet-width' && p.timing === 'area') return 'Moving area';
   if (p.kind === 'jet-width') return 'Width varies';
-  if (p.kind === 'mouth-loss') return 'Exposed strip';
   if (p.kind === 'breath-release') return 'Long release';
   if (p.player_motion === 'lips') return 'Moving lips';
   if (p.player_motion === 'pressure') return 'Moving breath';
+  if (p.breath_vibrato) return p.jet_offset ? 'Turning jet' : 'Vibrato';
   if (p.kind === 'breath-motion') return 'Moving';
   if (p.piano?.controlBoard) return 'Supplied';
   if (p.bow_motion) return 'Bow trace';
@@ -56,14 +90,27 @@ export function simulationLabel(p) {
 export function comparisonSource(p) {
   const rel = p.control_audio || p.fixed_audio || p.rest_audio;
   if (!rel) return null;
+  if (p.flute_exterior) return { rel, label: 'Flat baffle', side: 'sim' };
   if (p.kind === 'microphone') return { rel, label: 'Overhead', side: 'sim' };
-  if (p.kind === 'jet-drive') return { rel, label: 'Lumped', side: 'sim' };
+  if (p.kind === 'jet-drive' || p.timing === 'drive' || p.timing === 'rim-drive') return { rel, label: 'Lumped', side: 'sim' };
+  if (p.kind === 'mouth-loss' || p.timing === 'loss') return { rel, label: 'Jet opening', side: 'sim' };
+  if (p.kind === 'jet-length' && p.timing === 'pressure') return { rel, label: 'Frame average', side: 'sim' };
+  if (p.kind === 'jet-length' && p.timing === 'height') return { rel, label: '0.98 mm', side: 'sim' };
+  if (p.kind === 'jet-length' && p.timing === 'played') return { rel, label: 'Fixed distance', side: 'sim' };
   if (p.kind === 'jet-length' && p.timing === 'return') return { rel, label: 'Direct return', side: 'sim' };
   if (p.kind === 'jet-length') return { rel, label: p.timing === 'early' ? 'Lips early' : 'Lips late', side: 'sim' };
+  if (p.timing === 'aim') return { rel, label: '0.29 mm', side: 'sim' };
+  if (p.timing === 'repeat') return { rel, label: 'After rest', side: 'sim' };
+  if (p.timing === 'entry') return { rel, label: 'Closed gap', side: 'sim' };
+  if (p.timing === 'feedback') return { rel, label: 'Full flow', side: 'sim' };
+  if (p.timing === 'edge') return { rel, label: 'Straight edge', side: 'sim' };
+  if (p.kind === 'jet-width' && p.timing === 'sheet') return { rel, label: '0.778 mm', side: 'sim' };
+  if (p.kind === 'jet-width' && p.timing === 'shape') return { rel, label: '0.98 mm', side: 'sim' };
+  if (p.kind === 'jet-width' && p.timing === 'area') return { rel, label: 'Fixed area', side: 'sim' };
   if (p.kind === 'jet-width') return { rel, label: 'Fixed width', side: 'sim' };
-  if (p.kind === 'mouth-loss') return { rel, label: 'Jet opening', side: 'sim' };
   if (p.kind === 'breath-release') return { rel, label: 'Short ramp', side: 'sim' };
   if (p.player_motion === 'lips') return { rel, label: 'Fixed lips', side: 'sim' };
+  if (p.breath_vibrato && p.jet_offset) return { rel, label: 'Fixed aim', side: 'sim' };
   if (p.kind === 'breath-motion') return { rel, label: 'Steady', side: 'sim' };
   if (p.piano?.controlBoard) return { rel, label: 'Built-in', side: 'sim' };
   if (p.kind === 'sostenuto') return { rel, label: 'Pedal up', side: 'sim' };
@@ -78,9 +125,32 @@ export function comparisonSource(p) {
 }
 
 export function compareHistory(p) {
+  if (phraseRoute(p) !== 'native') return 'Use keys 1 and 2 to switch between the clips.';
+  if (p.flute_exterior) {
+    const rows = p.flute_exterior.partials;
+    const third = rows.find(r => r.partial === 3);
+    const hint = 'Switch between the rigid shell (1) and flat baffle (2) at one microphone. The map follows the shell.';
+    if (!third || ![third, rows[0]].every(r => r.shell_pa > 0 && r.baffle_pa > 0)) return hint;
+    const ratio = key => (20 * Math.log10(third[key] / rows[0][key])).toFixed(1);
+    return hint + ` Relative to the fundamental, the third harmonic is ${ratio('shell_pa')} dB with the shell and ${ratio('baffle_pa')} dB with the baffle.`;
+  }
+  if (p.timing === 'edge') return 'Switch with 1 and 2 on low G. Listen for the octave above it in the tone, then check whether the second note holds until release.';
+  if (p.timing === 'entry') return 'Play from Before the break to hear the end of G5. Use Restart to compare the next attacks and check the strongest frequency at 55 ms.';
+  if (p.timing === 'feedback') return 'Set the volume on the first octave. Use Restart on each side. Listen for a sustained low note and its jump to the high note, even if the attack is quiet.';
+  if (p.timing === 'rim-drive') return 'Use Restart to compare the whistle on each attack. Listen for a low G before the octave jump. Check the pitch as well as the level of the repeat.';
+  if (p.timing === 'drive' || p.timing === 'loss') return 'Switch with 1 and 2 at the attack, then compare the tone on low G. Listen for the octave change and check whether it holds until release.';
+  if (p.timing === 'repeat') return 'Use the two Restart buttons to compare the attacks at 2.075 seconds. Listen for the high whistle before low G settles. The second take is silent until the restart.';
+  if (p.timing === 'aim') return 'Switch with 1 and 2 during the first note. Listen for the brief whistle at the attack, then compare the tone after the lips narrow. Positive jet positions are outside the edge.';
+  if (p.kind === 'jet-width' && p.timing === 'sheet') return 'Switch with 1 and 2 as the jet thins. The widths adjust to keep the area matched. Listen for when the pitch changes and how long it holds.';
+  if (p.kind === 'jet-width' && p.timing === 'area') return 'Switch with 1 and 2 as the lips narrow at about one second. Listen for a change in loudness or register.';
+  if (p.kind === 'jet-width' && p.timing === 'shape') return 'Switch with 1 and 2 at the same point. Listen to the attacks and check whether either take sustains the upper register. The two area curves coincide.'
+  if (p.kind === 'jet-length' && p.timing === 'pressure') return 'Switch with 1 and 2 to hear the effect of averaging the breath over a video frame. Compare the attack, the register change and the upper note.';
+  if (p.kind === 'jet-length' && p.timing === 'height') return 'Switch with 1 and 2 around 1.25 seconds. Listen for which opening reaches the upper note first. Compare the attacks too.';
+  if (p.kind === 'jet-length' && p.timing === 'played') return 'Switch with 1 and 2 as the jet shortens around one second. Listen for a register change on each take.';
   if (p.kind === 'jet-length' && p.timing === 'return') return 'Switch with 1 and 2 just before the pressure dip at 1.55 seconds. Listen for the lower note after the lips return to the same position.';
   if (p.kind === 'jet-width') return 'Switch with 1 and 2 at one gain. Listen for a change in tone or register as the lip opening widens or narrows. The spectrogram follows the changing width.';
   if (p.kind === 'jet-length') return 'Switch with 1 and 2 at one gain. Listen for the octave change and whether the first pitch returns when the player comes back to the same breath and lip position. The spectrogram follows Together.';
+  if (p.breath_vibrato && p.jet_offset) return 'Switch with 1 and 2 during the pulse. Both breaths vary together. Listen for changes in brightness and pitch as one jet turns. The two takes share one gain.';
   if (p.jet_offset) return 'Switch jets with 1 and 2. Compare the sound at 0.7 s, when the moving jet points outside, and 1.3 s, when it points just inside. Both play at one gain.';
   if (p.kind === 'microphone') return 'Use 1 and 2 to switch microphones at a shared gain. Listen for changes in brightness and volume as sound from the openings adds or cancels. The spectrogram follows the off-axis microphone.';
   if (p.kind === 'jet-drive') return 'Use 1 and 2 to switch jet models at the same gain. Listen to the attack and upper harmonics. The spectrogram follows the integrated profile.';
@@ -88,6 +158,7 @@ export function compareHistory(p) {
   if (p.kind === 'breath-release') return 'Switch with 1 and 2 just before the pressure falls. Listen for the last change of pitch and the air left in the sound as the player stops.';
   if (p.player_motion === 'lips') return 'Switch with 1 and 2 from 0.28 to 0.70 seconds. Listen for a change in tone as the lips move at the same breath pressure in both takes.';
   if (p.player_motion === 'pressure') return 'Switch with 1 and 2 from 0.28 to 0.70 seconds. Listen for the response to the rise in pressure near the end of the note.';
+  if (p.breath_vibrato) return 'Switch with 1 and 2 after 0.4 seconds. Follow the pressure peaks. Does the pitch move, the tone brighten, or the note jump an octave? Both clips share one gain.'
   if (p.kind === 'breath-motion') return 'Switch with 1 and 2 during the held note. Listen for changes in pitch and brightness as the breath varies. Both clips share one gain. The spectrogram follows the moving breath.';
   if (p.piano?.controlBoard) return 'Use 1 and 2 to switch soundboards during the same scale. Listen for changes in attack and decay from note to note. The spectrogram and note table follow the supplied board.';
   if (p.bow_motion) return 'Use 1 and 2 to switch between two simulations at the same gain. Listen from 0.3 s for changes in the swell. The spectrogram follows the first run.';
@@ -96,6 +167,7 @@ export function compareHistory(p) {
   if (p.piano && p.kind === 'dynamics') return 'Switch with keys 1 and 2 to compare the same three hammer speeds at one gain. Listen to the attack and the beating as the strings ring. The spectrogram and note table follow the unshifted hammer.';
   if (p.kind === 'silent-keys') return 'Switch with keys 1 and 2 after the bass key lifts at 0.32 s. Listen for strings ringing through the soundboard before the chord is struck. Both clips share a gain. The spectrogram follows the held keys.';
   if (p.fixed_audio) return 'Use keys 1 and 2 to switch between the moving and fixed jet at the same gain. Listen from 0.4 s for changes in tone as the jet turns. The spectrogram shows the moving jet.';
+  if (!p.notes?.[1]) return 'Use keys 1 and 2 to switch between the clips.';
   const { note, at } = p.notes[1];
   return `Switch with keys 1 and 2 to compare both simulations at the same gain. Listen for ${note} at ${at} s. The spectrogram and note table show “${simulationLabel(p)}”.`;
 }
@@ -108,7 +180,7 @@ export function phrasePlayer(p, familyTitle) {
     if (comparison) sources.push(comparison);
     else if (p.real && p.real.audio) sources.push({ rel: p.real.audio, label: 'Recording', side: 'real' });
     else if (p.ref && p.ref.audio) sources.push({ rel: p.ref.audio, label: 'Real notes', side: 'real' });
-    players.set(p.id, new Player(sources, { title: p.title, sub: `${familyTitle || p.family} · ${KIND_LABEL[p.kind] || p.kind}`, duration: p.duration_s }));
+    players.set(p.id, new Player(sources, { title: p.title, sub: `${familyTitle || p.family} · ${phraseKind(p)}`, duration: p.duration_s }));
   }
   return players.get(p.id);
 }
@@ -138,14 +210,6 @@ function centsText(n) {
     return `${semis > 0 ? '+' : '−'}${Math.abs(semis)} st`;
   }
   return `${c > 0 ? '+' : c < 0 ? '−' : '±'}${Math.abs(c)}¢`;
-}
-
-/** What a card says when no note of the phrase has a pitch to check (chords, a single render). */
-function untimedText(p) {
-  const n = (p.notes || []).length;
-  if (p.native || !n) return 'one continuous render';
-  const refused = p.notes.filter(x => x.refused).length;
-  return fmt.plural(n, p.kind === 'chords' ? 'chord' : 'part') + (refused ? `, ${silentCounts(p.notes).join(', ')}` : '');
 }
 
 function when(iso) {
@@ -178,12 +242,14 @@ export function phraseCard(p, familyTitle) {
   const page = link('p', p.id);
   const card = h('article.pcard', null, thumb,
     h('div.body', null,
-      h('div.fam', null, h('b', null, familyTitle || p.family), h('span.chip.kind', null, KIND_LABEL[p.kind] || p.kind)),
+      h('div.fam', null, h('b', null, familyTitle || p.family), h('span.chip.kind', null, phraseKind(p))),
       h('h3', null, h('a', { href: page }, p.title)),
+      h('div.pitchline', null, renderKind(p)),
       total
         ? h('div.pitchline', null, h('span.pitchdots', { 'aria-hidden': 'true' }, (p.notes || []).filter(n => pitchClass(n) !== 'none').slice(0, 24).map(n => h(`i.${pitchClass(n)}`))),
           h('span', null, t.in === total ? `all ${total} notes in tune` : `${t.in} of ${total} in tune${t.out - t.refused ? `, ${t.out - t.refused} wrong` : ''}${t.refused ? `, ${silentCounts(p.notes).join(', ')}` : ''}`))
-        : h('div.pitchline', null, h('span', null, untimedText(p))),
+        : p.notes?.length ? h('div.pitchline', null, fmt.plural(p.notes.length, p.kind === 'chords' ? 'chord' : 'part'),
+          t.refused ? `, ${silentCounts(p.notes).join(', ')}` : '') : null,
       p.rendered_utc || p.rendered_before_utc
         ? h('div.pitchline', null, h('span', null, p.rendered_utc ? 'Rendered ' : 'Rendered before ', fmt.datetime(p.rendered_utc || p.rendered_before_utc)))
         : null,
@@ -257,7 +323,7 @@ export function phraseStage(p, familyTitle) {
       h('p', null, p.how || '')),
     h('div', null, h('h4', null, 'What to listen for'), listenFor(p)));
   return h('div.stage', null,
-    h('div.detailhead', null, h('h2', null, p.title), h('span.chip.kind', null, KIND_LABEL[p.kind] || p.kind)),
+    h('div.detailhead', null, h('h2', null, p.title), h('span.chip.kind', null, phraseKind(p))),
     phraseStamp(p),
     summary,
     controls(player, { keys: Boolean(p.real || p.ref || comparisonSource(p)) }),

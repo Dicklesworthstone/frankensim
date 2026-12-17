@@ -159,7 +159,7 @@ fn g1_joint_native_cold_condensation_and_warm_evaporation_share_one_gas_and_cloc
 
 #[test]
 fn g1_joint_native_continuation_retains_actual_shared_gas_and_advected_liquid() {
-    with_liquid_interfaces(0.0, &INITIAL, |liquid, gate| {
+    with_planar_front(&INITIAL, None, |liquid, gate| {
         let source = source(-13.4e6);
         let gas = gas(&source, 300.0, 3500.0);
         let binding = binding(&source, 0.0);

@@ -199,7 +199,7 @@ pub fn step_candidate<'t,'m,S,E>(
     let step=BackwardEulerStep::new(thermal,target_s,checkpoint)?;
     let dt=step.duration_s(); let trials=Cell::new(0usize);
     let mechanics=solid::Config {section:c.mechanics,maximum_deflection_m:config.maximum_deflection_m};
-    let evaluate=|x:&[f64]| step.evaluate(x,|endpoint| {
+    let evaluate=|x:&[f64]| step.evaluate_with_generated_sources(x,|endpoint| {
         checkpoint()?;
         if trials.get()>=c.maximum_structural_trials {
             return Err(BridgeEnthalpyError::Coupled(StripEnthalpyError::StructuralBudget));
@@ -215,10 +215,10 @@ pub fn step_candidate<'t,'m,S,E>(
             .map_err(|e|BridgeEnthalpyError::Coupled(StripEnthalpyError::Source(e)))?;
         let other=finite(dt*endpoint.external_step_power_w(&coefficients.sources_w,
             &coefficients.conductances_w_k,checkpoint)?)?;
-        let mut sources=coefficients.sources_w; let mut deposited=0.0;
+        let mut material_w=BTreeMap::new(); let mut deposited=0.0;
         for (id,account) in &exchange.layers {
             checkpoint()?;
-            deposited=finite(deposited+deposit_heat_j(&mut sources,bound[id].section.cell,
+            deposited=finite(deposited+deposit_heat_j(&mut material_w,bound[id].section.cell,
                 account.total_material_heat_j,dt,c.total_energy_tolerance_j)
                 .map_err(BridgeEnthalpyError::Coupled)?)?;
         }
@@ -226,9 +226,9 @@ pub fn step_candidate<'t,'m,S,E>(
             || (deposited-exchange.dissipated_j-exchange.reversible_heat_j).abs()>c.total_energy_tolerance_j {
             return Err(invalid("spatial dashpot/reversible heat differs from the whole bridge account"));
         }
-        Ok::<_,BridgeEnthalpyError<E>>(StepCoefficients {sources_w:sources,
+        Ok::<_,BridgeEnthalpyError<E>>((StepCoefficients {sources_w:coefficients.sources_w,
             conductances_w_k:coefficients.conductances_w_k,
-            payload:(next,mechanical,layer_energy,coefficients.source,deposited,other,exchange)})
+            payload:(next,mechanical,layer_energy,coefficients.source,deposited,other,exchange)},material_w))
     },checkpoint);
     let numerical=|e|match e {FiniteDifferenceError::Source(e)=>e,
         FiniteDifferenceError::Invalid(s)=>invalid(s)};

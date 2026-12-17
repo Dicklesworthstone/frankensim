@@ -1,0 +1,16 @@
+// Independent static route: does not replace the existing /music Worker.
+// Build from apps/instrument-lab: npx vite build --config vite.music-plan.config.ts
+// Deploy: wrangler deploy --config cloudflare/music-plan.jsonc
+{
+  "name": "frankensim-music-plan",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../dist/music-plan-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/music-plan", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/music-plan/*", "zone_name": "frankensim.org" }
+  ]
+}

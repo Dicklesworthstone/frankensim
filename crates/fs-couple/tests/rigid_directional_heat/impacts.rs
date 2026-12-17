@@ -201,14 +201,9 @@ fn chain() -> (
 }
 
 #[test]
-fn original_interface_mapping_is_permutation_invariant_and_inactive_sources_are_untouched() {
-    // Keep both distinct source ellipses inside the native sufficient
-    // determinacy witness. Stronger anisotropy with this shared mobility can
-    // remain explicitly unresolved even when one physical root is found.
-    let (card_a, law_a, query) = source_fixture(curve("speed", SPEED, [(0.0, 0.17), (12.0, 0.29)]));
-    let (card_b, law_b, _) = source_fixture(scalar(0.24));
+fn anisotropic_chain_requires_the_energy_witness_and_retries_without_losing_state() {
     let (original_bodies, properties, original_contacts) = chain();
-    let (_, stronger_a, _) = source_fixture(curve("speed", SPEED, [(0.0, 0.1), (12.0, 0.22)]));
+    let (_, stronger_a, query) = source_fixture(curve("speed", SPEED, [(0.0, 0.1), (12.0, 0.22)]));
     let (_, stronger_b, _) = source_fixture(scalar(0.2));
     let unresolved_bindings = [
         binding(&stronger_a),
@@ -219,13 +214,17 @@ fn original_interface_mapping_is_permutation_invariant_and_inactive_sources_are_
     let accepted_histories = unresolved_histories.clone();
     let mut unresolved_bodies = original_bodies;
     let mut unresolved_queries = Vec::new();
+    // Two active contacts require six rows for the energy witness. The
+    // contraction test alone cannot certify these more anisotropic ellipses.
+    let mut limited = impact_controls();
+    limited.contact.maximum_range_variables = 5;
     let unresolved = apply_source_rigid_elliptic_impacts(
         &mut unresolved_bodies,
         &properties,
         &original_contacts,
         &mut unresolved_histories,
         &unresolved_bindings,
-        impact_controls(),
+        limited,
         |_, k| {
             unresolved_queries.push(k.contact_id);
             Ok::<_, &'static str>(conditions(&query))
@@ -244,6 +243,43 @@ fn original_interface_mapping_is_permutation_invariant_and_inactive_sources_are_
     assert_eq!(unresolved_queries, [20, 30]);
     assert_eq!(unresolved_bodies, original_bodies);
     assert_eq!(unresolved_histories, accepted_histories);
+
+    let report = apply_source_rigid_elliptic_impacts(
+        &mut unresolved_bodies,
+        &properties,
+        &original_contacts,
+        &mut unresolved_histories,
+        &unresolved_bindings,
+        impact_controls(),
+        |_, _| Ok::<_, &'static str>(conditions(&query)),
+        &CancelGate::new(),
+    )
+    .unwrap();
+    let contact = &report.mechanical.contact;
+    let witness = contact.transformed.impulse_energy_witness.as_ref().unwrap();
+    assert_eq!((witness.dimension, witness.rank), (6, 6));
+    assert_eq!(report.mechanical.contact_ids, [5, 20, 30]);
+    assert_eq!(unresolved_histories[2], accepted_histories[2]);
+    assert_eq!(contact.impulses[0], [0.0; 3]);
+    // The normal block is unchanged. The two sliding coefficients are
+    // 0.13 at 3 m/s and 0.20 at 2 m/s, with opposite slip directions.
+    for (i, normal, mu, slip) in [
+        (1, 10.0 / 3.0, -0.13, 113.0 / 60.0),
+        (2, 8.0 / 3.0, 0.20, -11.0 / 24.0),
+    ] {
+        close(contact.impulses[i][0], normal);
+        close(contact.impulses[i][1], normal * mu);
+        close(contact.impulses[i][2], 0.0);
+        close(contact.relative_velocities_after[i][1], slip);
+    }
+    closed_balance(&report);
+}
+
+#[test]
+fn original_interface_mapping_is_permutation_invariant_and_inactive_sources_are_untouched() {
+    let (card_a, law_a, query) = source_fixture(curve("speed", SPEED, [(0.0, 0.17), (12.0, 0.29)]));
+    let (card_b, law_b, _) = source_fixture(scalar(0.24));
+    let (original_bodies, properties, original_contacts) = chain();
     let mut reference = None;
     for permutation in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
         let contacts = permutation.map(|i| original_contacts[i]);

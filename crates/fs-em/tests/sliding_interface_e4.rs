@@ -191,6 +191,36 @@ fn g1_harmonic_fourier_equivariance_bloch_sector_agreement_and_illegal_broken_ma
     assert!(rcpt_full.conservation.primal_dual_adjointness_defect < 1.0e-13);
     assert!(rcpt_full.conservation.normal_flux_defect < 1.0e-13);
 
+    // 2b. Explicit rotational group equivariance T(theta_1 + theta_2) u == T(theta_1) (T(theta_2) u):
+    let iface_eq = SlidingInterface::new(
+        CircularTraceMesh::uniform(n_s, radius).unwrap(),
+        CircularTraceMesh::uniform(n_s, radius).unwrap(),
+        InterfaceOrientation::Positive,
+        length,
+        SlidingLane::HarmonicFourier { max_harmonic: 12 },
+    )
+    .unwrap();
+    let theta_1 = 0.27_f64;
+    let theta_2 = 0.14_f64;
+    let (u_step1, _, _) = iface_eq
+        .transfer(&b_4pole, None, &b_4pole, theta_2, &mut || false)
+        .unwrap();
+    let (u_composed, _, _) = iface_eq
+        .transfer(&u_step1, None, &b_4pole, theta_1, &mut || false)
+        .unwrap();
+    let (u_direct, _, _) = iface_eq
+        .transfer(&b_4pole, None, &b_4pole, theta_1 + theta_2, &mut || false)
+        .unwrap();
+    let eq_err = u_composed
+        .iter()
+        .zip(&u_direct)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        eq_err < 1.0e-13,
+        "rotational group equivariance T(theta_1 + theta_2) == T(theta_1) T(theta_2) failed: {eq_err:e}"
+    );
+
     // 3. Exact rotational equivariance & Arkkio Maxwell-stress airgap torque invariance!
     let b_t_4pole: Vec<f64> = stator
         .angles_rad()
@@ -218,6 +248,19 @@ fn g1_harmonic_fourier_equivariance_bloch_sector_agreement_and_illegal_broken_ma
         stator_err < 0.02 && rotor_err < 0.02,
         "airgap torque must match analytic Arkkio integral on both sides: s={torque_stator:.3}, r={torque_rotor:.3}, exact={torque_exact:.3}"
     );
+    // Stored InterfaceOrientation::Negative reverses torque sign deterministically:
+    let iface_neg = SlidingInterface::new(
+        stator.clone(),
+        rotor.clone(),
+        InterfaceOrientation::Negative,
+        length,
+        SlidingLane::HarmonicFourier { max_harmonic: 12 },
+    )
+    .unwrap();
+    let torque_neg = iface_neg
+        .airgap_maxwell_torque_nm(false, &b_4pole, &b_t_4pole)
+        .unwrap();
+    assert!((torque_neg + torque_stator).abs() < 1.0e-12 * torque_stator.abs().max(1.0));
 
     // 4. Deliberately ILLEGAL symmetry reduction (1 broken/demagnetized pole magnet out of 4) is caught & REFUSED!
     let mut broken_magnet = b_4pole.clone();
@@ -332,13 +375,24 @@ fn e4_sliding_interface_end_to_end_gate() {
         admit_sector_symmetry(&broken, 4, &[2], ComplexSectorPhase::antiperiodic(), 1.0e-4),
         Err(SlidingInterfaceError::IllegalSectorSymmetry { .. })
     );
-    // H2: seeded spurious power injection refused & localized!
+    // H2: seeded spurious power injection refused & localized (primal mismatch AND flux mismatch)!
     let mut bad_u = u_m1.clone();
     bad_u[5] += 1.5;
     let h2 = matches!(
         mortar.audit_interface_power_closure(&u_s, &q_m1, &bad_u, &q_r, theta, 1.0e-6, &mut || false),
         Err(SlidingInterfaceError::SpuriousPowerDetected { worst_node: 5, .. })
     );
+    let mut bad_q_s = q_m1.clone();
+    bad_q_s[3] += 12.0;
+    assert!(matches!(
+        mortar.audit_interface_power_closure(&u_s, &bad_q_s, &u_m1, &q_r, theta, 1.0e-6, &mut || false),
+        Err(SlidingInterfaceError::SpuriousPowerDetected { .. })
+    ));
+    // Budget cap refusal (MAX_SLIDING_NODES + 1):
+    assert!(matches!(
+        CircularTraceMesh::uniform(fs_em::sliding_interface::MAX_SLIDING_NODES + 1, radius),
+        Err(SlidingInterfaceError::InvalidInput(_))
+    ));
     // H3: cooperative cancellation refused cleanly!
     let h3 = matches!(
         mortar.transfer(&u_s, None, &q_r, theta, &mut || true),

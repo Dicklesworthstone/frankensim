@@ -50,7 +50,7 @@ pub use analysis::{
     PeriodicHbConfig, PeriodicHbSolution, PeriodicShootingConfig, PeriodicShootingSolution,
     RequiredTier, SensitivityConfig, StateMap, StateSpaceLinearization, StationaryConfig,
     StationarySolution, StepAdjointSensitivity, StepObjective, StepTangentSensitivity,
-    TrajectoryAdjointResult, TrajectoryStepPartials,
+    TrajectoryAdjointResult, TrajectoryObservation, TrajectoryStepPartials,
 };
 pub use events::{
     AppliedReset, ComponentEvent, EventBracket, EventConfig, EventDirection, EventError,

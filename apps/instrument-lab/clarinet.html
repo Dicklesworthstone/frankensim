@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>B♭ Clarinet · FrankenSim Instrument Lab</title>
+  <meta name="theme-color" content="#f5f3eb">
+  <meta name="description" content="Play a B-flat clarinet calculated from a measured bore. See the reed, pressure waves and tone holes respond to your breath and fingering.">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="./index.html" aria-label="Back to FrankenSim Instrument Lab">
+        <svg width="35" height="32" viewBox="0 0 35 32" fill="none" aria-hidden="true">
+          <path d="M2 15v3m5-9v14m5-20v26m5-21v16m5-13v10m5-16v22m5-13v4" stroke="currentColor" stroke-linecap="round" stroke-width="3"/>
+        </svg>
+        FrankenSim<span>Instrument Lab</span>
+      </a>
+      <button class="subtle" id="about"><span aria-hidden="true">ⓘ</span> Model notes</button>
+    </header>
+    <section class="heading" aria-labelledby="title">
+      <div>
+        <h1 id="title">B<span>♭</span> Clarinet</h1>
+        <p><select id="body" aria-label="Body and tone holes" title="Change the bore, chimneys and tone holes">
+          <option value="0">Buffet Prestige, 1981</option>
+          <option value="285212672">R13 hybrid · 051</option>
+          <option value="293601280">R13 hybrid · pair</option>
+          <option value="16777216">R13 cuts · 051</option>
+          <option value="25165824">R13 cuts · pair</option>
+          <option value="8388608">Y250 hybrid</option>
+        </select> <span>·</span> <select id="mouthpiece" aria-label="Mouthpiece">
+          <option value="0">M30</option>
+          <option value="33554432">Yamaha 4C</option>
+        </select> <span>·</span> 24 tone holes</p>
+      </div>
+      <div class="transport">
+        <button id="save" class="subtle" disabled title="Save up to 16 seconds of the simulated sound" aria-label="Save model WAV">
+          <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v11m-4-4 4 4 4-4M3 13v4h14v-4"/></svg>WAV
+        </button>
+        <button id="study" class="primary" disabled><i class="play"></i><span>Play étude</span></button>
+      </div>
+    </section>
+    <div class="workspace">
+      <section class="stage" aria-label="Interactive instrument">
+        <div class="tools">
+          <div class="switch" role="group" aria-label="View" id="views">
+            <button data-view="body" aria-pressed="true">Instrument</button>
+            <button data-view="section" aria-pressed="false">Cutaway</button>
+            <button data-view="tip" aria-pressed="false">Reed</button>
+            <button data-view="field" aria-pressed="false">Sound</button>
+          </div>
+          <div class="camera">
+            <button id="out" aria-label="Zoom out">−</button>
+            <button id="in" aria-label="Zoom in">+</button>
+            <button id="home" aria-label="Reset view" title="Reset view">⟲</button>
+          </div>
+        </div>
+        <div id="viewport">
+          <canvas id="field" tabindex="0" aria-label="Outgoing sound pressure. Tap or use arrows to move the spot microphone in Live, or the pressure probe in replay. Shift moves five centimetres." hidden></canvas>
+          <canvas id="scene" tabindex="0" aria-label="Clarinet in three dimensions. Drag or use the arrow keys to turn. Scroll to zoom. When zoomed, move sideways to pan along the instrument."></canvas>
+          <canvas id="labels" aria-hidden="true"></canvas>
+          <span id="loading" role="status">Preparing the air column…</span>
+        </div>
+        <div class="legend">
+          <span id="interaction">Drag to rotate · Scroll to zoom</span>
+          <span class="mode" id="mode">Silent preview</span>
+        </div>
+        <div class="scope">
+          <div class="row">
+            <div class="switch" role="group" aria-label="Pressure probe" id="signals">
+              <button data-signal="bore" aria-label="Bore pressure" aria-pressed="true">Bore<span> pressure</span></button>
+              <button data-signal="airway" aria-pressed="false">Airway</button>
+              <button data-signal="mic" aria-label="Microphone" aria-pressed="false">Mic<span>rophone</span></button>
+              <button data-signal="spectrum" aria-pressed="false">Spectrum</button>
+            </div>
+            <span class="scale" id="spectral-key" hidden><i></i> Sound <i></i> Bore impedance</span>
+            <span class="scale" id="polarity"><i></i> Compression <i></i> Rarefaction</span>
+            <div class="switch" id="outlets" role="group" aria-label="Listen to the radiated sound" hidden>
+              <button data-outlet="sum" aria-pressed="true">Together</button>
+              <button data-outlet="bell" aria-pressed="false">Bell</button>
+              <button data-outlet="holes" aria-pressed="false">Tone holes</button>
+            </div>
+          </div>
+          <canvas id="line" aria-label="Signed pressure in pascals from mouthpiece to bell"></canvas>
+          <div class="row axis"><span id="left">Reed</span><span id="scale"></span><span id="right">Bell</span></div>
+          <div id="breathing" hidden>
+            <span>Glottis <output id="glottalFlow"></output></span>
+            <span>Feedback at reed <output id="returnWork"></output></span>
+          </div>
+        </div>
+      </section>
+      <section class="forces" aria-label="Reed motion and force measurements">
+        <div class="row">
+          <h2>At the reed</h2><span id="gap" class="number"></span>
+        </div>
+        <canvas id="mouth" aria-label="Moving reed, air jet and force directions. Vertical gap enlarged."></canvas>
+        <div class="flow">
+          <div class="row"><span>Mouth pressure</span><output id="mouthPressure" class="number"></output></div>
+          <div class="row"><span>Tip flow</span><output id="jet" class="number"></output></div>
+          <div class="row" id="railRow" hidden><span>Side flow</span><output id="railFlow" class="number"></output></div>
+          <div class="row"><span>Moving mass</span><output id="mass" class="number"></output></div>
+          <div class="row" id="lipRow" hidden><span id="biteAt">Lip load</span><output id="lipLoad" class="number"></output></div>
+        </div>
+        <div class="row direction"><span>Closing</span><span>Force / mN</span><span>Opening</span></div>
+        <div id="forces"></div>
+        <div class="replay">
+          <div class="switch" id="speeds" role="group" aria-label="Inspection speed">
+            <button data-speed="live" aria-pressed="true">Live</button>
+            <button data-speed="cycle" aria-pressed="false" title="Watch a vibration while the music continues">Cycle</button>
+            <button data-speed="slow" aria-pressed="false">Slow ×120</button>
+            <button data-speed="attack" id="attack" aria-pressed="false" title="Replay the last tongue release at 1/120 speed">Attack</button>
+            <button data-speed="freeze" aria-pressed="false">Freeze</button>
+          </div>
+          <input id="scrub" type="range" min="0" max="255" value="255" aria-label="Inspect captured vibration" hidden>
+        </div>
+      </section>
+    </div>
+    <section class="playbox" aria-label="Player controls">
+      <div class="row manual">
+        <div class="register">
+          <h2>Play</h2>
+          <div class="switch" role="group" aria-label="Register" id="register">
+            <button data-reg="0" aria-pressed="true">Low</button>
+            <button data-reg="1" aria-pressed="false">Upper</button>
+          </div>
+          <span id="help">Hold a note or its keyboard letter</span>
+        </div>
+        <span class="meter"><span id="written"></span><output id="pitch" aria-live="off" title="Strongest bore frequency, plus any strong competing mode"></output></span>
+      </div>
+      <div class="keys" id="keys" role="group" aria-label="Concert pitches"></div>
+      <div class="parameters">
+        <label class="fader">Breath <output id="pressureValue"></output>
+          <input type="range" id="pressure" min="0" max="3500" value="2575" step="25">
+          <meter id="sensor" min="0" max="4000" value="0" hidden aria-label="Measured breath in pascals"></meter>
+        </label>
+        <label class="fader">Rest gap <output id="openingValue"></output>
+          <input type="range" id="opening" min="0.30" max="0.60" step="0.01" value="0.40">
+        </label>
+        <label>Reed
+          <select id="reed">
+            <option value="16384">Firm · 3.69 kHz</option>
+            <option value="0">Ref · 2.09 kHz</option>
+            <option value="24576">Bend · Rico 2</option>
+            <option value="8192">Bend · wet V12</option>
+            <option value="67117056">Bend · Forestone</option>
+          </select>
+        </label>
+        <label><span>Voicing <kbd title="Toggle between Open and Raised">Z</kbd> <kbd title="Toggle between Open and Aw">X</kbd></span>
+          <select id="voicing" aria-keyshortcuts="z x">
+            <optgroup label="MRI A · long tube">
+              <option value="0">Open tongue</option>
+              <option value="16">Raised tongue</option>
+              <option value="32">High overtone</option>
+            </optgroup>
+            <optgroup label="Clarinet estimates">
+              <option value="1024">“Aw” · player B</option>
+              <option value="2048">“Ee” · player G</option>
+            </optgroup>
+            <optgroup label="MRI A · short tube">
+              <option value="1056">A short · low</option>
+              <option value="1072">A short · mid</option>
+              <option value="2064">A short · high</option>
+            </optgroup>
+            <optgroup label="MRI B · short tube">
+              <option value="2080">B short · low</option>
+              <option value="2096">B short · mid</option>
+              <option value="3072">B short · high</option>
+            </optgroup>
+            <optgroup label="MRI B · long tube">
+              <option value="3088">B long · low</option>
+              <option value="3104">B long · mid</option>
+              <option value="3120">B long · high</option>
+            </optgroup>
+            <option value="48">Fixed pressure</option>
+          </select>
+        </label>
+        <label>Barrel pull
+          <select id="pull">
+            <option value="1">2.79 mm · fitted</option>
+            <option value="0">0 mm · seated</option>
+          </select>
+        </label>
+        <label>Listening position
+          <select id="space">
+            <option value="side">Side mic · 45 cm</option>
+            <option value="camera">Stand · motion</option>
+            <option value="dry">Axial mic · 50 cm</option>
+            <option value="spot" id="spot">Spot mic · 49 cm</option>
+            <option value="room">Stereo room · 2 m</option>
+          </select>
+        </label>
+      </div>
+      <div class="row caption">
+        <div class="gestures">
+          <button id="hold" aria-pressed="false" disabled>Hold note</button>
+          <button id="tongue" aria-keyshortcuts="t" title="Touch the reed for 35 ms and release" disabled>Tongue <kbd>T</kbd></button>
+          <button id="vent" aria-keyshortcuts="v" aria-pressed="false" title="Toggle the register vent while holding a note" disabled>Vent <kbd>V</kbd></button>
+          <button id="relax" aria-pressed="false" title="Switch between 0.40 and 0.50 mm without changing breath or fingering">Relax lip</button>
+        </div>
+        <span id="tip" role="status">Concert pitches on the keys. Space plays the selected note. Escape stops.</span>
+        <label class="monitor" title="Listening gain only. WAV and probes keep their original scale.">
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h3L10 3v14l-5-4H2zM13 7a4 4 0 0 1 0 6M16 4a8 8 0 0 1 0 12"/></svg>
+          <input id="gain" type="range" min="-18" max="24" value="12" step="1" aria-label="Monitor gain, decibels">
+          <output id="gainValue" for="gain"></output>
+        </label>
+        <button id="reset" class="subtle" disabled>Reset player</button>
+      </div>
+      <div class="phrasing">
+        <div><h2>Mozart · Adagio</h2>
+          <select id="excerpt" aria-label="Mozart phrase and take">
+            <option value="">Opening · Take 1</option>
+            <option value="B">Second phrase · Take 1</option>
+            <option value="A2">Opening · Take 2</option>
+            <option value="B2">Second phrase · Take 2</option>
+          </select>
+        </div>
+        <button class="subtle" id="labSet" title="Y250, seated 4C, Forestone, Raised tongue, 0.40 mm, lip gesture and stand microphone. Restores default physics options.">Try 4C setup</button>
+        <div class="gestures" id="listen" role="group" aria-label="Sound for the Mozart phrases">
+          <button data-hear="model" aria-pressed="true">Model</button>
+          <button data-hear="stand" aria-pressed="false">Recording</button>
+        </div>
+        <label class="follow"><input id="follow" type="checkbox" checked> Follow lip gesture</label>
+        <div class="gestures" id="takes" role="group" aria-label="Play a measured breath gesture from the Clarinet Concerto">
+          <button data-player="6" aria-pressed="false" disabled><span>Player 6</span><canvas width="264" height="64" aria-hidden="true"></canvas></button>
+          <button data-player="5" aria-pressed="false" disabled><span>Player 5</span><canvas width="264" height="64" aria-hidden="true"></canvas></button>
+          <button data-player="10" aria-pressed="false" disabled><span>Player 10</span><canvas width="264" height="64" aria-hidden="true"></canvas></button>
+        </div>
+        <p id="comparison" role="status">B switches sound during Mozart. The picture and WAV always follow the model.</p>
+        <div id="envelope" hidden>
+          <div class="row">
+            <label id="traceTitle"><span id="playerName"></span>
+              <select id="tap" aria-label="Compare model and lab">
+                <option>Mouthpiece</option>
+                <option>Barrel</option>
+                <option>Player’s mouth</option>
+                <option>Mic spectrum</option>
+              </select>
+            </label>
+            <span class="traceKey">Model <span id="computed"></span></span>
+            <span class="traceKey lab">Lab <span id="measured"></span></span>
+            <output id="instant" for="sample"></output>
+          </div>
+          <canvas id="dynamics" aria-label="Pressure, 25 millisecond AC RMS in pascals"></canvas>
+          <input hidden type="range" id="sample" min="0" step="1" aria-label="Inspect the comparison after playing">
+        </div>
+      </div>
+      <div class="phrasing">
+        <div><h2>Articulation</h2><p>Play the selected note with a measured breath pattern.</p></div>
+        <div class="gestures" id="phrases" role="group" aria-label="Play an articulation">
+          <button data-stroke="normal" aria-pressed="false">Normal</button>
+          <button data-stroke="accent" aria-pressed="false">Accent</button>
+          <button data-stroke="sfz" aria-pressed="false">Sforzando</button>
+          <button data-stroke="staccato" aria-pressed="false">Staccato</button>
+        </div>
+      </div>
+    </section>
+    <footer><span>FrankenSim · Wind acoustics</span><span>48 kHz audio · 144 kHz solve · Schematic keywork</span></footer>
+    <dialog id="notes" aria-labelledby="notesTitle">
+      <form method="dialog"><button aria-label="Close model notes" autofocus>×</button></form>
+      <h2 id="notesTitle">How to read the instrument</h2>
+      <h3>Listen for a register change</h3>
+      <p>Overlap two keys to slur. Release the second to return to the first. Z switches between open and raised tongue positions. The speaker slider adjusts listening gain only. Start low when experimenting with the reed. Large boosts can clip the sound at your speakers.</p>
+      <p>Hold concert D3, then switch to Upper and play A4. Only the small register vent changes. Try a raised tongue for A5 and B♭5. The pads show the intended concert pitches. The frequency readout estimates the strongest periodic motion in the bore. A squeak, an undertone or silence is possible.</p>
+      <p>Try Relax lip on the low étude to open the gap by 0.10 mm from the 0.40 mm reference. This is a player choice. The same setting can overblow on higher notes. Press T during a held note to touch the reed again. Tongue contact lasts 35 ms and releases over 5 ms. Pad motion uses a smooth 10 ms stroke, based on <a href="https://pubmed.ncbi.nlm.nih.gov/19739765/">flute finger timing</a> as a proxy.</p>
+      <h3>Follow the energy</h3>
+      <p>Choose Cycle to see a vibration unfold over two seconds while you keep playing. The display picks samples from the last 20 ms that match successive phases of the measured bore oscillation. It follows the live signal during attacks or when the pressure has no clear period. All forces, air flows and waveforms use the same selected instant. Audio continues at normal speed.</p>
+      <p>Sound shows outgoing waves in a 2 m slice. Gold is compression and green is rarefaction. Choose Slow, then Freeze to trace a crest. Point to compare the pressures from the holes and bell. Listen for cancellation by switching between Together, Bell and Tone holes.</p>
+      <p>In Live or Cycle, tap either fixed microphone or place the Spot mic on the map. Stay at least 38 cm from the bell and 12 cm off the body axis behind it. Angles start at the forward axis and run positive toward the front keys. A move crossfades between two stationary receivers.</p>
+      <p>During replay or Freeze, tap to inspect a point without moving the microphone. Scrub through the wave to see how the two contributions add or cancel at that point. Use arrows to move the probe or live mic by 1 cm, or Shift and arrows for 5 cm.</p>
+      <p>The map uses 48 kHz flow histories, a 1.4 kHz low-pass filter and 1 cm spacing. It trails the source by about 1 ms. It uses a low-frequency approximation to the bell pattern. The dark strip around the body excludes the near field. Audio keeps its full bandwidth.</p>
+      <p>Spectrum compares the sound at the chosen dry microphone (gold) with the resonances of the bore (green). Hold one fingering while the model sends a pulse through a second, silent air column without the reed. A high impedance means a small flow can cause a large pressure change. The register vent can weaken the first peak enough for a higher one to take over.</p>
+      <p>Point or tap to read the two traces. Both use logarithmic scales. The sound shows peak amplitudes from the last 85 ms with a Hann window, from 0.1 to 1,000 mPa. The bore shows driving-point impedance from 0.1 to 100 MPa·s/m³. The keys must stop moving before a new bore curve can appear.</p>
+      <p>The frequency meter follows the air pressure inside the mouthpiece. Two numbers mean two strong peaks outside one harmonic series, often during a register change. It looks back 64 ms and continues to follow live audio during slow replay.</p>
+      <p>Hear two phrases of Mozart’s Clarinet Concerto, K. 622. Players 5 and 6 repeat both phrases. Select a take, press a player and switch between Model and Recording during a note. Press the same player again to stop.</p>
+      <p>Choose <strong>Try 4C setup</strong> before playing the second phrase. Listen for the repeated written high C. The setup uses Y250 holes, a seated barrel, a 4C mouthpiece and a Forestone reed. It sets Raised tongue, a 0.40 mm rest gap, lip follow and the default physics options. Try “Aw” under Voicing to compare the overtones, or Z for the open tongue. Reset player restores the original instrument.</p>
+      <p>Each line shows mouth pressure sampled every 25 ms. The model interpolates breath and lip motion between samples. Short marks show estimated tongue contact. The tongue lifts over the last 5 ms of each touch. Player 10 has a weak tongue signal, so the touches are estimates based on the score and preparation. Written notes determine fingerings.</p>
+      <p>Adapted from <a href="https://doi.org/10.5281/zenodo.7042528">MIPCAT</a> by Andre Almeida, Weicong Li, Emery Schubert, John Smith and Joe Wolfe (2023), <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. We filtered the breath pressure at 10 Hz, omitted inhalation and used the previous note’s annotated end to estimate when the fingers move.</p>
+      <p>Recording lets you hear the original stand mic 45 cm from the bell. We trimmed the Lab takes to the gesture intervals, preserving their different levels. The stand mic has no absolute calibration here. B switches listening sources. Only the simulation responds to the controls, drives the picture and goes into WAV.</p>
+      <p>Each Mozart phrase starts from rest. Switch pressure sensors during the phrase or after it ends. Mouthpiece is 30 mm from the reed tip. Barrel is 20.5 mm from the visible joint, allowing for an estimated 18 mm socket as in the <a href="https://newt.phys.unsw.edu.au/jw/reprints/LiArticulationEcology.pdf#page=2">lab photograph</a>. Player’s mouth shows pressure on the other side of the reed. Try changing Voicing while watching that trace.</p>
+      <p>Each point is the RMS about its own 25 ms mean. Lab uses 51.2 kHz sensors, Model samples at 48 kHz. The slow part of the lab mouth signal also drives the breath. Mouthpiece and barrel measurements are independent of the controls. The laboratory used a Yamaha clarinet and synthetic reed. After playback, the slider starts at the largest difference. Change sensors to compare the same instant.</p>
+      <p>Try 4C setup selects <strong>Stand</strong>. Watch the gold marker in Sound as Player 6 moves the instrument. Switch to Side mic to keep the listener 45 cm from the bell. Compare with Player 10, who barely moves. Stand uses the last pose after Mozart and matches Side mic before the first take.</p>
+      <p>The model estimates the distance and angle from two markers in a side video. It assumes 48 cm between markers, a rim 3.5 cm beyond the lower marker and a stand 45 cm in front of the median bell position at bell height. It ignores sideways sway, room reflections and the microphone’s own response. The camera scale and exact stand position are unknown.</p>
+      <p>Choose <strong>Mic spectrum</strong> to compare the modeled stand with the recording. Other listening positions use the side mic for this comparison. Each trace sets its strongest peak below 4 kHz to 0 dB. Point at an overtone to compare levels. The 85 ms Hann window follows the same instant on both tracks. During quiet passages the tallest peak can be room noise.</p>
+      <p>Follow lip gesture varies the Rest gap around your slider setting. We estimate the change from the slow optical reed signal and breath pressure using a Firm reed in static equilibrium. We interpolate through tongue contact. The sensor sat 5 mm behind the tip, so its conversion to tip motion is approximate. Switch it off to play at a fixed setting. Listen for the dip before Player 5’s third note. The real reed fell almost silent there.</p>
+      <p>Instrument view follows the projected tilt from vertical measured by the two markers. The camera frames the body diagonally. Only Stand stays in the room as the instrument moves. The other listening positions follow the instrument.</p>
+      <p>Articulation plays approximate breath curves from <a href="https://newt.phys.unsw.edu.au/jw/reprints/LiArticulationEcology.pdf">Li et al., figures 4 and 5</a>. The player performed written C5. A breath setting of 3.2 kPa uses the original pressure scale. Other settings scale all four curves together. The tongue releases at time zero and returns after 100 ms for staccato. The bore, reed and player anatomy differ from the experiment.</p>
+      <p>Breath presses the cane towards the mouthpiece. Its spring pushes back. Air accelerates through the changing gap, and the pressure wave returning from the bore drives the next stroke. Each microphone hears the outlets at slightly different times. The fixed pair sit 50 cm beyond the bell and 45 cm to the side. The side position approximates the <a href="https://doi.org/10.3389/frsip.2023.1089366">MIPCAT setup</a> with a perpendicular instrument axis.</p>
+      <p>Bore pressure shows one instant along the instrument. Microphone shows 16 ms at the dry receiver. Its vertical scale follows the signal. The sound level is unchanged.</p>
+      <p>Choose Microphone to hear the bell and tone holes separately. Try D3, where all the holes are closed, then G3. Together adds the signed pressures with their actual travel delays. Soloing an outlet affects the monitor and WAV export. Switching back to Bore pressure or Airway restores the full sound.</p>
+      <p>Stereo room sends the axial signal through FrankenSim’s small club, a 9 × 6.5 × 3.2 m space with two microphones 20 cm apart. The room treats the instrument as a single source. WAV saves the selected track for the whole take. Spot keeps the moves you made during playback. Placing the mic after playback affects the next take.</p>
+      <p>The force bars use opening as positive. Lay is the reaction when the blade presses against the curved mouthpiece. Net is the sum of all five forces. The close-up enlarges motion. Slow and Freeze inspect 43 ms of pressure and force samples at 6 kHz. Attack replays the last tongue contact with zero at release. Freeze lets you scrub it. Audio continues at normal speed. WAV saves the last 16 seconds as 24-bit PCM at 48 kHz and a fixed 20 Pa full scale.</p>
+      <p>The cutaway unfolds the chimneys onto two faces. Hover or tap a vent to see its dimensions, pressure and flow. Gold means air is leaving a vent. Green means it is entering.</p>
+      <p>Inside the bore, gold shows compression and green shows rarefaction. White arrows show the direction and relative magnitude of the volume flow at 19 locations. Freeze and scrub one cycle to see air reverse. Tap an arrow for pressure, flow and mean air speed. Positive is toward the bell. Distance starts at the mouthpiece end of the barrel.</p>
+      <h3>What is measured</h3>
+      <p>The keys span 33 concert pitches from D3 to B♭5. Twelve fingerings supplement the 21 normal chart entries. We inferred their hole numbers from the <a href="https://newt.phys.unsw.edu.au/music/clarinet/index.html">UNSW diagrams</a> and the <a href="https://www.wfg.woodwind.org/clarinet/">Boehm chart</a>. The choice of hole 12 for written E♭4 and B♭5 is uncertain. The pitch display measures what actually sounded.</p>
+      <p>Hold a note and press V to change only the register vent. In Cutaway, tap any pad to open or close that individual hole. This bypasses mechanical linkages for experiments. A new note restores the normal fingering.</p>
+      <p>The <a href="https://hal.science/hal-01311041">1981 Buffet Prestige measurements</a> supply 64 bore stations, 24 chimneys and the M30 mouthpiece volume. The last part of the bell is approximate. The 2.79 mm barrel pull is a previous pitch fit. Choose seated to remove it.</p>
+      <p>R13 hybrid uses a <a href="https://www.clarkwfobes.com/pages/intonation">14.95 mm barrel bore</a> and the <a href="https://clarinet.insightful.design/wp-content/uploads/2022/10/VOL12N4-SUMMER1985.pdf#page=6">14.84 and 14.62 mm cylinders of R13 no. 198644</a>. We estimate the joint taper from <a href="https://www.lynsgarden.co.uk/Rosecroft/Bb_Sopranos.html">two bore readings</a> and put the step between holes 21 and 22. The holes and bell retain Prestige spacing. The 66 mm barrel moves them 1 mm farther from the player.</p>
+      <p>Choose R13 cuts for the same undercuts on the original Prestige bore. Zoom into Cutaway near the bell to see where a maker widened a hole from inside. A wider base traps more air under a closed pad and makes the air easier to accelerate when open. Try alternating D3 and E♭3, then compare the resonance peaks in Spectrum.</p>
+      <p>The two patterns come from <a href="https://repository.londonmet.ac.uk/7273/1/426598.pdf#page=115">Greenham’s survey</a> of instrument 051 and the pair 077/078. We use the reported depth classes, their midpoint where ambiguous, a typical 20° half-angle and <a href="https://www.buffetcrampongroup.com/wp-content/uploads/2021/03/R13-Spares-BC1131-BC1231-FR-EN-DE.pdf#page=4">R13 replacement pad sizes</a>. Lateral cuts, wider angles and the local 3D flow remain unresolved. Neither option reproduces an entire R13.</p>
+      <p>Change the body under the title to compare a second set of 24 holes. Y250 hybrid uses the <a href="https://dael.euracoustics.org/bin/EAA/aaua_dl?document_id=65147#page=12">Moers and Kergomard survey</a> of a Yamaha. Each station sets a hole position, radius, chimney height and bore radius. Cones join them. The mouthpiece, barrel, bell and key assumptions stay with the Buffet. Choose seated to use the survey positions from the tip.</p>
+      <p>The barrel contains 28.9 mm of free bore between the tenons. The exterior assumes equal socket depths and a <a href="https://www.buffetcrampongroup.com/wp-content/uploads/2021/03/RC-Prestige-Spares-BC1106-07-08-BC1206-07-0.pdf#page=2">65 mm RC Prestige barrel</a>. Only the free bore and the selected pull enter the calculation.</p>
+      <p>Reed cuts through the tapered chamber. The two white arrows follow flow inside the mouthpiece. Gold and green track bore pressure. The facing gap is enlarged sixfold. With the equivalent cylinder selected, this view shows the exterior instead.</p>
+      <p>The Prestige survey leaves the outer shell, undercuts, chimney angles, pad travel, springs, key linkages and chamber shape unknown. The mechanisms are schematic. The facing uses a Bundy curve as a proxy, scaled to the chosen tip opening. The default <a href="https://vandoren.fr/en/vandoren-mouthpieces/m30-bb-clarinet-mouthpiece/">M30</a> opens to 1.15 mm.</p>
+      <p>The default blade uses 24 thickness measurements on a <a href="https://arxiv.org/abs/1202.2114">V12 reference reed</a>. The force display uses a projection onto the first bending shape of the curved 25 mm span. The current effective area is <output id="area"></output> and the projected tongue force is <output id="projection"></output> of the applied load. The 26 mm² contact patch is an estimate.</p>
+      <p>Firm and Reference use one bending mode. The frequencies in Reed are the loaded reed resonances. Firm uses Worman’s mechanical parameters from <a href="https://doi.org/10.1051/aacus/2024050">Gaillard et al., table A7</a>. For the <a href="https://www.dafx.de/paper-archive/2009/papers/paper_30.pdf">Reference setup</a> try 1.8 kPa at 0.40 mm. The default 2.575 kPa gives Firm a similar fraction of its static closing pressure.</p>
+      <p>The Bending options solve 34 moving sections with a compliant lip. In the Reed view, amber spots show where the blade pushes on the facing. The bars show changes from resting preload. Try low D at slow speed. The opening slider stops where the tip can no longer be closed reliably by pressing the lip.</p>
+      <p>Forestone uses a <a href="https://doi.org/10.1016/j.compfluid.2024.106452">synthetic reed measured for a laboratory blower</a>. The beam bends along its length. It cannot twist. The players in the recordings used another synthetic reed, a Légère.</p>
+      <p>Rico 2 uses the rectangular equivalent of a Plasticover reed in <a href="https://avanzini.di.unimi.it/downloads/publications/avanzini_acu04.pdf">Avanzini and van Walstijn, Table I and Eq. 19</a>. They fitted stiffness to a clamped specimen vibrating near 1.4 kHz. The V12 instead uses soaked cane estimates. These are experiments. The upper register can squeak or drop to a lower note.</p>
+      <h3>What is estimated</h3>
+      <p>The reed channel uses <a href="https://hal.science/jpa-00230506">van Zon’s jet model</a>. Air can separate at the entrance, reattach and develop viscous boundary layers. Between channel lengths of three and four gaps, the solver smoothly mixes the two regimes. This interpolation and the 1.4 mm channel length are approximations for this mouthpiece.</p>
+      <p>When the tongue touches the reed it presses, adds moving mass and damps the vibration. The mass and damping changes use the peak values <a href="https://doi.org/10.3813/AAA.918827">Chatziioannou and Hofmann fitted to an articulation</a> on a synthetic reed. Here the contact force controls how much of that load is present. Use Attack to see the mass fall as the tongue lifts.</p>
+      <p>Hold a note, choose Airway and change Voicing. The pale outline shows the air passage from the glottis to the reed. The pressure trace shows how it feeds back on the reed. A narrow tongue passage can shift the register or cause a squeak.</p>
+      <p>The <a href="https://doi.org/10.1250/ast.42.83">12 MRI shapes</a> come from two saxophonists A and B. They played a mouthpiece on an 18 cm or 28 cm tube at three pitches. Short and long identify the tube used in the scan. Only their airway shapes and dimensions enter this clarinet. Open, Raised and High use A’s long-tube postures. “Aw” and “Ee” use the shapes <a href="https://newt.phys.unsw.edu.au/jw/reprints/Fritz%26Wolfe2005.pdf">Fritz and Wolfe inferred for two clarinettists</a> in figures 10 and 11. Fixed pressure removes player feedback.</p>
+      <p>Changing Voicing takes 35 ms. During the transition Airway shows the stronger of the two loads. The glottis reading gives the opening and the flow through it, positive toward the mouth. With “Aw” and “Ee” the short pocket beyond the reed is sealed.</p>
+      <p>Choose Cycle or Freeze to inspect the feedback. The pressure difference between the player’s mouth and the steady breath drive acts on the flow through the reed opening, including air displaced by the moving blade. Positive power assists the reed and instrument. Negative power goes back toward the player. This instantaneous reading includes both loads during a transition.</p>
+      <p>For a chromatic scale, try “Aw” (X) at 2.575 kPa and 0.40 mm on Firm. Press X again to return to Open. Try the same fingering in both shapes, then touch the reed with T. The mode that sounds can depend on how the note starts.</p>
+      <p>The air-noise law comes from duct constrictions and has no clarinet noise calibration. No sampled notes are used.</p>
+      <h3>Compare the same fingering</h3>
+      <p>Changing a model option starts a fresh column. Keep the player settings fixed to isolate its effect. For the openings, compare a simple orifice to <a href="https://arxiv.org/abs/2404.07540">side-hole losses measured on sharp-edged tubes</a>. The actual edge profiles are unknown.</p>
+      <div id="options">
+        <p>Choose Yamaha 4C beside the body selector for a <a href="https://sg.yamaha.com/en/musical-instruments/brass-woodwinds/products/mouthpieces/clarinets/specs.html">1.05 mm tip and 19 mm facing</a> with a <a href="https://ir.library.osaka-u.ac.jp/repo/ouka/all/98593/ComputFluids_285_106452.pdf#page=4">window tapering from about 12 to 8 mm</a>. The round throat flares to a <a href="https://dael.euracoustics.org/confs/fa2023/data/articles/000171.pdf#page=2">15.3 mm outlet</a>. The exact chamber, lab sensor recesses and synthetic reed are unknown.</p>
+        <label><input type="checkbox" data-flag="262144" data-enable checked> Resolve the mouthpiece taper</label>
+        <p>The default uses the baffle shape of a <a href="https://pub.dega-akustik.de/ISMA2019/data/articles/000019.pdf">sectioned Yamaha 4C</a> inside the 89.6 mm M30 length. Seven conical sections preserve the 11.2 cm³ volume and measured exit cone. The reed responds to mean pressure under the window. The exact M30 baffle is unknown. Uncheck to compare a shorter chamber with a cylindrical entrance of equal volume.</p>
+        <label>Air beneath the 17 key cups
+          <select id="cups">
+            <option value="0">Ignore added air mass</option>
+            <option value="65536">Low pads · ½ radius</option>
+            <option value="131072">High pads · 1 radius</option>
+          </select>
+        </label>
+        <p>Open pads make air turn under a disk. Compare the <a href="https://www.collectionscanada.gc.ca/obj/thesescanada/vol2/QMM/TC-QMM-97000.pdf#page=46">extra acoustic length</a> at two estimated clearances. Low pads lift until the annular opening equals the chimney area, with a <a href="https://www.clarkwfobes.com/pages/tuning-and-voicing-the-clarinet">1 mm minimum for the register vent</a>. Cup sizes use <a href="https://www.buffetcrampongroup.com/wp-content/uploads/2021/03/RC-Prestige-Spares-BC1106-07-08-BC1206-07-0.pdf">RC Prestige replacement parts</a> assigned by joint and hole size. Seven holes close directly under fingers.</p>
+        <label><input type="checkbox" data-flag="2" checked> Reed inertia and displaced air</label>
+        <label><input type="checkbox" data-flag="4096" checked> Tongue mass and damping during contact</label>
+        <label><input type="checkbox" data-flag="512" checked> Use the V12 taper for pressure, displaced air and tongue forces</label>
+        <label><input type="checkbox" id="bite" data-flag="134217728" data-enable disabled> Move the lower lip to 10 mm from the tip</label>
+        <p>Select a bending reed to compare a <a href="https://newt.phys.unsw.edu.au/jw/reprints/PlayingParameters.pdf#page=2">10 mm bite</a> with the original lip centre (11.5 mm for Forestone, 12 mm for cane and Rico). The reed keeps the same rest gap. The pink arrow and Lip reading show the resulting force including preload in newtons. Its change is already included in the Spring bar. The measured players’ bite positions and forces are unknown.</p>
+        <label><input type="checkbox" data-flag="4" checked> Chimney length corrections</label>
+        <label><input type="checkbox" data-flag="2097152" data-enable checked> Let open holes drive one another</label>
+        <p>Sound from one opening reaches the others through the outside air and pushes back on the player. Compare the peaks in Spectrum on G4, then try D3 with all holes shut. This <a href="https://caml.music.mcgill.ca/lib/exe/fetch.php?media=publications%3Alefebvre_tmmi_2014.pdf">mutual radiation</a> model uses the travel time between hole rims in free space. The bell connects to the holes through the bore only.</p>
+        <label><input type="checkbox" data-flag="524288" checked> Wide-band load on the bell</label>
+        <label><input type="checkbox" data-flag="1048576" checked> Directional bell and 3D hole positions</label>
+        <p>The first switch changes how much of each wave reflects back into the bore. It compares a <a href="https://arxiv.org/abs/2612.01816">passive fit to an open pipe</a> with a low-frequency approximation. The second changes only what the microphones hear. Listen to D3 from the front and side to hear how the bell projects upper harmonics.</p>
+        <p>The bell rim is approximated by the thin end of a round pipe. Off axis, the <a href="https://doi.org/10.1103/PhysRev.73.383">Levine–Schwinger radiation pattern</a> gives the gain and phase of the outgoing plane mode up to about 7.5 kHz. Hole angles are estimates shared with the 3D model. There is no scattering from the body, fingers or room in the dry signals.</p>
+        <label><input type="checkbox" data-flag="8" checked> Warm breath along the bore</label>
+        <label><input type="checkbox" id="bronchi" data-flag="536870912" data-enable> Extend MRI airways to the lungs</label>
+        <p>Choose Airway and a voicing from MRI A or B. The shaded section shows pressure in a <a href="https://arxiv.org/pdf/2111.07627#page=3">symmetric bronchial tree</a>. The vertical line marks the glottis. The upper passage uses the <a href="https://doi.org/10.1250/ast.42.83">MRI study’s wall model</a>. Try switching between A short high and B short high to hear the effect on the register. “Aw”, “Ee” and Fixed pressure keep their own boundaries.</p>
+        <p>This is experimental. The tree represents combined branches. Its first resonance is near 400 Hz, well below the study’s calculation near 590 Hz.</p>
+        <label><input type="checkbox" data-flag="64" checked> Air inertia in the reed channel</label>
+        <label><input type="checkbox" data-flag="32768" data-enable checked> Jet separation and reattachment</label>
+        <label><input type="checkbox" data-flag="4194304" data-enable> Air entering alongside the reed</label>
+        <p>Compare the usual rectangular tip with <a href="https://pubmed.ncbi.nlm.nih.gov/14587622/">two additional side openings</a>. Both use the moving gap between the blade and facing, from 3 mm behind the tip to the assumed lip contact at 7.5 mm. The path across each rail is estimated at 1 mm. Side flow is the sum through both rails. Rotate the Reed view to see the arrows.</p>
+        <label><input type="checkbox" data-flag="128" checked> Jet pressure fluctuations</label>
+        <label><input type="checkbox" data-flag="256" checked> Orifice loss instead of measured side-hole law</label>
+      </div>
+    </dialog>
+  </main>
+  <script type="module" src="./src/clarinet/main.ts"></script>
+</body>
+</html>

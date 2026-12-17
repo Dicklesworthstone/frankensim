@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fs_blake3::ContentHash;
 use fs_evidence::uncertainty::RequirementRelation;
-use fs_fsim::codec::AdmittedAssembly;
+use fs_fsim::codec::{AdmittedAssembly, AssemblyRequirement, ProbeStat};
 use fs_matdb::{
     ClaimId, ClaimSet, MaterialCard, NormalizedMaterialCardPack, PropertyValue, UncertaintyModel,
 };
@@ -19,8 +19,8 @@ use super::spec::{
     AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, ProbeStatistic, Result,
     VarTarget, verify_runtime_unit_matches,
 };
-use crate::assembly_run::budget::EvaluatedQoiBudget;
-use crate::assembly_run::report::EvaluatedProbe;
+use crate::assembly_run::budget::BudgetEvalOut;
+use crate::assembly_run::report::{at_declared_rate, plan_step_s};
 use crate::assembly_run::{
     StudyEvalOutcome, assess_admitted_optimum_budget, evaluate_admitted_assembly,
 };
@@ -37,7 +37,7 @@ pub(super) struct CardUncertaintyParam {
 }
 
 /// Complete single-point design evaluation output.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DesignEvalPoint {
     pub(super) x: Vec<f64>,
     pub(super) discrete: Vec<usize>,
@@ -297,7 +297,7 @@ pub(super) fn materialize_assembly(
             format!("mutated assembly refused admission: {e}"),
         )
     })?;
-    Ok(AdmittedAssembly {
+    let assembly = AdmittedAssembly {
         canonical_source: base.canonical_source.clone(),
         source_hash: base.source_hash,
         name: base.name.clone(),
@@ -318,7 +318,9 @@ pub(super) fn materialize_assembly(
         precision: base.precision,
         literal_warnings: base.literal_warnings.clone(),
         resolved_options: base.resolved_options.clone(),
-    })
+    };
+    super::spec::check_trial_grid(study, &assembly)?;
+    Ok(assembly)
 }
 
 fn default_initial_state() -> DraftInitialState {
@@ -631,13 +633,14 @@ fn shift_material_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Resu
 }
 
 /// Extract a scalar QoI from evaluated probe series.
-pub(super) fn extract_probe_qoi(
-    probes: &[EvaluatedProbe],
-    times_s: &[f64],
+fn extract_probe_qoi(
+    asm: &AdmittedAssembly,
+    outcome: &StudyEvalOutcome,
     probe_name: &str,
     stat: ProbeStatistic,
 ) -> Result<(f64, String)> {
-    let p = probes
+    let p = outcome
+        .probes
         .iter()
         .find(|p| p.name == probe_name)
         .ok_or_else(|| {
@@ -662,6 +665,33 @@ pub(super) fn extract_probe_qoi(
             hi - lo
         }
         ProbeStatistic::BeatFrequency => {
+            let input = asm.draft.input();
+            let decl = input
+                .probes
+                .iter()
+                .find(|d| d.name == probe_name)
+                .ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-probe", "missing transient probe clock")
+                })?;
+            let steps = outcome.trace.times_s.as_slice();
+            // Field and temperature probes keep a subset of the accepted
+            // steps. Select their timestamps by the same rule as the values.
+            let selected;
+            let times_s = if p.kind == "microphone" {
+                // The microphone emits after each complete decimation block,
+                // with no t=0 reading or sample on a shortened final step.
+                let rate_hz = decl.sample_rate.value.round();
+                selected = (1..=p.values.len())
+                    .map(|i| i as f64 / rate_hz)
+                    .collect::<Vec<_>>();
+                selected.as_slice()
+            } else if p.values.len() == steps.len() {
+                steps
+            } else {
+                selected = at_declared_rate(decl, steps, plan_step_s(&input.time_plan), steps)
+                    .map_err(|e| Failure::refused(e.code, e.what))?;
+                selected.as_slice()
+            };
             let freq = estimate_zero_crossing_frequency(times_s, &p.values)?;
             return Ok((freq, "Hz".to_owned()));
         }
@@ -682,22 +712,36 @@ pub(super) fn extract_probe_qoi(
 /// of a uniformly or monotonically sampled series.
 fn estimate_zero_crossing_frequency(times_s: &[f64], values: &[f64]) -> Result<f64> {
     let n = values.len();
-    if n < 3 {
+    if n < 3 || times_s.len() != n {
         return Err(Failure::refused(
             "cli-assembly-study-probe",
-            "beat-frequency requires at least 3 time samples",
+            "beat-frequency requires at least 3 samples with matching timestamps",
         ));
     }
     let mut crossings = Vec::new();
     for i in 0..(n - 1) {
         let (y0, y1) = (values[i], values[i + 1]);
-        if !y0.is_finite() || !y1.is_finite() {
+        let (t0, t1) = (times_s[i], times_s[i + 1]);
+        if !y0.is_finite() || !y1.is_finite() || !t0.is_finite() || !t1.is_finite() || t1 <= t0 {
+            return Err(Failure::refused(
+                "cli-assembly-study-probe",
+                "beat-frequency requires finite samples and strictly increasing times",
+            ));
+        }
+        if y0 == 0.0 {
             continue;
         }
-        if (y0 < 0.0 && y1 >= 0.0) || (y0 > 0.0 && y1 <= 0.0) {
-            let t0 = times_s.get(i).copied().unwrap_or(i as f64);
-            let t1 = times_s.get(i + 1).copied().unwrap_or((i + 1) as f64);
-            let frac = (-y0) / (y1 - y0);
+        if y1 == 0.0 {
+            // Count a zero plateau once, and only if the signal crosses
+            // through it. A touch or an unbracketed endpoint is not a beat.
+            if let Some(j) = (i + 2..n).find(|&j| values[j] != 0.0)
+                && y0.is_sign_negative() != values[j].is_sign_negative()
+            {
+                crossings.push(t1.midpoint(times_s[j - 1]));
+            }
+        } else if y0.is_sign_negative() != y1.is_sign_negative() {
+            let scale = y0.abs().max(y1.abs());
+            let frac = (y0 / scale) / (y0 / scale - y1 / scale);
             crossings.push(t0 + frac * (t1 - t0));
         }
     }
@@ -712,13 +756,24 @@ fn estimate_zero_crossing_frequency(times_s: &[f64], values: &[f64]) -> Result<f
     }
     let span = crossings.last().unwrap() - crossings.first().unwrap();
     let half_cycles = (crossings.len() - 1) as f64;
-    if !(span > 0.0 && span.is_finite()) {
+    let hz = 0.5 * half_cycles / span;
+    if !(hz > 0.0 && hz.is_finite()) {
         return Err(Failure::refused(
             "cli-assembly-study-probe",
-            "beat-frequency zero crossings had non-positive span",
+            "beat-frequency needs a positive finite rate between crossings",
         ));
     }
-    Ok(0.5 * half_cycles / span)
+    Ok(hz)
+}
+
+#[test]
+fn beat_frequency_requires_bracketed_crossings_and_matching_times() {
+    let hz = estimate_zero_crossing_frequency;
+    let t = [0.0, 0.125, 0.375, 0.5, 0.75, 0.875];
+    assert_eq!(hz(&t, &[1., 0., 0., -1., 0., 1.]).unwrap(), 1.0);
+    assert!(hz(&t, &[1., 0., 1., 0., 1., 0.]).is_err());
+    assert!(hz(&t[..3], &[-1., 1., -1., 1.]).is_err());
+    assert!(hz(&[0., 0., 1.], &[-1., 1., -1.]).is_err());
 }
 
 /// Transform raw objective QoI `q` into the scalar minimization objective `J(q)`
@@ -743,24 +798,30 @@ pub(super) fn constraint_residual(c: &ConstraintSpec, q: f64) -> f64 {
     }
 }
 
+// A study constraint is a separate question even if its name or its probe
+// matches a requirement on the base assembly. Use a disjoint id per slot.
+pub(super) fn constraint_id(study: &AdmittedStudy, i: usize) -> String {
+    let mut id = format!("study.{i}.{}", study.spec.constraints[i].name);
+    while study.base_assembly.requirements.iter().any(|r| r.id == id) {
+        id.push('_');
+    }
+    id
+}
+
 /// Run the full assembly at `(x, discrete)` and evaluate objective + constraints.
 pub(super) fn evaluate_design_point(
     study: &AdmittedStudy,
     x: &[f64],
     discrete: &[usize],
+    gate: &std::sync::Arc<fs_exec::CancelGate>,
 ) -> Result<(DesignEvalPoint, AdmittedAssembly, StudyEvalOutcome)> {
-    let asm = materialize_assembly(study, x, discrete, &BTreeMap::new())?;
-    let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis)
+    let mut asm = materialize_assembly(study, x, discrete, &BTreeMap::new())?;
+    let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis, gate)
         .map_err(|e| Failure::refused(e.code, e.what))?;
     let obj = study.spec.objective.as_ref().ok_or_else(|| {
         Failure::refused("cli-assembly-study-eval", "design study missing objective")
     })?;
-    let (raw_qoi, obj_unit) = extract_probe_qoi(
-        &outcome.probes,
-        &outcome.trace.times_s,
-        &obj.probe,
-        obj.stat,
-    )?;
+    let (raw_qoi, obj_unit) = extract_probe_qoi(&asm, &outcome, &obj.probe, obj.stat)?;
     verify_runtime_unit_matches(
         "objective",
         &obj.probe,
@@ -770,14 +831,22 @@ pub(super) fn evaluate_design_point(
         &obj_unit,
     )?;
     let (scalar_objective, _) = scalarize_objective(obj, raw_qoi);
+    if !scalar_objective.is_finite() {
+        return Err(Failure::refused(
+            "cli-assembly-study-eval",
+            format!(
+                "objective on `{}` is outside the finite numeric range",
+                obj.probe
+            ),
+        ));
+    }
 
     let mut c_vals = Vec::with_capacity(study.spec.constraints.len());
     let mut c_units = Vec::with_capacity(study.spec.constraints.len());
     let mut c_viols = Vec::with_capacity(study.spec.constraints.len());
     let mut max_viol = 0.0_f64;
     for c in &study.spec.constraints {
-        let (v, u) =
-            extract_probe_qoi(&outcome.probes, &outcome.trace.times_s, &c.probe, c.stat)?;
+        let (v, u) = extract_probe_qoi(&asm, &outcome, &c.probe, c.stat)?;
         let role = format!("constraint `{}`", c.name);
         verify_runtime_unit_matches(
             &role,
@@ -788,6 +857,12 @@ pub(super) fn evaluate_design_point(
             &u,
         )?;
         let g = constraint_residual(c, v);
+        if !g.is_finite() {
+            return Err(Failure::refused(
+                "cli-assembly-study-eval",
+                format!("{role} residual is outside the finite numeric range"),
+            ));
+        }
         c_vals.push(v);
         c_units.push(u);
         c_viols.push(g);
@@ -803,11 +878,31 @@ pub(super) fn evaluate_design_point(
         constraint_units: c_units,
         constraint_violations: c_viols,
         max_violation: max_viol,
-        feasible: max_viol <= study.spec.optimizer.kkt_tol.max(1.0e-12),
+        // KKT stopping tolerances cannot relax a physical requirement.
+        feasible: max_viol == 0.0,
         energy_residual_j: outcome.energy_residual_j,
         steps: outcome.steps,
         plan_hash: outcome.plan_hash.clone(),
     };
+    // The winner's artifacts feed the same eight-term evaluator as "run".
+    // Attach the questions after the solve, so no new physical trials are
+    // introduced during search. Unsupported reductions stay unassessed.
+    for (i, c) in study.spec.constraints.iter().enumerate() {
+        let stat = match c.stat {
+            ProbeStatistic::Final => ProbeStat::Final,
+            ProbeStatistic::Min => ProbeStat::Min,
+            ProbeStatistic::Max => ProbeStat::Max,
+            ProbeStatistic::PeakToPeak | ProbeStatistic::BeatFrequency => continue,
+        };
+        asm.requirements.push(AssemblyRequirement {
+            id: constraint_id(study, i),
+            analysis: Some(study.spec.analysis),
+            probe: c.probe.clone(),
+            stat,
+            relation: c.relation,
+            limit: c.limit,
+        });
+    }
     Ok((pt, asm, outcome))
 }
 
@@ -817,38 +912,19 @@ pub(super) fn evaluate_optimum_verdict_table(
     analysis: fs_fsim::codec::AssemblyAnalysisMode,
     eval: &StudyEvalOutcome,
     consumed_wall_s: f64,
-) -> Result<Option<(EvaluatedQoiBudget, String)>> {
+) -> Result<Option<BudgetEvalOut>> {
     assess_admitted_optimum_budget(asm, analysis, eval, consumed_wall_s)
         .map_err(|e| Failure::refused(e.code, e.what))
 }
 
-/// Discover all material-card claims with declared positive uncertainty consumed
-/// by the nominal assembly (used when `:propagate-cards true` in uncertainty studies).
-pub(super) fn discover_card_uncertainties(
-    study: &AdmittedStudy,
-) -> Result<Vec<CardUncertaintyParam>> {
-    discover_card_uncertainties_from_assembly(&study.base_assembly)
-}
-
-/// Discover uncertain material-card claims directly from an admitted base assembly
-/// (shared between preflight admission and UQ execution).
+/// Discover the nominal lowering's uncertain material-card claims once at admission.
 pub(super) fn discover_card_uncertainties_from_assembly(
     base: &AdmittedAssembly,
+    components: &[fs_system::ComponentLoweringReceipt],
 ) -> Result<Vec<CardUncertaintyParam>> {
-    let lowered = crate::assembly_run::lowering_registry_for(
-        base.precision,
-        fs_system::FidelitySelectionPolicy::FirstRegistered,
-    )
-    .lower(&base.draft, &base.card_store)
-        .map_err(|e| {
-            Failure::refused(
-                "cli-assembly-study-uq",
-                format!("nominal lower failed: {e}"),
-            )
-        })?;
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for comp in &lowered.receipt.components {
+    for comp in components {
         for ps in &comp.parameter_sources {
             let fs_system::ParameterSource::MatDbClaim {
                 card_hash,
@@ -901,11 +977,12 @@ pub(super) fn evaluate_uq_sample(
     card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
     probe: &str,
     stat: ProbeStatistic,
+    gate: &std::sync::Arc<fs_exec::CancelGate>,
 ) -> Result<(f64, String, Option<f64>)> {
     let asm = materialize_assembly(study, x_cont, &[], card_edits)?;
-    let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis)
+    let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis, gate)
         .map_err(|e| Failure::refused(e.code, e.what))?;
-    let (val, unit) = extract_probe_qoi(&outcome.probes, &outcome.trace.times_s, probe, stat)?;
+    let (val, unit) = extract_probe_qoi(&asm, &outcome, probe, stat)?;
     if let Some(uq) = study.spec.uncertainty.as_ref()
         && uq.probe == probe
         && uq.stat == stat

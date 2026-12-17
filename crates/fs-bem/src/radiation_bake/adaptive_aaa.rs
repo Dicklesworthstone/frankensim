@@ -944,7 +944,8 @@ mod tests {
     #[test]
     fn adaptive_aaa_bake_reproduces_dense_pulsating_sphere_in_far_fewer_solves() {
         let radius = 1.0_f64;
-        let surface = SpherePanels::icosphere(radius, 1).expect("icosphere");
+        // Level 1 drops below six panels per wavelength before ka = 1.85.
+        let surface = SpherePanels::icosphere(radius, 2).expect("icosphere");
         let n = surface.areas().len();
         let medium = Medium::air();
         let c = medium.sound_speed;
@@ -1033,7 +1034,8 @@ mod tests {
 
     #[test]
     fn adaptive_aaa_refuses_when_budget_is_too_tight_for_requested_tolerance() {
-        let surface = SpherePanels::icosphere(1.0, 1).expect("icosphere");
+        // The whole grid must reach the verification-budget check.
+        let surface = SpherePanels::icosphere(1.0, 2).expect("icosphere");
         let n = surface.areas().len();
         let medium = Medium::air();
         let c = medium.sound_speed;
@@ -1073,7 +1075,7 @@ mod tests {
         let c = medium.sound_speed;
         let driven = vec![true; n];
         // k in [2.25, 2.75] lies cleanly in Burton-Miller (above plain_limit ~2.17)
-        // with > 11 panels per wavelength on s=2 (320 panels).
+        // with > 6 panels per wavelength on s=2 (320 panels).
         let omegas: Vec<f64> = (0..13)
             .map(|i| (2.25 + 0.50 * (i as f64) / 12.0) * c)
             .collect();
@@ -1132,7 +1134,7 @@ mod tests {
             assert!(
                 rel < 1.0e-2,
                 "iterative recycled AAA row at omega={} drifted {rel:.3e} from dense adaptive",
-                ir.omega_rad_s
+                ir.omega
             );
         }
 

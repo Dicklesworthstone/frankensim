@@ -92,7 +92,11 @@ fn partial_coverage_integrates_original_shapes_not_a_length_fraction() {
     let primitive=|x:f64|9.0*x.powi(5)/5.0-2.0*x.powi(6)+4.0*x.powi(7)/7.0;
     for span in [[0.0,0.5],[0.5,1.0],[0.2,0.75]] {
         let sim=build(&frame,1,vec![region(span,400.0,0.1)]).unwrap();
-        let added=0.4*(primitive(span[1])-primitive(span[0]))/(13.0/35.0);
+        // The fluid follows the transverse displacement H = 3x² - 2x³.
+        // Dry unit modal mass includes the solid's section rotation H' too.
+        // On this metre-long rod, ∫H² = 13/35, ∫H'² = 6/5 and I/A = r²/4.
+        let dry=13.0/35.0+(6.0/5.0)*0.02_f64.powi(2)/4.0;
+        let added=0.4*(primitive(span[1])-primitive(span[0]))/dry;
         near(sim.modal_mass_matrix()[0],1.0+added,1e-11);
         assert!((added-0.4*(span[1]-span[0])).abs()>1e-3);
         near(sim.members()[0].length_m(),span[1]-span[0],1e-14);

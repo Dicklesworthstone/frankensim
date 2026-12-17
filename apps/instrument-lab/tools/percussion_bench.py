@@ -20,7 +20,7 @@ import numpy as np
 from scipy.io import wavfile
 
 from percussion_cases import EXAMPLE, KIT_IDS, PIECES, SAMPLE_RATE, analysis_frames, cases, public_piece
-from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, describe
+from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, aligned_recording, describe
 from percussion_receipt import read_receipt
 
 ROOT = EXAMPLE.parents[3]
@@ -143,10 +143,13 @@ def convert_pressure_wav(source, destination, full_scale_pa):
     partial.rename(destination)
 
 
-def shot_metrics(samples):
+def shot_metrics(samples, piece=None):
     states = {}
-    metrics = describe(samples, SAMPLE_RATE, centroid_states=states)
-    return {"analysis_frames": len(samples), "channels": samples.shape[1], "sample_rate_hz": SAMPLE_RATE,
+    aligned = samples if piece is None else aligned_recording(samples, analysis_frames(piece), SAMPLE_RATE)
+    recorded = min(len(samples), len(aligned))
+    metrics = describe(aligned, SAMPLE_RATE, centroid_states=states, recorded_frames=recorded)
+    return {"analysis_frames": len(aligned), "quiet_extension_frames": len(aligned) - recorded,
+            "channels": samples.shape[1], "sample_rate_hz": SAMPLE_RATE,
             "centroid_states": states, "metrics": metrics}
 
 
@@ -165,7 +168,7 @@ def measure_render(partial, wav, log, shot, row):
     clips = re.search(r"^pressure WAV: .*?\bclips=(\d+),", diagnostics, re.MULTILINE)
     if clips and int(clips[1]):
         row["errors"].append(f"{clips[1]} clipped samples in the renderer's PCM export")
-    row.update(shot_metrics(samples))
+    row.update(shot_metrics(samples, shot["piece"]))
 
 
 def render(binary, shot, cwd, out, deadline):
@@ -334,7 +337,7 @@ def grade_wavs(piece, wav, off_wav, out, pressure_full_scale_pa=None):
                 path = converted
             shot["wav_sha256"] = digest(path)
             shot["frames"], samples = read_pcm_shot(path, label)
-            shot.update(shot_metrics(samples))
+            shot.update(shot_metrics(samples, label))
             check_shot(shot, ref["pieces"][label])
         except (ValueError, OSError, EOFError, wave.Error) as error:
             shot["errors"].append(str(error) or "incomplete WAV header")

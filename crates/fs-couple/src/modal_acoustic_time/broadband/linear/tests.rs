@@ -35,31 +35,13 @@ fn observer(rate: u32, omega: f64, zeta: f64, ceiling: f64, delay: f64) -> Broad
         d: 0.25,
         e: 0.0,
     };
-    let ss = fit.state_space();
-    let n = ss.n + 3;
-    let dt = model.sample_period_s();
-    let q_scale = if omega == 0.0 { 1.0 } else { omega };
-    let mut a = vec![0.0; n * n];
-    a[1] = q_scale * dt;
-    a[n] = -omega * omega / q_scale * dt;
-    a[n + 1] = -2.0 * zeta * omega * dt;
-    a[n + n - 1] = dt;
-    for i in 0..ss.n {
-        a[(i + 2) * n + 1] = ss.b[i] * dt;
-        for j in 0..ss.n {
-            a[(i + 2) * n + j + 2] = ss.a[i * ss.n + j] * dt;
-        }
-    }
-    let filter = ExactFilter {
-        n,
-        transition: fs_phs::linear_exact::exponential(&a, n).unwrap(),
-        state: vec![0.0; ss.n],
-        candidate: vec![0.0; ss.n],
-        c: ss.c,
-        d: ss.d,
-        q_scale,
-        model: fit,
-    };
+    let filter = ExactFilter::try_new(
+        model.modes()[0],
+        model.damping_rates_per_s()[0],
+        fit,
+        model.sample_period_s(),
+    )
+    .unwrap();
     let workspace = ModalAcousticWorkspace::new(&model);
     let candidate_workspace = ModalAcousticWorkspace::new(&model);
     BroadbandModalObserver {
@@ -285,4 +267,3 @@ fn real_feedthrough_supports_free_motion_and_complex_quadrature_refuses() {
     assert!(narrow.step_linear(&[0.0], &[1.0]).is_err());
     assert_eq!(narrow.model.states(), initial);
 }
-

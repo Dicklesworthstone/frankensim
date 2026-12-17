@@ -8,8 +8,8 @@
 // Repro: WF_PKG=<pkg>/fs_flyer_wasm.js node --test test/replay.test.ts
 
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { test } from "node:test";
+import { liveEngine, skipEngine } from "./flyerTestEngine.ts";
 import {
   fillPayload,
   parseDigestEnvelope,
@@ -267,17 +267,8 @@ test("human recording round-trips exact applied controls and preserves legacy gh
 // ---------------------------------------------------------------------------
 // LIVE: record→replay identity against the real engine.
 // ---------------------------------------------------------------------------
-const pkgPath = process.env.WF_PKG;
-if (pkgPath === undefined) {
-  jlog({
-    case: "live-replay",
-    skipped: true,
-    reason: "WF_PKG unset — record→replay identity NOT verified in this run",
-  });
-} else {
-  const require = createRequire(import.meta.url);
-  const wasm = require(pkgPath);
-
+test("LIVE: same scenario replays bit-identically; different seed diverges", { skip: skipEngine }, async () => {
+  const wasm = await liveEngine();
   const runAndRecord = (seed: bigint): FlightRecording => {
     const scenario = { ...dec17Scenario(seed, MODE_FIXED), maxTicks: 30n };
     const init = parseInitEnvelope(
@@ -298,7 +289,7 @@ if (pkgPath === undefined) {
     const rec = new FlightRecorder();
     const payload = new Float64Array(PAYLOAD_F64S);
     let terminal = "";
-    for (;;) {
+    for (let tick = 0n; tick < scenario.maxTicks; tick++) {
       const step = parseStepEnvelope(wasm.flyer_engine_step(false, 0, 0));
       assert.equal(step.kind, "ok");
       if (step.kind !== "ok") throw new Error("unreachable");
@@ -309,6 +300,7 @@ if (pkgPath === undefined) {
         break;
       }
     }
+    assert.equal(terminal, "ended:max-ticks");
     const digest = parseDigestEnvelope(wasm.flyer_engine_digest());
     assert.equal(typeof digest, "string");
     return rec.seal({
@@ -320,29 +312,25 @@ if (pkgPath === undefined) {
     });
   };
 
-  test("LIVE: same scenario replays bit-identically; different seed diverges", () => {
-    const original = runAndRecord(1903n);
-    // Serialize→parse (the storage round trip the ghost path uses).
-    const parsed = parseRecording(JSON.stringify(original));
-    assert.ok(!("error" in parsed));
-    const stored = parsed as FlightRecording;
-    // Replay: run the recorded scenario again on the same engine.
-    const replayRun = runAndRecord(BigInt(stored.scenario.seed));
-    const verdict = replayVerdict(stored, replayRun.finalDigest);
-    assert.equal(verdict.kind, "identical", JSON.stringify(verdict));
-    assert.deepEqual(replayRun.ticks, stored.ticks);
-    assert.deepEqual(replayRun.frames, stored.frames, "full transcript bitwise");
-    // The falsifier: a different seed MUST diverge (the check can fail).
-    const other = runAndRecord(1904n);
-    assert.equal(replayVerdict(stored, other.finalDigest).kind, "diverged");
-    // Ghost from the stored recording tracks the replay's states.
-    const g = ghostAt(stored, stored.ticks[stored.ticks.length - 1]! + 5);
-    assert.equal(g?.tick, stored.ticks[stored.ticks.length - 1]);
-    jlog({
-      case: "live-replay",
-      digest: stored.finalDigest.slice(0, 16),
-      frames: stored.ticks.length,
-      terminal: stored.terminalPhase,
-    });
+  const original = runAndRecord(1903n);
+  // Serialize→parse (the storage round trip the ghost path uses).
+  const parsed = parseRecording(JSON.stringify(original));
+  assert.ok(!("error" in parsed));
+  const stored = parsed as FlightRecording;
+  const replayRun = runAndRecord(BigInt(stored.scenario.seed));
+  const verdict = replayVerdict(stored, replayRun.finalDigest);
+  assert.equal(verdict.kind, "identical", JSON.stringify(verdict));
+  assert.deepEqual(replayRun.ticks, stored.ticks);
+  assert.deepEqual(replayRun.frames, stored.frames, "full transcript bitwise");
+  // The falsifier: a different seed MUST diverge.
+  const other = runAndRecord(1904n);
+  assert.equal(replayVerdict(stored, other.finalDigest).kind, "diverged");
+  const g = ghostAt(stored, stored.ticks[stored.ticks.length - 1]! + 5);
+  assert.equal(g?.tick, stored.ticks[stored.ticks.length - 1]);
+  jlog({
+    case: "live-replay",
+    digest: stored.finalDigest.slice(0, 16),
+    frames: stored.ticks.length,
+    terminal: stored.terminalPhase,
   });
-}
+});

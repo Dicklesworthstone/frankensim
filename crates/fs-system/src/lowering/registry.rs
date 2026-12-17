@@ -6,6 +6,13 @@
 use super::builtins::lower_source;
 use super::*;
 
+struct PreparedParts {
+    graph: LoweringGraph,
+    component_receipts: Vec<ComponentLoweringReceipt>,
+    group_interfaces: BTreeMap<usize, (String, LoweredInterfaceOutput)>,
+    group_sources: BTreeMap<usize, (String, SourceLoweringReceipt)>,
+}
+
 // ============================================================================
 // Lowering Registry
 // ============================================================================
@@ -659,6 +666,50 @@ impl LoweringRegistry {
         fidelity_policy: FidelitySelectionPolicy,
         precision: BlockPrecision,
     ) -> Result<LoweredSystem, LoweringError> {
+        self.assemble(
+            draft,
+            cards,
+            fidelity_policy,
+            precision,
+            &fs_exec::CancelGate::new_clock_free(),
+        )
+    }
+
+    /// Lower using the caller's cancellation gate for numerical owner setup.
+    ///
+    /// # Errors
+    /// As for [`Self::lower`], including cancellation during initialization.
+    pub fn lower_scoped(
+        &self,
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        gate: &fs_exec::CancelGate,
+    ) -> Result<LoweredSystem, LoweringError> {
+        self.assemble(draft, cards, self.fidelity_policy, self.precision, gate)
+    }
+
+    /// Resolve selected part inputs without starting the voxel flow solve.
+    /// Inspection does not validate connections or produce an executable graph.
+    ///
+    /// # Errors
+    /// Returns part selection, geometry and property query failures.
+    pub fn inspect_components(
+        &self,
+        draft: &DraftAssembly,
+        cards: &CardStore,
+    ) -> Result<Vec<ComponentLoweringReceipt>, LoweringError> {
+        self.prepare_parts(draft, cards, self.fidelity_policy, self.precision, None)
+            .map(|parts| parts.component_receipts)
+    }
+
+    fn prepare_parts(
+        &self,
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        fidelity_policy: FidelitySelectionPolicy,
+        precision: BlockPrecision,
+        setup_gate: Option<&fs_exec::CancelGate>,
+    ) -> Result<PreparedParts, LoweringError> {
         self.verify_registered_oracles()?;
         let input = draft.input();
         let mut graph = LoweringGraph::with_oracle_table(self.oracle_table.clone());
@@ -674,10 +725,6 @@ impl LoweringRegistry {
         }
         graph.constant_source_bindings = self.constant_source_bindings.clone();
         let mut component_receipts = Vec::with_capacity(input.parts.len());
-        let mut joint_receipts = Vec::with_capacity(input.joints.len());
-        let mut gear_mesh_receipts = Vec::with_capacity(input.gear_meshes.len());
-        let mut interface_receipts = Vec::with_capacity(input.interfaces.len());
-        let mut source_receipts = Vec::with_capacity(input.sources.len());
 
         // 0. Owner groups, in registration order: each selection lowers
         //    whole into one owner Component, and its items skip the
@@ -759,6 +806,7 @@ impl LoweringRegistry {
                 self.select_part_constructor(part, fidelity_policy)?;
             let geometry_fingerprint = resolve_geometry_fingerprint(&part.geometry);
             let ctx = PartLoweringContext {
+                setup_gate,
                 draft,
                 part,
                 chosen_rung,
@@ -781,6 +829,35 @@ impl LoweringRegistry {
                 parameter_sources: out.parameter_sources,
             });
         }
+
+        Ok(PreparedParts {
+            graph,
+            component_receipts,
+            group_interfaces,
+            group_sources,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn assemble(
+        &self,
+        draft: &DraftAssembly,
+        cards: &CardStore,
+        fidelity_policy: FidelitySelectionPolicy,
+        precision: BlockPrecision,
+        gate: &fs_exec::CancelGate,
+    ) -> Result<LoweredSystem, LoweringError> {
+        let PreparedParts {
+            mut graph,
+            component_receipts,
+            mut group_interfaces,
+            mut group_sources,
+        } = self.prepare_parts(draft, cards, fidelity_policy, precision, Some(gate))?;
+        let input = draft.input();
+        let mut joint_receipts = Vec::with_capacity(input.joints.len());
+        let mut gear_mesh_receipts = Vec::with_capacity(input.gear_meshes.len());
+        let mut interface_receipts = Vec::with_capacity(input.interfaces.len());
+        let mut source_receipts = Vec::with_capacity(input.sources.len());
 
         // 2. Lower kinematic joints.
         for (index, joint) in input.joints.iter().enumerate() {

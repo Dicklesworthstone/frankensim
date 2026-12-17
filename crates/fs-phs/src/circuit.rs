@@ -56,6 +56,14 @@ pub mod capacitance;
 pub mod conductance;
 /// Averaged synchronous bridge conversion on original flux/charge coordinates.
 pub mod converter;
+/// Descriptor Modified Nodal Analysis (MNA) with exact integer incidence,
+/// structural DAE index diagnostics, PO-12 distributional impulse projection,
+/// ideal switch/diode complementarity, and Dirac port-Hamiltonian export.
+pub mod descriptor_mna;
+/// Power-electronic semiconductor device cards, stray inductance & dead-time
+/// distortion, PO-2 loss-ownership reconciliation, and three-lane buck/boost/SVPWM
+/// converter models.
+pub mod power_devices;
 /// Bounded current/flux laws on the original inductor coordinates.
 pub mod inductance;
 /// Original-flux squirrel-cage induction with separate rotor/stator loss.

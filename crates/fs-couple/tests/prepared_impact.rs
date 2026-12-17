@@ -115,13 +115,48 @@ fn energy_and_felt_domain_rejections_do_not_publish_solved_candidates() {
         assert!(matches!(tiny.step(&[100.0],&gate),Err(ImpactError::Invalid("impact candidate exceeds finite energy limits"))));
         assert_eq!(tiny.state(), &[0.0,0.0]); assert_eq!(tiny.samples(),0);
     }
-    let mut p = pad(vec![1.0],0.69999*0.006); p.creep.clear();
-    let (mass,_) = ImpactBody::free_mass(1.0,0.0,1.0).unwrap();
-    let mut felt = ImpactSystem::new(vec![mass],vec![],vec![p],vec![],config()).unwrap().prepare().unwrap();
-    let state = felt.state().to_vec(); let history = felt.felt_history(0);
-    for _ in 0..2 {
-        assert!(matches!(felt.step(&[0.0],&gate),Err(ImpactError::Invalid("felt trial exceeds densification validity"))));
-        assert_eq!(felt.state(),state); assert_eq!(felt.felt_history(0),history); assert_eq!(felt.samples(),0);
+    // At 1 m/s the midpoint already exceeds the constitutive domain.
+    // Also exercise the later publication gate with a valid midpoint
+    // and an endpoint beyond the remaining 60 nm of compression.
+    for (speed, midpoint_valid) in [(1.0, false), (0.036, true)] {
+        let mut p = pad(vec![1.0], 0.69999 * 0.006);
+        p.creep.clear();
+        let travel = speed * config().dt_s;
+        let remaining = p.law.eps_densify * p.thickness_m - p.precompression_m;
+        assert_eq!(0.5 * travel <= remaining, midpoint_valid);
+        assert!(travel > remaining);
+        let (mass, _) = ImpactBody::free_mass(1.0, 0.0, speed).unwrap();
+        let mut felt = ImpactSystem::new(vec![mass], vec![], vec![p], vec![], config())
+            .unwrap()
+            .prepare()
+            .unwrap();
+        let state = felt.state().to_vec();
+        let history = felt.felt_history(0);
+        for _ in 0..2 {
+            let error = felt.step(&[0.0], &gate).unwrap_err();
+            if midpoint_valid {
+                assert!(
+                    matches!(
+                        error,
+                        ImpactError::Invalid("felt trial exceeds densification validity")
+                    ),
+                    "{error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        error,
+                        ImpactError::PreparedSolve(fs_phs::PhsError::Dimension {
+                            what: "nonfinite prepared-step value"
+                        })
+                    ),
+                    "{error:?}"
+                );
+            }
+            assert_eq!(felt.state(), state);
+            assert_eq!(felt.felt_history(0), history);
+            assert_eq!(felt.samples(), 0);
+        }
     }
 }
 

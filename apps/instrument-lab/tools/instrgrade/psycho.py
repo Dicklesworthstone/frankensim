@@ -105,19 +105,25 @@ def missing_binary_block(
     }
 
 
-def detect_candidate_calibration(candidate: dict[str, Any], wav_path: Path | None = None) -> tuple[float, str]:
-    """Determine `(pa_per_full_scale, calibration_source)` for a candidate WAV.
+def detect_candidate_calibration(candidate: dict[str, Any], wav_path: Path | None = None,
+                                 *, render_record: dict[str, Any] | None = None) -> tuple[float, str]:
+    """Reconcile declared scales with the producer record checked by decompose.render_audio."""
+    scale = (render_record or {}).get("full_scale_pa")
+    source = "sidecar"
 
-    Checks `candidate["pa_per_full_scale"]`, then sidecar JSON files next to `wav_path`
-    (`<stem>.calibration.json` or `<wav>.meta.json`). Falls back to `(1.0, "assumed")`.
-    """
-    if "pa_per_full_scale" in candidate and candidate["pa_per_full_scale"] is not None:
-        val = float(candidate["pa_per_full_scale"])
-        if math.isfinite(val) and val > 0.0:
-            src = str(candidate.get("calibration_source", "sidecar"))
-            if src not in ("sidecar", "assumed"):
-                src = "sidecar"
-            return val, src
+    def declare(value, origin):
+        nonlocal scale
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"IRPGRADE_CALIBRATION: invalid pressure scale in {origin}")
+        if scale is not None and scale != value:
+            raise ValueError(f"IRPGRADE_CALIBRATION: conflicting pressure scale in {origin}")
+        scale = value
+
+    if candidate.get("pa_per_full_scale") is not None:
+        declare(candidate["pa_per_full_scale"], "candidate")
+        source = candidate.get("calibration_source", "sidecar")
+        if source not in ("sidecar", "assumed"):
+            raise ValueError("IRPGRADE_CALIBRATION: unknown calibration source")
 
     if wav_path is not None:
         for sidecar in (
@@ -126,16 +132,11 @@ def detect_candidate_calibration(candidate: dict[str, Any], wav_path: Path | Non
             Path(str(wav_path) + ".meta.json"),
         ):
             if sidecar.is_file():
-                try:
-                    meta = json.loads(sidecar.read_text())
-                    if "pa_per_full_scale" in meta and meta["pa_per_full_scale"] is not None:
-                        val = float(meta["pa_per_full_scale"])
-                        if math.isfinite(val) and val > 0.0:
-                            return val, "sidecar"
-                except Exception:  # noqa: BLE001
-                    pass
+                meta = json.loads(sidecar.read_text())
+                if isinstance(meta, dict) and meta.get("pa_per_full_scale") is not None:
+                    declare(meta["pa_per_full_scale"], sidecar.name)
 
-    return 1.0, "assumed"
+    return (float(scale), source) if scale is not None else (1.0, "assumed")
 
 
 def evaluate_psycho_wav(
@@ -260,7 +261,9 @@ def compare_psycho_blocks(
     """
     ours_assumed = ours.get("calibration_source") == "assumed"
     real_assumed = real.get("calibration_source") == "assumed"
-    any_assumed = bool(ours_assumed or real_assumed)
+    any_assumed = ours_assumed or real_assumed or any(
+        rb.get("calibration_source") == "assumed" for rb in ruler_blocks or () if rb is not None
+    )
 
     metrics_cmp: dict[str, Any] = {}
     for m in PSYCHO_METRICS:
@@ -301,5 +304,6 @@ def compare_psycho_blocks(
         "real_calibration_source": real.get("calibration_source"),
         "ours": ours,
         "real": real,
+        "rulers": ruler_blocks or [],
         "metrics": metrics_cmp,
     }

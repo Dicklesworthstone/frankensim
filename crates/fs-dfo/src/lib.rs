@@ -20,17 +20,30 @@ pub mod cma;
 pub mod cma_family;
 /// Bounded global exploration with resumable physical evaluations.
 pub mod differential_evolution;
+/// E7 robust design-optimization studies, colored Pareto atlases, and
+/// evidence-monotone digital-twin posterior updates (`e7.design_studies`).
+pub mod design_studies;
 /// Deterministic rectangle-partition global search with bounded resumable work.
 pub mod direct;
 pub mod dro;
 pub mod moo;
+/// Exact-budget multiobjective optimizer portfolio and restart allocation with
+/// anytime-valid e-process decisions (`7tv.24.15`).
+pub mod moo_portfolio;
 pub mod neldermead;
 pub mod ot;
+/// Feature-gated Pareto-front sheaf, simplicial topology, and continuation
+/// theorem ratchets with independent checkers and executable no-claim (`7tv.24.18`).
+#[cfg(feature = "pareto-topology-ratchets")]
+pub mod pareto_topology;
 /// Deterministic policy optimization: GQA Transformer policies, PPO+GAE, Muon/AdamW, HPO.
 pub mod policy_opt;
 pub mod population;
 pub mod steer;
 pub mod wfg;
+/// Registered WFG1–WFG9 multiobjective quality profile, preregistered seeds,
+/// matched budgets, and independent metric authority (`7tv.24.17`).
+pub mod wfg_profile;
 
 pub use fs_robust::{EmpiricalCvarReport, RobustError, empirical_cvar};
 

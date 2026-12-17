@@ -8,6 +8,48 @@ let ctx = null;
 let current = null;
 const decoded = new Map();
 const watchers = new Set();
+const entryCues = new Map();
+
+// Match the phrase grader. A join rules out a continuous performance even
+// when the record also carries a native flag. Older clips can lack both.
+export function phraseRoute(p) {
+  if (p.native === false || 'join' in p) return 'montage';
+  return p.native === true ? 'native' : 'unknown';
+}
+
+// The gallery and individual family pages can load in either order. Only
+// these pairs repeat the same gesture after a rest on a shared clock.
+export function registerPhraseAudio(phrases) {
+  for (const p of phrases) {
+    if (!p?.audio || !(p.rest_audio || p.control_audio)) continue;
+    const other = p.control_audio || p.rest_audio;
+    let at = null, restart = null, discardedJ = null;
+    if (phraseRoute(p) === 'native' && !p.fixed_audio && !p.piano?.controlBoard && !p.bow_motion &&
+        p.audio !== other && Number.isFinite(p.duration_s)) {
+      if (p.rest_audio && !p.control_audio && (p.kind === 'pressure-change' || p.kind === 'bow-change') &&
+          p.notes?.[0] && p.notes[1]?.note && !p.notes.some(n => n.refused)) {
+        at = p.notes[1].at;
+      } else if (p.kind === 'pedal' && p.family === 'piano' && !p.rest_audio && Number.isInteger(p.piano?.inspect_at)) {
+        // The piano score uses 48 kHz sample numbers regardless of mechanical substeps.
+        at = p.piano.inspect_at / 48000;
+        if (p.restart_audio && p.restart_audio !== p.audio && p.restart_audio !== other &&
+            p.piano.restart?.at === p.piano.inspect_at && p.piano.restart.before?.storedJ === 0 &&
+            Number.isFinite(p.piano.restart.discardedJ) && p.piano.restart.discardedJ >= 0) {
+          restart = p.restart_audio;
+          discardedJ = p.piano.restart.discardedJ;
+        }
+      }
+    }
+    const key = JSON.stringify([p.audio, other, p.title, p.duration_s]);
+    // Ambiguous schedules and incomplete takes cannot supply a comparison.
+    const prior = entryCues.get(key);
+    if (!Number.isFinite(at) || at <= 0 || at + 0.08 > p.duration_s || (prior && prior.at !== at)) {
+      at = null;
+    }
+    if (!at || (prior && (prior.restart !== restart || prior.discardedJ !== discardedJ))) restart = null;
+    entryCues.set(key, { at, restart, discardedJ });
+  }
+}
 
 export function audioContext() {
   if (!ctx) {
@@ -37,6 +79,31 @@ export function loadBuffer(rel) {
   return decoded.get(rel);
 }
 
+// Listening control only. Keep the played opening, then use the same 80 ms
+// linear join as phrasekit's legato montage at the scheduled second attack.
+// The two runs already share a gain and clock. Never stretch or normalise one.
+function spliceAtEntry(ac, played, rested, seconds) {
+  const start = Math.round(seconds * played.sampleRate);
+  const count = Math.round(0.08 * played.sampleRate);
+  if (played.sampleRate !== rested.sampleRate || played.length !== rested.length ||
+      played.numberOfChannels !== 1 || rested.numberOfChannels !== 1 ||
+      start <= 0 || start + count > played.length) return null;
+  const joined = ac.createBuffer(1, played.length, played.sampleRate);
+  const a = played.getChannelData(0), b = rested.getChannelData(0), out = joined.getChannelData(0);
+  out.set(a.subarray(0, start));
+  let sumSquares = 0;
+  for (let i = 0; i < count; i++) {
+    const w = i / (count - 1);
+    out[start + i] = (1 - w) * a[start + i] + w * b[start + i];
+    sumSquares += (a[start + i] - b[start + i]) ** 2;
+  }
+  out.set(b.subarray(start + count), start + count);
+  // Compare the original buffers at playback gain, before either switch fade.
+  const difference = sumSquares === 0 ? 'identical samples'
+    : `${(10 * Math.log10(sumSquares / count)).toFixed(1)} dBFS RMS difference`;
+  return { joined, comparison: `1 vs 2 · first 80 ms at ${seconds} s · ${difference}` };
+}
+
 // Bumped on every page change. A player from a page that has gone cannot start: a seek-and-play whose audio finished
 // decoding after the reader left would otherwise begin sounding on the next page.
 let generation = 0;
@@ -59,9 +126,19 @@ export function onCurrent(fn) {
 
 export class Player {
   /** `sources`: [{rel, label, side?: 'sim'|'real'}], one (a single clip) or two (simulation, recording).
-   *  `meta`: {title, sub} for the now-playing bar and the OS media controls. */
+   *  `meta`: {title, sub, duration} for the now-playing bar and the OS media controls. */
   constructor(sources, meta = {}) {
-    this.sources = sources;
+    this.clips = sources;
+    const cue = sources.length === 2 && sources.every(s => s.side === 'sim')
+      ? entryCues.get(JSON.stringify([sources[0].rel, sources[1].rel, meta.title, meta.duration])) : null;
+    this.spliceAt = cue?.at;
+    this.sources = this.spliceAt ? [...sources, { label: 'Splice', side: 'sim' }] : sources;
+    this.restart = cue?.restart;
+    if (this.restart) {
+      this.sources.push({ label: 'Restart', side: 'sim', rel: this.restart });
+      const energy = Number((cue.discardedJ * 1e6).toPrecision(3)).toLocaleString('en-US');
+      this.restartNote = `At ${this.spliceAt} s the cut discards ${energy} µJ. A fresh piano plays E4 with the same pedal. The cut may click. Plots show the original takes.`;
+    }
     this.meta = meta;
     this.buffers = [];
     this.active = 0;
@@ -79,9 +156,26 @@ export class Player {
     if (!this._ready) {
       this.loading = true;
       this.emit();
-      this._ready = Promise.all(this.sources.map(src => loadBuffer(src.rel))).then(b => {
-        this.buffers = b;
+      const pending = this.clips.map(src => loadBuffer(src.rel));
+      // A missing optional control must leave the original performances playable.
+      if (this.restart) pending.push(loadBuffer(this.restart).catch(() => null));
+      this._ready = Promise.all(pending).then(b => {
         const ac = audioContext();
+        if (this.spliceAt) {
+          const cold = this.restart && b.pop();
+          const splice = spliceAtEntry(ac, b[0], b[1], this.spliceAt);
+          if (splice) {
+            b.push(splice.joined);
+            this.comparison = splice.comparison;
+            if (cold && cold.numberOfChannels === 1 && cold.sampleRate === b[0].sampleRate &&
+                cold.length === b[0].length) b.push(cold);
+          }
+          if (this.active >= b.length) {
+            this.wanted = null;
+            this.active = 0;
+          }
+        }
+        this.buffers = b;
         this.gains = b.map((_, i) => {
           const g = ac.createGain();
           g.gain.value = i === this.active ? 1 : 0;
@@ -92,7 +186,7 @@ export class Player {
         this.error = null;
         this.emit();
         return this;
-      }, err => {
+      }).catch(err => {
         this.loading = false;
         this.error = err;
         this._ready = null;
@@ -220,7 +314,7 @@ export class Player {
   }
 
   setActive(i) {
-    if (i === this.active || i >= this.sources.length) return;
+    if (i === this.active || i >= (this.buffers.length || this.sources.length)) return;
     this.active = i;
     if (this.gains) {
       const t = audioContext().currentTime;
@@ -269,7 +363,7 @@ export function playButton(player, { small = false, label } = {}) {
   return b;
 }
 
-/** Transport controls: play/pause, the A/B switch (two sources), a seek bar, the time and loop. */
+/** Transport controls: play/pause, track selection, a seek bar, the time and loop. */
 export function controls(player, { names, keys = true } = {}) {
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -283,13 +377,15 @@ export function controls(player, { names, keys = true } = {}) {
   bar.append(playButton(player));
   let switches = [];
   if (player.sources.length > 1) {
-    const seg = el('div', 'segmented');
+    const seg = el('div', player.sources.length > 3 ? 'segmented small' : 'segmented');
     seg.setAttribute('role', 'group');
     seg.setAttribute('aria-label', 'Which to hear');
     switches = player.sources.map((src, i) => {
       const b = el('button', src.side || '', (names || [])[i] || src.label);
       b.type = 'button';
       b.title = `Hear ${src.label} (key ${i + 1})`;
+      if (i === 2 && player.spliceAt) b.title = `Splice (key 3) fades from take 1 to take 2 at ${player.spliceAt} s. Listening only.`;
+      if (i === 3 && player.restart) b.title = `Restart (key 4) cuts to a fresh piano at ${player.spliceAt} s. The cut may click.`;
       b.addEventListener('click', () => player.setActive(i));
       seg.append(b);
       return b;
@@ -326,7 +422,8 @@ export function controls(player, { names, keys = true } = {}) {
   bar.append(status);
   if (keys && player.sources.length > 1) {
     const k = el('span', 'keys');
-    k.innerHTML = '<kbd>space</kbd> play · <kbd>1</kbd> <kbd>2</kbd> switch · <kbd>←</kbd> <kbd>→</kbd> seek';
+    const numbers = player.sources.map((_, i) => `<kbd>${i + 1}</kbd>`).join(' ');
+    k.innerHTML = `<kbd>space</kbd> play · ${numbers} switch · <kbd>←</kbd> <kbd>→</kbd> seek`;
     bar.append(k);
   }
   const draw = p => {
@@ -337,10 +434,17 @@ export function controls(player, { names, keys = true } = {}) {
     scrub.setAttribute('aria-valuemax', d.toFixed(1));
     scrub.setAttribute('aria-valuenow', p.position.toFixed(1));
     switches.forEach((b, i) => {
+      b.disabled = p.buffers.length > 0 && i >= p.buffers.length;
       b.classList.toggle('on', i === p.active);
       b.setAttribute('aria-pressed', String(i === p.active));
     });
-    status.textContent = p.error ? `audio unavailable: ${p.error.message}` : p.loading ? 'loading…' : '';
+    const message = p.error ? `audio unavailable: ${p.error.message}` : p.loading ? 'loading…'
+      : p.buffers.length && p.spliceAt && p.buffers.length < 3 ? 'Splice unavailable. Clips do not align.'
+      : p.active === 3 && p.restart ? p.restartNote
+      : p.active === 2 && p.spliceAt ? `Listening only. Take 1 fades into take 2 over 80 ms at ${p.spliceAt} s. Plots show the original takes.`
+      : p.buffers.length && p.restart && p.buffers.length < 4 ? 'Restart unavailable. The first three tracks still play.'
+      : p.comparison || '';
+    if (status.textContent !== message) status.textContent = message;
   };
   player.on(draw, bar);
   draw(player);
@@ -354,16 +458,17 @@ function fmtTime(t) {
   return `${m}:${((tenths - 600 * m) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
-// Keyboard: space plays or pauses the current player, 1 and 2 pick its side, arrows seek.
+// Keyboard: space plays or pauses the current player, number keys pick a track, arrows seek.
 document.addEventListener('keydown', e => {
   if (!current || e.target.closest('input:not([type=checkbox]), textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
-  // 1 and 2 work from anywhere (right after pressing Play the focus is still on the button); space and the arrows
+  // Track keys work from anywhere (right after pressing Play the focus is still on the button); space and the arrows
   // keep their own meaning on controls that use them.
-  if (e.key !== '1' && e.key !== '2' && e.target.closest('input, button, a, [role="slider"], [tabindex="0"]')) return;
+  const trackKey = /^[1-9]$/.test(e.key) && Number(e.key) <= current.sources.length;
+  if (!trackKey && e.target.closest('input, button, a, [role="slider"], [tabindex="0"]')) return;
   if (e.key === ' ') {
     e.preventDefault();
     current.toggle();
-  } else if (e.key === '1' || e.key === '2') {
+  } else if (trackKey) {
     current.setActive(Number(e.key) - 1);
   } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
     e.preventDefault();

@@ -12,11 +12,13 @@ drifts from what the product does fails those lanes when they run.
 
 ## 0. What you are validating
 
-FrankenSim is fail-closed by design. `validate` reports every structural
-finding about your project and never guesses. A green validate means the
-file is a well-formed project under the frozen schema (`.fsim` v17, which
-`validate` prints as `fsim_version`) — not that physics has been solved. A
-solve runs seven durable stages — import-verify,
+The `validate` command checks your project against the frozen schema
+(`.fsim` v18, printed as `fsim_version`). For projects with an optional
+`(scenario-assembly ...)` section, validation also builds the assembly
+description and checks any embedded MIDI against the declared note chart.
+This step runs no physics.
+
+A solve runs seven durable stages — import-verify,
 assign, material-resolve, flow-network, conduction, qoi, report — and every
 number it retains carries an evidence colour and a no-claim. Every quantity
 of interest is **Estimated**. On the worked heatsink (section 4), seven of
@@ -25,7 +27,9 @@ negligible measurement term); the eighth, discretization, is explicit
 NO-DATA, because the default conduction mesh is the recovered surface
 without a refinement ladder, so the verdict is **indeterminate**. The ladder
 variant (section 5b) measures that term too, and its verdict is an Estimated
-`satisfied`. No capability claims validation. A project that omits an input
+`satisfied`. The [maturity registry](../capability-maturity.json) lists this
+conduction solve at L2. Its L4 entry for `cooling-cht` applies to a separate
+conjugate heat transfer benchmark. A project that omits an input
 the stage needs refuses by name (`cli-solve-conduction-undeclared`,
 `cli-solve-qoi-undeclared`); that refusal is the product working, and
 section 6 reads the first of them deliberately.
@@ -246,6 +250,68 @@ Its `study_outcome` carries the same pointer and receipt. The separate
 `timeout_s` argument controls how long Python waits for the child process.
 
 See `examples/notebooks/cooling_reference.ipynb` for the full worked notebook.
+
+## Air and equipment queries
+
+These standalone queries need no project or ledger. To mix two saturated
+streams at sea level, give each dry-air mass flow in kg/s, dry-bulb
+temperature in kelvin and relative humidity as a fraction.
+
+```sh
+frankensim --json moist-air mix --mode hw --altitude-m 0 \
+  --dry-kg-s 1 --dry-k 253.15 --rh 1 --dry-kg-s 4 --dry-k 293.15 --rh 1
+```
+
+The outlet is saturated at about 288.197 K. The `mix` object reports 5 kg/s
+of dry air, 0.006013 kg/s of liquid water and zero ice. For a single state,
+omit `mix` and the flow rates and supply just one pair of properties.
+
+To find the pressure at which ice and pure water vapor coexist, give the
+temperature in kelvin. The command solves for pressure, so it takes no
+barometric input.
+
+```sh
+frankensim --json moist-air ice --mode iapws95 --temperature-k 230
+```
+
+At 230 K the pressure is about 8.95 Pa. The result includes vapor density,
+sublimation enthalpy, pressure slope and the Gibbs energy residual. This
+pure-water calculation uses ice Ih and the low-density IAPWS-95 vapor
+extrapolation from 173.15 to 273.16 K. Use `hw` or `wagner` for moist air.
+
+To cool air in a counterflow coil, supply the coolant inlet temperature
+and heat capacity rate (mass flow times specific heat). Both conductances
+are operating values in W/K. The solver applies fin efficiency once to
+the air side.
+
+```sh
+frankensim --json moist-air coil --mode hw --pressure-pa 101325 \
+  --dry-kg-s 1 --dry-k 303.15 --rh 0.5 --liquid-k 280.15 \
+  --liquid-capacity-w-k 4186 --air-ua-w-k 2000 --liquid-ua-w-k 5000 \
+  --fin-efficiency 1
+```
+
+The air leaves at about 288.704 K. The `coil` object reports a fully wet
+surface, 23.022 kW transferred to the coolant and 0.003289 kg/s of drain
+water carrying another 189 W. Try `--rh 0.3` for a partly wet surface or
+`--rh 0.1` for dry cooling. This steady model excludes heating, bulk fog
+and frost.
+
+For equipment lookups, supply your own ASHRAE 205 v2.0.0 JSON and its
+license. These commands use the Apache-2.0 open205 example files in the
+current directory. Their values illustrate table lookups only.
+
+```sh
+frankensim --json fan-map Fan-Continuous.RS0003.a205.json \
+  --pressure-pa 622.1 --flow-m3-s 5.6633694 --license Apache-2.0
+frankensim --json chiller-map Chiller-Constant-Efficiency.RS0001.a205.json \
+  --evap-flow-m3-s 0.0755 --evap-leaving-k 280.82 \
+  --cond-flow-m3-s 0.0957 --cond-entering-k 298.15 --sequence 2 --license Apache-2.0
+```
+
+Use `--speed-number` in place of `--flow-m3-s` for a discrete fan. Both
+queries require NORMAL operation throughout the map, refuse extrapolation
+and preserve the source disclaimer. Installed performance is outside their scope.
 
 ## 8. Where to go next
 

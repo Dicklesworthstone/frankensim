@@ -1,29 +1,33 @@
 //! File-driven lip-valve performances: `music_render lip INPUT.performance OUT.wav`.
 //!
 //! The mechanics clock of a bore with a large radiating mouth is bounded by the
-//! flanged-radiation ceiling (`ka <= 20` at Nyquist), so the file declares its
+//! flanged-radiation ceiling at Nyquist, so the file declares its
 //! own clock and this command writes the WAV at that clock. Nothing is
 //! resampled; the sidecar states the clock and the declared acoustic band.
+//! --project-bell APERTURE.performance TRACE.tsv also projects the identical
+//! signed flow through the other card's effective radius, without feedback.
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use fs_blake3::DomainHasher;
 use fs_couple::brass_loop::performance::{
-    LipBoreInfo, LipDescription, LipInfo, MAX_LIP_PERFORMANCE_BYTES,
+    LipBoreInfo, LipDescription, LipInfo, LipPerformance, MAX_LIP_PERFORMANCE_BYTES,
 };
+use fs_couple::pcm_wav::baffled::BaffledPressure;
 use fs_couple::pcm_wav::observation::PressureRenderer;
 use fs_couple::pcm_wav::stream::{MAX_PCM16_WAV_SAMPLES, Pcm16WavStream};
 use fs_material::gas_species::input::ThermochemicalSources;
 
 use super::{WAV_HASH_DOMAIN, create_outputs, json_string};
 
-type Options<'a> = (&'a str, &'a str, usize, Option<&'a str>, Option<&'a str>);
+type Options<'a> = (&'a str, &'a str, usize, Option<&'a str>, Option<&'a str>, Option<(&'a str, &'a str)>);
 
 fn options(args: &[String]) -> Result<Options<'_>, String> {
     let mut paths = Vec::new();
     let mut block = None;
     let mut mouthpiece = None;
     let mut impedance = None;
+    let mut projection = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -37,6 +41,14 @@ fn options(args: &[String]) -> Result<Options<'_>, String> {
                         .filter(|v| (1..=65_536).contains(v))
                         .ok_or_else(|| "--block needs an integer in 1..=65536".to_string())?,
                 );
+            }
+            "--project-bell" => {
+                if projection.is_some() {
+                    return Err("--project-bell may only be supplied once".into());
+                }
+                let mut path = || iter.next().map(String::as_str).filter(|v| !v.starts_with('-'))
+                    .ok_or("--project-bell needs APERTURE.performance TRACE.tsv");
+                projection = Some((path()?, path()?));
             }
             "--impedance" => {
                 if impedance.is_some() {
@@ -70,11 +82,33 @@ fn options(args: &[String]) -> Result<Options<'_>, String> {
     }
     let [input, output] = paths.as_slice() else {
         return Err(
-            "usage: music_render lip INPUT.performance OUT.wav [--block N] [--mouthpiece-wav PATH] [--impedance PATH.tsv]"
+            "usage: music_render lip INPUT.performance OUT.wav [--block N] [--mouthpiece-wav PATH] [--project-bell APERTURE.performance TRACE.tsv] [--impedance PATH.tsv]"
                 .into(),
         );
     };
-    Ok((*input, *output, block.unwrap_or(512), mouthpiece, impedance))
+    if impedance.is_some() && (mouthpiece.is_some() || projection.is_some()) {
+        return Err("--impedance is a passive scan and cannot produce rendered traces".into());
+    }
+    Ok((*input, *output, block.unwrap_or(512), mouthpiece, impedance, projection))
+}
+
+struct BellTrace<'a> {
+    receiver: BaffledPressure,
+    out: &'a mut dyn Write,
+    sample: usize,
+}
+
+impl BellTrace<'_> {
+    fn observe(&mut self, flow: &[f64], pressure: f64) -> Result<(), String> {
+        let projected = self.receiver.step_trace(flow)?;
+        write!(self.out, "{}\t{pressure:e}\t{projected:e}", self.sample).map_err(|e| e.to_string())?;
+        for value in flow {
+            write!(self.out, "\t{value:e}").map_err(|e| e.to_string())?;
+        }
+        writeln!(self.out).map_err(|e| e.to_string())?;
+        self.sample += 1;
+        Ok(())
+    }
 }
 
 struct Rendered {
@@ -87,12 +121,13 @@ struct Rendered {
 // The shared command writer pins 48 kHz; this is the same staging, hashing and
 // never-normalize contract on the source's declared clock.
 fn render_at_rate<W: Read + Write + Seek>(
-    renderer: &mut impl PressureRenderer,
+    renderer: &mut LipPerformance,
     output: &mut W,
     rate: u32,
     samples: usize,
     block: usize,
     full_scale_pa: f64,
+    mut trace: Option<BellTrace<'_>>,
 ) -> Result<Rendered, String> {
     if samples == 0
         || samples as u128 > u128::from(MAX_PCM16_WAV_SAMPLES)
@@ -120,9 +155,10 @@ fn render_at_rate<W: Read + Write + Seek>(
     while completed < samples {
         let count = pressure.len().min(samples - completed);
         let chunk = &mut pressure[..count];
-        renderer
-            .block(chunk)
-            .map_err(|e| format!("render refused: {e}"))?;
+        match &mut trace {
+            Some(probe) => renderer.block_observed(chunk, |flow, p| probe.observe(flow, p)),
+            None => renderer.block(chunk),
+        }.map_err(|e| format!("render refused: {e}"))?;
         for &value in chunk.iter() {
             peak = peak.max(value.abs());
             squares += value * value;
@@ -134,6 +170,9 @@ fn render_at_rate<W: Read + Write + Seek>(
         }
         stream.write_block(chunk).map_err(|e| e.to_string())?;
         completed += count;
+    }
+    if let Some(probe) = trace {
+        probe.out.flush().map_err(|e| format!("bell trace flush failed: {e}"))?;
     }
     let (buffered, summary) = stream.finish().map_err(|e| e.to_string())?;
     drop(buffered);
@@ -428,18 +467,21 @@ pub(super) fn run_with_gas_sources(
     args: &[String],
     sources: Option<&ThermochemicalSources<'_>>,
 ) -> Result<(), String> {
-    let (input, output, block, mouthpiece_path, impedance_path) = options(args)?;
+    let (input, output, block, mouthpiece_path, impedance_path, projection) = options(args)?;
     let output = Path::new(output);
     let sidecar = output.with_extension("provenance.json");
     if output == sidecar.as_path() || output.exists() || sidecar.exists() {
         return Err("output/sidecar paths must be distinct and must not already exist".into());
     }
-    let file = std::fs::File::open(input).map_err(|e| format!("lip input open failed: {e}"))?;
-    let mut bytes = Vec::new();
-    file.take((MAX_LIP_PERFORMANCE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("lip input read failed: {e}"))?;
-    let description = LipDescription::from_bytes_with_gas_sources(&bytes, sources)?;
+    let read_card = |path: &str| {
+        let file = std::fs::File::open(path).map_err(|e| format!("lip input open failed: {e}"))?;
+        let mut bytes = Vec::new();
+        file.take((MAX_LIP_PERFORMANCE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("lip input read failed: {e}"))?;
+        LipDescription::from_bytes_with_gas_sources(&bytes, sources)
+    };
+    let description = read_card(input)?;
     if let Some(path) = impedance_path {
         // Passive-bore scan, 20 Hz to 3 kHz in 1 Hz steps; no loop, lines or render are built and OUT.wav is not created.
         let frequencies: Vec<f64> = (20..=3000).map(f64::from).collect();
@@ -482,10 +524,37 @@ pub(super) fn run_with_gas_sources(
         );
         return Ok(());
     }
+    let probe = if let Some((aperture, path)) = projection {
+        let path = Path::new(path);
+        if path == output || path == sidecar || Some(path) == mouthpiece_path.map(Path::new) || path.exists() {
+            return Err("bell trace needs a distinct new output path".into());
+        }
+        Some((description.bell_projection(&read_card(aperture)?)?, path))
+    } else {
+        None
+    };
     let mut performance = description.build()?;
     let info = performance.info().clone();
     let samples =
         usize::try_from(info.samples).map_err(|_| "sample count exceeds this host".to_string())?;
+    let mut writer;
+    let trace = if let Some(((receiver, radius, hash), path)) = probe {
+        writer = BufWriter::new(std::fs::File::create_new(path)
+            .map_err(|e| format!("bell trace create refused: {e}"))?);
+        let modes = description.transverse_mode_count();
+        let columns = (0..modes).map(|i| format!("\tu{i}_m3_s")).collect::<String>();
+        writeln!(writer,
+            "# prescribed modal volume flow, no feedback or 3D scattering\n\
+             # source_blake3={} aperture_blake3={} rate_hz={} samples={samples}\n\
+             # source_radius_m={} projected_radius_m={radius} source_delay_samples={} projected_delay_samples={}\n\
+             sample\tsource_pa\tprojected_pa{columns}",
+            info.input_hash.to_hex(), hash.to_hex(), info.sample_rate_hz, info.mouth_radius_m,
+            performance.filter_delay_samples(), receiver.filter_delay_samples()
+        ).map_err(|e| format!("bell trace header failed: {e}"))?;
+        Some(BellTrace { receiver, out: &mut writer, sample: 0 })
+    } else {
+        None
+    };
     let (mut audio, mut metadata) = create_outputs(output, &sidecar)?;
     if mouthpiece_path.is_some() {
         performance.record_mouthpiece();
@@ -497,6 +566,7 @@ pub(super) fn run_with_gas_sources(
         samples,
         block,
         info.full_scale_pa,
+        trace,
     )?;
     let wav_hash = rendered.hash.to_hex();
     let (mechanics_rate_hz, ratio) = match &info.bore {
@@ -639,6 +709,12 @@ mod tests {
         let args = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         assert!(options(&args(&["in.performance", "out.wav"])).is_ok());
         assert_eq!(
+            options(&args(&["a", "b", "--project-bell", "c", "trace.tsv"])).unwrap().5,
+            Some(("c", "trace.tsv"))
+        );
+        assert!(options(&args(&["a", "b", "--project-bell", "c"])).is_err());
+        assert!(options(&args(&["a", "b", "--project-bell", "c", "t", "--impedance", "z"])).is_err());
+        assert_eq!(
             options(&args(&["a", "b", "--mouthpiece-wav", "m.wav"]))
                 .unwrap()
                 .3,
@@ -668,5 +744,53 @@ mod tests {
         assert!(options(&args(&["a"])).is_err());
         assert!(options(&args(&["a", "b", "--block", "0"])).is_err());
         assert!(options(&args(&["a", "b", "--block", "8", "--block", "8"])).is_err());
+    }
+
+    // G3: the reference, identity projection and narrower projection must all
+    // play the same load. This synthetic mouth has no measured hand or player.
+    #[test]
+    fn hand_load_vs_shadow() {
+        let card = include_str!("../../../examples/modal-baffled-lip.performance");
+        let parse = |text: &str| LipDescription::from_bytes(text.as_bytes()).unwrap();
+        let source = parse(card);
+        let narrow = parse(&card.replace("0.035 0.12", "0.020 0.12"));
+        let other_view = parse(&card.replace("0.15 0.02 0.20", "0 0 0.20"));
+        assert!(source.bell_projection(&other_view).is_err());
+        let play = |aperture: Option<&LipDescription>| {
+            let mut performance = source.build().unwrap();
+            performance.record_mouthpiece();
+            let info = performance.info().clone();
+            let mut wav = std::io::Cursor::new(Vec::new());
+            let mut table = Vec::new();
+            let trace = aperture.map(|card| BellTrace {
+                receiver: source.bell_projection(card).unwrap().0,
+                out: &mut table,
+                sample: 0,
+            });
+            render_at_rate(&mut performance, &mut wav, info.sample_rate_hz, info.samples as usize,
+                61, info.full_scale_pa, trace).unwrap();
+            let rows = String::from_utf8(table).unwrap().lines().map(|line| {
+                line.split('\t').map(|s| s.parse::<f64>().unwrap()).collect::<Vec<_>>()
+            }).collect::<Vec<_>>();
+            (wav.into_inner(), performance.mouthpiece_pressure().to_vec(), rows)
+        };
+        let (wav, pressure, _) = play(None);
+        let (same_wav, same_pressure, same) = play(Some(&source));
+        let (new_wav, new_pressure, projected) = play(Some(&narrow));
+        assert_eq!(wav, same_wav);
+        assert_eq!(wav, new_wav);
+        assert_eq!(pressure, same_pressure);
+        assert_eq!(pressure, new_pressure);
+        assert_eq!(same.len(), 2400);
+        assert_eq!(projected.len(), same.len());
+        for (i, (a, b)) in same.iter().zip(&projected).enumerate() {
+            assert_eq!(a.len(), 6);
+            assert_eq!(a[0], i as f64);
+            assert_eq!(a[1].to_bits(), a[2].to_bits());
+            assert_eq!(a[..2], b[..2]);
+            assert_eq!(a[3..], b[3..]);
+        }
+        assert!(same.iter().any(|r| r[4] != 0.0 && r[5] != 0.0));
+        assert!(projected.iter().any(|r| (r[1] - r[2]).abs() > 1e-9));
     }
 }

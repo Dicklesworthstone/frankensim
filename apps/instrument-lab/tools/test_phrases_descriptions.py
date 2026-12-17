@@ -23,6 +23,175 @@ if str(TOOLS_DIR) not in sys.path:
 
 
 class PhrasesUnifiedDescriptionTests(unittest.TestCase):
+    def test_g3_flute_played_octave_freezes_only_the_lip_distance(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_played_octave, flute_pressure_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        base = flute.lower_card("flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+                                "-outlet-mutual-opening-losses")
+        _, held, *_ = flute_pressure_pair(base, flute.lower_card("flute-g4"))
+        trace = (DESC_ROOT / "players/flute-g-octave-delacuadra-2008-fig6-reads.tsv").read_text()
+        (body, travel), (control, fixed) = (card.split("track\tlip\tjet-length\n")
+                                            for card in flute_played_octave(held, trace))
+        for card, path in zip(flute_played_octave(held, trace, measured_height=True), (travel, fixed), strict=True):
+            self.assertIn("flue 0.00589 0.00078 0.0071 ", card)
+            self.assertEqual(card.replace(" 0.00078 ", " 0.00098 "), body + "track\tlip\tjet-length\n" + path)
+        self.assertEqual(body, control)
+        self.assertIn("jet_length_domain 5.38e-3 7.33e-3\n", body)
+        self.assertIn("control_rate_hz\t48000\ntracks\t2\n", body)
+        self.assertEqual(travel.splitlines()[:2], fixed.splitlines()[:2])
+        pressure = [r.split() for r in body.splitlines() if r.startswith("event\t")]
+        self.assertEqual(len(pressure), 35)
+        self.assertEqual(pressure[-1][1:], ["1.973e0", "5.4e-2", "pressure-pa", "0e0"])
+        self.assertEqual(pressure[18][1:], ["1.047e0", "5.8e-2", "pressure-pa", "5e2"])
+        self.assertEqual(float(travel.splitlines()[20].split()[4]), 0.00562)
+        for p, a, b in zip(pressure, travel.splitlines()[2:], fixed.splitlines()[2:], strict=True):
+            self.assertEqual(a.split()[1:3], p[1:3])
+            self.assertEqual(a.split()[:4], b.split()[:4])
+            self.assertEqual(float(b.split()[4]), 0.00710)
+        with self.assertRaises(ValueError):
+            flute_played_octave(held, trace.replace("6553\t", "6434\t"))
+
+        detail = (DESC_ROOT / "players/flute-g-octave-delacuadra-2008-fig6-pressure.txt").read_text()
+        fine, _ = flute_played_octave(held, trace, pressure_reads=detail)
+        blow, lip = fine.split("track\tlip\tjet-length\n")
+        self.assertEqual(lip, travel)
+        ramps = [r.split() for r in blow.splitlines() if r.startswith("event\t")]
+        self.assertEqual(len(ramps), 506)
+        self.assertEqual(ramps[6][1:], ["2.4e-2", "4e-3", "pressure-pa", "1.13e2"])
+        self.assertEqual(ramps[-1][1:], ["2.02e0", "7e-3", "pressure-pa", "0e0"])
+        with self.assertRaises(ValueError):
+            flute_played_octave(held, trace, pressure_reads=detail.rsplit(None, 1)[0])
+
+    def test_g3_flute_slit_shape_preserves_the_played_area_and_breath(self):
+        from flue_instrument_description import FlueInstrumentDescription
+        from wind_phrase import flute_played_octave, flute_pressure_pair
+
+        flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
+        base = flute.lower_card("flute-g4-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss"
+                                "-outlet-mutual-opening-losses")
+        _, held, *_ = flute_pressure_pair(base, flute.lower_card("flute-g4"))
+        players = DESC_ROOT / "players"
+        trace = (players / "flute-g-octave-delacuadra-2008-fig6-reads.tsv").read_text()
+        pressure = (players / "flute-g-octave-delacuadra-2008-fig6-pressure.txt").read_text()
+        area = (players / "flute-g-octave-delacuadra-2005-fig3-6-area.tsv").read_text()
+        commands = set()
+        for measured, h in ((True, 0.78), (False, 0.98)):
+            pair = flute_played_octave(held, trace, measured_height=measured, pressure_reads=pressure, area_reads=area)
+            openings = []
+            for card in pair:
+                geom = next(r.split() for r in card.splitlines() if r.startswith("flue "))
+                self.assertAlmostEqual(float(geom[2]) * 1000, h)
+                self.assertIn("controls 180000 35280000\ngesture\n", card)
+                prefix, width = card.split("track\tspan\tjet-width\n")
+                self.assertIn("control_rate_hz\t24000\ntracks\t3\n", prefix)
+                commands.add(prefix.split("track\tblow\t")[1])
+                openings.append([float(line.split()[-1]) * 1000 * h for line in width.splitlines()
+                                 if line.startswith(("initial\t", "event\t"))])
+            moving, fixed = openings
+            # Fig. 3.6 counts 8 pixels at launch, 14 at the first maximum,
+            # 7 at the last low pitch and 5 at the final sounding point.
+            self.assertEqual(len(moving), 36)
+            for i, count in ((0, 8), (3, 14), (17, 7), (-2, 5), (-1, 5)):
+                self.assertAlmostEqual(moving[i], count * 40 / 97, delta=5e-7)
+            self.assertEqual(len(set(fixed)), 1)
+            self.assertAlmostEqual(fixed[0], 11 * 40 / 97, delta=5e-7)
+        self.assertEqual(len(commands), 1)
+        with self.assertRaisesRegex(ValueError, "video grid"):
+            flute_played_octave(held, trace, area_reads=area.replace("7368\t", "7369\t"))
+
+        for mode, target in (("measured", moving), ("fixed", fixed)):
+            sheets = flute_played_octave(held, trace, pressure_reads=pressure, area_reads=area, sheet_area=mode)
+            for i, card in enumerate(sheets):
+                prefix, shape = card.split("track\tspan\tjet-width\n")
+                self.assertIn("jet_height_min 5.45e-4\ncontrols 240000 75660000\n", prefix)
+                self.assertIn("control_rate_hz\t24000\ntracks\t4\n", prefix)
+                self.assertIn(prefix.split("track\tblow\t")[1], commands)
+                widths, heights = ([float(r.split()[-1]) * 1000 for r in text.splitlines()
+                                    if r.startswith(("initial\t", "event\t"))]
+                                   for text in shape.split("track\tslit\tjet-height\n"))
+                self.assertEqual(len(heights), 351)
+                self.assertEqual(len(widths), len(heights))
+                self.assertEqual((min(heights), max(heights)), (0.778, 0.778) if i else (0.545, 0.855))
+                for w, h, a in zip(widths[::10], heights[::10], target, strict=True):
+                    self.assertAlmostEqual(w * h, a, delta=1e-6)
+                # The product of linear ramps deviates most from its chord halfway through.
+                for j in range(350):
+                    error = abs((widths[j+1] - widths[j]) * (heights[j+1] - heights[j])) / 4
+                    self.assertLess(error + 1e-6, 0.001)
+
+        # G3. Reconstruct signed jet position from the native angle and the
+        # independent distance and height tracks, including between video frames.
+        for ratio in (0.24, 0.34, -0.26):
+            aimed, fixed = flute_played_octave(held, trace, pressure_reads=pressure, area_reads=area,
+                                                sheet_area="measured", aim_ratio=ratio)
+            body, angles = aimed.split("track\tangle\tjet-angle\n")
+            control, zero = fixed.split("track\tangle\tjet-angle\n")
+            self.assertEqual(body, control)
+            self.assertIn("controls 200000 64840000\ngesture\n", body)
+            self.assertIn("control_rate_hz\t16000\ntracks\t5\n", body)
+
+            def knots(text):
+                rows = text.splitlines()
+                return [(0, float(rows[0].split()[-1])),
+                        *((float(r[1]) + float(r[2]), float(r[4])) for r in map(str.split, rows[2:]))]
+
+            self.assertTrue(all(a == 0 for _, a in knots(zero)))
+            lip = knots(body.split("track\tlip\tjet-length\n")[1].split("track\tspan")[0])
+            height = knots(body.split("track\tslit\tjet-height\n")[1])
+            turns = knots(angles)
+            self.assertEqual([t for t, _ in turns], [t for t, _ in height])
+            for j, (time, angle) in enumerate(turns):
+                i = min(j // 10, len(lip) - 2)
+                a, w0 = lip[i]
+                b, w1 = lip[i + 1]
+                w = w0 + (time - a) / (b - a) * (w1 - w0)
+                self.assertAlmostEqual((0.00029 - w * math.tan(angle)) / height[j][1], ratio)
+
+        repeated, rest = flute_played_octave(held, trace, pressure_reads=pressure, area_reads=area,
+                                              sheet_area="measured", repeat=True)
+        first, cold = (card.split("track\t") for card in (repeated, rest))
+        self.assertEqual(first[0], cold[0])
+        self.assertIn("output 219600 5 ", first[0])
+        self.assertIn("jet 90 1e-6 3 0 sample-clock\n", first[0])
+        self.assertIn("control_rate_hz\t12000\ntracks\t4\n", first[0])
+        self.assertEqual(first[2:], cold[2:])
+        self.assertTrue(all(float(r.split()[-1]) == 0 for r in cold[1].splitlines()[3:510]))
+        self.assertEqual(first[1].splitlines()[509:], cold[1].splitlines()[509:])
+        for section in first[1:]:
+            events = [line.split() for line in section.splitlines()[3:]]
+            mid = len(events) // 2
+            self.assertEqual(events[mid][1:3], ["2.027e0", "4.8e-2"])
+            self.assertEqual(events[mid][4], section.splitlines()[1].split()[-1])
+            for a, b in zip(events[:mid], events[mid+1:], strict=True):
+                self.assertAlmostEqual(float(b[1]) - float(a[1]), 2.075)
+                self.assertEqual(a[2:], b[2:])
+
+        fall = (players / "flute-g-entry-delacuadra-2008-fig6-pressure.txt").read_text()
+        trailing, closed = flute_played_octave(held, trace, pressure_reads=pressure, area_reads=area,
+                                               sheet_area="measured", repeat=True, entry_reads=fall)
+        # G3. The distance includes the open chimney before the foot.
+        # Changing the pause cannot change either the path or the lip commands.
+        from wind_phrase import flute_acoustic_feedback
+        for take in (trailing, closed):
+            acoustic = flute_acoustic_feedback(take)
+            self.assertEqual(acoustic.replace("jet_feedback acoustic 0.3960188\n", ""), take)
+            self.assertIn("jet_feedback acoustic 0.3960188\n", acoustic)
+        with self.assertRaises(ValueError):
+            flute_acoustic_feedback(trailing.replace("outlet 26 ", "outlet 1000 "))
+        a, b = (card.split("track\t") for card in (trailing, closed))
+        self.assertEqual(a[0], b[0])
+        for take in (a, b):
+            # The native work budget grows with the extra pressure events.
+            self.assertEqual(take[0].split("controls ")[0], first[0].split("controls ")[0])
+            self.assertEqual(take[2:], first[2:])
+            self.assertEqual(take[1].splitlines()[-506:], first[1].splitlines()[-506:])
+        diffs = [(float(u[1]), float(u[4]), float(v[4])) for u, v in
+                 zip(map(str.split, a[1].splitlines()), map(str.split, b[1].splitlines()), strict=True) if u != v]
+        self.assertEqual(diffs, [((2027 + 4 * i) / 1000, p, 0) for i, p in
+                                 enumerate([38, 28, 31, 21, 19, 11, 4, 5, 5, 3, 2])])
+
     def test_g3_flute_octaves_shift_only_lip_timing_across_the_same_breath(self):
         from flue_instrument_description import FlueInstrumentDescription
         from wind_phrase import flute_octave, flute_pressure_pair, flute_register_return
@@ -92,6 +261,14 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
             self.assertEqual(next(r.split()[-1] for r in reach if r.startswith("jet_length_domain ")), "7.5e-3")
             restored = [float(r.split()[-1]) for r in reach if r.startswith("event\t1.85e0\t")]
             self.assertEqual(restored, [min(p0, p1), max(w0, w1), max(start, middle)])
+            if low == "G4":
+                _, softer = flute_register_return(held, low, reads, dip_pa=234.9)
+                for path, original in down.items():
+                    self.assertEqual(softer[path], original.replace(
+                        "event\t1.55e0\t1e-1\tpressure-pa\t3.32e2", "event\t1.55e0\t1e-1\tpressure-pa\t2.349e2"))
+                for invalid in (0, 438, math.nan):
+                    with self.assertRaises(ValueError):
+                        flute_register_return(held, low, reads, dip_pa=invalid)
             with self.assertRaises(ValueError):
                 flute_register_return(held, low, reads.replace("\tD4\t", "\tmissing\t"))
 
@@ -148,7 +325,8 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
 
     def test_g3_flute_release_joins_player_columns_before_the_modeled_continuation(self):
         from flue_instrument_description import FlueInstrumentDescription
-        from wind_phrase import flute_a4_motion, flute_a4_release, flute_pressure_pair, flute_release_pair
+        from wind_phrase import (flute_a4_motion, flute_a4_release, flute_a5_vibrato, flute_momentum_pair, flute_pressure_pair,
+                                 flute_release_pair, flute_vibrato, flute_vibrato_aim)
 
         flute = FlueInstrumentDescription.load(DESC_ROOT / "flute/description.tsv")
         card = flute.lower_card("flute-a5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses")
@@ -192,6 +370,63 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flute_a4_release(held, d4, points, quick)
 
+        # G3. An integer number of pressure cycles fits inside each hold.
+        # The A4 case also preserves every column of the longer release.
+        a4, _, _ = flute_a4_release(held, d4, points, trace, long_jet=True)
+        self.assertIn("flue 0.00505 0.00098 0.00657 ", a4)
+        self.assertEqual(events(a4), events(long))
+        g4 = flute_pressure_pair(flute.lower_card(bore.replace("-d4-", "-g4-")), flute.lower_card("flute-g4"))[1]
+        c5 = flute_momentum_pair(flute.lower_card(
+            "flute-c5-pf661-5ft-unflanged-exact-held-flow-bore-and-chimney-loss-opening-losses"))[1]
+        self.assertIn("reference-pa 4.52e2", c5)
+        for base, count, tail_len in ((d4, 7, 1), (g4, 9, 1), (a4, 4, 4), (c5, 9, 1), (held, 9, 1)):
+            wave, level, release, cycles = flute_vibrato(base)
+            self.assertEqual(cycles, count)
+            self.assertEqual(wave.split("controls ")[0], level.split("controls ")[0])
+            self.assertTrue(all("control_rate_hz\t48000\ntracks\t1" in c for c in (wave, level)))
+            attack, ending = events(base)[:-tail_len], events(base)[-tail_len:]
+            self.assertEqual(events(level), attack + ending)
+            self.assertEqual(events(wave)[:len(attack)], attack)
+            self.assertEqual(events(wave)[-tail_len:], ending)
+            self.assertEqual(release, float(ending[0][1]))
+            ramps = events(wave)[len(attack):-tail_len]
+            self.assertEqual(len(ramps), 20 * cycles)
+            ref = float(attack[-1][4])
+            for i, e in enumerate(ramps):
+                self.assertEqual([float(e[1]), float(e[2])], [(40 + i) / 100, 0.01])
+                self.assertAlmostEqual(float(e[4]) / ref, 1 + 0.1 * math.sin(math.tau * (i + 1) / 20))
+            self.assertEqual(float(ramps[-1][4]), ref)
+            turns = flute_vibrato_aim(wave, cycles)
+            for take in turns.values():
+                self.assertEqual(events(take)[:len(events(wave))], events(wave))
+                self.assertIn("control_rate_hz\t48000\ntracks\t2", take)
+            inward, outward = (events(turns[k])[-len(ramps):] for k in ("in", "out"))
+            self.assertGreater(float(inward[4][4]), 0)
+            self.assertEqual(float(inward[-1][4]), 0)
+            flue = next(line.split() for line in base.splitlines() if line.startswith("flue "))
+            h, length, offset = map(float, flue[2:5])
+            self.assertAlmostEqual((offset - length * math.tan(float(outward[4][4]))) / h, 0.49)
+            for left, right, breath in zip(inward, outward, ramps, strict=True):
+                self.assertEqual(left[1:3], breath[1:3])
+                self.assertEqual(left[1:3], right[1:3])
+                self.assertEqual(float(left[4]), -float(right[4]))
+        with self.assertRaises(ValueError):
+            flute_vibrato(moving)
+
+        pulses = (DESC_ROOT / "players/flute-a5-vauthrin-fig8-10-pressure.txt").read_text()
+        take = flute_a5_vibrato(held, pulses)
+        self.assertEqual(take.split("controls ")[0], held.split("controls ")[0])
+        self.assertEqual([events(take)[0], events(take)[-1]], events(held))
+        breathing = events(take)[1:-1]
+        self.assertEqual([float(r[1]) for r in breathing], [i / 100 for i in range(40, 175)])
+        self.assertTrue(all(float(r[2]) == 0.01 for r in breathing))
+        pressure = [float(r[4]) for r in breathing]
+        self.assertEqual((pressure[0], min(pressure), max(pressure), pressure[-1]), (621.5, 580.6, 660.9, 628))
+        with self.assertRaises(ValueError):
+            flute_a5_vibrato(held, pulses.rsplit(None, 1)[0])
+        with self.assertRaises(ValueError):
+            flute_a5_vibrato(g4, pulses)
+
         # The 18 printed A4 columns play once at their original pace. A
         # common ramp back to the median joins the borrowed release.
         data = (DESC_ROOT / "players/flute-a4-delacuadra-2005-fig3-4-reads.tsv").read_text()
@@ -204,6 +439,22 @@ class PhrasesUnifiedDescriptionTests(unittest.TestCase):
         self.assertEqual(breath[:35], both[:35])
         self.assertEqual([float(e[4]) for e in static[12:31]], [478] * 19)
         self.assertEqual([float(breath[i][4]) for i in (12, 18, 26, 30)], [454.1, 445.9, 539.2, 478])
+        scaled, end = flute_a4_motion(long, data, geometry="scaled")
+        self.assertEqual(end, stop)
+        for key, original in takes.items():
+            flue = next(r for r in scaled[key].splitlines() if r.startswith("flue ")).split()
+            self.assertAlmostEqual(float(flue[4]) / float(flue[2]), 0.24)
+            self.assertEqual(scaled[key], original.replace("0.00604 0.00029 0 0", "0.00604 0.0002352 0 0"))
+        with self.assertRaises(ValueError):
+            flute_a4_motion(long.replace("0.00029 0 0", "0.00029 0.02 0"), data, geometry="scaled")
+        farther, end = flute_a4_motion(long, data, geometry="distance")
+        self.assertEqual(stop, end)
+        for key, original in takes.items():
+            expected = (original.replace("0.00604 ", "0.00657 ")
+                        .replace("6.04e-3", "6.57e-3").replace("6.25e-3", "6.78e-3"))
+            self.assertEqual(farther[key], expected)
+        with self.assertRaises(ValueError):
+            flute_a4_motion(long, data, geometry="unknown")
         self.assertEqual(len(both), 35 + 2 * 19)
         for offset, initial, moved in ((35, 0.00604, 0.00625), (54, 0.00505, 0.00463)):
             lip = both[offset:offset + 19]

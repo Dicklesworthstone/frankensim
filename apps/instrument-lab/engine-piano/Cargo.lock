@@ -768,6 +768,7 @@ dependencies = [
  "fs-rep-mesh",
  "fs-solver",
  "fs-sparse",
+ "fs-symmetry",
 ]
 
 [[package]]
@@ -995,6 +996,7 @@ dependencies = [
  "fs-modal",
  "fs-phs",
  "fs-ports",
+ "fs-query",
  "fs-rand",
  "fs-rep-frep",
  "fs-simd",
@@ -1145,6 +1147,7 @@ dependencies = [
  "fs-mms",
  "fs-propcheck",
  "fs-qty",
+ "fs-tropical",
 ]
 
 [[package]]
@@ -1203,6 +1206,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-geom",
+ "fs-ivl",
  "fs-obs",
  "fs-rep-sdf",
 ]
@@ -1217,6 +1221,7 @@ dependencies = [
  "fs-geom",
  "fs-ivl",
  "fs-math",
+ "fs-rep-mesh",
 ]
 
 [[package]]
@@ -1334,6 +1339,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-symmetry"
+version = "0.0.1"
+
+[[package]]
 name = "fs-thermal"
 version = "0.0.1"
 dependencies = [
@@ -1386,11 +1395,17 @@ dependencies = [
 name = "fs-tribo"
 version = "0.0.1"
 dependencies = [
+ "fs-evidence",
+ "fs-matdb",
  "fs-material",
  "fs-math",
  "fs-qty",
  "fs-rand",
 ]
+
+[[package]]
+name = "fs-tropical"
+version = "0.0.1"
 
 [[package]]
 name = "fs-vfit"

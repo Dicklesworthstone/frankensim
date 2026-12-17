@@ -1598,6 +1598,19 @@ impl ProjectSpec {
     /// typed violation. Empty output means the project is admissible.
     #[must_use]
     pub fn validate(&self) -> Vec<Violation> {
+        let mut out = self.validate_fields();
+        // A well-formed chart can still refer to different notes than the SMF.
+        // Only lower after all entity references and dimensions have been checked.
+        if out.is_empty()
+            && self.scenario_assembly.is_some()
+            && let Err(error) = scenario_assembly::lower_validated(self)
+        {
+            out.push(violation(error.code, error.detail, error.hint));
+        }
+        out
+    }
+
+    fn validate_fields(&self) -> Vec<Violation> {
         let mut out = Vec::new();
         self.check_sections(&mut out);
         self.check_quantities(&mut out);

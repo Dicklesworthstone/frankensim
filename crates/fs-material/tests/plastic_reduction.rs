@@ -247,6 +247,30 @@ fn config() -> ReductionConfig {
 }
 
 #[test]
+fn unloaded_plane_stress_refines_a_transverse_dominated_warm_start() {
+    let plane = PlaneStressReduction::new(
+        backbone(),
+        ReductionConfig {
+            max_iterations: 1,
+            ..config()
+        },
+    )
+    .unwrap();
+    let mut old = plane.initial_state();
+    // At E=1200 and nu=0.2 this leaves 5.33e-12 Pa through the
+    // thickness, already inside the 1e-11 Pa local allowance.
+    old.strain[2] = 4e-15;
+    let before = old.clone();
+    let next = plane.evaluate([0.0; 3], &old).unwrap();
+    assert_eq!(old, before);
+    assert_eq!(next.state.history, old.history);
+    assert_eq!(next.iterations, 1);
+    assert!(next.full_stress_pa.iter().all(|s| s.abs() < 1e-25));
+    let rest = plane.evaluate([0.0; 3], &plane.initial_state()).unwrap();
+    assert_eq!(rest.iterations, 0);
+}
+
+#[test]
 fn g1_plane_stress_elastic_limit_is_condensed_not_plane_strain() {
     let reduced = PlaneStressReduction::new(backbone(), config()).unwrap();
     let in_plane = [0.001, -0.0005, 0.0002];

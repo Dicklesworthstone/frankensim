@@ -3,11 +3,11 @@
 schema: 1
 corpus_schema: 3
 corpus_authority: seeded
-corpus_digest: 1c8719c8f76df724248496126a7dcb42ec921789d4191607a6916b13fe6a13c3
+corpus_digest: 61308db663f4ec807cd6ae55599217dddf0e18db80dbc6484fc1790024a4c517
 adversarial_registry: 275940f3404a8d22984bed11df014472b12b112d9d13cd01aa4892145858539d
-datasets: 35
-datasets_by_level: A=24 B=7 C=4 D=0 E=0
-datasets_by_axis: numerical-verification=24 cross-code-agreement=7 controlled-experimental-validation=4 blind-predictive-validation=0 field-monitoring=0 transferability-across-regimes=0 independent-reproduction=0
+datasets: 37
+datasets_by_level: A=24 B=7 C=6 D=0 E=0
+datasets_by_axis: numerical-verification=24 cross-code-agreement=7 controlled-experimental-validation=6 blind-predictive-validation=0 field-monitoring=0 transferability-across-regimes=0 independent-reproduction=0
 ledgered_run_records: 0
 executed_adversarial_challenges: 0/8
 false_acceptance_total: NO-DATA (0 executed challenges)
@@ -34,7 +34,6 @@ This scorecard is a deterministic projection of the registered validation corpus
 - qoi=probe-temperature regime=rectangle-aspect-ratio in [2, 2] 1 external_datasets=0
 - qoi=temperature-nonuniformity regime=(no dataset registered) external_datasets=0
 - qoi=thermal-conductance regime=radius-ratio in [2, 2] 1 external_datasets=0
-- qoi=thermal-interface-resistance regime=(no dataset registered) external_datasets=0
 - qoi=thermal-resistance regime=interface-resistance-k-per-w in [0.1, 0.1] kg^-1·m^-2·s^3·K external_datasets=0
 - qoi=view-factor-12 regime=gap-to-extent-ratio in [0, 0] 1 external_datasets=0
 - qoi=wall-normal-residual-rel regime=ground-clearance-m in [0.5, 3] m external_datasets=0
@@ -62,6 +61,7 @@ Axis order in the `axes` column: numerical-verification / cross-code-agreement /
 | observed-l2-order | element-degree in [2, 2] 1; mesh-size-m in [0.0625, 0.25] m | 2 | 2/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | outward-heat-flux | biot-number in [1, 1] 1 | 1 | 1/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | outward-heat-flux | slab-thickness-m in [0.2, 0.2] m | 1 | 1/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
+| panel-mode-frequency | mode-index in [1, 5] 1 | 1 | 0/0/1/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | posterior-slope-recovery | lofo-folds in [4, 4] 1 | 1 | 1/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | pressure-drop | mass-flux in [1000, 1200] kg·m^-2·s^-1; inlet-subcooling in [10, 20] K; wall-superheat in [-15, 6] K | 1 | 0/0/1/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | pressure-drop | reynolds-number in [810, 3800] 1 | 1 | 0/0/1/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
@@ -72,6 +72,7 @@ Axis order in the `axes` column: numerical-verification / cross-code-agreement /
 | probe-temperature-k | same-discretization-tet-count in [960, 960] 1 | 1 | 0/1/0/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | surge-front-position-z | t_star in [0.5, 2] 1 | 1 | 0/0/1/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | thermal-conductance | radius-ratio in [2, 2] 1 | 2 | 2/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
+| thermal-interface-resistance | normal-pressure in [70000, 7696000] kg·m^-1·s^-2 | 1 | 0/0/1/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | thermal-resistance | interface-resistance-k-per-w in [0.1, 0.1] kg^-1·m^-2·s^3·K | 1 | 1/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | v10-shape-rms | overlap-ticks in [237, 237] 1 | 1 | 0/1/0/0/0/0/0 | 1 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
 | view-factor-12 | gap-to-extent-ratio in [0, 0] 1 | 1 | 1/0/0/0/0/0/0 | 0 | NO-DATA | NO-DATA | NO-DATA | NO-DATA |
@@ -97,6 +98,7 @@ Axis order in the `axes` column: numerical-verification / cross-code-agreement /
 - `observed-l2-order` references apply only within element-degree in [2, 2] 1; mesh-size-m in [0.0625, 0.25] m; outside this declared context the corpus asserts no claim.
 - `outward-heat-flux` references apply only within biot-number in [1, 1] 1; outside this declared context the corpus asserts no claim.
 - `outward-heat-flux` references apply only within slab-thickness-m in [0.2, 0.2] m; outside this declared context the corpus asserts no claim.
+- `panel-mode-frequency` references apply only within mode-index in [1, 5] 1; outside this declared context the corpus asserts no claim.
 - `posterior-slope-recovery` references apply only within lofo-folds in [4, 4] 1; outside this declared context the corpus asserts no claim.
 - `pressure-drop` references apply only within mass-flux in [1000, 1200] kg·m^-2·s^-1; inlet-subcooling in [10, 20] K; wall-superheat in [-15, 6] K; outside this declared context the corpus asserts no claim.
 - `pressure-drop` references apply only within reynolds-number in [810, 3800] 1; outside this declared context the corpus asserts no claim.
@@ -107,6 +109,7 @@ Axis order in the `axes` column: numerical-verification / cross-code-agreement /
 - `probe-temperature-k` references apply only within same-discretization-tet-count in [960, 960] 1; outside this declared context the corpus asserts no claim.
 - `surge-front-position-z` references apply only within t_star in [0.5, 2] 1; outside this declared context the corpus asserts no claim.
 - `thermal-conductance` references apply only within radius-ratio in [2, 2] 1; outside this declared context the corpus asserts no claim.
+- `thermal-interface-resistance` references apply only within normal-pressure in [70000, 7696000] kg·m^-1·s^-2; outside this declared context the corpus asserts no claim.
 - `thermal-resistance` references apply only within interface-resistance-k-per-w in [0.1, 0.1] kg^-1·m^-2·s^3·K; outside this declared context the corpus asserts no claim.
 - `v10-shape-rms` references apply only within overlap-ticks in [237, 237] 1; outside this declared context the corpus asserts no claim.
 - `view-factor-12` references apply only within gap-to-extent-ratio in [0, 0] 1; outside this declared context the corpus asserts no claim.
@@ -130,4 +133,4 @@ false_acceptance_count: 0
 | recirculation-behind-strip-fins | forced-air-strip-fin-re-810-3800 | attached-flow | retained:pires-fonseca-2024-flat-strip-fins | NO-DATA | NO-DATA | Attached-flow correlations are not validated inside separated fin wakes; predict within the retained experimental envelope or demote for flow-topology uncertainty. |
 | uncertain-blockable-vent-leakage | sealed-to-leaky-enclosure-transition | known-vent-leakage | NO-DATA:frankensim-extreal-program-f85xj.4.5 | NO-DATA | NO-DATA | Nominal vent geometry cannot stand in for as-built leakage; unknown leakage area must remain a boundary-condition uncertainty. |
 
-identity: 7de1a7e96e50e494b48326fb186d650d22b4ac988e8bcda38e6d15bc1a81c75e
+identity: 4c7fdb60860626d14cd527f06b2dc1e1a163172802312100e7b3aaaa1c9f958e

@@ -2730,9 +2730,10 @@ is separate from the adaptive near-receiver work envelope and the angular
 convergence check. The existing `bake` and `replay` commands carry the
 scene-bound receiver transfers through the same FIR declaration.
 
-`harmonics` and `replay` accept both v1 aperture taps and v2 labium taps
-from `music_render wind`. Only signed volume flows drive pressure. The two
-trailing lengths in each v2 frame stay out of the acoustic sum. Each tapped
+`harmonics` and `replay` accept v1 aperture taps, v2 labium taps and v3
+`--mouth-work` taps from `music_render wind`. Only signed aperture flows
+drive pressure. The reader skips both labium lengths in v2 and v3 and
+all 18 diagnostic values in v3, including the inward inlet flow. Each tapped
 node must bind exactly once to a distinct patch. `MOUTH` resolves to the
 declared mouth node. With `harmonics --contributions`, each `contribution`
 row gives partial number, frequency in Hz, receiver, patch, RMS Pa and phase
@@ -4913,6 +4914,35 @@ The full joint structural/FMM tests in fs-couple exercise these methods with
 exact bare mechanical resonance, independent sphere refinement, directional
 full-Triangle dense comparison, dark modes, resource refusal and cancellation.
 
+### Phase E3 Acoustics Formulation Ladder Gate (`e3.acoustics`, `frankensim-ext-acoustics-core-0ja4`)
+
+`crates/fs-bem/tests/acoustics_core_e3.rs` and
+`tests/e2e/new_domains/contributions/0ja4/e3.toml` wire the repointed
+`e3.acoustics` release gate over the landed production owners (`fs-duct`,
+`fs-bem::helmholtz`, `fs-bem::reciprocal_radiation`, and `fs-duct::convected`)
+per OD10 / music plan v8 §11 without creating a duplicate `fs-acoustics` crate.
+The gate verifies:
+- 1-D lossless cylinder cotangent/tangent oracles (`< 1e-10`), Zwikker-Kosten
+  `WideTube`/`Bessel` passivity (`Re Z_in > 0`, `Im k > 0`), and exact
+  Levine-Schwinger, multimodal flanged-pipe, and Bessel-Struve baffled-piston
+  radiation loads;
+- exterior Helmholtz BEM pulsating-sphere impedance and radiated-power roundoff
+  enclosure (`ka = 1.0`), Burton-Miller interior-Dirichlet resonance rescue at
+  `ka = pi` against `PlainCbie` (`> 5x`) and `BurtonMillerWrongAlphaSign`
+  (`> 2x`);
+- symmetric P1/P0 Galerkin discrete bilinear transpose reciprocity (`< 1e-10`),
+  non-confusion with Hermitian symmetry (`Z != Z^*`), and First-Law outgoing
+  flux balance (`flux_balance < 1e-8`, `backward_residual < 1e-10`);
+- subsonic uniform-flow convected duct Doppler wavenumbers (`< 1e-14`) and
+  Myers disturbance-power conservation (`< 1e-12`) separated by `(1 + M)^2`
+  from stationary pressure-volume work;
+- independent bitwise BLAKE3 replay and 6/6 hostile typed refusals
+  (`TooNarrow`, `RadiationKaTooLarge`, `TooCoarse`, `ShapeMismatch`,
+  supersonic/cut-on convected `BadParameter`, and cooperative `Cancelled`).
+Interior 3-D volume acoustics (M2.4/M2.5), psychoacoustic calibration metrics
+(`fs-psycho`), and NAFEMS R0083 / NASA CAA G2 benchmark decks remain explicitly
+scoped outside this single-crate `fs-bem` gate.
+
 ### Adaptive Greedy AAA Radiation-Load Frequency Sweep (`radiation_bake::adaptive_aaa`)
 
 - **Claim**: `bake_radiation_load_adaptive` and `bake_radiation_load_adaptive_with`
@@ -4942,3 +4972,4 @@ full-Triangle dense comparison, dark modes, resource refusal and cancellation.
 - **Claim**: `PreparedExteriorFmm` builds the three gradient-component `fs_fmm::Fmm` octrees once per `SpherePanels` surface and reuses them across every matvec, transpose matvec, GMRES solve (`solve_exterior` now routes through it automatically), GCRO-DR recycled solve (`solve_onset_recycled` / `solve_rhs_recycled` carrying `RecycledSubspace` and cooperative `Cx` cancellation with verbatim `BemError` propagation), and surface-velocity query with bit-identical outputs to the stateless FMM path. `ExteriorHMatrix::build` compresses the nonsymmetric 3D exterior Laplace BEM inverse via `fs_solver::HMatrixInverse::build_general` over panel centroids and supports zero-allocation multi-onset iterative refinement (`solve_onset_refined`) plus `Precond` composition. In `helmholtz::iterative`, `IterativeRadiation::solve_recycled`, `IterativeRadiation::solve_recycled_controlled`, and `solve_radiation_iterative_recycled` wire opt-in `fs_solver::GcroDrState` + `RecycledSubspace` Krylov recycling across frequency sweeps and multi-RHS solves on the right-preconditioned Burton–Miller / PlainCBIE operator with exact `CancelGate` polling, parked tile-pool reuse, zero-drive silence handling, and fail-closed non-convergence refusal while leaving default `solve_radiation_iterative` bit-identical.
 - **Refusals**: Typed `ExteriorSolveError` / `ExteriorHMatrixError` / `IterativeError` for invalid geometry/freestream/tolerance/GCRO-DR budgets, `HMatrixError` rank/memory/oracle budgets, `BemError::Cancelled` / `IterativeError::Cancelled` on cooperative cancellation, and `IterativeError::NotConverged` without publishing unconverged pressures.
 - **No-claim**: Retains the existing screening-grade constant-source centroid discretization and FMM order fidelity; `ExteriorHMatrix` targets smooth elliptic Laplace exterior kernels (not high-frequency oscillatory Helmholtz operators), and `solve_radiation_iterative_recycled` does not claim unconditional matvec reduction across disjoint resonance crossings (stale subspaces discard automatically via `GcroDrConfig::stall_discard_ratio`).
+

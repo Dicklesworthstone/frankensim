@@ -1,0 +1,61 @@
+{
+  "reviewed_on": "2026-12-15",
+  "scope": "Instrument Lab commands, Wright Flyer and Pocket Watch WASM, native CLI and aeroacoustic regressions. No removals or demotions.",
+  "default_lane": {
+    "home": "scripts/ci/quality_lanes.sh",
+    "command": "cd apps/instrument-lab/tools && python3 -B -S -m unittest -v test_string_instrument_description test_flue_instrument_description test_performance_cli"
+  },
+  "optional_tier": {
+    "command": "cd apps/instrument-lab/tools && python3 -B -S -m unittest -v test_render_material_strings",
+    "runs_when": "Before staging an Instrument Lab review build in apps/instrument-lab/tools/build-review.sh",
+    "review_by": "2027-03-15",
+    "reason": "Existing preparation checks include process doubles. Keep them in review builds for transport and refusal behavior. They cannot establish rendered sound quality."
+  },
+  "entries": [
+    {
+      "match": "apps/wright-flyer/test/*.test.ts::test::LIVE*",
+      "action": "keep",
+      "reason": "Use the browser engine when present and preserve the explicitly selected Node engine. Show named skips when no package is available."
+    },
+    {
+      "match": "apps/pocket-watch/test/pocketWatchAssembly.test.mjs::*",
+      "action": "keep",
+      "reason": "The staged web build also supports the real assembly and regime-switch checks."
+    },
+    {
+      "match": "jc_012_archived_sweep_receipts_parse",
+      "action": "keep",
+      "reason": "Require a nonempty archive. The adjacent card tests must never generate their own expected answers."
+    },
+    {
+      "match": "apps/instrument-lab/tools/test_performance_cli.py::PerformanceCliTests::*",
+      "action": "keep",
+      "reason": "Each public command caught two faults on retained cards and passed again after restoration."
+    },
+    {
+      "match": "apps/instrument-lab/tools/test_string_instrument_description.py::StringInstrumentDescriptionTests::test_bow_change_keeps_contact_and_identical_return_after_rest",
+      "action": "keep",
+      "reason": "Independently detected the broken return direction in B2."
+    },
+    {
+      "match": "capacity_one_matches_existing_filter_and_forecast",
+      "action": "keep",
+      "reason": "Compares the computed forecast and filter state as well as counting model calls."
+    },
+    {
+      "match": "checkpoint_resume_publishes_each_generation_once",
+      "action": "keep",
+      "reason": "Checks the published generations after real checkpoint and resume."
+    },
+    {
+      "match": "exec_004_external_cancellation_drains_and_ledgers_latency",
+      "action": "keep",
+      "reason": "Counts actual executor work to test draining on external cancellation."
+    },
+    {
+      "match": "exec_009_g5_audit_compensated_reductions_bit_stable_across_thread_counts",
+      "action": "keep",
+      "reason": "Tests deterministic reductions across actual thread counts."
+    }
+  ]
+}

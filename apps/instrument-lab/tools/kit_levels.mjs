@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { settleSnare } from '../public/live/kit/levels.js';
 
 const dir = process.argv[2];
 if (!dir) { console.error('usage: node tools/kit_levels.mjs KIT_DIR'); process.exit(2); }
@@ -52,6 +53,7 @@ for (const name of JSON.parse(mod.pieces())) {
         let p;
         try {
           p = name === 'hihat' ? templates.get(state.force).copy() : new mod.KitPiece(name, scale);
+          if (name === 'snare') p = settleSnare(p);
         } catch (error) {
           complete = false;
           console.error(`${name}@${scale}: physical grid/state refused: ${String(error?.message ?? error)}`);
@@ -84,6 +86,7 @@ for (const name of JSON.parse(mod.pieces())) {
 console.log(JSON.stringify({
   about: 'Standard-stroke loudness (largest 400 ms RMS, Pa) and peak (Pa) per live kit piece and grid scale; see public/live/kit/levels.js',
   wasmSha256: createHash('sha256').update(wasm).digest('hex'),
+  snarePreloadSettled: true,
   reference: REFERENCE,
   windowMs: (WINDOW * 1000) / 48000,
   pieces,

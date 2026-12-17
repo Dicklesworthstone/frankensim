@@ -4698,3 +4698,37 @@ had shown the gap above): a system that shares its storage, and the copy it
 shares it with, have the same words; they are not the bare system's; and
 they follow `Q`. The three items are additions: no other line of `lib.rs`
 or of `prepared/port_load.rs` changed with them.
+
+## Descriptor MNA with structural index and PO-12 impulse honesty (`circuit::descriptor_mna`)
+
+`circuit::descriptor_mna` (`#![forbid(unsafe_code)]`, `frankensim-ext-circuit-descriptor-mna-htfy`,
+`e4.descriptor_mna`) adds exact integer incidence (`IncidenceMatrix`, `KclKvlTellegenReceipt`),
+graph-theoretic structural DAE index and rank analysis (`analyze_structural_index`:
+`Index0Ode`, `Index1RegularDae`, `Index2Constrained { cap_v_loops, ind_i_cutsets }`,
+`SingularOrInconsistent`), PO-12 topology-aware distributional impulse projection
+(`project_switch_transition`, `ImpulseTransitionReceipt`, `ImpulsePolicy::{AdmitDistributionalWithReceipt, RefuseImpulse}`),
+consistent initialization (`verify_consistent_initial_state`), energy-conserving implicit-midpoint
+MNA stepping (`step_mna_implicit_midpoint`), certified ideal-diode complementarity event
+commutation with bounded Zeno/chatter refusal and `ModeLedger` replay (`advance_hybrid_diode_step`),
+and regularized parasitic export to `fs_phs::circuit::CircuitDae` (`export_regularized_dirac_phs`).
+Event-time bracketing explicitly declares `event_time_certifies_post_switch_well_posedness = false`;
+post-switch well-posedness and energy defects are audited independently by `project_switch_transition`.
+No claim: mutual magnetic couplings across ideal-switch impulse graphs and multi-terminal nonlinear
+controlled sources remain outside this linear/ideal-switch lane.
+
+## Power semiconductor devices and three-lane converters (`circuit::power_devices`)
+
+`circuit::power_devices` (`#![forbid(unsafe_code)]`, `frankensim-ext-power-devices-e0cr`,
+`e4.power_devices`) adds temperature-dependent semiconductor cards (`PowerDeviceCard` for
+`SiMosfet`, `SiCMosfet`, `GaNHemt`, `Igbt`, `FastRecoveryDiode`) with explicit junction-temperature
+validity envelopes and safe-operating-area checks (including stray-bus-inductance turn-off
+overshoot `V_dc + L_bus * di/dt <= V_max`), PO-2 anti-double-counting loss reconciliation
+(`reconcile_converter_losses_po2` refusing simultaneous circuit-resolved switching dissipation and
+switching loss maps), exact 6-sector SVPWM (`svpwm_phase_duties`), half-bridge dead-time voltage
+distortion (`dead_time_voltage_error_v`), and three unified converter lanes (`AveragedStateSpace`,
+`CycleAveragedLoss`, `SwitchedPwm`) over buck, boost, and 3-phase two-level SVPWM inverters with
+quantified inter-lane discrepancies (`quantify_inter_lane_discrepancy`).
+No claim: sub-nanosecond electromagnetic gate-drive ringing, multi-chip thermal cross-heating,
+and EMI common-mode spectra remain outside this converter lane.
+
+

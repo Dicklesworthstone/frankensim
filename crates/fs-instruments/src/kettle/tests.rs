@@ -20,6 +20,65 @@ fn specification_preserves_geometry_and_refuses_incomplete_or_duplicate_data() {
     }
 }
 #[test]
+fn mallet_force_assignments_require_order_and_a_real_tick() {
+    let text = include_str!("illustrative-parabolic.fsk");
+    for row in ["1", "0,NaN", "0,1e9", "2,1\nmallet_force,2,0", "3,1\nmallet_force,2,0"] {
+        assert!(Spec::read(&format!("{text}\nmallet_force,{row}")).is_err());
+    }
+    let mut s = uniform();
+    s.mallet_force = vec![(20, 1.0)];
+    let gate = CancelGate::new_clock_free();
+    assert!(Model::new(&s, 20, &gate).is_err());
+    let mut m = Model::new(&s, 21, &gate).unwrap();
+    m.force.clear();
+    assert!(m.step(&gate).is_err());
+    assert_eq!(m.mechanics.samples(), 0);
+}
+
+/// G1/G3. A 20 N pull for 1 ms reverses a free 20 g mallet launched at 0.5 m/s.
+/// An opposite impulse after a 1 ms coast returns it to the still moving head.
+#[test]
+fn mallet_force_returns_the_same_striker_to_a_ringing_head() {
+    let mut s = uniform();
+    let text = include_str!("illustrative-parabolic.fsk");
+    let events = "mallet_force,0,-20\nmallet_force,768,0\nmallet_force,1536,20\nmallet_force,2304,0";
+    s.mallet_force = Spec::read(&format!("{text}\n{events}")).unwrap().mallet_force;
+    let gate = CancelGate::new_clock_free();
+    let mut model = Model::new(&s, 3840, &gate).unwrap();
+    let initial = model.mechanics.stored_energy_j();
+    let (mut work, mut loss, mut first_peak) = (0.0, 0.0, 0.0);
+    for tick in 0..3840 {
+        let x = model.tip_weight * model.mechanics.state()[0];
+        if tick == 1536 {
+            first_peak = model.mechanics.felt_history(0).unwrap().eps_max;
+            assert!(first_peak > 0.0 && x < -0.0004);
+            assert!(model.head_displacement().abs() > 1e-12);
+            let cancelled = CancelGate::new_clock_free();
+            cancelled.request();
+            assert!(model.step(&cancelled).is_err());
+            assert_eq!(model.mechanics.samples(), tick);
+            assert_eq!(model.force[0], 0.0);
+        }
+        let force = match tick {
+            0..768 => -20.0,
+            1536..2304 => 20.0,
+            _ => 0.0,
+        };
+        let frame = model.step(&gate).unwrap();
+        let dx = model.tip_weight * model.mechanics.state()[0] - x;
+        assert_eq!(model.force[0], 0.0);
+        assert!((frame.supplied_work_j - force * dx).abs() < 1e-12);
+        work += force * dx;
+        loss += frame.dissipated_energy_j;
+    }
+    let second_peak = model.mechanics.felt_history(0).unwrap().eps_max;
+    let balance = model.mechanics.stored_energy_j() + loss - initial - work;
+    eprintln!("3840 ticks, felt peak strains {first_peak} then {second_peak}, hand work {work} J, balance {balance} J");
+    assert!(second_peak > first_peak);
+    assert!(balance.abs() < 1e-6);
+}
+
+#[test]
 fn complete_mallet_disk_cannot_cross_polygon_between_sampling_points() {
     let s=uniform(); let gate=CancelGate::new_clock_free();
     let m=Model::new(&s,1,&gate).unwrap();

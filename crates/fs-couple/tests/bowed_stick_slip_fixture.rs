@@ -12,7 +12,10 @@
 //! run therefore starts from ideal Helmholtz motion at mid-stick, restored
 //! through the modal model's transactional seam, rather than from rest (from
 //! rest the string mostly settles into multi-slip motion). In mass-normalized
-//! modal coordinates that state is `q_k = 0` and
+//! modal coordinates the oscillatory displacement is zero then, but
+//! the steady sliding traction already deflects the string. Starting with
+//! zero total displacement would add a load transient at every force trial.
+//! The initial state is `q_k = phi_k(beta) mu_d F_N / omega_k²` and
 //! `v_k = sqrt(mu L/2) (Y omega_1/k) (-1)^(k+1)`, with `Y = 2 v_b/(beta pi omega_1)`.
 //! It is the Fourier series of the duty-beta bow-point velocity.
 //!
@@ -22,8 +25,9 @@
 //! - Eq. (9): `F_min = Z0^2 v_b/(2 R beta^2 (mu_s - mu_d))`.
 //!
 //! The bead's mistranscribed `F_max` is printed beside them, per the verifier's
-//! ruling. Eq. (4) takes the slip speed as `v_b/beta`. Keeping the exact
-//! `v_b (1 - beta)/beta` is printed as a diagnosis, not gated.
+//! ruling. Eq. (2) gives the signed string velocity during slip. The load
+//! line in Eqs. (3) and (4) spans the jump from stick to slip, exactly
+//! `v_b / beta`. See https://euphonics.org/9-3-1-shellengs-bow-force-limits/.
 //!
 //! **Observables.** All come from the contact receipts.
 //!
@@ -114,17 +118,20 @@ fn card(sample_rate_hz: u32, modes: usize) -> BowedStringCard {
 }
 
 /// Ideal Helmholtz motion at mid-stick, in mass-normalized modal coordinates.
-fn helmholtz_start(modes: usize, beta: f64) -> Vec<ModalAcousticState> {
+fn helmholtz_start(modes: usize, beta: f64, normal_n: f64) -> Vec<ModalAcousticState> {
     let omega_1 = core::f64::consts::PI * wave_speed() / length_m();
     let amplitude = 2.0 * BOW_SPEED_M_S / (beta * core::f64::consts::PI * omega_1);
     let scale = det::sqrt(DENSITY_KG_M * length_m() / 2.0);
+    let traction = normal_n * MU_D;
     (1..=modes)
-        .map(|k| {
+        .zip(graph::shapes_at(modes, beta))
+        .map(|(k, phi)| {
             #[allow(clippy::cast_precision_loss)]
             let kk = k as f64;
+            let omega = kk * core::f64::consts::PI * wave_speed() / length_m();
             let sign = if k % 2 == 1 { 1.0 } else { -1.0 };
             ModalAcousticState {
-                displacement_m_sqrt_kg: 0.0,
+                displacement_m_sqrt_kg: phi * traction / (omega * omega),
                 velocity_m_sqrt_kg_per_s: scale * amplitude * omega_1 / kk * sign,
             }
         })
@@ -151,7 +158,7 @@ fn voice(
     };
     let mut state = BowedStringState::new(&config, 1).unwrap();
     state
-        .restore_string_states(&helmholtz_start(modes, beta))
+        .restore_string_states(&helmholtz_start(modes, beta, force))
         .unwrap();
     state
 }
@@ -240,13 +247,17 @@ struct Bounds {
     center_helmholtz: bool,
 }
 
-/// Measured bounds per beta on the finest rung, computed once per binary.
+/// Measured bounds per beta, computed once per rung per binary.
 /// The bracket starts at 1.5 times Schelleng's geometric mean, which must be
 /// Helmholtz, and spans [F_min/4, 4 F_max].
 fn measured_bounds() -> &'static [Bounds] {
-    static BOUNDS: OnceLock<Vec<Bounds>> = OnceLock::new();
-    BOUNDS.get_or_init(|| {
-        let rung = RUNGS[2];
+    bounds_at(2)
+}
+
+fn bounds_at(index: usize) -> &'static [Bounds] {
+    static BOUNDS: [OnceLock<Vec<Bounds>>; RUNGS.len()] = [const { OnceLock::new() }; RUNGS.len()];
+    BOUNDS[index].get_or_init(|| {
+        let rung = RUNGS[index];
         std::thread::scope(|scope| {
             let handles: Vec<_> = BETAS
                 .iter()
@@ -311,16 +322,99 @@ fn slope(xs: &[f64], ys: &[f64]) -> f64 {
     sxy / sxx
 }
 
+/// Static point compliance of a taut string follows from force balance
+/// on its two straight segments. The omitted sine-series terms have
+/// sin² <= 1 and sum_{k>N} 1/k² <= 1/N.
+#[test]
+fn g1_helmholtz_start_carries_the_steady_bow_traction() {
+    for beta in BETAS {
+        let normal = schelleng_fmax(beta);
+        let scale = normal * MU_D * length_m() / TENSION_N;
+        let exact = scale * beta * (1.0 - beta);
+        let mut previous = 0.0;
+        for (_, modes) in RUNGS {
+            let unloaded = helmholtz_start(modes, beta, 0.0);
+            let loaded = helmholtz_start(modes, beta, normal);
+            for (a, b) in unloaded.iter().zip(&loaded) {
+                assert_eq!(a.displacement_m_sqrt_kg, 0.0);
+                assert_eq!(
+                    a.velocity_m_sqrt_kg_per_s.to_bits(),
+                    b.velocity_m_sqrt_kg_per_s.to_bits()
+                );
+            }
+            let bow = graph::shapes_at(modes, beta)
+                .iter()
+                .zip(loaded)
+                .map(|(phi, mode)| phi * mode.displacement_m_sqrt_kg)
+                .sum::<f64>();
+            #[allow(clippy::cast_precision_loss)]
+            let tail = 2.0 * scale / (core::f64::consts::PI.powi(2) * modes as f64);
+            assert!(previous < bow && bow < exact && exact - bow <= tail);
+            previous = bow;
+        }
+    }
+}
+
+/// Zero net displacement over a period fixes the signed string speed.
+/// The velocity jump supports both the slip and static reactions on the
+/// same characteristic line at the limiting normal force.
+fn jump_limit(beta: f64) -> (f64, f64) {
+    let string_slip = -BOW_SPEED_M_S * (1.0 - beta) / beta;
+    let jump = BOW_SPEED_M_S - string_slip;
+    let mu = graph::dry_law().kinetic_coefficient(jump).unwrap();
+    (jump, jump / ((MU_S - mu) / (2.0 * z0())))
+}
+
+#[test]
+fn g1_schelleng_jump_straddles_static_capture_on_the_actual_friction_law() {
+    use fs_couple::stribeck_friction::StribeckLoadLine;
+    let mobility = 1.0 / (2.0 * z0());
+    let law = graph::dry_law();
+    let log_limits = BETAS.map(|beta| {
+        let (jump, limit) = jump_limit(beta);
+        assert!((limit / schelleng_fmax(beta) - 1.0).abs() < 1e-12);
+        for ratio in [0.99, 1.01] {
+            let normal = ratio * limit;
+            let free = jump + mobility * law.kinetic_coefficient(jump).unwrap() * normal;
+            let line = StribeckLoadLine::new(&law, normal, mobility).unwrap();
+            let response = line.step(free, ContactBranch::Stuck).unwrap();
+            if ratio < 1.0 {
+                assert_eq!(
+                    response.branch,
+                    ContactBranch::SlidingHigh { positive: true }
+                );
+                assert!((response.relative_velocity_m_s - jump).abs() < 1e-12);
+            } else {
+                assert_eq!(response.branch, ContactBranch::Stuck);
+                assert_eq!(response.relative_velocity_m_s, 0.0);
+            }
+        }
+        det::ln(limit)
+    });
+    assert!((slope(&BETAS.map(det::ln), &log_limits) + 1.0).abs() < 1e-12);
+}
+
 /// F_max against eq. (4) and its exponent, gated as written in DONE-WHEN (3).
-/// The exponent gate is an open owner question: the exact construction's own
-/// exponent over these beta is printed beside it. F_min is printed only. This
+/// Compare the raw force ladder to the jump control. F_min is printed only. This
 /// stand-in's equal-decay damping is not a resistive termination, so the
 /// DONE-WHEN's F_min is gated in `bowed_resistive_termination.rs` (verifier
 /// ruling, mail 5685).
 #[test]
 fn g1_schelleng_fmax_exponent_and_bounds() {
-    let (rate, modes) = RUNGS[2];
-    let bounds = measured_bounds();
+    for (index, (rate, modes)) in RUNGS.into_iter().enumerate() {
+        let (fmax_exponent, out_of_band) = report_bounds(rate, modes, bounds_at(index));
+        assert!(
+            (-1.1..=-0.9).contains(&fmax_exponent),
+            "F_max exponent {fmax_exponent} at {rate} Hz"
+        );
+        assert!(
+            out_of_band.is_empty(),
+            "F_max outside 1.5x of Schelleng eq. 4 at {rate} Hz: {out_of_band:?}"
+        );
+    }
+}
+
+fn report_bounds(rate: u32, modes: usize, bounds: &[Bounds]) -> (f64, Vec<(f64, f64)>) {
     let ln_beta: Vec<f64> = bounds.iter().map(|b| det::ln(b.beta)).collect();
     let fmax_exponent = slope(
         &ln_beta,
@@ -334,7 +428,7 @@ fn g1_schelleng_fmax_exponent_and_bounds() {
         &ln_beta,
         &bounds
             .iter()
-            .map(|b| det::ln((1.0 - b.beta) / b.beta))
+            .map(|b| det::ln(jump_limit(b.beta).1))
             .collect::<Vec<_>>(),
     );
     let mut out_of_band = Vec::new();
@@ -344,7 +438,7 @@ fn g1_schelleng_fmax_exponent_and_bounds() {
             b.fmax / schelleng_fmax(b.beta),
         );
         println!(
-            "{{\"test\":\"schelleng\",\"rung_hz\":{rate},\"modes\":{modes},\"beta\":{},\"z0\":{},\"r\":{},\"delta_mu\":{},\"fmin_n\":{},\"fmin_eq9_n\":{},\"fmin_ratio_not_gated\":{rmin},\"fmax_n\":{},\"fmax_eq4_n\":{},\"fmax_ratio\":{rmax},\"fmax_ratio_exact_slip\":{},\"fmax_bead_text_n\":{},\"fmax_bead_text_ratio\":{},\"band\":1.5}}",
+            "{{\"test\":\"schelleng\",\"rung_hz\":{rate},\"modes\":{modes},\"beta\":{},\"z0\":{},\"r\":{},\"delta_mu\":{},\"fmin_n\":{},\"fmin_eq9_n\":{},\"fmin_ratio_not_gated\":{rmin},\"fmax_n\":{},\"fmax_eq4_n\":{},\"fmax_ratio\":{rmax},\"fmax_ratio_jump\":{},\"fmax_bead_text_n\":{},\"fmax_bead_text_ratio\":{},\"band\":1.5}}",
             b.beta,
             z0(),
             resistance(),
@@ -353,7 +447,7 @@ fn g1_schelleng_fmax_exponent_and_bounds() {
             schelleng_fmin(b.beta),
             b.fmax,
             schelleng_fmax(b.beta),
-            rmax / (1.0 - b.beta),
+            b.fmax / jump_limit(b.beta).1,
             bead_text_fmax(b.beta),
             b.fmax / bead_text_fmax(b.beta)
         );
@@ -362,16 +456,9 @@ fn g1_schelleng_fmax_exponent_and_bounds() {
         }
     }
     println!(
-        "{{\"test\":\"schelleng\",\"fmax_exponent\":{fmax_exponent},\"fmax_band\":[-1.1,-0.9],\"exact_slip_speed_exponent\":{exact_exponent},\"fmin_exponent_not_gated\":{fmin_exponent}}}"
+        "{{\"test\":\"schelleng\",\"rung_hz\":{rate},\"modes\":{modes},\"fmax_exponent\":{fmax_exponent},\"fmax_band\":[-1.1,-0.9],\"jump_limit_exponent\":{exact_exponent},\"fmin_exponent_not_gated\":{fmin_exponent}}}"
     );
-    assert!(
-        (-1.1..=-0.9).contains(&fmax_exponent),
-        "F_max exponent {fmax_exponent}"
-    );
-    assert!(
-        out_of_band.is_empty(),
-        "F_max outside 1.5x of Schelleng eq. 4: {out_of_band:?}"
-    );
+    (fmax_exponent, out_of_band)
 }
 
 /// Slip-onset times [s], root index taken at each onset, and the root

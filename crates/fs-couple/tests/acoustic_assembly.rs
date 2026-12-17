@@ -1238,8 +1238,10 @@ fn reed_default_is_characteristic_line() {
             .all(|(x, y)| x.to_bits() == y.to_bits()),
         "the default is exactly the characteristic line"
     );
-    let cells = min_admissible_lumped_cells(1.0);
-    // A declared coarse rung runs and receipts the MEASURED passive error.
+    // Each cell carries two acoustic states and three pairs of wall states.
+    // Fifteen cells fit the 256-row doubled ZOH block with room for the
+    // mouth and ports. Test the finer one-cent admission separately below.
+    let cells = 15;
     let ladder = realize_assembly_with_options(
         &a,
         &RealizeOptions {
@@ -1264,42 +1266,59 @@ fn reed_default_is_characteristic_line() {
         dispersion_error_cents.to_bits(),
         "the receipt reports the measured error, not the dispersion formula"
     );
-    // The 1-cent request admits exactly when that measured error is within 1 cent.
+    // The spatial bound itself admits this coarse rung. At that same
+    // tolerance the measured resonance still has to pass independently.
+    assert!(passive_cents.abs() > dispersion_error_cents);
     match realize_assembly_with_options(
         &a,
         &RealizeOptions {
-            bore: BoreRealization::lumped_ladder(cells),
+            bore: BoreRealization::lumped_ladder_with_tolerance(cells, dispersion_error_cents),
             ..RealizeOptions::default()
         },
     ) {
-        Ok(_) => assert!(passive_cents.abs() <= 1.0, "{passive_cents} cents admitted"),
         Err(AcousticRealizeError::LumpedLadderBand {
             pitch_error_cents, ..
         }) => assert_eq!(pitch_error_cents.to_bits(), passive_cents.to_bits()),
+        Ok(_) => panic!("admitted {passive_cents} cents outside the requested band"),
         Err(other) => panic!("unexpected refusal: {other}"),
     }
-    // Below the dispersion bound the request refuses before any measurement.
-    assert!(matches!(
-        realize_assembly_with_options(
+    // Keep the original one-cent requests. The finer ladder fails on the
+    // measured passive pitch. One cell below it fails the spatial screen.
+    let fine = min_admissible_lumped_cells(1.0);
+    for count in [fine, fine - 1] {
+        let spatial = fs_couple::acoustic_realize::lumped_ladder_dispersion_cents(count);
+        let Err(AcousticRealizeError::LumpedLadderBand {
+            cells: requested,
+            min_admissible_cells,
+            pitch_error_cents,
+            max_pitch_error_cents,
+        }) = realize_assembly_with_options(
             &a,
             &RealizeOptions {
-                bore: BoreRealization::lumped_ladder(cells - 1),
+                bore: BoreRealization::lumped_ladder(count),
                 ..RealizeOptions::default()
             },
-        ),
-        Err(AcousticRealizeError::LumpedLadderBand { .. })
-    ));
+        )
+        else {
+            panic!("expected one-cent pitch refusal at {count} cells");
+        };
+        assert_eq!((requested, min_admissible_cells), (count, fine));
+        assert_eq!(max_pitch_error_cents, 1.0);
+        assert!(pitch_error_cents.is_finite() && pitch_error_cents.abs() > 1.0);
+        if count == fine {
+            assert!(spatial <= 1.0);
+        } else {
+            assert_eq!(pitch_error_cents.to_bits(), spatial.to_bits());
+        }
+    }
     let (line_period, line_rms) = tail_period_and_rms(&line.pressure_pa);
     let (ladder_period, ladder_rms) = tail_period_and_rms(&ladder.pressure_pa);
     assert!(
         line_rms > 5.0 && ladder_rms > 5.0,
         "{line_rms} {ladder_rms}"
     );
-    // The ladder relative to the line: pitch from the period ratio, level from rms. It is recorded, not compared in
-    // sign with the passive error: that error is the lowest resonance's alone, and the reed plays where its
-    // resonances cooperate. The ladder's upper resonances fall flat with dispersion, so at this rung the first
-    // resonance is 5.2 c sharp while the note plays 66 c flat (fs 8 kHz; zero-crossing and autocorrelation periods
-    // agree: line 48.2 / 48, ladder 50.1 / 50 samples).
+    // The passive error describes only the lowest resonance. Record the
+    // self-excited pitch and level independently of that admission metric.
     let rendered_cents = 1200.0 * (line_period / ladder_period).log2();
     assert!(rendered_cents.is_finite(), "{line_period} {ladder_period}");
     println!(
@@ -5870,12 +5889,24 @@ fn reed_on_moving_end_string_plate_duct_speaks() {
         damping_ratio: 0.35,
     });
     a.duration_s = 0.08;
+    // The linear panel's baffled-piston training grid cannot resolve this
+    // band. Keep the source refusal separate from the reed-port comparison.
+    assert!(matches!(
+        realize_assembly(&a),
+        Err(AcousticRealizeError::Nonlinear(reason))
+            if reason.contains("load fit") && reason.contains("travel time")
+    ));
+    // Use the same two-mode steel panel with von Kármán storage. Its
+    // descriptor evolves at the common clock and keeps the reed port live.
+    a.plate.as_mut().unwrap().geometric_nonlinearity = true;
     let out = realize_assembly(&a).expect("reed leftover");
     let mut silent = a.clone();
     if let Some(reed) = silent.reed.as_mut() {
         reed.blowing_pressure_pa = 0.0;
     }
     let quiet = realize_assembly(&silent).expect("silent leftover reed");
+    assert_eq!(out.pressure_pa.len(), 61_440);
+    assert_eq!(out.pressure_pa.len(), quiet.pressure_pa.len());
     let err: f64 = out
         .pressure_pa
         .iter()

@@ -467,12 +467,7 @@ impl BroadbandModalObserver {
             }
             let filter = &mut self.filters[index];
             for row in 0..filter.state.len() {
-                let r = (row + 2) * filter.n;
-                let mut x = filter.transition[r] * filter.q_scale * state.displacement_m_sqrt_kg
-                    + filter.transition[r + 1] * state.velocity_m_sqrt_kg_per_s;
-                for (j, &value) in filter.state.iter().enumerate() {
-                    x += filter.transition[r + j + 2] * value;
-                }
+                let mut x = filter.history(row, state);
                 for (tone, group) in prepared.groups.iter().enumerate() {
                     let column = prepared.columns[index][row * prepared.groups.len() + tone];
                     x += column[0] * grouped_force(c, group) + column[1] * grouped_force(s, group);

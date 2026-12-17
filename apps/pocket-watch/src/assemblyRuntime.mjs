@@ -20,6 +20,7 @@ export const POCKET_WATCH_ASSETS = Object.freeze({
   dtS: 0.001,
   horizonS: 10.0,
   turnProbe: 'turn',
+  spinProbe: 'spin',
 });
 
 /**

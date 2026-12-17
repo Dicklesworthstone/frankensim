@@ -3,7 +3,7 @@
 import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack, physicsPreview } from '../app.js';
 import { Player, controls, focusPlayer, loadBuffer } from '../audio.js';
 import { mapFrame, computeMap } from '../spectro.js';
-import { rulerBar, historyChart, bodyModes, bowedSweep, bandDecays } from '../charts.js';
+import { rulerBar, historyChart, bodyModes, bowedSweep, bandDecays, reedFlow, reedTable } from '../charts.js';
 import { phraseCard } from './phrase.js';
 
 let lastTitle = null;
@@ -34,8 +34,8 @@ export async function render(root, r, sameFamily) {
   const counts = {
     hear: doc.phrases.length,
     listen: doc.pairs.filter(p => p.kind !== 'reference-only').length + doc.extras.length + doc.fixtures.length,
-    grades: doc.pairs.filter(p => p.kind === 'graded').length,
-    history: doc.pairs.filter(p => p.history.length > 1).length,
+    grades: doc.pairs.filter(p => !p.shared && p.kind === 'graded').length,
+    history: doc.pairs.filter(p => !p.shared && p.history.length > 1).length,
     qualification: doc.milestones.length + doc.evidence.length + ((doc.provenance && doc.provenance.entries && doc.provenance.entries.length) || 0) + (doc.provenance && doc.provenance.specimen_mismatch ? 1 : 0),
     timeline: doc.timeline_total + doc.closes.length,
     references: doc.references.length,
@@ -191,7 +191,7 @@ function listenItems(doc) {
   for (const p of doc.pairs) {
     const counted = p.tally ? p.tally.loose.inside + p.tally.loose.outside : 0;
     const sub = p.kind === 'graded' && p.tally
-      ? (counted ? `${p.tally.loose.inside}/${counted} inside` : 'no ruler')
+      ? (counted ? `${p.tally.loose.inside}/${counted} inside${p.strike?.legacy ? ' · historical' : ''}` : 'no ruler')
       : p.kind === 'refused' ? 'refused' : p.kind === 'listening' ? 'no recording' : p.kind === 'compared' ? 'with recording' : 'recording only';
     const group = { graded: 'Graded against a recording', listening: 'Rendered, no recording to grade against', refused: 'Refused by the grader', compared: 'Beside a recording (not graded)', 'reference-only': 'Recordings the grader holds, not rendered yet' }[p.kind];
     add(group, p.id, [p.note, p.dynamic].filter(Boolean).join(' '), sub, p.kind, p);
@@ -220,17 +220,35 @@ function playingConditions(p) {
   const s = p.strike;
   const fields = Object.entries(p.real?.condition || {}).filter(([, value]) => value)
     .map(([key, value]) => `${key === 'art' ? 'articulation' : key} ${value}`);
-  if (s && !s.legacy && p.real?.condition?.art === '') fields.unshift('single strike');
+  if (s && !s.legacy && !s.rolled && p.real?.condition?.art === '') fields.unshift('single strike');
+  if (s?.version) fields.push(s.version);
   const level = v => v === 'silent' ? 'digital silence' : `${fmt.num(v, 1)} dB`;
+  const levels = [];
+  if (s?.ours != null) levels.push(`simulation ${level(s.ours)}`);
+  if (s?.real != null) levels.push(`recording ${level(s.real)}`);
   return [
     fields.length ? h('p.small', null, fields.join(' · ')) : null,
-    s?.legacy ? h('p.note.warn', null, h('b', null, 'Historical grade. '),
+    s?.legacy ? h('p.note.warn', null, h('b', null, 'Historical grade. Strike conditions incomplete. '),
       s.rolled ? 'The reference is a roll. ' : '',
       s.controls ? `${s.roll_controls} of ${s.controls} same-note comparisons use rolls. ` : '',
       'The grade does not establish a like-for-like strike comparison.') : null,
-    s && s.ours != null && s.real != null ? h('p.small', null, h('b', null, 'At 300–350 ms '),
-      `the simulation measures ${level(s.ours)} and the recording ${level(s.real)}, each relative to its loudest 50 ms block in the first 350 ms of the aligned clip.`) : null,
+    s && !s.legacy && s.repeats != null ? h('p.small', null,
+      `Same note · ${fmt.plural(s.repeats, 'repeat')} at the same dynamic · ${fmt.plural(s.dynamics, 'comparison')} at other dynamics. `,
+      s.repeats === 0 ? 'No repeat is available for a strict comparison.' : '') : null,
+    levels.length || s?.tail_reason ? h('p.small', null, h('b', null, 'At 300–350 ms '),
+      levels.length ? `${levels.join(', ')}, relative to each signal’s loudest 50 ms block in the first 350 ms. ` : '',
+      s.tail_reason ? `No score (${s.tail_reason}). ` : '',
+      s.graded_tail ? '' : 'Listening clips only. The grader did not check the noise floor for this measure.') : null,
   ];
+}
+
+function levelVariation(motion) {
+  // The provenance class hides side-specific values during blind playback.
+  return h('div.prov.small', null, h('b', null, 'Level variation · 300–800 ms of playback'),
+    Number.isFinite(motion.ours) && Number.isFinite(motion.real)
+      ? [h('div', null, `Simulation ${motion.ours.toFixed(3)} dB · recording ${motion.real.toFixed(3)} dB`),
+        h('div.muted', null, 'Ungraded standard deviation across ten 50 ms Hann windows after removing a linear rise or fall in dB. Room sound and noise can contribute.')]
+      : h('div.muted', null, 'Unavailable. Both clips need ten complete windows with nonzero signal.'));
 }
 
 function pairDetail(doc, p) {
@@ -240,17 +258,19 @@ function pairDetail(doc, p) {
   if (p.ours && p.ours.rendered_utc) out.push(renderStamp(p.ours, [doc.title, p.note, p.dynamic].filter(Boolean).join(' ')));
   if (p.kind === 'graded' && p.tally) {
     const t = p.tally;
+    const grades = link('f', p.shared ? 'snare' : doc.id, 'grades');
     out.push(t.loose.inside + t.loose.outside
       ? h('p.verdictline', null, splitBar(t.loose.inside, t.loose.outside),
         ` ${t.loose.inside} of ${t.loose.inside + t.loose.outside} measures inside the real spread`,
-        t.strict.inside + t.strict.outside ? ` (same-note ruler: ${t.strict.inside} of ${t.strict.inside + t.strict.outside})` : '',
-        ' · ', h('a', { href: `${link('f', doc.id, 'grades')}` }, 'see the measures'))
+        t.strict.inside + t.strict.outside ? ` (${p.strike?.legacy ? 'historical same-note' : 'same-note'} ruler: ${t.strict.inside} of ${t.strict.inside + t.strict.outside})` : '',
+        ' · ', h('a', { href: grades }, 'see the measures'))
       // no second take, dynamic or neighbouring note of this recording in the set: every gap is shown, none is counted
       : h('p.verdictline', null, 'No measure has a ruler: the recording set holds no second take, dynamic or neighbouring note of this one, so nothing is counted',
-        ' · ', h('a', { href: `${link('f', doc.id, 'grades')}` }, 'see the measures')));
+        ' · ', h('a', { href: grades }, 'see the measures')));
   }
   out.push(...playingConditions(p));
-  if (p.shared) out.push(h('p.small.muted', null, p.shared));
+  if (p.shared) out.push(h('p.small.muted', null, p.shared, ' ',
+    h('a', { href: link('f', 'snare', 'grades') }, 'See snare grades')));
   if (p.kind === 'refused' && p.refused) {
     out.push(h('div.note.warn', null, h('b', null, 'The grader gave no count. '), String(p.refused.reason || ''),
       p.refused.render_sha ? h('span.small.muted', null, ` (render ${p.refused.render_sha})`) : null));
@@ -308,6 +328,7 @@ function pairDetail(doc, p) {
       : null;
     drawMaps();
     out.push(h('div.playerbox', null, controls(player),
+      sources.length > 1 && p.level_sd_db ? levelVariation(p.level_sd_db) : null,
       sources.length > 1 ? h('p.small.muted', null, 'Both play in step, so switching keeps your place. Their loudness is matched.') : null,
       sources.length > 1 ? blindTest(doc, p, sources) : null));
     out.push(figTabs, maps);
@@ -341,6 +362,12 @@ function compareTable(p) {
     h('div.tablewrap', null, h('table.metrics', null,
       h('thead', null, h('tr', null, ['First 250 ms after the stroke', 'Simulation', 'Recording'].map(t => h('th', null, t)))),
       h('tbody', null, rows))),
+    c.decay_ms ? h('div.tablewrap', null, h('table.metrics', null,
+      h('thead', null, h('tr', null, ['20 dB decay', 'Simulation', 'Recording'].map(t => h('th', null, t)))),
+      h('tbody', null, c.decay_ms.bands_hz.map((hz, i) => h('tr', null, h('td', null, hz + ' Hz'),
+        [c.decay_ms.ours[i], c.decay_ms.real[i]].map(ms => h('td.num', null, ms == null ? '—' : ms + ' ms')))))),
+      h('p.small.muted', null, p.ours.listening_wav_sha256 ? 'Method ' : 'Archived method ',
+        h('code', null, c.decay_ms.method), '. ', c.decay_ms.note)) : null,
     c.caveat ? h('div.note.warn', null, h('p', null, c.caveat)) : null);
 }
 
@@ -362,14 +389,52 @@ function renderStamp(o, name) {
 
 function provenance(p) {
   const rows = [];
+  const digest = (hash, algorithm = 'SHA-256') => h('code', { style: 'overflow-wrap:anywhere' }, algorithm + ' ' + hash);
   if (p.ours) {
     rows.push(['Render', [p.ours.observer, p.ours.git_sha ? ` (commit ${p.ours.git_sha})` : '']]);
     if (p.ours.recipe) rows.push(['Recipe', p.ours.recipe]);
-    if (p.ours.raw_wav_sha256) rows.push(['Grader input WAV', h('code', { style: 'overflow-wrap:anywhere' }, 'SHA-256 ' + p.ours.raw_wav_sha256)]);
+    const rec = p.ours.render_record;
+    if (rec) {
+      rows.push(['Renderer record', [rec.producer, rec.bar || rec.fixture || rec.command, `${rec.sample_rate_hz} Hz`,
+        `${rec.frames} frames`, rec.clipped_samples ? `${rec.clipped_samples} clipped samples` : null].filter(Boolean).join(' · ')]);
+      rows.push(['Record file', digest(rec.receipt_sha256)]);
+      rows.push(['Executable', rec.renderer_blake3 ? digest(rec.renderer_blake3, 'BLAKE3')
+        : rec.renderer_sha256 ? digest(rec.renderer_sha256) : 'Identity unrecorded']);
+      if (rec.producer === 'bar-strike') {
+        const encoding = rec.encoding === 'float32' ? 'Float32' : 'PCM16';
+        if (rec.receiver_m) rows.push(['Pressure', [encoding, rec.observer, '(' + rec.receiver_m.join(', ') + ') m',
+          rec.full_scale_pa + ' Pa per full scale'].filter(Boolean).join(' · ')]);
+        if (rec.inputs_blake3) {
+          const b = rec.build;
+          rows.push(['Build', `fs-instruments ${b.fs_instruments} · ${b.arch} ${b.os} · debug assertions ${b.debug_assertions ? 'on' : 'off'}`]);
+          rows.push(['Strike', `${rec.mallet_mass_kg} kg at ${rec.mallet_speed_m_s} m/s · x = ${rec.strike_x_m} m`]);
+          rows.push(['Bar inputs', h('details', null, h('summary', null, 'Card and material hashes'),
+            ...Object.entries(rec.inputs_blake3).map(([role, hash]) =>
+              h('div', null, role.replaceAll('_', ' ') + ' ', digest(hash, 'BLAKE3'))))]);
+        }
+      }
+      if (rec.producer === 'grand_piano') {
+        rows.push(['Piano run', `${rec.variant} · ${rec.source_band_hz} Hz board band · ${rec.hammer_velocity_m_s} m/s hammer speed · matching runs ${rec.repeats.join(', ')}`]);
+        rows.push(['Performance CSV', digest(rec.performance_sha256)]);
+        rows.push(['Source microphone', `(${rec.microphone_m.join(', ')}) m · first of two Float32 channels · ${rec.full_scale_pa} Pa per full scale`]);
+      }
+    }
+    if (p.ours.input_channel != null) rows.push(['Input channel', `${p.ours.input_channel + 1} at ${p.ours.sample_rate} Hz`]);
+    if (p.ours.chain_id) rows.push(['Recording chain', p.ours.chain_id]);
+    if (p.ours.raw_wav_sha256) rows.push(['Original input WAV', digest(p.ours.raw_wav_sha256)]);
+    if (p.ours.listening_wav_sha256) rows.push(['Listening WAV before FLAC encoding', digest(p.ours.listening_wav_sha256)]);
   }
   if (p.real) {
     rows.push(['Recording', [p.real.file || p.real.reference_id || 'unnamed', p.real.segment_s ? ` (segment ${p.real.segment_s.map(x => fmt.num(x, 2)).join('–')} s)` : '']]);
     if (p.real.credit) rows.push(['Credit', [p.real.credit, p.real.licence ? ` · ${p.real.licence}` : '']]);
+  }
+  if (p.origin === 'kit9' && p.ours.listening_wav_sha256) {
+    rows.push(['Executable', 'Identity unrecorded']);
+    rows.push(['Original recording WAV', digest(p.real.raw_wav_sha256)]);
+    rows.push(['Recording excerpt before FLAC encoding', digest(p.real.listening_wav_sha256)]);
+    for (const [label, clip] of [['Render', p.ours], ['Recording', p.real]]) {
+      rows.push([label + ' excerpt', `Channel ${clip.input_channel + 1} at ${clip.sample_rate} Hz · 20–30 Hz high-pass · starts at frame ${clip.start_frame} · gain ×${fmt.num(clip.gain, 5)}`]);
+    }
   }
   if (p.f0_hz) {
     // a kit piece's figure is kitgrade's strongest component 30-1200 Hz in the first 250 ms, not a pitch: a drum heard as
@@ -453,18 +518,51 @@ function clipDetail(x, kind) {
 // ---------------------------------------------------------------- Grades
 
 function ratioClass(m) {
-  if (!Number.isFinite(m.gap)) return 'na';
   if (m.inside === true) return 'in';  // the build's verdict on unrounded values; the rounded ratio can sit on 1.0
-  if (!Number.isFinite(m.ruler_max) || m.ruler_max <= 0) return m.gap === 0 ? 'in' : 'na';
+  if (!Number.isFinite(m.ruler_max) || m.ruler_max <= 0) return 'na';
   const q = Math.abs(m.gap) / m.ruler_max;
-  return q <= 1 && m.inside !== false ? 'in' : q <= 2 ? 'near' : 'far';
+  return q <= 2 ? 'near' : 'far';
+}
+
+function kitCoverage(doc) {
+  const calibrated = doc.kit_states.filter(s => s.reference_group);
+  const groups = new Map(calibrated.map(s => [s.reference_group, s.recordings]));
+  const recordings = [...groups.values()].reduce((total, n) => total + n, 0);
+  const names = { snare: 'Snare · wires on', 'snare-off': 'Snare · wires off', 'snare-light': 'Snare · light stroke',
+    'snare-roll': 'Snare · roll', 'hihat-pedal': 'Hi-hat · foot close', sympathetic: 'Sympathetic ringing' };
+  const label = id => names[id] || id.replaceAll('-', ' ').replace(/^hihat /, 'Hi-hat · ').replace(/^./, c => c.toUpperCase());
+  const missing = doc.kit_states.filter(s => !s.kind && !s.comparison && !s.recordings);
+  const rows = doc.kit_states.filter(s => !missing.includes(s)).map(s => {
+    const listen = (id, text) => h('a', { href: link('f', s.family, 'listen', id) }, text);
+    const result = s.kind === 'graded' ? (s.strict_measures ? fmt.plural(s.strict_measures, 'strict measure') : 'Graded without a strict repeat')
+      : ({ refused: 'Refused', listening: 'Listen only', 'reference-only': 'Recording only' })[s.kind];
+    const group = s.reference_group && s.reference_group !== s.id ? ' · ' + label(s.reference_group) : '';
+    return h('tr', null, h('td', null, label(s.id)), h('td.num', null, s.recordings ?? '—', group),
+      h('td', null, result ? listen(s.id, result) : 'No grade'),
+      h('td', null, s.comparison ? listen(s.comparison, 'Compare') : '—'));
+  });
+  return h('section.gradecard', null, h('h3', null, 'Kit pieces and playing conditions'),
+    h('p.small', null, recordings ? `The benchmark uses ${fmt.plural(recordings, 'source recording')}. ` : '',
+      groups.size < calibrated.length ? 'Rows with the same group share recordings. ' : '',
+      'Strict measures compare against repeated strokes under matching conditions. ',
+      'The Salamander strokes used to tune drumheads cannot establish independent pitch accuracy. ',
+      doc.id === 'kit' ? 'Snare results count once on the snare page.' : null),
+    rows.length ? stack(h('table.metrics', null, h('thead', null, h('tr', null,
+      ['Stroke', 'Bench recordings', 'Grade', 'Salamander'].map(t => h('th', null, t)))), h('tbody', null, rows))) : null,
+    missing.length ? h('details', null, h('summary', null, fmt.plural(missing.length, 'condition') + ' without a separate comparison'),
+      h('ul.small', null, missing.map(s => h('li', null, label(s.id))))) : null);
 }
 
 function grades(doc) {
-  const graded = doc.pairs.filter(p => p.kind === 'graded');
-  if (!graded.length) return empty('No note of this family has been graded against a recording yet.');
-  const out = [];
+  const graded = doc.pairs.filter(p => !p.shared && p.kind === 'graded');
+  const out = doc.kit_states ? [kitCoverage(doc)] : [];
+  if (!graded.length) return h('div.grades', null, out, empty('No note of this family has been graded against a recording yet.'));
   const ledger = doc.verdict && doc.verdict.ledger;
+  const exposures = new Map();
+  for (const [note, reason] of Object.entries(ledger?.held_out.development_history || {})) {
+    if (!exposures.has(reason)) exposures.set(reason, []);
+    exposures.get(reason).push(note);
+  }
   out.push(h('div.note', null,
     h('p', null, 'Each measure compares the simulation with a real recording of the same note. Its ruler is how far real recordings differ from each other on the same measure: other dynamics, other takes, neighbouring notes. A measure is ', h('b', null, 'inside'), ' when the simulation is no further from the recording than the largest of those real-vs-real distances. The dashed line is the stricter same-note ruler.'),
     ledger ? h('p', null,
@@ -473,12 +571,20 @@ function grades(doc) {
       ledger.held_out.notes
         ? `Nominal holdouts have ${ledger.held_out.inside}/${ledger.held_out.inside + ledger.held_out.outside} measures inside (${fmt.plural(ledger.held_out.notes, 'note')}). Independence is unverified. `
         : 'No graded holdouts yet. ',
+      ledger.held_out.split_conflicts?.length
+        ? `The ledger and split list disagree on ${ledger.held_out.split_conflicts.join(', ')}. These notes retain their recorded scores and count as development for independence checks. ` : '',
       ledger.held_out.shared_reference_notes?.length
-        ? `These notes share reference audio with the tuned set or lack separate segment boundaries on a shared source — ${ledger.held_out.shared_reference_notes.join(', ')}. ` : '',
+        ? `These notes link to development audio through shared takes, variants, overlapping clips or missing segment boundaries — ${ledger.held_out.shared_reference_notes.join(', ')}. ` : '',
+      ...Array.from(exposures, ([reason, notes]) => `${reason} (${notes.join(', ')}). `),
+      ...Object.entries(ledger.held_out.same_pitch_as_tuned || {}).map(([note, tuned]) =>
+        `${note} tests a pitch already used in tuning (${tuned.join(', ')}). `),
+      ledger.held_out.minimum_shortfall > 0
+        ? `After exclusions, ${fmt.plural(ledger.held_out.independent_upper_bound, 'note')} left for review. The current set falls at least ${fmt.plural(ledger.held_out.minimum_shortfall, 'note')} short of the 25% target. ` : '',
       `The ledger contains ${ledger.variants_kept} kept, ${ledger.variants_superseded} superseded and ${ledger.variants_dropped} dropped variants.`) : null,
     doc.baseline ? h('p', null, `How demanding is the ruler? ${doc.baseline.recordings} real recordings from ${doc.baseline.source}, measured against ${doc.baseline.compared_with}, fall inside ${fmt.pct(doc.baseline.real.inside_fraction)} of the time; the simulation's renders of the same notes, ${fmt.pct(doc.baseline.ours.inside_fraction)}.`) : null));
-  const ids = graded[0].metrics.map(m => m.id);
-  const labels = Object.fromEntries(graded[0].metrics.map(m => [m.id, m.label]));
+  // A newer grade may add a measure missing from the family's first note.
+  const labels = Object.fromEntries(graded.flatMap(p => p.metrics.map(m => [m.id, m.label])));
+  const ids = Object.keys(labels);
   out.push(h('div.heatwrap', null, h('table.heat', null,
     h('thead', null, h('tr', null, h('th', null, 'Note'), ids.map(id => h('th', { title: labels[id] }, h('span', null, labels[id]))))),
     h('tbody', null, graded.map(p => h('tr', null,
@@ -491,20 +597,24 @@ function grades(doc) {
           aim(card);
         }
       } }, [p.note, p.dynamic].filter(Boolean).join(' ')),
+        p.strike?.legacy ? [' ', chip('historical', 'na')] : null,
         p.split === 'held_out' ? [' ', chip('nominal holdout', 'near')] : null),
       ids.map(id => {
         const m = p.metrics.find(x => x.id === id);
         if (!m) return h('td.na');
         if (m.not_applicable) return h('td.na', { title: `${m.label}: not applicable (${m.not_applicable})` }, 'n/a');
+        if (!Number.isFinite(m.gap)) return h('td.na', { title: `${m.label}: no measured gap` }, '·');
+        if (m.inside == null) return h('td.na', { title: `${m.label}: gap ${fmt.num(m.gap, 3)} ${m.unit}, no ruler` }, '·');
         const q = Number.isFinite(m.ruler_max) && m.ruler_max > 0 ? Math.abs(m.gap) / m.ruler_max : null;
         return h(`td.${ratioClass(m)}`, { title: `${m.label}: simulation ${fmt.num(m.gap, 3)} ${m.unit}, real spread up to ${fmt.num(m.ruler_max, 3)}` }, q === null ? '·' : q.toFixed(1));
       })))))),
-  h('p.small.muted', null, 'Cells are the simulation\'s distance divided by the ruler: 1.0 or less is inside (green), up to 2 is near (amber), beyond 2 is far (red).'));
+  h('p.small.muted', null, 'Cells show the gap divided by the largest difference between recordings. Green is inside, amber is outside by up to 2× and red is farther out. A dot means no ratio is available. Blank cells came from grades without that measure.'));
   // With more than a few notes the heat map above is the overview and each note's card opens on demand: 21 open cards
   // made the clarinet's Grades section 36,000 px tall on a phone.
   const fold = graded.length > 3;
   for (const p of graded) {
     const head = h('div.detailhead', null, h('h3', null, [p.note, p.dynamic].filter(Boolean).join(' ')),
+      p.strike?.legacy ? chip('historical', 'na') : null,
       p.split === 'held_out' ? chip('nominal holdout', 'near') : p.split === 'tuned' ? chip('tuned', 'na') : null,
       splitBar(p.tally.loose.inside, p.tally.loose.outside),
       h('span.small', null, `${p.tally.loose.inside} inside, ${p.tally.loose.outside} outside`),
@@ -514,12 +624,11 @@ function grades(doc) {
       ...playingConditions(p),
       p.tally.strict.no_ruler ? h('p.small.muted', null,
         `${fmt.plural(p.tally.strict.no_ruler, 'measure')} without a strict comparison. `,
-        ['xylophone', 'marimba', 'vibraphone'].includes(doc.id) && p.real?.condition
+        p.strike && !p.strike.legacy && p.strike.repeats !== 0
           ? 'A strict comparison needs a repeat at the same dynamic with the same stroke, mallet and pedal state.' : '') : null,
       stack(h('table.metrics.grade', null,
         h('thead', null, h('tr', null, ['Measure', 'Simulation vs recording', 'Largest real vs real', '', 'Verdict'].map(t => h('th', null, t)))),
         h('tbody', null, p.metrics.map(m => m.not_applicable ? h('tr', null,
-          // an unvoiced pair's pitch measures: no gap, no ruler, no verdict, and the counts above leave them out
           h('td', { title: m.note }, m.label), h('td.num', null, 'n/a'), h('td.num', null, '–'), h('td', null),
           h('td', null, chip(`not applicable: ${m.not_applicable}`, 'na'))) : h('tr', null,
           h('td', { title: m.note }, m.label),
@@ -528,7 +637,14 @@ function grades(doc) {
           h('td', null, rulerBar(m)),
           h('td', null, m.inside === null ? chip('no ruler', 'na') : m.inside ? chip('inside', 'in') : chip('outside', 'out'),
             m.inside_strict === false && m.inside ? chip('outside same-note', 'near') : null))))),
-      ['', 'simulation', 'real vs real up to', '', ''])));
+      ['', 'simulation', 'real vs real up to', '', '']),
+      p.metrics.some(m => m.context?.length) ? h('details', null,
+        h('summary', null, 'Other performances and instruments · excluded from both scores'),
+        h('p.small.muted', null, 'These differences compare other recordings with the reference. They do not set the range for this strike.'),
+        h('dl.small', null, p.metrics.filter(m => m.context?.length).map(m => [
+          h('dt', null, h('b', null, m.label)),
+          h('dd', null, m.context.map(e => `${e.label} ${fmt.num(e.value, 2)} ${m.unit}`).join(' · ')),
+        ]))) : null));
   }
   return h('div.grades', null, out);
 }
@@ -536,14 +652,14 @@ function grades(doc) {
 // ---------------------------------------------------------------- History
 
 function history(doc) {
-  const notes = doc.pairs.filter(p => p.history.length > 1 || (p.history.length && p.kind === 'graded'));
+  const notes = doc.pairs.filter(p => !p.shared && (p.history.length > 1 || (p.history.length && p.kind === 'graded')));
   if (!notes.length) return empty('No grading history: no note of this family has been graded more than once.');
   const series = notes.map(p => ({
     name: [p.note, p.dynamic].filter(Boolean).join(' '),
-    points: p.history.filter(s => s.tally && s.tally.loose.inside + s.tally.loose.outside > 0).map(s => ({
+    points: p.history.filter(s => !s.dropped && s.tally && s.tally.loose.inside + s.tally.loose.outside > 0).map(s => ({
       t: new Date(s.when.replace(/Z?$/, 'Z')),
       y: s.tally.loose.inside / (s.tally.loose.inside + s.tally.loose.outside),
-      label: `${fmt.datetime(s.when)}: ${s.tally.loose.inside} of ${s.tally.loose.inside + s.tally.loose.outside} inside (render ${s.git_sha || '?'})`,
+      label: `${fmt.datetime(s.when)}: ${s.tally.loose.inside} of ${s.tally.loose.inside + s.tally.loose.outside} inside (render ${s.git_sha || '?'}, ${s.grader || 'grader unknown'})`,
       tally: s.tally.loose,
     })),
   })).filter(x => x.points.length);
@@ -572,6 +688,9 @@ function history(doc) {
     series.push({ name: 'All notes', color: 'var(--sim)', points });
   }
   const out = [h('p.note', null, `Each time a note is re-rendered and re-graded, the previous grading is kept. The chart shows the share of measures inside the real spread at each grading; refused gradings have no point.${many ? ' The grey lines are single notes; the bold line is all of them together, counting each note at its latest grading.' : ''}`)];
+  const versions = new Set(notes.flatMap(p => p.history.filter(s => s.tally).map(s => s.grader)));
+  if (versions.size > 1) out.push(h('p.note.warn', null,
+    'This history spans different graders. Measures and comparison recordings can change even when the render stays the same. Compare scores within one grader version.'));
   const chart = historyChart(series);
   if (chart) out.push(chart);
   // the chart is the overview; with more than a few notes each note's table opens on demand, as on Grades
@@ -580,14 +699,15 @@ function history(doc) {
     const snaps = p.history;
     const moves = movers(snaps);
     const name = h('h3', null, [p.note, p.dynamic].filter(Boolean).join(' '));
-    const last = snaps.filter(s => s.tally && s.tally.loose.inside + s.tally.loose.outside).pop();
+    const last = snaps.filter(s => !s.dropped && s.tally && s.tally.loose.inside + s.tally.loose.outside).pop();
     const head = fold ? h('summary', null, h('div.detailhead', null, name,
       h('span.small.muted', null, `${fmt.plural(snaps.length, 'grading')}${last ? `; latest ${last.tally.loose.inside} of ${last.tally.loose.inside + last.tally.loose.outside} inside` : ''}`))) : name;
     out.push(h(fold ? 'details.histcard' : 'section.histcard', null, head,
       stack(h('table.snaps', null, h('thead', null, h('tr', null, ['Graded', 'Render commit', 'Result'].map(t => h('th', null, t)))),
         h('tbody', null, snaps.slice().reverse().map(s => h(`tr${s.current ? '.current' : ''}`, null,
-          h('td', null, fmt.datetime(s.when), s.current ? chip('current') : null),
-          h('td.mono', null, s.git_sha || '–'),
+          h('td', null, fmt.datetime(s.when), s.current ? chip('current') : s.dropped ? chip('dropped') : null),
+          h('td.mono', null, s.git_sha || '–', s.grader ? [h('br'), h('span.small.muted', null, s.grader)] : null,
+            s.ours ? h('details', null, h('summary', null, s.ours.render_record.variant || 'Recorded inputs'), provenance(s)) : null),
           h('td', null, s.tally && s.tally.loose.inside + s.tally.loose.outside
             ? [splitBar(s.tally.loose.inside, s.tally.loose.outside), ` ${s.tally.loose.inside} of ${s.tally.loose.inside + s.tally.loose.outside} inside`]
             : s.refused ? h('span.small', null, `refused: ${s.refused}`) : s.kind))))), ['', 'render', '']),
@@ -598,9 +718,10 @@ function history(doc) {
 
 /** Measures that crossed the ruler, or moved by more than a fifth of it, between the last two graded snapshots. */
 function movers(snaps) {
-  const graded = snaps.filter(s => s.tally && Object.keys(s.ratios || {}).length);
+  const graded = snaps.filter(s => !s.dropped && s.tally && Object.keys(s.ratios || {}).length);
   if (graded.length < 2) return [];
   const [a, b] = graded.slice(-2);
+  if (a.grader !== b.grader) return [];
   const out = [];
   for (const [id, rb] of Object.entries(b.ratios)) {
     const ra = a.ratios[id];
@@ -633,7 +754,10 @@ function qualification(doc) {
         const pr = m.prereq;
         return h('tr', null,
           h('td.mono', null, m.code),
-          h('td', null, h('b', null, GATE_DESC[m.gate] || m.gate_text), h('div.small.muted', null, m.title)),
+          h('td', null, h('b', null, GATE_DESC[m.gate] || m.gate_text), h('div.small.muted', null, m.title),
+            m.machine_gaps?.map(gap => h('details.small', null,
+              h('summary', null, 'Missing measurement' + (gap.gate === m.code ? '' : ' · ' + gap.gate)),
+              h('p', null, 'We need ' + gap.what + '. ' + gap.why)))),
           h('td', null, chip(m.status.replace('_', ' '), `st-${m.status}`)),
           h('td.progress', null, h('div.pbar', { title: `${pr.closed} closed, ${pr.in_progress} in progress, ${pr.open} open of ${pr.total}` },
             h('span.c', { style: { flex: String(pr.closed) } }), h('span.p', { style: { flex: String(pr.in_progress) } }), h('span.o', { style: { flex: String(pr.open) } })),
@@ -647,6 +771,8 @@ function qualification(doc) {
         h('span', null, h('i.shape.circle'), 'A0 (air)'), h('span', null, h('i.shape.square'), 'CBR'), h('span', null, h('i.shape.diamond'), 'B1-'), h('span', null, h('i.shape.triangle'), 'B1+'),
         h('span', null, h('i.hitkey'), 'inside its band'), h('span', null, h('i.misskey'), 'outside')));
     } else if (e.kind === 'bowed-sweep') chart = bowedSweep(e);
+    else if (e.kind === 'reed-flow') chart = reedFlow(e);
+    else if (e.kind === 'reed-force' || e.kind === 'tenor-area') chart = reedTable(e);
     else if (e.kind === 'band-decays') chart = h('div', null, bandDecays(e), h('ul.small', null, e.pieces.map(p => h('li', null, h('b', null, `${p.piece}: `), p.what))));
     else if (e.kind === 'before-after') chart = beforeAfter(e);
     out.push(h('section.evidence', null, h('h3', null, e.title), h('p.small', null, e.caption), chart, h('p.small.muted.mono', null, e.source)));

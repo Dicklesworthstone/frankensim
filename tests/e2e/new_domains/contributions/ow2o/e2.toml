@@ -1,0 +1,19 @@
+# ow2o's release case contribution. The E2 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e2"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e2.validated_step_events"
+version = 1
+purpose = "ValidatedStep true-flow tubes, Krawczyk certified multi-guard event isolation, Index-1/2 DAE manifold residual tubes, R5 RK45 fallback authority logs, and L1 fs-ad::saltation schedule handoff."
+owning_bead = "frankensim-ext-time-validated-step-ow2o"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-time --test validated_step_events_e2 e2_validated_step_events_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_VALIDATED_STEP_EVENTS_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_VALIDATED_STEP_EVENTS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Harmonic validated tube encloses 1e-12 RK45 reference at all endpoints, Krawczyk linear root width <1e-12, ballistic transverse/grazing/simultaneous classification, DAE manifold residual <=0.05, R5 fallback err <1e-7, bitwise replay, and 4/4 hostile refusals."

@@ -65,6 +65,27 @@ fn plane_stiffness(youngs: f64, poisson: f64) -> [[f64; 3]; 3] {
 }
 
 #[test]
+fn symmetric_yielding_section_has_no_bending_drive_under_uniform_stretch() {
+    let laminate = section(plastic(), 2);
+    for extension in [0.001, 0.008, -0.008] {
+        let response = laminate
+            .evaluate(
+                [extension, 0.0, 0.0, 0.0, 0.0, 0.0],
+                &laminate.initial_state(),
+            )
+            .unwrap();
+        assert!(response.resultants[0] * extension > 0.0);
+        // Every signed Gauss ordinate has an exactly opposite partner with
+        // the same stress and tangent. A free bending row has no load scale.
+        assert_eq!(response.resultants[3..], [0.0; 3]);
+        for i in 0..3 {
+            assert_eq!(response.tangent[i][3..], [0.0; 3]);
+            assert_eq!(response.tangent[i + 3][..3], [0.0; 3]);
+        }
+    }
+}
+
+#[test]
 fn g1_elastic_layers_recover_exact_abd_and_engineering_shear_work() {
     for rule in [ThicknessQuadrature::Gauss2, ThicknessQuadrature::Gauss3] {
         let layers = [(-0.1_f64, 0.02_f64, 1200.0, 0.2), (0.02, 0.12, 2300.0, 0.3)];

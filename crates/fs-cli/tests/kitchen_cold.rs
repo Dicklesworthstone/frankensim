@@ -798,6 +798,33 @@ fn missing_inputs_are_named_and_bad_ones_refused() {
 }
 
 #[test]
+fn frosting_requires_a_refrigerant_cycle_and_a_resolved_defrost_window() {
+    let fixture =
+        read_json("crates/fs-cli/tests/kitchen_wasm_parity/commissary_frost_3200.request.json");
+    for (case, rated, needle) in [
+        ("frost-rated", true, "needs a refrigeration cycle"),
+        ("frost-grid", false, "aligned defrost windows"),
+    ] {
+        let mut input = fixture.clone();
+        let mut r = &mut input;
+        for key in ["operation", "cold_rooms", "rooms", FREEZER, "refrigeration"] {
+            r = obj_mut(r).get_mut(key).expect("freezer refrigeration");
+        }
+        if rated {
+            obj_mut(r).remove("cycle");
+            obj_mut(r).insert("rated_cop".into(), n(2.0));
+        } else {
+            let d = obj_mut(r).get_mut("defrost").expect("defrost");
+            obj_mut(d).insert("minutes".into(), n(25.5));
+        }
+        let (exit, output, _, _) =
+            kitchen_run(case, &write_canonical_json(&input).expect("request"));
+        assert_ne!(exit, Some(0));
+        assert!(output.contains(needle), "{output}");
+    }
+}
+
+#[test]
 fn a_request_without_cold_rooms_has_no_cold_section() {
     let with = request(cold(300.0, 1.0, rooms(false), true), true, true);
     let mut without = parse_canonical_json(&with).expect("parse");

@@ -207,3 +207,64 @@ fn g0_g4_short_band_preflights_preparation_pixel_work_and_cancelled_reuse() {
         2e-6,
     );
 }
+
+#[test]
+fn g0_g1_two_tone_narrow_span_retains_pairwise_work_and_exact_beat_reference() {
+    let camera = focused();
+    let f0 = FREQUENCIES[0];
+    let beat = 1.0e9;
+    let f1 = f0 + beat;
+    let duration = 0.2 / beat;
+    let shutter = null_shutter(duration);
+    let unit = [wave([0.0; 2], C64::ONE)];
+    let tones = [tone(f0, &unit, &[]), tone(f1, &unit, &[])];
+
+    // Two-tone exposure retains N*(N+1)/2 = 3 pairwise contractions even when
+    // half-band phase a = pi*df*T/2 <= 0.5, and refuses budget 2 before pupil work.
+    let mut polls = 0;
+    assert!(matches!(
+        camera.prepare_coherent_diffraction_exposure(
+            &tones,
+            SENSOR_M,
+            shutter,
+            CoherentDiffractionExposureLimits {
+                maximum_pair_contractions: 2,
+                ..EXPOSURE_LIMITS
+            },
+            || {
+                polls += 1;
+                false
+            },
+        ),
+        Err(CoherentDiffractionError::Limit {
+            quantity: "exposure pair contractions",
+            requested: 3,
+            maximum: 2,
+        })
+    ));
+    assert!(polls >= 1);
+
+    let query = camera
+        .prepare_coherent_diffraction_exposure(
+            &tones,
+            SENSOR_M,
+            shutter,
+            CoherentDiffractionExposureLimits {
+                maximum_pair_contractions: 3,
+                ..EXPOSURE_LIMITS
+            },
+            || false,
+        )
+        .unwrap();
+    let sample = query.observe([0.0; 2], || false).unwrap();
+    let h0 = camera
+        .in_focus_diffraction_amplitude([0.0; 2], (Dd::from_f64(299_792_458.0) / Dd::from_f64(f0) * Dd::from_f64(1.0e9)).to_f64())
+        .unwrap()
+        .re;
+    let h1 = camera
+        .in_focus_diffraction_amplitude([0.0; 2], (Dd::from_f64(299_792_458.0) / Dd::from_f64(f1) * Dd::from_f64(1.0e9)).to_f64())
+        .unwrap()
+        .re;
+    let expected = h0 * h0 + h1 * h1 + 2.0 * h0 * h1 * sinc_reference(core::f64::consts::PI * beat * duration);
+    relative(sample.power_density_w, expected, 1.0e-12);
+}

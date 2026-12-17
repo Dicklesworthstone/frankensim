@@ -32,7 +32,8 @@ pub mod molecular;
 /// Original shell-to-screen geometry and complete physical trace limits.
 #[derive(Clone, Copy, Debug)]
 pub struct OpenTensorShellRadiationControls {
-    /// Conforming planar quartering levels, at most six. This is not edge grading.
+    /// Conforming equal-area quartering levels, at most six. The first split
+    /// resolves the interior of facets meeting a free edge. No edge grading.
     pub acoustic_refinements: u32,
     /// Complete refined triangle count, including entirely supported facets.
     pub maximum_panels: usize,
@@ -244,6 +245,29 @@ impl<'shell> OpenTensorShellRadiation<'shell> {
 
 type FacetTrace = (usize, [[f64; 3]; 3]);
 
+fn boundary_vertices(
+    count: usize,
+    triangles: &[[usize; 3]],
+    cx: &Cx<'_>,
+) -> Result<Vec<bool>, TensorShellRadiationError> {
+    let mut incidence = BTreeMap::new();
+    for &[a, b, c] in triangles {
+        checkpoint(cx)?;
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            *incidence.entry((i.min(j), i.max(j))).or_insert(0usize) += 1;
+        }
+    }
+    let mut boundary = reserved(count, "open shell boundary flags")?;
+    boundary.resize(count, false);
+    for ((i, j), faces) in incidence {
+        if faces == 1 {
+            boundary[i] = true;
+            boundary[j] = true;
+        }
+    }
+    Ok(boundary)
+}
+
 fn refined_surface(
     shell: &TensorPronyShell,
     levels: u32,
@@ -258,22 +282,62 @@ fn refined_surface(
     traces.extend(
         (0..triangles.len()).map(|e| (e, [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])),
     );
-    for _ in 0..levels {
+    for level in 0..levels {
         checkpoint(cx)?;
+        // A midpoint on the free edge carries zero pressure. On the first
+        // split, sample the interior of each mixed facet along its median
+        // instead of putting every new pressure unknown on the old edges.
+        // Both incident facets bisect an edge iff its endpoints have the
+        // same boundary status. Later levels bisect every edge, so the
+        // longest edge halves on each subsequent refinement.
+        let boundary = if level == 0 {
+            Some(boundary_vertices(vertices.len(), &triangles, cx)?)
+        } else {
+            None
+        };
         let mut edges = BTreeMap::new();
         let mut next_triangles = reserved(4 * triangles.len(), "open shell child triangles")?;
         let mut next_traces = reserved(4 * traces.len(), "open shell child traces")?;
         for (triangle, (element, barycentric)) in triangles.iter().zip(&traces) {
             checkpoint(cx)?;
-            let mut ids = [triangle[0], triangle[1], triangle[2], 0, 0, 0];
-            for (edge, (a, b)) in [(0, 1), (1, 2), (2, 0)].into_iter().enumerate() {
-                let (a, b) = (triangle[a], triangle[b]);
-                ids[edge + 3] = *edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
+            let mut bisect = |a: usize, b: usize| {
+                *edges.entry((a.min(b), a.max(b))).or_insert_with(|| {
                     let index = vertices.len();
                     vertices.push(midpoint(vertices[a], vertices[b]));
                     index
-                });
+                })
+            };
+            if let Some(flags) = &boundary {
+                let [x, y, z] = triangle.map(|v| flags[v]);
+                if x != y || y != z {
+                    // i is the odd vertex. Split the opposite edge and
+                    // bisect the median in both halves. Each child has a
+                    // quarter of the parent area and the same orientation.
+                    let i = if y == z {
+                        0
+                    } else if z == x {
+                        1
+                    } else {
+                        2
+                    };
+                    let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                    let (a, b, c) = (triangle[i], triangle[j], triangle[k]);
+                    let edge = bisect(b, c);
+                    let center = vertices.len();
+                    vertices.push(midpoint(vertices[a], vertices[edge]));
+                    let ids = [a, b, edge, c, center];
+                    let [u, v, w] = [i, j, k].map(|p| barycentric[p]);
+                    let m = midpoint(v, w);
+                    let weights = [u, v, m, w, midpoint(u, m)];
+                    for child in [[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]] {
+                        next_triangles.push(child.map(|p| ids[p]));
+                        next_traces.push((*element, child.map(|p| weights[p])));
+                    }
+                    continue;
+                }
             }
+            let [a, b, c] = *triangle;
+            let ids = [a, b, c, bisect(a, b), bisect(b, c), bisect(c, a)];
             let b = [
                 barycentric[0],
                 barycentric[1],

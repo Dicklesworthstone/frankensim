@@ -9929,7 +9929,32 @@ fn mux_manifest_json(mux: &MuxOutcome) -> String {
 }
 
 fn disc_profile_spec_manifest_json(spec: DiscProfileSpec) -> String {
+    fn rim_json(rim: crate::specimen::DiscRim) -> String {
+        use crate::specimen::DiscRim;
+        match rim {
+            DiscRim::Sharp => "{\"kind\":\"sharp\"}".to_owned(),
+            DiscRim::CircularFillet { radius_m } => {
+                format!("{{\"kind\":\"circular-fillet\",\"radius_m\":{radius_m:.17e}}}")
+            }
+            DiscRim::Chamfer { radial_m, axial_m } => format!(
+                "{{\"kind\":\"chamfer\",\"radial_m\":{radial_m:.17e},\"axial_m\":{axial_m:.17e}}}"
+            ),
+        }
+    }
     match spec {
+        DiscProfileSpec::RimmedCylinder {
+            outer_radius_m,
+            bore_radius_m,
+            thickness_m,
+            lower_outer_edge,
+            upper_outer_edge,
+            require_symmetric,
+        } => format!(
+            "{{\"family\":\"rimmed-cylinder-v1\",\"outer_radius_m\":{outer_radius_m:.17e},\"bore_radius_m\":{},\"thickness_m\":{thickness_m:.17e},\"lower_outer_edge\":{},\"upper_outer_edge\":{},\"require_symmetric\":{require_symmetric}}}",
+            bore_radius_m.map_or_else(|| "null".to_owned(), |r| format!("{r:.17e}")),
+            rim_json(lower_outer_edge),
+            rim_json(upper_outer_edge),
+        ),
         DiscProfileSpec::SolidCylinder {
             outer_radius_m,
             thickness_m,

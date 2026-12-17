@@ -11,8 +11,8 @@
 //! absolute-temperature state slots are refused through linear operators,
 //! covariance/information dimensions are derived mechanically, and the
 //! weighted misfit is verified dimensionless. The assimilation receipt
-//! binds the schema identity, the numeric policy version, and the exact
-//! posterior bits.
+//! binds both schemas, the prior, the canonical observation, the numeric
+//! policy version, execution mode and posterior.
 
 use fs_qty::Dims;
 use fs_qty::inference::{
@@ -20,12 +20,12 @@ use fs_qty::inference::{
 };
 use fs_qty::semantic::QuantitySpec;
 
-use crate::{AssimError, Belief, Observation, PSD_ADMISSION_POLICY_VERSION, assimilate};
+use crate::{AssimError, Belief, Observation, PSD_ADMISSION_POLICY_VERSION, WorkProgress};
 
 /// Wire prefix of the dimensioned assimilation receipt identity.
-pub const DIMENSIONED_RECEIPT_PREFIX: &str = "dimensioned-assimilation:v1:";
+pub const DIMENSIONED_RECEIPT_PREFIX: &str = "dimensioned-assimilation:v2:";
 
-const RECEIPT_DOMAIN: &str = "org.frankensim.fs-assimilate.dimensioned-assimilation.v1";
+const RECEIPT_DOMAIN: &str = "org.frankensim.fs-assimilate.dimensioned-assimilation.v2";
 
 fn dimensional(error: InferenceError) -> AssimError {
     AssimError::Dimensional(error)
@@ -119,7 +119,6 @@ impl DimensionedBelief {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DimensionedObservation {
     observation: Observation,
-    observation_schema: ObservationSchema,
     operator_schema: OperatorSchema,
 }
 
@@ -152,11 +151,19 @@ impl DimensionedObservation {
         let operator_schema = OperatorSchema::try_new(observation_schema, state_schema.clone())
             .map_err(dimensional)?;
         let observation = Observation::new(operator, value, noise_variance, instrument)?;
-        Ok(Self {
+        let admitted = Self {
             observation,
-            observation_schema,
             operator_schema,
-        })
+        };
+        // A valid row must have representable units even if the caller never
+        // asks for the derived dimensions. H and the gain have opposite
+        // dimension exponents, and the signed exponent range is asymmetric.
+        admitted.noise_variance_dims()?;
+        for slot in 0..state_schema.len() {
+            admitted.operator_column_dims(slot)?;
+            admitted.gain_dims(slot)?;
+        }
+        Ok(admitted)
     }
 
     /// The checked raw observation.
@@ -168,13 +175,13 @@ impl DimensionedObservation {
     /// The reading schema.
     #[must_use]
     pub const fn observation_schema(&self) -> ObservationSchema {
-        self.observation_schema
+        self.operator_schema.output()
     }
 
     /// Reading dimensions.
     #[must_use]
     pub fn reading_dims(&self) -> Dims {
-        self.observation_schema.value_dims()
+        self.observation_schema().value_dims()
     }
 
     /// Noise-variance dimensions (the squared reading dimensions).
@@ -182,7 +189,7 @@ impl DimensionedObservation {
     /// # Errors
     /// Returns the typed dimensional error on exponent overflow.
     pub fn noise_variance_dims(&self) -> Result<Dims, AssimError> {
-        self.observation_schema
+        self.observation_schema()
             .noise_variance_dims()
             .map_err(dimensional)
     }
@@ -190,7 +197,7 @@ impl DimensionedObservation {
     /// Residual/innovation dimensions (the reading dimensions).
     #[must_use]
     pub fn residual_dims(&self) -> Dims {
-        self.observation_schema.residual_dims()
+        self.observation_schema().residual_dims()
     }
 
     /// Mechanically derived dimensions of operator column `i`.
@@ -262,7 +269,7 @@ impl DimensionedAssimilation {
     }
 
     /// The dimensioned receipt identity
-    /// `dimensioned-assimilation:v1:<64 lowercase hex>`.
+    /// `dimensioned-assimilation:v2:<64 lowercase hex>`.
     #[must_use]
     pub fn receipt_identity(&self) -> &str {
         &self.receipt_identity
@@ -270,31 +277,32 @@ impl DimensionedAssimilation {
 }
 
 fn receipt_identity(
-    prior: &DimensionedBelief,
-    obs: &DimensionedObservation,
+    header: &[&[u8]],
+    observation: &[u8],
+    prior: &Belief,
     posterior: &Belief,
-    mode: &'static str,
-) -> String {
+    progress: &mut WorkProgress<'_, '_>,
+) -> Result<String, AssimError> {
     let mut hasher = fs_blake3::DomainHasher::new(RECEIPT_DOMAIN);
-    hasher.update(prior.state_schema().identity().as_bytes());
-    hasher.update(&(obs.observation().operator().len() as u64).to_le_bytes());
-    for entry in obs.observation().operator() {
-        hasher.update(&entry.to_le_bytes());
-    }
-    hasher.update(&obs.observation().value().to_le_bytes());
-    hasher.update(&obs.observation().noise_var().to_le_bytes());
-    hasher.update(obs.observation().instrument().as_bytes());
-    hasher.update(&PSD_ADMISSION_POLICY_VERSION.to_le_bytes());
-    hasher.update(mode.as_bytes());
-    for entry in posterior.mean() {
-        hasher.update(&entry.to_le_bytes());
-    }
-    for row in posterior.covariance() {
-        for entry in row {
-            hasher.update(&entry.to_le_bytes());
+    for bytes in header.iter().copied().chain([observation]) {
+        for chunk in bytes.chunks(crate::HASH_BYTE_POLL_STRIDE) {
+            hasher.update(chunk);
+            progress.hash_bytes("dimensioned-hash", chunk.len() as u128)?;
         }
     }
-    format!("{DIMENSIONED_RECEIPT_PREFIX}{}", hasher.finalize())
+    // The schema fixes n, so each belief contributes n means and n²
+    // row-major covariance entries. Rounding can erase prior differences.
+    for belief in [prior, posterior] {
+        for entry in belief
+            .mean()
+            .iter()
+            .chain(belief.covariance().iter().flatten())
+        {
+            hasher.update(&entry.to_le_bytes());
+            progress.hash_bytes("dimensioned-hash", size_of::<f64>() as u128)?;
+        }
+    }
+    Ok(format!("{DIMENSIONED_RECEIPT_PREFIX}{}", hasher.finalize()))
 }
 
 /// Assimilate one dimensionally admitted observation into a dimensioned
@@ -305,19 +313,34 @@ fn receipt_identity(
 /// The weighted misfit law is mechanical: residual squared has the squared
 /// reading dimensions, the noise variance has the squared reading
 /// dimensions, and their quotient is verified dimensionless before the
-/// update runs — the check is schema algebra, not a prose claim. The state
-/// schema is invariant under the linear update, so the posterior shares the
-/// prior's schema.
+/// update runs. The operator must be bound to the prior's exact ordered
+/// schema, including semantic kinds and value forms. The posterior shares
+/// that schema.
 ///
 /// # Errors
 /// Returns [`AssimError`] from the production update (malformed state,
 /// degenerate innovation, budget, or cancellation) and from the
-/// dimensional-misfit check.
+/// schema agreement and dimensional-misfit checks.
 pub fn assimilate_dimensioned(
     prior: &DimensionedBelief,
     obs: &DimensionedObservation,
     cx: &crate::Cx<'_>,
 ) -> Result<DimensionedAssimilation, AssimError> {
+    let state = prior.state_schema();
+    let operator_state = obs.operator_schema.state();
+    if state.len() != operator_state.len() {
+        return Err(AssimError::DimMismatch {
+            state: state.len(),
+            operator: operator_state.len(),
+        });
+    }
+    if state != operator_state {
+        return Err(dimensional(InferenceError::DimensionMismatch {
+            role: "observation operator state schema",
+            expected: state.identity(),
+            actual: operator_state.identity(),
+        }));
+    }
     // Mechanical misfit dimension check: residual^2 / noise_var must be
     // dimensionless before any arithmetic runs.
     let residual_squared = obs
@@ -336,14 +359,43 @@ pub fn assimilate_dimensioned(
     }
     let innovation_dims = obs.residual_dims();
 
-    let misfit_before =
-        crate::misfit(prior.belief(), core::slice::from_ref(obs.observation()), cx)?;
-    let posterior = assimilate(prior.belief(), obs.observation(), cx)?;
-    let misfit_after = crate::misfit(&posterior, core::slice::from_ref(obs.observation()), cx)?;
-    let identity = receipt_identity(prior, obs, &posterior, cx.mode().name());
+    // The state encoding includes its length, the reading and policy are
+    // fixed-width, and the mode and canonical observation are length-framed.
+    let schema = state.canonical_bytes();
+    let reading = obs.observation_schema().value().canonical_bytes();
+    let policy = PSD_ADMISSION_POLICY_VERSION.to_le_bytes();
+    let mode = cx.mode().name().as_bytes();
+    let mode_len = crate::usize_bytes(mode.len());
+    let header: [&[u8]; 5] = [&schema, &reading, &policy, &mode_len, mode];
+
+    // Admit both misfit passes, the update and its receipt together. A new
+    // budget for each subcall would let the same quota be spent repeatedly.
+    let raw = core::slice::from_ref(obs.observation());
+    let prior = prior.belief();
+    let mut plan = crate::assimilation_work_plan(prior, raw, 2, true, false, None, mode.len())?;
+    // n is bounded by MAX_DENSE_STATE_DIM. The raw plan excludes hashing.
+    let n = prior.dim() as u128;
+    plan.hashing = header.iter().map(|field| field.len() as u128).sum::<u128>()
+        + crate::canonical_observation_size(obs.observation())? as u128
+        + 2 * (n + n * n) * size_of::<f64>() as u128;
+    plan.total = crate::checked_work_add(plan.total, plan.hashing, "dimensioned-hash")?;
+    let mut progress = WorkProgress::new(cx, plan)?;
+    progress.checkpoint("initial")?;
+    let rows = crate::validated_canonical_observations(raw, prior.dim(), &mut progress)?;
+    let misfit_before = crate::misfit_canonical(prior, &rows, "misfit-before", &mut progress)?;
+    let posterior = crate::assimilate_canonical(prior, &rows, &mut progress)?;
+    let misfit_after = crate::misfit_canonical(&posterior, &rows, "misfit-after", &mut progress)?;
+    let identity = receipt_identity(
+        &header,
+        &rows.records[0].bytes,
+        prior,
+        &posterior,
+        &mut progress,
+    )?;
+    progress.checkpoint("finalize")?;
     Ok(DimensionedAssimilation {
         posterior: DimensionedBelief {
-            state_schema: prior.state_schema.clone(),
+            state_schema: state.clone(),
             belief: posterior,
         },
         innovation_dims,

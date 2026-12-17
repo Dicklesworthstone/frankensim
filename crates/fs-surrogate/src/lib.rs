@@ -25,10 +25,17 @@
 //! abstraction ladder and graph-aware escalation routing without changing the
 //! default API.
 
+/// Adaptive Conformal Inference (ACI) + anytime-valid miscoverage betting
+/// e-process + one-sided CUSUM drift escalation guard.
+pub mod adaptive_guard;
 pub mod deim;
 pub mod koopman;
 mod linalg;
 
+pub use adaptive_guard::{
+    AdaptiveGuardConfig, AdaptiveGuardError, AdaptiveSurrogateGuard, EscalationReason,
+    GuardDecision, MAX_GUARD_WINDOW, TruthProbeOutcome,
+};
 pub use deim::{Deim, GalerkinDeimRom, deim};
 pub use koopman::{Dmd, DmdRank, Edmd, ForecastBands, Forecaster, dmd, edmd, forecast_bands};
 

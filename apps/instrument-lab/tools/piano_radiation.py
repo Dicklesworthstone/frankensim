@@ -13,6 +13,9 @@ inputs must cover the requested interval. Prefer manual acoustic onsets for
 recorded reference work. --onsets-ms lists candidate first, then each reference.
 Use --duration 8.28 and an explicit segment start for the issue's groove ratios;
 centroid and decay descriptors are meaningful only for isolated strikes.
+If an octave returns above -25 dB after crossing it, measurement_support.decay_rebounds
+keeps the original post-peak fit for inspection. Only a sustained drop can supply a decay grade.
+The period, when resolved, describes recurring dips in octave power.
 Rates must be at least 24 kHz. Inputs are never resampled; the comparison uses
 the lowest input Nyquist frequency as its common spectral ceiling.
 """
@@ -79,6 +82,39 @@ def spectrum(frames, window, sample_rate_hz=SR):
     return np.fft.rfftfreq(count, 1 / sample_rate_hz), power
 
 
+def _decay_rebound(energy, times, top, end_level, window_s):
+    """Describe completed dips after entering the decay fit range.
+
+    A recurring minimum measures envelope motion. Pressure alone cannot tell
+    whether it came from unison strings, the soundboard or the receiver.
+    """
+    # Nearly equal maxima can swap order on different sample clocks. Count
+    # from the first entry within 5 dB of the peak so earlier cycles survive.
+    first = int(np.argmax(energy >= top * 10 ** (-5 / 10)))
+    energy, times = energy[first:], times[first:]
+    edges = np.diff((energy <= end_level).astype(np.int8))
+    returns = np.flatnonzero(edges == -1) + 1
+    if not len(returns):
+        return None
+    # The final descent may have no return and cannot supply a minimum.
+    falls = np.flatnonzero(edges == 1) + 1
+    dips = [a + int(energy[a:b].argmin()) for a, b in zip(falls, returns)]
+    period = None
+    if len(dips) >= 3:
+        # Resolve two or more full periods. Each sampled minimum can be
+        # displaced by half a hop, hence at most two hops between spacings.
+        gaps = np.diff(dips)
+        hop_s = times[1] - times[0]
+        contrast = 10 ** (MINIMUM_SNR_DB / 10)
+        if (gaps.min() * hop_s >= window_s and np.ptp(gaps) <= 2
+                and all(energy[a:b].max() >= contrast * max(energy[a], energy[b])
+                        for a, b in zip(dips, dips[1:]))):
+            period = float((times[dips[-1]] - times[dips[0]]) / len(gaps))
+    return {"first_crossing_s": float(times[falls[0]]), "completed_dips": len(dips),
+            "return_peak_db": float(10 * np.log10(energy[returns[0]:].max() / top)),
+            "post_peak_fit_db_per_s": None, "period_s": period}
+
+
 def _octave_statistics(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
     """Post-attack decay from -5 to -25 dB, relative to each band's peak.
 
@@ -98,6 +134,7 @@ def _octave_statistics(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
     power = np.concatenate((power, power.sum(axis=2, keepdims=True)), axis=2)
     peak = power.sum(axis=1).max(axis=0)
     result = [{} for _ in peak]
+    rebounds = [{} for _ in peak]
     for center in OCTAVES:
         band = (f >= center / math.sqrt(2)) & (f < center * math.sqrt(2))
         energy = power[:, band, :].sum(axis=1)
@@ -114,6 +151,11 @@ def _octave_statistics(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
             if top <= peak[j] * 1e-6:
                 continue
             end_level = top * 10 ** (-25 / 10)
+            # A beat null can cross -25 dB long before the sound dies away.
+            # Report it even if the clip is too short for a decay fit.
+            rebound = _decay_rebound(e[post[0]:], times[post[0]:], top, end_level, n / sample_rate_hz)
+            if rebound is not None:
+                rebounds[j][key] = rebound
             if np.median(e[times >= times[-1] - 0.100]) * 10 >= end_level:
                 continue
             lower = np.flatnonzero(e[start:] <= end_level)
@@ -129,8 +171,11 @@ def _octave_statistics(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
                 db = 10 * np.log10(e[begin:end])
                 slope = float(np.polyfit(times[begin:end], db, 1)[0])
                 if slope < 0:
-                    result[j][key] = slope
-    return result, peak
+                    if rebound is None:
+                        result[j][key] = slope
+                    else:
+                        rebound["post_peak_fit_db_per_s"] = slope
+    return result, peak, rebounds
 
 
 def octave_slopes(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
@@ -159,10 +204,11 @@ def _describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None, background=Non
         raise ValueError("analysis interval must cover the 200 ms window")
     if not np.isfinite(audio).all() or not np.any(audio):
         raise ValueError("invalid or silent analysis interval")
-    metrics, peak = _octave_statistics(audio, sample_rate_hz, max_frequency_hz=ceiling)
+    metrics, peak, rebounds = _octave_statistics(audio, sample_rate_hz, max_frequency_hz=ceiling)
     channels = ["mono"] if audio.shape[1] == 1 else ["left", "right"]
     channels.append("power_sum")
-    unavailable = {channel: {} for channel in channels}
+    unavailable = {channel: {key: "power rebound above -25 dB after the first crossing" for key in band}
+                   for channel, band in zip(channels, rebounds)}
     noise, method = None, "relative_peak_fallback"
     window_samples = round(0.020 * sample_rate_hz)
     if background is not None:
@@ -232,7 +278,7 @@ def _describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None, background=Non
                    channel: {band: float(values[j]) for band, values in noise.items()}
                    for j, channel in enumerate(channels)},
                "peak_power": dict(zip(channels, map(float, peak))),
-               "unavailable_metrics": unavailable}
+               "unavailable_metrics": unavailable, "decay_rebounds": dict(zip(channels, rebounds))}
     return dict(zip(channels, metrics)), support
 
 

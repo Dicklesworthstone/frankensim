@@ -1,0 +1,19 @@
+# lz8f's release case contribution. The E7 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e7"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e7.workflow_interop"
+version = 1
+purpose = "Checked 10-stage engineering workflow spine, deterministic pure-Rust SSP 2.0 export preserving durable Machine-IR and workflow identities with preflight round-trip, quarantined FMI 3.0.2/SSP 2.0 admission enforcing Estimated-only evidence and refusing laundering/DTD/tamper attacks, CAD-vocabulary geometric-predicate BC survival across a genus 0->1->2 topology-changing parameter sweep, FrankenScript s-expr/JSON isomorphism, and bit-exact BLAKE3 replay."
+owning_bead = "frankensim-ext-workflow-interop-lz8f"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-ir --test workflow_interop_e7 e7_workflow_interop_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_WORKFLOW_INTEROP_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E7_WORKFLOW_INTEROP_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "10-stage workflow admission + actionable refusal diagnostics; pure-Rust SSP 2.0 export preserving graph/workflow/subsystem/terminal/state-slot/relation identities with bit-exact hashes and preflight round-trip; FMI 3.0.2 & SSP 2.0 quarantine enforcing Estimated-only rank; 3/3 topology-changing sweep predicate survival without BC orphaning; 8/8 hostile refusals; bit-exact BLAKE3 replay."

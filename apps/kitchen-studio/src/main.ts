@@ -139,9 +139,6 @@ function boot(): void {
       onRefreshFromParams: () => {
         studio.refreshFromParams();
       },
-      onNativeVerified: (verified) => {
-        studio.setNativeVerified(verified);
-      },
       onToggleAudio: () => studio.toggleAudio(),
       getWasmAdapter: () => studio.getWasmAdapter(),
     });

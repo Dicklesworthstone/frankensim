@@ -55,6 +55,14 @@ pub struct SpatialConductionRegion {
     pub cell: CellId,
 }
 
+/// The solid has already resolved the accepted heat network on its stored
+/// configuration. Only proposed endpoints may use the target mechanical loads.
+pub(crate) struct AcceptedSolid<'a> {
+    pub(crate) reference_volumes_m3: &'a [f64],
+    pub(crate) material: &'a MaterialNetworkSample,
+    pub(crate) resistors: &'a [crate::material_circuit::MaterialResistor],
+}
+
 /// Electrical drive held fixed over one coupled enthalpy interval.
 ///
 /// Existing voltage/current-density traces remain available through `From`.
@@ -617,7 +625,7 @@ impl SpatialConductionThermalNetwork<'_> {
             &DepositionSimulation<'t>,
         ) -> Result<CircuitThermalCoefficients<S>, CircuitEnthalpyError<E>>,
         sample: impl Fn(&S) -> &MaterialNetworkSample,
-        reference_volumes_m3: Option<&[f64]>,
+        accepted_solid: Option<AcceptedSolid<'_>>,
         trial_positions: impl Fn(&S) -> Result<Option<Vec<[f64; 3]>>, CircuitEnthalpyError<E>>,
         accepted_pressures: &[SolvedContactPressure<'p>],
         trial_pressures: impl Fn(&S) -> Result<Vec<SolvedContactPressure<'p>>, CircuitEnthalpyError<E>>,
@@ -635,7 +643,7 @@ impl SpatialConductionThermalNetwork<'_> {
             initial_energy_increments_j,
             resolve,
             sample,
-            reference_volumes_m3,
+            accepted_solid,
             trial_positions,
             accepted_pressures,
             trial_pressures,
@@ -823,7 +831,7 @@ impl SpatialConductionThermalNetwork<'_> {
             &DepositionSimulation<'t>,
         ) -> Result<CircuitThermalCoefficients<S>, CircuitEnthalpyError<E>>,
         sample: impl Fn(&S) -> &MaterialNetworkSample,
-        reference_volumes_m3: Option<&[f64]>,
+        accepted_solid: Option<AcceptedSolid<'_>>,
         trial_positions: impl Fn(&S) -> Result<Option<Vec<[f64; 3]>>, CircuitEnthalpyError<E>>,
         accepted_pressures: &[SolvedContactPressure<'p>],
         trial_pressures: impl Fn(&S) -> Result<Vec<SolvedContactPressure<'p>>, CircuitEnthalpyError<E>>,
@@ -876,7 +884,8 @@ impl SpatialConductionThermalNetwork<'_> {
             regions: &regions,
             volume_tolerance_m3: self.volume_tolerance_m3,
         };
-        let volumes = if let Some(volumes) = reference_volumes_m3 {
+        let volumes = if let Some(solid) = &accepted_solid {
+            let volumes = solid.reference_volumes_m3;
             if volumes.len() != problem.mesh().tets.len()
                 || volumes.iter().any(|v| !v.is_finite() || *v <= 0.0)
             {
@@ -960,9 +969,16 @@ impl SpatialConductionThermalNetwork<'_> {
                 Ok(refreshed)
             }).collect()
         };
-        let accepted = resolve(thermal)?;
-        admit_resistors(&accepted.resistors)?;
-        let initial = refresh(sample(&accepted.source)).map_err(map_conduction_error)?;
+        let stationary;
+        let accepted_material = if let Some(solid) = &accepted_solid {
+            admit_resistors(solid.resistors)?;
+            solid.material
+        } else {
+            stationary = resolve(thermal)?;
+            admit_resistors(&stationary.resistors)?;
+            sample(&stationary.source)
+        };
+        let initial = refresh(accepted_material).map_err(map_conduction_error)?;
         if initial.iter().zip(problem.conductors()).any(|(a, b)| {
             !a.has_same_electrical_source(b) || !same_material(a.material(), b.material())
         }) {
@@ -982,7 +998,7 @@ impl SpatialConductionThermalNetwork<'_> {
             problem.contact_liquid_mass_fraction_axes(),
             contact_bindings,
             &routes,
-            sample(&accepted.source),
+            accepted_material,
             accepted_pressures,
             cancel,
         )
@@ -1018,7 +1034,7 @@ impl SpatialConductionThermalNetwork<'_> {
                 let conductors =
                     refresh(sample(&coefficients.source)).map_err(map_conduction_error)?;
                 let positions = trial_positions(&coefficients.source)?;
-                if positions.is_some() != reference_volumes_m3.is_some() {
+                if positions.is_some() != accepted_solid.is_some() {
                     return Err(map_conduction_error(invalid(
                         "current geometry and original caloric reference must have one owner",
                     )));

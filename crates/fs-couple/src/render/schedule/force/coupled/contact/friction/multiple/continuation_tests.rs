@@ -65,6 +65,12 @@ fn attach(component: usize) -> ModalAttachment {
     }
 }
 fn system(law: FrictionLaw) -> MultiFrictionModalSystem {
+    system_with_second_port(law, config())
+}
+fn system_with_second_port(
+    law: FrictionLaw,
+    second: ModalFrictionConfig,
+) -> MultiFrictionModalSystem {
     let gate = CancelGate::new_clock_free();
     let network =
         CoupledModalSystem::new(vec![model(180.0), model(260.0)], vec![], budgets(), &gate)
@@ -87,7 +93,7 @@ fn system(law: FrictionLaw) -> MultiFrictionModalSystem {
                 right: None,
                 law,
             },
-            config(),
+            second,
         )],
         MultiFrictionConfig {
             max_ports: 4,
@@ -97,6 +103,42 @@ fn system(law: FrictionLaw) -> MultiFrictionModalSystem {
         &gate,
     )
     .unwrap()
+}
+
+#[test]
+fn second_port_force_ceiling_is_inclusive_and_refusal_leaves_no_history() {
+    let drives = two_drives();
+    let external = [0.0; 2];
+    let mut reference = system(hyperbolic());
+    let expected = reference.step(&external, &drives).unwrap();
+    let force = expected.ports[1].traction_n;
+    assert!(force < 0.0);
+    let mut second = config();
+    second.maximum_force_n = force.abs();
+    let mut at_limit = system_with_second_port(hyperbolic(), second);
+    assert_eq!(at_limit.step(&external, &drives).unwrap(), expected);
+
+    second.maximum_force_n = force.abs().next_down();
+    let mut limited = system_with_second_port(hyperbolic(), second);
+    let mut clean = system_with_second_port(hyperbolic(), second);
+    let error = limited.step(&external, &drives).unwrap_err();
+    assert!(matches!(
+        error,
+        ModalFrictionError::Network(ModalCouplingError::Budget {
+            what: "friction traction", value, limit,
+        }) if value == force.abs() && limit == second.maximum_force_n
+    ));
+    assert_eq!(limited.samples_rendered(), 0);
+    assert!(limited.last_frame().is_none());
+    for (after, before) in limited.components().iter().zip(clean.components()) {
+        assert_eq!(after.states(), before.states());
+    }
+    let mut retry = drives;
+    retry[1].normal_force_n = 0.0;
+    assert_eq!(
+        limited.step(&external, &retry).unwrap(),
+        clean.step(&external, &retry).unwrap()
+    );
 }
 
 /// Sliding roots of g on (0, s] by a dense scan, each refined by bisection.

@@ -350,3 +350,42 @@ including depleted-pack one-sided `PortTangent` safety)
 implement frozen `Component` v1 and `PortTangent` for direct single- and
 multi-joint `fs-system` bond-graph composition (including live cross-joint
 regenerative power sharing). Verified by `tests/drivetrain.rs`.
+
+## Sampled-data control runtime, convention battery, observers, and PO-23 stability honesty (`frankensim-ext-control-runtime-0a1k`, `e4.control_runtime`)
+
+`fs_control::runtime` (`#![deny(unsafe_code)]`) adds the sampled-data runtime
+control layer behind `e4.control_runtime`:
+
+- **Typed Clarke/Park convention battery (`ClarkeParkConvention`, `AbcSignal`,
+  `AlphaBetaSignal`, `DqSignal`, `TaggedAngle`):** every signal explicitly
+  declares `TransformNormalization` (`PowerInvariant` vs `AmplitudeInvariant`),
+  `PhaseOrder` (`AbcPositive` vs `AcbNegative`), `AngleDomain`
+  (`MechanicalRad { pole_pairs }` vs `ElectricalRad`), and `QuadratureSign`
+  (`QLeadsD` vs `QLagsD`). `clarke_forward`/`clarke_inverse`,
+  `park_forward`/`park_inverse`, and `three_phase_dq_power_w` preserve exact
+  3-phase invertibility and instantaneous electrical power across all 16
+  convention combinations and strictly refuse any normalization, phase-order,
+  quadrature-sign, or angle-domain mismatch (`ConventionMismatch` /
+  `AngleDomainMismatch`).
+- **Superdense multirate scheduling, quantization, and fixed-point replay:**
+  `MultirateClock` executes deterministic `(time_ns, micro_step)` ordering over
+  concurrent periodic tasks; `UniformQuantizer` enforces ties-to-even rail
+  quantization; `FixedPointPiQ16` executes bit-exact Q16.16 integer PI control
+  with back-calculation anti-windup for embedded-target replay parity.
+- **MTPA + field-weakening allocation (`IpmsmParameters`,
+  `allocate_mtpa_field_weakening`):** cancellation-free exact interior/surface
+  PM MTPA curve coupled with voltage-ellipse field weakening inside the current
+  circle `||i|| <= I_max` and stator voltage limit `||v_ss|| <= V_max`.
+- **Observers & fault isolation:** `verify_observability_rank` refuses
+  unobservable discrete pairs (`UnobservableSystem`); `AnglePllObserver` and
+  Joseph-form `KalmanObserver2` emit structured `FaultIsolationReceipt` on
+  persistent phase-slip or Mahalanobis chi-squared innovation breaches without
+  poisoning the state estimate.
+- **PO-23 stability honesty (`StabilityClaimScope`, `analyze_lti_discrete_2x2`,
+  `audit_saturated_closed_loop`, `certify_saturated_closed_loop`,
+  `audit_poincare_floquet_2d`):** local LTI Schur margins explicitly stamp
+  `certifies_saturated_loop = false` and never certify saturated, delayed,
+  quantized, or periodic/hybrid loops; `certify_saturated_closed_loop` refuses
+  any operating box where local LTI margins pass yet nonlinear trajectories
+  escape (`StabilityRefused`). Verified by `tests/control_runtime_e4.rs` and
+  `tests/e2e/new_domains/contributions/0a1k/e4.toml`.

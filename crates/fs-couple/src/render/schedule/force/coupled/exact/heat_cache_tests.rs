@@ -86,6 +86,91 @@ fn force(k: usize, fulps: u64) -> [f64; 4] {
 }
 
 #[test]
+fn opposite_dashpots_retain_the_weak_cross_term_and_physical_power() {
+    let models = four_models(48_000, 1_000.0);
+    let modes = [models[0].modes()[0], models[1].modes()[0]];
+    let delta = 1.0 / 1_073_741_824.0;
+    let columns = [vec![1.0, 1.0], vec![1.0, delta - 1.0]];
+    let links = columns.each_ref().map(|_| ConnectionLaw {
+        stiffness_n_m: 0.0,
+        damping_n_s_m: 0.1,
+        rest_extension_m: 0.0,
+        constant_loss_reference_omega_rad_s: None,
+    });
+    let block = ExactBlock::new(&modes, &[0.0; 2], &columns, &links, &CancelGate::new()).unwrap();
+    let r = &block.connection_r;
+    let cross = r[7]; // Momentum entries (1, 3) and (3, 1) in a 4x4 block.
+    assert_eq!(cross.to_bits(), r[13].to_bits());
+    assert!(cross > 0.0);
+    assert!((cross - 0.1 * delta).abs() <= 0.2 * f64::EPSILON);
+    for [u, v] in [[1.0, 1.0], [1.0, -1.0], [0.25, -0.75]] {
+        let actual = u * (r[5] * u + cross * v) + v * (cross * u + r[15] * v);
+        let expected = 0.1 * ((u + v).powi(2) + (u + (delta - 1.0) * v).powi(2));
+        assert!((actual - expected).abs() <= 8.0 * f64::EPSILON * expected);
+    }
+}
+
+#[test]
+fn a_many_dashpot_sweep_keeps_each_independent_loss_across_force_changes() {
+    let gate = CancelGate::new();
+    let models = four_models(48_000, 1000.0);
+    let dt = 1.0 / 48_000.0;
+    let columns: Vec<_> = (0..12)
+        .map(|i| vec![1.0, -0.25, 0.5, -1.0 / f64::from(i + 1)])
+        .collect();
+    let links: Vec<_> = columns
+        .iter()
+        .map(|_| ConnectionLaw {
+            stiffness_n_m: 0.0,
+            damping_n_s_m: 0.125,
+            rest_extension_m: 0.0,
+            constant_loss_reference_omega_rad_s: None,
+        })
+        .collect();
+    let make = || ExactNetwork::new(&models, &columns, &links, 4, &gate).unwrap();
+    let cached = make();
+    let mut plain = make();
+    assert_eq!(cached.blocks.len(), 1);
+    plain.blocks[0].1.heat = HeatCache::disabled();
+    let sweep = |network: &ExactNetwork, external: &[f64]| {
+        let (record, x, u) = network.advance(&models, &[], &[], external, dt).unwrap();
+        let losses = network.losses(&x, &u, dt, record.dissipated).unwrap();
+        let work = network
+            .connection_work(
+                &x,
+                &u,
+                &record.x,
+                dt,
+                &columns,
+                &links,
+                losses.1,
+                Some(&gate),
+            )
+            .unwrap();
+        (
+            record,
+            work.into_iter()
+                .map(|w| w.energy_j.to_bits())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let cache = &cached.blocks[0].1.heat;
+    for k in 0..2 {
+        let before = cache.builds();
+        let external = force(k, 0);
+        let (record, work) = sweep(&cached, &external);
+        let (control, reference) = sweep(&plain, &external);
+        assert_same_record(&record, &control, k);
+        assert_eq!(work, reference);
+        assert_eq!(work.len(), 12);
+        assert!(cache.len() >= 12);
+        if k == 1 {
+            assert_eq!(cache.builds(), before, "warm sweep rebuilt a loss factor");
+        }
+    }
+}
+
+#[test]
 fn the_block_heat_cache_replays_the_plain_exact_stage_bit_for_bit() {
     let rate = 48_000;
     let mut models = four_models(rate, 1_000.0);

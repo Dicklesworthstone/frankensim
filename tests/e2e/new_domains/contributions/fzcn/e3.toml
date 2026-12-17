@@ -1,0 +1,19 @@
+# fzcn's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.flexible_machine"
+version = 1
+purpose = "Flexible-machine reduction and recovery ladder: Craig-Bampton + Rubin residual flexibility, energy-conserving rung handover, passive SparsePortHamiltonian lowering, FidelityGraph escalation/live-cap disclosure, and geometrically exact Cosserat rod buckling."
+owning_bead = "frankensim-ext-mbd-flexible-ladder-fzcn"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-solid --test flexible_machine_e3 e3_flexible_machine_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E3_FLEXIBLE_MACHINE_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E3_FLEXIBLE_MACHINE_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Analytic cantilever f1 err<1e-3 and exact static compliance <1e-11 across all rungs, monotonic CB mobility decay with strict Rubin improvement (<1e-3 at k=6), passive PHS energy parity <1e-11, First-Law handover defect <1e-12, FidelityGraph escalation + LiveBudgetCapped disclosure, Cosserat O(h^2) Euler buckling + SE(3) equivariance, bitwise replay, and 4/4 hostile refusals."

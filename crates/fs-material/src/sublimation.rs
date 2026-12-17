@@ -81,23 +81,9 @@ impl SublimationLaw for WaterIceSublimation {
 // Reuse the three evaluated powers for pressure and both thermal derivatives.
 fn water_ice_curve(temperature_k: f64) -> Result<(f64, f64, f64), SublimationError> {
     admit_temperature(temperature_k, WATER_ICE_RANGE_K)?;
-    let theta = temperature_k / 273.16;
-    let coefficients = [-21.214_400_6, 27.320_381_9, -6.105_981_30];
-    let exponents = [0.003_333_333_33, 1.206_666_67, 1.703_333_33];
-    let mut log_pressure_ratio = 0.0;
-    let mut first_moment = 0.0;
-    let mut latent_derivative_moment = 0.0;
-    for (a, b) in coefficients.into_iter().zip(exponents) {
-        let term = a * fs_math::det::pow(theta, b - 1.0);
-        log_pressure_ratio += term;
-        first_moment += term * (b - 1.0);
-        latent_derivative_moment += term * (b - 1.0) * b;
-    }
-    Ok((
-        611.657 * fs_math::det::exp(log_pressure_ratio),
-        first_moment,
-        latent_derivative_moment,
-    ))
+    let ice = fs_thermochem::psychrometrics::ice_sublimation(temperature_k)
+        .map_err(|_| SublimationError::Invalid("invalid ice sublimation temperature"))?;
+    Ok((ice.pressure_pa, ice.log_slope, ice.latent_slope))
 }
 
 /// Solid CO₂ pressure from the NIST Antoine fit on 154.26..=195.89 K.

@@ -291,7 +291,6 @@ export class KitchenPhysicsEngine {
   private exemplar: ExemplarSlug;
   private blueprint: KitchenBlueprint;
   private wasmAdapter: StudioWasmAdapter | null;
-  private lastWasmTick: number;
   private origin: OriginCapabilityReport;
 
   constructor(
@@ -302,7 +301,6 @@ export class KitchenPhysicsEngine {
     this.exemplar = exemplar;
     this.blueprint = getBlueprint(exemplar);
     this.wasmAdapter = wasmCandidate instanceof StudioWasmAdapter ? wasmCandidate : null;
-    this.lastWasmTick = -1;
     this.origin = resolveOriginCapability(wasmCandidate, originSource);
     if (this.wasmAdapter) {
       this.wasmAdapter.syncBlueprint(this.blueprint);
@@ -315,7 +313,6 @@ export class KitchenPhysicsEngine {
    */
   attachWasmKernel(adapter: StudioWasmAdapter | null): OriginCapabilityReport {
     this.wasmAdapter = adapter && adapter.isReady() ? adapter : null;
-    this.lastWasmTick = -1;
     this.origin = resolveOriginCapability(this.wasmAdapter, this.wasmAdapter ? "wasm" : "surrogate");
     if (this.wasmAdapter) {
       this.wasmAdapter.syncBlueprint(this.blueprint);
@@ -330,7 +327,6 @@ export class KitchenPhysicsEngine {
   setExemplar(exemplar: ExemplarSlug): void {
     this.exemplar = exemplar;
     this.blueprint = getBlueprint(exemplar);
-    this.lastWasmTick = -1;
     if (this.wasmAdapter) {
       this.wasmAdapter.reset();
       this.wasmAdapter.syncBlueprint(this.blueprint);
@@ -375,14 +371,7 @@ export class KitchenPhysicsEngine {
     let wasmVec: Float64Array | null = null;
     if (this.wasmAdapter?.isReady()) {
       this.wasmAdapter.syncBlueprint(bp);
-      this.wasmAdapter.syncParams(params);
-      if (this.lastWasmTick < 0 || tickIndex > this.lastWasmTick) {
-        this.wasmAdapter.step(1 / 60);
-        this.lastWasmTick = tickIndex;
-      } else if (tickIndex < this.lastWasmTick) {
-        // User scrubbed backward or wrapped timeline: re-anchor tick tracker without stepping frost forward
-        this.lastWasmTick = tickIndex;
-      }
+      this.wasmAdapter.seekTick(tickIndex, params);
       wasmVec = this.wasmAdapter.evaluateSnapshot();
     }
 

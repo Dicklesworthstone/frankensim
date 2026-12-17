@@ -25,14 +25,14 @@ def level_db(x):
     return 10 * math.log10(float(np.mean(np.asarray(x) ** 2)) + 1e-30)
 
 
-def floor_noise(seconds, db, seed, rumble=False):
+def floor_noise(seconds, db, seed, rumble=False, fs=FS_REC):
     """Stationary floor at `db` dB re full-scale power: white, or (rumble) mostly below 100 Hz, as an air handler's."""
     rng = np.random.default_rng(seed)
-    n = int(seconds * FS_REC)
+    n = int(seconds * fs)
     x = rng.standard_normal(n)
     if rumble:
         X = np.fft.rfft(x)
-        f = np.fft.rfftfreq(n, 1 / FS_REC)
+        f = np.fft.rfftfreq(n, 1 / fs)
         X *= 1 / np.sqrt(1 + (f / 60.0) ** 4)
         x = np.fft.irfft(X, n) + 0.05 * rng.standard_normal(n)
     return x * 10 ** (db / 20) / np.sqrt(np.mean(x * x))
@@ -56,6 +56,9 @@ class QuantizeTests(unittest.TestCase):
         q24, c24 = chain.quantize(np.array([0.5, 1.5, -1.0]) / 8388608, 24)
         self.assertEqual(q24.tolist(), [0, 2, -1])
         self.assertEqual(c24, 0)
+        for bits in (0, 8, 20, 32):
+            with self.assertRaisesRegex(ChainError, "IRPCHAIN_FORMAT"):
+                chain.quantize(x, bits)
 
 
 class GapRuleTests(unittest.TestCase):
@@ -97,6 +100,37 @@ class GapRuleTests(unittest.TestCase):
 
 
 class FloorTests(unittest.TestCase):
+    def test_counter_matches_fs_rand(self):
+        """G5. StreamV2::at boundary vector in fs-rand/src/wide.rs."""
+        self.assertEqual(chain._stream_v2(1, 2, 3, 4, (1 << 64) - 1), 0x5686_d496_1f66_b652)
+
+    def test_single_take_capacity(self):
+        """G0. Exactly the clean interval works, one more sample cannot reuse its start."""
+        ch = synthetic_chain(2)
+        ch.stretches[0].start = 13
+        ch.stretches[0].end -= 51
+        expected = ch._audio["amb"][13:-51]
+        got, picks = ch.floor(len(expected), "exact")
+        np.testing.assert_array_equal(got, expected)
+        self.assertEqual(len(picks), 1)
+        self.assertEqual((picks[0]["start"], picks[0]["end"]), (13, 2 * FS_REC - 51))
+        with self.assertRaisesRegex(ChainError, f"IRPCHAIN_FLOOR_TOO_SHORT.*{len(expected)}"):
+            ch.floor(len(expected) + 1, "one extra")
+
+    def test_fragmented_floor_spends_each_sample_once(self):
+        """G3. Disjoint clean runs can join, but excluded frames cannot fill the overlap."""
+        ch = synthetic_chain(3)
+        ch.stretches = [Stretch("amb", "0" * 64, i * FS_REC, (i + 1) * FS_REC, "ambient") for i in (0, 2)]
+        ch._audio["amb"][FS_REC:2 * FS_REC] = np.nan
+        capacity = 2 * FS_REC - int(chain.XFADE_S * FS_REC)
+        floor, picks = ch.floor(capacity, "fragmented")
+        self.assertTrue(np.isfinite(floor).all())
+        self.assertEqual(len(floor), capacity)
+        self.assertEqual(sorted((p["start"], p["end"]) for p in picks),
+                         [(0, FS_REC), (2 * FS_REC, 3 * FS_REC)])
+        with self.assertRaisesRegex(ChainError, "IRPCHAIN_FLOOR_TOO_SHORT"):
+            ch.floor(capacity + 1, "fragmented")
+
     def test_chain_deterministic(self):
         """G5: the same (description, chain id, block) keys give the same samples, bit for bit; another description, others."""
         ch = synthetic_chain()
@@ -110,7 +144,9 @@ class FloorTests(unittest.TestCase):
 
     def test_crossfaded_blocks_keep_the_floor_level(self):
         ch = synthetic_chain()
+        ch.stretches = [Stretch("amb", "0" * 64, i * FS_REC, (i + 1) * FS_REC, "ambient") for i in range(20)]
         fl, picks = ch.floor(10 * FS_REC, "level")
+        self.assertGreater(len(picks), 1)
         src = level_db(ch._audio["amb"])
         lv = chain.frame_levels(fl, int(0.05 * FS_REC))
         print(f"\n  source floor {src:.2f} dB, assembled {level_db(fl):.2f} dB over {len(picks)} blocks; 50 ms levels "
@@ -151,7 +187,8 @@ def aiff_bytes(x, rate=FS_REC):
 
 
 class RefusalTests(unittest.TestCase):
-    def manifest(self, d, ambient_bytes=None, sha=None):
+    @staticmethod
+    def manifest(d, ambient_bytes=None, sha=None):
         amb = Path(d) / "refs" / "Amb.ambient.silence.aiff"
         amb.parent.mkdir(parents=True)
         if ambient_bytes is not None:
@@ -202,10 +239,29 @@ class RefusalTests(unittest.TestCase):
             print(f"  0.4 s of ambient: {e.exception}")
             self.assertIn("IRPCHAIN_FLOOR_TOO_SHORT", str(e.exception))
 
+    def test_gap_mask_uses_the_native_sample_clock(self):
+        """G3. Same note, 150 ms rest and unlabelled continuation at three recording rates."""
+        for fs in (44100, SR, 96000):
+            with self.subTest(fs=fs), tempfile.TemporaryDirectory() as d:
+                x = floor_noise(4, -70, 42, fs=fs)
+                for a, b in ((1, 1.30), (1.45, 2)):
+                    x[round(fs * a):round(fs * b)] += 0.2
+                p = self.manifest(d, ambient_bytes=aiff_bytes(x, rate=fs))
+                m = json.loads(p.read_text())
+                m["pages"][0]["ambient"] = "absent-on-page"
+                m["files"][0]["kind"] = "chromatic-scale"
+                p.write_text(json.dumps(m))
+                lib = [dict(file="Amb.ambient.silence.wav", start=1, end=1.3)]
+                ch = Chain.from_references(p, "P.html", Path(d), lib)
+                # Keep 80 ms for the unlabelled note and 500 ms for the room.
+                self.assertEqual(ch.stretches[-1].start, round(2.58 * fs))
+                self.assertIn("gap_floor_unvalidated", {f["flag"] for f in ch.flags})
+                self.assertEqual(chain.segment_scale(x, sr=fs), [(round(.98 * fs), round(2.08 * fs))])
+
     def test_a_session_recorded_at_96_khz_keeps_its_own_rate(self):
         """The 2011 guitar .mono files are 96 kHz although their chain record says 44.1: the probed rate is used and flagged."""
         with tempfile.TemporaryDirectory() as d:
-            p = self.manifest(d, ambient_bytes=aiff_bytes(floor_noise(3.0, -75.0, 8), rate=96000))
+            p = self.manifest(d, ambient_bytes=aiff_bytes(floor_noise(3.0, -75.0, 8, fs=96000), rate=96000))
             ch = Chain.from_references(p, "P.html", Path(d), [])
             sig = 0.3 * np.sin(2 * np.pi * 440 * np.arange(2 * SR) / SR)
             y, r = ch.apply(sig, "a 440 Hz tone at 96 kHz")
@@ -219,6 +275,31 @@ class RefusalTests(unittest.TestCase):
             self.assertEqual(r["fs_hz"], 96000)
             self.assertIn("rate_differs_from_record", [f["flag"] for f in ch.flags])
             self.assertLess(abs(added - expect), 0.5)
+
+    def test_recording_gain_uses_signal_power_even_below_the_display_floor(self):
+        """G3. A change of pressure units must cancel before recording, including for quiet notes."""
+        from decompose import recording_gain_db
+
+        x = np.sin(2 * np.pi * 220 * np.arange(SR) / SR)
+        for kind in ("sustained", "decaying"):
+            self.assertAlmostEqual(recording_gain_db(x, x * 2.0**-60, kind), 60 * 20 * math.log10(2), places=10)
+        attack = x.copy()
+        attack[SR // 10:] = 0
+        for ref, cand in ((x, attack), (attack, x)):
+            with self.assertRaisesRegex(ChainError, "SILENT"):
+                recording_gain_db(ref, cand, "sustained")
+        with self.assertRaisesRegex(ChainError, "TOO_SHORT"):
+            recording_gain_db(x, x[:SR // 10], "sustained")
+
+    def test_invalid_pressure_cannot_become_pcm_or_a_recorded_note(self):
+        ch = synthetic_chain()
+        for value in (np.nan, np.inf, -np.inf):
+            x = np.ones(SR) * 0.001
+            x[-1] = value
+            with self.assertRaisesRegex(ChainError, "NONFINITE"):
+                chain.quantize(x)
+            with self.assertRaisesRegex(ChainError, "NONFINITE"):
+                ch.apply(x, "invalid")
 
     def test_a_render_too_loud_for_the_session_is_refused(self):
         ch = synthetic_chain()

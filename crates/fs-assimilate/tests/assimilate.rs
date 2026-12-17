@@ -1808,6 +1808,166 @@ mod dimensioned_adoption {
     }
 
     #[test]
+    fn g0_dimensioned_observation_rejects_unrepresentable_derived_units() {
+        for (state, reading, stage) in [
+            (0, 64, "noise variance"),
+            (i8::MIN, 0, "operator column"),
+            (i8::MAX, -1, "gain"),
+        ] {
+            let dims = |power| Dims([power, 0, 0, 0, 0, 0]);
+            let schema = StateSchema::try_new(vec![slot(dims(state))]).unwrap();
+            let refused = DimensionedObservation::try_new(
+                &schema,
+                QuantitySpec::dimensional(dims(reading)),
+                vec![1.0],
+                1.0,
+                1.0,
+                "unit-boundary",
+            )
+            .unwrap_err();
+            assert_eq!(
+                refused,
+                AssimError::Dimensional(InferenceError::DimensionOverflow { stage })
+            );
+        }
+    }
+
+    #[test]
+    fn g3_operator_cannot_cross_state_schemas_even_with_matching_dimensions() {
+        with_cx(|cx| {
+            let schema = |kind| {
+                let spec = QuantitySpec::Semantic(SemanticType::new(kind, ValueForm::Static));
+                StateSchema::try_new(vec![SlotSchema::new(spec), slot(VELOCITY)]).unwrap()
+            };
+            let pressure = schema(QuantityKind::Pressure);
+            let stress = schema(QuantityKind::Stress);
+            let prior = DimensionedBelief::try_new(
+                pressure.clone(),
+                dimensioned_prior(cx).belief().clone(),
+            )
+            .unwrap();
+            let obs = DimensionedObservation::try_new(
+                &stress,
+                QuantitySpec::dimensional(LENGTH),
+                vec![1.0, 0.0],
+                10.5,
+                0.2,
+                "dim-gauge",
+            )
+            .unwrap();
+            assert!(matches!(
+                assimilate_dimensioned(&prior, &obs, cx),
+                Err(AssimError::Dimensional(InferenceError::DimensionMismatch {
+                    expected, actual, ..
+                })) if expected == pressure.identity() && actual == stress.identity()
+            ));
+        });
+    }
+
+    #[test]
+    fn g3_reading_kind_and_dimensions_survive_equal_posterior_bits() {
+        with_cx(|cx| {
+            let prior = dimensioned_prior(cx);
+            let update = |output| {
+                let obs = DimensionedObservation::try_new(
+                    prior.state_schema(),
+                    output,
+                    vec![1.0, 0.0],
+                    10.5,
+                    0.2,
+                    "dim-gauge",
+                )
+                .unwrap();
+                assimilate_dimensioned(&prior, &obs, cx).unwrap()
+            };
+            let pressure = update(QuantitySpec::Semantic(SemanticType::new(
+                QuantityKind::Pressure,
+                ValueForm::Static,
+            )));
+            assert_eq!(DIMENSIONED_RECEIPT_PREFIX, "dimensioned-assimilation:v2:");
+            for other in [
+                QuantitySpec::Semantic(SemanticType::new(QuantityKind::Stress, ValueForm::Static)),
+                QuantitySpec::dimensional(pressure.innovation_dims()),
+                QuantitySpec::dimensional(TIME),
+            ] {
+                let changed = update(other);
+                assert_eq!(pressure.posterior(), changed.posterior());
+                assert_ne!(pressure.receipt_identity(), changed.receipt_identity());
+            }
+        });
+    }
+
+    #[test]
+    fn g3_distinct_priors_that_round_to_the_same_posterior_keep_distinct_receipts() {
+        with_cx(|cx| {
+            let schema = StateSchema::try_new(vec![slot(LENGTH)]).unwrap();
+            let obs = DimensionedObservation::try_new(
+                &schema,
+                QuantitySpec::dimensional(LENGTH),
+                vec![1.0],
+                0.0,
+                1e-20,
+                "precise-gauge",
+            )
+            .unwrap();
+            // 1 + 1e-20 rounds to 1, so the gain is exactly one for both priors.
+            let update = |mean| {
+                let raw = Belief::new(vec![mean], vec![vec![1.0]], cx).unwrap();
+                let prior = DimensionedBelief::try_new(schema.clone(), raw).unwrap();
+                assimilate_dimensioned(&prior, &obs, cx).unwrap()
+            };
+            let a = update(1.0);
+            let b = update(2.0);
+            assert_eq!(a.posterior(), b.posterior());
+            assert_ne!(
+                a.weighted_misfit_before().to_bits(),
+                b.weighted_misfit_before().to_bits()
+            );
+            assert_ne!(a.receipt_identity(), b.receipt_identity());
+        });
+    }
+
+    #[test]
+    fn g4_dimensioned_update_can_stop_during_hashing_and_replay() {
+        let schema = StateSchema::try_new(vec![slot(LENGTH); 8]).unwrap();
+        let obs = DimensionedObservation::try_new(
+            &schema,
+            QuantitySpec::dimensional(LENGTH),
+            vec![1.0; 8],
+            1.0,
+            0.25,
+            "hash-budget",
+        )
+        .unwrap();
+        let prior =
+            DimensionedBelief::try_new(schema, diagonal(vec![0.0; 8], &[1.0; 8]).unwrap()).unwrap();
+        let run = |quota| {
+            with_configured_cx(
+                &CancelGate::new(),
+                Budget::INFINITE.with_poll_quota(quota),
+                ExecMode::Deterministic,
+                |cx| assimilate_dimensioned(&prior, &obs, cx),
+            )
+        };
+        let baseline = run(u32::MAX).unwrap();
+        let mut stopped_in_hash = false;
+        for quota in 1..=256 {
+            match run(quota) {
+                Err(AssimError::BudgetRefused(BudgetRefusal::PollsExhausted { phase, .. })) => {
+                    stopped_in_hash |= phase == "dimensioned-hash";
+                }
+                Ok(replay) => {
+                    assert!(stopped_in_hash);
+                    assert_eq!(baseline, replay);
+                    return;
+                }
+                Err(other) => panic!("unexpected refusal: {other}"),
+            }
+        }
+        panic!("bounded dimensioned update never finished");
+    }
+
+    #[test]
     fn dimensioned_zero_quota_cancels_without_partial_posterior() {
         let gate = CancelGate::new();
         let (prior, obs) = with_stream_cx(

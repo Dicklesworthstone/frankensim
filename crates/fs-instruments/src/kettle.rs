@@ -59,7 +59,11 @@ pub fn run_cli(mut args: Vec<String>) -> Result<(), Error> {
         (spec.profile[0].z_m+spec.profile.last().ok_or("missing rim")?.z_m)/2.0])?;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     write!(out,"time_s,mallet_down_m,mallet_velocity_m_s,head_down_m,uniform_internal_pa,point_internal_pa,energy_j,loss_j,felt_crush_j,balance_j")?;
-    if model.mechanics.dilation_force_port(1).is_some() {write!(out,",edge_outward_m,edge_baseline_tension_n_m,supplied_work_j")?;}
+    let edge_driven = model.mechanics.dilation_force_port(1).is_some();
+    let hand_driven = !spec.mallet_force.is_empty();
+    if edge_driven {write!(out,",edge_outward_m,edge_baseline_tension_n_m")?;}
+    if hand_driven {write!(out,",mallet_force_n")?;}
+    if edge_driven || hand_driven {write!(out,",supplied_work_j")?;}
     writeln!(out)?;
     // One slot per retained cavity mode: the meridian basis keeps up to 256 (model.rs), not the 8 it once did.
     let mut pressure = vec![0.0;model.cavity.cavity_modes()];
@@ -72,8 +76,10 @@ pub fn run_cli(mut args: Vec<String>) -> Result<(), Error> {
             model.head_displacement(), pressure[0],local,frame.stored_energy_j,frame.dissipated_energy_j,
             frame.felt_crush_loss_j,frame.balance_residual_j)?;
         if let Some(edge)=model.mechanics.dilation_observation(1) {
-            write!(out,",{:.12e},{:.12e},{:.12e}",edge.rim_displacement_m,edge.baseline_tension_n_m,frame.supplied_work_j)?;
+            write!(out,",{:.12e},{:.12e}",edge.rim_displacement_m,edge.baseline_tension_n_m)?;
         }
+        if hand_driven {write!(out,",{:.12e}",model.mallet_force_n(frame.sample - 1))?;}
+        if edge_driven || hand_driven {write!(out,",{:.12e}",frame.supplied_work_j)?;}
         writeln!(out)?;
     }
     out.flush()?;

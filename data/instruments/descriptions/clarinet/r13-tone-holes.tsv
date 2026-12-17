@@ -1,0 +1,34 @@
+# A.C. Greenham (2003), pp. 44, 104, 106. Axial extent as a fraction of wall thickness.
+# CLT051 (serial 8142601) is B-flat. The catalogue on pp. 145–146 reverses the A and
+# B-flat labels of CLT077 and 078 relative to p. 106. Their cuts are reported alike.
+# 4 is about 1/4, 5 about 1/2, 4/5 intermediate or uncertain. 5* indicates a wide cone.
+# 0 is sharp, 2 and 3 have lateral cuts only, M marks inserts, - has no reading.
+# The 20 degree semi-angle is typical, assumed also for 5* whose angle is not given.
+# Buffet Crampon R13 replacement pads, BC1131 p. 4. Zero denotes a finger hole.
+# Hole IDs follow the Prestige card from bell to player. The two E-flat ports
+# and upper trills are mapped by function, not verified by a specimen teardown.
+hole	key	clt051	clt077_078	pad_diameter_m
+1	F/C	4/5	5*	0.017
+2	F#/C#	4/5	5*	0.017
+3	G/D	4/5	5*	0.017
+4	G#/D#	4/5	5*	0.0155
+5	VI	4/5	4	0
+6	V	4/5	4	0
+7	B/F#	4/5	5	0.0125
+8	IV	4/5	4	0
+9	Rings	4/5	5	0.0125
+10	C#	-	4	0.010
+11	III	0	4	0
+12	Side_Eb	-	4	0.010
+13	Front_Eb	3	5	0.010
+14	II	3	3	0
+15	Ring_2	-	5	0.010
+16	I	5	5	0
+17	Side_F#	2	4	0.010
+18	Thumb	M	M	0
+19	Ring_1	-	5	0.010
+20	Ab	0	4	0.010
+21	A	0	4	0.010
+22	Side_Bb	-	4	0.010
+23	Side_B	-	4	0.010
+24	Speaker	M	M	0.009

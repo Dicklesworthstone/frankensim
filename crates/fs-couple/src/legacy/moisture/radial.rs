@@ -97,6 +97,17 @@ pub struct MoistureRadial {
     identity: ContentHash,
 }
 
+// A prescribed surface is exactly the reservoir endpoint. Reconstructing
+// it from a rounded difference can put it outside the prepared source even
+// with a fused multiply-add. Use the same value for flux and reporting.
+fn surface_content(cell: f64, equilibrium: f64, fraction: f64) -> f64 {
+    if fraction == 1.0 {
+        equilibrium
+    } else {
+        fraction.mul_add(equilibrium - cell, cell)
+    }
+}
+
 impl MoistureRadial {
     /// Bind one original material and a possibly nonuniform radial mesh.
     /// Zero diffusivity, including a dry D(0)=0 front, is admitted through the
@@ -497,7 +508,7 @@ impl MoistureRadial {
                 let surface_moisture = std::array::from_fn(|side| {
                     reservoir[side].map(|m| {
                         let i = if side == 0 { 0 } else { candidate.len() - 1 };
-                        endpoint.2[side].1.mul_add(m - candidate[i], candidate[i])
+                        surface_content(candidate[i], m, endpoint.2[side].1)
                     })
                 });
                 let [left, right] = boundaries;
@@ -628,7 +639,7 @@ impl MoistureRadial {
             return Ok((0.0, 0.0));
         }
         let evaluate = |fraction: f64| -> Result<(f64, f64), MoistureError> {
-            let surface = fraction.mul_add(equilibrium - cell, cell);
+            let surface = surface_content(cell, equilibrium, fraction);
             let mean = profile.mean_diffusivity(cell, surface)?;
             let Some(h) = face.coefficient_m_s else {
                 return Ok((

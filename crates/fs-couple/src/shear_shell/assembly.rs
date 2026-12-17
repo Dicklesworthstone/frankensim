@@ -156,6 +156,12 @@ impl MaterialShellAssemblyImage {
     pub fn eigenvalue_intervals(&self) -> &[(f64, f64)] {
         &self.intervals
     }
+    /// Frequencies of the retained dry structural modes in projection order [Hz].
+    /// These precede string, cavity and exterior loading. The highest retained
+    /// mode is neither a material validity limit nor a bound on emitted sound.
+    pub fn modal_frequencies_hz(&self) -> impl ExactSizeIterator<Item = f64> + '_ {
+        self.radiators.iter().map(|mode| mode.omega / core::f64::consts::TAU)
+    }
     /// Complete sum of component modal viscosity matrices, including cross terms.
     pub const fn damping(&self) -> &ModalPlateViscosity {
         &self.damping

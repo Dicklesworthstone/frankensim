@@ -364,6 +364,24 @@ The objective is dimensionless thermal compliance, the integral of `u` over
 the material. Projected gradient steps adjust hole radii at fixed centers and
 material area, using the existing bounded Armijo line search.
 
+For a spatially varying heat load, replace the scenario in `thermal-2d.fsim`
+with this one and use the same study and resume commands.
+
+```lisp
+  (scenario
+    :fixed-boundary "all-boundaries-zero"
+    :load-region "domain-affine-source"
+    :affine-source (1 0.5 -0.25)
+  )
+```
+
+The entries are the constant, x slope and y slope. This example solves
+`-laplacian(u) = f(x,y) = 1 + 0.5x - 0.25y` and minimizes the integral of
+`f u` over the material. The load must be finite and nonnegative at all four
+corners and positive at least once. The ledger retains the coefficients for
+replay and the report includes them. Keep `"domain-unit-source"` without
+coefficients for the original example.
+
 `bracket-2d.fsim` records the proposed elasticity study. Its physics is still
 unimplemented; it is not an executable thermal example or evidence that
 elasticity/topology optimization works.
@@ -377,9 +395,24 @@ frankensim --json package study-<receipt-hash> study.db
 ```
 
 The study result supplies the full `study-<receipt-hash>` ID. Reports and
-packages are exported next to the ledger; an existing file with different
-bytes is refused rather than overwritten. The report contains actual accepted
-compliance values, convergence SVG, DWR/algebraic estimates and final area.
+packages are exported next to the ledger. Existing files with different
+bytes are refused. The `source` path in the report command's output points
+to the retained canonical `.fsim`. Pass that file to `study` with a fresh
+ledger to reproduce the run from the original inputs.
+The `design` path supplies the final hole centers, radii and material area.
+The `iterations` path contains per-step objectives, accepted error estimates,
+solver work and backtracks. Both files are JSON.
+
+The HTML report shows accepted compliance, convergence, DWR and algebraic
+estimates, final area and the normalized temperature beside the accepted
+geometry. Hover over a colored cell for its coordinates and value. In the
+JSON report, `temperature_field.samples[j * side + i]` corresponds to
+`((i + 0.5) / side, (j + 0.5) / side)` measured from the lower left.
+The grid has at most 32 × 32 samples. Points inside holes or on their rims
+are masked as `null`. `sampled_max` gives the hottest sampled point, with ties resolved
+in array order. The continuous peak may differ. Before any step commits,
+`temperature_field` is `null`. Export reads stored results, so older runs
+keep their original reports.
 
 For a short invocation followed by continuation:
 
@@ -406,15 +439,16 @@ Every section in the example has a concrete meaning:
 | units | `normalized`; this problem does not claim a dimensional physical calibration. |
 | domain | Unit square and strictly interior, disjoint circular holes. |
 | physics | `thermal-poisson-2d-normalized`, with a fixed background quadtree level. |
-| scenario | Unit source throughout the material, zero temperature on all boundaries. |
+| scenario | Unit or affine source throughout the material, zero temperature on all boundaries. |
 | objective | Minimize normalized compliance in unit `1`; joules or watts are refused. |
 | constraints | Material-area equality in `(0,1)`, feasible under the declared radius bounds. |
 | optimizer | Projected gradient, initial step size, radius bounds, iteration count. |
 
 The supported execution envelope is at most mesh level 5, 32 holes and 256
-iterations, with a memory admission value of at least 128 MiB. Cancellation and
-wall enforcement occur between bounded iterations, not inside individual
-CutFEM solves. No operating-system signal handler is installed by the CLI.
+iterations, with a memory admission value of at least 128 MiB. The runner
+checks cancellation and elapsed time between solve phases, per hole gradient,
+between line search trials, per sampled row and before committing a step.
+Individual linear solves are synchronous. The CLI installs no signal handler.
 
 Outputs are **Estimated**. The package checker verifies structural integrity;
 it does not establish a guaranteed discretization bound, physical validation,

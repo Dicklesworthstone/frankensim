@@ -12,8 +12,8 @@ pub use thermal::{SpatialElectricalThermalContact, SpatialThermalGeometrySolve};
 use super::*;
 use crate::circuit_enthalpy::conduction::contacts::ConductionContactThermal;
 use crate::circuit_enthalpy::conduction::spatial::{
-    SpatialConductionDrive, SpatialConductionRegion, SpatialConductionThermalNetwork,
-    SpatialConductionThermalStep,
+    AcceptedSolid, SpatialConductionDrive, SpatialConductionRegion,
+    SpatialConductionThermalNetwork, SpatialConductionThermalStep,
 };
 use fs_em::{conduction::ConductionControls, spatial::conduction::SpatialConduction};
 use fs_feec::weighted::WeightedAssemblyLimits;
@@ -705,7 +705,11 @@ impl<'m> ThermoplasticSolid<'m> {
                 .map_err(CircuitEnthalpyError::Source)
             },
             |trial: &Trial<A::Sample>| &trial.material.as_ref().material,
-            Some(&volumes),
+            Some(AcceptedSolid {
+                reference_volumes_m3: &volumes,
+                material: &initial.bulk.source.as_ref().material,
+                resistors: &initial.bulk.resistors,
+            }),
             |trial: &Trial<A::Sample>| {
                 for gradient in &trial.mechanical.displacement_gradients {
                     checkpoint().map_err(CircuitEnthalpyError::from)?;

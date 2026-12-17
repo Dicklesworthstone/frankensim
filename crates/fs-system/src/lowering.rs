@@ -2242,6 +2242,9 @@ pub(crate) fn build_query_point(
 
 /// Context passed to a registered [`PartConstructor`].
 pub struct PartLoweringContext<'a> {
+    /// The caller's gate for numerical setup. During component inspection
+    /// there is no gate and the constructor must stop before any solve.
+    pub setup_gate: Option<&'a fs_exec::CancelGate>,
     /// Assembly being lowered.
     pub draft: &'a DraftAssembly,
     /// Part declaration being lowered.
@@ -2680,6 +2683,13 @@ pub enum Observed {
     },
     /// A 1-D thermal conductance's steady heat rate [W] entering port `"a"`.
     HeatRate(f64),
+    /// A voxel channel with a prescribed base temperature and a heat-rate probe.
+    VoxelCht {
+        /// Maximum cell-centre temperature across the solid and fluid [K].
+        peak_temperature_k: f64,
+        /// Heat entering the modeled domain through the base [W].
+        base_heat_w: f64,
+    },
     /// A rotor's accepted aerodynamic blade loads from its `loads` signal port.
     RotorLoads {
         /// Axial thrust along the joint axis, N.

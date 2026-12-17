@@ -15,7 +15,7 @@ import {
   type StudioWasmAdapter,
   type StudioWasmStatus,
 } from "../sim/StudioWasmBridge.ts";
-import { TickScheduler } from "../sim/TickScheduler.ts";
+import { RUSH_TICKS, TickScheduler } from "../sim/TickScheduler.ts";
 import { CameraController, type CameraPresetId } from "./CameraController.ts";
 import { applyEquipmentSnapshot } from "./EquipmentBinder.ts";
 import { buildKitchenScene, type LoadedKitchenScene } from "./KitchenSceneLoader.ts";
@@ -94,7 +94,6 @@ export class ThreeStudioScene {
   private wasmAdapter: StudioWasmAdapter | null;
   private wasmLoadError: string | null;
   private readonly audioPlayer: StudioAudioPlayer;
-  private originOverride: "surrogate" | "native_replay";
 
   private readonly raycaster: THREE.Raycaster;
   private readonly pointerNdc: THREE.Vector2;
@@ -120,7 +119,7 @@ export class ThreeStudioScene {
     this.canvas = canvas;
     this.paramBus = paramBus;
     this.callbacks = callbacks;
-    this.scheduler = new TickScheduler({ fixedDtSec: 1 / 60, maxCatchup: 3, reanchorGapSec: 0.25 });
+    this.scheduler = new TickScheduler({ cycleTicks: RUSH_TICKS });
     this.physics = new KitchenPhysicsEngine(initialExemplar, null, "surrogate");
     this.selectedEntity = null;
     this.selectedCookForPov = undefined;
@@ -141,7 +140,6 @@ export class ThreeStudioScene {
       matdbCatalogDigest: "",
       error: null,
     });
-    this.originOverride = "surrogate";
     this.raycaster = new THREE.Raycaster();
     this.pointerNdc = new THREE.Vector2();
     this.lastCssW = 0;
@@ -239,18 +237,7 @@ export class ThreeStudioScene {
   }
 
   private evaluateCurrent(simTimeSec: number, tickIndex: number): StudioFrameSnapshot {
-    const snap = this.physics.evaluateAt(simTimeSec, tickIndex, this.paramBus.snapshot());
-    if (this.originOverride === "native_replay") {
-      return {
-        ...snap,
-        origin: {
-          badge: "Core Solve [Native Replay]",
-          wasmExportVerified: Boolean(this.wasmAdapter?.isReady()),
-          detail: "Native frankensim loopback binary verified canonical .fsim conservation study.",
-        },
-      };
-    }
-    return snap;
+    return this.physics.evaluateAt(simTimeSec, tickIndex, this.paramBus.snapshot());
   }
 
   private disposeCanonicalAsset(): void {
@@ -391,11 +378,6 @@ export class ThreeStudioScene {
     };
   }
 
-  setNativeVerified(verified: boolean): void {
-    this.originOverride = verified ? "native_replay" : "surrogate";
-    this.refreshFromParams();
-  }
-
   getExemplar(): ExemplarSlug {
     return this.kitchenScene.exemplar;
   }
@@ -434,8 +416,21 @@ export class ThreeStudioScene {
 
   stepSingleFrame(): void {
     this.scheduler.setPaused(true);
-    const nextSec = (this.scheduler.simTimeSec + 1 / 60) % 180;
-    this.seekToSeconds(nextSec);
+    this.scheduler.advanceFixedDelta(this.scheduler.fixedDtSec);
+    this.publishPlaybackFrame();
+  }
+
+  private publishPlaybackFrame(): void {
+    const { simTimeSec, tickIndex } = this.scheduler;
+    // A fast frame can cross the loop boundary without landing on tick one.
+    if (this.wasmAdapter && tickIndex < this.activeSnapshot.tick_index) {
+      this.wasmAdapter.seekTick(RUSH_TICKS, this.paramBus.snapshot());
+      this.wasmAdapter.reset();
+    }
+    // seekTick advances every intervening solver tick. Build the scene once.
+    this.activeSnapshot = this.evaluateCurrent(simTimeSec, tickIndex);
+    this.applyCurrentSnapshot();
+    this.callbacks.onSnapshot(this.activeSnapshot);
   }
 
   seekToSeconds(sec: number): void {
@@ -662,14 +657,9 @@ export class ThreeStudioScene {
         return;
       }
       this.rafId = window.requestAnimationFrame(tick);
-      const res = this.scheduler.advanceHostFrame(nowMs, (_dt, simTime, tickIdx) => {
-        // Wrap smoothly on a 180-second commercial rush service loop
-        const loopedTime = simTime % 180;
-        this.activeSnapshot = this.evaluateCurrent(loopedTime, tickIdx);
-      });
+      const res = this.scheduler.advanceHostFrame(nowMs);
       if (res.stepsExecuted > 0) {
-        this.applyCurrentSnapshot();
-        this.callbacks.onSnapshot(this.activeSnapshot);
+        this.publishPlaybackFrame();
       }
       const povPose =
         this.cameraController.getPreset() === "chef_pov"

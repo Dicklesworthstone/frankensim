@@ -137,6 +137,23 @@ fn d1_a_future_schema_file_is_refused_and_left_byte_identical() {
     );
 }
 
+/// G4: an idle handle must see a peer's committed marker even when the
+/// schema objects did not change. An existing transaction stays caller-owned.
+#[test]
+fn d1b_idle_handle_observes_a_peer_version_change() {
+    let path = scratch("peer-version");
+    let ledger = Ledger::open(&path).unwrap();
+    assert_ne!(ledger.schema_version().unwrap(), 9999);
+    stamp_user_version(&path, 9999);
+    assert_eq!(ledger.schema_version().unwrap(), 9999);
+    assert!(!ledger.in_transaction());
+
+    ledger.begin().unwrap();
+    assert_eq!(ledger.schema_version().unwrap(), 9999);
+    assert!(ledger.in_transaction());
+    ledger.rollback().unwrap();
+}
+
 /// D2 — the seeded-regression drill required by the bead's drill-quality bar.
 ///
 /// Historically fixed sibling defect (`904cdef1`, beads cgt07 / lnbzs):

@@ -1,0 +1,19 @@
+# kkc7's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.machine_gears"
+version = 1
+purpose = "Gear families, Law-of-Gearing ratio certificates, 3-quantity TE decomposition, Weber-Banaschek + fs-symmetry cyclic-sector mesh stiffness ladder, ISO 6336:2019 / AGMA 2101-D04 standards conformance with D6/D9 epistemic honesty, and planetary Willis composition with cyclic planet load sharing."
+owning_bead = "frankensim-ext-machine-gears-kkc7"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-machine --test machine_gears_e3 e3_machine_gears_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E3_MACHINE_GEARS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E3_MACHINE_GEARS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Ideal external/internal involute constant ratio (<1e-13), undercut/interference refusals, cycloidal & circular-arc profiles, all 9 spatial families SE(3) meshing residual (<1e-12) without planar Euler-Savary, Law-of-Gearing vs 3-part TE separation, G2 deck completeness gate, ISO 6336/AGMA 2101 worked-example conformance with physically_validated_by_standard=false, planetary Willis (<1e-14), bit-exact replay, and 4/4 hostile refusals."

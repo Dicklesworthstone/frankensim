@@ -3,12 +3,14 @@ key	value
 specimen_id	bassoon-heckel1-murry-rachor-grenserh3-bocal
 maker	Heckel body: Johann Adam Heckel (Biebrich); bocal: Heinrich Grenser (Dresden), a different instrument (stand-in)
 model	body: 18-key Almenraeder/Heckel bassoon, no serial (made before Heckel numbered), Murry Collection, Tennessee (database id Heckel1-O-Murry); bocal: the original bocal of the Grenser 13-key bassoon, Historisches Museum Basel (database id GrenserH3-O-Basel1904.312)
+serial	unnumbered Heckel body, Grenser bocal serial unstated
 year	body c. 1840-1850 (sheet); bocal c. 1764-1813 (the maker's dates on the sheet)
 system	body: Almenraeder/Heckel system, 18 keys, not the modern Heckel system; the pitch input of the authors' program is 440 Hz, a best guess, not a measurement
 holder	body: Murry Collection, Tennessee; bocal: Historisches Museum Basel; neither accessible to FrankenSim
-reference_state	assembled; unfolded into one series, bocal to bell, the boot's two bores joined at the septum
+reference_state	assembled
+bore_layout	Unfolded into one series from bocal to bell. The two boot bores join at the septum.
 environment	unstated
-source_ids	hichwa-rachor-heckel1-o-murry-data-sheet;hichwa-rachor-heckel1-o-murry-general-information;hichwa-rachor-grenserh3-o-basel1904-312-data-sheet;grothe-2014-bassoon-acoustics-tu-dresden;fuks-sundberg-1996-blowing-pressures
+source_ids	hichwa-rachor-heckel1-o-murry-data-sheet;hichwa-rachor-heckel1-o-murry-general-information;hichwa-rachor-grenserh3-o-basel1904-312-data-sheet;grothe-2014-bassoon-acoustics-tu-dresden;fuks-sundberg-1996-blowing-pressures;almenraeder-1824-abhandlung-tabelle-ii;almenraeder-1824-r10-r11-resolved-by-tmm-authored
 target_relation	NOT the instrument of the UIowa bassoon recordings (a modern instrument whose system the Iowa pages do not give); an openly measured historical bassoon used as a labelled stand-in, with a bocal from another instrument and a modern plastic reed from another source
 measured_body	Heckel1-O-Murry measured 17 Sept of the year the sheet prints as 20124 (General Information sheet), data sheet PDF last modified 2024-10-23
 measured_bocal	GrenserH3-O-Basel1904.312 measured 25 Jan 2011 (its General Information sheet); original bocal 'yes' (data sheet row 1)

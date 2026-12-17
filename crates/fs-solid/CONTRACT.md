@@ -1,5 +1,32 @@
 # fs-solid CONTRACT
 
+## Dependency-aware competing failure-mode reliability & blind holdout life ladder (`fatigue::life_ladder`)
+
+`fatigue::life_ladder` implements Phase E3 (`frankensim-ext-solid-life-ladder-gahl`,
+`e3.solid_life_holdout`) system-level life aggregation and holdout authority over the
+existing L2/L3 fatigue, crack-growth, cohesive, and ductile owners in `fs-material` and
+`fs-solid`:
+
+- **PO-24 Competing failure-mode reliability (`evaluate_competing_failure_modes`):**
+  distribution-free Fréchet--Hoeffding bounds `[max p_i, min(1, sum p_i)]`, exact
+  bivariate Gaussian copula via Genz (2004) trigonometric Plackett quadrature with
+  geometric boundary-layer panel splitting (`bivariate_normal_cdf`), and PSD-checked
+  multivariate Gaussian copula Ditlevsen (1979) second-order bimodal bounds. Refuses
+  `DependencePolicy::AssumedIndependent` whenever `evidence_ref` is empty/blank.
+- **Blind holdout life ladder & binding NO-CLAIM (`evaluate_life_holdout_ladder`):**
+  requires matching physical/process/environment/spectrum/mode/temperature context,
+  non-empty disjoint calibration vs holdout specimen IDs (`HoldoutDataLeakage`), and
+  strictly refuses promoting `StandardMethodPin` (ASTM E466/E647) or `CalibrationFit`
+  to `BlindHoldoutValidated`.
+- **Conservative internal-state remesh transfer (`transfer_internal_state_conservative`):**
+  verifies cell volume partition-of-unity, exact integral conservation, and discrete
+  maximum principle bounds preservation across parent-to-child overlap maps.
+- **Determinism & safety:** `#![forbid(unsafe_code)]`, 100% `fs_math::det`
+  transcendentals, hard bounds (`MAX_COMPETING_MODES = 32`,
+  `MAX_HOLDOUT_RECORDS = 4_096`, `MAX_REMESH_CELLS = 65_536`,
+  `MAX_REMESH_OVERLAPS = 1_048_576`), and cooperative cancellation checks.
+  Verified by `crates/fs-solid/tests/solid_life_ladder_e3.rs`.
+
 ## Coupled implicit deformable–rigid contact stepping (`flex_contact_step`)
 
 `flex_contact_step::step_coupled_flex_rigid_into` wires K3 (`edge_hyper::EdgeTetMesh`),
@@ -14463,3 +14490,26 @@ bounded by the numerical checkpoint interval. G4 unit regressions in
 between matrices and at final publication on actual uniform/graded tetrahedral
 contributions; the G5 `parallel_assembly` integration regression compares
 complete CSR structure and value bits and all assembly diagnostics across workers.
+
+## Flexible-Machine Reduction & Cosserat Rod Ladder (`frankensim-ext-mbd-flexible-ladder-fzcn`, `e3.flexible_machine`)
+
+- `fs_solid::craig_bampton` (`SolidPartModel`, `SolidRung::{Rigid, Reduced, FullFe}`,
+  `SolidFidelityLadder`, `handover_state`, `measure_rung_discrepancy`, `to_sparse_phs`)
+  and `fs_solid::Rod` (geometrically exact Cosserat rod buckling & stability) back the
+  canonical Phase E3 flexible-machine gate without introducing any reverse dependency
+  from `fs-mbd` onto `fs-solid`.
+- Canonical E3 release gate: `crates/fs-solid/tests/flexible_machine_e3.rs` registered via
+  `tests/e2e/new_domains/contributions/fzcn/e3.toml`.
+
+## G2 Structures Envelopes — NAFEMS LE1 & El Centro OpenSees Example 3 (`frankensim-g42o`)
+
+- Canonical cited envelope file: `data/validation/g2_structures_envelopes.json` (`frankensim.g2_structures_envelopes.v1`).
+- NAFEMS LE1 elliptic membrane (`crates/fs-solid/tests/battery.rs::sol_le1_nafems_elliptic_membrane_envelope`,
+  consolidated in `solid_core_thermal`): coarse Q4 ladder 72.714 / 82.773 / 87.917 MPa approaching
+  92.7 MPa (TNSB Rev. 3) inside coarse CI band `[85.0, 100.0] MPa`.
+- OpenSees Example 3 RC portal on pinned El Centro 1940 NS (`crates/fs-solid/tests/el_centro_portal_g2.rs`,
+  wired in `frames_rods_shells`): 5-GL distributed-plasticity fiber columns (`ManderConcrete` +
+  `MenegottoPintoSteel` + `Corotational` + `K0`-Rayleigh) vs OpenSees `Concrete01` + `Steel01` +
+  `PDelta` (`6.3255e-2 m` vs `6.2778e-2 m`, ratio `1.0076`, energy balance error `3.84e-10`), plus
+  separate strict `0.006` unspalled cover refusal test. Pointwise G2 bands only (no a posteriori
+  error enclosure claim).

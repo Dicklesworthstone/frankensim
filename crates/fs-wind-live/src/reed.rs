@@ -1,0 +1,632 @@
+//! Single-reed pressure/volume-flow boundary. Positive motion opens the slit.
+//! The jet feeds the duct, while the moving reed removes A * velocity from it.
+use crate::bending::Beam;
+use crate::profile::{Gas, Profile};
+#[path = "../../fs-couple/src/bernoulli_aperture/viscous/separated_jet.rs"]
+mod separated;
+
+#[derive(Default, Copy, Clone, Debug)]
+pub struct Reading {
+    /// Effective moving mass, including the tongue during contact, in kg.
+    pub mass: f64,
+    pub gap: f64,
+    pub velocity: f64,
+    /// Total flow through the reed channel, excluding swept volume.
+    pub jet: f64,
+    /// Both side openings together, already included in jet.
+    pub rail_flow: f64,
+    pub rail_gap: f64,
+    pub swept: f64,
+    pub pressure_force: f64,
+    pub spring: f64,
+    pub damping: f64,
+    pub contact: f64,
+    pub tongue: f64,
+    /// Total lip force in N, positive towards the facing. Only resolved
+    /// for beams. Its incremental effect is already included in spring.
+    pub lip_force: f64,
+}
+
+impl Reading {
+    pub fn resultant(self) -> f64 {
+        self.pressure_force + self.spring + self.damping + self.contact + self.tongue
+    }
+}
+
+pub(crate) struct Reed {
+    pub gap: f64,
+    speed: f64,
+    pub rest: f64,
+    pub face: f64,
+    pub tongue_projection: f64,
+    pub beam: Option<Box<Beam>>,
+    slit: Slit,
+    k: f64,
+    load: Option<TongueLoad>,
+    resistance: f64,
+    inertia: f64,
+    lay: f64,
+    seat: f64,
+    half_dt: f64,
+}
+
+pub(crate) struct Slit {
+    tip: Channel,
+    rails: Option<Channel>,
+    rail_mode: f64,
+    pub(super) span_mm: f64,
+}
+
+// Straight sides begin 3 mm behind the tip. Integrate linear clearances on
+// the 1 mm beam grid up to the lower lip, including a partial last cell.
+fn rail_weights(span_mm: f64) -> impl Iterator<Item = (usize, f64)> {
+    let n = span_mm.floor() as usize;
+    let u = span_mm - n as f64;
+    (0..=n + 1).map(move |i| {
+        let mut w = if i == 0 { 0. } else { 0.5 };
+        if i < n {
+            w += 0.5;
+        } else if i == n {
+            w += u - 0.5 * u * u;
+        } else {
+            w = 0.5 * u * u;
+        }
+        (i + 3, w)
+    })
+}
+
+struct Channel {
+    width: f64,
+    rho: f64,
+    channel: f64,
+    length: f64,
+    viscosity: f64,
+    entrance: Option<&'static Entrance>,
+    air_mass: f64,
+    jet_speed: f64,
+    jet_area: f64,
+}
+
+/// Chatziioannou & Hofmann (2015), doi:10.3813/AAA.918827, Eq. 1, Table I
+/// and Fig. 9. Approximate peak increments read from their fitted curves
+/// (synthetic reed). The independent variable here is applied force relative
+/// to the card's full touch. Keep the existing projected force instead of
+/// additionally imposing the paper's reduction in rest gap.
+struct TongueLoad {
+    mass: f64,
+    damping_rate: f64,
+    full_force: f64,
+    applied: f64,
+}
+
+/// Mechanical load of the tongue before projection onto the blade.
+pub(crate) struct Touch {
+    pub force: f64,
+    pub mass: f64,
+    pub drag: f64,
+}
+
+impl TongueLoad {
+    fn coefficients(&self, area: f64) -> (f64, f64) {
+        let u = self.applied / self.full_force;
+        let mass = self.mass + area * (0.166 - 0.033) * u;
+        let rate = self.damping_rate + (600_000. - 3_000.) * u;
+        (mass, mass * rate)
+    }
+}
+
+/// Positive root of b*x + a*x*|x| = drive, also well conditioned at a = 0.
+#[inline]
+pub(crate) fn quadratic(drive: f64, b: f64, a: f64) -> f64 {
+    if drive == 0. {
+        return 0.;
+    }
+    2.0 * drive / (b + (b * b + 4.0 * a * drive.abs()).sqrt())
+}
+
+impl Reed {
+    pub fn new(profile: &Profile, air: Gas, dt: f64, setup: crate::Setup) -> Option<Self> {
+        let [
+            rest,
+            width,
+            closing,
+            mass,
+            k,
+            zeta,
+            lay,
+            exponent,
+            seat,
+            loss,
+        ] = profile.reed;
+        assert!(closing > 0.0 && k > 0.0 && mass > 0.0 && exponent == 2.0 && loss == 0.0);
+        // Card values were multiplied by the equivalent area during lowering.
+        // Retain the pressure-domain coefficients, including the lay reaction.
+        // Pressure work and swept volume must use exactly the same area.
+        let original = k * rest / closing;
+        let beam = if setup.reed_model.distributed() {
+            Some(Box::new(Beam::new(profile, dt, setup.lip_center_m)?))
+        } else {
+            None
+        };
+        let rest = beam.as_ref().map_or(rest, |b| rest.max(b.minimum_rest));
+        let span_mm = beam.as_ref().map_or(4.5, |b| 1000. * b.lip_start - 3.);
+        if span_mm <= 0. {
+            return None;
+        }
+        let (face, tongue_projection) = if let Some(b) = beam.as_ref() {
+            (b.area, b.tongue)
+        } else if setup.tapered_reed {
+            (profile.blade.area, profile.blade.tongue)
+        } else {
+            (original, 0.908037)
+        };
+        let a = face / original;
+        let (mass, k, lay) = (a * mass, a * k, a * lay);
+        // Worman measured a stiffer, lighter loaded reed. Substitute
+        // only the mechanical coefficients. Keep the same lay and area.
+        let (mass, k, zeta) = if setup.reed_model == crate::ReedModel::Firm {
+            (
+                face * 0.0231,
+                face * 12.4e6,
+                67.0 / (2. * (0.0231_f64 * 12.4e6).sqrt()),
+            )
+        } else {
+            (mass, k, zeta)
+        };
+        let moving = setup.moving_reed;
+        let load = (moving && setup.tongue_load).then_some(TongueLoad {
+            mass,
+            damping_rate: 2.0 * zeta * (k / mass).sqrt(),
+            full_force: profile.tongue_force,
+            applied: 0.,
+        });
+        let channel = |width, length| Channel {
+            width,
+            rho: air.density,
+            channel: 12.0 * air.nu * air.density * length,
+            length,
+            viscosity: air.nu * air.density,
+            entrance: setup.separated_jet.then(Entrance::shared),
+            air_mass: if setup.unsteady {
+                air.density * length / dt
+            } else {
+                0.
+            },
+            jet_speed: 0.,
+            jet_area: 0.,
+        };
+        Some(Self {
+            gap: rest,
+            speed: 0.0,
+            rest,
+            face,
+            tongue_projection,
+            beam,
+            k,
+            lay,
+            seat,
+            load,
+            resistance: if moving {
+                2.0 * zeta * (mass * k).sqrt()
+            } else {
+                0.0
+            },
+            inertia: if moving { 2.0 * mass / dt } else { 0.0 },
+            half_dt: 0.5 * dt,
+            slit: Slit {
+                tip: channel(width, profile.slit),
+                // Dalmont et al. (2003), §4.4. Model the side gaps as two
+                // symmetric slots in parallel. The rail width is a 1 mm
+                // estimate (Gibson, The Clarinet 10:4), not an M30 survey.
+                rails: setup.side_rails.then(|| channel(2e-3 * span_mm, 0.001)),
+                span_mm,
+                rail_mode: rail_weights(span_mm)
+                    .map(|(j, w)| w * profile.blade.displacement(j as f64 * 0.001))
+                    .sum::<f64>()
+                    / span_mm,
+            },
+        })
+    }
+
+    /// Beam preload is tabulated. A lumped spring can close to the
+    /// beginning of its lay without applying any contact preload.
+    pub fn minimum_rest(&self) -> f64 {
+        self.beam.as_ref().map_or(self.seat, |b| b.minimum_rest)
+    }
+
+    fn touch(&mut self, force: f64) {
+        let Some(load) = &mut self.load else { return };
+        if load.applied == force {
+            return;
+        }
+        load.applied = force;
+        let (mass, resistance) = load.coefficients(self.face);
+        let next = mass / self.half_dt;
+        // Newly attached mass arrives at rest. Conserve momentum at capture.
+        // Departing mass takes its own momentum away. Neither transition
+        // injects energy just by changing the coefficient.
+        if next > self.inertia {
+            self.speed *= self.inertia / next;
+        }
+        self.inertia = next;
+        self.resistance = resistance;
+    }
+
+    // Midpoint force balance solves the quadratic lay penetration analytically.
+    // The returned derivative is for the simultaneous pressure solve below.
+    fn opening(&self, dp: f64, rest: f64, tongue: f64) -> (Reading, f64, f64, f64) {
+        let pressure_force = -self.face * dp;
+        let moving = self.inertia > 0.0;
+        let stiff = if moving {
+            self.k + (self.inertia + self.resistance) / self.half_dt
+        } else {
+            self.k
+        };
+        let free = self.gap
+            + (self.k * (rest - self.gap) + self.inertia * self.speed + pressure_force - tongue)
+                / stiff;
+        let penetration = quadratic((self.seat - free).max(0.0), 1.0, self.lay / stiff);
+        let contact = self.lay * penetration * penetration;
+        let gap = free + contact / stiff;
+        let dh = -self.face / (stiff + 2.0 * self.lay * penetration);
+        let (velocity, dv) = if moving {
+            ((gap - self.gap) / self.half_dt, dh / self.half_dt)
+        } else {
+            (0.0, 0.0)
+        };
+        let reading = Reading {
+            mass: self.inertia * self.half_dt,
+            gap,
+            velocity,
+            rail_gap: (self.slit.rail_mode * gap).max(0.),
+            swept: -self.face * velocity,
+            pressure_force,
+            spring: self.k * (rest - gap),
+            damping: -self.resistance * velocity,
+            contact,
+            tongue: -tongue,
+            ..Reading::default()
+        };
+        (reading, dh, -self.face * dv, self.slit.rail_mode * dh)
+    }
+
+    pub fn step(
+        &mut self,
+        drive: f64,
+        z: f64,
+        rest: f64,
+        tongue: f64,
+        fluctuation: f64,
+    ) -> Option<Reading> {
+        self.touch(tongue);
+        let result = if let Some(beam) = &mut self.beam {
+            let (mass, drag) = self
+                .load
+                .as_ref()
+                .map(|l| {
+                    let (m, c) = l.coefficients(self.face);
+                    (m - l.mass, c - l.damping_rate * l.mass)
+                })
+                .unwrap_or_default();
+            beam.step(
+                &self.slit,
+                drive,
+                z,
+                rest,
+                Touch {
+                    force: tongue,
+                    mass,
+                    drag,
+                },
+                fluctuation,
+            )?
+        } else {
+            let (state, _) = self.slit.solve(drive, z, fluctuation, |dp| {
+                self.opening(dp, rest, tongue * self.tongue_projection)
+            })?;
+            if self.inertia > 0.0 {
+                self.gap += 2.0 * self.half_dt * state.velocity;
+                self.speed = 2.0 * state.velocity - self.speed;
+            } else {
+                self.gap = state.gap;
+            }
+            state
+        };
+        self.slit
+            .tip
+            .accept(result.gap, result.jet - result.rail_flow);
+        if let Some(rails) = &mut self.slit.rails {
+            rails.accept(result.rail_gap, result.rail_flow);
+        }
+        Some(result)
+    }
+
+    pub fn jet(&self) -> (f64, f64) {
+        let tip = &self.slit.tip;
+        if let Some(r) = &self.slit.rails {
+            // Equivalent mixing speed for the one downstream noise source.
+            let area = tip.jet_area + r.jet_area;
+            if area > 0. {
+                return (
+                    (tip.jet_speed * tip.jet_area + r.jet_speed * r.jet_area) / area,
+                    area,
+                );
+            }
+        }
+        (tip.jet_speed, tip.jet_area)
+    }
+}
+
+// Van Zon's entrance branch has only one dimensionless coordinate.
+// With u² = v_boundary / |v| the pressure drop is rho v² K(u).
+// Interpolate K AND its consistent tangent. No instrument or audio data
+// occur in this table. The square root removes the singular slope at 0.
+const DIVISIONS: usize = 128;
+struct Entrance([[f64; 2]; DIVISIONS + 1]);
+impl Entrance {
+    fn shared() -> &'static Self {
+        static TABLE: std::sync::OnceLock<Entrance> = std::sync::OnceLock::new();
+        TABLE.get_or_init(|| {
+            Self(std::array::from_fn(|i| {
+                let u = i as f64 / DIVISIONS as f64;
+                let d = separated::thickness(separated::F_C * u * u);
+                let k = 0.5 / (1. - d).powi(2);
+                let slope = if i == 0 {
+                    (2. * separated::F_C).sqrt()
+                } else {
+                    2. * separated::F_C * u / (d * (1. + 4. * d) * (1. - d))
+                };
+                [k, slope / DIVISIONS as f64]
+            }))
+        })
+    }
+    #[inline]
+    fn coefficient(&self, u: f64) -> (f64, f64) {
+        let x = u * DIVISIONS as f64;
+        let i = (x as usize).min(DIVISIONS - 1);
+        let t = x - i as f64;
+        let [a, b] = self.0[i];
+        let [y, m] = self.0[i + 1];
+        let c = 3. * (y - a) - 2. * b - m;
+        let d = b + m - 2. * (y - a);
+        (
+            a + t * (b + t * (c + t * d)),
+            DIVISIONS as f64 * (b + t * (2. * c + 3. * d * t)),
+        )
+    }
+}
+
+impl Channel {
+    fn accept(&mut self, gap: f64, flow: f64) {
+        self.jet_area = self.width * gap.max(0.);
+        self.jet_speed = if self.jet_area > 0. {
+            flow / self.jet_area
+        } else {
+            0.
+        };
+    }
+    fn attached(&self, table: &Entrance, gap: f64, drive: f64) -> Option<(f64, separated::Drop)> {
+        let boundary = separated::boundary_speed(gap, self.length, self.rho, self.viscosity);
+        let k = separated::TAIL + 12. * separated::C;
+        if drive <= (self.rho * k * boundary + self.air_mass) * boundary {
+            let speed = separated::speed_for_drive(
+                gap,
+                self.length,
+                self.rho,
+                self.viscosity,
+                self.air_mass,
+                0.,
+                drive,
+            )?;
+            return Some((
+                speed,
+                separated::drop_at(speed, gap, self.length, self.rho, self.viscosity),
+            ));
+        }
+        // Invert only the developing region, using the Bernoulli upper
+        // bound as the starting point. The other branches are quadratics.
+        let mut v = quadratic(drive, self.air_mass, 0.5 * self.rho);
+        for _ in 0..8 {
+            let u = (boundary / v).sqrt();
+            let (k, dk) = table.coefficient(u);
+            let dp = self.rho * v * v * k;
+            let residual = dp + self.air_mass * v - drive;
+            let d_dv = self.rho * v * (2. * k - 0.5 * u * dk);
+            if residual.abs() <= 1e-12 * drive {
+                let d_dh = -self.rho * v * v * u * dk * (self.length - gap)
+                    / (gap * (self.length - 2. * gap));
+                return Some((v, separated::Drop { dp, d_dv, d_dh }));
+            }
+            v = (v - residual / (d_dv + self.air_mass)).max(boundary);
+        }
+        None
+    }
+
+    // van Zon et al. (1990). The two stationary data sets bracket an
+    // unmeasured interval, 3 < L/h < 4. Interpolate the fraction of the
+    // width carrying reattached flow, at common effective pressure. This
+    // preserves dissipation and avoids a step as the moving tip crosses it.
+    fn separated_speed(
+        &self,
+        table: &Entrance,
+        drive: f64,
+        gap: f64,
+        dh: f64,
+    ) -> Option<(f64, f64)> {
+        let k = 0.5 * self.rho / separated::CONTRACTION.powi(2);
+        let short = quadratic(drive, self.air_mass, k);
+        let ds = 1.0 / (self.air_mass + 2. * k * short.abs()).max(f64::EPSILON);
+        if self.length <= separated::NO_REATTACHMENT * gap {
+            return Some((short, ds));
+        }
+        let (v, law) = self.attached(table, gap, drive.abs())?;
+        let long = drive.signum() * v;
+        let dl = (1. - drive.signum() * law.d_dh * dh) / (self.air_mass + law.d_dv);
+        let u = self.length / gap - separated::NO_REATTACHMENT;
+        if u >= 1. {
+            return Some((long, dl));
+        }
+        let w = u * u * (3. - 2. * u);
+        let dw = -6. * u * (1. - u) * self.length / (gap * gap);
+        Some((
+            short + w * (long - short),
+            ds + w * (dl - ds) + dw * dh * (long - short),
+        ))
+    }
+
+    fn flow(&self, dp: f64, fluctuation: f64, gap: f64, dh: f64) -> Option<(f64, f64)> {
+        // The same dissipative law handles reverse pressure and a sealed slit.
+        if gap > 0.0 {
+            let viscous = self.channel / (gap * gap);
+            // A short channel has fluid momentum too. Backward Euler for the
+            // plug acceleration rho*L*dv/dt keeps a closing gap dissipative.
+            // The fluctuating drop acts at the jet. Only the coupled
+            // mouth and bore pressures act across the entire reed face.
+            let drive = dp + fluctuation + self.air_mass * self.jet_speed;
+            let (speed, ds) = if let Some(table) = self.entrance {
+                self.separated_speed(table, drive, gap, dh)?
+            } else {
+                let speed = quadratic(drive, viscous + self.air_mass, 0.5 * self.rho);
+                let ds = (1.0 + 2.0 * viscous * speed * dh / gap)
+                    / (viscous + self.air_mass + self.rho * speed.abs());
+                (speed, ds)
+            };
+            Some((
+                self.width * gap * speed,
+                self.width * (speed * dh + gap * ds),
+            ))
+        } else {
+            Some((0., 0.))
+        }
+    }
+}
+
+impl Slit {
+    pub(super) fn side_weights(&self) -> impl Iterator<Item = (usize, f64)> {
+        rail_weights(self.span_mm)
+    }
+
+    pub fn has_rails(&self) -> bool {
+        self.rails.is_some()
+    }
+    /// Solve deltaP = mouth - P_free - Z*(jet + swept) simultaneously
+    /// with reed motion, including the derivatives of gap and swept flow.
+    pub(crate) fn solve(
+        &self,
+        drive: f64,
+        z: f64,
+        fluctuation: f64,
+        response: impl Fn(f64) -> (Reading, f64, f64, f64),
+    ) -> Option<(Reading, f64)> {
+        let mut dp = drive;
+        let mut hi = 100_000.0_f64.max(2.0 * drive.abs());
+        let mut lo = -hi;
+        // The quasistatic diagnostic can have a negative differential
+        // impedance. Force bracket contraction after the Newton iterations.
+        for iteration in 0..72 {
+            let (mut state, dh, mut slope, dr) = response(dp);
+            let (tip, dq) = self.tip.flow(dp, fluctuation, state.gap, dh)?;
+            state.jet = tip;
+            slope += dq;
+            if let Some(rails) = &self.rails {
+                let (q, dq) = rails.flow(dp, fluctuation, state.rail_gap, dr)?;
+                state.rail_flow = q;
+                state.jet += q;
+                slope += dq;
+            }
+            let residual = dp - drive + z * (state.jet + state.swept);
+            if residual.abs() < 1e-7 {
+                return Some((state, dp));
+            }
+            if residual > 0.0 {
+                hi = dp;
+            } else {
+                lo = dp;
+            }
+            let trial = dp - residual / (1.0 + z * slope);
+            dp = if iteration < 20 && trial > lo && trial < hi {
+                trial
+            } else {
+                0.5 * (lo + hi)
+            };
+        }
+        None
+    }
+}
+
+#[test]
+fn g2_steady_aperture() {
+    use crate::{ReedModel, Setup, Voice};
+    // Dalmont, Gilbert & Ollivier (2003), §4.5, different artificial
+    // embouchures. Compare scales at fixed rest gap without a resonator.
+    let v = Voice::new(Setup {
+        side_rails: true,
+        reed_model: ReedModel::Firm,
+        separated_jet: true,
+        moving_reed: false,
+        unsteady: false,
+        ..Setup::default()
+    })
+    .unwrap();
+    let r = &v.reed;
+    let s = &r.slit;
+    let (mut peak, mut width) = (0., 0.);
+    for i in 1..=200 {
+        let p = i as f64 * 25.;
+        let (x, _) = s.solve(p, 0., 0., |dp| r.opening(dp, 0.0004, 0.)).unwrap();
+        assert!(x.rail_flow > 0. && x.rail_flow < x.jet);
+        if x.jet > peak {
+            peak = x.jet;
+            width = peak / (x.gap * (2. * p / s.tip.rho).sqrt());
+        }
+    }
+    eprintln!(
+        "peak {:.1} cm³/s, effective width {:.2} mm",
+        peak * 1e6,
+        width * 1e3
+    );
+    assert!((200e-6..600e-6).contains(&peak));
+    assert!((0.012..0.018).contains(&width));
+}
+
+#[test]
+fn g0_entrance_matches_stationary_law_and_gap_tangent() {
+    use crate::{Setup, Voice};
+    for unsteady in [false, true] {
+        let voice = Voice::new(Setup {
+            separated_jet: true,
+            unsteady,
+            ..Setup::default()
+        })
+        .unwrap();
+        let s = &voice.reed.slit.tip;
+        let table = s.entrance.unwrap();
+        for h in [0.00003, 0.00013, 0.00028, 0.00036, 0.00043, 0.0005] {
+            for p in [0.02, 1., 30., 300., 2000., 5200., 12000.] {
+                let exact =
+                    separated::speed_for_drive(h, s.length, s.rho, s.viscosity, s.air_mass, 0., p)
+                        .unwrap();
+                let (v, _) = s.separated_speed(table, p, h, 0.).unwrap();
+                if !(3.0..4.0).contains(&(s.length / h)) {
+                    assert!((v / exact - 1.).abs() < 1e-8);
+                    let dp =
+                        separated::drop_at(v, h, s.length, s.rho, s.viscosity).dp + s.air_mass * v;
+                    assert!((dp / p - 1.).abs() < 1e-8);
+                }
+                for sign in [-1., 1.] {
+                    let dh = -1. / 12.4e6;
+                    let (speed, tangent) = s.separated_speed(table, sign * p, h, dh).unwrap();
+                    assert_eq!(speed, sign * v);
+                    let delta = p * 1e-6;
+                    let at = |d: f64| {
+                        s.separated_speed(table, sign * p + d, h + d * dh, 0.)
+                            .unwrap()
+                            .0
+                    };
+                    let difference = (at(delta) - at(-delta)) / (2. * delta);
+                    assert!((tangent - difference).abs() < 1e-6 * (1e-4 + difference.abs()));
+                }
+            }
+        }
+    }
+}

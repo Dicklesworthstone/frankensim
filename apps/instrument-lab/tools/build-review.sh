@@ -27,6 +27,9 @@ for spec in $ONLY; do only_args+=(--only "$spec"); done
 [ ! -e "$OUT" ] || { echo "refusing: $OUT already exists (a review build is never overwritten; give it a new name)" >&2; exit 64; }
 [ -d "$ANALYSIS" ] || { echo "no analysis directory $ANALYSIS" >&2; exit 64; }
 
+# Check the source-to-render handoff before packaging instrument examples.
+(cd tools && python3 -B -S -m unittest -v test_render_material_strings)
+
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/review-public.XXXXXX")"
 echo "staging the data in $STAGE"
 status=0

@@ -1,7 +1,9 @@
 //! IRP .67: the serial slice owner, actual executor workers, real 3-D bodies.
 use fs_exec::{CancelGate, Cx};
 use fs_math::det;
-use fs_modal::{ModalError, SliceOptions, WindowPlan, slice_window, slice_windows};
+use fs_modal::{
+    ModalError, SliceOptions, WindowPlan, slice_window, slice_windows, slice_windows_refined,
+};
 use fs_sparse::{Coo, Csr, DirectOrdering, LdltOptions, NdOptions};
 use std::time::Instant;
 
@@ -94,6 +96,57 @@ fn bits(r: &fs_modal::MultiSliceReport) -> Vec<u64> {
     }
     v
 }
+#[test]
+fn g1_refine_only_overwide_modes_within_the_original_work_budget() {
+    let n = 80;
+    let (k, m) = (chain(n), Csr::identity(n));
+    let gate = CancelGate::new_clock_free();
+    let mut p = plan(n, 1);
+    let mut opts = options();
+    let original = with_cx(&gate, |cx| slice_windows(&k, &m, &p, &opts, cx)).unwrap();
+    let refined = |p: &WindowPlan, o: &SliceOptions| {
+        with_cx(&gate, |cx| slice_windows_refined(&k, &m, p, o, cx))
+    };
+    assert_eq!(bits(&original), bits(&refined(&p, &opts).unwrap()));
+    // Demand an actual improvement, independently of the last few bits
+    // of the uncorrected residual on this architecture.
+    p.maximum_relative_halfwidth = original.receipt.maximum_relative_halfwidth * 0.9;
+    assert!(matches!(
+        with_cx(&gate, |cx| slice_windows(&k, &m, &p, &opts, cx)),
+        Err(ModalError::HalfwidthExceeded { .. })
+    ));
+    let corrected = refined(&p, &opts).unwrap();
+    assert!(corrected.receipt.maximum_relative_halfwidth <= p.maximum_relative_halfwidth);
+    let mut corrections = 0;
+    for (before, after) in original.reports.iter().zip(&corrected.reports) {
+        let extra = after.stats.lanczos_iters - before.stats.lanczos_iters;
+        assert!(extra <= before.expected);
+        corrections += extra;
+        for (old, new) in before.modes.iter().zip(&after.modes) {
+            assert_eq!(old.lambda.to_bits(), new.lambda.to_bits());
+            assert!(new.residual <= old.residual);
+            if old.residual / old.lambda.abs() <= p.maximum_relative_halfwidth {
+                assert_eq!(old.phi, new.phi);
+            }
+        }
+    }
+    assert!(corrections > 0);
+    for threads in [2, 7] {
+        p.threads = threads;
+        assert_eq!(bits(&corrected), bits(&refined(&p, &opts).unwrap()));
+    }
+    opts.max_lanczos = 1;
+    assert!(matches!(
+        refined(&p, &opts),
+        Err(ModalError::WindowUnresolved { .. })
+    ));
+    gate.request();
+    assert!(matches!(
+        refined(&p, &options()),
+        Err(ModalError::Cancelled)
+    ));
+}
+
 #[test]
 fn g1_parallel_windows_certified_and_thread_invariant() {
     let n = 80;

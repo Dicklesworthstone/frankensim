@@ -204,6 +204,24 @@ impl ScheduledBowedRenderer {
     #[must_use]
     pub const fn state(&self) -> &BowedStringState { &self.state }
 
+    /// Continue independently from this sample boundary. Copies the contact
+    /// branch, string and body motion, acoustic delay line, and control cursor.
+    /// Allocate outside the audio callback. A failed callback cannot be resumed.
+    pub fn fork(&self) -> Result<Self, BowedScheduleError> {
+        self.state.check_live().map_err(BowedScheduleError::Voice)?;
+        let mut state = self.state.clone();
+        // An empty Vec clone loses its reservation before the very first sample.
+        if state.receipts.is_empty() {
+            state.receipts.reserve_exact(state.subsamples);
+        }
+        Ok(Self {
+            state,
+            controls: self.controls.clone(),
+            next_control: self.next_control,
+            end_sample: self.end_sample,
+        })
+    }
+
     /// Remaining samples in the admitted performance horizon.
     #[must_use]
     pub fn remaining_samples(&self) -> u64 { self.end_sample - self.state.samples_rendered() }

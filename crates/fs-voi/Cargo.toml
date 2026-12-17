@@ -11,11 +11,11 @@ description = "Value-of-information and active validation (fs-voi): the strategi
 layer = "L4"
 
 [dependencies]
+fs-blake3 = { path = "../fs-blake3" }
 fs-evidence = { path = "../fs-evidence" }
 fs-math = { path = "../fs-math" }
 
 [dev-dependencies]
-fs-blake3 = { path = "../fs-blake3" }
 
 [lints]
 workspace = true

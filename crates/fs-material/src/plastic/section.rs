@@ -97,6 +97,33 @@ pub struct ThicknessPoint {
     pub weight_m: f64,
 }
 
+/// Use identical stress integration for equilibrium and energy replay.
+/// In pure extension, mirrored points must cancel even across subdivisions.
+#[derive(Default)]
+pub(crate) struct SectionResultants {
+    sum: [f64; 6],
+    moment_error: [f64; 3],
+}
+
+impl SectionResultants {
+    pub(crate) fn add(&mut self, point: ThicknessPoint, stress: [f64; 3]) {
+        let wz = point.weight_m * point.z_m;
+        for (i, value) in stress.into_iter().enumerate() {
+            self.sum[i] += point.weight_m * value;
+            let (moment, error) = fs_math::eft::two_sum(self.sum[i + 3], wz * value);
+            self.sum[i + 3] = moment;
+            self.moment_error[i] += error;
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> [f64; 6] {
+        for i in 0..3 {
+            self.sum[i + 3] += self.moment_error[i];
+        }
+        self.sum
+    }
+}
+
 /// Complete accepted generalized strain and all native material histories.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayeredPlaneStressState<S> {
@@ -414,8 +441,10 @@ impl<L: SmallStrainLaw> LayeredPlaneStressSection<L> {
     ) -> Result<LayeredPlaneStressResponse<L::State>, SectionError> {
         self.validate_state(old)?;
         self.validate_generalized(&strain)?;
-        let mut resultants = [0.0; 6];
+        let mut resultants = SectionResultants::default();
         let mut tangent = [[0.0; 6]; 6];
+        // Retain the same first-moment cancellation in the tangent.
+        let mut coupling_error = [[0.0; 3]; 3];
         let mut states = Vec::with_capacity(self.points.len());
         let mut offset = 0;
         for layer in &self.layers {
@@ -442,23 +471,32 @@ impl<L: SmallStrainLaw> LayeredPlaneStressSection<L> {
                 let w = point.weight_m;
                 let wz = w * point.z_m;
                 let wzz = wz * point.z_m;
+                resultants.add(point, response.stress_pa);
                 for i in 0..3 {
-                    resultants[i] += w * response.stress_pa[i];
-                    resultants[i + 3] += wz * response.stress_pa[i];
                     for j in 0..3 {
                         // Only the strain column changes from tensor to
                         // engineering shear. S^T diag(1,1,2) is the identity,
                         // so physical stress remains the conjugate resultant.
                         let q = response.tangent_pa[i][j] * if j == 2 { 0.5 } else { 1.0 };
                         tangent[i][j] += w * q;
-                        tangent[i][j + 3] += wz * q;
-                        tangent[i + 3][j] += wz * q;
+                        let (coupling, error) = fs_math::eft::two_sum(tangent[i][j + 3], wz * q);
+                        tangent[i][j + 3] = coupling;
+                        coupling_error[i][j] += error;
                         tangent[i + 3][j + 3] += wzz * q;
                     }
                 }
                 states.push(response.state);
             }
             offset = end;
+        }
+        let resultants = resultants.finish();
+        for i in 0..3 {
+            for j in 0..3 {
+                // Both mixed blocks integrate z Q_ij, even for a
+                // nonsymmetric constitutive tangent.
+                tangent[i][j + 3] += coupling_error[i][j];
+                tangent[i + 3][j] = tangent[i][j + 3];
+            }
         }
         if resultants.iter().any(|value| !value.is_finite())
             || tangent.iter().flatten().any(|value| !value.is_finite())

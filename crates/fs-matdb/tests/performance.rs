@@ -352,6 +352,49 @@ fn multilinear_map_interpolates_inside_and_marks_each_extrapolated_query() {
 }
 
 #[test]
+fn g0_scored_buffer_preserves_si_partials_and_refuses_without_publishing() {
+    let curve = biquadratic(CurveNormalization::AtRating);
+    let map = table(CurveNormalization::AtRating);
+    for (card, x) in [
+        (&curve, &[295.0, 311.0][..]),
+        (&map, &[1.8, 274.15, 0.18][..]),
+    ] {
+        let expected = card.eval_in_domain(x).unwrap();
+        let mut gradient = vec![f64::NAN; x.len()];
+        let value = card.eval_in_domain_into(x, &mut gradient).unwrap();
+        assert_eq!(value.to_bits(), expected.value.to_bits());
+        assert_eq!(gradient, expected.gradient);
+        assert!(card.eval_in_domain_into(x, &mut gradient[1..]).is_err());
+        assert!(card.eval_in_domain_into(&x[1..], &mut gradient).is_err());
+        for invalid in [f64::NAN, -1.0] {
+            let mut outside = x.to_vec();
+            outside[0] = invalid;
+            assert!(card.eval_in_domain_into(&outside, &mut gradient).is_err());
+        }
+        assert_eq!(gradient, expected.gradient);
+    }
+    // In-box value is finite, but the slope at x = 1 overflows.
+    let steep = CurveCard::new(
+        CurveForm::Quadratic,
+        vec![0.0, 0.0, f64::MAX],
+        vec![CurveAxis {
+            name: "flow".into(),
+            dims: Dims::NONE,
+            origin: 0.0,
+            scale: 1.0,
+        }],
+        ValidityDomain::unconstrained().with("flow", 0.0, 1.0),
+        vec![0.5],
+        CurveNormalization::AsAuthored,
+        provenance(),
+    )
+    .unwrap();
+    let mut previous = [7.0];
+    assert!(steep.eval_in_domain_into(&[1.0], &mut previous).is_err());
+    assert_eq!(previous, [7.0]);
+}
+
+#[test]
 fn singleton_coordinates_and_cell_boundary_slopes_are_explicit() {
     let card = CurveCard::grid(
         vec![vec![1.0], vec![0.0, 1.0, 3.0]],
@@ -381,6 +424,12 @@ fn singleton_coordinates_and_cell_boundary_slopes_are_explicit() {
     let first = card.eval_in_domain(&[1.0, 0.0]).unwrap();
     assert_eq!(first.value.to_bits(), (-0.0f64).to_bits());
     assert_eq!(first.gradient, vec![0.0, 1.0]);
+    let mut gradient = [f64::NAN; 2];
+    let knot = card
+        .eval_in_domain_into(&[1.0, 0.0], &mut gradient)
+        .unwrap();
+    assert_eq!(knot.to_bits(), first.value.to_bits());
+    assert_eq!(gradient, [0.0, 1.0]);
     let interior = card.eval_in_domain(&[1.0, 1.0]).unwrap();
     assert_eq!(interior.gradient, vec![0.0, 2.0]);
     assert_eq!(

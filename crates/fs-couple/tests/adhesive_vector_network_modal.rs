@@ -88,7 +88,9 @@ fn network(
                 modes.push(ModalAcousticMode {
                     angular_frequency_rad_s: [1800.0, 2300.0, 2700.0][i],
                     damping_ratio: 0.03,
-                    pressure_per_modal_velocity: C64 { re: 0.5, im: 0.1 },
+                    // Neither free axis has a static datum. Observe the elastic
+                    // velocity while keeping both translations unconstrained.
+                    pressure_per_modal_velocity: C64 { re: 0.5, im: 0.0 },
                 });
             }
             let mut model =

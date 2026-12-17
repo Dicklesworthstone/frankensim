@@ -17,6 +17,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod chiller;
+pub mod fan;
 mod grid;
 use grid::PreparedGrid;
 
@@ -29,6 +31,7 @@ use crate::{
 
 /// Stable constitutive-v1 law identity for performance curves and maps.
 pub const PERFORMANCE_CURVE_LAW: &str = "equipment-performance-curve";
+const MAX_AXES: usize = 32;
 
 /// Polynomial order follows the corresponding EnergyPlus curve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,7 +220,7 @@ impl CurveCard {
         normalization: CurveNormalization,
         provenance: Provenance,
     ) -> Result<Self, MatDbError> {
-        if nodes.len() != axes.len() || axes.is_empty() || axes.len() > 32 {
+        if nodes.len() != axes.len() || axes.is_empty() || axes.len() > MAX_AXES {
             return Err(invalid("each of 1 to 32 grid axes requires a node vector"));
         }
         let count = nodes
@@ -410,7 +413,7 @@ impl CurveCard {
                 }
                 Ok(value as usize)
             };
-            axis_count = count("grid.axes", 32)?;
+            axis_count = count("grid.axes", MAX_AXES)?;
             coefficient_count = 1;
             let mut nodes = Vec::with_capacity(axis_count);
             grid_parameters = 1 + axis_count;
@@ -551,13 +554,16 @@ impl CurveCard {
         &self.rating_point
     }
 
-    fn classify(&self, x: &[f64]) -> Result<CurveFlag, MatDbError> {
+    fn classify(&self, x: &[f64], diagnostics: bool) -> Result<CurveFlag, MatDbError> {
         if x.len() != self.axes.len() {
             return Err(invalid("wrong number of performance coordinates"));
         }
         let mut flag = CurveFlag::InBox;
         for (axis, &coordinate) in self.axes.iter().zip(x) {
             if !coordinate.is_finite() {
+                if !diagnostics {
+                    return Err(invalid("performance coordinate is not finite"));
+                }
                 return Err(MatDbError::NonFiniteQueryPoint {
                     axis: axis.name.clone(),
                     bits: coordinate.to_bits(),
@@ -565,6 +571,11 @@ impl CurveCard {
             }
             let (lo, hi) = self.model.validity.bounds()[&axis.name];
             if matches!(flag, CurveFlag::InBox) && (coordinate < lo || coordinate > hi) {
+                if !diagnostics {
+                    return Err(invalid(
+                        "scored performance evaluation refuses extrapolation",
+                    ));
+                }
                 flag = CurveFlag::Extrapolated {
                     axis: axis.name.clone(),
                     distance: (coordinate - coordinate.clamp(lo, hi)).abs(),
@@ -576,7 +587,7 @@ impl CurveCard {
 
     /// Evaluate the polynomial continuation and report its validity explicitly.
     pub fn eval(&self, x: &[f64]) -> Result<CurveValue, MatDbError> {
-        let flag = self.classify(x)?;
+        let flag = self.classify(x, true)?;
         if matches!(flag, CurveFlag::Extrapolated { distance, .. } if !distance.is_finite()) {
             return Err(invalid("performance extrapolation distance is not finite"));
         }
@@ -585,7 +596,7 @@ impl CurveCard {
 
     /// Evaluate only when every coordinate is supported, suitable for scored use.
     pub fn eval_in_domain(&self, x: &[f64]) -> Result<CurveValue, MatDbError> {
-        let flag = self.classify(x)?;
+        let flag = self.classify(x, true)?;
         if matches!(flag, CurveFlag::Extrapolated { .. }) {
             return Err(invalid(
                 "scored performance evaluation refuses extrapolation",
@@ -594,11 +605,47 @@ impl CurveCard {
         self.evaluate(x, flag)
     }
 
-    fn evaluate(&self, coordinates: &[f64], flag: CurveFlag) -> Result<CurveValue, MatDbError> {
-        if let Some(grid) = &self.grid {
-            let (value, gradient) = grid.evaluate(&self.coefficients, coordinates);
-            return self.result(value, gradient, flag);
+    /// Scored lookup for component steps. Supply one gradient slot per SI
+    /// coordinate. No heap allocation, including on refusal. Errors leave the
+    /// caller's gradient unchanged. Use `eval` for named axis diagnostics.
+    pub fn eval_in_domain_into(&self, x: &[f64], gradient: &mut [f64]) -> Result<f64, MatDbError> {
+        self.classify(x, false)?;
+        if gradient.len() != x.len() {
+            return Err(invalid("wrong number of performance gradient slots"));
         }
+        let mut scratch = [0.0; MAX_AXES];
+        let partials = &mut scratch[..x.len()];
+        let value = self.evaluate_into(x, partials)?;
+        gradient.copy_from_slice(partials);
+        Ok(value)
+    }
+
+    fn evaluate(&self, x: &[f64], flag: CurveFlag) -> Result<CurveValue, MatDbError> {
+        let mut gradient = vec![0.0; x.len()];
+        let value = self.evaluate_into(x, &mut gradient)?;
+        Ok(CurveValue {
+            value,
+            gradient,
+            flag,
+        })
+    }
+
+    fn evaluate_into(&self, x: &[f64], gradient: &mut [f64]) -> Result<f64, MatDbError> {
+        let value = if let Some(grid) = &self.grid {
+            grid.evaluate(&self.coefficients, x, gradient)
+        } else {
+            self.polynomial(x, gradient)?
+        } / self.divisor;
+        for d in &mut *gradient {
+            *d /= self.divisor;
+        }
+        if !value.is_finite() || gradient.iter().any(|d| !d.is_finite()) {
+            return Err(invalid("performance value or derivative is not finite"));
+        }
+        Ok(value)
+    }
+
+    fn polynomial(&self, coordinates: &[f64], gradient: &mut [f64]) -> Result<f64, MatDbError> {
         let mut x = [0.0; 2];
         for (i, (axis, &value)) in self.axes.iter().zip(coordinates).enumerate() {
             x[i] = (value - axis.origin) / axis.scale;
@@ -608,48 +655,28 @@ impl CurveCard {
         }
         let (x, y) = (x[0], x[1]);
         let c = &self.coefficients;
-        let (value, gradient) = match self.form {
-            CurveForm::Quadratic => (c[0] + x * (c[1] + x * c[2]), vec![c[1] + 2.0 * c[2] * x]),
+        let (value, partials) = match self.form {
+            CurveForm::Quadratic => (c[0] + x * (c[1] + x * c[2]), [c[1] + 2.0 * c[2] * x, 0.0]),
             CurveForm::Cubic => (
                 c[0] + x * (c[1] + x * (c[2] + x * c[3])),
-                vec![c[1] + x * (2.0 * c[2] + 3.0 * c[3] * x)],
+                [c[1] + x * (2.0 * c[2] + 3.0 * c[3] * x), 0.0],
             ),
             CurveForm::Biquadratic => (
                 c[0] + x * (c[1] + x * c[2]) + y * (c[3] + y * c[4]) + c[5] * x * y,
-                vec![
+                [
                     c[1] + 2.0 * c[2] * x + c[5] * y,
                     c[3] + 2.0 * c[4] * y + c[5] * x,
                 ],
             ),
             CurveForm::Bilinear => (
                 c[0] + c[1] * x + c[2] * y + c[3] * x * y,
-                vec![c[1] + c[3] * y, c[2] + c[3] * x],
+                [c[1] + c[3] * y, c[2] + c[3] * x],
             ),
             CurveForm::Grid => return Err(invalid("performance grid was not prepared")),
         };
-        let gradient = gradient
-            .iter()
-            .zip(&self.axes)
-            .map(|(d, a)| d / a.scale)
-            .collect();
-        self.result(value, gradient, flag)
-    }
-
-    fn result(
-        &self,
-        value: f64,
-        gradient: Vec<f64>,
-        flag: CurveFlag,
-    ) -> Result<CurveValue, MatDbError> {
-        let value = value / self.divisor;
-        let gradient: Vec<_> = gradient.into_iter().map(|d| d / self.divisor).collect();
-        if !value.is_finite() || gradient.iter().any(|d| !d.is_finite()) {
-            return Err(invalid("performance value or derivative is not finite"));
+        for ((d, axis), partial) in gradient.iter_mut().zip(&self.axes).zip(partials) {
+            *d = partial / axis.scale;
         }
-        Ok(CurveValue {
-            value,
-            gradient,
-            flag,
-        })
+        Ok(value)
     }
 }

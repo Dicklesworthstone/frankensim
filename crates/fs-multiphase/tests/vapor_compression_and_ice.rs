@@ -365,6 +365,37 @@ fn fs_ports_conformance_and_durable_codec_roundtrips_for_all_four_components() {
     });
 }
 
+// G3/G5: preparation must be invisible both on and off the prepared isobar.
+#[test]
+fn prepared_evaporator_matches_full_flash_when_pressure_changes() {
+    let hx = CondenserEvaporatorHXComponent::new(CondenserEvaporatorHXConfig::evaporator_default(
+        RefrigerantSpecies::R448A,
+    ))
+    .expect("evaporator");
+    let mut prepared = hx.clone();
+    prepared.prepare_evaporator(430_000.0).expect("flash");
+    let initial = hx.initial_state(264.0).expect("clean coil");
+    with_cx(|cx| {
+        let step = |coil: &CondenserEvaporatorHXComponent, pressure| {
+            let input = coil
+                .build_inputs(
+                    &initial, 60.0, pressure, 245_000.0, 0.04, 275.15, 0.0, 1.0, 2.5e-4, 0.0,
+                )
+                .expect("ports");
+            let mut out = vec![0.0; coil.layout().output_len()];
+            let mut next = initial.clone();
+            let proposal = coil
+                .propose(&initial, 60.0, &input, &mut next, &mut out, cx)
+                .expect("step");
+            assert!(matches!(proposal, Proposal::Step(_)));
+            (next, out)
+        };
+        for p in [430_000.0, 400_000.0] {
+            assert_eq!(step(&hx, p), step(&prepared, p));
+        }
+    });
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn evaporator_frosting_degrades_ua_and_defrost_drains_meltwater_restoring_capacity() {

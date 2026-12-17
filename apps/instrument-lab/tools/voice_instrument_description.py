@@ -14,7 +14,9 @@ import argparse
 import dataclasses
 import math
 import pathlib
+import re
 import sys
+from itertools import accumulate
 from typing import Dict, List, Optional, Set, Tuple
 
 DESCRIPTION_HEADER = "frankensim.voice-instrument-description.v1"
@@ -27,6 +29,7 @@ CANONICAL_VOICE_ORDER: List[str] = [
     "fold",
     "fold_damping_upper",
     "fold_mapping",
+    "rest_gap",
     "fold_tension",
     "glottal_orifice",
     "termination",
@@ -48,6 +51,7 @@ CANONICAL_VOICE_ORDER: List[str] = [
 ]
 
 MULTI_KEYS: Set[str] = {
+    "rest_gap",
     "fold_tension",
     "subglottal_tube",
     "subglottal",
@@ -88,6 +92,52 @@ def _split_csv(value: str) -> List[str]:
     if not value or value == "-":
         return []
     return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def _moving_fricative(noise: str, base: List[str], target: List[str]) -> str:
+    """Invert voice_performance::shape_constriction for the measured endpoint."""
+    def geometry(rows):
+        sections = [tuple(map(float, row.split())) for row in rows]
+        if not sections or any(len(s) != 2 or not all(0 < x < math.inf for x in s) for s in sections):
+            raise ValueError("expected positive, finite section areas and lengths")
+        return sections
+
+    vowel, consonant = geometry(base), geometry(target)
+    fields = noise.split()
+    if len(fields) not in (3, 4, 5) or (len(fields) > 3 and fields[3] != "stevens"):
+        raise ValueError("expected a native fricative_noise law")
+    k, j = map(int, fields[1:3])
+    m = int(fields[4]) if len(fields) == 5 else k
+    if not (0 <= k <= m < len(consonant) - 1 and k < j < len(consonant)
+            and consonant[k][0] < consonant[j][0] == max(a for a, _ in consonant[k+1:])):
+        raise ValueError("the constriction needs the measured expansion and a downstream section")
+
+    # Native section_at_fraction accumulates lengths in order. Python's
+    # compensated sum can disagree at a section boundary.
+    ends = list(accumulate((length for _, length in consonant), initial=0.0))
+    base_length = 0.0
+    for _, length in vowel:
+        base_length += length
+
+    def base_section(index):
+        if len(vowel) == len(consonant):
+            return index
+        # Only use a base section whose centre maps back into the stated
+        # target section. Nearest-index rounding can move a narrow throat.
+        before = 0.0
+        for i, (_, length) in enumerate(vowel[:-1]):
+            at = (before + 0.5 * length) / base_length * ends[-1]
+            if ends[index] <= at < ends[index + 1]:
+                return i
+            before += length
+        raise ValueError(f"no base section maps to fricative section {index}")
+
+    k = base_section(k)
+    j = max(range(k + 1, len(vowel)), key=lambda i: vowel[i][0])
+    fields[1:3] = str(k), str(j)
+    if len(fields) == 5:
+        fields[4] = str(base_section(m))
+    return " ".join(fields)
 
 
 @dataclasses.dataclass
@@ -317,7 +367,7 @@ class VoiceInstrumentDescription:
         spec = self._require_config(config)
         return spec.filename or f"{config}.performance"
 
-    def lower_card(self, config: str) -> str:
+    def _resolve(self, config: str):
         spec = self._require_config(config)
         scalars = dict(self.defaults)
         multis: Dict[str, List[str]] = {}
@@ -342,7 +392,85 @@ class VoiceInstrumentDescription:
         scalars.update(spec.scalars)
         for k, v in spec.multis.items():
             multis[k] = list(v)
+        return spec, scalars, multis
 
+    def lower_card(self, config: str) -> str:
+        return self._emit(*self._resolve(config))
+
+    def tract_phrase(
+        self, config: str, *, via: Optional[str] = None, move_s: Optional[Tuple[float, float, float, float]] = None,
+        steps: Optional[int] = None, pressure: Optional[List[Tuple[float, float]]] = None,
+        rest_gap: Optional[List[Tuple[float, float]]] = None,
+    ) -> str:
+        """Hold the initial tract or move to a second measured shape and back in one solve."""
+        _, source, tracks = self._resolve(config)
+
+        def subject(card):
+            match = re.match(r"(?:birkholz-2020-dvtd|dvtd-2020)-(s[0-9]+)-", card["tract_source"])
+            if not match:
+                raise ValueError("tract phrases require a DVTD subject identifier")
+            return match[1]
+
+        speaker = subject(source)
+        if "glottal_orifice" in source or "fricative_noise" in source or "fold" not in source:
+            raise ValueError("the base must be a sung tract with moving folds")
+        rate, frames, substeps = map(int, source["audio"].split())
+        if not (8000 <= rate <= 192000 and 1 <= frames <= 120 * rate and 1 <= substeps <= 16):
+            raise ValueError("invalid native voice audio rate, sample count or mechanics ratio")
+        duration = frames / rate
+        # Drop the old word's motion and its consonant-specific fold trim
+        # from both conditions. Keep the base fold, wall, gas and breath.
+        for name in ("keyframes", "tract_move", "fold_tension"):
+            tracks.pop(name, None)
+        comments = [f"# Derived from {config}. Base fold parameters include the source card's model trim.",
+                    "# Authored controls. No concurrent measured fold motion, pressure or voicing interval."]
+        if rest_gap is not None and source["fold"].split()[:1] != ["two_mass"]:
+            raise ValueError("rest_gap needs a two_mass fold")
+        for name, points in (("subglottal", pressure), ("rest_gap", rest_gap)):
+            if points is None:
+                continue
+            last = -1.0
+            if not 1 <= len(points) <= 4096:
+                raise ValueError(f"expected 1 to 4096 {name} points")
+            tracks[name] = []
+            for time, value in points:
+                if not (0 <= time <= duration and time > last):
+                    raise ValueError(f"{name} needs increasing times inside the audio span")
+                if name == "rest_gap" and not 0 < value < math.inf:
+                    raise ValueError("expected a finite positive rest gap in metres")
+                if name == "subglottal" and not 0 <= value < math.inf:
+                    raise ValueError("expected finite nonnegative pressure in Pa")
+                tracks[name].append(f"{time} {value}")
+                last = time
+        if via is not None:
+            _, other, geometry = self._resolve(via)
+            if (subject(other) != speaker or other["tract_source"] == source["tract_source"]
+                    or geometry["section"] == tracks["section"]):
+                raise ValueError("choose a different tract from the same DVTD subject")
+            if "fricative_throat" in other:
+                raise ValueError("a fixed fricative_throat cannot describe the moving tract")
+            if move_s is None or steps is None or not 1 <= steps <= 255:
+                raise ValueError("--via-tract requires --move-s and 1 to 255 steps per move")
+            start, reach, leave, end = move_s
+            if not 0 <= start < reach <= leave < end <= duration:
+                raise ValueError("tract moves must be ordered and fit the audio span")
+            ticks = [math.floor(t * (rate * substeps) + 0.5) for t in move_s]
+            if min(ticks[1] - ticks[0], ticks[3] - ticks[2]) < steps:
+                raise ValueError("each tract shape needs at least one mechanics step")
+            comments.append(f"# Via {via}. Only the tract geometry and its fricative law are transferred.")
+            tracks["keyframes"] = [f"keyframe via source {other['tract_source']}",
+                                   f"keyframe via licence {other['tract_licence']}",
+                                   *(f"keyframe_section via {s}" for s in geometry["section"])]
+            tracks["tract_move"] = [f"{start} {reach} via {steps}", f"{leave} {end} card {steps}"]
+            if "fricative_noise" in other:
+                source["fricative_noise"] = _moving_fricative(
+                    other["fricative_noise"], tracks["section"], geometry["section"])
+        elif move_s is not None or steps is not None:
+            raise ValueError("movement controls require --via-tract")
+        return self._emit(VoiceConfigSpec(comments_pre=comments), source, tracks)
+
+    @staticmethod
+    def _emit(spec, scalars, multis) -> str:
         out: List[str] = []
         for c in spec.comments_pre:
             out.append(c)
@@ -388,14 +516,36 @@ class VoiceInstrumentDescription:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="For an authored /a s a/ gesture, try data/instruments/descriptions/voice/description.tsv "
+               "--config dvtd-s1-ala-C3-vcv --via-tract dvtd-s1-11-bass-s-rig-1003mW-stevens "
+               "--move-s .35 .45 .55 .65 --steps-per-move 2. Replace the movement controls with "
+               "--hold-tract for the matching vowel. Use voice/render.sh with PACKS for native audio and traces.",
+    )
     parser.add_argument("description", type=pathlib.Path, help="path to description.tsv")
+    phrase = parser.add_mutually_exclusive_group()
+    phrase.add_argument("--hold-tract", action="store_true", help="hold the initial DVTD tract without word-specific fold trim")
+    phrase.add_argument("--via-tract", metavar="CONFIG", help="move to another tract from the same DVTD subject and back")
+    parser.add_argument("--move-s", nargs=4, type=float, metavar=("START", "REACH", "LEAVE", "RETURN"),
+                        help="absolute times in seconds for the two tract movements")
+    parser.add_argument("--steps-per-move", type=int, help="native intermediate and final shapes per movement")
+    parser.add_argument("--subglottal", type=float, nargs=2, action="append", metavar=("TIME_S", "PA"),
+                        help="repeat to replace the pressure schedule for a held or moving tract")
+    parser.add_argument("--rest-gap", type=float, nargs=2, action="append", metavar=("TIME_S", "GAP_M"),
+                        help="repeat for the two-mass fold's full resting opening in metres. The solver "
+                             "interpolates linearly and holds the first and last values outside the knots")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--list", action="store_true", help="list all declared configurations")
     group.add_argument("--default-configs", action="store_true", help="list default render.sh configurations")
     group.add_argument("--lower", type=pathlib.Path, metavar="OUT_DIR", help="lower all configurations into OUT_DIR")
     group.add_argument("--config", help="print one lowered configuration to stdout")
     args = parser.parse_args(argv)
+    if args.hold_tract or args.via_tract is not None:
+        if not args.config:
+            parser.error("tract controls require one --config")
+    elif args.move_s or args.steps_per_move is not None or args.subglottal or args.rest_gap:
+        parser.error("phrase controls require --hold-tract or --via-tract")
 
     desc = VoiceInstrumentDescription.load(args.description)
     if args.list:
@@ -407,6 +557,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     elif args.lower is not None:
         n = desc.lower_all(args.lower)
         print(f"lowered {n} {desc.family} cards to {args.lower}")
+    elif args.hold_tract or args.via_tract is not None:
+        sys.stdout.write(desc.tract_phrase(args.config, via=args.via_tract, move_s=args.move_s,
+                                          steps=args.steps_per_move, pressure=args.subglottal, rest_gap=args.rest_gap))
     elif args.config is not None:
         sys.stdout.write(desc.lower_card(args.config))
     return 0

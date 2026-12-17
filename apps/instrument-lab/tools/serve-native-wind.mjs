@@ -1,5 +1,6 @@
 // Optional loopback companion for the original native physical performers.
 import http from 'node:http';
+import {finished} from 'node:stream/promises';
 import {access, lstat, mkdir, mkdtemp, open, realpath, rm, stat, writeFile} from 'node:fs/promises';
 import {constants, createReadStream} from 'node:fs';
 import {spawn} from 'node:child_process';
@@ -12,8 +13,12 @@ import {DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, MAX_LOG_BYTES, MAX_OUTPUT_BYTES, MAX
   MAX_HISTORY_BYTES, FINITE_GAS_STRING_RESULT_FORMAT, FINITE_GAS_STRING_SCHEMAS,
   NativeWindError, SUPPORTED_SCHEMAS, STRING_SCHEMAS, RESOLVED_SCHEMAS, LIP_SCHEMAS, VOICE_SCHEMAS, PLATE_SCHEMAS, validateInput, validateWave} from './native-wind-protocol.mjs';
 
-import {nativePressureReceipt} from './native-pressure-receipt.mjs';
-import {PRESSURE_RECEIPT_HEADER} from '../src/native-wave.mjs';
+import {nativePressureResult} from './native-pressure-receipt.mjs';
+import {LIP_RESULT} from '../src/native-lip-windows.mjs';
+import {FLUE_LIMIT, FLUE_RESULT, REED_RESULT, BRIDGE_RESULT, bridgeTracePlan, readBridgeTrace,
+  flueTracePlan, readFlueTrace, reedTracePlan, readReedTrace} from '../src/native-flue-trace.mjs';
+import {TRACE_LIMIT, TRACE_HEADER_LIMIT, TRACE_RESULT, voiceTracePlan, readVoiceTrace} from '../src/native-voice-trace.mjs';
+import {PRESSURE_RECEIPT_HEADER, VOICE_RIG_HEADER, inspectNativeWave, voiceRigSummary} from '../src/native-wave.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const types = {'.html':'text/html; charset=utf-8', '.js':'text/javascript; charset=utf-8',
@@ -81,7 +86,7 @@ async function serveAsset(req, res, dist, pathname) {
     res.once('close', () => stream.destroy()); stream.pipe(res); }
   return true;
 }
-function runNative(engine, input, output, dir, signal, outputLimit, experiment, historyLimit) {
+function runNative(engine, input, output, dir, signal, outputLimit, experiment, historyLimit, trace) {
     const {attachments, decimate, gasSources, stringProfiles, coatingStrainGuard, finiteGasString} = experiment;
     const sourceArgs = attachments.flatMap(file => ['--attached-source', file.path]);
     const gasArgs = gasSources ? ['--gas-water', gasSources.waterSpecies ?? 'none',
@@ -94,7 +99,8 @@ function runNative(engine, input, output, dir, signal, outputLimit, experiment, 
       String(coatingStrainGuard.maximumBytes), String(coatingStrainGuard.maximumWork)] : [];
     const history = join(dir, 'output.history.csv');
     const command = experiment.renderer === 'strings' ? [] : [experiment.renderer ?? 'wind'];
-    const args = experiment.renderer === 'finite-gas-string'
+    const args = experiment.renderer === 'voice-rig' ? [input, output]
+      : experiment.renderer === 'finite-gas-string'
       ? [input, finiteGasString.solidPath, output, '--gas-record', finiteGasString.gasRecordPath,
         '--self-contained', '--history-output', history, '--require-sample-rate', '48000', ...sourceArgs, ...gasArgs]
       // These commands do not accept wind's attachment or decimation flags.
@@ -107,6 +113,17 @@ function runNative(engine, input, output, dir, signal, outputLimit, experiment, 
         '--self-contained', ...(decimate ? ['--decimate'] : []), ...sourceArgs, ...gasArgs, ...profileArgs, ...coatingArgs];
     const outputs = [[output, outputLimit, 'WAV'],
       ...(experiment.renderer === 'finite-gas-string' ? [[history, historyLimit, 'history']] : [])];
+    if (trace?.forces) {
+      args.push('--bridge-force', trace.forces);
+      outputs.push([trace.forces, FLUE_LIMIT, 'connection forces']);
+    } else if (trace?.flows) {
+      args.push('--aperture-flows', trace.flows);
+      if (trace.kind === 'flue') args.push('--mouth-work');
+      outputs.push([trace.flows, FLUE_LIMIT, trace.kind + ' trace']);
+    } else if (trace) {
+      args.push('--glottal-trace', trace.data);
+      outputs.push([trace.data, TRACE_LIMIT, 'fold trace'], [trace.header, TRACE_HEADER_LIMIT, 'trace header']);
+    }
     return runNativeCommand(engine, args, dir, signal, outputs, 'renderer');
 }
 function runNativeCommand(engine, args, dir, signal, outputs, label) {
@@ -222,12 +239,13 @@ async function compileMaterialManifests(engine, experiment, dir, signal) {
 }
 
 export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER || null,
+  voiceRigEngine = process.env.FSIM_VOICE_RIG || null,
   stringsEngine = process.env.FSIM_MATERIAL_STRINGS || null,
   finiteGasStringEngine = process.env.FSIM_FINITE_GAS_STRING || null,
   materialCompiler = process.env.FSIM_MATDB_COMPILER || null,
   dist = resolve(here, '../dist'), timeoutMs = DEFAULT_TIMEOUT_MS,
   maximumOutputBytes = MAX_OUTPUT_BYTES, maximumHistoryBytes = MAX_HISTORY_BYTES, tempRoot = tmpdir()} = {}) {
-  if ([engine, stringsEngine, finiteGasStringEngine, materialCompiler].some(path => path && !isAbsolute(path))) throw new Error('Native executables must be absolute paths.');
+  if ([engine, voiceRigEngine, stringsEngine, finiteGasStringEngine, materialCompiler].some(path => path && !isAbsolute(path))) throw new Error('Native executables must be absolute paths.');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS
       || !Number.isInteger(maximumOutputBytes) || maximumOutputBytes < 44 || maximumOutputBytes > MAX_OUTPUT_BYTES
       || !Number.isInteger(maximumHistoryBytes) || maximumHistoryBytes < 1 || maximumHistoryBytes > MAX_HISTORY_BYTES)
@@ -235,9 +253,20 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
   dist = resolve(dist); tempRoot = resolve(tempRoot);
   const token = randomBytes(32).toString('hex'); let active = null, closing = false;
   const server = http.createServer(async (req, res) => {
-    const send = (status, value) => { if (res.destroyed || res.writableEnded) return;
-      res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...(status === 413 ? {'Connection':'close'} : {})});
-      res.end(JSON.stringify(value)); };
+    const send = (status, value) => {
+      const reply = () => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', ...(status === 413 ? {'Connection':'close'} : {})});
+        res.end(JSON.stringify(value));
+      };
+      if (status !== 413 || req.complete || req.destroyed) return reply();
+      // Closing while the client is still writing can turn a 413 into ECONNRESET.
+      // Discard in-flight bytes without buffering or reserving the render slot.
+      // A client that sent only headers must still receive a prompt refusal.
+      const drained = finished(req, {cleanup:true, signal:AbortSignal.timeout(Math.min(timeoutMs, 1000))});
+      req.resume();
+      return drained.then(reply, reply);
+    };
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
@@ -251,17 +280,20 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
     catch { return send(400, {error:'Invalid request path.'}); }
     try {
       if (req.method === 'GET' && pathname === '/api/native-wind/status') {
-        const [wind, strings, finiteGasString, compiler] = await Promise.all([available(engine), available(stringsEngine), available(finiteGasStringEngine), available(materialCompiler)]);
+        const [wind, strings, finiteGasString, compiler, rig] = await Promise.all([
+          available(engine), available(stringsEngine), available(finiteGasStringEngine), available(materialCompiler), available(voiceRigEngine)]);
         return send(200,
-        {available:!closing && (wind || strings || finiteGasString),
+        {available:!closing && (wind || strings || finiteGasString || rig),
           renderers:{wind:!closing && wind, strings:!closing && strings, resolved:!closing && wind,
-            lip:!closing && wind, voice:!closing && wind, plate:!closing && wind,
+            lip:!closing && wind, voice:!closing && wind, 'voice-rig':!closing && rig, plate:!closing && wind,
             'finite-gas-string':!closing && finiteGasString}, busy:active !== null, token,
           maximumSourceBytes:MAX_SOURCE_BYTES, maximumOutputBytes, maximumHistoryBytes, timeoutMs,
-          supportedSchemas:[...(wind ? [...SUPPORTED_SCHEMAS, ...RESOLVED_SCHEMAS, ...LIP_SCHEMAS, ...VOICE_SCHEMAS, ...PLATE_SCHEMAS] : []), ...(strings ? STRING_SCHEMAS : []),
+          supportedSchemas:[...(wind ? [...SUPPORTED_SCHEMAS, ...RESOLVED_SCHEMAS, ...LIP_SCHEMAS, ...VOICE_SCHEMAS, ...PLATE_SCHEMAS] : rig ? VOICE_SCHEMAS : []), ...(strings ? STRING_SCHEMAS : []),
             ...(finiteGasString ? FINITE_GAS_STRING_SCHEMAS : [])],
           maximumAttachments:MAX_ATTACHMENTS, maximumAttachmentFileBytes:MAX_ATTACHMENT_FILE_BYTES,
           maximumAttachmentBytes:MAX_ATTACHMENT_BYTES, maximumRequestBytes:MAX_REQUEST_BYTES, supportsGasSources:true, supportsPressureReceipts:true,
+          supportsGlottalTrace:!closing && wind, supportsFlueTrace:!closing && wind, supportsReedTrace:!closing && wind,
+          supportsBridgeTrace:!closing && strings,
           supportsCoatingStrainGuard:true, supportsMaterialManifests:!closing && compiler});
       }
       if (pathname !== '/api/native-wind/render' || req.method !== 'POST') {
@@ -285,10 +317,35 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
       let dir;
       try {
         let experiment = await sourceBody(req, controller.signal, bundled);
+        let plan, windTrace, bridge;
+        const force = req.headers['x-native-bridge-force'];
+        if (force !== undefined) {
+          if (force !== '1' || experiment.renderer !== 'strings' || experiment.stringProfiles?.contactThermalPath)
+            throw new NativeWindError(400, 'Force capture requires material strings without a contact heat profile.');
+          try { bridge = bridgeTracePlan(new TextDecoder().decode(experiment.source), experiment.decimate); }
+          catch (error) { throw new NativeWindError(400, error.message); }
+        }
+        const flue = req.headers['x-native-flue-trace'], reed = req.headers['x-native-reed-trace'];
+        if (flue !== undefined || reed !== undefined) {
+          if (flue !== undefined && reed !== undefined) throw new NativeWindError(400, 'Choose either flue or reed capture.');
+          if ((flue ?? reed) !== '1' || (experiment.renderer ?? 'wind') !== 'wind')
+            throw new NativeWindError(400, 'Only the wind renderer can record flue or reed traces.');
+          const makePlan = reed ? reedTracePlan : flueTracePlan;
+          try { windTrace = makePlan(new TextDecoder().decode(experiment.source), experiment.decimate); }
+          catch (error) { throw new NativeWindError(400, error.message); }
+        }
+        if (req.headers['x-native-glottal-trace'] !== undefined) {
+          if (req.headers['x-native-glottal-trace'] !== '1' || experiment.renderer !== 'voice')
+            throw new NativeWindError(400, 'Only the sung voice renderer can record a fold trace.');
+          try { plan = voiceTracePlan(new TextDecoder().decode(experiment.source)); }
+          catch (error) { throw new NativeWindError(400, error.message); }
+        }
         const selectedEngine = experiment.renderer === 'strings' ? stringsEngine
+          : experiment.renderer === 'voice-rig' ? voiceRigEngine
           : experiment.renderer === 'finite-gas-string' ? finiteGasStringEngine : engine;
         if (!await available(selectedEngine)) throw new NativeWindError(503, experiment.renderer === 'strings'
           ? 'Native material-string executable is unavailable. Build material_strings and configure its absolute path.'
+          : experiment.renderer === 'voice-rig' ? 'Configure FSIM_VOICE_RIG with the absolute path to the voice_rig executable.'
           : experiment.renderer === 'finite-gas-string'
             ? 'Native finite-gas string executable is unavailable. Build finite_gas_string and configure its absolute path.'
           : 'Native music_render executable is unavailable. Build it and configure its absolute path.');
@@ -305,13 +362,52 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
           await writeFile(destination, attachment.bytes, {mode:0o600, flag:'wx'});
         }
         experiment = await compileMaterialManifests(materialCompiler, experiment, dir, controller.signal);
-        const diagnostics = await runNative(selectedEngine, input, output, dir, controller.signal, maximumOutputBytes, experiment, maximumHistoryBytes);
+        // Leading dots are outside the admitted attachment namespace.
+        const trace = bridge ? {forces:join(dir, '.output.forces.tsv')}
+          : windTrace ? {flows:join(dir, '.output.flows'), kind:windTrace.kind}
+          : plan && {data:join(dir, 'output.glottal.f32'), header:join(dir, 'output.glottal.json')};
+        const diagnostics = await runNative(selectedEngine, input, output, dir, controller.signal, maximumOutputBytes, experiment, maximumHistoryBytes, trace);
         const wave = await readWave(output, maximumOutputBytes, experiment.renderer ?? 'wind', experiment.decimate);
         if (controller.signal.aborted) throw controller.signal.reason;
-        let receipt;
-        try { receipt = await nativePressureReceipt(experiment.renderer ?? 'wind', output, diagnostics, wave); }
-        catch (error) { throw new NativeWindError(502, error.message); }
+        let receipt, rig, fold, lipProvenance, flows, forces;
+        try {
+          if (bridge) {
+            forces = await readBoundedOutput(trace.forces, FLUE_LIMIT, 'connection forces');
+            readBridgeTrace(forces, bridge);
+          } else if (windTrace) {
+            flows = await readBoundedOutput(trace.flows, FLUE_LIMIT, windTrace.kind + ' trace');
+            if (windTrace.kind === 'reed') readReedTrace(flows, windTrace);
+            else readFlueTrace(flows, windTrace);
+          } else if (trace) {
+            const header = await readBoundedOutput(trace.header, TRACE_HEADER_LIMIT, 'trace header', true);
+            const data = await readBoundedOutput(trace.data, TRACE_LIMIT, 'fold trace');
+            fold = readVoiceTrace(header, data, plan);
+          }
+          if (experiment.renderer === 'voice-rig') rig = voiceRigSummary(diagnostics.stdout, inspectNativeWave(wave));
+          else ({receipt, lipProvenance} = await nativePressureResult(experiment.renderer ?? 'wind', output, diagnostics, wave, fold?.header, windTrace));
+        } catch (error) { throw new NativeWindError(502, error.message); }
         if (controller.signal.aborted) throw controller.signal.reason;
+        if (forces) {
+          if (receipt?.sampleRateHz !== bridge.outputRate || receipt.samples !== bridge.samples)
+            throw new NativeWindError(502, 'Force capture needs matching WAV calibration, clock and duration.');
+          return send(200, {format:BRIDGE_RESULT, wave:wave.toString('base64'), receipt, trace:forces.toString('base64')});
+        }
+        if (flows) {
+          if (receipt?.samples !== windTrace.samples) throw new NativeWindError(502, 'Wind trace needs matching WAV calibration and duration.');
+          const format = windTrace.kind === 'reed' ? REED_RESULT : FLUE_RESULT;
+          return send(200, {format, wave:wave.toString('base64'), receipt, trace:flows.toString('base64')});
+        }
+        if (lipProvenance && req.headers['x-native-lip-windows'] === '1') {
+          send(200, {format:LIP_RESULT, wave:wave.toString('base64'), receipt,
+            provenance:lipProvenance.toString('base64')});
+          return;
+        }
+        if (fold) {
+          if (!receipt) throw new NativeWindError(502, 'The fold trace needs the native voice provenance.');
+          send(200, {format:TRACE_RESULT, wave:wave.toString('base64'), receipt,
+            header:fold.headerBytes.toString('base64'), trace:fold.bytes.toString('base64')});
+          return;
+        }
         if (experiment.renderer === 'finite-gas-string') {
           if (!receipt) throw new NativeWindError(502, 'Native finite-gas string pressure calibration is missing.');
           const history = await readBoundedOutput(join(dir, 'output.history.csv'), maximumHistoryBytes, 'history', true);
@@ -321,6 +417,7 @@ export function createNativeWindServer({engine = process.env.FSIM_MUSIC_RENDER |
           return;
         }
         res.writeHead(200, {'Content-Type':'audio/wav', 'Content-Length':wave.length,
+          ...(rig ? {[VOICE_RIG_HEADER]:JSON.stringify(rig)} : {}),
           ...(receipt ? {[PRESSURE_RECEIPT_HEADER]:JSON.stringify(receipt)} : {})}); res.end(wave);
       } finally {
         clearTimeout(timer); res.off('close', disconnected);
@@ -347,6 +444,7 @@ async function cli() {
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--help') {
+      console.log('Set FSIM_VOICE_RIG to the absolute path of the voice_rig example for original-clock flow rig studies.');
       console.log(`node tools/serve-native-wind.mjs [--engine /absolute/path/music_render] [--strings-engine /absolute/path/material_strings] [--finite-gas-string-engine /absolute/path/finite_gas_string] [--material-compiler /absolute/path/xtask] [--dist DIST] [--port 8787] [--timeout-ms 60000]\nFSIM_MUSIC_RENDER, FSIM_MATERIAL_STRINGS, FSIM_FINITE_GAS_STRING and FSIM_MATDB_COMPILER select the local executables. --timeout-ms admits 1..${MAX_TIMEOUT_MS} milliseconds per render; the default is ${DEFAULT_TIMEOUT_MS}. Build the app first with npm run build.`); return;
     }
     if (!['--engine', '--strings-engine', '--finite-gas-string-engine', '--material-compiler', '--dist', '--port', '--timeout-ms'].includes(args[i]) || !args[i + 1]) throw new Error('Unknown or incomplete local-server option.');

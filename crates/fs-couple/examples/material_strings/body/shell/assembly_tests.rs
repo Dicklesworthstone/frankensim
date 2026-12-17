@@ -6,6 +6,25 @@ mod material_glue;
 
 const ASSEMBLED: &str = include_str!("../../assembled.body");
 
+#[test]
+fn open_bass_cards_admit_their_original_shell_and_bridge_before_the_modal_solve() {
+    // G0: run the actual input and geometry owners, without solving the large mesh.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/instruments/geometry/double-bass-johannsson-shell");
+    let table = std::fs::read_to_string(dir.join("bass-h19-s2d.tsv")).unwrap();
+    for (note, revision) in [("E1", "al6"), ("A1", "al6la"), ("D2", "al6la"), ("G2", "al6la")] {
+        let card = dir.join(format!("bass-shell-lb-eq13-{revision}-{note}.material-strings"));
+        let spec = input::Spec::parse(&std::fs::read(card).unwrap()).unwrap();
+        assert_eq!((spec.strings.len(), spec.body.modes), (1, 256));
+        let path = dir.join(format!("bass-h19-{}-lb.assembly", &note[..1]));
+        let options = ShellTableOptions::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let converted = options.convert(&table).unwrap();
+        assert_eq!(converted.bridge_snaps_m.len(), 1);
+        let profile = Profile::parse(converted.profile.as_bytes()).unwrap();
+        profile.preflight(&spec).unwrap_or_else(|err| panic!("{note}: {err}"));
+    }
+}
+
 fn ready(cx: &Cx<'_>, gate: &CancelGate, text: &str, right_loss: f64) -> Ready {
     let profile = Profile::parse(text.as_bytes()).unwrap();
     spec()
@@ -76,6 +95,12 @@ fn tied_components_share_modes_original_sources_cavity_and_block_independent_pcm
         assert_eq!(image.physical_modes().len(), 2);
         assert_eq!(image.force_ports().len(), 1);
         assert_eq!(image.damping().mode_count(), 3);
+        // G3: report the dry shell coordinates actually used by playback,
+        // excluding the neck and the string and retaining the projection order.
+        let shell = &a.performance.bank().system().components()[a.spec.strings.len()];
+        assert_eq!(image.modal_frequencies_hz().len(), 3);
+        assert!(image.modal_frequencies_hz().eq(shell.modes().iter()
+            .map(|mode| mode.angular_frequency_rad_s / core::f64::consts::TAU)));
         assert!(image.tie_receipt().slave_dofs > 0);
         for mode in 0..3 {
             assert_eq!(image.physical_modes()[0][mode].len(), 54);
@@ -116,6 +141,16 @@ fn tied_components_share_modes_original_sources_cavity_and_block_independent_pcm
             .unwrap();
         assert_eq!(wav.into_inner(), expected);
         assert_eq!(report.samples, a.spec.samples);
+        let mut observed = ready(cx, gate, ASSEMBLED, 1.0);
+        let (mut bow, mut energy) = (Vec::new(), Vec::new());
+        let (wav, _) = observed.write_diagnostics(std::io::Cursor::new(Vec::new()),
+            Some(&mut bow), Some(&mut energy), false, gate).unwrap();
+        assert_eq!(wav.into_inner(), expected);
+        let energy = std::str::from_utf8(&energy).unwrap();
+        assert_eq!(energy.lines().skip(1).count() as u64, report.samples);
+        for (k, row) in energy.lines().skip(1).enumerate() {
+            assert_eq!(row.split('\t').next().unwrap().parse::<usize>().unwrap(), k + 1);
+        }
     });
 }
 

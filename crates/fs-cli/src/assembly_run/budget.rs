@@ -33,6 +33,7 @@ use crate::import::json_string as js;
 use crate::json_read::JsonValue;
 use crate::solve::SolveRefusal;
 use crate::stage_driver::{RetainedSideArtifact, staged_refusal};
+use fs_exec::CancelGate;
 use fs_fsim::{AdmittedAssembly, AssemblyRequirement, GEOM_AXES, ProbeStat, TargetEnvelope};
 
 pub(crate) const QOI_BUDGET_KIND: &str = "assembly-qoi-budget";
@@ -491,11 +492,12 @@ fn relower_input(
     adm: &AdmittedAssembly,
     inp: DraftAssemblyInput,
     store: &CardStore,
+    gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
     let scen = Scenario::new(&adm.name, adm.seed, inp.environment.base.clone());
     let draft = DraftAssembly::admit(inp, &scen).map_err(|e| format!("{e}"))?;
     super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
-        .lower(&draft, store)
+        .lower_scoped(&draft, store, gate)
         .map_err(|e| format!("{e}"))
 }
 
@@ -503,6 +505,7 @@ fn lower_corner(
     adm: &AdmittedAssembly,
     uc: &[UClaim],
     mask: usize,
+    gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
     let mut edits: BTreeMap<(ContentHash, bool), BTreeMap<ClaimId, f64>> = BTreeMap::new();
     for (b, (h, iface, cid, _)) in uc.iter().enumerate() {
@@ -603,10 +606,14 @@ fn lower_corner(
         remap.insert((old, true), h);
         *lc = h;
     }
-    relower_input(adm, inp, &store)
+    relower_input(adm, inp, &store, gate)
 }
 
-fn lower_geom_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSystem, String> {
+fn lower_geom_corner(
+    adm: &AdmittedAssembly,
+    mask: usize,
+    gate: &CancelGate,
+) -> Result<LoweredSystem, String> {
     let mut inp = adm.draft.input().clone();
     for (b, g) in adm.envelopes.geometry.iter().enumerate() {
         let s = if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 };
@@ -628,10 +635,14 @@ fn lower_geom_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSyste
             _ => return Err("geometry corner requires matching box or cylinder primitive".into()),
         }
     }
-    relower_input(adm, inp, &adm.card_store)
+    relower_input(adm, inp, &adm.card_store, gate)
 }
 
-fn lower_bc_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSystem, String> {
+fn lower_bc_corner(
+    adm: &AdmittedAssembly,
+    mask: usize,
+    gate: &CancelGate,
+) -> Result<LoweredSystem, String> {
     let mut inp = adm.draft.input().clone();
     for (b, bc) in adm.envelopes.boundary_conditions.iter().enumerate() {
         let s = if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 };
@@ -655,7 +666,7 @@ fn lower_bc_corner(adm: &AdmittedAssembly, mask: usize) -> Result<LoweredSystem,
         };
         q.value += s * hw;
     }
-    relower_input(adm, inp, &adm.card_store)
+    relower_input(adm, inp, &adm.card_store, gate)
 }
 
 fn sweep_corners<B, F>(
@@ -727,6 +738,22 @@ fn is_exact_one_d_conductance(
     } else {
         None
     }
+}
+
+// For an isolated conductance Q = k A ΔT / L, the three sweeps give
+// absolute deviations P, G, B around |Q|. Expand their product and charge
+// each mixed term once: P + (1+p) G + (1+p)(1+g) B, p=P/|Q|, g=G/|Q|.
+// These are Estimated corner responses, not interval-certified solves.
+fn conductance_widths(q: f64, p: f64, g: f64, b: f64) -> Option<(f64, f64)> {
+    let q = q.abs();
+    if q == 0.0 || ![q, p, g, b].iter().all(|v| v.is_finite() && *v >= 0.0) {
+        return None;
+    }
+    let factor = |w: f64| (1.0 + (w / q).next_up()).next_up();
+    let scale = |w: f64, f: f64| if w == 0.0 { 0.0 } else { (w * f).next_up() };
+    let geometry = scale(g, factor(p));
+    let boundary = scale(b, (factor(p) * factor(g)).next_up());
+    (geometry.is_finite() && boundary.is_finite()).then_some((geometry, boundary))
 }
 
 fn check_srm1453_axes(
@@ -852,6 +879,37 @@ fn verify_covered_by_source(
         )));
     }
     let (tm, rho) = check_srm1453_axes(mat, tm_faces, &deny)?;
+    let dx = adm
+        .envelopes
+        .geometry
+        .iter()
+        .find(|g| g.part == part.name && g.axis == 0)
+        .map_or(0.0, |g| g.half_width_m);
+    if lx - dx < 0.01286 || lx + dx > 0.01388 {
+        return Ok(nodata(format!(
+            "SRM 1453 covered by source ({citation}) only at nominal thickness. The lx envelope leaves [12.86, 13.88] mm."
+        )));
+    }
+    let delta: f64 = adm
+        .envelopes
+        .boundary_conditions
+        .iter()
+        .filter(|bc| {
+            inp.sources.iter().any(|s| {
+                s.name == bc.target
+                    && matches!(&s.target, SourceTarget::Port { entity, port }
+                if *entity == target && matches!(port.as_str(), "a" | "b"))
+            })
+        })
+        .filter_map(|bc| bc.half_width.map(|hw| hw.value))
+        .sum();
+    if delta > 0.0 {
+        return Ok(nodata(format!(
+            "SRM 1453 covered by source ({citation}) at nominal 20 K only. Independent face inputs span {} to {} K. No model-form bound for this range.",
+            dt_k - delta,
+            dt_k + delta
+        )));
+    }
     let r = format!(
         "covered by source ({citation}): SRM 1453 expanded uncertainty already includes 1-D guarded-hot-plate apparatus model error for metered-section heat rate under certificate conditions (lx={:.2} mm, dT=20 K, Tm={tm:.2} K, rho={rho:.2} kg/m^3)",
         lx * 1.0e3
@@ -1048,10 +1106,15 @@ where
     res
 }
 
-fn tight_system(adm: &AdmittedAssembly, t_rel: f64, t_mono: f64) -> Result<LoweredSystem, String> {
+fn tight_system(
+    adm: &AdmittedAssembly,
+    t_rel: f64,
+    t_mono: f64,
+    gate: &CancelGate,
+) -> Result<LoweredSystem, String> {
     let mut ls =
         super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
-            .lower(&adm.draft, &adm.card_store)
+            .lower_scoped(&adm.draft, &adm.card_store, gate)
             .map_err(|e| format!("{e}"))?;
     let def_sc = SolveConfig::default();
     ls.system.set_config(SolveConfig {
@@ -1093,6 +1156,7 @@ pub(crate) fn evaluate_qoi_budgets<F>(
     rec: Option<&LoweringReceipt>,
     mode: BudgetMode,
     consumed_wall_s: f64,
+    gate: &CancelGate,
     mut run_case: F,
 ) -> Result<BudgetEvalOut, SolveRefusal>
 where
@@ -1151,7 +1215,7 @@ where
     };
     let relower = || {
         super::lowering_registry_for(adm.precision, FidelitySelectionPolicy::FirstRegistered)
-            .lower(&adm.draft, &adm.card_store)
+            .lower_scoped(&adm.draft, &adm.card_store, gate)
             .map_err(|e| format!("{e}"))
     };
     let prec_f64_ref = if adm.precision == BlockPrecision::F64 {
@@ -1172,7 +1236,7 @@ where
                     BlockPrecision::F64,
                     FidelitySelectionPolicy::FirstRegistered,
                 )
-                .lower(&adm.draft, &adm.card_store)
+                .lower_scoped(&adm.draft, &adm.card_store, gate)
                 .map_err(|e| format!("{e}"))
             },
             &mut run_case,
@@ -1218,7 +1282,7 @@ where
                         adm.precision,
                         FidelitySelectionPolicy::LadderIndex(1),
                     )
-                    .lower(&adm.draft, &adm.card_store)
+                    .lower_scoped(&adm.draft, &adm.card_store, gate)
                     .map_err(|e| format!("{e}"))?;
                     let labels: Vec<String> = ls
                         .receipt
@@ -1278,7 +1342,7 @@ where
             t_mono,
             BudgetRun::TightSolver,
         ),
-        || tight_system(adm, t_rel, t_mono),
+        || tight_system(adm, t_rel, t_mono, gate),
         &mut run_case,
     );
     let param = match rec {
@@ -1297,7 +1361,7 @@ where
                     "",
                     &ns,
                     &noms,
-                    |m| lower_corner(adm, &uc, m),
+                    |m| lower_corner(adm, &uc, m, gate),
                     &mut run_case,
                 )
             }
@@ -1315,7 +1379,7 @@ where
         "no as-built geometry tolerance declared",
         &gl,
         &noms,
-        |m| lower_geom_corner(adm, m),
+        |m| lower_geom_corner(adm, m, gate),
         &mut run_case,
     );
     let bl: Vec<_> = adm
@@ -1330,7 +1394,7 @@ where
         "no boundary-condition envelope declared",
         &bl,
         &noms,
-        |m| lower_bc_corner(adm, m),
+        |m| lower_bc_corner(adm, m, gate),
         &mut run_case,
     );
     let (mut req_items, mut term_items) = (
@@ -1494,7 +1558,32 @@ where
             Ok((v, w)) => (TermValue::interval(0.0, v[i]).unwrap(), w.clone()),
             Err(w) => nodata(w),
         };
-        let (par, g, b) = (pick(&param), pick(&geom), pick(&bc));
+        let (mut par, mut g, mut b) = (pick(&param), pick(&geom), pick(&bc));
+        let input = adm.draft.input();
+        if matches!(mode, BudgetMode::Stationary { .. })
+            && let Some((target, idx)) = is_exact_one_d_conductance(adm, rec, &r.probe)
+            && input.parts.len() == 1
+            && matches!(&input.parts[idx].geometry, DraftGeometrySource::Primitive(PrimitiveShape::Box { .. }))
+            && ["a", "b"].into_iter().all(|face| input.sources.iter().any(|s| {
+                matches!((&s.target, &s.history), (SourceTarget::Port { entity, port }, TimeHistory::Constant(_))
+                    if *entity == target && port == face)
+            }))
+            && let (Ok((pv, _)), Ok((gv, _)), Ok((bv, _))) = (&param, &geom, &bc)
+        {
+            if let Some((gw, bw)) = conductance_widths(*nom, pv[i], gv[i], bv[i]) {
+                par.1 = par.1.replace("omits O(eps^2) cross-category terms", "interactions charged to geometry and face inputs");
+                g = (
+                    TermValue::interval(0.0, gw).unwrap(),
+                    format!("geometry corners ({}) scaled by maximum relative conductivity including interaction (Estimated)", gl.join(", ")),
+                );
+                b = (
+                    TermValue::interval(0.0, bw).unwrap(),
+                    format!("face input corners ({}) scaled by joint conductivity and geometry factors (Estimated)", bl.join(", ")),
+                );
+            } else {
+                b = nodata("joint conductance scale unavailable at zero or nonfinite response");
+            }
+        }
         let (m, m_owner) = match adm
             .envelopes
             .model_form
@@ -1766,6 +1855,25 @@ mod tests {
         );
         assert_eq!(glued.matches("\"wall_s\":").count(), 1);
         assert!(glued.contains("2.000000000000000"));
+    }
+
+    #[test]
+    fn conductance_interactions_cover_both_endpoints_without_recounting() {
+        let k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15;
+        let q = k * 0.25 * 0.25 * 20.0 / 0.01343;
+        let p = q * 0.015;
+        let g = k * 0.2505_f64.powi(2) * 20.0 / 0.01318 - q;
+        let b = q * 0.005;
+        let (geometry, face) = conductance_widths(q, p, g, b).unwrap();
+        let width = p + geometry + face + 0.005;
+        let hi = (1.015 * k) * 0.2505_f64.powi(2) * 20.1 / 0.01318 + 0.005;
+        let lo = (0.985 * k) * 0.2495_f64.powi(2) * 19.9 / 0.01368 - 0.005;
+        assert!(q + p + g + b + 0.005 < 3.262 && hi > 3.262);
+        assert!((q + width - hi).abs() < 1e-14 && q - width <= lo);
+        let (fixed, zero) = conductance_widths(-q, 0.0, g, 0.0).unwrap();
+        assert!((fixed - g).abs() < 1e-14 && zero == 0.0);
+        assert!(conductance_widths(0.0, p, g, b).is_none());
+        assert!(conductance_widths(q, p, g, f64::NAN).is_none());
     }
 
     #[test]

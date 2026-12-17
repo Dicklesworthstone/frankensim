@@ -25,6 +25,7 @@ const hat = (frame: number): Action => ({ kind: "strike", piece: "hihat", u: 0.8
 test("GM hardware notes reach all seven pieces with the existing physical strike locations", () => {
   const cases: [number, LiveKitPieceId, number, number, number][] = [
     [36, "kick", 0, 0.02, 1], [38, "snare", 0.35, 0.1, 1], [37, "snare", 0.86, 0.05, 0.75],
+    [65, "snare-off", 0.4, 0.1, 1], [66, "snare-off", 0.5, 0.1, 0.9],
     [41, "tom-14", 0.35, 0.1, 1], [45, "tom-12", 0.4, 0.1, 1],
     [46, "hihat", 0.85, 0, 1], [49, "crash", 0.85, 0, 1], [53, "ride", 0.12, 0, 1.1],
   ];
@@ -130,14 +131,26 @@ test("note-offs, velocity-zero, unsupported statuses and malformed MIDI bytes ca
   assert.deepEqual(p.unsupported, []);
 });
 
-test("unavailable pieces and unknown notes are reported without substituting another physical instrument", () => {
+test("alternating snare and timbale strokes retain their own lanes and frames through a roll", () => {
   const p = performance();
-  for (const key of [65, 66, 0, 127]) p.send([0x99, key, 100]);
+  const keys = [38, 65, 38, 66, 65, 38];
+  keys.forEach((key, i) => p.send([0x99, key, 64], 480 + i * 2400));
+  assert.deepEqual(p.actions.map(a => a.kind === "strike" && [a.frame, a.piece]), [
+    [480, "snare"], [2880, "snare-off"], [5280, "snare"], [7680, "snare-off"],
+    [10080, "snare-off"], [12480, "snare"],
+  ]);
+  assert.deepEqual(p.unsupported, []);
+});
+
+test("unknown notes are reported without substituting another physical instrument", () => {
+  const p = performance();
+  for (const key of [0, 127]) p.send([0x99, key, 100]);
   assert.deepEqual(p.actions, []);
-  assert.deepEqual(p.unsupported, [65, 66, 0, 127]);
+  assert.deepEqual(p.unsupported, [0, 127]);
   p.send([0x90, 65, 100]);
   p.send([0x99, 65, 0]);
-  assert.equal(p.unsupported.length, 4, "inactive channels and releases are not new unsupported strikes");
+  assert.deepEqual(p.actions, []);
+  assert.equal(p.unsupported.length, 2, "inactive channels and releases are not new unsupported strikes");
 });
 
 test("invalid frame coordinates refuse before changing input state or sending physical commands", () => {

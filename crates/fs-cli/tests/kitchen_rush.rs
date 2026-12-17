@@ -400,7 +400,18 @@ fn cli_replays_a_two_hour_mall_lunch() {
         p90_at("11:00")
     );
 
-    // The rate the kitchen holds at the 8-minute p90 target.
+    // The service and the passing trial include every guest once, through final completion.
+    let guests: usize = (0..checks).map(|i| 1 + i % 3).sum();
+    let check_rates = |row: &JsonValue| {
+        let hours = num(at(row, &["elapsed_s"])) / 3_600.0;
+        for (field, total) in [
+            ("completed_tickets_per_hour", checks),
+            ("completed_covers_per_hour", guests),
+        ] {
+            assert!((num(at(row, &[field])) * hours - total as f64).abs() < 0.002);
+        }
+    };
+    check_rates(t);
     let a = at(&report, &["achievable"]);
     let status = st(at(a, &["status"]));
     assert!(
@@ -412,6 +423,8 @@ fn cli_replays_a_two_hour_mall_lunch() {
         .contains(&status)
     );
     if status == "bracketed" {
+        check_rates(a);
+        assert!(num(at(a, &["completed_covers_per_hour"])) < num(at(a, &["covers_per_hour"])));
         assert!(num(at(a, &["tickets_per_hour"])) < num(at(a, &["tickets_per_hour_missed"])));
         assert!(num(at(a, &["covers_per_hour"])) > num(at(a, &["tickets_per_hour"])));
     }

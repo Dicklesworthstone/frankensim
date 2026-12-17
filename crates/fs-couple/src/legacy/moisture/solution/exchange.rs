@@ -74,9 +74,18 @@ impl FiniteMoistureSolution {
             })
         };
 
+        // Subtracting the stored masses need not round like scaling a
+        // volume difference. Both budgets must hold at the same endpoint.
+        let represented = |trial: &Trial<T>| {
+            trial.reservoir.solvent_mass_kg() - self.solvent_mass_kg() + trial.water_to_solid_kg
+        };
+        let admitted = |trial: &Trial<T>| {
+            trial.residual_kg.abs() <= controls.mass_tolerance_kg
+                && represented(trial).abs() <= controls.mass_tolerance_kg
+        };
         let mut iterations = 0;
         let start = evaluate(initial_volume)?;
-        let accepted = if start.residual_kg.abs() <= controls.mass_tolerance_kg {
+        let accepted = if admitted(&start) {
             start
         } else if sealed {
             return Err(SolutionMoistureError::MassBalance {
@@ -104,19 +113,50 @@ impl FiniteMoistureSolution {
                     ],
                 });
             }
-            Trial {
+            let mut trial = Trial {
                 reservoir: self.at_endpoint_volume(volume, dt_s, || cx.checkpoint().is_err())?,
                 residual_kg: (volume - initial_volume) * self.solvent_density_kg_m3
                     + start.water_to_solid_kg,
                 ..start
+            };
+            if !admitted(&trial) {
+                // Both balances increase with volume. Rounding the analytic
+                // root can put the stored mass one ulp on the wrong side.
+                // The neighboring volume has the same pure-water activity.
+                let stored = represented(&trial);
+                let residual_kg = if trial.residual_kg.abs() > stored.abs() {
+                    trial.residual_kg
+                } else {
+                    stored
+                };
+                let neighbor = if residual_kg > 0.0 {
+                    volume.next_down()
+                } else {
+                    volume.next_up()
+                };
+                if (lower..=upper).contains(&neighbor) {
+                    trial.reservoir =
+                        self.at_endpoint_volume(neighbor, dt_s, || cx.checkpoint().is_err())?;
+                    trial.residual_kg = (neighbor - initial_volume) * self.solvent_density_kg_m3
+                        + trial.water_to_solid_kg;
+                }
+                if !admitted(&trial) {
+                    // As for an exhausted scalar bracket, no balanced
+                    // proposal is available. Adaptive callers may retry.
+                    return Err(SolutionMoistureError::NotConverged {
+                        residual_kg,
+                        iterations,
+                    });
+                }
             }
+            trial
         } else {
             drop(start);
             let low = evaluate(lower)?;
             let high = evaluate(upper)?;
-            if low.residual_kg.abs() <= controls.mass_tolerance_kg {
+            if admitted(&low) {
                 low
-            } else if high.residual_kg.abs() <= controls.mass_tolerance_kg {
+            } else if admitted(&high) {
                 high
             } else {
                 if low.residual_kg.is_sign_positive() == high.residual_kg.is_sign_positive() {
@@ -144,7 +184,7 @@ impl FiniteMoistureSolution {
                     }
                     let trial = evaluate(volume)?;
                     iterations += 1;
-                    if trial.residual_kg.abs() <= controls.mass_tolerance_kg {
+                    if admitted(&trial) {
                         break trial;
                     }
                     if iterations == controls.maximum_iterations {
@@ -164,10 +204,11 @@ impl FiniteMoistureSolution {
             }
         };
 
+        let residual = represented(&accepted);
         let reservoir = accepted.reservoir;
         self.admit_exchanged_components(&reservoir, cx)?;
         let solvent_mass_kg = [self.solvent_mass_kg(), reservoir.solvent_mass_kg()];
-        let residual = solvent_mass_kg[1] - solvent_mass_kg[0] + accepted.water_to_solid_kg;
+        // The pure-solvent shortcut also passes through this final check.
         for residual_kg in [accepted.residual_kg, residual] {
             if !residual_kg.is_finite() || residual_kg.abs() > controls.mass_tolerance_kg {
                 return Err(SolutionMoistureError::MassBalance {

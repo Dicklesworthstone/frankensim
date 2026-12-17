@@ -908,6 +908,32 @@ fn expected_mutual_lengths(geometry: &Duct) -> Vec<f64> {
 }
 
 #[test]
+fn uniform_snapshot_keeps_the_field_response_and_rejects_incoherent_gas() {
+    // G3: changing only the representation of a constant material must
+    // preserve the response even with both optional hole laws enabled.
+    use crate::HoleState::{Closed, Open};
+    let source = field([300.0; 2], [0.8; 2], 101325.0);
+    let geometry = fingered_bore3([Open, Closed, Open]);
+    let field = GasFieldDuct::new(&geometry, &source, RiccatiSteps(8)).unwrap();
+    let snapshot = GasFieldDuct::uniform(&geometry, field.inlet_gas()).unwrap();
+    assert_eq!(snapshot.steps_used(), 0);
+    assert_eq!(snapshot.one_way_time_s(), field.one_way_time_s());
+    let mut bad = *field.inlet_gas();
+    bad.density *= 2.0;
+    assert!(GasFieldDuct::uniform(&geometry, &bad).is_err());
+    let law = interaction(2.0).with_piston().unwrap();
+    let field = field.with_printed_hole_lengths().with_open_hole_interaction(law);
+    let snapshot = snapshot.with_printed_hole_lengths().with_open_hole_interaction(law);
+    for hz in [210.0, 470.0, 900.0] {
+        let expected = field.response(TAU * hz, LossModel::Bessel, Termination::FlangedOpen, None).unwrap();
+        let actual = snapshot.response(TAU * hz, LossModel::Bessel, Termination::FlangedOpen, None).unwrap();
+        assert_eq!(actual.impedance, expected.impedance);
+        assert_eq!(actual.u_mouth_over_u_in, expected.u_mouth_over_u_in);
+        assert_eq!(actual.composition, expected.composition);
+    }
+}
+
+#[test]
 fn uniform_field_with_three_open_holes_is_bitwise_the_uniform_owner() {
     let source = field([300.0, 300.0], [0.8, 0.8], 101325.0);
     let geometry = fingered_bore3([

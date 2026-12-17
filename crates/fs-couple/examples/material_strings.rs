@@ -1056,6 +1056,21 @@ fn two_way_load_receipt(ready:&Ready)->Result<Vec<LoadReceipt>> {
     }
     Ok(receipts)
 }
+/// Report the solved dry basis on both response and playback paths.
+fn describe_shell_modes(profile: Option<&body::Profile>,
+    image: Option<&fs_couple::shear_shell::assembly::MaterialShellAssemblyImage>) {
+    let Some(image) = image else { return };
+    let mut frequencies = image.modal_frequencies_hz();
+    let count = frequencies.len();
+    if let Some(first) = frequencies.next() {
+        let (low, high) = frequencies.fold((first, first), |(lo, hi), hz| (lo.min(hz), hi.max(hz)));
+        eprintln!("retained_shell_modes={count}; dry_structural_min_Hz={low}; dry_structural_max_Hz={high}");
+    }
+    if let Some(line) = profile.and_then(|body| body.kept_modes_line(Some(image))) {
+        eprintln!("{line}");
+    }
+}
+
 /// The log lines of the bank's prepared operator: its budget, and the orders of its loss sweep and of its storage
 /// when they are not the chain.
 fn prepared_operator_lines(bank: &MultiBowStringBank) {
@@ -1176,7 +1191,7 @@ fn run(raw:&[std::ffi::OsString])->Result<()> {
             eprintln!("body_source={path:?}; pack={:?}; hash={}; artifact={}",source.pack.pack_id(),
                 source.pack.content_hash(),source.pack.source_artifact());
         }
-        if let Some(line)=profile.as_ref().and_then(|body|body.kept_modes_line(projected.assembly())) { eprintln!("{line}"); }
+        describe_shell_modes(profile.as_ref(), projected.assembly());
         return response_options.as_ref().expect("response-only option checked")
             .write(projected.shell(),projected.assembly(),&gate);
     }
@@ -1225,7 +1240,7 @@ fn run(raw:&[std::ffi::OsString])->Result<()> {
         }
         eprintln!("loaded_response_preparation=harmonic_only; time_propagator=absent; state_clock=unadvanced");
         let image=bound.bank.source().bank().material_shell_assembly_image();
-        if let Some(line)=bound.body_profile.as_ref().and_then(|body|body.kept_modes_line(image)) { eprintln!("{line}"); }
+        describe_shell_modes(bound.body_profile.as_ref(), image);
         return response_options.as_ref().expect("loaded response-only option checked")
             .write_loaded_for_spec(&bound.bank,&bound.spec,bound.body_profile.as_ref(),work,&gate);
     }
@@ -1325,7 +1340,7 @@ fn run(raw:&[std::ffi::OsString])->Result<()> {
         }
     }
     let image=ready.performance.bank().source().bank().material_shell_assembly_image();
-    if let Some(line)=ready.body_profile.as_ref().and_then(|body|body.kept_modes_line(image)) { eprintln!("{line}"); }
+    describe_shell_modes(ready.body_profile.as_ref(), image);
     for receipt in two_way_load_receipt(&ready)? {
         eprintln!("two_way_load_port={}; coordinate={}; f_Hz={}; radiation_zeta={}; added_mass_shift={}{}",
             receipt.port,receipt.coordinate,receipt.omega_rad_s/core::f64::consts::TAU,

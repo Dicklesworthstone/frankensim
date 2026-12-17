@@ -6,8 +6,9 @@ use fs_ledger::{Ledger, LedgerError};
 use fs_qty::QtyAny;
 use fs_vvreg::corpus::{ContextValue, DatasetPartition, corpus};
 use fs_vvreg::partition::{
-    DatasetPurpose, MAX_PARTITION_RECORD_BYTES, PARTITION_RECEIPT_ARTIFACT_KIND, PartitionLedger,
-    PartitionReceiptRecord, PartitionRecordError, PartitionRefusal,
+    DatasetPurpose, MAX_PARTITION_ITEMS, MAX_PARTITION_RECORD_BYTES,
+    PARTITION_RECEIPT_ARTIFACT_KIND, PartitionLedger, PartitionReceiptRecord, PartitionRecordError,
+    PartitionRefusal,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,7 +40,7 @@ fn martin_moyce_context_at(t_star: f64) -> [ContextValue; 1] {
     }]
 }
 
-fn receipt_records() -> Vec<PartitionReceiptRecord> {
+fn receipt_records() -> (Vec<PartitionReceiptRecord>, ContentHash) {
     let mut partitions = PartitionLedger::capture(corpus());
     let repartition = partitions
         .repartition(
@@ -70,7 +71,7 @@ fn receipt_records() -> Vec<PartitionReceiptRecord> {
     let validation = partitions
         .validate_model(&model, &[&held_out])
         .expect("disjoint validation receipt");
-    partitions
+    let seal = partitions
         .repartition(
             MARTIN_MOYCE,
             DatasetPartition::BlindHoldout,
@@ -86,13 +87,15 @@ fn receipt_records() -> Vec<PartitionReceiptRecord> {
         )
         .expect("blind release receipt");
 
-    vec![
+    let records = vec![
         calibration.receipt().clone().into(),
         repartition.into(),
+        seal.into(),
         blind_release.into(),
         model.into(),
         validation.into(),
-    ]
+    ];
+    (records, partitions.history_identity())
 }
 
 fn partition_ledger_path() -> String {
@@ -323,6 +326,59 @@ fn stale_calibration_access_cannot_register_a_model() {
 }
 
 #[test]
+fn equal_generations_do_not_make_different_histories_interchangeable() {
+    let mut original = PartitionLedger::capture(corpus());
+    let mut other = original.clone();
+    original
+        .repartition(CHT, DatasetPartition::Calibration, "first study")
+        .unwrap();
+    other
+        .repartition(CHT, DatasetPartition::Calibration, "different study")
+        .unwrap();
+    assert_eq!(original.current(CHT), other.current(CHT));
+    let calibration = corpus()
+        .query(&original, CHT, DatasetPurpose::Calibration, &cht_context())
+        .unwrap();
+    let model = original
+        .register_model(artifact("first"), &[&calibration], &[])
+        .unwrap();
+    assert!(matches!(
+        other.register_model(artifact("other"), &[&calibration], &[]),
+        Err(PartitionRefusal::StaleAccess { .. })
+    ));
+    let oversized = vec![&calibration; MAX_PARTITION_ITEMS + 1];
+    assert!(matches!(
+        other.register_model(artifact("other"), &oversized, &[]),
+        Err(PartitionRefusal::ResourceLimit { .. })
+    ));
+
+    for (ledger, reason) in [
+        (&mut original, "first study"),
+        (&mut other, "different study"),
+    ] {
+        ledger
+            .repartition(MARTIN_MOYCE, DatasetPartition::BlindHoldout, reason)
+            .unwrap();
+        ledger
+            .release_blind(MARTIN_MOYCE, artifact("plan"), artifact("sealed"), "open")
+            .unwrap();
+    }
+    let blind = corpus()
+        .query(
+            &original,
+            MARTIN_MOYCE,
+            DatasetPurpose::BlindEvaluation,
+            &martin_moyce_context(),
+        )
+        .unwrap();
+    original.validate_model(&model, &[&blind]).unwrap();
+    assert!(matches!(
+        other.validate_model(&model, &[&blind]),
+        Err(PartitionRefusal::StaleAccess { .. })
+    ));
+}
+
+#[test]
 fn access_identity_binds_context_and_validation_retains_each_access() {
     let mut partitions = PartitionLedger::capture(corpus());
     partitions
@@ -462,7 +518,7 @@ fn validation_access_cannot_be_smuggled_into_model_training() {
 
 #[test]
 fn every_partition_receipt_record_round_trips_and_refuses_wire_tampering() {
-    let records = receipt_records();
+    let (records, _) = receipt_records();
     assert_eq!(
         records
             .iter()
@@ -470,6 +526,7 @@ fn every_partition_receipt_record_round_trips_and_refuses_wire_tampering() {
             .collect::<Vec<_>>(),
         [
             "dataset-access",
+            "repartition",
             "repartition",
             "blind-release",
             "model-taint",
@@ -509,7 +566,7 @@ fn every_partition_receipt_record_round_trips_and_refuses_wire_tampering() {
         })
     ));
 
-    let mut truncated = records[4].encode();
+    let mut truncated = records.last().unwrap().encode();
     truncated.pop();
     assert!(matches!(
         PartitionReceiptRecord::decode(&truncated),
@@ -518,7 +575,7 @@ fn every_partition_receipt_record_round_trips_and_refuses_wire_tampering() {
         })
     ));
 
-    let mut extended = records[2].encode();
+    let mut extended = records[3].encode();
     extended.push(0);
     assert_eq!(
         PartitionReceiptRecord::decode(&extended),
@@ -527,8 +584,110 @@ fn every_partition_receipt_record_round_trips_and_refuses_wire_tampering() {
 }
 
 #[test]
+fn replay_requires_the_exact_bounded_transition_history() {
+    let (records, head) = receipt_records();
+    let [access, first, seal, release, ..] = records.as_slice() else {
+        unreachable!()
+    };
+    let baseline = PartitionLedger::capture(corpus());
+    let replay = |changes: &[PartitionReceiptRecord]| baseline.clone().replay(changes, head);
+    assert!(matches!(
+        replay(&[first.clone(), seal.clone()]),
+        Err(PartitionRefusal::HistoryMismatch { .. })
+    ));
+    // Independent rows can be reordered without changing their final roles.
+    assert!(matches!(
+        replay(&[seal.clone(), first.clone(), release.clone()]),
+        Err(PartitionRefusal::HistoryMismatch { .. })
+    ));
+    assert!(matches!(
+        replay(&[first.clone(), release.clone()]),
+        Err(PartitionRefusal::NotBlindHoldout { .. })
+    ));
+    assert!(matches!(
+        replay(&[
+            first.clone(),
+            seal.clone(),
+            release.clone(),
+            release.clone()
+        ]),
+        Err(PartitionRefusal::ReplayMismatch { index: 3, .. })
+    ));
+    assert!(matches!(
+        replay(std::slice::from_ref(access)),
+        Err(PartitionRefusal::ReplayMismatch { index: 0, .. })
+    ));
+    assert!(matches!(
+        replay(&vec![first.clone(); MAX_PARTITION_ITEMS + 1]),
+        Err(PartitionRefusal::ResourceLimit { .. })
+    ));
+
+    // A valid next receipt from a different chain must fail at the splice.
+    let mut other = PartitionLedger::capture(corpus());
+    let alternate = other
+        .repartition(CHT, DatasetPartition::Calibration, "alternate study")
+        .unwrap();
+    let intermediate = other.history_identity();
+    let next = other
+        .repartition(CHT, DatasetPartition::Validation, "evaluate")
+        .unwrap();
+    assert!(matches!(
+        replay(&[first.clone(), next.clone().into()]),
+        Err(PartitionRefusal::ReplayMismatch { index: 1, .. })
+    ));
+    let resumed = baseline
+        .replay(&[alternate.into()], intermediate)
+        .unwrap()
+        .replay(&[next.into()], other.history_identity())
+        .unwrap();
+    assert_eq!(resumed, other);
+}
+
+fn check_reopened_partitions(records: &[PartitionReceiptRecord], head: ContentHash) {
+    let [
+        access,
+        transitions @ ..,
+        PartitionReceiptRecord::ModelTaint(model),
+        _,
+    ] = records
+    else {
+        panic!("unexpected persisted receipt sequence")
+    };
+    let mut restored = PartitionLedger::capture(corpus())
+        .replay(transitions, head)
+        .unwrap();
+    let calibration = corpus()
+        .query(&restored, CHT, DatasetPurpose::Calibration, &cht_context())
+        .unwrap();
+    assert_eq!(calibration.receipt().identity(), access.semantic_identity());
+    let blind = corpus()
+        .query(
+            &restored,
+            MARTIN_MOYCE,
+            DatasetPurpose::BlindEvaluation,
+            &martin_moyce_context(),
+        )
+        .unwrap();
+    restored.validate_model(model, &[&blind]).unwrap();
+    let child = restored
+        .register_model(artifact("child"), &[], &[model])
+        .unwrap();
+    restored
+        .repartition(CHT, DatasetPartition::Validation, "attempt reuse")
+        .unwrap();
+    let reused = corpus()
+        .query(&restored, CHT, DatasetPurpose::Validation, &cht_context())
+        .unwrap();
+    assert!(matches!(
+        restored.validate_model(&child, &[&reused]),
+        Err(PartitionRefusal::TaintIntersection { model_path, .. })
+            if model_path == [child.artifact(), model.artifact()]
+    ));
+}
+
+#[test]
 fn partition_receipt_bytes_survive_ledger_reopen_dedupe_and_corruption_checks() {
-    let records = receipt_records();
+    let (records, head) = receipt_records();
     let encoded = records
         .iter()
         .map(PartitionReceiptRecord::encode)
@@ -566,17 +725,19 @@ fn partition_receipt_bytes_survive_ledger_reopen_dedupe_and_corruption_checks() 
     let ledger = Ledger::open(&path).expect("reopen durable partition ledger");
     let read_limit =
         u64::try_from(MAX_PARTITION_RECORD_BYTES).expect("record byte cap fits in u64");
+    let mut reopened = Vec::new();
     for ((expected, bytes), hash) in records.iter().zip(&encoded).zip(&hashes) {
         let persisted = ledger
             .get_artifact_bounded(hash, read_limit)
             .expect("bounded durable read")
             .expect("persisted receipt is present");
         assert_eq!(persisted, *bytes);
-        assert_eq!(
-            PartitionReceiptRecord::decode(&persisted).expect("reverify persisted record"),
-            *expected
-        );
+        let decoded =
+            PartitionReceiptRecord::decode(&persisted).expect("reverify persisted record");
+        assert_eq!(decoded, *expected);
+        reopened.push(decoded);
     }
+    check_reopened_partitions(&reopened, head);
     let intact = ledger
         .verify_artifact_integrity()
         .expect("scan intact receipt artifacts");

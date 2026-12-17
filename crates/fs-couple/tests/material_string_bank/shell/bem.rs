@@ -197,13 +197,17 @@ fn closed_bank_in_gas(
     .unwrap()
 }
 
+// At 750 Hz in air, k times the box diagonal of this 0.2 m shell
+// exceeds 4. Level 1 admits up to 8 for both the shell and its skin.
+const LEVEL: u32 = 1;
+
 fn resolution() -> ShellBemOptions {
     ShellBemOptions {
         minimum_hz: 10.0,
         maximum_hz: 750.0,
         frequency_samples: 65,
         maximum_surface_panels: 80,
-        // Actual P1/P0 source work is about 10.54 billion for this 65-row sweep.
+        // 65 rows at 122 unknowns with 256 directions cost 11,102,431,600 terms.
         maximum_sweep_terms: 12_000_000_000,
         maximum_poles: 64,
     }
@@ -214,13 +218,14 @@ fn original_curved_material_modes_receive_reciprocal_air_reaction() {
     with_cx(|cx, gate| {
         let mut bare = closed_bank(cx, gate, 700.0, 101_325.0);
         let (mut loaded, report) = closed_bank(cx, gate, 700.0, 101_325.0)
-            .with_material_shell_bem(resolution(), gate)
+            .with_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate)
             .unwrap();
         assert_eq!(report.surface_panels, 80);
         assert_eq!(report.body_modes, 1);
-        assert_eq!(report.reciprocal.unknowns,122);
-        assert_eq!(report.sweep_terms,65*report.reciprocal.frequency_work);
-        assert!(report.sweep_terms<=resolution().maximum_sweep_terms);
+        assert_eq!(report.reciprocal.angular_refinement, LEVEL);
+        assert_eq!(report.reciprocal.unknowns, 122);
+        assert_eq!(report.sweep_terms, 65 * report.reciprocal.frequency_work);
+        assert!(report.sweep_terms <= resolution().maximum_sweep_terms);
         assert!(report.acoustic_poles > 0 && report.acoustic_poles <= 64);
         assert!(report.minimum_panels_per_wavelength >= 6.0);
         assert!(
@@ -285,33 +290,46 @@ fn original_curved_material_modes_receive_reciprocal_air_reaction() {
 fn atmosphere_pressure_and_solid_density_propagate_without_reauthored_acoustics() {
     with_cx(|cx, gate| {
         let (ordinary, a) = closed_bank(cx, gate, 700.0, 101_325.0)
-            .prepare_material_shell_bem(resolution(), gate)
+            .prepare_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate)
             .unwrap();
         let (pressurized, b) = closed_bank(cx, gate, 700.0, 202_650.0)
-            .prepare_material_shell_bem(resolution(), gate)
+            .prepare_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate)
             .unwrap();
         let (dense, d) = closed_bank(cx, gate, 1400.0, 101_325.0)
-            .prepare_material_shell_bem(resolution(), gate)
+            .prepare_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate)
             .unwrap();
         // An additional named species changes the coherent thermodynamics and
         // transport together; no acoustic coefficient is supplied separately.
         use fs_material::gas_species::{GasSpecies, resolve_gas_mixture};
         use fs_qty::semantic::{Composition, CompositionBasis};
-        let composition =
-            Composition::new(CompositionBasis::MoleFraction, vec![0.4, 0.1, 0.5]).unwrap();
-        let mixture = resolve_gas_mixture(
-            &[
-                GasSpecies::Nitrogen,
-                GasSpecies::Oxygen,
-                GasSpecies::CarbonDioxide,
-            ],
-            &composition,
-            293.15,
-            101_325.0,
-        )
-        .unwrap();
+        let atmosphere = |fractions| {
+            let composition = Composition::new(CompositionBasis::MoleFraction, fractions).unwrap();
+            resolve_gas_mixture(
+                &[
+                    GasSpecies::Nitrogen,
+                    GasSpecies::Oxygen,
+                    GasSpecies::CarbonDioxide,
+                ],
+                &composition,
+                293.15,
+                101_325.0,
+            )
+            .unwrap()
+        };
+        // The independent slab condition requires c > 2 f D = 300 m/s.
+        // The original 50% CO2 mixture falls below it even at level 1.
+        let threshold = 2.0 * resolution().maximum_hz * 0.2;
+        let slow = atmosphere(vec![0.4, 0.1, 0.5]);
+        assert!(slow.sound_speed < threshold);
+        assert!(matches!(
+            closed_bank_in_gas(cx, gate, 700.0, slow)
+                .prepare_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate),
+            Err(ShellBemError::Solve(_))
+        ));
+        let mixture = atmosphere(vec![0.5, 0.1, 0.4]);
+        assert!(mixture.sound_speed > threshold);
         let (mixed, m) = closed_bank_in_gas(cx, gate, 700.0, mixture)
-            .prepare_material_shell_bem(resolution(), gate)
+            .prepare_material_shell_bem_with_angular_refinement(resolution(), LEVEL, gate)
             .unwrap();
         assert_eq!(a.basis_identity, m.basis_identity);
         assert_ne!(a.loading_identity, m.loading_identity);

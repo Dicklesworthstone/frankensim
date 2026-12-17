@@ -32,12 +32,22 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '../../..');
-const pkgDir = process.env.FS_RUNTIME_WASM_PKG
-  ? path.resolve(process.env.FS_RUNTIME_WASM_PKG)
-  : path.resolve(repoRoot, 'crates/fs-runtime-wasm/pkg');
-const wasmJsPath = path.join(pkgDir, 'fs_runtime_wasm.js');
-const hasWasmPkg = fs.existsSync(wasmJsPath);
-const require = createRequire(import.meta.url);
+const nodePkg = path.resolve(
+  process.env.FS_RUNTIME_WASM_PKG || path.join(repoRoot, 'crates/fs-runtime-wasm/pkg'),
+  'fs_runtime_wasm.js',
+);
+const webPkg = new URL('../public/assembly/fs_runtime_wasm.js', import.meta.url);
+const useNode = Boolean(process.env.FS_RUNTIME_WASM_PKG) || fs.existsSync(nodePkg);
+const skip = !useNode && !fs.existsSync(webPkg) &&
+  'build the assembly runtime with npm run wasm:assembly or set FS_RUNTIME_WASM_PKG';
+
+async function loadRuntime() {
+  if (useNode) return createRequire(import.meta.url)(nodePkg);
+  const pkg = await import(webPkg.href);
+  const bytes = fs.readFileSync(new URL('fs_runtime_wasm_bg.wasm', webPkg));
+  await pkg.default({ module_or_path: bytes });
+  return pkg;
+}
 
 function loadWatchAssets() {
   const fsimText = fs.readFileSync(path.join(repoRoot, POCKET_WATCH_ASSETS.assembly), 'utf8');
@@ -65,9 +75,9 @@ test('closed-form escapement balance and peak/frequency helpers match declared g
 
 test(
   'pocket_watch_escapement.fsim runs in compiled fs-runtime-wasm with emergent amplitude, Airy shift, closed ledger, and card sensitivity',
-  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
-  () => {
-    const { WasmRuntime } = require(wasmJsPath);
+  { skip },
+  async () => {
+    const { WasmRuntime } = await loadRuntime();
     const { fsimText, packs } = loadWatchAssets();
     const enc = new TextEncoder();
 
@@ -173,9 +183,9 @@ test(
 
 test(
   'AssemblyWatchAdapter drives WatchSnapshot, live ledger, reset, and card-backed regime switching through compiled fs-runtime-wasm',
-  { skip: !hasWasmPkg && `fs_runtime_wasm.js not built at ${wasmJsPath}; set FS_RUNTIME_WASM_PKG` },
-  () => {
-    const { WasmRuntime } = require(wasmJsPath);
+  { skip },
+  async () => {
+    const { WasmRuntime } = await loadRuntime();
     const { fsimText, packs } = loadWatchAssets();
 
     // Fail-closed regime rewriter rejects unknown regime names and missing tokens.
@@ -192,6 +202,7 @@ test(
       // t = 0 snapshot starts aligned (zero initial clock drift, 12 display nodes).
       const snap0 = adapter.watchSnapshot();
       assert.equal(snap0.nodes.length, 12);
+      assert.equal(snap0.balanceOmegaRadS, 16.7);
       assert.equal(snap0.watchDisplayedTimeS - snap0.labTimeS, 0);
       assert.equal(adapter.ledger_steps(), 0n);
 
@@ -199,6 +210,12 @@ test(
       adapter.step(0.001);
       assert.equal(adapter.ledger_steps(), 1n);
       assert.equal(adapter.watchSnapshot().totalBeats, 0);
+      // G1: the step's angle change uses the midpoint speed. The displayed
+      // endpoint speed must differ from that mean for a decelerating balance.
+      const first = adapter.watchSnapshot();
+      const mean = (first.balanceAngleRad - snap0.balanceAngleRad) / 0.001;
+      assert.ok(first.balanceOmegaRadS < mean);
+      assert.ok(Math.abs(first.balanceOmegaRadS + snap0.balanceOmegaRadS - 2 * mean) < 1e-12);
 
       // Step the remaining 9.999 s at 50 ms chunks (exact 1 ms kernel steps inside fs-runtime-wasm).
       adapter.step(0.049);
@@ -234,6 +251,7 @@ test(
       const digestBeforeReset = adapter.state_digest_hex();
       adapter.reset();
       assert.equal(adapter.ledger_steps(), 0n);
+      assert.equal(adapter.watchSnapshot().balanceOmegaRadS, snap0.balanceOmegaRadS);
       assert.equal(adapter.watchSnapshot().totalBeats, 0);
       for (let i = 0; i < 200; i += 1) {
         adapter.step(0.05);
@@ -248,6 +266,7 @@ test(
       // Switch to 473 K Hot Pallet regime (Bougoffa mu=0.39) -> emergent amplitude drops.
       adapter.setRegime('hot_pallet_473k');
       assert.equal(adapter.ledger_steps(), 0n);
+      assert.equal(adapter.watchSnapshot().balanceOmegaRadS, snap0.balanceOmegaRadS);
       assert.match(adapter.status_label(), /473 K PALLET/);
       for (let i = 0; i < 200; i += 1) {
         adapter.step(0.05);
@@ -261,6 +280,7 @@ test(
 
       // Switch to 293 K Cold Shell S2 Oil regime -> emergent amplitude drops further.
       adapter.setRegime('cold_oil_293k');
+      assert.equal(adapter.watchSnapshot().balanceOmegaRadS, snap0.balanceOmegaRadS);
       assert.match(adapter.status_label(), /293 K COLD OIL/);
       for (let i = 0; i < 200; i += 1) {
         adapter.step(0.05);
@@ -280,6 +300,11 @@ test(
         assert.throws(
           () => adapter.setRegime('nominal_323k'),
           (err) => err instanceof AssemblyRuntimeError && err.code === 'unknown-probe',
+        );
+        adapter._baseFsimText = savedBase.replace('"angular-velocity" :dims (0 0 -1', '"angle" :dims (0 0 0');
+        assert.throws(
+          () => adapter.setRegime('nominal_323k'),
+          (err) => err instanceof AssemblyRuntimeError && err.code === 'invalid-balance-probe',
         );
       } finally {
         adapter._baseFsimText = savedBase;

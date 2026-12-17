@@ -41,10 +41,59 @@ output changes.
 
 ## Invariants
 
-- All arithmetic and output schemas match the original `fs-couple` examples bit-for-bit on
-  the same binary and ISA (pure module relocation; zero physics or ordering changes).
+- The original WAV and report paths retain the same arithmetic and ordering. Direct
+  `bar_strike` runs also write `<bar>-decay.tsv`. Each row ends at the indicated frame
+  count. Pressure is RMS over the frames since the previous row. Energy is sampled
+  after each frame during contact, then about every millisecond and at the end.
+- A free strike saves `<bar>-force.tsv` from step zero up to separation. To compare
+  a second assembly under the same load, use `bar_strike CARD.bar --force-tsv
+  HISTORY.tsv OUT_DIR` or `bar_strike --instrument DESC.tsv CONFIG --force-tsv
+  HISTORY.tsv OUT_DIR`. The first TSV row pairs `step_hz` with the integer solver
+  rate (`rate_hz × substeps`). The header `step`, `force_n` precedes consecutive
+  zero-based steps and finite nonnegative loads in newtons. Each value is held
+  over one step in the card's strike direction, then the remaining steps after
+  the history carry zero load. Empty, off-grid and overlong inputs are refused.
+  Keep the strike location fixed when comparing responses.
+- `prescribed-force-render` records the input digest, step count and rate. It
+  bypasses the mallet law and leaves mallet, contact and contact-residual cells
+  empty in the direct-bar trace. This is a controlled load comparison. Replaying
+  a simulated force supplies no independent measurement of the mallet or bar.
+  G3 checks exact pressure replay and matching energy at 1, 2 and 4 substeps.
+- From rest, signed modal work equals elastic kinetic plus strain plus rigid drift
+  plus integrated loss plus the reported bar residual (all J). Explicit self-radiation
+  is a subset of loss. The remaining loss belongs to the card and can include air.
+  Mallet kinetic energy and the contact potential Fδ/(α+1) are separate. Their sum
+  plus modal work differs from initial mallet energy by the contact residual.
+  G1/G3 `bar_decay_partition` checks an analytic pulse, a receiver null and time
+  refinement. Receiver pressure gives no independent outward power estimate.
+  Coupled cavity and tube runs omit this trace because they have additional stores.
+- The strike JSON identifies PCM16 with `wav_blake3` and the separate Float32
+  pressure file with `f32_wav_blake3` (domain `org.frankensim.bar-strike.pressure-f32.wav.v1`).
+  Both use the recorded frame count, receiver and pascals per full scale. The
+  clipped sample count applies only to PCM16.
+- The CLI records the executable separately in `renderer_blake3`. On Linux it
+  reads the running image through `/proc/self/exe`. Other targets hash the file
+  at `current_exe()` and assume it stays in place. `inputs_blake3` identifies
+  the exact card text, three wood input roles, gas, optional loss law and either
+  the free mallet's contact and properties or the prescribed force file.
+  Description mode also records the original description
+  and selected configuration. All these hashes are ordinary BLAKE3 over the
+  bytes consumed. The build fields describe the crate version, platform and
+  debug assertions. They do not certify dependency features or a source commit.
+  The observer identifies the main pressure WAV. The narrow comparison file
+  has no such binding. These records give replay identities, with no claim of
+  specimen equivalence or authenticated authorship.
 - `bar_strike::tube` delegates Doutaut-Matignon-Chaigne wall loss and Levine-Schwinger
   open-end impedance directly to `fs_duct::closed_open`.
+- A kettle card may repeat `mallet_force,sample,force_n` in strictly increasing
+  zero-based mechanical sample order. The hand force starts at zero and holds
+  until changed. Positive pushes the mallet toward the head, negative pulls it
+  back. The same felt, head, air and optional edge states continue across events
+  in both CSV and WAV runs. The CSV adds `mallet_force_n` for driven cards and
+  reports total `supplied_work_j` per step across all external ports. The force
+  is applied to the mallet, while the felt law determines the impact on the head.
+  The two-impact G1/G3 test uses an illustrative head and prescribed hand forces.
+  It makes no claim about a measured roll, bearing losses or player technique.
 - Zero `#[path]` attributes point outside `crates/fs-instruments/`.
 
 ## Error model

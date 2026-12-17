@@ -1,17 +1,19 @@
 //! One struck bar as a route: card -> TET10 modes -> Burton-Miller receiver transfers -> cited-mallet strike -> WAV.
 //!
 //! cargo run --release -p fs-couple --example bar_strike -- CARD.bar OUT_DIR   (from the repository root)
+//! Insert --force-tsv HISTORY.tsv before OUT_DIR to prescribe the strike at solver cadence.
 //!
 //! The bar is data (see `card.rs`); the physics are the existing owners the bar_s1 test composes. Nothing
 //! here is fitted to a recording. What the card does not give is reported as absent: no resonator unless
 //! the card names one (see `resonator.rs` for what that model omits), no supports, no mallet shaft, and
 //! the wood's loss is the declared scenario named in the card.
-//! Gauntlet: G2 (benchmarks) for the uniform-prism and density-scaling tests; no G3/G4/G5 claim.
+//! Gauntlet: G2 for the uniform prism and density scaling, G1/G3 for direct-bar decay only.
 use fs_bem::helmholtz::Medium;
 use fs_couple::modal_acoustic_time::broadband::BroadbandModalObserver;
 use fs_matdb::ContactLawCard;
 use fs_material::gas_species::input::read_gas_state;
 use fs_modal::ModePair;
+use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
@@ -29,6 +31,32 @@ pub mod tube;
 use card::Card;
 
 type Error = Box<dyn std::error::Error>;
+
+// Fixed role names and hex digests only. A path is neither the input nor portable evidence.
+type Inputs = std::collections::BTreeMap<&'static str, String>;
+
+fn read_input(inputs: &mut Inputs, role: &'static str, path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    inputs.insert(role, fs_blake3::hash_bytes(text.as_bytes()).to_hex());
+    Ok(text)
+}
+
+fn executable_blake3() -> std::io::Result<String> {
+    // Linux retains the executing image even when a concurrent build has replaced the path.
+    #[cfg(target_os = "linux")]
+    let mut file = std::fs::File::open("/proc/self/exe")?;
+    #[cfg(not(target_os = "linux"))]
+    let mut file = std::fs::File::open(std::env::current_exe()?)?;
+    let mut hash = fs_blake3::Blake3::new();
+    let mut buf = [0; 16384];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(hash.finalize().to_hex());
+        }
+        hash.update(&buf[..n]);
+    }
+}
 
 /// The free body at one mesh rung: band modes and the six rigid coordinates.
 pub struct Structure {
@@ -71,15 +99,17 @@ pub fn structure(card: &Card, rung: usize, density: f64) -> Result<Structure, St
 }
 
 pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
-    let usage = "usage: bar_strike CARD.bar OUT_DIR | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... | bar_strike --instrument DESC.tsv (--list | --lower OUT_DIR | CONFIG (--card | --modes-only | --observer-cost | --surface-check X,Y,Z ... | OUT_DIR))";
+    let usage = "usage: bar_strike CARD.bar [--force-tsv HISTORY.tsv] OUT_DIR | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... | bar_strike --instrument DESC.tsv (--list | --lower OUT_DIR | CONFIG (--card | --modes-only | --observer-cost | --surface-check X,Y,Z ... | [--force-tsv HISTORY.tsv] OUT_DIR))";
     let root = std::env::current_dir()?;
+    let mut inputs = Inputs::new();
     let (card, rest): (Card, &[String]) = if args.first().map(String::as_str)
         == Some("--instrument")
     {
         if args.len() < 3 {
             return Err(usage.into());
         }
-        let desc = description::BarInstrumentDescription::load(Path::new(&args[1]))?;
+        let source = read_input(&mut inputs, "description", Path::new(&args[1]))?;
+        let desc = description::BarInstrumentDescription::parse(&source)?;
         if args[2] == "--list" && args.len() == 3 {
             for cfg in desc.config_names() {
                 println!("{cfg}");
@@ -101,14 +131,29 @@ pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
             print!("{}", desc.lower_card_text(&args[2])?);
             return Ok(());
         }
-        (desc.lower_card(&args[2], &root)?, &args[3..])
+        let text = desc.lower_card_text(&args[2])?;
+        inputs.insert(
+            "configuration",
+            fs_blake3::hash_bytes(args[2].as_bytes()).to_hex(),
+        );
+        (Card::parse_recorded(&text, &root, &mut inputs)?, &args[3..])
     } else {
         let surface_check = args.len() > 2 && args[1] == "--surface-check";
-        if args.len() != 2 && !surface_check {
+        let prescribed = args.len() == 4 && args[1] == "--force-tsv";
+        if args.len() != 2 && !surface_check && !prescribed {
             return Err(usage.into());
         }
-        (Card::load(Path::new(&args[0]), &root)?, &args[1..])
+        let text = std::fs::read_to_string(&args[0]).map_err(|e| format!("{}: {e}", args[0]))?;
+        (Card::parse_recorded(&text, &root, &mut inputs)?, &args[1..])
     };
+    if rest[0] == "--force-tsv" {
+        let [_, path, out] = rest else {
+            return Err(usage.into());
+        };
+        let text = read_input(&mut inputs, "prescribed_force", Path::new(path))?;
+        let force = render::ForceHistory::parse(&text, &card)?;
+        return run(&card, Path::new(out), inputs, Some(force));
+    }
     let surface_check = rest.len() > 1 && rest[0] == "--surface-check";
     if rest.len() != 1 && !surface_check {
         return Err(usage.into());
@@ -126,7 +171,7 @@ pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
     if surface_check {
         return surface_check_run(&card, &rest[1..]);
     }
-    run(&card, Path::new(&rest[0]))
+    run(&card, Path::new(&rest[0]), inputs, None)
 }
 
 /// How the receiver transfers move with the radiating surface: every mode at its own frequency, on the card's
@@ -206,13 +251,18 @@ fn observer_cost(card: &Card) -> Result<(), Error> {
     let band = observer::band(card, medium, &surface, &shapes, &s, &transfers)?;
     observer::report_band(card, &band);
     let modes = render::bar_modes(&s.modes, None, None, &transfers.pressure, s.rigid.len());
-    let direct = render::DirectBody::new(card, modes)?;
+    let direct = render::DirectBody::new(card, modes, None)?;
     let own_hz: Vec<f64> = s.modes.iter().map(bar::hz).collect();
     observer::report_fits(card, direct.model(), &band, &transfers.pressure, &own_hz);
     Ok(())
 }
 
-fn run(card: &Card, out: &Path) -> Result<(), Error> {
+fn run(
+    card: &Card,
+    out: &Path,
+    mut inputs: Inputs,
+    force: Option<render::ForceHistory>,
+) -> Result<(), Error> {
     // `create_dir` refuses an existing directory: a render never overwrites an earlier one.
     std::fs::create_dir(out)?;
     let mut finest = None;
@@ -222,7 +272,8 @@ fn run(card: &Card, out: &Path) -> Result<(), Error> {
         finest = Some(s);
     }
     let s = finest.ok_or("the card lists no mesh rung")?;
-    let r = strike(card, &s)?;
+    let renderer = executable_blake3()?;
+    let r = strike_recorded(card, &s, &mut inputs, force)?;
     let transfer_row: Vec<[f64; 2]> = r.transfers.pressure.iter().map(|p| [p.re, p.im]).collect();
     println!(
         "{{\"suite\":\"bar-strike\",\"case\":\"burton-miller-modal-receiver\",\"bar\":\"{}\",\"panels\":{},\"min_panels_per_wavelength\":{},\"receiver_m\":{:?},\"p_pa_per_unit_modal_velocity_re_im\":{transfer_row:?},\"gas_sound_speed_m_s\":{},\"elapsed_s\":{}}}",
@@ -236,7 +287,7 @@ fn run(card: &Card, out: &Path) -> Result<(), Error> {
     let resonator = r
         .resonator_isolated_hz
         .map_or("null".to_string(), |f| f.to_string());
-    let (stroke, mallet, loss, validity) = (&r.stroke, &r.mallet, &r.loss, &r.validity);
+    let stroke = &r.stroke;
     let rms =
         (stroke.samples.iter().map(|p| p * p).sum::<f64>() / stroke.samples.len() as f64).sqrt();
     let peak = stroke.samples.iter().fold(0.0_f64, |m, p| m.max(p.abs()));
@@ -253,7 +304,15 @@ fn run(card: &Card, out: &Path) -> Result<(), Error> {
         fs_couple::pcm_wav::high_resolution::Encoding::Float32,
     )
     .map_err(|e| format!("float32 wav: {e:?}"))?;
+    let f32_hash =
+        fs_blake3::hash_domain("org.frankensim.bar-strike.pressure-f32.wav.v1", &f32_wav).to_hex();
     std::fs::write(out.join(format!("{}-f32.wav", card.name)), f32_wav)?;
+    let file = std::fs::File::create_new(out.join(format!("{}-force.tsv", card.name)))?;
+    stroke.force.write(std::io::BufWriter::new(file))?;
+    if !stroke.decay.is_empty() {
+        let file = std::fs::File::create_new(out.join(format!("{}-decay.tsv", card.name)))?;
+        stroke.write_decay(std::io::BufWriter::new(file), card.rate_hz)?;
+    }
     if let Some(o) = &r.observer {
         // The same run's narrow-band receiver, kept beside the broadband one: it must replay a render
         // without the observer bit for bit, which is the check that the bar did not change.
@@ -282,9 +341,7 @@ fn run(card: &Card, out: &Path) -> Result<(), Error> {
             o.report.source_id
         );
     }
-    // An outside card's refusal is its Debug text, which quotes its fields: escaped for the JSON string
-    // (backslash first, then the double quote) the row still parses. `inside` has neither and is unchanged.
-    let validity = validity.replace('\\', "\\\\").replace('"', "\\\"");
+    let (case, excitation) = r.excitation_record();
     // Under `bar_self_radiation on`: every band mode's W in 1/s, negatives included, and the floor they set
     // (the largest negative |W|; a positive W of that size is no better resolved). Absent, the record is
     // as before, byte for byte.
@@ -296,20 +353,27 @@ fn run(card: &Card, out: &Path) -> Result<(), Error> {
         String::new()
     };
     let record = format!(
-        "{{\"suite\":\"bar-strike\",\"case\":\"strike-render\",\"bar\":\"{}\",\"mallet_mass_kg\":{},\"mallet_speed_m_s\":{},\"k_n_per_m_alpha\":{},\"alpha\":{},\"contact_time_s\":{},\"peak_force_n\":{},\"contact_card_validity\":\"{validity}\",\"strike_x_m\":{},\"loss\":\"{}\"{self_radiation},\"rms_pa\":{rms},\"peak_pa\":{peak},\"clipped_samples\":{clipped},\"wav_blake3\":\"{hash}\",\"sample_rate_hz\":{},\"full_scale_pa\":{},\"resonator_isolated_hz\":{resonator},\"supports\":false,\"mallet_shaft\":false,\"acceptance\":false,\"elapsed_s\":{}}}",
+        "{{\"suite\":\"bar-strike\",\"case\":\"{case}\",\"renderer_blake3\":\"{renderer}\",\"inputs_blake3\":{inputs:?},\
+        \"build\":{{\"fs_instruments\":\"{}\",\"arch\":\"{}\",\"os\":\"{}\",\"debug_assertions\":{}}},\"observer\":\"{}\",\
+        \"bar\":\"{}\",{excitation},\"strike_x_m\":{},\"loss\":\"{}\"{self_radiation},\"rms_pa\":{rms},\"peak_pa\":{peak},\"clipped_samples\":{clipped},\"wav_blake3\":\"{hash}\",\"f32_wav_blake3\":\"{f32_hash}\",\"frames\":{},\"receiver_m\":{:?},\"sample_rate_hz\":{},\"full_scale_pa\":{},\"resonator_isolated_hz\":{resonator},\"supports\":false,\"mallet_shaft\":false,\"acceptance\":false,\"elapsed_s\":{}}}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        cfg!(debug_assertions),
+        if r.observer.is_some() {
+            "broadband"
+        } else {
+            "modal"
+        },
         card.name,
-        mallet.mass_kg,
-        mallet.speed_m_s,
-        mallet.k_n_per_m_alpha,
-        mallet.alpha,
-        stroke.contact_time_s,
-        stroke.peak_force_n,
         bar::strike_x(card, &s.mesh),
-        if loss.is_some() {
+        if r.loss.is_some() {
             "declared scenario from the card"
         } else {
             "none (lossless diagnostic)"
         },
+        stroke.samples.len(),
+        card.receiver_m,
         card.rate_hz,
         card.full_scale_pa,
         r.render_wall_s
@@ -326,12 +390,12 @@ pub struct Strike {
     pub transfers: radiation::Transfers,
     /// The rendered pressure history and its contact summary.
     pub stroke: render::Stroke,
-    /// The cited mallet that struck it.
-    pub mallet: render::Mallet,
+    /// Contact law and verdict are absent for an imposed force.
+    pub mallet: Option<render::Mallet>,
     /// The wood's declared decay law, when the card names one.
     pub loss: Option<render::Loss>,
     /// `inside`, or the contact card's refusal text for the stroke's peak force and speed.
-    pub validity: String,
+    pub validity: Option<String>,
     /// Isolated resonance of the card's resonator, when it has one.
     pub resonator_isolated_hz: Option<f64>,
     /// The broadband observer's fit and cost, when the card names one.
@@ -344,6 +408,34 @@ pub struct Strike {
     pub radiation_wall_s: f64,
     /// Wall time of the strike render [s].
     pub render_wall_s: f64,
+}
+
+impl Strike {
+    fn excitation_record(&self) -> (&'static str, String) {
+        let peak = self.stroke.peak_force_n;
+        if let (Some(m), Some(time), Some(validity)) =
+            (self.mallet, self.stroke.contact_time_s, &self.validity)
+        {
+            let validity = validity.replace('\\', "\\\\").replace('"', "\\\"");
+            (
+                "strike-render",
+                format!(
+                    "\"mallet_mass_kg\":{},\"mallet_speed_m_s\":{},\"k_n_per_m_alpha\":{},\"alpha\":{},\"contact_time_s\":{time},\"peak_force_n\":{peak},\"contact_card_validity\":\"{validity}\"",
+                    m.mass_kg, m.speed_m_s, m.k_n_per_m_alpha, m.alpha
+                ),
+            )
+        } else {
+            // Free-strike grading must never accept an externally driven control.
+            (
+                "prescribed-force-render",
+                format!(
+                    "\"force_step_hz\":{},\"force_steps\":{},\"peak_force_n\":{peak}",
+                    self.stroke.force.step_hz,
+                    self.stroke.force.force_n.len()
+                ),
+            )
+        }
+    }
 }
 
 /// What the observer row cost and what its fit reported.
@@ -400,16 +492,23 @@ fn broadband_observer(
 /// Radiate every mode of `s` to the card's receiver and render the cited mallet's stroke.
 #[allow(clippy::too_many_lines)] // one coherent realization dispatcher
 pub fn strike(card: &Card, s: &Structure) -> Result<Strike, String> {
-    let gas_text = std::fs::read_to_string(&card.gas_path)
-        .map_err(|e| format!("{}: {e}", card.gas_path.display()))?;
+    strike_recorded(card, s, &mut Inputs::new(), None)
+}
+
+fn strike_recorded(
+    card: &Card,
+    s: &Structure,
+    inputs: &mut Inputs,
+    force: Option<render::ForceHistory>,
+) -> Result<Strike, String> {
+    let gas_text = read_input(inputs, "gas", &card.gas_path)?;
     let gas = read_gas_state(&mut gas_text.split_ascii_whitespace(), None)
         .map_err(|e| format!("gas record: {e:?}"))?;
     let medium = Medium::from(&gas);
-    let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let loss = card
         .loss_path
         .as_ref()
-        .map(|p| read(p).and_then(|text| render::Loss::read(&text)))
+        .map(|p| read_input(inputs, "loss", p).and_then(|text| render::Loss::read(&text)))
         .transpose()?;
     if card.bar_self_radiation {
         render::self_radiation_loss(loss.as_ref())?;
@@ -420,17 +519,22 @@ pub fn strike(card: &Card, s: &Structure) -> Result<Strike, String> {
     let transfers = radiation::modal_transfers(card, medium, &surface, &shapes, &s.modes)?;
     let radiation_wall_s = started.elapsed().as_secs_f64();
 
-    let contact =
-        ContactLawCard::parse(&card.mallet_contact_pack, &read(&card.mallet_contact_path)?)
+    let (drive, contact) = if let Some(history) = force {
+        (render::Drive::Prescribed(history), None)
+    } else {
+        let contact_text = read_input(inputs, "mallet_contact", &card.mallet_contact_path)?;
+        let law = ContactLawCard::parse(&card.mallet_contact_pack, &contact_text)
             .map_err(|e| format!("mallet contact card: {e:?}"))?;
-    let mallet = render::Mallet {
-        mass_kg: render::scalar(
-            &read(&card.mallet_properties_path)?,
-            "mallet_equivalent_mass",
-        )?,
-        speed_m_s: card.mallet_speed_m_s,
-        k_n_per_m_alpha: contact.k_n_per_m_alpha,
-        alpha: contact.alpha,
+        let m = render::Mallet {
+            mass_kg: render::scalar(
+                &read_input(inputs, "mallet_properties", &card.mallet_properties_path)?,
+                "mallet_equivalent_mass",
+            )?,
+            speed_m_s: card.mallet_speed_m_s,
+            k_n_per_m_alpha: law.k_n_per_m_alpha,
+            alpha: law.alpha,
+        };
+        (render::Drive::Free(m), Some((law, m)))
     };
     let node = bar::strike_node(card, &s.mesh);
     let mut projection: Vec<f64> = s.modes.iter().map(|m| -m.phi[3 * node + 2]).collect();
@@ -456,7 +560,7 @@ pub fn strike(card: &Card, s: &Structure) -> Result<Strike, String> {
     let mut observer_outcome = None;
     let mut body: Box<dyn render::Body> = match (&card.resonator, &card.tube) {
         (None, None) => {
-            let direct = render::DirectBody::new(card, modes)?;
+            let direct = render::DirectBody::new(card, modes, self_radiation)?;
             match card.observer {
                 None => Box::new(direct),
                 Some(row) => {
@@ -515,16 +619,17 @@ pub fn strike(card: &Card, s: &Structure) -> Result<Strike, String> {
             Box::new(over_tube)
         }
     };
-    let stroke = render::render(card, body.as_mut(), &projection, &mallet)?;
+    let stroke = render::render(card, body.as_mut(), &projection, drive)?;
     let narrow_samples = body.take_narrow();
-    let validity = contact
-        .lookup(stroke.peak_force_n, mallet.speed_m_s)
-        .map(|_| "inside".to_string())
-        .unwrap_or_else(|e| format!("{e:?}"));
+    let validity = contact.as_ref().map(|(law, m)| {
+        law.lookup(stroke.peak_force_n, m.speed_m_s)
+            .map(|_| "inside".to_string())
+            .unwrap_or_else(|e| format!("{e:?}"))
+    });
     Ok(Strike {
         transfers,
         stroke,
-        mallet,
+        mallet: contact.map(|(_, m)| m),
         loss,
         validity,
         resonator_isolated_hz,

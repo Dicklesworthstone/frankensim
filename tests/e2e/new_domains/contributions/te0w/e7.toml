@@ -1,0 +1,19 @@
+# te0w's release case contribution. The E7 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e7"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e7.safety_emc"
+version = 1
+purpose = "Safety, CCF fault trees, overspeed containment, coupled EMC parasitics, and PO-25 non-certification (fs-ir): exact beta-factor CCF fault-tree probability & sensitivity, fault-injected rotor overspeed containment & shutdown drill, capacitive BVR/shaft-voltage/EDM bearing currents, hazard-assumption expiry audit, pinned StandardConformance boundary, BLAKE3 replay, and 6/6 hostile refusals."
+owning_bead = "frankensim-ext-safety-emc-assurance-te0w"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-ir --test safety_emc_assurance_e7 e7_safety_emc_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_SAFETY_EMC_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E7_SAFETY_EMC_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Exact beta-factor CCF fault-tree oracle (<1e-14 top probability, <1e-7 dP/dbeta sensitivity, >4x CCF amplification), flagship 1oo2 fault-injected rotor overspeed containment (margin>1.5x, exact hoop stress <1e-13, safe stop <0.6s), coupled EMC BVR/shaft-voltage/EDM/edge-corner oracles, hazard-assumption expiry & PO-25 StandardConformance boundary, BLAKE3 replay, and 6/6 hostile refusals."

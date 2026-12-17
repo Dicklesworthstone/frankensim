@@ -213,7 +213,7 @@ fn condensation_uses_retained_upstream_drift_and_real_native_mixing() {
 
 #[test]
 fn continuation_retains_changed_gas_momentum_instead_of_resetting_an_atmosphere() {
-    with_liquid(0.0, 0.4, |liquid, gate| {
+    with_planar_front(&SINGLE_FRONT, None, |liquid, gate| {
         let source = source(-13.4e6);
         let gas = MovingGasParcel::new(gas(&source, 300.0, 0.0), [0.03, -0.01, 0.0]).unwrap();
         let binding = binding(&source, 0.0);

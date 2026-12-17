@@ -1317,7 +1317,7 @@ fn checked_triangular(value: u128) -> Result<u128, CbcAdmissionError> {
         .ok_or_else(|| overflow("triangular product"))
 }
 
-fn euler_totient(mut value: u32) -> u32 {
+pub(crate) fn euler_totient(mut value: u32) -> u32 {
     debug_assert!(value >= 1);
     let mut result = value;
     let mut factor = 2_u32;

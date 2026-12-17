@@ -286,6 +286,31 @@ pub fn initial_with_sources<'a>(
     .0
 }
 pub fn discretization() -> LaminateShellDiscretization {
+    let mut sheet = corner_supported_sheet();
+    // Fix the in-plane rigid spin about node 0. Constraining that
+    // corner's numerical drill alone does not constrain membrane spin.
+    // Node 1 lies on the x axis, so free axial expansion is unchanged.
+    sheet.constraints.push(ShellConstraint {
+        node: 1,
+        mask: [false, true, false, false, false, false],
+        frame: ConstraintFrame::Global,
+    });
+    sheet
+}
+
+pub fn restrained_discretization() -> LaminateShellDiscretization {
+    let mut sheet = corner_supported_sheet();
+    for node in 1..sheet.mesh.nodes.len() {
+        sheet.constraints.push(ShellConstraint {
+            node,
+            mask: [true, true, false, false, false, true],
+            frame: ConstraintFrame::Global,
+        });
+    }
+    sheet
+}
+
+fn corner_supported_sheet() -> LaminateShellDiscretization {
     let mesh = ShellMesh::new(
         vec![
             [0.0, 0.0, 0.0],

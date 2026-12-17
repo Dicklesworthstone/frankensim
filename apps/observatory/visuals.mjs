@@ -67,7 +67,7 @@ export function envelopeIndices(x, y, xmin, xmax, width) {
   }
   flush(); return points;
 }
-export function drawPlot(canvas, lines, {range = [0, 1], cursor = null, xunit = 's', yunit = '', positive = false} = {}) {
+export function drawPlot(canvas, lines, {range = [0, 1], cursor = null, xunit = 's', yunit = '', ydigits, positive = false} = {}) {
   const {ctx: c, width: w, height: h, color} = surface(canvas);
   const pad = {l: 52, r: 20, t: 16, b: 25}, pw = Math.max(1, w - pad.l - pad.r), ph = Math.max(1, h - pad.t - pad.b);
   let min = Infinity, max = -Infinity;
@@ -86,7 +86,7 @@ export function drawPlot(canvas, lines, {range = [0, 1], cursor = null, xunit = 
     const x = pad.l + pw * i / 4, y = pad.t + ph * i / 4;
     c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke();
     c.beginPath(); c.moveTo(pad.l, y); c.lineTo(pad.l + pw, y); c.stroke();
-    c.textAlign = 'right'; c.fillText(format(max - (max - min) * i / 4), pad.l - 8, y + 3);
+    c.textAlign = 'right'; c.fillText(format(max - (max - min) * i / 4, ydigits), pad.l - 8, y + 3);
     c.textAlign = 'center'; const v = range[0] + (range[1] - range[0]) * i / 4;
     c.fillText(format(xunit === 'ms' ? v * 1000 : v), x, h - 8);
   }

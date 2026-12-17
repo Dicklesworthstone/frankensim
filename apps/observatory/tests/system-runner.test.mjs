@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, writeFile, rm, access} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {isAbsolute, join, dirname} from 'node:path';
+import {existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
 import {createObservatory} from '../server.mjs';
 import {readImport} from '../import-files.mjs';
-import {SYSTEM_BUILD, SYSTEM_LIMITS, readSystemScene, readSystemReport} from '../system-scene.mjs';
+import {SYSTEM_BUILD, SYSTEM_EXAMPLES, SYSTEM_LIMITS, readSystemScene, readSystemReport} from '../system-scene.mjs';
 
 const scene = {
   schema:'frankensim.system.v0', duration_s:0.1, step_s:0.01, sample_every_s:0.05,
@@ -133,6 +135,22 @@ test('native report admission preserves exact recorded times and refuses another
   assert.throws(() => readSystemReport('not JSON'));
 });
 
+test('system examples open as authored without a CLI and stay inside the local limits', async t => {
+  const app = await start(t);
+  const route = app.url + '/api/system/examples/';
+  const source = await readFile(new URL('../../../examples/system/phase_change_store.json', import.meta.url), 'utf8');
+  assert.equal(readSystemScene(source).summary.duration_s, 24);
+  const response = await fetch(route + 'phase_change_store');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).source, source);
+  for (const other of ['README.md', 'spun_puck', 'steel316_heated_bar', 'phase_change_store.json'])
+    assert.equal((await fetch(route + other)).status, 404);
+  const speed = JSON.parse(await readFile(new URL('../../../examples/system/closed_loop_speed.json', import.meta.url)));
+  assert.equal(readSystemScene(JSON.stringify(speed)).summary.step_s, 0.5);
+  speed.elements.control.sample_period_s = 0.00001;
+  assert.throws(() => readSystemScene(JSON.stringify(speed)), /planned-step budget/);
+});
+
 
 const sceneV1 = {
   schema:'frankensim.system.v1', units:{system:'SI'},
@@ -141,6 +159,62 @@ const sceneV1 = {
     {id:'heater',kind:'heater',power:'30 W'}],
   connections:scene.connections,
 };
+
+const executable = process.platform === 'win32' ? 'frankensim.exe' : 'frankensim';
+const nativeCli = process.env.OBSERVATORY_CLI || ['release','debug'].map(profile =>
+  fileURLToPath(new URL('../../../target/' + profile + '/' + executable, import.meta.url))).find(existsSync);
+
+test('G0 system gallery runs tracked inputs through the real CLI and preserves channel data',
+  {skip:!nativeCli && 'Set OBSERVATORY_CLI to run the native system examples'}, async t => {
+    const app = await start(t, {cli:nativeCli});
+    assert.equal(app.status.system_ready, true);
+    for (const id of Object.keys(SYSTEM_EXAMPLES)) await t.test(id, async () => {
+      const {source} = await (await fetch(app.url + '/api/system/examples/' + id)).json();
+      assert.equal(source, await readFile(new URL('../../../examples/system/' + id + '.json', import.meta.url), 'utf8'));
+      const {scene,summary} = readSystemScene(source);
+      const response = await app.run(source);
+      const {report,error} = await response.json();
+      assert.equal(response.status, 200, error);
+      const {samples,totals} = readSystemReport(report, scene);
+      assert.equal(samples[0].time_s, 0);
+      assert.ok(Math.abs(samples.at(-1).time_s - summary.duration_s) < 1e-9);
+      assert.ok(Math.abs(totals.energy_residual_j) < 1e-9);
+      const snapshot = await readImport([new File([report], id + '.json')], {
+        chooseChannels: channels => channels.filter(c => !c.issue && c.start_s === 0).slice(0,12).map(c => c.name),
+      });
+      assert.deepEqual(snapshot.traces.time_s, samples.map(s => s.time_s));
+      for (const {label,values} of snapshot.traces.series)
+        assert.deepEqual(values, samples.map(s => s.values[label]));
+
+      // Independent G1 anchors. Use energy, not temperature, through the melt plateau.
+      const unit = label => snapshot.traces.series.find(s => s.label === label)?.unit;
+      if (id === 'phase_change_store' || id === 'phase_change_conduction') {
+        assert.equal(unit('store.liquid_mass_fraction'), '1');
+        assert.equal(unit('store.specific_enthalpy_j_kg'), 'J/kg');
+        assert.equal(unit('store.bulk_density_kg_m3'), 'kg/m³');
+        for (const {time_s,values:v} of samples) {
+          const h = id === 'phase_change_store' ? 10000 * time_s : 2000 * (400 - v['hot.temperature_k']);
+          assert.ok(Math.abs(v['store.specific_enthalpy_j_kg'] - h) < 1e-6);
+          const fraction = Math.max(0, Math.min(1, (h - 20000) / 200000));
+          assert.ok(Math.abs(v['store.liquid_mass_fraction'] - fraction) < 1e-10);
+          if (fraction > 0 && fraction < 1) assert.equal(v['store.temperature_k'], 300);
+        }
+      } else if (id === 'radiative_exchange') {
+        for (const {values:v} of samples.slice(1)) {
+          const loss = 1000 * (600 - v['hot.temperature_k']);
+          assert.ok(loss > 0 && Math.abs(loss - 2000 * (v['cold.temperature_k'] - 300)) < 1e-7);
+        }
+      } else if (id === 'closed_loop_speed') {
+        assert.equal(unit('control.held_torque_nm'), 'N·m');
+        assert.equal(samples[1].values['rotor.angular_velocity_rad_s'], (3 - 0.25) * 0.125);
+        assert.equal(samples.at(-1).values['control.sample_count'], 120);
+        assert.ok(samples.at(-1).values['rotor.angular_velocity_rad_s'] < 0);
+      } else if (id === 'nonlinear_rlc') {
+        assert.equal(samples[0].values['capacitor.voltage_v'], 4.4);
+        assert.equal(samples[0].values['coil.current_a'], -0.8);
+      }
+    });
+  });
 const reportV1 = {...report, schema:'frankensim.system.result.v1',
   scene_schema:sceneV1.schema, scene_digest:'a'.repeat(64), element_ids:['body','heater']};
 

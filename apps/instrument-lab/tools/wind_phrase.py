@@ -3,6 +3,7 @@
 import csv
 import math
 from decimal import Decimal, InvalidOperation
+from statistics import median
 
 from render_material_strings import row, rust_e
 
@@ -119,6 +120,26 @@ def flute_strip_loss(card: str) -> str:
     return "\n".join(body) + "\n"
 
 
+def flute_acoustic_feedback(card: str) -> str:
+    """Measure the nearest vent along the PF-661's rooted duct tree, including its chimney."""
+    lines = card.splitlines()
+    distances = {"0": Decimal(0)}
+    vents = {row(lines, "outlets")[1][1]}
+    for line in lines:
+        if line.startswith("duct_section "):
+            _, start, end, length, *_ = line.split()
+            if start not in distances or end in distances or Decimal(length) <= 0:
+                raise ValueError("expected the PF-661 sections in bore order")
+            distances[end] = distances[start] + Decimal(length)
+        elif line.startswith("outlet "):
+            vents.add(line.split()[1])
+    if not vents <= distances.keys() or "0" in vents:
+        raise ValueError("vent outside the PF-661 duct tree")
+    path_m = min(distances[node] for node in vents)
+    lines.insert(row(lines, "jet_length_domain")[0], f"jet_feedback acoustic {path_m}")
+    return "\n".join(lines) + "\n"
+
+
 def flute_audio_controls(card: str, *, divisor: int = 1) -> str:
     """Sample the pressure and jet gestures on an integer division of the audio clock."""
     body, marker, schedule = card.partition("frankensim-gesture-schedule-v1\n")
@@ -145,24 +166,56 @@ def flute_audio_controls(card: str, *, divisor: int = 1) -> str:
 
 
 def flute_receiver(card: str, degrees: float) -> str:
-    """Rotate the overhead microphone about the mouth, positive toward the foot."""
+    """Rotate the receiver about the mouth's y axis, from +z toward +x."""
     body = card.splitlines()
     index, mic = row(body, "receiver")
     _, mouth = row(body, "mouth_radiation")
-    x, y, radius = map(float, mic[1:4])
-    if ((x, y) != tuple(map(float, mouth[1:3])) or not 0 < radius < math.inf
-            or not -90 < degrees < 90):
-        raise ValueError("expected an overhead receiver and a turn inside the upper half-space")
+    x, y, z = map(float, mic[1:4])
+    origin = float(mouth[1])
+    if not (all(map(math.isfinite, (x, y, z, origin))) and z > 0 and -90 < degrees < 90):
+        raise ValueError("expected a receiver above the baffle and a turn strictly between -90 and 90 degrees")
+    if degrees == 0:
+        return card
+    # Even nominally overhead pan-pipe receivers have rounded x positions.
+    # Rotate the actual displacement to preserve the mouth-to-mic distance.
     theta = math.radians(degrees)
-    mic[1] = f"{x + radius * math.sin(theta):.12f}"
-    mic[3] = f"{radius * math.cos(theta):.12f}"
+    dx = x - origin
+    c, s = math.cos(theta), math.sin(theta)
+    mic[1] = f"{origin + dx * c + z * s:.12f}"
+    mic[3] = f"{z * c - dx * s:.12f}"
+    if not (math.isfinite(float(mic[1])) and 0 < float(mic[3]) < math.inf):
+        raise ValueError("receiver turn leaves the upper half-space")
     body[index] = " ".join(mic)
     return "\n".join(body) + "\n"
 
 
+def _flue_gestures(lines: list[str], rows: list[str]) -> str:
+    """Budget the edited tracks as fs-couple does before coalescing steady ticks."""
+    _, mechanics, audio = row(lines, "clock")[1]
+    frames = int(row(lines, "output")[1][1])
+    key, hz = rows[0].split("\t")
+    mechanics, audio, hz = int(mechanics), int(audio), int(hz)
+    if (key != "control_rate_hz" or not 0 < hz <= mechanics or audio <= 0
+            or mechanics % audio or frames <= 0):
+        raise ValueError("expected positive aligned flue clocks and audio span")
+    # The last mechanical frame can precede a fractional control interval.
+    last_tick = (frames * (mechanics // audio) - 1) * hz // mechanics
+    counts = [int(r.split()[1]) for r in rows if r.startswith("events\t")]
+    tracks = len(counts)
+    assignments = (last_tick + 1) * tracks
+    index, (_, controls, scans) = row(lines, "controls")
+    if not counts or max(int(controls), assignments) > 262144 or max(counts) > 16384:
+        raise ValueError("gesture exceeds the native flue control or event budget")
+    if any(float(r.split()[1]) > last_tick / hz for r in rows if r.startswith("event\t")):
+        raise ValueError("gesture starts after the last observed control tick")
+    work = (last_tick + 1) * sum(tracks + n + 1 for n in counts)
+    lines[index] = f"controls {max(int(controls), assignments)} {max(int(scans), work)}"
+    return "\n".join([*lines, "frankensim-gesture-schedule-v1", *rows, ""])
+
+
 def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
     """Add (start s, ramp s, target rad) to a free jet without re-timing its breath."""
-    body, marker, schedule = card.partition("frankensim-gesture-schedule-v1\n")
+    body, _, schedule = card.partition("frankensim-gesture-schedule-v1\n")
     lines, rows = body.splitlines(), schedule.splitlines()
     if (not body.startswith("frankensim-flue-performance-v1\n") or not turns or len(rows) < 5
             or rows[1:3] != ["tracks\t1", "track\tblow\tblowing-pressure"]):
@@ -172,14 +225,8 @@ def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
     initial = float(row(lines, "flue")[1][5])
     rate = int(row(lines, "clock")[1][2])
     frames = int(row(lines, "output")[1][1])
-    key, hz = rows[0].split("\t")
-    if key != "control_rate_hz" or int(hz) <= 0 or rate <= 0 or not abs(initial) < math.pi / 2:
-        raise ValueError("expected positive clocks and an admissible initial angle")
-    # The solver admits tracks times control ticks before coalescing steady spans.
-    index, limits = row(lines, "controls")
-    ticks = (frames * int(hz) + rate - 1) // rate
-    limits[1] = str(max(int(limits[1]), 2 * ticks))
-    lines[index] = " ".join(limits)
+    if not abs(initial) < math.pi / 2:
+        raise ValueError("expected an admissible initial angle")
     rows[1] = "tracks\t2"
     rows.extend(["track\tangle\tjet-angle", f"initial\tangle-rad\t{rust_e(initial)}", f"events\t{len(turns)}"])
     end = Decimal(0)
@@ -191,7 +238,7 @@ def jet_angle(card: str, turns: list[tuple[float, float, float]]) -> str:
         if end * rate > frames:
             raise ValueError("jet turn extends past audio span")
         rows.append(f"event\t{rust_e(start)}\t{rust_e(ramp)}\tangle-rad\t{rust_e(angle)}")
-    return "\n".join([*lines, marker.rstrip(), *rows, ""])
+    return _flue_gestures(lines, rows)
 
 
 def _flute_octave_start(held, note, reads, *, via=None):
@@ -251,17 +298,19 @@ def _flute_octave_start(held, note, reads, *, via=None):
     return other, values, body, lines, pressure
 
 
-def flute_register_return(held: str, note: str, reads: str) -> tuple[str, dict[str, str]]:
+def flute_register_return(held: str, note: str, reads: str, *, dip_pa: float | None = None) -> tuple[str, dict[str, str]]:
     """Compare two lip paths on one continuous breath, including the pressure dip."""
     other, values, body, lines, pressure = _flute_octave_start(held, note, reads, via="D4")
     p0, w0, width0 = values[note]
     p1, w1, width1 = values[other]
     dip, reach, _ = values["D4"]
+    if dip_pa is not None:
+        dip = dip_pa
     if (not (0 < dip < p0 < p1 and 0 < w1 < w0 < reach < math.inf)
             or float(row(body, "flue")[1][1]) != width0 or float(pressure[-1][1]) <= 1.95):
-        raise ValueError("expected a low start and room to return via the D4 pressure and distance")
+        raise ValueError("expected a positive pressure dip below the starting note and room to return via D4 distance")
 
-    # Borrow only the D4 pressure and distance. Keep this fingering's
+    # Both lip paths use the same dip, including any pressure override. Keep this fingering's
     # opening, lip height, contraction and forcing reference throughout.
     def shifts(unit, targets):
         return [f"event\t{rust_e(t)}\t1e-1\t{unit}\t{rust_e(v)}"
@@ -281,9 +330,94 @@ def flute_register_return(held: str, note: str, reads: str) -> tuple[str, dict[s
     return other, takes
 
 
-def flute_a4_release(a5_held: str, d4_held: str, reads: str, a5_trace: str) -> tuple[str, str, float]:
+# Fletcher (1975), Eq. 2, median lip-to-edge distance in mm, converted to m.
+_A4_DISTANCE = round((1.8 + 100 / math.sqrt(440)) / 1000, 5)
+
+
+def flute_vibrato(held: str) -> tuple[str, str, float, int]:
+    """Vary the player's blowing pressure only. Keep the entire attack and release."""
+    header, lines, events = _pressure_track(held)
+    _, response = row(header.splitlines(), "jet_response")
+    if response[1:2] != ["forced-bickley"] or response[-2] != "reference-pa":
+        raise ValueError("expected a forced jet with a fixed pressure reference")
+    ref = float(response[-1])
+    pressures = [float(e[4]) for e in events]
+    if ref <= 0 or max(pressures) != ref:
+        raise ValueError("expected a held breath at the reference pressure")
+    top = pressures.index(ref)
+    if (float(events[top][1]) + float(events[top][2]) > 0.4
+            or any(p <= q for p, q in zip(pressures[top:], pressures[top + 1:]))):
+        raise ValueError("expected a single hold before release")
+    release = Decimal(events[top + 1][1])
+    cycles = int((release - Decimal("0.4")) * 5)
+    if cycles < 1:
+        raise ValueError("hold too short for one full pressure cycle")
+    if 20 * cycles + len(events) > 16384:
+        raise ValueError("pressure cycles exceed the native event budget")
+    # Fletcher (1975), p. 237, reports ~5 Hz and ~10% pressure amplitude.
+    # Use a sinusoidal input approximation with 20 linear ramps per cycle.
+    # End exactly at the plateau, leaving the release columns untouched.
+    ramps = []
+    for i in range(20 * cycles):
+        phase = math.tau * ((i + 1) % 20) / 20
+        target = round(ref * (1 + 0.1 * math.sin(phase)), 6)
+        ramps.append(f"event\t{rust_e((40 + i) / 100)}\t1e-2\tpressure-pa\t{rust_e(target)}")
+    cut = 6 + top
+    rows = [*lines[:4], f"events\t{len(events) + len(ramps)}", *lines[5:cut], *ramps, *lines[cut:]]
+    return flute_audio_controls(header + "\n".join(rows) + "\n"), flute_audio_controls(held), float(release), cycles
+
+
+def flute_a5_vibrato(held: str, reads: str) -> str:
+    """Superpose Vauthrin's oscillating mouth pressure on the PF-661 A5 plateau."""
+    header, lines, events = _pressure_track(held)
+    _, response = row(header.splitlines(), "jet_response")
+    if (response[-2:] != ["reference-pa", "6.28e2"] or len(events) != 2
+            or float(events[0][4]) != 628 or float(events[0][1]) + float(events[0][2]) > 0.4
+            or float(events[1][1]) < 1.75):
+        raise ValueError("expected a held PF-661 A5 through the recorded gesture")
+    delta = [float(x) for line in reads.splitlines() if not line.startswith("#") for x in line.split()]
+    if len(delta) != 134 or any(not -250 <= p <= 250 for p in delta):
+        raise ValueError("expected the 10 ms A5 pressure deviations inside the Fig. 8.10 axes")
+    # Join the near-zero crossings to the hold. The figure supplies no DC
+    # pressure, so retain the card's reference and never scale the deviations.
+    ramps = [f"event\t{rust_e((40 + i) / 100)}\t1e-2\tpressure-pa\t{rust_e(628 + p)}"
+             for i, p in enumerate([*delta, 0.0])]
+    rows = [*lines[:4], f"events\t{len(events) + len(ramps)}", lines[5], *ramps, lines[6]]
+    return flute_audio_controls(header + "\n".join(rows) + "\n")
+
+
+def flute_vibrato_aim(wave: str, cycles: int) -> dict[str, str]:
+    """Test both signs of a jet turn on the same breath, keeping the original centre."""
+    header, _, events = _pressure_track(wave)
+    body = header.splitlines()
+    h, length, offset, initial = map(float, row(body, "flue")[1][2:6])
+    # Largest symmetric excursion inside Onogi et al. (2021), Table 1.
+    # Synchronizing the turn to the breath is an experimental input.
+    travel = min(0.49 * h - offset, offset + 0.01 * h)
+    if not (initial == 0 and 0 < travel < math.inf and 0 < length < math.inf):
+        raise ValueError("expected an untilted jet inside the player offset range")
+    start = next((i for i, e in enumerate(events) if float(e[1]) == 0.4), len(events))
+    ramps = events[start:start + 20 * cycles]
+    if cycles < 1 or len(ramps) != 20 * cycles or ramps[-1][4] != events[start - 1][4]:
+        raise ValueError("expected complete pressure cycles returning to the held breath")
+    ref = float(ramps[-1][4])
+    # y = offset - length * tan(angle). A positive angle brings the jet inward.
+    turns = [(float(e[1]), float(e[2]), math.atan(travel * (float(e[4]) - ref) / (0.1 * ref * length)))
+             for e in ramps]
+    return {key: flute_audio_controls(jet_angle(wave, [(t, dt, sign * a) for t, dt, a in turns]))
+            for key, sign in (("in", 1), ("out", -1))}
+
+
+def flute_a4_release(a5_held: str, d4_held: str, reads: str, a5_trace: str,
+                     *, long_jet=False) -> tuple[str, str, float]:
     """Transfer the D4 rise and A5 ending to a steady A4, preserving their time scales."""
     _, values, body, lines, _ = _flute_octave_start(a5_held, "A4", reads)
+    if long_jet:
+        index, flue = row(body, "flue")
+        flue[3] = str(_A4_DISTANCE)
+        body[index] = " ".join(flue)
+        index, domain = row(body, "jet_length_domain")
+        body[index] = f"jet_length_domain {domain[1]} {rust_e(_A4_DISTANCE)}"
     rise, trace = _pressure_track(d4_held)[2], _pressure_track(a5_trace)[2]
     if len(rise) != 13 or len(trace) != 47:
         raise ValueError("expected the twelve D4 onset columns and the printed A5 ending")
@@ -309,14 +443,32 @@ def flute_a4_release(a5_held: str, d4_held: str, reads: str, a5_trace: str) -> t
     return take(["\t".join(e) for e in release]), take(short), float(start)
 
 
-def flute_a4_motion(shaped: str, reads: str) -> tuple[dict[str, str], float]:
+def flute_a4_motion(shaped: str, reads: str, *, geometry="card") -> tuple[dict[str, str], float]:
     """Play the inner A4 columns once between the common rise and release."""
     header, lines, pressure = _pressure_track(shaped)
     body = header.splitlines()
-    _, flue = row(body, "flue")
+    index, flue = row(body, "flue")
     width, height, length = map(float, flue[1:4])
     if len(pressure) != 16 or float(pressure[11][4]) != 478 or height != 0.00098:
         raise ValueError("expected the shaped A4 with twelve rise and four release columns")
+    shift = 0.0
+    if geometry == "scaled":
+        # Onogi et al. (2021), Table 1. The card carries 0.29 mm from a
+        # 1.2 mm slit. Transfer the measured y/h instead. The reference
+        # direction already accounts for jet angle. No second tilt.
+        if float(flue[4]) != 0.00029 or float(flue[5]) != 0:
+            raise ValueError("expected the original PF-661 offset without extra jet tilt")
+        flue[4] = str(Decimal(flue[2]) * Decimal("0.24"))
+        body[index] = " ".join(flue)
+    elif geometry == "distance":
+        # Fletcher (1975), Eq. 2, in mm. Keep FA's excursions about
+        # the new median, including the return to it on the last column.
+        shift = _A4_DISTANCE - length
+        length = _A4_DISTANCE
+        flue[3] = str(length)
+        body[index] = " ".join(flue)
+    elif geometry != "card":
+        raise ValueError("expected card, scaled or distance geometry for A4")
     base = (float(pressure[11][4]), length, width)
     source = csv.reader((s for s in reads.splitlines() if not s.startswith("#")), delimiter="\t")
     if next(source, None) != ["column", "pm_top_px", "pm_bottom_px", "w_px", "sm_px"]:
@@ -328,7 +480,7 @@ def flute_a4_motion(shaped: str, reads: str) -> tuple[dict[str, str], float]:
         # Independent grids in Fig. 3.4. Preserve the area at fixed slit
         # height, and use the same SI rounding as the player's note table.
         points.append((round((202 - top - bottom) * 300 / 74, 1),
-                       round((618 - distance) * 0.01 / 48, 5),
+                       round((618 - distance) * 0.01 / 48 + shift, 5),
                        round((746 - area) * 0.00002 / (48.5 * height), 5)))
     if len(points) != 18:
         raise ValueError("expected columns 223 through 240 of the A4 sustain")
@@ -359,6 +511,170 @@ def flute_a4_motion(shaped: str, reads: str) -> tuple[dict[str, str], float]:
                 *track("span\tjet-width", "length-m", [p[2] for p in lips], width)]
         takes[key] = flute_audio_controls("\n".join(rows) + "\n", divisor=2)
     return takes, float(start + len(points) * step)
+
+
+def flute_played_octave(held: str, reads: str, *, measured_height=False,
+                        pressure_reads: str | None = None, area_reads: str | None = None,
+                        sheet_area: str | None = None, aim_ratio: float | None = None,
+                        repeat: bool = False, entry_reads: str | None = None) -> tuple[str, str]:
+    """Compare travel, opening, height or jet offset against a matched control."""
+    header, lines, _ = _pressure_track(held)
+    body = header.splitlines()
+    index, flue = row(body, "flue")
+    if (list(map(float, flue[2:4])) != [0.00098, 0.00625]
+            or row(body, "jet_response")[1][-2:] != ["reference-pa", "4.38e2"]):
+        raise ValueError("expected the PF-661 G4 starting card")
+    source = csv.reader((s for s in reads.splitlines() if not s.startswith("#")), delimiter="\t")
+    if next(source, None) != ["time_ms", "pm_pa", "w_mm", "h_mm"]:
+        raise ValueError("expected Fig. 6 time, pressure, lip distance and height")
+    readings = list(source)
+    points = [(int(t), int(p), float(Decimal(w) / 1000)) for t, p, w, _ in readings]
+    if (len(points) != 36 or points[0][:2] != (6378, 0) or points[-1][:2] != (8405, 0)
+            or any(not 0 < p <= 600 for _, p, _ in points[1:-1])
+            or any(not 0.005 < w < 0.008 for _, _, w in points)
+            or any(a[0] >= b[0] for a, b in zip(points, points[1:]))):
+        raise ValueError("expected one complete G octave inside the Fig. 6 axes")
+
+    # Keep the independent pressure reference and the same spreading domain
+    # on both sides. Retain the plotted times, including the uneven intervals.
+    lengths = [w for _, _, w in points]
+    if measured_height:
+        # Median of FA's lower G in the h panel (see the readings table).
+        # A constant slit lets the solver prepare one consistent jet profile.
+        flue[2] = "0.00078"
+    flue[3] = str(lengths[0])
+    body[index] = " ".join(flue)
+    body.insert(row(body, "controls")[0], f"jet_length_domain {rust_e(min(lengths))} {rust_e(max(lengths))}")
+
+    frames = [t for t, _, _ in points]
+    period_ms = frames[-1] - frames[0] + 48
+
+    def track(name, unit, times, values, *, silent_first=False, release=None):
+        if repeat:
+            # The plotted pressure falls away near 6.330 s, 48 ms before
+            # the chosen start of the G phrase. Return the lips during rest.
+            first_times = times
+            first = [0] * len(values) if silent_first else values
+            if release is not None:
+                # Replace the last 100 ms before the second attack, including
+                # the gap. The second copy retains the original G release.
+                end = frames[0] + period_ms
+                keep = sum(t < end - 100 for t in times)
+                first_times = [*times[:keep], *range(end - 100, end, 4)]
+                first = [*first[:keep], *release]
+            times = [*first_times, *(t + period_ms for t in times)]
+            values = [*first, *values]
+        rows = [f"track\t{name}", f"initial\t{unit}\t{rust_e(values[0])}", f"events\t{len(values) - 1}"]
+        for t, end, value in zip(times[:-1], times[1:], values[1:], strict=True):
+            start = (t - points[0][0]) / 1000
+            rows.append(f"event\t{rust_e(start)}\t{rust_e((end - t) / 1000)}\t{unit}\t{rust_e(value)}")
+        return rows
+
+    times, pressure = frames, [p for _, p, _ in points]
+    if pressure_reads is not None:
+        # P_m was measured separately from the 17 fps lip video. Preserve
+        # both time grids and let the native sampler interpolate each track.
+        values = [int(p) for r in pressure_reads.splitlines() if not r.startswith("#") for p in r.split()]
+        if len(values) != 505 or any(not 0 < p <= 600 for p in values):
+            raise ValueError("expected the 4 ms Fig. 6 mouth pressure readings")
+        times, pressure = [frames[0], *range(6382, 8399, 4), frames[-1]], [0, *values, 0]
+    if entry_reads is not None and not repeat:
+        raise ValueError("the pressure fall needs a preceding octave")
+    if repeat:
+        if aim_ratio is not None or sheet_area != "measured":
+            raise ValueError("repeat needs the measured sheet and the original jet aim")
+        # Match onset draws on the second attack even across the silent first pass.
+        i, jet = row(body, "jet")
+        if len(jet) != 5:
+            raise ValueError("expected the PF-661 onset stream")
+        body[i] += " sample-clock"
+        i, output = row(body, "output")
+        output[1] = str(int(output[1]) + period_ms * (int(row(body, "clock")[1][2]) // 1000))
+        body[i] = " ".join(output)
+    breath = track("blow\tblowing-pressure", "pressure-pa", times, pressure)
+
+    def take(distances, widths=None, heights=None, grid=frames, angles=None, blow=breath):
+        lip = track("lip\tjet-length", "length-m", frames, distances)
+        span = [] if widths is None else track("span\tjet-width", "length-m", grid, widths)
+        slit = [] if heights is None else track("slit\tjet-height", "length-m", grid, heights)
+        aim = [] if angles is None else track("angle\tjet-angle", "angle-rad", grid, angles)
+        tracks = f"tracks\t{2 + bool(span) + bool(slit) + bool(aim)}"
+        # Keep both sides on the same integer-ms grid within 262144 assignments.
+        card = "\n".join([*body, lines[0], tracks, *blow, *lip, *span, *slit, *aim]) + "\n"
+        divisor = 4 if repeat else 3 if aim else 2 if span else 1
+        return flute_audio_controls(card, divisor=divisor)
+
+    if aim_ratio is not None and (sheet_area != "measured" or not math.isfinite(aim_ratio)
+                                  or list(map(float, flue[4:6])) != [0.00029, 0.0]):
+        raise ValueError("jet aim needs the measured sheet and the PF-661 reference offset")
+    if sheet_area is not None and (sheet_area not in ("measured", "fixed") or measured_height
+                                   or area_reads is None or pressure_reads is None):
+        raise ValueError("a moving slit needs the reference jet, measured pressure and a measured or fixed area")
+    if area_reads is not None:
+        area = csv.reader((r for r in area_reads.splitlines() if not r.startswith("#")), delimiter="\t")
+        if next(area, None) != ["time_ms", "sm_px"]:
+            raise ValueError("expected Fig. 3.6 lip area pixels")
+        pixels = [(int(t), int(y)) for t, y in area]
+        if [t for t, _ in pixels] != frames[:-1] or any(not 645 <= y < 742 for _, y in pixels):
+            raise ValueError("expected lip areas on the G octave video grid through the last sounding frame")
+        if sheet_area is not None:
+            heights = [float(Decimal(h) / 1000) for _, _, _, h in readings]
+            if any(not 0 < h <= float(flue[2]) for h in heights) or heights[-1] != heights[-2]:
+                raise ValueError("expected the last sounding height through release and the reference as upper bound")
+            body.insert(row(body, "controls")[0], f"jet_height_min {rust_e(min(heights))}")
+            areas = [(742 - y) * 40e-6 / 97 for _, y in pixels]
+            areas.append(areas[-1])
+            if sheet_area == "fixed":
+                areas = [median(areas[2:18])] * len(frames)
+            # S/h is not linear during a ramp. Subdivide each video interval
+            # to keep the between-knot area error below 0.001 mm² on both takes.
+            grid = [frames[0]]
+            moving = [heights[0]]
+            opening = [areas[0]]
+            travel = [lengths[0]]
+            for i, (start, end) in enumerate(zip(frames, frames[1:])):
+                for j in range(1, 11):
+                    t = start + round(j * (end - start) / 10)
+                    grid.append(t)
+                    q = (t - start) / (end - start)
+                    moving.append(round(heights[i] + q * (heights[i + 1] - heights[i]), 9))
+                    opening.append(areas[i] + q * (areas[i + 1] - areas[i]))
+                    travel.append(lengths[i] + q * (lengths[i + 1] - lengths[i]))
+
+            def sheet(h, angles=None, blow=breath):
+                span = [round(a / value, 9) for a, value in zip(opening, h, strict=True)]
+                return take(lengths, span, h, grid, angles, blow)
+
+            if repeat:
+                if entry_reads is not None:
+                    fall = [int(p) for r in entry_reads.splitlines() if not r.startswith("#") for p in r.split()]
+                    if len(fall) != 25 or any(not 0 <= p <= 600 for p in fall):
+                        raise ValueError("expected the 100 ms Fig. 6 pressure fall before G")
+                    # Keep both traces through 6.330 s. The control closes
+                    # by the next bin and stays shut for the final 44 ms.
+                    def entry(release):
+                        return sheet(moving, blow=track("blow\tblowing-pressure", "pressure-pa",
+                                                        times, pressure, release=release))
+                    return entry(fall), entry(fall[:14] + [0] * 11)
+                silent = track("blow\tblowing-pressure", "pressure-pa", times, pressure, silent_first=True)
+                return sheet(moving), sheet(moving, blow=silent)
+            if aim_ratio is not None:
+                # Solve y = offset - W tan(theta) at each slit knot. This is
+                # a relative turn, not the headjoint angle to the horizontal.
+                offset = float(flue[4])
+                turns = [math.atan((offset - aim_ratio * h) / w)
+                         for h, w in zip(moving, travel, strict=True)]
+                return sheet(moving, turns), sheet(moving, [0.0] * len(grid))
+            return sheet(moving), sheet([median(heights[2:18])] * len(grid))
+
+        # Equal-area rectangular slit, S_m/h. The jet profile keeps a fixed
+        # height. Neither the window nor its covered fraction moves here.
+        height = float(flue[2])
+        widths = [round((742 - y) * 40e-6 / (97 * height), 9) for _, y in pixels]
+        fixed = median(w for t, w in zip(frames[:-1], widths, strict=True) if 6492 <= t <= 7368)
+        return take(lengths, [*widths, widths[-1]]), take(lengths, [fixed] * len(frames))
+
+    return take(lengths), take([lengths[0]] * len(points))
 
 
 def flute_octave(held: str, note: str, reads: str, *, vary_width=False) -> tuple[str, dict[str, str]]:
@@ -443,21 +759,13 @@ def return_ramp(card: str) -> str:
     index, output = row(lines, "output")
     if rate <= 0 or ramp * rate != int(ramp * rate) or (stop + release) * rate > int(output[1]):
         raise ValueError("return ramp or release does not fit the audio clock")
-    frames = int(output[1]) + int(ramp * rate)
-    output[1] = str(frames)
+    output[1] = str(int(output[1]) + int(ramp * rate))
     lines[index] = " ".join(output)
-    # One pressure track. Budget the extended clock before coalescing equal ticks.
-    index, limits = row(lines, "controls")
-    key, control_rate = rows[0].split("\t")
-    if key != "control_rate_hz" or int(control_rate) <= 0:
-        raise ValueError("expected a positive control rate")
-    ticks = (frames * int(control_rate) + rate - 1) // rate
-    limits[1] = str(max(int(limits[1]), ticks))
-    lines[index] = " ".join(limits)
     rows[4] = "events\t4"
     rows[-1] = f"event\t{events[2][1]}\t{events[1][2]}\tpressure-pa\t{events[0][4]}"
     events[2][1] = rust_e(float(stop + ramp))
-    return "\n".join([*lines, "frankensim-gesture-schedule-v1", *rows, "\t".join(events[2]), ""])
+    rows.append("\t".join(events[2]))
+    return _flue_gestures(lines, rows)
 
 
 def wind_phrase(card: str, breaths: list[tuple[float, float]], *, duration_s: float | None = None) -> str:
@@ -492,6 +800,8 @@ def wind_phrase(card: str, breaths: list[tuple[float, float]], *, duration_s: fl
 
     lines = body.splitlines()
     if lines[0] == "frankensim-flue-performance-v1":
+        if len(breaths) * (len(curve) + 1) > 16384:
+            raise ValueError("pressure track exceeds the native flue event budget")
         rate = int(row(lines, "clock")[1][2])
         index, output = row(lines, "output")
         field = 1
@@ -522,4 +832,7 @@ def wind_phrase(card: str, breaths: list[tuple[float, float]], *, duration_s: fl
         end = stop + seconds(shutoff)
     if end * rate > int(output[field]):
         raise ValueError("release extends past audio span")
-    return "\n".join([*lines, marker.rstrip(), *rows[:4], f"events\t{len(events)}", *events, ""])
+    rows = [*rows[:4], f"events\t{len(events)}", *events]
+    if lines[0] == "frankensim-flue-performance-v1":
+        return _flue_gestures(lines, rows)
+    return "\n".join([*lines, marker.rstrip(), *rows, ""])

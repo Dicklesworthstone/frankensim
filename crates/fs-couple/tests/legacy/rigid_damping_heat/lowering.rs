@@ -1034,6 +1034,18 @@ fn an_implicit_boundary_is_its_cards_total_coefficients_on_the_lumped_cell() {
         card.unwrap()
     };
     let (bed, reservoir) = (insert(0.0, 0.0), insert(0.1, 5.0));
+    let incomplete = cards
+        .insert_interface(
+            family,
+            interface_card(
+                family,
+                &[
+                    ("convection_coefficient", 10.0, HEAT_TRANSFER),
+                    ("reservoir_area", 0.1, AREA),
+                ],
+            ),
+        )
+        .unwrap();
     let lower = |scheme, card: Option<fs_blake3::ContentHash>| {
         let mut input = under(&draft, scheme, card.is_none()).input().clone();
         for iface in &mut input.interfaces {
@@ -1046,12 +1058,12 @@ fn an_implicit_boundary_is_its_cards_total_coefficients_on_the_lumped_cell() {
         register_owner_defaults(&mut registry);
         registry.lower(&DraftAssembly::admit(input, &scenario).unwrap(), &cards)
     };
-    let why = lower(BackwardEuler, Some(reservoir)).err().unwrap();
-    assert!(why.to_string().contains("reservoir binding"), "{why}");
+    let why = lower(BackwardEuler, Some(incomplete)).err().unwrap();
+    assert!(why.to_string().contains("reservoir_conductance"), "{why}");
     // Each cell's rise above the 300 K ambient at the steps' ends, and the
     // heat the `environment` sink received.
-    let run = |scheme, beds: bool| {
-        let mut lowered = lower(scheme, beds.then_some(bed)).unwrap();
+    let run = |scheme, card| {
+        let mut lowered = lower(scheme, card).unwrap();
         let at = lowered.node_map["thermal-timeline"];
         let rise = [0.0, 0.125, 0.25, 0.375, 0.5].map(|t| {
             run_counting(&mut lowered.system, t);
@@ -1065,23 +1077,27 @@ fn an_implicit_boundary_is_its_cards_total_coefficients_on_the_lumped_cell() {
     // The cells' heat does not depend on their temperatures, so on each
     // backward-euler step a cell's rise R with its bed and R' without obey
     // R+ (1 + G dt / C) - R = R'+ - R', with dt = 0.125 s and C = 1000 J/K.
-    let (free, free_out) = run(BackwardEuler, false);
-    let z = 60.0 * 0.125 / 1000.0;
-    for scheme in [BackwardEuler, Sdirk2] {
-        let (rise, out) = run(scheme, true);
-        for c in [0, 1] {
-            let (with, without) = (rise.map(|r| r[c]), free.map(|r| r[c]));
-            for (r, f) in with.windows(2).zip(without.windows(2)) {
-                let defect = r[1] * (1.0 + z) - r[0] - (f[1] - f[0]);
-                let held = scheme != BackwardEuler || defect.abs() <= 1e-11;
-                assert!(held, "cell{c}: {defect:e} K");
+    let (free, free_out) = run(BackwardEuler, None);
+    // The reservoir covers 0.1 m² of the convecting area and adds its
+    // own total conductance to the same ambient sink.
+    for (card, conductance) in [(bed, 60.0), (reservoir, 10.0 * (6.0 - 0.1) + 5.0)] {
+        let z = conductance * 0.125 / 1000.0;
+        for scheme in [BackwardEuler, Sdirk2] {
+            let (rise, out) = run(scheme, Some(card));
+            for c in [0, 1] {
+                let (with, without) = (rise.map(|r| r[c]), free.map(|r| r[c]));
+                for (r, f) in with.windows(2).zip(without.windows(2)) {
+                    let defect = r[1] * (1.0 + z) - r[0] - (f[1] - f[0]);
+                    let held = scheme != BackwardEuler || defect.abs() <= 1e-11;
+                    assert!(held, "cell{c}: {defect:e} K");
+                }
+                assert!(with[4] < without[4], "{scheme:?}: cell{c} {with:?} K");
             }
-            assert!(with[4] < without[4], "{scheme:?}: cell{c} {with:?} K");
+            // What the beds took from the cells is the environment's.
+            let lost = 1000.0 * (free[4][0] - rise[4][0] + free[4][1] - rise[4][1]);
+            let at_port = (out - free_out - lost).abs() <= 1e-9;
+            assert!(at_port, "{scheme:?}: {out} J - {free_out} J, not {lost} J");
         }
-        // What the beds took from the cells is the environment's.
-        let lost = 1000.0 * (free[4][0] - rise[4][0] + free[4][1] - rise[4][1]);
-        let at_port = (out - free_out - lost).abs() <= 1e-9;
-        assert!(at_port, "{scheme:?}: {out} J - {free_out} J, not {lost} J");
     }
 }
 
@@ -1091,13 +1107,45 @@ fn a_heat_source_neither_constant_nor_a_step_refuses_by_name() {
     let mut input = draft.input().clone();
     let (at, power) = (|t: f64| QtyAny::new(t, TIME), QtyAny::new(2.0, POWER));
     input.sources[0].history = TimeHistory::PiecewiseLinear {
-        knots: vec![(at(0.0), power), (at(1.0), power)],
+        knots: vec![(at(0.0), power), (at(1.0), QtyAny::new(-1.0, POWER))],
     };
     let mut registry = LoweringRegistry::with_kernel_defaults();
     register_owners(&mut registry, fixture_laws());
     let why = registry.lower(&admit(input), &cards).err().unwrap();
-    let want = "a cell's heat source is constant or a step";
-    assert!(why.to_string().contains(want), "{why}");
+    let message = why.to_string();
+    assert!(
+        message.contains("source:heater") && message.contains("power_w"),
+        "{message}"
+    );
+}
+
+#[test]
+fn prescribed_heat_table_reaches_the_same_cells_as_constant_power() {
+    let (draft, cards) = pairing(fixture_cards(static_laws()), 2.0);
+    let mut input = draft.input().clone();
+    let power = QtyAny::new(2.0, POWER);
+    input.sources[0].history = TimeHistory::PiecewiseLinear {
+        knots: vec![
+            (QtyAny::new(0.0, TIME), power),
+            (QtyAny::new(1.0, TIME), power),
+        ],
+    };
+    let mut table = lower(&admit(input), &cards);
+    let mut held = lower(&draft, &cards);
+    for t in [0.125, 0.25, 0.375, 0.5] {
+        for run in [&mut table, &mut held] {
+            run_counting(&mut run.system, t);
+            assert!(run.system.ledger().energy_residual_j().abs() <= 1e-11);
+        }
+        let temperatures =
+            |run: &LoweredSystem| temperature_bits(&run.system, run.node_map["thermal-timeline"]);
+        assert_eq!(temperatures(&table), temperatures(&held));
+        let heater = table
+            .system
+            .state::<fs_system::elements::SourceAccount>(table.node_map["source.heater"])
+            .unwrap();
+        assert_eq!(heater.energy_in_j, -2.0 * t);
+    }
 }
 
 #[test]
@@ -1210,17 +1258,21 @@ fn each_owner_group_deleted_refuses_by_what_it_lowered() {
         let refusal = registry.lower(&draft, &cards).err().unwrap();
         assert!(refusal.to_string().contains(needle), "{group}: {refusal}");
         if group == LOSS_ROUTES {
-            let LoweringError::MissingInterfaceConstructor {
-                interface,
-                card_family,
-                ..
-            } = refusal
-            else {
+            // Removing the viscous routes leaves the journal constructor
+            // registered. It must reject this non-journal route by name.
+            assert!(
+                registry
+                    .registered_interface_keys()
+                    .iter()
+                    .any(|key| key.card_family == HEAT_ROUTE_FAMILY)
+            );
+            let LoweringError::Invalid { item, detail } = refusal else {
                 panic!("{refusal:?}");
             };
+            assert_eq!(item, "interface:route00");
             assert_eq!(
-                (interface.as_str(), card_family.as_str()),
-                ("route00", HEAT_ROUTE_FAMILY)
+                detail,
+                "heat-route feature_a must lie on a part joined by one journal bearing or bushing"
             );
         }
     }

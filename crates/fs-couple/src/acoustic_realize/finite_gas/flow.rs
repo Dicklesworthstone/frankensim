@@ -306,6 +306,7 @@ impl ThermalMaterialStringRuntime {
                 + solid_storage
                 + surrounding_energy_change_j
                 + reservoir_energy_change_j
+                + heated.pending_drag_change_j
                 + dissipation.authored_loss_j
                 + dissipation.roundoff_residual_j);
         let scale = input.abs()

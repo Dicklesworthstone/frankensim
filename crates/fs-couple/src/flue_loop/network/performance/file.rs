@@ -174,9 +174,9 @@ pub(crate) fn blowing_pressures(schedule: &GestureSchedule, source: Option<&Flue
 /// Only the free lip jet accepts a moving exit or labium station.
 fn lip_tracked(schedule: &GestureSchedule, source: Option<&FlueSourcePaths>) -> bool {
     schedule.tracks().iter().any(|track| match &track.target {
-        GestureTarget::JetLength | GestureTarget::JetWidth => true,
+        GestureTarget::JetLength | GestureTarget::JetWidth | GestureTarget::JetHeight => true,
         GestureTarget::Parameter(path) => source.is_some_and(|paths|
-            *path == paths.jet_length || *path == paths.jet_width),
+            *path == paths.jet_length || *path == paths.jet_width || *path == paths.jet_height),
         _ => false,
     })
 }
@@ -410,14 +410,24 @@ impl FlueFilePerformance {
     /// dimensions from ASSEMBLY_NAME/PART_NAME. A canonical v2 `Parameter` track
     /// with that path and `force-n` values drives nonnegative closing force;
     /// ramps use the shared gesture owner. Omitting that track retains the declared
-    /// initial force. Optional `jet_length_domain NEAR_M FAR_M` before `control_source`
+    /// initial force. Optional `jet_edge ellipse INCIDENCE_RAD` after the window
+    /// and forcing area projects the aperture rectangle's inscribed ellipse
+    /// onto a centred free sheet with fixed incidence. With `bickley-profile`,
+    /// the cut and quiescent momentum are integrated strip by strip. Optional
+    /// `jet_feedback acoustic PATH_M` then subtracts the past through-flow
+    /// estimate from the free jet's forcing velocity. PATH_M is the one-way
+    /// bore distance to the first open vent, before end corrections.
+    /// The optional `jet_length_domain NEAR_M FAR_M` before `control_source`
     /// or `controls` fixes the forced jet's integration range even for a held note.
     /// Use the same range on both sides of a comparison. Include the flue row's
     /// cut-up and every commanded length. Without this row a length track still
     /// prepares its own range, so a later excursion can affect the initial response.
+    /// Immediately after the domain, optional `jet_height_min H_MIN_M` extends
+    /// the free Kutta jet's range down to that slit height. The flue height
+    /// remains the upper bound and the reference for the frozen Reynolds number.
     /// Before `controls`, `control_source ASSEMBLY_NAME PART_NAME` binds
     /// the jet source through [`flue_source_control_paths`]. Use its pressure and
-    /// optional angle, length and exit width paths in the same v2 schedule. Every track must
+    /// optional angle, length, exit height and width paths in the same v2 schedule. Every track must
     /// be a resolved path and never mixes legacy target labels with force paths.
     /// Controls preserve all chimney waves, trapped pressure, contact and
     /// Maxwell history. The source is a uniform moving slit with one plate mode;
@@ -752,6 +762,25 @@ impl FlueFilePerformance {
             return Err(bad(rows.line,
                 "mouth_reaction window-cylinder radiates the window's outer face; declare window wall-cut"));
         }
+        let jet_edge = if rows.next_is("jet_edge") {
+            let mut row = rows.row("jet_edge")?;
+            if row.fields.next() != Some("ellipse") {
+                return Err(bad(row.line, "jet_edge requires ellipse INCIDENCE_RAD"));
+            }
+            let angle = row.scalar()?;
+            row.end()?;
+            let size = aperture_size_m.ok_or_else(|| bad(rows.line, "jet_edge needs the mouth_aperture bounding rectangle"))?;
+            Some((size, angle))
+        } else { None };
+        let feedback_path = if rows.next_is("jet_feedback") {
+            let mut row = rows.row("jet_feedback")?;
+            if row.fields.next() != Some("acoustic") {
+                return Err(bad(row.line, "jet_feedback requires acoustic PATH_M"));
+            }
+            let path_m = row.scalar()?;
+            row.end()?;
+            Some(path_m)
+        } else { None };
         let jet_domain = if rows.next_is("jet_length_domain") {
             let mut row = rows.row("jet_length_domain")?;
             let (near, far) = (row.scalar()?, row.scalar()?);
@@ -760,6 +789,15 @@ impl FlueFilePerformance {
                 return Err(bad(rows.line, "jet_length_domain must include the flue cut-up"));
             }
             Some((near, far))
+        } else { None };
+        let min_height = if rows.next_is("jet_height_min") {
+            let mut row = rows.row("jet_height_min")?;
+            let min = row.scalar()?;
+            row.end()?;
+            if jet_domain.is_none() {
+                return Err(bad(rows.line, "jet_height_min requires a preceding jet_length_domain"));
+            }
+            Some(min)
         } else { None };
         let control_source = boundary::read_control_source(&mut rows)?;
         let mut row = rows.row("controls")?;
@@ -776,11 +814,12 @@ impl FlueFilePerformance {
             }
         }
         let schedule = GestureSchedule::from_canonical_bytes(gestures.as_bytes())
-            .map_err(|_| bad(rows.line+1, "invalid canonical pressure/jet-angle/jet-length/jet-width/force gesture suffix"))?;
+            .map_err(|_| bad(rows.line+1, "invalid canonical pressure/jet-angle/jet-length/jet-width/jet-height/force gesture suffix"))?;
         if schedule.to_canonical_bytes() != gestures.as_bytes() {
             return Err(bad(rows.line+1,"gesture suffix must be canonical without ignored trailing data"));
         }
-        let lip_control = lip_tracked(&schedule, control_source.as_ref()) || jet_domain.is_some();
+        let lip_control = lip_tracked(&schedule, control_source.as_ref()) || jet_domain.is_some()
+            || jet_edge.is_some() || feedback_path.is_some();
         if lip_control && !window_row.is_some_and(|row| row.is_embouchure()) {
             return Err(bad(rows.line + 1, JET_LENGTH_NEEDS_LIP_JET));
         }
@@ -850,8 +889,18 @@ impl FlueFilePerformance {
         let mut voice = if lip_control {
             voice.admit_jet_length().map_err(FlueInputError::Physics)?
         } else { voice };
+        if let Some((size, angle)) = jet_edge {
+            voice.set_elliptical_jet_edge(size, angle).map_err(FlueInputError::Physics)?;
+        }
+        if let Some(path_m) = feedback_path {
+            voice.set_acoustic_jet_feedback(path_m).map_err(FlueInputError::Physics)?;
+        }
         if let Some((near, far)) = jet_domain {
-            voice.prepare_jet_length_span(near, far).map_err(FlueInputError::Physics)?;
+            if let Some(min) = min_height {
+                voice.prepare_jet_sheet(near, far, min).map_err(FlueInputError::Physics)?;
+            } else {
+                voice.prepare_jet_length_span(near, far).map_err(FlueInputError::Physics)?;
+            }
         }
         let renderer = build_outlet_renderer(voice, schedule,
             FlueOutletConfig { sample_rate_hz, samples, max_block, max_controls, max_compile_work,

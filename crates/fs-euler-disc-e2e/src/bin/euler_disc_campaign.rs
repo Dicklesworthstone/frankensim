@@ -5,12 +5,15 @@
 //! uncommitted source through a path inclusion.
 
 use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_blake3::ContentHash;
+use fs_euler_disc_e2e::air::NominalDryAir;
 use fs_euler_disc_e2e::convergence::{
     CalibrationEvidenceKind, CalibrationReadinessError, CalibrationReadinessInput,
     CensorAwareDurationOrdering, CensorAwareRankingRefusal, ConvergenceScales, DeclaredEvidence,
     HorizonContinuationPolicy, ObservedOrder, OutcomeClass, RefinementMode, RunOutcome,
     ThreeRungConvergence, admit_calibration_readiness, analyse_three_rung_convergence,
-    classify_outcome, compare_censor_aware_durations, missing_calibration_evidence,
+    classify_outcome, comparable_in_window, compare_censor_aware_durations,
+    missing_calibration_evidence,
 };
 use fs_euler_disc_e2e::coupled_runner::{
     CoupledChannelFactors, CoupledControls, CoupledInitialState, CoupledNumericalRefusalReason,
@@ -29,10 +32,16 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_flux::{
     ApplicabilityEnvelope, BodyKinematics, ClosedRange, ContributionFamily, CorrelationIdentity,
     CorrelationUncertainty, DiscGeometry, DiscPose, EdgeFlow, FormDrag, GasProperties,
-    GasPropertyCard, ReducedAeroComponents, ReducedAeroInput, ReducedAeroModel,
-    RotationalSkinFriction, SurfaceRoughness, Vec3, WorkWindow,
+    ReducedAeroComponents, ReducedAeroInput, ReducedAeroModel, RotationalSkinFriction,
+    SurfaceRoughness, Vec3, WorkWindow,
+};
+use fs_matdb::{NormalizedMaterialCardPack, QueryPoint};
+use fs_material::state_point::{
+    DENSITY_PROPERTY, MaterialPropertySelection, ScalarAdmissibility, ScalarPropertyRequirement,
+    resolve_material_state_point,
 };
 use fs_mbd::Vec3 as MbdVec3;
+use fs_qty::Density;
 use fs_rep_frep::{AxisymmetricChart, SquatDiscEdgeTreatment};
 use fs_solid::{
     AssemblyBudget, DampingModel, ShellIdentity, ShellMaterial, ShellNode, ShellPlate, ShellSupport,
@@ -59,17 +68,138 @@ const CLOSED_INNER_RATIO: f64 = 0.65;
 const CLOSED_FILLET_RADIUS_M: f64 = 0.001;
 const CLOSED_REFERENCE_DENSITY_KG_PER_M3: f64 = 2_680.0;
 
+const USAGE: &str = "usage: euler_disc_campaign [--probes-only|--closed-only|--convergence-only|--bulk-card PACK HASH RADIUS_M THICKNESS_M [AXIS=VALUE_SI ...]]";
+const MAX_BULK_AXES: usize = 64;
+
 fn main() {
-    let result = match std::env::args().nth(1).as_deref() {
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
         None => run_campaign().and_then(|_| run_closed_campaign()),
+        Some("--probes-only") if args.next().is_none() => run_campaign(),
         Some("--closed-only") => run_closed_campaign(),
         Some("--convergence-only") => run_closed_convergence_campaign(),
-        Some(_) => Err("usage: euler_disc_campaign [--closed-only|--convergence-only]".to_string()),
+        Some("--bulk-card") => run_bulk_card(&args.take(4 + MAX_BULK_AXES + 1).collect::<Vec<_>>()),
+        Some(_) => Err(USAGE.to_owned()),
     };
     if let Err(error) = result {
         eprintln!("euler-disc campaign refusal: {error}");
         std::process::exit(1);
     }
+}
+
+fn run_bulk_card(args: &[String]) -> Result<(), String> {
+    use std::io::Read as _;
+
+    let [path, hash, radius, thickness, axes @ ..] = args else {
+        return Err(USAGE.to_owned());
+    };
+    if axes.len() > MAX_BULK_AXES {
+        return Err(USAGE.to_owned());
+    }
+    let expected = ContentHash::from_hex(hash).ok_or("expected 64 hex digits for the pack hash")?;
+    let spec = DiscProfileSpec::SolidCylinder {
+        outer_radius_m: radius.parse().map_err(|_| "invalid radius in metres")?,
+        thickness_m: thickness
+            .parse()
+            .map_err(|_| "invalid thickness in metres")?,
+        edge_treatment: SquatDiscEdgeTreatment::Sharp,
+    };
+    const MAX_BYTES: u64 = 1 << 20;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| "cannot read material card pack")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("material card pack exceeds 1 MiB".into());
+    }
+    let record = bulk_card_record(&bytes, expected, spec, axes)?;
+    println!("{record}");
+    Ok(())
+}
+
+// Rigid mass needs exactly density. Never turn an absent Poisson ratio,
+// yield stress or interface law into a guessed contact parameter.
+fn bulk_card_record(
+    bytes: &[u8],
+    expected: ContentHash,
+    spec: DiscProfileSpec,
+    axes: &[String],
+) -> Result<String, String> {
+    let pack = NormalizedMaterialCardPack::from_bytes_verified(expected, bytes)
+        .map_err(|_| "invalid material card pack or mismatched hash")?;
+    let card = pack.card();
+    if card.id().phase != "solid" {
+        return Err("rigid specimen requires a declared solid phase".into());
+    }
+    let claims = card.claims().claims_for(DENSITY_PROPERTY);
+    let [(claim_id, claim)] = claims.as_slice() else {
+        return Err(if claims.is_empty() {
+            "missing density claim"
+        } else {
+            "multiple density claims require explicit source adjudication"
+        }
+        .into());
+    };
+    let mut point = QueryPoint::new();
+    for coordinate in axes {
+        let (name, value) = coordinate.split_once('=').ok_or(USAGE)?;
+        if point.axes().contains_key(name) || !claim.validity.bounds().contains_key(name) {
+            return Err("duplicate or undeclared density axis".into());
+        }
+        let value = value.parse().map_err(|_| "invalid density coordinate")?;
+        point = match claim.validity.axis_quantities().get(name) {
+            Some(quantity) => point.with_quantity(name, *quantity, value),
+            None => point.with(name, value),
+        }
+        .map_err(|_| "invalid density coordinate")?;
+    }
+    if point.axes().len() != claim.validity.bounds().len() {
+        return Err("missing density validity coordinate".into());
+    }
+    let density = ScalarPropertyRequirement::try_new(
+        DENSITY_PROPERTY,
+        Density::DIMS,
+        ScalarAdmissibility::StrictlyPositive,
+    )
+    .map_err(|_| "invalid density requirement")?;
+    let state = resolve_material_state_point(
+        card,
+        &point,
+        &[density],
+        MaterialPropertySelection::SingleClaimOnly,
+    )
+    .map_err(|_| "density refused: check units, positive value and all source validity axes")?;
+    let rho = state
+        .property(DENSITY_PROPERTY)
+        .ok_or("missing density")?
+        .value_si();
+    let profile = with_context(|cx| spec.resolve(rho, cx).map_err(|e| format!("profile: {e:?}")))?;
+    let ids = profile.content_identities();
+    let mass = profile.mass_properties;
+    Ok(format!(
+        concat!(
+            "{{\"schema\":\"euler-disc-bulk-v1\",\"authority\":\"nominal-rigid-estimate\",",
+            "\"pack_hash\":\"{}\",\"source_hash\":\"{}\",\"density_claim\":\"{}\",",
+            "\"card_hash\":\"{}\",\"state_hash\":\"{}\",\"profile_hash\":\"{}\",",
+            "\"mass_properties_hash\":\"{}\",\"radius_m\":{:.17e},\"thickness_m\":{:.17e},",
+            "\"density_kg_m3\":{:.17e},\"mass_kg\":{:.17e},",
+            "\"axial_inertia_kg_m2\":{:.17e},\"transverse_inertia_kg_m2\":{:.17e},",
+            "\"no_claim\":\"no-specimen-identification-contact-or-decay-prediction\"}}"
+        ),
+        expected,
+        pack.source_artifact(),
+        claim_id.0,
+        state.card_identity(),
+        state.identity(),
+        ids.profile,
+        ids.mass_properties,
+        profile.dimensions.outer_radius_m,
+        profile.dimensions.thickness_m,
+        rho,
+        mass.mass,
+        mass.principal_inertia.axial,
+        mass.principal_inertia.transverse,
+    ))
 }
 
 fn run_closed_campaign() -> Result<(), String> {
@@ -660,7 +790,14 @@ fn convergence_record(
         .into_iter()
         .fold(0.0_f64, f64::max);
     let declared_delta_limit = 5.0e-3;
-    let within_declared_delta_band = fine_reference_qoi_linf <= declared_delta_limit
+    let within_declared_delta_band = comparable_in_window(
+        [
+            receipt.coarse_outcome,
+            receipt.fine_outcome,
+            receipt.reference_outcome,
+        ],
+        HORIZON_S,
+    ) && fine_reference_qoi_linf <= declared_delta_limit
         && fine_reference_work_linf <= declared_delta_limit
         && receipt.fine_reference_work_energy.energy_defect <= declared_delta_limit;
     let order_status = match receipt.observed_order {
@@ -778,22 +915,15 @@ fn ranking_convergence_record(
     let solid_fine_reference_event_delta = event_time_delta(fine.solid, reference.solid);
     let ordering_agreement =
         coarse.ordering == fine.ordering && fine.ordering == reference.ordering;
-    let conclusive_ordering = matches!(
-        reference.ordering,
-        Ok(CensorAwareDurationOrdering::ProvenLeftShorter
-            | CensorAwareDurationOrdering::EqualObserved
-            | CensorAwareDurationOrdering::ProvenLeftLonger)
-    );
+    let conclusive_ordering = all_orderings_conclusive([coarse, fine, reference]);
     let ring_time_within_declared_band = outcome_time_is_stable(
-        fine.ring,
-        reference.ring,
-        fine_reference_event_delta,
+        [coarse.ring, fine.ring, reference.ring],
+        HORIZON_S,
         EVENT_TIME_RELATIVE_LIMIT,
     );
     let solid_time_within_declared_band = outcome_time_is_stable(
-        fine.solid,
-        reference.solid,
-        solid_fine_reference_event_delta,
+        [coarse.solid, fine.solid, reference.solid],
+        HORIZON_S,
         EVENT_TIME_RELATIVE_LIMIT,
     );
     let ranking_numerically_supported = ordering_agreement
@@ -829,32 +959,26 @@ fn ranking_convergence_record(
     ))
 }
 
-fn outcome_time_is_stable(
-    fine: RunOutcome,
-    reference: RunOutcome,
-    physical_event_delta: Option<(f64, f64)>,
-    relative_limit: f64,
-) -> bool {
-    match (fine, reference) {
-        (RunOutcome::PhysicalTerminal { .. }, RunOutcome::PhysicalTerminal { .. }) => {
-            physical_event_delta.is_some_and(|(_, relative)| relative <= relative_limit)
-        }
-        (
-            RunOutcome::RightCensored {
-                censor_time_s: fine_time,
-            },
-            RunOutcome::RightCensored {
-                censor_time_s: reference_time,
-            },
-        ) => {
-            let scale = fine_time
-                .abs()
-                .max(reference_time.abs())
-                .max(f64::MIN_POSITIVE);
-            (fine_time - reference_time).abs() / scale <= relative_limit
-        }
-        _ => false,
+fn all_orderings_conclusive(rungs: [&RankingRung; 3]) -> bool {
+    rungs.into_iter().all(|rung| {
+        matches!(
+            rung.ordering,
+            Ok(CensorAwareDurationOrdering::ProvenLeftShorter
+                | CensorAwareDurationOrdering::EqualObserved
+                | CensorAwareDurationOrdering::ProvenLeftLonger)
+        )
+    })
+}
+
+fn outcome_time_is_stable(outcomes: [RunOutcome; 3], horizon_s: f64, relative_limit: f64) -> bool {
+    if !comparable_in_window(outcomes, horizon_s) {
+        return false;
     }
+    // Only physical events use the fine/reference timing band. Censoring
+    // requires three actual horizon matches, with only checkpoint roundoff.
+    let [_, fine, reference] = outcomes;
+    matches!(reference, RunOutcome::RightCensored { .. })
+        || event_time_delta(fine, reference).is_some_and(|(_, relative)| relative <= relative_limit)
 }
 
 fn ranking_rung_json(rung: RankingRung) -> String {
@@ -928,6 +1052,8 @@ const fn censor_ordering_name(
 }
 
 fn event_time_delta(left: RunOutcome, right: RunOutcome) -> Option<(f64, f64)> {
+    // Never render a numerical difference between unlike physical events.
+    fs_euler_disc_e2e::convergence::compare_observed_durations(left, right).ok()?;
     let (Some(left_time_s), Some(right_time_s)) = (
         left.observed_terminal_time_s(),
         right.observed_terminal_time_s(),
@@ -935,10 +1061,12 @@ fn event_time_delta(left: RunOutcome, right: RunOutcome) -> Option<(f64, f64)> {
         return None;
     };
     let absolute_s = (left_time_s - right_time_s).abs();
-    Some((
-        absolute_s,
-        absolute_s / right_time_s.abs().max(f64::MIN_POSITIVE),
-    ))
+    let relative = if absolute_s == 0.0 {
+        0.0
+    } else {
+        absolute_s / right_time_s
+    };
+    relative.is_finite().then_some((absolute_s, relative))
 }
 
 fn event_delta_json(delta: Option<(f64, f64)>) -> String {
@@ -2142,6 +2270,9 @@ fn flux_probe_record(
         ],
     )
     .map_err(|error| format!("flux model: {error}"))?;
+    let air = NominalDryAir::try_new(293.15, 101_325.0)
+        .map_err(|error| format!("nominal exterior air: {error}"))?;
+    let state = air.state();
     let input = ReducedAeroInput {
         world_frame_id: "campaign/world-inertial-v1".to_owned(),
         geometry: DiscGeometry {
@@ -2163,14 +2294,8 @@ fn flux_probe_record(
                 angular_velocity_world.z,
             ),
         },
-        gas: GasProperties::try_from(GasPropertyCard {
-            source_id: "campaign/air-card-v1".to_owned(),
-            density_kg_per_m3: Some(1.2),
-            dynamic_viscosity_pa_s: Some(1.8e-5),
-            speed_of_sound_m_per_s: Some(343.0),
-            velocity_world_m_per_s: Vec3::ZERO,
-        })
-        .map_err(|error| format!("flux gas: {error}"))?,
+        gas: GasProperties::try_from(air.exterior_card())
+            .map_err(|error| format!("flux gas: {error}"))?,
         roughness: SurfaceRoughness {
             source_id: "campaign/exterior-roughness-card-v1".to_owned(),
             height_m: 1.0e-6,
@@ -2189,7 +2314,10 @@ fn flux_probe_record(
         concat!(
             "{{\"schema\":\"{SCHEMA}\",\"scenario\":\"reduced-exterior-wrench-passivity\",",
             "\"model\":\"{}\",\"source\":\"{}\",\"authority\":\"estimate-only-caller-declared-screening\",",
-            "\"units\":\"{SI_UNITS}\",\"campaign_seed_manifest_ref\":\"campaign-complete\",\"inputs\":{{\"radius_m\":{:.17e},\"thickness_m\":{:.17e},\"profile_transverse_inertia_kg_m2\":{:.17e},\"profile_axial_inertia_kg_m2\":{:.17e},\"snapshot_position_z_m\":{:.17e},\"snapshot_linear_speed_m_per_s\":{:.17e},\"snapshot_angular_speed_rad_s\":{:.17e},\"gas_source_id\":\"campaign/air-card-v1\",\"roughness_source_id\":\"campaign/exterior-roughness-card-v1\",\"correlation_authority\":\"caller-declared-screening\"}},",
+            "\"units\":\"{SI_UNITS}\",\"campaign_seed_manifest_ref\":\"campaign-complete\",\"inputs\":{{\"radius_m\":{:.17e},\"thickness_m\":{:.17e},\"profile_transverse_inertia_kg_m2\":{:.17e},\"profile_axial_inertia_kg_m2\":{:.17e},\"snapshot_position_z_m\":{:.17e},\"snapshot_linear_speed_m_per_s\":{:.17e},\"snapshot_angular_speed_rad_s\":{:.17e},",
+            "\"gas_source_id\":\"{}\",\"gas_temperature_k\":{:.17e},\"gas_absolute_pressure_pa\":{:.17e},",
+            "\"gas_density_kg_m3\":{:.17e},\"gas_dynamic_viscosity_pa_s\":{:.17e},\"gas_sound_speed_m_s\":{:.17e},",
+            "\"roughness_source_id\":\"campaign/exterior-roughness-card-v1\",\"correlation_authority\":\"caller-declared-screening\"}},",
             "\"budget\":{{\"work_window_s\":1.0e-4}},\"terminal\":\"passivity-checked\",",
             "\"powers_w\":{{\"relative_dissipation\":{:.17e},\"body\":{:.17e}}},",
             "\"work_j\":{{\"relative_dissipation\":{:.17e},\"body\":{:.17e}}},",
@@ -2218,6 +2346,12 @@ fn flux_probe_record(
             ),
         ))
         .sqrt(),
+        input.gas.source_id(),
+        state.temperature,
+        state.pressure,
+        state.density,
+        state.dynamic_viscosity,
+        state.sound_speed,
         wrench.receipt.dissipated_relative_power_w,
         wrench.receipt.body_power_w,
         work.relative_dissipation_j,
@@ -2227,4 +2361,188 @@ fn flux_probe_record(
         SI_UNITS = SI_UNITS,
         NO_PHYSICAL_VALIDATION = NO_PHYSICAL_VALIDATION,
     ))
+}
+
+#[cfg(test)]
+mod bulk_card_tests {
+    use super::*;
+    use fs_evidence::ValidityDomain;
+    use fs_matdb::{
+        ClaimSet, InterpolationPolicy, MaterialStateId, NormalizedPack, ObservationDataset,
+        PropertyClaim, PropertyKey, PropertyValue, Provenance, UncertaintyModel,
+    };
+    use fs_qty::Dims;
+
+    fn one_property(name: &str, dims: Dims) -> NormalizedMaterialCardPack {
+        let artifact = fs_blake3::hash_domain("euler-disc.test.v1", b"synthetic");
+        let provenance = Provenance {
+            source: "synthetic".into(),
+            license: "CC0-1.0".into(),
+            artifact: Some(artifact),
+        };
+        let mut claims = ClaimSet::new();
+        let observation = claims
+            .register_observation(ObservationDataset {
+                specimen: "test cylinder".into(),
+                method: "manufactured".into(),
+                artifact,
+                caveats: "no physical authority".into(),
+                provenance: provenance.clone(),
+            })
+            .unwrap();
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new(name, dims),
+                value: PropertyValue::Scalar {
+                    value: 2500.0,
+                    dims,
+                },
+                validity: ValidityDomain::unconstrained().with("T", 290.0, 300.0),
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: vec![observation],
+                provenance,
+            })
+            .unwrap();
+        let pack = NormalizedPack::new(
+            "test",
+            "fixture",
+            artifact,
+            "CC0-1.0",
+            claims,
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        NormalizedMaterialCardPack::new(
+            MaterialStateId {
+                chemistry: "synthetic".into(),
+                phase: "solid".into(),
+                process: "fixture".into(),
+                revision: 0,
+            },
+            pack,
+        )
+        .unwrap()
+    }
+
+    // G0/G3: no stiffness, yield, loss or thermal properties are present.
+    #[test]
+    fn rigid_mass_requires_only_pinned_in_domain_density() {
+        let spec = DiscProfileSpec::SolidCylinder {
+            outer_radius_m: 0.038,
+            thickness_m: 0.006,
+            edge_treatment: SquatDiscEdgeTreatment::Sharp,
+        };
+        let pack = one_property("density", Density::DIMS);
+        let bytes = pack.to_bytes();
+        let pin = pack.content_hash();
+        let axes = ["T=300".to_owned()];
+        let record = bulk_card_record(&bytes, pin, spec, &axes).unwrap();
+        let mass = record
+            .split_once("\"mass_kg\":")
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0
+            .parse::<f64>()
+            .unwrap();
+        let expected = 2500.0 * core::f64::consts::PI * 0.038 * 0.038 * 0.006;
+        assert!((mass / expected - 1.0).abs() < 1e-12);
+        for invalid in [
+            vec![],
+            vec!["T=301".into()],
+            vec!["T=290".into(), "T=300".into()],
+        ] {
+            assert!(bulk_card_record(&bytes, pin, spec, &invalid).is_err());
+        }
+        for other in [
+            one_property("other", Density::DIMS),
+            one_property("density", Dims::NONE),
+        ] {
+            assert!(bulk_card_record(&bytes, other.content_hash(), spec, &axes).is_err());
+            assert!(
+                bulk_card_record(&other.to_bytes(), other.content_hash(), spec, &axes).is_err()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    use fs_euler_disc_e2e::convergence::PhysicalTerminal;
+
+    fn observed(event_time_s: f64) -> RunOutcome {
+        RunOutcome::PhysicalTerminal {
+            kind: PhysicalTerminal::InclinationThreshold,
+            event_time_s,
+        }
+    }
+
+    fn live(censor_time_s: f64) -> RunOutcome {
+        RunOutcome::RightCensored { censor_time_s }
+    }
+
+    fn stable(outcomes: [RunOutcome; 3]) -> bool {
+        outcome_time_is_stable(outcomes, 2.0, 0.005)
+    }
+
+    // G3: equal times and an unchanged ordering must not hide a changed endpoint.
+    #[test]
+    fn changing_one_resolution_cannot_turn_a_censor_into_an_event() {
+        assert!(stable([live(2.0); 3]));
+        assert!(stable([observed(2.0); 3]));
+        for i in 0..3 {
+            for replacement in [
+                observed(2.0),
+                live(1.999),
+                RunOutcome::NumericalRefusal {
+                    last_valid_time_s: 2.0,
+                    reason: CoupledNumericalRefusalReason::ReimpactLimitExceeded,
+                },
+            ] {
+                let mut outcomes = [live(2.0); 3];
+                outcomes[i] = replacement;
+                assert!(!stable(outcomes));
+            }
+        }
+        assert_eq!(event_time_delta(live(2.0), observed(2.0)), None);
+    }
+
+    // G0: the observation horizon is independent of the physical timing band.
+    #[test]
+    fn matching_but_truncated_windows_do_not_pass() {
+        assert!(!stable([live(1.5); 3]));
+        assert!(stable([live(2.0 - 1e-11), live(2.0), live(2.0 + 1e-11)]));
+        assert!(stable([observed(0.8), observed(1.004), observed(1.0)]));
+        assert!(!stable([observed(0.8), observed(1.006), observed(1.0)]));
+        for t in [-1.0, 2.1, f64::INFINITY, f64::NAN] {
+            assert!(!stable([observed(t); 3]));
+            assert!(!stable([live(t); 3]));
+            assert!(!comparable_in_window([live(2.0); 3], t));
+        }
+        assert_eq!(
+            event_time_delta(observed(0.0), observed(0.0)),
+            Some((0.0, 0.0))
+        );
+        assert_eq!(event_time_delta(observed(1.0), observed(0.0)), None);
+    }
+
+    #[test]
+    fn overlapping_coarse_bound_is_inconclusive_even_if_finest_rungs_agree() {
+        let rung = |timestep_s, ring, solid| RankingRung {
+            timestep_s,
+            ring,
+            solid,
+            ordering: compare_censor_aware_durations(ring, solid),
+        };
+        let coarse = rung(2e-5, observed(2.0), live(2.0));
+        let fine = rung(1e-5, observed(1.999), live(2.0));
+        let reference = rung(5e-6, observed(1.998), live(2.0));
+        assert!(!all_orderings_conclusive([&coarse, &fine, &reference]));
+        let decisive = rung(2e-5, observed(1.997), live(2.0));
+        assert!(all_orderings_conclusive([&decisive, &fine, &reference]));
+    }
 }

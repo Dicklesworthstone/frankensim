@@ -942,3 +942,23 @@ No-claim boundaries:
   `fs_mesh::solid_parts::imported_solid` to an audited volume mesh, within
   1e-12 of the tessellation volume. A leak and a non-manifold fin refuse at
   import and as a PLC.
+
+### Phase E7 CAD/STEP Interchange Release Gate (`e7.cad_step`, `frankensim-ext-cad-step-interchange-8uxb`)
+
+`crates/fs-io/tests/cad_step_interchange_e7.rs` and
+`tests/e2e/new_domains/contributions/8uxb/e7.toml` register the `e7.cad_step`
+release gate over `parse_step`, `decode_faceted_brep_with_limits`,
+`import_step_tessellation`, and `export_decoded_faceted_brep`:
+- quarantined AP203 `FACETED_BREP` decode -> `TiledSdf` conversion with honest
+  `NumericalKind::Estimate` authority, outward-rounded combined error bound,
+  explicit `sign_confidence: "uncertified"`, interior/exterior SDF separation,
+  and provenance sensitivity;
+- deterministic pure-Rust STEP re-export and re-import verifying bit-for-bit
+  identical IEEE-754 vertex coordinates, identical triangles, and `0.0`
+  round-trip SDF discrepancy;
+- bitwise BLAKE3 replay and 6/6 hostile typed refusals (localized leaky-solid
+  `BoundaryEdge` without concealed hole-fill, non-manifold edge, `Fast` mode,
+  export vertex cap, non-ASCII metadata, and cooperative cancellation).
+Smooth NURBS re-fit export and Betti-number topology-optimization fixtures
+remain explicitly outside this `FACETED_BREP` round-trip gate.
+

@@ -431,15 +431,35 @@ fn campaign_executable_emits_deterministic_substantive_production_records() {
     );
 
     let stdout = String::from_utf8(first.stdout).expect("JSONL is UTF-8");
+    assert!(
+        stdout.lines().count() >= 17,
+        "legacy records plus closed trajectory records"
+    );
+    assert_probe_records(&stdout);
+}
+
+#[test]
+fn probes_only_checks_the_exterior_air_state_without_a_trajectory_sweep() {
+    let output = Command::new(env!("CARGO_BIN_EXE_euler_disc_campaign"))
+        .arg("--probes-only")
+        .output()
+        .expect("probe campaign launches");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("probe JSONL is UTF-8");
+    assert_eq!(stdout.lines().count(), 10);
+    assert_probe_records(&stdout);
+}
+
+fn assert_probe_records(stdout: &str) {
     let lines: Vec<_> = stdout.lines().collect();
     let records: Vec<_> = lines
         .iter()
         .map(|line| JsonParser::parse(line).expect("record is valid JSON"))
         .collect();
-    assert!(
-        records.len() >= 17,
-        "legacy records plus closed trajectory records"
-    );
     let roots: Vec<_> = records[..10].iter().map(object).collect();
     let scenarios: Vec<_> = roots
         .iter()
@@ -846,7 +866,26 @@ fn campaign_executable_emits_deterministic_substantive_production_records() {
     assert_eq!(number(flux_inputs, "radius_m"), 0.038);
     assert_eq!(number(flux_inputs, "thickness_m"), 0.006);
     assert!(number(flux_inputs, "snapshot_angular_speed_rad_s") > 0.0);
-    assert_eq!(string(flux_inputs, "gas_source_id"), "campaign/air-card-v1");
+    let air = fs_euler_disc_e2e::air::NominalDryAir::try_new(293.15, 101_325.0)
+        .expect("nominal campaign air");
+    assert_eq!(
+        string(flux_inputs, "gas_source_id"),
+        air.exterior_card().source_id
+    );
+    assert_eq!(number(flux_inputs, "gas_temperature_k"), 293.15);
+    assert_eq!(number(flux_inputs, "gas_absolute_pressure_pa"), 101_325.0);
+    assert_eq!(
+        number(flux_inputs, "gas_density_kg_m3"),
+        air.state().density
+    );
+    assert_eq!(
+        number(flux_inputs, "gas_dynamic_viscosity_pa_s"),
+        air.state().dynamic_viscosity
+    );
+    assert_eq!(
+        number(flux_inputs, "gas_sound_speed_m_s"),
+        air.state().sound_speed
+    );
     assert_eq!(
         string(flux_inputs, "roughness_source_id"),
         "campaign/exterior-roughness-card-v1"

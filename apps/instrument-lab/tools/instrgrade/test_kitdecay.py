@@ -27,10 +27,26 @@ def tone(fc, t60, seconds=3.0, start=0.1):
 def floors():
     impulse = np.zeros(3 * SR)
     impulse[SR // 2] = 1.0
-    return [r["decay_ms"] for r in kd.decays(impulse, SR)]
+    return [r["decay_ms"] for r in kd.decays(impulse, SR, calibration=True)]
 
 
 class KnownDecays(unittest.TestCase):
+    def test_filter_ringing_does_not_establish_band_excitation(self):
+        t = np.arange(SR // 4) / SR
+        x = np.cos(2 * np.pi * 1000 * t)
+        rows = kd.decays(np.pad(x, (0, SR)), SR)
+        self.assertEqual([r["fc_hz"] for r in rows if r["mark"] != "nm"], [1000])
+        self.assertEqual(rows[4]["mark"], ">")
+        self.assertEqual(kd.excited_octaves(np.column_stack((x, -x)), SR), {1000})
+
+    def test_terminal_padding_never_turns_a_lower_bound_into_a_decay(self):
+        ringing = tone(1000, 30.0, seconds=0.5, start=0)
+        observed = kd.decays(ringing, SR)[4]
+        self.assertEqual(observed["mark"], ">")
+        self.assertEqual(kd.decays(np.pad(ringing, (0, SR)), SR)[4], observed)
+        for x in (np.zeros(SR), np.pad(ringing[:SR // 12], (0, SR))):
+            self.assertTrue(all(r["decay_ms"] is None for r in kd.decays(x, SR)))
+
     def test_an_exponential_tone_reads_a_third_of_its_t60_in_its_own_band(self):
         f = floors()
         for k, fc in enumerate(kd.OCT):

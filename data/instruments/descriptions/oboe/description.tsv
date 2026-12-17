@@ -1,6 +1,7 @@
 frankensim.wind-description.v1
 key	value	unit	status	source
 description_id	oboe-moennich-almeida-reed-inferred-fingerings-v1	-	authored	-
+chart.pitch_basis	concert	-	authored	Fingering keys name written and sounding pitch.
 family	oboe, double reed, conical bore with 20 modelled tone holes and hole 2 where a fingering opens it; inferred fingerings only	-	authored	-
 specimen_dir	data/instruments/geometry/oboe-moennich-1962-nederveen1967	path	published-measured	nederveen-de-bruijn-1967-oboe-holes
 fingering_chart	data/instruments/geometry/oboe-moennich-1962-nederveen1967/fingerings.tsv	path	inferred	nederveen-de-bruijn-1967-oboe-holes: inferred rows, see each note

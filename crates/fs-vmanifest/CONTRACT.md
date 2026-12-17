@@ -3670,3 +3670,37 @@ promotion authority by itself.
 - Phase transitions specify legal intent flow; runtime drain, pause, migration,
   resume, fork, and replay correctness require their own G4/G5 execution
   evidence.
+
+### Durable wire codec, fs-obs projection, and mutation guards (V.4.1 follow-on)
+
+- `JourneyProjectionRecord` (`schema = "frankensim.fs-obs.journey-projection.v1"`,
+  `projection_rule_version = 1`, domain
+  `org.frankensim.fs-vmanifest.journey-projection.v1`) projects all four distinct
+  receipt scopes (`OperationReceipt`, `AttemptReceipt`, `JobReceipt`,
+  `CampaignReceipt`) without scope conflation. `process_code` is emitted if and
+  only if `scope == ReceiptScopeKind::Operation`.
+- `render_jsonl` and `render_pretty` apply bounded secret redaction
+  (`[REDACTED]`, hard wire cap `MAX_PROJECTION_WIRE_BYTES = 65_536`) across
+  `FiveExplicits`, `OracleTcbContext`, diagnostics, and replay pointers.
+  `parse_jsonl_projection`, `parse_pretty_projection`,
+  `verify_jsonl_pretty_equivalence`, and `verify_projection_integrity` enforce
+  strict round-trip parsing, machine/human semantic equality, and exact
+  `projection_digest` verification, failing closed on divergence, tampering,
+  unsupported schema/version, or oversize inputs.
+- `expand_campaign_runs` expands a multi-profile suite into separate
+  single-profile `CampaignRunSpec` records with distinct manifest and run
+  digests, refusing empty or duplicate profiles (while `ProfileId::parse_flags`
+  and `ProfileId::parse_atomic` continue to refuse repeated `--profile` flags
+  and implicit string composition).
+- `validate_phase_graph` and `JourneyCursor::apply_control` enforce production
+  phase-graph reachability and per-phase cancellation/pause/migration/resume/fork
+  legality across all 23 `JourneyPhase` variants.
+- `JourneyGuardMask` exposes mutation-testable switches for all 10 fail-closed
+  invariants (Five Explicits, outcome consistency, promotion conjunction,
+  integrity precedence, timeout-vs-budget separation, prove-refutation refusal,
+  unsupported derivation, completeness requirement, deleted requested predicate
+  refusal, and secret redaction); all production entrypoints enforce
+  `JourneyGuardMask::ALL`.
+- No-claim: durable wire projection binds declared identities and policy metadata
+  into bounded redacted records; it does not execute runtime workers, mint
+  scientific promotion authority, or replace live DSR/E2E verification.

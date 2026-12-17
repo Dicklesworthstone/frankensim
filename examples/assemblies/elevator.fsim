@@ -114,4 +114,8 @@
   (interface "rope" :kind rope :a "pawl" :b "fitting"
     :point (0m 0.004126678074548392m -0.002823212366975177m) :normal (0 0 1)
     :diameter 0.003m :length 1.05m :maximum-force 4890N :material "wire-rope-6x19m-fc")
+  (probe "platform_down" :kind field-quantity :target "platform"
+    :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 1048576Hz)
+  (probe "fitting_down" :kind field-quantity :target "fitting"
+    :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 1048576Hz)
 )

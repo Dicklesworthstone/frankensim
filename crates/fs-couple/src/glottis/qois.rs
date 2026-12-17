@@ -99,9 +99,16 @@ pub struct GlottalQois {
     /// Regression slope [dB/octave] of resolved members of harmonics 1..6.
     /// NaN if fewer than two levels exceed the numerical and residual floor.
     pub spectral_slope_db_oct: f64,
+    /// Number of harmonics above that floor, including single-level records.
+    pub resolved_harmonics: usize,
     /// Fractional mean-crossing period spread (std/mean). NaN when fewer than
     /// three periods or ambiguous/multiple crossings prevent cycle labeling.
     pub jitter: f64,
+    /// Intervals between upward mean crossings, counted only for admitted pitch.
+    pub crossing_intervals: usize,
+    /// Intervals outside 60–140% of the initial YIN period. Any such interval
+    /// makes cycle labeling ambiguous even when the spectral pitch is clear.
+    pub inconsistent_intervals: usize,
     /// Identified fundamental [Hz]; zero for constant or unvoiced records.
     pub f0_hz: f64,
     /// Jointly fitted peak amplitudes in input flow units, orders 1..6.
@@ -118,7 +125,10 @@ impl GlottalQois {
         Self {
             open_quotient: open,
             spectral_slope_db_oct: f64::NAN,
+            resolved_harmonics: 0,
             jitter: f64::NAN,
+            crossing_intervals: 0,
+            inconsistent_intervals: 0,
             f0_hz: 0.0,
             harmonic_peak_amplitudes: [f64::NAN; 6],
             harmonic_residual_rms: residual,
@@ -232,7 +242,7 @@ pub fn glottal_qois_with_options(
         return Err(invalid("flow residual RMS is not representable"));
     }
     let mut result = GlottalQois::unvoiced(open, rms);
-    let Some((period, jitter)) = yin_period(
+    let Some((period, crossings)) = yin_period(
         &ac,
         fft_len,
         lo,
@@ -244,7 +254,9 @@ pub fn glottal_qois_with_options(
         return Ok(result);
     };
     drop(ac);
-    result.jitter = jitter;
+    result.jitter = crossings.jitter;
+    result.crossing_intervals = crossings.intervals;
+    result.inconsistent_intervals = crossings.inconsistent;
     let initial_f0 = rate / period;
     // This is a local correction of an admitted periodic model, not an octave
     // search. One inverse record duration or 2% pitch bounds the neighborhood.
@@ -340,7 +352,7 @@ pub fn glottal_qois_with_options(
         }
     }
     result.harmonic_residual_rms = fit.residual_rms;
-    result.spectral_slope_db_oct =
+    (result.spectral_slope_db_oct, result.resolved_harmonics) =
         harmonic_slope(&result.harmonic_peak_amplitudes, fit.residual_rms);
     Ok(result)
 }
@@ -398,7 +410,7 @@ fn yin_period(
     min_period: f64,
     max_period: f64,
     threshold: f64,
-) -> Option<(f64, f64)> {
+) -> Option<(f64, Crossings)> {
     let difference = fixed_window_difference(x, fft_len, hi + 1);
     let mut normalized = vec![1.0; difference.len()];
     let mut sum = 0.0;
@@ -415,32 +427,45 @@ fn yin_period(
         {
             // Select with d', but interpolate raw d to avoid normalization bias.
             let mut period = lag as f64 + parabola(&difference, lag).0;
-            let (jitter, crossing_period) = crossing_periods(x, period);
-            if jitter < 0.01 && (crossing_period / period - 1.0).abs() < 0.05 {
-                period = crossing_period;
+            let crossings = crossing_periods(x, period);
+            if crossings.jitter < 0.01 && (crossings.mean / period - 1.0).abs() < 0.05 {
+                period = crossings.mean;
             }
             // A trough just outside the requested continuous band must not
             // become a clamped boundary value or its in-band double period.
             return (min_period..=max_period)
                 .contains(&period)
-                .then_some((period, jitter));
+                .then_some((period, crossings));
         }
     }
     None
 }
 
-fn crossing_periods(ac: &[f64], period: f64) -> (f64, f64) {
+struct Crossings {
+    intervals: usize,
+    inconsistent: usize,
+    mean: f64,
+    jitter: f64,
+}
+
+fn crossing_periods(ac: &[f64], period: f64) -> Crossings {
     let marks: Vec<f64> = ac
         .windows(2)
         .enumerate()
         .filter_map(|(i, w)| (w[0] <= 0.0 && w[1] > 0.0).then(|| i as f64 - w[0] / (w[1] - w[0])))
         .collect();
-    if marks.len() < 4
-        || marks
-            .windows(2)
-            .any(|w| !(0.6 * period..=1.4 * period).contains(&(w[1] - w[0])))
-    {
-        return (f64::NAN, f64::NAN);
+    let intervals = marks.len().saturating_sub(1);
+    let inconsistent = marks
+        .windows(2)
+        .filter(|w| !(0.6 * period..=1.4 * period).contains(&(w[1] - w[0])))
+        .count();
+    if intervals < 3 || inconsistent != 0 {
+        return Crossings {
+            intervals,
+            inconsistent,
+            mean: f64::NAN,
+            jitter: f64::NAN,
+        };
     }
     let mean = (marks[marks.len() - 1] - marks[0]) / (marks.len() - 1) as f64;
     let variance = marks
@@ -448,10 +473,15 @@ fn crossing_periods(ac: &[f64], period: f64) -> (f64, f64) {
         .map(|w| (w[1] - w[0] - mean).powi(2))
         .sum::<f64>()
         / (marks.len() - 1) as f64;
-    (det::sqrt(variance) / mean, mean)
+    Crossings {
+        intervals,
+        inconsistent,
+        mean,
+        jitter: det::sqrt(variance) / mean,
+    }
 }
 
-fn harmonic_slope(amplitudes: &[f64; 6], residual: f64) -> f64 {
+fn harmonic_slope(amplitudes: &[f64; 6], residual: f64) -> (f64, usize) {
     let peak = amplitudes
         .iter()
         .filter(|a| a.is_finite())
@@ -471,15 +501,16 @@ fn harmonic_slope(amplitudes: &[f64; 6], residual: f64) -> f64 {
         })
         .collect();
     if levels.len() < 2 {
-        return f64::NAN;
+        return (f64::NAN, levels.len());
     }
     let mx = levels.iter().map(|&(x, _)| x).sum::<f64>() / levels.len() as f64;
     let my = levels.iter().map(|&(_, y)| y).sum::<f64>() / levels.len() as f64;
-    levels
+    let slope = levels
         .iter()
         .map(|&(x, y)| (x - mx) * (y - my))
         .sum::<f64>()
-        / levels.iter().map(|&(x, _)| (x - mx).powi(2)).sum::<f64>()
+        / levels.iter().map(|&(x, _)| (x - mx).powi(2)).sum::<f64>();
+    (slope, levels.len())
 }
 
 #[cfg(test)]

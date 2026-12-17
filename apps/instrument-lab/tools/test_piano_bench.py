@@ -270,6 +270,7 @@ class PianoBenchTests(unittest.TestCase):
             metrics = row["measurement"]["metrics"]["power_sum"]
             self.assertIn("fraction_above_5000_total", metrics)
             self.assertFalse(any(key.startswith(("centroid_", "decay_")) for key in metrics))
+            self.assertNotIn("decay_rebounds", row["measurement"]["measurement_support"])
         for call in map(json.loads, binary.with_suffix(".calls").read_text().splitlines()):
             self.assertEqual(call["score"], content)
 

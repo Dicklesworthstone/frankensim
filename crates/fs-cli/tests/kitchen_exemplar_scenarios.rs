@@ -736,6 +736,15 @@ fn causal_falsifier_1_mall_narrow_aisle_yield_dwell_infiltration() {
 #[test]
 fn causal_falsifier_2_fine_dining_gas_to_induction_hood_room_wbgt() {
     let res = run_causal_falsifier_fine_dining_gas_vs_induction().expect("falsifier 2 succeeds");
+    // G3. Changing the heat source must not change the inlet or add water.
+    assert_eq!(
+        res.gas_hood.plume.ambient_density_kg_m3,
+        res.induction_hood.plume.ambient_density_kg_m3
+    );
+    let vapor_pa = 0.5 * fs_airflow::wbgt::saturation_vapor_pressure_water_pa(294.15).unwrap();
+    for sensor in [&res.gas_wbgt, &res.induction_wbgt] {
+        assert!((sensor.ambient_vapor_pressure_pa - vapor_pa).abs() < 1e-9);
+    }
     assert!(
         res.induction_hood.plume.mass_flow_kg_s < res.gas_hood.plume.mass_flow_kg_s,
         "induction swap must reduce Heskestad hood plume entrainment ({:.3} vs {:.3} kg/s)",

@@ -18,6 +18,7 @@ pub mod coupled_bench;
 pub mod kernels;
 pub mod pipeline_attribution;
 pub mod production;
+pub mod scale_qualification;
 pub mod stats;
 
 pub use pipeline_attribution::{

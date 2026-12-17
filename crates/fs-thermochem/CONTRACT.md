@@ -1,5 +1,51 @@
 # CONTRACT: fs-thermochem
 
+## Moist air and saturation references (UP-01)
+
+`psychrometrics::state` takes an explicit mode and one independent pair at
+fixed total pressure. Humidity ratio, specific volume and enthalpy use a
+kilogram of **dry air**. Inversion, wet bulb and isobaric mixing use the
+same mode as the state. Mixing refuses unlike modes and pressures. Water
+that condenses leaves the gas with its own enthalpy on the 0 °C datum.
+
+The two pressure fits in each mode leave a small gap at their switch.
+The dew-point inverse admits the endpoints and refuses humidity ratios
+inside the gap. A wet-bulb solve that brackets the jump must satisfy the
+balance on an endpoint or another valid branch. The handbook ice wick
+can supply that branch because its phase changes at 273.15 K while the
+pressure fits switch at 273.16 K. G0 covers these cases.
+
+* `IdealGasHw` uses the handbook constants and Hyland–Wexler saturation
+  from 173.15 to 473.15 K. Its G1 comparison covers the committed PsychroLib
+  grid at three altitudes.
+* `IdealGasWagner` uses the doorway molar masses and the same ideal-gas
+  caloric law from 180 to 600 K. Below 273.15 K it uses the ice sublimation
+  curve, then the liquid pressure fit. The tangent is one-sided at the
+  switch. A dew point in the pressure gap has no inverse. The hot end is
+  an engineering approximation for oven air.
+* A liquid wick stays on the liquid curve down to 180 K. This extrapolation
+  below the triple point grants no equilibrium water state. The Buck 1996
+  liquid pressure for dilute gas transport retains its 253.15–323.15 K
+  window. Neither pressure reference silently switches to ice.
+
+The scalar evaluations use fixed-order arithmetic and `fs_math::det`.
+The two ideal modes use unit enhancement. `Rp1485` remains unavailable.
+
+`psychrometrics::ice_vapor_equilibrium` solves the pure-water boundary
+separately from both air models. It equates the specific Gibbs energies of
+R10-06 ice Ih and [R6-95 vapor](https://iapws.org/technical-guidance/release/IAPWS-95)
+at the same pressure and temperature. It accepts 173.15–273.16 K and
+restricts reduced vapor density to less than 0.00002. This uses the
+low-pressure extrapolation described in §5. The 12-iteration limit and
+Gibbs residual bound of 1e-13 times RT control numerical convergence.
+They do not bound the physical error of the extrapolation.
+
+G1 compares the pressure with the R6-95 triple point and the
+[R14-08 sublimation curve](https://iapws.org/technical-guidance/release/MeltSub).
+It checks the Clapeyron slope against a centered pressure difference.
+The returned latent heat uses the common pure-water datum. Keep the
+handbook condensate reference for air mixing and wet-bulb calculations.
+
 ## Identity words of a species model and of a frozen mixture
 
 `Nasa9StandardStateModelV1::identity_words` and

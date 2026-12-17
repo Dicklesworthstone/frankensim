@@ -371,6 +371,37 @@ fn g1_cartesian_and_curved_shell_durations_keep_their_actual_diffusion_geometry(
         .unwrap();
         let base_faces = pair_faces(0.2);
         let faces = std::array::from_fn(|i| base_faces[i % 2].clone());
+        // One field proposal suffices for pure baths. Both ways of computing
+        // the water change must close, even at a ten-kilogram inventory.
+        let mut limits = physical([volume; 2]);
+        limits.maximum_evaluations = 1;
+        let half_step = |limits| {
+            baths[0].advance_paired_cartesian(
+                &baths[1],
+                &grid,
+                0.5,
+                &faces,
+                config(),
+                nonlinear(),
+                limits,
+                cx,
+            )
+        };
+        let mut impossible = limits;
+        impossible.solutions[0].mass_tolerance_kg = 1e-30;
+        assert!(matches!(
+            half_step(impossible),
+            Err(SolutionMoistureError::NotConverged { iterations: 0, .. })
+        ));
+        let half = half_step(limits).unwrap();
+        assert_eq!(half.step().field_evaluations, 1);
+        for (i, account) in half.step().solutions.iter().enumerate() {
+            let stored = half.solutions()[i].solvent_mass_kg() - baths[i].solvent_mass_kg();
+            let delta = half.solutions()[i].solution().solvent_volume_m3() - volume;
+            let tol = limits.solutions[i].mass_tolerance_kg;
+            assert!((stored + account.water_to_solid_kg).abs() <= tol);
+            assert!((delta * WATER_DENSITY + account.water_to_solid_kg).abs() <= tol);
+        }
         let (_, cart, report) = baths[0]
             .advance_paired_cartesian_adaptive_to(
                 &baths[1],

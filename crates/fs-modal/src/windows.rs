@@ -96,6 +96,30 @@ pub fn slice_windows(
     options: &SliceOptions,
     cx: &Cx<'_>,
 ) -> Result<MultiSliceReport, ModalError> {
+    slice_windows_impl(k, m, plan, options, cx, false)
+}
+
+/// As [`slice_windows`], with one projected inverse iteration for each
+/// over-wide mode if its window has shifted solves left. Each attempt
+/// consumes one Lanczos step. The original residual gate still applies.
+pub fn slice_windows_refined(
+    k: &Csr,
+    m: &Csr,
+    plan: &WindowPlan,
+    options: &SliceOptions,
+    cx: &Cx<'_>,
+) -> Result<MultiSliceReport, ModalError> {
+    slice_windows_impl(k, m, plan, options, cx, true)
+}
+
+fn slice_windows_impl(
+    k: &Csr,
+    m: &Csr,
+    plan: &WindowPlan,
+    options: &SliceOptions,
+    cx: &Cx<'_>,
+    refine: bool,
+) -> Result<MultiSliceReport, ModalError> {
     let start = Instant::now();
     check(cx)?;
     let n = check_shapes(k, m)?;
@@ -150,7 +174,7 @@ pub fn slice_windows(
         input.saturating_add(opts.ldlt.max_factor_bytes.expect("explicit factor cap")),
         plan.maximum_bytes,
     )?;
-    let prepared = PreparedPencil::new(
+    let mut prepared = PreparedPencil::new(
         k,
         m,
         plan.windows[0].0,
@@ -159,6 +183,7 @@ pub fn slice_windows(
         &mut || check(cx),
     )?;
     check(cx)?;
+    prepared.refine_above = refine.then_some(plan.maximum_relative_halfwidth);
     let (wk, wm) = prepared.work();
     let shared = input
         .saturating_add(if prepared.scales.is_some() {

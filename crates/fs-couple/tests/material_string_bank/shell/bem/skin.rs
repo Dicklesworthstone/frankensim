@@ -12,12 +12,6 @@ use fs_couple::cavity_modal::{CavityNeckLoss, HelmholtzModalCavity};
 use fs_couple::render::plate::impact::radiation::Model;
 use fs_couple::render::schedule::force::coupled::PreparedModalBudget;
 
-/// The angular level of the tests that load `resolution()`'s whole band. The
-/// owner's chart admits k times the box diagonal up to 4 * 2^level: 630 Hz at
-/// level 0 on this 0.2 m icosphere, short of the band's 750 Hz; level 1 admits
-/// it, under the 857 Hz slab chart.
-const LEVEL: u32 = 1;
-
 /// The skin that is the closed body itself: its nodes, its triangles in the
 /// shell path's order, each vertex anchored at one corner of a triangle.
 fn coincident_skin(body: &SharedMaterialShellBody) -> ShellAcousticSkin {

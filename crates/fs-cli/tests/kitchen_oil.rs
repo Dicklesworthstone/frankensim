@@ -521,6 +521,24 @@ fn mall_twin_fryer_oil_life_and_what_setback_filtering_and_top_off_do() {
     let oil = at(&report, &["oil"]);
     let fryer = check_fryer("mall-oil", oil);
     assert!((num(at(fryer, &["units"])) - 2.0).abs() < 1.0e-12);
+    // The bill counts both vats. The oil-life schedule follows one. Each published
+    // mass is independently rounded to a gram.
+    let days = arr(at(&report, &["bill", "day_types"]));
+    assert_eq!(days.len(), 2);
+    for day in days {
+        let row = arr(at(day, &["appliances"]))
+            .iter()
+            .find(|a| st(at(a, &["fixture_id"])) == FRYER)
+            .unwrap();
+        let streams = at(row, &["fry_streams"]);
+        assert_eq!(st(at(streams, &["basis"])), "ungraded");
+        let vat = arr(at(fryer, &["day_types"]))
+            .iter()
+            .find(|v| at(v, &["day_type"]) == at(day, &["day_type"]))
+            .unwrap();
+        let taken = num(at(streams, &["oil_taken_kg"]));
+        assert!((taken - 2.0 * num(at(vat, &["oil_uptake_kg"]))).abs() <= 0.0015);
+    }
     // Nothing is filtered, and the vat is topped to the fill line every night.
     assert!(
         arr(at(fryer, &["days"]))
@@ -530,6 +548,15 @@ fn mall_twin_fryer_oil_life_and_what_setback_filtering_and_top_off_do() {
     // The 250 F setback holds the oil cooler through the afternoon gap: it ages less on both
     // day types and lasts at least as long.
     let alts = arr(at(fryer, &["alternatives"]));
+    for scenario in std::iter::once(fryer).chain(alts.iter()) {
+        for day in arr(at(scenario, &["day_types"])) {
+            let absorbed = num(at(day, &["oil_absorbed_kg"]));
+            let film = num(at(day, &["oil_film_kg"]));
+            let total = num(at(day, &["oil_uptake_kg"]));
+            assert!(absorbed > 0.0 && film > 0.0);
+            assert!((total - absorbed - film).abs() <= 0.0015);
+        }
+    }
     let setback = alts
         .iter()
         .find(|a| st(at(a, &["action"])) == "setback")
@@ -561,6 +588,8 @@ fn mall_twin_fryer_oil_life_and_what_setback_filtering_and_top_off_do() {
         .collect();
     for p in [
         "oil.fryers[fryer-twin-1].oil_cost_per_month",
+        "oil.fryers[fryer-twin-1].day_types[weekday].oil_absorbed_kg",
+        "oil.fryers[fryer-twin-1].alternatives[setback].day_types[weekend].oil_film_kg",
         "oil.fryers[fryer-twin-1].first_life_days",
         "oil.fryers[fryer-twin-1].alternatives[setback].oil_cost_saved_per_month",
     ] {

@@ -11,14 +11,20 @@ use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use std::cell::Cell;
 
 fn temperature_binding(material: &MaterialCard) -> DryFrictionBinding {
+    let semantic = |kind| QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static));
+    let temperature = semantic(QuantityKind::AbsoluteTemperature);
+    let pressure = semantic(QuantityKind::Pressure);
+    let speed = QuantitySpec::dimensional(fs_qty::Velocity::DIMS);
     let mut claims = ClaimSet::new();
     for (name, values) in [("static", [1.0, 0.4]), ("kinetic", [0.5, 0.2])] {
         claims.insert_claim(PropertyClaim {
             key: PropertyKey::new(name, Dims::NONE),
             value: PropertyValue::Curve { abscissa: "T".into(), abscissa_dims: Temperature::DIMS,
                 knots: vec![(280.0, values[0]), (340.0, values[1])], dims: Dims::NONE },
-            validity: ValidityDomain::unconstrained().with("T", 280.0, 340.0)
-                .with("p", 0.001, 1e6).with("v", 0.0, 10.0),
+            validity: ValidityDomain::unconstrained()
+                .with_quantity("T", temperature, 280.0, 340.0)
+                .with_quantity("p", pressure, 0.001, 1e6)
+                .with_quantity("v", speed, 0.0, 10.0),
             uncertainty: UncertaintyModel::Unstated, interpolation: InterpolationPolicy::LinearInside,
             observations: vec![], provenance: Provenance {
                 source: "manufactured temperature-only dry coefficient; not measured data".into(),
@@ -31,10 +37,13 @@ fn temperature_binding(material: &MaterialCard) -> DryFrictionBinding {
         medium: "dry".into(), third_body: None, environment: "manufactured".into(),
         history: "unchanged original surfaces".into(),
     }, claims, vec![]).unwrap();
-    let semantic = |kind| QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static));
-    let point = QueryPoint::new().with_quantity("T", semantic(QuantityKind::AbsoluteTemperature), 300.0).unwrap()
-        .with_quantity("p", semantic(QuantityKind::Pressure), 0.1 / AREA).unwrap()
-        .with_quantity("v", QuantitySpec::dimensional(fs_qty::Velocity::DIMS), 0.0).unwrap();
+    let point = QueryPoint::new()
+        .with_quantity("T", temperature, 300.0)
+        .unwrap()
+        .with_quantity("p", pressure, 0.1 / AREA)
+        .unwrap()
+        .with_quantity("v", speed, 0.0)
+        .unwrap();
     let requirement = |name| ScalarPropertyRequirement::try_new(name, Dims::NONE, ScalarAdmissibility::NonNegative).unwrap();
     let source = SourceThermalCoulomb::resolve_with_query_axes(
         bind_dry_interface_system_card(&card, InputAuthority::SyntheticFixture).unwrap(), point,

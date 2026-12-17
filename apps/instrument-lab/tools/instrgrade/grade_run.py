@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """Grade a list of candidate renders against the UIowa library and write figures, pairs and JSON.
 
-usage: grade_run.py SCRATCH CANDIDATES.json OUTDIR
+usage: grade_run.py [--chain PAGE] SCRATCH CANDIDATES.json OUTDIR
+--chain uses the specified Iowa session from FRANKENSIM_REFERENCES_MANIFEST (default data/instruments/references.json)
+and FRANKENSIM_REFERENCE_DIR. Only single notes from that page are eligible for the
+target and same-instrument comparisons. Other instruments remain library-wide contrasts.
 Run with: uv run --with numpy --with matplotlib python3 -I grade_run.py ...
 Each candidate: {"id", "label", "wav", "inst", "note" (name), "dyn", "art", "kind",
-                 optional "t0"/"t1" (seconds: excerpt of the wav), "chord": [names], "stagger_s"}
+                 optional "sul" (string, e.g. "sulD"), "t0"/"t1" (seconds: excerpt of the wav), "chord": [names], "stagger_s"}
 Optional reproduction fields: expected_db, tolerance_db, conversion_cmd,
 render_git_sha, render_command, performance_sha256.
+The optional render_receipt or adjacent music_render .provenance.json binds
+full_scale_pa to the WAV. A declared pa_per_full_scale must agree with it.
 Receipts report descriptor reproduction only, never instrument acceptance.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import hashlib
 import math
@@ -25,28 +31,34 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from instrgrade import (BAR_INSTRUMENTS, CONDITION_FIELDS, GRADER_VERSION, SR, cents, describe, distance, find, highpass, hz_of,
-                        load, midi_of, nearest_instruments, performance_matches, restore_conditions, same_condition,
+from instrgrade import (CONDITION_FIELDS, GRADER_VERSION, SR, cents, describe, distance, find, highpass, hz_of,
+                        midi_of, nearest_instruments, performance_matches, restore_conditions, same_condition,
                         null_baselines, onset, ref_audio, rulers, write_wav)
+from decompose import distinct_recordings, music_render_candidate, render_audio
+from descriptors import GraderRefusalError
 from psycho import (compare_psycho_blocks, detect_candidate_calibration, evaluate_psycho_signal,
-                    evaluate_psycho_wav, psycho_bin_sha256)
+                    evaluate_psycho_wav, missing_binary_block, psycho_bin_sha256)
 
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-if len(sys.argv) != 4:
-    raise SystemExit("IRPGRADE_USAGE: grade_run.py SCRATCH CANDIDATES.json OUTDIR")
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--chain", metavar="PAGE")
+parser.add_argument("scratch", type=Path)
+parser.add_argument("candidates", type=Path)
+parser.add_argument("outdir", type=Path)
+args = parser.parse_args()
 STARTED = time.monotonic()
-S = Path(sys.argv[1])
-CANDS = json.loads(Path(sys.argv[2]).read_text())
+S = args.scratch
+CANDS = json.loads(args.candidates.read_text())
 for candidate in CANDS:
     if candidate.get("radiated") is True or Path(candidate["wav"]).stem.lower().endswith("-radiated"):
         print(json.dumps(dict(error="IRPGRADE_RADIATED_CANDIDATE_REFUSED", id=candidate["id"],
                               message="DIAGNOSTIC-ONLY: never a graded render")), file=sys.stderr)
         raise SystemExit(2)
-OUT = Path(sys.argv[3])
+OUT = args.outdir
 (OUT / "fig").mkdir(parents=True, exist_ok=True)
 (OUT / "pairs").mkdir(parents=True, exist_ok=True)
 WAVDIR = Path(os.environ["IRP_UIOWA_WAV48"]) if "IRP_UIOWA_WAV48" in os.environ else S / "real" / "wav48"
@@ -54,7 +66,22 @@ LIBPATH = S / "grade" / os.environ.get("LIBFILE", "library.json")
 LIB = [restore_conditions(e) for e in json.loads(LIBPATH.read_text())]
 TOOLDIR = Path(__file__).resolve().parent
 TOOL_SHA256 = {name: hashlib.sha256((TOOLDIR / name).read_bytes()).hexdigest()
-               for name in ("instrgrade.py", "descriptors.py", "psycho.py", "grade_run.py", "radiate.py", "summarize.py", "buildlib.py", "uiowa-links.json")}
+               for name in ("instrgrade.py", "descriptors.py", "psycho.py", "decompose.py", "grade_run.py", "radiate.py", "summarize.py", "buildlib.py", "uiowa-links.json")}
+session = None
+if args.chain is not None:
+    from chain import Chain, ChainError, DEFAULT_MANIFEST, check_render, low_cutoff_descriptors
+    from decompose import recording_gain_db
+
+    if any(c.get("chord") for c in CANDS):
+        raise SystemExit("IRPCHAIN_SESSION_MISMATCH: a composite chord has no single measured session")
+    if not os.environ.get("FRANKENSIM_REFERENCE_DIR"):
+        raise SystemExit("IRPCHAIN_AMBIENT_MISSING: set FRANKENSIM_REFERENCE_DIR")
+    try:
+        session = Chain.from_references(Path(os.environ.get("FRANKENSIM_REFERENCES_MANIFEST", DEFAULT_MANIFEST)),
+                                        args.chain, Path(os.environ["FRANKENSIM_REFERENCE_DIR"]), LIB)
+    except ChainError as exc:
+        raise SystemExit(str(exc)) from None
+    TOOL_SHA256["chain.py"] = hashlib.sha256((TOOLDIR / "chain.py").read_bytes()).hexdigest()
 GIT = subprocess.run(["git", "-C", str(TOOLDIR), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10)
 PSYCHO_SHA256 = psycho_bin_sha256()
 CONTEXT = dict(grader_version=GRADER_VERSION, library_sha256=hashlib.sha256(LIBPATH.read_bytes()).hexdigest(),
@@ -79,11 +106,12 @@ def receipt(candidate, result, started, target=None):
         verdict = "fail"
     path = Path(candidate["wav"])
     return dict(CONTEXT, event="candidate", id=candidate["id"], verdict=verdict,
+                **({"chain": result["chain"]} if "chain" in result else {}),
                 candidate_wav_sha256=hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None,
                 reference_file=target["file"] if target else None,
                 reference_note=target["name"] if target else candidate.get("chord"),
                 reference_dynamic=target["dyn"] if target else candidate.get("dyn"),
-                reference_condition={k: target.get(k) for k in ("art", *CONDITION_FIELDS)} if target else None,
+                reference_condition={k: target.get(k) for k in ("art", "sul", *CONDITION_FIELDS)} if target else None,
                 reference_wav_sha256=hashlib.sha256((WAVDIR / target["file"]).read_bytes()).hexdigest() if target else None,
                 windows=result.get("windows"),
                 band_split_hz=result.get("band_split_hz"),
@@ -115,11 +143,18 @@ def rms(x):
     return float(np.sqrt(np.mean(x * x))) if len(x) else 0.0
 
 
-def prep_candidate(c):
+def prep_candidate(c, raw):
+    # Check the requested samples before filtering. An adjacent note can
+    # otherwise leak into a silent cut through the high-pass filter.
+    cut = slice(int(c["t0"] * SR), int(c["t1"] * SR)) if session is None and "t0" in c else slice(None)
+    if not len(raw[cut]):
+        raise GraderRefusalError("IRPGRADE_ANALYSIS_TOO_SHORT: empty candidate excerpt")
+    if not np.isfinite(raw).all():
+        raise GraderRefusalError("IRPGRADE_NONFINITE: invalid candidate samples")
+    if not np.any(raw[cut]):
+        raise GraderRefusalError("IRPGRADE_SILENT: silent candidate excerpt")
     f0_exp = hz_of(midi_of(c["note"])) if "note" in c else (hz_of(midi_of(c["chord"][0])) if c.get("chord") else None)
-    x = highpass(load(Path(c["wav"])), f0_exp)
-    if "t0" in c:
-        x = x[int(c["t0"] * SR):int(c["t1"] * SR)]
+    x = highpass(raw, f0_exp)[cut]
     o = onset(x)
     return x[o:]
 
@@ -128,7 +163,7 @@ def real_chord(names, dyn, inst, stagger, command):
     parts = []
     conditions = {k: command.get(k) for k in CONDITION_FIELDS}
     for k, nm in enumerate(names):
-        es = [e for e in find(LIB, inst, midi_of(nm), dyn=dyn, art=command.get("art"), **conditions)
+        es = [e for e in find(LIB, inst, midi_of(nm), dyn=dyn, art=command.get("art"), sul=command.get("sul"), **conditions)
               if performance_matches(e, conditions)]
         if not es:
             return None
@@ -137,6 +172,35 @@ def real_chord(names, dyn, inst, stagger, command):
         parts.append(y)
     n = max(len(p) for p in parts)
     return sum(np.pad(p, (0, n - len(p))) for p in parts)
+
+
+def psycho_controls(target, field, comparisons):
+    """Use independent cuts, varying pitch or dynamic one at a time within the chosen session."""
+    candidates = [target]
+    for entry in comparisons:
+        if entry is target or not same_condition(entry, target) or entry["kind"] != target["kind"]:
+            continue
+        if entry["note"] != target["note"] and (
+                entry["dyn"] != target["dyn"] or abs(entry["note"] - target["note"]) > 2):
+            continue
+        path = WAVDIR / entry["file"]
+        if path.is_file():
+            candidates.append(entry)
+    digests = {name: hashlib.sha256((WAVDIR / name).read_bytes()).hexdigest()
+               for name in {e["file"] for e in candidates}}
+    controls = distinct_recordings(candidates, digests, target)[1:]
+    controls.sort(key=lambda e: (e.get("sul") != target.get("sul"), abs(e["note"] - target["note"]),
+                                 e["dyn"] != target["dyn"], e["file"], e["start"]))
+    blocks = []
+    for entry in controls[:4]:
+        if PSYCHO_SHA256 is None:
+            block = missing_binary_block("no executable FS_PSYCHO_BIN for reference", field=field)
+        else:
+            block = evaluate_psycho_signal(ref_audio(entry, WAVDIR), field=field, scratch_dir=OUT / "pairs")
+        block["reference"] = {k: entry.get(k) for k in ("file", "name", "dyn", "sul", "start", "end")}
+        block["reference"]["wav_sha256"] = digests[entry["file"]]
+        blocks.append(block)
+    return blocks
 
 
 def figure(cid, title, panels, desc_pairs, path):
@@ -190,8 +254,20 @@ def figure(cid, title, panels, desc_pairs, path):
 results = []
 for c in CANDS:
     candidate_started = time.monotonic()
+    chain_record = None
     try:
-        ours = prep_candidate(c)
+        cand_wav_path = Path(c["wav"])
+        raw, meta = render_audio(c if session is not None else music_render_candidate(c))
+        record = meta.get("render_record")
+        if session is not None:
+            check_render(cand_wav_path, record)
+            # Level matching changes full scale. The recording session supplies no calibration.
+            cand_pa, cand_cal_src = 1.0, "assumed"
+        else:
+            cand_pa, cand_cal_src = detect_candidate_calibration(c, cand_wav_path, render_record=record)
+        if session is not None and "t0" in c:
+            raw = raw[int(c["t0"] * SR):int(c["t1"] * SR)]
+        ours = prep_candidate(c, raw)
     except Exception as e:  # noqa: BLE001
         result = dict(id=c["id"], grader_version=GRADER_VERSION, error=str(e))
         results.append(result)
@@ -208,9 +284,57 @@ for c in CANDS:
             RECEIPTS.append(receipt(c, result, candidate_started))
             continue
         f0_hint = hz_of(midi_of(c["chord"][0]))
-        dr = describe(highpass(real, f0_hint), kind, f0_hint, chord=True, band_split_hz=band_split_hz)
-        do = describe(ours, kind, f0_hint, chord=True, band_split_hz=band_split_hz)
         target = None
+        ref_signal = highpass(real, f0_hint)
+        options = dict(chord=True)
+    else:
+        nm = midi_of(c["note"])
+        conditions = {k: c.get(k) for k in CONDITION_FIELDS}
+        # Neighbouring pitches and other dynamics belong only in the real-vs-real rulers.
+        cand_t = find(LIB, c["inst"], nm, dyn=c.get("dyn"), art=c.get("art"), sul=c.get("sul"), **conditions)
+        if session is not None and cand_t:
+            # Several sessions may contain the same note. Select before opening a WAV.
+            cand_t = [e for e in cand_t if Path(e["file"]).stem in session.reference_stems]
+            if not cand_t:
+                result = dict(id=c["id"], grader_version=GRADER_VERSION,
+                              error=f"IRPCHAIN_SESSION_MISMATCH: no matching {c['inst']} {c['note']} on {session.page}")
+                results.append(result)
+                RECEIPTS.append(receipt(c, result, candidate_started))
+                continue
+        if len({tuple(e.get(k) for k in CONDITION_FIELDS) for e in cand_t}) > 1:
+            cand_t = []  # never choose a mallet or pedal by file order
+        cand_t = [e for e in cand_t if performance_matches(e, conditions)]
+        if not cand_t:
+            result = dict(id=c["id"], grader_version=GRADER_VERSION,
+                          error=f"IRPGRADE_REFERENCE_MISSING: {c['inst']} {c['note']} {c.get('dyn') or ''}".rstrip())
+            results.append(result)
+            RECEIPTS.append(receipt(c, result, candidate_started))
+            continue
+        target = cand_t[0]
+        real = ref_audio(target, WAVDIR)
+        if session is not None:
+            try:
+                gain_db = recording_gain_db(real, ours, kind)
+                recorded, chain_record = session.apply(raw * 10 ** (gain_db / 20), c["id"])
+                chain_record["level_match_db"] = gain_db
+                ours = prep_candidate(c, recorded)
+            except (ChainError, GraderRefusalError) as exc:
+                result = dict(id=c["id"], grader_version=GRADER_VERSION, error=str(exc))
+                results.append(result)
+                RECEIPTS.append(receipt(c, result, candidate_started, target))
+                continue
+        f0_hint = hz_of(nm)
+        ref_signal = real
+        options = dict(inharmonic=c["inst"] in ("xylophone", "marimba", "vibraphone"))
+    try:
+        dr = describe(ref_signal, kind, f0_hint, band_split_hz=band_split_hz, **options)
+        do = describe(ours, kind, f0_hint, band_split_hz=band_split_hz, **options)
+    except GraderRefusalError as exc:
+        result = dict(id=c["id"], grader_version=GRADER_VERSION, error=str(exc))
+        results.append(result)
+        RECEIPTS.append(receipt(c, result, candidate_started, target))
+        continue
+    if target is None:
         rl = {"other_dynamic": [], "neighbour": [], "other_instruments": {}}
         for shift in (1, 2, -1):
             nb = [__import__("instrgrade").name_of(midi_of(n) + shift) for n in c["chord"]]
@@ -218,35 +342,33 @@ for c in CANDS:
             if rc is not None:
                 rl["neighbour"].append(distance(dr, describe(highpass(rc, f0_hint), kind, f0_hint, chord=True))["spec_db"])
     else:
-        nm = midi_of(c["note"])
-        conditions = {k: c.get(k) for k in CONDITION_FIELDS}
-        cand_t = find(LIB, c["inst"], nm, dyn=c.get("dyn"), art=c.get("art"), **conditions)
-        if not cand_t and c["inst"] not in BAR_INSTRUMENTS | {"tin-whistle"} and not any(conditions.values()):
-            cand_t = find(LIB, c["inst"], nm, art=c.get("art"), tol=1)
-        if len({tuple(e.get(k) for k in CONDITION_FIELDS) for e in cand_t}) > 1:
-            cand_t = []  # never choose a mallet or pedal by file order
-        cand_t = [e for e in cand_t if performance_matches(e, conditions)]
-        if not cand_t:
-            result = dict(id=c["id"], grader_version=GRADER_VERSION,
-                          error=f"IRPGRADE_REFERENCE_MISSING: {c['inst']} {c['note']}")
-            results.append(result)
-            RECEIPTS.append(receipt(c, result, candidate_started))
-            continue
-        target = cand_t[0]
-        real = ref_audio(target, WAVDIR)
-        inh = c["inst"] in ("xylophone", "marimba", "vibraphone")
-        dr = describe(real, kind, hz_of(nm), inharmonic=inh, band_split_hz=band_split_hz)
-        do = describe(ours, kind, hz_of(nm), inharmonic=inh, band_split_hz=band_split_hz)
-        rl = rulers(LIB, dict(target, desc=dr))
+        # A different recording chain can change a distance even at identical
+        # pitch and dynamic. Use the same takes for every within-instrument comparison.
+        comparisons = LIB if session is None else [
+            e for e in LIB if e["inst"] != target["inst"] or Path(e["file"]).stem in session.reference_stems
+        ]
+        rl = rulers(comparisons, dict(target, desc=dr))
     if do is None:
         result = dict(id=c["id"], grader_version=GRADER_VERSION, error="no pitch found in candidate")
+        if chain_record is not None:
+            result["chain"] = chain_record
         results.append(result)
         RECEIPTS.append(receipt(c, result, candidate_started, target))
         continue
+    if chain_record is not None and any(f["flag"] == "low_cutoff_undocumented" for f in chain_record["flags"]):
+        chain_record["low_cutoff_flagged_descriptors"] = {
+            "ours": low_cutoff_descriptors(do), "real": low_cutoff_descriptors(dr)}
     dist = distance(do, dr)
-    near = nearest_instruments(LIB, do, do["f0"], kind) if not c.get("chord") else []
+    near = nearest_instruments(comparisons, do, do["f0"], kind) if target is not None else []
     same_ruler = min(rl.get("other_dynamic") or [float("nan")]) if rl else float("nan")
-    baselines = null_baselines(dr, cand_spec_db=dist["spec_db"], dyn_ruler_db=same_ruler)
+    clarinet_note = target is not None and target["inst"] == "clarinet" and kind == "sustained"
+    dynamics = []
+    if clarinet_note and target.get("dyn"):
+        dynamics = [e for e in comparisons if e.get("dyn") and e["dyn"] != target["dyn"]
+                    and e["note"] == target["note"] and same_condition(e, target)]
+    baselines = null_baselines(dr, cand_spec_db=dist["spec_db"], dyn_ruler_db=same_ruler,
+                               harmonic_candidate=do if clarinet_note else None, other_dynamics=dynamics)
+    low = baselines.get("h2_to_h5_re_h1")
     q3_summary = dict(
         attack_erb_distance_db=dict(value=dist.get("attack_erb_distance_db"), unit="dB"),
         partial_onset_order_vs_reference=dict(value=dist.get("partial_onset_order_tau"), unit="kendall_tau"),
@@ -263,10 +385,8 @@ for c in CANDS:
         ours=do.get("descriptors"),
         real=dr.get("descriptors"),
     )
-    cand_wav_path = Path(c["wav"])
-    cand_pa, cand_cal_src = detect_candidate_calibration(c, cand_wav_path)
     psycho_field = c.get("field", "free")
-    if "t0" not in c and cand_wav_path.is_file():
+    if chain_record is None and "t0" not in c and cand_wav_path.is_file():
         psycho_ours = evaluate_psycho_wav(
             cand_wav_path,
             pa_per_full_scale=cand_pa,
@@ -281,6 +401,14 @@ for c in CANDS:
             field=psycho_field,
             scratch_dir=OUT / "pairs",
         )
+    if record and "full_scale_pa" in record and chain_record is None:
+        if "t0" not in c and psycho_ours["wav_sha256"] != meta["raw_wav_sha256"]:
+            result = dict(id=c["id"], grader_version=GRADER_VERSION,
+                          error="IRPGRADE_CALIBRATION: WAV changed after receipt verification")
+            results.append(result)
+            RECEIPTS.append(receipt(c, result, candidate_started, target))
+            continue
+        psycho_ours["receipt_sha256"] = record["receipt_sha256"]
     psycho_real = evaluate_psycho_signal(
         real,
         pa_per_full_scale=1.0,
@@ -288,31 +416,13 @@ for c in CANDS:
         field=psycho_field,
         scratch_dir=OUT / "pairs",
     )
-    psycho_rulers = []
-    if target is not None and PSYCHO_SHA256 is not None:
-        ruler_entries = [
-            e for e in LIB
-            if same_condition(e, target)
-            and e is not target
-            and abs(int(e.get("note", -999)) - int(target.get("note", 0))) <= 2
-            and (WAVDIR / e["file"]).is_file()
-        ][:4]
-        for re_entry in ruler_entries:
-            r_sig = ref_audio(re_entry, WAVDIR)
-            psycho_rulers.append(
-                evaluate_psycho_signal(
-                    r_sig,
-                    pa_per_full_scale=1.0,
-                    calibration_source="assumed",
-                    field=psycho_field,
-                    scratch_dir=OUT / "pairs",
-                )
-            )
+    psycho_rulers = psycho_controls(target, psycho_field, comparisons) if target is not None else []
     do["psycho"] = psycho_ours
     dr["psycho"] = psycho_real
     psycho_summary = compare_psycho_blocks(psycho_ours, psycho_real, ruler_blocks=psycho_rulers)
     res = dict(
         id=c["id"],
+        **({"chain": chain_record} if chain_record is not None else {}),
         grader_version=GRADER_VERSION,
         psycho_bin_sha256=PSYCHO_SHA256,
         label=c["label"],
@@ -356,6 +466,7 @@ for c in CANDS:
                           harm=round(dist["harm_db"], 1), ruler_dyn=[round(v, 1) for v in rl.get("other_dynamic", [])] if rl else None, ruler_nb=[round(v, 1) for v in rl.get("neighbour", [])][:4] if rl else None, peaks=[round(v, 2) for v in do.get("peak_ratios", [])], peaks_real=[round(v, 2) for v in dr.get("peak_ratios", [])],
                           others={k: round(v, 1) for k, v in (rl.get("other_instruments") or {}).items()} if rl else None,
                           nearest=[(n[0], round(n[1], 1)) for n in near[:4]],
+                          **({"h2_to_h5_error_db": low["candidate_minus_reference_db"]} if low else {}),
                           hnr=(round(do["hnr_db"], 1), round(dr["hnr_db"], 1)),
                           cent_rel=(round(do["centroid_rel"], 2), round(dr["centroid_rel"], 2)),
                           attack_ms=(round(do["attack_ms"]), round(dr["attack_ms"])),

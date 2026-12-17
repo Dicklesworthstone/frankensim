@@ -41,6 +41,7 @@ fn g0_constant_and_aperiodic_flow_do_not_invent_pitch() {
     assert_eq!(constant.f0_hz, 0.0);
     assert_eq!(constant.open_quotient, 0.75);
     assert_eq!(constant.harmonic_residual_rms, 0.0);
+    assert_eq!(constant.resolved_harmonics, 0);
     assert!(constant.jitter.is_nan() && constant.spectral_slope_db_oct.is_nan());
     assert!(constant.harmonic_peak_amplitudes.iter().all(|a| a.is_nan()));
 
@@ -61,12 +62,29 @@ fn g0_constant_and_aperiodic_flow_do_not_invent_pitch() {
 }
 
 #[test]
+fn g0_short_and_ambiguous_crossings_differ_from_exactly_repeating_cycles() {
+    let ac = [-1.0, 1.0, 1.0, -1.0].repeat(4);
+    let short = crossing_periods(&ac[..12], 4.0);
+    assert_eq!((short.intervals, short.inconsistent), (2, 0));
+    assert!(short.jitter.is_nan());
+    let double = crossing_periods(&ac, 8.0);
+    assert_eq!((double.intervals, double.inconsistent), (3, 3));
+    assert!(double.jitter.is_nan());
+    let exact = crossing_periods(&ac, 4.0);
+    assert_eq!((exact.intervals, exact.inconsistent), (3, 0));
+    assert_eq!(exact.jitter, 0.0);
+}
+
+#[test]
 fn g1_fractional_period_six_harmonics_have_correct_tilt_and_small_sampling_jitter() {
     let (n, rate, f0, amplitude) = (10_007, 16_000.0, 173.37, 5e-5);
     let flow = voiced(n, rate, f0, 1, 6, amplitude);
     let q = glottal_qois(&flow, &vec![1e-4; n], rate);
     assert!((q.f0_hz / f0 - 1.0).abs() < 1e-5, "{q:?}");
     assert!(q.jitter < 5e-5, "fractional crossing jitter: {q:?}");
+    assert!(q.crossing_intervals >= 3);
+    assert_eq!(q.inconsistent_intervals, 0);
+    assert_eq!(q.resolved_harmonics, 6);
     assert_eq!(q.open_quotient, 1.0);
     let expected_slope = -40.0 * core::f64::consts::LN_2 / core::f64::consts::LN_10;
     assert!(
@@ -96,7 +114,9 @@ fn g1_missing_fundamental_keeps_the_period_without_fabricating_a_spectral_level(
         "{q:?}"
     );
     // With only one resolvable harmonic there is no measured slope.
-    assert!(harmonic_slope(&[0.0, 1.0, 0.0, 0.0, 0.0, 0.0], 0.0).is_nan());
+    let (slope, count) = harmonic_slope(&[0.0, 1.0, 0.1, 0.0, 0.0, 0.0], 0.1);
+    assert!(slope.is_nan());
+    assert_eq!(count, 1);
 }
 
 #[test]
@@ -186,6 +206,7 @@ fn g1_local_frequency_refinement_preserves_weak_partials_without_a_fundamental()
         q.jitter.is_nan(),
         "multiple crossings cannot identify cycle jitter"
     );
+    assert!(q.inconsistent_intervals > 0);
 
     let limited = GlottalQoiOptions {
         max_frequency_evaluations: 1,

@@ -1,7 +1,7 @@
 """Measure every phrase and a matching real-recording phrase, the same way (run on trj after phrasekit.py).
 
 usage: python3 analyze.py PHRASES_DIR REFS_WAV_DIR SCREENED_CLIPS_DIR SCREENED.json [BANK.json]
-       python3 analyze.py PHRASES_DIR   (piano or paired solver runs without a reference bank)
+       python3 analyze.py PHRASES_DIR   (piano, recorder sweeps or paired runs without a reference bank)
   PHRASES_DIR      phrasekit.py's output (phrases.json, <id>.wav, <id>.webp); written to in place
   REFS_WAV_DIR     University of Iowa MIS chromatic runs as 48 kHz WAV (one file per run, notes separated by silence)
   SCREENED_*       the screened reference clips (references-screened.json and clips/<family>/<id>.wav), used for
@@ -31,12 +31,14 @@ import os
 import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from itertools import groupby
 import wave
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
+from level_motion import level_sd_db  # noqa: E402
 from phrasekit import spectrogram  # noqa: E402
 from pitchlib import f0_samples, highpass, midi_of, read_wav, resample  # noqa: E402
 
@@ -158,7 +160,7 @@ def build_bank():
     bank = []
     runs = [p for p in sorted(REFS.glob("*.wav")) if p.name.split(".")[0] in IOWA.values()]
     # one process per run file: segmenting 600-odd runs one after another takes most of an hour on a busy host
-    with ProcessPoolExecutor(max_workers=min(12, os.cpu_count() or 4)) as pool:
+    with ProcessPoolExecutor(max_workers=min(8, len(runs) or 1, os.cpu_count() or 4)) as pool:
         for p, segs in zip(runs, pool.map(segment_run, runs)):
             fam = next(k for k, v in IOWA.items() if v == p.name.split(".")[0])
             low = p.name.lower()
@@ -199,11 +201,13 @@ def screened_clips():
     return out
 
 
-def pick(bank, screened, fam, midi, string):
-    """A recording of exactly this note: an Iowa arco/plain mf segment, on the same string when the library has one."""
+def pick(bank, screened, fam, midi, string, *, vibrato=False):
+    """Prefer Iowa mf on the same string. Only labeled vibrato takes can illustrate breath vibrato."""
     tech_ok = ("arco",) if fam in ("violin", "viola", "cello", "double-bass") else ("plain", "vib", "arco")
+    if vibrato:
+        tech_ok = ("vib",)
     cands = [b for b in bank if b["family"] == fam and b["midi"] == midi and b["tech"] in tech_ok]
-    if fam == "flute":  # the Iowa flute has vibrato and non-vibrato runs; the simulation has no vibrato
+    if fam == "flute" and not vibrato:
         cands.sort(key=lambda b: b["tech"] == "vib")
     if cands:
         def score(b):
@@ -213,6 +217,8 @@ def pick(bank, screened, fam, midi, string):
         x = wav_mono(REFS / b["file"])[int(b["start"] * SR): int(b["end"] * SR)]
         return x, dict(note=name_of(midi), source=f"Iowa MIS {b['file'].rsplit('.', 1)[0]}", licence="UIowa",
                        credit=IOWA_CREDIT)
+    if vibrato:
+        return None, None
     for c in screened.get((fam, midi), []):
         x = wav_mono(c["path"])
         return x, dict(note=name_of(midi), source=c["id"], licence=c["licence"], credit=c["author"])
@@ -326,6 +332,8 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None
     out = {k: [] for k in ("level", "centroid", "hnr", "flat", "f0", "cents", "rough", "flux")}
     if jet_band:
         out["h2_h3_db"] = []
+        out["peak_hz"] = []
+        jet_bins = np.flatnonzero((freqs >= 50) & (freqs <= jet_band))
     prev = None
     peak = shared_peak if shared_peak is not None else (np.max(np.abs(x)) or 1.0)
     for k in range(nfr):
@@ -350,7 +358,11 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None
             # Corrected for the window, a steady tone correlates about equally at T, 2T, 3T, 4T (0.9992 against
             # 0.9999 on a trumpet D5), so the plain maximum is often a multiple. Praat's octave cost (0.01 per
             # octave of lag) makes the shortest well-correlated period win.
-            j = start + int(np.argmax(ac[start:lag_hi] - 0.01 * np.log2(lags[start:lag_hi])))
+            # At an amplitude trough the window correction can lift a long
+            # lag above unity. Bound its score so it cannot beat a perfect
+            # shorter period. Keep the peak shape for interpolation below.
+            scores = np.minimum(ac[start:lag_hi], 1.0)
+            j = start + int(np.argmax(scores - 0.01 * np.log2(lags[start:lag_hi])))
             r = float(np.clip(ac[j], 1e-4, 0.9999))
             hnr = round(10 * math.log10(r / (1 - r)), 1)
             want = targets(k * HOP / SR)
@@ -391,6 +403,12 @@ def frames(x, targets, f_lo, anchors, chords=lambda t: None, *, shared_peak=None
         lm = np.log10(np.abs(spec) + 1e-9)
         out["flux"].append(0.0 if prev is None else round(float(np.sum(np.maximum(lm - prev, 0)) / len(lm) * 100), 2))
         if jet_band:
+            # A high partial can dominate the attack while the longer pitch
+            # window already recognizes the low note. Keep the observed bin.
+            strong = None
+            if not quiet and jet_bins.size and pw[jet_bins].max() > 0:
+                strong = round(float(freqs[jet_bins[pw[jet_bins].argmax()]]))
+            out["peak_hz"].append(strong)
             # Onogi et al. (2021), Fig. 11. Keep the entire ±3% peak
             # search inside the receiver band. Leave unresolved tones blank.
             balance = None
@@ -493,7 +511,7 @@ def speaks_ms(x, a, d, period):
     return round(d * 1000), False
 
 
-def note_measures(x, fr, n, family, whole_cycles=False):
+def note_measures(x, fr, n, family, whole_cycles=False, *, breath_vibrato=False):
     """The note's measures on one track. whole_cycles: x is a vibrato note and n carries phrasekit's reading of it over
     whole cycles, which stands for the frames' median as its pitch. A swing has no one period, so it gets no time to speak
     either: speaks_ms never finds a repeat at the 2 % it searches and would report the note as never settling."""
@@ -537,7 +555,7 @@ def note_measures(x, fr, n, family, whole_cycles=False):
     f0 = float(np.median(f0s)) if f0s else (n.get("target_hz") or None)
     if whole_cycles:
         out["cents"], f0 = n["cents"], n["f0_hz"]
-    if family not in ("piano", "kit") and not n.get("decays") and not whole_cycles:
+    if family not in ("piano", "kit") and not n.get("decays") and not (whole_cycles or breath_vibrato):
         names = (n.get("note") or "").split("+")
         period = (common_period([hz_of(midi_of(p)) for p in names]) if len(names) > 1 and all(midi_of(p) is not None for p in names)
                   else 1 / f0 if f0 else None)
@@ -660,16 +678,7 @@ def bow_response(x, frames, bow, side):
         trace = np.interp(positions, np.arange(len(knots)), knots[:, index])
         frames[key] = [round(float(v), 5) if t <= len(knots) - 1 else None for t, v in zip(positions, trace)]
 
-    # Ten disjoint 50 ms Hann windows. Remove a straight swell in dB so
-    # it cannot masquerade as fluctuations within the held part of a stroke.
-    n = SR // 20
-    w = np.hanning(n)
-    powers = np.sum((x[6 * n:16 * n].reshape(10, n) * w) ** 2, axis=1) / (w @ w)
-    if not np.all(powers > 0):
-        return None
-    levels = 10 * np.log10(powers)
-    t = np.arange(len(levels))
-    return round(float(np.std(levels - np.polyval(np.polyfit(t, levels, 1), t))), 3)
+    return level_sd_db(x)
 
 
 def gesture_values(command, frames):
@@ -687,12 +696,61 @@ def gesture_values(command, frames):
     return values
 
 
+def recorder_cycle(sweep, track):
+    """Report the actual pitch history, including returns to a lower band on a rising ramp.
+
+    The estimated pitches never see the fingering or the artificial-mouth pressures.
+    Band names describe proximity to the historical alto's nominal pitch, not bore modes.
+    """
+    pitch = track["f0"]
+    low, high = sweep["low_pa"], sweep["high_pa"]
+    start, turn, ramp = sweep["rise_s"], sweep["fall_s"], sweep["ramp_s"]
+    if not (0 <= low < high and 0 < ramp and 0 <= start < start + ramp <= turn
+            and turn + ramp <= len(pitch) * HOP / SR):
+        raise ValueError("recorder sweep needs two complete non-overlapping pressure ramps")
+    time = np.arange(len(pitch)) * HOP / SR
+    # Only the ramps and the intervening hold are specified in the sweep.
+    pressure = np.interp(time, [start, start + ramp, turn, turn + ramp], [low, high, high, low])
+    trace = [round(float(p), 2) if start <= t <= turn + ramp else None for p, t in zip(pressure, time)]
+    if not sweep.get("fingering"):  # older plans carry only the pressure schedule
+        return trace, []
+    # Bouterse's pitch standard for alto d, not the A440-scaled scale cards.
+    nominal = 409 * 2 ** ((midi_of(sweep["fingering"]) - 69) / 12)
+
+    def band(i):
+        if not pitch[i]:
+            return None
+        semitones = 12 * math.log2(pitch[i] / nominal)
+        if abs(semitones) <= 3:
+            return "First"
+        if abs(semitones - 12) <= 3:
+            return "Second"
+        return "Other"
+
+    spans = []
+    for direction, begin in (("Rising", start), ("Falling", turn)):
+        indices = np.flatnonzero((time >= begin) & (time <= begin + ramp))
+        for name, group in groupby(indices, key=band):
+            frames_in_band = list(group)
+            a, b = frames_in_band[0], frames_in_band[-1]
+            # At least 100 ms between frame centres, longer than the pitch
+            # window. Never bridge a dropout or infer a jump during silence.
+            if name and (b - a) * HOP >= SR // 10:
+                peaks = [v for v in track.get("peak_hz", [])[a:b + 1] if v is not None]
+                spans.append(dict(direction=direction, band=name, start_s=float(time[a]), end_s=float(time[b]),
+                                  from_pa=trace[a], to_pa=trace[b],
+                                  median_hz=round(float(np.median(pitch[a:b + 1])), 1),
+                                  peak_hz=round(float(np.median(peaks))) if peaks else None))
+    return trace, spans
+
+
 def main():
     doc = json.loads((PH / "phrases.json").read_text())
     if len(sys.argv) == 2:
         if not all(p.get("piano") or p.get("control_audio") or p.get("rest_audio") or p.get("fixed_audio")
+                   or (p["family"] == "recorder" and p["kind"] == "pressure-cycle" and p.get("sweep") and not p.get("notes"))
                    for p in doc["phrases"]):
-            raise ValueError("only piano or paired simulations can omit the reference directories")
+            raise ValueError("only piano, recorder sweeps or paired simulations can omit the reference directories")
         bank, screened = [], {}
     else:
         bank = build_bank()
@@ -707,7 +765,8 @@ def main():
             # or pass their pitch to either simulation's period search.
             p["recorded_notes"] = []
             for name in p["audition_notes"]:
-                clip, source = pick(bank, {}, p["family"], midi_of(name), None)
+                clip, source = pick(bank, {}, p["family"], midi_of(name), None,
+                                    vibrato=p.get("breath_vibrato", False))
                 if clip is not None:
                     audio = f"{p['id']}-{name}.wav"
                     write_wav(PH / audio, clip)
@@ -757,8 +816,15 @@ def main():
             if len(other) != len(x) or ref_x is not None:
                 raise ValueError(f"{p['id']}: expected a matched pair of simulations")
             shared_peak = max(np.max(np.abs(x)), np.max(np.abs(other))) or 1.0
-        jet_band = (p.get("jet_offset") or p.get("jet_length") or {}).get("band_hz")
-        fs = frames(x, tf, f_lo, targets_fn(notes, "f0_hz"), cf, shared_peak=shared_peak, jet_band=jet_band)
+        jet_band = p.get("receiver_band_hz") or (p.get("jet_offset") or p.get("jet_length") or p.get("sweep") or {}).get("band_hz")
+        # An A4 scale fragment can jump a register before its release. A
+        # whole-note octave anchor masks that jump. Keep three periods in
+        # one spectral window on both takes, without using the requested pitch.
+        pitch_notes = notes
+        if p.get("player_motion") or p.get("breath_vibrato"):
+            pitch_notes = []
+            f_lo = max(f_lo, 3 * SR / WIN)
+        fs = frames(x, tf, f_lo, targets_fn(pitch_notes, "f0_hz"), cf, shared_peak=shared_peak, jet_band=jet_band)
         fr_ref = frames(ref_x, tf, f_lo, targets_fn(own_pitch(ref_x, notes), "f0_hz"), cf) if ref_x is not None else None
         out_notes = []
         refused = [k for k, n in enumerate(notes) if n.get("refused")]
@@ -766,7 +832,8 @@ def main():
             if k in refused:  # the solver refused this note and its slot is silent: nothing to measure
                 out_notes.append(dict(i=k, refused=n["refused"], sim={}))
                 continue
-            row = dict(i=k, sim=note_measures(x, fs, n, p["family"], bool(n.get("whole_cycles"))))
+            row = dict(i=k, sim=note_measures(x, fs, n, p["family"], bool(n.get("whole_cycles")),
+                                               breath_vibrato=p.get("breath_vibrato", False)))
             if fr_ref is not None and k not in missing and n["at"] + 0.05 < len(ref_x) / SR:
                 row["ref"] = note_measures(ref_x, fr_ref, n, p["family"])
                 row["timbre_distance_db"] = timbre_distance(row["sim"].get("bands_db"), row["ref"].get("bands_db"))
@@ -774,17 +841,31 @@ def main():
         bands, lt_sim = third_octave(x)
         an = dict(id=p["id"], hop_s=HOP / SR, frames=dict(sim=fs), notes=out_notes,
                   ltas=dict(bands_hz=bands, sim=lt_sim), quality=dict(sim=quality(x)))
+        if p["family"] == "recorder" and p["kind"] == "pressure-cycle" and p.get("sweep"):
+            fs["breath_pa"], an["register_spans"] = recorder_cycle(p["sweep"], fs)
         if control:
-            an["frames"]["control"] = frames(other, tf, f_lo, targets_fn(own_pitch(other, notes), "f0_hz"),
+            an["frames"]["control"] = frames(other, tf, f_lo, targets_fn(own_pitch(other, pitch_notes), "f0_hz"),
                                               cf, shared_peak=shared_peak, jet_band=jet_band)
             for side, command in p.get("breath", {}).items():
                 track = an["frames"][side]
                 count = len(track["level"])
                 track["breath_pa"] = np.round(gesture_values(command, count), 2).tolist()
                 if travel := p.get("jet_length"):
-                    track["jet_length_mm"] = np.round(1000 * gesture_values(travel[side], count), 4).tolist()
+                    length = gesture_values(travel[side], count)
+                    track["jet_length_mm"] = np.round(1000 * length, 4).tolist()
                 if width := p.get("jet_width"):
-                    track["jet_width_mm"] = np.round(1000 * gesture_values(width[side], count), 4).tolist()
+                    span = gesture_values(width[side], count)
+                    track["jet_width_mm"] = np.round(1000 * span, 4).tolist()
+                    if "height" in width[side]:
+                        height = gesture_values(width[side]["height"], count)
+                        track["jet_height_mm"] = np.round(1000 * height, 4).tolist()
+                        track["lip_area_mm2"] = np.round(1e6 * span * height, 3).tolist()
+                        if aim := p.get("jet_aim"):
+                            angle = gesture_values(aim[side], count)
+                            position = (aim[side]["offset_m"] - length * np.tan(angle)) / height
+                            track["jet_offset_h"] = np.round(position, 4).tolist()
+                    elif "height_m" in width[side]:
+                        track["lip_area_mm2"] = np.round(1e6 * span * width[side]["height_m"], 3).tolist()
                 if jet := p.get("jet_offset"):
                     angle = gesture_values(jet, count) if side == "sim" else np.zeros(count)
                     # Match FlueGeometry after angle interpolation, before jet displacement.

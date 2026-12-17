@@ -1,0 +1,11 @@
+# FA, mf. Fall of mouth pressure preceding the last G octave, Pa.
+# P. de la Cuadra et al., Acta Acustica 94 (2008) p. 744, Fig. 6.
+# https://doi.org/10.3813/AAA.918091
+# Same axes and 4 ms bins as flute-g-octave-delacuadra-2008-fig6-pressure.txt.
+# Bin centres 6.278 through 6.374 s. The line reaches the graph floor
+# from 6.330 s. Averages of visible vertices there may overstate the
+# remaining breath. There are no samples of the player's key motion.
+# The preceding note on the plot is F5. Only this pressure fall is
+# transferred to the end of the repeated G octave.
+434 436 428 437 422 420 408 393 382 355 339 311 268 140
+38 28 31 21 19 11 4 5 5 3 2

@@ -28,6 +28,7 @@ pub struct Model {
     pub head_damping_per_s: Vec<f64>,
     head_axes: Option<Vec<Vec<f64>>>,
     tensioner: Option<super::tuning::Tensioner>,
+    mallet_force: Vec<(u64, f64)>,
     edge_port: Option<(usize,f64)>,
 }
 pub fn rim(film: &TensionedDisk) -> Vec<(usize, usize)> {
@@ -91,6 +92,9 @@ impl Model {
     {
         execution.validate()?;
         spec.validate()?;
+        if spec.mallet_force.last().is_some_and(|&(sample, _)| sample >= steps) {
+            return Err("mallet_force sample outside the mechanical step budget".into());
+        }
         if let Some(t)=&tensioner {t.admit(steps)?;}
         if steps == 0 || gate.is_requested() { return Err("positive step budget and uncancelled preparation required".into()); }
         let mut film = TensionedDisk::new(spec.head, ProfileBudget {
@@ -182,18 +186,36 @@ impl Model {
         let force = vec![0.0;cavity.total_modes()];
         let pickup = fs_couple::render::plate::impact::linear::wire::film_shapes(&film,&modes,&[[m[5],m[6]]])?.remove(0);
         Ok(Self { mechanics: execution.prepare(reference)?, cavity, air, film, modes, tip_weight, pickup, force,
-            head_damping_per_s, head_axes, tensioner, edge_port })
+            head_damping_per_s, head_axes, tensioner, edge_port, mallet_force: spec.mallet_force.clone() })
+    }
+    /// Read by accepted tick so cancellation or a refused solve cannot consume an event.
+    pub fn mallet_force_n(&self, sample: u64) -> f64 {
+        let end = self.mallet_force.partition_point(|&(at, _)| at <= sample);
+        self.mallet_force[..end].last().map_or(0.0, |&(_, f)| f)
     }
     /// Exact-sample force assignment enters the SAME accepted mechanical tick.
     /// Force scratch is restored on both success and refusal; sample/history
     /// publication remains owned by the shared impact solver, never by a scheduler.
     pub fn step(&mut self,gate:&CancelGate)->Result<fs_couple::render::plate::impact::ImpactFrame,Error> {
-        if let (Some(t),Some((index,weight)))=(&self.tensioner,self.edge_port) {
+        if self.force.len() != self.cavity.total_modes() {
+            return Err("kettle force vector must cover every mechanical coordinate".into());
+        }
+        if self.mallet_force.is_empty() && self.tensioner.is_none() {
+            return Ok(self.mechanics.step(&self.force, gate)?);
+        }
+        let sample = self.mechanics.samples();
+        let hand = self.mallet_force_n(sample);
+        let tip = self.force[0];
+        // The striker owns coordinate zero. F dq/sqrt(m) is the physical hand work.
+        if hand != 0.0 { self.force[0] += hand * self.tip_weight; }
+        let result = if let (Some(t),Some((index,weight)))=(&self.tensioner,self.edge_port) {
             let previous=self.force[index];
-            self.force[index]=previous+t.force_n(self.mechanics.samples())*weight;
+            self.force[index]=previous+t.force_n(sample)*weight;
             let result=self.mechanics.step(&self.force,gate);self.force[index]=previous;
-            Ok(result?)
-        } else {Ok(self.mechanics.step(&self.force,gate)?)}
+            result
+        } else { self.mechanics.step(&self.force,gate) };
+        self.force[0] = tip;
+        Ok(result?)
     }
     pub fn head_displacement(&self) -> f64 {
         self.pickup.iter().enumerate().map(|(j,b)| b*self.mechanics.state()[2*(j+1)]).sum()

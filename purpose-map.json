@@ -1,0 +1,115 @@
+{
+  "purpose": "Engineers and researchers describe physical systems, compute and optimize their behaviour, then inspect reproducible results and the limits of the evidence.",
+  "sources": [
+    "README.md, Command Reference and End-to-End Flow",
+    "docs/ASSEMBLY_REFERENCE.md and docs/CI_GATES.md",
+    "2026-12-15 review of fs-cli, fs-system, fs-checker, fs-couple, and the application entry points",
+    "Owner priorities requested, unconfirmed"
+  ],
+  "flows": [
+    {
+      "id": "F1", "priority": "critical", "name": "Admit a design and run a saved study",
+      "door": "frankensim validate and run", "real_inputs": "The heatsink-fan project and its FrankenScript study",
+      "effects": "Reopen the ledger and compare the study identity and retained results. Invalid studies must leave no partial run.",
+      "tests": [{"id": "binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged"}],
+      "gap": "No two-break proof for the saved study or for refusal atomicity."
+    },
+    {
+      "id": "F2", "priority": "critical", "name": "Solve a coupled assembly",
+      "door": "frankensim run", "real_inputs": "A shipped .fsim assembly with physical component cards and ports",
+      "effects": "Read the retained time series and check emergent motion or heat against a physical reference and the energy budget.",
+      "tests": [
+        {"id": "binary_runs_three_assemblies_explains_and_resumes_interrupted_run"},
+        {"id": "binary_runs_nonmatching_fe_conduction_and_converges"}
+      ],
+      "gap": "No two-break proof of the retained probes and energy balance."
+    },
+    {
+      "id": "F3", "priority": "critical", "name": "Decide a thermal requirement with uncertainty",
+      "door": "frankensim solve and report", "real_inputs": "The heatsink-fan thermal project with mesh, interface and fan data",
+      "effects": "Read the published temperature, uncertainty terms and decision from the report. Missing error terms must prevent a positive decision.",
+      "tests": [{"id": "binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged"}],
+      "gap": "No fault injection on the measured temperature, missing budget disclosures or decision."
+    },
+    {
+      "id": "F4", "priority": "critical", "name": "Export and independently check design evidence",
+      "door": "frankensim package and the standalone checker", "real_inputs": "A solved project ledger and an independently retained package root",
+      "effects": "Read the exported evidence, verify it against the root and reject altered claims or provenance.",
+      "tests": [{"id": "binary_package_coverage_all_four_standards_default_unchanged_and_study_refused"}],
+      "gap": "Exercise the standalone executable on the exported files and prove rejection under two checker faults."
+    },
+    {
+      "id": "F5", "priority": "important", "name": "Convert geometry into a usable mesh",
+      "door": "Public geometry, representation and mesh APIs", "real_inputs": "A dimensional part with curved boundaries and holes",
+      "effects": "Read back elements, region assignments and topology or conversion error bounds.",
+      "tests": [
+        {"id": "g0_faceted_step_import_retains_both_receipts_and_repaired_mesh"},
+        {"id": "g3_open_mesh_refusal_retains_fs_io_receipt_and_fixes"}
+      ],
+      "gap": "The import cases cover repairs and refusals. No measured end-to-end run from a curved part through mesh certification."
+    },
+    {
+      "id": "F6", "priority": "important", "name": "Optimize a design under uncertainty",
+      "door": "Study and cooling design commands", "real_inputs": "A constrained cooling study and a declared input distribution",
+      "effects": "Re-evaluate the chosen design and compare feasibility and reported limits with a direct solve.",
+      "tests": [
+        {"id": "allocation_activates_a_dormant_footprint_and_replays_the_exact_repeated_result"},
+        {"id": "directional_material_uncertainty_resumes_to_the_identical_real_solve_result"}
+      ],
+      "gap": "Allocation replay and uncertainty checks are separate. No measured optimization followed by an independent solve."
+    },
+    {
+      "id": "F7", "priority": "important", "name": "Run a commercial kitchen scenario",
+      "door": "frankensim kitchen-run", "real_inputs": "A kitchen description, equipment inventory and service demand",
+      "effects": "Check the returned service timeline, equipment limits and bottlenecks against the supplied schedule.",
+      "tests": [{"id": "cli_writes_the_report_file"}],
+      "gap": "Peak and energy checks cover the equipment schedule. Service bottleneck and two-break proof remain open."
+    },
+    {
+      "id": "F8", "priority": "important", "name": "Lower instrument descriptions into playable scores",
+      "door": "Instrument Lab description commands", "real_inputs": "Retained instrument descriptions and named notes",
+      "effects": "Read back the generated performance files. Verify the physical cards, controls, and release timing, and refuse invalid gestures.",
+      "tests": [
+        {
+          "id": "apps/instrument-lab/tools/test_performance_cli.py::PerformanceCliTests::test_cello_export_and_bow_reversal",
+          "read_on": "2026-12-15",
+          "proof": {"breaks": ["B1", "B2"], "caught": ["B1", "B2"], "report": "data/validation/instrument_description_faults.json", "name": "test_cello_export_and_bow_reversal"}
+        },
+        {
+          "id": "apps/instrument-lab/tools/test_performance_cli.py::PerformanceCliTests::test_recorder_export_and_pressure_return",
+          "read_on": "2026-12-15",
+          "proof": {"breaks": ["B3", "B4"], "caught": ["B3", "B4"], "report": "data/validation/instrument_description_faults.json", "name": "test_recorder_export_and_pressure_return"}
+        },
+        {"id": "apps/instrument-lab/tools/test_string_instrument_description.py::StringInstrumentDescriptionTests::test_cello_double_bass_and_viola_lower_all_12_open_cards_byte_for_byte", "not_real": ["Calls the lowerer directly, bypassing the user command."]},
+        {"id": "apps/instrument-lab/tools/test_flue_instrument_description.py::FlueInstrumentDescriptionTests::test_all_5_flue_families_lower_all_81_cards_byte_for_byte", "not_real": ["Calls the lowerer directly, bypassing the user command."]}
+      ],
+      "gap": "Card lowering only. Sound generation and reference grading are separate flows."
+    },
+    {
+      "id": "F9", "priority": "important", "name": "Render a physical performance without losing state",
+      "door": "music_render or the public scheduled renderer", "real_inputs": "The Explorer cello A3 card with a bow reversal",
+      "effects": "Read physical pressure, compare uninterrupted and resumed samples and check contact work against modal storage and loss.",
+      "tests": [{"id": "bowed_runtime::transition::predecessor_survives_transition_explorer"}],
+      "gap": "Full Explorer transition is opt-in. No two-break proof across the pressure and energy paths."
+    },
+    {
+      "id": "F10", "priority": "important", "name": "Grade instrument audio against recorded references",
+      "door": "Instrument Lab grading commands", "real_inputs": "Recorded instrument clips, their reference manifest and simulated WAVs",
+      "effects": "Read the grade and comparison windows and ensure missing or ineligible evidence stays ungraded.",
+      "tests": [
+        {"id": "apps/instrument-lab/tools/instrgrade/test_phrase.py::PhraseGraderTests::test_indexed_recording_pairs"},
+        {"id": "apps/instrument-lab/tools/instrgrade/test_phrase.py::PhraseGraderTests::test_real_vs_real_string_scales"}
+      ],
+      "gap": "Original indexed recordings and converted 48 kHz references are required. No simulated-versus-recorded CLI proof."
+    },
+    {
+      "id": "F11", "priority": "important", "name": "Inspect a simulation in a browser",
+      "door": "Served interactive application", "real_inputs": "A shipped assembly or performance and user input changes",
+      "effects": "Observe changed physical outputs and accurate source labels in the rendered application.",
+      "tests": [
+        {"id": "apps/wright-flyer/test/resultsCard.test.ts::test::LIVE: card from a real engine run passes the recompute gate", "not_real": ["Exercises the engine and result card in Node. It does not open the page."]}
+      ],
+      "gap": "Kitchen Studio's served viewport and what-if scripts passed against the existing dist build. They have no two-fault proof or verified link to the current source."
+    }
+  ]
+}

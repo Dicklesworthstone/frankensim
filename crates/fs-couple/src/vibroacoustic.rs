@@ -1077,13 +1077,23 @@ impl VibroacousticModel {
         let entries = n.checked_mul(n).ok_or(VibroError::EigenFailure)?;
         let mut h = vec![0.0; entries];
         let sqrt_bulk = self.rho_c2.sqrt();
+        // A sealed cavity's uniform mode gives H an exact zero row. The
+        // one-sided Jacobi solver rotates columns, so assemble H^T in this
+        // case. Its zero column stays exactly zero instead of becoming a
+        // cancellation residue that cannot be normalized orthogonally.
+        let transpose = self.omegas_a.contains(&0.0);
         for r in 0..n_s {
             h[r * n + r] = self.omegas_s[r];
             for q in 0..n_a {
                 // Divide out the arbitrary pressure-mode normalization
                 // before multiplying by the material scale. Forming S
                 // first can overflow despite a well-scaled physical H.
-                h[r * n + n_s + q] =
+                let index = if transpose {
+                    (n_s + q) * n + r
+                } else {
+                    r * n + n_s + q
+                };
+                h[index] =
                     -(self.coupling[r * n_a + q] / self.lambdas[q].sqrt()) * sqrt_bulk;
             }
         }

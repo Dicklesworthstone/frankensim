@@ -783,7 +783,7 @@ fn the_complete_instrument_admits_exactly_the_mode_and_work_ceilings_and_refuses
     assert!(over.to_string().contains("setup work budget"), "{over}");
     let body = "body body.fsmatpk 0.4 0.3 0.001 2 1";
     let cavity = "cavity neck 0.003 0.01 0.02 100 1";
-    let text = violin_performance(96, body, cavity, CANNONE_DIRECTIONS);
+    let text = violin_performance(96, body, cavity, CANNONE_DIRECTIONS, None);
     let ceiling = fs_couple::render::schedule::force::coupled::MAX_PREPARED_MODAL_MODES;
     let record = |modes: usize| format!("prepared-linear {modes} ");
     let with = |modes: usize| text.replacen(&record(512), &record(modes), 1);
@@ -958,23 +958,28 @@ const VIOLIN_STRING_BAND_HZ: f64 = 10_000.0;
 fn violin_inputs(samples: u64) -> (Profile, input::Spec) {
     let (nx, ny) = (15, 11);
     let centre = (ny / 2) * nx + nx / 2;
-    let feet: String = [centre - 2, centre - 1, centre + 1, centre + 2].iter()
+    let nodes = [centre - 2, centre - 1, centre + 1, centre + 2];
+    let feet: String = nodes.iter()
         .map(|node| format!("bridge {node} 0 0 1\n")).collect();
     let text = clamped_plate_body(nx, ny, "window 1 4000000000", 2_000_000_000)
         .replace(&format!("bridges 1\nbridge {centre} 0 0 1\n"), &format!("bridges 4\n{feet}"));
     let profile = Profile::parse(text.as_bytes()).unwrap();
+    // The strings run along the plate's y axis. The original bridge holds only z,
+    // leaving 0.8 of the bow tangent driving the full nut-to-tailpiece span.
+    // Bind x at the same four feet, with the same synthetic isotropic joint law.
     let performance = violin_performance(samples, "body body.fsmatpk 0.4 0.3 0.001 128 1",
-        "cavity neck 0.002 0.0187 0.003 100 1", "0.6 0.8 1 0");
+        "cavity neck 0.002 0.0187 0.003 100 1", "0.6 0.8 1 0", Some(nodes));
     (profile, input::Spec::parse(performance.as_bytes()).unwrap())
 }
 
 /// The violin-sized rung's performance (see `violin_inputs`: its strings, bow and schedule) around a body and a cavity
 /// record, with every string's `polarizations two` directions (BOW_X BOW_Y BRIDGE_X BRIDGE_Y).
-fn violin_performance(samples: u64, body: &str, cavity: &str, directions: &str) -> String {
+fn violin_performance(samples: u64, body: &str, cavity: &str, directions: &str, lateral_feet: Option<[usize; 4]>) -> String {
     use std::f64::consts::PI;
     let (speaking, span) = (0.328_f64, 0.383_f64);
     let bridge = speaking / span;
     let (density, young, shear) = (7800.0, 200e9, 80e9);
+    let joint = "3000 0.1"; // stiffness [N/m], viscous resistance [N s/m]
     let mut strings = String::new();
     for &(pitch, radius) in &VIOLIN_STRINGS {
         // The bridge foot is the speaking length's end: f0 = sqrt(T / mu) / (2 L_speaking), mu = rho pi r^2 (bonded steel
@@ -988,8 +993,14 @@ fn violin_performance(samples: u64, body: &str, cavity: &str, directions: &str) 
             .take_while(|&n| n as f64 * fundamental * (1.0 + inharmonicity * (n * n) as f64).sqrt() < VIOLIN_STRING_BAND_HZ)
             .count();
         let twist = (VIOLIN_STRING_BAND_HZ * 2.0 * span / (shear / density).sqrt()) as usize;
-        strings.push_str(&format!("string wire.fsmatpk {span} {radius} tension {tension} {bending} {twist} {bridge} 3000 0.1\n\
+        strings.push_str(&format!("string wire.fsmatpk {span} {radius} tension {tension} {bending} {twist} {bridge} {joint}\n\
             section bonded {} 1\nlayer sleeve.fsmatpk {radius}\npolarizations two {directions}\n", radius * 2.0 / 3.0));
+    }
+    if let Some(nodes) = lateral_feet {
+        strings.push_str(&format!("translational-bridges {}\n", nodes.len()));
+        for (i, node) in nodes.into_iter().enumerate() {
+            strings.push_str(&format!("translational-bridge {i} {bridge} 0 1 0 {node} 1 0 0 {joint} 0\n"));
+        }
     }
     let bow = bridge * 0.9;
     format!("frankensim-material-strings-v3\naudio 48000 {samples} 0.01 128\nstate 293.15 1000\n\
@@ -1473,7 +1484,7 @@ fn cannone_inputs_with(options: &super::super::shell::assembly::table::OptionsFi
     let [volume, neck_radius, neck_length] = converted.cavity.unwrap();
     let performance = violin_performance(samples, &format!("body violin-spruce-norway-viala2020-shell.fsmatpk {} {} {} \
         {modes} 1", converted.length_m, converted.width_m, options.reference_thickness_m()),
-        &format!("cavity physical-neck {volume} {neck_radius} {neck_length} flanged flanged 1"), CANNONE_DIRECTIONS);
+        &format!("cavity physical-neck {volume} {neck_radius} {neck_length} flanged flanged 1"), CANNONE_DIRECTIONS, None);
     (profile, input::Spec::parse(performance.as_bytes()).unwrap())
 }
 
@@ -1608,6 +1619,49 @@ fn the_violin_sized_g3_rung_reports_its_wall_time_per_audio_second() {
     });
 }
 
+/// G2 regression for frankensim-zehpq. Search 60–1200 Hz independently of
+/// the requested note. Use the archived comparison's mean-free autocorrelation
+/// with a common zero-lag denominator, so long multiples lose overlap.
+fn violin_g3_pitch(samples: &[f64]) -> [f64; 5] {
+    assert_eq!(samples.len(), 96_000);
+    let estimate = |window: &[f64]| {
+        let mean = window.iter().sum::<f64>() / window.len() as f64;
+        let x: Vec<_> = window.iter().map(|p| p - mean).collect();
+        let energy = x.iter().map(|p| p * p).sum::<f64>();
+        let mut best = 0.0;
+        let mut hz = 0.0;
+        for lag in 48_000 / 1200..=48_000 / 60 {
+            let corr = x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f64>();
+            if corr > best {
+                best = corr;
+                hz = 48_000.0 / lag as f64;
+            }
+        }
+        // Require at least half the signal energy to recur at the chosen lag.
+        if best > 0.0 && best >= 0.5 * energy { hz } else { 0.0 }
+    };
+    // Same four half seconds and middle second as Explorer's violin_rung_label.
+    std::array::from_fn(|i| if i == 4 { estimate(&samples[24_000..72_000]) }
+        else { estimate(&samples[i * 24_000..(i + 1) * 24_000]) })
+}
+
+fn holds_g3(readings: [f64; 5]) -> bool {
+    // Nearest semitone, as in Explorer. A zero denotes an unvoiced window.
+    readings.iter().all(|&hz| hz > 0.0 && (1200.0 * (hz / VIOLIN_STRINGS[0].0).log2()).abs() <= 50.0)
+}
+
+#[test]
+fn violin_sized_g3_pitch_rejects_capture_after_a_correct_attack() {
+    let tone = |i: usize, hz: f64| (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin();
+    let mut samples: Vec<_> = (0..96_000).map(|i| tone(i, VIOLIN_STRINGS[0].0)).collect();
+    assert!(holds_g3(violin_g3_pitch(&samples)));
+    for (i, p) in samples[24_000..].iter_mut().enumerate() { *p = tone(i, 535.0); }
+    let captured = violin_g3_pitch(&samples);
+    assert!(holds_g3([captured[0]; 5]));
+    assert!(!holds_g3(captured), "{captured:?}");
+    assert!((captured[4] - 535.0).abs() < 5.0, "{captured:?}");
+}
+
 /// The violin-sized G3 rung bowed for 2 s, for listening, P2 grading and P8's blind A/B (bead .358). It is synthetic
 /// throughout; see `violin_inputs`. FRANKENSIM_VIOLIN_RUNG_OUT names an existing directory, which receives:
 /// - `violin-g3-rung-2s.f64le`: every pressure sample [Pa], exact;
@@ -1616,8 +1670,7 @@ fn the_violin_sized_g3_rung_reports_its_wall_time_per_audio_second() {
 #[test]
 #[ignore = "two-second violin-sized render for listening: set FRANKENSIM_VIOLIN_RUNG_OUT, run with --ignored --nocapture"]
 fn the_violin_sized_g3_rung_renders_two_seconds_for_listening() {
-    let out = std::path::PathBuf::from(std::env::var_os("FRANKENSIM_VIOLIN_RUNG_OUT")
-        .expect("FRANKENSIM_VIOLIN_RUNG_OUT names the output directory"));
+    let out = std::env::var_os("FRANKENSIM_VIOLIN_RUNG_OUT").map(std::path::PathBuf::from);
     let (profile, spec) = violin_inputs(96_000);
     scoped(|cx, gate| {
         let constructing = std::time::Instant::now();
@@ -1634,9 +1687,14 @@ fn the_violin_sized_g3_rung_renders_two_seconds_for_listening() {
         let full_scale = 2f64.powi(peak.log2().floor() as i32 + 1);
         let (wav, clips) = fs_couple::pcm_wav::encode_pcm16_wav(&samples, 48_000, full_scale).unwrap();
         assert_eq!(clips, 0);
-        std::fs::write(out.join("violin-g3-rung-2s.wav"), wav).unwrap();
-        std::fs::write(out.join("violin-g3-rung-2s.f64le"),
-            samples.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        let pitches = violin_g3_pitch(&samples);
+        eprintln!("violin G3 half seconds and middle second [Hz]: {pitches:?}");
+        assert!(holds_g3(pitches), "lost G3 in the radiated pressure: {pitches:?} Hz");
+        if let Some(out) = out {
+            std::fs::write(out.join("violin-g3-rung-2s.wav"), wav).unwrap();
+            std::fs::write(out.join("violin-g3-rung-2s.f64le"),
+                samples.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+        }
         eprintln!("violin G3 2 s: constructed in {built:.1?}, {} samples rendered in {rendered:.1?} \
             ({:.1} s per audio second with construction)", samples.len(),
             (built + rendered).as_secs_f64() / (samples.len() as f64 / 48_000.0));

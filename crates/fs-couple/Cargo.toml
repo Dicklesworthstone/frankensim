@@ -120,7 +120,7 @@ fs-fmm = { path = "../fs-fmm" }
 # The composition kernel with its owner slices: tests that compare a declared
 # graph with a hand-written coupling of this crate; its exact port-Hamiltonian
 # owner (`phs`) holds the drum's two heads and their air.
-fs-system = { path = "../fs-system", features = ["slices", "phs"] }
+fs-system = { path = "../fs-system", features = ["slices", "phs", "constitutive"] }
 # The gas cavity on the composition contract, for the same comparison.
 fs-gas = { path = "../fs-gas", features = ["component"] }
 # The planar winding on the composition contract, for the comparison of a
@@ -175,6 +175,14 @@ path = "tests/modal_coupled/main.rs"
 [[test]]
 name = "moving_monopole_no_alloc"
 path = "tests/moving_monopole_no_alloc.rs"
+
+[[test]]
+name = "port_graph_reed_bore"
+path = "tests/port_graph_reed_bore.rs"
+
+[[test]]
+name = "port_graph_tangents"
+path = "tests/port_graph_tangents.rs"
 
 [[test]]
 name = "prepared_nonlinear_plate"

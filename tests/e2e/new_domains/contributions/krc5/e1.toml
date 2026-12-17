@@ -1,0 +1,19 @@
+# krc5's release case contribution. The E1 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e1"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e1.configuration_graph"
+version = 1
+purpose = "Nonlinear SE(3)/SE(2) kinematic configuration graph: 11-joint catalog with analytic/AD/FD triple-verified Jacobians and exact catalog nullities, dual reaction virtual-work powerlessness, certified sheaf restrictions, non-commutative holonomy and motor_log chart reach, planar four-bar branch continuation, singularity-free covering and Spin(3) monodromy, and Pfaffian nonholonomic Frobenius refusal."
+owning_bead = "frankensim-ext-kinematics-config-graph-krc5"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test configuration_graph_e1 e1_configuration_graph_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E1_CONFIGURATION_GRAPH_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E1_CONFIGURATION_GRAPH_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "11/11 joint catalog Analytic==AD (<1e-13) & FD (<1e-7) + exact nullities + virtual-work (<1e-13), SE(3) commutator holonomy 2*pi/3 vs zero additive cocycle, overconstrained 4-bar GK=-2 vs nullity=1 with global_mobility_certified=false, four-bar Newton continuation (<1e-12), 2:1 & 3:1 monodromy + Spin(3) double-cover -1/+1, RollingWheel/Sleigh/RollingDisk Frobenius refusal, bit-exact replay, and 4/4 hostile refusals."

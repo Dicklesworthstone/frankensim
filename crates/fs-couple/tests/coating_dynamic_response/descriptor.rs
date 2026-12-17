@@ -264,6 +264,8 @@ fn g0_assembled_descriptor_constraints_budgets_source_bands_and_cancellation_rem
         }, &gate).unwrap().with_substrate_relaxation(SubstrateRelaxationOptions {
             storage_reference: SubstrateStorageReference::Relaxed, max_memory_coordinates: 256,
         }, &gate).unwrap();
+        let surfaces = coupon_surfaces(shell.mesh().tris.len());
+        let shell = shell.with_pressure_surfaces(surfaces, &gate).unwrap();
         let mut row = vec![0.0; shell.mesh().nodes.len() * 6];
         row[6 * 5 + 2] = if i == 0 { 1.0 } else { -0.5 };
         rows.push(row);

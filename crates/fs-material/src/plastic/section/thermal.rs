@@ -308,7 +308,10 @@ impl<'s, 'a, S: ThermalSectionSourceFamily<'a>> ThermoplasticSectionStep<'s, 'a,
             layers: vec![ThermoplasticLayerEnergy::default(); self.layers.len()],
             total: ThermoplasticLayerEnergy::default(),
         };
-        for (index, point) in self.section.points().iter().enumerate() {
+        let mut total = super::SectionResultants::default();
+        let mut current = super::SectionResultants::default();
+        let points = self.section.points();
+        for (index, point) in points.iter().enumerate() {
             let before = &old.points[index];
             let after = &new.points[index];
             let layer = point.layer;
@@ -362,12 +365,16 @@ impl<'s, 'a, S: ThermalSectionSourceFamily<'a>> ThermoplasticSectionStep<'s, 'a,
                 account.numerical_loss_j_m2 += w * increment.numerical_loss_j_m3;
                 account.mechanical_work_j_m2 += w * increment.mechanical_work_j_m3;
                 account.transverse_residual_work_j_m2 += w * transverse;
-                for (i, component) in [0, 1, 3].into_iter().enumerate() {
-                    account.resultants[i] += w * stress[component];
-                    account.resultants[i + 3] += (w * point.z_m) * stress[component];
-                }
+            }
+            let in_plane = [stress[0], stress[1], stress[3]];
+            total.add(*point, in_plane);
+            current.add(*point, in_plane);
+            // Points are contiguous by layer. Reuse one accumulator.
+            if points.get(index + 1).is_none_or(|next| next.layer != layer) {
+                audit.layers[layer].resultants = core::mem::take(&mut current).finish();
             }
         }
+        audit.total.resultants = total.finish();
         let strain_change =
             core::array::from_fn(|i| new.generalized_strain[i] - old.generalized_strain[i]);
         for (layer, account) in audit.layers.iter_mut().enumerate() {

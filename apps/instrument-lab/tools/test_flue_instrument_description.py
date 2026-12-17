@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import csv
+import io
+import math
 import pathlib
 import sys
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 
 TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[2]
@@ -20,6 +23,85 @@ from wind_phrase import jet_angle, return_ramp, wind_phrase
 
 
 class FlueInstrumentDescriptionTests(unittest.TestCase):
+    def test_g3_pan_pipe_receiver_rotates_about_actual_mouth_without_changing_breath(self):
+        config = "pan-pipes-b4-forced-jet-spreading-half-width-offset-re700-swing-limit-exact-viscothermal-closed-end"
+        args = [str(DESC_ROOT / "pan-pipes/description.tsv"), "--config", config,
+                "--breath", "0", ".4", "--breath", ".55", ".95", "--duration-s", "1.2",
+                "--jet-angle", ".35", ".05", ".02", "--jet-angle", ".55", ".05", "0"]
+
+        def lower(*extra):
+            with redirect_stdout(io.StringIO()) as out:
+                fid.main([*args, *extra])
+            return out.getvalue()
+
+        original = lower()
+        self.assertEqual(lower("--receiver-turn-deg", "0"), original)
+        for angle in (-60, 60):
+            turned = lower("--receiver-turn-deg", str(angle))
+            (before, after), = [(a.split(), b.split()) for a, b in
+                                zip(original.splitlines(), turned.splitlines(), strict=True) if a != b]
+            self.assertEqual(after[0], "receiver")
+            self.assertEqual(after[2], before[2])
+            self.assertEqual(after[4:], before[4:])
+            # The printed receiver x differs from the mouth x by 1.1 micrometres.
+            dx, z = float(after[1]) + .1700411, float(after[3])
+            self.assertAlmostEqual(math.hypot(dx, z), math.hypot(.0000011, 1), places=11)
+            self.assertAlmostEqual(math.degrees(math.atan2(dx, z) - math.atan(.0000011)), angle, places=9)
+        for angle in ("90", "89.99999", "nan"):
+            with self.assertRaises(ValueError):
+                lower("--receiver-turn-deg", angle)
+
+    def test_g3_window_grid_changes_only_the_requested_resolution(self):
+        for family, config, window in (("organ", "organ-principal-short", "wall-cut 12"),
+                                       ("flute", "flute-d4", "embouchure 16")):
+            desc = fid.FlueInstrumentDescription.load(DESC_ROOT / family / "description.tsv")
+            original = desc.lower_card(config)
+            self.assertEqual(desc.lower_card(config, window_cells=2),
+                             original.replace("window " + window, "window " + window.split()[0] + " 2"))
+            self.assertEqual(desc.lower_card(config), original)
+            for cells in (1, 33):
+                with self.assertRaisesRegex(ValueError, "axial cells"):
+                    desc.lower_card(config, window_cells=cells)
+        pipes = fid.FlueInstrumentDescription.load(DESC_ROOT / "pan-pipes/description.tsv")
+        with self.assertRaisesRegex(ValueError, "wall-cut or embouchure"):
+            pipes.lower_card("pan-pipes-d3", window_cells=2)
+
+    def test_g3_cli_independent_breaths_and_jet_turns(self):
+        config = "flute-d4-forced-jet-momentum-jet-noise-re700"
+        args = [str(DESC_ROOT / "flute/description.tsv"), "--config", config, "--seed", "17",
+                "--breath", "0", ".46", "--breath", ".5", ".96", "--duration-s", "5"]
+        with redirect_stdout(io.StringIO()) as fixed:
+            fid.main(args)
+        with redirect_stdout(io.StringIO()) as turned:
+            fid.main([*args, "--jet-angle", ".4", ".02", ".03", "--jet-angle", ".545", ".02", "-.02"])
+        body, angles = turned.getvalue().split("track\tangle\tjet-angle\n")
+        # 5,000 ticks, two tracks, 26 pressure events and two angle events.
+        self.assertIn("controls 10000 170000\n", body)
+        self.assertIn("output 240000 5 1000000\n", body)
+        self.assertIn("jet 90 1e-6 17 0\n", body)
+        self.assertEqual(body.replace("tracks\t2", "tracks\t1").replace("10000 170000", "5000 140000"),
+                         fixed.getvalue())
+        self.assertEqual(angles.splitlines(), ["initial\tangle-rad\t0e0", "events\t2",
+                                               "event\t4e-1\t2e-2\tangle-rad\t3e-2",
+                                               "event\t5.45e-1\t2e-2\tangle-rad\t-2e-2"])
+        events = body.split("events\t26\n")[1].splitlines()
+        self.assertEqual([e.split()[1] for e in events[12:14] + events[-1:]], ["4.6e-1", "5e-1", "9.6e-1"])
+        self.assertEqual([e.split()[2:] for e in events[:13]], [e.split()[2:] for e in events[13:]])
+
+    def test_cli_refuses_ambiguous_or_unrenderable_gestures(self):
+        path = str(DESC_ROOT / "organ/description.tsv")
+        config = ["--config", "organ-principal-short"]
+        for args in (["--list", "--breath", "0", "1"], ["--list", "--receiver-turn-deg", "0"],
+                     ["--list", "--jet-angle", "0", ".2", ".1"],
+                     [*config, "--duration-s", "1"], [*config, "--return-ramp", "--breath", "0", "1"]):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                fid.main([path, *args])
+            self.assertEqual(error.exception.code, 2)
+        with self.assertRaisesRegex(ValueError, "control or event budget"):
+            fid.main([path, *config, "--breath", "0", "1", "--duration-s", "263"])
+        with self.assertRaisesRegex(ValueError, "last observed control tick"):
+            fid.main([path, *config, "--jet-angle", "2.4995", ".0002", ".01"])
+
     def test_g3_recorder_return_retraces_pressure_without_restarting_the_bore(self):
         desc = fid.FlueInstrumentDescription.load(DESC_ROOT / "recorder/description.tsv")
         for note in ("f1", "a1", "bb1", "b1"):
@@ -134,6 +216,9 @@ class FlueInstrumentDescriptionTests(unittest.TestCase):
                     committed,
                     f"{family}/{filename} lowered text diverged from committed card",
                 )
+                events = [s.split() for s in committed.splitlines() if s.startswith("event\t")]
+                self.assertEqual(wind_phrase(lowered, [(float(events[0][1]), float(events[-1][1]))]),
+                                 committed, cfg)
                 total += 1
         self.assertEqual(total, 81)
 

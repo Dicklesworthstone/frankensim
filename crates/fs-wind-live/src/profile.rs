@@ -1,0 +1,697 @@
+//! Lower the same duct primitives used by fs-duct. Keep their exact breakpoints
+//! for geometry. Short measured sections do not set the audio step size.
+use std::f64::consts::PI;
+
+pub const CARD: &str = include_str!(
+    "../../../data/instruments/descriptions/clarinet/performances/BbClar.mf.D3.performance"
+);
+pub const CHART: &str = include_str!(
+    "../../../data/instruments/geometry/clarinet-buffet-prestige-1981-taillard2016/fingerings.tsv"
+);
+// Interpret the UNSW diagrams in Buffet hole numbers. Keep the inferred
+// fingerings separate from the 21 printed normal fingerings, in both hosts.
+const ADDITIONAL: &str = include_str!(
+    "../../../data/instruments/descriptions/clarinet/performances/chromatic-fingerings.tsv"
+);
+pub const HOLES: usize = 24;
+
+/// An immutable performance with optional lattice or chimney measurements.
+/// All variants use the same hole numbering and fingering chart.
+#[derive(Clone, Copy)]
+pub struct Description {
+    performance: &'static str,
+    lattice: Option<&'static str>,
+    bore: Option<&'static str>,
+    cutting: Option<usize>,
+    four_c: bool,
+}
+
+pub const ORIGINAL: Description = Description {
+    performance: CARD,
+    lattice: None,
+    bore: None,
+    cutting: None,
+    four_c: false,
+};
+
+// Moers & Kergomard, Appendix A. Neither the ends of the instrument nor
+// inter-hole stations were surveyed. This is a controlled hybrid.
+pub const HYBRID: Description = Description {
+    lattice: Some(include_str!(
+        "../../../data/instruments/geometry/clarinet-yamaha-y250-moers2011/dimensions.tsv"
+    )),
+    ..ORIGINAL
+};
+
+/// Greenham's observed undercuts on the Prestige lattice. Only the cuts
+/// and replacement pad sizes come from the R13, not the host instrument.
+pub const CLT051: Description = Description {
+    cutting: Some(2),
+    ..ORIGINAL
+};
+pub const CLT077_078: Description = Description {
+    cutting: Some(3),
+    ..ORIGINAL
+};
+
+// Separate specimens. Keep the cut-only cases as controls on the original
+// bore. The hybrid below also replaces the barrel and two central diameters.
+const R13: &str = include_str!("../../../data/instruments/descriptions/clarinet/r13-bore.tsv");
+pub const HYBRID_051: Description = Description {
+    bore: Some(R13),
+    ..CLT051
+};
+pub const HYBRID_077_078: Description = Description {
+    bore: Some(R13),
+    ..CLT077_078
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Frustum {
+    pub x0: f64,
+    pub x1: f64,
+    pub r0: f64,
+    pub r1: f64,
+}
+
+impl Frustum {
+    pub(crate) fn radius(self, x: f64) -> f64 {
+        self.r0 + (self.r1 - self.r0) * ((x - self.x0) / (self.x1 - self.x0))
+    }
+
+    fn volume(length: f64, a: f64, b: f64) -> f64 {
+        PI * length * (a * a + a * b + b * b) / 3.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Hole {
+    pub x: f64,
+    /// Minimum (outer) radius, also the radius of the radiating aperture.
+    pub radius: f64,
+    pub chimney: f64,
+    pub bore: f64,
+    /// Radius at the bore wall and depth to the straight part, in metres.
+    pub inlet: f64,
+    pub cut: f64,
+    /// Radians from the front towards +y. Estimated from keywork, not
+    /// present in the axial bore survey.
+    pub azimuth: f64,
+    /// Contemporary replacement-part proxy. Zero denotes a finger hole.
+    pub pad_radius: f64,
+    /// Clearance between chimney and centre of the fully raised pad (m).
+    pub rise: f64,
+}
+
+impl Hole {
+    /// Extra volume / S and reduction in S ∫dx/A, referred to the straight
+    /// chimney area S. The integral for a frustum is depth / (π r₀ r₁).
+    pub(crate) fn cut_lengths(self) -> (f64, f64) {
+        let k = self.inlet / self.radius;
+        (
+            self.cut * (k - 1.0) * (k + 2.0) / 3.0,
+            self.cut * (1.0 - 1.0 / k),
+        )
+    }
+
+    /// Acoustic mouth in the same axial, lateral and front coordinates as
+    /// the receivers. The outside of the chimney is the emitting port.
+    pub(crate) fn centre(self) -> [f64; 3] {
+        let radius = self.bore + self.chimney;
+        let (sin, cos) = self.azimuth.sin_cos();
+        [self.x, radius * sin, radius * cos]
+    }
+}
+
+// Rounded outer lip in the drawing. The specimen's saddle is unmeasured.
+pub const RIM_WIDTH: f64 = 0.00105;
+// The first 28.9 mm of the seated profile run between tenon ends.
+// Assume equal sockets in a nominal 65 mm RC barrel for the outer shell.
+pub const BARREL_SPAN: f64 = 0.0289;
+pub const BARREL_SOCKET: f64 = (0.065 - BARREL_SPAN) / 2.;
+const WINDOW: f64 = 0.031;
+const THROAT: f64 = 0.038;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Gas {
+    pub density: f64,
+    pub bulk: f64,
+    pub nu: f64,
+}
+
+impl Gas {
+    // Ideal mixtures at the card pressure, room-temperature molar heat capacities.
+    // Transport uses Sutherland's dry air approximation throughout.
+    fn mixture(t: f64, molar_mass: f64, cp: f64) -> Self {
+        let r = 8.314_462_618;
+        let density = 101_325.0 * molar_mass / (r * t);
+        let bulk = 101_325.0 * cp / (cp - r);
+        let nu = 1.458e-6 * t.sqrt() * t / ((t + 110.4) * density);
+        Self { density, bulk, nu }
+    }
+
+    pub fn room() -> Self {
+        Self::mixture(293.15, 0.028965, 29.12)
+    }
+
+    pub fn c(self) -> f64 {
+        (self.bulk / self.density).sqrt()
+    }
+}
+
+pub struct Profile {
+    pub pieces: Vec<Frustum>,
+    pub blade: crate::Blade,
+    /// Indexed by the source hole number minus one, from bell towards player.
+    pub holes: [Hole; HOLES],
+    pub length: f64,
+    pub barrel: f64,
+    pub barrel_span: f64,
+    pub(crate) mouthpiece_length: f64,
+    window_width: Option<[f64; 2]>,
+    pub(crate) reed: [f64; 10],
+    pub(crate) tongue_force: f64,
+    pub(crate) tongue_slew: f64,
+    pub(crate) slit: f64,
+    pub(crate) noise: [f64; 2],
+    gas: Vec<(f64, Gas)>,
+}
+
+// The only input text is the checked-in immutable performance. A schema change
+// must fail the build's tests instead of silently using another instrument.
+fn numbers<const N: usize>(line: &str) -> [f64; N] {
+    let mut fields = line.split_ascii_whitespace().skip(1);
+    let row = std::array::from_fn(|_| {
+        let x: f64 = fields.next().expect("card field").parse().expect("number");
+        assert!(x.is_finite() && x >= 0.0);
+        x
+    });
+    assert!(fields.next().is_none());
+    row
+}
+
+impl Description {
+    /// Substitute the estimated Yamaha 4C independently of the body.
+    pub const fn yamaha_4c(mut self) -> Self {
+        self.four_c = true;
+        self
+    }
+
+    pub fn lower(self, use_card_pull: bool) -> Profile {
+        let mut lines = self.performance.lines();
+        assert_eq!(lines.next(), Some("frankensim-reed-performance-v1"));
+        let reed = numbers(lines.find(|l| l.starts_with("reed ")).unwrap());
+        let [slit] = numbers(lines.next().unwrap());
+        let [patch, _, tongue_force, _, release] =
+            numbers(lines.find(|l| l.starts_with("tongue_contact ")).unwrap());
+        assert!(tongue_force > 0. && release > 0.);
+        let tongue_slew = tongue_force / release;
+        let blade = crate::Blade::reference(patch);
+        let noise = numbers(
+            self.performance
+                .lines()
+                .find(|l| l.starts_with("constriction_noise "))
+                .unwrap(),
+        );
+        let [count] = numbers(lines.find(|l| l.starts_with("segments ")).unwrap());
+        let mut x = 0.0;
+        let mut pieces = Vec::new();
+        let mut holes = Vec::new();
+        let mut shift = 0.0;
+        let mut barrel = 0.0;
+        for i in 0..count as usize {
+            let line = lines.next().unwrap();
+            let (r0, r1, length) = match line.split_ascii_whitespace().next().unwrap() {
+                "cylinder" => {
+                    let [r, length] = numbers(line);
+                    (r, r, length)
+                }
+                "cone" => {
+                    let [a, b, length] = numbers(line);
+                    (a, b, length)
+                }
+                "hole" => {
+                    let [radius, chimney, bore, open] = numbers(line);
+                    assert!(radius > 0.0 && chimney > 0.0 && bore > radius && open == 0.0);
+                    holes.push(Hole {
+                        x,
+                        radius,
+                        chimney,
+                        bore,
+                        inlet: radius,
+                        cut: 0.,
+                        azimuth: 0.,
+                        pad_radius: 0.,
+                        rise: 0.,
+                    });
+                    continue;
+                }
+                _ => panic!("unsupported duct primitive"),
+            };
+            assert!(r0 > 0.0 && r1 > 0.0 && length > 0.0);
+            if i == 2 {
+                assert_eq!(length, 0.00279);
+                barrel = x;
+                if !use_card_pull {
+                    shift = length;
+                    continue;
+                }
+                barrel += length;
+            }
+            pieces.push(Frustum {
+                x0: x,
+                x1: x + length,
+                r0,
+                r1,
+            });
+            x += length;
+        }
+        holes.reverse();
+        // Buffet Crampon RC Prestige spares, MOL 07-2020, pp. 1, 3, 5.
+        // The catalogue gives diameters, not their assignment on this
+        // 1981 specimen. Match by joint, vent size and the seven bare holes.
+        const DEGREES: [f64; HOLES] = [
+            61., -55., 61., -55., 10., 10., -74., 10., 10., -52., 11., -58., 87., 11., 11., 11.,
+            -58., 184., 11., 84., 11., -58., -58., 184.,
+        ];
+        for (i, h) in holes.iter_mut().enumerate() {
+            h.azimuth = DEGREES[i].to_radians();
+            h.pad_radius = 0.0005
+                * match i + 1 {
+                    1..=3 => 17.,
+                    4 => 15.5,
+                    5 | 6 | 8 | 11 | 14 | 16 | 18 => 0.,
+                    7 | 9 => 12.5,
+                    24 => 8.5,
+                    _ => 10.,
+                };
+            h.rise = h.radius;
+        }
+        assert_eq!(
+            lines.next(),
+            Some("gas_field continuous 8 14 mole 5 N2 O2 Ar CO2 H2O")
+        );
+        let gas: Vec<_> = lines
+            .take_while(|l| l.starts_with("gas_station "))
+            .map(|l| {
+                let [s, t, n, o, ar, co2, water] = numbers(l);
+                let m = 28.0134 * n + 31.9988 * o + 39.948 * ar + 44.0095 * co2 + 18.0153 * water;
+                let cp = 29.12 * n + 29.38 * o + 20.79 * ar + 37.13 * co2 + 33.58 * water;
+                (
+                    if s >= barrel + shift { s - shift } else { s },
+                    Gas::mixture(t, m * 0.001, cp),
+                )
+            })
+            .collect();
+        assert_eq!(gas.len(), 14);
+        let mut profile = Profile {
+            pieces,
+            holes: holes.try_into().unwrap(),
+            length: x,
+            barrel,
+            barrel_span: BARREL_SPAN,
+            mouthpiece_length: 0.0896, // Taillard & Sanchez, section 2.3
+            window_width: None,
+            gas,
+            reed,
+            slit,
+            noise,
+            blade,
+            tongue_force,
+            tongue_slew,
+        };
+        if self.four_c {
+            profile.fit_four_c();
+        }
+        if let Some(table) = self.lattice {
+            profile.insert_lattice(table);
+        }
+        if let Some(table) = self.bore {
+            profile.replace_bore(table);
+        }
+        if let Some(column) = self.cutting {
+            profile.cut_chimneys(column);
+        }
+        profile
+    }
+}
+
+impl Profile {
+    // Splice a partial section survey into an assembled duct. The first
+    // section is the working barrel, so only its change of length translates
+    // the joints. Hold the top of every chimney fixed relative to the axis.
+    fn replace_bore(&mut self, table: &str) {
+        let mut x0 = self.barrel;
+        let mut sections = Vec::new();
+        for row in table.lines().filter(|l| !l.starts_with('#')).skip(1) {
+            let [end, a, b] = numbers(row);
+            let x1 = self.barrel + end;
+            assert!(x1 > x0 && a > 0. && b > 0.);
+            sections.push(Frustum {
+                x0,
+                x1,
+                r0: 0.5 * a,
+                r1: 0.5 * b,
+            });
+            x0 = x1;
+        }
+        let span = sections[0].x1 - self.barrel;
+        let shift = span - self.barrel_span;
+        let from = self
+            .pieces
+            .iter()
+            .position(|p| p.x0 == self.barrel)
+            .unwrap();
+        let to = self
+            .pieces
+            .iter()
+            .position(|p| (p.x0 + shift - x0).abs() < 1e-12)
+            .expect("survey ends at a host station");
+        for p in &mut self.pieces[to..] {
+            p.x0 += shift;
+            p.x1 += shift;
+        }
+        self.pieces[to].x0 = x0;
+        self.pieces[to].r0 = sections.last().unwrap().r1;
+        self.pieces.splice(from..to, sections);
+        self.barrel_span = span;
+        self.length += shift;
+        for (x, _) in &mut self.gas {
+            *x += shift * ((*x - self.barrel) / BARREL_SPAN).clamp(0., 1.);
+        }
+        for h in &mut self.holes {
+            h.x += shift;
+            let k = self.pieces.partition_point(|p| p.x1 <= h.x);
+            let radius = self.pieces[k].radius(h.x);
+            h.chimney += h.bore - radius;
+            h.bore = radius;
+            assert!(h.radius < h.bore && h.chimney > 0.);
+        }
+    }
+
+    fn fit_four_c(&mut self) {
+        // Yamaha Standard Bb/A 4C. The facing length is independent of
+        // both the window under the blade and the distance to the clamp.
+        self.blade.lay = [0.00105, 0.019];
+        // Length from Koiwaya et al. (ISMA 2019), Fig. 2. Estimate the
+        // throat position and diameter from Fig. 1. Use the commercial
+        // outlet measured by Yoshinaga et al. (2023), p. 2442.
+        self.mouthpiece_length = 0.0897;
+        // Dotted aperture in Yoshinaga et al., Computers & Fluids 285
+        // (2024), Fig. 2, scaled to the 13 mm reed. Use a linear taper
+        // between the two ends. Depth variation across the slot is unknown.
+        let width = [0.012, 0.008];
+        self.window_width = Some(width);
+        self.reed[1] = width[0];
+        let throat = 0.007;
+        let volume = Self::wedge(self.blade.facing(0.), width, throat)
+            .iter()
+            .map(|s| Frustum::volume(s.x1 - s.x0, s.r0, s.r1))
+            .sum::<f64>();
+        let entry = volume / (PI * throat * throat);
+        let exit = entry + (self.mouthpiece_length - THROAT);
+        let old = self.pieces[1].x1;
+        self.translate(2, old, exit - old);
+        self.pieces[0] = Frustum {
+            x0: 0.,
+            x1: entry,
+            r0: throat,
+            r1: throat,
+        };
+        self.pieces[1] = Frustum {
+            x0: entry,
+            x1: exit,
+            r0: throat,
+            r1: 0.00765,
+        };
+    }
+
+    fn cut_chimneys(&mut self, column: usize) {
+        const SURVEY: &str =
+            include_str!("../../../data/instruments/descriptions/clarinet/r13-tone-holes.tsv");
+        let mut rows = SURVEY.lines().filter(|l| !l.starts_with('#')).skip(1);
+        for (i, h) in self.holes.iter_mut().enumerate() {
+            let row: Vec<_> = rows.next().unwrap().split('\t').collect();
+            assert_eq!(row[0].parse::<usize>().unwrap(), i + 1);
+            // Greenham pp. 44, 104, 106. Model the axial cut as a frustum.
+            // No guess at lateral-only cuts, metal inserts or missing data.
+            let fraction = match row[column] {
+                "0" | "2" | "3" | "M" | "-" => 0.,
+                "4" => 0.25,
+                "4/5" => 0.375,
+                "5" | "5*" => 0.5,
+                _ => panic!("unsupported undercut class"),
+            };
+            h.cut = h.chimney * fraction;
+            h.inlet = h.radius + h.cut * 20_f64.to_radians().tan();
+            assert!(h.inlet < h.bore);
+            h.pad_radius = 0.5 * row[4].parse::<f64>().unwrap();
+            assert!(h.pad_radius == 0. || h.pad_radius > h.radius);
+        }
+        assert!(rows.next().is_none());
+    }
+
+    fn insert_lattice(&mut self, table: &str) {
+        // Axial positions are from the physical reed tip in the assembled
+        // survey. Account for any equivalent entrance cylinder or pull once.
+        let offset = self.barrel - self.mouthpiece_length;
+        let mut lines = table.lines().skip(2);
+        for (i, hole) in self.holes.iter_mut().enumerate() {
+            let mut read = |quantity: &str| {
+                let mut fields = lines.next().unwrap().split('\t');
+                assert_eq!(fields.next(), Some("tone-holes"));
+                let id = fields.next().unwrap().strip_prefix("hole-").unwrap();
+                assert_eq!(id.parse::<usize>().unwrap(), i + 1);
+                assert_eq!(fields.next(), Some(quantity));
+                let x: f64 = fields.next().unwrap().parse().unwrap();
+                assert_eq!(fields.next(), Some("m"));
+                assert!(x.is_finite() && x > 0.);
+                x
+            };
+            hole.x = read("axial-position") + offset;
+            hole.bore = read("bore-radius");
+            hole.chimney = read("chimney-height");
+            hole.radius = read("hole-radius");
+            hole.inlet = hole.radius;
+            assert!(hole.radius < hole.bore);
+            hole.rise = hole.radius;
+        }
+        assert!(lines.next().is_none());
+        // Use the same exact conical integrals as the original performance.
+        // Preserve every segment outside the two splice intervals.
+        let first = self
+            .pieces
+            .partition_point(|s| s.x1 <= self.holes[HOLES - 1].x);
+        let last = self.pieces.partition_point(|s| s.x0 < self.holes[0].x);
+        let left = self.pieces[first];
+        let right = self.pieces[last - 1];
+        let mut sections = Vec::with_capacity(HOLES + 1);
+        let (mut x0, mut r0) = (left.x0, left.r0);
+        for (x1, r1) in self
+            .holes
+            .iter()
+            .rev()
+            .map(|h| (h.x, h.bore))
+            .chain([(right.x1, right.r1)])
+        {
+            assert!(x1 > x0);
+            sections.push(Frustum { x0, x1, r0, r1 });
+            (x0, r0) = (x1, r1);
+        }
+        self.pieces.splice(first..last, sections);
+    }
+
+    pub(crate) fn set_rise(&mut self, pads: crate::PadModel) {
+        for h in &mut self.holes {
+            // The smallest tube is the register vent. Clark Fobes reports
+            // 1 mm as a practical low setting for that key.
+            if h.pad_radius > 0. && matches!(pads, crate::PadModel::EqualArea) {
+                h.rise = (0.5 * h.radius).max(0.001);
+            }
+        }
+    }
+
+    // Approximate the slot by circular sections of the same area. From
+    // Koiwaya Fig. 1 the depth is about 15 mm where the baffle turns.
+    fn wedge(tip: f64, widths: [f64; 2], throat: f64) -> [Frustum; 6] {
+        let x = [0., 0.004, 0.008, 0.016, 0.024, WINDOW, THROAT];
+        let r = x.map(|u| {
+            if u >= THROAT {
+                throat
+            } else {
+                let width = widths[0] + (widths[1] - widths[0]) * u / WINDOW;
+                ((tip + (0.015 - tip) * u / WINDOW) * width / PI).sqrt()
+            }
+        });
+        std::array::from_fn(|i| Frustum {
+            x0: x[i],
+            x1: x[i + 1],
+            r0: r[i],
+            r1: r[i + 1],
+        })
+    }
+
+    /// Replace the equivalent entrance cylinder by area-equivalent frusta.
+    pub(crate) fn resolve_chamber(&mut self) {
+        let cylinder = self.pieces[0];
+        let target = self.integrals(0., cylinder.x1).0;
+        let end = if self.window_width.is_some() {
+            THROAT
+        } else {
+            self.mouthpiece_length - (self.pieces[1].x1 - self.pieces[1].x0)
+        };
+        let shift = end - cylinder.x1;
+        let throat = cylinder.r1;
+        let tip = self.blade.facing(0.);
+        let make = |width| {
+            Self::wedge(tip, width, throat)
+                .into_iter()
+                .chain((end > THROAT).then_some(Frustum {
+                    x0: THROAT,
+                    x1: end,
+                    r0: throat,
+                    r1: throat,
+                }))
+        };
+        // M30 has a known volume but no width. The 4C has a width
+        // estimate and no volume measurement. Never solve for pitch.
+        let width = self.window_width.unwrap_or_else(|| {
+            let mut lo = 0.;
+            let mut hi = self.reed[1];
+            for _ in 0..48 {
+                let width = (lo + hi) * 0.5;
+                let volume: f64 = make([width; 2])
+                    .map(|s| Frustum::volume(s.x1 - s.x0, s.r0, s.r1))
+                    .sum();
+                if volume < target {
+                    lo = width;
+                } else {
+                    hi = width;
+                }
+            }
+            [hi; 2]
+        });
+        self.translate(1, cylinder.x1, shift);
+        self.pieces.splice(..1, make(width));
+        assert!((self.integrals(0., end).0 - target).abs() < 1e-15);
+    }
+
+    fn translate(&mut self, first: usize, origin: f64, shift: f64) {
+        for s in &mut self.pieces[first..] {
+            s.x0 += shift;
+            s.x1 += shift;
+        }
+        self.length += shift;
+        self.barrel += shift;
+        for h in &mut self.holes {
+            h.x += shift;
+        }
+        for (s, _) in &mut self.gas {
+            *s += shift * (*s / origin).min(1.);
+        }
+    }
+
+    /// Compact mixing approximation. In the wedge underneath the window
+    /// the jet turns and spreads. Couple its *net* displaced volume to the
+    /// mean pressure over this pocket, leaving the round throat unforced.
+    pub(crate) fn window_weights(&self, dx: f64) -> Vec<f64> {
+        let volume = self.integrals(0., WINDOW).0;
+        (0..=(WINDOW / dx).round() as usize)
+            .map(|j| {
+                let x = dx * j as f64;
+                self.integrals(x - 0.5 * dx, (x + 0.5 * dx).min(WINDOW)).0 / volume
+            })
+            .collect()
+    }
+
+    pub(crate) fn medium(&self, x: f64) -> Gas {
+        let j = self
+            .gas
+            .partition_point(|(s, _)| *s < x)
+            .clamp(1, self.gas.len() - 1);
+        let (xa, a) = self.gas[j - 1];
+        let (xb, b) = self.gas[j];
+        let t = ((x - xa) / (xb - xa)).clamp(0.0, 1.0);
+        Gas {
+            density: a.density + t * (b.density - a.density),
+            bulk: a.bulk + t * (b.bulk - a.bulk),
+            nu: a.nu + t * (b.nu - a.nu),
+        }
+    }
+
+    /// Exact integrals of S and 1/S on clipped cylinders / linear-radius cones.
+    pub fn integrals(&self, left: f64, right: f64) -> (f64, f64) {
+        let (mut volume, mut inv_area) = (0.0, 0.0);
+        for piece in &self.pieces {
+            let (l, r) = (left.max(piece.x0), right.min(piece.x1));
+            if l < r {
+                let (a, b) = (piece.radius(l), piece.radius(r));
+                volume += Frustum::volume(r - l, a, b);
+                inv_area += (r - l) / (PI * a * b);
+            }
+        }
+        (volume, inv_area)
+    }
+}
+
+/// Weibel's symmetric tree. Saab et al., arXiv:2111.07627, Table 1 B
+/// (length, diameter) in mm, same source as fs-couple::upstream_airway.
+/// Use the combined area of all 2^j branches and the 0.941 axial factor
+/// of Kaburagi et al. §4.1. Order is lung to glottis for the staggered line.
+pub(crate) fn lower_airway(min_step: f64) -> (f64, Vec<[f64; 3]>) {
+    const LENGTH: [f64; 24] = [
+        120., 47.8, 19.1, 7.6, 12.7, 10.7, 9., 7.6, 6.4, 5.4, 4.6, 3.9, 3.3, 2.7, 2.3, 2., 1.7,
+        1.4, 1.2, 1., 0.8, 0.7, 0.6, 0.5,
+    ];
+    const DIAMETER: [f64; 24] = [
+        18., 12.21, 8.3, 5.6, 4.5, 3.5, 2.8, 2.3, 1.9, 1.5, 1.3, 1.1, 1., 0.8, 0.7, 0.7, 0.6, 0.5,
+        0.5, 0.5, 0.5, 0.4, 0.4, 0.4,
+    ];
+    // Preserve volume and integrate the two half-cell inertances
+    // independently, even when several generations share one cell.
+    let total = LENGTH.iter().sum::<f64>() * 0.000941;
+    let n = (total / min_step) as usize;
+    let dx = total / n as f64;
+    let cells = (0..n)
+        .map(|i| {
+            let left = i as f64 * dx;
+            let mid = left + dx * 0.5;
+            let right = left + dx;
+            let mut x = 0.;
+            let mut cell = [0.; 3];
+            for j in (0..24).rev() {
+                let end = x + LENGTH[j] * 0.000941;
+                let area = (1 << j) as f64 * PI * (DIAMETER[j] * 0.0005).powi(2);
+                let overlap = |a: f64, b: f64| (end.min(b) - a.max(x)).max(0.);
+                cell[0] += area * overlap(left, right);
+                cell[1] += overlap(left, mid) / area;
+                cell[2] += overlap(mid, right) / area;
+                x = end;
+            }
+            cell
+        })
+        .collect();
+    (total, cells)
+}
+
+/// Only pads cross the physics boundary. Note names never enter the solve.
+pub fn fingering(index: usize) -> Option<u32> {
+    let open = CHART
+        .lines()
+        .skip(2)
+        .chain(ADDITIONAL.lines().skip(2))
+        .nth(index)?
+        .split('\t')
+        .nth(4)?;
+    if open == "-" {
+        return Some(0);
+    }
+    open.split(',').try_fold(0, |mask, key| {
+        let n = key.parse::<usize>().ok()?;
+        if (1..=HOLES).contains(&n) {
+            Some(mask | (1 << (n - 1)))
+        } else {
+            None
+        }
+    })
+}

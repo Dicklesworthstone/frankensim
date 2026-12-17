@@ -1,0 +1,484 @@
+//! Real-time single-reed boundary on a variable-section air column.
+//! The normal chart is a set of open branches. No oscillator follows a score.
+#![deny(unsafe_code)]
+mod air;
+mod bell;
+mod bending;
+mod blade;
+#[cfg(any(target_arch = "wasm32", test))]
+mod field;
+mod jet;
+mod mutual;
+pub mod profile;
+mod receiver;
+mod reed;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+// Share the audition observer without linking the native instrument engine.
+#[cfg(target_arch = "wasm32")]
+#[path = "../../fs-aeroac/src/room.rs"]
+pub mod room;
+
+pub use air::Airway;
+use air::{Airways, Column};
+pub use blade::Blade;
+use profile::{Gas, HOLES, Profile};
+use receiver::Receiver;
+pub use reed::Reading;
+use reed::Reed;
+
+pub const SAMPLE_RATE: usize = 48_000;
+pub const BLOCK: usize = 128;
+pub const CELLS: usize = 152;
+const STEPS: usize = 3;
+const DT: f64 = 1.0 / (SAMPLE_RATE * STEPS) as f64;
+
+/// A measured control interval, independent of the audio packet size.
+/// Use the original knots and an absolute sample offset even on a split.
+#[derive(Clone, Copy)]
+struct Drive {
+    period: u32,
+    pressure: [f64; 2],
+    opening: [f64; 2],
+}
+
+impl Drive {
+    fn at(self, frame: u32, step: usize) -> (f64, f64) {
+        let t =
+            (frame as f64 * STEPS as f64 + step as f64 + 0.5) / (self.period as f64 * STEPS as f64);
+        let interpolate = |[a, b]: [f64; 2]| a + t * (b - a);
+        (interpolate(self.pressure), interpolate(self.opening))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Voicing {
+    Reservoir,
+    // Kaburagi et al., participant A, long measurement tube.
+    Open,
+    Mid,
+    High,
+    Aw,
+    Ee,
+    AShortLow,
+    AShortMid,
+    AShortHigh,
+    BShortLow,
+    BShortMid,
+    BShortHigh,
+    BLongLow,
+    BLongMid,
+    BLongHigh,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReedModel {
+    /// Chatziioannou and van Walstijn (2009), Table 1.
+    Reference,
+    /// Worman mechanical coefficients in Gaillard et al. (2024), Table A7.
+    Firm,
+    /// Experimental 34-section beam, wet cane on the V12 geometry.
+    Bending,
+    /// Effective rectangular sections of a Rico Plasticover No. 2.
+    Plasticover,
+    /// Forestone synthetic clarinet reed, 1D model in Yoshinaga et al. (2024).
+    Forestone,
+}
+
+impl ReedModel {
+    fn distributed(self) -> bool {
+        matches!(self, Self::Bending | Self::Plasticover | Self::Forestone)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PadModel {
+    /// Comparison without the acoustic load of an overhead disk.
+    Unloaded,
+    /// Full curtain area equals the chimney area, at least 1 mm clearance.
+    EqualArea,
+    /// Raise the pad by one chimney radius.
+    High,
+}
+
+#[derive(Clone, Copy)]
+pub struct Setup {
+    pub description: profile::Description,
+    pub barrel_pull: bool,
+    pub tapered_chamber: bool,
+    pub reed_model: ReedModel,
+    /// Distance behind the tip to the centre of the lip patch, in metres.
+    /// None retains the reed model's original placement. Beams only.
+    pub lip_center_m: Option<f64>,
+    pub tapered_reed: bool,
+    pub moving_reed: bool,
+    pub tongue_load: bool,
+    pub corrected_holes: bool,
+    /// Retarded free-space pressure exchange between tone holes.
+    pub interaction: bool,
+    pub broadband_bell: bool,
+    pub directional: bool,
+    pub pads: PadModel,
+    pub side_loss: bool,
+    pub room_air: bool,
+    pub microphone_m: f64,
+    pub voicing: Voicing,
+    /// Extend MRI profiles through a symmetric bronchial tree with
+    /// yielding walls and a compliant lung termination.
+    pub mri_airway: bool,
+    pub unsteady: bool,
+    pub separated_jet: bool,
+    /// Include the two lateral gaps upstream of lower-lip contact.
+    pub side_rails: bool,
+    pub turbulence: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            description: profile::ORIGINAL,
+            barrel_pull: false,
+            tapered_chamber: false,
+            reed_model: ReedModel::Reference,
+            lip_center_m: None,
+            tapered_reed: true,
+            moving_reed: true,
+            tongue_load: true,
+            corrected_holes: true,
+            interaction: false,
+            broadband_bell: true,
+            directional: true,
+            pads: PadModel::Unloaded,
+            side_loss: false,
+            room_air: false,
+            microphone_m: 0.5,
+            voicing: Voicing::Open,
+            mri_airway: false,
+            unsteady: true,
+            separated_jet: false,
+            side_rails: false,
+            turbulence: true,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Default, Debug)]
+pub struct Sample {
+    pub microphone: f64,
+    /// Second simultaneous observer 45 cm from the bell, broadside, Pa.
+    pub broadside: f64,
+    /// Movable microphone (coherent sum, bell contribution), Pa.
+    pub spot: (f64, f64),
+    /// Stationary stand relative to the moving instrument. Mirrors the
+    /// side receiver when no camera motion has been supplied.
+    pub stand: (f64, f64),
+    /// Bell contributions at the two receivers in the same order, Pa.
+    pub bell_pressure: [f64; 2],
+    pub inlet: f64,
+    pub breath: f64,
+    pub mouth: f64,
+    pub fluctuation: f64,
+    pub reed: Reading,
+    pub bell_flow: f64,
+}
+
+pub struct Voice {
+    pub geometry: Profile,
+    column: Column,
+    reed: Reed,
+    tract: Airways,
+    jet: Option<jet::Jet>,
+    receiver: Receiver,
+    broadside: Receiver,
+    spot: receiver::Spot,
+    stand: Option<receiver::Stand>,
+    lifts: [f64; HOLES],
+    travel: [f64; HOLES],
+    failed: bool,
+    pads: u32,
+    pressure: f64,
+    pressure_step: f64,
+    target: f64,
+    opening: f64,
+    target_opening: f64,
+    tongue: f64,
+    tongue_target: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Distance,
+    Reed,
+    Pads,
+    Pressure,
+    Opening,
+    Tongue,
+    NonConvergent,
+}
+
+impl Voice {
+    /// Loaded interval on a distributed blade, in metres from the tip.
+    pub fn lip_patch(&self) -> Option<[f64; 2]> {
+        self.reed.beam.as_ref().map(|b| [b.lip_start, b.lip_end])
+    }
+
+    pub fn new(setup: Setup) -> Result<Self, Refusal> {
+        if !(0.2..=3.0).contains(&setup.microphone_m) {
+            return Err(Refusal::Distance);
+        }
+        if setup.reed_model.distributed() && (!setup.tapered_reed || !setup.moving_reed) {
+            return Err(Refusal::Reed);
+        }
+        if setup.lip_center_m.is_some() && !setup.reed_model.distributed() {
+            return Err(Refusal::Reed);
+        }
+        let mut geometry = setup.description.lower(setup.barrel_pull);
+        match setup.reed_model {
+            ReedModel::Plasticover => geometry.blade.select_cut(blade::Cut::Plasticover),
+            ReedModel::Forestone => geometry.blade.select_cut(blade::Cut::Forestone),
+            _ => {}
+        }
+        if setup.tapered_chamber {
+            geometry.resolve_chamber();
+        }
+        geometry.set_rise(setup.pads);
+        let column = Column::new(&geometry, CELLS, DT, setup);
+        let gas = if setup.room_air {
+            Gas::room()
+        } else {
+            geometry.medium(0.0)
+        };
+        let reed = Reed::new(&geometry, gas, DT, setup).ok_or(Refusal::Reed)?;
+        let tract = Airways::new(gas, DT, setup.voicing, setup.mri_airway);
+        let jet = setup
+            .turbulence
+            .then(|| jet::Jet::new(&geometry, gas.density));
+        let receiver = Receiver::new(&geometry, setup.microphone_m, 0., setup.directional);
+        // MIPCAT reports a stand 45 cm away at bell height. A perpendicular
+        // axis is an approximation because the instrument's inclination varies.
+        let broadside = Receiver::new(&geometry, 0., 0.45, setup.directional);
+        let spot = receiver::Spot::new(&geometry, setup.directional);
+        Ok(Self {
+            geometry,
+            column,
+            receiver,
+            broadside,
+            spot,
+            stand: None,
+            tract,
+            jet,
+            pads: 0,
+            lifts: [0.0; HOLES],
+            pressure: 0.0,
+            target: 0.0,
+            pressure_step: 0.0,
+            travel: [0.0; HOLES],
+            failed: false,
+            opening: reed.rest,
+            target_opening: reed.rest,
+            reed,
+            tongue: 0.0,
+            tongue_target: 0.0,
+        })
+    }
+
+    /// A player gesture, all in SI units. A rejected gesture changes no state.
+    pub fn gesture(
+        &mut self,
+        pads: u32,
+        pressure: f64,
+        opening: f64,
+        tongue_n: f64,
+    ) -> Result<(), Refusal> {
+        if pads >= 1 << HOLES {
+            return Err(Refusal::Pads);
+        }
+        // Includes the 4.4 kPa sforzando from Li et al. (2016), Fig. 5.
+        if !(0.0..=5000.0).contains(&pressure) {
+            return Err(Refusal::Pressure);
+        }
+        if !(self.reed.minimum_rest()..=0.00065).contains(&opening) {
+            return Err(Refusal::Opening);
+        }
+        if !(0.0..=self.geometry.tongue_force).contains(&tongue_n) {
+            return Err(Refusal::Tongue);
+        }
+        if self.failed {
+            return Err(Refusal::NonConvergent);
+        }
+        self.pads = pads;
+        if self.target != pressure {
+            // Interpolate even small breath changes over one audio quantum.
+            // A full 1800 Pa attack takes 20 ms, release takes 60 ms.
+            let rate = if pressure > self.pressure {
+                90_000.0
+            } else {
+                30_000.0
+            };
+            self.pressure_step =
+                ((pressure - self.pressure).abs() / (BLOCK * STEPS) as f64).min(rate * DT);
+        }
+        self.target = pressure;
+        self.target_opening = opening;
+        self.tongue_target = tongue_n;
+        Ok(())
+    }
+
+    /// Set the movable microphone on the sound map, in metres from the
+    /// bell centre, positive forward along the bore and out over the keys.
+    pub fn place_microphone(&mut self, axial: f64, radial: f64) -> bool {
+        self.spot.place(&self.geometry, axial, radial)
+    }
+
+    /// Stand coordinates from the side camera, in the same axes as the
+    /// movable microphone. Supply previous, current, next and following
+    /// knots every 25 ms, repeating the end points. The first call prepares
+    /// the directional filters. Later calls do not allocate.
+    pub fn stand_segment(&mut self, points: [[f64; 2]; 4]) -> bool {
+        // Leave flight time for the leading half of the bell kernel and
+        // keep the stand well clear of the tone holes and behind-axis cone.
+        if !points.iter().all(|&[x, z]| {
+            let r = x.hypot(z);
+            (0.36..=0.75).contains(&r) && z >= 0.15 && x >= -0.25 * r
+        }) || points
+            .windows(2)
+            .any(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]) > 0.06)
+        {
+            return false;
+        }
+        self.stand
+            .get_or_insert_with(|| receiver::Stand::new(&self.geometry, &self.broadside))
+            .segment(&self.geometry, points);
+        true
+    }
+
+    /// Key lift as fraction of available aperture. Actuator travel is an input
+    /// trajectory, since the specimen's spring and linkage constants are unknown.
+    pub fn lifts(&self) -> &[f64; HOLES] {
+        &self.lifts
+    }
+    pub fn outlet(&self, hole: usize) -> f64 {
+        self.column.flow(hole)
+    }
+    pub fn chimney_pressure(&self, hole: usize) -> f64 {
+        self.column.chimney_pressure(hole)
+    }
+    pub fn pressure(&self, i: usize) -> f64 {
+        self.column.pressure(i)
+    }
+    /// Volume flow [m³/s] towards the bell at the face between nodes
+    /// i and i+1. Staggered half an internal step behind node pressures.
+    pub fn axial_flow(&self, i: usize) -> f64 {
+        self.column.axial_flow(i)
+    }
+
+    /// Change the player's acoustic load while preserving all instrument state.
+    pub fn voice_to(&mut self, target: Voicing) {
+        self.tract.change(target);
+    }
+
+    /// Geometry, impedance weight and pressure of the dominant vocal load.
+    pub fn airway(&self) -> Airway<'_> {
+        self.tract.probe()
+    }
+
+    /// On numerical failure discard this voice. A partial step must never be
+    /// played or resumed as though the pressure balance had converged.
+    pub fn sample(&mut self) -> Result<Sample, Refusal> {
+        self.advance(None)
+    }
+
+    fn advance(&mut self, line: Option<(Drive, u32)>) -> Result<Sample, Refusal> {
+        if self.failed {
+            return Err(Refusal::NonConvergent);
+        }
+        for (i, phase) in self.travel.iter_mut().enumerate() {
+            let target = ((self.pads >> i) & 1) as f64;
+            if *phase == target {
+                continue;
+            }
+            // 10 ms finger travel proxy (Almeida et al. 2009, flute).
+            // Zero velocity at the pad seat and at full lift.
+            slew(phase, target, 1.0 / (0.010 * SAMPLE_RATE as f64));
+            let u = *phase;
+            self.lifts[i] = (u * u * (3.0 - 2.0 * u)).clamp(0.0, 1.0);
+        }
+        let mut reed = Reading::default();
+        let mut inlet = 0.0;
+        let mut mouth = 0.0;
+        let (speed, area) = self.reed.jet();
+        let fluctuation = self
+            .jet
+            .as_mut()
+            .map_or(0.0, |jet| jet.pressure(speed, area));
+        for step in 0..STEPS {
+            if let Some((drive, frame)) = line {
+                // The measured pressure is already bandwidth limited.
+                // Apply the lip limits *after* interpolating its gesture.
+                let (pressure, opening) = drive.at(frame, step);
+                self.pressure = pressure;
+                self.target = pressure;
+                self.target_opening = opening.clamp(self.reed.minimum_rest(), 0.00065);
+            } else {
+                slew(&mut self.pressure, self.target, self.pressure_step);
+            }
+            slew(&mut self.opening, self.target_opening, 0.01 * DT);
+            slew(
+                &mut self.tongue,
+                self.tongue_target,
+                self.geometry.tongue_slew * DT,
+            );
+            let (p_up, z_up) = self.tract.prepare(DT);
+            let solved = self.column.step(&self.lifts, |p, z| {
+                reed = self.reed.step(
+                    self.pressure + p_up - p,
+                    z + z_up,
+                    self.opening,
+                    self.tongue,
+                    fluctuation,
+                )?;
+                Some(reed.jet + reed.swept)
+            });
+            let Some(p) = solved else {
+                self.failed = true;
+                return Err(Refusal::NonConvergent);
+            };
+            inlet = p;
+            let flow = reed.jet + reed.swept;
+            mouth = self.pressure + p_up - z_up * flow;
+            self.tract.accept(flow);
+            self.receiver.step(&self.column);
+            self.broadside.step(&self.column);
+            self.spot.step(&self.column);
+            if let Some(stand) = &mut self.stand {
+                stand.step(&self.column);
+            }
+        }
+        let (microphone, axial_bell) = self.receiver.pressure();
+        let (broadside, lateral_bell) = self.broadside.pressure();
+        Ok(Sample {
+            microphone,
+            broadside,
+            spot: self.spot.pressure(),
+            stand: self
+                .stand
+                .as_mut()
+                .map_or((broadside, lateral_bell), receiver::Stand::pressure),
+            bell_pressure: [axial_bell, lateral_bell],
+            inlet,
+            breath: self.pressure,
+            mouth,
+            fluctuation,
+            reed,
+            bell_flow: self.column.bell_flow,
+        })
+    }
+}
+
+#[inline]
+fn slew(current: &mut f64, target: f64, step: f64) {
+    *current += (target - *current).clamp(-step, step);
+}
+
+#[cfg(test)]
+mod tests;

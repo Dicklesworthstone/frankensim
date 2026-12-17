@@ -4303,6 +4303,25 @@ actual endpoint limits. Existing articulated impulse and multibody unit tests
 also cover the shared inverse-mass extraction. The broad contact and multibody
 beads remain open for their remaining dynamics and constraint deliverables.
 
+## Compliant point contact against a stationary body
+
+`articulated_contacts::compliant::CompliantPointContact` supplies a continuous
+unilateral Kelvin–Voigt force and a discrete free-body velocity increment.
+The latter uses a fixed contact arm in the principal body frame. For a unit
+direction `d`, the inverse point mass is
+`w = 1/m + (r × d) · I⁻¹(r × d)`. With penetration δ, outward speed v,
+timestep h, stiffness k and damping c, the normal impulse is
+`max(0, h (k δ - (c + h k) v) / (1 + h (c + h k) w))` for δ > 0.
+Open contacts carry no load.
+
+After the normal update, sliding impulse opposes the new slip and has
+magnitude `μ Jn s / (s + s_reg + μ Jn w_t)` for slip speed s and inverse
+mass w_t along slip. This split preserves the friction bound and cannot
+reverse that scalar slip. G0 checks the normal momentum balance and release.
+The update is deterministic in input order. It does not solve multiple
+simultaneous contacts or certify nonpenetration or energy balance for a
+composed timestep.
+
 ## Simultaneous articulated contact response
 
 `articulated_contacts::resolve_articulated_contacts` advances the velocities of
@@ -10964,3 +10983,49 @@ zero-allocation `fs_ports::Component` v1 elements:
 - Verified in `crates/fs-system/tests/mechanism_components.rs` (3/3 pass, 0 warm
   allocs across all three components, registered in
   `data/validation/component_oracles.json`).
+
+## Moreau--Jean Nonsmooth Contact Lane, Painleve Classification & Energy Partition (`frankensim-ext-contact-nonsmooth-lane-oh0i`, `e2.contact_nonsmooth`)
+
+- `fs_mbd::moreau_jean` pairs the `theta`-midpoint non-associated Signorini--Coulomb
+  stepper (`step_rigid_moreau_jean_cx`, `step_articulated_moreau_jean`), explicit
+  `PenetrationStabilization` (refusing deep penetration beyond `max_penetration_m`),
+  Newton-restitution pairwise energy-injection anomaly flags (PO-21), the classical
+  Painleve rigid-rod classifier (`classify_painleve_rod` distinguishing unique
+  liftoff/sliding, inconsistent nonexistence, and indeterminate nonuniqueness with
+  exact uniform-rod threshold `mu_c(atan(2)) = 4/3`), and explicit contact-dissipation
+  partitioning (`partition_contact_dissipation` routing only the declared heat share
+  to thermal).
+- Explicit NO-CLAIM (`MOREAU_JEAN_ADJOINT_NO_CLAIM`): the nonsmooth Moreau--Jean lane
+  begins without a classical adjoint (use the smooth IPC lane or generalized sensitivities).
+- Canonical E2 release gate: `crates/fs-mbd/tests/contact_nonsmooth_e2.rs` registered
+  via `tests/e2e/new_domains/contributions/oh0i/e2.toml`.
+
+## Rigid Multibody Core & Three Validated Integrator Lanes (`frankensim-ext-mbd-core-vqqt`, `e2.mbd_core`)
+
+- `fs_mbd::mbd_core` provides deterministic PGA motor double-cover canonicalization
+  (`canonicalize_pga_motor`, enforcing `M ~ -M` sign and reporting unit defect),
+  certified outward-rounded spatial inertia assembly (`assemble_certified_inertia_from_moments`,
+  composing neutral `fs_query::GeometricMoments` with uniform density enclosures without
+  geometry importing materials), the load-bearing distinction between residual-only
+  `ConstraintResidualReceipt` (`certifies_manifold_distance == false`) and outward-rounded
+  Krawczyk-certified `ConstraintStateEnclosure` (`certify_rod_manifold_enclosure`), canonical
+  `ProjectionReceipt` accounting (`project_point_plane_with_receipt`), Lane 2 Generalized-alpha
+  GGL Stabilized Index-2 holonomic DAE integration (`simulate_pendulum_generalized_alpha_ggl`
+  with exact AGM complete elliptic integral period oracle `exact_pendulum_period_s`), and
+  Lane 3 discrete Lagrange--d'Alembert nonholonomic integration
+  (`simulate_chaplygin_sleigh_lagrange_dalembert` with ideal zero-work receipts, friction-cone
+  feasibility, LEDGERED `IdealNoSlip -> SlipTransition` events, Frobenius positional-reduction
+  refusal, and explicit non-symplectic no-claim `NONHOLONOMIC_NO_SYMPLECTIC_CLAIM`).
+- Canonical E2 release gate: `crates/fs-mbd/tests/mbd_core_e2.rs` registered via
+  `tests/e2e/new_domains/contributions/vqqt/e2.toml`.
+
+## Rotordynamics: Campbell, Stability Thresholds & Floquet Multipliers (`frankensim-ext-mbd-rotordynamics-lfwd`, `e3.rotordynamics`)
+
+- `fs_mbd::rotordynamics` (`RotorBearingModel`, `synchronous_critical_speed_brackets`,
+  `stability_transition_brackets`, `harmonic_response`) and `fs_mbd::rotordynamics::periodic`
+  (`periodic_floquet`) provide full-mass SPD / skew-gyroscopic operating-point poles,
+  multiplicity-aware synchronous Campbell crossing isolation without brittle mode pairing,
+  cross-coupled bearing stability transition bisection, 5-term harmonic power closure, and
+  period-map Floquet monodromy multipliers with explicit non-certified-enclosure boundaries.
+- Canonical E3 release gate: `crates/fs-mbd/tests/rotordynamics_e3.rs` registered via
+  `tests/e2e/new_domains/contributions/lfwd/e3.toml`.

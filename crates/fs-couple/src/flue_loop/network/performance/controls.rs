@@ -14,11 +14,12 @@ pub(in crate::flue_loop) struct ScheduledFlueControl {
     pub(in crate::flue_loop) delta: FlueControl,
 }
 
-/// The scalar tracks after pressure, compiled in this order: angle, length, width, then each force.
+/// The scalar tracks after pressure, compiled in this order: angle, length, height, width, then each force.
 #[derive(Clone, Copy, Debug)]
 enum Scalar {
     Angle,
     Length,
+    Height,
     Width,
     Force(usize),
 }
@@ -57,6 +58,7 @@ pub(in crate::flue_loop) fn compile(
     let mut angle = None;
     let mut length = None;
     let mut width = None;
+    let mut height = None;
     let mut forces = Vec::new();
     let source_paths = voice.network().and_then(|network| network.source_control_paths());
     for track in tracks {
@@ -65,6 +67,7 @@ pub(in crate::flue_loop) fn compile(
             GestureTarget::JetAngle if angle.is_none() => angle = Some(track),
             GestureTarget::JetLength if length.is_none() => length = Some(track),
             GestureTarget::JetWidth if width.is_none() => width = Some(track),
+            GestureTarget::JetHeight if height.is_none() => height = Some(track),
             GestureTarget::Parameter(ref path) if source_paths.is_some_and(|source| path == &source.pressure)
                 && pressure.is_none() => pressure = Some(track),
             GestureTarget::Parameter(ref path) if source_paths.is_some_and(|source| path == &source.jet_angle)
@@ -73,6 +76,8 @@ pub(in crate::flue_loop) fn compile(
                 && length.is_none() => length = Some(track),
             GestureTarget::Parameter(ref path) if source_paths.is_some_and(|source| path == &source.jet_width)
                 && width.is_none() => width = Some(track),
+            GestureTarget::Parameter(ref path) if source_paths.is_some_and(|source| path == &source.jet_height)
+                && height.is_none() => height = Some(track),
             GestureTarget::Parameter(ref path) => {
                 let node = voice.network().and_then(|network| network.boundary_node(path))
                     .ok_or_else(|| invalid("flue parameter track has no bound physical boundary consumer"))?;
@@ -81,7 +86,7 @@ pub(in crate::flue_loop) fn compile(
                 }
                 forces.push((track, node));
             }
-            _ => return Err(invalid("flue tracks must address pressure, optional jet angle, length, width or bound closing force")),
+            _ => return Err(invalid("flue tracks must address pressure, optional jet angle, length, height, width or bound closing force")),
         }
     }
     let pressure = pressure.ok_or_else(|| invalid("flue needs an explicitly typed blowing-pressure track"))?;
@@ -131,6 +136,7 @@ pub(in crate::flue_loop) fn compile(
     }
     let scalar_tracks = angle.into_iter().map(|track| (track, Scalar::Angle))
         .chain(length.into_iter().map(|track| (track, Scalar::Length)))
+        .chain(height.into_iter().map(|track| (track, Scalar::Height)))
         .chain(width.into_iter().map(|track| (track, Scalar::Width)))
         .chain(forces.into_iter().map(|(track, node)| (track, Scalar::Force(node))));
     for (track, scalar) in scalar_tracks {
@@ -153,6 +159,11 @@ pub(in crate::flue_loop) fn compile(
                     voice.validate_jet_length(value)
                         .map_err(|e| GestureCompileError::Render(source_error(e)))?;
                     FlueControl::SetJetLength(value)
+                }
+                Scalar::Height => {
+                    voice.validate_jet_height(value)
+                        .map_err(|e| GestureCompileError::Render(source_error(e)))?;
+                    FlueControl::SetJetHeight(value)
                 }
                 Scalar::Width => {
                     voice.validate_jet_width(value)

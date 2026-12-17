@@ -470,6 +470,12 @@ def main(argv=None) -> int:
     placement.add_argument("--bow-station-motion", type=float, nargs=2, metavar=("MAX_SPEED_M_S", "MAX_ERROR_M"),
                            help="follow the bow card's bridge-relative trajectory on the material string")
     parser.add_argument("--decimate", action="store_true", help="use the native 48 kHz output decimator without changing the mechanical clock")
+    parser.add_argument("--bow-trace", action="store_true",
+                        help="save per-port slip and contact forces at the mechanical clock in bow-trace.tsv")
+    parser.add_argument("--energy-trace", action="store_true",
+                        help="save native network energy, work, losses and balance in energy-trace.tsv")
+    parser.add_argument("--bridge-force", action="store_true",
+                        help="save native connection reactions in bridge-force.tsv on a separate render")
     parser.add_argument("--coating-strain-guard", nargs=2, type=int, metavar=("MAX_BYTES", "MAX_WORK"),
                         help="check all coating films at every native mechanical endpoint with explicit resources, retained in lab experiments")
     parser.add_argument("--loaded-response-only", nargs=4, metavar=("MIN_HZ", "MAX_HZ", "POINTS", "BRIDGE"),
@@ -489,6 +495,13 @@ def main(argv=None) -> int:
     parser.add_argument("--observer", help="actual receiver description, required when exporting to the lab")
     parser.add_argument("--recipe", default=str(Path(__file__).resolve()))
     args = parser.parse_args(argv)
+    if args.bow_trace or args.energy_trace or args.bridge_force:
+        if args.prepare_only or args.loaded_response_only:
+            parser.error("mechanical traces require a native WAV render")
+        if args.bridge_force and (args.bow_trace or args.energy_trace or args.contact_thermal):
+            parser.error("--bridge-force requires a separate render without other traces or contact heat")
+        if args.energy_trace and args.contact_thermal:
+            parser.error("--energy-trace cannot be combined with --contact-thermal")
     instrument_plan = None
     if args.instrument is None and args.performance is None:
         parser.error("supply --performance or --instrument with --note")
@@ -511,10 +524,11 @@ def main(argv=None) -> int:
             )
         except (OSError, ValueError, KeyError) as error:
             parser.error(str(error))
-        if instrument_plan.mode == "per_note_string" and args.performance is not None:
-            parser.error("per_note_string --instrument cannot be combined with --performance")
-        if instrument_plan.mode == "per_note_string" and args.bow_card:
-            parser.error("--bow-card requires a bowed instrument or a material performance")
+        if instrument_plan.performance_text is not None:
+            if args.performance is not None:
+                parser.error(f"{instrument_plan.mode} --instrument cannot be combined with --performance")
+            if args.bow_card or args.string_index is not None or args.bow_distance_from_bridge is not None:
+                parser.error("a complete note performance cannot be combined with bow or string overrides")
         if not args.family:
             args.family = instrument_plan.family
         if args.pack_root is None and instrument_plan.pack_root is not None:
@@ -586,7 +600,7 @@ def main(argv=None) -> int:
         if label and (Path(label).name != label or label in (".", "..")):
             parser.error("family, note and variant must be single path components")
     if instrument_plan is not None:
-        if instrument_plan.mode == "per_note_string":
+        if instrument_plan.performance_text is not None:
             text = instrument_plan.performance_text
         else:
             perf_path = args.performance if args.performance is not None else instrument_plan.performance_path
@@ -702,6 +716,9 @@ def main(argv=None) -> int:
         command += ["--contact-thermal", str(output / "contact-thermal.profile")]
     if args.decimate:
         command += ["--decimate"]
+    for name in ("bow-trace", "energy-trace", "bridge-force"):
+        if getattr(args, name.replace("-", "_")):
+            command += ["--" + name, str(output / (name + ".tsv"))]
     if args.coating_strain_guard:
         command += ["--coating-strain-guard", *map(str, args.coating_strain_guard)]
     for component in gas_components:

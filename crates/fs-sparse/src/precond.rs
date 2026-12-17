@@ -49,9 +49,11 @@ impl Precond for IdentityPrecond {
 #[must_use]
 pub fn lambda_max_estimate(a: &Csr, iters: usize, safety: f64) -> f64 {
     let n = a.nrows();
-    // Fixed deterministic start: varying pattern, no libm, no RNG.
+    // Reduce before multiplying so the fixed seed matches on 32- and
+    // 64-bit hosts. The unreduced product overflows wasm32 at row 2.
+    const STRIDE: usize = 2_654_435_761 % 97;
     let mut v: Vec<f64> = (0..n)
-        .map(|i| 1.0 + 0.3 * (((i * 2_654_435_761) % 97) as f64) / 97.0)
+        .map(|i| 1.0 + 0.3 * (((i % 97 * STRIDE) % 97) as f64) / 97.0)
         .collect();
     let mut w = vec![0.0f64; n];
     let mut lam = 0.0f64;

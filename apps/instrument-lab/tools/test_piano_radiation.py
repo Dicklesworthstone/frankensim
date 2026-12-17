@@ -60,14 +60,57 @@ class ObservationSupportTest(unittest.TestCase):
         scratch.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(dir=scratch))  # retain fixtures; no cleanup deletion
 
-    def measured(self, signal, *, rate=SR, onset_ms=100, name="recording", ceiling=None):
+    def measured(self, signal, *, rate=SR, onset_ms=100, name="recording", ceiling=None, duration_s=0.5):
         audio = np.column_stack((signal, -signal)).astype("<f4")
         fmt = struct.pack("<HHIIHH", 3, 2, rate, rate * 8, 8, 32)
         body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
         body += b"data" + struct.pack("<I", audio.nbytes) + audio.tobytes()
         path = self.root / f"{name}.wav"
         path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
-        return measure(path, 0.5, onset_ms, max_frequency_hz=ceiling)
+        return measure(path, duration_s, onset_ms, max_frequency_hz=ceiling)
+
+    def test_unison_beats_do_not_establish_a_decay_slope(self):
+        """G1/G3. Equal unit masses, ground stiffness k and weak coupling kc."""
+        k = (2 * np.pi * 220) ** 2
+        kc = 0.004 * k
+        slow, fast = np.sqrt(k), np.sqrt(k + 2 * kc)
+        period = 2 * np.pi / (fast - slow)
+        key = "decay_250_db_per_s"
+        for rate in (24000, 48000, 96000):
+            # One mass displaced, the other at rest. Apply equal modal loss
+            # to both components so the final background check also passes.
+            t = np.arange(6 * rate) / rate
+            envelope = 10 ** (-7 * t / 20)
+            pair = envelope * (np.cos(slow * t) + np.cos(fast * t)) / 2
+            result = self.measured(pair, rate=rate, name=f"pair-{rate}", onset_ms=0, duration_s=6)
+            support = result["measurement_support"]
+            for channel, row in result["metrics"].items():
+                self.assertIsNone(row[key])
+                self.assertIn("rebound", support["unavailable_metrics"][channel][key])
+                beat = support["decay_rebounds"][channel][key]
+                self.assertGreaterEqual(beat["completed_dips"], 3)
+                self.assertGreater(beat["return_peak_db"], -25)
+                self.assertLess(beat["post_peak_fit_db_per_s"], -7)
+                self.assertAlmostEqual(beat["period_s"], period, delta=period * .01)
+            # Muting one mode restores the actual exponential decay.
+            single = describe(envelope * np.cos(slow * t), rate)["mono"]
+            self.assertAlmostEqual(single[key], -7, delta=.01)
+
+            short = self.measured(pair[:2 * rate], rate=rate, name=f"short-{rate}", onset_ms=0, duration_s=2)
+            beat = short["measurement_support"]["decay_rebounds"]["power_sum"][key]
+            self.assertIsNone(beat["period_s"])
+            self.assertIsNone(beat["post_peak_fit_db_per_s"])
+            self.assertIsNone(short["metrics"]["power_sum"][key])
+
+            # Three deep but unevenly spaced interruptions do not define a beat.
+            interrupted = np.cos(slow * t)
+            for start in (.5, 1.5, 3.0):
+                interrupted[(t >= start) & (t < start + .1)] = 0
+            irregular = self.measured(interrupted[:4 * rate], rate=rate, name=f"uneven-{rate}",
+                                      onset_ms=0, duration_s=4)
+            beat = irregular["measurement_support"]["decay_rebounds"]["power_sum"][key]
+            self.assertEqual(beat["completed_dips"], 3)
+            self.assertIsNone(beat["period_s"])
 
     def test_noise_after_a_short_note_is_not_200ms_treble(self):
         rng = np.random.default_rng(17)

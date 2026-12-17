@@ -1179,6 +1179,10 @@ impl MultiFrictionModalSystem {
         }
         self.core.forces.copy_from_slice(external);
         for (point, &traction) in self.points.iter().zip(&self.tractions) {
+            // The continuation and active-set solvers select roots on the
+            // physical line. Check the final joint solution, not provisional
+            // sweep iterates, against each port's own force ceiling.
+            limit("friction traction", finite(traction)?.abs(), point.config.maximum_force_n)?;
             if traction != 0.0 {
                 for (force, &b) in self.core.forces.iter_mut().zip(&point.column) { *force = finite(*force+b*traction)?; }
             }

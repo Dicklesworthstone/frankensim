@@ -1,0 +1,19 @@
+# je8y's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.thermal_domain"
+version = 1
+purpose = "Thermal domain solver lanes: primary-enthalpy Stefan phase change vs labeled regularized C_app, port-thermodynamic RC networks with First/Second-Law receipts, nonlinear T^4 gray-diffuse radiosity enclosures with view-factor reciprocity, Parker laser-flash diffusivity recovery, and PO-2 loss-ownership intake."
+owning_bead = "frankensim-ext-thermal-domain-je8y"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-thermal --test thermal_domain_e4 e4_thermal_domain_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_THERMAL_DOMAIN_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_THERMAL_DOMAIN_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "1-D primary-enthalpy Stefan front error (<3.5%) & discrete enthalpy conservation, port-thermodynamic RC network First/Second-Law receipts, gray-diffuse T^4 parallel-plate & 3-surface radiosity reciprocity/enclosure closure, Parker laser-flash diffusivity recovery (<0.5%), PO-2 duplicate-loss refusal, bit-exact replay, and 3/3 hostile refusals."

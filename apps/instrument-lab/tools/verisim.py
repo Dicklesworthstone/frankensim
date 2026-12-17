@@ -33,7 +33,10 @@ def r(v, d=5):
 
 def read_wav(path: Path, channel=0):
     """Return native rate and samples (PCM16, PCM24 or Float32), without resampling."""
-    b = path.read_bytes()
+    return decode_wav(path.read_bytes(), path, channel)
+
+
+def decode_wav(b, path, channel=0):
     assert b[:4] == b"RIFF" and b[8:12] == b"WAVE", path
     fmt = data = None
     i = 12
@@ -96,8 +99,8 @@ def onset(x):
     return max(0, int(np.argmax(env > thr)) - int(0.005 * SR))
 
 
-def segment(x, dur):
-    o = onset(x)
+def segment(x, dur, *, start=None):
+    o = onset(x) if start is None else start
     y = x[o:o + int(dur * SR)]
     y = np.pad(y, (0, int(dur * SR) - len(y)))
     env = np.convolve(np.abs(y), np.ones(96) / 96, "same")
@@ -313,20 +316,26 @@ def images(real, ours, pid):
             "f_lo": F_LO, "f_hi": F_HI, "span_db": span, "diff_range_db": 30}
 
 
-def encode(x, name):
-    tmp = OUT / "audio" / f".{name}.wav"
-    y = x.astype("<f4")
-    data = y.tobytes()
-    tmp.write_bytes(b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " +
-                    struct.pack("<IHHIIHH", 16, 3, 1, SR, SR * 4, 4, 32) + b"data" + struct.pack("<I", len(data)) + data)
+def listening_wav(x):
+    data = x.astype("<f4").tobytes()
+    return (b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " +
+            struct.pack("<IHHIIHH", 16, 3, 1, SR, SR * 4, 4, 32) + b"data" + struct.pack("<I", len(data)) + data)
+
+
+def encode_aac(wav, name):
     dst = OUT / "audio" / f"{name}.m4a"
     for codec in (["-c:a", "aac_at", "-b:a", "224k"], ["-c:a", "aac", "-b:a", "224k"]):
-        if subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(tmp), *codec, "-movflags", "+faststart", str(dst)]).returncode == 0:
-            break
-    else:
-        raise SystemExit(f"ffmpeg could not encode {dst}")
+        if subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), *codec, "-movflags", "+faststart", str(dst)]).returncode == 0:
+            return f"audio/{name}.m4a"
+    raise SystemExit(f"ffmpeg could not encode {dst}")
+
+
+def encode(x, name):
+    tmp = OUT / "audio" / f".{name}.wav"
+    tmp.write_bytes(listening_wav(x))
+    result = encode_aac(tmp, name)
     tmp.unlink()
-    return f"audio/{name}.m4a"
+    return result
 
 
 def sha(p: Path):

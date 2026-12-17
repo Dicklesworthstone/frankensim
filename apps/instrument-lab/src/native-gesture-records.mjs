@@ -1,4 +1,4 @@
-// Structured editing of the native fs_scenario::gesture wire format.
+// Structured editing of native fs_scenario::gesture and voice performance records.
 // Values remain commands in SI units. The native renderer owns sampling,
 // physical admission and each performer's limits and supported targets.
 const numberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -53,11 +53,117 @@ function encodeValues(track, values) {
   });
 }
 
+// VoiceDescription has independent linear point sequences, without an initial
+// command or ramp durations. Their rows may be interleaved with other records.
+function voiceGestureTracks(source, rows) {
+  const records = rows.filter(row => !/^\s*(?:#|$)/.test(row.text))
+    .map(row => ({...row, words:row.text.trim().split(/\s+/)}));
+  const first = key => records.find(row => row.words[0] === key)?.words;
+  const [, rate, samples, ratio] = first("audio") ?? [];
+  if (![rate, samples, ratio].every(value => Number.isSafeInteger(Number(value)) && Number(value) > 0)) {
+    throw new Error("Voice gestures need an audio rate, sample count and mechanics ratio.");
+  }
+  const pressure = records.find(row => row.words[0] === "subglottal");
+  if (!pressure) throw new Error("Voice gestures need at least one subglottal pressure point.");
+  const duration = Number(samples) / Number(rate), mechanics = Number(rate) * Number(ratio);
+  const tracks = [];
+  function add(id, target, fields, sampleRate = Number(rate)) {
+    const moves = id === "tract_move";
+    const points = records.filter(row => row.words[0] === id);
+    if (points.length > (moves ? 64 : 4096)) throw new Error("Too many " + id + " rows.");
+    const events = points.map(({words}) => {
+      if (words.length !== (moves ? 5 : fields.length + 2)) throw new Error("Incomplete or extra fields in " + id + " row.");
+      // The measured destination and the native shape count stay on the original row.
+      return {time:words[1], transition:"0", values:words.slice(2, 2 + fields.length)};
+    });
+    // Match voice_instrument_description.py when adding a missing fold schedule
+    // so a CLI and a browser edit of the same lowered card have identical bytes.
+    const insertion = records.find(row => row.words[0] === "termination"
+      || (id === "rest_gap" && row.words[0] === "fold_tension"));
+    const start = points[0]?.start ?? insertion?.start ?? pressure.start;
+    const end = points.at(-1)?.end ?? start;
+    tracks.push({id, target, kind:id, fields, initial:[], events, stepOnly:false, start, end,
+      original:source.slice(start, end), header:id, voice:{source, points, sampleRate, moves}});
+  }
+  const fixed = first("glottal_orifice");
+  add("subglottal", first("subglottal_tube") ? "Rig tap pressure" : first("subglottal_airway") ? "Lung pressure" : "Breath pressure",
+    FIELDS["pressure-pa"], mechanics);
+  const fold = first("fold");
+  if (!fixed && fold?.[1] === "two_mass") {
+    add("rest_gap", "Fold opening at rest (default " + fold[8] + " m)",
+      [{label:"Whole gap (m)", minimum:0, exclusiveMinimum:true}]);
+  }
+  const modulation = first("tension_modulation"), flutter = first("tension_flutter");
+  if (!fixed && (first("fold_tension") || modulation || flutter)) {
+    const amplitude = Number(modulation?.[2] ?? 0);
+    const deviation = Math.max(Number(flutter?.[4] ?? 0), Number(first("tension_flutter_second")?.[4] ?? 0));
+    add("fold_tension", "Fold tension", [
+      {label:"Stiffness scale", minimum:0.25, maximum:4},
+      {label:"Vibrato scale", minimum:modulation ? 0 : 1, maximum:!modulation ? 1 : amplitude ? 0.5 / amplitude : undefined},
+      {label:"Flutter scale", minimum:flutter ? 0 : 1, maximum:!flutter ? 1 : deviation ? 0.1 / deviation : undefined},
+    ]);
+  }
+  if (first("tract_move")) {
+    add("tract_move", "Vocal tract timing", [{label:"End (s)", minimum:0, maximum:duration}], mechanics);
+  }
+  return {version:1, controlRate:Number(rate), duration, tracks};
+}
+
+function editVoicePoints(source, track, events) {
+  if (track.id === "subglottal" && !events.length) throw new Error("Keep at least one pressure point.");
+  if (events.length > 4096) throw new Error("A voice gesture can have at most 4096 points.");
+  const {points, moves, sampleRate} = track.voice;
+  if (moves && events.length !== points.length) throw new Error("Keep each original tract move.");
+  let last = -1, cursor = 0;
+  const parts = [];
+  const newline = source.includes("\r\n") ? "\r\n" : "\n";
+  for (let i = 0; i < Math.max(events.length, points.length); i++) {
+    const point = points[i], event = events[i];
+    if (point) {
+      parts.push(source.slice(cursor, point.start));
+      cursor = point.end;
+    } else if (i === 0) {
+      // The first new point has no row to replace.
+      parts.push(source.slice(0, track.start));
+      cursor = track.start;
+    }
+    if (!event) continue;
+    const time = Number(nativeNumber(event.time, (moves ? "Move " : "Point ") + (i + 1) + " time", nonnegative));
+    if (Number(event.transition) !== 0) throw new Error("Voice points have no ramp duration.");
+    encodeValues(track, event.values);
+    const words = [track.id, event.time, ...event.values].map(value => String(value).trim());
+    if (moves) {
+      const end = Number(event.values[0]);
+      if (time < last || end <= time) throw new Error("Tract moves must run forward without overlapping.");
+      if (Math.round(end * sampleRate) - Math.round(time * sampleRate) < Number(point.words[4])) {
+        throw new Error("Allow at least one mechanics step per tract shape.");
+      }
+      words.push(point.words[3], point.words[4]);
+      last = end;
+    } else {
+      if (time <= last) throw new Error("Point times must strictly increase.");
+      last = time;
+    }
+    if (point) {
+      // Keep whitespace, numeric spelling, and every unrelated byte intact.
+      let at = 0;
+      parts.push(source.slice(point.start, point.end).replace(/\S+/g, () => words[at++]));
+    } else {
+      if (cursor === source.length && !source.endsWith("\n")) parts.push(newline, words.join(" "));
+      else parts.push(words.join(" "), newline);
+    }
+  }
+  return parts.join("") + source.slice(cursor);
+}
+
 /** Read existing tracks, preserving their addresses, ordering and source spans. */
 export function nativeGestureTracks(source) {
   const rows = Array.from(source.matchAll(/[^\n]*(?:\n|$)/g)).filter(match => match[0].length).map(match => ({
     text: match[0].replace(/\r?\n$/, ""), start: match.index, end: match.index + match[0].length,
   }));
+  if (rows.find(row => !/^\s*(?:#|$)/.test(row.text))?.text.trim() === "frankensim-voice-performance-v1") {
+    return voiceGestureTracks(source, rows);
+  }
   const schema = rows.findIndex(row => /^frankensim-gesture-schedule-v[12]$/.test(row.text));
   if (schema < 0) return null;
   const version = Number(rows[schema].text.at(-1));
@@ -102,16 +208,25 @@ export function nativeGestureTracks(source) {
       original: source.slice(start, end), header: rows[at - eventCount - 3].text});
   }
   if (rows.slice(at).some(row => row.text)) throw new Error("Unexpected records after the gesture schedule.");
-  const audio = source.slice(0, rows[schema].start).match(/^audio[ \t]+(\d+)[ \t]+(\d+)(?:[ \t].*)?\r?$/m);
-  const duration = audio && Number(audio[1]) > 0 ? Number(audio[2]) / Number(audio[1]) : null;
+  const body = source.slice(0, rows[schema].start);
+  const audio = body.match(/^audio[ \t]+(\d+)[ \t]+(\d+)(?:[ \t].*)?\r?$/m);
+  let duration = audio && Number(audio[1]) > 0 ? Number(audio[2]) / Number(audio[1]) : null;
+  if (rows[0].text === "frankensim-flue-performance-v1") {
+    // The first clock is the mechanical rate. Output counts audio frames, including the tail.
+    const rate = Number(body.match(/^clock[ \t]+\d+[ \t]+(\d+)[ \t]*\r?$/m)?.[1]);
+    const frames = Number(body.match(/^output[ \t]+(\d+)[ \t]+/m)?.[1]);
+    duration = Number.isSafeInteger(rate) && rate > 0 && Number.isSafeInteger(frames) && frames > 0
+      ? frames / rate : null;
+  }
   return {version, controlRate, duration, tracks};
 }
 
 /** Replace one original track, retaining all other source text byte for byte. */
 export function editNativeGestureTrack(source, track, values) {
-  if (source.slice(track.start, track.end) !== track.original) {
+  if (track.voice ? source !== track.voice.source : source.slice(track.start, track.end) !== track.original) {
     throw new Error("This gesture changed in the source. Discard the pending edits and select it again.");
   }
+  if (track.voice) return editVoicePoints(source, track, values.events);
   const initial = encodeValues(track, values.initial);
   let lastTime = -1;
   const events = values.events.map((event, i) => {

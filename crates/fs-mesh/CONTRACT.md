@@ -919,3 +919,24 @@ six-plane and thin-box cuts, density-weighted storage, partition conservation,
 orientation, world/unit transforms, the uniform-density limit and cancellation.
 Those native integration tests have not been compiled or run in the constrained
 environment; the numerical-leaf pass is not a full-crate build claim.
+
+### Phase E6 Conservative Remap & Adaptivity Gate (`e6.conservative_remap`, `frankensim-ext-adaptivity-remap-u7ay`)
+
+`crates/fs-mesh/tests/conservative_remap_e6.rs` and
+`tests/e2e/new_domains/contributions/u7ay/e6.toml` wire the `e6.conservative_remap`
+release gate over `MarkedTetRefinement`, `overlap::{tetrahedron_box_moments,
+tetrahedron_box_density_moments}`, `conservative_cell_remap`, and
+`AdaptivityReceipt`:
+- conforming 6->12 edge-star Kuhn tet refinement with mark-order invariance,
+  exact `parent_elements` lineage, and exact P1 affine prolongation (`< 1e-14`);
+- actual convex tet-to-Cartesian 2x2x2 overlap clipping and affine density moment
+  conservation (`volume = 1.0`, `mass = 1.6`, `mx = 0.85`, all `< 1e-12`);
+- extensive `conservative_cell_remap` fed directly by geometric overlap fractions
+  (`max_cov_defect < 1e-12`, `|balance_defect| < 1e-12`, uniform-density target
+  reproduction `< 1e-12`);
+- declaration-only `AdaptivityReceipt` covering both QoI improvement and a
+  visible QoI-regression / exceeded-balance fixture;
+- byte-exact replay and 6/6 hostile typed refusals (`Cancelled`, `TooMany`,
+  `SourceCoverageExceeded`, `NonFiniteSourceValue`,
+  `PhysicalTopologyWithoutConnectivity`, `GradientContinuityUnproven`).
+

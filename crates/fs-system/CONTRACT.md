@@ -170,9 +170,36 @@ effort sources onto `ControlledSource::effort` and constant heat sources onto
 the declared constant value. Omission preserves default `Force` / `Heater`
 lowering bit-for-bit. Exposing the constant level on a kernel boundary lets
 `System::trajectory_adjoint` and `System::step_sensitivity_adjoint` compute
-exact reverse-mode sensitivities with respect to source levels without adding
-custom pairings. No-claim: only constant effort/heat sources are lowered this
-way; time-varying waveforms retain their ordinary source path.
+sensitivities with respect to source levels. Port sensitivities use the
+implicit adjoint. Trajectory state transitions use centered differences,
+including for boundary perturbations. Only constant effort and heat sources
+are lowered this way. Time-varying waveforms retain their ordinary path.
+
+`System::trajectory_adjoint_to` differentiates a terminal state at an
+absolute time. Its primal uses `step_toward` through the endpoint, including
+scheduled cuts and a shortened last step. An optional earlier observation
+stops at the first accepted time within its tolerance and refuses a missed
+sample without inserting a step. The step limit bounds accepted steps.
+The reverse sweep uses the accepted intervals and restores the
+starting checkpoint on success or refusal. G3/G5 compare against direct
+stepping and full versus binomial checkpoint replay. Derivatives hold
+the event schedule fixed and exclude event-time sensitivities.
+
+`TrajectoryObservation::FirstOrder` initializes the reading from its
+physical state slot. It filters every accepted end value before output
+decimation with gain `1 - exp(-Δt/τ)`. The pullback uses the checkpoint's
+compensated clock to recover that same interval and includes the initial
+reading. The reported final state remains physical. G3/G5 check an
+independent weighted sum, centered differences and replay under two
+checkpoints. No derivative with respect to the time constant is claimed.
+
+`TrajectoryObservation::Derived` evaluates a state-only reading once at
+the accepted sample, before reverse replay. The caller supplies its
+derivatives in state-map order, holding all external parameters fixed.
+Nonfinite readings or derivatives refuse and restore the initial state.
+`observed_value` contains the derived or filtered value. A bare terminal
+gradient has no associated value. G3 checks a product against its explicit
+terminal seed with two checkpoints.
 
 ## Opt-in per-block wall timing (bead `frankensim-rc-1109-root-3gc12.15.4`)
 
@@ -6528,16 +6555,26 @@ temperature-dependent modulus/expansion updates.
 Under feature `cht-slices`, `lowering::owners::cht` registers
 `(DraftPartKind::Solid, {Thermal, Fluid}, FidelityRungKind::LatticeBoltzmann)`
 against the tracked oracle row for `fs_lbm::conjugate::component::VoxelChtDomain`.
-A `Box { lx, ly, lz }` periodic half-channel + fin solid with a material card
-providing `density`, `specific_heat_capacity`, and `thermal_conductivity`, plus
-required `:port "channel-half-width"` `[m]` and `"inlet-velocity"` `[m/s]`
-sources (and optional fluid/solid property and grid-resolution overrides
-`fluid-density`, `fluid-specific-heat`, `fluid-conductivity`,
-`fluid-kinematic-viscosity`, `solid-conductivity`, `base-temp`, `inlet-temp`,
-`nx`, `ny-fluid`, `ny-solid`, `nz`) lowers directly onto
+The `Box { lx, ly, lz }` periodic half-channel and fin require a material card
+providing `density` and `specific_heat_capacity`. Only assemblies without a
+`solid-conductivity` source query and record the card's `thermal_conductivity`.
+Constant sources supply `channel-half-width` [m], `inlet-velocity` [m/s],
+`fluid-density`, `fluid-specific-heat`, `fluid-conductivity` and
+`fluid-kinematic-viscosity`. Optional sources set `base-temp`, `inlet-temp`,
+`nx`, `ny-fluid`, `ny-solid` and `nz`. The assembly lowers directly onto
 `VoxelChtDomain::from_laminar_flow`, enforcing the L4 laminar ceiling
-`Re <= 2000` during lowering, registering a cell-mean temperature observer, and
+`Re <= 2000` during lowering, registering a maximum cell temperature observer, and
 exposing `base_heat`, `convection_sink`, and `source_heat` thermal ports.
+A `heat_rate` field probe with prescribed `base-temp` reads watts entering
+the modeled half-pitch at the base. The initial sample uses the two-point
+conductance from the base to the initial cell centres. Later samples use
+the accepted `base_heat` output. This includes transient storage. The
+temperature observer continues to report the maximum over all cells.
+`LoweringRegistry::inspect_components` resolves the grid size and active
+material inputs before allocating the voxel domain or calling SIMPLE. This
+inspection produces no runnable system. `lower_scoped` passes its caller's
+cancellation gate into the flow solve. The fixed-geometry Nusselt comparison
+does not bound the peak temperature or validate a changed channel width.
 Verified in `owner_component_oracles::voxel_cht_l4_pires_fonseca_equiv_and_order1`
 (`<= 1e-10` bit-identical to standalone `cooling-cht` across `Re = 820..2000`,
 Rung-2 `Re = 1200` within `<= 9.82%` of Pires-Fonseca 2024, backward-Euler
@@ -6662,3 +6699,21 @@ oracle-verified lowerings:
 
 - **Acoustic lowering (`lowering::acoustic`, `lowering::registry`)**: `AcousticAssemblySpec::from_acoustic_assembly`, `from_acoustic_assembly_with_duct_modes`, and `LoweringRegistry::lower_acoustic_assembly` translate typed `fs_scenario::AcousticAssembly` values directly into registered acoustic family constructors (`string`, `plate`, `duct`, `cavity`), preserving dry ideal-gas Sutherland/Pierce viscothermal duct loss (including single-mode lumped duct resistance), exact per-mode `modal_damping_ratio`, named-Hertz soundboard/body modes, and simply-supported isotropic Kirchhoff `ThinPlate` lowering alongside `origin/main`'s initial-state and live power-port source extensions.
 - **Max-Plus co-simulation bounds (`system::plan`)**: `ExecutionPlan::block_schedule_bounds`, `block_schedule_bounds_estimated`, and `component_schedule_bounds` wire `fs_ports::schedule_bounds` (`fs-tropical` max-plus critical-circuit analysis and deterministic auto-tearing) directly into `ExecutionPlan` and `System` without altering step execution semantics.
+
+## Multi-rate co-simulation lanes and monolithic escalation (`cosim`)
+
+`cosim` (`#![forbid(unsafe_code)]`, `frankensim-ext-couple-cosim-lanes-pelj`,
+`e4.cosimulation`) provides deterministic `SuperdenseEventTime` ordering, bounded
+vector IQN-ILS interface acceleration (`solve_partitioned_interface`, reusing
+`IqnIlsConfig` with twice-orthogonalized MGS rank filtering), automatic
+monolithic block-Newton escalation consuming only public `(residual, jacobian)`
+operators (`solve_cosim_with_monolithic_escalation`), multirate waveform
+relaxation with separately reported waveform-interpolation, splitting,
+subsystem-local, and coupled energy-balance receipts (`advance_multirate_two_domain_window`),
+transactional macro-window commits with bitwise mid-window cancellation rollback
+(`TransactionalCosimSession`), and non-silent RBF transfer conservation-defect
+audits (`audit_rbf_transfer_fallback`). Every receipt explicitly records
+`iteration_convergence_certifies_physics = false`.
+No claim: general multi-physics global Lyapunov stability proofs beyond audited
+window contraction and discrete energy balance.
+

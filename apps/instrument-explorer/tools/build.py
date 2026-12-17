@@ -38,14 +38,19 @@ import shutil
 import struct
 import subprocess
 import sys
+import wave
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO / "apps/instrument-lab/tools"))
 sys.path.insert(0, str(REPO / "apps" / "instrument-lab" / "tools" / "instrgrade"))
 import grade_ledger as gl  # noqa: E402
+sys.path.insert(0, str(HERE / "phrases"))
+from level_motion import END_FRAME, level_sd_db  # noqa: E402
 HOME_DATA = Path.home() / ".local" / "share" / "instrument-explorer"
 GIT = "/Users/jemanuel/bin/git" if Path("/Users/jemanuel/bin/git").exists() else "git"
 PROGRAM_START = "2026-10-15"
@@ -84,6 +89,9 @@ FAMILIES = [
     ("voice", "Voice", "Voice", ["irp-voice"], ["voice-glottis", "voice-tract"], ["voice", "vowels?", "glott\\w*", "vocal tract"]),
 ]
 SECTIONS = ["Reeds", "Flutes and pipes", "Brass", "Bowed strings", "Plucked strings", "Keyboard", "Mallets", "Drums", "Voice"]
+
+SUSTAINED_FAMILIES = {fid for fid, _, section, *_ in FAMILIES
+                      if section in ("Brass", "Bowed strings", "Reeds", "Voice")}
 
 # Committed listening fixtures from the August program (before the 2026-10-21 first-principles pivot), by family.
 LISTENING_FIXTURES = {
@@ -160,8 +168,8 @@ def tsv_rows(text: str) -> list[dict]:
     return [dict(zip(head, l.split("\t"))) for l in lines[start + 1:]]
 
 
-def wav_info(path: Path, *, strike=False) -> dict:
-    """Channels, rate and duration from a RIFF/WAVE header (PCM or IEEE float)."""
+def wav_info(path: Path, *, strike=False, motion=False) -> dict:
+    """Read a WAV header and optionally measure a fixed interval of an aligned listening clip."""
     try:
         with open(path, "rb") as f:
             if f.read(4) != b"RIFF":
@@ -176,7 +184,10 @@ def wav_info(path: Path, *, strike=False) -> dict:
                     return {}
                 cid, size = hdr[:4], struct.unpack("<I", hdr[4:])[0]
                 if cid == b"fmt ":
-                    fmt = f.read(size)
+                    fmt = f.read(min(size, 16))
+                    if len(fmt) < 16:
+                        return {}
+                    f.seek(size - 16 + (size & 1), 1)
                     encoding = struct.unpack("<H", fmt[:2])[0]
                     ch, rate = struct.unpack("<HI", fmt[2:8])
                     bits = struct.unpack("<H", fmt[14:16])[0]
@@ -184,16 +195,19 @@ def wav_info(path: Path, *, strike=False) -> dict:
                     if not (ch and rate and bits):
                         return {}
                     info = {"channels": ch, "rate": rate, "duration_s": round(size / (ch * rate * bits / 8), 3)}
-                    # Aligned decompose clips are mono float32. A fixed window keeps
-                    # an early extinction visible even when the fitted partial has ended.
-                    if strike and (encoding, ch, bits, rate) == (3, 1, 32, 48000):
-                        block = 2400 * 4
-                        data = f.read(min(size, 7 * block))
-                        if len(data) == 7 * block:
-                            power = [sum(x*x for x in struct.unpack_from("<2400f", data, i*block)) for i in range(7)]
-                            if all(map(math.isfinite, power)) and max(power) > 0:
-                                info["tail_db"] = (round(10 * math.log10(power[-1] / max(power)), 1)
-                                                   if power[-1] else "silent")
+                    # Aligned decompose clips are mono float32 at 48 kHz.
+                    if not (motion or strike) or (encoding, ch, bits, rate) != (3, 1, 32, 48000):
+                        return info
+                    block = 2400 * 4
+                    data = f.read(min(size, END_FRAME * 4 if motion else 7 * block))
+                    if motion and len(data) == END_FRAME * 4:
+                        info["level_sd_db"] = level_sd_db(struct.unpack(f"<{END_FRAME}f", data))
+                    # Keep an early extinction visible even when the fitted partial has ended.
+                    if strike and len(data) >= 7 * block:
+                        power = [sum(x*x for x in struct.unpack_from("<2400f", data, i*block)) for i in range(7)]
+                        if all(map(math.isfinite, power)) and max(power) > 0:
+                            info["tail_db"] = (round(10 * math.log10(power[-1] / max(power)), 1)
+                                               if power[-1] else "silent")
                     return info
                 else:
                     f.seek(size + (size & 1), 1)
@@ -282,6 +296,70 @@ class Media:
         return failures
 
 
+def piano_restart(p, directory, media, board):
+    """Reproduce the two archived takes before attaching a cold E4 at their gain."""
+    import numpy as np
+    from piano_workloads import score_events
+
+    if p.get("native") is not True or "join" in p or not p.get("control_audio"):
+        raise ValueError("piano reset needs a continuous performance and its rested control")
+    piano = p["piano"]
+    at, frames = piano["inspect_at"], round(48000 * p["duration_s"])
+    score = (REPO / "data/instruments/phrases/piano-slur.csv").read_bytes()
+    if hashlib.sha256(score).hexdigest() != piano["score_sha256"]:
+        raise ValueError("piano interval score changed since the gallery render")
+    travel = {"piano__pedal-down": 1, "piano__pedal-half": 0.5, "piano__pedal-up": 0}[p["id"]]
+    played = [(s, ev, k, travel if ev == "sustain" and v == 1 else v)
+              for s, ev, k, v in score_events(score, frames)]
+    rested = [row for row in played if row[2] != 57]
+    if not any(s == at and ev == "note_on" and k == 64 for s, ev, k, _ in played):
+        raise ValueError("piano inspection frame must be the E4 strike")
+
+    def render(rows, restart=None):
+        request = dict(events=rows, frames=frames, inspectAt=at, restartAt=restart,
+                       boardPath=None if board == "embedded" else board)
+        result = subprocess.run(["node", str(HERE / "phrases/piano.mjs")], timeout=180,
+                                input=json.dumps(request).encode(), capture_output=True)
+        if result.returncode:
+            raise ValueError(f"{p['id']}: {result.stderr.decode(errors='replace')}")
+        info = json.loads(result.stderr.splitlines()[-1])
+        if any(info.get(k) != piano.get(k) for k in ("wasmSha256", "boardSha256")):
+            raise ValueError("piano engine or soundboard differs from the gallery")
+        x = np.frombuffer(result.stdout, dtype=np.float32).astype(float)
+        if len(x) != frames - (restart or 0) or not np.isfinite(x).all() or not x.any():
+            raise ValueError("invalid piano interval pressure")
+        return x, info["run"]
+
+    a, warm = render(played)
+    b, _ = render(rested)
+    peak = max(np.max(np.abs(a)), np.max(np.abs(b)))
+
+    def pcm(x):
+        return (x / peak * 10 ** (-1 / 20) * 32767).astype("<i2").tobytes()
+
+    for key, samples in (("audio", a), ("control_audio", b)):
+        with wave.open(str(directory / p[key]), "rb") as wav:
+            if wav.getparams()[:4] != (1, 2, 48000, frames) or wav.readframes(frames) != pcm(samples):
+                raise ValueError(f"{p['id']}: {key} does not reproduce at the original gain")
+    cold, run = render(played, at)
+    if run["before"]["storedJ"] != 0 or np.max(np.abs(cold)) / peak * 10 ** (-1 / 20) >= 1:
+        raise ValueError("piano reset requires a fresh engine and the original listening gain")
+    # Cut immediately before the strike. The discarded energy is not damper loss.
+    samples = pcm(np.concatenate((a[:at], cold)))
+    path = media.out / "_cache" / f"{p['id']}-{hashlib.sha256(samples).hexdigest()}.wav"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+            wav.writeframes(samples)
+    piano["restart"] = dict(at=at, discardedJ=warm["before"]["storedJ"], **run)
+    p["restart_audio"] = media.audio(path, f"audio/phrases/{p['id']}-restart")
+    p["how"] = p["how"].replace("One continuous simulation per clip.", "Takes 1 and 2 each run continuously.")
+    p["how"] += (f" Splice fades between the two takes over 80 ms. Restart keeps the opening of take 1 "
+                 f"and cuts at {at / 48000:g} s to a fresh piano with the same pedal and hammer speed. "
+                 "Both edits are listening controls.")
+
+
 # ------------------------------------------------------------------ grading pairs
 def inside(gap, values):
     if gap is None or not values:
@@ -290,7 +368,7 @@ def inside(gap, values):
 
 
 def metric_view(m: dict, has_ours: bool) -> dict:
-    gap = r(m.get("gap")) if has_ours else None
+    gap = r(m.get("gap")) if has_ours and not m.get("not_applicable") else None
     raw = m["gap"] if gap is not None else None  # the verdict compares unrounded values, as the grader does
     loose = [e["value"] for e in (m.get("ruler") or []) if r(e.get("value")) is not None]
     strict = None if m.get("ruler_strict") is None else [e["value"] for e in m["ruler_strict"] if r(e.get("value")) is not None]
@@ -303,7 +381,7 @@ def metric_view(m: dict, has_ours: bool) -> dict:
         "inside": inside(raw, loose),
         "inside_strict": None if strict is None else inside(raw, strict),
     }
-    if m.get("not_applicable"):  # an unvoiced pair's pitch measures (decompose.py pair --unvoiced): shown as such, no verdict, counted nowhere
+    if m.get("not_applicable"):
         view["not_applicable"] = str(m["not_applicable"])
     return view
 
@@ -352,6 +430,37 @@ def pitch_summary(entries: list[dict]) -> str:
     return f"{len(hit)} of {len(graded)} sound their note, those a median {mid}¢ off"
 
 
+def violin_rung_label(wav: Path) -> tuple[str, str]:
+    """The .358 render bows the 196 Hz string on a synthetic plate (violin_inputs).
+    A string can lose the note after the attack. Check the entire two-second render."""
+    title = "Assembled violin, G3 requested"
+    basis = "Four strings on a synthetic clamped plate with an air cavity. Ungraded."
+    unavailable = title + " · pitch unavailable"
+    try:
+        from pitchlib import f0_samples, read_wav
+    except ModuleNotFoundError as error:
+        if error.name != "numpy":
+            raise
+        return unavailable, basis + " The pitch check needs NumPy."
+
+    samples, rate = read_wav(wav)
+    if rate != 48000 or len(samples) != 96000:
+        return unavailable, basis + " The pitch check expects two seconds at 48 kHz."
+    windows = [f0_samples(samples[i:i + 24000], rate)[0] for i in range(0, 96000, 24000)]
+    middle, _ = f0_samples(samples[24000:72000], rate)
+    readings = ", ".join(f"{hz:.1f} Hz" if hz else "unvoiced" for hz in windows)
+    detail = f"{basis} Half-second pitch estimates were {readings}."
+    if middle:
+        detail += f" The middle second measured {middle:.1f} Hz."
+    detail += " A previous run at 546225d42 lost G3 after about half a second (frankensim-zehpq)."
+    # Use the same 50-cent note boundary as pitch_summary, before display rounding.
+    if any(hz and abs(1200 * math.log2(hz / 196)) > 50 for hz in [*windows, middle]):
+        return title + " · off pitch", detail
+    if not middle or not all(windows):
+        return unavailable, detail
+    return f"Assembled violin, G3 · {middle:.1f} Hz (2 s)", detail
+
+
 def join_wavs(wavs: list[Path], dst: Path) -> bool:
     """Join renders end to end, as 48 kHz mono, into one WAV; remade only when a source is newer."""
     if dst.is_file() and all(dst.stat().st_mtime >= w.stat().st_mtime for w in wavs):
@@ -379,15 +488,32 @@ def history_of(note_dir: Path, current: dict) -> list[dict]:
     entries.append((stamp_of(note_dir / "pair.json"), note_dir / "pair.json", True))
     for when, pj_path, is_current in entries:
         try:
-            pj = json.loads(pj_path.read_text())
+            pj = current if is_current else json.loads(pj_path.read_text())
         except (OSError, json.JSONDecodeError):
             continue
         kind = pair_kind(pj)
+        ours = pj.get("ours") or {}
+        evidence = {}
+        refused = (pj.get("refused") or {}).get("reason")
+        try:
+            if not is_current:
+                gl.check_pair_audio(pj, pj_path.parent, archived=True)
+            if ours.get("render_record"):
+                gl.recorded_binary(ours, family=current.get("family"), note=pj.get("note"))
+                # Older snapshots may retain only pair.json. Show the identities
+                # recorded then, never substitute the current listening clip.
+                evidence["ours"] = {k: ours.get(k) for k in
+                                    ("git_sha", "render_record", "raw_wav_sha256", "input_channel", "sample_rate")}
+                evidence["ours"]["listening_wav_sha256"] = (pj.get("audio") or {}).get("ours_sha256")
+        except (OSError, ValueError) as err:
+            kind, refused = "refused", str(err)
         views = [metric_view(m, kind == "graded") for m in (pj.get("metrics") or [])] if kind == "graded" else []
         snaps.append({
             "when": when, "current": is_current, "kind": kind,
+            "dropped": not is_current and pj_path.parent.name.startswith("dropped-"),
+            "grader": gl.infer_grader_version(pj) if kind == "graded" else None,
             "git_sha": (pj.get("ours") or {}).get("git_sha") or (pj.get("refused") or {}).get("render_sha"),
-            "refused": (pj.get("refused") or {}).get("reason"),
+            "refused": refused, **evidence,
             "tally": tally(views) if views else None,
             "gaps": {v["id"]: v["gap"] for v in views},
             "ratios": {v["id"]: (r(v["gap"] / v["ruler_max"], 3) if v["gap"] is not None and v["ruler_max"] else None) for v in views},
@@ -398,7 +524,8 @@ def history_of(note_dir: Path, current: dict) -> list[dict]:
 def score_history(items: list[tuple[str, dict]]) -> list[dict]:
     """Share of measures inside the real spread after each grading, every note counted at its latest grading so far.
     A refused grading takes its note out until it is graded again."""
-    events = sorted(((s["when"], f"{fid}/{p['id']}", s.get("tally")) for fid, p in items for s in p["history"]),
+    events = sorted(((s["when"], f"{fid}/{p['id']}", s.get("tally")) for fid, p in items for s in p["history"]
+                     if not s.get("dropped")),
                     key=lambda e: (e[0], e[1]))
     state: dict[str, tuple[int, int]] = {}
     points = []
@@ -445,7 +572,9 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
     pj_path = note_dir / "pair.json"
     try:
         pj = json.loads(pj_path.read_text())
-    except (OSError, json.JSONDecodeError) as e:
+        gl.check_pair_audio(pj, note_dir)
+        gl.recorded_binary(pj.get("ours") or {}, family=fid, note=pj.get("note") or note_id)
+    except (OSError, ValueError) as e:
         log(f"skip {note_dir}: {e}")
         return None
     kind = pair_kind(pj)
@@ -454,7 +583,11 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
     for side in ("ours", "real"):
         name = (pj.get("audio") or {}).get(side)
         if name:
-            audio[side] = media.audio(note_dir / name, f"audio/{base}/{side}")
+            # Replacing a grade can preserve both file length and mtime. A
+            # different pinned clip must never reuse the previous FLAC.
+            digest = pj["audio"].get(side + "_sha256")
+            clip = f"{side}-{digest}" if digest else side
+            audio[side] = media.audio(note_dir / name, f"audio/{base}/{clip}")
     figures = {}
     for kind_name, fig in (pj.get("figures") or {}).items():
         if not isinstance(fig, dict):
@@ -479,18 +612,42 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
             real = {**real, "file": library_note.split("@")[0]}
     parts = pj.get("partials") or {}
     f0 = parts.get("f0_hz") if isinstance(parts, dict) else None
+    # Only compare the paired, onset-aligned listening clips. Unvoiced rigs
+    # have no onset alignment. This diagnostic never enters a grading ruler.
+    motion = None
+    alignment = pj.get("alignment") or {}
+    if (fid in SUSTAINED_FAMILIES and kind == "graded" and audio.get("ours") and audio.get("real")
+            and all(r(alignment.get(f"onset_{side}_s")) is not None for side in ("ours", "real"))):
+        motion = {side: wav_info(note_dir / pj["audio"][side], motion=True).get("level_sd_db")
+                  for side in ("ours", "real")}
     strike = None
     if fid in ("marimba", "xylophone", "vibraphone") and kind == "graded" and real:
         rulers = pj.get("ruler_with") or {}
         same = [name for cat in ("other_take", "other_dynamic") for name in rulers.get(cat, [])]
-        strike = {"legacy": not real.get("condition"),
-                  "rolled": ".roll." in (real.get("file") or "").lower(),
+        condition = real.get("condition") or {}
+        tail = next((m for m in pj["metrics"] if m["id"] == "tail_db"), None)
+        for view, metric in zip(views, pj["metrics"]):
+            context = [{"label": e["label"], "value": r(e["value"])}
+                       for e in metric.get("other_instruments_and_articulations") or [] if r(e.get("value")) is not None]
+            if context:
+                view["context"] = context
+        strike = {"legacy": "art" not in condition or not condition.get("mallet")
+                            or (fid == "vibraphone" and not condition.get("pedal")),
+                  "version": (pj.get("decompose") or {}).get("version"),
+                  "rolled": condition.get("art") == "roll" or ".roll." in (real.get("file") or "").lower(),
                   "roll_controls": sum(".roll." in name.lower() for name in same),
-                  "controls": len(same)}
-        for side in ("ours", "real"):
-            name = (pj.get("audio") or {}).get(side)
-            if name:
-                strike[side] = wav_info(note_dir / name, strike=True).get("tail_db")
+                  "controls": len(same), "repeats": len(rulers.get("other_take", [])),
+                  "dynamics": len(rulers.get("other_dynamic", [])), "graded_tail": tail is not None}
+        if tail is not None:
+            # The grader checks the floor on each full cut before shortening the
+            # listening clips to a shared duration. Even an absent level is meaningful.
+            strike.update(ours=r(tail.get("ours")), real=r(tail.get("real")),
+                          tail_reason=tail.get("not_applicable"))
+        else:
+            for side in ("ours", "real"):
+                name = (pj.get("audio") or {}).get(side)
+                if name:
+                    strike[side] = wav_info(note_dir / name, strike=True).get("tail_db")
     return {
         "id": note_id, "note": pj.get("note", note_id), "dynamic": pj.get("dynamic"), "kind": kind,
         "duration_s": r(pj.get("duration_s"), 3), "origin": origin,
@@ -498,6 +655,10 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
         "figures": figures,
         "ours": None if ours is None else {"git_sha": ours.get("git_sha"), "observer": ours.get("observer"),
                                             "raw_wav_sha256": ours.get("raw_wav_sha256"),
+                                            "listening_wav_sha256": (pj.get("audio") or {}).get("ours_sha256"),
+                                            "render_record": ours.get("render_record"),
+                                            "input_channel": ours.get("input_channel"),
+                                            "chain_id": (pj.get("chain") or {}).get("chain_id"),
                                             "recipe": ours.get("recipe"), "sample_rate": ours.get("sample_rate"),
                                             # when the render was made (UTC, the render host's file time) and the physics it
                                             # switched on that the render before it lacked: the page's "latest render" stamp
@@ -511,6 +672,7 @@ def build_pair(fid: str, note_id: str, note_dir: Path, media: Media, origin: str
         "no_render": pj.get("no_render"),  # why a recording-only page has no render
         "f0_hz": f0 if isinstance(f0, dict) else None,
         "strike": strike,
+        **({"level_sd_db": motion} if motion else {}),
         "metrics": views,
         "tally": tally(views) if views else None,
         "history": history_of(note_dir, pj),
@@ -533,7 +695,37 @@ VERISIM_DIFF_KEY = ("linear-gradient(90deg, rgb(58,120,190), rgb(24,40,60) 42%, 
 TUNED_DRUMS = ("kick", "snare", "snare-off", "tom-12", "tom-14")
 # The kit's graded snare strokes (analysis/kit/snare*, graded with the kit's pieces against VCSL) are the snare card's
 # grade: the kit page shows them with this line, and no count or total takes them from the kit as well
-SHARED_SNARE = "Graded with the kit's pieces and counted on the snare drum's card, not this one."
+SHARED_SNARE = "This stroke is counted on the snare drum’s card."
+
+
+def kit_states(family, pairs, ranges):
+    """Keep one-shot calibration, scored pairs and setup comparisons separate.
+
+    Only an exact slot can cover a stroke. A ride recording, for example,
+    cannot establish both tip and shoulder contact.
+    """
+    from percussion_cases import PIECES
+
+    slots = dict.fromkeys((*PIECES, *ranges, "splash", "snare-light", "snare-roll",
+                           "hihat-partly-closed", "hihat-choke", "sympathetic"))
+    for cymbal in ("ride", "crash", "splash"):
+        slots.update(dict.fromkeys((cymbal + "-tip", cymbal + "-shoulder")))
+    by_id = {p["id"]: p for p in pairs}
+    states = []
+    for slot in slots:
+        snare = slot.startswith("snare")
+        if family == "snare" and not snare:
+            continue
+        pair = by_id.get(slot)
+        comparison = by_id.get("kit9-" + slot)
+        strict = (pair.get("tally") or {}).get("strict") if pair else None
+        states.append(dict(id=slot, family="snare" if snare else "kit",
+                           recordings=ranges.get(slot, {}).get("recordings"),
+                           reference_group=ranges.get(slot, {}).get("reference_group"),
+                           kind=pair["kind"] if pair else None,
+                           strict_measures=strict["inside"] + strict["outside"] if strict else 0,
+                           comparison=comparison["id"] if comparison else None))
+    return states
 
 
 def kit_commit(src: dict, pid: str) -> str:
@@ -559,7 +751,33 @@ def kit_pairs(kit: Path, media: Media) -> list[dict]:
         pid, d, im = g["id"], g["descriptors"], g["images"]
         late = (src.get("latest") or {}).get(pid) or {}  # a piece re-rendered with newer physics: its render time and what went in
         base = f"kit9/{pid}"
-        audio = {side: media.audio(kit / "grade" / Path(g["audio"][side]).with_suffix(".wav"), f"audio/{base}/{side}") for side in ("ours", "real")}
+        clips = {side: kit / "grade" / Path(g["audio"][side]).with_suffix(".wav") for side in ("ours", "real")}
+        pinned = "sha256_wav" in g["ours"] or any(side + "_sha256" in g["audio"] for side in clips)
+        identities = {"ours": {}, "real": {}}
+        if pinned:
+            # An archived mirror may have only the matched excerpts. Never infer a raw digest from those.
+            try:
+                original = kit / "renders" / f"{pid}.wav"
+                if original.is_file() and gl.sha256_file(original) != g["ours"].get("sha256_wav"):
+                    raise ValueError("kit render differs from the compared input")
+                for side, wav in clips.items():
+                    source = g[side]
+                    raw = source.get("sha256_wav")
+                    digest = g["audio"].get(side + "_sha256")
+                    if (not re.fullmatch("[0-9a-f]{64}", str(raw)) or gl.sha256_file(wav) != digest
+                            or source["input_channel"] != 0 or source["sample_rate"] != 48000
+                            or source["highpass_hz"] != [20, 30] or source["frames"] != int(g["duration_s"] * 48000)
+                            or (side == "ours" and source["clip"] != pid)
+                            or (side == "real" and g["ruler"]["stroke_sha256"][:1] != [raw])):
+                        raise ValueError(f"{side} WAV identity differs from the kit comparison")
+                    identities[side] = dict(raw_wav_sha256=raw, listening_wav_sha256=digest,
+                                            input_channel=source["input_channel"], sample_rate=source["sample_rate"],
+                                            start_frame=source["start_frame"], gain=source["gain"])
+            except (KeyError, OSError, TypeError, ValueError) as e:
+                log(f"skip kit {pid}: {e}")
+                continue
+        audio = {side: media.audio(wav, f"audio/{base}/{side}" + ("-" + g["audio"][side + "_sha256"] if pinned else ""))
+                 for side, wav in clips.items()}
         imgs = {side: media.image(kit / "grade" / im[side], f"img/{base}/{side}.webp") for side in ("real", "ours", "diff")}
         out.append({
             # "14x6" -> "14×6": Inter's contextual alternates already draw the list's x as a times sign, Fraunces does not
@@ -569,14 +787,15 @@ def kit_pairs(kit: Path, media: Media) -> list[dict]:
             "figures": {"spectrogram": {"img": {k: v for k, v in imgs.items() if v}, "f_lo_hz": im["f_lo"], "f_hi_hz": im["f_hi"],
                                         "span_db": im["span_db"], "diff_range_db": im["diff_range_db"], "diff_key": VERISIM_DIFF_KEY}},
             "ours": {"git_sha": kit_commit(src, pid), "observer": g["ours"]["label"], "recipe": late.get("recipe", f"kit {pid} (fs-vkplate)"),
-                     "sample_rate": 48000, "rendered_utc": late.get("rendered_utc"), "physics": late.get("physics") or []},
+                     "sample_rate": 48000, "rendered_utc": late.get("rendered_utc"), "physics": late.get("physics") or [], **identities["ours"]},
             # each drum's head tension was set from this same stroke (source.json's caveat), so it is no grade (MB 27665 Q1)
-            "real": {"reference_id": g["real"]["file"], "segment_s": None, **SALAMANDER,
+            "real": {"reference_id": g["real"]["file"], "segment_s": None, **SALAMANDER, **identities["real"],
                      "file": f"{g['real']['file']}.wav" + (", the recording the head tension was tuned to" if pid in TUNED_DRUMS else "")},
             "no_reference": None, "refused": None,
             "f0_hz": {"ours": d["fundamental_hz"]["ours"], "real": d["fundamental_hz"]["real"]},
             "metrics": [], "tally": None, "history": [],
-            "compare": {"descriptors": {k: {"ours": v["ours"], "real": v["real"], "note": v["note"]} for k, v in d.items()
+            "compare": {"decay_ms": d.get("decay_ms") if (d.get("decay_ms") or {}).get("method") else None,
+                        "descriptors": {k: {"ours": v["ours"], "real": v["real"], "note": v["note"]} for k, v in d.items()
                                         if k in ("centroid_hz", "above_1k_pct", "above_4k_pct")},
                         "balance_gap_db": d["balance_gap_db"]["rms_gap_db"], "ruler": g["ruler"],
                         "caveat": src.get("caveat", KIT_FITTED_CAVEAT)},
@@ -642,7 +861,6 @@ def load_committed_grade_ledger(ref: str) -> tuple[dict[str, dict], dict[str, di
             site_rows.append({**row, "family": "snare"})
         else:
             site_rows.append(row)
-    summaries = gl.summarize_ledger(site_rows)
     splits = json.loads(splits_text).get("families", {}) if splits_text else {}
     if "kit" in splits and "snare" not in splits:
         kit_tuned = [n for n in splits["kit"].get("tuned", []) if not n.startswith("snare")]
@@ -652,9 +870,11 @@ def load_committed_grade_ledger(ref: str) -> tuple[dict[str, dict], dict[str, di
         splits = {
             **splits,
             "kit": {**splits["kit"], "tuned": kit_tuned, "held_out": kit_held},
-            "snare": {"tuned": snare_tuned, "held_out": snare_held},
+            "snare": {"tuned": snare_tuned, "held_out": snare_held,
+                      "development_history": {n: why for n, why in splits["kit"].get("development_history", {}).items()
+                                              if n.startswith("snare")}},
         }
-    return summaries, splits
+    return gl.summarize_ledger(site_rows, splits), splits
 
 
 def judge(pairs: list[dict], status: dict | None, ledger_summary: dict | None = None) -> dict:
@@ -871,6 +1091,114 @@ def load_commits(ref: str) -> list[dict]:
 
 
 # ------------------------------------------------------------------ qualification evidence (committed tables)
+def m30_curves(rows: list[dict]) -> list[dict]:
+    """Index by pressure. Keep the 40-reed means separate from the individual flow traces."""
+    reeds = ("R02", "R05", "R06", "R07")
+    means = {("8.4", "aeraulic_section"): ("area", "mm2"),
+             ("8.5", "tip_deflection_left_sensor"): ("left", "mm"),
+             ("8.5", "tip_deflection_right_sensor"): ("right", "mm")}
+    curves = {1.750 + i / 8: dict(psi_mm=1.750 + i / 8, flows={reed: [None] * 71 for reed in reeds},
+                                  means={key: [None] * 71 for key, _ in means.values()}) for i in range(7)}
+    for row in rows:
+        if row["figure"] not in ("4.12", "8.4", "8.5"):
+            continue
+        position, reed = float(row["psi_mm"]), row["reed"]
+        p, value = float(row["x_value"]), float(row["y_value"])
+        if position not in curves or not 0 <= p <= 14 or p != round(p * 5) / 5 or not math.isfinite(value):
+            raise ValueError(f"Invalid M30 sample: {row}")
+        if row["figure"] == "4.12":
+            if row["y_quantity"] != "volume_flow" or reed not in reeds or value < 0:
+                raise ValueError(f"Invalid M30 flow: {row}")
+            samples, unit, error = curves[position]["flows"][reed], "cm3/s", 0.01
+        else:
+            metric = row["figure"], row["y_quantity"]
+            if reed != "average-40-break-in" or metric not in means:
+                raise ValueError(f"Unexpected M30 population: {row}")
+            key, unit = means[metric]
+            samples, error = curves[position]["means"][key], 0.0001
+        if ((row["x_quantity"], row["x_unit"], row["y_unit"]) != ("pressure_drop", "kPa", unit)
+                or (float(row["x_read_error"]), float(row["y_read_error"])) != (0.001, error)):
+            raise ValueError(f"Unexpected M30 axes or reading bounds: {row}")
+        index = round(p * 5)
+        if samples[index] is not None:
+            raise ValueError(f"Duplicate M30 sample: {row}")
+        samples[index] = value
+    if any(all(v is None for v in samples) for group in curves.values()
+           for kind in ("flows", "means") for samples in group[kind].values()):
+        raise ValueError("Missing M30 reed or lip setting")
+    return list(curves.values())
+
+
+def clarinet_machines(ref: str) -> list[dict]:
+    out = []
+    path = "data/instruments/descriptions/clarinet/validation/taillard2018-exciter-static.tsv"
+    raw = git_show(ref, path)
+    if raw:
+        out.append(dict(kind="reed-flow", title="How much air passes through each reed?", source=path,
+                        caption="Four cane reeds on a Vandoren M30. Change the silicone lip position and "
+                                "compare the static flow at the same pressure drop across each reed. "
+                                "Gaps mark missing readings. These curves cannot predict when a note starts.",
+                        curves=m30_curves(tsv_rows(raw.decode()))))
+    path = "data/instruments/descriptions/players/reed-lip-force-gaillard-2024.tsv"
+    raw = git_show(ref, path)
+    if raw:
+        rows = tsv_rows(raw.decode())
+        stats = []
+        for quantity, unit, label in [("section_at_rest_S00", "mm2", "Rest area (mm²)"),
+                                      ("linear_reed_closing_force_FM", "N", "Linear force intercept (N)")]:
+            values = []
+            for table, group, n in [("T1", "one-reed-mounted-10-times", "1"), ("T2", "vandoren-v12-strength-3", "50")]:
+                row, = [r for r in rows if r["table"] == table and r["quantity"] == quantity]
+                mean, sd = float(row["mean"]), float(row["sd"])
+                if ((row["set"], row["n_reeds"], row["unit"]) != (group, n, unit)
+                        or not 0 < mean < math.inf or not 0 < sd < math.inf):
+                    raise ValueError(f"Unexpected BD4 measurement: {row}")
+                values.append([mean, sd])
+            stats.append(dict(label=label, values=values))
+        out.append(dict(kind="reed-force", title="Remounting one reed or changing reeds?", source=path,
+                        caption="A separate Vandoren BD4 rig measured the channel under a silicone lip. "
+                                "Compare ten mountings of one reed with 50 Vandoren V12 strength 3 reeds. "
+                                "Each value shows the mean ± one standard deviation. The force intercept "
+                                "comes from a linear fit and does not measure actual closure.", stats=stats))
+    return out
+
+
+ACOUSTIC_PATH = "data/vv-corpus/acoustic/acoustic-v1.tsv"
+
+
+def machine_references(ref: str, overlay: bool) -> tuple[dict, dict | None]:
+    local = REPO / ACOUSTIC_PATH
+    raw = local.read_bytes() if overlay and local.is_file() else git_show(ref, ACOUSTIC_PATH)
+    catalog = tsv_rows(raw.decode()) if raw else []
+    gaps = {}
+    # In absence rows the formula, source and license columns hold what,
+    # why and unblocks. X-Rc1 and X-Bw0 feed the corresponding QP1 gates.
+    for row in catalog:
+        if row["family"] == "absence" and row["status"] == "absent-hunt":
+            gate = row["license"]
+            if gate in ("X-Rc1", "X-Bw0") or gate.endswith("-QP1"):
+                code = {"X-Rc1": "M-RC-QP1", "X-Bw0": "M-VN-QP1"}.get(gate, gate)
+                gaps.setdefault(code, []).append(dict(id=row["case_id"], gate=gate,
+                                                       what=row["formula"], why=row["source"]))
+    rows = [r for r in catalog if r["case_id"].startswith("acoustic-tl5-")]
+    if not rows:
+        return gaps, None  # Historical refs predate these experiments.
+    areas = []
+    for reed in ("classic-cane", "jazz-cane", "classic-synthetic", "american-synthetic"):
+        row, = [r for r in rows if r["case_id"] == "acoustic-tl5-" + reed]
+        fields = (row["family"], row["level"], row["metric"], row["status"])
+        key, _, tolerance = row["acceptance"].partition("=")
+        area, spread = float(row["reference_value_si"]), float(tolerance)
+        if (fields != ("machine-player", "published-experiment", "equivalent-reed-area", "reference-only")
+                or key != "rtol" or not 0 < area < math.inf or not 0 < spread < 1):
+            raise ValueError(f"Unexpected TL5 measurement: {row}")
+        areas.append(dict(reed=reed.replace("-", " ").capitalize(), area_m2=area, spread=spread))
+    return gaps, dict(kind="tenor-area", title="Tenor reference · lip force and pressure", source=ACOUSTIC_PATH,
+                      areas=areas, caption="This experiment used a Vandoren TL5 tenor mouthpiece with a silicone lip "
+                      "3.5 mm from the tip. It provides no grade for the alto here. Each cut has its own equivalent "
+                      "area Aᵣ. The lip adds F/Aᵣ to the pressure drop during quasi-static opening.")
+
+
 def violin_body_modes(ref: str) -> dict | None:
     base = "data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/"
     pre, outc = git_show(ref, base + "body-mode-preregistration.tsv"), git_show(ref, base + "body-mode-outcome.tsv")
@@ -894,6 +1222,54 @@ def violin_body_modes(ref: str) -> dict | None:
             "runs": list(runs.values())}
 
 
+def monochord_series(ref: str, rows: list[dict]) -> list[dict]:
+    """Pair the archived sweep with the matching bowing-machine fits. Never fill gaps between hits."""
+    base = "data/instruments/descriptions/violin/schoonderwaldt2008-monochord-"
+    limits = tsv_rows(git("show", f"{ref}:{base}limits.tsv").decode())
+    sources = tsv_rows(git("show", f"{ref}:{base}sources.tsv").decode())
+    # Table VII gives standard errors on the fitted coefficients in mN.
+    errors = {}
+    for src in sources:
+        if src["quantity"] in ("measured_c_lower", "measured_c_upper"):
+            error, sep, _ = src["note"].removeprefix("+- ").partition(" mN (standard error)")
+            if not sep or src["unit"] != "mN":
+                raise ValueError(f"Missing monochord coefficient uncertainty: {src}")
+            errors[src["scope"], src["quantity"]] = float(error) / 1000
+
+    names = {"D": "D · wound", "E-ei0": "E · flexible", "E-eisteel": "E · steel stiffness"}
+    series = []
+    ladder = None
+    matched = set()
+    for fit in limits:
+        variant = fit["card"].removeprefix(Path(base).name)
+        beta = float(Fraction(fit["beta"]))
+        speed = float(fit["speed_m_s"])
+        key = (fit["card"], beta, speed)
+        if key in matched:
+            raise ValueError(f"Duplicate monochord comparison: {key}")
+        matched.add(key)
+        # The JSONL writes 1/11 as 0.0909090909. Match before display rounding.
+        points = sorted((p for p in rows if p["card"] == fit["card"] and p["speed"] == speed
+                         and math.isclose(p["beta"], beta, rel_tol=0, abs_tol=5e-11)),
+                        key=lambda p: p["force_n"])
+        forces = [p["force_n"] for p in points]
+        if ladder is None:
+            ladder = forces
+        if len(forces) != int(fit["points"]) or len(set(forces)) != len(forces) or forces != ladder:
+            raise ValueError(f"Unmatched monochord force ladder for {variant} at {fit['beta']}")
+        for p in points:
+            p["slip_match"] = (p["cls"] == "playable" and p["slip"] is not None
+                               and abs(p["slip"] - p["beta"]) <= 0.25 * p["beta"])
+        string = variant.split("-")[0]
+        series.append(dict(label=names[variant], beta=fit["beta"], points=points,
+                           low=float(fit["measured_f_min_n"]), high=float(fit["measured_f_max_n"]),
+                           low_se=errors[string, "measured_c_lower"] / beta**2,
+                           high_se=errors[string, "measured_c_upper"] / beta))
+    if sum(len(s["points"]) for s in series) != len(rows):
+        raise ValueError("Unmatched monochord card or bow position")
+    return series
+
+
 def bowed_sweeps(ref: str, fid: str) -> list[dict]:
     out = []
     for path in git_ls(ref, f"data/instruments/grades/{fid}/"):
@@ -905,14 +1281,21 @@ def bowed_sweeps(ref: str, fid: str) -> list[dict]:
                 d = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            rows.append({"beta": r(d.get("beta")), "force_n": r(d.get("force_n"), 5), "speed": r(d.get("speed_m_s")),
-                         "slip": r(d.get("slip_fraction")), "cls": d.get("class"), "peak_hz": r(d.get("peak_hz"), 2),
-                         "f1_hz": r(d.get("f1_hz"), 2), "sweep": d.get("sweep")})
-        if rows:
+            if d.get("summary"):
+                continue
+            rows.append({"card": Path(d["card"]).stem, "beta": d["beta"], "force_n": d["force_n"], "speed": d["speed_m_s"],
+                         "slip": d.get("slip_fraction"), "cls": d.get("class"), "peak_hz": r(d.get("peak_hz"), 2),
+                         "f1_hz": d.get("f1_hz"), "sweep": d.get("sweep")})
+        if rows and Path(path).name == "bowed-card-sweep-monochord-6f2e42ec7.jsonl":
+            out.append({"kind": "bowed-sweep", "title": "Bow force on a monochord", "source": path,
+                        "caption": "A bowing machine drove one string at a time on a rigid support. Compare the D string "
+                                   "and two models of the same E string, one flexible and one with assumed steel bending "
+                                   "stiffness. The simulation omits torsion and uses the same damping ratio at every mode.",
+                        "series": monochord_series(ref, rows)})
+        elif rows:
             out.append({"kind": "bowed-sweep", "title": f"Bow force sweep ({Path(path).stem.replace('bowed-card-sweep', '').strip('-') or 'main'})",
-                        "source": path, "caption": "Each point is one bowed render of the family's performance card at a bow "
-                        "force and bow-bridge distance; colour is the regime the render fell into (Helmholtz motion is the "
-                        "playable one).", "rows": rows})
+                        "source": path, "caption": "Each point is a simulation at one bow force. Colour shows the detector’s "
+                        "classification. A playable result alone does not establish Helmholtz motion.", "rows": rows})
     return out
 
 
@@ -1081,8 +1464,10 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2))
     ap.add_argument("--phrases", type=Path, default=None,
                     help="a phrasekit output (phrases.json + WAV + webp); default the newest phrases-<UTC> next to the mirrors")
+    ap.add_argument("--piano-restarts", metavar="embedded|BOARD.bin",
+                    help="add fresh E4 controls using the original piano WASM and board (requires Node and NumPy)")
     ap.add_argument("--worktree-overlay", action="store_true",
-                    help="prefer working-tree status.json and grade-ledger.jsonl over --ref (for local uncommitted builds)")
+                    help="prefer local status, provenance, grades, ranges and acoustic catalog over --ref")
     args = ap.parse_args()
     mirror = args.mirror or newest_mirror()
     # Every input below is optional when absent, so a mistyped path would build a site with no grades at all
@@ -1101,6 +1486,11 @@ def main() -> int:
     claims = claims_doc.get("rows") or []
     provenance_table = load_provenance_table(args.ref, args.worktree_overlay)
     ledger_summaries, held_out_splits = load_committed_grade_ledger("WORKTREE" if args.worktree_overlay else args.ref)
+    machine_gaps, tenor = machine_references(args.ref, args.worktree_overlay)
+    ranges_path = "data/instruments/percussion-reference-ranges.json"
+    ranges = ((REPO / ranges_path).read_bytes() if args.worktree_overlay and (REPO / ranges_path).is_file()
+              else git_show(args.ref, ranges_path))
+    kit_ranges = json.loads(ranges or b"{}").get("pieces", {})
     baseline_path = mirror / "analysis" / "cross-library-baseline.json"
     baseline = json.loads(baseline_path.read_text()).get("families", {}) if baseline_path.is_file() else {}
     beads = load_beads()
@@ -1133,12 +1523,9 @@ def main() -> int:
     extras: dict[str, list[dict]] = defaultdict(list)
     va = mirror / "renders" / "violin-assembled"
     for wav in sorted(va.glob("*.wav")) if va.is_dir() else []:
-        extras["violin"].append({"id": wav.stem, "title": "Assembled violin, G3 (2 s)", "audio": media.audio(wav, f"audio/extra/violin/{wav.stem}"),
-                                 "date": stamp_of(wav), "era": "Speed-lane render (.358) of the assembled instrument: strings, il Cannone body "
-                                                               "and enclosed air; not graded. It sounds at 197.7 Hz. Rendered again at "
-                                                               "546225d42, the same note leaves the string after about 0.5 s for a body "
-                                                               "oscillation near 560 Hz and sounds at 535 Hz, so this clip has not been "
-                                                               "replaced while that is found (frankensim-zehpq)"})
+        title, era = violin_rung_label(wav)
+        extras["violin"].append({"id": wav.stem, "title": title, "audio": media.audio(wav, f"audio/extra/violin/{wav.stem}"),
+                                 "date": stamp_of(wav), "era": era})
     fl = mirror / "renders" / "flute-exterior"
     if fl.is_dir():
         for wav in sorted(fl.glob("*/*.wav")):
@@ -1234,6 +1621,8 @@ def main() -> int:
     phrases: dict[str, list[dict]] = defaultdict(list)
     if phrase_dir and (phrase_dir / "phrases.json").is_file():
         for p in json.loads((phrase_dir / "phrases.json").read_text())["phrases"]:
+            if args.piano_restarts and p["family"] == "piano" and p["kind"] == "pedal":
+                piano_restart(p, phrase_dir, media, args.piano_restarts)
             p["audio"] = media.audio(phrase_dir / p["audio"], f"audio/phrases/{p['id']}")
             p["map"] = media.image(phrase_dir / p["map"], f"img/phrases/{p['id']}.webp")
             if not (p["audio"] and p["map"]):
@@ -1275,6 +1664,8 @@ def main() -> int:
                 p["analysis"] = f"phrase/{p['id']}.json"
             phrases[p["family"]].append(p)
         log(f"phrases {phrase_dir.name}: {sum(map(len, phrases.values()))}")
+    if args.piano_restarts and not any(p.get("restart_audio") for p in phrases.get("piano", [])):
+        raise SystemExit("--piano-restarts needs phrasekit's paired piano pedal performances")
 
     # Grading pairs: the analysis tree plus the piano pairs.
     pair_dirs: dict[str, list[tuple[str, Path, str]]] = defaultdict(list)
@@ -1306,14 +1697,13 @@ def main() -> int:
         if fid == "snare":  # the kit's graded snare strokes, on the kit's media paths
             pairs += [p for p in (build_pair("kit", nid, nd, media, origin) for nid, nd, origin in pair_dirs.get("kit", [])
                                   if nid.startswith("snare")) if p]
-        elif fid == "kit":
-            for p in pairs:
-                if p["id"].startswith("snare"):
-                    p["shared"] = SHARED_SNARE
         pairs.sort(key=lambda p: ({"graded": 0, "compared": 1, "listening": 2, "refused": 3, "reference-only": 4}[p["kind"]], note_key(p["note"]), p["id"]))
         kit_dir = mirror / "kit" if (mirror / "kit").is_dir() else mirror / "kit9"  # mirrors before 2026-10-26T03:30Z
         if fid == "kit":
             pairs += kit_pairs(kit_dir, media)
+            for p in pairs:
+                if p["id"].removeprefix("kit9-").startswith("snare"):
+                    p["shared"] = SHARED_SNARE
         elif fid == "snare":  # its own status card, with its two strokes from the kit grade; the kit page keeps them too
             pairs += [p for p in kit_pairs(kit_dir, media) if p["id"].startswith("kit9-snare")]
         fam_split = held_out_splits.get(fid) or {}
@@ -1337,7 +1727,14 @@ def main() -> int:
         closes.sort(key=lambda x: x["closed_at"], reverse=True)
         bead_status = Counter(beads_by_id[x]["status"] for x in fam_beads)
         ms = milestones_for(labels, beads, beads_by_id)
+        for milestone in ms:
+            if milestone["code"] in machine_gaps:
+                milestone["machine_gaps"] = machine_gaps[milestone["code"]]
         evidence = []
+        if fid == "clarinet":
+            evidence += clarinet_machines(args.ref)
+        if fid == "saxophone" and tenor:
+            evidence.append(tenor)
         if fid == "violin":
             v = violin_body_modes(args.ref)
             if v:
@@ -1369,6 +1766,8 @@ def main() -> int:
             "claims": claims_for(claims, fillings), "evidence": evidence,
             "provenance": provenance_for(provenance_table, fid, all_beads_by_id),
         }
+        if fid in ("kit", "snare"):
+            doc["kit_states"] = kit_states(fid, pairs, kit_ranges)
         doc["summary"] = (status or {}).get("summary")
         if not doc["summary"] and fid == "kit":
             # the kit has no status file; its render set describes itself in source.json's "summary"
@@ -1387,7 +1786,8 @@ def main() -> int:
             "counts": verdict["counts"], "blocked": verdict["blocked"],
             "ledger": verdict.get("ledger"),
             "summary": doc["summary"], "summary_derived": doc["summary_derived"],
-            "renders": sum(p["kind"] in ("graded", "listening", "refused", "compared") for p in pairs) + len(extras.get(fid, [])) + len(fixtures.get(fid, [])),
+            "renders": sum(p["kind"] in ("graded", "listening", "refused", "compared") and not p.get("shared")
+                           for p in pairs) + len(extras.get(fid, [])) + len(fixtures.get(fid, [])),
             "references": len(references.get(fid, [])), "phrases": len(phrases.get(fid, [])),
             "milestones": [{"code": m["code"], "gate": m["gate"], "status": m["status"], "closed": m["prereq"]["closed"], "total": m["prereq"]["total"]} for m in ms],
             "commits": len(timeline), "last_activity": last,

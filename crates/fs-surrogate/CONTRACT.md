@@ -357,3 +357,19 @@ and prediction-versus-actual calibration identity.
   once admitted by the Gauntlet, may upgrade a rung to `Verified`.
 - Per-REGION (spatial) RB decomposition and the fs-ir at_level query
   integration are the named growth seams.
+
+## Adaptive Conformal + Anytime-Valid E-Process + CUSUM Guard (`adaptive_guard`)
+
+- **Claim**: `AdaptiveSurrogateGuard` pairs rolling-window Adaptive Conformal
+  Inference (`alpha_{t+1} = clamp(alpha_t + gamma * (alpha - err_t), 0, 1)`)
+  with a predictable half-Kelly miscoverage betting e-process (Ville threshold
+  `E_t >= 1/delta` valid at every optional stopping time) and a one-sided
+  CUSUM residual-magnitude shift monitor. Once either alarm latches, `decide`
+  fails closed to `GuardDecision::EscalateToTruth` until explicit
+  `recalibrate` from fresh truth solves. Zero external dependencies,
+  `#![forbid(unsafe_code)]`, zero `.powi`.
+- **Refusals**: Typed `AdaptiveGuardError` on invalid thresholds, non-finite
+  inputs, or negative residuals/margins; `InsufficientCalibration` and
+  `BandExceedsDecisionMargin` escalate to truth automatically.
+- **No-claim**: Does not upgrade surrogate `ColorRank` past `Estimated`; truth
+  verification probes remain caller-scheduled.

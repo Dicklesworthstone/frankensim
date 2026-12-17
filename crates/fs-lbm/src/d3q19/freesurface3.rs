@@ -1603,6 +1603,7 @@ impl FreeSurface3 {
         if violation > self.worst_step_violation {
             self.worst_step_violation = violation;
         }
+        self.grid.finish_sweep();
         Ok(())
     }
 
@@ -2520,6 +2521,24 @@ mod capillary_boundary_tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn free_surface_counts_only_completed_sweeps() {
+        let mut surface = separated_drops();
+        assert_eq!(surface.grid().steps(), 0);
+        surface.step().unwrap();
+        let before = surface.grid().state_bits();
+        let stopped = CancelGate::new_clock_free();
+        stopped.request();
+        assert!(matches!(
+            surface.step_with_gate(&stopped),
+            Err(FreeSurfaceError3::Cancelled)
+        ));
+        assert_eq!(surface.grid().steps(), 1);
+        assert_eq!(surface.grid().state_bits(), before);
+        surface.step().unwrap();
+        assert_eq!(surface.grid().steps(), 2);
     }
 
     fn assert_route_balance(trace: &MassTransport3) {

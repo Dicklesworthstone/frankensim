@@ -2969,3 +2969,13 @@ original spatial work, consistent inertia and frame expansion; independent
 scalar Maxwell time balance and material heat; and source-domain, budget,
 lossless and cancellation refusals. Pinned Rust parsing passed. Native test
 execution remains pending in the unavailable complete dependency workspace.
+
+## G2 Plate Bending Envelopes (`frankensim-g42o`)
+
+- `crates/fs-plate/tests/nafems_plate_bending_g2.rs` pins MITC3+ Reissner-Mindlin square-plate
+  bending against Timoshenko & Woinowsky-Krieger (1959) Tables 8/35 and the 61-term Reissner-Mindlin
+  Navier series (Reddy 2004, Ch. 5), reading its cited bands from
+  `data/validation/g2_structures_envelopes.json` (plus envelope-file well-formedness and citation lint):
+  thin SSSS `t/a = 0.005` (`1.22%` rel err), thick SSSS `t/a = 0.10` (`0.99%` rel err, `+4.14%`
+  transverse shear flexibility over Kirchhoff), and thin clamped CCCC (`1.98%` rel err).
+- Pointwise G2 coarse-CI bands only; curved shell obstacle course remains tracked separately.

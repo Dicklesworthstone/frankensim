@@ -44,6 +44,28 @@ fn specimen(
 }
 
 #[test]
+fn prescribed_radial_surface_keeps_the_exact_dry_endpoint() {
+    with_cx(|cx| {
+        let wet = 0.24_f64;
+        let dry = 0.0001_f64;
+        assert!(1.0_f64.mul_add(dry - wet, wet) < dry);
+        let old = specimen(
+            RadialMoistureSymmetry::Sphere,
+            vec![0.0, 0.01],
+            vec![wet],
+            [1e-5; 2],
+            cx,
+        );
+        let faces = [MoistureFace::Sealed, MoistureFace::PrescribedDryBasis(dry)];
+        let (next, report) = old.advance(0.2, &faces, config(), nonlinear(), cx).unwrap();
+        assert_eq!(report.surface_moisture[1].unwrap().to_bits(), dry.to_bits());
+        assert!(next.moisture()[0] > dry && next.moisture()[0] < wet);
+        assert!(report.boundary_water_kg[1] < 0.0);
+        assert!(report.water_balance_residual_kg.abs() <= config().water_balance_tolerance_kg);
+    });
+}
+
+#[test]
 fn radial_nonuniform_shells_retain_exact_nonlinear_steady_flux() {
     with_cx(|cx| {
         let a: f64 = 0.02;

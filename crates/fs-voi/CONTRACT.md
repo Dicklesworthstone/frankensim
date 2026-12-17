@@ -175,3 +175,41 @@ best payoff in every possible underlying state receives the perfect-information
 value. The finite sum uses floating-point arithmetic; the returned gross gain
 is bounded by EVPI. This version has its own semantics number and leaves the
 Gaussian estimators and their stopping policy intact.
+
+## Decision-priced sensor placement and experiment-design optimization (`sensor_design`)
+
+Module `fs_voi::sensor_design` (bead `frankensim-extreal-program-f85xj.12.7`,
+semantics v1) prices candidate sensor placements, material characterizations,
+mesh refinements, and bench tests directly by expected decision value (EVSI)
+minus installation and operating cost:
+
+- **Correlated twin assimilation:** Exact Gaussian Kalman Schur updates over
+  linearized observation operators `H_c` and SPD noise covariances `R_c`,
+  supporting optional cross-candidate correlations `R_SS` so redundant or
+  correlated sensors cannot be double-counted (non-SPD combinations refuse).
+- **Exact decision value:** Routes every rank-1 update or two-alternative
+  decision through exact Frazier–Powell–Dayanik Knowledge Gradient
+  (`crate::knowledge_gradient`) and compresses higher-rank `M >= 3` menus onto
+  their active orthonormal difference subspace using deterministic antithetic
+  normal integration built exclusively on `fs_math::det` (zero `libm`).
+- **Constraints, honest STOP, & governance:** Enforces accessibility,
+  total/wiring/power budgets, mutually exclusive mounting slots, evaluation
+  caps, cooperative cancellation (retaining evaluated incumbents), and bounded
+  inline JSONL logs with untruncated domain-separated BLAKE3 trace/receipt
+  digests. Reports indistinguishable runner-up designs within
+  `indistinguishability_tol` and emits honest `Stop` verdicts when the decision
+  is already robust, no feasible candidates exist, or cost dominates EVSI.
+- **Calibration hook:** `evaluate_calibration_outcome` compares realized
+  boundary-uncertainty reduction and standardized innovation z-scores against
+  planner predictions (`WellCalibrated` / `Overconfident` / `Conservative`).
+- **No-claim boundaries:** Every receipt carries `Color::Estimated`; a selected
+  design is a budgeted recommendation under linearized Gaussian assumptions,
+  NOT a certified global optimum or guaranteed physical observability.
+- **Conformance tests:** `tests/sensor_design_oed.rs` (8 cases covering
+  thermocouple A-vs-B estimator-vs-decision separation, unified menus, null
+  STOP gates, correlated double-counting refusal, non-SPD 3-way refusal,
+  slot/wiring/power constraints, indistinguishable ties, zero-cost handling,
+  exhaustive-vs-greedy multi-rank comparison, permutation/unit-scaling/dominated
+  metamorphic checks, budget/cancellation/log-pressure incumbent retention, and
+  realized-vs-predicted calibration + hostile refusals).
+

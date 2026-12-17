@@ -144,8 +144,12 @@ def analysis_frames(piece):
 def cases(piece, spec, card_dir, inputs):
     """Two launch speeds at each of two physical positions, or two foot-force amplitudes."""
     command = spec["command"]
-    if piece == "snare-off" and command == "snare-mic":
-        command = "snare-off-mic"
+    # Both wire states share the production kit's snare card. Only the
+    # command switches the native wire bank, including for far-field WAVs.
+    if piece == "snare-off" and command in ("snare-mic", "snare-wav"):
+        command = "snare-off-" + command.removeprefix("snare-")
+    if piece in ("snare", "snare-off") and command not in (piece + "-mic", piece + "-wav"):
+        raise ValueError(f"{piece}: mismatched snare wire command {command!r}")
     frames = max(analysis_frames(piece), spec.get("frames", 0))
     positions = spec["positions"][:2]
     if len(positions) == 1:

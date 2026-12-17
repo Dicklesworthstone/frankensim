@@ -24,6 +24,10 @@
 //! (possibly expensive) evaluation runs under the caller's cancellation scope.
 
 pub mod compound;
+/// §6.15 Hierarchical Delta Debugging (HDD) for structural failure minimization.
+pub mod hdd;
+/// §13.13 Lineage-Driven Fault Injection (LDFI) over provenance derivation DAGs.
+pub mod ldfi;
 
 /// A commit's verdict under the predicate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

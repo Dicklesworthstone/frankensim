@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	et95	Elmet ET95 as-sintered tungsten heavy alloy, nominal mass fractions W 95%, Ni 3.5%, Fe 1.5%	Nominal density in the producer's standard-grade table, cross-checked against the ET95 column of the product sheet	For homogeneous rigid mass and inertia estimates only. Excludes ET95NM, K1800, worked stock and identification of any as-built specimen. Test temperature, pressure, tolerance and covariance are unstated. No thermal, elastic, plastic, damping, rate or interface law. The web and PDF metric yield minima disagree, so no yield claim is admitted.
+scalar	rho	et95	density	18.0	g/cm3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	grade	1	1	1
+validity	rho	as_sintered	1	1	1
+validity	rho	temperature_known	0	0	1
+validity	rho	pressure_known	0	0	1

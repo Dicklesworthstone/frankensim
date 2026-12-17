@@ -119,7 +119,11 @@ pole refusal and transactional refusal.
   (honest at antiresonances), log-band — recorded in `FitReport`.
 - `vf::vector_fit_transfer(omega, h, opts)` — the same relaxed relocation,
   normalization, stable conjugate-closed poles and column-equilibrated QR for
-  general signed observations. Its final residue solve allows either sign of
+  general signed observations. If the relaxed sigma direct term has magnitude
+  below 1e-12, signed and multiport fits share a second solve of the sample
+  equations with the normalization row removed and that coefficient fixed at
+  the signed floor. Nonfinite solutions still fail. This coefficient is
+  internal to relocation. The final residue solve allows either sign of
   fitted d/e; disabled direct terms remain exactly zero. Pressure transfer or
   signed modal overlap is not an impedance and receives no positive-realness
   claim. The original `vector_fit`, fixed-pole residue fit and Loewner paths

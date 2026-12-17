@@ -4988,3 +4988,35 @@ cites this section for boundary, source and unit semantics.
   complement. Steady (`solve_steady`), backward Euler (`advance_backward_euler`)
   and L-stable SDIRK2 (`advance_sdirk2`) each return an explicit global
   `ConservationBalance`. No extrapolation occurs outside tabulated knot spans.
+
+## Thermal-domain phase change, port-thermodynamic networks, radiosity enclosures, and PO-2 loss intake (`domain`, `frankensim-ext-thermal-domain-je8y`, `e4.thermal_domain`)
+
+`fs_thermal::domain` (`#![forbid(unsafe_code)]`) adds the remaining thermal-domain
+lanes behind `e4.thermal_domain`:
+
+- **Primary-enthalpy Stefan phase change (`solve_stefan_1d`,
+  `solve_neumann_stefan_root`, `PhaseChangeLane`):** strictly separates exact
+  sharp-plateau `PrimaryEnthalpyInclusion` from explicitly labeled regularized
+  `ApparentHeatCapacityRegularized { half_width_k }`, solving conservative
+  implicit volumetric enthalpy steps and emitting exact wall-flux vs total
+  sensible+latent enthalpy balance receipts alongside analytical Neumann front
+  comparison (`s(t) = 2 lambda sqrt(alpha t)`).
+- **Port-thermodynamic lumped RC thermal networks (`ThermalNetwork`,
+  `ThermalNodeKind::{Storage, LosslessJunction}`, `ThermalConductanceLink`,
+  `ThermalReservoirLink`):** implicit backward-Euler stepping separating finite
+  storage nodes, zero-storage algebraic Kirchhoff junctions, dissipative
+  conductances, and isothermal reservoirs, emitting First-Law energy balance
+  and Second-Law irreversible entropy production (`S_gen >= 0`) receipts while
+  refusing non-positive Kelvin temperatures (`NonPositiveTemperature`).
+- **Nonlinear `T^4` gray-diffuse radiative enclosures (`RadiativeEnclosure::solve_radiosity`):**
+  validates surface areas, emissivities in `(0, 1]`, view-factor reciprocity
+  (`A_i F_ij == A_j F_ji`, refusing `ReciprocityViolated`), and enclosure row
+  sums (`sum_j F_ij == 1`, refusing `EnclosureViolated`), solving exact gray
+  radiosities and global heat balance `sum_i Q_i == 0`.
+- **Parker laser-flash diffusivity recovery (`parker_laser_flash_response`,
+  `recover_laser_flash_diffusivity`)** and **PO-2 `LossOwnershipReceipt` thermal
+  source intake (`reconcile_thermal_loss_intake`):** enforces unique
+  `loss_ledger_id` single ownership across EM, power-converter, tribology, and
+  combustion heat sources (`DuplicateLossOwnership` / `LossCreditMismatch`).
+  Verified by `tests/thermal_domain_e4.rs` and
+  `tests/e2e/new_domains/contributions/je8y/e4.toml`.

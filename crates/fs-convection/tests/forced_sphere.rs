@@ -1,10 +1,10 @@
-//! G0/G3 checks of Whitaker's source formula and its declared bulk-property domain.
+//! G0/G3 checks of the isolated forced-sphere formulas and their distinct domains.
 //! Independent arithmetic checks do not constitute experimental validation.
 
 use fs_convection::{
     CorrelationError, CorrelationId, CorrelationInputs, ThermalConductivity, evaluate,
 };
-use fs_qty::Length;
+use fs_qty::{Length, Temperature};
 
 const CARD: CorrelationId = CorrelationId::WhitakerSphere;
 
@@ -24,6 +24,69 @@ fn near(actual: f64, expected: f64, tolerance: f64) {
         (actual / expected - 1.0).abs() <= tolerance,
         "actual={actual:.17e}, expected={expected:.17e}"
     );
+}
+
+#[test]
+fn wide_prandtl_sphere_supplies_a_400_k_robin_row_below_the_viscosity_cards_limit() {
+    // Independent 70-digit Decimal evaluation of IJHMT (2005), Eq. (11).
+    // Use the kitchen dry-air conductivity at 400 K (USSA 1976) and the
+    // requested Pr=0.68 test point. The unrounded air model gives 0.68217.
+    let id = CorrelationId::WidePrandtlSphere;
+    let point = CorrelationInputs::forced(3_000.0, 0.68)
+        .evaluate_with_sensitivities(id)
+        .unwrap();
+    assert_eq!(
+        point.card().source.identifier,
+        "doi:10.1016/j.ijheatmasstransfer.2005.05.025"
+    );
+    let nu = point.evidence();
+    near(nu.value, 24.405_863_913_499_86, 3e-13);
+    near(nu.sensitivity.d_qoi["Re"], 0.003_734_310_652_249_977, 3e-13);
+    near(nu.sensitivity.d_qoi["Pr"], 11.861_927_954_205_81, 3e-13);
+    let boundary = point
+        .robin_boundary(
+            ThermalConductivity::new(0.033_657_148_617_592_12),
+            Length::new(0.075),
+            Temperature::new(400.0),
+        )
+        .unwrap();
+    assert_eq!(boundary.reference_temperature().value(), 400.0);
+    assert_eq!(boundary.coefficient().model.cards, [id.name()]);
+    near(
+        boundary.coefficient().value.value(),
+        10.952_423_851_698_576,
+        3e-13,
+    );
+    assert!(matches!(
+        evaluate(CARD, inputs(3_000.0, 0.68, 1.0)),
+        Err(CorrelationError::OutOfDomain { .. })
+    ));
+}
+
+#[test]
+fn wide_prandtl_sphere_keeps_the_published_limits_without_clamping() {
+    let id = CorrelationId::WidePrandtlSphere;
+    for (re, pr, expected) in [
+        (100.0, 0.003, 2.580_579_249_491_425_5),
+        (50_000.0, 10.0, 242.759_182_555_073_86),
+    ] {
+        let point = CorrelationInputs::forced(re, pr)
+            .evaluate_with_sensitivities(id)
+            .unwrap();
+        near(point.evidence().value, expected, 3e-13);
+        assert!(point.evidence().sensitivity.d_qoi.is_empty());
+    }
+    for (re, pr) in [
+        (100.0_f64.next_down(), 0.68),
+        (50_000.0_f64.next_up(), 0.68),
+        (3_000.0, 0.003_f64.next_down()),
+        (3_000.0, 10.0_f64.next_up()),
+    ] {
+        assert!(matches!(
+            evaluate(id, CorrelationInputs::forced(re, pr)),
+            Err(CorrelationError::OutOfDomain { .. })
+        ));
+    }
 }
 
 #[test]

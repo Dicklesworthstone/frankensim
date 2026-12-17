@@ -64,6 +64,14 @@ test('all eight uncertainty terms retain units, owners, reasons and explicit unk
   assert.equal(req.decision_headroom, 6.5);
 });
 
+test('G0 pass and fail cannot coexist with missing uncertainty, even when the missing list matches', () => {
+  for (const outcome of ['pass', 'fail']) {
+    const partial = budget([{...requirement('temperature.limit', outcome, true), decision_headroom:null}]);
+    assert.throws(() => readRequirementBudget(partial), /unmeasured.*indeterminate/);
+    assert.throws(() => requirementCSV(partial), /unmeasured.*indeterminate/);
+  }
+});
+
 test('absent or empty requirement budgets never fabricate a passing requirement', () => {
   assert.equal(readRequirementBudget(undefined), null);
   assert.equal(readRequirementBudget(null), null);

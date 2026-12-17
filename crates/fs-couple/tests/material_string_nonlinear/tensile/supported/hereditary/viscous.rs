@@ -5,6 +5,16 @@ use fs_couple::bowed_string::runtime::reciprocal::bank::nonlinear::longitudinal:
 const BRIDGE: [f64; 2] = [0.6, 0.8];
 
 fn viscous_source(cx: &Cx<'_>, gate: &CancelGate, limit: f64, eta: f64) -> NonlinearMaterialString {
+    viscous_source_at(cx, gate, RATE, limit, eta)
+}
+
+fn viscous_source_at(
+    cx: &Cx<'_>,
+    gate: &CancelGate,
+    rate: u32,
+    limit: f64,
+    eta: f64,
+) -> NonlinearMaterialString {
     let section = ConcentricElasticSection::try_new(
         0.0,
         vec![
@@ -24,6 +34,7 @@ fn viscous_source(cx: &Cx<'_>, gate: &CancelGate, limit: f64, eta: f64) -> Nonli
     polar(
         cx,
         gate,
+        rate,
         MaterialStringSource::Concentric {
             template: template(3),
             section,
@@ -81,6 +92,9 @@ fn lossy_image(
 #[test]
 fn g1_signed_layer_viscosity_and_memory_use_actual_sparse_modes_and_support_velocity() {
     with_cx(|cx, gate| {
+        // With both the dashpot and Maxwell layer the complete bound reaches
+        // 142,849 rad/s. Use one clock for all four constitutive comparisons.
+        let rate = 2 * MULTIMODE_RATE;
         let eta = 2e6;
         let displacement = 2e-5;
         let amplitudes = [2e-6, 1e-6];
@@ -105,7 +119,7 @@ fn g1_signed_layer_viscosity_and_memory_use_actual_sparse_modes_and_support_velo
                             state
                         })
                         .collect();
-                    let source = viscous_source(cx, gate, 1e9, eta);
+                    let source = viscous_source_at(cx, gate, rate, 1e9, eta);
                     let ea = source.axial_rigidity_n();
                     let loaded = lossy_image(
                         source,
@@ -119,7 +133,8 @@ fn g1_signed_layer_viscosity_and_memory_use_actual_sparse_modes_and_support_velo
                         hereditary,
                         gate,
                     );
-                    let run = loaded.clone().prepare(config_at(RATE), gate).unwrap();
+                    let config = config_at(rate);
+                    let run = loaded.clone().prepare(config, gate).unwrap();
                     let memory_count = if hereditary { modes.len() + 1 } else { 0 };
                     assert_eq!(run.system().relaxation_branch_count(), memory_count);
                     assert_eq!(
@@ -154,7 +169,7 @@ fn g1_signed_layer_viscosity_and_memory_use_actual_sparse_modes_and_support_velo
                     let mut bodies = vec![ImpactBody::free_mass(0.3, 0.25, 3.0).unwrap().0];
                     bodies.extend_from_slice(loaded.bodies());
                     let composed =
-                        ImpactSystem::new(bodies, vec![], vec![], vec![], config_at(RATE)).unwrap();
+                        ImpactSystem::new(bodies, vec![], vec![], vec![], config).unwrap();
                     assert_eq!(
                         assessed,
                         composed.support_tensile_assessment(1, 0).unwrap().unwrap()

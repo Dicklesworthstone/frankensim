@@ -8,13 +8,11 @@ import { createLiveAudioContext } from "./liveAudio";
 import { createLiveMix, KitLane, type GasSourceOptions, type KitBurst, type KitField, type KitMaterialOptions, type KitReady, type LiveMix } from "./mix";
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "./hiHat";
 import { LiveMidiInput, type MidiInputState } from "./midiInput";
-import { LiveKitMidi } from "./kitMidi";
+import { LiveKitMidi, type LiveKitPieceId as PieceId } from "./kitMidi";
 
 /** Slow-motion factor for the replay of each stroke's first milliseconds. */
 const SLOW = 60;
 const KIT_AHEAD_FRAMES = 1024;
-
-type PieceId = "kick" | "snare" | "tom-12" | "tom-14" | "hihat" | "crash" | "ride";
 
 interface PieceDef {
   id: PieceId;
@@ -64,15 +62,19 @@ const DONOR = { kick: [6, 7, 8], rack: [5, 6], floor: [4, 5, 6] };
 
 // Gains: each piece's 50 ms loudness matched to the real kit's (Salamander overheads), capped so a
 // standard stroke peaks at 0.55 of full scale (the live cymbals' attacks are too sharp to match).
+const SNARE: PieceDef = { id: "snare", name: "Snare", key: "S", speed: 4.5, gain: 0.0129, kind: "drum", finish: "#c9cdd3", benchMs: 450, scales: [6, 7, 8] };
 const PIECES: PieceDef[] = [
   { id: "kick", name: "Kick", key: "B", speed: 3.0, gain: 0.0319, kind: "kick", finish: "#5c1d1a", scales: DONOR.kick },
-  { id: "snare", name: "Snare", key: "S", speed: 4.5, gain: 0.0129, kind: "drum", finish: "#c9cdd3", benchMs: 450, scales: [6, 7, 8] },
+  SNARE,
   { id: "tom-12", name: "Rack tom", key: "T", speed: 3.5, gain: 0.0276, kind: "drum", finish: "#5c1d1a", scales: DONOR.rack },
   { id: "tom-14", name: "Floor tom", key: "F", speed: 3.5, gain: 0.0267, kind: "drum", finish: "#5c1d1a", scales: DONOR.floor },
   { id: "hihat", name: "Hi-hat", key: "H", speed: 2.5, gain: 0.134, kind: "hat", scales: HAT_SCALES },
   { id: "crash", name: "Crash", key: "C", speed: 6.0, gain: 0.0496, kind: "cymbal" },
   { id: "ride", name: "Ride", key: "R", speed: 2.5, gain: 0.182, kind: "cymbal" },
 ];
+// One visible snare, two independent histories. Use the MIDI player's wires-off
+// gain and offer the same grids and stick speed to both live simulations.
+const VOICES: PieceDef[] = [...PIECES, { ...SNARE, id: "snare-off", name: "Snare, wires off", gain: 0.0115 }];
 
 /** Where each piece sits, in a 1000-wide design space: centre, radii (perspective ellipse), draw order. */
 interface Spot { cx: number; cy: number; rx: number; ry: number; z: number }
@@ -123,6 +125,18 @@ export function mountLiveKit(root: HTMLElement): void {
   const slowLabel = el("div", { class: "kit-slow", hidden: "" }, `first ${(32 * 0.25).toFixed(0)} ms after the stroke, ${SLOW}× slower`);
   const stage = el("div", { class: "kit-stage" }, canvas, overlay, slowLabel);
   const hud = el("div", { class: "kit-hud", role: "status" });
+  type Snare = "snare" | "snare-off";
+  let selectedSnare: Snare = "snare", shownSnare: Snare = "snare";
+  const voiceFor = (id: PieceId): PieceId => id === "snare" ? selectedSnare : id;
+  const snareMode = el("div", { class: "seg", role: "group", "aria-label": "Snare wires for the next strike" });
+  for (const [id, label] of [["snare", "Wires on"], ["snare-off", "Wires off"]] as const) {
+    const button = el("button", { type: "button", "aria-pressed": String(id === selectedSnare) }, label);
+    button.addEventListener("click", () => {
+      selectedSnare = id;
+      for (const b of snareMode.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === button));
+    });
+    snareMode.append(button);
+  }
   const hatMode = el("div", { class: "seg", role: "group", "aria-label": "Hi-hat pedal" });
   let hatForceN = HIHAT_CLOSED_FORCE_N;
   const hatForce = el("input", { type: "range", min: "0", max: String(HIHAT_CLOSED_FORCE_N), step: "1",
@@ -140,6 +154,7 @@ export function mountLiveKit(root: HTMLElement): void {
   const buttons = el("div", { class: "kit-keys" });
   const controls = el("div", { class: "kit-controls" },
     el("label", { class: "kit-dyn" }, el("span", { class: "small muted" }, "Stroke"), dyn, dynLabel),
+    snareMode,
     hatMode, el("label", { class: "kit-dyn" }, el("span", { class: "small muted" }, "Pedal force"), hatForce, hatForceLabel));
   const midiSupported = typeof navigator.requestMIDIAccess === "function";
   const midiButton = el("button", { type: "button", class: "btn sm", disabled: "" }, "Connect MIDI");
@@ -157,6 +172,7 @@ export function mountLiveKit(root: HTMLElement): void {
     el("div", { class: "kit-atmosphere-grid" },
       el("label", {}, el("span", {}, "Input"), midiDevice),
       el("label", {}, el("span", {}, "Channel"), midiChannel)), midiButton, midiStatus,
+    el("p", { class: "small muted" }, "Snare pads follow the wire buttons. Timbale notes 65 and 66 always strike the wires-off snare."),
     el("p", { class: "small muted" }, "Pad velocity sets the physical stick speed. CC4 controls the hi-hat pedal: 0 releases it, 127 presses it to 80 N. Once CC4 arrives, closed/open note numbers preserve that pedal position. Without CC4, notes 42 and 46 request closed/open targets; note 44 only presses the pedal. Live input starts the 120 ms motion when the message arrives, without the preparation possible for a known score."));
   const numberInput = (value: number, min: number, max: number): HTMLInputElement =>
     el("input", { type: "number", value: String(value), min: String(min), max: String(max), step: "any", required: "" });
@@ -373,6 +389,7 @@ export function mountLiveKit(root: HTMLElement): void {
       } };
   }
   const evidence = el("details", { class: "evidence" }, el("summary", {}, "What is computed"),
+    el("p", { class: "small" }, "Choose Wires on or Wires off, then press S or tap the snare. Each setting has its own simulated drum and can keep ringing while you play the other. The surface shows the last one struck. The buttons do not move wires on a vibrating drum."),
     el("p", { class: "small" }, "Each piece is the same finite-difference solver as the drum kit above: tensioned Mylar heads with the air between them, von Kármán bronze shells, Hertz stick contacts, a felt beater, snare wires and a pedal-clamped hi-hat whose rims rub with dry friction. Here it runs on a grid several times coarser (picked per piece for this device when you start), so it is cheaper and loses detail above a few kHz. A piece that has gone quiet is not stepped until it is struck again."),
     el("p", { class: "small" }, "Press H or touch the hi-hat to strike it. O releases the pedal; P presses it. The force slider moves the same pull rod between 0 and 80 N over 120 ms, preserving both cymbals' motion. Closing a ringing hat brings its rims into contact; pedal-only actions add no stick strike. The starting force is settled before playback."),
     el("p", { class: "small muted" }, "The colours are the computed transverse velocity of the surface (warm up, cool down), drawn from the solver state about 20 ms ahead of what you hear. Energy is the kinetic energy of the piece; force is the peak stick force of the last stroke. Levels use one fixed gain per piece. Where a measured table exists, gain is rescaled for the chosen grid; the shared hi-hat keeps its declared gain throughout pedal motion and has no open/closed level correction."));
@@ -381,7 +398,7 @@ export function mountLiveKit(root: HTMLElement): void {
 
   const g = canvas.getContext("2d")!;
   const lives = new Map<PieceId, Live>();
-  for (const def of PIECES) lives.set(def.id, { def, lane: null, ready: null, cells: null, m: 0, img: null, off: null, field: null, vref: 1e-3, kinetic: 0, kpeak: 0, force: 0, lastStrike: null, replay: null, failure: null });
+  for (const def of VOICES) lives.set(def.id, { def, lane: null, ready: null, cells: null, m: 0, img: null, off: null, field: null, vref: 1e-3, kinetic: 0, kpeak: 0, force: 0, lastStrike: null, replay: null, failure: null });
   for (const def of PIECES) {
     const b = el("button", { type: "button", class: "kit-key" }, el("kbd", {}, def.key), def.name);
     b.addEventListener("click", () => hitCentre(def.id));
@@ -398,8 +415,9 @@ export function mountLiveKit(root: HTMLElement): void {
   let visible = true; // the canvas is on screen (an IntersectionObserver below keeps this)
 
   const midiKit = new LiveKitMidi({
-    strike: (piece, u, v, factor, frame) => {
+    strike: (pad, u, v, factor, frame) => {
       if (!running) return;
+      const piece = voiceFor(pad);
       const live = lives.get(piece);
       if (!live?.ready || !live.lane) return;
       hitAt(piece, u * live.ready.radius, v * live.ready.radius, live.def.speed * factor, frame);
@@ -502,7 +520,7 @@ export function mountLiveKit(root: HTMLElement): void {
     let busy = false;
     let slowTag = false;
     for (const p of PIECES) {
-      const L = lives.get(p.id)!;
+      const L = lives.get(p.id === "snare" ? shownSnare : p.id)!;
       const s = px(spotOf(p.id));
       let fade = L.kpeak > 0 ? Math.max(0, Math.min(1, (Math.log10(Math.max(L.kinetic, 1e-30) / L.kpeak) + 4.5) / 4.5)) : 0;
       let src: Float32Array | null = L.field ? L.field.v : null;
@@ -612,14 +630,16 @@ export function mountLiveKit(root: HTMLElement): void {
   }
   function hitAt(id: PieceId, x: number, y: number, speed: number, frame?: number): void {
     const L = lives.get(id)!;
-    if (!L.lane) return;
+    if (!L.lane || L.failure) return;
     L.lane.strike(x, y, speed, frame);
+    if (id === "snare" || id === "snare-off") shownSnare = id;
     L.force = 0;
     L.lastStrike = { x, y, at: performance.now() };
     kickDraw();
   }
-  function hitCentre(id: PieceId): void {
+  function hitCentre(surface: PieceId): void {
     if (!running) { void begin(); return; }
+    const id = voiceFor(surface);
     const L = lives.get(id)!;
     const R = L.ready?.radius ?? 0.2;
     const at = id === "kick" ? [0, 0.02] : id.startsWith("hihat") || id === "crash" ? [0.85 * R, 0] : id === "ride" ? [0.6 * R, 0] : [0.35 * R, 0.1 * R];
@@ -631,7 +651,7 @@ export function mountLiveKit(root: HTMLElement): void {
       const s = px(spotOf(p.id));
       const u = (cx - s.cx) / s.rx, v = (cy - s.cy) / s.ry;
       if (u * u + v * v <= 1.04) {
-        const id = p.id;
+        const id = voiceFor(p.id);
         const R = lives.get(id)!.ready?.radius ?? 0.2;
         return { id, x: u * R, y: v * R };
       }
@@ -669,7 +689,7 @@ export function mountLiveKit(root: HTMLElement): void {
     running = false;
     midiInput.disconnect();
     midiButton.disabled = true;
-    for (const L of lives.values()) { L.lane?.dispose(); L.lane = null; L.field = null; L.kinetic = 0; L.replay = null; L.failure = null; }
+    for (const L of lives.values()) { L.lane?.dispose(); L.lane = null; L.field = null; L.kinetic = 0; L.replay = null; L.lastStrike = null; L.failure = null; }
     mix?.dispose();
     mix = null;
     // nothing plays: the audio device rests until the next start resumes it
@@ -711,7 +731,7 @@ export function mountLiveKit(root: HTMLElement): void {
       if (my !== session) { m.dispose(); return; }
       mix = m;
       let built = 0;
-      await Promise.all(PIECES.map(async (def) => {
+      await Promise.all(VOICES.map(async (def) => {
         const L = lives.get(def.id)!;
         const lane = new KitLane(m, def.id, { gain: def.gain, gasRecord: environment.record, gasSources, materials,
           ...(def.id === "hihat" ? { hihatPedal: { initialForceN: initialHatForceN } } : {}),
@@ -770,7 +790,7 @@ export function mountLiveKit(root: HTMLElement): void {
         L.off.width = L.off.height = m2;
         L.img = new ImageData(m2, m2);
         built += 1;
-        if (my === session) start.textContent = `Building the kit… ${built}/${PIECES.length}`;
+        if (my === session) start.textContent = `Building the kit… ${built}/${VOICES.length}`;
       }));
       if (my !== session) return;
       running = true;
@@ -825,9 +845,9 @@ export function mountLiveKit(root: HTMLElement): void {
   });
 
   function paintHud(): void {
-    hud.replaceChildren(...PIECES.map((p) => {
+    hud.replaceChildren(...VOICES.map((p) => {
       const L = lives.get(p.id)!, r = L.ready!;
-      return el("span", { class: "kit-hud-item" }, el("b", {}, p.name),
+      return el("span", { class: "kit-hud-item" }, el("b", {}, p.id === "snare" ? "Snare, wires on" : p.name),
         L.failure ? ` stopped: ${L.failure}` : ` ${r.info.surfaceNodes} nodes · grid ${r.scale}× · ${r.realtime.toFixed(1)}× real time`
           + (r.refused ?? []).map((x) => ` · ${x.scale}× refused: ${x.message}`).join(""));
     }));

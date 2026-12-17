@@ -9,7 +9,7 @@ system	oboe, conservatory system, lowest fundamental 233 Hz (B-flat) per the sou
 holder	in the possession of and played by the second author, A. de Bruijn (source sec. 6); not accessible to FrankenSim
 reference_state	assembled
 environment	unstated
-source_ids	nederveen-de-bruijn-1967-oboe-holes;nederveen-de-bruijn-1967-oboe-bore-figure-reads
+source_ids	nederveen-de-bruijn-1967-oboe-holes;nederveen-de-bruijn-1967-oboe-bore-figure-reads;conservatoire-octave-vents-authored
 target_relation	population evidence for the oboe family bore and tone-hole lattice; not the instrument of the UIowa oboe recordings (whose maker and model the Iowa pages do not give)
 hole_numbering	hole numbers 1 to 22 as printed in Table III, counted from the reed end; 4a/4b and 14a/14b are two tuning functions of one hole (the b rows carry no geometry of their own); holes 1 to 11 are in the upper joint, 12 to 21 in the lower branch and hole 22 in the bell (source sec. 6)
 hole_flags_as_printed	1 k; 2 k; 3 k; 4a k; 5 k; 6 k; 7 o; 8 k; 9 k; 10 o; 11 k,u; 12 k,u; 13 k; 14a o,u; 15 k,u; 16 o,u; 17 k; 18 k,u; 19 k; 20 k,u; 21 k; 22 k; legend from the Table III header: key (k), hole (o), undercutting (u)

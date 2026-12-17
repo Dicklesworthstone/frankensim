@@ -267,11 +267,31 @@ impl FlueVoice {
     /// The series pressure the cut jet delivers for cut flow `cut_flow_m3_s`: the volume drive
     /// `source_coeff dQ_j/dt` and, only when the momentum drive is attached, its `p_mom`. Without the row this
     /// is the original expression and nothing is added.
-    pub(super) fn jet_source_pa(&self, cut_flow_m3_s: f64, c: JetStepCoefficients)
+    /// A trial carries its displacement. At the two bracketing extremes
+    /// (`None`) all strips have the same empty or full cut.
+    pub(super) fn jet_source_pa(&self, cut_flow_m3_s: f64, c: JetStepCoefficients, eta_m: Option<f64>)
         -> Result<f64, FlueError>
     {
         let volume = self.source_coeff * (cut_flow_m3_s - self.flow_prev) / self.dt;
         if let Some(drive) = self.bickley_momentum {
+            if let Some(edge) = self.jet_edge.filter(|edge| edge.incidence_rad != 0.0) {
+                // J is cubic in the local fraction. Integrate J_cut - J_rest
+                // on the volume quadrature, before averaging. Since dQ_i/deta
+                // is nonnegative, summing dJ_i <= rho U dQ_i preserves the
+                // same pressure slope bound even for a partially filled rim.
+                let speed = self.momentum_speed_m_s(&c);
+                let mut pressure = 0.0;
+                for (sag, weight) in edge.strips(self.jet_width_m) {
+                    let cut = |eta: f64| {
+                        let y = (eta - c.offset_m - sag) / c.half_width_m;
+                        c.q_max * (0.5 * (1.0 + y.tanh()))
+                    };
+                    let local = eta_m.map_or(cut_flow_m3_s, cut);
+                    pressure += weight * drive.pressure_pa(speed, c.q_max, local, cut(0.0))
+                        .map_err(|what| FlueError::Invalid { what })?;
+                }
+                return Ok(volume + pressure);
+            }
             let rest = rest_cut_flow_m3_s(c.q_max, c.offset_m, c.half_width_m);
             let pressure = drive.pressure_pa(self.momentum_speed_m_s(&c), c.q_max, cut_flow_m3_s, rest)
                 .map_err(|what| FlueError::Invalid { what })?;
@@ -285,7 +305,7 @@ impl FlueVoice {
                     + drive.pressure_pa(
                         speed,
                         cut_flow_m3_s,
-                        rest_cut_flow_m3_s(c.q_max, c.offset_m, c.half_width_m),
+                        self.jet_cut_m3_s(0.0, c),
                     )
             }
         })

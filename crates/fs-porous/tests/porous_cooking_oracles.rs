@@ -12,7 +12,8 @@ use fs_porous::kinetics::{
     MOLAR_MASS_GLUCOSE_KG_MOL,
 };
 use fs_porous::solver1d::{
-    ConstantThermalOverride, STANDARD_ATMOSPHERE_PA, saturation_vapor_pressure_water_pa,
+    ConstantThermalOverride, STANDARD_ATMOSPHERE_PA, boiling_point_k,
+    saturation_vapor_pressure_water_pa,
 };
 use fs_porous::{
     AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, EggCoagulationCard,
@@ -28,6 +29,26 @@ use fs_ports::component::{
 };
 use fs_qty::Dims;
 use std::collections::BTreeMap;
+
+#[test]
+fn g0_boiling_inverts_the_forward_curve_and_its_pressure_slope() {
+    let psat = saturation_vapor_pressure_water_pa;
+    for t in [273.16, 640.0] {
+        assert_eq!(boiling_point_k(psat(t), 1.0), (t, 0.0));
+    }
+    assert_eq!(boiling_point_k(0.0, 1.0), (273.16, 0.0));
+    assert_eq!(boiling_point_k(25.0e6, 1.0), (640.0, 0.0));
+    // Cross-check the inverse against the forward curve's independent power
+    // evaluation and a centered difference in kelvin, including dilute water.
+    for t in [273.17, 300.0, 350.0, 373.15, 410.0, 520.0, 639.99] {
+        for activity in [1.0, 0.85, 0.1, 1.0e-4] {
+            let (recovered, dt_dp) = boiling_point_k(activity * psat(t), activity);
+            let dp_dt = activity * (psat(t + 0.001) - psat(t - 0.001)) / 0.002;
+            assert!((recovered - t).abs() < 2.0e-10, "{t} K, aw={activity}");
+            assert!((dt_dp * dp_dt - 1.0).abs() < 1.0e-8, "{t} K, aw={activity}");
+        }
+    }
+}
 
 fn with_cx(f: impl FnOnce(&Cx<'_>)) {
     let gate = CancelGate::new_clock_free();

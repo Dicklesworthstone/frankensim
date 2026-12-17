@@ -17,6 +17,7 @@
 //! compatibility, or validate a foreign model.
 
 use core::fmt;
+use core::fmt::Write as _;
 use core::num::NonZeroU64;
 
 use std::collections::BTreeMap;
@@ -27,15 +28,22 @@ use fs_blake3::identity::{
 };
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_evidence::{COLOR_ALGEBRA_VERSION, ColorRank};
+use fs_exec::{Cancelled, Cx};
+use fs_geom::{Aabb, Chart, Point3, Vec3};
 
 use crate::IR_VERSION;
 
-use super::{AdmittedMachineGraph, MachineGraphIdV1, MachineIdError, StateSlotId, TerminalId};
+use super::{
+    AdmittedMachineGraph, MachineClock, MachineGraphIdV1, MachineIdError, MaterialTarget,
+    RelationMode, StateSlotId, SurfacePatchId, TerminalCausality, TerminalId, TerminalShape,
+};
 
 /// Identity-schema version for the admitted engineering workflow.
 pub const MACHINE_WORKFLOW_SCHEMA_VERSION_V1: u32 = 1;
 /// Identity-schema version for one quarantined foreign execution receipt.
 pub const FOREIGN_EXECUTION_SCHEMA_VERSION_V1: u32 = 1;
+/// Schema version for pure-Rust deterministic SSP 2.0 export receipts.
+pub const SSP20_EXPORT_SCHEMA_VERSION_V1: u32 = 1;
 /// Exact number of stages in the version-one engineering workflow.
 pub const MACHINE_WORKFLOW_STAGE_COUNT_V1: usize = 10;
 /// Maximum foreign output bindings retained by one execution receipt.
@@ -46,6 +54,12 @@ pub const MAX_INTEROP_MODEL_DESCRIPTION_BYTES_V1: usize = 4 * 1_024 * 1_024;
 pub const MAX_INTEROP_ROOT_PREFIX_BYTES_V1: usize = 64 * 1_024;
 /// Maximum attributes accepted on an interop document root.
 pub const MAX_INTEROP_ROOT_ATTRIBUTES_V1: usize = 64;
+/// Maximum UTF-8 bytes permitted in an exported SSP 2.0 system name.
+pub const MAX_SSP20_EXPORT_NAME_BYTES_V1: usize = 128;
+/// Maximum deterministic grid samples evaluated for one region predicate binding.
+pub const MAX_REGION_PREDICATE_SAMPLES_V1: usize = 65_536;
+/// SSP 2.0 `<Annotation type="...">` carrying FrankenSim durable identity metadata.
+pub const SSP20_FRANKENSIM_ANNOTATION_TYPE_V1: &str = "org.frankensim.machine-ir.identity.v1";
 /// Mandatory marker bound into every foreign execution identity.
 pub const FOREIGN_EXECUTION_NO_AUTHORITY_POLICY_V1: &str =
     "foreign-execution-estimated-only-no-native-authority";
@@ -1909,4 +1923,1061 @@ fn encode_foreign_execution_identity(
 fn append_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     out.extend_from_slice(bytes);
+}
+
+/// Fail-closed refusal from exporting an admitted Machine graph as SSP 2.0 XML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ssp20ExportRefusalV1 {
+    /// Export system name was empty or whitespace-only.
+    EmptySystemName,
+    /// Export system name exceeded the public byte bound.
+    SystemNameTooLong {
+        /// Submitted UTF-8 byte length.
+        actual: usize,
+        /// Versioned maximum byte length.
+        max: usize,
+    },
+    /// Export system name contained a control byte not permitted in attributes.
+    ForbiddenSystemNameCharacter {
+        /// Byte offset in the submitted name.
+        offset: usize,
+        /// Offending byte.
+        byte: u8,
+    },
+    /// Supplied workflow was admitted against a different Machine graph.
+    WorkflowGraphMismatch {
+        /// Graph bound to the supplied workflow.
+        workflow_graph: MachineGraphIdV1,
+        /// Exact supplied admitted graph.
+        supplied_graph: MachineGraphIdV1,
+    },
+    /// Rendered SSP 2.0 XML exceeded the bounded model-description cap.
+    ExportTooLarge {
+        /// Rendered byte length.
+        actual: usize,
+        /// Versioned maximum byte length.
+        max: usize,
+    },
+    /// Internal preflight invariant failed on the exported SSP 2.0 bytes.
+    PreflightInvariantFailed(ModelDescriptionPreflightRefusalV1),
+}
+
+impl Ssp20ExportRefusalV1 {
+    /// Stable diagnostic rule code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::EmptySystemName => "Ssp20ExportEmptySystemName",
+            Self::SystemNameTooLong { .. } => "Ssp20ExportSystemNameTooLong",
+            Self::ForbiddenSystemNameCharacter { .. } => "Ssp20ExportForbiddenNameByte",
+            Self::WorkflowGraphMismatch { .. } => "Ssp20ExportWorkflowGraphMismatch",
+            Self::ExportTooLarge { .. } => "Ssp20ExportTooLarge",
+            Self::PreflightInvariantFailed(_) => "Ssp20ExportPreflightFailed",
+        }
+    }
+
+    /// Actionable deterministic repair hint.
+    #[must_use]
+    pub const fn fix(&self) -> &'static str {
+        match self {
+            Self::EmptySystemName
+            | Self::SystemNameTooLong { .. }
+            | Self::ForbiddenSystemNameCharacter { .. } => {
+                "supply a non-empty, control-free SSP 2.0 system name within the byte cap"
+            }
+            Self::WorkflowGraphMismatch { .. } => {
+                "supply either no workflow or one admitted against the exact exported Machine graph"
+            }
+            Self::ExportTooLarge { .. } => {
+                "partition the Machine graph before exporting within the bounded SSP 2.0 byte cap"
+            }
+            Self::PreflightInvariantFailed(_) => {
+                "inspect the preflight refusal and repair the SSP 2.0 root coordinate"
+            }
+        }
+    }
+}
+
+impl fmt::Display for Ssp20ExportRefusalV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptySystemName => {
+                formatter.write_str("SSP 2.0 export system name must not be empty")
+            }
+            Self::SystemNameTooLong { actual, max } => write!(
+                formatter,
+                "SSP 2.0 export system name has {actual} bytes; maximum is {max}"
+            ),
+            Self::ForbiddenSystemNameCharacter { offset, byte } => write!(
+                formatter,
+                "SSP 2.0 export system name contains forbidden control byte 0x{byte:02x} at offset {offset}"
+            ),
+            Self::WorkflowGraphMismatch { .. } => {
+                formatter.write_str("workflow supplied to SSP 2.0 export belongs to another Machine graph")
+            }
+            Self::ExportTooLarge { actual, max } => write!(
+                formatter,
+                "exported SSP 2.0 document has {actual} bytes; maximum is {max}"
+            ),
+            Self::PreflightInvariantFailed(err) => {
+                write!(formatter, "exported SSP 2.0 failed structural preflight: {err}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Ssp20ExportRefusalV1 {}
+
+/// Pure-Rust deterministic SSP 2.0 export preserving durable Machine-IR identity.
+///
+/// The exported XML carries every subsystem, terminal, state slot, owned
+/// geometry/contact handle, and directed relation together with exact 64-hex
+/// FrankenSim durable identities in `org.frankensim.machine-ir.identity.v1`
+/// annotations, and is self-checked through the SSP 2.0 structural preflight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ssp20MachineExportV1 {
+    system_name: Box<str>,
+    machine_graph_id: MachineGraphIdV1,
+    workflow_id: Option<MachineWorkflowIdV1>,
+    xml: String,
+    content_hash: ContentHash,
+    preflight: InteropModelDescriptionPreflightV1,
+    component_count: usize,
+    connector_count: usize,
+    connection_count: usize,
+}
+
+impl Ssp20MachineExportV1 {
+    /// Exported SSP 2.0 system name.
+    #[must_use]
+    pub fn system_name(&self) -> &str {
+        &self.system_name
+    }
+
+    /// Exact admitted Machine graph identity embedded in the export.
+    #[must_use]
+    pub const fn machine_graph_id(&self) -> MachineGraphIdV1 {
+        self.machine_graph_id
+    }
+
+    /// Exact admitted workflow identity embedded in the export, when supplied.
+    #[must_use]
+    pub const fn workflow_id(&self) -> Option<MachineWorkflowIdV1> {
+        self.workflow_id
+    }
+
+    /// Complete deterministic UTF-8 SSP 2.0 `SystemStructureDescription` XML.
+    #[must_use]
+    pub fn xml(&self) -> &str {
+        &self.xml
+    }
+
+    /// Raw UTF-8 bytes of the exported SSP 2.0 document.
+    #[must_use]
+    pub fn xml_bytes(&self) -> &[u8] {
+        self.xml.as_bytes()
+    }
+
+    /// Deterministic BLAKE3 content hash of the exact exported XML bytes.
+    #[must_use]
+    pub const fn content_hash(&self) -> ContentHash {
+        self.content_hash
+    }
+
+    /// Structural preflight receipt proving the exported bytes conform to the
+    /// SSP 2.0 root-coordinate boundary checked on import.
+    #[must_use]
+    pub const fn preflight(&self) -> InteropModelDescriptionPreflightV1 {
+        self.preflight
+    }
+
+    /// Number of exported SSP `<Component>` elements (one per subsystem).
+    #[must_use]
+    pub const fn component_count(&self) -> usize {
+        self.component_count
+    }
+
+    /// Number of exported SSP `<Connector>` elements (one per terminal).
+    #[must_use]
+    pub const fn connector_count(&self) -> usize {
+        self.connector_count
+    }
+
+    /// Number of exported SSP `<Connection>` elements (one per relation).
+    #[must_use]
+    pub const fn connection_count(&self) -> usize {
+        self.connection_count
+    }
+
+    /// Build an exact [`InteropArtifactRefV1`] referencing these exported SSP
+    /// bytes for round-trip consumption or ledger recording.
+    ///
+    /// # Errors
+    /// Refuses a noncanonical artifact namespace.
+    pub fn artifact_ref(
+        &self,
+        namespace: impl Into<String>,
+    ) -> Result<InteropArtifactRefV1, InteropReferenceErrorV1> {
+        let schema_version = NonZeroU64::new(u64::from(SSP20_EXPORT_SCHEMA_VERSION_V1))
+            .expect("SSP20_EXPORT_SCHEMA_VERSION_V1 is nonzero");
+        InteropArtifactRefV1::new(namespace, schema_version, self.content_hash)
+    }
+}
+
+/// Export an admitted Machine graph (and optional checked workflow) to
+/// deterministic SSP 2.0 `SystemStructureDescription` XML without losing
+/// durable FrankenSim identities.
+///
+/// # Errors
+/// Refuses an invalid system name, a workflow bound to another Machine graph,
+/// or an export exceeding [`MAX_INTEROP_MODEL_DESCRIPTION_BYTES_V1`].
+#[allow(clippy::too_many_lines)]
+pub fn export_machine_graph_ssp20_v1(
+    graph: &AdmittedMachineGraph,
+    system_name: &str,
+    workflow: Option<&AdmittedMachineWorkflowV1>,
+) -> Result<Ssp20MachineExportV1, Ssp20ExportRefusalV1> {
+    if system_name.trim().is_empty() {
+        return Err(Ssp20ExportRefusalV1::EmptySystemName);
+    }
+    if system_name.len() > MAX_SSP20_EXPORT_NAME_BYTES_V1 {
+        return Err(Ssp20ExportRefusalV1::SystemNameTooLong {
+            actual: system_name.len(),
+            max: MAX_SSP20_EXPORT_NAME_BYTES_V1,
+        });
+    }
+    for (offset, byte) in system_name.bytes().enumerate() {
+        if byte < 0x20 || byte == 0x7f {
+            return Err(Ssp20ExportRefusalV1::ForbiddenSystemNameCharacter { offset, byte });
+        }
+    }
+    if let Some(wf) = workflow
+        && wf.machine_graph_id() != graph.identity()
+    {
+        return Err(Ssp20ExportRefusalV1::WorkflowGraphMismatch {
+            workflow_graph: wf.machine_graph_id(),
+            supplied_graph: graph.identity(),
+        });
+    }
+
+    let mut subsystems: Vec<_> = graph.subsystems().iter().collect();
+    subsystems.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+
+    let mut terminals_by_owner: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+    let mut terminal_owner_by_key: BTreeMap<&str, &str> = BTreeMap::new();
+    for terminal in graph.terminals() {
+        terminals_by_owner
+            .entry(terminal.owner.canonical_key())
+            .or_default()
+            .push(terminal);
+        terminal_owner_by_key.insert(
+            terminal.id.canonical_key(),
+            terminal.owner.canonical_key(),
+        );
+    }
+    for list in terminals_by_owner.values_mut() {
+        list.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+    }
+
+    let mut relations: Vec<_> = graph.relations().iter().collect();
+    relations.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+
+    let mut clocks: Vec<_> = graph.clocks().iter().collect();
+    clocks.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+
+    let mut ports: Vec<_> = graph.ports().iter().collect();
+    ports.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+
+    let mut materials: Vec<_> = graph.materials().iter().collect();
+    materials.sort_by(|a, b| {
+        material_target_key(&a.target).cmp(material_target_key(&b.target))
+    });
+
+    let mut interfaces: Vec<_> = graph.interfaces().iter().collect();
+    interfaces.sort_by(|a, b| a.id.canonical_key().cmp(b.id.canonical_key()));
+
+    let escaped_name = xml_escape_attr(system_name);
+    let graph_hex = graph.identity().to_hex();
+    let mut xml = String::with_capacity(2_048);
+    xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let _ = writeln!(
+        xml,
+        "<SystemStructureDescription xmlns=\"{SSP20_SYSTEM_STRUCTURE_NAMESPACE_V1}\" version=\"2.0\" name=\"{escaped_name}\">"
+    );
+    let _ = writeln!(xml, "  <System name=\"{escaped_name}\">");
+
+    xml.push_str("    <Elements>\n");
+    for subsystem in &subsystems {
+        let sub_key = xml_escape_attr(subsystem.id.canonical_key());
+        let sub_hex = subsystem.id.identity().to_hex();
+        let model_ns = xml_escape_attr(subsystem.model.namespace());
+        let model_ver = subsystem.model.schema_version().get();
+        let model_hex = hex_32(&subsystem.model.semantic_digest());
+        let _ = writeln!(
+            xml,
+            "      <Component type=\"application/x-frankensim-subsystem\" name=\"{sub_key}\" source=\"frankensim://{model_ns}@v{model_ver}#{model_hex}\">"
+        );
+
+        let owned_terminals = terminals_by_owner
+            .get(subsystem.id.canonical_key())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        xml.push_str("        <Connectors>\n");
+        for term in owned_terminals {
+            let term_key = xml_escape_attr(term.id.canonical_key());
+            let term_hex = term.id.identity().to_hex();
+            let ssp_kind = match term.causality {
+                TerminalCausality::Input | TerminalCausality::ExternalInput => "input",
+                TerminalCausality::Output => "output",
+            };
+            let fs_causality = match term.causality {
+                TerminalCausality::Input => "input",
+                TerminalCausality::Output => "output",
+                TerminalCausality::ExternalInput => "external-input",
+            };
+            let clock_key = xml_escape_attr(term.clock.canonical_key());
+            let frame_key = xml_escape_attr(term.frame.canonical_key());
+            let dims = term.quantity.dims().0;
+            let shape = format_terminal_shape(term.shape);
+            let _ = writeln!(
+                xml,
+                "          <Connector name=\"{term_key}\" kind=\"{ssp_kind}\">"
+            );
+            xml.push_str("            <Real/>\n");
+            xml.push_str("            <Annotations>\n");
+            let _ = writeln!(
+                xml,
+                "              <Annotation type=\"{SSP20_FRANKENSIM_ANNOTATION_TYPE_V1}\">"
+            );
+            let _ = writeln!(
+                xml,
+                "                <FrankenSimTerminal id=\"{term_hex}\" key=\"{term_key}\" causality=\"{fs_causality}\" clock=\"{clock_key}\" frame=\"{frame_key}\" dims=\"{},{},{},{},{},{}\" shape=\"{shape}\"/>",
+                dims[0], dims[1], dims[2], dims[3], dims[4], dims[5]
+            );
+            xml.push_str("              </Annotation>\n");
+            xml.push_str("            </Annotations>\n");
+            xml.push_str("          </Connector>\n");
+        }
+        xml.push_str("        </Connectors>\n");
+
+        xml.push_str("        <Annotations>\n");
+        let _ = writeln!(
+            xml,
+            "          <Annotation type=\"{SSP20_FRANKENSIM_ANNOTATION_TYPE_V1}\">"
+        );
+        let _ = writeln!(
+            xml,
+            "            <FrankenSimSubsystem id=\"{sub_hex}\" key=\"{sub_key}\" modelNamespace=\"{model_ns}\" modelVersion=\"{model_ver}\" modelDigest=\"{model_hex}\">"
+        );
+
+        let mut bodies: Vec<_> = subsystem.bodies.iter().collect();
+        bodies.sort_by(|a, b| a.canonical_key().cmp(b.canonical_key()));
+        for body in bodies {
+            let _ = writeln!(
+                xml,
+                "              <Body key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(body.canonical_key()),
+                body.identity().to_hex()
+            );
+        }
+        let mut patches: Vec<_> = subsystem.surface_patches.iter().collect();
+        patches.sort_by(|a, b| a.canonical_key().cmp(b.canonical_key()));
+        for patch in patches {
+            let _ = writeln!(
+                xml,
+                "              <SurfacePatch key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(patch.canonical_key()),
+                patch.identity().to_hex()
+            );
+        }
+        let mut features: Vec<_> = subsystem.contact_features.iter().collect();
+        features.sort_by(|a, b| a.canonical_key().cmp(b.canonical_key()));
+        for feat in features {
+            let _ = writeln!(
+                xml,
+                "              <ContactFeature key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(feat.canonical_key()),
+                feat.identity().to_hex()
+            );
+        }
+        let mut states: Vec<_> = subsystem.state_slots.iter().collect();
+        states.sort_by(|a, b| a.canonical_key().cmp(b.canonical_key()));
+        for state in states {
+            let _ = writeln!(
+                xml,
+                "              <StateSlot key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(state.canonical_key()),
+                state.identity().to_hex()
+            );
+        }
+
+        xml.push_str("            </FrankenSimSubsystem>\n");
+        xml.push_str("          </Annotation>\n");
+        xml.push_str("        </Annotations>\n");
+        xml.push_str("      </Component>\n");
+    }
+    xml.push_str("    </Elements>\n");
+
+    xml.push_str("    <Connections>\n");
+    for rel in &relations {
+        let src_key = rel.source.canonical_key();
+        let dst_key = rel.target.canonical_key();
+        let src_owner = terminal_owner_by_key.get(src_key).copied().unwrap_or("");
+        let dst_owner = terminal_owner_by_key.get(dst_key).copied().unwrap_or("");
+        let rel_key = xml_escape_attr(rel.id.canonical_key());
+        let rel_hex = rel.id.identity().to_hex();
+        let _ = writeln!(
+            xml,
+            "      <Connection startElement=\"{}\" startConnector=\"{}\" endElement=\"{}\" endConnector=\"{}\">",
+            xml_escape_attr(src_owner),
+            xml_escape_attr(src_key),
+            xml_escape_attr(dst_owner),
+            xml_escape_attr(dst_key)
+        );
+        xml.push_str("        <Annotations>\n");
+        let _ = writeln!(
+            xml,
+            "          <Annotation type=\"{SSP20_FRANKENSIM_ANNOTATION_TYPE_V1}\">"
+        );
+        match &rel.mode {
+            RelationMode::Algebraic { solve_policy } => {
+                let policy_attr = solve_policy.as_ref().map_or_else(String::new, |p| {
+                    format!(
+                        " solvePolicy=\"{}@v{}#{}\"",
+                        xml_escape_attr(p.namespace()),
+                        p.schema_version().get(),
+                        hex_32(&p.semantic_digest())
+                    )
+                });
+                let _ = writeln!(
+                    xml,
+                    "            <FrankenSimRelation id=\"{rel_hex}\" key=\"{rel_key}\" mode=\"algebraic\"{policy_attr}/>"
+                );
+            }
+            RelationMode::Stateful { state_slot } => {
+                let _ = writeln!(
+                    xml,
+                    "            <FrankenSimRelation id=\"{rel_hex}\" key=\"{rel_key}\" mode=\"stateful\" stateSlotKey=\"{}\" stateSlotId=\"{}\"/>",
+                    xml_escape_attr(state_slot.canonical_key()),
+                    state_slot.identity().to_hex()
+                );
+            }
+        }
+        xml.push_str("          </Annotation>\n");
+        xml.push_str("        </Annotations>\n");
+        xml.push_str("      </Connection>\n");
+    }
+    xml.push_str("    </Connections>\n");
+    xml.push_str("  </System>\n");
+
+    xml.push_str("  <Annotations>\n");
+    let _ = writeln!(
+        xml,
+        "    <Annotation type=\"{SSP20_FRANKENSIM_ANNOTATION_TYPE_V1}\">"
+    );
+    let workflow_attr = workflow.map_or_else(String::new, |wf| {
+        format!(" workflowId=\"{}\"", wf.identity().to_hex())
+    });
+    let _ = writeln!(
+        xml,
+        "      <FrankenSimMachineIdentity schemaVersion=\"{SSP20_EXPORT_SCHEMA_VERSION_V1}\" irVersion=\"{IR_VERSION}\" machineGraphId=\"{graph_hex}\"{workflow_attr} clocks=\"{}\" ports=\"{}\" materials=\"{}\" interfaces=\"{}\">",
+        clocks.len(),
+        ports.len(),
+        materials.len(),
+        interfaces.len()
+    );
+    for clock in &clocks {
+        let mode = match clock.clock {
+            MachineClock::Continuous => "continuous".to_owned(),
+            MachineClock::Periodic {
+                period_ns,
+                phase_ns,
+            } => format!("periodic:{}:{}", period_ns.get(), phase_ns),
+            MachineClock::EventDriven => "event-driven".to_owned(),
+        };
+        let _ = writeln!(
+            xml,
+            "        <Clock key=\"{}\" id=\"{}\" mode=\"{mode}\"/>",
+            xml_escape_attr(clock.id.canonical_key()),
+            clock.id.identity().to_hex()
+        );
+    }
+    for port in &ports {
+        let _ = writeln!(
+            xml,
+            "        <Port key=\"{}\" id=\"{}\" owner=\"{}\" effort=\"{}\" flow=\"{}\"/>",
+            xml_escape_attr(port.id.canonical_key()),
+            port.id.identity().to_hex(),
+            xml_escape_attr(port.owner.canonical_key()),
+            xml_escape_attr(port.effort.canonical_key()),
+            xml_escape_attr(port.flow.canonical_key())
+        );
+    }
+    for mat in &materials {
+        let (target_kind, target_key, target_hex) = match &mat.target {
+            MaterialTarget::Body(id) => ("body", id.canonical_key(), id.identity().to_hex()),
+            MaterialTarget::SurfacePatch(id) => {
+                ("surface-patch", id.canonical_key(), id.identity().to_hex())
+            }
+        };
+        let _ = writeln!(
+            xml,
+            "        <MaterialBinding targetKind=\"{target_kind}\" targetKey=\"{}\" targetId=\"{target_hex}\" material=\"{}@v{}#{}\"/>",
+            xml_escape_attr(target_key),
+            xml_escape_attr(mat.material.namespace()),
+            mat.material.schema_version().get(),
+            hex_32(&mat.material.semantic_digest())
+        );
+    }
+    for iface in &interfaces {
+        let _ = writeln!(
+            xml,
+            "        <InterfaceBinding key=\"{}\" id=\"{}\" negative=\"{}\" positive=\"{}\" card=\"{}@v{}#{}\"/>",
+            xml_escape_attr(iface.id.canonical_key()),
+            iface.id.identity().to_hex(),
+            xml_escape_attr(iface.negative.canonical_key()),
+            xml_escape_attr(iface.positive.canonical_key()),
+            xml_escape_attr(iface.interface.namespace()),
+            iface.interface.schema_version().get(),
+            hex_32(&iface.interface.semantic_digest())
+        );
+    }
+    xml.push_str("      </FrankenSimMachineIdentity>\n");
+    xml.push_str("    </Annotation>\n");
+    xml.push_str("  </Annotations>\n");
+    xml.push_str("</SystemStructureDescription>\n");
+
+    if xml.len() > MAX_INTEROP_MODEL_DESCRIPTION_BYTES_V1 {
+        return Err(Ssp20ExportRefusalV1::ExportTooLarge {
+            actual: xml.len(),
+            max: MAX_INTEROP_MODEL_DESCRIPTION_BYTES_V1,
+        });
+    }
+
+    let preflight = preflight_model_description_bytes(InterchangeStandardV1::Ssp20, xml.as_bytes())
+        .map_err(Ssp20ExportRefusalV1::PreflightInvariantFailed)?;
+    let content_hash = preflight.content_hash();
+
+    Ok(Ssp20MachineExportV1 {
+        system_name: system_name.into(),
+        machine_graph_id: graph.identity(),
+        workflow_id: workflow.map(AdmittedMachineWorkflowV1::identity),
+        xml,
+        content_hash,
+        preflight,
+        component_count: subsystems.len(),
+        connector_count: graph.terminals().len(),
+        connection_count: relations.len(),
+    })
+}
+
+/// Verify that an exported SSP 2.0 XML document preserves the exact durable
+/// identity of an admitted Machine graph (and optional workflow) across every
+/// subsystem, terminal, state slot, owned geometry handle, and relation.
+#[must_use]
+pub fn ssp20_export_preserves_machine_identity_v1(
+    xml: &str,
+    graph: &AdmittedMachineGraph,
+    workflow: Option<&AdmittedMachineWorkflowV1>,
+) -> bool {
+    let graph_needle = format!("machineGraphId=\"{}\"", graph.identity().to_hex());
+    if !xml.contains(&graph_needle) {
+        return false;
+    }
+    if let Some(wf) = workflow {
+        let wf_needle = format!("workflowId=\"{}\"", wf.identity().to_hex());
+        if !xml.contains(&wf_needle) {
+            return false;
+        }
+    }
+    for sub in graph.subsystems() {
+        let sub_needle = format!(
+            "id=\"{}\" key=\"{}\"",
+            sub.id.identity().to_hex(),
+            xml_escape_attr(sub.id.canonical_key())
+        );
+        if !xml.contains(&sub_needle) {
+            return false;
+        }
+        for body in &sub.bodies {
+            let needle = format!(
+                "<Body key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(body.canonical_key()),
+                body.identity().to_hex()
+            );
+            if !xml.contains(&needle) {
+                return false;
+            }
+        }
+        for patch in &sub.surface_patches {
+            let needle = format!(
+                "<SurfacePatch key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(patch.canonical_key()),
+                patch.identity().to_hex()
+            );
+            if !xml.contains(&needle) {
+                return false;
+            }
+        }
+        for feat in &sub.contact_features {
+            let needle = format!(
+                "<ContactFeature key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(feat.canonical_key()),
+                feat.identity().to_hex()
+            );
+            if !xml.contains(&needle) {
+                return false;
+            }
+        }
+        for state in &sub.state_slots {
+            let needle = format!(
+                "<StateSlot key=\"{}\" id=\"{}\"/>",
+                xml_escape_attr(state.canonical_key()),
+                state.identity().to_hex()
+            );
+            if !xml.contains(&needle) {
+                return false;
+            }
+        }
+    }
+    for term in graph.terminals() {
+        let needle = format!(
+            "<FrankenSimTerminal id=\"{}\" key=\"{}\"",
+            term.id.identity().to_hex(),
+            xml_escape_attr(term.id.canonical_key())
+        );
+        if !xml.contains(&needle) {
+            return false;
+        }
+    }
+    for rel in graph.relations() {
+        let needle = format!(
+            "<FrankenSimRelation id=\"{}\" key=\"{}\"",
+            rel.id.identity().to_hex(),
+            xml_escape_attr(rel.id.canonical_key())
+        );
+        if !xml.contains(&needle) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Geometric predicate attaching a durable Machine-IR surface patch and
+/// `fs-scenario` boundary-condition region name to an implicit-geometry
+/// region rather than a fragile B-rep face index.
+///
+/// Because membership is defined by spatial bounds and optional outward-normal
+/// orientation on the zero-level boundary `|phi(x)| <= boundary_tolerance_m`,
+/// a topology-changing parameter sweep (adding holes, splitting faces, merging
+/// features) preserves the binding without orphaning the boundary condition as
+/// long as non-empty boundary support remains inside the predicate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionPredicateSpecV1 {
+    /// Durable Machine-IR surface patch identity owned by the admitted graph.
+    pub surface_patch: SurfacePatchId,
+    /// Canonical `fs-scenario` BC region name attached to this predicate.
+    pub scenario_region: String,
+    /// Axis-aligned search box defining the spatial predicate region (metres).
+    pub bounds: Aabb,
+    /// Positive band half-width around the zero level set (metres).
+    pub boundary_tolerance_m: f64,
+    /// Optional outward unit-normal orientation filter `(unit_direction, min_cos)`.
+    pub normal_alignment: Option<(Vec3, f64)>,
+    /// Deterministic sampling grid `[nx, ny, nz]` over `bounds`.
+    pub sample_grid: [usize; 3],
+}
+
+/// Fail-closed refusal from evaluating a geometric-predicate BC binding.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RegionPredicateRefusalV1 {
+    /// The surface patch is not owned by any subsystem in the admitted graph.
+    UnknownSurfacePatch {
+        /// Missing durable surface patch key.
+        patch_key: String,
+    },
+    /// The `fs-scenario` region key violated canonical key syntax.
+    InvalidScenarioRegion(MachineIdError),
+    /// The search box had non-finite or inverted bounds.
+    InvalidBounds,
+    /// Boundary band tolerance was non-finite or non-positive.
+    InvalidBoundaryTolerance {
+        /// Supplied tolerance in metres.
+        tolerance_m: f64,
+    },
+    /// Outward-normal alignment direction or cosine threshold was invalid.
+    InvalidNormalAlignment,
+    /// Sample grid was zero on an axis or exceeded the deterministic cap.
+    InvalidSampleGrid {
+        /// Submitted grid counts.
+        grid: [usize; 3],
+        /// Versioned maximum total samples.
+        max_samples: usize,
+    },
+    /// No boundary points of the geometry satisfied the predicate (orphaned BC).
+    OrphanedBoundaryCondition {
+        /// Durable surface patch key whose support vanished.
+        patch_key: String,
+        /// Scenario BC region key that would have been orphaned.
+        scenario_region: String,
+        /// Number of deterministic grid samples inspected.
+        evaluated_samples: usize,
+    },
+    /// Evaluation stopped cleanly due to cooperative cancellation.
+    Cancelled,
+}
+
+impl RegionPredicateRefusalV1 {
+    /// Stable diagnostic rule code.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownSurfacePatch { .. } => "RegionPredicateUnknownSurfacePatch",
+            Self::InvalidScenarioRegion(_) => "RegionPredicateInvalidScenarioRegion",
+            Self::InvalidBounds => "RegionPredicateInvalidBounds",
+            Self::InvalidBoundaryTolerance { .. } => "RegionPredicateInvalidTolerance",
+            Self::InvalidNormalAlignment => "RegionPredicateInvalidNormalAlignment",
+            Self::InvalidSampleGrid { .. } => "RegionPredicateInvalidSampleGrid",
+            Self::OrphanedBoundaryCondition { .. } => "RegionPredicateOrphanedBc",
+            Self::Cancelled => "RegionPredicateCancelled",
+        }
+    }
+
+    /// Actionable deterministic repair hint.
+    #[must_use]
+    pub const fn fix(&self) -> &'static str {
+        match self {
+            Self::UnknownSurfacePatch { .. } => {
+                "declare the surface patch on a subsystem of the admitted Machine graph before binding"
+            }
+            Self::InvalidScenarioRegion(_) => {
+                "supply a canonical lowercase slash-separated scenario region key"
+            }
+            Self::InvalidBounds => {
+                "supply finite axis-aligned bounds with min <= max on every coordinate"
+            }
+            Self::InvalidBoundaryTolerance { .. } => {
+                "supply a finite strictly positive boundary tolerance in metres"
+            }
+            Self::InvalidNormalAlignment => {
+                "supply a finite nonzero direction vector and cosine threshold in [-1, 1]"
+            }
+            Self::InvalidSampleGrid { .. } => {
+                "supply strictly positive grid counts whose product fits within MAX_REGION_PREDICATE_SAMPLES_V1"
+            }
+            Self::OrphanedBoundaryCondition { .. } => {
+                "widen or relocate the geometric predicate or constrain the parameter sweep so the BC retains boundary support"
+            }
+            Self::Cancelled => "retry predicate binding with an uncancelled execution context",
+        }
+    }
+}
+
+impl fmt::Display for RegionPredicateRefusalV1 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownSurfacePatch { patch_key } => write!(
+                formatter,
+                "surface patch {patch_key:?} is not owned by the supplied Machine graph"
+            ),
+            Self::InvalidScenarioRegion(err) => {
+                write!(formatter, "invalid scenario region key: {err}")
+            }
+            Self::InvalidBounds => {
+                formatter.write_str("region predicate bounds must be finite with min <= max")
+            }
+            Self::InvalidBoundaryTolerance { tolerance_m } => write!(
+                formatter,
+                "region predicate boundary tolerance {tolerance_m} m must be finite and positive"
+            ),
+            Self::InvalidNormalAlignment => formatter.write_str(
+                "region predicate normal alignment requires a finite nonzero direction and cosine in [-1, 1]",
+            ),
+            Self::InvalidSampleGrid { grid, max_samples } => write!(
+                formatter,
+                "region predicate sample grid {grid:?} must be positive and within {max_samples} samples"
+            ),
+            Self::OrphanedBoundaryCondition {
+                patch_key,
+                scenario_region,
+                evaluated_samples,
+            } => write!(
+                formatter,
+                "boundary condition region {scenario_region:?} on surface patch {patch_key:?} was orphaned (0/{evaluated_samples} samples matched)"
+            ),
+            Self::Cancelled => formatter.write_str("region predicate binding cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for RegionPredicateRefusalV1 {}
+
+impl From<Cancelled> for RegionPredicateRefusalV1 {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
+/// Admitted receipt proving a geometric-predicate BC binding resolved to
+/// non-empty boundary support on a concrete `fs_geom::Chart` while preserving
+/// durable Machine-IR and scenario identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdmittedRegionPredicateBindingV1 {
+    machine_graph_id: MachineGraphIdV1,
+    surface_patch: SurfacePatchId,
+    scenario_region: Box<str>,
+    matched_samples: usize,
+    total_samples: usize,
+    content_hash: ContentHash,
+}
+
+impl AdmittedRegionPredicateBindingV1 {
+    /// Exact admitted Machine graph owning the surface patch.
+    #[must_use]
+    pub const fn machine_graph_id(&self) -> MachineGraphIdV1 {
+        self.machine_graph_id
+    }
+
+    /// Durable Machine-IR surface patch identity preserved across topology changes.
+    #[must_use]
+    pub const fn surface_patch(&self) -> &SurfacePatchId {
+        &self.surface_patch
+    }
+
+    /// Canonical `fs-scenario` boundary-condition region name.
+    #[must_use]
+    pub fn scenario_region(&self) -> &str {
+        &self.scenario_region
+    }
+
+    /// Number of deterministic grid samples lying on the geometry boundary inside the predicate.
+    #[must_use]
+    pub const fn matched_samples(&self) -> usize {
+        self.matched_samples
+    }
+
+    /// Total deterministic grid samples evaluated.
+    #[must_use]
+    pub const fn total_samples(&self) -> usize {
+        self.total_samples
+    }
+
+    /// Content-addressed receipt hash over graph, patch, region, and matched samples.
+    #[must_use]
+    pub const fn content_hash(&self) -> ContentHash {
+        self.content_hash
+    }
+}
+
+/// Evaluate a geometric-predicate boundary-condition binding against an
+/// admitted Machine graph and implicit geometry [`Chart`] under cooperative
+/// cancellation.
+///
+/// # Errors
+/// Refuses unknown surface patches, invalid predicate geometry/grid bounds,
+/// cancellation, or an orphaned BC whose boundary support is empty.
+pub fn evaluate_region_predicate_binding_v1(
+    graph: &AdmittedMachineGraph,
+    chart: &dyn Chart,
+    spec: &RegionPredicateSpecV1,
+    cx: &Cx<'_>,
+) -> Result<AdmittedRegionPredicateBindingV1, RegionPredicateRefusalV1> {
+    let patch_exists = graph.subsystems().iter().any(|sub| {
+        sub.surface_patches
+            .iter()
+            .any(|candidate| candidate == &spec.surface_patch)
+    });
+    if !patch_exists {
+        return Err(RegionPredicateRefusalV1::UnknownSurfacePatch {
+            patch_key: spec.surface_patch.canonical_key().to_owned(),
+        });
+    }
+    super::validate_canonical_key("scenario-region", &spec.scenario_region)
+        .map_err(RegionPredicateRefusalV1::InvalidScenarioRegion)?;
+
+    let b = spec.bounds;
+    let bounds_ok = b.min.x.is_finite()
+        && b.min.y.is_finite()
+        && b.min.z.is_finite()
+        && b.max.x.is_finite()
+        && b.max.y.is_finite()
+        && b.max.z.is_finite()
+        && b.min.x <= b.max.x
+        && b.min.y <= b.max.y
+        && b.min.z <= b.max.z;
+    if !bounds_ok {
+        return Err(RegionPredicateRefusalV1::InvalidBounds);
+    }
+    if !spec.boundary_tolerance_m.is_finite() || spec.boundary_tolerance_m <= 0.0 {
+        return Err(RegionPredicateRefusalV1::InvalidBoundaryTolerance {
+            tolerance_m: spec.boundary_tolerance_m,
+        });
+    }
+
+    let normalized_align = match spec.normal_alignment {
+        None => None,
+        Some((dir, min_cos)) => {
+            if !dir.x.is_finite()
+                || !dir.y.is_finite()
+                || !dir.z.is_finite()
+                || !min_cos.is_finite()
+                || !(-1.0..=1.0).contains(&min_cos)
+            {
+                return Err(RegionPredicateRefusalV1::InvalidNormalAlignment);
+            }
+            let norm = dir.norm();
+            if !norm.is_finite() || norm <= 0.0 {
+                return Err(RegionPredicateRefusalV1::InvalidNormalAlignment);
+            }
+            Some((dir.scale(1.0 / norm), min_cos))
+        }
+    };
+
+    let [nx, ny, nz] = spec.sample_grid;
+    let total_samples = nx
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nz))
+        .unwrap_or(usize::MAX);
+    if nx == 0 || ny == 0 || nz == 0 || total_samples > MAX_REGION_PREDICATE_SAMPLES_V1 {
+        return Err(RegionPredicateRefusalV1::InvalidSampleGrid {
+            grid: spec.sample_grid,
+            max_samples: MAX_REGION_PREDICATE_SAMPLES_V1,
+        });
+    }
+
+    let mut matched_samples = 0usize;
+    let mut hash_input = Vec::with_capacity(384);
+    hash_input.extend_from_slice(graph.identity().as_bytes());
+    hash_input.extend_from_slice(spec.surface_patch.identity().as_bytes());
+    append_bytes(&mut hash_input, spec.scenario_region.as_bytes());
+    for coord in [b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z] {
+        let canonical = if coord == 0.0 { 0.0_f64 } else { coord };
+        hash_input.extend_from_slice(&canonical.to_bits().to_le_bytes());
+    }
+    hash_input.extend_from_slice(&spec.boundary_tolerance_m.to_bits().to_le_bytes());
+    match normalized_align {
+        None => hash_input.push(0),
+        Some((dir, min_cos)) => {
+            hash_input.push(1);
+            for v in [dir.x, dir.y, dir.z, min_cos] {
+                let canonical = if v == 0.0 { 0.0_f64 } else { v };
+                hash_input.extend_from_slice(&canonical.to_bits().to_le_bytes());
+            }
+        }
+    }
+    for n in spec.sample_grid {
+        hash_input.extend_from_slice(&(n as u64).to_le_bytes());
+    }
+    hash_input.extend_from_slice(&(total_samples as u64).to_le_bytes());
+
+    let mut index = 0usize;
+    for ix in 0..nx {
+        let tx = grid_fraction(ix, nx);
+        let x = b.min.x + tx * (b.max.x - b.min.x);
+        for iy in 0..ny {
+            let ty = grid_fraction(iy, ny);
+            let y = b.min.y + ty * (b.max.y - b.min.y);
+            for iz in 0..nz {
+                if index & 63 == 0 {
+                    cx.checkpoint()?;
+                }
+                index += 1;
+                let tz = grid_fraction(iz, nz);
+                let z = b.min.z + tz * (b.max.z - b.min.z);
+                let sample = chart.eval(Point3::new(x, y, z), cx);
+                if !sample.signed_distance.is_finite()
+                    || sample.signed_distance.abs() > spec.boundary_tolerance_m
+                {
+                    continue;
+                }
+                if let Some((ref_dir, min_cos)) = normalized_align {
+                    let Some(grad) = sample.gradient else {
+                        continue;
+                    };
+                    let gnorm = grad.norm();
+                    if !gnorm.is_finite() || gnorm <= 0.0 {
+                        continue;
+                    }
+                    let cos_theta = grad.scale(1.0 / gnorm).dot(ref_dir);
+                    if !cos_theta.is_finite() || cos_theta < min_cos {
+                        continue;
+                    }
+                }
+                matched_samples += 1;
+                hash_input.extend_from_slice(&(ix as u32).to_le_bytes());
+                hash_input.extend_from_slice(&(iy as u32).to_le_bytes());
+                hash_input.extend_from_slice(&(iz as u32).to_le_bytes());
+            }
+        }
+    }
+
+    if matched_samples == 0 {
+        return Err(RegionPredicateRefusalV1::OrphanedBoundaryCondition {
+            patch_key: spec.surface_patch.canonical_key().to_owned(),
+            scenario_region: spec.scenario_region.clone(),
+            evaluated_samples: total_samples,
+        });
+    }
+
+    hash_input.extend_from_slice(&(matched_samples as u64).to_le_bytes());
+    let content_hash = hash_domain(
+        "org.frankensim.fs-ir.machine.region-predicate-binding.v1",
+        &hash_input,
+    );
+
+    Ok(AdmittedRegionPredicateBindingV1 {
+        machine_graph_id: graph.identity(),
+        surface_patch: spec.surface_patch.clone(),
+        scenario_region: spec.scenario_region.clone().into_boxed_str(),
+        matched_samples,
+        total_samples,
+        content_hash,
+    })
+}
+
+fn grid_fraction(index: usize, count: usize) -> f64 {
+    if count <= 1 {
+        0.5
+    } else {
+        (index as f64) / ((count - 1) as f64)
+    }
+}
+
+fn material_target_key(target: &MaterialTarget) -> &str {
+    match target {
+        MaterialTarget::Body(id) => id.canonical_key(),
+        MaterialTarget::SurfacePatch(id) => id.canonical_key(),
+    }
+}
+
+fn format_terminal_shape(shape: TerminalShape) -> String {
+    match shape {
+        TerminalShape::Scalar => "scalar".to_owned(),
+        TerminalShape::Vector { components } => format!("vector:{}", components.get()),
+        TerminalShape::Tensor { rows, columns } => format!("tensor:{}x{}", rows.get(), columns.get()),
+        TerminalShape::FieldTrace { components } => format!("field-trace:{}", components.get()),
+    }
+}
+
+fn hex_32(bytes: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+fn xml_escape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }

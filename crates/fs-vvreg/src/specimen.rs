@@ -398,7 +398,7 @@ impl SiUnit {
     }
 }
 
-/// Plan M6.3 source hierarchy, per value.
+/// Plan M6.3 source hierarchy and explicitly identified exploratory values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcquisitionRoute {
     /// 1: direct measurement of the specimen.
@@ -409,6 +409,10 @@ pub enum AcquisitionRoute {
     OnlineCadChecked,
     /// 4: reconstruction from calibrated photographs.
     PhotoReconstruction,
+    /// Computed from source values. Only admitted by [`Dimensions::parse_fixture`].
+    Derived,
+    /// Authored estimate. Only admitted by [`Dimensions::parse_fixture`].
+    AuthoredEstimate,
 }
 
 impl AcquisitionRoute {
@@ -470,6 +474,20 @@ impl Dimensions {
     /// # Errors
     /// Header, field, slug, unit, route, number and duplicate refusals.
     pub fn parse(text: &str) -> Result<Self, SpecimenError> {
+        Self::parse_rows(text, false)
+    }
+
+    /// Read an exploratory table, preserving derived and estimated values
+    /// separately from the four M6.3 acquisition routes. This grants no
+    /// measurement or acceptance authority.
+    ///
+    /// # Errors
+    /// As for [`Self::parse`], except for the two explicit fixture routes.
+    pub fn parse_fixture(text: &str) -> Result<Self, SpecimenError> {
+        Self::parse_rows(text, true)
+    }
+
+    fn parse_rows(text: &str, fixture: bool) -> Result<Self, SpecimenError> {
         let table = SpecimenTable::Dimensions;
         let mut rows = BTreeMap::new();
         for (line, r) in table_rows(table, text)? {
@@ -499,8 +517,12 @@ impl Dimensions {
                     .map(Sigma::Value)
                     .ok_or_else(|| err(table, line, unknown("sigma_si", r[5])))?
             };
-            let route = AcquisitionRoute::parse(r[6])
-                .ok_or_else(|| err(table, line, unknown("route", r[6])))?;
+            let route = match r[6] {
+                "derived" if fixture => AcquisitionRoute::Derived,
+                "authored-estimate" if fixture => AcquisitionRoute::AuthoredEstimate,
+                value => AcquisitionRoute::parse(value)
+                    .ok_or_else(|| err(table, line, unknown("route", value)))?,
+            };
             let key = (r[0].to_owned(), r[1].to_owned(), r[2].to_owned());
             let row = DimensionRow {
                 part: key.0.clone(),
@@ -904,6 +926,66 @@ mod tests {
     }
 
     #[test]
+    fn double_reed_fixtures_load_without_promoting_their_dimensions() {
+        use crate::instrument_data::{
+            INSTRUMENT_DATA_LEDGER_LOCATOR, parse_instrument_data_ledger,
+        };
+        use std::fs::read_to_string;
+
+        // G0/G3: identical input bytes, strict versus exploratory admission.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ledger = read_to_string(root.join(INSTRUMENT_DATA_LEDGER_LOCATOR)).unwrap();
+        let ledger = parse_instrument_data_ledger(&ledger).unwrap();
+        for (id, notes, route) in [
+            ("oboe-moennich-1962-nederveen1967", 14, None),
+            (
+                "bassoon-heckel1-murry-rachor-grenserh3-bocal",
+                18,
+                Some(AcquisitionRoute::Derived),
+            ),
+            (
+                "bassoon-german-heckel-authored-v1",
+                24,
+                Some(AcquisitionRoute::AuthoredEstimate),
+            ),
+            (
+                "oboe-conservatoire-loree-authored-v1",
+                20,
+                Some(AcquisitionRoute::AuthoredEstimate),
+            ),
+        ] {
+            let dir = root.join(SPECIMEN_GEOMETRY_ROOT).join(id);
+            let read = |t: SpecimenTable| read_to_string(dir.join(t.file_name())).unwrap();
+            let keyed = |t| KeyedTable::parse(t, &read(t)).unwrap();
+            let text = read(SpecimenTable::Dimensions);
+            let dims = Dimensions::parse_fixture(&text).unwrap();
+            if let Some(route) = route {
+                assert!(dims.rows().any(|r| r.route == route));
+                assert!(matches!(
+                    Dimensions::parse(&text).unwrap_err().kind,
+                    SpecimenErrorKind::UnknownValue { field: "route", .. }
+                ));
+            } else {
+                assert_eq!(Dimensions::parse(&text).unwrap(), dims);
+            }
+            let description = SpecimenDescription::try_new(
+                Specimen::parse(&read(SpecimenTable::Specimen)).unwrap(),
+                keyed(SpecimenTable::Frames),
+                dims,
+                keyed(SpecimenTable::Parts),
+                keyed(SpecimenTable::Unknowns),
+                Some(Fingerings::parse(&read(SpecimenTable::Fingerings)).unwrap()),
+            )
+            .unwrap();
+            assert_eq!(description.specimen.id(), id);
+            assert_eq!(description.fingerings.unwrap().rows().len(), notes);
+            for source in description.specimen.source_ids() {
+                assert!(ledger.by_source(source).is_some(), "{id}: {source}");
+            }
+        }
+    }
+
+    #[test]
     fn units_routes_numbers_and_sigma_refuse_unknowns() {
         let t = SpecimenTable::Dimensions;
         for (from, to, field) in [
@@ -916,7 +998,9 @@ mod tests {
             ("station-01", "Station 1", "feature"),
         ] {
             let row = DIM.replacen(from, to, 1);
-            let kind = Dimensions::parse(&doc(t, &[&row])).unwrap_err().kind;
+            let text = doc(t, &[&row]);
+            let kind = Dimensions::parse(&text).unwrap_err().kind;
+            assert_eq!(Dimensions::parse_fixture(&text).unwrap_err().kind, kind);
             match kind {
                 SpecimenErrorKind::UnknownValue { field: f, .. } => assert_eq!(f, field, "{row}"),
                 SpecimenErrorKind::MissingField(f) => assert_eq!(f, field, "{row}"),

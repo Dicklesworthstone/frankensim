@@ -113,6 +113,28 @@ pub fn classify_outcome(run: &CoupledRun) -> Result<RunOutcome, OutcomeError> {
     })
 }
 
+/// Whether all three resolution rungs qualify for the declared observation window.
+///
+/// A like-kind event may end a run early. A live run must reach the actual
+/// horizon, even if all three checkpoints happen to agree at an earlier time.
+/// Numerical refusals never supply an observation or a censoring bound.
+#[must_use]
+pub fn comparable_in_window(outcomes: [RunOutcome; 3], horizon_s: f64) -> bool {
+    if !horizon_s.is_finite() || horizon_s <= 0.0 {
+        return false;
+    }
+    let [coarse, fine, reference] = outcomes;
+    if let Some((a, b, c)) = same_physical_terminal_times(coarse, fine, reference) {
+        return [a, b, c].into_iter().all(|t| {
+            t.is_finite() && t >= 0.0 && (t <= horizon_s || same_declared_horizon(t, horizon_s))
+        });
+    }
+    outcomes.into_iter().all(|outcome| {
+        matches!(outcome, RunOutcome::RightCensored { censor_time_s }
+            if censor_time_s.is_finite() && same_declared_horizon(censor_time_s, horizon_s))
+    })
+}
+
 /// A duration ordering that is permitted only for two observed, like-kind
 /// physical terminal events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

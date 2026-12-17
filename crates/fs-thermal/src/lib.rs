@@ -18,6 +18,10 @@ pub mod component;
 /// Canonical scalar diffusion operator for heat, moisture, species and charge,
 /// with its conservative finite-cell discretisation.
 pub mod diffusion;
+/// Thermal-domain solver lanes: primary-enthalpy Stefan phase change, lumped RC
+/// port-thermodynamic networks, nonlinear T^4 gray-diffuse radiosity enclosures,
+/// Parker laser-flash diffusivity recovery, and PO-2 loss-ownership intake.
+pub mod domain;
 pub mod enthalpy;
 /// Universal thermal/fluid interface, hysteretic safety-interlock, and electrical/gas utility Components.
 pub mod facility;

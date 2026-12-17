@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    // Independent tensor Gauss integration of the exact sphere's z interval.
+    // Independent tensor Gauss integration of the exact sphere's axial interval.
     // This does not call the height, PLIC-volume or traction implementation.
     fn sphere_fill(p: [f64; 3], radius: f64) -> f64 {
         let square = radius * radius;
@@ -709,6 +709,11 @@ mod tests {
         if p.iter().map(|x| (x.abs() + 0.5).powi(2)).sum::<f64>() <= square {
             return 1.0;
         }
+        // Integrating along a fixed axis leaves a square-root singularity
+        // at the projected limb. Exploit the sphere's symmetry to integrate
+        // the chord along the largest normal component for every cut cell.
+        let mut p = p.map(f64::abs);
+        p.sort_unstable_by(f64::total_cmp);
         let mut volume = 0.0;
         // Composite quadrature resolves the clipping contour inside a cell;
         // four unsplit nodes leave a planar-cut volume bias under grid refinement.
@@ -752,6 +757,15 @@ mod tests {
             sphere_fill(p.map(|x| x as f64 - center as f64), radius as f64)
         });
         (surface, [center as f64 + 0.5; 3])
+    }
+
+    #[test]
+    fn sphere_volume_is_invariant_under_axis_permutations_and_reflections() {
+        let fill = sphere_fill([16.0, 2.0, 1.0], 16.0);
+        assert!(fill > 0.0 && fill < 1.0);
+        for p in [[-2.0, 16.0, 1.0], [1.0, 2.0, -16.0], [16.0, -1.0, 2.0]] {
+            assert_eq!(sphere_fill(p, 16.0), fill);
+        }
     }
 
     #[test]

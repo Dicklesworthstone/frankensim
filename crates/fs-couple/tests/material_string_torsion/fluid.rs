@@ -72,9 +72,17 @@ fn gas_loading_preserves_solid_polar_inertia_and_retains_distinct_rotary_memory(
             let omega = card.mode_omega_rad_s(1);
             let k = core::f64::consts::PI / card.length_m;
             let flow = bank.source().cylinder_gas_loading().unwrap().strings()[0].flow();
-            let expected_loss = 0.5 * (card.viscous_bending_n_m2_s*k.powi(4)
-                + flow.low_tail_resistance_per_length_n_s_m2()) / card.linear_density_kg_m / omega;
-            assert_eq!(modes[0].damping_ratio, expected_loss, "sampled gas loss was counted twice");
+            // The two loss mechanisms contribute independently normalized
+            // modal ratios. Combining their forces first rounds differently.
+            let bending = 0.5 * card.viscous_bending_n_m2_s * k.powi(4)
+                / card.linear_density_kg_m
+                / omega;
+            let tail = 0.5 * flow.low_tail_resistance_per_length_n_s_m2()
+                / card.linear_density_kg_m
+                / omega;
+            let expected_loss = bending + tail;
+            assert!(bending > 0.0 && tail > 0.0 && expected_loss + tail > expected_loss);
+            assert_eq!(modes[0].damping_ratio, expected_loss, "expected exactly one gas tail");
             assert!(bank.system().acceleration_pressure_weights().unwrap()[5..].iter().all(|w| *w == 0.0));
         }
         let pa = &a.system().port().left.shapes;

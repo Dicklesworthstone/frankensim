@@ -687,6 +687,40 @@ impl RadiatingSourceResponse<'_, '_> {
     pub fn outward_flows_m3_s(&self) -> Option<&[C64]> {
         self.valid.then_some(&self.outward_flows)
     }
+    /// Complex pressure [Pa] at the opening port, in patch order like
+    /// [`Self::outward_flows_m3_s`]. Includes the full mutual load.
+    pub fn opening_pressure_pa(&self, opening: usize) -> Option<C64> {
+        let port = *self.owner.opening_indices.get(opening)?;
+        Some(self.network()?.fields.port_pressures[port])
+    }
+
+    /// One patch's complex contribution to every receiver [Pa, m/s] at the
+    /// **unchanged** loaded operating point. Only the observation is split.
+    /// Sum these phasors before forming powers to preserve interference.
+    ///
+    /// Index in patch order. Supply one field per original receiver and discard
+    /// the buffer on error. One allocation-free harmonic application per call.
+    pub fn opening_receiver_fields_into(
+        &self,
+        opening: usize,
+        fields: &mut [HarmonicField],
+        gate: &CancelGate,
+    ) -> Result<(), ExteriorNetworkError> {
+        poll(gate)?;
+        let flows = self
+            .outward_flows_m3_s()
+            .ok_or_else(|| bad("opening observation requires a successful drive"))?;
+        let flow = flows
+            .get(opening)
+            .ok_or_else(|| bad("opening index outside the prepared patch list"))?;
+        let mut isolated = [C64::ZERO; MAX_NETWORK_PORTS];
+        isolated[opening] = *flow;
+        self.owner
+            .observer
+            .evaluate_coherent(&isolated[..flows.len()], fields, || gate.is_requested())?;
+        poll(gate)
+    }
+
     /// Exterior pressure [Pa] and particle velocity [m/s] at original receivers.
     pub fn receiver_fields(&self) -> Option<&[HarmonicField]> {
         self.valid.then_some(&self.fields)

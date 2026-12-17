@@ -2844,14 +2844,18 @@ pub fn run_causal_falsifier_fine_dining_gas_vs_induction()
         crossdraft_velocity_m_s: 0.15,
         envelope_leakage_area_m2: Some(0.20),
     };
+    // Compare the same supply stream at sea level. This scenario models
+    // sensible heating only, with no combustion or food moisture source.
+    let t_supply_k = 294.15;
+    let supply_rh = 0.50;
     let gas_hood = evaluate_hood_capture(
-        HeskestadPlumeInputs::cooking_surface(q_gas_conv_w, q_gas_rad_w, 1.45, 1.14, 301.15),
+        HeskestadPlumeInputs::cooking_surface(q_gas_conv_w, q_gas_rad_w, 1.45, 1.14, t_supply_k),
         hood_geom,
         hood_op,
     )
     .map_err(|e| format!("gas hood: {e}"))?;
     let induction_hood = evaluate_hood_capture(
-        HeskestadPlumeInputs::cooking_surface(q_ind_conv_w, q_ind_rad_w, 1.45, 1.14, 298.15),
+        HeskestadPlumeInputs::cooking_surface(q_ind_conv_w, q_ind_rad_w, 1.45, 1.14, t_supply_k),
         hood_geom,
         hood_op,
     )
@@ -2859,16 +2863,15 @@ pub fn run_causal_falsifier_fine_dining_gas_vs_induction()
 
     // Room air & MRT shift proportionally to total_room_heat_load_w / (m_dot_vent * c_p)
     let room_vent_cap_w_k = 1_850.0_f64;
-    let t_supply_k = 294.15;
-    let t_air_gas_k = t_supply_k + gas_hood.total_room_heat_load_w / room_vent_cap_w_k;
-    let t_air_ind_k = t_supply_k + induction_hood.total_room_heat_load_w / room_vent_cap_w_k;
-    let mrt_gas_k = t_air_gas_k + gas_hood.room_radiant_power_w / 1_100.0;
-    let mrt_ind_k = t_air_ind_k + induction_hood.room_radiant_power_w / 1_100.0;
-
-    let gas_wbgt = solve_indoor_wbgt(WbgtInputs::new(t_air_gas_k, 0.50, mrt_gas_k, 0.22))
-        .map_err(|e| format!("gas wbgt: {e}"))?;
-    let induction_wbgt = solve_indoor_wbgt(WbgtInputs::new(t_air_ind_k, 0.46, mrt_ind_k, 0.22))
-        .map_err(|e| format!("induction wbgt: {e}"))?;
+    let sensor = |hood: &HoodCaptureSolution| {
+        let air_k = t_supply_k + hood.total_room_heat_load_w / room_vent_cap_w_k;
+        let mrt_k = air_k + hood.room_radiant_power_w / 1_100.0;
+        WbgtInputs::new(t_supply_k, supply_rh, mrt_k, 0.22)
+            .after_sensible_heating(air_k)
+            .and_then(solve_indoor_wbgt)
+    };
+    let gas_wbgt = sensor(&gas_hood).map_err(|e| format!("gas wbgt: {e}"))?;
+    let induction_wbgt = sensor(&induction_hood).map_err(|e| format!("induction wbgt: {e}"))?;
 
     Ok(FineDiningGasVsInductionResult {
         gas_burner_point: gas_pt,

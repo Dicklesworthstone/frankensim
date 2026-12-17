@@ -30,6 +30,9 @@ pub mod cavitation;
 pub mod compressible;
 #[cfg(feature = "continuum")]
 pub mod gas_film;
+/// Hydraulic/pneumatic networks companion: aerated bulk modulus, MOC water hammer, cavitation, valves, accumulators.
+#[cfg(feature = "continuum")]
+pub mod hydraulics;
 #[cfg(feature = "quarter-wave")]
 pub mod lc;
 /// Material-bound FEEC flow with coherent SI loads, pressure and kinetic energy.

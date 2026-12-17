@@ -88,7 +88,9 @@ pub const ASSEMBLY_RUN_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.assembly-r
 const ASSEMBLY_STATE_TYPE_ID: u64 = 0x6673_636c_6961_736d; // b"fscliasm"
 const ASSEMBLY_TRACE_KIND: &str = "assembly-run-trace";
 const ASSEMBLY_ANALYSIS_META_KIND: &str = "assembly-analysis-mode";
-const MAX_TRANSIENT_STEPS: usize = 200_000;
+pub(crate) const MAX_TRANSIENT_STEPS: usize = 200_000;
+
+pub(crate) const ASSEMBLY_SOURCE_KIND: &str = "assembly-source";
 
 const ASSEMBLY_SCHEMA: PipelineSchema = PipelineSchema {
     driver_version: ASSEMBLY_DRIVER_VERSION,
@@ -96,7 +98,7 @@ const ASSEMBLY_SCHEMA: PipelineSchema = PipelineSchema {
     run_receipt_schema: "frankensim.cli.assembly-run-receipt.v1",
     progress_schema: "frankensim.cli.assembly-progress.v1",
     refusal_schema: "frankensim.cli.assembly-refusal.v1",
-    source_artifact_kind: "assembly-source",
+    source_artifact_kind: ASSEMBLY_SOURCE_KIND,
     stage_state_kind: "assembly-stage-state",
     stage_receipt_kind: "assembly-stage-receipt",
     run_receipt_kind: "assembly-run-receipt",
@@ -416,12 +418,69 @@ enum StageCommit {
     Report,
 }
 
+pub(crate) fn has_voxel_flow(asm: &AdmittedAssembly) -> bool {
+    asm.draft.input().parts.iter().any(|p| {
+        p.physics.contains(&PhysicsDomain::Fluid)
+            && p.physics.contains(&PhysicsDomain::Thermal)
+            && p.fidelity
+                .rungs
+                .iter()
+                .any(|r| matches!(r, FidelityRung::LatticeBoltzmann { .. }))
+    })
+}
+
+pub(crate) fn run_before_deadline<T>(
+    asm: &AdmittedAssembly,
+    gate: &CancelGate,
+    seconds: f64,
+    run: impl FnOnce() -> T,
+) -> T {
+    if has_voxel_flow(asm) {
+        with_wall_limit(gate, seconds, run)
+    } else {
+        run()
+    }
+}
+
+/// Keep the solver on the calling thread. Dropping the sender wakes the
+/// watchdog on every exit path, including an early error or unwind.
+pub(crate) fn with_wall_limit<T>(gate: &CancelGate, seconds: f64, run: impl FnOnce() -> T) -> T {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    let limit = Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX);
+    if limit.is_zero() {
+        gate.request();
+    }
+    if gate.is_requested() || started.checked_add(limit).is_none() {
+        return run();
+    }
+    std::thread::scope(|scope| {
+        let (done, wait) = channel::<()>();
+        let timer = std::thread::Builder::new().spawn_scoped(scope, move || {
+            if wait.recv_timeout(limit.saturating_sub(started.elapsed()))
+                == Err(RecvTimeoutError::Timeout)
+            {
+                gate.request();
+            }
+        });
+        if timer.is_err() {
+            // A solver without its deadline would exceed the caller's grant.
+            gate.request();
+        }
+        let result = run();
+        drop(done);
+        result
+    })
+}
+
 struct AssemblyPipeline<'a> {
     admitted: &'a AdmittedAssembly,
     packs: &'a CardPackSet,
     analysis: AssemblyAnalysisMode,
     run: SolveRunId,
-    gate: CancelGate,
+    gate: &'a CancelGate,
     cancel_plan: AssemblyCancelPlan,
 }
 
@@ -510,6 +569,13 @@ impl AssemblyPipeline<'_> {
                         s.internal_energy_j = Some(internal_energy_j);
                     }
                     Some(Observed::HeatRate(q)) => s.heat_rate_w = Some(q),
+                    Some(Observed::VoxelCht {
+                        peak_temperature_k,
+                        base_heat_w,
+                    }) => {
+                        s.temperature_k = Some(peak_temperature_k);
+                        s.heat_rate_w = Some(base_heat_w);
+                    }
                     Some(Observed::RotorLoads {
                         thrust_n,
                         torque_nm,
@@ -546,7 +612,38 @@ impl AssemblyPipeline<'_> {
             }
         };
         let mut mics: Vec<(String, AcousticMicrophone, Vec<f64>)> = Vec::new();
+        // Bind by interface entity once. A contact and its plate can share
+        // the same text name, so part-name lookups would read the wrong node.
+        let mut reactions = Vec::new();
         for p in &self.admitted.draft.input().probes {
+            if let ProbeKind::FieldQuantity {
+                target, quantity, ..
+            } = &p.kind
+                && quantity.name == "reaction"
+            {
+                let mut ports = lowered
+                    .entity_nodes
+                    .get(target)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&n| lowered.system.port(n, "reaction_n"));
+                let port = ports
+                    .next()
+                    .filter(|&port| {
+                        ports.next().is_none() && lowered.system.last_output(port).len() == 1
+                    })
+                    .ok_or_else(|| {
+                        staged_refusal(
+                            "cli-assembly-probe-unsupported",
+                            "run",
+                            format!("probe `{}` needs one scalar reaction_n output", p.name),
+                            "name a Hertz contact or rope interface",
+                        )
+                    })?;
+                let mut values = Vec::with_capacity(steps + 1);
+                values.push(lowered.system.last_output(port)[0]);
+                reactions.push((p.name.clone(), port, values));
+            }
             if matches!(p.kind, ProbeKind::Microphone { .. }) {
                 let mic = AcousticMicrophone::from_draft_and_lowered(
                     p,
@@ -574,7 +671,7 @@ impl AssemblyPipeline<'_> {
         let mut adaptive_max_error = 0.0_f64;
         ArenaPool::new(ArenaConfig::default()).scope(|arena| {
             let cx = Cx::new(
-                &self.gate,
+                self.gate,
                 arena,
                 StreamKey {
                     seed: self.admitted.seed,
@@ -649,6 +746,9 @@ impl AssemblyPipeline<'_> {
                 }
                 times_s.push(after_s);
                 sample(&lowered.system, &mut entities);
+                for (_, port, values) in &mut reactions {
+                    values.push(lowered.system.last_output(*port)[0]);
+                }
             }
             Ok(())
         })?;
@@ -680,6 +780,7 @@ impl AssemblyPipeline<'_> {
                 times_s,
                 entities,
                 microphones,
+                reactions_n: reactions.into_iter().map(|(n, _, s)| (n, s)).collect(),
                 modal_modes: Vec::new(),
                 modal_roundoff: None,
                 harmonic_points: Vec::new(),
@@ -702,7 +803,7 @@ impl AssemblyPipeline<'_> {
         let mut harmonic_unit = "SI".to_string();
         let outcome = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
             let cx = Cx::new(
-                &self.gate,
+                self.gate,
                 arena,
                 StreamKey {
                     seed: self.admitted.seed,
@@ -806,6 +907,7 @@ impl AssemblyPipeline<'_> {
             times_s: Vec::new(),
             entities: BTreeMap::new(),
             microphones: BTreeMap::new(),
+            reactions_n: BTreeMap::new(),
             modal_modes: Vec::new(),
             modal_roundoff: None,
             harmonic_points: Vec::new(),
@@ -905,6 +1007,23 @@ impl StagePipeline for AssemblyPipeline<'_> {
         ctx: &mut Self::Context,
     ) -> Result<StageExecution<Self::StageCommit>, SolveRefusal> {
         ctx.pending_metrics.clear();
+        // On resume, reconstruct only after restoring the cumulative grant.
+        // This puts the work inside the stage clock, never in attestation.
+        if ctx.lowered.is_none()
+            && (matches!(stage, AssemblyStage::Plan | AssemblyStage::Run)
+                || (stage == AssemblyStage::Probe && !self.admitted.requirements.is_empty()))
+        {
+            let lowered = lowering_registry_for(
+                self.admitted.precision,
+                FidelitySelectionPolicy::FirstRegistered,
+            )
+            .lower_scoped(&self.admitted.draft, &self.admitted.card_store, self.gate)
+            .map_err(|e| resume_identity(format!("re-lowering failed: {e}")))?;
+            if Some(lowered.receipt.receipt_hash) != ctx.lowering_hash {
+                return Err(resume_identity("resume re-lowering receipt hash diverged"));
+            }
+            ctx.lowered = Some(lowered);
+        }
         match stage {
             AssemblyStage::Admit => {
                 let bytes = self.analysis.as_str().as_bytes().to_vec();
@@ -958,7 +1077,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                     self.admitted.precision,
                     FidelitySelectionPolicy::FirstRegistered,
                 )
-                .lower(&self.admitted.draft, &self.admitted.card_store)
+                .lower_scoped(&self.admitted.draft, &self.admitted.card_store, self.gate)
                 .map_err(|e| {
                     staged_refusal(
                         "cli-assembly-lower",
@@ -1203,6 +1322,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         ctx.lowered.as_ref().map(|l| &l.receipt),
                         mode,
                         state.consumed_wall_s,
+                        self.gate,
                         |ls, run| match (self.analysis, run) {
                             (Am::Transient, Br::HalfStep(d)) => self
                                 .run_transient_with(ls, d.map(|dt| (dt, trace.times_s.as_slice())))
@@ -1424,6 +1544,56 @@ struct VerifiedAssemblyResume {
 }
 
 struct AssemblyResumeAttestor;
+
+// Verify the exact canonical bytes produced by LoweringReceipt::canonical_json.
+// Re-serializing the parsed body could change a float or the field order.
+fn verify_retained_lowering(
+    raw: &str,
+    expected: ContentHash,
+    assembly: ContentHash,
+) -> Result<(), SolveRefusal> {
+    let prefix = format!(
+        r#"{{"schema":"{}","receipt_hash":"{}","body":"#,
+        fs_system::LOWERING_RECEIPT_SCHEMA,
+        expected.to_hex(),
+    );
+    let body = raw
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or_else(|| resume_identity("lowering receipt header mismatch"))?;
+    if fs_blake3::hash_domain(fs_system::LOWERING_RECEIPT_HASH_DOMAIN, body.as_bytes()) != expected
+    {
+        return Err(resume_identity("lowering receipt body hash mismatch"));
+    }
+    let parsed = JsonValue::parse(body)
+        .map_err(|e| resume_identity(format!("bad lowering receipt body: {e}")))?;
+    if parsed.str_field("assembly_hash") != Some(assembly.to_hex().as_str()) {
+        return Err(resume_identity("lowering receipt assembly mismatch"));
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_lowering_rejects_wrong_hash_body_and_draft() {
+    let pack = include_bytes!("../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let catalog = PackCatalog::from_raw_bytes(&[pack.as_slice()]).unwrap();
+    let src = include_bytes!("../../../examples/assemblies/srm1453_slab.fsim");
+    let asm = fs_fsim::admit_assembly_source(src, &catalog).unwrap();
+    let lower = lowering_registry_for(asm.precision, FidelitySelectionPolicy::FirstRegistered)
+        .lower(&asm.draft, &asm.card_store)
+        .unwrap();
+    let hash = lower.receipt.receipt_hash;
+    let draft = asm.draft.content_hash();
+    let raw = lower.receipt.canonical_json();
+    verify_retained_lowering(&raw, hash, draft).unwrap();
+    let other = hash_bytes(b"different input");
+    assert!(verify_retained_lowering(&raw, other, draft).is_err());
+    assert!(verify_retained_lowering(&raw, hash, other).is_err());
+    let edited = raw.replace("srm1453_slab", "different_slab");
+    assert_ne!(edited, raw);
+    assert!(verify_retained_lowering(&edited, hash, draft).is_err());
+}
+
 impl ResumeAttestor for AssemblyResumeAttestor {
     type Stage = AssemblyStage;
     type Verified = VerifiedAssemblyResume;
@@ -1563,25 +1733,21 @@ impl ResumeAttestor for AssemblyResumeAttestor {
                             .ok_or_else(|| resume_identity("missing lowering hash"))?,
                     )
                     .ok_or_else(|| resume_identity("bad lowering hash"))?;
-                    ctx.lowering_hash = Some(lh);
-                    if state.completed.len() < 4
-                        || (state.completed.len() == 4
-                            && analysis == AssemblyAnalysisMode::Transient
-                            && !admitted.requirements.is_empty())
+                    let artifact = find_edge(
+                        ledger,
+                        done.op_id,
+                        EdgeRole::Out,
+                        Ledger::LOWERING_RECEIPT_ARTIFACT_KIND,
+                    )?
+                    .ok_or_else(|| resume_identity("missing lowering receipt artifact"))?;
+                    let raw = read_utf8(ledger, &artifact)?;
+                    if parsed.str_field("lowering_artifact") != Some(artifact.to_hex().as_str())
+                        || hash_bytes(raw.as_bytes()) != artifact
                     {
-                        let lowered = lowering_registry_for(
-                            admitted.precision,
-                            FidelitySelectionPolicy::FirstRegistered,
-                        )
-                        .lower(&admitted.draft, &admitted.card_store)
-                        .map_err(|e| resume_identity(format!("re-lowering failed: {e}")))?;
-                        if lowered.receipt.receipt_hash != lh {
-                            return Err(resume_identity(
-                                "resume re-lowering receipt hash diverged",
-                            ));
-                        }
-                        ctx.lowered = Some(lowered);
+                        return Err(resume_identity("lowering artifact hash mismatch"));
                     }
+                    verify_retained_lowering(&raw, lh, admitted.draft.content_hash())?;
+                    ctx.lowering_hash = Some(lh);
                 }
                 AssemblyStage::Plan => {
                     ctx.plan_hash = Some(
@@ -1757,15 +1923,18 @@ pub fn run_assembly(
         consumed_wall_s: 0.0,
         completed: Vec::new(),
     };
+    let gate = CancelGate::new_clock_free();
     let mut pipe = AssemblyPipeline {
         admitted: &admitted,
         packs,
         analysis,
         run,
-        gate: CancelGate::new_clock_free(),
+        gate: &gate,
         cancel_plan,
     };
-    let res = sess.drive(&mut pipe, state, AssemblyCtx::default(), None);
+    let res = run_before_deadline(&admitted, &gate, admitted.wall_budget_s, || {
+        sess.drive(&mut pipe, state, AssemblyCtx::default(), None)
+    });
     let mut progress = Vec::new();
     sess.drain_progress(&mut progress);
     res.map(|outcome| (outcome, progress))
@@ -1795,10 +1964,13 @@ pub fn resume_assembly(
         packs: &v.packs,
         analysis: v.analysis,
         run,
-        gate: CancelGate::new_clock_free(),
+        gate: &gate,
         cancel_plan,
     };
-    let res = sess.drive(&mut pipe, v.state, v.ctx, Some(v.state_artifact));
+    let remaining = v.admitted.wall_budget_s - v.state.consumed_wall_s;
+    let res = run_before_deadline(&v.admitted, &gate, remaining, || {
+        sess.drive(&mut pipe, v.state, v.ctx, Some(v.state_artifact))
+    });
     let mut progress = Vec::new();
     sess.drain_progress(&mut progress);
     res.map(|outcome| (outcome, progress))
@@ -1903,7 +2075,7 @@ pub fn explain_assembly_run(
 
 /// Whether node `n`'s port `p` is rotational, so that its `Motion` is a turn [rad]
 /// (fs-runtime's probe rule).
-fn turns(sys: &System, n: NodeId) -> bool {
+pub(crate) fn turns(sys: &System, n: NodeId) -> bool {
     let rotational = Carrier::Power(PortKind::RotationalTorqueAngularVelocity);
     let spec = sys.port(n, "p").and_then(|p| sys.port_spec(p));
     spec.is_some_and(|s| s.carrier() == rotational)
@@ -1917,26 +2089,34 @@ pub(crate) struct ResolvedProbeMeta {
 }
 
 /// Resolve available probe names, canonical emitted unit labels, and SI base
-/// dimensions directly from assembly lowering metadata without opening a
-/// ledger or executing a solve (`frankensim-rc-1109-root-3gc12.17.1`).
+/// dimensions. Return any lowering receipt for material claim discovery,
+/// so a mixed UQ study never initializes the same nominal owner twice.
 pub(crate) fn resolve_admitted_probe_metadata(
     admitted: &AdmittedAssembly,
     analysis: AssemblyAnalysisMode,
-) -> Result<BTreeMap<String, ResolvedProbeMeta>, SolveRefusal> {
-    let lowered = lowering_registry_for(
-        admitted.precision,
-        FidelitySelectionPolicy::FirstRegistered,
-    )
-    .lower(&admitted.draft, &admitted.card_store)
-    .map_err(|e| {
-        staged_refusal(
-            "cli-assembly-lower",
-            "lower",
-            format!("lowering failed: {e}"),
-            "check assembly cards and domains",
-        )
-    })?;
+) -> Result<
+    (
+        BTreeMap<String, ResolvedProbeMeta>,
+        Option<fs_system::LoweringReceipt>,
+    ),
+    SolveRefusal,
+> {
+    // A transient owner can solve for its initial flow during lowering.
+    // Only the state-map probes need a lowered system to resolve their units.
+    let lower = || {
+        lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
+            .lower(&admitted.draft, &admitted.card_store)
+            .map_err(|e| {
+                staged_refusal(
+                    "cli-assembly-lower",
+                    "lower",
+                    format!("lowering failed: {e}"),
+                    "check assembly cards and domains",
+                )
+            })
+    };
     let mut out = BTreeMap::new();
+    let mut receipt = None;
     match analysis {
         AssemblyAnalysisMode::Transient => {
             for p in &admitted.draft.input().probes {
@@ -1976,6 +2156,7 @@ pub(crate) fn resolve_admitted_probe_metadata(
             );
         }
         AssemblyAnalysisMode::Harmonic => {
+            let lowered = lower()?;
             let smap = LoweredStateMap::from_lowered(&lowered);
             let inputs = lowered.system.boundary_channels();
             let dims = inputs
@@ -1988,8 +2169,10 @@ pub(crate) fn resolve_admitted_probe_metadata(
                 "harmonic.transfer_magnitude".to_owned(),
                 ResolvedProbeMeta { unit, dims },
             );
+            receipt = Some(lowered.receipt);
         }
         AssemblyAnalysisMode::Stationary => {
+            let lowered = lower()?;
             let smap = LoweredStateMap::from_lowered(&lowered);
             out.insert(
                 "stationary.residual_norm".to_owned(),
@@ -2022,9 +2205,10 @@ pub(crate) fn resolve_admitted_probe_metadata(
                     );
                 }
             }
+            receipt = Some(lowered.receipt);
         }
     }
-    Ok(out)
+    Ok((out, receipt))
 }
 
 /// Re-export canonical emitted probe unit-to-dimension lookup for `study_assembly`.
@@ -2034,6 +2218,7 @@ pub(crate) fn probe_label_dims(unit: &str) -> Option<fs_qty::Dims> {
 
 /// Single-point evaluation output reused by `study_assembly` (`3gc12.11.12`).
 pub(crate) struct StudyEvalOutcome {
+    gate: std::sync::Arc<CancelGate>,
     pub(crate) trace: RunTrace,
     pub(crate) probes: Vec<EvaluatedProbe>,
     pub(crate) energy_residual_j: Option<f64>,
@@ -2048,20 +2233,21 @@ pub(crate) struct StudyEvalOutcome {
 pub(crate) fn evaluate_admitted_assembly(
     admitted: &AdmittedAssembly,
     analysis: AssemblyAnalysisMode,
+    gate: &std::sync::Arc<CancelGate>,
 ) -> Result<StudyEvalOutcome, SolveRefusal> {
     let mut lowered = lowering_registry_for(
         admitted.precision,
         FidelitySelectionPolicy::FirstRegistered,
     )
-    .lower(&admitted.draft, &admitted.card_store)
+    .lower_scoped(&admitted.draft, &admitted.card_store, gate)
     .map_err(|e| {
-            staged_refusal(
-                "cli-assembly-lower",
-                "lower",
-                format!("lowering failed: {e}"),
-                "check assembly cards and domains",
-            )
-        })?;
+        staged_refusal(
+            "cli-assembly-lower",
+            "lower",
+            format!("lowering failed: {e}"),
+            "check assembly cards and domains",
+        )
+    })?;
     lowered.receipt.verify_completeness().map_err(|e| {
         staged_refusal(
             "cli-assembly-lower",
@@ -2077,7 +2263,7 @@ pub(crate) fn evaluate_admitted_assembly(
         analysis,
         run: SolveRunId::parse_hex(&admitted.source_hash.to_hex())
             .expect("content hash is valid 64-hex run id"),
-        gate: CancelGate::new_clock_free(),
+        gate,
         cancel_plan: AssemblyCancelPlan::default(),
     };
     let (trace, energy_residual_j, largest_energy_defect_j) =
@@ -2100,6 +2286,7 @@ pub(crate) fn evaluate_admitted_assembly(
     let steps = trace.times_s.len().saturating_sub(1);
     let plan_hash = lowered.plan.plan_hash_hex();
     Ok(StudyEvalOutcome {
+        gate: gate.clone(),
         trace,
         probes,
         energy_residual_j,
@@ -2117,7 +2304,7 @@ pub(crate) fn assess_admitted_optimum_budget(
     analysis: AssemblyAnalysisMode,
     eval: &StudyEvalOutcome,
     consumed_wall_s: f64,
-) -> Result<Option<(budget::EvaluatedQoiBudget, String)>, SolveRefusal> {
+) -> Result<Option<budget::BudgetEvalOut>, SolveRefusal> {
     let active_reqs: Vec<_> = admitted
         .requirements
         .iter()
@@ -2139,7 +2326,7 @@ pub(crate) fn assess_admitted_optimum_budget(
         analysis,
         run: SolveRunId::parse_hex(&admitted.source_hash.to_hex())
             .expect("content hash is valid 64-hex run id"),
-        gate: CancelGate::new_clock_free(),
+        gate: &eval.gate,
         cancel_plan: AssemblyCancelPlan::default(),
     };
     let defect = eval
@@ -2160,13 +2347,16 @@ pub(crate) fn assess_admitted_optimum_budget(
         },
         AssemblyAnalysisMode::Harmonic => BudgetMode::Harmonic,
     };
-    let (qb, qs, bm) = evaluate_qoi_budgets(
+    // Preserve the canonical budget bytes. Timing belongs to operation
+    // metrics, never to a digest used to identify the engineering result.
+    evaluate_qoi_budgets(
         admitted,
         &active_reqs,
         &eval.probes,
         Some(&eval.receipt),
         mode,
         consumed_wall_s,
+        pipe.gate,
         |ls, run| match (analysis, run) {
             (AssemblyAnalysisMode::Transient, BudgetRun::HalfStep(d)) => pipe
                 .run_transient_with(ls, d.map(|dt| (dt, eval.trace.times_s.as_slice())))
@@ -2178,8 +2368,6 @@ pub(crate) fn assess_admitted_optimum_budget(
             (_, BudgetRun::TightSolver) => pipe.run_non_transient_with(ls, 1.0, true),
             (_, BudgetRun::Nominal) => pipe.run_non_transient_with(ls, 1.0, false),
         },
-    )?;
-    let raw = String::from_utf8(qs.bytes).unwrap_or_default();
-    let json = attach_wall_metrics(&raw, &bm);
-    Ok(Some((qb, json)))
+    )
+    .map(Some)
 }

@@ -14,6 +14,10 @@
 
 pub mod basis;
 pub mod boolean;
+/// Certified outward-rounded affine-arithmetic rational NURBS unsigned distance enclosures.
+pub mod certified_distance;
+/// Homotopy-guarded certified signed distance classification for closed NURBS shells.
+pub mod certified_sign;
 pub mod closest;
 pub mod curve;
 #[cfg(feature = "nurbs-distance")]

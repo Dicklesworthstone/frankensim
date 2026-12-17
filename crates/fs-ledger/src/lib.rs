@@ -25,6 +25,7 @@ pub mod operator_cache;
 pub mod regime_output;
 pub mod schema;
 pub mod session_registry;
+pub mod solver_snapshot;
 pub mod state_checkpoint;
 pub mod tombstone;
 pub mod travel;
@@ -3706,13 +3707,7 @@ impl Ledger {
             let row = conn
                 .query_row("PRAGMA user_version")
                 .map_err(|e| sql_err("read user_version", &e))?;
-            let found = row_i64(&row, 0, "read user_version")?;
-            if found > SCHEMA_VERSION {
-                return Err(LedgerError::FutureSchema {
-                    found,
-                    supported: SCHEMA_VERSION,
-                });
-            }
+            Self::migration_index(row_i64(&row, 0, "read user_version")?)?;
         }
         for pragma in [
             "PRAGMA journal_mode=WAL",
@@ -3802,15 +3797,23 @@ impl Ledger {
         Ok(current)
     }
 
-    /// The schema version recorded in the file.
+    /// The schema version in the caller's transaction, or a fresh snapshot
+    /// when the connection is idle.
     ///
     /// # Errors
-    /// [`LedgerError::Sql`] on engine failure.
+    /// [`LedgerError::Busy`] on contention or [`LedgerError::Sql`] on engine failure.
     pub fn schema_version(&self) -> Result<i64, LedgerError> {
-        let row = self
-            .conn
-            .query_row("PRAGMA user_version")
-            .map_err(|e| sql_err("read user_version", &e))?;
+        // A bare PRAGMA can return cached header metadata after a peer
+        // commits a marker-only change. BEGIN refreshes page one.
+        let own_snapshot = !self.in_transaction();
+        if own_snapshot {
+            self.begin()?;
+        }
+        let row = self.conn.query_row("PRAGMA user_version");
+        if own_snapshot {
+            self.rollback()?;
+        }
+        let row = row.map_err(|e| sql_err("read user_version", &e))?;
         row_i64(&row, 0, "read user_version")
     }
 
@@ -3819,13 +3822,46 @@ impl Ledger {
         self.migrate_from_observed_version(found)
     }
 
-    fn migrate_from_observed_version(&self, found: i64) -> Result<(), LedgerError> {
+    fn migration_index(found: i64) -> Result<usize, LedgerError> {
         if found > SCHEMA_VERSION {
             return Err(LedgerError::FutureSchema {
                 found,
                 supported: SCHEMA_VERSION,
             });
         }
+        usize::try_from(found).map_err(|_| LedgerError::SchemaMismatch {
+            claimed_version: found,
+            violations: vec!["negative schema version".to_string()],
+        })
+    }
+
+    fn migration_advance(&self, expected: usize) -> Result<Option<i64>, LedgerError> {
+        let version = self.schema_version()?;
+        match Self::migration_index(version)?.cmp(&expected) {
+            std::cmp::Ordering::Less => Err(LedgerError::SchemaMismatch {
+                claimed_version: version,
+                violations: vec![format!("schema version regressed from v{expected}")],
+            }),
+            std::cmp::Ordering::Equal => Ok(None),
+            std::cmp::Ordering::Greater => Ok(Some(version)),
+        }
+    }
+
+    /// Reserve the writer before checking the source version. Only a matching
+    /// marker leaves the transaction open for this step.
+    fn begin_migration_step(&self, expected: usize) -> Result<Option<i64>, LedgerError> {
+        self.conn
+            .begin_immediate_transaction()
+            .map_err(|error| sql_err("migrate: begin immediate", &error))?;
+        let advance = self.migration_advance(expected);
+        if !matches!(advance, Ok(None)) {
+            self.rollback()?;
+        }
+        advance
+    }
+
+    fn migrate_from_observed_version(&self, found: i64) -> Result<(), LedgerError> {
+        let start = Self::migration_index(found)?;
         // ATTESTATION BEFORE ADVANCEMENT (bead gp3.18): `CREATE TABLE IF
         // NOT EXISTS` silently tolerates pre-existing objects, so without
         // this check an alien or partially initialized file would be
@@ -3837,26 +3873,8 @@ impl Ledger {
             // version stamp in ONE transaction. The emptiness attestation is
             // inside that same transaction so another connection cannot add
             // an object between the check and the first CREATE statement.
-            self.conn
-                .begin_transaction()
-                .map_err(|e| sql_err("init: begin", &e))?;
-            // The preflight marker may be stale: another opener can finish
-            // legitimate first initialization after our v0 read but before
-            // this transaction begins. Refresh under the transaction before
-            // treating any objects as alien v0 state, then leave the stale
-            // snapshot and run the ordinary attestation/migration path.
-            let found_after_begin = match self.schema_version() {
-                Ok(found_after_begin) => found_after_begin,
-                Err(error) => {
-                    let _ = self.conn.rollback_transaction();
-                    return Err(error);
-                }
-            };
-            if found_after_begin != 0 {
-                self.conn
-                    .rollback_transaction()
-                    .map_err(|error| sql_err("init: roll back stale v0 observation", &error))?;
-                return self.migrate();
+            if let Some(newer) = self.begin_migration_step(0)? {
+                return self.migrate_from_observed_version(newer);
             }
             let init = (|| {
                 let objects = schema_objects(&self.conn)?;
@@ -3912,12 +3930,18 @@ impl Ledger {
             // schema marker advances, so a corrupt v4 file remains v4.
             let _ = self.read_current_instance_id()?;
         }
-        let start = usize::try_from(found).unwrap_or(usize::MAX);
+        if found == SCHEMA_VERSION {
+            // No write step will recheck this marker. A newer binary may
+            // have advanced it while we attested the schema.
+            self.migration_advance(start)?;
+            return Ok(());
+        }
         for (step, batch) in schema::MIGRATIONS.iter().enumerate().skip(start) {
             let target = step + 1;
-            self.conn
-                .begin_transaction()
-                .map_err(|e| sql_err("migrate: begin", &e))?;
+            if let Some(newer) = self.begin_migration_step(step)? {
+                // Each restart strictly advances within the shipped ladder.
+                return self.migrate_from_observed_version(newer);
+            }
             let migration = (|| {
                 if target == 5 {
                     // Repeat the v4 identity check inside the transaction that

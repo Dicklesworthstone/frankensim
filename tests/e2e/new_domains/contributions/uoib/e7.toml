@@ -1,0 +1,19 @@
+# uoib's release case contribution. The E7 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e7"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e7.design_studies"
+version = 1
+purpose = "E7 robust design-optimization synthesis (fs-dfo + fs-robust): adjoint-verified PMSM cogging optimization with NSGA-II colored Pareto atlas, nonsmooth Geneva pin-slot CMA-ES CVaR/DRO minimization, evidence-monotone Gaussian conjugate twin update, canonical BLAKE3 replay, and 7/7 hostile refusals."
+owning_bead = "frankensim-ext-e7-design-studies-uoib"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-dfo --test design_studies_e7 e7_design_studies_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_DESIGN_STUDIES_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E7_DESIGN_STUDIES_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "PMSM D8 FD gradient err < 1e-7, OOS CVaR drop > 40%, DRO drop, Hoeffding LCB >= 0.85, NSGA-II atlas HV > 100; Geneva CMA-ES OOS CVaR drop > 45%; exact conjugate twin std contraction + KL > 0; canonical BLAKE3 round-trip and 7/7 typed refusals."

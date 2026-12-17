@@ -17,6 +17,8 @@
 //! inputs rather than trusting detached numbers. The schema-versioned,
 //! length-framed [`corpus_digest`] binds every semantic field.
 
+pub mod competitive_ledger;
+
 pub use fs_blake3::ContentHash;
 pub use fs_evidence::{
     AdmissionDecision, AdmissionReceipt, AdmissionRejection, AdmissionVerifier, AdmittedColor,

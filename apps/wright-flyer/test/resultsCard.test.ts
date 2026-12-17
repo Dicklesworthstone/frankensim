@@ -7,8 +7,8 @@
 // Repro: WF_PKG=<pkg>/fs_flyer_wasm.js node --test test/resultsCard.test.ts
 
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { test } from "node:test";
+import { liveEngine, skipEngine } from "./flyerTestEngine.ts";
 import {
   fillPayload,
   parseDigestEnvelope,
@@ -109,15 +109,11 @@ test("card wording: distribution context, never a target", () => {
 });
 
 // LIVE: a real short recording through the card.
-const pkgPath = process.env.WF_PKG;
-if (pkgPath === undefined) {
-  console.info(
-    JSON.stringify({ suite: "wf-e55-card", case: "live", skipped: true, reason: "WF_PKG unset" }),
-  );
-} else {
-  const require = createRequire(import.meta.url);
-  const wasm = require(pkgPath);
-  test("LIVE: card from a real engine run passes the recompute gate", () => {
+test(
+  "LIVE: card from a real engine run passes the recompute gate",
+  { skip: skipEngine },
+  async () => {
+    const wasm = await liveEngine();
     const scenario = { ...dec17Scenario(1903n, MODE_FIXED), maxTicks: 30n };
     const init = parseInitEnvelope(
       wasm.flyer_engine_init(
@@ -137,7 +133,7 @@ if (pkgPath === undefined) {
     const rec = new FlightRecorder();
     const payload = new Float64Array(PAYLOAD_F64S);
     let terminal = "";
-    for (;;) {
+    for (let tick = 0n; tick < scenario.maxTicks; tick++) {
       const step = parseStepEnvelope(wasm.flyer_engine_step(false, 0, 0));
       assert.equal(step.kind, "ok");
       if (step.kind !== "ok") return;
@@ -148,6 +144,7 @@ if (pkgPath === undefined) {
         break;
       }
     }
+    assert.equal(terminal, "ended:max-ticks");
     const digest = parseDigestEnvelope(wasm.flyer_engine_digest());
     const sealed = rec.seal({
       scenario,
@@ -166,5 +163,5 @@ if (pkgPath === undefined) {
     console.info(
       JSON.stringify({ suite: "wf-e55-card", case: "live", downrange: kpis.downrangeM }),
     );
-  });
-}
+  },
+);

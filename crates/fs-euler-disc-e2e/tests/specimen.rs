@@ -7,8 +7,9 @@ use fs_conduction::lumped::{
 };
 use fs_conduction::material::CONDUCTIVITY_DIMS;
 use fs_conduction::radiation::SURFACE_EMISSIVITY_PROPERTY;
+use fs_euler_disc_e2e::profile_contact_geometry;
 use fs_euler_disc_e2e::specimen::{
-    DiscPhaseGeometryRegime, DiscProfileError, DiscProfileSpec, DiscThermalCouplingError,
+    DiscPhaseGeometryRegime, DiscProfileError, DiscProfileSpec, DiscRim, DiscThermalCouplingError,
     PhaseDiscBindingError, SolidGeometryEvolutionError, UniformIsotropicFreeExpansionLaw,
 };
 use fs_evidence::ValidityDomain;
@@ -25,6 +26,7 @@ use fs_material::state_point::{
     resolve_isotropic_elastic_state_point, resolve_isotropic_solid_state_point,
 };
 use fs_math::det;
+use fs_mbd::{Pose, UnitQuaternion, Vec3};
 use fs_qty::{Density, Dims, Pressure, Temperature};
 use fs_rep_frep::SquatDiscEdgeTreatment;
 use fs_solid::TetThermalStrainState;
@@ -1020,9 +1022,146 @@ fn g0_strong_profile_identities_bind_complete_chart_density_and_mass_inputs() {
     assert_ne!(steel_ids.chart, chamfer.content_identities().chart);
 }
 
+fn rimmed(lower: DiscRim, upper: DiscRim, bore: Option<f64>, symmetric: bool) -> DiscProfileSpec {
+    DiscProfileSpec::RimmedCylinder {
+        outer_radius_m: 0.038,
+        thickness_m: 0.006,
+        bore_radius_m: bore,
+        lower_outer_edge: lower,
+        upper_outer_edge: upper,
+        require_symmetric: symmetric,
+    }
+}
+
+#[test]
+fn g1_mixed_rims_contact_the_specified_body_face_about_the_actual_centroid() {
+    // The lower fillet intentionally goes past the midplane.
+    let r = 0.0035;
+    let fillet = DiscRim::CircularFillet { radius_m: r };
+    let chamfer = DiscRim::Chamfer {
+        radial_m: 0.001,
+        axial_m: 0.0015,
+    };
+    with_cx(|cx| {
+        let body = rimmed(fillet, chamfer, Some(0.012), false)
+            .resolve(2_680.0, cx)
+            .unwrap();
+        let mirror = rimmed(chamfer, fillet, Some(0.012), false)
+            .resolve(2_680.0, cx)
+            .unwrap();
+        let mass = body.mass_properties;
+        let mirrored = mirror.mass_properties;
+        assert_ne!(
+            body.content_identities().chart,
+            mirror.content_identities().chart
+        );
+        assert_close(mass.mass / mirrored.mass, 1.0);
+        assert_close(
+            mass.principal_inertia.axial / mirrored.principal_inertia.axial,
+            1.0,
+        );
+        assert_close(
+            mass.principal_inertia.transverse / mirrored.principal_inertia.transverse,
+            1.0,
+        );
+        let z = mass.center_of_mass.z;
+        assert!(z > 0.0);
+        assert_close(z, -mirrored.center_of_mass.z);
+
+        let angle = 0.3;
+        let (sin, cos) = det::sin_cos(angle);
+        let contact = |inclination| {
+            let q = UnitQuaternion::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), inclination).unwrap();
+            let pose = Pose::new(Vec3::ZERO, q).unwrap();
+            profile_contact_geometry(&body.chart, mass, pose, cx).unwrap()
+        };
+        // Lower circular support is one radius beyond the arc center.
+        let lower = contact(angle);
+        assert_eq!(lower.support_source_feature, 1);
+        assert_close(
+            lower.contact.gap_m,
+            -(0.038 - r) * sin + (-0.003 + r - z) * cos - r,
+        );
+        // At this angle the upper chamfer contacts at its cap endpoint.
+        let upper = contact(core::f64::consts::PI - angle);
+        assert_eq!(upper.support_source_feature, 3);
+        assert_close(upper.contact.gap_m, -0.037 * sin - (0.003 - z) * cos);
+    });
+}
+
+#[test]
+fn g0_rim_symmetry_is_explicit_and_equal_charts_keep_their_identity() {
+    let a = DiscRim::CircularFillet { radius_m: 0.001 };
+    let b = DiscRim::CircularFillet { radius_m: 0.002 };
+    with_cx(|cx| {
+        let resolve = |spec: DiscProfileSpec| spec.resolve(2_680.0, cx);
+        let reference = resolve(DiscProfileSpec::SolidCylinder {
+            outer_radius_m: 0.038,
+            thickness_m: 0.006,
+            edge_treatment: SquatDiscEdgeTreatment::CircularFillet { radius: 0.001 },
+        })
+        .unwrap()
+        .content_identities();
+        assert_eq!(
+            resolve(rimmed(a, a, None, true))
+                .unwrap()
+                .content_identities(),
+            reference
+        );
+        assert!(resolve(rimmed(a, b, None, true)).is_err());
+        for (lower, upper) in [(a, b), (b, a), (DiscRim::Sharp, a), (a, DiscRim::Sharp)] {
+            let ids = resolve(rimmed(lower, upper, None, false))
+                .unwrap()
+                .content_identities();
+            assert_ne!(ids.chart, reference.chart);
+        }
+    });
+}
+
+#[test]
+fn g0_rim_cuts_preserve_both_caps_and_a_nonempty_band_or_refuse() {
+    let sharp = DiscRim::Sharp;
+    let half = DiscRim::CircularFillet { radius_m: 0.003 };
+    with_cx(|cx| {
+        for bad in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+        ] {
+            let arc = DiscRim::CircularFillet { radius_m: bad };
+            let bevel = DiscRim::Chamfer {
+                radial_m: 0.001,
+                axial_m: bad,
+            };
+            assert!(rimmed(arc, sharp, None, false).resolve(1.0, cx).is_err());
+            assert!(rimmed(sharp, bevel, None, false).resolve(1.0, cx).is_err());
+        }
+        for spec in [
+            rimmed(sharp, sharp, Some(0.0), false),
+            rimmed(sharp, sharp, Some(0.038), false),
+            rimmed(half, sharp, Some(0.036), false),
+            rimmed(half, half, None, false),
+        ] {
+            assert!(spec.resolve(1.0, cx).is_err());
+        }
+    });
+}
+
 #[test]
 fn g3_uniform_scaling_preserves_dimensional_mass_laws_for_every_profile_family() {
     let profiles = [
+        rimmed(
+            DiscRim::CircularFillet { radius_m: 0.002 },
+            DiscRim::Chamfer {
+                radial_m: 0.002,
+                axial_m: 0.001,
+            },
+            Some(0.016),
+            false,
+        ),
         DiscProfileSpec::SolidCylinder {
             outer_radius_m: 0.038,
             thickness_m: 0.006,

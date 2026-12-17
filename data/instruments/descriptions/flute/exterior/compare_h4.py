@@ -12,7 +12,7 @@ Per note and partial k (inside the harmonics band):
 - pattern error against the measured pattern: RMS over capsules [dB]; error bar: rung A vs rung B pattern RMS;
 - the level change from the old observer (as rendered, with its band) to the BEM capsule-mean level, per partial.
 Partial-power spectral centroids of the old WAV, the capsule-mean BEM spectrum and the capsule-mean measured
-spectrum are reported as facts; they are not the verdict. Nothing here is fitted or tuned.
+spectrum use each spectrum's own frequencies. Both meshes must use the same signed flows and window.
 """
 import json
 import struct
@@ -22,7 +22,6 @@ import numpy as np
 
 out, measured_path, body_path, rung_a, rung_b, report_path = sys.argv[1:7]
 NOTES = ("d4", "g4", "a5")
-WINDOW_S = (1.0, 2.2)
 
 
 def read_wav(path):
@@ -44,8 +43,10 @@ def read_wav(path):
     return np.frombuffer(data, "<i2").astype(float), rate
 
 
-def partial_rms(x, rate, f):
-    n0, n1 = int(WINDOW_S[0] * rate), int(WINDOW_S[1] * rate)
+def partial_rms(x, rate, f, window):
+    n0, n1 = (int(t * rate) for t in window)
+    if n1 - n0 < 3 or n1 > len(x):
+        raise ValueError("harmonic window outside the original pressure recording")
     seg, w = x[n0:n1], np.hanning(n1 - n0)
     t = np.arange(n1 - n0) / rate
     return abs(np.sum(seg * w * np.exp(-2j * np.pi * f * t))) * 2 / w.sum() / np.sqrt(2)
@@ -53,15 +54,21 @@ def partial_rms(x, rate, f):
 
 def read_harmonics(path):
     f0, flows, pressure, freq = None, {}, {}, {}
+    window = None
     for line in open(path):
-        if line.startswith("f0_hz\t"):
+        if line.startswith("# window_s "):
+            window = tuple(map(float, line.split(";")[0].split()[2:]))
+        elif line.startswith("f0_hz\t"):
             f0 = float(line.split("\t")[1])
         elif line.startswith(("flow\t", "pressure\t")):
             kind, k, f, name, mag, ph = line.rstrip("\n").split("\t")
             k = int(k)
-            freq[k] = float(f)
+            if freq.setdefault(k, float(f)) != float(f):
+                raise ValueError(f"{path}: mixed frequencies for H{k}")
             (flows if kind == "flow" else pressure).setdefault(k, {})[name] = (float(mag), float(ph))
-    return f0, freq, flows, pressure
+    if not window or len(window) != 2 or not (0 <= window[0] < window[1] < np.inf):
+        raise ValueError(f"{path}: expected a common harmonic window")
+    return f0, freq, flows, pressure, window
 
 
 def pattern(levels_pa):
@@ -94,16 +101,20 @@ positions["foot"] = FOOT
 RHO, C = medium
 MID = 0.5 * (HEAD + FOOT)  # the declared pose of receivers.tsv: tube midpoint at the array centre
 
-report = {"window_s": WINDOW_S, "rungs": [rung_a, rung_b], "notes": {}}
+report = {"rungs": [rung_a, rung_b], "notes": {}}
 for note in NOTES:
     old, rate = read_wav(f"{out}/Flute.nonvib.mf.{note.upper()}.wav")
-    f0, freq, flows, pa = read_harmonics(f"{out}/harmonics-{rung_a}-{note}.tsv")
-    _, _, _, pb = read_harmonics(f"{out}/harmonics-{rung_b}-{note}.tsv")
+    f0, freq, flows, pa, window = read_harmonics(f"{out}/harmonics-{rung_a}-{note}.tsv")
+    f0_b, freq_b, flows_b, pb, window_b = read_harmonics(f"{out}/harmonics-{rung_b}-{note}.tsv")
+    if window != window_b or report.setdefault("window_s", window) != window:
+        raise ValueError(f"{note}: comparison requires one common harmonic window")
+    if (f0, freq, flows) != (f0_b, freq_b, flows_b):
+        raise ValueError(f"{note}: mesh comparison requires identical frequencies and signed flows")
+    if 1 not in freq or 1 not in measured[note]:
+        raise ValueError(f"{note}: relative levels require both fundamentals")
     up = [c for c in range(32) if measured[note][1][c][3] > 0]
     rows = []
-    for k in sorted(freq):
-        if k not in measured[note]:
-            break
+    for k in sorted(freq.keys() & measured[note].keys()):
         f = freq[k]
         meas = np.array([measured[note][k][c][1] for c in range(32)])
         lev = {(r, tag): np.array([p[k][f"{tag}-{c:02d}"][0] for c in range(32)])
@@ -127,20 +138,22 @@ for note in NOTES:
         row["err_old_model_up_db"] = rms(pattern(old_lev) - pm_up)
         for tag in ("r206", "r105"):
             row[f"ladder_{tag}_db"] = rms(pattern(lev[(rung_a, tag)]) - pattern(lev[(rung_b, tag)]))
-        row["old_wav_rms"] = float(partial_rms(old, rate, f))
+        row["old_wav_rms"] = float(partial_rms(old, rate, f, window))
         row["bem_mean_rms_pa"] = float(np.sqrt(np.mean(lev[(rung_a, "r105")] ** 2)))
         row["measured_mean_rms_pa"] = float(np.sqrt(np.mean(meas ** 2)))
         rows.append(row)
-    fk = np.array([r["f_hz"] for r in rows])
     cent = {}
     for key in ("old_wav_rms", "bem_mean_rms_pa", "measured_mean_rms_pa"):
+        frequency = "measured_f_hz" if key == "measured_mean_rms_pa" else "f_hz"
+        fk = np.array([r[frequency] for r in rows])
         pw = np.array([r[key] for r in rows]) ** 2
         cent[key] = float(np.sum(fk * pw) / np.sum(pw))
     # Level change old -> BEM per partial, relative to the fundamental (the old WAV is PCM16 at its own scale).
     ref_old, ref_bem = rows[0]["old_wav_rms"], rows[0]["bem_mean_rms_pa"]
     for r in rows:
         r["bem_minus_old_rel_db"] = float(20 * np.log10(r["bem_mean_rms_pa"] / ref_bem) - 20 * np.log10(max(r["old_wav_rms"], 1e-12) / ref_old))
-    report["notes"][note] = {"f0_hz": f0, "partials": rows, "centroid_hz": cent, "capsules_above_baffle": up}
+    report["notes"][note] = {"f0_hz": f0, "partials": rows, "centroid_hz": cent, "capsules_above_baffle": up,
+                             "missing_measured_partials": sorted(freq.keys() - measured[note].keys())}
     print(f"== {note} f0 {f0:.3f} Hz; centroid old {cent['old_wav_rms']:.0f} BEM {cent['bem_mean_rms_pa']:.0f} measured {cent['measured_mean_rms_pa']:.0f} Hz")
     print(" k      f  err_old_up  err_A_up(206)  err_A_all(206)  err_A_all(105)  ladder206  ladder105  spread  BEM-old(rel dB)")
     for r in rows:

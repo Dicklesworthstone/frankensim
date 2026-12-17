@@ -96,6 +96,8 @@ members = [
     "crates/fs-aeroac",
     "crates/fs-modal",
     "crates/fs-motion",
+    "crates/fs-kinematics",
+    "crates/fs-machine",
     "crates/fs-plate",
     "crates/fs-plate-transient",
     "crates/fs-mbd",

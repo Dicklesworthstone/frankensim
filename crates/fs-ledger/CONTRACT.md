@@ -37,6 +37,14 @@ validation.
   match the current shipped definition exactly — this generalizes the
   historical v2 crash window (committed DDL, stale marker), which still
   heals; incompatible same-name early objects still fail closed.
+  Initialization and each upgrade step reserve the writer with
+  `BEGIN IMMEDIATE` and re-read the source marker before applying DDL or
+  backfills. If another opener advanced to a supported version, the stale
+  opener releases its transaction and attests that version before continuing.
+  Negative, regressed and future markers are refused. An already-current
+  opener rechecks the marker after attestation without reserving the writer.
+  `schema_version()` reads a fresh snapshot on an idle connection and keeps
+  the caller's snapshot and transaction intact when one is already open.
 - `LedgerInstanceId` / `Ledger::instance_id()` — opaque, move-stable identity
   of one persisted database lineage. Schema v4 stores exactly one 16-byte UUID in
   `ledger_identity`; fresh initialization and v1-v3 migration seed it inside
@@ -259,6 +267,19 @@ validation.
   conflict atomically. Fixed-width transport decoding earns only a candidate:
   `verify_solver_checkpoint_receipt` must revalidate identity, physical-ledger
   membership, immutable row equality, artifact integrity, and run provenance.
+- Solver snapshot v2 reads (`solver_snapshot`, bead `sj31i.52.5.3`):
+  `Ledger::prepare_solver_resume_v2` uses the caller-retained
+  `SnapshotExpectationV2` content ID as the artifact key. It requires kind
+  `solver-snapshot-v2` and caps the complete artifact at `HEADER_LEN_V2`
+  plus the smaller of 64 MiB and the caller's payload limit. Only after
+  `fs-exec` preflights the fixed header and the declared payload length
+  matches storage does the reader fallibly reserve the exact envelope.
+  The ledger must finish checking storage shape and the whole content hash
+  before the executor checks the expected roots and context, decodes the
+  state, and verifies the actual solver's context and decoded manifest.
+  Success returns a `PreparedResume` for separate activation. The
+  `SolverResumeError` variants preserve storage, snapshot and preparation
+  failures.
 - Quantity dimension crosswalks (`crosswalk`, schema v11):
   `record_qty_dimension_crosswalk` persists only fs-qty's typed
   legacy-five-to-six `AppendMoleZero` receipt. Both exact JSON artifacts must
@@ -943,6 +964,11 @@ disagreement, that first invalid row terminates the query before callback
 delivery, retains its exact corruption diagnosis, and prevents all later row
 visits. The established infallible streaming APIs retain storage-row callback
 granularity.
+The v2 solver reader polls before lookup, on each controlled tile and before
+reserving the envelope. Tiles are bounded by the fixed header size and the
+caller's hash polling interval. The SQL engine can still materialize a
+bounded storage row before these callbacks. Cancellation publishes no
+partially prepared state.
 `read_op_fields_controlled` and `visible_op_ids_page_controlled` are likewise
 synchronous caller-control boundaries, not ambient cancellation sources. An
 operation callback break stops the active field query through its private
@@ -968,6 +994,11 @@ implementation is pure safe Rust.
 None. All v0 behavior is `[S]` default-path.
 
 ## Conformance tests
+
+`tests/snapshot_v2_prepared_resume_consumption.rs` exercises G0/G4/G5
+preparation and activation, exact and one-byte-short limits, a stale pause
+generation, wrong kind, inline and multi-row reads, cancellation and retry,
+and a disk reopen with header and same-length payload corruption.
 
 `tests/conformance.rs`: official-vector BLAKE3 battery (0 B → 2 MiB+1,
 covering multi-level trees), seeded streaming-split property, versioned
@@ -1307,6 +1338,10 @@ The graph is the minting authority for `fs_evidence::AdmittedColor`:
   every solver thread was registered with the executor `DrainTracker`, that the
   snapshot contains sufficient application-specific resume state, or that its
   numerical contents are scientifically correct.
+- Caller-pinned v2 preparation leaves the v1 receipt schema unchanged.
+  The caller retains the trusted expectation independently. This read
+  neither mints a durable authority record nor establishes a lineage or GC
+  root. It provides no atomic session activation or crash-recovery guarantee.
 - A quantity crosswalk proves only the exact supported schema transformation:
   five exponents were preserved and an exact zero mole exponent was appended.
   It does not claim broader physical equivalence, provenance, or authority for

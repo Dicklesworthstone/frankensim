@@ -932,12 +932,56 @@ def band_split_statistics(
     )
 
 
+def low_harmonics(desc: dict) -> np.ndarray | None:
+    """H2–H5 in dB relative to H1. Preserve the individual even and odd lines.
+
+    In the chalumeau register the closed bore favours H3 and H5. H2 and H4
+    also change with blowing pressure. See UNSW's clarinet acoustics and
+    Almeida et al. (2025), doi:10.1080/09298215.2025.2539102. The signed
+    contrasts here are our diagnostic, independent of spec_db and Q2 Alive.
+    """
+    h = np.asarray(desc.get("harm_db", []), dtype=float)
+    # Use the spectral ruler's activity threshold for the denominator.
+    # A weak overtone is evidence, so retain it down to -60 dB re H1.
+    if h.ndim != 1 or h.size < 5 or not np.isfinite(h[:5]).all() or h[0] <= -50.0:
+        return None
+    return np.maximum(h[1:5] - h[0], -60.0)
+
+
+def _harmonic_comparison(target, candidate, dynamics, tones):
+    ref = low_harmonics(target)
+    if ref is None:
+        return None
+
+    def error(desc):
+        levels = low_harmonics(desc)
+        return None if levels is None else float(np.mean(np.abs(levels - ref)))
+
+    measured = low_harmonics(candidate)
+    delta = None if measured is None else measured - ref
+    # The nearest real dynamic can differ from the one nearest in spec_db.
+    other = [(d, e["dyn"], e["file"]) for e in dynamics if (d := error(e["desc"])) is not None]
+    nearest = min(other) if other else None
+    nulls = {name: error(desc) for name, desc in tones.items()}
+    return dict(
+        reference_db=ref.tolist(),
+        candidate_minus_reference_db=None if delta is None else delta.tolist(),
+        candidate_mae_db=None if delta is None else float(np.mean(np.abs(delta))),
+        nearest_dynamic=None if nearest is None else dict(mae_db=nearest[0], dyn=nearest[1], file=nearest[2]),
+        null_mae_db=nulls,
+        null_minus_dynamic_db={name: d - nearest[0] if nearest and d is not None else None
+                               for name, d in nulls.items()},
+    )
+
+
 def null_baselines(
     target_desc: dict,
     *,
     cand_spec_db: float | None = None,
     dyn_ruler_db: float | None = None,
     sr: int = SR,
+    harmonic_candidate: dict | None = None,
+    other_dynamics: Iterable[dict] = (),
 ) -> dict:
     import instrgrade as ig
 
@@ -950,9 +994,11 @@ def null_baselines(
         "odd_1/n": sum(np.sin(2.0 * math.pi * k * f0 * t) / k for k in range(1, kmax + 1, 2)),
         "1/n2": sum(np.sin(2.0 * math.pi * k * f0 * t) / (k * k) for k in range(1, kmax + 1)),
     }
+    tones = {}
     distances_db: dict[str, float] = {}
     for name, wav in waveforms.items():
         d_null = ig.describe(wav, kind="sustained", f0_hint=f0, noise_floor_db=-90.0, _skip_q3_heavy=True)
+        tones[name] = d_null
         distances_db[name] = float(ig.distance(d_null, target_desc)["spec_db"])
     ordering = sorted(distances_db.keys(), key=lambda k: distances_db[k])
     margins_vs_cand = {
@@ -963,10 +1009,13 @@ def null_baselines(
         name: (float(dist - dyn_ruler_db) if dyn_ruler_db is not None and math.isfinite(dyn_ruler_db) else None)
         for name, dist in distances_db.items()
     }
-    return dict(
+    result = dict(
         unit="dB",
         distances_db=distances_db,
         ordering=ordering,
         margins_vs_candidate_db=margins_vs_cand,
         margins_vs_dynamic_ruler_db=margins_vs_dyn,
     )
+    if harmonic_candidate is not None:
+        result["h2_to_h5_re_h1"] = _harmonic_comparison(target_desc, harmonic_candidate, other_dynamics, tones)
+    return result

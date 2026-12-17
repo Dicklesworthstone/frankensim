@@ -53,7 +53,7 @@ from descriptors import (  # noqa: E402
     windows,
 )
 
-GRADER_VERSION = "instrgrade-8"
+GRADER_VERSION = "instrgrade-9"
 SR = 48000
 NOTE = {"C": 0, "Db": 1, "D": 2, "Eb": 3, "E": 4, "F": 5, "Gb": 6, "G": 7, "Ab": 8, "A": 9, "Bb": 10, "B": 11}
 NAMES = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
@@ -155,8 +155,11 @@ def highpass(x, f0_expected=None, declared_family_corner=50.0, *, f0=None, f1=No
                 f_note = 2.0 * float(declared_family_corner)
         f1_use = min(float(declared_family_corner), 0.5 * f_note)
         f0_use = 0.6 * f1_use
-    g = np.clip((f - f0_use) / max(f1_use - f0_use, 1e-6), 0, 1)
-    X *= 0.5 - 0.5 * np.cos(np.pi * g)
+    # Above the raised cosine the gain is exactly one, even for a low note.
+    width = max(f1_use - f0_use, 1e-6)
+    stop = np.searchsorted(f, f0_use + width, side="right")
+    g = np.clip((f[:stop] - f0_use) / width, 0, 1)
+    X[:stop] *= 0.5 - 0.5 * np.cos(np.pi * g)
     return np.fft.irfft(X, n)[: len(x)]
 
 
@@ -175,10 +178,15 @@ def onset(x):
 
 
 # ------------------------------------------------------------- scale segmentation
-def segment_scale(x, min_gap_s=0.18):
-    """Split a UIowa chromatic scale (notes separated by silence) into note spans."""
-    hop = 480
+def segment_scale(x, min_gap_s=0.18, *, sr=SR):
+    """Split a UIowa scale into sample spans on the input clock (native PCM or the 48 kHz library)."""
+    hop = round(0.01 * sr)
+    if hop < 1:
+        raise ValueError("sample rate too low for 10 ms scale frames")
     n = len(x) // hop
+    if n < 3:
+        return []
+    gap_samples = round(min_gap_s * sr)
     rms = np.sqrt(np.mean(x[: n * hop].reshape(n, hop) ** 2, axis=1))
     floor = np.percentile(rms, 10)
     thr = max(1e-5, 0.0125 * rms.max(), 4 * floor)
@@ -196,11 +204,11 @@ def segment_scale(x, min_gap_s=0.18):
             k = j
             while k < n and not act[k]:
                 k += 1
-            if k - j >= int(min_gap_s * SR / hop) or k >= n:
+            if (k - j) * hop >= gap_samples or k >= n:
                 break
             j = k
         if j - i >= 3:
-            spans.append((max(0, i * hop - int(0.02 * SR)), min(len(x), j * hop + int(0.08 * SR))))
+            spans.append((max(0, i * hop - round(0.02 * sr)), min(len(x), j * hop + round(0.08 * sr))))
         i = j + 1
     return spans
 
@@ -796,11 +804,27 @@ def parse_ref_name(stem: str):
     strokes = labels & {"roll", "deadstroke", "gliss"}
     if len(mallets) > 1 or len(strokes) > 1:
         raise ValueError(f"conflicting strike labels in {stem}")
+    pedals = set()
     if inst in BAR_INSTRUMENTS:
+        if inst == "vibraphone":
+            pedals = labels & {"sustain", "shortsustain", "dampen"}
+            if "bow" in labels:
+                if strokes or mallets:
+                    raise ValueError(f"conflicting strike labels in {stem}")
+                strokes.add("bow")
+        if len(pedals) > 1:
+            raise ValueError(f"conflicting pedal labels in {stem}")
+        if len(labels.intersection(DYN)) > 1:
+            raise ValueError(f"conflicting dynamics in {stem}")
+        # An unrecognised Iowa performance tag must not silently mean a plain hit.
+        if rng:
+            unknown = labels - {inst, rng.lower(), dyn} - mallets - strokes - pedals
+            if unknown:
+                raise ValueError(f"unknown playing condition {sorted(unknown)} in {stem}")
         art = next(iter(strokes), "")
     meta = dict(inst=inst, dyn=dyn, range=rng, art=art, sul=sul, mallet=next(iter(mallets), ""))
-    if inst == "vibraphone" and "sustain" in labels:
-        meta["pedal"] = "sustain"
+    if pedals:
+        meta["pedal"] = next(iter(pedals))
     return meta
 
 
@@ -815,13 +839,17 @@ def restore_conditions(entry):
             entry["release"] = release
     if entry.get("inst") in BAR_INSTRUMENTS:
         meta = parse_ref_name(Path(entry["file"]).stem)
-        if meta["inst"] == entry["inst"] and meta["range"] and meta["dyn"]:
-            for field in ("art", "mallet", "pedal"):
-                value = meta.get(field)
-                if (value or field == "art") and entry.get(field) and value != entry[field]:
+        if meta["inst"] in BAR_INSTRUMENTS and meta["range"]:
+            # Bowed Iowa stems carry no dynamic. Recover the action anyway, and
+            # retain independent metadata for fields the source does not name.
+            declared = {k: meta[k] for k in ("inst", "dyn", "art", "mallet", "pedal")
+                        if meta.get(k) or k == "art"}
+            for field, value in declared.items():
+                if entry.get(field) and value != entry[field]:
                     raise ValueError(f"conflicting {field} in {entry['file']}")
-                if value:
-                    entry[field] = value
+            if meta["art"] == "bow" and entry.get("mallet"):
+                raise ValueError(f"conflicting mallet in {entry['file']}")
+            entry.update(declared)
     return entry
 
 
@@ -838,11 +866,13 @@ def same_condition(a, b):
     return all((a.get(k) or "") == (b.get(k) or "") for k in CONDITION_FIELDS)
 
 
-def matches_condition(entry, *, art=None, mallet=None, pedal=None, release=None):
+def matches_condition(entry, *, art=None, sul=None, mallet=None, pedal=None, release=None):
     # No fallback from a plain hit to tremolo when only roll files exist.
     if art is None and entry["inst"] in BAR_INSTRUMENTS:
         art = ""
     if art is not None and entry["art"] != art:
+        return False
+    if sul and entry.get("sul") != sul:
         return False
     return all(value is None or entry.get(k) == value
                for k, value in (("mallet", mallet), ("pedal", pedal), ("release", release)))
@@ -850,6 +880,8 @@ def matches_condition(entry, *, art=None, mallet=None, pedal=None, release=None)
 
 def performance_matches(entry, conditions):
     """Match the commanded task, never select on a render's measured decay."""
+    if conditions.get("sul") and entry.get("sul") != conditions["sul"]:
+        return False
     required = set()
     if entry["inst"] in BAR_INSTRUMENTS:
         required.add("mallet")
@@ -934,9 +966,7 @@ def find(lib, inst, note, dyn=None, art=None, sul=None, mallet=None, tol=0, peda
             continue
         if dyn and e["dyn"] != dyn:
             continue
-        if not matches_condition(e, art=art, mallet=mallet, pedal=pedal, release=release):
-            continue
-        if sul and e["sul"] != sul:
+        if not matches_condition(e, art=art, sul=sul, mallet=mallet, pedal=pedal, release=release):
             continue
         out.append(e)
     return out

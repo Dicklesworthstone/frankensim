@@ -5,7 +5,7 @@ Replaces per-note .material-strings/.performance card duplication and shell
 `case "$note"` dispatch tables with one declarative instrument description
 (bead frankensim-rc-1109-root-3gc12.12.2).
 
-Supports two modes declared by `instrument.mode`:
+Modes declared by `instrument.mode`:
   - `per_note_string` (e.g., classical guitar): shared body/cavity/gas defaults,
     named physical strings (`string.<id>.*`), and playable notes (`note.<NOTE>.*`)
     that lower deterministically to `frankensim-material-strings-v3` cards and
@@ -14,15 +14,22 @@ Supports two modes declared by `instrument.mode`:
     plus per-note open-string indices and bow gesture schedules (`note.<NOTE>.*`),
     lowering both the legacy `frankensim-bowed-performance-v1` bow cards and the
     complete bowed `material_strings` performance inputs.
+  - `bowed_solo`: lower the legacy bow cards. For material rendering a note
+    can supply its own complete performance, including the physical bow gesture.
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import io
+import json
 import math
 import pathlib
+import struct
+import subprocess
 import sys
+import wave
 from typing import Dict, List, Optional, Tuple
 
 
@@ -148,6 +155,25 @@ class NoteRenderPlan:
 
 
 CAPTURE_HZ = 240  # Pamies-Vila et al. (2024), Zenodo 10696680, DataMocap_Player.csv
+
+
+def bow_return_rms_mpa(played: bytes, rested: bytes, entry: int, full_scale_pa: float) -> float:
+    """Difference over Explorer's first 80 ms, on the original 48 kHz mono PCM16 clock."""
+    span = 3840
+    if len(played) != len(rested) or entry <= 0 or len(played) < 2 * (entry + span):
+        raise ValueError("incomplete or unaligned bow returns")
+    if not any(played[:2 * entry]) or any(rested[:2 * entry]):
+        raise ValueError("expected sound and silence before the return")
+    a, b = (struct.unpack_from(f"<{span}h", pcm, 2 * entry) for pcm in (played, rested))
+    # music_render maps +full scale to 32767. Measure before phrasekit's pair gain.
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)) / span) * full_scale_pa * 1000 / 32767
+
+
+def bow_symmetry_misses(forward: bytes, returning: bytes, entry: int, span: int) -> int:
+    """G3 sign symmetry before lift. Compare integer pressures without changing the audio."""
+    opening = struct.unpack_from(f"<{span}h", forward)
+    back = struct.unpack_from(f"<{span}h", returning, 2 * entry)
+    return sum(x != -y for x, y in zip(opening, back))
 
 
 def cello_motion(path: pathlib.Path, first: int, last: int) -> list[tuple[float, float]]:
@@ -417,6 +443,70 @@ class StringInstrumentDescription:
         events.append(f"event\t{m['bow_release_start_s']}\t{m['bow_release_duration_s']}\tbow\t{speed}\t0e0\t{pos}")
         return self._bow_card(m, f"0e0\t{force}\t{pos}", events)
 
+    def bow_phrases(self, directory: pathlib.Path, change: float) -> dict:
+        """Turn render.sh's native reversal/rest pairs into an Explorer phrasekit plan."""
+        if self.mode != "bowed_solo" or not math.isfinite(change) or round(change, 3) != change:
+            raise ValueError("expected a solo bow change on the Explorer millisecond grid")
+
+        def digest(domain, data):
+            return subprocess.check_output(
+                ["b3sum", "--num-threads", "1", "--derive-key", f"org.frankensim.fs-couple.{domain}.v1",
+                 "--no-names"], input=data, timeout=10).decode().strip()
+
+        plan = {}
+        for note in self.default_notes:
+            stem = f"{self.meta['output_prefix']}-{note}"
+            paths = [directory / f"{stem}-{side}.wav" for side in ("reversal", "rest")]
+            if not any(path.exists() for path in paths):
+                continue  # render.sh accepts a subset via NOTES
+            fields = self._merged_note(note)
+            rate, frames, scale = fields["bow_audio"].split()
+            hz, count, pa = int(rate), int(frames), float(scale)
+
+            def take(path, card):
+                # A silent prefix alone cannot identify the string, stroke or contact law.
+                receipt = json.loads(path.with_suffix(".provenance.json").read_text())
+                parts = receipt["ensemble"]["parts"]
+                if hz != 48000 or path.stat().st_size != 44 + count * 2:
+                    raise ValueError(f"{path}: expected a complete 48 kHz music_render WAV")
+                raw = path.read_bytes()
+                if (len(parts) != 1 or parts[0]["kind"] != "bow"
+                        or parts[0]["blake3"] != digest("bowed-performance", card.encode())
+                        or receipt["wav_blake3"] != digest("music-render-wav", raw)
+                        or receipt["full_scale_pa"] != pa or receipt["clipped_samples"] != 0):
+                    raise ValueError(f"{path}: expected an unclipped render of the specified bow schedule")
+                with wave.open(io.BytesIO(raw), "rb") as wav:
+                    if wav.getparams()[:4] != (1, 2, hz, count):
+                        raise ValueError(f"{path}: invalid bow audio dimensions")
+                    return wav.readframes(count)
+
+            played = take(paths[0], self.lower_note_card(note, bow_change_s=change))
+            rested = take(paths[1], self.lower_note_card(note, bow_change_s=change, rest_first=True))
+            entry = round(change * hz)
+            rms = bow_return_rms_mpa(played, rested, entry, pa)
+            release = float(fields["bow_release_start_s"])
+            symmetry = ""
+            steady = directory / f"{stem}.wav"
+            if steady.exists():
+                forward = take(steady, self.lower_note_card(note))
+                span = round(release * hz) - entry
+                quiet = bow_symmetry_misses(forward, rested, entry, span)
+                moving = bow_symmetry_misses(forward, played, entry, span)
+                symmetry = (" The symmetry check reverses the pressure sign of a separate forward "
+                            f"stroke for comparison. Of {span:,} PCM samples from return to lift, "
+                            f"{quiet:,} differ after rest and {moving:,} after motion.")
+            plan[f"{self.family}/bow-change-{note}"] = dict(
+                family=self.family, kind="bow-change", title=f"Open {note}, returning after sound or rest",
+                native=paths[0].name, rest=paths[1].name, start_s=0, entry_s=change,
+                seq=[(note, change), (note, release - change)],
+                how=f"The bow stays in contact with {note}. It moves forward and stops or waits in place. "
+                    f"Both returns start at {change:g} s with the same motion and force. The simulated pressures "
+                    f"differ by {rms:.4g} mPa RMS over the first 80 ms of the return, before playback gain. "
+                    f"Each take runs continuously on one string with one body resonance.{symmetry}")
+        if not plan:
+            raise ValueError(f"{directory}: no bow changes found")
+        return plan
+
     def bow_motion_knots(self, note: str, motion: list[tuple[float, float]],
                          hold: str) -> list[tuple[float, float]]:
         """Capture-rate (m/s, bridge fraction) commands for the solver and the plot."""
@@ -544,7 +634,16 @@ class StringInstrumentDescription:
         stop_profile = _resolve_path(stop_raw, desc_dir, repo_root) if stop_raw else None
         observer = m.get("observer") or self.meta.get("observer")
 
-        if self.mode == "per_note_string":
+        if self.mode in ("per_note_string", "bowed_solo"):
+            if self.mode == "bowed_solo":
+                # The diagnostic bow card is a different experiment. Keep the
+                # material card's own station, force, friction and time history.
+                performance = self.notes[note].get("performance")
+                if not performance:
+                    raise ValueError(f"material rendering requires `note.{note}.performance` for bowed_solo")
+                text = _resolve_path(performance, desc_dir, repo_root).read_text(encoding="utf-8")
+            else:
+                text = self.lower_note_card(note)
             packs: List[str] = []
             if compiled_pack_dir is not None and "pack_file" in m:
                 pack_file = m["pack_file"]
@@ -553,7 +652,7 @@ class StringInstrumentDescription:
                 family=self.family,
                 note=note,
                 mode=self.mode,
-                performance_text=self.lower_note_card(note),
+                performance_text=text,
                 performance_path=None,
                 bow_card_text=None,
                 string_index=None,
@@ -563,7 +662,7 @@ class StringInstrumentDescription:
                 shell_table=shell_table,
                 assembly_options=assembly_options,
                 observer=observer,
-                recipe=self.meta.get("recipe"),
+                recipe=None if self.mode == "bowed_solo" else self.meta.get("recipe"),
                 stop_profile=stop_profile,
             )
 
@@ -607,14 +706,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     group.add_argument("--meta", metavar="FIELD", help="print one instrument.<FIELD> metadata value")
     group.add_argument("--lower", type=pathlib.Path, metavar="OUT_DIR", help="lower all note cards into OUT_DIR")
     group.add_argument("--note", help="print one lowered note card to stdout")
-    parser.add_argument("--bow-change-s", type=float, help="reverse the bow through zero speed at this time in seconds (--note)")
+    group.add_argument("--bow-phrases", type=pathlib.Path, metavar="DIR",
+                       help="print a phrasekit plan for rendered bow changes (requires b3sum)")
+    parser.add_argument("--bow-change-s", type=float, help="reverse the bow through zero speed at this time in seconds")
     parser.add_argument("--rest-first", action="store_true", help="hold still until the return stroke (--bow-change-s)")
     args = parser.parse_args(argv)
-    if (args.bow_change_s is not None or args.rest_first) and args.note is None:
-        parser.error("bow controls require --note")
+    if args.bow_phrases is not None:
+        if args.bow_change_s is None or args.rest_first:
+            parser.error("--bow-phrases takes --bow-change-s and both histories")
+    elif (args.bow_change_s is not None or args.rest_first) and args.note is None:
+        parser.error("bow controls require --note or --bow-phrases")
 
     desc = StringInstrumentDescription.load(args.description)
-    if args.list_notes:
+    if args.bow_phrases is not None:
+        print(json.dumps(desc.bow_phrases(args.bow_phrases, args.bow_change_s), indent=2))
+    elif args.list_notes:
         for note in desc.default_notes:
             print(note)
     elif args.compile_packs:

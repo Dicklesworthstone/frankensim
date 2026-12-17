@@ -1,9 +1,33 @@
 // Original source selection only. Gas laws, source identities and physical
 // domains remain in the native material compiler and fs-material registry.
 import library from './native-gas-library.json' with {type:'json'};
-import {MAX_ATTACHMENTS, MAX_ATTACHMENT_FILE_BYTES, MAX_ATTACHMENT_BYTES, admitAttachmentPath} from './native-experiment.mjs';
+import {MAX_ATTACHMENTS, MAX_ATTACHMENT_FILE_BYTES, MAX_ATTACHMENT_BYTES, admitAttachmentPath,
+  serializeNativeExperiment, validateInput} from './native-experiment.mjs';
+import {nativeGasRegions} from './native-gas-records.mjs';
 
 export const NATIVE_GAS_LIBRARY = library;
+
+/** Resolve the singer's own ambient declaration in card order, as in voice/render.sh. */
+export async function prepareNativeVoiceExperiment(source, readSource) {
+  const ambient = nativeGasRegions(source).filter(region => region.key === 'ambient');
+  if (ambient.length !== 1) throw new Error('Voice starter needs one complete ambient gas record.');
+  const gas = ambient[0].values;
+  let files = {attachments:[]};
+  let gasSources;
+  if (gas.kind === 'thermochemical') {
+    const originals = await Promise.all(gas.components.map(({species}) => {
+      const entry = library.find(item => item.species === species);
+      if (!entry) throw new Error('Missing original gas sources for ' + species);
+      return loadNativeGasSource(entry.id, readSource);
+    }));
+    for (const added of originals) files = mergeNativeGasSource(files.attachments, files.materialManifests, added);
+    gasSources = {components:originals.map(added => added.component),
+      waterSpecies:gas.components.some(item => item.species === 'H2O') ? 'H2O' : null, phase:'frozen'};
+  }
+  const packet = serializeNativeExperiment(source, files.attachments,
+    {renderer:'voice', gasSources, materialManifests:files.materialManifests});
+  return validateInput(new TextEncoder().encode(packet), true);
+}
 
 /** Load all six original files before publishing any part of a gas source. */
 export async function loadNativeGasSource(id, readSource) {

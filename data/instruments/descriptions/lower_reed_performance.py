@@ -2,6 +2,15 @@
 """Lower a wind description plus a specimen table set to frankensim-reed-performance-v1 files.
 
 usage: python3 -I lower_reed_performance.py DESCRIPTION.tsv OUTDIR [FINGERING,...]
+       python3 -I lower_reed_performance.py DESCRIPTION.tsv NEW_DIR d2,c3 --compare-body OTHER.tsv DRY_K PRESSURE_PA
+
+The comparison lowers concert-pitch fingerings on two distinct specimens.
+Each supplies its own bore (including any reed channel and bocal), chimneys
+and matched chart. Both use the first description's player, reed mechanics
+and observer in uniform dry air at the supplied temperature and static
+pressure. Both use compact chimney lengths and independent radiation, as
+in the default passive scan. The two specimen subdirectories hold separate inputs
+for the native solver. A historical stand-in bocal remains a stand-in.
 
 The description (frankensim.wind-description.v1) names a specimen directory
 (frankensim.specimen-* tables), a fingering chart, a lumped reed, a physical
@@ -39,10 +48,13 @@ reed.constriction_noise_seed with reed.constriction_noise_duct_radius_m, and ton
 A row `at.<fingering>.<key>` replaces one of PER_NOTE_KEYS for that fingering; the value `-` there
 leaves the row out. A row `fingering.<name>` WRITTEN CONCERT REGISTER OPEN_HOLES adds a fingering the
 chart does not print, placed before the first chart row of higher written pitch.
+Set chart.pitch_basis to concert for nontransposing charts whose keys are
+the lowercase concert pitches. Paired comparisons always require this convention.
 """
 import csv
 import math
 import os
+import re
 import sys
 from decimal import Decimal
 
@@ -168,6 +180,9 @@ def exp(value):
 def dimensions(specimen_dir):
     found = {}
     for row in table(os.path.join(specimen_dir, "dimensions.tsv"), "frankensim.specimen-dimensions.v1"):
+        if row["quantity"] in ("axial-position", "diameter", "hole-diameter", "min-diameter",
+                               "chimney-height", "hole-length-shortest") and row["unit"] != "m":
+            refuse(f"{specimen_dir}: {row['feature']} {row['quantity']} must be in metres")
         found.setdefault((row["part"], row["feature"]), {})[row["quantity"]] = float(row["value_si"])
     return found
 
@@ -253,6 +268,9 @@ def axial_record(xa, ra, xb, rb):
 def duct_records(desc, dims, open_holes):
     knots = bore_knots(dims)
     holes = holes_of(desc, dims, open_holes)
+    missing = set(open_holes).difference(holes)
+    if missing:
+        refuse(f"fingering opens holes absent from the specimen: {sorted(missing)}")
     points = {x: (r, []) for x, r in knots}
     for number, (x, height, radius) in sorted(holes.items()):
         near = [k for k in points if abs(k - x) < 1e-9]
@@ -515,48 +533,129 @@ def performance(desc, records, pressure, fingering=None):
     )
 
 
-def main(argv):
-    if len(argv) not in (3, 4):
-        sys.exit(__doc__)
-    desc_path, out_dir = argv[1], argv[2]
-    wanted = set(argv[3].split(",")) if len(argv) == 4 else None
-    root = os.getcwd()
-    desc = read_description(desc_path)
+def body_inputs(desc, root, wanted, paired):
     specimen = os.path.join(root, need(desc, "specimen_dir"))
-    dims = dimensions(specimen)
-    chart = table(os.path.join(root, need(desc, "fingering_chart")), "frankensim.specimen-fingerings.v1")
-    chart = extra_fingerings(desc, chart)
+    chart_path = os.path.realpath(os.path.join(root, need(desc, "fingering_chart")))
+    owner = os.path.dirname(chart_path)
+    if owner != os.path.realpath(specimen) and (paired or os.path.isfile(os.path.join(owner, "specimen.tsv"))):
+        refuse(f"fingering chart {chart_path} does not belong to {specimen}")
+    chart = extra_fingerings(desc, table(chart_path, "frankensim.specimen-fingerings.v1"))
     known_fingerings = {row["fingering"] for row in chart}
+    if len(known_fingerings) != len(chart):
+        refuse(f"duplicate fingering in {chart_path}")
     check_per_note_keys(desc, known_fingerings)
+    if "chart.pitch_basis" in desc and desc["chart.pitch_basis"] != "concert":
+        refuse(f"unsupported chart.pitch_basis {desc['chart.pitch_basis']!r}")
+    if paired or "chart.pitch_basis" in desc:
+        for row in chart:
+            if row["written"] != row["concert"] or row["concert"].lower() != row["fingering"]:
+                refuse(f"{row['fingering']}: requires a matching written and concert pitch")
     if wanted is not None:
         missing = sorted(name for name in wanted if name not in known_fingerings)
         if missing:
             refuse(f"no fingering {missing[0]} in the chart or the description's fingering.* rows")
+        chart = [row for row in chart if row["fingering"] in wanted]
+    specimen_id = os.path.basename(os.path.realpath(specimen))
+    if paired:
+        metadata = table(os.path.join(specimen, "specimen.tsv"), "frankensim.specimen.v1")
+        if [r["value"] for r in metadata if r["key"] == "specimen_id"] != [specimen_id]:
+            refuse(f"specimen_id does not match {specimen}")
+    return specimen_id, dimensions(specimen), chart
+
+
+def open_numbers(row):
+    """Match the native reader before converting the chart to a set of open holes."""
+    holes = set()
+    if row["open_holes"] != "-":
+        for token in row["open_holes"].split(","):
+            if not re.fullmatch(r"[+-]?[0-9]+", token):
+                refuse(f"{row['fingering']}: invalid hole {token!r}")
+            number = int(token)
+            if number in holes:
+                refuse(f"{row['fingering']}: repeats hole {number}")
+            holes.add(number)
+    return holes
+
+
+def main(argv):
+    paired = len(argv) == 8 and argv[4] == "--compare-body"
+    if not paired and len(argv) not in (3, 4):
+        sys.exit(__doc__)
+    desc_path, out_dir = argv[1], argv[2]
+    wanted = set(argv[3].split(",")) if len(argv) >= 4 else None
+    root = os.getcwd()
+    desc = read_description(desc_path)
+    first, dims, chart = body_inputs(desc, root, wanted, paired)
+    bodies = [(first, desc, dims, chart)]
+    if paired:
+        if os.path.exists(out_dir):
+            refuse("--compare-body requires a new output directory")
+        other = read_description(argv[5])
+        second, other_dims, other_chart = body_inputs(other, root, wanted, True)
+        if first == second or need(desc, "output.prefix") != need(other, "output.prefix"):
+            refuse("compare distinct specimens of the same instrument")
+        registers = {r["fingering"]: r["register"] for r in chart}
+        for row in chart + other_chart:
+            key = row["fingering"]
+            if row["register"] != registers[key]:
+                refuse(f"{key}: mismatched registers")
+        bodies.append((second, other, other_dims, other_chart))
+        try:
+            temperature, pressure = map(float, argv[6:])
+        except ValueError:
+            refuse("dry air needs temperature in K and static pressure in Pa")
+        if not all(math.isfinite(v) and v > 0 for v in (temperature, pressure)):
+            refuse("dry air needs positive finite temperature and pressure")
+        # A station field belongs to its original bore. Never stretch it over the other body.
+        # The native reader requires a continuous gas field for TMMI and
+        # printed lengths. Keep the same compact control in either order,
+        # including when the first description has a per-note override.
+        desc = {k: v for k, v in desc.items()
+                if not k.startswith(("ambient.", "exterior.", "bore.gas_"))
+                and k not in ("tonehole.interaction_law", "tonehole.interaction_epsilon",
+                              "tonehole.lengths", "line_ladder")
+                and not k.endswith(".tonehole.lengths")}
+        desc.update({"ambient.temperature_k": str(temperature), "ambient.pressure_pa": str(pressure),
+                     "ambient.relative_humidity": "0"})
     curve = pressure_curve(desc, root)
     reach = int(need(desc, "player.extrapolation_semitones_max"))
     step = float(need(desc, "player.pressure_round_pa"))
     level = need(desc, "player.level")
     prefix = need(desc, "output.prefix")
-    os.makedirs(out_dir, exist_ok=True)
+    # Prepare both selections before publishing any card. A bad second chart
+    # must not leave what looks like a successful single-body comparison.
+    files = {}
     index = ["fingering\twritten\tconcert\tregister\topen_holes\tpressure_pa\tpressure_rule\tsegments\ttone_holes\tfile"]
-    for row in chart:
-        if wanted is not None and row["fingering"] not in wanted:
-            continue
-        open_holes = set() if row["open_holes"] == "-" else {int(h) for h in row["open_holes"].split(",")}
-        note = midi(row["concert"])
-        pressure, rule = pressure_for(desc, curve, note, reach, step, row["fingering"])
-        records = duct_records(desc, dims, open_holes)
-        name = f"{prefix}.{level}.{uiowa_name(note)}.performance"
-        with open(os.path.join(out_dir, name), "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(performance(desc, records, pressure, row["fingering"]))
-        holes = sum(1 for r in records if r.startswith("hole "))
-        index.append(
-            f"{row['fingering']}\t{row['written']}\t{uiowa_name(note)}\t{row['register']}\t"
-            f"{row['open_holes']}\t{num(pressure)}\t{rule}\t{len(records)}\t{holes}\t{name}"
-        )
-    with open(os.path.join(out_dir, "index.tsv"), "w", encoding="utf-8", newline="\n") as handle:
+    for specimen, body, dims, rows in bodies:
+        for row in rows:
+            open_holes = open_numbers(row)
+            note = midi(row["concert"])
+            pressure, rule = pressure_for(desc, curve, note, reach, step, row["fingering"])
+            records = duct_records(body, dims, open_holes)
+            name = f"{prefix}.{level}.{uiowa_name(note)}.performance"
+            if os.path.basename(name) != name:
+                refuse("output.prefix and player.level must not contain a directory")
+            if paired:
+                name = os.path.join(specimen, name)
+            if name in files:
+                refuse(f"multiple fingerings would write {name}")
+            files[name] = performance(desc, records, pressure, row["fingering"])
+            holes = sum(1 for r in records if r.startswith("hole "))
+            index.append(
+                f"{row['fingering']}\t{row['written']}\t{uiowa_name(note)}\t{row['register']}\t"
+                f"{row['open_holes']}\t{num(pressure)}\t{rule}\t{len(records)}\t{holes}\t{name}"
+            )
+    os.makedirs(out_dir, exist_ok=not paired)
+    if paired:
+        for specimen, *_ in bodies:
+            os.mkdir(os.path.join(out_dir, specimen))
+    for name, text in files.items():
+        with open(os.path.join(out_dir, name), "x" if paired else "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+    with open(os.path.join(out_dir, "index.tsv"), "x" if paired else "w", encoding="utf-8", newline="\n") as handle:
         handle.write("\n".join(index) + "\n")
-    print(f"wrote {len(index) - 1} performances to {out_dir}")
+    control = " (uniform dry air, compact chimneys, independent radiation)" if paired else ""
+    print(f"wrote {len(files)} performances to {out_dir}{control}")
 
 
 if __name__ == "__main__":

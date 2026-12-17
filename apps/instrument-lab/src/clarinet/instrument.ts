@@ -1,0 +1,517 @@
+import * as T from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { CHIMNEY, gapAt, KEYS, NODES, START, type Geometry } from "./engine";
+
+// Drawing coordinates are millimetres, x=0 at the barrel entry. Downstream
+// of the mouthpiece, all bore and chimney coordinates come from the solver.
+const vec = (x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+const radial = (x:number, r:number, a:number)=>vec(x,r*Math.sin(a),r*Math.cos(a));
+const up=vec(0,1,0), axis=vec(1,0,0), front=vec(0,0,1);
+const metal = (color:number, roughness:number, metalness=0.93)=>
+  new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
+const silver=metal(0xcbd5d9,0.14);
+const satin=metal(0x8b9999,0.32);
+const brass=metal(0xd7a35d,0.25,0.83);
+const pad=metal(0xc7a476,0.68,0);
+const cork=metal(0xac753f,0.82,0);
+const cane=metal(0xdca963,0.54,0.05);
+const finishes={cane,coated:metal(0x363131,0.33,0.02),polymer:metal(0xf1dbab,0.38,0.02)};
+const bore=metal(0x171411,0.6,0.04);
+const ebonite=metal(0x15191b,0.18,0.12);
+const wood=metal(0x181411,0.37,0.05);
+const black=metal(0x080908,0.6,0.06);
+const pressure=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
+// Moving parts read the stationary depth texture. Keep their finishes
+// separate from the meshes that write that texture in the first pass.
+const keyFinish=new Map([silver,satin,pad,cork].map(m=>[m,m.clone()]));
+const warm=new T.Color(0xffb34e), cool=new T.Color(0x46e0de), zero=new T.Color(0x1f3c40);
+
+// Fine lengthwise grain follows the profile UV. It modulates only the finish.
+const grain=new Uint8Array(512*64*4);
+for(let v=0;v<64;v++) for(let u=0;u<512;u++) {
+  const a=u*Math.PI/256, b=v*Math.PI/32;
+  const z=194+23*Math.sin(131*a+.8*Math.sin(b))+13*Math.sin(57*a-1.4*Math.cos(2*b))
+    +14*Math.cos(31*a+.5*Math.sin(b))+9*Math.sin(231*a);
+  grain.set([z,z*.95,z*.9,255],(v*512+u)*4);
+}
+const texture=new T.DataTexture(grain,512,64);
+texture.magFilter=T.LinearFilter;
+texture.minFilter=T.LinearMipmapLinearFilter;
+texture.generateMipmaps=texture.needsUpdate=true;
+texture.wrapS=texture.wrapT=T.RepeatWrapping;
+wood.map=texture; wood.roughnessMap=texture;
+
+// Group the fixed pieces by finish. Key cups and the reed retain independent
+// transforms, so moving a finger does not require rebuilding a mesh.
+class Parts {
+  private sets = new Map<T.Material,T.BufferGeometry[]>();
+  private overview?:Parts;
+  constructor(private readonly detail:"fixed"|"key"|"small"="fixed") {
+    if(detail==="key")this.overview=new Parts("small");
+  }
+  put(material:T.Material,geometry:T.BufferGeometry) {
+    const list=this.sets.get(material) ?? [];
+    list.push(geometry);
+    this.sets.set(material,list);
+  }
+  rod(a:T.Vector3,b:T.Vector3,r:number,mat:T.Material=silver,r2=r) {
+    this.overview?.rod(a,b,r,mat,r2);
+    const v=b.clone().sub(a);
+    const sides=Math.max(r,r2)>2?18:10;
+    const g=new T.CylinderGeometry(r2,r,v.length(),this.detail==="small"?(sides===18?12:8):sides);
+    g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,v.normalize()));
+    this.put(mat,g.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2));
+  }
+  ball(p:T.Vector3,r:number,mat:T.Material=silver,sx=1,sy=1,sz=1) {
+    this.overview?.ball(p,r,mat,sx,sy,sz);
+    const g=this.detail==="small"?new T.SphereGeometry(r,sx>2?16:10,6):
+      new T.SphereGeometry(r,r>3?20:12,r>3?12:8);
+    this.put(mat,g.scale(sx,sy,sz).translate(p.x,p.y,p.z));
+  }
+  ring(p:T.Vector3,normal:T.Vector3,r:number,t:number,mat:T.Material=silver) {
+    this.overview?.ring(p,normal,r,t,mat);
+    const g=this.detail==="small"?new T.TorusGeometry(r,t,5,13):
+      new T.TorusGeometry(r,t,r>9?10:7,r>9?48:22);
+    g.applyQuaternion(new T.Quaternion().setFromUnitVectors(front,normal));
+    this.put(mat,g.translate(p.x,p.y,p.z));
+  }
+  revolved(points:number[][],material:T.Material,segments=64,arc=Math.PI*2) {
+    const section=points.map(p=>new T.Vector2(p[1]!,p[0]!));
+    const g=new T.LatheGeometry(section,segments,arc<Math.PI*2 ? Math.PI/2 : 0,arc);
+    this.put(material,g.rotateZ(-Math.PI/2));
+  }
+  group():T.Group {
+    const g=new T.Group();
+    for(const [mat,list] of this.sets){
+      const merged=mergeGeometries(list);
+      if(!merged) throw Error("Incompatible clarinet geometry");
+      for(const piece of list) piece.dispose();
+      g.add(new T.Mesh(merged,mat));
+    }
+    this.sets.clear();
+    if(this.overview)return new T.Group().add(g,this.overview.group());
+    return g;
+  }
+}
+
+// Cross-sectional loft for the non-circular beak and clamped cane blade.
+function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3) {
+  const values:number[]=[],indices:number[]=[];
+  for(let i=0;i<=n;i++) for(let j=0;j<m;j++) {
+    const p=section(i,j);
+    values.push(p.x,p.y,p.z);
+    const a=i*m+j,b=i*m+(j+1)%m;
+    if(i<n) indices.push(a,b,a+m,a+m,b,b+m);
+  }
+  for(let j=1;j<m-1;j++) indices.push(0,j+1,j,n*m,n*m+j,n*m+j+1);
+  const g=new T.BufferGeometry();
+  g.setAttribute("position",new T.Float32BufferAttribute(values,3));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return g;
+}
+
+function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
+  const socket=1000*profile.socket, shoulder=1000*profile.mouthpieceLength-socket;
+  const slices=profile.blade;
+  const station=(i:number)=>Math.min(shoulder,i/2);
+  const face=(i:number)=>-8.3+(slices[i]?.lay??0)*1000;
+  const surface=(i:number,a:number)=>{
+    const x=station(i), t=Math.min(1,x/43);
+    const r=6.7+6.4*t;
+    const crown=-4.85+17.95*(1-(1-t)**1.45);
+    const base=face(i)-Math.max(0,x-67.5)*1.16;
+    const y=crown-Math.min(r,crown-base)*(1-Math.sin(a));
+    return vec(x0+x, Math.max(base,y),r*Math.cos(a));
+  };
+  const cap=new T.Mesh(loft(144,56,(i,j)=>surface(i,2*Math.PI*j/56)),ebonite);
+  // A section through the actual slot and round throat. The reference
+  // cylinder mode has no baffle geometry, so keep its outside view.
+  const windowed=profile.pieces[0]!.x1<.01;
+  const chamber=new T.Group();
+  const samples:{left:number;f:number}[]=[];
+  const sheet=new T.BufferGeometry();
+  const paint=new T.BufferAttribute(new Float32Array(145*6),3);
+  const tint=new T.Color();
+  if(windowed) {
+    // Recover both window widths from the solver's areas at the tip
+    // and at the 15 mm deep turn. The slot then joins a round bore.
+    const entry=Math.PI*(1000*profile.pieces[0]!.r0)**2/(1000*slices[0]!.lay);
+    const turn=Math.PI*(1000*profile.pieces[4]!.r1)**2/15;
+    const positions:number[]=[],indices:number[]=[];
+    const section=Array.from({length:145},(_,i)=>{
+      const x=station(i),s=profile.pieces.find(p=>p.x1*1000>=x)!;
+      const r=1000*(s.r0+(s.r1-s.r0)*(.001*x-s.x0)/(s.x1-s.x0));
+      const width=entry+(turn-entry)*Math.min(1,x/31);
+      const u=Math.max(0,Math.min(1,(x-31)/7));
+      const bottom=(1-u)*face(i)-u*r;
+      const height=(1-u)*Math.PI*r*r/width+u*2*r;
+      // At the entrance the tip rail covers the first 1.4 mm.
+      const top=x<1.4?bottom:bottom+height;
+      const a=i*2;
+      positions.push(x0+x,bottom,.01,x0+x,top,.01);
+      if(i)indices.push(a-2,a-1,a,a,a-1,a+1);
+      const q=x*.001*(NODES-1)/profile.length;
+      samples.push({left:START+Math.floor(q),f:q%1});
+      return {bottom,top,u,r,width};
+    });
+    const wall=loft(144,58,(i,j)=>{
+      if(j<=28)return surface(i,Math.PI*(.5+j/28));
+      const {bottom,top,u,r,width}=section[i]!;
+      const a=Math.PI*(j-29)/28;
+      const y=bottom+(top-bottom)*.5*(1-Math.cos(a));
+      const side=width*.5*Math.min(1,Math.sin(a)*5);
+      return vec(x0+station(i),y,-((1-u)*side+u*r*Math.sin(a)));
+    });
+    sheet.setAttribute("position",new T.Float32BufferAttribute(positions,3));
+    sheet.setAttribute("color",paint);
+    sheet.setIndex(indices);
+    const air=new T.Mesh(sheet,pressure);
+    air.layers.set(1);
+    chamber.add(new T.Mesh(wall,ebonite),air);
+  }
+  const reed=loft(slices.length-1,34,(i,j)=>{
+    const {x,radius,lay,thickness}=slices[i]!;
+    const across=(j<=16?j:33-j)-8;
+    const depth=j<17?0:thickness[Math.abs(across)]!;
+    return vec(x0+1000*x,-8.3+1000*(lay-depth),1000*radius*across/8);
+  });
+  const base=reed.getAttribute("position");
+  const reference=new Float32Array(base.array);
+  function bend(s:Float32Array,p:Geometry,magnification:number) {
+    for(let i=0;i<68;i++){
+      const gap=1000*magnification*gapAt(s,p,i);
+      for(let j=i*34;j<(i+1)*34;j++) base.setY(j,reference[j*3+1]!-gap);
+    }
+    base.needsUpdate=true;
+    reed.computeVertexNormals();
+    if(chamber.visible) {
+      const air=sheet.getAttribute("position");
+      for(const [i,{left,f}] of samples.entries()) {
+        // Extend the open window to the same moving blade as the 3D mesh.
+        if(i<=62)air.setY(2*i,base.getY(i*34));
+        const p=s[left]!+f*(s[left+1]!-s[left]!);
+        tint.copy(zero).lerp(p>0?warm:cool,Math.min(1,Math.abs(p)/1800));
+        paint.setXYZ(i*2,tint.r,tint.g,tint.b);
+        paint.setXYZ(i*2+1,tint.r,tint.g,tint.b);
+      }
+      air.needsUpdate=paint.needsUpdate=true;
+    }
+  }
+  const blade=new T.Mesh(reed,finishes[profile.bladeFinish]);
+  const trim=new Parts();
+  for(const x of [68.5,70.2])trim.ring(vec(x0+x),axis,13.1,.32,brass);
+  cap.add(trim.group());
+  // Twin bands and thumb screws. Their positions and all exterior contours
+  // are illustrative where the specimen table records only internal data.
+  for(const x of [x0+39,x0+56]) {
+    parts.revolved([[x-2.2,13.3],[x-2,14.1],[x+2,14.1],[x+2.2,13.3]],brass);
+    parts.ring(vec(x-1.7),axis,14,0.48,brass);
+    parts.ring(vec(x+1.7),axis,14,0.48,brass);
+    parts.rod(vec(x,-15,-7),vec(x,-15,10),1,brass);
+    for (const z of [-3,3]) parts.rod(vec(x,-12.6,z),vec(x,-15,z),1.75,brass);
+    parts.rod(vec(x,-15,6),vec(x,-15,9),2.1,brass);
+    parts.ball(vec(x,-15,11),2.35,brass,1.5,1,0.48);
+  }
+  parts.rod(vec(x0+39,0,13.4),vec(x0+56,0,13.4),0.95,brass);
+  parts.rod(vec(x0+39,-14.5,3),vec(x0+56,-14.5,3),1.45,brass);
+  if(x0+shoulder< -socket-.001)parts.rod(vec(x0+shoulder),vec(-socket),11.3,cork);
+  return {cap,blade,bend,chamber,windowed};
+}
+
+// Inferred from the RC Prestige assembly drawing, p. 1. Axial dimensions
+// still come from the older measured instrument. Angles are estimates.
+const axle=[.14,-.14,.14,-.14,1.21,1.21,-2.3,1.21,1.21,-2,-1,-2,2.55,1.02,1.02,1.02,-2,2.55,1.02,2.55,-1.04,-2,-2,2.55];
+const coupled=new Map([[5,9],[6,9],[8,9],[14,15],[16,19]]);
+
+// Trim the revolved skin in object coordinates. Each timber seat slopes
+// back to the actual local body radius. The black chimney lining ends
+// at the bore, so the lower cups can close below the nominal outer skin.
+function seats(profile:Geometry,outer:number[][],parts:Parts) {
+  const jacket=wood.clone();
+  const wells=profile.holes.map((h,i)=>{
+    const a=h.azimuth, x=(h.x-profile.barrel)*1000;
+    const depth=h.chimney*1000, top=depth+h.bore*1000, r=h.radius*1000;
+    const rim=r+profile.rim*1000, edge=Math.max(rim+1,h.pad*1000+1.15);
+    const p=radial(x,top,a);
+    const cut=h.cut*1000;
+    const wall=new T.CylinderGeometry(r,r,depth-cut,48,1,true);
+    parts.put(i===23?satin:black,wall.rotateX(Math.PI/2).translate(0,0,(cut-depth)/2).rotateX(-a).translate(p.x,p.y,p.z));
+    if(cut) {
+      const cone=new T.CylinderGeometry(r,h.inlet*1000,cut,48,1,true);
+      parts.put(black,cone.rotateX(Math.PI/2).translate(0,0,cut/2-depth).rotateX(-a).translate(p.x,p.y,p.z));
+    }
+    parts.put(ebonite,new T.RingGeometry(r,rim,48).rotateX(-a).translate(p.x,p.y,p.z));
+    const relief=new T.RingGeometry(rim,edge,48);
+    const pos=relief.getAttribute("position");
+    for(let j=0;j<pos.count;j++){
+      const u=pos.getX(j),v=pos.getY(j);
+      if(Math.hypot(u,v)<edge-.1)continue;
+      const k=outer.findIndex(pair=>pair[0]!>x+u);
+      const l=outer[k-1]!,b=outer[k]!;
+      const radius=l[1]!+(b[1]!-l[1]!)*(x+u-l[0]!)/(b[0]!-l[0]!);
+      pos.setZ(j,Math.sqrt(radius*radius-v*v)-top);
+    }
+    relief.computeVertexNormals();
+    parts.put(i===23?satin:ebonite,relief.rotateX(-a).translate(p.x,p.y,p.z));
+    return new T.Vector4(x,Math.sin(a),Math.cos(a),edge-.08);
+  });
+  jacket.onBeforeCompile=shader=>{
+    shader.uniforms.wells={value:wells};
+    shader.vertexShader="varying vec3 localTimber;\n"+shader.vertexShader.replace(
+      "#include <begin_vertex>","#include <begin_vertex>\nlocalTimber=position;");
+    shader.fragmentShader="varying vec3 localTimber;\nuniform vec4 wells["+wells.length+"];\n"+
+      shader.fragmentShader.replace("#include <clipping_planes_fragment>",`
+        for(int i=0;i<${wells.length};i++) {
+          vec4 hole=wells[i];
+          vec2 plane=vec2(localTimber.x-hole.x, dot(localTimber.yz,vec2(hole.z,-hole.y)));
+          if(dot(plane,plane)<hole.w*hole.w && dot(localTimber.yz,hole.yz)>0.) discard;
+        }`);
+  };
+  return jacket;
+}
+
+function mechanism(profile:Geometry,hardware:Parts,extension:number) {
+  const moving:T.Group[]=[];
+  const seals:T.Group[]=[];
+  const centers:T.Vector3[]=[];
+  const rail=(x:number,a:number)=>radial(x,20,a);
+  for (const [a,x0,x1,posts] of [
+    [1.02,60,227,[78,112,158,193]],[-1.04,75,233,[122,165,215]],
+    [1.21,247,458,[261,310,345,385,425]],[-.97,251,424,[285,332,392]],
+    [2.55,57,214,[136]],[-2,64,234,[129,213]],[-2.3,255,306,[]],
+    [.14,337,460,[396]],[-.14,337,430,[387]],
+  ] as const) {
+    hardware.rod(rail(x0+extension,a),rail(x1+extension,a),1.18);
+    hardware.rod(radial(x0+extension+9,17.7,a+.11),radial(x1+extension-9,17.7,a+.11),.48,satin);
+    for(const station of [x0,...posts,x1]){
+      const x=station+extension;
+      hardware.rod(radial(x,12.5,a),rail(x,a),2.4,silver,1.4);
+      hardware.ball(rail(x,a),2.22);
+      hardware.ring(radial(x,14.8,a),radial(0,1,a),2.4,0.4,satin);
+    }
+  }
+  for (const [i,h] of profile.holes.entries()) {
+    const id=i+1, angle=h.azimuth;
+    const x=(h.x-profile.barrel)*1000, r=h.radius*1000;
+    const top=(h.chimney+h.bore)*1000;
+    const p=radial(x,top,angle), normal=radial(0,1,angle);
+    const pivot=rail(x,axle[i]!);
+    centers.push(p);
+    if(!h.pad) {
+      const contact=new Parts("key");
+      contact.ball(vec(),r+.55,pad,1,1,.23);
+      const print=contact.group();
+      print.position.copy(p);print.rotation.x=-angle;
+      print.userData.index=i;
+      seals.push(print);
+      if(id===11)continue; // bare left ring finger, no metal ring
+    }
+    hardware.ring(p,normal,r+.35,.35,ebonite);
+    const part=new Parts("key");
+    // Local z is outward. Rotation about the axial rod carries pad and arm.
+    const base=p.clone().sub(pivot).applyAxisAngle(axis,angle);
+    const home=base.clone().add(vec(0,0,1.5));
+    const offset=home.y<0 ? 1 : -1;
+    const disk=h.pad*1000;
+    const arm=home.clone().add(vec(0,offset*(disk||r+0.9),0));
+    part.rod(vec(),arm,1.45);
+    part.rod(vec(-4.5),vec(4.5),1.87);
+    if(!disk) {
+      part.ring(home,front,r+1.35,1.04);
+      part.ring(home,front,r+.43,.44,satin);
+    } else {
+      part.rod(base,home,disk,id===24?cork:pad);
+      part.rod(home,home.clone().add(vec(0,0,1.25)),disk+.55);
+      part.ball(home.clone().add(vec(0,0,1.18)),disk+.36,silver,1,1,.22);
+      part.ring(home.clone().add(vec(0,0,.98)),front,disk+.22,.39);
+    }
+    // Touch pieces by hand station, including the four long side keys.
+    const touch=[341,339,353,348,0,0,298,0,0,236,0,281,218,0,0,0,271,0,0,136,145,260,249,137][i]!;
+    if(touch) {
+      const key=vec(touch+extension-x, 6*offset,3);
+      part.rod(vec(0,0,0),vec(key.x,0,1),0.96);
+      part.rod(vec(key.x,0,1),key,1.38);
+      part.ball(key,3.7,silver,id===24 ? 3.4 : 1.92,1,.36);
+    }
+    const g=part.group();
+    g.position.copy(pivot);
+    g.rotation.x=-angle;
+    g.userData.rest=-angle;
+    g.userData.index=(coupled.get(id)??id)-1;
+    // Axial hinge. Invert y sin(t) + z (cos(t)-1) to match the solver
+    // clearance at the centre of the cup throughout the stroke.
+    const pivotPoint=disk?base:home;
+    const d=Math.hypot(pivotPoint.y,pivotPoint.z), phase=Math.asin(pivotPoint.z/d);
+    const travel=1000*profile.holes[g.userData.index]!.rise;
+    g.userData.turn=(u:number)=>Math.sign(pivotPoint.y)*
+      (Math.asin((pivotPoint.z+travel*u)/d)-phase);
+    moving.push(g);
+  }
+  hardware.ball(vec(258+extension,-3,-19),5,silver,1.5,1.6,.3);
+  hardware.rod(vec(258+extension,-3,-14),vec(258+extension,-3,-22),2.2);
+  // Bridge across the two joints and overlapping little-finger levers.
+  for(const angle of [.81,-.85]) {
+    const a=radial(225+extension,18,angle), b=radial(255+extension,18,angle);
+    hardware.rod(a,b,1.15);
+    hardware.rod(a,radial(a.x,18,angle>0?1.02:-1.04),1.6);
+    hardware.rod(b,radial(b.x,18,angle>0?1.21:-.97),1.6);
+    hardware.ball(radial(240+extension,18,angle),2.7,silver,2.6,.7,1);
+  }
+  return {moving,seals,centers};
+}
+
+export function instrument(profile:Geometry) {
+  const group=new T.Group(),shell=new Parts(),hardware=new Parts(),half=new Parts();
+  const cone=profile.pieces.find(s=>s.x1-s.x0>.044 && s.x0<profile.barrel)!;
+  const pull=1000*(profile.barrel-cone.x1);
+  const tip=-1000*profile.mouthpieceLength-pull, bell=(profile.length-profile.barrel)*1000;
+  const {blade,cap,bend,chamber,windowed}=mouthpiece(tip,hardware,profile);
+  const socket=1000*profile.socket, joint=1000*profile.barrelSpan+socket;
+  // Fixed key hardware and shell stations were measured from the 28.9 mm
+  // barrel. Move them with the survey, leaving the mouthpiece in place.
+  const ext=1000*profile.barrelSpan-28.9;
+  const outer=[[-socket,11.35],[-socket,15.6],[-socket+.7,16.1],[-11,16.3],[3,17.1],
+    [15,17.5],[27,17.1],[40,16.3],[joint,16.1],[joint,14.8],
+    [50,14.5],[74,14.2],[126,14.2],[228,14.7],[233,15.5],[242,15.7],
+    [245,14.8],[320,14.9],[390,15.2],[437,15.7],[462,16.8],[470,17.4],[478,17.3]];
+  for(const v of outer)if(v[0]!>=50)v[0]=v[0]!+ext;
+  const inside:number[][]=[];
+  for(const s of profile.pieces) {
+    if(s.x0<profile.barrel-1e-6) continue;
+    // A step needs both radii at the same axial coordinate. Omitting
+    // the upstream one would draw a cone through the straight plateau.
+    const x=(s.x0-profile.barrel)*1000;
+    if(!inside.length || inside.at(-1)![1]!==s.r0*1000)inside.push([x,s.r0*1000]);
+    inside.push([(s.x1-profile.barrel)*1000,s.r1*1000]);
+    if(x>478+ext) {
+      outer.push([x,s.r0*1000+6.25+1.2*((x-ext-478)/104)**2]);
+    }
+  }
+  const endRadius=profile.pieces.at(-1)!.r1*1000;
+  outer.push([bell-4,35.8],[bell-2,36.1],[bell,35.6],[bell,endRadius]);
+  const jacket=seats(profile,outer,hardware);
+  shell.revolved(outer,jacket,96);
+  shell.revolved(inside.slice().reverse(),bore,96);
+  half.revolved(outer,wood,64,Math.PI);
+  half.revolved(inside.slice().reverse(),bore,64,Math.PI);
+  // The cutaway is drawn in acoustic coordinates, including the equivalent
+  // mouthpiece volume up to the barrel. The shell keeps the physical length.
+  const entry=profile.pieces.filter(p=>p.x0<profile.barrel-1e-6).map(p=>
+    [1000*(p.x0-profile.barrel),1000*p.r0]);
+  half.revolved([...entry,[0,cone.r1*1000]],bore,48,Math.PI);
+  half.revolved([[entry[0]![0]!,8.2],[-54,11.2],[-31,13.7],[-socket,13.5]],ebonite,48,Math.PI);
+  for(const [x,r,w] of [[2-socket,16.2,3],[joint-2,16.2,3],[237+ext,15.7,5],[472+ext,17.6,4],[bell-2.3,36,3.5]] as const) {
+    shell.revolved([[x-w/2,r],[x-w/2+.3,r+.5],[x+w/2-.3,r+.5],[x+w/2,r]],silver);
+    for(const edge of [x-w/2,x+w/2]) shell.ring(vec(edge),axis,r+.1,.42);
+  }
+  for(const [x,r] of [[-11,16.3],[40,16.3],[50+ext,14.5],[229+ext,15.1],[246+ext,14.9],[461+ext,16.8],[481+ext,17.3],[bell-7,35.5]] as const) {
+    shell.ring(vec(x),axis,r,.36,black);
+  }
+  const {moving,seals,centers}=mechanism(profile,hardware,ext);
+  const mechanisms=[...moving,...seals];
+  for(const key of mechanisms) key.traverse(o=>{
+    if(o instanceof T.Mesh) {
+      o.layers.set(1);
+      o.material=keyFinish.get(o.material)!;
+    }
+  });
+  const exterior=shell.group(),keys=hardware.group();
+  const air=new T.BufferGeometry();
+  const positions:number[]=[],indices:number[]=[];
+  for(let i=0;i<NODES;i++){
+    const x=i/(NODES-1)*profile.length;
+    const s=profile.pieces.find(q=>q.x1>=x) ?? profile.pieces.at(-1)!;
+    const r=1000*(s.r0+(s.r1-s.r0)*(x-s.x0)/(s.x1-s.x0));
+    const u=1000*(x-profile.barrel);
+    positions.push(u,-r,0,u,r,0);
+    const a=2*i;
+    if(i>0) indices.push(a-2,a-1,a,a,a-1,a+1);
+  }
+  // Unfold the side branches onto the longitudinal section. Distances,
+  // radii and heights are in scale. The two faces separate adjacent holes,
+  // including the three around x=197 mm. Pressure is the T-cell state.
+  const vents=profile.holes.map((h,i)=>{
+    const x=(h.x-profile.barrel)*1000, radius=h.radius*1000;
+    const side=i%2===0?-1:1;
+    const base=side*h.bore*1000, end=base+side*h.chimney*1000;
+    const first=positions.length/3;
+    const inlet=h.inlet*1000, shoulder=base+side*h.cut*1000;
+    positions.push(x-inlet,base,.4,x+inlet,base,.4);
+    function segment(y0:number,r0:number,y1:number) {
+      const a=positions.length/3-2;
+      positions.push(x-radius,y1,.4,x+radius,y1,.4);
+      indices.push(a,a+1,a+2,a+2,a+1,a+3);
+      for(const d of [-1,1]) {
+        half.rod(vec(x+d*(r0+.46),y0,.4),vec(x+d*(radius+.46),y1,.4),.45,satin);
+      }
+    }
+    if(h.cut) segment(base,inlet,shoulder);
+    segment(shoulder,radius,end);
+    const p=vec(x,end,.8), dir=vec(0,side,0);
+    const cup=new Parts(), disk=h.pad*1000;
+    if(disk) {
+      cup.rod(vec(),vec(0,side*1.55),disk,pad);
+      cup.rod(vec(0,side*1.55),vec(0,side*3.1),disk+.45,silver);
+      cup.ring(vec(0,side*2.2),dir,disk+.35,.55);
+    } else {
+      cup.ball(vec(0,side*1.4),radius+1.3,pad,1,1.4/(radius+1.3),.65);
+    }
+    const lid=cup.group();
+    return {p,dir,lid,rise:h.rise*1000,first,stop:positions.length/3};
+  });
+  const cut=half.group();
+  cut.add(...vents.map(v=>v.lid));
+  air.setAttribute("position",new T.Float32BufferAttribute(positions,3));
+  const colors=new T.BufferAttribute(new Float32Array(positions.length),3);
+  air.setAttribute("color",colors);
+  air.setIndex(indices);
+  const waves=new T.Mesh(air,pressure);
+  cut.add(waves);
+  group.add(cap,chamber,blade,keys,exterior,cut,...moving,...seals);
+  // The moving layer shares the stationary depth buffer. The keywork
+  // remains at its exact pose until the solver reports a new lift.
+  waves.layers.set(1);
+  blade.layers.set(1);
+  const color=new T.Color();
+  function apply(t:Float32Array,view:string,pixelsPerMm:number) {
+    const section=view==="section";
+    // Both resolutions share exactly the same hinge and contact poses.
+    // The two faces of a subpixel key rim need fewer angular subdivisions.
+    if(!section)for(const key of mechanisms) {
+      key.children[0]!.visible=pixelsPerMm>2;
+      key.children[1]!.visible=pixelsPerMm<=2;
+    }
+    cut.visible=section;
+    chamber.visible=windowed && view==="tip";
+    cap.visible=!section && !chamber.visible;
+    exterior.visible=keys.visible=blade.visible=!section;
+    if(!section) bend(t,profile,view==="tip"?6:1);
+    for (const g of moving) {
+      const f=t[KEYS+g.userData.index]!;
+      g.visible=!section;
+      g.rotation.x=g.userData.rest+g.userData.turn(f);
+    }
+    for (const seal of seals) {
+      const f=t[KEYS+seal.userData.index]!;
+      seal.visible=!section && f<1;
+      seal.scale.setScalar(Math.sqrt(1-f));
+    }
+    if(section) {
+      for (const [i,v] of vents.entries()) {
+        v.lid.position.copy(v.p).addScaledVector(v.dir,v.rise*t[KEYS+i]!);
+        const p=t[CHIMNEY+i]!;
+        color.copy(zero).lerp(p>0?warm:cool,Math.min(1,Math.abs(p)/1800));
+        for(let k=v.first;k<v.stop;k++) colors.setXYZ(k,color.r,color.g,color.b);
+      }
+      for(let i=0;i<NODES;i++) {
+        const p=t[START+i]!;
+        color.copy(zero).lerp(p>0?warm:cool,Math.min(1,Math.abs(p)/1800));
+        colors.setXYZ(2*i,color.r,color.g,color.b);
+        colors.setXYZ(2*i+1,color.r,color.g,color.b);
+      }
+      colors.needsUpdate=true;
+    }
+  }
+  return {group,tip,bell,centers,vents,apply,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
+}

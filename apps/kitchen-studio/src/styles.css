@@ -397,6 +397,7 @@ input {
 
 .param-field input[type="range"] {
   width: 100%;
+  margin-inline: 0;
   accent-color: var(--verdigris);
 }
 
@@ -658,6 +659,12 @@ input {
 .climate-metrics {
   color: var(--ink-2);
   font-size: 11px;
+}
+
+.whatif-native-row .mono-readout,
+.climate-metrics {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .surrogate-banner {

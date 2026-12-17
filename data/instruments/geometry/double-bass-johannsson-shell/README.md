@@ -38,6 +38,40 @@ python3 -I crates/fs-couple/examples/shell_body_modes/check_bass_shell.py [--bin
 
 ## Reproducing a note
 
+From the repository root, prepare the November 4 shell inputs for E1, A1, D2
+or G2 in a new directory. For example, to open D2 in Instrument Lab, import
+`bass-D2/experiment.native.json` after running
+
+```bash
+python3 -I apps/instrument-lab/tools/render_material_strings.py \
+  --instrument data/instruments/descriptions/double-bass/description.tsv \
+  --note D2 --out bass-D2 --prepare-only
+```
+
+This packages the original gesture, the shell table, the string's bridge
+point and four material packs. The horsehair pack comes from
+`data/matdb/seed-v1/bow-hair-horse-pitteroff-woodhouse-acustica1998/manifest.tsv`
+via `xtask matdb-pack`. The separate `render.sh` recipe still uses its
+one-oscillator diagnostic cards.
+
+These four cards request 256 body modes. Preparation does no modal solve.
+After a native solve, read `retained_shell_modes`, `dry_structural_min_Hz`
+and `dry_structural_max_Hz` from the renderer log. The 5 kHz assembly
+window is a search limit. The dry frequencies describe the retained shell
+basis before coupling. They do not establish the bandwidth of the recording
+or reproduce later 512-mode or stopped-note builds.
+
+For a native WAV run, replace `--prepare-only` with
+`--renderer PATH_TO_MATERIAL_STRINGS` and use a fresh output directory.
+Add `--bow-trace --energy-trace` to align per-port contact and whole-network
+energy at the mechanical sample rate. On a separate run of the same inputs,
+`--bridge-force` saves the connection reactions in newtons. Force alone
+cannot determine bridge work. Each of these cards has only one string, so
+none can measure sympathetic transfer.
+
+For a direct native render with a previously assembled profile, put the
+four referenced packs beside the card and run
+
 ```bash
 material_strings bass-shell-lb-eq13-al6-E1.material-strings OUT.wav --body-profile bass-h19-E-lb.profile
 ```

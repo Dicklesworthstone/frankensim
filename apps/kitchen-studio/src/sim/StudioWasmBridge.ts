@@ -1,6 +1,7 @@
 import { EQUIPMENT_CATALOG, type ExemplarSlug, type KitchenBlueprint } from "./KitchenSpecs.ts";
 import { type CanonicalParamKey } from "./ParamBus.ts";
 import { type WasmPhysicsModuleLike } from "./ReplaySchema.ts";
+import { RUSH_TICKS, STUDIO_DT_SEC } from "./TickScheduler.ts";
 import {
   SURROGATE_SCHEMA_ID,
   type WalkInSurrogateResult,
@@ -10,8 +11,8 @@ import {
  * Live 21-Crate FrankenSim Rust->WASM Physics Bridge for `apps/kitchen-studio`.
  *
  * Loads `StudioKitchenKernel` from `/wasm-pkg/fs_kitchen_engine.js` +
- * `/wasm-pkg/fs_kitchen_engine_bg.wasm` (the same single compiled WASM binary
- * serving `apps/kitchen-lab`), verifies live callable `step()` export per
+ * `/wasm-pkg/fs_kitchen_engine_bg.wasm` (the Studio build of the shared Rust
+ * engine), verifies live callable `step()` export per
  * Mode P Law 8 before reporting `Core Solve [WASM]`, and provides:
  * - Zero-JSON 56-float coupled physics snapshots (`fs-gas`, `fs-em`, `fs-airflow`,
  *   `fs-multiphase`, `fs-porous`, `fs-surrogate` Q32 `i128`, `fs-eproc`, `fs-render`)
@@ -163,6 +164,26 @@ export function climatePresetToAtmosphere(presetNum: number): {
   return { pressurePa: 101_325.0, rh: 0.50 }; // Sea Level 75 F
 }
 
+function kernelParams(
+  params: Readonly<Record<CanonicalParamKey, number>>,
+): Parameters<StudioWasmKernelHandle["set_params"]> {
+  const atmo = climatePresetToAtmosphere(params.climate_preset ?? 0);
+  return [
+    (params.fuel_mode ?? 0) >= 0.5,
+    (params.burner_firing_pct ?? 78) / 100,
+    params.hood_cfm ?? 4800,
+    params.mua_crossdraft_pct ?? 8,
+    params.ambient_temp_c ?? 25,
+    atmo.pressurePa,
+    atmo.rh,
+    (params.walkin_door_duty_pct ?? 15) / 100,
+    Math.round(params.walkin_hot_pans ?? 25),
+    params.pan_depth_in ?? 4,
+    (params.walkin_stagger_mode ?? 0) >= 0.5,
+    params.rush_orders_per_hr ?? 90,
+  ];
+}
+
 function summarizeBlueprintLoads(bp: KitchenBlueprint): {
   totalHotKw: number;
   swappableHotKw: number;
@@ -254,7 +275,10 @@ export function buildWalkInSurrogateFromWasm(
 export class StudioWasmAdapter implements WasmPhysicsModuleLike {
   private readonly kernel: StudioWasmKernelHandle;
   private activeBlueprint: KitchenBlueprint | null = null;
-  private lastParamSig = "";
+  private lastParams: ReturnType<typeof kernelParams> | null = null;
+  private needsReplay: boolean;
+  // One span per distinct setting used to advance the solver, never per paint.
+  private readonly spans: { end: number; inputs: ReturnType<typeof kernelParams> }[] = [];
   private cachedSnapshot: Float64Array;
   private cachedDigest: string;
   private disposed = false;
@@ -265,6 +289,7 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
     }
     this.kernel = kernel;
     this.cachedSnapshot = kernel.evaluate_snapshot();
+    this.needsReplay = this.cachedSnapshot[STUDIO_SNAP_IDX.SIM_TIME_S] !== 0;
     this.cachedDigest = kernel.state_digest_hex();
   }
 
@@ -283,6 +308,8 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
 
   step(dtSec: number): number {
     if (this.disposed) return 0;
+    // A caller may step by an arbitrary dt outside the fixed-rate timeline.
+    this.needsReplay = true;
     const t = this.kernel.step(dtSec);
     this.cachedSnapshot = this.kernel.evaluate_snapshot();
     this.cachedDigest = this.kernel.state_digest_hex();
@@ -291,8 +318,10 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
 
   reset(): void {
     if (this.disposed) return;
-    this.lastParamSig = "";
+    // Rust reset keeps the kitchen and controls but clears the dynamic state.
     this.kernel.reset();
+    this.spans.length = 0;
+    this.needsReplay = false;
     this.cachedSnapshot = this.kernel.evaluate_snapshot();
     this.cachedDigest = this.kernel.state_digest_hex();
   }
@@ -325,37 +354,53 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
 
   syncParams(params: Readonly<Record<CanonicalParamKey, number>>): void {
     if (this.disposed) return;
-    const fuelInd = (params.fuel_mode ?? 0) >= 0.5;
-    const firingFrac = (params.burner_firing_pct ?? 78) / 100;
-    const hoodCfm = params.hood_cfm ?? 4800;
-    const muaPct = params.mua_crossdraft_pct ?? 8;
-    const ambC = params.ambient_temp_c ?? 25;
-    const atmo = climatePresetToAtmosphere(params.climate_preset ?? 0);
-    const doorFrac = (params.walkin_door_duty_pct ?? 15) / 100;
-    const hotPans = Math.round(params.walkin_hot_pans ?? 25);
-    const panDepth = params.pan_depth_in ?? 4;
-    const staggered = (params.walkin_stagger_mode ?? 0) >= 0.5;
-    const rush = params.rush_orders_per_hr ?? 90;
+    const previous = this.lastParams;
+    if (this.applyInputs(kernelParams(params)) === previous) return;
+    this.cachedSnapshot = this.kernel.evaluate_snapshot();
+    this.cachedDigest = this.kernel.state_digest_hex();
+  }
 
-    const sig = `${fuelInd}|${firingFrac.toFixed(4)}|${hoodCfm}|${muaPct}|${ambC.toFixed(2)}|${atmo.pressurePa}|${atmo.rh}|${doorFrac.toFixed(4)}|${hotPans}|${panDepth}|${staggered}|${rush}`;
-    if (sig === this.lastParamSig) {
+  private applyInputs(next: ReturnType<typeof kernelParams>): ReturnType<typeof kernelParams> {
+    const previous = this.lastParams;
+    if (previous && next.every((value, i) => Object.is(value, previous[i]))) return previous;
+    this.kernel.set_params(...next);
+    this.lastParams = next;
+    return next;
+  }
+
+  /** Replay only the fixed solver steps. A rewind discards the future and
+   * leaves the selected controls in effect at the new cursor. */
+  seekTick(target: number, params: Readonly<Record<CanonicalParamKey, number>>): void {
+    if (this.disposed) return;
+    if (!Number.isInteger(target) || target < 0 || target > RUSH_TICKS) {
+      throw new RangeError("Tick outside the 180 s kitchen service");
+    }
+    let cursor = this.spans.at(-1)?.end ?? 0;
+    if (target === cursor && !this.needsReplay) {
+      this.syncParams(params);
       return;
     }
-    this.lastParamSig = sig;
-    this.kernel.set_params(
-      fuelInd,
-      firingFrac,
-      hoodCfm,
-      muaPct,
-      ambC,
-      atmo.pressurePa,
-      atmo.rh,
-      doorFrac,
-      hotPans,
-      panDepth,
-      staggered,
-      rush,
-    );
+    if (target < cursor || this.needsReplay) {
+      this.kernel.reset();
+      cursor = 0;
+      let keep = 0;
+      for (const span of this.spans) {
+        if (cursor === target) break;
+        this.applyInputs(span.inputs);
+        span.end = Math.min(span.end, target);
+        for (; cursor < span.end; cursor++) this.kernel.step(STUDIO_DT_SEC);
+        keep++;
+      }
+      this.spans.length = keep;
+      this.needsReplay = false;
+    }
+    const inputs = this.applyInputs(kernelParams(params));
+    if (target > cursor) {
+      const previous = this.spans.at(-1);
+      for (; cursor < target; cursor++) this.kernel.step(STUDIO_DT_SEC);
+      if (previous?.inputs === inputs) previous.end = target;
+      else this.spans.push({ end: target, inputs });
+    }
     this.cachedSnapshot = this.kernel.evaluate_snapshot();
     this.cachedDigest = this.kernel.state_digest_hex();
   }
@@ -377,32 +422,7 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
       this.applyBlueprintToKernel(bp);
     }
     try {
-      const fuelInd = (params.fuel_mode ?? 0) >= 0.5;
-      const firingFrac = (params.burner_firing_pct ?? 78) / 100;
-      const hoodCfm = params.hood_cfm ?? 4800;
-      const muaPct = params.mua_crossdraft_pct ?? 8;
-      const ambC = params.ambient_temp_c ?? 25;
-      const atmo = climatePresetToAtmosphere(params.climate_preset ?? 0);
-      const doorFrac = (params.walkin_door_duty_pct ?? 15) / 100;
-      const hotPans = Math.round(params.walkin_hot_pans ?? 25);
-      const panDepth = params.pan_depth_in ?? 4;
-      const staggered = (params.walkin_stagger_mode ?? 0) >= 0.5;
-      const rush = params.rush_orders_per_hr ?? 90;
-
-      return this.kernel.evaluate_whatif(
-        fuelInd,
-        firingFrac,
-        hoodCfm,
-        muaPct,
-        ambC,
-        atmo.pressurePa,
-        atmo.rh,
-        doorFrac,
-        hotPans,
-        panDepth,
-        staggered,
-        rush,
-      );
+      return this.kernel.evaluate_whatif(...kernelParams(params));
     } finally {
       if (needTempSwitch && prevBp) {
         this.applyBlueprintToKernel(prevBp);

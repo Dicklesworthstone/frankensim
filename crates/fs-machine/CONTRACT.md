@@ -1,0 +1,155 @@
+# CONTRACT.md — `fs-machine`
+
+## Purpose and layer
+
+Layer: **L3 (FLUX)**
+Owning Beads:
+- `frankensim-ext-machine-elements-eh7r` (`e3.machine_elements`)
+- `frankensim-ext-machine-gears-kkc7` (`e3.machine_gears`)
+
+`fs-machine` owns the **machine-element continuum** (element schemas, residuals,
+stiffness/compliance evaluations, unilateral event hooks, order-domain excitation
+artifacts, fidelity ladders, and failure-mode model cards) and **gear engineering**
+(planar and spatial gear families, Law-of-Gearing ratio certificates, three-part
+transmission error decomposition, Weber-Banaschek and cyclic-sector mesh stiffness,
+ISO 6336 / AGMA 2101 standard conformance receipts, and planetary Willis
+composition).
+
+Ownership discipline (enforced by `proposed-manifest-fixture.json`): pure
+kinematics reuses `fs-kinematics` and cyclic symmetry reuses `fs-symmetry`.
+`fs-machine` does **not** import omitted peer solvers (`fs-em`, `fs-circuit`,
+`fs-power`, `fs-control`, `fs-thermal`, `fs-gas`, `fs-acoustics`, `fs-solid`,
+`fs-flux`); multi-physics coupling is composed in L6 or one-way adapters.
+
+## Public types and semantics
+
+1. **Core Contract, Cards & Excitation Artifacts (`lib`):** `MachineError`,
+   `MachineFrameSpec`, `LengthUnit`, `FidelityRung` (`RigidKinematic`,
+   `ReducedCompliant`, `HighFidelityCoupled`), `FailureModeCard`,
+   `FailureModeValidityEnvelope`, `OrderPhaseConvention`,
+   `OrderExcitationComponent`, `OrderExcitationSpectrum`, `MachineReceipt`,
+   and `lint_failure_mode_card`.
+2. **Machine-Element Continuum (`elements`, `e3.machine_elements`):**
+   - Rolling-element bearings (`RollingBearingSpec`, `RollingBearingKind`,
+     `RollingBearingEvaluation`, `evaluate_rolling_bearing`) with Stribeck/Harris
+     nonlinear radial-axial load-deflection equilibrium, analytic vs `Dual` AD vs
+     FD tangent stiffness verification, `fs-symmetry` cyclic load-zone analysis,
+     defect-order excitation (`FTF`, `BPFO`, `BPFI`, `BSF`), and ISO 281 `L_10`
+     rating with explicit empirical no-claim flag.
+   - Journal bearing Ocvirk/Sommerfeld coupling hook (`JournalBearingSpec`,
+     `JournalBearingHook`), active magnetic bearings (`MagneticBearingSpec`),
+     compliant flexures (`CompliantFlexureSpec`), PV-limited bushings
+     (`BushingSpec`), helical springs (`HelicalSpringSpec`), viscous/nonlinear
+     dampers (`ViscousDamperSpec`), elastic shafts (`ElasticShaftSpec`),
+     misalignment couplings (`CouplingSpec`), VDI 2230-class bolted joints
+     (`BoltedJointSpec`), dry/wet clutches and brakes (`ClutchBrakeSpec`),
+     belts/capstans (`BeltCapstanSpec`), roller chain drives (`ChainDriveSpec`),
+     lead/ball power screws with self-locking certificates (`PowerScrewSpec`),
+     unilateral ratchets/freewheels with complementarity event brackets
+     (`RatchetFreewheelSpec`, `evaluate_ratchet_freewheel`), and dynamic seals
+     (`DynamicSealSpec`).
+   - Unified `MachineElementSpec` canonical round-trip serialization,
+     `verify_element_residual_triple` (analytic vs `fs_kinematics::Dual` AD vs
+     central FD), and `evaluate_machine_assembly`.
+3. **Gear Families, Certificates, TE & Standards (`gears`, `e3.machine_gears`):**
+   - Planar profile generators (`InvoluteGearSpec`, `InvolutePairSpec`,
+     `CycloidalGearSpec`, `CircularArcGearSpec`) with exact operating pressure
+     angle, undercut/interference/trimming diagnostics, and active branch
+     visibility.
+   - Spatial gear families (`SpatialGearFamily`: `Helical`, `DoubleHelical`,
+     `StraightBevel`, `SpiralBevel`, `Hypoid`, `WormCrossedAxis`, `FaceGear`,
+     `Noncircular`, `StrainWaveHarmonic`) evaluated via 3-D `SE(3)` screw theory
+     and the exact meshing equation `n . (v_2 - v_1) = 0` — never by planar
+     Euler-Savary analogy (`planar_euler_savary_used = false`).
+   - Strictly separated **Law-of-Gearing Ratio Certificate**
+     (`LawOfGearingCertificate`, `certify_law_of_gearing`) vs **Transmission
+     Error Decomposition** (`TransmissionErrorDecomposition`,
+     `compute_transmission_error`: unloaded kinematic TE, static loaded TE, and
+     dynamic TE / NVH order excitation, plus separate `uncertainty_band_rad`).
+   - Mesh stiffness ladder (`MeshStiffnessLadder`, `evaluate_mesh_stiffness`):
+     Weber-Banaschek analytic compliance `[S]` and `fs-symmetry` circulant sector
+     compliance `[F]` with certified asymmetry perturbation bound.
+   - Standards conformance (`GearStandardEdition`, `GearStandardRatingSpec`,
+     `StandardConformanceReceipt`, `evaluate_standard_rating`) for ISO 6336:2019
+     and AGMA 2101-D04 with `physically_validated_by_standard = false` (D6/D9).
+   - Planetary composition (`PlanetaryGearsetSpec`, `PlanetaryWillisReceipt`,
+     `analyze_planetary_gearset`) with exact Willis cross-check, assembly and
+     concentricity checks, `fs-symmetry` planet load-sharing perturbation bound,
+     backlash tolerance stack, and `GearTeG2Deck` completeness refusal gate.
+
+## Invariants
+
+- All machine-element tangent stiffnesses and residuals satisfy analytic == AD
+  (`< 1e-12`) == central FD (`< 1e-6`).
+- Compatible-base-pitch noninterfering ideal involutes certify constant gear
+  ratio (`|i(theta) - i*| < 1e-12`) and zero unloaded kinematic TE (`< 1e-13`).
+- Spatial gear families certify the 3-D meshing equation `|n . (v_2 - v_1)| < 1e-12`
+  and never invoke planar Euler-Savary formulas.
+- Standard rating receipts (`ISO 281`, `ISO 6336`, `AGMA 2101`) always set
+  `physically_validated_by_standard = false` unless independent held-out test
+  evidence is supplied outside the formula checker.
+- Hard resource bounds: `MAX_ELEMENTS = 256`, `MAX_ROLLING_ELEMENTS = 128`,
+  `MAX_TEETH = 1_000`, `MAX_MESH_SAMPLES = 4_096`, `MAX_HARMONICS = 64`,
+  `MAX_PLANETS = 32`.
+
+## Error model
+
+All fallible entry points return `Result<_, MachineError>` with explicit, typed,
+stable error codes (`InvalidInput`, `BoundExceeded`, `DuplicateId`,
+`FrameOrUnitMismatch`, `CardValidityViolation`, `UndercutOrInterference`,
+`ConjugacyViolated`, `IncompleteG2Deck`, `LimitOrFailureExceeded`,
+`ResidualVerificationFailed`, `Kinematics`, `Symmetry`, `ParseError`,
+`Cancelled`). No panics on invalid inputs.
+
+## Determinism class
+
+Same-ISA bitwise deterministic IEEE-754 arithmetic: fixed traversal order,
+canonical key sorting, zero `f64::powi` calls, and deterministic SHA-256 receipt
+digests with signed-zero canonicalization.
+
+## Cancellation behavior
+
+Cooperative cancellation callback (`&mut impl FnMut() -> bool`) is polled across
+bearing equilibrium iterations, assembly sweeps, mesh-cycle conjugacy/TE loops,
+and planetary/sector analyses, returning `Err(MachineError::Cancelled)` with
+zero partial publication.
+
+## Unsafe boundary
+
+`#![forbid(unsafe_code)]` across the entire crate and all integration tests.
+
+## Feature flags
+
+No optional Cargo features; all dependencies remain strictly within the declared
+`fs-machine` edge set of `proposed-manifest-fixture.json`.
+
+## Conformance tests
+
+- `crates/fs-machine/tests/machine_elements_e3.rs` (`e3.machine_elements`):
+  schema round-trips, analytic/AD/FD residual & stiffness triple checks,
+  Stribeck rolling-bearing closed-form oracle & cyclic symmetry, defect-order
+  excitation with clock/phase conventions, failure-mode card lint refusals,
+  ratchet/freewheel unilateral complementarity events, power-screw self-locking,
+  capstan/belt/chain/clutch/bolt/seal/flexure/shaft oracles, bounds (`max+1`),
+  frame/unit mismatches, cancellation, and bit-exact replay.
+- `crates/fs-machine/tests/machine_gears_e3.rs` (`e3.machine_gears`):
+  ideal involute constant-ratio G0/G1 oracle, undercut & internal interference
+  refusals, cycloidal & circular-arc profiles, all 9 spatial gear families
+  certifying `SE(3)` `n.(v_2 - v_1) = 0` without Euler-Savary, Law-of-Gearing
+  vs 3-quantity TE separation, Weber-Banaschek + `fs-symmetry` sector stiffness
+  ladder, ISO 6336 & AGMA 2101 worked-example conformance with epistemic
+  `physically_validated_by_standard = false`, planetary Willis + load-sharing
+  cross-check, G2 deck completeness refusal, bounds, cancellation, and replay.
+
+## No-claim boundaries
+
+- `fs-machine` does **not** perform coupled multi-body time integration,
+  full 3-D contact FEM, elastohydrodynamic lubrication PDE solves, or acoustic
+  radiation solves (those compose at L6 from `fs-mbd`, `fs-contact`, `fs-tribo`,
+  `fs-solid`, and `fs-duct`/`fs-bem`).
+- Standard rating implementations (`ISO 281`, `ISO 6336`, `AGMA 2101`) earn
+  numerical `StandardConformanceReceipt` verification only; physical fatigue or
+  pitting life validation requires independent held-out experimental evidence
+  (D6/D9).
+- A definition-only or incomplete gear TE deck lacking geometry, flank error,
+  load, or support compliance is strictly refused from G2 promotion.

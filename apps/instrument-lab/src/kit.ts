@@ -9,7 +9,7 @@ interface Pair {
   ours: { clip: string; label: string };
   audio: { real: string; ours: string; level_match: string };
   images: { real: string; ours: string; diff: string; span_db: number; diff_range_db: number };
-  descriptors: Record<string, { real: number | (number | null)[] | null; ours: number | (number | null)[] | null; note: string; bands_hz?: number[]; rms_gap_db?: number }>;
+  descriptors: Record<string, { real: number | (number | null)[] | null; ours: number | (number | null)[] | null; note: string; method?: string; bands_hz?: number[]; rms_gap_db?: number }>;
   ruler: { real_same_stroke_db: number; real_other_dynamic_db: number; ours_db: number; decay_same_stroke_oct: number | null; decay_ours_oct: number | null; strokes: string[] };
 }
 interface KitData {
@@ -119,7 +119,7 @@ export async function mountKit(root: HTMLElement): Promise<void> {
           el("span", {}, "Hz"), ...bands.map((f) => el("span", { class: "num muted" }, bandLabel(f))),
           el("span", {}, "Real kit"), ...(dec.real as (number | null)[]).map(cell),
           el("span", {}, "FrankenSim"), ...(dec.ours as (number | null)[]).map(cell)),
-        el("p", { class: "small muted" }, "A dash: the band never falls that far within the excerpt."));
+        el("p", { class: "small muted" }, dec.method ? `${dec.method}. ${dec.note}` : "Earlier estimate with limited low-frequency resolution. " + dec.note));
     } else decay.replaceChildren();
     const r = current.ruler;
     const max = Math.max(r.real_same_stroke_db, r.real_other_dynamic_db, r.ours_db) * 1.1 || 1;

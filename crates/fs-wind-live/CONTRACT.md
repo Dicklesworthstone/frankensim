@@ -1,0 +1,210 @@
+# Streaming wind acoustics
+
+## Purpose and layer
+
+This L3 leaf consumes the cylinder, cone and side-branch records of the existing
+FrankenSim reed performance. The browser supplies pressure, lip setting and key
+gestures. A reed boundary exchanges pressure and displaced volume with the air.
+The player never sends a pitch or a waveform. The receiver reads outgoing flows.
+
+The included example is a B♭ clarinet. Its measurements, player assumptions and
+unknowns live in `data/instruments/geometry/clarinet-buffet-prestige-1981-taillard2016`
+and `data/instruments/descriptions/clarinet`. Use the volume-equivalent chamber
+for air and the physical M30 length for the outer view. The optional 2.79 mm
+pull was fitted upstream. It is a setup choice, never a note correction.
+
+## What is solved
+
+The native voice and browser use the same 152-cell staggered air column.
+Three 144 kHz steps produce one 48 kHz sample. The bore and 24 side branches
+carry pressure in Pa and volume velocity in m³/s. Pressure interpolation and
+flow scattering are transposes. Losses use a reduced thermoviscous spectrum.
+The player can compare an equivalent cylinder and an estimated taper of the
+same volume. The Y250 option substitutes the surveyed inter-hole geometry
+only. Its ends, fingerings and external keywork are estimates.
+
+The independent 4C option uses Yamaha's Standard B♭/A opening and facing,
+1.05 and 19 mm. Koiwaya et al. (ISMA 2019, Figs 1–2) supply the 89.7 mm
+length. The 12 to 8 mm aperture is an estimate from the contact plan in
+Yoshinaga et al. (Computers & Fluids 285, 2024, Fig. 2), using the 13 mm
+blade for scale. The jet enters through the wide end.
+The 31 mm turn, 15 mm depth and 14 mm throat at 38 mm are approximate
+section readings. The cone opens to 15.3 mm (Yoshinaga et al., 2023,
+doi:10.61782/fa.2023.0171). The cylinder control uses the resulting volume.
+The facing curve, the lip load and the synthetic reed in the recordings
+were not surveyed. In single-mode options the player sets a loaded gap,
+so the facing length affects contact only in the distributed reed models.
+
+The R13 cuts options transfer two cutting patterns onto the Prestige body. The
+table in `data/instruments/descriptions/clarinet/r13-tone-holes.tsv` records
+the undercut classes and replacement pads. Each axial cut is a cone under a
+cylinder. The solver integrates volume and inverse area separately, using
+the inside radius for the bore junction and the outside radius for radiation.
+The 16/32/64 slice check covers those integrals. The compact junction law,
+including the closed-hole series correction, is an approximation for
+undercuts. It omits the three-dimensional field at the join. Neither the
+curved intersection nor the complete geometry of an R13 is known here.
+
+R13 hybrid also replaces the upper and central bore. The partial survey
+in `r13-bore.tsv` combines the nominal original barrel diameter (Fobes),
+an interpreted entry dimension (Rosecroft), and the plateau and central
+diameters of no. 198644 (Gibson, The Clarinet 12/4, 1985). The step position
+is estimated. The 66 mm BC1131 barrel assumes unchanged socket overlap.
+Its extra millimetre moves the holes and flare as one unit. The chimney
+heights change with bore radius to preserve the outside key seats.
+These are composite geometries, distinct from the Iowa recording specimen.
+
+Positive gap motion opens the channel. Flow into the instrument equals jet
+flow minus the rate at which the reed increases chamber volume. The nonlinear
+pressure solve includes both air columns. Firm and Reference use one loaded
+mode. The experimental 34-section beams resolve contact along an estimated
+facing. V12 combines a measured thickness map and wet cane properties from
+different specimens. Rico uses the published rectangular equivalent. Lip
+preload, tongue load, key travel and player tract are approximations.
+
+The Forestone beam uses Yoshinaga et al. (2024, doi:10.1016/j.compfluid.2024.106452),
+Table 1 and Eqs. 4, 7, 8. Use the text's 34 mm free length and 9–14 mm lip
+interval where the figures differ. It has no torsional mode. It shares
+the compliant contact and user-controlled preload of the other beams.
+Static contact continuation from the open end stops if a smaller gap
+cannot be reached by increasing lip pressure. G1 checks free vibration,
+not a played pitch or the different reed used by the MIPCAT players.
+
+The 10 mm setting moves the pressure patch, using the tooth position
+in Almeida et al. (2013, §II) as its centre. It retains each beam's own
+patch length, stiffness and damping law. It is an experiment in leverage.
+The lip here is a linear support, not the foam assembly in that experiment.
+Side slots, when enabled, end at the front edge of the support. The lip
+readout integrates the absolute load including preload, positive towards
+the facing. The projected spring and lay forces are relative to the
+initial equilibrium and already account for changes in this load.
+The very same 0.40 mm rest gap takes 5.40 N for the Forestone on the 4C
+at 11.5 mm and 1.78 N at 10 mm. Neither is a measured player force.
+Lip requests outside the monotonic table are limited before stepping.
+
+The 12 MRI voicings use the 40 area samples and measured tract lengths
+in `kaburagi2021-saxophonists-tract-area-functions.tsv` (Kaburagi et al.,
+2021, doi:10.1250/ast.42.83). The participants played saxophone mouthpieces
+on measurement tubes. Only the airway enters the simulation. Aw and Ee
+use two separate inverse estimates for clarinettists (Fritz & Wolfe, 2005,
+Figs. 10–11). A change of load transfers pressure and flow through power
+conserving transformers for 35 ms. The probe shows the dominant load.
+Feedback power uses the combined mouth pressure minus the breath drive
+times the signed sum of jet flow and reed displacement flow.
+
+The experimental MRI extension uses the wall parameters of §4.1 and
+the 24 generations of Weibel's symmetric tree as printed by Saab, Issa,
+Zeineddine, Tartakovsky and Lakkis (arXiv:2111.07627, Table 1 B, CC BY 4.0).
+Areas are combined in parallel and lengths scaled by 0.941. A lumped
+glottis retains its quadratic flow loss. A 500 ml air compliance terminates
+the tree with a passive 20 ms mean pressure regulator. This represents
+acoustic loading, not active breathing mechanics. G2 compares a small pulse
+with a continuous tube calculation. This implementation does not reproduce
+the study's Fig. 7. The first isolated tree resonance calculated with that
+gas and termination is 398 Hz versus about 590 Hz in the figure.
+
+The optional hole interaction returns retarded exterior pressure to the
+holes. It omits scattering from the player, body and bell. Microphones,
+stereo room, visual pressure map and sensor taps observe the result and
+cannot drive the instrument. The map has a 1.4 kHz low-pass and a near-field
+mask. It is unsuitable for judging high-frequency directivity.
+
+The fourth receiver stays on a stand. `mozart-stand.tsv` estimates its
+coordinates in the instrument frame at 40 Hz from two side-view markers,
+an assumed marker separation and a nominal microphone placement. Cubic
+B-splines smooth the trajectory and scatter each emission over four arrival
+samples while preserving its sum and first time moment. Bell directivity
+interpolates a bank spaced by 0.125 in direction cosine over [−0.25, 1].
+Admitted bell distances are 0.36–0.75 m. G1 compares the delay and amplitude
+of a 1.2 kHz tone at 0 and ±1.6 m/s before decimation (relative RMS error
+below 0.05%). The source model is quasi-static. It does not reconstruct
+lateral motion, room reflections or the microphone polar response.
+
+## Public types and semantics
+
+- `Voice` is one player and instrument. `Voice::new` lowers the geometry named
+  by a `Setup`. `Voice::gesture` sets key pads, breath pressure in Pa, lip
+  opening in m and tongue force in N. `Voice::sample` advances one 48 kHz frame.
+- `Setup` selects the geometry description, `ReedModel`, `PadModel`, `Voicing`,
+  losses and microphone distance.
+- `Sample`, `Reading` and `Airway` are observations. Reading them does not
+  change the solution.
+- `profile` embeds the geometry cards and the fingering chart from `data/`.
+- On `wasm32` only, `src/wasm.rs` exports 14 `wind_*` functions for one voice
+  per instance, and `room` supplies the stereo listening response.
+
+## Invariants
+
+- Pressure interpolation and flow scattering at a side branch are transposes,
+  so the projection conserves flow.
+- A refused gesture changes no state.
+- Microphones, the pressure map and the probes never drive the instrument.
+- A change of vocal load keeps the bore, reed and key state.
+
+## Error model
+
+`Refusal` names the rejected input: `Distance`, `Reed`, `Pads`, `Pressure`,
+`Opening` or `Tongue`. Invalid controls are refused before stepping.
+`NonConvergent` means that the nonlinear pressure solve failed. It is permanent
+for that voice, which must be discarded. The wasm exports report a refusal as a
+null pointer, `false`, or a sentinel value.
+
+## Determinism class
+
+The same binary, ISA, setup and ordered sample-clock gestures are deterministic.
+Browser scheduling and sound hardware can differ. Equal bits across different
+ISAs are not claimed.
+
+## Cancellation behavior
+
+There is no `Cx` here. The worklet requests 128 samples at a time and may stop
+between blocks. `wind_pulse` does 1024 internal steps per call, outside the
+audio callback, so the host can stop between calls.
+
+## Unsafe boundary
+
+The crate denies unsafe code. `src/wasm.rs` allows it only for the attributes
+that keep the exported names, and has no unsafe block. See `src/SAFETY.md`.
+
+## Feature flags
+
+None.
+
+## Conformance tests
+
+Run `cargo test --lib` here for geometry and flow invariants (G0), numerical
+and acoustic comparisons (G1/G2), and control changes (G3). The browser tests
+in `apps/instrument-lab/tests/clarinet-live.test.mjs` exercise the distributed
+Wasm, including repeatability (G5). After changing Rust, rebuild from here
+and test the actual browser asset.
+
+```sh
+CARGO_BUILD_JOBS=1 cargo build --lib --target wasm32-unknown-unknown
+BINARYEN_CORES=1 wasm-opt --all-features --strip-debug --strip-producers \
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/fs_wind_live.wasm" \
+  -o ../../apps/instrument-lab/src/clarinet/wind.wasm
+node --test ../../apps/instrument-lab/tests/clarinet-live.test.mjs
+```
+
+## No-claim boundaries
+
+The browser's 4C listening example uses the Y250 hole survey, seated
+barrel, 4C section estimate, Forestone beam at 0.40 mm and a fixed Raised
+vocal tract. The ten MIPCAT clips include two excerpts, three people and
+second performances by two of them. The voicing was selected after
+examining attacks in the second excerpt. No parameter follows a pitch
+target. Repeated notes are not independent players or a blind test.
+
+MIPCAT gestures use slow breath pressure and estimated lip motion. The
+separate laboratory pressure traces and stand microphone are comparisons
+only. The players used other equipment. These checks establish neither
+matched timbre nor pitch accuracy on every fingering. The model omits shell
+vibration and key impact sounds and does not reproduce the offline solver
+or its full performance language.
+
+The player evaluates the two recorded control curves at the midpoint of
+each 144 kHz step using their original 40 Hz knots. Key and contact changes
+split the 128-frame packets at 48 kHz frame boundaries. The 5 ms force
+ramp ends at the last estimated contact. Gap and lip travel limits still
+apply. G1 checks the control integrals and G3 checks that additional packet
+splits leave both the waveforms and the probe readings unchanged.

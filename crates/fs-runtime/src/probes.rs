@@ -10,7 +10,8 @@ use fs_ports::component::Carrier;
 use fs_qty::Dims;
 use fs_scenario::EntityId;
 use fs_scenario::assembly::draft::{
-    DraftAssembly, DraftGeometrySource, PhysicsDomain, ProbeDecl, ProbeKind, StepPolicy,
+    DraftAssembly, DraftGeometrySource, DraftInterfaceKind, PhysicsDomain, ProbeDecl, ProbeKind,
+    StepPolicy,
 };
 use fs_system::acoustic::{AcousticMicrophone, RadiatingModalSurface};
 use fs_system::elements::Motion;
@@ -198,9 +199,14 @@ impl ProbeCtx<'_> {
         name: &str,
         m: (&str, EntityId, &str, Dims),
     ) -> ProbeDescriptor {
-        let p = self.draft.input().parts.iter().find(|p| p.entity == m.1);
+        let input = self.draft.input();
+        let part = input.parts.iter().find(|p| p.entity == m.1);
+        let target = part.map(|p| &p.name).or_else(|| {
+            let interface = input.interfaces.iter().find(|i| i.entity == m.1)?;
+            Some(&interface.name)
+        });
         let (target, unit) = (
-            p.map_or_else(|| m.1.token(), |p| p.name.clone()),
+            target.cloned().unwrap_or_else(|| m.1.token()),
             if m.2 == "internal-energy" && m.3 == Dims(ENG_D) {
                 "J"
             } else {
@@ -319,6 +325,41 @@ impl ProbeCtx<'_> {
                 Ok(node.map(ProbeTarget::MotionVel))
             }
             ("temperature", TMP_D) => self.find_temp(eid, decl),
+            ("reaction", FRC_D) => {
+                // A turning contact can own both a pose gap and a contact.
+                // Bind its published scalar once, by entity, never by part name.
+                if !self.draft.input().interfaces.iter().any(|i| {
+                    i.entity == eid
+                        && matches!(
+                            i.kind,
+                            DraftInterfaceKind::HertzContact { .. }
+                                | DraftInterfaceKind::Rope { .. }
+                        )
+                }) {
+                    return Ok(None);
+                }
+                let mut ports = self
+                    .nodes
+                    .get(&eid)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&n| self.sys.port(n, "reaction_n"));
+                let Some(port) = ports.next() else {
+                    return Ok(None);
+                };
+                if ports.next().is_some() {
+                    return Err(load_err(
+                        "probe-ambiguous",
+                        format!("`{decl}` multiple reactions"),
+                    ));
+                }
+                if self.sys.last_output(port).len() != 1 {
+                    return Ok(None);
+                }
+                Ok(Some(ProbeTarget::Custom(Box::new(move |system, dst| {
+                    dst[0] = system.last_output(port)[0];
+                }))))
+            }
             ("pressure", PRS_D) | ("volume", VOL_D) | ("internal-energy", ENG_D) => {
                 let field = match name {
                     "pressure" => 0,
@@ -328,9 +369,10 @@ impl ProbeCtx<'_> {
                 Ok(obs(|o| matches!(o, Observed::Gas { .. }))
                     .map(|i| ProbeTarget::ObserverGas(i, field)))
             }
-            ("heat_rate", PWR_D) => {
-                Ok(obs(|o| matches!(o, Observed::HeatRate(_))).map(ProbeTarget::ObserverHeatRate))
-            }
+            ("heat_rate", PWR_D) => Ok(obs(|o| {
+                matches!(o, Observed::HeatRate(_) | Observed::VoxelCht { .. })
+            })
+            .map(ProbeTarget::ObserverHeatRate)),
             ("thrust", FRC_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
                 .map(|i| ProbeTarget::ObserverRotorLoads(i, 0))),
             ("aerodynamic-torque", ENG_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
@@ -347,7 +389,7 @@ impl ProbeCtx<'_> {
         if let Some(&i) = self.obs_idx.get(&eid)
             && matches!(
                 (self.obs[i])(self.sys),
-                Some(Observed::Cell(_) | Observed::Gas { .. })
+                Some(Observed::Cell(_) | Observed::Gas { .. } | Observed::VoxelCht { .. })
             )
         {
             return Ok(Some(ProbeTarget::ObserverCell(i)));

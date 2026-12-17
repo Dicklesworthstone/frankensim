@@ -13759,6 +13759,7 @@ A native regression covers all three axis permutations, both departure sides and
 
 Native validation with `tracer,volumes,photometry`: all 20 slab-source tests passed, including the previously rejected oblique reflected histories and the axial return series. The new twelve-configuration geometry regression, all four existing chart-departure/near-blocker tests, the watertight shared-edge test and the inclusive-BVH hit-payload test also passed.
 
+
 ### Opt-in Deterministic Binned-SAH + Cache-Oblivious vEB TLAS and BLAS (`tlas_sah`, `TriMesh::new_sah_veb`)
 
 `AnimatedTlas::build_sah_veb`, `AnimatedTlas::build_derived_sah_veb`, `AnimatedTlas::intersect_front_to_back`, and `TriMesh::new_sah_veb` / `new_sah_veb_budgeted` add an opt-in deterministic 16-bin SAH + Morton-clustered cache-oblivious van Emde Boas (vEB) acceleration path while leaving legacy `AnimatedTlas::build`, `TriMesh::new`, and all existing fingerprints untouched.
@@ -13768,3 +13769,13 @@ Native validation with `tracer,volumes,photometry`: all 20 slab-source tests pas
 - `AnimatedTlas::intersect_front_to_back` uses a fixed 64-entry inline stack (with spill fallback) and inclusive `t_enter <= best_t` culling so tie-breaking `(min t, min object_id)` stays bit-identical to `brute_force_intersect`.
 - Every SAH+vEB TLAS build emits `TlasSahCertificate` and falls back deterministically to median splitting when `n < 32` or SAH fails to beat `0.98 * median_baseline_sah_cost`.
 - `tracer::SceneBroadPhase` wires the same deterministic 16-bin SAH + 30-bit Morton + van Emde Boas hierarchy directly into `SceneLighting` at scene admission for scenes with `8..=MAX_TLAS_INSTANCES` bounded primitives (`Mesh`, `Instance(Mesh)`, and shutter-swept `AnimatedInstance(Mesh)`), routing unbounded/chart primitives through `always` and resolving exact-`t` ties through `scene_hit_precedes` in ascending `primitive_index` order so path-tracer, bidirectional (`bdpt`), participating-medium (`scattering`, `volume_emission`), and thermal-surface (`thermal_lighting`) intersection and visibility rays stay bit-identical to linear `intersect_primitives`.
+
+### Coherent-Optics Two-Tone Narrow-Band Work Admission (`frankensim-coherent-optics-admission-oii5b`)
+
+`PreparedCoherentDiffractionExposure` (`crates/fs-render/src/camera/diffraction/coherent/exposure.rs`)
+gates shared positive modal band projection (`PreparedHarmonicBand`) on `group_count >= 3`,
+retaining analytic pairwise shutter kernels (`N*(N+1)/2` contractions per source bank) for
+one- and two-tone exposures even when `fs-fft::harmonic_window` admits two-tone narrow bands
+(`a = pi * df * T / 2 <= 0.5`). All three-tone cancellation-sensitive short-window nulls
+(`short_band`, `exposure_jones_short_window`, `interferometer_short_band`, `shaped_shutter`),
+exact pre-evaluation work budgets, and exact two-tone beat references remain enforced.

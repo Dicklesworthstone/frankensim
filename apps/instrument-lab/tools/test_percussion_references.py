@@ -80,8 +80,8 @@ class PercussionReferenceTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), payload)
 
     def test_horizon_preserves_quiet_tails_and_censors_cut_tones(self):
-        # A live 400 ms tone stopped by the recorder provides no 1 s centroid
-        # observation. A genuinely silent final 50 ms supports a quiet window.
+        # A 400 ms recording can share the FFT horizon but cannot supply
+        # a one-second centroid, even if its last 50 ms are quiet.
         frames = 2 * SAMPLE_RATE
         t = np.arange(int(0.4 * SAMPLE_RATE)) / SAMPLE_RATE
         ringing = np.int16(10000 * np.sin(2 * np.pi * 1000 * t))
@@ -94,7 +94,7 @@ class PercussionReferenceTests(unittest.TestCase):
         quiet = aligned_recording(ringing, frames)
         self.assertEqual(len(quiet), frames)
         describe(quiet, SAMPLE_RATE, centroid_states=states)
-        self.assertEqual(states["centroid_1000ms_hz"], "quiet")
+        self.assertEqual(states["centroid_1000ms_hz"], "short")
         self.assertEqual(states["centroid_10ms_hz"], "observed")
         np.testing.assert_array_equal(aligned_recording(quiet, len(short)), ringing)
 

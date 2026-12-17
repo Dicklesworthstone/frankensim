@@ -21,7 +21,7 @@ deprecation horizon.
 
 | Id | Owner | Version constant | Current |
 |----|-------|------------------|---------|
-| `project.fsim` | `fs-project` | `FSIM_VERSION` | 17 |
+| `project.fsim` | `fs-project` | `FSIM_VERSION` | 18 |
 | `study.fsim` | `fs-project` | `STUDY_FSIM_VERSION` | 1 |
 | `package.format` | `fs-package` | `FORMAT_VERSION` | 9 |
 | `checker.protocol` | `fs-checker` | `CHECKER_PROTOCOL_VERSION` | 7 |
@@ -30,11 +30,12 @@ deprecation horizon.
 | `euler.claim-policy` | `fs-euler-disc-e2e` | `EULER_CLAIM_POLICY_SCHEMA_VERSION` | 1 |
 | `euler.protocol` | `fs-euler-disc-e2e` | `EULER_PROTOCOL_SCHEMA_VERSION` | 1 |
 | `scenario.ir` | `fs-scenario` | `SCENARIO_IR_VERSION` | 2 |
-| `scenario.assembly` | `fs-scenario` | `ASSEMBLY_DESCRIPTION_SCHEMA_VERSION` | 1 |
+| `scenario.assembly` | `fs-scenario` | `ASSEMBLY_DESCRIPTION_SCHEMA_VERSION` | 2 |
 | `scenario.gesture` | `fs-scenario` | `GESTURE_SCHEDULE_SCHEMA_VERSION` | 2 |
 | `scenario.performance` | `fs-scenario` | `PERFORMANCE_SCHEMA_VERSION` | 1 |
+| `scenario.kitchen` | `fs-scenario` | `KITCHEN_ASSEMBLY_SCHEMA_VERSION` | 1 |
 | `matdb.pack` | `fs-matdb` | `MATDB_SURFACE_PACK_SCHEMA_VERSION` | 8 |
-| `ledger.schema` | `fs-ledger` | `SCHEMA_VERSION` | 20 |
+| `ledger.schema` | `fs-ledger` | `SCHEMA_VERSION` | 21 |
 | `sbom.source_manifest` | `xtask` | `SCHEMA` | `frankensim-source-manifest-v1` |
 | `maturity.registry` | `xtask` | `REGISTRY_SCHEMA` | `frankensim-capability-maturity-v1` |
 

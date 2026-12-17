@@ -59,7 +59,7 @@ impl MoistAirProperties for CanonicalAir {
         psychrometrics::gas_caloric_temperature(self.mode, h, w)
     }
     fn saturated_gas(&self, t: f64) -> Result<Option<SaturatedGas>, PsyError> {
-        if psychrometrics::saturation_pressure(t)? >= self.pressure_pa {
+        if self.mode.saturation_pressure(t)? >= self.pressure_pa {
             return Ok(None);
         }
         let s = psychrometrics::state(self.mode, self.pressure_pa, t, 1.0, Spec::TPhi)?;

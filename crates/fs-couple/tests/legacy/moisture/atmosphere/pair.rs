@@ -88,6 +88,9 @@ fn g1_two_independent_inventories_match_the_one_cell_balance_and_continue() {
                 near(candidate.moisture().moisture()[0], expected.0, 3e-12);
                 let step = candidate.step();
                 assert!(step.field_evaluations > 1);
+                // For this affine field each nested bracket needs at most
+                // the start, both endpoints, one midpoint and one chord.
+                assert!(step.field_evaluations <= 5 * 5, "{step:?}");
                 assert!(step.field_evaluations <= pair_controls().maximum_evaluations);
                 near(step.water_balance_residual_kg, 0.0, pair_controls().mass_tolerance_kg);
                 near(step.total_mass_residual_kg, 0.0, pair_controls().mass_tolerance_kg);

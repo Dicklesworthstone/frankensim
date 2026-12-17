@@ -1,0 +1,19 @@
+# 60np's release case contribution. The E5 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e5"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e5.entropy_invariant_domain"
+version = 1
+purpose = "EOS-specific variable-caloric NASA-9 entropy-stable and invariant-domain lane: source-derived Tadmor/Gouasmi EC/ES fluxes, quasi-1-D variable-area EC volume pair, fully discrete per-step entropy ledger across closed and open shock tubes, reacting Cantera h2o2 entropy-audited transport, baseline HLLC comparison, and conditional discrete stability refusals."
+owning_bead = "frankensim-ext-gas-entropy-lane-60np"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-gas --features experimental-euler --test gas_entropy_lane_e5 e5_entropy_invariant_domain_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E5_ENTROPY_DOMAIN_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E5_ENTROPY_DOMAIN_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Source-derived NASA-9 EC flux residual (<1e-9), ES nonnegative dissipation, fully discrete shock & reacting Cantera h2o2 entropy ledger (dS>0), bit-exact replay, and 4/4 hostile refusals (MUSCL forbidden, one-sided zero species refused without trace seeding, near-vacuum domain refusal, cancellation)."

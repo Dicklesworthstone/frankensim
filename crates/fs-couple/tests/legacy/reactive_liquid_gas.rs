@@ -120,9 +120,15 @@ fn reaction_with_reference(
 }
 
 fn gas(reaction: &GasReaction) -> IsochoricGasParcel {
+    gas_with_fractions(reaction, [1.0, 0.0])
+}
+
+fn gas_with_fractions(reaction: &GasReaction, fractions: [f64; 2]) -> IsochoricGasParcel {
     let model = reaction
         .catalog()
-        .with_composition(Composition::new(CompositionBasis::MoleFraction, vec![1.0, 0.0]).unwrap())
+        .with_composition(
+            Composition::new(CompositionBasis::MoleFraction, fractions.to_vec()).unwrap(),
+        )
         .unwrap();
     let point = QueryPoint::new()
         .with_quantity(
@@ -276,7 +282,9 @@ fn with_liquid_pressure<R>(
             for x in 0..=3 {
                 cells.push(MaterialFreeSurfaceInitialCell3 {
                     coordinates: [x, y, z],
-                    fill_fraction: 1.0,
+                    // Leave room for shear transport on the moving front.
+                    // A full interface can advance into the prescribed gas face.
+                    fill_fraction: if moving && x == 3 { 0.5 } else { 1.0 },
                     velocity_m_s: if moving {
                         [0.0, 0.003 * (x as f64 - 1.5), 0.0]
                     } else {
@@ -422,8 +430,25 @@ fn g3_rate_caloric_and_transport_data_reach_actual_liquid_momentum() {
                     gate,
                 )
                 .unwrap();
+            // The initial local equilibrium is invariant under relaxation.
+            // Stream the shear first, then collide that non-equilibrium state.
+            let continued = law
+                .liquid_candidate(
+                    next.liquid(),
+                    next.gas(),
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[face()],
+                    controls(),
+                    gate,
+                )
+                .unwrap();
+            assert_eq!(continued.liquid().accepted_steps(), 2);
             (
-                next.liquid().flow().lattice().grid().state_bits(),
+                continued.liquid().flow().lattice().grid().state_bits(),
                 next.liquid()
                     .material_at(EXPOSED)
                     .unwrap()
@@ -790,10 +815,10 @@ fn g4_late_energy_geometry_and_cancellation_refusals_preserve_every_original() {
 fn g3_native_thermal_exchange_keeps_its_original_energy_increment_under_formation_shifts() {
     with_liquid(false, |liquid, gate| {
         let run = |reference| {
-            // Freeze chemistry to isolate the existing finite-atmosphere heat
-            // owner. A common species energy datum cannot alter this transfer.
-            let law = reaction_with_reference(0.0, 0.0, 1.0, reference);
-            let initial = gas(&law);
+            // Identical standard states give K = 1. Equal activities stop
+            // net progress while retaining a strictly positive kinetic rate.
+            let law = reaction_with_reference(500.0, 0.0, 1.0, reference);
+            let initial = gas_with_fractions(&law, [0.5, 0.5]);
             let next = law
                 .liquid_candidate(
                     liquid,

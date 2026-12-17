@@ -15,18 +15,44 @@
   main { max-width: 64rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   p.lede { color: var(--muted); margin: 0 0 1.25rem; max-width: 46rem; }
-  .drops { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
+  .drops:not([hidden]) { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
   label.drop { display: block; border: 2px dashed var(--line); border-radius: .75rem; padding: 1rem; background: var(--card); cursor: pointer; min-height: 6rem; }
   label.drop.over { border-color: var(--accent); }
   label.drop strong { display: block; }
   label.drop span { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
   label.drop input { display: block; margin-top: .5rem; max-width: 100%; }
   .bar { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin: 1rem 0; }
-  button { font: inherit; padding: .55rem 1.2rem; border-radius: .5rem; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+  button { font: inherit; padding: .55rem 1.2rem; border-radius: .5rem; border: 0; background: var(--accent); color: var(--card); cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   #status { color: var(--muted); }
   #status.bad { color: var(--bad); }
-  #downloads a { margin-right: 1rem; }
+  a[download] { display: inline-block; margin: 0 1rem .5rem 0; }
+  #result { overflow-wrap: anywhere; }
+  #saved-report { max-width: 100%; }
+  .readings { padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+  .readings li { display: flex; align-items: baseline; justify-content: space-between; gap: .8rem; border-top: 1px solid var(--line); padding: .6rem 0; }
+  .readings small { display: block; color: var(--muted); }
+  .readings strong { flex-shrink: 0; max-width: 45%; text-align: end; }
+  #idle-options .readings li { flex-direction: column; gap: .3rem; }
+  #idle-options .readings strong { max-width: 100%; text-align: start; }
+  #bill-editor, .fan-editor { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin: 1rem 0; }
+  .fan-editor .bad { color: var(--bad); }
+  .fan-editor p { margin: 0 0 1rem; }
+  .fan-editor .bar { margin-bottom: 0; }
+  #bill-editor h3 { margin: 0; }
+  #bill-editor p { color: var(--muted); margin: .4rem 0 1rem; }
+  .bill-fields { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+  .bill-fields label:not([hidden]) { display: flex; flex-direction: column; justify-content: end; font-size: .9rem; }
+  .bill-fields :is(input,select) { width: 100%; min-width: 0; margin-top: .25rem; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; font: 1rem system-ui; color: var(--ink); background: var(--bg); }
+  #counterpart { border: 0; padding: 0; margin: .75rem 0 0; min-width: 0; }
+  .bill-fields input:user-invalid { border-color: var(--bad); }
+  #load-shifts { margin-top: 1rem; }
+  #bill-editor .bar { margin-bottom: 0; }
+  :is(#bill-editor, .fan-editor) button[type=reset] { background: transparent; color: var(--accent); }
+  #bill-status:not(:empty) { flex-basis: 100%; display: grid; gap: .4rem 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+  #bill-status span { display: flex; justify-content: space-between; gap: .5rem; font-variant-numeric: tabular-nums; }
+  #bill-status strong { text-align: right; }
+  #bill-status span:last-child { color: var(--accent); }
   iframe { width: 100%; height: 75vh; border: 1px solid var(--line); border-radius: .5rem; background: #fff; }
   details { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; margin: .4rem 0; padding: .4rem .8rem; }
   summary { cursor: pointer; font-weight: 600; }
@@ -36,25 +62,99 @@
 <body>
 <main>
   <h1>Screen your own kitchen</h1>
-  <p class="lede">Drop a kitchen-run request to screen its layout, circuits, gas, hoods, walk-in doors and peak demand, and, when it carries a schedule and a tariff, the month's bill. Add a change set to compare your options in a kitchen-whatif report. Both run in this browser tab on FrankenSim's own engine, so your files stay on this device.</p>
+  <p class="lede">Drop a kitchen-run request to screen its layout, circuits, gas, hoods, walk-in doors and peak demand. With a schedule, you can enter utility rates and compare monthly bills. Load a change set to compare several options. Your files stay on this device.</p>
+  <section id="preview" hidden>
+    <p>Local preview · This engine may lack recent models. Estimates are for design screening only.</p>
+    <p><button type="button" id="example">Load commissary example</button>
+      Compare a higher demand charge with opening two fewer days a month.</p>
+    <p><button type="button" id="fan-example">Load hood example</button>
+      Run a synthetic fan and compare filter resistance and exhaust temperature.</p>
+  </section>
   <div class="drops">
     <label class="drop" id="request-drop"><strong>Request</strong><span id="request-name">kitchen-run request JSON</span><input id="request" type="file" accept=".json,application/json"></label>
     <label class="drop" id="changes-drop"><strong>Change set (optional)</strong><span id="changes-name">kitchen-whatif change set JSON</span><input id="changes" type="file" accept=".json,application/json"></label>
   </div>
   <div class="bar">
     <button id="run" type="button" disabled>Run</button>
+    <button id="clear-changes" type="button" hidden>Remove change set</button>
+    <label>Open saved report <input id="saved-report" type="file" accept=".json,application/json"></label>
     <span id="status" role="status" aria-live="polite">Loading the engine…</span>
   </div>
   <div id="downloads"></div>
   <div id="result"></div>
 </main>
+<template id="fan-template">
+  <form class="fan-editor">
+    <p>Change either value to compare it with the original hood. Change both for two separate options.</p>
+    <div class="bill-fields">
+      <label>Filter resistance (Pa·s²/m⁶)<input name="filter_pa_s2_m6" type="number" min="0" max="1000000000000" step="any" required></label>
+      <label>Exhaust temperature (K)<input name="exhaust_k" type="number" min="0" max="600" step="any" required></label>
+    </div>
+    <div class="bar">
+      <label hidden><input type="checkbox" name="combined"> Apply both in one option</label>
+      <button type="submit" disabled>Compare fan</button>
+      <button type="reset">Reset fan</button>
+      <span role="status"></span>
+    </div>
+  </form>
+  <div class="fan-comparison"></div>
+</template>
+<template id="bill-template">
+  <form id="bill-editor">
+    <h3>Compare monthly bills</h3>
+    <p>Edit rates or days to compare with the selected request. The base electricity rate applies outside any time-of-use windows. The window times stay fixed.</p>
+    <p id="kept-option" hidden></p>
+    <div class="bill-fields" id="bill-fields"></div>
+    <details id="load-shifts" hidden>
+      <summary></summary>
+      <p>Move an appliance's entire entered load earlier (negative) or later (positive). Only loads that can move within the same day appear here. Check readiness and staffing separately.</p>
+      <div class="bill-fields" id="shift-fields"></div>
+    </details>
+    <details id="replacement" hidden>
+      <summary>Compare an electric replacement</summary>
+      <p>Use the replacement's rated input with the same entered duty fractions. This estimate excludes purchase costs and assumes the replacement can do the same work. Service demand and CO₂ comparisons need service data and emission factors, respectively.</p>
+      <div class="bill-fields">
+        <label>Gas appliance<select id="gas-load"><option value="">Keep existing equipment</option></select></label>
+      </div>
+      <label hidden><input type="checkbox" id="include-kept" disabled> Also replace <strong></strong> as in the kept plan (equipment only)</label>
+      <fieldset id="counterpart" disabled hidden>
+        <div class="bill-fields">
+          <label>Replacement type<select id="heat-source" required>
+            <option value="">Choose a type</option>
+            <option value="ElectricResistance">Electric resistance</option>
+            <option value="InductionCoil">Induction</option>
+          </select></label>
+          <label>Replacement archetype ID<input name="archetype_id" required pattern=".*\S.*"></label>
+          <label>Rated input (W)<input name="rated_power_w" type="number" required min="1" max="1000000"></label>
+          <label>Supply voltage (V)<input name="voltage_v" type="number" required min="100" max="1000" step="any"></label>
+          <label>Supply phases<select id="phases" required>
+            <option value="">Choose phases</option><option>1</option><option>3</option>
+          </select></label>
+        </div>
+      </fieldset>
+    </details>
+    <div class="bar">
+      <button id="compare" type="submit" disabled>Compare bill</button>
+      <button type="reset">Reset to original</button>
+      <span id="bill-status" role="status"></span>
+    </div>
+  </form>
+  <div id="bill-comparison"></div>
+</template>
 <script type="module">
   const $ = (id) => document.getElementById(id);
-  const worker = new Worker(new URL("./run-worker.mjs", import.meta.url), { type: "module" });
+  // A standalone copy can read existing reports without a server or a WASM package.
+  const offline = location.protocol === "file:";
+  const worker = offline ? null : new Worker(new URL("./run-worker.mjs", import.meta.url), { type: "module" });
   const files = { request: null, changes: null };
   let ready = false;
-  let nextId = 0;
-  let urls = [];
+  let revision = 0;
+  let originalRequest;
+  let pricedFile;
+  let pendingBill;
+  const fanJobs = new Map();
+  let nextFanJob = 0;
+  let reviewing = false;
 
   const status = (text, bad = false) => {
     $("status").textContent = text;
@@ -62,42 +162,649 @@
   };
   const update = () => { $("run").disabled = !(ready && files.request); };
 
-  const blank = { request: "kitchen-run request JSON", changes: "kitchen-whatif change set JSON" };
-  function take(kind, file) {
-    if (!file) {
-      files[kind] = null;
-      $(`${kind}-name`).textContent = blank[kind];
-      update();
-      return;
-    }
-    file.text().then((text) => {
-      files[kind] = text;
-      $(`${kind}-name`).textContent = file.name;
-      update();
-    });
+  if (offline) {
+    document.querySelector("h1").textContent = document.title = "Review a kitchen report";
+    document.querySelector(".lede").textContent = "Open a saved estimate or comparison on this device. To calculate a new result, use the Kitchen Lab preview.";
+    document.querySelector(".drops").hidden = $("run").hidden = true;
+    status("Select kitchen_run.json or kitchen_whatif.json.");
   }
+
+  const blank = { request: "kitchen-run request JSON", changes: "kitchen-whatif change set JSON" };
+  function clearOutput(box) {
+    for (const a of box.querySelectorAll("a[download]")) URL.revokeObjectURL(a.href);
+    box.replaceChildren();
+  }
+  function clearReport() {
+    reviewing = false;
+    fanJobs.clear();
+    originalRequest = pendingBill = null;
+    clearOutput($("downloads"));
+    clearOutput($("result"));
+    delete document.body.dataset.kind;
+    delete document.body.dataset.runMs;
+  }
+
+  function take(kind, file) {
+    // Invalidate both pending file reads and worker replies for the old pair.
+    revision++;
+    clearReport();
+    files[kind] = file ?? null;
+    if (kind === "request" && file !== pricedFile) pricedFile = null;
+    $(`${kind}-name`).textContent = file?.name ?? blank[kind];
+    $("clear-changes").hidden = !files.changes;
+    if (ready) status(files.request ? "Ready." : "Select a request.");
+    update();
+  }
+  $("clear-changes").addEventListener("click", () => {
+    $("changes").value = "";
+    take("changes", null);
+  });
   for (const kind of ["request", "changes"]) {
     const input = $(kind);
     const drop = $(`${kind}-drop`);
     input.addEventListener("change", () => take(kind, input.files[0]));
     drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("over"); });
     drop.addEventListener("dragleave", () => drop.classList.remove("over"));
-    drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("over"); take(kind, e.dataTransfer.files[0]); });
+    drop.addEventListener("drop", (e) => {
+      e.preventDefault();
+      drop.classList.remove("over");
+      input.files = e.dataTransfer.files;
+      take(kind, input.files[0]);
+    });
   }
 
-  function download(name, text, type) {
+  if (location.hostname === "127.0.0.1" && new URLSearchParams(location.search).has("preview")) {
+    $("preview").hidden = false;
+    async function loadExample(fixture, kinds) {
+      const before = revision;
+      $("example").disabled = $("fan-example").disabled = true;
+      try {
+        const pair = await Promise.all(kinds.map(async (kind) => {
+          const name = `${fixture}.${kind}.json`;
+          const response = await fetch(`./${name}`);
+          if (!response.ok) throw new Error(`Could not load ${name}.`);
+          return [kind, new File([await response.blob()], name, { type: "application/json" })];
+        }));
+        // A selected file or a run started during the fetch takes precedence.
+        if (before !== revision) return;
+        if (!kinds.includes("changes")) {
+          $("changes").value = "";
+          take("changes", null);
+        }
+        for (const [kind, file] of pair) {
+          const input = new DataTransfer();
+          input.items.add(file);
+          $(kind).files = input.files;
+          take(kind, file);
+        }
+      } catch (error) {
+        if (before === revision) status(error.message, true);
+      } finally {
+        $("example").disabled = $("fan-example").disabled = false;
+      }
+    }
+    $("example").addEventListener("click", () => loadExample("commissary_catering_3200", ["request", "changes"]));
+    $("fan-example").addEventListener("click", () => loadExample("mall_fan_400", ["request"]));
+  }
+
+  function download(name, text, type, target = $("downloads")) {
     const url = URL.createObjectURL(new Blob([text], { type }));
-    urls.push(url);
     const a = document.createElement("a");
     a.href = url;
     a.download = name;
     a.textContent = `Download ${name}`;
-    $("downloads").append(a);
+    target.append(a);
   }
 
-  function showRun(json) {
-    const report = JSON.parse(json);
+  const billMetrics = new Map([
+    ["bill.month.total_cost", "Monthly cost"],
+    ["bill.month.peak_15min_kw", "15-minute peak"],
+    ["bill.carbon.total_kg_per_month", "Monthly CO₂"],
+    ["service.demand_w", "Service demand"],
+  ]);
+  function showBillEditor({ currency, month, carbon }, service) {
+    const { assembly, operation } = JSON.parse(originalRequest);
+    const { tariff, schedule } = operation ?? {};
+    if (!schedule?.day_types || (tariff && !currency)) return;
+    $("result").append($("bill-template").content.cloneNode(true));
+    const form = $("bill-editor");
+    const fields = [];
+    let kept;
+    const optionName = document.createElement("input");
+    optionName.id = "option-name";
+    optionName.name = "option_name";
+    const defaultName = tariff ? "Adjusted monthly bill" : "Adjusted schedule";
+    optionName.placeholder = defaultName;
+    optionName.maxLength = 120;
+    const selectedName = () => optionName.value.trim() || optionName.placeholder;
+    if (!tariff) {
+      const label = document.createElement("label");
+      label.textContent = "Currency (three uppercase letters)";
+      const code = document.createElement("input");
+      code.name = "currency";
+      code.pattern = "[A-Z]{3}";
+      code.required = true;
+      code.maxLength = 3;
+      code.autocapitalize = "characters";
+      label.append(code);
+      $("bill-fields").append(label);
+    }
+    function addField(key, caption, value, max, group = "rate", shift) {
+      const label = document.createElement("label");
+      label.textContent = caption;
+      const input = document.createElement("input");
+      input.name = group === "day" ? `days.${key}` : group === "tou" ? `tou.${key}.per_kwh` : key;
+      if (shift) input.name = `shift.${key}`;
+      input.type = "number";
+      input.min = String(shift?.min ?? 0);
+      input.max = String(max);
+      input.step = String(shift?.step ?? "any");
+      input.required = true;
+      input.defaultValue = value == null ? "" : String(value);
+      label.append(input);
+      $(shift ? "shift-fields" : "bill-fields").append(label);
+      fields.push({ key, input, value, group, shift });
+    }
+    const unit = currency || "cost";
+    addField("energy_per_kwh", `Base electricity (${unit}/kWh)`, tariff?.energy_per_kwh, 100);
+    for (const [i, period] of (tariff?.tou ?? []).entries()) {
+      const days = period.day_types?.join(", ") || "all days";
+      addField(i, `${period.name} · ${days}, ${period.from_h}–${period.to_h} h (${unit}/kWh)`, period.per_kwh, 100, "tou");
+    }
+    addField("demand_per_kw_month", `Monthly demand (${unit}/kW)`, tariff?.demand_per_kw_month, 10000);
+    addField("gas_per_therm", `Gas (${unit}/therm)`, tariff?.gas_per_therm, 1000);
+    if (tariff?.gas_demand) {
+      addField("gas_demand.per_therm_hour_month", `Monthly gas demand · ${tariff.gas_demand.window_s} s peak (${unit} per therm/h)`,
+        tariff.gas_demand.per_therm_hour_month, 10000, "gas");
+    }
+    addField("fixed_per_month", currency ? `Monthly fixed charge (${currency})` : "Monthly fixed charge", tariff?.fixed_per_month, 10000000);
+    const peakDay = month.peak_day_type;
+    const duty = schedule.day_types[peakDay]?.typed_duty;
+    const gasLoad = $("gas-load");
+    const counterpart = $("counterpart");
+    const includeKept = $("include-kept");
+    let keptReplacement;
+    const rateInputs = $("bill-fields").querySelectorAll("input");
+    const rankBy = document.createElement("select");
+    rankBy.id = "rank-by";
+    if (!tariff) rankBy.add(new Option("Enter rates", ""));
+    for (const [key, name] of billMetrics) {
+      if (key === "bill.month.total_cost" && !tariff) continue;
+      if (key === "bill.carbon.total_kg_per_month" && !Number.isFinite(carbon?.total_kg_per_month)) continue;
+      if (key === "bill.month.peak_15min_kw" && !Number.isFinite(month.peak_15min_kw)) continue;
+      if (key === "service.demand_w" && !Number.isFinite(service?.demand_w)) continue;
+      rankBy.add(new Option(tariff ? name : "Compare " + name, key));
+    }
+    if (tariff || rankBy.options.length > 1) {
+      const priority = document.createElement("label");
+      priority.append(tariff ? "Rank by lowest" : "Schedule action", rankBy);
+      const label = document.createElement("label");
+      label.append("Option name (optional)", optionName);
+      $("bill-fields").prepend(priority, label);
+      // Model conversions, heat release and setback need a richer change set.
+      for (const { fixture_id: id, heating_source, rated_power_w } of assembly?.fixtures ?? []) {
+        if (heating_source !== "GasBurner" || schedule.models?.[id] ||
+            operation.heat_release?.[id] || operation.setback?.appliances?.[id]) continue;
+        if (Object.values(schedule.day_types).some((day) => day.typed_duty?.fixtures[id]?.some?.((v) => v > 0))) {
+          gasLoad.add(new Option(`${id} · ${rated_power_w} W gas`, id));
+        }
+      }
+      $("replacement").hidden = gasLoad.options.length === 1;
+      for (const [name, day] of Object.entries(schedule.day_types)) {
+        addField(name, `${name} (days/month)`, day.days_per_month, 31, "day");
+      }
+      if (duty && month.peak_attribution) {
+        // The typed profile has its own time grid, often coarser than the meter.
+        const minutes = duty.step_s % 60 === 0;
+        const step = minutes ? duty.step_s / 60 : duty.step_s;
+        const unit = minutes ? "min" : "s";
+        for (const { fixture_id: id, basis, kw } of month.peak_attribution.slice().sort((a, b) => b.kw - a.kw)) {
+          const profile = duty.fixtures[id];
+          if (basis !== "typed_duty" || !Array.isArray(profile)) continue;
+          const first = profile.findIndex((v) => v > 0);
+          if (first < 0) continue;
+          const min = -first * step;
+          const max = (profile.length - 1 - profile.findLastIndex((v) => v > 0)) * step;
+          if (min === 0 && max === 0) continue;
+          addField(id, `${id} · ${kw} kW at peak (${min} to ${max} ${unit})`, 0, max, "shift", { min, step, profile });
+        }
+        if ($("shift-fields").childElementCount) {
+          $("load-shifts").hidden = false;
+          $("load-shifts").querySelector("summary").textContent = `Shift peak loads · ${peakDay} · ${step} ${unit} steps`;
+        }
+      }
+    }
+
+    // A schedule without rates can still be screened. Keep the two sets of
+    // draft inputs independent, including native form validation and patches.
+    function unpricedMode(comparing) {
+      form.querySelector("h3").textContent = comparing ? "Compare schedules" : "Price this schedule";
+      form.querySelector("p").textContent = comparing
+        ? "Change days, load times or equipment where available. The lowest value ranks first. Costs are unavailable without rates."
+        : "Enter a flat tariff in one currency. Enter 0 for any charge that does not apply. This creates a new request on this device and leaves your original file unchanged.";
+      for (const input of rateInputs) input.disabled = input.parentElement.hidden = comparing;
+      for (const { input, group } of fields) {
+        if (group === "day" || group === "shift") input.disabled = input.parentElement.hidden = !comparing;
+      }
+      optionName.disabled = !comparing;
+      if (optionName.parentElement) optionName.parentElement.hidden = !comparing;
+      $("load-shifts").hidden = !comparing || !$("shift-fields").childElementCount;
+      $("replacement").hidden = !comparing || gasLoad.options.length === 1;
+      counterpart.disabled = counterpart.hidden = !comparing || !gasLoad.value;
+      $("kept-option").hidden = !comparing || !kept;
+      $("compare").textContent = !comparing ? "Calculate bill" : kept ? "Compare both plans" : "Compare plan";
+    }
+    if (!tariff) unpricedMode(false);
+    const changed = () => fields.filter(({ input, value }) => !input.disabled && input.valueAsNumber !== value);
+    function invalidate() {
+      revision++;
+      pendingBill = null;
+      clearOutput($("bill-comparison"));
+      $("bill-status").textContent = "";
+      update();
+    }
+    form.addEventListener("input", ({ target }) => {
+      invalidate();
+      if (!tariff && target === rankBy) unpricedMode(!!rankBy.value);
+      optionName.setCustomValidity(selectedName() === kept?.name ? "Choose a different name for the second option." : "");
+      if (target === gasLoad) {
+        counterpart.disabled = counterpart.hidden = !gasLoad.value;
+        for (const field of counterpart.elements) field.value = "";
+        includeKept.checked = false;
+        includeKept.disabled = includeKept.parentElement.hidden =
+          !gasLoad.value || !keptReplacement || Object.hasOwn(keptReplacement.fixtures, gasLoad.value);
+      }
+      if (!target.validity.valid) $("bill-status").textContent = target.validationMessage;
+      $("compare").disabled = !ready || form.matches(":invalid") || (!gasLoad.value && !changed().length);
+    });
+    form.addEventListener("reset", () => {
+      invalidate();
+      kept = null;
+      keptReplacement = null;
+      includeKept.disabled = includeKept.parentElement.hidden = true;
+      optionName.setCustomValidity("");
+      optionName.placeholder = defaultName;
+      $("kept-option").hidden = true;
+      if (tariff) $("compare").textContent = "Compare bill";
+      else unpricedMode(false);
+      counterpart.disabled = counterpart.hidden = true;
+      $("compare").disabled = true;
+    });
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if ($("compare").disabled) return;
+      const rates = {};
+      const days = Object.create(null);
+      for (const { key, input, group, shift } of changed()) {
+        const value = input.valueAsNumber;
+        if (group === "day") (days[key] ??= {}).days_per_month = value;
+        else if (shift) {
+          const day = days[peakDay] ??= {};
+          day.typed_duty ??= { fixtures: Object.create(null) };
+          // Only zero padding can cross midnight within the input bounds.
+          const offset = Math.round(value / shift.step);
+          day.typed_duty.fixtures[key] = shift.profile.map((_, i) => shift.profile[i - offset] ?? 0);
+        } else if (group === "gas") rates.gas_demand = { per_therm_hour_month: value };
+        else if (group === "tou") {
+          // Merge patches replace arrays. Keep the other windows and their day restrictions.
+          rates.tou ??= tariff.tou.slice();
+          rates.tou[key] = { ...tariff.tou[key], per_kwh: value };
+        } else rates[key] = value;
+      }
+      $("run").disabled = $("compare").disabled = true;
+      if (!tariff && !rankBy.value) {
+        const priced = JSON.parse(originalRequest);
+        priced.operation.tariff = { currency: form.elements.namedItem("currency").value, ...rates };
+        pendingBill = { request: JSON.stringify(priced) };
+        $("bill-status").textContent = "Calculating…";
+        worker.postMessage({ id: ++revision, request: pendingBill.request });
+        return;
+      }
+      const patch = {};
+      if (Object.keys(rates).length) patch.tariff = rates;
+      if (Object.keys(days).length) patch.schedule = { day_types: days };
+      const ops = [];
+      if (gasLoad.value) {
+        const { voltage_v, archetype_id, rated_power_w } = form.elements;
+        if (includeKept.checked && !includeKept.disabled) ops.push(keptReplacement);
+        ops.push({
+          op: "electrify", voltage_v: voltage_v.valueAsNumber, phases: Number($("phases").value),
+          fixtures: { [gasLoad.value]: {
+            heating_source: $("heat-source").value, archetype_id: archetype_id.value.trim(), rated_power_w: rated_power_w.valueAsNumber,
+          } },
+        });
+      }
+      if (Object.keys(patch).length) ops.push({ op: "set_operation", patch });
+      const option = { name: selectedName(), ops };
+      const metric = rankBy.value;
+      const changes = JSON.stringify({
+        schema: "frankensim.kitchen_changes.v1",
+        objective: { metric },
+        options: kept ? [kept, option] : [option],
+      });
+      // Keep the submitted operations. Both options must be evaluated
+      // independently against the same request.
+      function keep() {
+        const draftRates = !tariff && Array.from(rateInputs, input => input.value);
+        form.reset();
+        if (draftRates) rateInputs.forEach((input, i) => { input.value = draftRates[i]; });
+        rankBy.value = metric;
+        kept = option;
+        keptReplacement = ops.find(op => op.op === "electrify");
+        if (keptReplacement) {
+          includeKept.parentElement.querySelector("strong").textContent = Object.keys(keptReplacement.fixtures)[0];
+        }
+        optionName.placeholder = kept.name === "Option B" ? "Second option" : "Option B";
+        $("kept-option").textContent = `Kept “${kept.name}”. Enter another option from the original request. Reset to clear both.`;
+        $("kept-option").hidden = false;
+        if (tariff) $("compare").textContent = "Compare both bills";
+        else unpricedMode(true);
+        optionName.focus();
+      }
+      pendingBill = { changes, currency, keep };
+      $("bill-status").textContent = "Comparing…";
+      worker.postMessage({ id: ++revision, request: originalRequest, changes });
+    });
+  }
+
+  function billChange(delta) {
+    // Match the report's three-decimal precision before adding a sign.
+    const rounded = Number(delta.toFixed(3));
+    return rounded > 0 ? `+${rounded}` : String(rounded);
+  }
+
+  function readingsList(title, rows) {
+    const items = document.createElement("ul");
+    items.className = "readings";
+    items.setAttribute("aria-label", title);
+    for (const [name, description, value] of rows) {
+      const item = document.createElement("li");
+      const label = document.createElement("span");
+      const detail = document.createElement("small");
+      const amount = document.createElement("strong");
+      detail.textContent = description;
+      label.append(name, detail);
+      amount.textContent = value;
+      item.append(label, amount);
+      items.append(item);
+    }
+    return items;
+  }
+
+  function showFlags(box, label, flags) {
+    if (!flags?.length) return;
+    const title = document.createElement("strong");
+    title.textContent = label;
+    const list = document.createElement("ul");
+    list.setAttribute("aria-label", label);
+    for (const { subject, code } of flags) {
+      const item = document.createElement("li");
+      item.textContent = `${subject} · ${code}`;
+      list.append(item);
+    }
+    box.append(title, list);
+  }
+
+  function showFanEditor(hood, card, roomK) {
+    const id = hood.hood_id;
+    const panel = $("fan-template").content.cloneNode(true);
+    const form = panel.querySelector("form");
+    const box = panel.querySelector(".fan-comparison");
+    const message = form.querySelector('[role="status"]');
+    const compare = form.querySelector("button[type=submit]");
+    const combined = form.elements.combined;
+    const inputs = [...form.querySelectorAll("input[type=number]")];
+    const hasShortfall = Number.isFinite(hood.exhaust_fan.current_shortfall_cfm);
+    form.dataset.hood = id;
+    form.setAttribute("aria-label", "Compare fan at " + id);
+    for (const input of inputs) input.defaultValue = card[input.name];
+    if (Number.isFinite(roomK)) form.elements.exhaust_k.min = roomK;
+    $("result").append(panel);
+
+    // Each hood has its own changes and worker response. Editing one must
+    // leave a different hood's or a bill's in-flight comparison intact.
+    let job;
+    const changed = () => inputs.filter(field => field.valueAsNumber !== card[field.name]);
+    function clear() {
+      fanJobs.delete(job);
+      clearOutput(box);
+      message.textContent = "";
+      message.classList.remove("bad");
+    }
+    form.addEventListener("reset", () => {
+      clear();
+      combined.parentElement.hidden = compare.disabled = true;
+    });
+    form.addEventListener("input", () => {
+      clear();
+      const count = changed().length;
+      combined.parentElement.hidden = count < 2;
+      if (count < 2) combined.checked = false;
+      const invalid = inputs.find(f => !f.validity.valid || !(f.valueAsNumber > 0));
+      if (invalid) {
+        message.textContent = invalid.validationMessage || "Enter a positive resistance.";
+        message.classList.add("bad");
+      }
+      compare.disabled = !ready || !count || !!invalid;
+    });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (compare.disabled) return;
+      clear();
+      const option = (name, fields) => {
+        const exhaust_fan = Object.fromEntries(fields.map(f => [f.name, f.valueAsNumber]));
+        const patch = { ventilation: { hoods: { [id]: { exhaust_fan } } } };
+        return { name, ops: [{ op: "set_operation", patch }] };
+      };
+      const options = combined.checked ? [option("Filter and temperature", changed())] : changed().map(field => {
+        const higher = field.valueAsNumber > card[field.name];
+        const name = field.name === "exhaust_k" ? (higher ? "Hotter exhaust" : "Cooler exhaust")
+          : (higher ? "Loaded filter" : "Lower filter resistance");
+        return option(name, [field]);
+      });
+      const changes = JSON.stringify({
+        schema: "frankensim.kitchen_changes.v1", options,
+        objective: hasShortfall
+          ? { metric: `ventilation.hoods[${id}].exhaust_fan.current_shortfall_cfm` } : undefined,
+      });
+      compare.disabled = true;
+      message.textContent = "Comparing…";
+      job = "fan-" + ++nextFanJob;
+      fanJobs.set(job, data => {
+        compare.disabled = false;
+        if (data.type === "error") {
+          message.classList.add("bad");
+          message.textContent = data.error.includes("Fan(NoOperatingPoint")
+            ? "No operating point on this fan curve. Check the filter resistance and the curve’s range. " + data.error
+            : data.error;
+          return;
+        }
+        message.textContent = hasShortfall ? "Compared by current airflow shortfall." : "Shortfall unavailable. Options are unranked.";
+        download("kitchen_changes.json", changes, "application/json", box);
+        showOptions(JSON.parse(data.json), box);
+        showWhatIf(data, box, box);
+      });
+      worker.postMessage({ id: job, request: originalRequest, changes });
+    });
+  }
+
+  function showOperatingAdvice(box, { startup_card: start, setback_advisor: idle, currency }) {
+    const paragraph = text => {
+      const p = document.createElement("p");
+      p.textContent = text;
+      return p;
+    };
+    const panel = (id, title) => {
+      const section = document.createElement("details");
+      section.id = id;
+      const summary = document.createElement("summary");
+      summary.textContent = title;
+      section.append(summary);
+      box.append(section);
+      return section;
+    };
+    const money = (value, period) => {
+      if (!currency || !Number.isFinite(value)) return "Price unavailable";
+      if (value === 0) return "No cost change";
+      return `${Math.abs(value)} ${currency} ${value > 0 ? "less" : "more"} per ${period}`;
+    };
+    if (start?.rows?.length) {
+      const section = panel("startup-card", `Start times · ${start.day_type}`);
+      const peak = start.month_peak_kw_all_on === start.month_peak_kw_card
+        ? `stays at ${start.month_peak_kw_card} kW`
+        : `goes from ${start.month_peak_kw_all_on} to ${start.month_peak_kw_card} kW`;
+      section.append(paragraph(`Staff arrive at ${start.staff_arrive}. Times are rounded to the nearest minute.`),
+        readingsList("Switch-on schedule", start.rows.map(r => [r.fixture_id,
+          `Switch on at ${r.switch_on} · ready at ${r.ready} · needed by ${r.ready_by}`, `${r.preheat_s} s preheat`])),
+        paragraph(`Compared with switching on at staff arrival, the monthly peak ${peak}.`),
+        paragraph(money(start.saved_per_month, "month")));
+      if (currency) section.append(readingsList("Monthly cost changes", [
+        ["Energy", "", money(start.energy_saved_per_month, "month")],
+        ["Electric demand", "", money(start.demand_saved_per_month, "month")],
+      ]));
+    }
+    if (idle) {
+      const section = panel("idle-options", "Idle time and annual costs");
+      if (idle.idle?.length) section.append(readingsList("Annual idle energy", idle.idle.map(r => [
+        r.fixture_id, `${r.idle_hours_per_year} h · ${r.idle_kwh_per_year} kWh · ${r.idle_therm_per_year} therms · ${r.basis}`,
+        currency && Number.isFinite(r.idle_cost_per_year) ? `${r.idle_cost_per_year} ${currency} per year` : "Price unavailable",
+      ])));
+      if (idle.alternatives?.length) {
+        section.append(paragraph("Each option is compared separately with the original schedule. Costs include energy and electric demand. Savings cannot be added together."),
+          readingsList("Annual effects of idle changes", idle.alternatives.map(r => [
+            `${r.fixture_id} · ${r.action}`,
+            `${r.detail}. Annual savings of ${r.kwh_saved_per_year} kWh and ${r.therm_saved_per_year} therms. Longest extra recovery time ${r.readiness_lost_min} min. ${r.basis}`,
+            money(r.cost_saved_per_year, "year"),
+          ])));
+      }
+      for (const item of idle.not_offered ?? []) {
+        section.append(paragraph(`${item.fixture_id} · ${item.action} unavailable · ${item.reason}`));
+      }
+    }
+  }
+
+  const watts = value => Number.isFinite(value) ? value + " W" : "Unavailable";
+  function showUtilityLoads(box, { service, circuits, gas_headers }) {
+    const panel = document.createElement("details");
+    panel.id = "utility-loads";
+    const heading = document.createElement("summary");
+    heading.textContent = "Electrical service, circuits and gas";
+    panel.append(heading);
+    if (Number.isFinite(service?.demand_w)) {
+      heading.textContent += " · Service headroom " + watts(service.headroom_w);
+      const note = document.createElement("p");
+      note.textContent = "Service demand uses equipment and site loads. The 15-minute peak uses the schedule. Negative headroom means estimated demand exceeds capacity.";
+      panel.append(note, readingsList("Electrical service", [
+        ["Kitchen demand", "Connected equipment · " + watts(service.kitchen_connected_w), watts(service.kitchen_demand_w)],
+        ["Other site demand", "Outside the kitchen", watts(service.other_demand_w)],
+        ["Service demand", "Capacity · " + watts(service.capacity_w), watts(service.demand_w)],
+      ]));
+    }
+    function loads(title, entries, id, load, limit, limitName, exceeded) {
+      if (!Array.isArray(entries) || !entries.length) return;
+      const label = document.createElement("h3");
+      label.textContent = title;
+      const rows = entries.map(entry => {
+        const name = entry[id] + (entry[exceeded] === true ? " · Over limit" : "");
+        const fixtures = Array.isArray(entry.fixtures) ? entry.fixtures.join(", ") : "";
+        const detail = [limitName + " " + watts(entry[limit]), fixtures].filter(Boolean).join(" · ");
+        return [name, detail, watts(entry[load])];
+      });
+      panel.append(label, readingsList(title, rows));
+    }
+    loads("Circuits · connected load", circuits,
+      "circuit_id", "connected_w", "continuous_limit_w", "Continuous limit", "over_continuous_limit");
+    loads("Gas headers · firing load", gas_headers,
+      "header_id", "connected_firing_w", "capacity_w", "Capacity", "over_capacity");
+    if (panel.childElementCount > 1) box.append(panel);
+  }
+
+  function showRun(report) {
     const box = $("result");
+    const line = (tag, text) => {
+      const element = document.createElement(tag);
+      element.textContent = text;
+      box.append(element);
+    };
+    line("h2", report.assembly_id);
+    line("p", `${report.evidence_color} · ${report.authority}`);
+    showFlags(box, "Design flags", report.flags);
+    showUtilityLoads(box, report);
+    const bill = report.bill;
+    const month = bill?.month;
+    const priced = Number.isFinite(month?.total_cost) && bill.currency;
+    if (month) {
+      const readings = [];
+      if (priced) {
+        readings.push(`${month.total_cost} ${bill.currency}`);
+      }
+      if (Number.isFinite(month.electric_kwh)) readings.push(`${month.electric_kwh} kWh`);
+      if (Number.isFinite(month.gas_therm)) readings.push(`${month.gas_therm} therms`);
+      if (Number.isFinite(bill.carbon?.total_kg_per_month)) readings.push(`${bill.carbon.total_kg_per_month} kg CO₂`);
+      if (Number.isFinite(month.peak_15min_kw)) readings.push(`${month.peak_15min_kw} kW peak (15 min)`);
+      line("h3", "Monthly estimate");
+      line("p", readings.join(" · "));
+      // Older packages mention tariff pricing in the basis even when the cost is null.
+      if (priced && bill.basis) line("p", bill.basis);
+    }
+    for (const reason of bill?.not_computed ?? []) line("p", reason);
+    if (priced && bill.lines?.length) {
+      const items = readingsList("Monthly charges", bill.lines.map(({ line, quantity, unit, rate, amount }) =>
+        [line, `${quantity} ${unit} × ${rate} ${bill.currency} per ${unit}`, `${amount} ${bill.currency}`]));
+      items.id = "bill-lines";
+      box.append(items);
+    }
+    for (const day of bill?.day_types ?? []) {
+      if (!day.appliances?.length) continue;
+      const panel = document.createElement("details");
+      panel.className = "appliance-day";
+      const heading = document.createElement("summary");
+      const days = day.days_per_month;
+      heading.textContent = `Appliances · ${day.day_type} · ${days} ${days === 1 ? "day" : "days"} per month`;
+      const note = document.createElement("p");
+      note.textContent = `One day of use across all units. Power is each appliance’s share of the 15-minute peak ending at ${day.peak_window_end}.`;
+      if (priced) note.append(" Energy costs exclude demand and fixed charges.");
+      const rows = day.appliances.map(a => {
+        const use = [a.basis, `${a.electric_kwh} kWh`, `${a.gas_therm} therms`, `${a.peak_share_kw} kW at peak`];
+        const cost = priced && Number.isFinite(a.energy_cost) ? `${a.energy_cost} ${bill.currency}` : "";
+        return [a.units > 1 ? `${a.fixture_id} × ${a.units}` : a.fixture_id, use.join(" · "), cost];
+      });
+      panel.append(heading, note, readingsList("Daily appliance use · " + day.day_type, rows));
+      box.append(panel);
+    }
+    const peakDay = bill?.day_types?.find((day) => day.day_type === month?.peak_day_type);
+    if (peakDay && month?.peak_attribution?.length) {
+      const panel = document.createElement("details");
+      panel.id = "peak-load";
+      const heading = document.createElement("summary");
+      heading.textContent = `What drove peak demand? · ${peakDay.day_type}, 15 minutes ending ${peakDay.peak_window_end}`;
+      const shares = month.peak_attribution.slice().sort((a, b) => b.kw - a.kw);
+      panel.append(heading, readingsList("Power at the monthly peak", shares.map(({ fixture_id, basis, kw }) =>
+        [fixture_id, basis, `${kw} kW`])));
+      box.append(panel);
+    }
+    if (bill?.startup_card || bill?.setback_advisor) showOperatingAdvice(box, bill);
+    const hoods = report.ventilation?.hoods ?? [];
+    const operation = !reviewing && hoods.length ? JSON.parse(originalRequest).operation : null;
+    for (const hood of hoods) {
+      const fan = hood.exhaust_fan;
+      if (!fan) continue;
+      line("h3", `Exhaust fan · ${hood.hood_id}`);
+      const readings = [];
+      if (Number.isFinite(hood.installed_exhaust_cfm)) readings.push(`${hood.installed_exhaust_cfm} cfm installed`);
+      if (Number.isFinite(fan.rated_exhaust_cfm)) readings.push(`${fan.rated_exhaust_cfm} cfm rated`);
+      if (Number.isFinite(fan.electrical_power_w)) readings.push(`${fan.electrical_power_w} W at full speed`);
+      line("p", readings.join(" · "));
+      if (Number.isFinite(fan.current_shortfall_cfm)) {
+        line("p", `Current layout shortfall · ${fan.current_shortfall_cfm} cfm`);
+      } else {
+        line("p", hood.reason ? `Shortfall unavailable · ${hood.reason}` : "Shortfall unavailable");
+      }
+      line("p", [fan.basis, fan.method].filter(Boolean).join(" · "));
+      const card = operation?.ventilation?.hoods?.[hood.hood_id]?.exhaust_fan;
+      if (card) showFanEditor(hood, card, operation.schedule?.room_k);
+    }
+    if (month && !reviewing) showBillEditor(bill, report.service);
     for (const [key, value] of Object.entries(report)) {
       const d = document.createElement("details");
       const s = document.createElement("summary");
@@ -109,34 +816,203 @@
     }
   }
 
-  function showWhatIf(html) {
+  const fanMetrics = new Map([
+    ["installed_exhaust_cfm", ["Installed flow", "cfm"]],
+    ["exhaust_fan.current_shortfall_cfm", ["Current shortfall", "cfm"]],
+    ["exhaust_fan.total_pressure_pa", ["Fan pressure", "Pa"]],
+    ["exhaust_fan.electrical_power_w", ["Fan input", "W"]],
+  ]);
+  function fanMetric({path, unit}) {
+    const match = /^ventilation\.hoods\[([^\]]+)\]\.(.+)$/.exec(path);
+    const field = match && fanMetrics.get(match[2]);
+    return field && unit === field[1] ? { name: field[0], hood: match[1] } : null;
+  }
+
+  function showOptions(report, box = $("result")) {
+    const heading = document.createElement("h2");
+    heading.textContent = report.assembly_id;
+    box.append(heading);
+    const scope = document.createElement("p");
+    scope.textContent = "Estimated · Design screening only. Each option is compared with the original kitchen.";
+    box.append(scope);
+    showFlags(box, "Original design flags", report.base?.flags);
+    const metric = report.objective;
+    for (const option of report.options) {
+      const title = document.createElement("h3");
+      const ranked = Number.isFinite(option.objective?.after) && Number.isInteger(option.rank);
+      title.textContent = ranked ? `${option.name} · Rank ${option.rank}` : option.name;
+      box.append(title);
+      if (metric) {
+        const value = n => Number.isFinite(n) ? `${n} ${metric.unit}` : "Unavailable";
+        const line = document.createElement("p");
+        const fan = fanMetric({ path: metric.metric, unit: metric.unit });
+        const name = fan ? `${fan.name} at ${fan.hood}` : billMetrics.get(metric.metric) ?? metric.metric;
+        line.textContent = `${name} · ${value(option.objective?.before)} → ${value(option.objective?.after)}`;
+        box.append(line);
+      }
+      showConsequences(option, box);
+    }
+  }
+
+  // A saved result has no input authority. Keep the request selection, but
+  // never attach its editor or a previous run's HTML to an imported result.
+  $("saved-report").addEventListener("change", async ({target}) => {
+    const file = target.files[0];
+    if (!file) return;
+    target.value = "";
+    const id = ++revision;
+    clearReport();
+    reviewing = true;
+    status("Reading saved report…");
+    update();
+    try {
+      if (file.size > 8 * 1024 * 1024) throw new Error("Saved reports are limited to 8 MiB.");
+      const text = await file.text();
+      if (id !== revision) return;
+      const report = JSON.parse(text);
+      const run = report?.schema === "frankensim.kitchen_run.v1";
+      if (report?.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+          report.is_commitment !== false || report.evidence_color !== "Estimated" ||
+          typeof report.assembly_id !== "string" || !report.assembly_id.trim() ||
+          (run ? !Array.isArray(report.flags) || !Array.isArray(report.not_computed)
+            : report.schema !== "frankensim.kitchen_whatif.v1" || !Array.isArray(report.options) ||
+              !report.options.length || !report.options.every(o => typeof o?.name === "string" && Array.isArray(o.metric_changes))))
+        throw new Error("Expected a kitchen_run.json or kitchen_whatif.json design estimate.");
+      const notice = document.createElement("strong");
+      notice.textContent = "Unverified saved estimate · " + file.name + ". No simulation was run.";
+      $("result").append(notice);
+      if (run) showRun(report);
+      else {
+        showOptions(report);
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "Full comparison JSON";
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify(report, null, 2);
+        details.append(summary, pre);
+        $("result").append(details);
+      }
+      download(run ? "kitchen_run.json" : "kitchen_whatif.json", file, "application/json");
+      document.body.dataset.kind = "saved";
+      status(offline ? "Viewing saved results offline." : "Viewing saved results. Run uses the request and changes selected above.");
+    } catch (error) {
+      if (id !== revision) return;
+      clearReport();
+      status("Could not open report. " + error.message, true);
+    }
+  });
+
+  function showWhatIf({ json, html }, target = $("result"), links = $("downloads")) {
+    if (target === $("result")) showOptions(JSON.parse(json));
+    download("kitchen_whatif.json", json, "application/json", links);
+    download("report.html", html, "text/html", links);
     const frame = document.createElement("iframe");
     frame.title = "kitchen-whatif report";
     frame.setAttribute("sandbox", "");
     frame.srcdoc = html;
-    $("result").append(frame);
+    target.append(frame);
   }
 
-  worker.onmessage = ({ data }) => {
+  worker?.addEventListener("error", () => {
+    ready = false;
+    update();
+    if (reviewing) return;
+    clearReport();
+    status("The kitchen engine is unavailable. Reload the page to retry.", true);
+  });
+  worker?.addEventListener("message", ({ data }) => {
     if (data.type === "ready") {
       ready = true;
       document.body.dataset.loadMs = data.loadMs.toFixed(0);
-      status(`Ready. The engine loaded in ${data.loadMs.toFixed(0)} ms.`);
+      if (!reviewing) status(`Ready. The engine loaded in ${data.loadMs.toFixed(0)} ms.`);
       update();
+      return;
     } else if (data.type === "failed") {
-      status(`The engine did not load: ${data.error}`, true);
+      if (!reviewing) status(`The engine did not load: ${data.error}`, true);
+      return;
+    } else if (fanJobs.has(data.id)) {
+      const finish = fanJobs.get(data.id);
+      fanJobs.delete(data.id);
+      finish(data);
+      return;
+    } else if (data.id !== revision) {
+      return;
+    } else if (pendingBill?.request && data.type === "result") {
+      // Adopt the newly priced file only after kitchen-run accepts it. Later
+      // comparisons, manual reruns and downloads must all use these same bytes.
+      const { request } = pendingBill;
+      pricedFile = new File([request], "priced_request.json", { type: "application/json" });
+      const selected = new DataTransfer();
+      selected.items.add(pricedFile);
+      $("request").files = selected.files;
+      take("request", pricedFile);
+      originalRequest = request;
+    }
+    if (pendingBill) {
+      const { changes, currency, keep } = pendingBill;
+      pendingBill = null;
+      update();
+      const message = $("bill-status");
+      if (data.type === "error") {
+        message.textContent = data.error;
+        $("compare").disabled = false;
+        return;
+      }
+      const { options, objective: goal } = JSON.parse(data.json);
+      const unit = goal.unit === "currency" ? currency : goal.unit;
+      const label = billMetrics.get(goal.metric);
+      const bill = options[0]?.objective;
+      const box = $("bill-comparison");
+      if (options.length === 2) {
+        message.textContent = Number.isFinite(bill?.before) ? `${label} · Original ${bill.before} ${unit}` : "Original value unavailable";
+        // Follow the engine's ranking, including ties and incomplete bills.
+        options.sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
+        const list = readingsList("Options by " + label, options.map(({ name, rank, objective }) => {
+          const delta = objective?.delta;
+          const change = Number.isFinite(delta) ? `${billChange(delta)} ${unit} from original` : "Change unavailable";
+          const available = Number.isFinite(objective?.after);
+          return [available ? `${rank}. ${name}` : name, change, available ? `${objective.after} ${unit}` : "Unavailable"];
+        }));
+        list.id = "bill-ranking";
+        box.append(list);
+      } else if ([bill?.before, bill?.after, bill?.delta].every(Number.isFinite)) {
+        message.replaceChildren();
+        for (const [name, amount] of [["Original", bill.before], ["Adjusted", bill.after], ["Change", billChange(bill.delta)]]) {
+          const row = document.createElement("span");
+          const value = document.createElement("strong");
+          value.textContent = `${amount} ${unit}`;
+          row.append(name, value);
+          message.append(row);
+        }
+        const button = document.createElement("button");
+        button.id = "keep-option";
+        button.type = "button";
+        button.textContent = "Keep this option and compare another";
+        button.addEventListener("click", keep);
+        box.append(button);
+      } else {
+        message.textContent = "The monthly change could not be computed. See the report below.";
+      }
+      for (const option of options) {
+        const detail = document.createElement("section");
+        showConsequences(option, detail, goal.metric === "bill.month.total_cost" ? null : currency);
+        if (!detail.childElementCount) continue;
+        if (options.length === 2) {
+          const heading = document.createElement("h3");
+          heading.textContent = option.name;
+          detail.prepend(heading);
+        }
+        box.append(detail);
+      }
+      download("kitchen_changes.json", changes, "application/json", box);
+      showWhatIf(data, box, box);
     } else if (data.type === "result") {
-      for (const u of urls) URL.revokeObjectURL(u);
-      urls = [];
-      $("downloads").replaceChildren();
-      $("result").replaceChildren();
+      if (pricedFile) download(pricedFile.name, pricedFile, "application/json");
       if (data.kind === "whatif") {
-        download("kitchen_whatif.json", data.json, "application/json");
-        download("report.html", data.html, "text/html");
-        showWhatIf(data.html);
+        showWhatIf(data);
       } else {
         download("kitchen_run.json", data.json, "application/json");
-        showRun(data.json);
+        showRun(JSON.parse(data.json));
       }
       document.body.dataset.runMs = data.ms.toFixed(0);
       document.body.dataset.kind = data.kind;
@@ -146,12 +1022,91 @@
       status(data.error, true);
       update();
     }
-  };
+  });
 
-  $("run").addEventListener("click", () => {
+  const utilityLabels = new Map([
+    ["service.capacity_w", "Service capacity"], ["service.demand_w", "Service demand"],
+    ["service.headroom_w", "Service headroom"], ["service.kitchen_demand_w", "Kitchen demand"],
+    ["circuits.connected_w", "Circuit load"], ["circuits.continuous_limit_w", "Continuous limit"],
+    ["gas_headers.connected_firing_w", "Gas firing load"], ["gas_headers.capacity_w", "Header capacity"],
+  ]);
+  function showConsequences(option, box, currency) {
+    const fanRows = [];
+    const utilityRows = [];
+    const bases = new Set();
+    for (const change of option.metric_changes ?? []) {
+      if (change.unit === "W") {
+        const keyed = /^(circuits|gas_headers)\[(.+)\]\.(\w+)$/.exec(change.path);
+        const label = utilityLabels.get(keyed ? keyed[1] + "." + keyed[3] : change.path);
+        if (label) {
+          const original = change.direction === "new" ? "New" : "Original " + watts(change.before);
+          const current = change.direction === "gone" ? "No longer reported" : watts(change.after);
+          utilityRows.push([label, keyed ? keyed[2] + " · " + original : original, current]);
+          continue;
+        }
+      }
+      const field = fanMetric(change);
+      if (!field) continue;
+      const {unit, before, after, basis} = change;
+      if (basis) bases.add(basis === "ungraded" ? "Ungraded" : basis);
+      const reading = n => Number.isFinite(n) ? Number(n.toFixed(3)) + " " + unit : "Unavailable";
+      fanRows.push([field.name, field.hood + " · original " + reading(before), reading(after)]);
+    }
+    if (utilityRows.length) {
+      const heading = document.createElement("p");
+      heading.textContent = "Utility changes · negative headroom means demand exceeds capacity";
+      box.append(heading, readingsList("Utility changes", utilityRows));
+    }
+    if (fanRows.length) {
+      const heading = document.createElement("p");
+      heading.textContent = ["Ventilation changes", ...bases].join(" · ");
+      box.append(heading, readingsList("Ventilation changes", fanRows));
+    }
+    for (const reason of option.stopped_being_computable ?? []) {
+      const line = document.createElement("p");
+      line.textContent = "No longer computed · " + reason;
+      box.append(line);
+    }
+    for (const swap of option.electrified ?? []) {
+      const line = document.createElement("p");
+      line.textContent = `${swap.fixture_id} → ${swap.archetype_id} · ${swap.input_w} W · ${swap.input_basis}`;
+      box.append(line);
+    }
+    for (const [path, name, unit] of [
+      ["bill.month.total_cost", "Monthly cost", currency],
+      ["bill.month.peak_15min_kw", "15-minute peak", "kW"],
+      ["bill.month.electric_kwh", "Monthly electricity", "kWh"],
+      ["bill.month.gas_therm", "Monthly gas", "therms"],
+      ["bill.carbon.total_kg_per_month", "Monthly CO₂", "kg"],
+    ]) {
+      if (!unit) continue;
+      const metric = option.metric_changes?.find((m) => m.path === path);
+      if (!Number.isFinite(metric?.before) || !Number.isFinite(metric.after)) continue;
+      const line = document.createElement("p");
+      line.textContent = `${name} · ${metric.before} ${unit} → ${metric.after} ${unit}`;
+      box.append(line);
+    }
+    showFlags(box, "New flags", option.flags_gained);
+    showFlags(box, "Flags cleared by this option", option.flags_cleared);
+  }
+
+  $("run").addEventListener("click", async () => {
+    const id = ++revision;
+    clearReport();
     $("run").disabled = true;
-    status("Running…");
-    worker.postMessage({ id: ++nextId, request: files.request, changes: files.changes });
+    status("Reading files…");
+    try {
+      const [request, changes] = await Promise.all([files.request.text(), files.changes?.text()]);
+      if (id !== revision || !ready) return;
+      if (changes !== undefined && !changes.trim()) throw new Error("The change set is empty.");
+      if (changes === undefined) originalRequest = request;
+      worker.postMessage({ id, request, changes });
+      status("Running…");
+    } catch (error) {
+      if (id !== revision) return;
+      status(error.message, true);
+      update();
+    }
   });
 </script>
 </body>

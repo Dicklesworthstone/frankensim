@@ -10,6 +10,7 @@
 mod assimilate_command;
 mod assembly_run;
 mod cards;
+mod chiller_map;
 mod cht_command;
 mod cinematic;
 mod cli_output;
@@ -18,6 +19,7 @@ mod discover;
 mod acnet_command;
 mod electrothermal_command;
 mod export_cmd;
+mod fan_map;
 mod frankenscript;
 pub mod frustum_parity;
 mod import;
@@ -44,9 +46,11 @@ pub mod kitchen_wave4_portability;
 pub mod kitchen_whatif;
 mod ledger_audit;
 mod material_state_input;
+mod moist_air;
 mod network_command;
 mod package;
 mod report;
+mod rs205;
 mod solve;
 mod stage_driver;
 mod study;
@@ -122,6 +126,9 @@ enum Command {
     Version,
     CoolingCht(Vec<OsString>),
     Acnet(Vec<OsString>),
+    ChillerMap(Vec<OsString>),
+    FanMap(Vec<OsString>),
+    MoistAir(Vec<OsString>),
     Electrothermal(Vec<OsString>),
     CoolingNetwork(Vec<OsString>),
     CoolingNetworkUq(Vec<OsString>),
@@ -274,6 +281,9 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::Version => version_info::run(mode == OutputMode::Json),
         Command::CoolingCht(arguments) => cht_command::run(&arguments, mode == OutputMode::Json),
         Command::Acnet(arguments) => acnet_command::run(&arguments, mode == OutputMode::Json),
+        Command::ChillerMap(arguments) => chiller_map::run(&arguments, mode),
+        Command::FanMap(arguments) => fan_map::run(&arguments, mode),
+        Command::MoistAir(arguments) => moist_air::run(&arguments, mode),
         Command::Electrothermal(arguments) => {
             electrothermal_command::run(&arguments, mode == OutputMode::Json)
         }
@@ -554,6 +564,9 @@ fn parse_args(
             Some(Command::CoolingCht(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "acnet" => Some(Command::Acnet(rest.to_vec())),
+        [verb, rest @ ..] if verb == "chiller-map" => Some(Command::ChillerMap(rest.to_vec())),
+        [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
+        [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
         [verb, rest @ ..] if verb == "electrothermal" => {
             Some(Command::Electrothermal(rest.to_vec()))
         }
@@ -1036,13 +1049,19 @@ fn is_operand(value: &str) -> bool {
 }
 
 fn help(mode: OutputMode) -> CommandOutput {
+    let usage = format!(
+        "{USAGE}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        chiller_map::USAGE,
+        fan_map::USAGE,
+        moist_air::USAGE
+    );
     let stdout = match mode {
-        OutputMode::Text => format!("{USAGE}\n\n{PROGRAM_USAGE}\n{COUPLED_USAGE}"),
+        OutputMode::Text => usage,
         OutputMode::Json => {
             let mut out = String::from("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
             out.push_str(",\"command\":\"help\",\"status\":\"ok\",\"usage\":");
-            push_json_string(&mut out, &format!("{USAGE}\n\n{PROGRAM_USAGE}\n{COUPLED_USAGE}"));
+            push_json_string(&mut out, &usage);
             out.push_str("}\n");
             out
         }

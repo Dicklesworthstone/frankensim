@@ -121,9 +121,9 @@ pub struct GasFieldOpening {
 /// with their respective owners. A uniform field delegates the original duct
 /// verbatim, including its existing profile/cone axes and operation order.
 #[derive(Clone, Debug)]
-pub struct GasFieldDuct {
+pub struct GasFieldDuct<F = AxialGasField> {
     duct: Duct,
-    field: AxialGasField,
+    field: F,
     quadrature: Vec<QuadratureStep>,
     holes: Vec<ToneHoleStep>,
     inlet: GasState,
@@ -135,7 +135,33 @@ pub struct GasFieldDuct {
     hole_lengths: HoleLengths,
 }
 
+fn geometry_length(duct: &Duct) -> Result<f64, DuctError> {
+    if duct.segments.is_empty() {
+        return Err(DuctError::EmptyDuct);
+    }
+    if duct.segments.len() > MAX_RICCATI_STEPS {
+        return Err(bad("gas-field geometry exceeds the integration work cap"));
+    }
+    for segment in &duct.segments {
+        segment.validate()?;
+    }
+    let length = duct.segments.iter().map(Segment::axial_length).sum();
+    if !positive(length) {
+        return Err(bad("gas-field geometry needs positive finite length"));
+    }
+    Ok(length)
+}
+
 impl GasFieldDuct {
+    /// Bind a single coherent gas snapshot throughout the duct. This retains
+    /// the uniform propagation and hole laws without inventing source stations.
+    /// Only a binding built from an axial field exposes [`Self::field`].
+    pub fn uniform(duct: &Duct, gas: &GasState) -> Result<GasFieldDuct<()>, DuctError> {
+        crate::validate_gas(gas)?;
+        let length = geometry_length(duct)?;
+        Ok(GasFieldDuct::bind(duct, (), *gas, *gas, length))
+    }
+
     /// Bind the complete field to a cylinder/cone/smooth-profile chain with
     /// optional local tone-hole junctions.
     ///
@@ -185,17 +211,8 @@ impl GasFieldDuct {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, GasFieldDuctError> {
         steps_per_span.validate()?;
-        if duct.segments.is_empty() {
-            return Err(DuctError::EmptyDuct.into());
-        }
-        if duct.segments.len() > MAX_RICCATI_STEPS {
-            return Err(bad("gas-field geometry exceeds the integration work cap").into());
-        }
-        for segment in &duct.segments {
-            segment.validate()?;
-        }
-        let length: f64 = duct.segments.iter().map(Segment::axial_length).sum();
-        if !positive(length) || length != field.length_m() {
+        let length = geometry_length(duct)?;
+        if length != field.length_m() {
             return Err(bad("gas field must cover the exact complete duct length").into());
         }
         if cancelled() {
@@ -203,17 +220,7 @@ impl GasFieldDuct {
         }
         let inlet = *field.state_at(0.0)?.state();
         let outlet = *field.state_at(length)?.state();
-        let mut result = Self {
-            duct: duct.clone(),
-            field: field.clone(),
-            quadrature: Vec::new(),
-            holes: Vec::new(),
-            inlet,
-            outlet,
-            one_way_time_s: length / inlet.sound_speed,
-            interaction: None,
-            hole_lengths: HoleLengths::Engine,
-        };
+        let mut result = Self::bind(duct, field.clone(), inlet, outlet, length);
         if field.uniform_state().is_some() {
             return Ok(result);
         }
@@ -376,6 +383,29 @@ impl GasFieldDuct {
     pub const fn field(&self) -> &AxialGasField {
         &self.field
     }
+}
+
+impl<F> GasFieldDuct<F> {
+    fn bind(duct: &Duct, field: F, inlet: GasState, outlet: GasState, length: f64) -> Self {
+        Self {
+            duct: duct.clone(),
+            field,
+            quadrature: Vec::new(),
+            holes: Vec::new(),
+            inlet,
+            outlet,
+            one_way_time_s: length / inlet.sound_speed,
+            interaction: None,
+            hole_lengths: HoleLengths::Engine,
+        }
+    }
+
+    // A varying field must have accumulated positive travel time on
+    // quadrature spans before construction can succeed.
+    fn is_uniform(&self) -> bool {
+        self.quadrature.is_empty()
+    }
+
     /// Original geometry, including authored profile knots.
     pub const fn duct(&self) -> &Duct {
         &self.duct
@@ -492,7 +522,7 @@ impl GasFieldDuct {
         let mut steps = self.holes.iter();
         for segment in &self.duct.segments {
             if let Segment::ToneHole { hole_radius, chimney_height, bore_radius, state } = *segment {
-                let (gas, time) = if self.field.uniform_state().is_some() {
+                let (gas, time) = if self.is_uniform() {
                     (&self.inlet, axial_position_m / self.inlet.sound_speed)
                 } else {
                     let step = steps.next().expect("each admitted junction retains its local gas");
@@ -614,7 +644,7 @@ impl GasFieldDuct {
         if let Some(exterior) = exterior {
             crate::exterior::admit(&self.inlet, exterior)?;
         }
-        if self.field.uniform_state().is_some() {
+        if self.is_uniform() {
             return crate::compose::duct_chain_in_exterior_lengths(&self.duct, &self.inlet,
                 exterior.unwrap_or(&self.inlet), omega, loss, wall,
                 ComposeOptions::default(), self.hole_lengths, cancelled);
@@ -854,7 +884,7 @@ impl GasFieldDuct {
         // without a tone hole has no length to declare, so it keeps the shortcut and the flag changes no bit.
         // (`holes` is not filled for a uniform field, so the segments are asked.)
         let holed = self.duct.segments.iter().any(|segment| matches!(segment, Segment::ToneHole { .. }));
-        if self.field.uniform_state().is_some() && (self.hole_lengths == HoleLengths::Engine || !holed) {
+        if self.is_uniform() && (self.hole_lengths == HoleLengths::Engine || !holed) {
             if observe_holes {
                 if ports > 0 {
                     return crate::exterior::input_impedance_holes_and_ports(&self.duct, &self.inlet,

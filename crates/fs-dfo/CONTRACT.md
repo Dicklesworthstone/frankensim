@@ -798,3 +798,64 @@ remain assertion-only and silent.
 - NES, DE, DIRECT, and TR-DFO: not built.
 - No constraint handling (fs-constraint owns kinds; integration later).
 - No parallel evaluation waves yet (fs-exec bead).
+
+## Phase E7 Robust Design Studies & Twin Update (`frankensim-ext-e7-design-studies-uoib`, `e7.design_studies`)
+
+Module `fs_dfo::design_studies` (`#![forbid(unsafe_code)]`) wires Proposal-F
+colored objectives (`fs-robust`), Wasserstein DRO (`fs_dfo::dro`), NSGA-II
+hypervolume (`fs_dfo::moo`), D8 central-difference gradient verification, and
+evidence-monotone digital-twin assimilation:
+
+- **`verify_adjoint_gradient` & `SensitivityLane`**: admits `AdjointVerified`
+  only when the objective is declared smooth and passes independent central
+  finite-difference verification within tolerance; nonsmooth objectives must
+  declare `DerivativeFree` and refuse smooth adjoint claims fail-closed.
+- **`RobustDesignStudyReceipt`**: enforces Proposal-F color presence, matched
+  evaluation budgets, strict in-sample and independent out-of-sample CVaR
+  improvement, Wasserstein DRO evaluation, finite-sample Hoeffding
+  chance-constraint LCB, and canonical BLAKE3 round-tripping.
+- **`build_colored_design_atlas`**: records deterministically sorted Pareto
+  elites with exact hypervolume and per-elite weakest-input color rank.
+- **`admit_posterior_twin_update`**: exact Gaussian conjugate posterior update
+  with analytic KL divergence, strict variance contraction, and refusal of
+  evidence laundering above `min(prior_rank, measurement_rank)`.
+- **No-claim boundary**: receipts are scoped to their frozen objective,
+  uncertainty model, and evaluation budget; they do not claim unverified
+  global optimality or unmeasured physical bench validation.
+
+## Registered WFG1–WFG9 Quality Profile, Exact-Budget Portfolio & Gated Topology Ratchets (`7tv.24.15`, `7tv.24.17`, `7tv.24.18`)
+
+- **Registered WFG1–WFG9 quality profile (`fs_dfo::wfg_profile`, `7tv.24.17`)**:
+  freezes canonical WFG1–WFG9 analytical reference fronts (verified against 5
+  corruption classes), preregistered logical seeds, matched evaluation budgets
+  for NSGA-III vs NSGA-II, permutation/scaling/non-dominated deduplication
+  filters, and an independent exact 2D/3D hypervolume + IGD+ authority checker
+  cross-checked against `fs_dfo::moo::hypervolume`. Separates the `0.25`
+  release tripwire from the `0.05` aspirational goal and reports median, worst,
+  CVaR, HV, coverage, and adverse strata in BLAKE3-sealed receipts. Verified on
+  `trj` (`j-30154346339500112`, `wfg_quality_profile` 3/3 pass,
+  `digest=a645c765`).
+- **Exact-budget MOO portfolio & anytime-valid decisions (`fs_dfo::moo_portfolio`, `7tv.24.15`)**:
+  schedules `1..=16` arms under exact `n-1`/`n`/`n+1` evaluation and work
+  budgets with pure side-effect-free `plan_next_round(&self)`, deterministic
+  lowest-`arm_id` ties, BLAKE3 logical seeding, strict calibration/evaluation
+  separation, drift-triggered restarts, pause/resume/fork anti-reissuance, and
+  Ville's-inequality anytime-valid e-process elimination. Verified on `trj`
+  (`j-30154346339500112`, `moo_portfolio` 4/4 pass, `digest=e0793d47`).
+- **Feature-gated Pareto-front sheaf, topology & continuation ratchets (`fs_dfo::pareto_topology`, feature `pareto-topology-ratchets`, `7tv.24.18`)**:
+  strictly opt-in (`default = []`), leaving baseline NSGA-III/WFG completely
+  untouched. Freezes exact restricted theorem statements, assumptions, domains,
+  TCBs, independent checkers, constructive counterexamples, and executable
+  `ExecutableNoClaim` outputs for `R1_CECH_CONNECTEDNESS_AND_H0_H1` (exact
+  `GF(2)` `beta_0`/`beta_1` + non-bounding 1-cycle witness),
+  `R2_CELLULAR_SHEAF_GLUING_COCYCLE` (0/1-cocycle gluing & Möbius holonomy
+  obstruction), and `R3_KKT_CONTINUATION_BRANCH` (KKT residual, Jacobi
+  `sigma_min`, pivoted-LU `det` sign persistence, branch-jump/dominance checks,
+  and Kantorovich margin, with constructive obstructions taking strict
+  precedence over step-margin no-claim). `attempt_empirical_promotion`
+  unconditionally returns `Err(RatchetError::EmpiricalPromotionForbidden)`.
+  Verified on `trj` (`j-30154346339500112`, `pareto_topology_ratchets` 6/6 pass).
+- **No-claim boundary**: empirical WFG profiles and green E2E harnesses remain
+  strictly separate from DSR qualification (`dsr quality --tool frankensim`)
+  and mathematical theorem authority; no empirical score can promote a theorem.
+

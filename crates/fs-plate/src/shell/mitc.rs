@@ -506,6 +506,7 @@ pub struct MitcShellModel {
     // Retain this independently: a softer constitutive owner must not recover
     // it by subtracting two large, rounded elastic stiffness matrices.
     fixed_stiffness: Csr,
+    drilling_alpha: f64,
     frames: Vec<[[f64; 3]; 3]>,
     mass_model: ShellMass,
     mesh: ShellMesh,
@@ -514,7 +515,73 @@ pub struct MitcShellModel {
     reference_inertia: Option<Vec<[ShearShellInertia; 3]>>,
     body_acceleration: ShellBodyAcceleration,
 }
+// Unnormalized relative spin and its two numerical weights. Keep authored
+// springs and physical rotary inertia out of the junction correction.
+#[derive(Default)]
+pub(super) struct DrillingFan {
+    pub area: f64,
+    pub stiffness: f64,
+    pub inertia: f64,
+    pub row: BTreeMap<usize, f64>,
+}
+
+fn add_relative_spin(
+    row: &mut BTreeMap<usize, f64>,
+    node: usize,
+    tri: &[usize; 3],
+    g: &super::FacetGeometry,
+) {
+    let weight = g.area_m2 / 3.0;
+    for c in 0..3 {
+        *row.entry(6 * node + 3 + c).or_default() += weight * g.frame[2][c];
+    }
+    for (a, &source) in tri.iter().enumerate() {
+        for c in 0..3 {
+            let spin = 0.5 * (g.gradient[a][0] * g.frame[1][c] - g.gradient[a][1] * g.frame[0][c]);
+            *row.entry(6 * source + c).or_default() -= weight * spin;
+        }
+    }
+}
+
 impl MitcShellModel {
+    // Recover only the requested seam rows in a single pass over the
+    // original facets. Both serial and tiled assemblies use these weights.
+    pub(super) fn drilling_fans(
+        &self,
+        fans: &mut BTreeMap<usize, DrillingFan>,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), PlateError> {
+        for (e, tri) in self.mesh.tris.iter().enumerate() {
+            if cancelled() {
+                return Err(PlateError::Cancelled);
+            }
+            if !tri.iter().any(|i| fans.contains_key(i)) {
+                continue;
+            }
+            let g = self.mesh.facet(e)?;
+            let section = &self.sections[e];
+            let corners = self.reference_inertia.as_ref().map(|field| &field[e]);
+            let inertia = inertia::FacetInertia::new(section, corners);
+            let weight = g.area_m2 / 3.0;
+            let shear = section.matrices().0[8];
+            for (corner, &node) in tri.iter().enumerate() {
+                let Some(fan) = fans.get_mut(&node) else {
+                    continue;
+                };
+                fan.area += weight;
+                fan.stiffness += weight * shear;
+                if self.mass_model == ShellMass::Consistent {
+                    fan.inertia += inertia.at_node(corner, g.area_m2)[2];
+                }
+                add_relative_spin(&mut fan.row, node, tri, &g);
+            }
+        }
+        for fan in fans.values_mut() {
+            fan.stiffness *= self.drilling_alpha;
+        }
+        Ok(())
+    }
+
     /// Immutable geometry, directors and equilibrium sections that assembled
     /// this pencil. Constitutive projection must use these original owners so
     /// support expansion and elastic director condensation remain consistent.
@@ -1728,16 +1795,7 @@ fn assemble_mitc3p_impl(
             if mass == ShellMass::Consistent {
                 drill_inertia[node] += facet_inertia.at_node(corner, g.area_m2)[2];
             }
-            for c in 0..3 {
-                *drill[node].entry(6 * node + 3 + c).or_default() += weight * g.frame[2][c];
-            }
-            for (a, &source) in tri.iter().enumerate() {
-                for c in 0..3 {
-                    let spin =
-                        0.5 * (g.gradient[a][0] * g.frame[1][c] - g.gradient[a][1] * g.frame[0][c]);
-                    *drill[node].entry(6 * source + c).or_default() -= weight * spin;
-                }
-            }
+            add_relative_spin(&mut drill[node], node, tri, &g);
         }
     }
     for node in 0..mesh.nodes.len() {
@@ -1803,6 +1861,7 @@ fn assemble_mitc3p_impl(
     Ok(MitcShellModel {
         pencil,
         fixed_stiffness: fixed_stiffness.assemble(),
+        drilling_alpha,
         frames,
         mass_model: mass,
         mesh: mesh.clone(),
@@ -2231,6 +2290,7 @@ fn assemble_mitc_tiled(
     Some(Ok(MitcShellModel {
         pencil,
         fixed_stiffness,
+        drilling_alpha,
         frames,
         mass_model: mass,
         mesh: mesh.clone(),

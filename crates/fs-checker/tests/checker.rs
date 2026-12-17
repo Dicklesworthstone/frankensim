@@ -296,6 +296,44 @@ fn content_address_mismatch_is_caught() {
     );
 }
 
+// G0: the process must enforce the caller's root before checking the package.
+#[cfg(unix)]
+#[test]
+fn cli_never_replaces_an_expected_root() {
+    use std::io::{Write, pipe};
+    use std::process::Command;
+
+    let pkg = EvidencePackage::new(prov()).with_claim(estimated("c1"));
+    let root = package_root(&pkg);
+    let right = root.to_hex();
+    let wrong = flip(root).to_hex();
+    let run = |roots: &[&str]| {
+        // Supply a small real package, even when the CLI refuses before reading.
+        let (reader, mut writer) = pipe().expect("package pipe");
+        writer.write_all(package_json(&pkg).as_bytes()).unwrap();
+        drop(writer);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_fs-checker"));
+        cmd.arg("/dev/stdin").stdin(reader);
+        for hash in roots {
+            cmd.args(["--expected-root", hash]);
+        }
+        cmd.output().expect("run the standalone checker")
+    };
+
+    let matched = run(&[&right]);
+    assert!(matched.status.success());
+    assert!(String::from_utf8_lossy(&matched.stdout).contains(&right));
+    let mismatch = run(&[&wrong]);
+    assert_eq!(mismatch.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&mismatch.stdout).contains("content-address-mismatch"));
+    for roots in [[&wrong, &right], [&right, &wrong], [&right, &right]] {
+        let duplicate = run(&[roots[0], roots[1]]);
+        assert_eq!(duplicate.status.code(), Some(2), "{duplicate:?}");
+        assert!(duplicate.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&duplicate.stderr).contains("checker-usage"));
+    }
+}
+
 #[test]
 fn content_address_mismatch_catches_provenance_tamper() {
     let pkg = EvidencePackage::new(prov()).with_claim(estimated("c1"));

@@ -3483,6 +3483,10 @@ fn solve_steady(
     let mut iterations = 0usize;
     let mut residuals = (f64::INFINITY, f64::INFINITY);
     while iterations < config.max_iterations {
+        #[cfg(feature = "flow-test-hooks")]
+        if let Some(observe) = super::FLOW_SWEEP.get() {
+            observe(iterations, gate);
+        }
         poll(gate)?;
         iterations += 1;
         residuals = solver.sweep(gate)?;

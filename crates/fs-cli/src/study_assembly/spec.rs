@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_evidence::uncertainty::RequirementRelation;
@@ -10,10 +11,10 @@ use fs_fsim::ast::{Node, NodeKind};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode, PackCatalog, admit_assembly_source};
 use fs_fsim::sexpr;
 use fs_qty::{Dims, QtyAny};
-use fs_scenario::assembly::draft::StepPolicy;
+use fs_scenario::assembly::draft::{ProbeKind, StepPolicy};
 
 use super::adjoint::check_tangent_card_support_for;
-use super::eval::discover_card_uncertainties_from_assembly;
+use super::eval::{CardUncertaintyParam, discover_card_uncertainties_from_assembly};
 use crate::assembly_run::{probe_label_dims, resolve_admitted_probe_metadata};
 use crate::study::read_input_snapshot;
 use crate::{MAX_PROJECT_BYTES, exit};
@@ -146,7 +147,7 @@ impl UqMethod {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum VarTarget {
     Source { name: String },
     Geometry { part: String, field: String },
@@ -273,6 +274,12 @@ pub(super) struct AdmittedStudy {
     pub(super) assembly_bytes: Vec<u8>,
     pub(super) base_pack_bytes: Vec<Vec<u8>>,
     pub(super) base_assembly: AdmittedAssembly,
+    /// Selected claims in their admitted order for checkpoint validation and execution.
+    pub(super) card_params: Vec<CardUncertaintyParam>,
+    /// Nominal grid workspace. Check it again when a trial changes the grid.
+    pub(super) voxel_bytes: u64,
+    /// Only admission work, excluding any wait between preparing and executing a study.
+    pub(super) setup_wall_s: f64,
     /// Intersected wall-time ceiling `min(study.wall_budget_s, base_assembly.wall_budget_s)`.
     pub(super) effective_wall_budget_s: f64,
     /// Intersected memory ceiling `min(study.mem_budget_bytes, base_assembly.mem_budget_bytes)`.
@@ -286,6 +293,8 @@ pub(super) struct AdmittedStudy {
     pub(super) adjoint_granted: bool,
     pub(super) dfo_granted: bool,
     pub(super) uq_granted: bool,
+    /// Size of the checked Cartesian product, including the single empty tuple.
+    pub(super) discrete_combos: usize,
     pub(super) uq_dim: usize,
     pub(super) uq_planned_samples: usize,
     pub(super) uq_replicates: usize,
@@ -457,6 +466,60 @@ pub(super) fn admit_study_source_in_memory(
     )
 }
 
+fn voxel_workspace(components: &[fs_system::ComponentLoweringReceipt]) -> u64 {
+    // Estimate 4 KiB per voxel for staggered face fields, pressure/momentum
+    // stencils and solver scratch, temperature and the transient cache.
+    components
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.chosen_fidelity,
+                fs_scenario::assembly::draft::FidelityRung::LatticeBoltzmann { .. }
+            )
+        })
+        .flat_map(|c| &c.parameter_sources)
+        .filter(|p| p.parameter == "voxel_count")
+        .fold(0_u64, |bytes, p| {
+            bytes.saturating_add((p.value as u64).saturating_mul(4096))
+        })
+}
+
+fn check_voxel_memory(base: u64, grid: u64, limit: u64) -> Result<u64> {
+    base.checked_add(grid).filter(|&n| n <= limit).ok_or_else(|| {
+        Failure::refused(
+            "cli-assembly-study-memory-budget",
+            format!("estimated study footprint {base} B plus voxel workspace {grid} B exceeds effective memory ceiling {limit} B"),
+        )
+    })
+}
+
+pub(super) fn inspect_parts(
+    base: &AdmittedAssembly,
+) -> Result<Vec<fs_system::ComponentLoweringReceipt>> {
+    crate::assembly_run::lowering_registry_for(
+        base.precision,
+        fs_system::FidelitySelectionPolicy::FirstRegistered,
+    )
+    .inspect_components(&base.draft, &base.card_store)
+    .map_err(|e| {
+        Failure::refused(
+            "cli-assembly-study-lower",
+            format!("component inspection failed: {e}"),
+        )
+    })
+}
+
+pub(super) fn check_trial_grid(study: &AdmittedStudy, asm: &AdmittedAssembly) -> Result<()> {
+    if study.voxel_bytes > 0 {
+        check_voxel_memory(
+            study.estimated_mem_bytes - study.voxel_bytes,
+            voxel_workspace(&inspect_parts(asm)?),
+            study.effective_mem_budget_bytes,
+        )?;
+    }
+    Ok(())
+}
+
 fn finish_admitted_study(
     mut spec: StudySpec,
     source: &str,
@@ -465,18 +528,67 @@ fn finish_admitted_study(
     base_pack_hashes: &[ContentHash],
     base_assembly: AdmittedAssembly,
 ) -> Result<AdmittedStudy> {
-    validate_and_resolve_study_probe_units(&mut spec, &base_assembly)?;
     let caps = intersect_limits_and_grants(&spec, &base_assembly)?;
-    let plan = preflight_study_plan(&spec, &base_assembly)?;
-    let estimated_mem_bytes = estimate_and_check_memory_budget(
-        &spec,
-        source,
-        &assembly_bytes,
-        &base_pack_bytes,
-        &base_assembly,
-        &plan,
+    let started = Instant::now();
+    let memory = |study: &StudySpec, plan: &PreflightPlan| {
+        estimate_and_check_memory_budget(
+            study,
+            source,
+            &assembly_bytes,
+            &base_pack_bytes,
+            &base_assembly,
+            plan,
+            caps.effective_mem_budget_bytes,
+        )
+    };
+    // Reject impossible sample shapes, trial counts and memory requests
+    // before querying card properties. A card-only study needs
+    // at least one eligible claim. Never assume one in the actual plan.
+    let discover = spec.kind == StudyKind::Uncertainty
+        && spec
+            .uncertainty
+            .as_ref()
+            .is_some_and(|uq| uq.propagate_cards);
+    let min_cards = usize::from(discover && spec.continuous_vars.is_empty());
+    let mut plan = preflight_study_plan(&spec, min_cards)?;
+    let mut estimated_mem_bytes = memory(&spec, &plan)?;
+    let voxel = crate::assembly_run::has_voxel_flow(&base_assembly);
+    if voxel && spec.analysis != AssemblyAnalysisMode::Transient {
+        return Err(Failure::refused(
+            "cli-assembly-study-analysis",
+            "voxel CHT studies require transient analysis",
+        ));
+    }
+    let receipt = validate_and_resolve_study_probe_units(&mut spec, &base_assembly)?;
+    let components = match receipt {
+        Some(r) => r.components,
+        None if discover || voxel => inspect_parts(&base_assembly)?,
+        None => Vec::new(),
+    };
+    let voxel_bytes = voxel_workspace(&components);
+    let card_params = if discover {
+        let params = discover_card_uncertainties_from_assembly(&base_assembly, &components)?;
+        plan = preflight_study_plan(&spec, params.len())?;
+        estimated_mem_bytes = memory(&spec, &plan)?;
+        if !params.is_empty()
+            && spec
+                .uncertainty
+                .as_ref()
+                .is_some_and(|uq| uq.method == UqMethod::Tangent)
+        {
+            check_tangent_card_support_for(&spec, &base_assembly, &params)
+                .map_err(|reason| Failure::refused("cli-assembly-study-uq", reason))?;
+        }
+        params
+    } else {
+        Vec::new()
+    };
+    let estimated_mem_bytes = check_voxel_memory(
+        estimated_mem_bytes,
+        voxel_bytes,
         caps.effective_mem_budget_bytes,
     )?;
+    let setup_wall_s = started.elapsed().as_secs_f64();
 
     let assembly_hash = hash_bytes(&assembly_bytes);
     let study_source_hash = hash_bytes(source.as_bytes());
@@ -493,12 +605,15 @@ fn finish_admitted_study(
     }
     let study_id = hash_domain(STUDY_IDENTITY_DOMAIN, &preimage);
     Ok(AdmittedStudy {
+        voxel_bytes,
         spec,
         study_source: source.to_owned(),
         study_id,
         assembly_bytes,
         base_pack_bytes,
         base_assembly,
+        card_params,
+        setup_wall_s,
         effective_wall_budget_s: caps.effective_wall_budget_s,
         effective_mem_budget_bytes: caps.effective_mem_budget_bytes,
         estimated_mem_bytes,
@@ -507,6 +622,7 @@ fn finish_admitted_study(
         adjoint_granted: caps.adjoint_granted,
         dfo_granted: caps.dfo_granted,
         uq_granted: caps.uq_granted,
+        discrete_combos: plan.discrete_combos,
         uq_dim: plan.uq_dim,
         uq_planned_samples: plan.uq_planned_samples,
         uq_replicates: plan.uq_replicates,
@@ -525,6 +641,7 @@ struct EffectiveCapabilities {
     uq_granted: bool,
 }
 
+#[derive(Default)]
 struct PreflightPlan {
     discrete_combos: usize,
     uq_dim: usize,
@@ -729,10 +846,7 @@ fn intersect_limits_and_grants(
 }
 
 #[allow(clippy::too_many_lines)]
-fn preflight_study_plan(
-    spec: &StudySpec,
-    base_assembly: &AdmittedAssembly,
-) -> Result<PreflightPlan> {
+fn preflight_study_plan(spec: &StudySpec, card_count: usize) -> Result<PreflightPlan> {
     match spec.kind {
         StudyKind::Design => {
             let mut discrete_combos = 1usize;
@@ -764,12 +878,6 @@ fn preflight_study_plan(
                 )
             })?;
             let n_cont = spec.continuous_vars.len();
-            let card_params = if uq.propagate_cards {
-                discover_card_uncertainties_from_assembly(base_assembly)?
-            } else {
-                Vec::new()
-            };
-            let card_count = card_params.len();
             let uq_dim = n_cont.checked_add(card_count).ok_or_else(|| {
                 Failure::refused(
                     "cli-assembly-study-budget",
@@ -920,15 +1028,10 @@ fn preflight_study_plan(
                     tangent_required_evals: 0,
                 }),
                 UqMethod::Tangent => {
-                    if !card_params.is_empty() {
-                        check_tangent_card_support_for(spec, base_assembly, &card_params)
-                            .map_err(|reason| Failure::refused("cli-assembly-study-uq", reason))?;
-                    }
-                    let is_asymmetric = spec.continuous_vars.iter().any(|v| {
-                        let mid = 0.5 * (v.lower.value + v.upper.value);
-                        let span = (v.upper.value - v.lower.value).abs().max(1.0e-12);
-                        (v.initial.value - mid).abs() > 1.0e-12 * span
-                    });
+                    let is_asymmetric = spec
+                        .continuous_vars
+                        .iter()
+                        .any(|v| v.initial.value != v.lower.value.midpoint(v.upper.value));
                     let required = uq_dim
                         .checked_mul(2)
                         .and_then(|v| v.checked_add(2 + usize::from(is_asymmetric)))
@@ -1077,13 +1180,10 @@ fn estimate_and_check_memory_budget(
                 .and_then(|v| v.checked_mul(n.checked_add(1)?))
                 .and_then(|v| v.checked_mul(8))
                 .ok_or_else(overflow)?;
-            let combo_buf = to_u64(plan.discrete_combos)?
-                .checked_mul(nd.max(1))
-                .and_then(|v| v.checked_mul(8))
-                .ok_or_else(overflow)?;
+            // The sweep decodes one tuple at a time. The trace is in iter_buf.
             let solver = iter_buf
                 .checked_add(simplex)
-                .and_then(|v| v.checked_add(combo_buf))
+                .and_then(|v| v.checked_add(nd_bytes))
                 .ok_or_else(overflow)?;
             let out_per_iter = 256u64
                 .checked_add(n.checked_mul(32).ok_or_else(overflow)?)
@@ -1226,7 +1326,7 @@ const FREQ_DIMS: Dims = Dims([0, 0, -1, 0, 0, 0]);
 
 fn resolve_probe_stat_unit(
     probe_meta: &BTreeMap<String, crate::assembly_run::ResolvedProbeMeta>,
-    assembly_name: &str,
+    assembly: &AdmittedAssembly,
     analysis: AssemblyAnalysisMode,
     probe: &str,
     stat: ProbeStatistic,
@@ -1235,8 +1335,9 @@ fn resolve_probe_stat_unit(
         Failure::refused(
             "cli-assembly-study-probe-unknown",
             format!(
-                "probe `{probe}` (stat `{}`) is not produced by assembly `{assembly_name}` under `{}` analysis",
+                "probe `{probe}` (stat `{}`) is not produced by assembly `{}` under `{}` analysis",
                 stat.as_str(),
+                assembly.name,
                 analysis.as_str()
             ),
         )
@@ -1246,7 +1347,22 @@ fn resolve_probe_stat_unit(
         | ProbeStatistic::Max
         | ProbeStatistic::Min
         | ProbeStatistic::PeakToPeak => Ok((meta.unit.clone(), meta.dims)),
-        ProbeStatistic::BeatFrequency => Ok(("Hz".to_owned(), Some(FREQ_DIMS))),
+        ProbeStatistic::BeatFrequency => {
+            if analysis != AssemblyAnalysisMode::Transient
+                || assembly
+                    .draft
+                    .input()
+                    .probes
+                    .iter()
+                    .any(|p| p.name == probe && matches!(p.kind, ProbeKind::Timing { .. }))
+            {
+                return Err(Failure::refused(
+                    "cli-assembly-study-probe",
+                    format!("beat-frequency needs a sampled transient signal from `{probe}`"),
+                ));
+            }
+            Ok(("Hz".to_owned(), Some(FREQ_DIMS)))
+        }
     }
 }
 
@@ -1369,14 +1485,14 @@ pub(super) fn verify_runtime_unit_matches(
 fn validate_and_resolve_study_probe_units(
     spec: &mut StudySpec,
     base_assembly: &AdmittedAssembly,
-) -> Result<()> {
-    let probe_meta = resolve_admitted_probe_metadata(base_assembly, spec.analysis)
+) -> Result<Option<fs_system::LoweringReceipt>> {
+    let (probe_meta, receipt) = resolve_admitted_probe_metadata(base_assembly, spec.analysis)
         .map_err(|e| Failure::refused(e.code, e.what))?;
 
     if let Some(obj) = spec.objective.as_mut() {
         let (unit, dims) = resolve_probe_stat_unit(
             &probe_meta,
-            &base_assembly.name,
+            base_assembly,
             spec.analysis,
             &obj.probe,
             obj.stat,
@@ -1399,7 +1515,7 @@ fn validate_and_resolve_study_probe_units(
     for c in &mut spec.constraints {
         let (unit, dims) = resolve_probe_stat_unit(
             &probe_meta,
-            &base_assembly.name,
+            base_assembly,
             spec.analysis,
             &c.probe,
             c.stat,
@@ -1421,7 +1537,7 @@ fn validate_and_resolve_study_probe_units(
     if let Some(uq) = spec.uncertainty.as_mut() {
         let (unit, dims) = resolve_probe_stat_unit(
             &probe_meta,
-            &base_assembly.name,
+            base_assembly,
             spec.analysis,
             &uq.probe,
             uq.stat,
@@ -1431,7 +1547,7 @@ fn validate_and_resolve_study_probe_units(
         if let Some(req) = uq.requirement.as_mut() {
             let (runit, rdims) = resolve_probe_stat_unit(
                 &probe_meta,
-                &base_assembly.name,
+                base_assembly,
                 spec.analysis,
                 &req.probe,
                 req.stat,
@@ -1451,7 +1567,7 @@ fn validate_and_resolve_study_probe_units(
         }
     }
 
-    Ok(())
+    Ok(receipt)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1494,6 +1610,7 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
     let mut continuous_vars: Vec<ContinuousVarSpec> = Vec::new();
     let mut discrete_vars: Vec<DiscreteCardVarSpec> = Vec::new();
     let mut seen_var_names: BTreeSet<String> = BTreeSet::new();
+    let mut writers = BTreeMap::new();
     let mut objective: Option<ObjectiveSpec> = None;
     let mut constraints: Vec<ConstraintSpec> = Vec::new();
     let mut optimizer = OptimizerSpec::default();
@@ -1638,6 +1755,7 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     parse_var(
                         sub,
                         &mut seen_var_names,
+                        &mut writers,
                         &mut continuous_vars,
                         &mut discrete_vars,
                     )?;
@@ -2015,6 +2133,7 @@ fn resolve_rel(base_dir: &Path, rel: &str) -> PathBuf {
 fn parse_var(
     node: &Node,
     seen: &mut BTreeSet<String>,
+    writers: &mut BTreeMap<VarTarget, String>,
     cont: &mut Vec<ContinuousVarSpec>,
     disc: &mut Vec<DiscreteCardVarSpec>,
 ) -> Result<()> {
@@ -2042,7 +2161,36 @@ fn parse_var(
         &["target", "initial", "bounds", "options"],
         &format!("var:{name}"),
     )?;
-    let target = parse_var_target(req(&kw, "target", &name)?, &name)?;
+    let mut target = parse_var_target(req(&kw, "target", &name)?, &name)?;
+    // These aliases address the same slots in apply_geometry_field and
+    // apply_initial_field. Part, joint and source identifiers stay literal.
+    match &mut target {
+        VarTarget::Geometry { field, .. }
+            if matches!(
+                field.as_str(),
+                "inner_radius" | "outer_radius" | "blade_thickness" | "blade_height"
+            ) =>
+        {
+            *field = field.replace('_', "-");
+        }
+        VarTarget::Initial { field, .. }
+            if matches!(
+                field.as_str(),
+                "position_x" | "velocity_x" | "angular_velocity_z"
+            ) =>
+        {
+            *field = field.replace('_', "-");
+        }
+        _ => {}
+    }
+    if let Some(first) = writers.insert(target.clone(), name.clone()) {
+        return Err(Failure::refused(
+            "cli-assembly-study-duplicate-target",
+            format!(
+                "variables `{first}` and `{name}` both write {target:?}. Declare one variable per physical input."
+            ),
+        ));
+    }
     match target {
         VarTarget::Card { part } => {
             if kw.contains_key("bounds") {
@@ -2466,6 +2614,184 @@ mod unit_admission_tests {
             Ok(_) => panic!("the retained source itself consumes input allowance"),
         };
         assert_eq!(error.code, "cli-assembly-study-input-budget");
+    }
+
+    #[test]
+    fn one_writer_per_slot_including_aliases() {
+        let base = include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim");
+        for (a, b) in [
+            (r#"source "load""#, r#"source "load""#),
+            (r#"geometry "mass" "lx""#, r#"geometry "mass" "lx""#),
+            (
+                r#"geometry "s" "inner-radius""#,
+                r#"geometry "s" "inner_radius""#,
+            ),
+            (r#"joint "j" "damping""#, r#"joint "j" "damping""#),
+            (
+                r#"initial "mass" "velocity-x""#,
+                r#"initial "mass" "velocity_x""#,
+            ),
+            (r#"card "mass""#, r#"card "mass""#),
+        ] {
+            for (lhs, rhs) in [(a, b), (b, a)] {
+                let var = |name: &str, field: &str| {
+                    let args = if field.starts_with("card") {
+                        r#":options ("a.pack" "b.pack")"#
+                    } else {
+                        ":initial 1 :bounds (0 2)"
+                    };
+                    format!(r#"(var "{name}" :target ({field}) {args})"#)
+                };
+                let src = base.replace(
+                    "(variables",
+                    &format!("(variables {} {}", var("alpha", lhs), var("beta", rhs)),
+                );
+                let err = parse_study_spec_only(&src).unwrap_err();
+                assert_eq!(err.code, "cli-assembly-study-duplicate-target", "{src}");
+                assert!(err.message.contains("alpha") && err.message.contains("beta"));
+            }
+        }
+        let src = base.replace(
+            "(variables",
+            r#"(variables
+               (var "a" :target (geometry "m_1" "lx") :initial 1m :bounds (1m 2m))
+               (var "b" :target (geometry "m-1" "lx") :initial 1m :bounds (1m 2m))
+               (var "c" :target (geometry "m_1" "ly") :initial 1m :bounds (1m 2m))"#,
+        );
+        assert_eq!(
+            parse_study_spec_only(&src).unwrap().continuous_vars.len(),
+            4
+        );
+    }
+
+    #[test]
+    fn transient_fin_admission_reads_units_without_building_the_flow_grid() {
+        use fs_lbm::conjugate::FLOW_SWEEP;
+        FLOW_SWEEP.set(Some(|_, _| {
+            panic!("flow entered before admitted execution")
+        }));
+        let source = include_str!("../../../../examples/studies/heatsink_fin_spacing_study.fsim");
+        let pack = include_bytes!(
+            "../../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk"
+        );
+        let original =
+            include_str!("../../../../examples/assemblies/pires_fonseca_laminar_fin_cht.fsim");
+        let model = original
+            .replace("(constant 12)", "(constant 128)")
+            .replace("(constant 8)", "(constant 64)");
+        let prepare = |src: &str, model: &str| {
+            let catalog = PackCatalog::from_raw_bytes(&[pack.as_slice()]).unwrap();
+            let base = admit_assembly_source(model.as_bytes(), &catalog).unwrap();
+            admit_study_source_in_memory(
+                src,
+                model.as_bytes().to_vec(),
+                vec![pack.to_vec()],
+                &[hash_bytes(pack)],
+                Vec::new(),
+                base,
+            )
+        };
+        let admit = |src: &str| prepare(src, &model);
+        let wrong = source.replace(":sense minimize", ":sense target :target 3m");
+        let denied = wrong.replace("(allow \"fs-dfo\")", "");
+        assert_eq!(
+            admit(&denied).err().unwrap().code,
+            "cli-assembly-study-capability"
+        );
+        assert_eq!(
+            admit(&wrong).err().unwrap().code,
+            "cli-assembly-study-unit-mismatch"
+        );
+        let tiny = source.replace("(memory 256MiB)", "(memory 8KiB)");
+        assert_eq!(
+            admit(&tiny).err().unwrap().code,
+            "cli-assembly-study-memory-budget"
+        );
+        let prefix = source
+            .split_once("(objective")
+            .unwrap()
+            .0
+            .replace("(kind design)", "(kind uncertainty)")
+            .replace("fs-dfo", "fs-uq");
+        let bad_qmc = format!(
+            r#"{prefix}(uncertainty :method qmc :probe "fin_peak_temp" :stat final
+                :samples 10 :replicates 2 :propagate-cards true))"#
+        );
+        let err = admit(&bad_qmc).err().unwrap();
+        assert_eq!(err.code, "cli-assembly-study-budget", "{}", err.message);
+        assert!(err.message.contains("power-of-two"), "{}", err.message);
+        let oversized = admit(source).err().unwrap();
+        assert!(oversized.message.contains("32768"), "{}", oversized.message);
+        let tight = original.replace("256MiB", "1MiB");
+        let err = prepare(source, &tight).err().unwrap();
+        assert_eq!(err.code, "cli-assembly-study-memory-budget");
+        assert!(err.message.contains("voxel workspace"), "{}", err.message);
+        let ok = prepare(source, original).unwrap();
+        assert_eq!(ok.voxel_bytes, 12 * 6 * 8 * 4096);
+        assert_eq!(ok.spec.objective.as_ref().unwrap().resolved_unit, "K");
+        let parts = inspect_parts(&ok.base_assembly).unwrap();
+        assert!(parts[0].created_nodes.is_empty());
+        let bulk = original
+            .lines()
+            .filter(|line| !line.contains("fin_alloy_k"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fallback = prepare(source, &bulk).unwrap();
+        let bulk_parts = inspect_parts(&fallback.base_assembly).unwrap();
+        for (part, expected) in [(&parts[0], false), (&bulk_parts[0], true)] {
+            assert_eq!(
+                part.parameter_sources
+                    .iter()
+                    .any(|p| p.parameter == "solid.thermal_conductivity"),
+                expected
+            );
+        }
+        let gate = std::sync::Arc::new(fs_exec::CancelGate::new_clock_free());
+        let refusal =
+            crate::assembly_run::run_before_deadline(&ok.base_assembly, &gate, 0.0, || {
+                crate::assembly_run::evaluate_admitted_assembly(
+                    &ok.base_assembly,
+                    ok.spec.analysis,
+                    &gate,
+                )
+            })
+            .err()
+            .unwrap();
+        assert!(
+            refusal.what.contains("cancelled before laminar flow setup"),
+            "{}",
+            refusal.what
+        );
+        let valid = bad_qmc.replace(":samples 10", ":samples 4");
+        let uq = prepare(&valid, original).unwrap();
+        assert_eq!(uq.voxel_bytes, ok.voxel_bytes);
+        assert!(
+            !uq.card_params
+                .iter()
+                .any(|p| p.name.ends_with("thermal_conductivity"))
+        );
+
+        // G4. Interrupt after exactly one real sweep. A private gate would
+        // stop the solver without propagating the request to its caller.
+        FLOW_SWEEP.set(Some(|completed, gate| {
+            if completed == 1 {
+                gate.request();
+            }
+        }));
+        let gate = std::sync::Arc::new(fs_exec::CancelGate::new_clock_free());
+        let stopped = crate::assembly_run::evaluate_admitted_assembly(
+            &ok.base_assembly,
+            ok.spec.analysis,
+            &gate,
+        );
+        FLOW_SWEEP.set(None);
+        assert!(gate.is_requested());
+        let stopped = stopped.err().expect("cancelled flow continued");
+        assert!(
+            stopped.what.to_ascii_lowercase().contains("cancel"),
+            "{}",
+            stopped.what
+        );
     }
 
     #[test]

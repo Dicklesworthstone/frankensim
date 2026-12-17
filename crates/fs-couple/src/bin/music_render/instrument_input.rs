@@ -6,6 +6,7 @@
 //! music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [--format v1|v2] [wind options]
 //! music_render instrument DESCRIPTION.tsv --lower OUTDIR
 //! music_render instrument DESCRIPTION.tsv --lower-v2 OUTDIR
+//! music_render instrument DESCRIPTION.tsv --impedance FINGERING LOW_HZ HIGH_HZ POINTS TEMPERATURE_K STATIC_PA SUBDIVISIONS [--described-holes]
 //! ```
 //!
 //! The first form lowers one fingering (defaulting to named, dimensioned
@@ -24,9 +25,16 @@
 //! (`fingering.<name>`) are documented in the Python lowerer's header.
 
 use fs_couple::render::schedule::reed::{REED_PERFORMANCE_SCHEMA, REED_PERFORMANCE_SCHEMA_V2};
+use fs_duct::profile::gas_field::GasFieldDuct;
+use fs_duct::{
+    Duct, HoleState, LossModel, OpenHoleInteraction, Segment, Termination, impedance_peaks,
+    impedance_sweep,
+};
+use fs_material::gas::{GasSpec, GasState};
 use fs_material::gas_species::input::ThermochemicalPhase;
 use fs_qty::chemistry::SpeciesId;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 
 const DESCRIPTION_SCHEMA: &str = "frankensim.wind-description.v1";
@@ -590,14 +598,33 @@ fn dimensions(specimen: &Path) -> Lowered<Dimensions> {
             field(&row, "part", &origin)?.to_owned(),
             field(&row, "feature", &origin)?.to_owned(),
         );
+        let name = field(&row, "quantity", &origin)?;
+        if matches!(
+            name,
+            "axial-position"
+                | "diameter"
+                | "hole-diameter"
+                | "min-diameter"
+                | "chimney-height"
+                | "hole-length-shortest"
+        ) && field(&row, "unit", &origin)? != "m"
+        {
+            return Err(format!("{origin}: {} {name} must be in metres", key.1));
+        }
         let value = parse_f64(
             field(&row, "value_si", &origin)?,
             &format!("{origin} {} {}", key.0, key.1),
         )?;
-        found
-            .entry(key)
-            .or_default()
-            .insert(field(&row, "quantity", &origin)?.to_owned(), value);
+        if !value.is_finite() {
+            return Err(format!(
+                "{origin}: {} {} {name} is not finite",
+                key.0, key.1
+            ));
+        }
+        let values = found.entry(key.clone()).or_default();
+        if values.insert(name.to_owned(), value).is_some() {
+            return Err(format!("{origin}: duplicate {} {} {name}", key.0, key.1));
+        }
     }
     Ok(found)
 }
@@ -633,6 +660,9 @@ fn bore_knots(dims: &Dimensions) -> Lowered<Vec<(f64, f64)>> {
     }
     stations.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     stations.dedup();
+    if let Some(pair) = stations.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!("conflicting bore radii at {} m", pair[0].0));
+    }
     if stations.len() < 2 {
         return Err("specimen has fewer than two bore stations".into());
     }
@@ -705,7 +735,7 @@ fn radius_at(knots: &[(f64, f64)], x: f64) -> Lowered<f64> {
     Err(format!("position {x} m lies outside the bore stations"))
 }
 
-fn mouthpiece_segments(desc: &Description, dims: &Dimensions) -> Lowered<Vec<String>> {
+fn mouthpiece_segments(desc: &Description, dims: &Dimensions) -> Lowered<Vec<Segment>> {
     let part = desc.need("mouthpiece.part")?;
     if part == "-" {
         // A double reed has no mouthpiece: the bore stations start at the reed tip.
@@ -741,49 +771,62 @@ fn mouthpiece_segments(desc: &Description, dims: &Dimensions) -> Lowered<Vec<Str
         return Err("mouthpiece total length or volume does not exceed its exit cone".into());
     }
     let l_eq = interior_volume / (std::f64::consts::PI * (r_in * r_in));
-    let mut records = vec![
-        format!("cylinder {} {}", num(r_in), num(l_eq)),
-        format!("cone {} {} {}", num(r_in), num(r_out), num(cone_length)),
+    let mut segments = vec![
+        Segment::Cylinder {
+            radius: round10(r_in),
+            length: round10(l_eq),
+        },
+        Segment::Cone {
+            inlet_radius: round10(r_in),
+            outlet_radius: round10(r_out),
+            length: round10(cone_length),
+        },
     ];
     if desc.has("mouthpiece.barrel_pull_m") {
         // The gap a pulled barrel opens, at the mouthpiece's exit radius.
-        records.push(format!(
-            "cylinder {} {}",
-            num(r_out),
-            desc.si_str("mouthpiece.barrel_pull_m", UnitKind::Length)?
-        ));
+        let pull = desc.si_str("mouthpiece.barrel_pull_m", UnitKind::Length)?;
+        segments.push(Segment::Cylinder {
+            radius: round10(r_out),
+            length: parse_f64(&pull, "mouthpiece.barrel_pull_m")?,
+        });
     }
-    Ok(records)
+    Ok(segments)
 }
 
-fn axial_record(xa: f64, ra: f64, xb: f64, rb: f64) -> Lowered<String> {
+fn axial_segment(xa: f64, ra: f64, xb: f64, rb: f64) -> Lowered<Segment> {
     let length = xb - xa;
     if length <= 0.0 {
         return Err(format!("non-positive axial length between {xa} and {xb}"));
     }
     Ok(if (ra - rb).abs() <= 1e-12 {
-        format!("cylinder {} {}", num(ra), num(length))
+        Segment::Cylinder {
+            radius: round10(ra),
+            length: round10(length),
+        }
     } else {
-        format!("cone {} {} {}", num(ra), num(rb), num(length))
+        Segment::Cone {
+            inlet_radius: round10(ra),
+            outlet_radius: round10(rb),
+            length: round10(length),
+        }
     })
 }
 
-/// Every bore station and chimney as one record; the bore is split at each chimney, never decimated.
-fn duct_records(
-    desc: &Description,
-    dims: &Dimensions,
-    open: &BTreeSet<i64>,
-) -> Lowered<Vec<String>> {
+/// Split at every station and chimney. Round once to the performance card's
+/// precision so the passive path sees exactly the geometry sent to the reed.
+fn instrument_duct(desc: &Description, dims: &Dimensions, open: &BTreeSet<i64>) -> Lowered<Duct> {
     let knots = bore_knots(dims)?;
     let holes = holes_of(desc, dims, open)?;
-    // Points in insertion order, as the Python lowerer's dict: a hole joins the first point within 1 nm.
-    let mut points: Vec<(f64, f64, Vec<(i64, f64, f64)>)> = Vec::new();
-    for &(x, r) in &knots {
-        match points.iter_mut().find(|point| point.0 == x) {
-            Some(point) => *point = (x, r, Vec::new()),
-            None => points.push((x, r, Vec::new())),
+    for number in open {
+        if !holes.contains_key(number) {
+            return Err(format!(
+                "fingering opens hole {number} absent from the specimen"
+            ));
         }
     }
+    // Points in insertion order, as the Python lowerer's dict: a hole joins the first point within 1 nm.
+    let mut points: Vec<(f64, f64, Vec<(i64, f64, f64)>)> =
+        knots.iter().map(|&(x, r)| (x, r, Vec::new())).collect();
     for (&number, &(x, height, radius)) in &holes {
         let at = match points.iter().position(|point| (point.0 - x).abs() < 1e-9) {
             Some(at) => at,
@@ -795,7 +838,7 @@ fn duct_records(
         points[at].2.push((number, height, radius));
     }
     points.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut records = mouthpiece_segments(desc, dims)?;
+    let mut segments = mouthpiece_segments(desc, dims)?;
     for (index, (x, bore_radius, here)) in points.iter().enumerate() {
         for &(number, height, radius) in here {
             if radius >= *bore_radius {
@@ -803,17 +846,74 @@ fn duct_records(
                     "hole-{number:02} radius {radius} is not below its bore radius {bore_radius}"
                 ));
             }
-            let sigma = u8::from(open.contains(&number));
-            records.push(format!(
-                "hole {} {} {} {sigma}",
-                num(radius),
-                num(height),
-                num(*bore_radius)
-            ));
+            segments.push(Segment::ToneHole {
+                hole_radius: round10(radius),
+                chimney_height: round10(height),
+                bore_radius: round10(*bore_radius),
+                state: if open.contains(&number) {
+                    HoleState::Open
+                } else {
+                    HoleState::Closed
+                },
+            });
         }
         if let Some((next_x, next_r, _)) = points.get(index + 1) {
-            records.push(axial_record(*x, *bore_radius, *next_x, *next_r)?);
+            segments.push(axial_segment(*x, *bore_radius, *next_x, *next_r)?);
         }
+    }
+    for (i, segment) in segments.iter().enumerate() {
+        segment
+            .validate()
+            .map_err(|e| format!("segment {i}: {e}"))?;
+    }
+    Ok(Duct { segments })
+}
+
+fn duct_records(desc: &Description, duct: &Duct) -> Lowered<Vec<String>> {
+    let mut records = Vec::with_capacity(duct.segments.len());
+    for (i, segment) in duct.segments.iter().enumerate() {
+        records.push(match *segment {
+            Segment::Cylinder { radius, length } => {
+                // The optional third mouthpiece segment preserves the author's SI spelling.
+                let length = if i == 2 && desc.has("mouthpiece.barrel_pull_m") {
+                    desc.si_str("mouthpiece.barrel_pull_m", UnitKind::Length)?
+                } else {
+                    num(length)
+                };
+                format!("cylinder {} {length}", num(radius))
+            }
+            Segment::Cone {
+                inlet_radius,
+                outlet_radius,
+                length,
+            } => {
+                format!(
+                    "cone {} {} {}",
+                    num(inlet_radius),
+                    num(outlet_radius),
+                    num(length)
+                )
+            }
+            Segment::ToneHole {
+                hole_radius,
+                chimney_height,
+                bore_radius,
+                state,
+            } => {
+                let sigma = match state {
+                    HoleState::Open => 1,
+                    HoleState::Closed => 0,
+                    HoleState::Vent(_) => return Err("expected a binary fingering".into()),
+                };
+                format!(
+                    "hole {} {} {} {sigma}",
+                    num(hole_radius),
+                    num(chimney_height),
+                    num(bore_radius)
+                )
+            }
+            Segment::Profile { .. } => return Err("expected a station bore".into()),
+        });
     }
     Ok(records)
 }
@@ -1316,6 +1416,40 @@ fn gas_field_rows(desc: &Description, format: CardFormat) -> Lowered<String> {
     Ok(rows)
 }
 
+/// Keep the exact epsilon token for the two card formats, and bind the
+/// same law for passive measurements without constructing a player.
+fn hole_interaction(desc: &Description) -> Lowered<Option<(&str, OpenHoleInteraction)>> {
+    if !desc.has("tonehole.interaction_law") && !desc.has("tonehole.interaction_epsilon") {
+        return Ok(None);
+    }
+    if desc.need("tonehole.interaction_law")? != "tmmi" {
+        return Err("tonehole.interaction_law must be tmmi".into());
+    }
+    let eps = desc.need("tonehole.interaction_epsilon")?;
+    let words: Vec<_> = eps.split_whitespace().collect();
+    let (token, piston) = match words.as_slice() {
+        [value] => (*value, false),
+        [value, "piston"] => (*value, true),
+        _ => {
+            return Err(format!(
+                "tonehole.interaction_epsilon must be 'EPSILON [piston]', got {eps:?}"
+            ));
+        }
+    };
+    let law = OpenHoleInteraction::new(parse_f64(token, "tonehole.interaction_epsilon")?)
+        .and_then(|law| if piston { law.with_piston() } else { Ok(law) })
+        .map_err(|e| format!("tonehole.interaction_epsilon: {e}"))?;
+    Ok(Some((token, law)))
+}
+
+fn hole_lengths(desc: &Description, fingering: &str) -> Lowered<Option<&'static str>> {
+    match desc.option("tonehole.lengths", fingering)? {
+        Some("lefebvre-scavone-2012") => Ok(Some("lefebvre-scavone-2012")),
+        None => Ok(None),
+        Some(other) => Err(format!("unsupported tonehole.lengths {other:?}")),
+    }
+}
+
 /// The rows between the bore and compile_limits, in the order the reed parser reads them.
 fn tail_rows(
     desc: &Description,
@@ -1324,35 +1458,22 @@ fn tail_rows(
     format: CardFormat,
 ) -> Lowered<String> {
     let mut rows = gas_field_rows(desc, format)?;
-    if desc.has("tonehole.interaction_law") {
-        let law = desc.need("tonehole.interaction_law")?;
-        let eps = desc.need("tonehole.interaction_epsilon")?;
-        let words: Vec<&str> = eps.split_whitespace().collect();
-        match words.as_slice() {
-            [eps_val] => match format {
-                CardFormat::V1 => {
-                    rows.push_str(&format!("open_hole_interaction {law} {eps_val}\n"))
-                }
-                CardFormat::V2 => rows.push_str(&format!(
-                    "open_hole_interaction law={law} epsilon={eps_val}\n"
-                )),
-            },
-            [eps_val, mutual @ "piston"] => match format {
-                CardFormat::V1 => {
-                    rows.push_str(&format!("open_hole_interaction {law} {eps_val} {mutual}\n"))
-                }
-                CardFormat::V2 => rows.push_str(&format!(
-                    "open_hole_interaction law={law} epsilon={eps_val} mutual={mutual}\n"
-                )),
-            },
-            _ => {
-                return Err(format!(
-                    "tonehole.interaction_epsilon must be 'EPSILON [piston]', got {eps:?}"
-                ));
+    if let Some((epsilon, law)) = hole_interaction(desc)? {
+        let suffix = match (law.is_piston(), format) {
+            (false, _) => "",
+            (true, CardFormat::V1) => " piston",
+            (true, CardFormat::V2) => " mutual=piston",
+        };
+        match format {
+            CardFormat::V1 => {
+                rows.push_str(&format!("open_hole_interaction tmmi {epsilon}{suffix}\n"))
             }
+            CardFormat::V2 => rows.push_str(&format!(
+                "open_hole_interaction law=tmmi epsilon={epsilon}{suffix}\n"
+            )),
         }
     }
-    if let Some(lengths) = desc.option("tonehole.lengths", fingering)? {
+    if let Some(lengths) = hole_lengths(desc, fingering)? {
         match format {
             CardFormat::V1 => rows.push_str(&format!("tonehole_lengths {lengths}\n")),
             CardFormat::V2 => rows.push_str(&format!("tonehole_lengths law={lengths}\n")),
@@ -1504,21 +1625,60 @@ struct Fingering {
     concert: String,
     register: String,
     open_holes: String,
+    source_id: Option<String>,
+}
+
+impl Fingering {
+    fn open_numbers(&self) -> Lowered<BTreeSet<i64>> {
+        let mut open = BTreeSet::new();
+        if self.open_holes != "-" {
+            for hole in self.open_holes.split(',') {
+                let number = hole
+                    .parse::<i64>()
+                    .map_err(|_| format!("fingering {} opens {hole:?}", self.name))?;
+                if !open.insert(number) {
+                    return Err(format!("fingering {} repeats hole {number}", self.name));
+                }
+            }
+        }
+        Ok(open)
+    }
 }
 
 /// The chart's rows plus each `fingering.<name>` row, placed before the first row of higher written pitch.
 fn fingerings(desc: &Description, root: &Path) -> Lowered<Vec<Fingering>> {
     let path = root.join(desc.need("fingering_chart")?);
     let origin = path.display().to_string();
+    // A standalone chart may live outside the geometry directory. A chart
+    // belonging to a different specimen can name valid but unrelated holes.
+    let chart = path.canonicalize().map_err(|e| format!("{origin}: {e}"))?;
+    if let Some(owner) = chart.parent().filter(|p| p.join("specimen.tsv").is_file()) {
+        let specimen = root.join(desc.need("specimen_dir")?);
+        let expected = specimen
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", specimen.display()))?;
+        if owner != expected {
+            return Err(format!(
+                "fingering chart {origin} does not belong to {}",
+                specimen.display()
+            ));
+        }
+    }
     let mut rows = Vec::new();
+    let mut names = BTreeSet::new();
     for row in table(&path, "frankensim.specimen-fingerings.v1")? {
         let get = |name: &str| field(&row, name, &origin).map(str::to_owned);
+        let name = get("fingering")?;
+        if !names.insert(name.clone()) {
+            return Err(format!("{origin}: duplicate fingering {name}"));
+        }
         rows.push(Fingering {
-            name: get("fingering")?,
+            name,
             written: get("written")?,
             concert: get("concert")?,
             register: get("register")?,
             open_holes: get("open_holes")?,
+            source_id: row.get("source_id").cloned(),
         });
     }
     for (key, value) in desc
@@ -1552,6 +1712,7 @@ fn fingerings(desc: &Description, root: &Path) -> Lowered<Vec<Fingering>> {
                 concert: concert.to_owned(),
                 register: register.to_owned(),
                 open_holes: open_holes.to_owned(),
+                source_id: None,
             },
         );
     }
@@ -1567,6 +1728,21 @@ fn fingerings(desc: &Description, root: &Path) -> Lowered<Vec<Fingering>> {
                 "{key}: {rest} is not one of the per-note keys {}",
                 PER_NOTE_KEYS.join(", ")
             ));
+        }
+    }
+    // A mislabeled note would select the wrong pressure or masquerade
+    // as a bore error. Other charts can use transposition or local notation.
+    if let Some(basis) = desc.get("chart.pitch_basis") {
+        if basis != "concert" {
+            return Err(format!("unsupported chart.pitch_basis {basis:?}"));
+        }
+        for row in &rows {
+            if row.written != row.concert || row.name != row.concert.to_ascii_lowercase() {
+                return Err(format!(
+                    "{origin}: fingering {} must match written {} and concert {}",
+                    row.name, row.written, row.concert
+                ));
+            }
         }
     }
     Ok(rows)
@@ -1606,18 +1782,11 @@ pub(super) fn lower_cards(
         .iter()
         .filter(|row| wanted.is_none_or(|name| name == row.name))
     {
-        let mut open = BTreeSet::new();
-        if row.open_holes != "-" {
-            for hole in row.open_holes.split(',') {
-                open.insert(
-                    hole.parse::<i64>()
-                        .map_err(|_| format!("fingering {} opens {hole:?}", row.name))?,
-                );
-            }
-        }
+        let open = row.open_numbers()?;
         let note = midi(&row.concert)?;
         let (pressure, rule) = pressure_for(desc, curve.as_deref(), note, reach, step, &row.name)?;
-        let records = duct_records(desc, &dims, &open)?;
+        let duct = instrument_duct(desc, &dims, &open)?;
+        let records = duct_records(desc, &duct)?;
         let name = format!("{prefix}.{level}.{}.performance", uiowa_name(note));
         if cards.iter().any(|(existing, _)| *existing == name) {
             return Err(format!(
@@ -1687,14 +1856,197 @@ fn extract_format_flag(args: &[String]) -> Lowered<(CardFormat, Vec<String>)> {
     Ok((format, remaining))
 }
 
+/// Refine only the lossy taper integration. Keep the original stations, junctions,
+/// bore length and inlet plane fixed, including the two exact end radii.
+fn subdivide_cones(duct: Duct, n: usize) -> Duct {
+    if n == 1 {
+        return duct;
+    }
+    let mut segments = Vec::new();
+    for segment in duct.segments {
+        if let Segment::Cone {
+            inlet_radius,
+            outlet_radius,
+            length,
+        } = segment
+        {
+            let mut start = inlet_radius;
+            for i in 1..=n {
+                let end = if i == n {
+                    outlet_radius
+                } else {
+                    inlet_radius + (outlet_radius - inlet_radius) * (i as f64 / n as f64)
+                };
+                segments.push(Segment::Cone {
+                    inlet_radius: start,
+                    outlet_radius: end,
+                    length: length / n as f64,
+                });
+                start = end;
+            }
+        } else {
+            segments.push(segment);
+        }
+    }
+    Duct { segments }
+}
+
+const IMPEDANCE_USAGE: &str = "usage: music_render instrument DESCRIPTION.tsv --impedance FINGERING LOW_HZ HIGH_HZ POINTS TEMPERATURE_K STATIC_PA SUBDIVISIONS [--described-holes]";
+
+/// A passive, uniform dry-air comparison across specimens. No pressure curve,
+/// reed, tuning target, or audio card participates in this calculation.
+fn passive_impedance(
+    desc: &Description,
+    root: &Path,
+    name: &str,
+    args: &[String],
+) -> Lowered<String> {
+    use super::json::json_string;
+    let (args, described) = match args {
+        [grid @ .., flag] if flag == "--described-holes" => (grid, true),
+        _ => (args, false),
+    };
+    let [low, high, points, temp, pressure, subdivisions] = args else {
+        return Err(IMPEDANCE_USAGE.into());
+    };
+    let lo = TAU * parse_f64(low, "LOW_HZ")?;
+    let hi = TAU * parse_f64(high, "HIGH_HZ")?;
+    let count = points
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (3..=8193).contains(n))
+        .ok_or("POINTS must be an integer in 3..=8193")?;
+    let n = subdivisions
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=16).contains(n))
+        .ok_or("SUBDIVISIONS must be an integer in 1..=16")?;
+    if !(lo > 0.0 && hi > lo && (hi * count as f64).is_finite()) {
+        return Err("expected finite 0 < LOW_HZ < HIGH_HZ".into());
+    }
+    let temperature_k = parse_f64(temp, "TEMPERATURE_K")?;
+    let pressure_pa = parse_f64(pressure, "STATIC_PA")?;
+    let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), temperature_k, pressure_pa)
+        .map_err(|e| format!("invalid dry-air state: {e:?}"))?;
+    let row = fingerings(desc, root)?
+        .into_iter()
+        .find(|row| row.name == name)
+        .ok_or_else(|| format!("no fingering {name} in the chart or description"))?;
+    let specimen = desc.need("specimen_dir")?;
+    let dims = dimensions(&root.join(specimen))?;
+    let duct = instrument_duct(desc, &dims, &row.open_numbers()?)?;
+    let mut size = duct.segments.len();
+    let mut holes = 0;
+    for segment in &duct.segments {
+        match segment {
+            Segment::Cone { .. } => size += n - 1,
+            Segment::ToneHole { .. } => holes += 1,
+            _ => {}
+        }
+    }
+    if size > 2_000_000 / count {
+        return Err(
+            "sweep exceeds 2000000 segment evaluations, reduce POINTS or SUBDIVISIONS".into(),
+        );
+    }
+    let duct = subdivide_cones(duct, n);
+    let (lengths, interaction) = if described {
+        (
+            hole_lengths(desc, name)?,
+            hole_interaction(desc)?.map(|(_, law)| law),
+        )
+    } else {
+        (None, None)
+    };
+    let loss = LossModel::Bessel;
+    let termination = Termination::FlangedOpen;
+    let failure = |e| format!("passive impedance for {name}: {e}");
+    let sweep = if lengths.is_none() && interaction.is_none() {
+        impedance_sweep(&duct, &gas, lo, hi, count, loss, termination).map_err(failure)?
+    } else {
+        let mut bore = GasFieldDuct::uniform(&duct, &gas).map_err(failure)?;
+        if lengths.is_some() {
+            bore = bore.with_printed_hole_lengths();
+        }
+        if let Some(law) = interaction {
+            bore = bore.with_open_hole_interaction(law);
+        }
+        // Same inclusive angular-frequency grid as fs_duct::impedance_sweep.
+        (0..count)
+            .map(|i| {
+                let omega = lo + (hi - lo) * i as f64 / (count - 1) as f64;
+                bore.response(omega, loss, termination, None)
+                    .map_err(|e| format!("{} at {} Hz", failure(e), omega / TAU))
+            })
+            .collect::<Lowered<Vec<_>>>()?
+    };
+    let mut fallback = Vec::new();
+    let mut samples = Vec::with_capacity(count);
+    let mut previous = 0.0;
+    for (i, sample) in sweep.iter().enumerate() {
+        if sample.composition == fs_duct::compose::CompositionMode::ScatteringIndependentHoles {
+            fallback.push(i);
+        }
+        let hz = sample.omega / TAU;
+        let z = sample.impedance;
+        if hz <= previous || !hz.is_finite() || !z.abs().is_finite() {
+            return Err("non-increasing or nonfinite impedance sample".into());
+        }
+        samples.push(format!("[{hz},{},{}]", z.re, z.im));
+        previous = hz;
+    }
+    let peaks = impedance_peaks(&sweep);
+    let interaction = interaction.map_or_else(
+        || "null".into(),
+        |law| {
+            format!(
+                "{{\"law\":\"tmmi\",\"epsilon\":{},\"piston\":{}}}",
+                law.epsilon(),
+                law.is_piston()
+            )
+        },
+    );
+    Ok(format!(
+        "{{\"schema\":\"frankensim.passive-impedance.v1\",\"description_id\":{},\"specimen_dir\":{},\
+         \"fingering_chart\":{},\"fingering_source_id\":{},\"fingering\":{},\"concert\":{},\"open_holes\":{},\
+         \"written\":{},\"register\":{},\"described_holes\":{described},\"hole_lengths\":{},\
+         \"open_hole_interaction\":{interaction},\"independent_fallback_indices\":{fallback:?},\
+         \"scope\":\"passive bore only, no played pitch\",\"gas\":\"dry_air_ussa1976\",\
+         \"temperature_k\":{temperature_k},\"static_pa\":{pressure_pa},\"loss\":\"Bessel\",\
+         \"termination\":\"FlangedOpen\",\"subdivisions\":{n},\"segments\":{size},\"tone_holes\":{holes},\
+         \"columns\":[\"hz\",\"real_pa_s_m3\",\"imag_pa_s_m3\"],\"samples\":[{}],\"peak_indices\":{peaks:?}}}",
+        json_string(desc.need("description_id")?),
+        json_string(specimen),
+        json_string(desc.need("fingering_chart")?),
+        row.source_id
+            .as_deref()
+            .map(json_string)
+            .unwrap_or_else(|| "null".into()),
+        json_string(name),
+        json_string(&row.concert),
+        json_string(&row.open_holes),
+        json_string(&row.written),
+        json_string(&row.register),
+        json_string(lengths.unwrap_or("engine")),
+        samples.join(",")
+    ))
+}
+
 pub(super) fn run(args: &[String], gas_options: &super::thermochemical::Options) -> Lowered<()> {
-    let usage = "usage: music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [--format v1|v2] [wind options] | DESCRIPTION.tsv --lower OUTDIR | DESCRIPTION.tsv --lower-v2 OUTDIR";
+    let usage = "usage: music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [--format v1|v2] [wind options] | DESCRIPTION.tsv --lower OUTDIR | DESCRIPTION.tsv --lower-v2 OUTDIR | DESCRIPTION.tsv --impedance FINGERING LOW_HZ HIGH_HZ POINTS TEMPERATURE_K STATIC_PA SUBDIVISIONS [--described-holes]";
     let (Some(description), Some(second), Some(third)) = (args.first(), args.get(1), args.get(2))
     else {
         return Err(usage.into());
     };
     let root = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
     let desc = Description::parse(&read_text(Path::new(description))?, description)?;
+    if second == "--impedance" {
+        if gas_options.has_any_gas_flags() {
+            return Err("--impedance uses uniform dry air and refuses --gas-* overrides".into());
+        }
+        println!("{}", passive_impedance(&desc, &root, third, &args[3..])?);
+        return Ok(());
+    }
     if second == "--lower" || second == "--lower-v2" {
         if args.len() != 3 {
             return Err(usage.into());
@@ -1798,6 +2150,251 @@ mod tests {
         assert_eq!(index.lines().count(), 2);
         let refused = lower(&desc, &root(), Some("zz9")).err().unwrap();
         assert!(refused.contains("no fingering zz9"), "{refused}");
+    }
+
+    #[test]
+    fn passive_double_reeds_use_the_chart_without_a_player() {
+        // G3: changing the input holes must change the passive response even
+        // when the description has no player-pressure curve for that note.
+        let args = ["20", "620", "301", "293.15", "101325", "1"].map(String::from);
+        for (file, notes) in [
+            ("bassoon/description.tsv", ["d2", "c3"]),
+            ("bassoon/description-d2.tsv", ["d2", "c3"]),
+            ("oboe/description.tsv", ["a4", "c5"]),
+            ("oboe/description-conservatoire-v1.tsv", ["a4", "c5"]),
+        ] {
+            let path = root().join("data/instruments/descriptions").join(file);
+            let mut desc = Description::parse(&read_text(&path).unwrap(), file).unwrap();
+            desc.keys.retain(|k, _| !k.starts_with("player."));
+            let [a, b] = notes.map(|note| {
+                let json = passive_impedance(&desc, &root(), note, &args).unwrap();
+                assert!(json.contains(&format!("\"fingering\":\"{note}\"")));
+                if file == "bassoon/description-d2.tsv" && note == "c3" {
+                    assert!(json.contains("almenraeder-1824-r10-r11-resolved-by-tmm-authored"));
+                }
+                assert_eq!(json.matches("],[").count(), 300);
+                assert!(!json.contains("\"peak_indices\":[]"));
+                json.split_once("\"samples\":").unwrap().1.to_owned()
+            });
+            assert_ne!(a, b, "{file}");
+        }
+    }
+
+    #[test]
+    fn passive_described_holes_follow_the_card_and_the_octave_vent() {
+        // G3: the same gas, grid and player-free input, changing only
+        // the hole laws or the oboe's octave vent (hole 3).
+        let args = [
+            "240",
+            "700",
+            "3",
+            "293.15",
+            "101325",
+            "1",
+            "--described-holes",
+        ]
+        .map(String::from);
+        let read = |file: &str| {
+            let path = root().join("data/instruments/descriptions").join(file);
+            Description::parse(&read_text(&path).unwrap(), file).unwrap()
+        };
+        let scan = |desc: &Description, name: &str, grid: &[String]| {
+            let json = passive_impedance(desc, &root(), name, grid).unwrap();
+            let samples = json
+                .split_once("\"samples\":")
+                .unwrap()
+                .1
+                .split_once(",\"peak_indices\"")
+                .unwrap()
+                .0;
+            eprintln!("{name} described={} {samples}", grid.len() == 7);
+            samples.to_owned()
+        };
+        let mut oboe = read("oboe/description-conservatoire-v1.tsv");
+        let bassoon = read("bassoon/description.tsv");
+        assert_ne!(
+            scan(&bassoon, "c3", &args),
+            scan(&bassoon, "c3", &args[..6])
+        );
+        let vented = scan(&oboe, "g5", &args);
+        assert_ne!(vented, scan(&oboe, "g4", &args));
+        let compact = scan(&oboe, "g5", &args[..6]);
+        assert_ne!(vented, compact);
+        oboe.keys
+            .insert("at.g5.tonehole.lengths".into(), "-".into());
+        let interaction_only = scan(&oboe, "g5", &args);
+        assert_ne!(vented, interaction_only);
+        assert_ne!(interaction_only, compact);
+        let json = passive_impedance(&oboe, &root(), "g5", &args).unwrap();
+        assert!(json.contains("\"hole_lengths\":\"engine\""));
+        assert!(json.contains("\"law\":\"tmmi\",\"epsilon\":2,\"piston\":true"));
+        assert!(json.contains("\"register\":\"second\""));
+        assert!(json.contains("\"independent_fallback_indices\":[]"));
+        oboe.keys
+            .insert("tonehole.interaction_epsilon".into(), "4 piston".into());
+        let err = passive_impedance(&oboe, &root(), "g5", &args).unwrap_err();
+        assert!(err.contains("tonehole.interaction_epsilon"), "{err}");
+    }
+
+    #[test]
+    fn passive_sweep_refuses_bad_grids_unknown_keys_and_conflicting_stations() {
+        let desc = Description::parse(&oboe_text(), "oboe").unwrap();
+        let args = ["20", "620", "301", "293.15", "101325", "1"].map(String::from);
+        for (index, value) in [
+            (0, "0"),
+            (1, "NaN"),
+            (1, "19"),
+            (2, "2"),
+            (2, "8194"),
+            (3, "inf"),
+            (4, "-1"),
+            (5, "0"),
+            (5, "17"),
+        ] {
+            let mut bad = args.clone();
+            bad[index] = value.into();
+            assert!(passive_impedance(&desc, &root(), "a4", &bad).is_err());
+        }
+        let error = passive_impedance(&desc, &root(), "absent", &args).unwrap_err();
+        assert!(error.contains("no fingering"));
+        let mut dims = dimensions(&root().join(desc.need("specimen_dir").unwrap())).unwrap();
+        let mut duplicate = dims
+            .iter()
+            .find(|((p, f), _)| p == "bore" && f.starts_with("station-"))
+            .unwrap()
+            .1
+            .clone();
+        *duplicate.get_mut("diameter").unwrap() *= 1.1;
+        dims.insert(("bore".into(), "station-conflict".into()), duplicate);
+        assert!(bore_knots(&dims).unwrap_err().contains("conflicting"));
+    }
+
+    // Locate the first interior maximum without using concert pitch.
+    // The second sweep resolves its frequency to a 0.01 Hz grid.
+    fn first_peak_hz(duct: &Duct) -> f64 {
+        let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101325.0).unwrap();
+        let sweep = |lo, hi, count| {
+            impedance_sweep(
+                duct,
+                &gas,
+                TAU * lo,
+                TAU * hi,
+                count,
+                LossModel::Bessel,
+                Termination::FlangedOpen,
+            )
+            .unwrap()
+        };
+        let coarse = sweep(20.0, 620.0, 601);
+        let center = coarse[impedance_peaks(&coarse)[0]].omega / TAU;
+        let fine = sweep(center - 1.0, center + 1.0, 201);
+        fine[impedance_peaks(&fine)[0]].omega / TAU
+    }
+
+    #[test]
+    #[ignore = "M8-W3f source resolution gate, run explicitly for the two historical specimens"]
+    fn passive_historical_station_ladder() {
+        // G3: thin the axial stations, retaining endpoints, all directly
+        // reported at-hole diameters and every chimney. No thinning in audio.
+        let mut worst = 0.0_f64;
+        for (file, notes) in [
+            ("bassoon/description-d2.tsv", ["d2", "c3"]),
+            ("oboe/description.tsv", ["a4", "c5"]),
+        ] {
+            let path = root().join("data/instruments/descriptions").join(file);
+            let desc = Description::parse(&read_text(&path).unwrap(), file).unwrap();
+            let dims = dimensions(&root().join(desc.need("specimen_dir").unwrap())).unwrap();
+            let mut stations: Vec<_> = dims
+                .iter()
+                .filter(|((p, f), _)| p == "bore" && f.starts_with("station-"))
+                .map(|(key, values)| (values["axial-position"], key))
+                .collect();
+            stations.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(stations.len() > 4);
+            let chart = fingerings(&desc, &root()).unwrap();
+            for note in notes {
+                let open = chart
+                    .iter()
+                    .find(|r| r.name == note)
+                    .unwrap()
+                    .open_numbers()
+                    .unwrap();
+                let hz = [4, 2, 1].map(|stride| {
+                    let mut subset = dims.clone();
+                    for (i, (_, key)) in stations.iter().enumerate() {
+                        if i % stride != 0 && i + 1 < stations.len() {
+                            subset.remove(*key);
+                        }
+                    }
+                    first_peak_hz(&instrument_duct(&desc, &subset, &open).unwrap())
+                });
+                let delta = 1200.0 * (hz[2] / hz[1]).log2();
+                eprintln!("{file} {note} stride_4_2_1_Hz={hz:?} last_delta_cents={delta}");
+                worst = worst.max(delta.abs());
+            }
+        }
+        assert!(worst <= 2.0, "M8-W3f station ladder moved {worst} cents");
+    }
+
+    #[test]
+    fn passive_cone_refinement_preserves_the_first_peak_and_sees_a_closed_hole() {
+        for (file, note) in [
+            ("bassoon/description.tsv", "c3"),
+            ("oboe/description-conservatoire-v1.tsv", "a4"),
+        ] {
+            let path = root().join("data/instruments/descriptions").join(file);
+            let desc = Description::parse(&read_text(&path).unwrap(), file).unwrap();
+            let dims = dimensions(&root().join(desc.need("specimen_dir").unwrap())).unwrap();
+            let row = fingerings(&desc, &root())
+                .unwrap()
+                .into_iter()
+                .find(|r| r.name == note)
+                .unwrap();
+            let mut open = row.open_numbers().unwrap();
+            let duct = instrument_duct(&desc, &dims, &open).unwrap();
+            let hz = [1, 2, 4].map(|n| first_peak_hz(&subdivide_cones(duct.clone(), n)));
+            let hole = open.pop_first().unwrap();
+            let altered = instrument_duct(&desc, &dims, &open).unwrap();
+            let changed = first_peak_hz(&subdivide_cones(altered, 4));
+            let shift = 1200.0 * (changed / hz[2]).log2().abs();
+            eprintln!(
+                "{file} {note} peaks_Hz={hz:?} closed_hole={hole} altered_Hz={changed} delta_cents={shift}"
+            );
+            assert!(
+                hz.windows(2)
+                    .all(|p| 1200.0 * (p[1] / p[0]).log2().abs() <= 2.0)
+            );
+            assert!(shift > 10.0);
+        }
+    }
+
+    #[test]
+    fn bassoon_crossover_rejects_foreign_charts_and_missing_holes() {
+        // G3: historical C3 uses numbers found on the modern instrument too.
+        // A hole-existence check alone would let the wrong chart through.
+        let dir = root().join("data/instruments/descriptions/bassoon");
+        let read =
+            |file: &str| Description::parse(&read_text(&dir.join(file)).unwrap(), file).unwrap();
+        let mut modern = read("description.tsv");
+        let mut mislabeled = read("description.tsv");
+        mislabeled.keys.remove("output.prefix");
+        mislabeled
+            .keys
+            .insert("fingering.d4".into(), "D4 C3 second 9".into());
+        let err = fingerings(&mislabeled, &root()).err().unwrap();
+        assert!(err.contains("concert C3"), "{err}");
+        let old = read("description-d2.tsv");
+        let dims = dimensions(&root().join(old.need("specimen_dir").unwrap())).unwrap();
+        let missing = instrument_duct(&old, &dims, &BTreeSet::from([25, 26])).unwrap_err();
+        assert!(missing.contains("hole 25 absent"), "{missing}");
+        modern.keys.insert(
+            "fingering_chart".into(),
+            old.need("fingering_chart").unwrap().into(),
+        );
+        for format in [CardFormat::V1, CardFormat::V2] {
+            let err = lower_cards(&modern, &root(), Some("c3"), format).unwrap_err();
+            assert!(err.contains("does not belong"), "{err}");
+        }
     }
 
     #[test]

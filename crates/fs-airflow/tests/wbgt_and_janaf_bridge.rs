@@ -11,6 +11,75 @@ use fs_airflow::wbgt::{
 const C_TO_K: f64 = 273.15;
 
 #[test]
+fn g3_sensible_heat_conserves_vapor_at_both_stations() {
+    for pressure in [65_000.0, 83_500.0, STANDARD_ATMOSPHERE_PA] {
+        for rh in [0.0, 0.15, 0.5, 1.0] {
+            let inlet =
+                WbgtInputs::new(303.15, rh, 310.0, 0.22).with_barometric_pressure_pa(pressure);
+            assert_eq!(inlet.after_sensible_heating(303.15).unwrap(), inlet);
+            let ambient = solve_indoor_wbgt(inlet).unwrap();
+            for local_k in [303.35, 327.15, 337.15] {
+                let heated = inlet.after_sensible_heating(local_k).unwrap();
+                assert_eq!(heated.barometric_pressure_pa, pressure);
+                assert!(rh == 0.0 || heated.relative_humidity < rh);
+                let station = solve_indoor_wbgt(heated).unwrap();
+                // At fixed p, W = (M_water / M_air) * e / (p - e).
+                let ratio = |e: f64| e / (pressure - e);
+                assert!(
+                    (ratio(station.ambient_vapor_pressure_pa)
+                        - ratio(ambient.ambient_vapor_pressure_pa))
+                    .abs()
+                        < 1e-14
+                );
+                match (station.dew_point_k, ambient.dew_point_k) {
+                    (Some(a), Some(b)) => assert!((a - b).abs() < 1e-9),
+                    (None, None) => assert_eq!(rh, 0.0),
+                    _ => panic!("sensible heat changed the presence of water vapor"),
+                }
+            }
+        }
+    }
+    let air = WbgtInputs::new(303.15, 0.15, 310.0, 0.22);
+    for local_k in [302.15, f64::NAN, 600.1] {
+        assert!(air.after_sensible_heating(local_k).is_err());
+    }
+    assert!(
+        WbgtInputs::new(303.15, 1.1, 310.0, 0.22)
+            .after_sensible_heating(330.0)
+            .is_err()
+    );
+}
+
+#[test]
+fn g1_wbgt_sensors_respond_to_local_air_speed_without_a_temperature_floor() {
+    // Heating alone leaves vapor pressure unchanged. A faster flow past
+    // the upper sensor reduces radiant loading on its globe and wick.
+    let at = |air_k, speed| {
+        let inlet = WbgtInputs::new(303.15, 0.15, 318.15, speed);
+        solve_indoor_wbgt(inlet.after_sensible_heating(air_k).unwrap()).unwrap()
+    };
+    let lower = at(303.35, 0.22);
+    let upper = at(305.95, 1.1);
+    assert!(upper.wbgt_indoor_k < lower.wbgt_indoor_k);
+    assert!(at(305.95, 0.22).wbgt_indoor_k > lower.wbgt_indoor_k);
+}
+
+#[test]
+fn g0_liquid_wick_dew_point_respects_the_cold_limit() {
+    let room = 298.15;
+    let pressure = saturation_vapor_pressure_water_pa(room).unwrap();
+    let floor = saturation_vapor_pressure_water_pa(180.0).unwrap();
+    let solve = |pv| solve_indoor_wbgt(WbgtInputs::new(room, pv / pressure, room, 0.5));
+    assert!(matches!(
+        solve(0.5 * floor),
+        Err(WbgtError::OutOfDomain { .. })
+    ));
+    assert_eq!(solve(0.0).unwrap().dew_point_k, None);
+    let cold = saturation_vapor_pressure_water_pa(253.15).unwrap();
+    assert!((solve(cold).unwrap().dew_point_k.unwrap() - 253.15).abs() < 1e-10);
+}
+
+#[test]
 fn wbgt_isothermal_saturated_room_equals_air_temperature_exactly() {
     let t_a = 30.0 + C_TO_K;
     let sol = solve_indoor_wbgt(WbgtInputs::new(t_a, 1.0, t_a, 0.5)).expect("valid isothermal");

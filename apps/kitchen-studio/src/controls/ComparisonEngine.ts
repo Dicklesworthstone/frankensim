@@ -88,14 +88,18 @@ export interface ComparisonScenarioSide {
   readonly label: string;
   readonly badge: string;
   readonly params: Readonly<Record<CanonicalParamKey, number>>;
-  readonly peakWalkinF: number;
-  readonly walkinPass41F: boolean;
+  readonly peakWalkinF: number | null;
+  readonly walkinPass41F: boolean | null;
   readonly rtuCoolingKw: number;
   readonly peakDemand15MinKw: number;
   readonly aisleWaitSec: number;
   readonly upperWbgtC: number;
   readonly captureEfficiencyPct: number;
-  readonly surrogate: WalkInSurrogateResult;
+  readonly surrogate: WalkInSurrogateResult | {
+    readonly decision: "escalate";
+    readonly in_validity_domain: false;
+    readonly escalate_reason: string | null;
+  };
 }
 
 export interface ComparisonDiffReport {
@@ -104,7 +108,7 @@ export interface ComparisonDiffReport {
   readonly simTimeSec: number;
   readonly baseline: ComparisonScenarioSide;
   readonly candidate: ComparisonScenarioSide;
-  readonly deltaPeakWalkinF: number;
+  readonly deltaPeakWalkinF: number | null;
   readonly deltaRtuCoolingKw: number;
   readonly deltaPeakDemand15MinKw: number;
   readonly deltaAisleWaitSec: number;
@@ -215,12 +219,15 @@ function evaluateSide(
     captureEfficiencyPct = snap.plume.capture_efficiency * 100;
   }
 
-  const peakWalkinF = surrogate.peak_box_air_decidegf / 10;
-  const walkinPass41F = surrogate.fda_box_air_pass;
+  // Both solvers can return a clamped preview for an out-of-domain query.
+  // Comparing those boundary values can make two refused scenarios look equal.
+  const admitted = surrogate.in_validity_domain && surrogate.decision === "use_surrogate";
+  const peakWalkinF = admitted ? surrogate.peak_box_air_decidegf / 10 : null;
+  const walkinPass41F = admitted ? surrogate.fda_box_air_pass : null;
   const aisleWaitSec = snap.clearance.aisle_wait_sec ?? Math.round(snap.clearance.aisle_congestion_index * 18);
 
-  const badge = !surrogate.in_validity_domain
-    ? "ESCALATE OOD"
+  const badge = peakWalkinF === null
+    ? "Outside model range"
     : walkinPass41F
       ? `${peakWalkinF.toFixed(1)}°F PASS`
       : `${peakWalkinF.toFixed(1)}°F FAIL`;
@@ -236,7 +243,11 @@ function evaluateSide(
     aisleWaitSec,
     upperWbgtC,
     captureEfficiencyPct,
-    surrogate,
+    surrogate: admitted ? surrogate : {
+      decision: "escalate",
+      in_validity_domain: false,
+      escalate_reason: surrogate.escalate_reason,
+    },
   };
 }
 
@@ -265,7 +276,9 @@ export function computeComparisonDiff(
     simTimeSec,
     baseline,
     candidate,
-    deltaPeakWalkinF: candidate.peakWalkinF - baseline.peakWalkinF,
+    deltaPeakWalkinF: candidate.peakWalkinF === null || baseline.peakWalkinF === null
+      ? null
+      : candidate.peakWalkinF - baseline.peakWalkinF,
     deltaRtuCoolingKw: candidate.rtuCoolingKw - baseline.rtuCoolingKw,
     deltaPeakDemand15MinKw: candidate.peakDemand15MinKw - baseline.peakDemand15MinKw,
     deltaAisleWaitSec: candidate.aisleWaitSec - baseline.aisleWaitSec,

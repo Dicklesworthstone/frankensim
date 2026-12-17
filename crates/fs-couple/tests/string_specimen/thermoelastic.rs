@@ -90,12 +90,25 @@ fn parts_with_expansion(
         Some(Pluck { station_frac: 0.4, height_m: 1e-3 }),
         incremental_ambient(), 1.0, RATE).unwrap();
     // Constant synthetic cp=10 J/(kg K); caloric mass retains loaded geometry.
-    let curve = EquilibriumEnthalpyPhaseCurve::try_new(card.content_hash(), vec![
-        EnthalpyPhaseKnot { specific_enthalpy_j_kg: -500.0, temperature_k: 250.0,
-            liquid_mass_fraction: 0.0, bulk_density_kg_m3: 1_000.0 },
-        EnthalpyPhaseKnot { specific_enthalpy_j_kg: 2_500.0, temperature_k: 550.0,
-            liquid_mass_fraction: 0.0, bulk_density_kg_m3: 1_000.0 },
-    ]).unwrap();
+    let curve = EquilibriumEnthalpyPhaseCurve::try_single_phase(
+        card.content_hash(),
+        fs_material::phase::SolidLiquidPhase::Solid,
+        vec![
+            EnthalpyPhaseKnot {
+                specific_enthalpy_j_kg: -500.0,
+                temperature_k: 250.0,
+                liquid_mass_fraction: 0.0,
+                bulk_density_kg_m3: 1_000.0,
+            },
+            EnthalpyPhaseKnot {
+                specific_enthalpy_j_kg: 2_500.0,
+                temperature_k: 550.0,
+                liquid_mass_fraction: 0.0,
+                bulk_density_kg_m3: 1_000.0,
+            },
+        ],
+    )
+    .unwrap();
     (mechanical, card, curve)
 }
 

@@ -134,8 +134,50 @@ fastest ordering, finite-domain admission and extrapolation refusal reuse the
 same prepared grid. This adds no equipment balance or separate interpolator.
 Physical multi-affine fixtures and a normalized-pack round trip test watts,
 flow, analytical SI derivatives, mixed-unit refusal and rating normalization.
-ASHRAE 205 representation parsing and the external EnergyPlus oracle campaign
-remain separate from this typed numerical map capability (bead `frankensim-ydxss`).
+The ASHRAE 205 adapters below cover fan and chiller cooling tables. Other layouts
+and the external EnergyPlus oracle remain open (bead `frankensim-ydxss`).
+
+`CurveCard::eval_in_domain_into` uses the same scored polynomial and grid
+evaluator with one caller-owned derivative slot per SI axis. The admitted
+32-axis limit bounds stack storage for intervals and partials. Refusals
+leave the output unchanged, including when a derivative overflows after
+interpolation. This path uses static diagnostics to avoid allocating axis
+names. `eval` retains named diagnostics for exploratory use. G0 tests cover
+normalized values, SI gradients, signed knots and refusal atomicity.
+
+### ASHRAE 205 fan query
+
+`performance::fan::FanMap` admits the SI columns of an RS0003 v2.0.0
+performance map. Standard flow (m³/s) or an exact speed number selects
+the first coordinate. Static pressure (Pa) varies fastest. Continuous
+maps interpolate both coordinates. Discrete maps select a published speed
+and interpolate only along pressure. All samples must be NORMAL. The
+adapter refuses extrapolation, standby mixtures and unmatched controls.
+The private dimensioned cards retain the source values. Their first
+knot is an internal anchor for unnormalized evaluation, with no rating
+claim. G0/G1 tests cover control selection, pressure ordering, units,
+bilinear interpolation, gaps in speed numbers and refusals.
+
+The CLI reads the numerical subset of an RS0003 JSON document. For example,
+`frankensim --json fan-map fan.json --pressure-pa 100 --speed-number 2 --license Apache-2.0`
+queries a discrete map. Use `--flow-m3-s` for continuous operation and
+declare the actual source license. The output gives a table estimate of
+standard flow, impeller rev/s and mechanical shaft power in watts. This
+query does not validate the entire representation, evaluate the stability
+curve, size a motor or predict the installed duct operating point.
+
+### ASHRAE 205 chiller cooling query
+
+`performance::chiller::ChillerMap` reads unscaled, all-NORMAL RS0001 v2.0.0
+cooling tables. Axes run from slowest to fastest in this order — evaporator
+flow (m³/s), leaving temperature (K), condenser flow (m³/s), entering
+temperature (K), then compressor sequence. Only continuous control interpolates
+between sequence numbers. G0/G1 tests check stage selection, interpolation
+and domain refusal. `chiller-map` returns input power, net evaporator and
+condenser capacities, oil cooler heat and auxiliary heat in watts as tabulated.
+It applies no balance correction, extrapolation, standby or cycling model.
+
+### Material claims
 
 - `PropertyKey` — (name, `fs_qty::Dims`) pair. The dims are registered
   on first insertion; reusing a name with different dims is a refusal,

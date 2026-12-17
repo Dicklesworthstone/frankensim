@@ -35,6 +35,10 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
+use fs_evidence::identity::canonical::{
+    CanonicalEncoder, CanonicalError, CanonicalLimits, CanonicalSchema, ChildSpec, EvidenceNodeId,
+    Field, FieldSpec, SemanticId, WireType,
+};
 use fs_evidence::{Certified, Evidence, NumericalCertificate, Op, ProvenanceHash};
 use fs_exec::Cx;
 
@@ -440,6 +444,48 @@ pub struct RouteRequest {
     pub max_cost_s: f64,
 }
 
+/// Registry and observed evidence in deterministic converter-name order.
+pub enum OracleSnapshotSchemaV1 {}
+
+impl CanonicalSchema for OracleSnapshotSchemaV1 {
+    const DOMAIN: &'static str = "org.frankensim.fs-geom.router.oracle.v1";
+    const NAME: &'static str = "router-oracle-snapshot";
+    const VERSION: u32 = 1;
+    const CONTEXT: &'static str =
+        "fsid rep-router-oracle-snapshot-v2, declared and observed edge models";
+    const FIELDS: &'static [FieldSpec] = &[FieldSpec::required("registry", WireType::Bytes)];
+}
+
+/// Exact oracle evidence read by planning, without any claim of origin.
+pub type OracleSnapshotIdV1 = EvidenceNodeId<OracleSnapshotSchemaV1>;
+
+/// Kind-level planning decision under the certified-first Pareto rule.
+pub enum RoutePlanSchemaV1 {}
+
+impl CanonicalSchema for RoutePlanSchemaV1 {
+    const DOMAIN: &'static str = "org.frankensim.fs-geom.router.plan.v1";
+    const NAME: &'static str = "router-plan";
+    const VERSION: u32 = 1;
+    const CONTEXT: &'static str = "chart kinds, certified-first winner, absolute error and seconds";
+    const FIELDS: &'static [FieldSpec] = &[
+        FieldSpec::child_of("oracle", &ChildSpec::for_identity::<OracleSnapshotIdV1>()),
+        FieldSpec::required("from", WireType::Utf8),
+        FieldSpec::required("to", WireType::Utf8),
+        FieldSpec::required("scale", WireType::FiniteF64),
+        FieldSpec::required("max-abs-error", WireType::FiniteF64),
+        FieldSpec::required("max-cost-s", WireType::FiniteF64),
+        FieldSpec::required("policy", WireType::Utf8),
+        FieldSpec::required("filter", WireType::Bytes),
+        FieldSpec::required("route", WireType::OrderedBytes),
+        FieldSpec::required("cost-s", WireType::FiniteF64),
+        FieldSpec::required("abs-error", WireType::FiniteF64),
+        FieldSpec::required("declared-certified", WireType::Bool),
+    ];
+}
+
+/// Identifies a planning decision, without asserting geometry or runner identity.
+pub type RoutePlanIdV1 = SemanticId<RoutePlanSchemaV1>;
+
 /// A winning conversion chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutePlan {
@@ -450,7 +496,8 @@ pub struct RoutePlan {
     /// Exact request/budgets under which the plan was admitted.
     request: RouteRequest,
     /// Canonical identity of the one-pass oracle snapshot used to plan.
-    oracle_snapshot_root: u64,
+    oracle_snapshot_root: OracleSnapshotIdV1,
+    id: RoutePlanIdV1,
     /// Predicted total cost, seconds.
     predicted_cost_s: f64,
     /// Composed absolute error bound.
@@ -493,8 +540,14 @@ impl RoutePlan {
 
     /// Canonical root of the spec-scoped oracle snapshot used by this plan.
     #[must_use]
-    pub fn oracle_snapshot_root(&self) -> u64 {
+    pub fn oracle_snapshot_root(&self) -> OracleSnapshotIdV1 {
         self.oracle_snapshot_root
+    }
+
+    /// Request, frozen filter decisions, oracle evidence and ordered winner.
+    #[must_use]
+    pub fn id(&self) -> RoutePlanIdV1 {
+        self.id
     }
 }
 
@@ -571,6 +624,8 @@ impl core::error::Error for RouteRefusal {}
 /// infeasibility.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoutePlanError {
+    /// The bounded identity encoder refused the snapshot or decision.
+    Identity(CanonicalError),
     /// A request field is malformed or outside its finite domain.
     InvalidRequest {
         /// Rejected field.
@@ -608,6 +663,7 @@ pub enum RoutePlanError {
 impl fmt::Display for RoutePlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Identity(error) => write!(f, "route identity refused: {error}"),
             Self::InvalidRequest { field, problem } => {
                 write!(f, "invalid route request {field}: {problem}")
             }
@@ -628,6 +684,12 @@ impl fmt::Display for RoutePlanError {
 }
 
 impl core::error::Error for RoutePlanError {}
+
+impl From<CanonicalError> for RoutePlanError {
+    fn from(error: CanonicalError) -> Self {
+        Self::Identity(error)
+    }
+}
 
 impl From<RouteRefusal> for RoutePlanError {
     fn from(refusal: RouteRefusal) -> Self {
@@ -684,7 +746,65 @@ struct EffectiveEdge {
 #[derive(Debug, Clone)]
 struct OracleSnapshot {
     edges: Vec<EffectiveEdge>,
-    root: u64,
+    root: OracleSnapshotIdV1,
+}
+
+// One byte per registered converter in the same name order as the snapshot.
+// A fallback still binds the preferred set that proved infeasible.
+#[derive(Clone, Copy)]
+enum RoutePolicy<'a> {
+    Full,
+    Required(&'a [u8]),
+    Preferred(&'a [u8]),
+    Fallback(&'a [u8]),
+}
+
+impl RoutePolicy<'_> {
+    fn allows(self, index: usize) -> bool {
+        match self {
+            Self::Full | Self::Fallback(_) => true,
+            Self::Required(mask) | Self::Preferred(mask) => mask[index] != 0,
+        }
+    }
+
+    fn decision_id(
+        self,
+        req: &RouteRequest,
+        oracle: OracleSnapshotIdV1,
+        edges: &[String],
+        winner: &Label,
+    ) -> Result<RoutePlanIdV1, CanonicalError> {
+        let (policy, mask) = match self {
+            Self::Full => ("full", &[][..]),
+            Self::Required(mask) => ("required", mask),
+            Self::Preferred(mask) => ("preferred", mask),
+            Self::Fallback(mask) => ("fallback", mask),
+        };
+        // At most 256 names of 256 bytes each plus length frames and a 4096-byte mask.
+        let limits = CanonicalLimits::new(1 << 17, 1 << 17, 16, 256, 4096);
+        Ok(CanonicalEncoder::<RoutePlanIdV1, _>::new(limits, || false)?
+            .child(Field::new(0, "oracle"), oracle)?
+            .utf8(Field::new(1, "from"), &req.from)?
+            .utf8(Field::new(2, "to"), &req.to)?
+            .finite_f64(Field::new(3, "scale"), req.scale)?
+            .finite_f64(Field::new(4, "max-abs-error"), req.max_abs_error)?
+            .finite_f64(Field::new(5, "max-cost-s"), req.max_cost_s)?
+            .utf8(Field::new(6, "policy"), policy)?
+            .bytes(Field::new(7, "filter"), mask)?
+            .ordered_bytes(
+                Field::new(8, "route"),
+                edges.len() as u64,
+                edges.iter().map(String::as_bytes),
+            )?
+            .finite_f64(Field::new(9, "cost-s"), winner.cost)?
+            .finite_f64(Field::new(10, "abs-error"), winner.err)?
+            .flag(
+                Field::new(11, "declared-certified"),
+                winner.uncertified == 0,
+            )?
+            .finish()?
+            .id())
+    }
 }
 
 struct ExecutedRoute {
@@ -779,7 +899,10 @@ impl Router {
 
     /// Effective cost of an edge: measured prediction when the oracle has one,
     /// else the a-priori base cost. Backend failure never aliases missing data.
-    fn edge_cost(spec: &ConverterSpec, oracle: &dyn CostOracle) -> Result<f64, RoutePlanError> {
+    fn edge_cost(
+        spec: &ConverterSpec,
+        oracle: &dyn CostOracle,
+    ) -> Result<(f64, bool), RoutePlanError> {
         let measured =
             oracle
                 .measured_cost_s(spec)
@@ -796,7 +919,7 @@ impl Router {
                 problem: "must be finite and nonnegative".to_string(),
             });
         }
-        Ok(cost)
+        Ok((cost, measured.is_some()))
     }
 
     /// Effective error model: learned observations may only INCREASE an
@@ -806,9 +929,9 @@ impl Router {
     fn edge_error(
         spec: &ConverterSpec,
         oracle: &dyn CostOracle,
-    ) -> Result<ErrorModel, RoutePlanError> {
+    ) -> Result<(ErrorModel, Option<f64>), RoutePlanError> {
         if spec.certified {
-            return Ok(spec.error);
+            return Ok((spec.error, None));
         }
         let measured =
             oracle
@@ -818,27 +941,28 @@ impl Router {
                     field: "measured_error_abs",
                     problem: error.to_string(),
                 })?;
-        match (spec.error, measured) {
-            (ErrorModel::AdditiveAbs(declared), Some(measured)) => {
-                if !measured.is_finite() || measured < 0.0 {
-                    return Err(RoutePlanError::InvalidOracle {
-                        edge: spec.name.clone(),
-                        field: "measured_error_abs",
-                        problem: "must be finite and nonnegative".to_string(),
-                    });
-                }
-                Ok(ErrorModel::AdditiveAbs(declared.max(measured)))
-            }
-            (declared, _) => Ok(declared),
+        if measured.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            return Err(RoutePlanError::InvalidOracle {
+                edge: spec.name.clone(),
+                field: "measured_error_abs",
+                problem: "must be finite and nonnegative".to_string(),
+            });
         }
+        let effective = match (spec.error, measured) {
+            (ErrorModel::AdditiveAbs(declared), Some(value)) => {
+                ErrorModel::AdditiveAbs(declared.max(value))
+            }
+            (declared, _) => declared,
+        };
+        Ok((effective, measured))
     }
 
     fn oracle_snapshot(&self, oracle: &dyn CostOracle) -> Result<OracleSnapshot, RoutePlanError> {
         let mut effective = Vec::with_capacity(self.edges.len());
-        let mut identity = fs_obs::ident::IdentityBuilder::new("rep-router-oracle-snapshot-v1");
+        let mut identity = fs_obs::ident::IdentityBuilder::new("rep-router-oracle-snapshot-v2");
         for spec in &self.edges {
-            let cost = Self::edge_cost(spec, oracle)?;
-            let error = Self::edge_error(spec, oracle)?;
+            let (cost, cost_measured) = Self::edge_cost(spec, oracle)?;
+            let (error, measured_error) = Self::edge_error(spec, oracle)?;
             let (error_tag, error_value) = error.identity_fields();
             identity = identity
                 .str("edge_name", &spec.name)
@@ -848,14 +972,27 @@ impl Router {
                 .u64("declared_error_tag", spec.error.identity_fields().0)
                 .f64_bits("declared_error_value", spec.error.identity_fields().1)
                 .flag("declared_certified", spec.certified)
+                .flag("cost_measured", cost_measured)
                 .f64_bits("effective_cost_s", cost)
+                .flag("error_measured", measured_error.is_some())
+                .f64_bits("measured_error_abs", measured_error.unwrap_or(0.0))
                 .u64("effective_error_tag", error_tag)
                 .f64_bits("effective_error_value", error_value);
             effective.push(EffectiveEdge { cost, error });
         }
+        // Bind the complete framed stream, never the legacy 64-bit root.
+        // Each bounded edge contributes less than 2 KiB including field tags.
+        let limits = CanonicalLimits::new(1 << 24, 1 << 23, 1, 1, 4096);
+        let root = CanonicalEncoder::<OracleSnapshotIdV1, _>::new(limits, || false)?
+            .bytes(
+                Field::new(0, "registry"),
+                identity.finish().canonical_bytes(),
+            )?
+            .finish()?
+            .id();
         Ok(OracleSnapshot {
             edges: effective,
-            root: identity.finish().root(),
+            root,
         })
     }
 
@@ -885,9 +1022,8 @@ impl Router {
         &self,
         req: &RouteRequest,
         snapshot: &OracleSnapshot,
-        include: &dyn Fn(&ConverterSpec) -> bool,
+        policy: RoutePolicy<'_>,
     ) -> Result<Vec<Label>, RoutePlanError> {
-        Self::validate_request(req)?;
         let start = Label {
             cost: 0.0,
             err: 0.0,
@@ -907,7 +1043,10 @@ impl Router {
                 .expect("labels always have a node")
                 .clone();
             for (idx, spec) in self.edges.iter().enumerate() {
-                if !include(spec) || spec.from != at || label.nodes.iter().any(|n| n == &spec.to) {
+                if !policy.allows(idx)
+                    || spec.from != at
+                    || label.nodes.iter().any(|n| n == &spec.to)
+                {
                     continue; // not outgoing, or would revisit (simple paths)
                 }
                 expansions = expansions
@@ -1032,11 +1171,20 @@ impl Router {
         req: &RouteRequest,
         oracle: &dyn CostOracle,
     ) -> Result<RoutePlan, RoutePlanError> {
-        self.plan_with_edge_filter(req, oracle, |_| true)
+        Self::validate_request(req)?;
+        let snapshot = self.oracle_snapshot(oracle)?;
+        self.plan_from_snapshot(req, &snapshot, RoutePolicy::Full)
+    }
+
+    fn freeze_filter(&self, include: impl Fn(&ConverterSpec) -> bool) -> Vec<u8> {
+        self.edges
+            .iter()
+            .map(|spec| u8::from(include(spec)))
+            .collect()
     }
 
     /// Solve while excluding edges that do not satisfy `include`. The filter
-    /// is deterministic policy input; it does not rebuild or clone the graph.
+    /// runs once per registered edge in name order before the search.
     ///
     /// # Errors
     /// Any malformed request/oracle/arithmetic failure or an infeasible
@@ -1047,8 +1195,10 @@ impl Router {
         oracle: &dyn CostOracle,
         include: impl Fn(&ConverterSpec) -> bool,
     ) -> Result<RoutePlan, RoutePlanError> {
+        Self::validate_request(req)?;
         let snapshot = self.oracle_snapshot(oracle)?;
-        self.plan_from_snapshot(req, &snapshot, &include)
+        let mask = self.freeze_filter(include);
+        self.plan_from_snapshot(req, &snapshot, RoutePolicy::Required(&mask))
     }
 
     /// Prefer a filtered route, then fall back to the full graph only when the
@@ -1065,11 +1215,13 @@ impl Router {
         oracle: &dyn CostOracle,
         include: impl Fn(&ConverterSpec) -> bool,
     ) -> Result<RoutePlan, RoutePlanError> {
+        Self::validate_request(req)?;
         let snapshot = self.oracle_snapshot(oracle)?;
-        match self.plan_from_snapshot(req, &snapshot, &include) {
+        let mask = self.freeze_filter(include);
+        match self.plan_from_snapshot(req, &snapshot, RoutePolicy::Preferred(&mask)) {
             Ok(plan) => Ok(plan),
             Err(RoutePlanError::Infeasible(_)) => {
-                self.plan_from_snapshot(req, &snapshot, &|_| true)
+                self.plan_from_snapshot(req, &snapshot, RoutePolicy::Fallback(&mask))
             }
             Err(error) => Err(error),
         }
@@ -1079,16 +1231,18 @@ impl Router {
         &self,
         req: &RouteRequest,
         snapshot: &OracleSnapshot,
-        include: &dyn Fn(&ConverterSpec) -> bool,
+        policy: RoutePolicy<'_>,
     ) -> Result<RoutePlan, RoutePlanError> {
-        let front = self.pareto_front(req, snapshot, include)?;
+        let front = self.pareto_front(req, snapshot, policy)?;
         let admissible: Vec<&Label> = front
             .iter()
             .filter(|l| l.err <= req.max_abs_error && l.cost <= req.max_cost_s)
             .collect();
         if let Some(winner) = self.pick_winner(&admissible) {
+            let edges = self.path_names(&winner.path);
             return Ok(RoutePlan {
-                edges: self.path_names(&winner.path),
+                id: policy.decision_id(req, snapshot.root, &edges, winner)?,
+                edges,
                 planned_specs: winner
                     .path
                     .iter()
@@ -1207,8 +1361,9 @@ impl Router {
         req: &RouteRequest,
         oracle: &dyn CostOracle,
     ) -> Result<RouteExplanation, RoutePlanError> {
+        Self::validate_request(req)?;
         let snapshot = self.oracle_snapshot(oracle)?;
-        let front = self.pareto_front(req, &snapshot, &|_| true)?;
+        let front = self.pareto_front(req, &snapshot, RoutePolicy::Full)?;
         let candidates: Vec<RouteCandidate> = front
             .iter()
             .map(|l| RouteCandidate {
@@ -1479,15 +1634,18 @@ impl Router {
         oracle: &mut dyn CostOracle,
         cx: &Cx<'_>,
     ) -> Result<ChainOutcome, ExecuteError> {
-        cx.checkpoint().map_err(|_| ExecuteError {
-            edge: plan
-                .edges
-                .last()
-                .cloned()
-                .unwrap_or_else(|| "<identity-route>".to_string()),
-            kind: ExecuteErrorKind::Cancelled,
-            detail: "route cancellation requested before evidence persistence".to_string(),
-        })?;
+        let check_publication = || {
+            cx.checkpoint().map_err(|_| ExecuteError {
+                edge: plan
+                    .edges
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "<identity-route>".to_string()),
+                kind: ExecuteErrorKind::Cancelled,
+                detail: "route cancellation requested before evidence persistence".to_string(),
+            })
+        };
+        check_publication()?;
         let current_snapshot = self.oracle_snapshot(oracle).map_err(|error| ExecuteError {
             edge: "<plan>".to_string(),
             kind: ExecuteErrorKind::OracleRead,
@@ -1522,6 +1680,8 @@ impl Router {
             kind: ExecuteErrorKind::PlanContradiction,
             detail: contradiction_details.join("; "),
         });
+        // The final snapshot can call a live backend after the previous poll.
+        check_publication()?;
         let mut record_error = None;
         if !executed.observations.is_empty()
             && let Err(error) = oracle.record_batch(&executed.observations)
@@ -1551,6 +1711,7 @@ impl Router {
             (None, None) => {}
         }
         Ok(ChainOutcome {
+            plan_id: plan.id,
             receipt: executed.receipt,
             measured_cost_s: executed.measured_cost_s,
         })
@@ -1688,6 +1849,7 @@ impl core::error::Error for EdgeOutcomeError {}
 /// A fully executed chain: the composed receipt and measured cost.
 #[derive(Debug, Clone)]
 pub struct ChainOutcome {
+    plan_id: RoutePlanIdV1,
     /// Composed achieved-error evidence for the whole chain.
     receipt: Evidence<f64>,
     /// Total measured cost, seconds.
@@ -1695,6 +1857,12 @@ pub struct ChainOutcome {
 }
 
 impl ChainOutcome {
+    /// Planning decision executed by this chain, separate from the achieved error.
+    #[must_use]
+    pub const fn plan_id(&self) -> RoutePlanIdV1 {
+        self.plan_id
+    }
+
     /// Immutable composed achieved-error evidence minted by router execution.
     #[must_use]
     pub const fn receipt(&self) -> &Evidence<f64> {
@@ -1887,7 +2055,6 @@ mod tests {
 
     /// Brute-force oracle: every simple path by DFS, Pareto-filtered.
     fn oracle_front(r: &Router, request: &RouteRequest) -> Vec<(f64, f64, u32)> {
-        let oracle = MemoryCostOracle::new();
         let mut paths: Vec<(f64, f64, u32)> = Vec::new();
         let mut stack = vec![(
             request.from.clone(),
@@ -1907,10 +2074,8 @@ mod tests {
                     n2.push(spec.to.clone());
                     stack.push((
                         spec.to.clone(),
-                        cost + Router::edge_cost(spec, &oracle).expect("fixture oracle is valid"),
-                        Router::edge_error(spec, &oracle)
-                            .expect("fixture oracle is valid")
-                            .compose_upper(err, request.scale),
+                        cost + spec.base_cost_s,
+                        spec.error.compose_upper(err, request.scale),
                         unc + u32::from(!spec.certified),
                         n2,
                     ));
@@ -1982,6 +2147,48 @@ mod tests {
         }
         for _ in 0..25 {
             assert_eq!(r2.plan(&req("mesh", 0.06, 10.0), &oracle).unwrap(), plan);
+        }
+    }
+
+    #[test]
+    fn g3_same_route_distinguishes_budgets_and_frozen_filter_policy() {
+        let router = test_router();
+        let oracle = MemoryCostOracle::new();
+        let request = req("mesh", 0.06, 10.0);
+        let plan = router.plan(&request, &oracle).unwrap();
+        let mut scaled = request.clone();
+        scaled.scale = 2.0;
+        let calls = std::cell::Cell::new(0);
+        let fallback = router
+            .plan_prefer_edge_filter(&request, &oracle, |_| {
+                calls.set(calls.get() + 1);
+                false
+            })
+            .unwrap();
+        assert_eq!(calls.get(), router.edges().len());
+
+        let mut ids = BTreeSet::from([plan.id()]);
+        for decision in [
+            router.plan(&scaled, &oracle).unwrap(),
+            router.plan(&req("mesh", 0.07, 10.0), &oracle).unwrap(),
+            router.plan(&req("mesh", 0.06, 11.0), &oracle).unwrap(),
+            router
+                .plan_with_edge_filter(&request, &oracle, |_| true)
+                .unwrap(),
+            router
+                .plan_with_edge_filter(&request, &oracle, |s| s.certified)
+                .unwrap(),
+            router
+                .plan_prefer_edge_filter(&request, &oracle, |s| s.certified)
+                .unwrap(),
+            router
+                .plan_prefer_edge_filter(&request, &oracle, |s| s.to == "spline")
+                .unwrap(),
+            fallback,
+        ] {
+            assert_eq!(decision.edges(), plan.edges());
+            assert_eq!(decision.oracle_snapshot_root(), plan.oracle_snapshot_root());
+            assert!(ids.insert(decision.id()), "aliased decision {decision:?}");
         }
     }
 
@@ -2113,13 +2320,22 @@ mod tests {
         }
     }
 
-    struct FlippingOracle(std::cell::Cell<u64>);
+    struct FlippingOracle<'a> {
+        reads: std::cell::Cell<usize>,
+        costs: [Option<f64>; 3],
+        cancel_on_final_read: Option<&'a CancelGate>,
+    }
 
-    impl CostOracle for FlippingOracle {
+    impl CostOracle for FlippingOracle<'_> {
         fn measured_cost_s(&self, _spec: &ConverterSpec) -> Result<Option<f64>, CostOracleError> {
-            let call = self.0.get();
-            self.0.set(call + 1);
-            Ok(Some(if call == 0 { 1.0 } else { 2.0 }))
+            let call = self.reads.get();
+            self.reads.set(call + 1);
+            if call == 2
+                && let Some(gate) = self.cancel_on_final_read
+            {
+                gate.request();
+            }
+            Ok(self.costs[call])
         }
 
         fn measured_error_abs(
@@ -2133,7 +2349,7 @@ mod tests {
             &mut self,
             _observations: &[ValidatedEdgeObservation],
         ) -> Result<(), CostOracleError> {
-            Ok(())
+            panic!("a stale or cancelled plan must never publish observations")
         }
     }
 
@@ -2347,6 +2563,38 @@ mod tests {
     }
 
     #[test]
+    fn g3_missing_and_numerically_equal_oracle_evidence_are_distinct() {
+        let mut router = Router::new();
+        router
+            .register(edge(
+                "frep",
+                "mesh",
+                "direct",
+                1.0,
+                ErrorModel::AdditiveAbs(0.1),
+                false,
+            ))
+            .unwrap();
+        let request = req("mesh", 0.1, 1.0);
+        let plan = router.plan(&request, &MemoryCostOracle::new()).unwrap();
+        let mut snapshots = BTreeSet::from([plan.oracle_snapshot_root()]);
+        for (cost, error) in [(Some(1.0), None), (None, Some(0.1)), (None, Some(0.05))] {
+            let mut measured = MalformedOracle { cost, error };
+            let updated = router.plan(&request, &measured).unwrap();
+            assert_eq!(updated.predicted_cost_s(), plan.predicted_cost_s());
+            assert_eq!(updated.composed_abs_error(), plan.composed_abs_error());
+            assert!(snapshots.insert(updated.oracle_snapshot_root()));
+            assert_ne!(updated.id(), plan.id());
+            with_cx(|cx| {
+                let failure = router
+                    .execute(&plan, &BTreeMap::new(), &mut measured, cx)
+                    .unwrap_err();
+                assert_eq!(failure.kind, ExecuteErrorKind::InvalidPlan);
+            });
+        }
+    }
+
+    #[test]
     fn oracle_snapshot_rejects_read_failure_and_post_plan_drift() {
         with_cx(|cx| {
             let mut router = Router::new();
@@ -2371,8 +2619,6 @@ mod tests {
                 router.plan(&request, &ReadFailureOracle),
                 Err(RoutePlanError::InvalidOracle { .. })
             ));
-            let mut oracle = FlippingOracle(std::cell::Cell::new(0));
-            let plan = router.plan(&request, &oracle).unwrap();
             let runners: BTreeMap<String, Box<dyn EdgeRunner>> = BTreeMap::from([(
                 "a->b/snapshot".to_string(),
                 Box::new(FixedRunner {
@@ -2380,11 +2626,35 @@ mod tests {
                     cost: 1.0,
                 }) as Box<dyn EdgeRunner>,
             )]);
+            for (costs, reads) in [
+                ([Some(1.0), Some(2.0), None], 2),
+                ([None, None, Some(1.0)], 3),
+            ] {
+                let mut oracle = FlippingOracle {
+                    reads: std::cell::Cell::new(0),
+                    costs,
+                    cancel_on_final_read: None,
+                };
+                let plan = router.plan(&request, &oracle).unwrap();
+                let error = router
+                    .execute(&plan, &runners, &mut oracle, cx)
+                    .unwrap_err();
+                assert_eq!(error.kind, ExecuteErrorKind::InvalidPlan);
+                assert!(error.detail.contains("oracle evidence changed"));
+                assert_eq!(oracle.reads.get(), reads);
+            }
+
+            // G4: cancellation during the final stable read must prevent publication.
+            let mut oracle = FlippingOracle {
+                reads: std::cell::Cell::new(0),
+                costs: [None; 3],
+                cancel_on_final_read: Some(cx.cancel_gate()),
+            };
+            let plan = router.plan(&request, &oracle).unwrap();
             let error = router
                 .execute(&plan, &runners, &mut oracle, cx)
                 .unwrap_err();
-            assert_eq!(error.kind, ExecuteErrorKind::InvalidPlan);
-            assert!(error.detail.contains("oracle evidence changed"));
+            assert_eq!(error.kind, ExecuteErrorKind::Cancelled);
         });
     }
 
@@ -2828,6 +3098,7 @@ mod tests {
                 }),
             );
             let out = r.execute(&plan, &runners, &mut oracle, cx).unwrap();
+            assert_eq!(out.plan_id(), plan.id());
             // Composed receipt: errors add; the chain's measured error must
             // sit inside the plan's composed certificate (G3).
             assert!((out.receipt.qoi - 0.022).abs() < 1e-15);

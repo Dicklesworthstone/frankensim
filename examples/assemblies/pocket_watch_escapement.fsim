@@ -49,6 +49,8 @@
     :history (constant 0.000025N*m))
   (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
     :quantity "angle" :dims (0 0 0 0 0 0))
+  (probe "spin" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0))
   ; Declared limit (illustrative) on peak angular amplitude (emergent A* = 1.574 rad ~ 90.2 deg)
   (requirement "amplitude_cap" :probe "turn" :stat max :relation at-most :limit 2.5rad)
 )

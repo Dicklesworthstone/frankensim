@@ -2,7 +2,7 @@
 
 use fs_evidence::ValidityDomain;
 
-use super::{CurveAxis, MatDbError, invalid};
+use super::{CurveAxis, MAX_AXES, MatDbError, invalid};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PreparedGrid {
@@ -10,6 +10,7 @@ pub(super) struct PreparedGrid {
     strides: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
 struct Interval {
     lower: usize,
     upper: usize,
@@ -57,39 +58,36 @@ impl PreparedGrid {
         })
     }
 
-    pub(super) fn evaluate(&self, values: &[f64], x: &[f64]) -> (f64, Vec<f64>) {
-        let intervals: Vec<_> = self
-            .coordinates
-            .iter()
-            .zip(x)
-            .map(|(nodes, &coordinate)| {
-                if nodes.len() == 1 {
-                    Interval {
-                        lower: 0,
-                        upper: 0,
-                        fraction: 0.0,
-                        spacing: 1.0,
-                    }
-                } else {
-                    let upper = nodes
-                        .partition_point(|&u| u <= coordinate)
-                        .clamp(1, nodes.len() - 1);
-                    let lower = upper - 1;
-                    let spacing = nodes[upper] - nodes[lower];
-                    Interval {
-                        lower,
-                        upper,
-                        fraction: (coordinate - nodes[lower]) / spacing,
-                        spacing,
-                    }
-                }
-            })
-            .collect();
-        let value = self.contract(values, &intervals, 0, 0, None);
-        let gradient = (0..x.len())
-            .map(|axis| self.contract(values, &intervals, 0, 0, Some(axis)))
-            .collect();
-        (value, gradient)
+    pub(super) fn evaluate(&self, values: &[f64], x: &[f64], gradient: &mut [f64]) -> f64 {
+        // Card admission bounds the rank. Singleton coordinates retain the
+        // degenerate interval and have exactly zero partial derivative.
+        let mut storage = [Interval {
+            lower: 0,
+            upper: 0,
+            fraction: 0.0,
+            spacing: 1.0,
+        }; MAX_AXES];
+        let intervals = &mut storage[..x.len()];
+        for ((cell, nodes), &coordinate) in intervals.iter_mut().zip(&self.coordinates).zip(x) {
+            if nodes.len() > 1 {
+                let upper = nodes
+                    .partition_point(|&u| u <= coordinate)
+                    .clamp(1, nodes.len() - 1);
+                let lower = upper - 1;
+                let spacing = nodes[upper] - nodes[lower];
+                *cell = Interval {
+                    lower,
+                    upper,
+                    fraction: (coordinate - nodes[lower]) / spacing,
+                    spacing,
+                };
+            }
+        }
+        let value = self.contract(values, intervals, 0, 0, None);
+        for (axis, d) in gradient.iter_mut().enumerate() {
+            *d = self.contract(values, intervals, 0, 0, Some(axis));
+        }
+        value
     }
 
     fn contract(

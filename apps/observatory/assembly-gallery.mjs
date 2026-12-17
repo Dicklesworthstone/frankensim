@@ -8,6 +8,7 @@
 
 export const ASSEMBLY_LIMITS = Object.freeze({bytes: 256 * 1024});
 export const ASSEMBLY_ANALYSES = Object.freeze(['transient', 'modal', 'harmonic', 'stationary']);
+export const BLOCK_PRECISIONS = Object.freeze(['f64', 'f32', 'mixed']);
 
 const PACKS = Object.freeze({
   steel: 'examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk',
@@ -60,12 +61,12 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     materials: [PACKS.srm],
     analyses: ['stationary'],
     defaultAnalysis: 'stationary',
-    summary: '1-D steady conduction with certified conductivity uncertainty and an 8-term QoI requirement verdict.',
+    summary: 'Steady heat flow. Independent face tolerances take the temperature difference outside the 20 K condition. Compare with fixed face temperatures.',
   }),
   item('elevator', 'Otis pawl-and-rack safety catch', {
     materials: [PACKS.a36, PACKS.rope],
     interfaces: [PACKS.kats],
-    summary: 'Rope cut releases leaf-sprung pawl into steel tooth rack; Hertz contact arrests fall under 1.9 mm.',
+    summary: 'Cut the rope and compare maximum fall against the 1.9 mm limit. Reset between experiments.',
   }),
   item('pocket_watch_escapement', 'Pocket-watch Swiss-lever escapement', {
     materials: [PACKS.steel, PACKS.oil],
@@ -214,6 +215,545 @@ const byId = new Map(ASSEMBLY_GALLERY.map(entry => [entry.id, entry]));
 
 export function galleryEntry(id) {
   return typeof id === 'string' && byId.has(id) ? byId.get(id) : null;
+}
+
+// The marker selects a single local reference to fetch. Only the complete
+// study can select its preset. Names and paths in the upload are never used.
+export const COOLING_STUDIES = Object.freeze({
+  'pulse-amplitude': ':target power-schedule-scale',
+  'pulse-peak': ':target fan-speed-ratio',
+  'pulse-design': ':control (power-schedule-scale',
+  'fan-case-design': ':control (fan-speed-ratio',
+  'power-design': ':control (regional-power',
+});
+
+// These declarations also need the gray-surface material pack. Vary the
+// boundary law, keeping the sink and the fixed-convection cases at 293.15 K.
+export const RADIATING_PLATES = Object.freeze({
+  'cooling-radiation':'Steady 5 W. Fixed convection at 10 W/(m²·K).',
+  'cooling-radiation-only':'Steady 5 W. No convection.',
+  'cooling-natural-radiation':'Steady 5 W. Natural convection, adaptive mesh comparison.',
+  'cooling-radiative-pulse':'20 W for 0.25 s, then off. Fixed convection at 10 W/(m²·K). Synthetic storage.',
+  'cooling-passive-pulse':'20 W for 0.25 s, then off. Natural convection. Synthetic storage.',
+});
+
+// An fsim-project is a complete solver input. Recover only the controls we
+// can reproduce from a tracked template, never an uploaded path or program.
+export const COOLING_PROJECTS = Object.freeze({
+  'cooling-reference':'solve-reference',
+  'cooling-transient':'cooling-transient-reference',
+  'cooling-pulsed':'cooling-pulsed-reference',
+  ...Object.fromEntries(Object.keys(RADIATING_PLATES).map(id => [id,id+'-reference'])),
+  'heatsink-natural':'heatsink-natural',
+  'heatsink-fan':'heatsink-fan-reference',
+  'heatsink-fan-chip':'heatsink-fan-chip',
+  'heatsink-fan-pulse':'heatsink-fan-pulse-reference',
+  'heatsink-fan-enthalpy':'heatsink-fan-enthalpy-reference',
+});
+
+function placeHeat(source, placement) {
+  // Both footprints follow existing facet edges. Keep the same triangulation
+  // for the volumetric control so subtracting nodal temperatures is meaningful.
+  const box = '(box :min (vec3 0.03 0.02 -1e-6) :max (vec3 0.05 0.04 1e-6) :tolerance 1e-6)';
+  const power = '(dissipation :region "chip" :watts 3.0kg·m^2·s^-3 :duty 1.0)';
+  if (!source.includes(box) || !source.includes(power) ||
+      source.split('(box ').length !== 2 || source.split('(dissipation ').length !== 2)
+    throw new Error('Review the changed footprint and heat source before comparing placements.');
+  if (placement === 'distributed') return source.replace(power, power.replace('"chip"','"metal"'));
+  if (placement === 'edge')
+    return source.replace(box,'(box :min (vec3 0.03 0.0 -1e-6) :max (vec3 0.05 0.02 1e-6) :tolerance 1e-6)');
+  return source;
+}
+
+// The union of the fan sizing cases and the declared probability study
+// bounds this editor. Both use the same steady, uniformly heated body.
+export function steadyFanInputs({heatW = 3, inletK = 293.15, projectVersion = 9}) {
+  if (!Number.isFinite(heatW) || heatW < 2 || heatW > 3.5 ||
+      !Number.isFinite(inletK) || inletK < 293.15 || inletK > 313.15)
+    throw new Error('Enter 2–3.5 W of heat and an inlet temperature of 293.15–313.15 K.');
+  if (projectVersion !== 9 && projectVersion !== 18)
+    throw new Error('Expected the tracked cooling project or its native sizing export.');
+  return {heatW, inletK, projectVersion};
+}
+
+const decimal = n => Number.isInteger(n) ? n.toFixed(1) : String(n);
+
+// Both the companion and the viewer name a solve from the admitted controls.
+// Preserve existing download names at the reference operating point.
+export function coolingProjectName(input) {
+  const {id, placement, reservoirK, speedPercent, trialRun, fidelity} = input;
+  let name = id;
+  if (placement) name += '-' + placement;
+  if (reservoirK != null && reservoirK !== 293.15) name += '-' + reservoirK + 'K';
+  if (speedPercent != null) name += '-' + speedPercent + 'pct';
+  if (id === 'heatsink-fan') {
+    const {heatW,inletK} = steadyFanInputs(input);
+    if (heatW !== 3 || inletK !== 293.15) name += '-' + heatW + 'W-' + inletK + 'K';
+  }
+  if (trialRun) name += '-trial-' + trialRun.slice(0,8);
+  if (fidelity === 'adaptive') name += '-adaptive';
+  return name + '.fsim';
+}
+
+export function coolingProjectSource(source, controls) {
+  const {id, speedPercent, placement, fidelity, reservoirK} = controls;
+  if (id === 'heatsink-fan') {
+    const {heatW, inletK, projectVersion} = steadyFanInputs(controls);
+    const load = '(dissipation :region "metal" :watts 3.0kg·m^2·s^-3 :duty 1.0)';
+    const air = ':inlet-temperature 293.15K';
+    if (!source.startsWith('(fsim-project :version 9 ') || !source.includes('(versions :schema 9 ') ||
+        source.split('(dissipation ').length !== 2 || !source.includes(load) ||
+        source.split(':inlet-temperature ').length !== 2 || !source.includes(air))
+      throw new Error('Review the changed steady heatsink project before editing its operating point.');
+    source = source.replace(load,load.replace('3.0kg', decimal(heatW)+'kg'))
+      .replace(air,':inlet-temperature '+decimal(inletK)+'K');
+    // The native sizing export serializes this same model at schema 18.
+    if (projectVersion === 18)
+      source = source.replace('(fsim-project :version 9 ', '(fsim-project :version 18 ')
+        .replace('(versions :schema 9 ', '(versions :schema 18 ');
+  }
+  if (reservoirK != null) {
+    const boundary = ':reservoir-temperature 293.15K';
+    if (!Number.isFinite(reservoirK) || reservoirK < 270 || reservoirK > 350 ||
+        Math.round(reservoirK*100)/100 !== reservoirK || source.split(boundary).length !== 2)
+      throw new Error('Expected one radiation reservoir from 270 to 350 K with at most two decimal places.');
+    source = source.replace(boundary,':reservoir-temperature '+decimal(reservoirK)+'K');
+  }
+  if (speedPercent != null) {
+    const bank = ':speed-ratio 0.7 :speed-domain-lo 0.5 :speed-domain-hi 2.0';
+    if (source.split(':speed-ratio').length !== 2 || !source.includes(bank))
+      throw new Error('The tracked fan bank has changed. Review its speed range before running.');
+    // Canonical .fsim scalars keep a decimal point even at 1.0 and 2.0.
+    source = source.replace(bank, bank.replace('0.7', decimal(speedPercent / 100)));
+  }
+  if (placement) source = placeHeat(source,placement);
+  if (fidelity === 'adaptive') {
+    const solver = '(solver :fidelity "auto"';
+    if (source.split(':fidelity').length !== 2 || !source.includes(solver))
+      throw new Error('Review the changed heatsink solver before requesting refinement.');
+    source = source.replace(solver, '(solver :fidelity "adaptive"');
+  }
+  return source;
+}
+
+async function openCoolingProject(source, origin) {
+  const name = source.match(/^\(fsim-project :version \d+ \(metadata :name "([^"]+)"/)?.[1];
+  const id = Object.keys(COOLING_PROJECTS).find(key => COOLING_PROJECTS[key] === name);
+  if (!id) throw new Error('Open a tracked cooling project. Use the CLI for other projects.');
+  const response = await fetch(origin + '/runtime/project/' + id);
+  if (!response.ok) throw new Error('The tracked cooling project is unavailable.');
+  const original = await response.text();
+  const controls = {id};
+  if (Object.hasOwn(RADIATING_PLATES,id))
+    controls.reservoirK = Number(source.match(/:reservoir-temperature ([\d.]+)K/)?.[1]);
+  if (id.startsWith('heatsink-fan')) {
+    const speed = Number(source.match(/:speed-ratio ([\d.]+) /)?.[1]);
+    if (!(speed >= 0.5 && speed <= 2)) throw new Error('Expected a cooling fan speed from 50% to 200%.');
+    controls.speedPercent = Math.round(speed * 100);
+  }
+  if (id === 'heatsink-fan' || id === 'heatsink-natural')
+    controls.fidelity = source.includes('(solver :fidelity "adaptive"') ? 'adaptive' : 'auto';
+  if (id === 'heatsink-fan') {
+    controls.heatW = Number(source.match(/\(dissipation :region "metal" :watts ([\d.]+)kg/)?.[1]);
+    controls.inletK = Number(source.match(/:inlet-temperature ([\d.]+)K/)?.[1]);
+    controls.projectVersion = Number(source.match(/^\(fsim-project :version (\d+) /)?.[1]);
+  }
+  // Candidate values are hints only. A rounded speed or edited box cannot
+  // silently change the run because the reconstructed project must match.
+  const placements = id === 'heatsink-fan-chip' ? ['center','edge','distributed'] : [null];
+  for (const placement of placements) {
+    if (placement) controls.placement = placement;
+    if (coolingProjectSource(original,controls) === source) return {coolingProject:controls};
+  }
+  throw new Error('These inputs differ from the available cooling controls. Use the CLI for a custom or sizing-selected project.');
+}
+
+// Keep the original physical model, sampling law, seed and time limit.
+// A four-row design is fixed before the first solve. A truncated 64-solve
+// study cannot be reinterpreted as a completed shorter experiment.
+export function plateSensitivityStudy(original) {
+  const body=original.slice(original.indexOf('(fsim-uncertainty-study'));
+  if (!body.startsWith('(fsim-uncertainty-study') || !body.includes(':method sobol-sensitivity') ||
+      !body.includes(':samples 64\n') || !body.includes(':wall-time 120s') ||
+      !body.includes(':low 4W :high 6W') || !body.includes(':low 294K :high 300K'))
+    throw new Error('Review the changed plate sensitivity study before running it.');
+  return '; Observatory · four rows of four solves. Run beside cooling-reference.fsim.\n'+
+    body.replace(':samples 64\n',':samples 16\n');
+}
+
+export function quickHeatsinkStudy(original, probability) {
+  if (!original.includes(':samples 32') || !original.includes(':wall-time 600s') ||
+      !original.includes(':required-probability 0.8'))
+    throw new Error('Review the changed heatsink sampling policy before running.');
+  return original.replace(':samples 32', ':samples 8').replace(':wall-time 600s', ':wall-time 50s')
+    .replace(':required-probability 0.8', ':required-probability ' + probability);
+}
+
+// A download may have been renamed. The declaration chooses a known pack
+// set, never a path. Full syntax and physical validation belong to the solver.
+export async function readAssemblyFile(file, origin = '') {
+  if (file.size > ASSEMBLY_LIMITS.bytes)
+    throw new Error(`Assembly source exceeds the ${ASSEMBLY_LIMITS.bytes / 1024} KiB limit.`);
+  const bytes = await file.arrayBuffer();
+  let source;
+  try { source = new TextDecoder('utf-8', {fatal:true}).decode(bytes); }
+  catch { throw new Error('Assembly source must be valid UTF-8.'); }
+  const header = source.replace(/^[ \t]*;[^\r\n]*/gm, '').trimStart();
+  if (header.startsWith('(fsim-project ')) return openCoolingProject(source,origin);
+  if (header.startsWith('(fsim-native-design-study') || header.startsWith('(fsim-uncertainty-study')) {
+    if(header.includes(':method sobol-sensitivity')){
+      const res=await fetch(origin+'/runtime/study/cooling-sensitivity');
+      if(!res.ok || source!==plateSensitivityStudy(await res.text()))
+        throw new Error('Reopen the 16-solve Observatory study here. Run other designs in the CLI and open their result JSON.');
+      return {coolingPreset:'cooling-sensitivity'};
+    }
+    const preset = Object.keys(COOLING_STUDIES).find(id => header.includes(COOLING_STUDIES[id]));
+    if (preset) {
+      const adjoint = ['pulse-peak','pulse-amplitude'].includes(preset) && header.includes(':mean-control');
+      const res = await fetch(origin + '/runtime/study/' + preset + (adjoint ? '-adjoint' : ''));
+      if (!res.ok || source !== await res.text())
+        throw new Error('This file must match the original cooling study. Open the unedited .fsim to restore its preset.');
+      return {coolingPreset:preset,...(adjoint ? {adjoint:true} : {})};
+    }
+    if (header.startsWith('(fsim-native-design-study')) throw new Error('Open a tracked cooling sizing study.');
+    const res = await fetch(origin + '/runtime/study/heatsink-compliance');
+    if (!res.ok) throw new Error('The tracked heatsink study is unavailable.');
+    const original = await res.text();
+    if (source === original) return {coolingTarget:80,limit:32};
+    for (const coolingTarget of [50, 80])
+      if (source === quickHeatsinkStudy(original, coolingTarget / 100)) return {coolingTarget};
+    throw new Error('Open an unedited heatsink study with a 50% or 80% target.');
+  }
+  const studyName = header.match(/^\(\s*assembly-study\s+"([^"\r\n]+)"/)?.[1];
+  if (studyName) {
+    const match = galleryStudy(studyName) ?? [...GEOMETRY_STUDIES].find(([, study]) => study.name === studyName)
+      ?? (studyName === finSpacing.name && [finSpacing.model, finSpacing]);
+    if (!match) throw new Error('Open a downloaded gallery design or uncertainty study.');
+    const [id, study] = match;
+    const res = await fetch(origin + '/runtime/study/' + (study.limit != null ? id : study.name));
+    if (!res.ok) throw new Error('The tracked study is unavailable.');
+    // A saved study is a preset selection, never executable input. Reconstruct
+    // the entire download to check the model, inputs, packs, seed and budget.
+    const original = await res.text(), draft = readAssemblyRequest({id, analysis:study.analysis});
+    if (study === finSpacing) {
+      for (const [studyObjective, preset] of FIN_STUDIES)
+        if (galleryStudySource(original, preset) === source) return {...draft, studyObjective};
+      throw new Error('This study differs from both tracked fin objectives.');
+    }
+    const design = study.target != null;
+    const quantity = source.match(design ? /:sense target :target ([^\s()]+)/ : /:limit ([^\s()]+)/)?.[1];
+    const value = Number(quantity?.slice(0, -study.unit.length));
+    if (!(value > 0) || !Number.isFinite(value) || galleryStudySource(original, study, value) !== source)
+      throw new Error(`This study differs from the gallery download. Only a positive ${design ? 'target' : 'upper limit'} can change.`);
+    return design ? {...draft, studyTarget:value} : {...draft, studyLimit:value};
+  }
+  const id = header.match(/^\(\s*assembly\s+"([^"\r\n]+)"/)?.[1];
+  if (!galleryEntry(id))
+    throw new Error('Use a gallery assembly ID in the opening (assembly "…") declaration to select its pinned card packs.');
+  return readAssemblyRequest({id, source});
+}
+
+// Rust decides which sources are live. Locate just their constant SI histories
+// in the gallery spelling. Skip comments and quoted text, and leave unfamiliar
+// or ambiguous declarations to the full editor.
+export function sourceInputs(source, descriptors) {
+  const declarations = new Map();
+  const tokens = /;[^\r\n]*|"(?:\\.|[^"\\])*"|\(\s*source\s+"([^"\\]+)"\s+:part\s+"([^"\\]+)"\s+:port\s+"([^"\\]+)"\s+:history\s+(\(\s*constant\s+([^\s()]+)\s*\))\s*\)/gd;
+  for (const match of source.matchAll(tokens)) {
+    const name = match[1];
+    if (name) declarations.set(name, declarations.has(name) ? null : match);
+  }
+  const controls = [];
+  for (const {name, target, port, width, unit, default_value} of descriptors) {
+    const decl = declarations.get(name);
+    if (!decl || decl[2] !== target || decl[3] !== port || width !== 1 || !unit) continue;
+    const before = decl[5];
+    if (!before.endsWith(unit) || Number(before.slice(0, -unit.length)) !== default_value) continue;
+    const [start, end] = decl.indices[4];
+    controls.push({name, target, unit, value:default_value, before, start, end});
+  }
+  return controls;
+}
+
+// The current run is always the first point. Leave space for it in the
+// eight-run library and bound work before starting the first solver.
+export function trialValues(text, original) {
+  const fields = text.split(',').map(s => s.trim());
+  if (fields.length > 5 || fields.some(s => !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s) || !Number.isFinite(Number(s))))
+    throw new Error('Enter one to five finite numbers separated by commas.');
+  const values = fields.map(Number);
+  if (new Set([original, ...values]).size !== values.length + 1)
+    throw new Error('Use distinct values. The original value is already included.');
+  return values;
+}
+
+// The existing assembly studies bind their variables and packs to these exact gallery models.
+export const UNCERTAINTY_STUDIES = new Map([
+  ['gas_piston', {name:'gas_piston_temperature_uq', analysis:'transient', probe:'gas_temp',
+    unit:'K', limit:310, title:'Gas temperature at 20 ms',
+    inputs:'Uniform external force tolerance of ±60 N. Gas mass and material properties stay fixed.'}],
+  ['srm1453_slab', {name:'srm1453_slab_uq', analysis:'stationary', probe:'slab_heat_rate',
+    unit:'W', limit:3.35, title:'Steady heat flow',
+    inputs:'The original board is 13.43 mm thick. Sampling varies thickness by ±0.25 mm, both face temperatures by ±0.05 K and conductivity according to the card.'}],
+]);
+
+export function galleryStudy(name) {
+  return [...UNCERTAINTY_STUDIES].find(([, study]) => study.name === name);
+}
+
+const finSpacing = {
+  model:'pires_fonseca_laminar_fin_cht', name:'heatsink_fin_spacing_study', analysis:'transient',
+  stat:'final', owner:'channel_half_width', field:'constant', variable:'source',
+  lower:0.0007, upper:0.0011, evaluations:10, solver:'fs-dfo-nelder-mead',
+  part:'(source "channel_half_width" :part "fin_channel" :port "channel-half-width" :history (constant 0.00093m))',
+  initial:'0.00093m',
+};
+export const FIN_STUDIES = new Map([
+  ['fin_peak_temp', {...finSpacing, probe:'fin_peak_temp', sense:'minimize', unit:'K', title:'Minimize hottest cell temperature'}],
+  ['base_power', {...finSpacing, probe:'base_power', sense:'maximize', unit:'W', title:'Maximize heat drawn from the base'}],
+]);
+
+export const GEOMETRY_STUDIES = new Map([
+  ['balance_hairspring', {name:'hairspring_rate_study', analysis:'transient', probe:'turn',
+    title:'Blade thickness', objective:'Balance frequency', stat:'beat-frequency', unit:'Hz', target:'4.0',
+    owner:'hairspring', field:'blade-thickness', lower:0.00004, upper:0.000065, evaluations:24, solver:'fs-dfo-nelder-mead',
+    part:':blade-thickness 0.00005m', initial:'0.00005m'}],
+  ['srm1453_slab', {name:'srm1453_slab_adjoint', analysis:'stationary', probe:'slab_heat_rate',
+    title:'Slab thickness', objective:'Steady heat flow', stat:'final', unit:'W', target:3.16,
+    owner:'slab', field:'lx', lower:0.01286, upper:0.01388, evaluations:40, solver:'adjoint-projected-al',
+    part:'(part "slab" :kind solid :geometry (box 0.01343m 0.25m 0.25m)', initial:'0.01343m'}],
+  ['gas_piston', {name:'gas_cavity_modal_tuning', analysis:'modal', probe:'modal.frequency_hz',
+    title:'Cavity height', objective:'Maximum modal frequency', stat:'peak', unit:'Hz', target:13.5,
+    owner:'gas', field:'height', lower:0.12, upper:0.30, evaluations:20, solver:'fs-dfo-nelder-mead',
+    part:'(part "gas" :kind cavity :geometry (cylinder 0.15m 0.20m)', initial:'0.20m'}],
+]);
+
+export function galleryStudySource(original, study, value) {
+  if (study.name === finSpacing.name) {
+    const clause = '(objective :probe "fin_peak_temp" :stat final :sense minimize)';
+    if (original.split(clause).length !== 2) throw new Error('The tracked fin objective has changed.');
+    return original.replace(clause, `(objective :probe "${study.probe}" :stat final :sense ${study.sense})`);
+  }
+  const prefix = study.target != null ? ':sense target :target ' : ':limit ';
+  const clause = prefix + (study.target ?? study.limit) + study.unit;
+  if (original.split(clause).length !== 2) throw new Error('The tracked study objective or limit has changed.');
+  return original.replace(clause, prefix + value + study.unit);
+}
+
+// The native beat-frequency objective counts half cycles between bracketed
+// crossings. An exact zero plateau contributes once, only across a sign change.
+export function balanceFrequency(angle, clock, ledger) {
+  const {dt, steps, stride} = clock;
+  if (angle.unit !== 'rad' || angle.kind !== 'field-quantity' || stride !== 1
+      || ledger?.steps !== steps || ledger.duration_s !== steps * dt || angle.values.length !== steps + 1)
+    throw new Error('Expected a complete angle trace at every time step of the balance replay.');
+  const crossings = [];
+  let previous;
+  for (const [i, value] of angle.values.entries()) {
+    if (value === 0) continue;
+    if (previous !== undefined && (angle.values[previous] < 0) !== (value < 0)) {
+      const left = Math.abs(angle.values[previous]);
+      crossings.push(i === previous + 1 ? previous + left / (left + Math.abs(value)) : (previous + i) / 2);
+    }
+    previous = i;
+  }
+  if (crossings.length < 2) throw new Error('Too few balance crossings to measure the rate.');
+  return (crossings.length - 1) / (2 * dt * (crossings.at(-1) - crossings[0]));
+}
+
+function checkObjectiveGradient(r, probe) {
+  if (r.solver_used !== 'adjoint-projected-al') return;
+  const check = r.probe_gradient_verifications?.find(p => p.role === 'objective');
+  if (!r.gradient_verification?.pass || check?.probe !== probe || check.stat !== 'final' || !check.verification?.pass)
+    throw new Error('The study lacks a verified gradient for the selected final probe.');
+}
+
+// Rebuild the accepted incumbent from the tracked part, even when the solver
+// exhausted its evaluations away from the best point.
+export function selectedGeometry(original, report, study, target) {
+  const result = JSON.parse(report), r = result?.receipt;
+  const v = r?.variables?.[0], best = r?.best_design, x = best?.x?.[0];
+  if (result?.command !== 'study' || result.status !== 'ok' || result.study_status !== 'completed'
+      || result.driver !== 'assembly-study-v1' || r?.schema !== 'frankensim.cli.study-run-receipt.v1'
+      || r.driver !== result.driver || r.authority !== 'Estimated' || r.status !== 'completed'
+      || r.kind !== 'design' || r.name !== study.name || r.analysis !== study.analysis
+      || r.solver_used !== study.solver || !r.stop_reason || !Number.isSafeInteger(r.evaluations_used)
+      || r.evaluations_used < 1 || r.evaluations_used > study.evaluations
+      || r.objective_sense !== (study.sense ?? 'target') || r.objective_target !== target
+      || r.variables?.length !== 1 || v?.kind !== (study.variable ?? 'geometry') || v.owner !== study.owner || v.field !== study.field
+      || v.lower !== study.lower || v.upper !== study.upper || !Number.isFinite(x) || x < v.lower || x > v.upper
+      || best.x.length !== 1 || x !== v.selected || best.feasible !== true
+      || best.objective_unit !== study.unit || !Number.isFinite(best.raw_objective_qoi)
+      || r.optimum_budget_target !== 'accepted-incumbent' || r.optimum_budget_design_x?.[0] !== x)
+    throw new Error('No matching feasible geometry for this target and assembly.');
+  checkObjectiveGradient(r, study.probe);
+  return resizedPart(original, study, x);
+}
+
+function resizedPart(original, study, x) {
+  if (original.split(study.part).length !== 2) throw new Error('The tracked geometry has changed.');
+  return original.replace(study.part, study.part.replace(study.initial, x + 'm'));
+}
+
+const slabRange = GEOMETRY_STUDIES.get('srm1453_slab'), halfWidth = 0.00025;
+export const SELECTED_SLAB_UQ = {...UNCERTAINTY_STUDIES.get('srm1453_slab'), name:'srm1453_slab_selected_uq'};
+
+// Match the full production-run range check in fs-cli/assembly_run/budget.rs.
+// Clipping the distribution at either end would change the probability.
+export function coveredSlab(x) {
+  return Number.isFinite(x) && x - halfWidth >= slabRange.lower && x + halfWidth <= slabRange.upper;
+}
+
+export function slabComparison(assembly, study, x) {
+  if (!coveredSlab(x)) throw new Error('Slab tolerance leaves the SRM 1453 thickness range.');
+  const clause = ':initial 0.01343m :bounds (0.01318m 0.01368m)';
+  if (study.split(clause).length !== 2 || study.split('../assemblies/srm1453_slab.fsim').length !== 2)
+    throw new Error('The tracked slab study has changed.');
+  return {
+    assembly:resizedPart(assembly, slabRange, x),
+    study:study.replace('"srm1453_slab_uq"', '"' + SELECTED_SLAB_UQ.name + '"')
+      .replace('../assemblies/srm1453_slab.fsim', '../assemblies/selected.fsim')
+      .replace(clause, `:initial ${x}m :bounds (${x-halfWidth}m ${x+halfWidth}m)`),
+  };
+}
+
+export function readGalleryUncertainty(report, study, limit) {
+  const result = typeof report === 'string' ? JSON.parse(report) : report, r = result?.receipt;
+  const sampled = study.analysis === 'stationary';
+  if (result?.command !== 'study' || result.status !== 'ok' || result.study_status !== 'completed'
+      || result.driver !== 'assembly-study-v1' || r?.schema !== 'frankensim.cli.study-run-receipt.v1'
+      || r.driver !== result.driver || r.authority !== 'Estimated' || r.status !== 'completed'
+      || r.kind !== 'uncertainty' || r.name !== study.name || r.analysis !== study.analysis
+      || r.probe !== study.probe || r.stat !== 'final' || r.unit !== study.unit
+      || !Number.isFinite(limit) || limit <= 0 || r.requirement_limit !== limit
+      || r.requirement_relation !== 'at-most' || r.requirement_unit !== study.unit
+      || r.propagate_cards !== sampled || !Number.isSafeInteger(r.evaluations_used)
+      || r.evaluations_used < 1 || r.evaluations_used > (sampled ? 128 : 8)
+      || ![r.mean, r.std_dev, r.q05, r.q50, r.q95, r.compliance_prob].every(Number.isFinite)
+      || r.q05 > r.q50 || r.q50 > r.q95 || r.std_dev < 0 || r.compliance_prob < 0 || r.compliance_prob > 1)
+    throw new Error('Incomplete uncertainty result or wrong model, probe, units or limit.');
+  if (sampled) {
+    const cs = r.anytime_cs;
+    if (r.method !== 'anytime-pass-prob' || r.compliance_prob_model !== 'anytime-valid-cs'
+        || r.stop_reason !== 'anytime-converged' || cs?.converged !== true || r.alpha !== 0.05
+        || !Number.isSafeInteger(cs.n) || cs.n < 1 || cs.n !== r.samples_completed
+        || cs.n > r.samples_planned || r.samples_planned !== 128 || cs.mean !== r.compliance_prob
+        || Math.abs(cs.n * cs.mean - Math.round(cs.n * cs.mean)) > Number.EPSILON * cs.n
+        || r.half_width !== 0.15 || cs.hi - cs.lo > 2 * r.half_width
+        || !Number.isFinite(cs.lo) || !Number.isFinite(cs.hi) || cs.lo < 0 || cs.lo > cs.mean || cs.hi < cs.mean || cs.hi > 1)
+      throw new Error('Missing or inconsistent heat-flow confidence sequence.');
+  } else if (r.method !== 'tangent' || r.compliance_prob_model !== 'linearized-uniform-tangent'
+      || r.stop_reason !== 'tangent-complete' || r.tangent_verification?.pass !== true
+      || r.anytime_cs !== null || !Number.isFinite(r.nominal_value)) {
+    throw new Error('Missing verified temperature tangent.');
+  }
+  return r;
+}
+
+// The CLI can stop away from its best point. Only replay the chosen design,
+// never the last iterate or a partial checkpoint.
+export function readSourceDesign(report, design) {
+  const result = JSON.parse(report), r = result?.receipt;
+  if (result?.command !== 'study' || result.status !== 'ok' || result.study_status !== 'completed'
+      || result.driver !== 'assembly-study-v1' || r?.schema !== 'frankensim.cli.study-run-receipt.v1'
+      || r.status !== 'completed' || r.kind !== 'design' || r.analysis !== 'transient'
+      || r.authority !== 'Estimated' || !r.solver_used || !r.stop_reason
+      || !Number.isSafeInteger(r.evaluations_used) || r.evaluations_used < 1 || r.evaluations_used > 60)
+    throw new Error('The native study did not return a completed transient design.');
+  checkObjectiveGradient(r, design.probe);
+  const v = r.variables?.[0], best = r.best_design, x = best?.x?.[0];
+  if (r.variables?.length !== 1 || v?.kind !== 'source' || v.owner !== design.input || v.field !== 'constant'
+      || v.lower !== design.lower || v.upper !== design.upper || !Number.isFinite(x)
+      || best.x.length !== 1 || x !== v.selected || x < v.lower || x > v.upper
+      || r.objective_sense !== 'target' || r.objective_target !== design.target
+      || best.objective_unit !== design.unit || !Number.isFinite(best.raw_objective_qoi))
+    throw new Error('The selected point does not match the requested source, range and objective.');
+  const c = r.constraints?.[0], capped = design.capProbe != null;
+  if (!Array.isArray(r.constraints) || r.constraints.length !== (capped ? 1 : 0)
+      || (capped && (c?.probe !== design.capProbe || c.stat !== 'final' || c.relation !== 'at-most'
+        || c.limit !== design.cap || c.unit !== design.capUnit || !Number.isFinite(c.value)
+        || c.value !== best.constraint_values?.[0] || c.nominal_compliant !== (c.value <= c.limit)
+        || !['pass','fail','indeterminate','unassessed'].includes(c.robust_status))))
+    throw new Error('The study did not assess the requested final limit.');
+  return r;
+}
+
+export function changeInput(source, input, time, value) {
+  if (!Number.isFinite(value) || !Number.isFinite(time) || time < 0)
+    throw new Error('Enter a finite input and select a nonnegative time.');
+  if (value === input.value) throw new Error('Enter a different input value.');
+  const after = String(value) + input.unit;
+  const history = time === 0 ? '(constant ' + after + ')'
+    : '(step :t ' + time + 's :before ' + input.before + ' :after ' + after + ')';
+  return source.slice(0, input.start) + history + source.slice(input.end);
+}
+
+// Edit only a direct child of a solved assembly. Mask comments and strings
+// without moving offsets into the original source, including its line endings.
+export function changePrecision(source, mode) {
+  if (!BLOCK_PRECISIONS.includes(mode)) throw new Error('Unsupported block precision.');
+  const masked = source.replace(/;[^\r\n]*|"(?:\\.|[^"\\])*"/g, s => ' '.repeat(s.length));
+  let depth = 0, start, versionEnd, range;
+  for (const {0:paren, index} of masked.matchAll(/[()]/g)) {
+    if (paren === '(') {
+      if (++depth === 2) start = index;
+    } else if (depth-- === 2) {
+      const clause = masked.slice(start, index + 1);
+      if (/^\(\s*version\s+1\s*\)$/.test(clause)) versionEnd = index + 1;
+      if (!/^\(\s*precision\b/.test(clause)) continue;
+      const match = /^\(\s*precision\s+(f64|f32|mixed)\s*\)$/d.exec(clause);
+      if (range || !match) throw new Error('Expected one valid precision clause.');
+      range = match.indices[1].map(offset => start + offset);
+    }
+  }
+  if (range) return source.slice(0, range[0]) + mode + source.slice(range[1]);
+  if (!versionEnd) throw new Error('Use the editor to add a precision clause to this assembly.');
+  return source.slice(0, versionEnd) + ' (precision ' + mode + ')' + source.slice(versionEnd);
+}
+
+// Match the fixed-face control in fs-cli/tests/assembly_run.rs. The prescribed
+// temperatures stay put. Only the input carrying the boundary uncertainty changes.
+export function fixedFaceSlab(source) {
+  const faces = ['hot_face', 'cold_face'].map(target =>
+    `  (envelope boundary-conditions :target "${target}" :half-width 0.05K :source "declared apparatus tolerance (not measured)")`
+  ).join('\n');
+  if (!source.startsWith('(assembly "srm1453_slab"') || !source.includes(faces)
+      || source.match(/\(envelope boundary-conditions\b/g)?.length !== 2) {
+    throw new Error('The tracked slab layout changed. Edit the source manually.');
+  }
+  return source.replace(faces, '  (envelope boundary-conditions :target "environment.ambient-temp" :half-width 0.05K :source "fixed faces, varying ambient")');
+}
+
+// Mirror the two edits in fs-runtime/tests/elevator.rs on the tracked example only.
+export function elevatorVariant(source, variant) {
+  const drift = new Error('The tracked elevator layout changed. Edit the source manually.');
+  const unique = clause => {
+    const at = source.indexOf(clause);
+    if (at < 0 || at !== source.lastIndexOf(clause)) throw drift;
+    return at;
+  };
+  const start = unique('  (part "pawl"');
+  const end = unique('  (interface "rope" :kind rope :a "pawl"');
+  const leaf = ' :stiffness 0.05N*m/rad :rest 0rad';
+  const spring = unique(leaf);
+  if (spring <= start || spring >= end) throw drift;
+  if (variant === 'no-leaf') return source.replace(leaf, '');
+  if (variant !== 'no-pawl') throw new Error('Unknown elevator edit.');
+
+  // The two bodies start at the origin. Rotate the tie about the pin into
+  // the initially unrotated platform frame so the rope keeps its preload.
+  const platform = source.slice(0, unique('  (part "fitting"'));
+  const pawl = source.slice(start, unique('  (joint "pin"'));
+  const rope = source.slice(end);
+  const q = pawl.match(/:position \(0m 0m 0m\) :orientation \((\S+) (\S+) 0 0\)/);
+  const tie = rope.match(/:point \(0m (\S+)m (\S+)m\)/);
+  if (!platform.includes(':position (0m 0m 0m) :orientation (1 0 0 0)') || !q || !tie) throw drift;
+  const turn = 2 * Math.atan2(Number(q[2]), Number(q[1]));
+  const y = Number(tie[1]) * Math.cos(turn) - Number(tie[2]) * Math.sin(turn);
+  const z = Number(tie[1]) * Math.sin(turn) + Number(tie[2]) * Math.cos(turn);
+  if (!Number.isFinite(y) || !Number.isFinite(z)) throw drift;
+  return source.slice(0, start) + rope.replace(':a "pawl"', ':a "platform"')
+    .replace(tie[0], `:point (0m ${y}m ${z}m)`);
 }
 
 export function galleryCatalog() {

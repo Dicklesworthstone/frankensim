@@ -2,8 +2,8 @@ import { DRUM_MAP, stickFactor, type PieceId } from "../midi/drums";
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "./hiHat";
 import type { MidiChannelMessage } from "./midiInput";
 
-/** The seven physical pieces present in the playable kit. */
-export type LiveKitPieceId = Exclude<PieceId, "snare-off">;
+/** The two snare simulations share a single playing surface. */
+export type LiveKitPieceId = PieceId;
 
 export interface KitMidiActions {
   /** u/v are fractions of radius; g multiplies the piece's standard stick speed. */
@@ -56,7 +56,7 @@ export class LiveKitMidi {
     }
     if (message.kind !== "noteon" || !byte(message.key) || !byte(message.velocity) || message.velocity === 0) return;
     const rule = DRUM_MAP[message.key];
-    if (!rule || rule.piece === "snare-off") {
+    if (!rule) {
       this.actions.unsupported?.(message.key);
       return;
     }

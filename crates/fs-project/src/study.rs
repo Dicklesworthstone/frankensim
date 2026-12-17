@@ -7,7 +7,7 @@
 //! and optimizer settings.
 //!
 //! Every omission is a named [`Violation`], undeclared units refuse, volume
-//! fractions outside (0, 1) refuse, loads on non-boundary regions refuse, and
+//! fractions outside (0, 1) refuse, mechanical loads off boundaries refuse, and
 //! wrong objective dimensions refuse at admission.
 
 use std::fmt::Write as _;
@@ -134,6 +134,9 @@ pub struct StudyScenario {
     pub load_region: String,
     /// Applied force magnitude.
     pub load_force: Option<QtyAny>,
+    /// Normalized heat source `c + ax + by`, stored as `[c, a, b]`.
+    /// Required only for the thermal `domain-affine-source` region.
+    pub affine_source: Option<[f64; 3]>,
 }
 
 impl Default for StudyScenario {
@@ -142,6 +145,7 @@ impl Default for StudyScenario {
             fixed_boundary: "left".to_string(),
             load_region: "right".to_string(),
             load_force: None,
+            affine_source: None,
         }
     }
 }
@@ -381,7 +385,25 @@ impl StudySpec {
                     .physics
                     .as_ref()
                     .is_some_and(|p| p.physics_type == "thermal-poisson-2d-normalized");
-                if !(valid_boundaries.contains(&load_region.as_str())
+                if scenario.affine_source.is_some() || load_region == "domain-affine-source" {
+                    let valid = scenario.affine_source.is_some_and(|[c, a, b]| {
+                        // An affine field reaches both extrema at unit-square corners.
+                        let corners = [c, c + a, c + b, c + a + b];
+                        corners.iter().all(|v| v.is_finite() && *v >= 0.0)
+                            && corners.iter().any(|v| *v > 0.0)
+                    });
+                    if !normalized_thermal
+                        || scenario.load_region != "domain-affine-source"
+                        || scenario.load_force.is_some()
+                        || !valid
+                    {
+                        violations.push(violation(
+                            "study-affine-source",
+                            "expected a finite, nonnegative and nonzero affine thermal load",
+                            "pair domain-affine-source with :affine-source (constant x-slope y-slope) on the normalized plate",
+                        ));
+                    }
+                } else if !(valid_boundaries.contains(&load_region.as_str())
                     || normalized_thermal && load_region == "domain-unit-source")
                 {
                     violations.push(violation(
@@ -624,6 +646,9 @@ pub fn print_study_sexpr(study: &StudySpec) -> String {
         let _ = writeln!(out, "  (scenario");
         let _ = writeln!(out, "    :fixed-boundary {:?}", sc.fixed_boundary);
         let _ = writeln!(out, "    :load-region {:?}", sc.load_region);
+        if let Some([c, a, b]) = sc.affine_source {
+            let _ = writeln!(out, "    :affine-source ({c} {a} {b})");
+        }
         if let Some(force) = &sc.load_force {
             let _ = writeln!(out, "    :load-force {} N)", force.value);
         } else {
@@ -1057,6 +1082,7 @@ fn parse_study_node(root: &Node) -> Result<StudySpec, crate::ProjectError> {
             "scenario" => {
                 let mut fixed_boundary = "left".to_string();
                 let mut load_region = "right".to_string();
+                let mut affine_source = None;
                 let mut idx = 1;
                 while idx < section_items.len() {
                     if let NodeKind::Keyword(k) = &section_items[idx].kind {
@@ -1068,6 +1094,23 @@ fn parse_study_node(root: &Node) -> Result<StudySpec, crate::ProjectError> {
                                 }
                                 ("load-region", NodeKind::Str(s)) => load_region = s.clone(),
                                 ("load-region", NodeKind::Symbol(s)) => load_region = s.clone(),
+                                ("affine-source", NodeKind::List(values)) => {
+                                    let invalid = || crate::ProjectError {
+                                        code: "study-affine-source",
+                                        detail: "expected three numeric heat coefficients".into(),
+                                        hint: "use :affine-source (constant x-slope y-slope)"
+                                            .into(),
+                                    };
+                                    let [c, a, b] = values.as_slice() else {
+                                        return Err(invalid());
+                                    };
+                                    let number = |node: &Node| match node.kind {
+                                        NodeKind::Float(v) => Ok(v),
+                                        NodeKind::Int(v) => Ok(v as f64),
+                                        _ => Err(invalid()),
+                                    };
+                                    affine_source = Some([number(c)?, number(a)?, number(b)?]);
+                                }
                                 _ => {}
                             }
                             idx += 2;
@@ -1080,6 +1123,7 @@ fn parse_study_node(root: &Node) -> Result<StudySpec, crate::ProjectError> {
                     fixed_boundary,
                     load_region,
                     load_force: None,
+                    affine_source,
                 });
             }
             "objective" => {

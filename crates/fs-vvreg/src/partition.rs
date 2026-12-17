@@ -9,16 +9,15 @@
 //! generation-bound release receipt.
 //!
 //! All five receipt families share a closed, self-verifying wire envelope for
-//! generic content-addressed persistence. This UTIL-layer module still retains
-//! only an ordered in-memory partition event log; the wire envelope does not
-//! claim dedicated ledger membership, audit-event atomicity, authorization, or
-//! partition-state restoration.
+//! generic content-addressed persistence. [`PartitionLedger::replay`] restores
+//! governed state from ordered transitions and a separately retained history
+//! identity. The caller owns durable storage and authorization.
 
 use crate::corpus::{
     ContextValue, CorpusDataset, CorpusQueryRefusal, CorpusRegistry, DatasetPartition,
     MAX_CORPUS_TEXT_BYTES,
 };
-use fs_blake3::{ContentHash, hash_domain};
+use fs_blake3::{ContentHash, DomainHasher, hash_domain};
 use fs_evidence::Evidence;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -26,8 +25,8 @@ use std::ops::Deref;
 
 /// Current purpose/taint/repartition semantic version.
 pub const PARTITION_POLICY_SCHEMA_VERSION: u32 = 1;
-/// Maximum datasets, direct inputs, parents, or validation inputs in one
-/// bounded operation.
+/// Maximum datasets, direct inputs, parents, validation inputs or replayed
+/// transitions in one bounded operation.
 pub const MAX_PARTITION_ITEMS: usize = 4_096;
 /// Maximum model-artifact depth retained in a taint explanation.
 pub const MAX_TAINT_DEPTH: usize = 256;
@@ -138,6 +137,20 @@ pub enum PartitionRefusal {
     BlindReleaseConflict {
         /// Requested dataset id.
         dataset_id: String,
+    },
+    /// The record is not the next state transition for the captured corpus.
+    ReplayMismatch {
+        /// Zero-based position in the supplied transition sequence.
+        index: usize,
+        /// Wire record type at this position.
+        record: &'static str,
+    },
+    /// The transitions did not reproduce the independently retained history.
+    HistoryMismatch {
+        /// History identity supplied by the caller.
+        expected: ContentHash,
+        /// History identity reconstructed from the supplied records.
+        observed: ContentHash,
     },
     /// A previously minted access receipt no longer matches governed state.
     StaleAccess {
@@ -262,7 +275,7 @@ impl fmt::Display for PartitionRefusal {
                 current_generation,
             } => write!(
                 formatter,
-                "dataset `{dataset_id}` access generation {receipt_generation} is stale; current generation is {current_generation}"
+                "dataset `{dataset_id}` access from generation {receipt_generation} does not match the governed state at generation {current_generation}"
             ),
             Self::WrongModelInputPurpose {
                 dataset_id,
@@ -299,6 +312,20 @@ impl fmt::Display for PartitionRefusal {
                 formatter,
                 "partition resource `{resource}` exceeds limit {limit} (observed {observed})"
             ),
+            Self::RepartitionNoop { .. }
+            | Self::ReplayMismatch { .. }
+            | Self::HistoryMismatch { .. }
+            | Self::InvalidJustification
+            | Self::InvalidBlindIdentity { .. }
+            | Self::GenerationOverflow { .. }
+            | Self::TaintIntersection { .. } => self.fmt_transition_and_taint(formatter),
+        }
+    }
+}
+
+impl PartitionRefusal {
+    fn fmt_transition_and_taint(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Self::RepartitionNoop {
                 dataset_id,
                 partition,
@@ -307,18 +334,14 @@ impl fmt::Display for PartitionRefusal {
                 "dataset `{dataset_id}` is already partitioned as `{}`",
                 partition.name()
             ),
-            Self::InvalidJustification
-            | Self::InvalidBlindIdentity { .. }
-            | Self::GenerationOverflow { .. }
-            | Self::TaintIntersection { .. } => self.fmt_blind_and_taint_tail(formatter),
-        }
-    }
-}
-
-impl PartitionRefusal {
-    /// Render the justification, blind-release, and taint refusal family.
-    fn fmt_blind_and_taint_tail(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+            Self::ReplayMismatch { index, record } => write!(
+                formatter,
+                "partition record {index} (`{record}`) does not match the next transition"
+            ),
+            Self::HistoryMismatch { expected, observed } => write!(
+                formatter,
+                "partition history {observed} does not match the expected history {expected}"
+            ),
             Self::InvalidJustification => write!(
                 formatter,
                 "repartition/release justification must contain 1..={MAX_PARTITION_JUSTIFICATION_BYTES} UTF-8 bytes"
@@ -717,20 +740,26 @@ pub struct PartitionLedger {
     states: BTreeMap<String, PartitionState>,
     events: Vec<RepartitionReceipt>,
     blind_releases: Vec<BlindReleaseReceipt>,
+    history: ContentHash,
 }
 
 impl PartitionLedger {
     /// Capture the admitted partition and content identity of every corpus row.
     #[must_use]
     pub fn capture(registry: &CorpusRegistry) -> Self {
+        // The registry supplies sorted rows. Each fixed-width digest already
+        // commits to the dataset id, content and initial partition.
+        let mut history = DomainHasher::new("org.frankensim.fs-vvreg.partition-root.v1");
         let states = registry
             .datasets()
             .iter()
             .map(|dataset| {
+                let digest = dataset.digest();
+                history.update(digest.as_bytes());
                 (
                     dataset.id().to_string(),
                     PartitionState {
-                        dataset: dataset.digest(),
+                        dataset: digest,
                         partition: dataset.partition(),
                         generation: 0,
                         preceding_event: None,
@@ -743,16 +772,79 @@ impl PartitionLedger {
             states,
             events: Vec::new(),
             blind_releases: Vec::new(),
+            history: history.finalize(),
         }
     }
 
-    /// Ordered repartition event log. HELM persists these exact receipts.
+    /// Retain this identity separately from the transitions to detect missing
+    /// tails, reordered records and substitutions on replay. Reads and
+    /// idempotent re-releases leave the history unchanged.
+    #[must_use]
+    pub const fn history_identity(&self) -> ContentHash {
+        self.history
+    }
+
+    fn record_transition(&mut self, identity: ContentHash) {
+        let mut next = DomainHasher::new("org.frankensim.fs-vvreg.partition-history.v1");
+        next.update(self.history.as_bytes());
+        next.update(identity.as_bytes());
+        self.history = next.finalize();
+    }
+
+    /// Starting from [`Self::capture`] or a previous replay, apply up to
+    /// [`MAX_PARTITION_ITEMS`] repartitions and blind releases. Supply each
+    /// state change once, in original commit order. Access, model and
+    /// validation records are not state changes.
+    ///
+    /// The caller must independently authenticate `expected_history` for the
+    /// end of each batch. Consuming the starting state keeps partially applied
+    /// transitions private if any receipt or the final history fails to match.
+    pub fn replay(
+        mut self,
+        transitions: &[PartitionReceiptRecord],
+        expected_history: ContentHash,
+    ) -> Result<Self, PartitionRefusal> {
+        check_count("partition transitions", transitions.len())?;
+        for (index, record) in transitions.iter().enumerate() {
+            let before = self.history;
+            let matches = match record {
+                PartitionReceiptRecord::Repartition(event) => {
+                    self.repartition(event.dataset_id(), event.to(), event.justification())?
+                        == *event
+                }
+                PartitionReceiptRecord::BlindRelease(release) => {
+                    self.release_blind(
+                        release.dataset_id(),
+                        release.preregistration(),
+                        release.blind_manifest(),
+                        release.justification(),
+                    )? == *release
+                }
+                _ => false,
+            };
+            if !matches || self.history == before {
+                return Err(PartitionRefusal::ReplayMismatch {
+                    index,
+                    record: record.record_type(),
+                });
+            }
+        }
+        if self.history != expected_history {
+            return Err(PartitionRefusal::HistoryMismatch {
+                expected: expected_history,
+                observed: self.history,
+            });
+        }
+        Ok(self)
+    }
+
+    /// Repartition receipts in issuance order.
     #[must_use]
     pub fn events(&self) -> &[RepartitionReceipt] {
         &self.events
     }
 
-    /// Ordered blind-release event log. HELM persists these exact receipts.
+    /// Blind-release receipts in issuance order.
     #[must_use]
     pub fn blind_releases(&self) -> &[BlindReleaseReceipt] {
         &self.blind_releases
@@ -824,6 +916,7 @@ impl PartitionLedger {
         state.generation = generation;
         state.preceding_event = Some(identity);
         state.blind_release = None;
+        self.record_transition(identity);
         self.events.push(receipt.clone());
         Ok(receipt)
     }
@@ -880,6 +973,7 @@ impl PartitionLedger {
             identity,
         };
         state.blind_release = Some(receipt.clone());
+        self.record_transition(identity);
         self.blind_releases.push(receipt.clone());
         Ok(receipt)
     }
@@ -969,6 +1063,7 @@ impl PartitionLedger {
         })?;
         let fresh = state.dataset == receipt.dataset
             && state.generation == receipt.generation
+            && state.preceding_event == receipt.preceding_event
             && state.partition == receipt.partition
             && receipt.purpose.admits(state.partition)
             && (receipt.purpose != DatasetPurpose::BlindEvaluation
@@ -997,6 +1092,8 @@ impl PartitionLedger {
         direct: &[&DatasetAccess<'_>],
         parents: &[&ModelTaint],
     ) -> Result<ModelTaint, PartitionRefusal> {
+        check_count("direct calibration inputs", direct.len())?;
+        check_count("parent model inputs", parents.len())?;
         for access in direct {
             self.require_fresh(access)?;
         }
@@ -1114,8 +1211,6 @@ impl ModelTaint {
         parents: &[&Self],
     ) -> Result<Self, PartitionRefusal> {
         require_nonzero_artifact(artifact)?;
-        check_count("direct calibration inputs", direct.len())?;
-        check_count("parent model inputs", parents.len())?;
         let mut sources = BTreeMap::new();
         for access in direct {
             let receipt = access.receipt();

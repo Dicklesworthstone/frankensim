@@ -107,6 +107,7 @@ export default defineConfig({
       input: {
         main: resolve(here, "index.html"),
         assemblies: resolve(here, "assemblies.html"),
+        clarinet: resolve(here, "clarinet.html"),
         tinWhistle: resolve(here, "tin-whistle.html"),
       },
     },

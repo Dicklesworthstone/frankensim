@@ -21,6 +21,7 @@
 //! Dimensions must be multiples of 4 (asserted): the fixture scales in
 //! WS1 are, and padding is a later concern, not silent slop.
 
+mod aa_duct;
 mod boundary;
 mod coupled;
 mod fma;
@@ -30,6 +31,8 @@ pub mod sparse;
 
 pub(crate) use fma::collision_kernel3;
 pub(crate) use coupled::BulkRelaxation3;
+
+pub use aa_duct::AaDuct;
 
 pub use boundary::{
     BoundaryDynamicSgsConfig3, BoundaryDynamicSgsError3, BoundaryDynamicSgsReport3,

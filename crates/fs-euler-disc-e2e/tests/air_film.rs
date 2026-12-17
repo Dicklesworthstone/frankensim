@@ -5,7 +5,7 @@
 
 use fs_euler_disc_e2e::air::{
     AirFilmDiscretization, AirFilmError, AirFilmIdentity, AirFilmTransactionState,
-    AirFilmWorkOwnership, AirVec3, ContactExclusion, PrescribedPlaneBase,
+    AirFilmWorkOwnership, AirVec3, ContactExclusion, NominalDryAir, PrescribedPlaneBase,
     TILTED_DISC_GAS_FILM_ADAPTER_ID, TiltedDiscAirFilmInput, TiltedDiscKinematics,
     sample_tilted_disc_gap, solve_tilted_disc_air_film,
 };
@@ -87,6 +87,105 @@ fn fixture() -> TiltedDiscAirFilmInput {
             relaxation: 0.8,
         },
     }
+}
+
+#[test]
+fn g1_nominal_dry_air_matches_eos_and_binds_both_gas_paths() {
+    let air = NominalDryAir::try_new(293.15, 101_325.0).unwrap();
+    let exterior = air.exterior_card();
+    let mut request = fixture();
+    request.boundary = GasFilmBoundaryTopology::MixedEnds {
+        left_absolute_pressure_pa: None,
+        right_absolute_pressure_pa: Some(101_325.0),
+    };
+    let film = air.bind_film(request, 65e-9).unwrap();
+    let rho = 101_325.0 * 0.028_964_4 / (8.314_32 * 293.15);
+    let sound = (1.4_f64 * 101_325.0 / rho).sqrt();
+    assert!((film.gas.declared_density_kg_m3 / rho - 1.0).abs() < 1e-14);
+    assert!((film.applicability.speed_of_sound_m_per_s / sound - 1.0).abs() < 1e-14);
+    assert_eq!(
+        exterior.density_kg_per_m3,
+        Some(film.gas.declared_density_kg_m3)
+    );
+    assert_eq!(
+        exterior.dynamic_viscosity_pa_s,
+        Some(film.gas.dynamic_viscosity_pa_s)
+    );
+    assert_eq!(
+        exterior.speed_of_sound_m_per_s,
+        Some(film.applicability.speed_of_sound_m_per_s)
+    );
+    assert_eq!(
+        film.identity.authority,
+        GasFilmInputAuthority::SyntheticFixture
+    );
+    let step = solve_tilted_disc_air_film(&film, None).unwrap();
+    assert!(step.receipt.wrench.force_world_n.z.abs() < 1e-12);
+    assert_eq!(step, solve_tilted_disc_air_film(&film, None).unwrap());
+}
+
+#[test]
+fn g0_dry_air_refuses_extrapolation_and_independent_baths() {
+    for (t, p) in [(273.15, 80_000.0), (313.15, 110_000.0)] {
+        assert!(NominalDryAir::try_new(t, p).is_ok());
+    }
+    for (t, p) in [
+        (273.15_f64.next_down(), 80_000.0),
+        (313.15_f64.next_up(), 110_000.0),
+        (300.0, 80_000.0_f64.next_down()),
+        (300.0, 110_000.0_f64.next_up()),
+        (300.0, 0.0),
+        (f64::NAN, 101_325.0),
+        (300.0, f64::INFINITY),
+    ] {
+        assert!(NominalDryAir::try_new(t, p).is_err());
+    }
+    let air = NominalDryAir::try_new(300.0, 101_325.0).unwrap();
+    assert!(air.bind_film(fixture(), 0.0).is_err());
+    let mut vent = fixture();
+    vent.boundary = GasFilmBoundaryTopology::MixedEnds {
+        left_absolute_pressure_pa: None,
+        right_absolute_pressure_pa: Some(90_000.0),
+    };
+    assert!(air.bind_film(vent, 65e-9).is_err());
+}
+
+#[test]
+fn g3_nominal_film_rejects_mutations_and_cross_atmosphere_restart() {
+    let air = NominalDryAir::try_new(300.0, 101_325.0).unwrap();
+    let film = air.bind_film(fixture(), 65e-9).unwrap();
+    let first = solve_tilted_disc_air_film(&film, None).unwrap();
+    let changes: [fn(&mut TiltedDiscAirFilmInput); 7] = [
+        |f: &mut TiltedDiscAirFilmInput| f.gas.dynamic_viscosity_pa_s *= 1.01,
+        |f| f.gas.declared_density_kg_m3 *= 1.01,
+        |f| f.applicability.speed_of_sound_m_per_s *= 1.01,
+        |f| f.applicability.mean_free_path_m *= 1.01,
+        |f| f.gauge_reference_absolute_pressure_pa -= 1.0,
+        |f| f.identity.gas_species_id = "other".into(),
+        |f| {
+            f.boundary = GasFilmBoundaryTopology::MixedEnds {
+                left_absolute_pressure_pa: None,
+                right_absolute_pressure_pa: Some(101_325.0),
+            }
+        },
+    ];
+    for alter in changes {
+        let mut changed = film.clone();
+        alter(&mut changed);
+        assert!(matches!(
+            solve_tilted_disc_air_film(&changed, None),
+            Err(AirFilmError::StateIdentityMismatch {
+                field: "nominal_dry_air"
+            })
+        ));
+    }
+    let other = NominalDryAir::try_new(300.0, 90_000.0).unwrap();
+    assert_ne!(
+        air.exterior_card().source_id,
+        other.exterior_card().source_id
+    );
+    let changed = other.bind_film(fixture(), 70e-9).unwrap();
+    assert!(solve_tilted_disc_air_film(&changed, Some(&first.checkpoint)).is_err());
 }
 
 #[test]

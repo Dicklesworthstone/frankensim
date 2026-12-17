@@ -43,8 +43,9 @@ fs-matdb = { path = "../fs-matdb" }
 fs-evidence = { path = "../fs-evidence" }
 fs-plate = { path = "../fs-plate" }
 fs-plate-transient = { path = "../fs-plate-transient" }
-# Physical inverse-design consumers; normal fs-couple use is opt-in above.
-fs-couple = { path = "../fs-couple" }
+# Physical inverse-design consumers use optional `dep:fs-couple` via the
+# `equilibrium-design` feature above (avoids pulling 800k+ lines of fs-couple
+# into default `cargo test -p fs-ascent`).
 fs-dcontact = { path = "../fs-dcontact" }
 fs-alloc = { path = "../fs-alloc" }
 fs-casebook = { path = "../fs-casebook" }
@@ -81,6 +82,10 @@ required-features = ["equilibrium-design"]
 
 [[test]]
 name = "equilibrium_playback_cli"
+required-features = ["equilibrium-design"]
+
+[[example]]
+name = "contact_fit"
 required-features = ["equilibrium-design"]
 
 [[example]]

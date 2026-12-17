@@ -35,8 +35,8 @@
 //! the kernel clock with a declared Blackman-windowed sinc, binds each tapped
 //! node to a body aperture through BIND, and writes one 32-bit float WAV of
 //! pressure [Pa] per receiver plus OUTDIR/replay.json.
-//! Both replay and harmonics accept v1 and `--labium` v2 taps. The two
-//! labium coordinates are lengths, never radiating volume flows. A bind row
+//! Both replay and harmonics accept v1, `--labium` v2 and `--mouth-work` v3
+//! taps. Only signed aperture flows drive the exterior. A bind row
 //! may use MOUTH in place of the node number of the declared mouth.
 //!
 //! No source is changed: the flows are replayed exactly as solved. The body,
@@ -71,6 +71,11 @@ type Res<T> = Result<T, String>;
 const KERNELS_SCHEMA: &str = "frankensim-observation-kernels-v1";
 const FLOWS_SCHEMA: &str = "frankensim-aperture-flows-v1";
 const LABIUM_SCHEMA: &str = "frankensim-aperture-flows-v2";
+const WORK_SCHEMA: &str = "frankensim-aperture-flows-v3";
+const WORK_LAYOUT: &str = "work f64le after_labium_per_mechanical_frame inlet_positive_into_bore";
+const WORK_VALUES: &str = "work values inlet_m3_s inlet_pa cut_m3_s volume_pa jet_pa noise_pa \
+    contraction_pa inertia_pa load_pa mouth_storage_change_j radiation_j numerical_j \
+    bore_inlet_work_j bore_storage_change_j interior_loss_j terminal_loss_j coupled_terminal_work_j driven_work_j";
 const MAX_RECEIVER_KERNEL_EVALUATIONS: usize = 20_000_000;
 const DEFAULT_SH_KERNEL_EVALUATIONS: usize = 20_000_000;
 /// Decimation filter length at the mechanical clock; odd, so its delay is exact.
@@ -1162,14 +1167,15 @@ fn read_flows(path: &str) -> Res<Flows> {
 fn parse_flows(bytes: &[u8]) -> Res<Flows> {
     let (header, start) = split_header(bytes, "flows")?;
     let mut lines = header.lines();
-    let extra = match lines.next() {
-        Some(FLOWS_SCHEMA) => 0,
-        Some(LABIUM_SCHEMA) => 2,
+    let (expect_labium, expect_work) = match lines.next() {
+        Some(FLOWS_SCHEMA) => (false, false),
+        Some(LABIUM_SCHEMA) => (true, false),
+        Some(WORK_SCHEMA) => (true, true),
         _ => return Err("flows: wrong schema".into()),
     };
     let (mut rate, mut frames, mut nodes, mut mouth) = (0.0, 0usize, Vec::new(), None);
-    let mut labium = false;
-    for line in lines {
+    let (mut labium, mut work) = (false, false);
+    while let Some(line) = lines.next() {
         let f: Vec<_> = line.split_whitespace().collect();
         match f.as_slice() {
             ["mechanics_rate_hz", hz] => rate = num(hz, "mechanics rate")?,
@@ -1198,17 +1204,26 @@ fn parse_flows(bytes: &[u8]) -> Res<Flows> {
                 "f64le",
                 "after_apertures_per_mechanical_frame",
             ] if !labium => labium = true,
-            ["aperture", ..] | ["labium", "values", ..] => {
+            ["work", ..] if expect_work && labium && !work && line == WORK_LAYOUT => {
+                if lines.next() != Some(WORK_VALUES) {
+                    return Err("flows: unexpected mouth work channels".into());
+                }
+                work = true;
+            }
+            ["aperture", ..] | ["labium", "values", ..] | ["work", ..] => {
                 return Err(format!("flows: malformed row {line:?}"));
             }
             _ => {}
         }
     }
     let width = nodes.len();
+    // v3 repeats the inlet flow with the opposite sign. Keep the entire
+    // diagnostic suffix out of the source matrix, including this duplicate.
+    let extra = 2 * usize::from(labium) + 18 * usize::from(work);
     let stride = (width + extra) * 8;
     let payload = &bytes[start..];
-    if width == 0 || rate <= 0.0 || labium != (extra == 2) {
-        return Err("flows: missing apertures, invalid rate or inconsistent labium layout".into());
+    if width == 0 || rate <= 0.0 || labium != expect_labium || work != expect_work {
+        return Err("flows: missing apertures, invalid rate or inconsistent channel layout".into());
     }
     if frames == 0 || frames.checked_mul(stride) != Some(payload.len()) {
         return Err("flows: payload does not match the declared frame count".into());
@@ -1490,10 +1505,10 @@ mod tests {
     }
 
     #[test]
-    fn g3_labium_coordinates_never_enter_the_radiated_flows() {
-        let mut tap = Vec::new();
-        for (schema, labium) in [(FLOWS_SCHEMA, false), (LABIUM_SCHEMA, true)] {
-            tap = format!(
+    fn g3_labium_and_work_channels_never_enter_the_radiated_flows() {
+        for schema in [FLOWS_SCHEMA, LABIUM_SCHEMA, WORK_SCHEMA] {
+            let labium = schema != FLOWS_SCHEMA;
+            let mut tap = format!(
                 "{schema}\nmechanics_rate_hz 288000\noutput_rate_hz 48000\n\
                 window_frames 2\naperture outlet node 41 center_m 0 0\n\
                 aperture mouth node 0 center_m -0.6425 0\n\
@@ -1506,13 +1521,22 @@ mod tests {
                     labium cut_half_width_m 8e-4\nlabium forced_jet_half_width_m none\n",
                 );
             }
+            if schema == WORK_SCHEMA {
+                tap.extend_from_slice(format!("{WORK_LAYOUT}\n{WORK_VALUES}\n").as_bytes());
+            }
             tap.extend_from_slice(b"data\n");
+            let header_len = tap.len();
             for q in [1e-5f64, -2e-5] {
                 tap.extend_from_slice(&q.to_le_bytes());
                 tap.extend_from_slice(&(-q).to_le_bytes());
                 if labium {
                     tap.extend_from_slice(&0.002f64.to_le_bytes());
                     tap.extend_from_slice(&0.00029f64.to_le_bytes());
+                }
+                if schema == WORK_SCHEMA {
+                    for i in 0..18 {
+                        tap.extend_from_slice(&(q + f64::from(i)).to_le_bytes());
+                    }
                 }
             }
             let flows = parse_flows(&tap).unwrap();
@@ -1532,9 +1556,14 @@ mod tests {
             );
             assert!(flows.bind("bind\t0\tfoot\nbind\t41\tfoot", &names).is_err());
             assert!(parse_flows(&tap[..tap.len() - 1]).is_err());
+            // Even a missing whole frame must fail before any WAV is written.
+            assert!(parse_flows(&tap[..header_len + (tap.len() - header_len) / 2]).is_err());
+            if schema == WORK_SCHEMA {
+                let field = tap.windows(8).position(|w| w == b"inlet_pa").unwrap();
+                tap[field] = b'x';
+                assert!(parse_flows(&tap).is_err());
+            }
         }
-        // Even a missing *whole* frame must fail before any WAV is written.
-        assert!(parse_flows(&tap[..tap.len() - 32]).is_err());
     }
 
     const BODY: &str = "frankensim-lathed-aperture-body-v1\n\

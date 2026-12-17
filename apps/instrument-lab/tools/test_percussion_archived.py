@@ -23,6 +23,25 @@ def write_wav(path, samples, rate=SAMPLE_RATE):
 
 
 class ExportedShots(unittest.TestCase):
+    def test_quiet_take_uses_the_reference_horizon_without_inventing_observations(self):
+        """G3. The same take must get the same spectrum and decay on both paths."""
+        from percussion_metrics import aligned_recording, describe
+        t = np.arange(78409) / SAMPLE_RATE
+        tone = np.cos(2 * np.pi * 119.75 * t) * 16000
+        shot = np.rint(tone * np.exp(-6 * t)).astype(np.int16)[:, None]
+        expected = describe(aligned_recording(shot, analysis_frames("snare")), SAMPLE_RATE)
+        result = shot_metrics(shot, "snare")
+        self.assertEqual(result["metrics"], expected)
+        self.assertEqual(result["quiet_extension_frames"], analysis_frames("snare") - len(t))
+        self.assertNotEqual(result["metrics"]["fraction_below_120"],
+                            describe(shot, SAMPLE_RATE)["fraction_below_120"])
+        ringing = shot_metrics(tone[:, None].astype(np.int16), "snare")
+        self.assertEqual(ringing["quiet_extension_frames"], 0)
+        self.assertIsNone(ringing["metrics"]["time_to_minus40_s"])
+        short = shot_metrics(shot[:24000] * np.exp(-15 * t[:24000, None]), "snare")
+        self.assertGreater(short["quiet_extension_frames"], 0)
+        self.assertEqual(short["centroid_states"]["centroid_1000ms_hz"], "short")
+
     def test_pressure_pair_matches_direct_pcm_grading_and_binds_originals(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -138,11 +157,17 @@ class ExportedShots(unittest.TestCase):
             root = Path(tmp)
             wav = root / "shot.wav"
             t = np.arange(SAMPLE_RATE * 2) / SAMPLE_RATE
-            x = np.cos(2 * np.pi * 3600 * t) * np.exp(-12 * t) * 16000
+            # PCM16 rounds the faster decay to zero before the late window.
+            tone = np.cos(2 * np.pi * 3600 * t) * 16000
+            fast = tone * np.exp(-12 * t)
+            cut = np.column_stack((fast, -fast)).astype(np.int16)
+            self.assertEqual(shot_metrics(cut)["centroid_states"]["centroid_1000ms_hz"], "short")
+            x = tone * np.exp(-8 * t)
             write_wav(wav, np.column_stack((x, -x)))
             frames, samples = read_pcm_shot(wav, "snare")
             self.assertEqual(frames, len(t))
             measured = shot_metrics(samples)
+            self.assertEqual(measured["centroid_states"]["centroid_1000ms_hz"], "quiet")
             self.assertEqual(measured["metrics"], measure_wav(wav))
 
             # Use exact single-hit measurements to isolate the cross-file verdict.

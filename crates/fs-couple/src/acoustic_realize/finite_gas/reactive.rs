@@ -80,15 +80,9 @@ impl ThermalMaterialStringRuntime {
         let mut candidate = self.clone();
         let string = candidate.step(cx, expected_epoch, forces, heat.string_heat_j)?;
         let drag_heat_j = string.vibration.dissipation.air_loss_j;
-        let total_gas_heat = heat.gas_heat_j + drag_heat_j;
-        if !total_gas_heat.is_finite()
-            || (drag_heat_j != 0.0 && total_gas_heat == heat.gas_heat_j)
-            || (heat.gas_heat_j != 0.0 && total_gas_heat == drag_heat_j)
-        {
-            return Err(FiniteGasStringError::Admission(
-                "gas source and aerodynamic heat overflow or disappear when combined",
-            ));
-        }
+        let (total_gas_heat, pending) =
+            self.drag_transfer(cx, gas, finite.gas, drag_heat_j, heat.gas_heat_j)?;
+        candidate.pending_drag_heat_j = pending;
         let (next_gas, chemistry) = reaction
             .heated_implicit_candidate(
                 &ClosedGasParcel::from_isochoric(gas.clone()),

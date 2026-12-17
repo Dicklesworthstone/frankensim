@@ -20,6 +20,163 @@ fn blank() -> Card {
     Card::load(&path, &root()).expect("the shipped blank card parses")
 }
 
+/// G1/G3. A half-millisecond held pulse followed by exactly 50 damped periods.
+/// Equal phase gives E(t)/E(0) = exp(-2 gamma t) even when the phase is unknown.
+#[test]
+fn bar_decay_partition() {
+    let mut card = blank();
+    card.rate_hz = 48_000;
+    card.duration_s = 4824.0 / 48_000.0;
+    let gamma = 9.0_f64;
+    let omega = (bar::TAU * 500.0).hypot(gamma);
+    for n in [1, 2, 4] {
+        card.substeps = n;
+        let pulse = |transfer| {
+            let modes = vec![
+                ModalAcousticMode {
+                    angular_frequency_rad_s: omega,
+                    damping_ratio: gamma / omega,
+                    pressure_per_modal_velocity: transfer,
+                },
+                ModalAcousticMode {
+                    angular_frequency_rad_s: 0.0,
+                    damping_ratio: 0.0,
+                    pressure_per_modal_velocity: C64::ZERO,
+                },
+            ];
+            let mut body = render::DirectBody::new(&card, modes, Some(&[3.0])).unwrap();
+            let force = render::ForceHistory {
+                step_hz: card.rate_hz * n,
+                force_n: vec![1.0; 24 * n as usize],
+            };
+            let drive = render::Drive::Prescribed(force);
+            let stroke = render::render(&card, &mut body, &[1.0, 0.1], drive).unwrap();
+            assert_eq!(stroke.decay[23].end_frame, 24);
+            let end = stroke.decay.last().unwrap();
+            assert_eq!(end.end_frame, 4824);
+            (stroke.decay[23].bar, end.bar, stroke.samples[4823])
+        };
+        let (start, end, pressure) = pulse(C64::new(1.0, 0.0));
+        assert_ne!(pressure, 0.0);
+        assert_eq!(pulse(C64::ZERO), (start, end, 0.0));
+        let ratio = (end.kinetic_j + end.strain_j) / (start.kinetic_j + start.strain_j);
+        let measured = -ratio.ln() / 0.2;
+        let tolerance = 256.0 * f64::EPSILON * f64::from(4824 * n) * end.work_j;
+        eprintln!("n={n} amplitude decay={measured}/s, end={end:?}");
+        assert!((measured / gamma - 1.0).abs() < 0.01);
+        assert!((end.rigid_j - 0.5 * (0.1_f64 * 0.0005).powi(2)).abs() < tolerance);
+        assert!(end.loss_j > 0.0 && (3.0 * end.self_radiation_j - end.loss_j).abs() < tolerance);
+        assert_eq!(start.work_j, end.work_j);
+        assert!(start.residual_j().abs() < tolerance && end.residual_j().abs() < tolerance);
+    }
+}
+
+/// Separate the free mallet's discrete contact error from the held-force solver balance.
+#[test]
+fn bar_decay_partition_free_mallet() {
+    let mut card = blank();
+    card.rate_hz = 48_000;
+    card.duration_s = 481.0 / 48_000.0;
+    let mallet = render::Mallet {
+        mass_kg: 0.01,
+        speed_m_s: 1.0,
+        k_n_per_m_alpha: 1e5,
+        alpha: 1.0,
+    };
+    let mode = ModalAcousticMode {
+        angular_frequency_rad_s: bar::TAU * 500.0,
+        damping_ratio: 0.003,
+        pressure_per_modal_velocity: C64::new(1.0, 0.0),
+    };
+    let mut previous = f64::INFINITY;
+    for n in [1, 2, 4] {
+        card.substeps = n;
+        let mut body = render::DirectBody::new(&card, vec![mode], None).unwrap();
+        let stroke = render::render(&card, &mut body, &[1.0], render::Drive::Free(mallet)).unwrap();
+        let last = stroke.decay.last().unwrap();
+        let contact = last.contact.unwrap();
+        eprintln!(
+            "n={n} work={} J, contact defect={} J, force steps={}",
+            last.bar.work_j,
+            contact.contact_residual_j,
+            stroke.force.force_n.len()
+        );
+        assert!(
+            stroke
+                .decay
+                .iter()
+                .any(|p| p.contact.unwrap().contact_j > 0.0)
+        );
+        assert_eq!(contact.contact_j, 0.0);
+        assert!(last.bar.work_j > 0.0 && last.bar.residual_j().abs() < 1e-10 * last.bar.work_j);
+        assert_eq!(last.bar.self_radiation_j, 0.0);
+        assert!(contact.contact_residual_j.abs() < previous);
+        previous = contact.contact_residual_j.abs();
+        if n == 4 {
+            assert!(previous < 0.01 * last.bar.work_j);
+        }
+        let mut bytes = Vec::new();
+        stroke.write_decay(&mut bytes, card.rate_hz).unwrap();
+        let tsv = String::from_utf8(bytes).unwrap();
+        assert_eq!(tsv.lines().count(), stroke.decay.len() + 1);
+        assert!(tsv.lines().last().unwrap().starts_with("481\t"));
+
+        let mut bytes = Vec::new();
+        stroke.force.write(&mut bytes).unwrap();
+        let force =
+            render::ForceHistory::parse(std::str::from_utf8(&bytes).unwrap(), &card).unwrap();
+        assert_eq!(force.force_n[0], 0.0);
+        assert_eq!(force.force_n, stroke.force.force_n);
+        let mut body = render::DirectBody::new(&card, vec![mode], None).unwrap();
+        let replay =
+            render::render(&card, &mut body, &[1.0], render::Drive::Prescribed(force)).unwrap();
+        assert!(replay.contact_time_s.is_none());
+        assert_eq!(replay.peak_force_n, stroke.peak_force_n);
+        assert!(stroke.samples.iter().any(|p| *p != 0.0));
+        assert_eq!(replay.samples.len(), 481);
+        assert!(
+            replay
+                .samples
+                .iter()
+                .zip(&stroke.samples)
+                .all(|(p, q)| p.to_bits() == q.to_bits())
+        );
+        assert_eq!(replay.decay.len(), stroke.decay.len());
+        for (a, b) in replay.decay.iter().zip(&stroke.decay) {
+            assert_eq!((a.end_frame, a.bar), (b.end_frame, b.bar));
+            assert!(a.contact.is_none());
+        }
+        bytes.clear();
+        replay.write_decay(&mut bytes, card.rate_hz).unwrap();
+        let tsv = String::from_utf8(bytes).unwrap();
+        assert!(tsv.lines().skip(1).all(|row| row.ends_with("\t\t\t")));
+    }
+}
+
+#[test]
+fn bar_decay_partition_refuses_incompatible_force() {
+    let mut card = blank();
+    card.rate_hz = 48_000;
+    card.substeps = 2;
+    card.duration_s = 1.0 / 48_000.0;
+    let parse = |rows: &str| {
+        render::ForceHistory::parse(&format!("step_hz\t96000\nstep\tforce_n\n{rows}"), &card)
+    };
+    assert!(parse("0\t0\n1\t1").is_ok());
+    for rows in [
+        "",
+        "1\t1",
+        "0\t0\n0\t1",
+        "0\t-1",
+        "0\tNaN",
+        "0\tinf",
+        "0\t0\n1\t1\n2\t0",
+    ] {
+        assert!(parse(rows).is_err(), "{rows}");
+    }
+    assert!(render::ForceHistory::parse("step_hz\t48000\nstep\tforce_n\n0\t1", &card).is_err());
+}
+
 /// First three free-free Timoshenko bending frequencies (Hz) of a prism: the transcendental
 /// characteristic equations of the even and odd families, roots by bisection. `shear_modulus` is the
 /// modulus of the plane of bending (here G_RL), `kappa` = 5/6.
@@ -487,25 +644,51 @@ fn every_refused_window_count_keeps_its_reason() {
 /// finite, non-trivial, and replays bit for bit.
 #[test]
 fn coarse_strike_is_finite_and_replays_bitwise() {
-    let mut card = coarse(3000.0);
+    let mut inputs = super::Inputs::new();
+    let source = blank().text;
+    let mut card = Card::parse_recorded(&source, &root(), &mut inputs).unwrap();
+    let file_hash = |path: &Path| fs_blake3::hash_bytes(&std::fs::read(path).unwrap()).to_hex();
+    let card_hash = fs_blake3::hash_bytes(source.as_bytes()).to_hex();
+    assert_eq!(inputs["card"], card_hash);
+    for role in ["wood_density", "wood_youngs_longitudinal", "wood_ratios"] {
+        let (_, path) = source
+            .lines()
+            .filter_map(|l| l.split_once('\t'))
+            .find(|(k, _)| *k == role)
+            .unwrap();
+        assert_eq!(inputs[role], file_hash(&root().join(path)));
+    }
+    card.band_hz = 3000.0;
+    card.windows = 2;
+    card.mesh_rungs = vec![1];
     card.duration_s = 0.05;
     card.substeps = 8;
     let s = structure(&card, 1, card.density_kg_m3).expect("structure");
-    let first = strike(&card, &s).expect("strike");
+    let first = super::strike_recorded(&card, &s, &mut inputs, None).expect("strike");
+    for (role, path) in [
+        ("gas", &card.gas_path),
+        ("mallet_contact", &card.mallet_contact_path),
+        ("mallet_properties", &card.mallet_properties_path),
+    ] {
+        assert_eq!(inputs[role], file_hash(path));
+    }
+    assert_eq!(inputs.contains_key("loss"), card.loss_path.is_some());
     let second = strike(&card, &s).expect("strike replay");
     assert!(first.stroke.samples.iter().all(|p| p.is_finite()));
     assert!(
         first.stroke.samples.iter().any(|p| p.abs() > 0.0),
         "the bar must radiate"
     );
-    assert!(first.stroke.contact_time_s > 0.0 && first.stroke.contact_time_s < 1e-3);
+    let time = first.stroke.contact_time_s.unwrap();
+    assert!(time > 0.0 && time < 1e-3);
     assert_eq!(
-        first.validity, "inside",
+        first.validity.as_deref(),
+        Some("inside"),
         "the stroke stays inside the contact card's validity"
     );
     assert_eq!(
-        first.stroke.contact_time_s.to_bits(),
-        second.stroke.contact_time_s.to_bits()
+        time.to_bits(),
+        second.stroke.contact_time_s.unwrap().to_bits()
     );
     assert!(
         first
@@ -516,6 +699,14 @@ fn coarse_strike_is_finite_and_replays_bitwise() {
             .all(|(a, b)| a.to_bits() == b.to_bits()),
         "same-host exact replay"
     );
+    assert_eq!(first.excitation_record().0, "strike-render");
+    let mut inputs = super::Inputs::new();
+    let control = super::strike_recorded(&card, &s, &mut inputs, Some(first.stroke.force)).unwrap();
+    let (case, fields) = control.excitation_record();
+    assert_eq!(case, "prescribed-force-render");
+    assert!(!fields.contains("mallet") && !fields.contains("contact"));
+    assert!(!inputs.contains_key("mallet_contact") && !inputs.contains_key("mallet_properties"));
+    assert_eq!(control.stroke.samples, first.stroke.samples);
 }
 
 /// The fit order this bar's transfers are held to. How many poles a row will take depends on the row and the
@@ -523,7 +714,11 @@ fn coarse_strike_is_finite_and_replays_bitwise() {
 /// this blank's shorter band 16 refuses too. A refusal at 12 fails the test rather than moving to a lower order.
 const OBSERVER_FIT_ORDER: usize = 12;
 
-fn observed_strike(card: &mut Card, s: &crate::bar_strike::Structure, rigid_rows: bool) -> crate::bar_strike::Strike {
+fn observed_strike(
+    card: &mut Card,
+    s: &crate::bar_strike::Structure,
+    rigid_rows: bool,
+) -> crate::bar_strike::Strike {
     card.observer = Some(crate::bar_strike::card::ObserverRow {
         fit_order: OBSERVER_FIT_ORDER,
         held_out_budget: 0.05,
@@ -546,8 +741,8 @@ fn rigid_rows_change_only_what_is_heard() {
     let silent = observed_strike(&mut card, &s, false);
     let heard = observed_strike(&mut card, &s, true);
     assert_eq!(
-        plain.stroke.contact_time_s.to_bits(),
-        heard.stroke.contact_time_s.to_bits()
+        plain.stroke.contact_time_s.unwrap().to_bits(),
+        heard.stroke.contact_time_s.unwrap().to_bits()
     );
     assert!(
         plain
@@ -596,8 +791,8 @@ fn broadband_observer_leaves_the_bar_alone() {
     let heard = observed_strike(&mut card, &s, false);
     let again = strike(&card, &s).expect("broadband replay");
     assert_eq!(
-        plain.stroke.contact_time_s.to_bits(),
-        heard.stroke.contact_time_s.to_bits()
+        plain.stroke.contact_time_s.unwrap().to_bits(),
+        heard.stroke.contact_time_s.unwrap().to_bits()
     );
     assert_eq!(
         plain.stroke.peak_force_n.to_bits(),
@@ -1516,10 +1711,14 @@ fn a_tube_adds_its_line_and_the_two_way_render_replays() {
     );
     println!(
         "line at the column's {f:.1} Hz: bar alone {a:.3e} Pa, with tube {b:.3e} Pa; contact {} against {} s",
-        alone.stroke.contact_time_s, loaded.stroke.contact_time_s
+        alone.stroke.contact_time_s.unwrap(),
+        loaded.stroke.contact_time_s.unwrap()
     );
     assert!(b > 3.0 * a);
-    assert!((alone.stroke.contact_time_s / loaded.stroke.contact_time_s - 1.0).abs() < 0.02);
+    assert!(
+        (alone.stroke.contact_time_s.unwrap() / loaded.stroke.contact_time_s.unwrap() - 1.0).abs()
+            < 0.02
+    );
 }
 
 /// A bar over its tube takes the observer row, and the row changes what is heard and nothing in the bar or the
@@ -1547,8 +1746,8 @@ fn broadband_observer_hears_the_bar_over_its_tube() {
     let heard = observed_strike(&mut card, &s, false);
     let again = strike(&card, &s).expect("broadband replay over the tube");
     assert_eq!(
-        plain.stroke.contact_time_s.to_bits(),
-        heard.stroke.contact_time_s.to_bits()
+        plain.stroke.contact_time_s.unwrap().to_bits(),
+        heard.stroke.contact_time_s.unwrap().to_bits()
     );
     assert_eq!(
         plain.stroke.peak_force_n.to_bits(),

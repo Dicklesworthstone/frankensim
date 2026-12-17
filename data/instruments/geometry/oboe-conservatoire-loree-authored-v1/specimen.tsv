@@ -4,7 +4,13 @@ specimen_id	oboe-conservatoire-loree-authored-v1
 maker	Conservatoire Loree-class (authored-estimate)
 model	Modern full-Conservatoire oboe with 47 mm brass staple, 25 mm cane reed, concave bell, and 3 explicit octave vents
 family	oboe
-nominal_pitch	C (A4=440 Hz, compass Bb3-G6; verified Db4 through Eb6)
+nominal_pitch	C (A4=440 Hz, nominal compass Bb3-G6)
+serial	inapplicable to an authored fixture
+year	inapplicable to an authored fixture
+system	full Conservatoire oboe
+holder	no physical specimen
+environment	unstated
+target_relation	Authored example with a partial fingering chart. No measured match to a recording instrument or staple.
 reference_state	assembled
 length_m	0.648
 source_ids	oboe-conservatoire-loree-authored-v1

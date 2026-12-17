@@ -67,7 +67,8 @@ export class LineChart {
   constructor(private readonly canvas: HTMLCanvasElement, private readonly opts: ChartOptions, legend?: HTMLElement | null) {
     this.tip = el("div", { class: "chart-tip" });
     canvas.parentElement?.append(this.tip);
-    new ResizeObserver(() => this.draw()).observe(canvas);
+    // draw() sets the canvas height. Defer that write until resize delivery has finished.
+    new ResizeObserver(() => requestAnimationFrame(() => this.draw())).observe(canvas);
     canvas.addEventListener("pointermove", (e) => {
       const r = canvas.getBoundingClientRect();
       this.hoverX = e.clientX - r.left;

@@ -40,6 +40,7 @@ use std::fmt;
 
 pub mod axis;
 pub mod convergence;
+pub mod crosswalk_sheaf;
 mod graph;
 
 pub use convergence::{

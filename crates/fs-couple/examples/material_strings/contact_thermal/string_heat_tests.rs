@@ -73,6 +73,8 @@ fn pack(name: &str, cp: f64, rates: bool) -> NormalizedPack {
 
 fn spec(profile: &Profile, explicit: bool) -> input::Spec {
     let text = include_str!("../relaxing-layered-strings.material-strings")
+        // The parser binds this block size into the force program too.
+        .replace("audio 48000 4096 0.01 128", "audio 48000 4096 0.01 7")
         .replace(
             "bending-loss prony 1 relaxing_bending_modulus bending_relaxation_time",
             LOSS,
@@ -84,7 +86,7 @@ fn spec(profile: &Profile, explicit: bool) -> input::Spec {
         .replace("port 0 0.2 surface 0.002", "port 1 0.2 surface 0.1");
     let mut spec = input::Spec::parse(text.as_bytes()).unwrap();
     spec.samples = COUNT as u64;
-    spec.block = 7;
+    assert_eq!(spec.block, 7);
     for wire in &mut spec.strings {
         wire.bending_modes = 2;
         wire.twist_modes = 0;
@@ -171,6 +173,12 @@ fn viscous_ready_with_motion(
     solved_normal: bool,
 ) -> Ready {
     let mut specification = spec(profile, explicit);
+    if solved_normal {
+        // Start at the declared micrometre overlap. The pluck card's
+        // static preload deflects the polarized string off the bow before
+        // the first sample, leaving no normal work to check.
+        specification.forces = None;
+    }
     if moving {
         let motion = "bow_station_motion 2 0.00003 1048576 2\n\
             bow_station_knot 6 0.20012\nbow_station_knot 12 0.2\n";
@@ -207,9 +215,11 @@ fn viscous_ready_with_motion(
     if only_kelvin {
         specification.bending_memory = None;
     }
+    // The card's bow tangent is (0.6, 0.8). Choose the perpendicular
+    // normal whose cross product with the tangent is +1 for torsion.
     let normal = solved_normal.then(|| crate::stops::Profile::parse(concat!(
         "frankensim-string-stops-v1\n",
-        "stop bow_surface 1 0.2 normal 0 -1 fixed -0.000001 5000 1 0 10 0.001\n",
+        "stop bow_surface 1 0.2 normal 0.8 -0.6 fixed -0.000001 5000 1 0 10 0.001\n",
         "bow-contact 0 bow_surface\n",
         "motion 0.001 0.1 3\n",
         "knot 3 -0.0000001\nknot 6 -0.0000002\nknot 12 0\n",
@@ -947,7 +957,10 @@ fn v4_source_mobilities_follow_solved_normal_motion_and_keep_one_energy_clock() 
                 }
                 (network, routes, rates) = renderer.into_thermal_with_material_rates();
             }
-            assert!(loaded && normal_work > 0.0 && received > 0.0);
+            assert!(
+                loaded && normal_work > 0.0 && received > 0.0,
+                "moving={moving} loaded={loaded} normal_work={normal_work:e} received={received:e}"
+            );
             let temperature = network.temperature_k(CellId(30)).unwrap();
             assert!(temperature > INITIAL);
             assert_eq!(routes[0].source.state_coordinate("T"), Some(temperature));

@@ -120,3 +120,35 @@ fn study_canonical_hash_is_deterministic() {
     let hash2 = canonical_study_hash(VALID_STUDY_SEXPR.as_bytes());
     assert_eq!(hash1, hash2);
 }
+
+#[test]
+fn g0_affine_heat_roundtrips_without_changing_unit_studies() {
+    use fs_project::study::parse_study_strict;
+    let unit = include_str!("../../../examples/marquee/thermal-2d.fsim");
+    let original = parse_study_strict(unit, false).unwrap();
+    assert_eq!(print_study_sexpr(&original), unit);
+    let change_load = |load: &str| unit.replace("\"domain-unit-source\"", load);
+    let source = change_load("\"domain-affine-source\" :affine-source (1 0.5 -0.25)");
+    let spec = parse_study_strict(&source, false).unwrap();
+    assert!(spec.validate().is_empty());
+    assert_eq!(
+        spec.scenario.as_ref().unwrap().affine_source,
+        Some([1.0, 0.5, -0.25])
+    );
+    let json = parse_study_strict(&print_study_json(&spec), true).unwrap();
+    assert_eq!(print_study_sexpr(&json), print_study_sexpr(&spec));
+    for load in [
+        "\"domain-unit-source\" :affine-source (1 0 0)",
+        "\"domain-affine-source\"",
+        "\"domain-affine-source\" :affine-source (1 0)",
+        "\"domain-affine-source\" :affine-source (1 0 0 2)",
+        "\"domain-affine-source\" :affine-source (1 bad 0)",
+        "\"domain-affine-source\" :affine-source (0 0 0)",
+        "\"domain-affine-source\" :affine-source (1 -0.75 -0.5)",
+        "\"domain-affine-source\" :affine-source (1 0 0) :affine-source (1 0 0)",
+    ] {
+        if let Ok(study) = parse_study_strict(&change_load(load), false) {
+            assert!(!study.validate().is_empty(), "admitted {load}");
+        }
+    }
+}

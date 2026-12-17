@@ -218,7 +218,6 @@ fn validate_active_hierarchy(
 /// # Errors
 /// Propagates fs-cutfem build/solve teaching errors and refuses non-nested
 /// active coverage or missing/non-finite field evidence.
-#[allow(clippy::too_many_lines)] // primal + adjoint + weighting is one narrative
 pub fn estimate(
     grid: &Quadtree,
     sdf: &dyn CutSdf,
@@ -227,21 +226,83 @@ pub fn estimate(
     g: &dyn Fn(f64, f64) -> f64,
     goal: &GoalContext<'_>,
 ) -> Result<DwrEstimate, CutFemError> {
+    let solved = solve_scalar(grid, sdf, params, f, Some((g, goal)), &mut || true)?;
+    Ok(solved.expect("uninterrupted scalar estimate").estimate)
+}
+
+/// The coarse space, its solved field and the evidence for that same solve.
+pub struct ScalarSolve<'g> {
+    /// Retained for sampling the primal field on the original cut topology.
+    pub space: Space<'g>,
+    /// Includes the primal nodal values and the two-level indicators.
+    pub estimate: DwrEstimate,
+    /// Iterations of the coarse primal solve.
+    pub solver_iters: usize,
+    /// Recomputed Euclidean residual, when supplied by the solver.
+    pub euclidean_rel_residual: Option<f64>,
+}
+
+/// Estimate compliance `J(u) = ∫ f u` with homogeneous Dirichlet data.
+/// The symmetric coarse adjoint is the primal. The enriched solve is still
+/// required. The source must be deterministic for the duration of the call.
+/// A false continuation between phases returns `Ok(None)` without a partial field.
+///
+/// # Errors
+/// Same admission, numerical and active-coverage checks as [`estimate`].
+pub fn estimate_compliance_controlled<'g>(
+    grid: &'g Quadtree,
+    sdf: &dyn CutSdf,
+    params: FemParams,
+    f: &dyn Fn(f64, f64) -> f64,
+    keep_going: &mut impl FnMut() -> bool,
+) -> Result<Option<ScalarSolve<'g>>, CutFemError> {
+    solve_scalar(grid, sdf, params, f, None, keep_going)
+}
+
+#[allow(clippy::too_many_lines)] // primal + adjoint + weighting is one narrative
+fn solve_scalar<'g>(
+    grid: &'g Quadtree,
+    sdf: &dyn CutSdf,
+    params: FemParams,
+    f: &dyn Fn(f64, f64) -> f64,
+    general: Option<(&dyn Fn(f64, f64) -> f64, &GoalContext<'_>)>,
+    keep_going: &mut impl FnMut() -> bool,
+) -> Result<Option<ScalarSolve<'g>>, CutFemError> {
     if grid.max_level() >= 16 {
         return Err(CutFemError::InvalidFemInput {
             what: "scalar DWR enrichment requires one lattice level below the level-16 cap"
                 .to_string(),
         });
     }
+    let zero = |_: f64, _: f64| 0.0;
+    let compliance = GoalContext { weight: f };
+    let (g, goal) = general.unwrap_or((&zero, &compliance));
     let space = Space::build(grid, sdf, params)?;
+    if !keep_going() {
+        return Ok(None);
+    }
     let sol = space.solve(f, g)?;
+    if !keep_going() {
+        return Ok(None);
+    }
     let j_primal = goal_value(&space, &sol.nodal, goal)?;
+    if !keep_going() {
+        return Ok(None);
+    }
     // Enriched adjoint: one-level-finer solve, homogeneous data.
     let fine = grid.refined_once();
     let fspace = Space::build(&fine, sdf, params)?;
     validate_active_hierarchy(space.active_cells(), fspace.active_cells())?;
-    let coarse_adj = space.solve(goal.weight, &|_, _| 0.0)?;
-    let adj = fspace.solve(goal.weight, &|_, _| 0.0)?;
+    if !keep_going() {
+        return Ok(None);
+    }
+    let separate_adj = general
+        .map(|_| space.solve(goal.weight, &zero))
+        .transpose()?;
+    let adj = fspace.solve(goal.weight, &zero)?;
+    if !keep_going() {
+        return Ok(None);
+    }
     // Indicators: loop coarse leaves; integrate on their fine children
     // with the standard two-level weight w = z_fine − z_coarse.
     let mut indicators: BTreeMap<(u32, u32, u32), f64> = BTreeMap::new();
@@ -257,10 +318,13 @@ pub fn estimate(
                 if fspace.active_cells().contains(&child) {
                     for (p, w) in bulk_rule(&fspace, child)? {
                         let (zf, gzf) = eval_cell(&fspace, child, &adj.nodal, p)?;
-                        let (zc, gzc) = eval_cell(&space, cell, &coarse_adj.nodal, p)?;
+                        let (u, gu) = eval_cell(&space, cell, &sol.nodal, p)?;
+                        let (zc, gzc) = match &separate_adj {
+                            Some(z) => eval_cell(&space, cell, &z.nodal, p)?,
+                            None => (u, gu),
+                        };
                         let wgt = zf - zc;
                         let gw = [gzf[0] - gzc[0], gzf[1] - gzc[1]];
-                        let (_, gu) = eval_cell(&space, cell, &sol.nodal, p)?;
                         let source = f(p[0], p[1]);
                         if !source.is_finite() {
                             return Err(CutFemError::InvalidFemInput {
@@ -290,10 +354,13 @@ pub fn estimate(
                     })?;
                     for &(p, w, nrm) in &rules.iface {
                         let (zf, gzf) = eval_cell(&fspace, child, &adj.nodal, p)?;
-                        let (zc, gzc) = eval_cell(&space, cell, &coarse_adj.nodal, p)?;
+                        let (u, gu) = eval_cell(&space, cell, &sol.nodal, p)?;
+                        let (zc, gzc) = match &separate_adj {
+                            Some(z) => eval_cell(&space, cell, &z.nodal, p)?,
+                            None => (u, gu),
+                        };
                         let wgt = zf - zc;
                         let dnw = (gzf[0] - gzc[0]) * nrm[0] + (gzf[1] - gzc[1]) * nrm[1];
-                        let (u, gu) = eval_cell(&space, cell, &sol.nodal, p)?;
                         let dnu = gu[0] * nrm[0] + gu[1] * nrm[1];
                         let gv = g(p[0], p[1]);
                         if !gv.is_finite() {
@@ -322,20 +389,64 @@ pub fn estimate(
             what: "scalar DWR indicator totals are non-finite".to_string(),
         });
     }
-    Ok(DwrEstimate {
+    let euclidean_rel_residual = sol.euclidean_rel_residual();
+    let estimate = DwrEstimate {
         eta_signed,
         eta_abs,
         indicators,
         j_primal,
         dofs: space.dof_count(),
         nodal: sol.nodal,
-    })
+    };
+    Ok(Some(ScalarSolve {
+        space,
+        estimate,
+        solver_iters: sol.iters,
+        euclidean_rel_residual,
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fs_cutfem::{Circle, HalfPlane};
+
+    #[test]
+    fn g5_compliance_matches_general_dwr_and_skips_one_coarse_solve() {
+        let grid = Quadtree::uniform(4);
+        let disk = Circle {
+            center: [0.5, 0.5],
+            radius: 0.35,
+        };
+        let params = FemParams::default();
+        let calls = std::cell::Cell::new(0usize);
+        let f = |x: f64, y: f64| {
+            calls.set(calls.get() + 1);
+            1.0 + x - 0.5 * y
+        };
+        let zero = |_: f64, _: f64| 0.0;
+        let goal = GoalContext { weight: &f };
+        let reference = estimate(&grid, &disk, params, &f, &zero, &goal).unwrap();
+        let general_calls = calls.replace(0);
+        let solved = estimate_compliance_controlled(&grid, &disk, params, &f, &mut || true)
+            .unwrap()
+            .unwrap();
+        let compliance_calls = calls.replace(0);
+        let coarse = solved.space.solve(&f, &zero).unwrap();
+        assert!(calls.get() > 0);
+        assert_eq!(general_calls, compliance_calls + calls.get());
+        assert_eq!(solved.solver_iters, coarse.iters);
+        assert_eq!(
+            solved.euclidean_rel_residual,
+            coarse.euclidean_rel_residual()
+        );
+        let dwr = solved.estimate;
+        assert_eq!(reference.j_primal.to_bits(), dwr.j_primal.to_bits());
+        assert_eq!(reference.eta_abs.to_bits(), dwr.eta_abs.to_bits());
+        assert_eq!(reference.eta_signed.to_bits(), dwr.eta_signed.to_bits());
+        assert_eq!(reference.indicators, dwr.indicators);
+        assert_eq!(reference.nodal, dwr.nodal);
+    }
 
     fn all_inside() -> HalfPlane {
         HalfPlane {

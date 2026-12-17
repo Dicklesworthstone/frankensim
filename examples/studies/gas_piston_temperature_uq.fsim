@@ -1,0 +1,22 @@
+(assembly-study "gas_piston_temperature_uq"
+  (units si)
+  (seed 0x111207)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 64MiB) (max-evals 8))
+  (capability (allow "fs-system") (allow "fs-uq") (allow "fs-adjoint"))
+  (model
+    :assembly "../assemblies/gas_piston.fsim"
+    :materials (
+      "../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+      "../assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind uncertainty)
+  ; Illustrative uniform force tolerance of +/-60 N about -p0 times the piston area.
+  (variables
+    (var "external_force" :target (source "ambient_pressure")
+      :initial -6361.725123519331N :bounds (-6421.725123519331N -6301.725123519331N)))
+  (uncertainty :method tangent :probe "gas_temp" :stat final
+    :samples 1 :propagate-cards false
+    :requirement (requirement "final_temperature" :probe "gas_temp"
+      :stat final :relation at-most :limit 310K)))

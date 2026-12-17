@@ -111,6 +111,116 @@ fn direct_fields(model: &RadiatingNetwork, omega: f64, outward: &[C64]) -> Vec<H
 }
 
 #[test]
+fn g3_source_to_receiver_partition_at_a_microphone_null() {
+    let mut model = two_source_model();
+    // Drive the left branch separately so the two radiation patterns differ.
+    model.driving.network.edges.last_mut().unwrap().to = 2;
+    let omega = core::f64::consts::TAU * 1200.0;
+    let bank = bank(omega);
+    let gate = CancelGate::new_clock_free();
+    let prepared = model
+        .prepare_sources(omega, LossModel::Lossless, &[], Some(&bank), &[], &gate)
+        .unwrap();
+
+    // Manufacture a pressure zero at receiver 0 from independent panel solves
+    // for the two unit drives. Receiver 1 must still hear both openings.
+    let incident = |drive: [C64; 2]| {
+        let mut row = prepared.response_buffer();
+        prepared.drive_into(&drive, &mut row, &gate).unwrap();
+        direct_fields(&model, omega, row.outward_flows_m3_s().unwrap())
+    };
+    let a = incident([C64::ONE, C64::ZERO]);
+    let b = incident([C64::ZERO, C64::ONE]);
+    let ratio = -a[0].pressure_pa / b[0].pressure_pa;
+    let mut row = prepared.response_buffer();
+    prepared
+        .drive_into(&[C64::ONE, ratio], &mut row, &gate)
+        .unwrap();
+
+    let ports = &row.network().unwrap().fields;
+    let flows = row.outward_flows_m3_s().unwrap();
+    let mut terms = [[HarmonicField::default(); 2]; 2];
+    for (i, fields) in terms.iter_mut().enumerate() {
+        let port = ports
+            .ports
+            .iter()
+            .position(|p| p == &model.patches()[i].port)
+            .unwrap();
+        assert_eq!(row.opening_pressure_pa(i), Some(ports.port_pressures[port]));
+        assert_eq!(flows[i], -ports.port_inflows[port]);
+        row.opening_receiver_fields_into(i, fields, &gate).unwrap();
+        let mut isolated = [C64::ZERO; 2];
+        isolated[i] = flows[i];
+        for (got, expected) in fields.iter().zip(direct_fields(&model, omega, &isolated)) {
+            close(got.pressure_pa, expected.pressure_pa);
+            for axis in 0..3 {
+                close(
+                    got.particle_velocity_m_s[axis],
+                    expected.particle_velocity_m_s[axis],
+                );
+            }
+        }
+    }
+    // A pointwise bound by the incident magnitudes implies the L2 bound
+    // by the triangle inequality, even at a zero of the coherent sum.
+    for (i, field) in row.receiver_fields().unwrap().iter().enumerate() {
+        let (x, y) = (a[i].pressure_pa, b[i].pressure_pa * ratio);
+        let (u, v) = (terms[0][i].pressure_pa, terms[1][i].pressure_pa);
+        let p = field.pressure_pa;
+        let scale = u.abs() + v.abs();
+        assert!(u.abs() > 0.0 && v.abs() > 0.0);
+        assert!((p - (x + y)).abs() <= 1e-8 * (x.abs() + y.abs()));
+        assert!((p - (u + v)).abs() <= 1e-8 * scale);
+        if i == 0 {
+            assert!(p.abs() <= 1e-8 * scale);
+        } else {
+            assert!(p.abs() > 1e-8 * scale);
+        }
+        eprintln!(
+            "receiver {i} |p|={:e} Pa, sum of magnitudes={scale:e} Pa, residual={:e} Pa",
+            p.abs(),
+            (p - (u + v)).abs()
+        );
+    }
+}
+
+#[test]
+fn g3_moving_the_receiver_preserves_loaded_port_bits() {
+    let gate = CancelGate::new_clock_free();
+    let sources = [PortSource {
+        label: "inlet".into(),
+        excitation: PortExcitation::VolumeFlow(C64::new(1e-6, -2e-6)),
+    }];
+    let observe = |position| {
+        let model = model(gas(), vec![position]);
+        let omega = core::f64::consts::TAU * 1200.0;
+        let prepared = model
+            .prepare_sources(omega, LossModel::Bessel, &sources, None, &[], &gate)
+            .unwrap();
+        let mut row = prepared.response_buffer();
+        prepared
+            .drive_into(prepared.default_excitations(), &mut row, &gate)
+            .unwrap();
+        let mut field = [HarmonicField::default()];
+        row.opening_receiver_fields_into(0, &mut field, &gate)
+            .unwrap();
+        let ports = &row.network().unwrap().fields;
+        let bits = ports
+            .port_pressures
+            .iter()
+            .chain(&ports.port_inflows)
+            .map(|v| (v.re.to_bits(), v.im.to_bits()))
+            .collect::<Vec<_>>();
+        (bits, field[0].pressure_pa)
+    };
+    let points = receivers();
+    let (ports_a, p_a) = observe(points[0]);
+    let (ports_b, p_b) = observe(points[1]);
+    assert_eq!(ports_a, ports_b);
+    assert!((p_a - p_b).abs() > 1e-12);
+}
+
+#[test]
 fn full_generator_bank_matches_independent_boundary_fields_and_signed_work() {
     let model = two_source_model();
     let omega = core::f64::consts::TAU * 1200.0;
@@ -506,14 +616,37 @@ fn original_single_source_parity_and_transactional_refusals() {
     let other = model
         .prepare_sources(omega, LossModel::Lossless, &sources, None, &[], &gate)
         .unwrap();
+    let mut fields = [HarmonicField::default(); 2];
+    assert!(result.opening_pressure_pa(2).is_none());
+    assert!(
+        result
+            .opening_receiver_fields_into(2, &mut fields, &gate)
+            .is_err()
+    );
+    assert!(
+        result
+            .opening_receiver_fields_into(0, &mut fields[..1], &gate)
+            .is_err()
+    );
+    let stopped = CancelGate::new_clock_free();
+    stopped.request();
+    assert!(matches!(
+        result.opening_receiver_fields_into(0, &mut fields, &stopped),
+        Err(ExteriorNetworkError::Cancelled)
+    ));
+    assert!(result.is_valid());
     assert!(
         other
             .drive_into(other.default_excitations(), &mut result, &gate)
             .is_err()
     );
     assert!(result.network().is_none() && result.receiver_fields().is_none());
-    let stopped = CancelGate::new_clock_free();
-    stopped.request();
+    assert!(result.opening_pressure_pa(0).is_none());
+    assert!(
+        result
+            .opening_receiver_fields_into(0, &mut fields, &gate)
+            .is_err()
+    );
     assert!(matches!(
         prepared.drive_into(prepared.default_excitations(), &mut result, &stopped),
         Err(ExteriorNetworkError::Cancelled)

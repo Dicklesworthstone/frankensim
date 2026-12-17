@@ -23,6 +23,31 @@ export const LIP_SCHEMAS = ['frankensim-lip-performance-v1'];
 export const VOICE_SCHEMAS = ['frankensim-voice-performance-v1'];
 export const PLATE_SCHEMAS = ['frankensim-plate-performance-v2'];
 
+const performerSchemas = new Map([
+  ['wind', SUPPORTED_SCHEMAS], ['strings', STRING_SCHEMAS], ['resolved', RESOLVED_SCHEMAS],
+  ['finite-gas-string', FINITE_GAS_STRING_SCHEMAS], ['lip', LIP_SCHEMAS], ['plate', PLATE_SCHEMAS],
+  ['voice', VOICE_SCHEMAS], ['voice-rig', VOICE_SCHEMAS],
+]);
+
+// Only VoiceDescription allows provenance comments before the header.
+function voiceHeader(text) {
+  return text.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#'));
+}
+
+// Choose a performer for a loose file. Saved experiments carry an explicit
+// renderer. Native admission still checks the original, unmodified bytes.
+export function performanceRenderer(text) {
+  const first = text.split(/\r?\n/, 1)[0];
+  for (const [renderer, schemas] of performerSchemas) {
+    if (schemas !== VOICE_SCHEMAS && schemas.includes(first)) return renderer;
+  }
+  if (!VOICE_SCHEMAS.includes(voiceHeader(text))) return undefined;
+  // Follow descriptions/voice/render.sh for original-clock flow rigs.
+  const rate = /^[ \t]*audio[ \t]+(\d+)[ \t]+/m.exec(text)?.[1];
+  if (rate && Number(rate) !== 48000 && /^[ \t]*glottal_orifice\b/m.test(text)) return 'voice-rig';
+  return 'voice';
+}
+
 export class NativeWindError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -30,21 +55,14 @@ export class NativeWindError extends Error {
 const utf8Bytes = value => new TextEncoder().encode(value).byteLength;
 
 export function validateSource(bytes, renderer = 'wind') {
-  if (!['wind', 'strings', 'resolved', 'finite-gas-string', 'lip', 'voice', 'plate'].includes(renderer)) throw new NativeWindError(400, 'Choose a supported native physical performer.');
+  const schemas = performerSchemas.get(renderer);
+  if (!schemas) throw new NativeWindError(400, 'Choose a supported native physical performer.');
   if (!(bytes instanceof Uint8Array) || !bytes.length) throw new NativeWindError(400, 'Choose or enter a performance file.');
   if (bytes.length > MAX_SOURCE_BYTES) throw new NativeWindError(413, 'Performance exceeds the 1 MiB input limit.');
   let text;
   try { text = new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes); }
   catch { throw new NativeWindError(400, 'Performance must contain valid UTF-8 bytes.'); }
-  const schemas = renderer === 'strings' ? STRING_SCHEMAS : renderer === 'resolved' ? RESOLVED_SCHEMAS
-    : renderer === 'finite-gas-string' ? FINITE_GAS_STRING_SCHEMAS
-    : renderer === 'lip' ? LIP_SCHEMAS : renderer === 'voice' ? VOICE_SCHEMAS
-    : renderer === 'plate' ? PLATE_SCHEMAS : SUPPORTED_SCHEMAS;
-  // VoiceDescription accepts provenance comments before its schema. Inspect
-  // only that header and pass the entire original source to its native owner.
-  const header = renderer === 'voice'
-    ? text.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#'))
-    : text.split(/\r?\n/, 1)[0];
+  const header = schemas === VOICE_SCHEMAS ? voiceHeader(text) : text.split(/\r?\n/, 1)[0];
   if (!schemas.includes(header))
     throw new NativeWindError(400, renderer === 'strings'
       ? 'Choose an original material-string performance supported by material_strings.'
@@ -52,6 +70,7 @@ export function validateSource(bytes, renderer = 'wind') {
         ? 'Choose an original resolved-flow performance supported by music_render resolved.'
         : renderer === 'finite-gas-string'
           ? 'Choose an original heated string scenario supported by finite_gas_string.'
+        : renderer === 'voice-rig' ? 'Choose an original voice performance supported by voice_rig.'
         : renderer === 'lip' || renderer === 'voice' || renderer === 'plate'
           ? `Choose an original ${renderer} performance supported by music_render ${renderer}.`
         : 'Choose a native reed, flue or material-valve performance supported by music_render wind.');
@@ -236,10 +255,16 @@ export function validateInput(bytes, bundled = false) {
     throw new NativeWindError(400, 'Experiment contains unsupported fields or an invalid native decimation option.');
   const renderer = packet.renderer === undefined ? 'wind' : packet.renderer;
   const source = validateSource(decodedBase64(packet.source, MAX_SOURCE_BYTES), renderer);
-  if (packet.decimate && ['lip', 'voice', 'plate'].includes(renderer))
+  if (renderer === 'voice-rig' && (packet.attachments.length || packet.gasSources !== undefined || packet.materialManifests !== undefined))
+    throw new NativeWindError(400, 'The voice rig takes a single self-contained performance without attached gas or material sources.');
+  if (packet.decimate && ['lip', 'voice', 'voice-rig', 'plate'].includes(renderer))
     throw new NativeWindError(400, 'Lip, voice and plate performances keep their declared native output clock; external decimation is unavailable.');
   const names = new Set(['input.performance', 'output.wav', 'output.provenance.json']);
   if (renderer === 'finite-gas-string') names.add('output.history.csv');
+  if (renderer === 'voice') {
+    names.add('output.glottal.f32');
+    names.add('output.glottal.json');
+  }
   let total = 0;
   const attachments = packet.attachments.map(file => {
     if (!file || typeof file !== 'object' || Object.keys(file).some(key => !['path', 'bytes'].includes(key)))

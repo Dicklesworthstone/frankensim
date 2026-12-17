@@ -121,6 +121,94 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def check_pair_audio(pair, directory, *, archived=False):
+    """Check the listening WAVs at point of use. An older pair may have no pinned clips."""
+    audio = pair.get("audio") or {}
+    # Explorer mirrors only pair.json for historical grades. Preserve the
+    # recorded digests there. If any audio was copied, check the entire pair.
+    metadata_only = archived and not any((directory / name).exists() for name in ("ours.wav", "real.wav"))
+    for side in ("ours", "real"):
+        expected = audio.get(side + "_sha256")
+        if expected is not None:
+            name = audio.get(side)
+            if (name != side + ".wav" or not re.fullmatch("[0-9a-f]{64}", str(expected))
+                    or (not metadata_only and sha256_file(directory / name) != expected)):
+                raise ValueError(f"{directory}: {side} listening WAV differs from the graded clip")
+
+
+def bar_inputs(record):
+    """The exact lowered card and the inputs consumed by this strike. No directory lookup."""
+    inputs = record.get("inputs_blake3")
+    required = {"card", "wood_density", "wood_youngs_longitudinal", "wood_ratios",
+                "gas", "mallet_contact", "mallet_properties"}
+    if record.get("loss") == "declared scenario from the card":
+        required.add("loss")
+    elif record.get("loss") != "none (lossless diagnostic)":
+        raise ValueError("unknown bar loss source")
+    if not isinstance(inputs, dict) or set(inputs) not in (required, required | {"description", "configuration"}):
+        raise ValueError("incomplete or unexpected bar inputs")
+    for digest in (*inputs.values(), record.get("renderer_blake3")):
+        if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+            raise ValueError("invalid bar input or executable digest")
+    cards = {role: "blake3:" + digest for role, digest in inputs.items()}
+    return cards.pop("description", "unrecorded"), cards
+
+
+def recorded_binary(ours, *, family=None, note=None):
+    """Keep an explicit producer record separate from the caller's recipe or commit."""
+    record = ours.get("render_record")
+    if record is None:
+        return None
+    if (not isinstance(record, dict) or not ours.get("raw_wav_sha256")
+            or record.get("raw_wav_sha256") != ours["raw_wav_sha256"]
+            or not re.fullmatch("[0-9a-f]{64}", str(record.get("receipt_sha256")))):
+        raise ValueError("render record does not match the raw WAV identity")
+    renderer = record.get("renderer_sha256")
+    if "renderer_blake3" in record or "inputs_blake3" in record:
+        bar_inputs(record)
+        obs = ours.get("observation", ours)
+        receiver, build = record.get("receiver_m"), record.get("build")
+        if (record.get("producer") != "bar-strike" or renderer is not None
+                or not isinstance(build, dict) or set(build) != {"debug_assertions", "fs_instruments", "arch", "os"}
+                or type(build["debug_assertions"]) is not bool
+                or not all(isinstance(build.get(k), str) and build[k] for k in ("fs_instruments", "arch", "os"))
+                or record.get("observer") not in ("modal", "broadband")
+                or record.get("channels") != 1 or record.get("encoding") not in ("pcm16", "float32")
+                or any(type(record.get(k)) is not int or record[k] < 1 for k in ("frames", "sample_rate_hz"))
+                or not isinstance(receiver, list) or len(receiver) != 3 or any(finite_float(x) is None for x in receiver)
+                or any((finite_float(record.get(k)) or 0) <= 0
+                       for k in ("full_scale_pa", "mallet_mass_kg", "mallet_speed_m_s"))
+                or finite_float(record.get("strike_x_m")) is None
+                or not isinstance(obs, dict) or obs.get("input_channel", 0) != 0
+                or obs.get("sample_rate", record["sample_rate_hz"]) != record["sample_rate_hz"]
+                or obs.get("full_scale_pa", record["full_scale_pa"]) != record["full_scale_pa"]):
+            raise ValueError("bar render conflicts with the executable, build or pressure observation")
+        return "blake3:" + record["renderer_blake3"]
+    if record.get("producer") == "grand_piano":
+        observation = ours.get("observation", ours)
+        pitch = note_sort_key(note)[0] if note else 999
+        if (family not in (None, "piano") or (pitch != 999 and pitch + 12 != record.get("note_midi"))
+                or not isinstance(observation, dict) or observation.get("input_channel") != 0
+                or observation.get("sample_rate", 48000) != 48000 or record.get("full_scale_pa") != 2
+                or record.get("microphone_m") != [0.2, 0.8, 1.0]
+                or observation.get("full_scale_pa", record.get("full_scale_pa")) != record.get("full_scale_pa")):
+            raise ValueError("piano render conflicts with the graded note or receiver")
+        repeats = record.get("repeats")
+        if (not renderer or not re.fullmatch("[0-9a-f]{64}", str(record.get("performance_sha256")))
+                or (record.get("variant"), record.get("source_band_hz")) not in (("control", 2400), ("candidate", 8000))
+                or (finite_float(record.get("hammer_velocity_m_s")) or 0) <= 0
+                or not isinstance(repeats, list) or not repeats or any(type(n) is not int or n < 1 for n in repeats)
+                or len(set(repeats)) != len(repeats)
+                or record.get("channels") != 2 or record.get("sample_rate_hz") != 48000
+                or record.get("bits") != 32 or record.get("format_tag") != 3):
+            raise ValueError("invalid matched piano render identity")
+    if renderer is not None:
+        if record.get("producer") not in ("percussion", "grand_piano") or not re.fullmatch("[0-9a-f]{64}", str(renderer)):
+            raise ValueError("invalid renderer identity")
+        return f"sha256:{renderer}"
+    return "unrecorded"
+
+
 def hash_family_inputs(repo_root: Path, family: str) -> tuple[str, dict[str, str]]:
     """Compute deterministic SHA-256 of family description directory and card files."""
     desc_dir = repo_root / "data" / "instruments" / "descriptions" / family
@@ -222,6 +310,29 @@ def ledger_row_from_pair(
         raise ValueError(f"invalid variant_status {variant_status!r}")
     ours = pair_json.get("ours") or {}
     real = pair_json.get("real") or {}
+    audio = pair_json.get("audio") or {}
+    recorded = recorded_binary(ours, family=family, note=pair_json.get("note") or note_id)
+    if recorded and binary_id and recorded != binary_id:
+        raise ValueError("binary_id conflicts with the render record")
+    if recorded and recorded.startswith("blake3:"):
+        description, cards = bar_inputs(ours["render_record"])
+        if description_hash not in ("unrecorded", description) or card_hashes not in (None, cards):
+            raise ValueError("bar inputs conflict with the render record")
+        description_hash, card_hashes = description, cards
+    # Preserve the observation and transforms of this candidate. Older pairs
+    # cannot supply these from the current card or an instrument name.
+    observation = {}
+    if ours.get("raw_wav_sha256"):
+        observation = {k: ours[k] for k in ("observer", "sample_rate", "input_channel", "full_scale_pa") if k in ours}
+        if pair_json.get("alignment"):
+            observation["alignment"] = pair_json["alignment"]
+        if "gain_db" in audio:
+            observation["listening_gain_db"] = audio["gain_db"]
+    if chain := pair_json.get("chain"):
+        observation["chain_id"] = chain["chain_id"]
+        observation["chain"] = {k: chain[k] for k in (
+            "version", "floor_source", "ambient_sha256", "gap_sources", "flags", "low_cutoff_flagged_bands_hz",
+            "bits", "fs_hz", "level_match_db", "floor_samples", "floor_capacity_samples") if k in chain}
     commit = str(ours.get("git_sha") or "unknown").strip() or "unknown"
     measures = normalize_measures(pair_json.get("metrics") or [])
     tally = compute_tally(measures)
@@ -241,11 +352,16 @@ def ledger_row_from_pair(
         "description_hash": description_hash,
         # Only an explicit render-time record can identify the executable and inputs.
         "card_hashes": card_hashes or {},
-        "binary_id": binary_id or "unrecorded",
+        "binary_id": recorded or binary_id or "unrecorded",
+        **({"render_record": ours["render_record"]} if recorded else {}),
+        **({"observation": observation} if observation else {}),
         **({"raw_wav_sha256": ours["raw_wav_sha256"]} if ours.get("raw_wav_sha256") else {}),
+        **({"listening_wav_sha256": audio["ours_sha256"]} if audio.get("ours_sha256") else {}),
+        **({"excerpt_sha256": audio["real_sha256"]} if audio.get("real_sha256") else {}),
         "grader_version": infer_grader_version(pair_json),
         "reference_id": real.get("reference_id"),
-        **{k: real[k] for k in ("segment_s", "source_sha256", "take_id") if real.get(k) is not None},
+        **{k: real[k] for k in ("segment_s", "analysis_segment_s", "source_sha256", "reference_wav_sha256", "take_id")
+           if real.get(k) is not None},
         **({"condition": real["condition"]} if real.get("condition") else {}),
         "measures": measures,
         "tally": tally,
@@ -284,48 +400,73 @@ def extend_frozen_split(note_ids, prior):
         raise ValueError("conflicting or duplicate frozen note assignments")
     if (tuned | held) - current:
         raise ValueError("incomplete mirror would lose frozen assignments")
-    held |= current & future
+    # A selection can be documented before its first exported ledger row.
+    held |= (current & future).difference(prior.get("development_history", ()))
     return (sorted(current - held, key=note_sort_key), sorted(held, key=note_sort_key),
             sorted(future - current, key=note_sort_key))
 
 
-def shared_references(rows):
-    """Detect exact excerpt aliases or intersecting intervals of one recording across splits."""
-    development = defaultdict(list)
-    def keys(row):
-        for field in ("excerpt_sha256", "source_sha256", "reference_id", "take_id"):
-            if row.get(field):
-                yield field, row[field]
+def shared_references(rows, splits=None):
+    """Find holdouts linked to development through any recording or variant of a note."""
+    development = {(family, note) for family, entry in (splits or {}).items()
+                   for field in ("tuned", "development_history") for note in entry.get(field, ())}
+    # A later mirror may have only a replacement recording. Keep the frozen
+    # note's earlier exposure and propagate it to aliases of the new take.
+    prior_shared = {(family, note) for family, entry in (splits or {}).items()
+                    for note in entry.get("shared_reference_notes", ())}
+    development.update(prior_shared)
+    shared = set()
+    by_note = defaultdict(set)
+    by_recording = defaultdict(set)
 
     for row in rows:
+        identity = (row["family"], row["note_id"])
         if row["split"] == "tuned":
-            for key in keys(row):
-                development[key].append(row.get("segment_s"))
-    shared = set()
-    for row in rows:
-        if row["split"] != "held_out":
-            continue
-        a = row.get("segment_s")
-        for key in keys(row):
-            if any(key[0] in ("excerpt_sha256", "take_id") or not a or not b or max(a[0], b[0]) < min(a[1], b[1])
-                   for b in development.get(key, ())):
-                shared.add((row["family"], row["note_id"]))
-                break
+            development.add(identity)
+        elif identity in prior_shared:
+            shared.add(identity)
+        # The listening excerpt can end before the decay used by the grader.
+        span = row.get("analysis_segment_s", row.get("segment_s"))
+        if not (isinstance(span, (tuple, list)) and len(span) == 2
+                and all(finite_float(t) is not None for t in span) and span[0] < span[1]):
+            span = None
+        # Only bounds in the same source clock can establish disjoint excerpts.
+        # The entire excerpt can itself be imported later as a source file.
+        for field in ("excerpt_sha256", "source_sha256", "reference_wav_sha256", "reference_id", "take_id"):
+            if not row.get(field):
+                continue
+            key = ("sha256" if field.endswith("_sha256") else field, row[field])
+            interval = tuple(span) if span and field in ("source_sha256", "reference_wav_sha256", "reference_id") else None
+            by_note[identity].add((key, interval))
+            if row["split"] == "held_out":
+                by_recording[key].add((identity, interval))
+
+    # A frozen label stays fixed, but exposure through it still reaches aliases
+    # of its other takes, including superseded and dropped candidates.
+    pending = list(development)
+    while pending:
+        source = pending.pop()
+        for key, a in by_note[source]:
+            for other, b in by_recording.get(key, ()):
+                if source == other or other in shared:
+                    continue
+                if a and b and max(a[0], b[0]) >= min(a[1], b[1]):
+                    continue
+                if other not in development:
+                    pending.append(other)
+                shared.add(other)
     return shared
 
 
 def exclude_exposed_additions(rows, prior):
     """Keep historical labels. A newly arriving alias and all its variants stay in development."""
     frozen = {(family, note) for family, entry in prior.items() for note in entry.get("held_out", [])}
-    while True:
-        shared = shared_references(rows)
-        exposed = shared - frozen
-        if not exposed:
-            return shared
-        # Changing one group can expose another through a different variant of the same note.
-        for row in rows:
-            if (row["family"], row["note_id"]) in exposed:
-                row["split"] = "tuned"
+    shared = shared_references(rows, prior)
+    exposed = shared - frozen
+    for row in rows:
+        if (row["family"], row["note_id"]) in exposed:
+            row["split"] = "tuned"
+    return shared & frozen
 
 
 def reference_notes_for_family(refs_doc: dict[str, Any], family: str) -> list[str]:
@@ -419,33 +560,32 @@ def export_from_mirror(
             # Superseded variants first (oldest to newest), then kept current variant.
             sup_dir = nd / "superseded"
             if sup_dir.is_dir():
-                sup_entries = []
-                for sd in sorted(p for p in sup_dir.iterdir() if p.is_dir()):
-                    spj_path = sd / "pair.json"
-                    if spj_path.is_file():
-                        sup_entries.append((sd.name, spj_path))
-                for snap_name, spj_path in sup_entries:
+                for spj_path in sorted(sup_dir.glob("*/pair.json")):
+                    sd = spj_path.parent
                     spj = json.loads(spj_path.read_text())
                     if spj.get("ours") is None or spj.get("real") is None or not spj.get("metrics"):
                         continue
-                    vid = f"superseded-{snap_name}"
+                    check_pair_audio(spj, sd, archived=True)
+                    status = "dropped" if sd.name.startswith("dropped-") else "superseded"
+                    vid = sd.name if sd.name.startswith(status + "-") else f"{status}-{sd.name}"
                     row = ledger_row_from_pair(
                         family,
                         note_id,
                         spj,
                         split=split,
-                        variant_status="superseded",
+                        variant_status=status,
                         variant_id=vid,
                         graded_utc=stamp_utc(spj_path),
                     )
                     if row["row_id"] not in seen_row_ids:
-                        if (sd / "real.wav").is_file():
+                        if "excerpt_sha256" not in row and (sd / "real.wav").is_file():
                             row["excerpt_sha256"] = sha256_file(sd / "real.wav")
                         seen_row_ids.add(row["row_id"])
                         rows.append(row)
 
             pj_path = nd / "pair.json"
             pj = json.loads(pj_path.read_text())
+            check_pair_audio(pj, nd)
             row = ledger_row_from_pair(
                 family,
                 note_id,
@@ -456,10 +596,20 @@ def export_from_mirror(
                 graded_utc=stamp_utc(pj_path),
             )
             if row["row_id"] not in seen_row_ids:
-                if (nd / "real.wav").is_file():
+                if "excerpt_sha256" not in row and (nd / "real.wav").is_file():
                     row["excerpt_sha256"] = sha256_file(nd / "real.wav")
                 seen_row_ids.add(row["row_id"])
                 rows.append(row)
+
+    # A complete note list can still be missing archived trials, including
+    # grades appended separately. Check before replacing either output.
+    if out_ledger.is_file():
+        with out_ledger.open(encoding="utf-8") as existing:
+            for line in existing:
+                if line.strip():
+                    row_id = json.loads(line)["row_id"]
+                    if row_id not in seen_row_ids:
+                        raise ValueError(f"incomplete mirror would lose ledger row {row_id}")
 
     shared = exclude_exposed_additions(rows, prior)
     assigned = {(row["family"], row["note_id"]) for row in rows if row["split"] == "held_out"}
@@ -471,6 +621,9 @@ def export_from_mirror(
             entry["held_out"] = [n for n in entry["held_out"] if n not in excluded]
             entry["held_out_fraction"] = round(len(entry["held_out"]) / entry["graded_note_count"], 4)
         entry["shared_reference_notes"] = [n for n in entry["held_out"] if (family, n) in shared]
+        history = prior.get(family, {}).get("development_history")
+        if history:
+            entry["development_history"] = history
     splits_doc = {
         "schema": SPLITS_SCHEMA,
         "bead": "frankensim-rc-1109-root-3gc12.12.4",
@@ -521,6 +674,18 @@ def verify_row(row: dict[str, Any]) -> list[str]:
         errs.append(f"invalid variant_status {row.get('variant_status')!r}")
     if not isinstance(row.get("card_hashes"), dict):
         errs.append("card_hashes must be an object")
+    for key in ("raw_wav_sha256", "listening_wav_sha256", "excerpt_sha256", "reference_wav_sha256"):
+        if key in row and not re.fullmatch("[0-9a-f]{64}", str(row[key])):
+            errs.append(f"invalid {key}")
+    try:
+        recorded = recorded_binary(row, family=row.get("family"), note=row.get("note"))
+        if recorded and row.get("binary_id") != recorded:
+            errs.append("binary_id conflicts with the render record")
+        if recorded and recorded.startswith("blake3:") and bar_inputs(row["render_record"]) != (
+                row.get("description_hash"), row.get("card_hashes")):
+            errs.append("bar inputs conflict with the render record")
+    except ValueError as err:
+        errs.append(str(err))
 
     measures = row.get("measures")
     if not isinstance(measures, list) or not measures:
@@ -569,9 +734,9 @@ def verify_row(row: dict[str, Any]) -> list[str]:
     return errs
 
 
-def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def summarize_ledger(rows: list[dict[str, Any]], splits=None) -> dict[str, dict[str, Any]]:
     """Compute per-family badges, separate tuned vs held-out tallies, and variant counts."""
-    shared = shared_references(rows)
+    shared = shared_references(rows, splits)
     by_fam: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_fam[row["family"]].append(row)
@@ -608,6 +773,31 @@ def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         held_agg["shared_reference_notes"] = sorted(
             r["note_id"] for r in held_rows if (fam, r["note_id"]) in shared
         )
+        # A different take or dynamic can be independent audio at a familiar
+        # pitch. Keep this separate from the recording exclusions above.
+        tuned_pitches = defaultdict(set)
+        for r in fam_rows:
+            if r["split"] == "tuned" and NOTE_RE.match(r["note"]):
+                tuned_pitches[note_sort_key(r["note"])[0]].add(r["note_id"])
+        held_agg["same_pitch_as_tuned"] = {
+            r["note_id"]: sorted(matches)
+            for r in held_rows if (matches := tuned_pitches.get(note_sort_key(r["note"])[0]))
+        }
+        if splits is not None and fam in splits:
+            entry = splits[fam]
+            history = entry.get("development_history", {})
+            held = {r["note_id"] for r in held_rows}
+            # At c7214e26e2 the assignments changed before the ledger did.
+            # Keep the recorded tallies, but either tuning label rules out independence.
+            conflicts = (held.intersection(entry.get("tuned", ())) |
+                         {r["note_id"] for r in tuned_rows}.intersection(entry.get("held_out", ())))
+            held_agg["split_conflicts"] = sorted(conflicts, key=note_sort_key)
+            held_agg["development_history"] = {n: why for n, why in history.items() if n in held}
+            # The remainder is only an upper bound. A missing trial record cannot prove independence.
+            remaining = held.difference(history, conflicts, held_agg["shared_reference_notes"])
+            minimum = math.ceil(len(kept) * MIN_HELD_OUT_FRACTION) if len(kept) > 1 else 0
+            held_agg["independent_upper_bound"] = len(remaining)
+            held_agg["minimum_shortfall"] = max(0, minimum - len(remaining))
         out[fam] = {
             "family": fam,
             "badge": all_agg["badge"],
@@ -686,7 +876,7 @@ def verify_files(ledger_path: Path, splits_path: Path) -> list[str]:
     return errors
 
 
-def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any], *, prospective=False) -> dict[str, Any]:
+def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any], *, prospective=False, splits=None) -> dict[str, Any]:
     """Atomically append `new_row`, superseding any existing kept row for the same (family, note_id)."""
     errs = verify_row(new_row)
     if errs:
@@ -706,7 +896,8 @@ def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any], *, prosp
     if prospective:
         if previous:
             new_row = dict(new_row, split=previous[0]["split"])
-        elif (fam, nid) in shared_references(existing + [new_row]):
+        elif (nid in (splits or {}).get(fam, {}).get("development_history", ())
+              or (fam, nid) in shared_references(existing + [new_row], splits)):
             new_row = dict(new_row, split="tuned")
     if any(r["split"] != new_row["split"] for r in previous):
         raise ValueError(f"cannot change the frozen split of {fam}/{nid}")
@@ -765,7 +956,7 @@ def main(argv: list[str] | None = None) -> int:
             for e in errs[:20]:
                 print("ERROR:", e, file=sys.stderr)
             return 1
-        summary = summarize_ledger(rows)
+        summary = summarize_ledger(rows, splits["families"])
         kept = sum(s["variants_kept"] for s in summary.values())
         sup = sum(s["variants_superseded"] for s in summary.values())
         held_notes = sum(s["held_out"]["notes"] for s in summary.values())
@@ -775,18 +966,23 @@ def main(argv: list[str] | None = None) -> int:
             f"(kept={kept}, superseded={sup}; tuned_notes={tuned_notes}, held_out_notes={held_notes}) "
             f"to {args.out_ledger} and {args.out_splits}"
         )
-        return 0
-    if args.cmd == "verify":
+    elif args.cmd == "verify":
         errs = verify_files(args.ledger, args.splits)
         if errs:
             for e in errs[:20]:
                 print("ERROR:", e, file=sys.stderr)
             return 1
         rows = [json.loads(l) for l in args.ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
-        summary = summarize_ledger(rows)
+        summary = summarize_ledger(rows, json.loads(args.splits.read_text())["families"])
         print(f"Verified {len(rows)} rows across {len(summary)} families with 0 errors.")
-        return 0
-    return 2
+    else:
+        return 2
+    for name, family in summary.items():
+        held = family["held_out"]
+        if held.get("minimum_shortfall"):
+            print(f"{name} has at most {held['independent_upper_bound']} potentially independent notes "
+                  f"among {held['notes']} nominal holdouts, at least {held['minimum_shortfall']} short of 25%.")
+    return 0
 
 
 if __name__ == "__main__":

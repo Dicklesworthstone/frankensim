@@ -199,7 +199,7 @@ fn g1_chemical_vapor_production_reverses_native_phase_flux_without_extra_heat_or
 
 #[test]
 fn g3_reactive_sensible_heat_and_continuation_keep_original_sources_and_remaining_species() {
-    with_liquid(0.0, 0.4, |liquid, gate| {
+    with_planar_front(&SINGLE_FRONT, None, |liquid, gate| {
         let reaction = reaction(2000.0, 75.0);
         let source = reaction.catalog();
         let gas = gas(source, 305.0, 1000.0);

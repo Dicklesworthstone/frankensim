@@ -1,0 +1,50 @@
+{
+  "schema_version": "frankensim.manifest-edge-graph.v1",
+  "bead_id": "frankensim-ext-manifest-fixture-r56j",
+  "provenance": "tests/fixtures/manifest_cycle_gate/positive_dag.v2.json",
+  "crates": [
+    { "crate_id": "fs-qty", "owning_layer": "UTIL", "aliases": ["qty-core"], "provenance": "crates/fs-qty/Cargo.toml" },
+    { "crate_id": "fs-exec", "owning_layer": "L0", "aliases": [], "provenance": "crates/fs-exec/Cargo.toml" },
+    { "crate_id": "fs-math", "owning_layer": "L1", "aliases": [], "provenance": "crates/fs-math/Cargo.toml" },
+    { "crate_id": "fs-matdb", "owning_layer": "L1", "aliases": [], "provenance": "crates/fs-matdb/Cargo.toml" },
+    { "crate_id": "fs-ga", "owning_layer": "L2", "aliases": ["pga-core"], "provenance": "crates/fs-ga/Cargo.toml" },
+    { "crate_id": "fs-motion", "owning_layer": "L2", "aliases": [], "provenance": "crates/fs-motion/Cargo.toml" },
+    { "crate_id": "fs-couple", "owning_layer": "L3", "aliases": [], "provenance": "crates/fs-couple/Cargo.toml" },
+    { "crate_id": "fs-kinematics", "owning_layer": "L3", "aliases": [], "provenance": "crates/fs-kinematics/Cargo.toml" },
+    { "crate_id": "fs-contact", "owning_layer": "L3", "aliases": [], "provenance": "crates/fs-contact/Cargo.toml" },
+    { "crate_id": "fs-mbd", "owning_layer": "L3", "aliases": [], "provenance": "crates/fs-mbd/Cargo.toml" },
+    { "crate_id": "fs-machine", "owning_layer": "L3", "aliases": [], "provenance": "crates/fs-machine/Cargo.toml" },
+    { "crate_id": "fs-opt", "owning_layer": "L4", "aliases": [], "provenance": "crates/fs-opt/Cargo.toml" },
+    { "crate_id": "fs-viz", "owning_layer": "L5", "aliases": [], "provenance": "crates/fs-viz/Cargo.toml" },
+    { "crate_id": "fs-cli", "owning_layer": "L6", "aliases": [], "provenance": "crates/fs-cli/Cargo.toml" }
+  ],
+  "edges": [
+    { "from": "fs-cli", "to": "fs-opt", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-cli/Cargo.toml" },
+    { "from": "fs-cli", "to": "fs-viz", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-cli/Cargo.toml" },
+    { "from": "fs-contact", "to": "fs-couple", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-contact/Cargo.toml" },
+    { "from": "fs-contact", "to": "fs-matdb", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-contact/Cargo.toml" },
+    { "from": "fs-contact", "to": "fs-motion", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-contact/Cargo.toml" },
+    { "from": "fs-couple", "to": "qty-core", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-couple/Cargo.toml" },
+    { "from": "fs-exec", "to": "fs-qty", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-exec/Cargo.toml" },
+    { "from": "fs-ga", "to": "fs-math", "dep_kind": "normal", "target_cfg": null, "enabled_features": ["pga"], "provenance": "crates/fs-ga/Cargo.toml" },
+    { "from": "fs-kinematics", "to": "pga-core", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-kinematics/Cargo.toml" },
+    { "from": "fs-kinematics", "to": "fs-motion", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-kinematics/Cargo.toml" },
+    { "from": "fs-machine", "to": "fs-kinematics", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-machine/Cargo.toml" },
+    { "from": "fs-machine", "to": "fs-mbd", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-machine/Cargo.toml" },
+    { "from": "fs-matdb", "to": "fs-qty", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-matdb/Cargo.toml" },
+    { "from": "fs-math", "to": "fs-exec", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-math/Cargo.toml" },
+    { "from": "fs-mbd", "to": "fs-contact", "dep_kind": "normal", "target_cfg": null, "enabled_features": ["ipc", "ccd"], "provenance": "crates/fs-mbd/Cargo.toml" },
+    { "from": "fs-mbd", "to": "fs-kinematics", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-mbd/Cargo.toml" },
+    { "from": "fs-motion", "to": "fs-ga", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-motion/Cargo.toml" },
+    { "from": "fs-motion", "to": "fs-qty", "dep_kind": "build", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-motion/Cargo.toml" },
+    { "from": "fs-opt", "to": "fs-machine", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-opt/Cargo.toml" },
+    { "from": "fs-viz", "to": "fs-math", "dep_kind": "dev", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-viz/Cargo.toml" },
+    { "from": "fs-viz", "to": "fs-motion", "dep_kind": "normal", "target_cfg": null, "enabled_features": [], "provenance": "crates/fs-viz/Cargo.toml" }
+  ],
+  "forbidden_lateral": [
+    { "source": "fs-mbd", "target": "fs-machine" },
+    { "source": "fs-couple", "target": "fs-machine" },
+    { "source": "fs-couple", "target": "fs-contact" },
+    { "source": "fs-contact", "target": "fs-mbd" }
+  ]
+}

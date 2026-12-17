@@ -1882,3 +1882,65 @@ program bytes, never on prose.
   honest "unchecked" note where not). Contracts govern program shape;
   whether a provider's implementation honors its certified queries is
   that crate's own conformance suite's burden.
+
+## Pure-Rust SSP 2.0 export & geometric-predicate BC survival (bead frankensim-ext-workflow-interop-lz8f)
+
+`machine::interop` adds two additive, zero-new-dependency capabilities on top
+of the checked 10-stage engineering workflow and FMI 3.0.2 / SSP 2.0
+quarantine boundary:
+
+- `export_machine_graph_ssp20_v1` renders an admitted `AdmittedMachineGraph`
+  (and optional `AdmittedMachineWorkflowV1`) to deterministic, UTF-8,
+  XML-escaped SSP 2.0 `SystemStructureDescription` bytes carrying every
+  durable Machine-IR identity (graph, workflow, subsystems, terminals, bodies,
+  surface patches, contact features, state slots, clocks, ports, relations,
+  materials, and interfaces) in `org.frankensim.machine-ir.identity.v1`
+  annotations, self-checked through `InterchangeStandardV1::Ssp20` preflight
+  and verifiable with `ssp20_export_preserves_machine_identity_v1`.
+- `evaluate_region_predicate_binding_v1` binds a durable Machine-IR
+  `SurfacePatchId` and canonical `fs-scenario` BC region name to a spatial
+  boundary predicate (`RegionPredicateSpecV1`) evaluated deterministically
+  against any `fs_geom::Chart` under cooperative cancellation (`fs_exec::Cx`),
+  preserving BC bindings across topology-changing parameter sweeps and
+  refusing fail-closed with `OrphanedBoundaryCondition` when boundary support
+  vanishes.
+
+### No-claim boundaries (SSP 2.0 export & predicate binding)
+
+- SSP 2.0 export guarantees structural root-coordinate preflight conformance,
+  deterministic byte hashes, and durable identity preservation; it does not
+  claim full SSP XSD validation, bundled FMU binary execution, or native
+  certificate promotion for imported SSP/FMI results (foreign outputs stay
+  strictly `ColorRank::Estimated`).
+- Region-predicate evaluation verifies bounded deterministic grid sampling
+  over the declared `Aabb` and boundary tolerance; it does not certify
+  continuous surface-area integration or sub-grid topological completeness.
+
+## Phase E7 Safety, CCF Fault-Tree, Containment & Coupled EMC Assurance (`e7.safety_emc`, bead `frankensim-ext-safety-emc-assurance-te0w`)
+
+`machine::safety_emc` adds pure-Rust, `#![forbid(unsafe_code)]` safety and
+EMC engineering evaluation on top of `machine::assurance`:
+
+- `evaluate_fault_tree_with_ccf` evaluates Boolean fault trees (`Event`, `And`,
+  `Or`, `KofN`) with an exact marginal-preserving beta-factor common-cause
+  failure (CCF) decomposition (`<= 16` latent atoms integrated exactly without
+  rare-event approximation), refusing unjustified `beta == 0` independence
+  assumptions and computing exact `dP_top / d_beta` sensitivity.
+- `audit_hazard_assumptions` binds Machine-IR `HazardId`s to mandatory
+  `owner`, `monitor`, `violation_effect`, and monotonic `expiry_epoch_s`,
+  refusing fail-closed with `HazardAssumptionExpired` whenever an assumption
+  expires.
+- `evaluate_overspeed_containment_and_shutdown_drill` simulates runaway rotor
+  overspeed with injected sensor-channel faults under 1ooN voting, computing
+  rotational kinetic energy, exact solid-disk centrifugal hoop stress,
+  containment ring energy margin, and emergency braking shutdown receipts.
+- `evaluate_emc_bearing_current` computes exact capacitive Bearing Voltage
+  Ratio (BVR), shaft voltage, capacitive `dv/dt` bearing current, EDM
+  discharge energy, and trapezoidal PWM edge-spectrum corner frequency.
+- `admit_standard_conformance` binds exact `STANDARD:YEAR` edition pins
+  (`ISO 12100:2010`, `IEC 60034-1:2022`) while enforcing PO-25 fail-closed
+  (`ConformanceVsValidationConfusionRefused` on any legal-certification claim
+  or unbacked `Validated` relabeling).
+- Canonical Phase E7 release gate: `crates/fs-ir/tests/safety_emc_assurance_e7.rs`
+  (`e7_safety_emc_end_to_end_gate`, manifest `tests/e2e/new_domains/contributions/te0w/e7.toml`).
+

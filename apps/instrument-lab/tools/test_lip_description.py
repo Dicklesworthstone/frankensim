@@ -2,6 +2,8 @@
 """Byte-for-byte lowering tests for brass lip descriptions (bead 3gc12.12.2)."""
 from __future__ import annotations
 
+import csv
+import math
 import subprocess
 import sys
 import tempfile
@@ -159,6 +161,78 @@ class LipDescriptionLoweringTests(unittest.TestCase):
                 constriction_noise_mode="stevens-shadle",
             )
             self.assertIn("constriction_noise_mode stevens-shadle\n", w_expr[0][1])
+
+    def test_horn_controls_pair_each_specimen_bore_at_fixed_drive_and_distance(self) -> None:
+        # G3 input control for .12.8.22. A matched gesture does not imply matched bell motion.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "paired"
+            written = lip_lower.lower_lip_description(
+                DESC_ROOT / "horn/description.tsv", out, wanted=["hand-F4"], root=REPO, horn_controls=True,
+            )
+            with (out / "index.tsv").open(encoding="utf-8") as handle:
+                rows = list(csv.DictReader(handle, delimiter="\t"))
+            self.assertEqual(len(written), 8)
+            self.assertEqual(len(rows), 8)
+            by_name = {row["note"]: row for row in rows}
+            shared = set()
+            for side, length in (("bb", 2.910718), ("f", 3.805718)):
+                for state, suffix, radius in (("open", "", 0.15715), ("cupped", "-hand", 0.055)):
+                    bore = f"data/instruments/geometry/horn-modern-double-f-bb-authored-v1/bore-{side}{suffix}.tsv"
+                    segments = (REPO / bore).read_text(encoding="utf-8").splitlines()[2:]
+                    expected = [line.split("\t")[4:] for line in segments]
+                    for view, angle in (("axis", 0), ("off-axis", 45)):
+                        name = f"hand-F4-{side}-{state}-{view}"
+                        row = by_name[name]
+                        self.assertEqual(row["file"], name + ".performance")
+                        other = "cupped" if state == "open" else "open"
+                        self.assertEqual(row["paired_file"], by_name[f"hand-F4-{side}-{other}-{view}"]["file"])
+                        self.assertEqual(row["bore_path"], bore)
+                        self.assertEqual(float(row["receiver_deg"]), angle)
+                        card = (out / row["file"]).read_text(encoding="utf-8")
+                        lines = card.splitlines()
+                        cones = [line.split()[1:] for line in lines if line.startswith("cone ")]
+                        self.assertEqual(cones, expected)
+                        self.assertAlmostEqual(sum(float(c[2]) for c in cones), length, delta=1e-6)
+                        self.assertEqual(float(cones[-1][1]), radius)
+                        self.assertIn(f"bore_source {bore} {side} {state} ", card)
+                        (mic,) = [line.split()[1:] for line in lines if line.startswith("microphone ")]
+                        x, y, z = map(float, mic[:3])
+                        self.assertEqual(y, 0)
+                        self.assertAlmostEqual(math.hypot(x, z), 1.524)
+                        self.assertAlmostEqual(math.degrees(math.atan2(x, z)), angle)
+                        self.assertEqual(mic[3:], ["40", "128", "2300"])
+                        varying = ("cone ", "bore_source ", "microphone ")
+                        shared.add(tuple(line for line in lines if not line.startswith(varying)))
+            self.assertEqual(len(shared), 1)
+            common = shared.pop()
+            self.assertIn("audio 19200 57600", common)
+            self.assertIn("initial\tmultiplier\t1.5e0", common)
+            self.assertIn("modes 3 1", common)
+            self.assertIn("observer_gas stokes-kirchhoff 16384 4000000 500000000", common)
+
+    def test_horn_controls_refuse_confounded_inputs_before_writing(self) -> None:
+        desc = DESC_ROOT / "horn/description.tsv"
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "paired"
+            wrong_side = Path(tmp) / "wrong-side.tsv"
+            wrong_side.write_text(
+                desc.read_text(encoding="utf-8").replace("bore-f-hand.tsv", "bore-bb-hand.tsv"), encoding="utf-8",
+            )
+            for source, notes, reason in (
+                (desc, ["hand-F4", "hand-F3"], "exactly one"),
+                (desc, ["hand-v2-D5"], "unvalved"),
+                (wrong_side, ["hand-F4"], "open length"),
+            ):
+                with self.assertRaisesRegex(SystemExit, reason):
+                    lip_lower.lower_lip_description(source, out, wanted=notes, root=REPO, horn_controls=True)
+                self.assertFalse(out.exists())
+            with self.assertRaisesRegex(SystemExit, "new output directory"):
+                lip_lower.lower_lip_description(desc, Path(tmp), wanted=["hand-F4"], root=REPO, horn_controls=True)
+            with self.assertRaisesRegex(SystemExit, "open bell"):
+                lip_lower.lower_lip_description(
+                    desc, out, wanted=["hand-F4"], root=REPO, horn_controls=True, rate_override=24000,
+                )
+            self.assertFalse(out.exists())
 
     def test_trumpet_description_lowers_all_five_holds_byte_for_byte_matching_render_sh(self) -> None:
         open_head = (DESC_ROOT / "trumpet/trumpet-open.head").read_text(encoding="utf-8")

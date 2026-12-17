@@ -60,7 +60,7 @@ fn normal_velocity(liquid: &MaterialFreeSurfaceEnthalpy3<'_, '_>, cell: [usize; 
 #[test]
 fn distinct_post_phase_and_heat_pressures_reach_native_links_without_extra_energy_or_steps() {
     for with_heat in [false, true] {
-        with_liquid_interfaces_pressure(0.0, &CELLS, Some(REFERENCE), |liquid, gate| {
+        with_planar_front(&CELLS, Some(REFERENCE), |liquid, gate| {
             let source = source(-13.4e6);
             let original = atmospheres(&source);
             let preserved = original.clone();
@@ -103,6 +103,11 @@ fn distinct_post_phase_and_heat_pressures_reach_native_links_without_extra_energ
             }
             .unwrap();
             let report = next.report();
+            // The flat-front oracle measures streaming alone.
+            assert_eq!(
+                next.liquid().flow().lattice().conversions(),
+                liquid.flow().lattice().conversions()
+            );
             let receipt = report.pressure.as_ref().unwrap();
             assert!(unloaded.report().pressure.is_none());
             assert_eq!(next.parcels(), unloaded.parcels());

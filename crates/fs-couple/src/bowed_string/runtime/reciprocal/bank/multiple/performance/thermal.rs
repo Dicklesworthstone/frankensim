@@ -47,7 +47,7 @@ pub struct ContactThermalPerformance<'p, 't, 'm, 'g, F, S, E> {
     gate: &'g CancelGate,
     resolve: F,
     trial_resolve: Option<Box<TrialHeatSource<'p, 't, S, E>>>,
-    energy_guess_j: Vec<f64>,
+    zero_increments_j: Vec<f64>,
     last_frame: Option<LayerThermalFrame<S>>,
     error: PhantomData<fn() -> E>,
 }
@@ -143,7 +143,10 @@ impl MultiBowPerformance {
         if self.bank.bow_station_motion_limits().is_some() {
             self.bank.admit_bow_station_sources().map_err(RenderError::Friction)?;
         }
-        let energy_guess_j = vec![0.0; thermal.cells().len()];
+        // Backward Euler adds the unknown energy increment to each accepted
+        // enthalpy. Starting at zero preserves that state, including idle
+        // cells whose stored energy may use an arbitrary caloric datum.
+        let zero_increments_j = vec![0.0; thermal.cells().len()];
         Ok(ContactThermalPerformance {
             performance: self,
             thermal,
@@ -156,7 +159,7 @@ impl MultiBowPerformance {
             gate,
             resolve,
             trial_resolve: None,
-            energy_guess_j,
+            zero_increments_j,
             last_frame: None,
             error: PhantomData,
         })
@@ -298,18 +301,15 @@ where
             gate,
             resolve,
             trial_resolve,
-            energy_guess_j,
+            zero_increments_j,
             last_frame,
             ..
         } = self;
         performance.block_with_step(output, |bank, forces, drives, motion| {
-            if thermal.cells().len() != energy_guess_j.len() {
+            if thermal.cells().len() != zero_increments_j.len() {
                 return Err(render_invalid(
                     "thermal topology changed during a fixed contact performance",
                 ));
-            }
-            for (guess, cell) in energy_guess_j.iter_mut().zip(thermal.cells().values()) {
-                *guess = cell.mass_kg * cell.specific_h_j_kg;
             }
             let source = |endpoint: &DepositionSimulation<'t>, ports: &[FrictionPortFrame]|
                 match trial_resolve.as_ref() {
@@ -318,11 +318,11 @@ where
                 };
             let accepted = if material_rates.is_empty() {
                 bank.step_with_material_contact_thermal_motion(thermal, bindings, series_heat,
-                    dry, material_heat, *controls, energy_guess_j, forces, drives,
+                    dry, material_heat, *controls, zero_increments_j, forces, drives,
                     motion.bow_stations, motion.stop_stations, motion.stop_offsets_m, gate, source)?
             } else {
                 bank.step_with_material_rate_thermal_motion_and_stops(thermal, bindings, series_heat,
-                    dry, material_heat, material_rates, *controls, energy_guess_j,
+                    dry, material_heat, material_rates, *controls, zero_increments_j,
                     forces, drives, motion.bow_stations, motion.stop_stations,
                     motion.stop_offsets_m, gate, source)?
             };

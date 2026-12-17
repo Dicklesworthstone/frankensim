@@ -262,6 +262,39 @@ impl<'s, 'm> BackwardEulerStep<'s, 'm> {
         )
     }
 
+    /// Evaluate with a second, independently resolved map of signed cell powers
+    /// in watts. Keep generated heat separate from the applied sources until
+    /// the compensated cell and whole-step balances, even on the same cell.
+    pub fn evaluate_with_generated_sources<T, E: From<DepositionError>>(
+        &self,
+        energy_increments_j: &[f64],
+        resolve: impl FnOnce(
+            &DepositionSimulation<'m>,
+        ) -> Result<(StepCoefficients<T>, BTreeMap<CellId, f64>), E>,
+        checkpoint: impl FnMut() -> Result<(), DepositionError>,
+    ) -> Result<BackwardEulerTrial<'m, T>, E> {
+        let checkpoint = std::cell::RefCell::new(checkpoint);
+        let check = || (*checkpoint.borrow_mut())();
+        self.evaluate_exchange_source_option(
+            energy_increments_j,
+            |state| {
+                let (heat, generated_w) = resolve(state)?;
+                let mut sources = SourcePowers::default();
+                for (i, (id, watts)) in generated_w.into_iter().enumerate() {
+                    if i % 256 == 0 {
+                        check()?;
+                    }
+                    sources.add(state, id, watts)?;
+                }
+                let transport = TransportStepCoefficients::from(BoundaryStepCoefficients::from(heat));
+                Ok((BoundaryExchangeStepCoefficients::from(transport), sources))
+            },
+            false,
+            None,
+            check,
+        )
+    }
+
     /// Evaluate the SAME endpoint residual with exact caloric entropy storage
     /// and endpoint-quadrature conductive/boundary entropy. Every active law
     /// must provide its entropy integral. Numerical entropy remains a separate

@@ -1,5 +1,5 @@
 // SVG charts drawn from the built data. Colours come from CSS classes so light and dark themes both work.
-import { s, h, fmt } from './app.js';
+import { s, h, fmt, stack } from './app.js';
 
 export const SECTION_COLORS = {
   Reeds: '#4c6ef5',
@@ -202,35 +202,225 @@ export function bodyModes(e) {
   return s('svg.chart', { viewBox: `0 0 ${W} ${H}` }, kids);
 }
 
-const REGIME = { playable: 'Helmholtz (playable)', raucous: 'raucous', 'surface-or-dead': 'surface sound or dead', null: 'not classified' };
+const REGIME = { playable: 'playable', raucous: 'raucous', 'surface-or-dead': 'surface sound or dead', null: 'not classified' };
+
+/** All strips share the same sampled forces. The machine fit is independent of the detector. */
+function monochord(series) {
+  const forces = series[0].points.map(p => p.force_n);
+  const last = forces.length - 1;
+  const x = f => 8 + 768 * Math.log(f / forces[0]) / Math.log(forces[last] / forces[0]);
+  const force = f => Number(f.toPrecision(4)) + ' N';
+  const slider = h('input', { type: 'range', min: 0, max: last, step: 1, value: Math.floor(last / 2),
+    'aria-label': 'Bow force in newtons' });
+  const value = h('b.sim');
+  const updates = [];
+  const detail = [];
+  function select(i) {
+    slider.value = i;
+    value.textContent = force(forces[i]);
+    slider.setAttribute('aria-valuetext', value.textContent);
+    for (const update of updates) update(i);
+  }
+  slider.addEventListener('input', () => select(slider.valueAsNumber));
+  // Let a tap anywhere on a strip select the nearest sampled force, even on a phone.
+  function pick(event) {
+    const box = event.currentTarget.getBoundingClientRect();
+    const pos = (event.clientX - box.left) * 784 / box.width;
+    select(forces.reduce((best, f, i) => Math.abs(x(f) - pos) < Math.abs(x(forces[best]) - pos) ? i : best, 0));
+  }
+  const state = p => p.slip_match ? 'playable + slip match' : REGIME[p.cls] || p.cls;
+  const strips = series.map(({ label, beta, points, low, high, low_se, high_se }) => {
+    const hits = points.filter(p => p.slip_match);
+    const fit = (limit, error) => `${force(limit)} ± ${force(error)}`;
+    const name = `${label}, β ${beta}`;
+    detail.push(h('tr', null, h('th', { scope: 'row' }, name),
+      h('td.num', null, fit(low, low_se)), h('td.num', null, fit(high, high_se)),
+      h('td.num', null, hits.length ? force(hits[0].force_n) : '–'),
+      h('td.num', null, hits.length ? force(hits.at(-1).force_n) : '–'), h('td.num', null, `${hits.length}/${points.length}`)));
+    const cursor = s('rect', { width: 14, height: 22, y: 1, rx: 3, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 2 });
+    const verdict = h('b');
+    const metrics = h('span.small.muted');
+    updates.push(i => {
+      const p = points[i];
+      cursor.setAttribute('x', x(p.force_n) - 7);
+      verdict.textContent = state(p);
+      metrics.textContent = `Slip ${fmt.pct(p.slip, 1)} · peak ${fmt.num(p.peak_hz, 1)} Hz`;
+    });
+    const fitBand = s('g', { fill: 'var(--real)' },
+      title(`Machine fit from ${fit(low, low_se)} to ${fit(high, high_se)}`),
+      s('rect', { x: x(low), y: 31, width: x(high) - x(low), height: 2 }),
+      [[low, low_se], [high, high_se]].map(([f, se]) => [
+        s('rect', { x: x(f - se), y: 27, width: x(f + se) - x(f - se), height: 10, opacity: 0.35 }),
+        s('rect', { x: x(f) - 1, y: 26, width: 2, height: 12 })]));
+    return h('div.bowstrip', null, h('div', null, h('b', null, label), h('span.small.muted', null, `β ${beta}`)),
+      s('svg', { viewBox: '0 0 784 40', preserveAspectRatio: 'none', 'aria-label': name, onclick: pick },
+        fitBand, cursor, points.map(p => s(`rect.regime.r-${p.slip_match ? 'match' : p.cls}`,
+          { x: x(p.force_n) - 5, y: 5, width: 10, height: 14, rx: 3 },
+          title(`${force(p.force_n)}, ${state(p)}, slip ${fmt.pct(p.slip, 1)}, peak ${fmt.num(p.peak_hz, 1)} Hz`)))),
+      h('div', null, verdict, metrics));
+  });
+  select(slider.valueAsNumber);
+  return h('div.bowmachine', null,
+    h('p.small', null, `Tap a strip or move the slider to compare ${forces.length} tested forces at ${series[0].points[0].speed} m/s. β is the bow’s distance from the bridge as a fraction of string length.`),
+    h('div.bowstrip.control', null, h('div', null, 'Bow force ', value), slider, h('span.small.muted', null, `${force(forces[0])} to ${force(forces[last])} · log scale`)),
+    h('div.legend', null, ['match', 'playable', 'raucous', 'surface-or-dead'].map(c =>
+      h('span', null, h(`i.regime.r-${c}`), c === 'match' ? 'playable + slip match' : REGIME[c])),
+    h('span', null, h('i.fitkey'), 'machine fit ± 1 standard error')),
+    strips,
+    h('p.small', null, 'A slip match requires playable motion and a slip fraction within 25% of β. The machine study used a different detector. Its fitted limits are shown for comparison only. ',
+      h('a', { href: 'https://doi.org/10.3813/AAA.918070' }, 'Schoonderwaldt et al. (2008), Table VII')),
+    h('details', null, h('summary', null, 'Compare force limits'),
+      h('p.small.muted', null, 'The first and last matching forces can have misses between them. Each ± value is one standard error of a fitted limit.'),
+      h('div.tablewrap', null, stack(h('table.metrics', null,
+        h('thead', null, h('tr', null, ['String and position', 'Machine minimum', 'Machine maximum', 'First match', 'Last match', 'Matches'].map(t => h('th', { scope: 'col' }, t)))),
+        h('tbody', null, detail))))));
+}
+
+/** Taillard's static M30 traces. Each grid cell is a figure vertex or an explicit gap. */
+export function reedFlow(e) {
+  const colors = ['var(--real)', 'var(--sim)', 'var(--listen)', 'var(--out)'];
+  const position = h('select', { 'aria-label': 'Lip support position', onchange: draw },
+    e.curves.map((group, i) => h('option', { value: i }, group.psi_mm.toFixed(3) + ' mm')));
+  const slider = h('input', { type: 'range', min: 0, max: 14, step: 0.2, value: 3,
+    'aria-label': 'Pressure drop in kPa', oninput: read });
+  const pressure = h('strong');
+  const plot = s('svg.chart', { viewBox: '0 0 600 282', role: 'img',
+    'aria-label': 'Volume flow in cubic centimetres per second against pressure drop in kilopascals' });
+  const marks = s('g');
+  const cards = h('div.reed-cards', { 'aria-live': 'polite', 'aria-atomic': 'true' });
+  const means = h('div.reed-means');
+  const x = i => 46 + 536 * i / 70;
+  let traces, top;
+  const y = flow => 250 - 228 * flow / top;
+
+  function draw() {
+    traces = Object.entries(e.curves[position.selectedIndex].flows).map(([id, samples], i) => {
+      const peak = Math.max(...samples.filter(Number.isFinite));
+      const value = h('b');
+      const card = h('div', { style: { borderColor: colors[i] } },
+        h('strong', { style: { color: colors[i] } }, id), value,
+        h('span.small.muted', null, 'Peak ' + peak.toFixed(2) + ' at ' + (samples.indexOf(peak) / 5).toFixed(1) + ' kPa'));
+      return { id, samples, peak, value, card, color: colors[i] };
+    });
+    cards.replaceChildren(...traces.map(t => t.card));
+    // Keep small flows legible at the tightest settings. All four reeds share this axis.
+    const peak = Math.max(...traces.map(t => t.peak));
+    top = [20, 40, 80, 120, 200, 300, 400, 500, 600].find(limit => limit >= peak) || Math.ceil(peak / 4) * 4;
+    plot.replaceChildren();
+    for (let i = 0; i <= 4; i++) {
+      const v = top * i / 4;
+      plot.append(s('line.grid', { x1: x(0), x2: x(70), y1: y(v), y2: y(v) }),
+        s('text.axis', { x: 38, y: y(v) + 5, 'text-anchor': 'end' }, v));
+    }
+    for (let i = 0; i <= 70; i += 10) {
+      plot.append(s('text.axis', { x: x(i), y: 274, 'text-anchor': 'middle' }, i / 5));
+    }
+    for (const t of traces) {
+      const d = t.samples.map((v, i, a) => v === null ? '' :
+        (i && a[i - 1] !== null ? 'L' : 'M') + x(i) + ' ' + y(v)).join(' ');
+      plot.append(s('path', { d, stroke: t.color, 'stroke-width': 2.5, fill: 'none' }, title(t.id)));
+      // A lone point between two gaps has no line segment.
+      t.samples.forEach((v, i, a) => {
+        if (v !== null && a[i - 1] == null && a[i + 1] == null) {
+          plot.append(s('circle', { cx: x(i), cy: y(v), r: 2, fill: t.color }));
+        }
+      });
+    }
+    plot.append(marks);
+    read();
+  }
+
+  function read() {
+    const i = Math.round(slider.valueAsNumber * 5);
+    pressure.textContent = (i / 5).toFixed(1) + ' kPa';
+    slider.setAttribute('aria-valuetext', pressure.textContent);
+    marks.replaceChildren(s('line', { x1: x(i), x2: x(i), y1: 14, y2: 250, stroke: 'var(--ink)', 'stroke-dasharray': '4 3' }));
+    for (const t of traces) {
+      const v = t.samples[i];
+      t.value.textContent = v === null ? 'No reading' : v.toFixed(2) + ' cm³/s';
+      if (v !== null) marks.append(s('circle', { cx: x(i), cy: y(v), r: 5, fill: t.color, stroke: 'var(--bg)' }));
+    }
+    const group = e.curves[position.selectedIndex].means;
+    const reading = (label, v, places, unit) => h('span', null, label + ' ',
+      h('b', null, v === null ? 'No reading' : v.toFixed(places) + ' ' + unit));
+    means.replaceChildren(
+      reading('Channel area', group.area[i], 4, 'mm²'),
+      reading('Left tip', group.left[i], 5, 'mm'),
+      reading('Right tip', group.right[i], 5, 'mm'));
+  }
+  plot.addEventListener('click', event => {
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(plot.getScreenCTM().inverse());
+    slider.valueAsNumber = Math.round((point.x - x(0)) / (x(1) - x(0))) / 5;
+    read();
+  });
+  draw();
+  return h('div.reed-flow', null,
+    h('div.reed-settings', null, h('label', null, 'Lip support ψ ', position), h('span', null, 'Pressure drop ', pressure), slider),
+    h('div.small.muted', null, 'Flow (cm³/s) · vertical scale adjusts to the lip position'), plot,
+    h('div.small.muted', null, 'Pressure drop (kPa) · tap the chart or move the slider'), cards,
+    h('strong', null, 'Same settings · averages over 40 broken-in reeds'), means,
+    h('p.small.muted', null, 'Tip displacement is negative relative to the lay. Below 1 kPa the area is estimated optically.'),
+    h('p.small', null, 'Peaks are the largest sampled flows. The five intermediate lip settings are inferred from the figure colours. Plot reading bounds are 0.001 kPa, 0.01 cm³/s, 0.0001 mm² and 0.0001 mm. ',
+      h('a', { href: 'https://hal.science/tel-01858244' }, 'Taillard (2018), Figs. 4.12, 8.4 and 8.5')));
+}
+
+export function reedTable(e) {
+  const force = e.kind === 'reed-force';
+  const headers = force ? ['BD4 measurement', 'One reed × 10', '50 reeds'] :
+    ['Tenor TL5 reed', 'Equivalent area', 'Reported spread', 'Lip pressure per newton'];
+  const rows = force
+    ? e.stats.map(t => [t.label, ...t.values.map(([mean, sd]) => mean.toFixed(2) + ' ± ' + sd.toFixed(2))])
+    : e.areas.map(t => [t.reed, (t.area_m2 * 1e4).toFixed(2) + ' cm²', '±' + (t.spread * 100).toFixed(1) + '%',
+      (0.001 / t.area_m2).toFixed(2) + ' kPa/N']);
+  return h('div', null, h('div.tablewrap', null, stack(h('table.metrics', null,
+    h('thead', null, h('tr', null, headers.map(t => h('th', { scope: 'col' }, t)))),
+    h('tbody', null, rows.map(row => h('tr', null, row.map(t => h('td', null, t)))))))),
+  h('p.small', null, force
+    ? h('a', { href: 'https://doi.org/10.3397/IN_2024_3261' }, 'Gaillard, Gazengel & Koehl (2024), Tables 1 and 2')
+    : h('a', { href: 'https://doi.org/10.1051/aacus/2024082' }, 'Gazengel et al. (2025), §5.2 · CC BY 4.0')));
+}
 
 /** Bow-force sweep: one strip per string (or bow position), bow force on a log axis, colour = regime. */
 export function bowedSweep(e) {
-  const rows = e.rows.filter(r => Number.isFinite(r.force_n));
-  const keyOf = r => `${fmt.num(r.f1_hz, 0)} Hz, β ${fmt.num(r.beta, 3)}`;
-  const keys = [...new Set(rows.map(keyOf))].sort((a, b) => parseFloat(a) - parseFloat(b));
+  if (e.series) return monochord(e.series);
+  const rows = e.rows.filter(r => Number.isFinite(r.force_n) && r.force_n > 0);
+  if (!rows.length) return h('p.muted', null, 'No bow forces recorded.');
+  if (rows.some(r => r.sweep === 'monochord' && !r.card)) {
+    return h('p.muted', null, 'Rebuild the Explorer data to distinguish the two E-string models.');
+  }
+  // Display rounding must never decide which simulations occupy the same strip.
+  const groups = new Map();
+  for (const row of rows) {
+    const key = JSON.stringify([row.card, row.f1_hz, row.beta, row.speed]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const strips = [...groups.values()].sort((a, b) => a[0].f1_hz - b[0].f1_hz);
   const W = 900;
   const L = 150;
   const R = 20;
   const T = 10;
   const rowH = 22;
-  const H = T + rowH * keys.length + 34;
+  const H = T + rowH * strips.length + 34;
   const fmin = Math.min(...rows.map(r => r.force_n));
   const fmax = Math.max(...rows.map(r => r.force_n));
-  const x = f => L + ((W - L - R) * Math.log(f / fmin)) / Math.log(fmax / fmin || 10);
+  const x = f => L + (W - L - R) * (fmax === fmin ? 0.5 : Math.log(f / fmin) / Math.log(fmax / fmin));
   const kids = [];
   for (let p = Math.floor(Math.log10(fmin)); p <= Math.ceil(Math.log10(fmax)); p++) {
     for (const k of [1, 2, 5]) {
       const f = k * 10 ** p;
       if (f < fmin * 0.999 || f > fmax * 1.001) continue;
-      kids.push(s('line.grid.v', { x1: x(f), x2: x(f), y1: T, y2: T + rowH * keys.length }), s('text.axis', { x: x(f), y: H - 16, 'text-anchor': 'middle' }, `${f}`));
+      kids.push(s('line.grid.v', { x1: x(f), x2: x(f), y1: T, y2: T + rowH * strips.length }), s('text.axis', { x: x(f), y: H - 16, 'text-anchor': 'middle' }, `${f}`));
     }
   }
   kids.push(s('text.axis', { x: W - R, y: H - 2, 'text-anchor': 'end' }, 'bow force [N]'));
-  keys.forEach((k, i) => {
+  strips.forEach((strip, i) => {
     const cy = T + rowH * i + rowH / 2;
-    kids.push(s('text.axis', { x: L - 8, y: cy + 4, 'text-anchor': 'end' }, k));
-    for (const r of rows.filter(q => keyOf(q) === k)) {
+    const first = strip[0];
+    kids.push(s('text.axis', { x: L - 8, y: cy + 4, 'text-anchor': 'end' },
+      `${fmt.num(first.f1_hz, 0)} Hz, β ${fmt.num(first.beta, 3)}`,
+      title(`${first.card || ''} at ${first.speed} m/s, β ${first.beta}`)));
+    for (const r of strip) {
       kids.push(s(`circle.regime.r-${r.cls || 'none'}`, { cx: x(r.force_n), cy, r: 5 },
         title(`${fmt.num(r.force_n, 3)} N, ${REGIME[r.cls] || r.cls}; slip fraction ${fmt.num(r.slip, 3)}; spectral peak ${fmt.num(r.peak_hz, 1)} Hz`)));
     }

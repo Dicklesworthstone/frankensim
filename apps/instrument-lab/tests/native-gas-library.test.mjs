@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {posix} from 'node:path';
-import {NATIVE_GAS_LIBRARY, loadNativeGasSource, mergeNativeGasSource} from '../src/native-gas-library.mjs';
+import {NATIVE_GAS_LIBRARY, loadNativeGasSource, mergeNativeGasSource, prepareNativeVoiceExperiment} from '../src/native-gas-library.mjs';
 import {prepareNativeTextExperiment, serializeNativeExperiment, validateInput,
   MAX_SOURCE_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENT_FILE_BYTES, MAX_ATTACHMENT_BYTES, MAX_REQUEST_BYTES} from '../src/native-experiment.mjs';
 import {nativeGasRegions, editNativeGasRegion} from '../src/native-gas-records.mjs';
@@ -15,6 +15,33 @@ const encode = text => new TextEncoder().encode(text);
 const decode = bytes => new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(bytes);
 const root = new URL('../../../', import.meta.url);
 const readOriginal = path => readFile(new URL(path, root), 'utf8');
+
+test('sung starters carry the original performance and bind all five gases in declaration order', async () => {
+  const voice = name => readOriginal('data/instruments/descriptions/voice/' + name + '.performance');
+  for (const name of ['dvtd-s1-ala-C3-vcv', 'dvtd-s1-la-C3-word', 'dvtd-s1-lila-C3-word']) {
+    const source = await voice(name);
+    const prepared = await prepareNativeVoiceExperiment(source, readOriginal);
+    assert.equal(decode(prepared.source), source);
+    assert.equal(prepared.renderer, 'voice');
+    assert.equal(prepared.decimate, false);
+    assert.equal(prepared.attachments.length, 30);
+    assert.equal(prepared.materialManifests.length, 15);
+    const {components, phase, waterSpecies} = prepared.gasSources;
+    assert.equal(phase, 'frozen');
+    assert.equal(waterSpecies, 'H2O');
+    assert.deepEqual(components.map(row => row.speciesPath.split('/')[1]),
+      ['nitrogen', 'oxygen', 'argon', 'carbon-dioxide', 'water-vapor']);
+    assert.deepEqual(components.flatMap(row => Object.values(row)), prepared.materialManifests.map(row => row.packPath));
+    assert.deepEqual(serviceInput(encode(serializeNativeExperiment(source, prepared.attachments, prepared)), true), prepared);
+  }
+  const dryRun = await prepareNativeVoiceExperiment(await voice('tom1999-a-C3-speech-comf-flanagan'), assert.fail);
+  assert.deepEqual(dryRun.attachments, []);
+  assert.equal(dryRun.gasSources, undefined);
+  await assert.rejects(prepareNativeVoiceExperiment(await voice('dvtd-s1-la-C3-word'), async path => {
+    if (path.endsWith('/water-vapor/species.tsv')) throw new Error('water source missing');
+    return readOriginal(path);
+  }), /water source missing/);
+});
 
 test('all library gases retain complete canonical manifests, source tables and exact species IDs', async () => {
   let total = 0;

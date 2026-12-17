@@ -131,6 +131,9 @@ Delegates to `AssemblyRuntime`'s private `CancelGate::new_clock_free()`; no `Was
 
 ## Feature flags
 - Default (`default = []`): exposes `WasmRuntime` and `WasmCheckpoint` only (zero robotics deps).
+- `gallery` enables the existing `fs-runtime` conduction, CHT, nuclear and
+  aerodynamics slices for Observatory assemblies. It adds no JavaScript API.
+  Each draft still passes through the same kernel admission and refusal paths.
 - `robotics`: enables `WasmRoboticsScene` and `WasmRoboticsCheckpoint` via `fs-runtime/robotics-import`.
 - `robotics-flex`: enables `WasmFlexRoboticsScene` and `WasmFlexRoboticsCheckpoint` via `robotics` + `fs-runtime/robotics-flex`.
 `wasm-bindgen` is confined to `cfg(target_arch = "wasm32")`.

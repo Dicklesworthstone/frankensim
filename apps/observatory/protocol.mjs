@@ -1,8 +1,17 @@
 // Shared, dependency-free boundary for the local process adapter and browser.
 // A visualization snapshot is not an authenticated Design Ledger certificate.
+import {BLOCK_PRECISIONS, readAssemblyRequest} from './assembly-gallery.mjs';
 export const SCHEMA = 'frankensim.observatory/v1';
 export const MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_POINTS = 32768;
+export const ENERGY_TERMS = Object.freeze({
+  boundary_energy_in_j: 'Boundary energy in',
+  stored_change_j: 'Stored energy change',
+  sink_heat_j: 'Heat to sinks',
+  numerical_loss_j: 'Numerical loss',
+  connection_defect_j: 'Connection defect',
+  largest_absolute_energy_defect_j: 'Largest accumulated defect',
+});
 const finite = (x, label) => {
   if (typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > 1e100)
     throw new Error(`${label} must be a finite number (magnitude <= 1e100).`);
@@ -47,6 +56,36 @@ export function validateSnapshot(raw) {
   const result = {schema: SCHEMA, title: text(raw.title, 'title'), source: {
     model: text(source.model, 'model'), material: text(source.material, 'material basis'),
     notes: source.notes.map(n => text(n, 'source note', 1500))}, traces: {time_s: time, series}};
+  if (raw.assembly != null) {
+    const {id, source, steps, residual_j} = raw.assembly;
+    if (raw.section || raw.inputs || raw.metrics || source == null || !Number.isSafeInteger(steps) || steps < 1)
+      throw new Error('Invalid transient assembly snapshot.');
+    readAssemblyRequest({id, source, analysis:'transient'});
+    result.assembly = {id, source, steps, residual_j:finite(residual_j, 'energy residual')};
+    if (Object.hasOwn(raw.assembly, 'solver')) {
+      const solver = raw.assembly.solver;
+      if (!BLOCK_PRECISIONS.includes(solver?.precision) || !Array.isArray(solver.rungs))
+        throw new Error('Invalid block precision or model rungs.');
+      result.assembly.solver = {precision:solver.precision, rungs:solver.rungs.map(row => ({
+        part:text(row?.part, 'rung part'), rung:text(row?.rung, 'model rung'),
+      }))};
+    }
+    // Older snapshots retain just the residual. Preserve the solver's original
+    // representation when present, without granting an import any authority.
+    if (Object.hasOwn(raw.assembly, 'ledger_json')) {
+      const ledgerText = text(raw.assembly.ledger_json, 'window ledger', MAX_BYTES);
+      const ledger = JSON.parse(ledgerText);
+      // The solver sums intervals with compensation. The probe clock can
+      // accumulate one rounding error per step, including unsampled steps.
+      const end = time.at(-1);
+      if (ledger?.schema !== 'frankensim.window_ledger.v1' || ledger.steps !== steps ||
+          ledger.totals?.energy_residual_j !== residual_j || !(ledger.duration_s > 0) ||
+          Math.abs(finite(ledger.duration_s, 'ledger duration') - end) > (steps + 2) * Number.EPSILON * end)
+        throw new Error('Window ledger disagrees with the recorded assembly run.');
+      for (const key of Object.keys(ENERGY_TERMS)) finite(ledger.totals[key], 'ledger ' + key);
+      result.assembly.ledger_json = ledgerText;
+    }
+  }
   if (raw.inputs) result.inputs = validateInputs(raw.inputs);
   if (raw.section) {
     const s = raw.section;
@@ -91,6 +130,68 @@ export function matchChannels(currentSeries, baselineSeries) {
   }
   return pairs;
 }
+
+// Compare validated samples only. A dashed overlay may span different grids,
+// but nearest-neighbor subtraction would mix time offsets into the difference.
+export function peakDifferences(current, baseline) {
+  const t = current.time_s, other = baseline.time_s;
+  if (t.length !== other.length || t.some((time, i) => time !== other[i])) return null;
+  return matchChannels(current.series, baseline.series).map(({currentIndex, baselineIndex}) => {
+    const a = current.series[currentIndex].values, b = baseline.series[baselineIndex].values;
+    let magnitude = 0, index = 0;
+    for (let i = 0; i < t.length; i++) {
+      const difference = Math.abs(a[i] - b[i]);
+      if (difference > magnitude) { magnitude = difference; index = i; }
+    }
+    return {currentIndex, index, magnitude};
+  });
+}
+
+// Anchor both comparisons on the middle run, so an ordering change in
+// either neighbor cannot associate a difference with the wrong probe.
+export function stepDifferences(coarse, half, fine) {
+  const solver = JSON.stringify(half.assembly.solver);
+  const compare = other => {
+    if (other.assembly.id !== half.assembly.id || JSON.stringify(other.assembly.solver) !== solver)
+      throw new Error('The assembly, block precision or model rungs changed.');
+    const peaks = peakDifferences(half.traces, other.traces);
+    if (!peaks) throw new Error('Recorded sample times differ across step sizes.');
+    if (peaks.length !== half.traces.series.length || peaks.length !== other.traces.series.length)
+      throw new Error('Step checks need the same unique probe names and units at every resolution.');
+    if (peaks.some(p => !Number.isFinite(p.magnitude))) throw new Error('A probe difference overflowed.');
+    return new Map(peaks.map(p => [p.currentIndex, p.magnitude]));
+  };
+  const first = compare(coarse), second = compare(fine);
+  return half.traces.series.map(({label, unit}, i) => ({label, unit, first:first.get(i), second:second.get(i)}));
+}
+
+// Compare the final recorded values only. Never infer a continuous optimum
+// or treat a nominal endpoint limit as a bound over the trajectory.
+export function finalTrials(snapshots, {probe, target, capProbe, cap}) {
+  const original = snapshots[0], {series, time_s} = original.traces;
+  if (!series[probe] || !Number.isFinite(target) ||
+      (capProbe != null && (!series[capProbe] || !Number.isFinite(cap))))
+    throw new Error('Choose a target and enter every selected limit in the displayed units.');
+  const rows = snapshots.map(({assembly, traces}) => {
+    if (assembly.id !== original.assembly.id || JSON.stringify(assembly.solver) !== JSON.stringify(original.assembly.solver)
+        || traces.time_s.at(-1) !== time_s.at(-1)) throw new Error('Trials must share the model, precision and final time.');
+    const pairs = matchChannels(series, traces.series);
+    if (pairs.length !== series.length || traces.series.length !== series.length)
+      throw new Error('Trials require identical, unique probe names and units.');
+    const last = index => traces.series[pairs.find(p => p.currentIndex === index).baselineIndex].values.at(-1);
+    const value = last(probe), distance = Math.abs(value - target);
+    if (!Number.isFinite(distance)) throw new Error('The difference from the target overflowed.');
+    const reading = capProbe == null ? null : last(capProbe);
+    return {value, distance, reading, within:capProbe == null || reading <= cap};
+  });
+  // Preserve the original or the first entered value on exact ties.
+  let closest = null;
+  rows.forEach(({within, distance}, i) => {
+    if (within && (closest == null || distance < rows[closest].distance)) closest = i;
+  });
+  return {rows, closest};
+}
+
 // Numeric CSV, including quoted headers/CRLF/BOM. No guessing of missing samples.
 function rows(csv) {
   const out = []; let row = [], cell = '', quoted = false, closed = false;
@@ -131,7 +232,8 @@ export function parseCSV(csv, title = 'Imported signal') {
       return finite(Number(v), 'CSV value');
     });
   });
-  const units = {pa: 'Pa', k: 'K', n: 'N', j: 'J', m: 'm', w: 'W', hz: 'Hz'};
+  const units = {pa: 'Pa', k: 'K', n: 'N', j: 'J', m: 'm', w: 'W', hz: 'Hz',
+    'm/s': 'm/s', 'm^3': 'm^3', rad: 'rad', 'rad/s': 'rad/s', 'n*m': 'N*m'};
   return validateSnapshot({schema: SCHEMA, title, source: {model: 'Imported time series',
     material: 'Not provided by CSV', notes: ['Imported data; provenance and solver validity are not authenticated.',
       'Units are read from column suffixes; unspecified units remain unspecified. No section geometry is inferred.']},

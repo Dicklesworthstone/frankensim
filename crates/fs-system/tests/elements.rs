@@ -146,11 +146,12 @@ fn reversed_motion(state: &Motion) -> Motion {
 /// rounding of `Mass::propose` and `Mass::stored_energy_j` (every operation
 /// exact times `(1 + d)`, `|d| <= u`). With `a = fl(fl(dt F) / m)`, the same
 /// bits both ways, the forward step is `v1 = fl(v0 + a)`,
-/// `y = 0.5 fl(v0 + v1)` and `x1 = fl(x0 + fl(dt y))`; from `(x1, -v1)` the
+/// `y = fl(v0 + a/2)` and `x1 = fl(x0 + fl(dt y))`; from `(x1, -v1)` the
 /// backward one gives `v2 = fl(a - v1) = -fl(v1 - a)`.
 /// - Velocity: `fl(fl(v0 + a) - a)` is within `gamma(2) (|v0| + |v1|)` of
 ///   `v0`.
-/// - Output: `0.5 fl(v2 - v1)` is within the same of `-y`.
+/// - Output: the two exact midpoint expressions sum to the forward
+///   endpoint rounding error. Rounding each mean gives the same bound.
 /// - Position: within `gamma(3) dt (|v0| + |v1| + |v2|) + gamma(1) (|x1| + |x2|)`.
 /// - Energy `((m / 2) v) v`, two roundings: within
 ///   `(m / 2) gamma(2) ((|v0| + |v1|) (|v0| + |v2|) + v0^2 + v2^2)`.
@@ -641,6 +642,36 @@ fn spring_heat_capacity_conductance_gyrator_force_and_heater_rescale_to_the_bit(
         };
         assert_eq!(rescales(&build, &case, &scale), UNIT_CHANGES.len());
     }
+}
+
+#[test]
+fn mass_midpoint_uses_the_impulse_before_endpoint_rounding() {
+    let mass = Mass::new(1.0).unwrap();
+    with_cx(|cx| {
+        // At 1 m/s an impulse of 1.25 ulps rounds the endpoint up one
+        // ulp. The midpoint moves 0.625 ulp, strictly above the tie.
+        // Also cover a half-subnormal tie with an odd starting mantissa.
+        let tiny = f64::from_bits(1);
+        for (speed, impulse, expected) in [
+            (1.0, 1.25 * f64::EPSILON, 1.0_f64.next_up()),
+            (-1.0, -1.25 * f64::EPSILON, -1.0_f64.next_up()),
+            (tiny, tiny, 2.0 * tiny),
+        ] {
+            let old = Motion {
+                position_m: 0.0,
+                velocity_m_s: speed,
+            };
+            let mut next = old;
+            let mut flow = [0.0];
+            let result = mass
+                .propose(&old, 1.0, &[impulse], &mut next, &mut flow, cx)
+                .unwrap();
+            assert!(matches!(result, Proposal::Step(_)));
+            assert_eq!(flow[0], expected);
+            assert_eq!(next.position_m, expected);
+            assert_eq!(next.velocity_m_s, speed + impulse);
+        }
+    });
 }
 
 #[test]

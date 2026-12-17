@@ -240,6 +240,34 @@ fn g1_finite_strain_viscosity_matches_spatial_power_and_the_full_support_tangent
         assert!(loaded.viscous_reaction(&plus,&vplus,&mut fp));
         assert!(loaded.viscous_reaction(&minus,&vminus,&mut fm));
         for i in 0..n {near(tangent[i],(fp[i]-fm[i])/(2.0*h),2e-6);}
+        // Check the assembled port as well as the local reaction. The solver
+        // subtracts D, so its positive power must equal the spatial integral.
+        let config = ImpactConfig {
+            dt_s: 2e-6,
+            max_steps: 1,
+            maximum_energy_j: 1.0,
+            energy_absolute_tolerance_j: 1e-12,
+            energy_relative_tolerance: 1e-9,
+            maximum_generalized_force: 1e4,
+        };
+        let system = ImpactSystem::new(vec![body], vec![], vec![], vec![], config).unwrap();
+        let x = system.state();
+        let e = system.system.effort(x);
+        let mut flow = vec![0.0; dim];
+        assert!(system.dissipative_flow_into(x, &e, &mut flow));
+        let loss = e.iter().zip(&flow).map(|(e, d)| e * d).sum::<f64>();
+        near(loss, spatial, 2e-12);
+        let mut dx = vec![0.0; dim];
+        let mut de = vec![0.0; dim];
+        for i in 0..n {
+            dx[2 * i] = dz[i];
+            de[2 * i + 1] = dv[i];
+        }
+        assert!(system.dissipative_flow_tangent_into(x, &e, &dx, &de, &mut flow));
+        for i in 0..n {
+            assert_eq!(flow[2 * i], 0.0);
+            assert_eq!(flow[2 * i + 1], -tangent[i]);
+        }
         let zero=base.clone().with_finite_strain_axial_viscosity(vec![0.0]).unwrap();
         assert!(!zero.has_finite_strain_axial_viscosity());
         assert!(zero.viscous_reaction(&z,&v,&mut force));assert_eq!(force,vec![0.0;n]);

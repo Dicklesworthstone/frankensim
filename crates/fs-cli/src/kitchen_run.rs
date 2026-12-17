@@ -78,13 +78,13 @@ use fs_airflow::opening::{DoorwaySpec, MoistAirState, solve_gosney_olama_infiltr
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::hash_bytes;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
     CavityClass, DiagnosticSeverity, ElectricalCircuitSpec, ElectricalPhase, ExhaustHoodSpec,
     FixtureFacing, FixtureInstance, HeatingSourceKind, HoodType, JsonValue, KitchenAssembly,
     parse_canonical_json, write_canonical_json,
 };
-use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
@@ -311,29 +311,24 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
     let digest = assembly
         .content_hash()
         .map_err(|e| format!("assembly hash: {e}"))?;
-    let screen = Screen::new(&assembly, &operation);
+    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
+    let site = crate::kitchen_vent::Site {
+        room: [0.0, 0.0, assembly.shell.width_mm, assembly.shell.depth_mm],
+        rh: assembly.ambient.rh_amb,
+    };
+    let vent = crate::kitchen_vent::prepare(top.get("operation"), month.as_ref(), &site, dir)?;
+    let screen = Screen::new(&assembly, &operation, vent.as_ref());
     let lines = screen.hood_lines();
     let (free, overhead) = screen.unhooded();
     let doors = screen.door_fixtures();
     let mut report = screen.report(&digest.to_string(), &load_findings)?;
-    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
     let typed: BTreeMap<String, (f64, f64)> = operation
         .heat_release
         .iter()
         .map(|(id, h)| (id.clone(), (h.plume_fraction, h.radiant_fraction)))
         .collect();
-    let site = crate::kitchen_vent::Site {
-        room: [0.0, 0.0, assembly.shell.width_mm, assembly.shell.depth_mm],
-        rh: assembly.ambient.rh_amb,
-    };
-    let ventilation = crate::kitchen_vent::section(
-        top.get("operation"),
-        &lines,
-        &typed,
-        month.as_ref(),
-        &site,
-        dir,
-    )?;
+    let ventilation =
+        crate::kitchen_vent::section(vent.as_ref(), &lines, &typed, month.as_ref(), &site)?;
     let heat = crate::kitchen_heat::section(
         top.get("operation"),
         crate::kitchen_heat::Kitchen {
@@ -928,6 +923,7 @@ struct Placed<'a> {
 struct Screen<'a> {
     assembly: &'a KitchenAssembly,
     op: &'a Operation,
+    vent: Option<&'a crate::kitchen_vent::VentRequest>,
     room: Rect,
     floor: Vec<Placed<'a>>,
     /// Floor fixtures not resting on another fixture: aisle and overlap edges.
@@ -936,7 +932,11 @@ struct Screen<'a> {
 }
 
 impl<'a> Screen<'a> {
-    fn new(assembly: &'a KitchenAssembly, op: &'a Operation) -> Self {
+    fn new(
+        assembly: &'a KitchenAssembly,
+        op: &'a Operation,
+        vent: Option<&'a crate::kitchen_vent::VentRequest>,
+    ) -> Self {
         let room = Rect {
             x0: 0.0,
             y0: 0.0,
@@ -968,6 +968,7 @@ impl<'a> Screen<'a> {
         Self {
             assembly,
             op,
+            vent,
             room,
             floor,
             base,
@@ -1370,6 +1371,12 @@ impl<'a> Screen<'a> {
             .collect()
     }
 
+    fn exhaust_cfm(&self, hood: &ExhaustHoodSpec) -> f64 {
+        self.vent
+            .and_then(|v| v.delivered_cfm(&hood.hood_id))
+            .unwrap_or(hood.exhaust_cfm)
+    }
+
     fn hood_lines(&self) -> Vec<crate::kitchen_vent::HoodLine> {
         use crate::kitchen_vent::HoodLine;
         self.assembly
@@ -1397,7 +1404,8 @@ impl<'a> Screen<'a> {
                     island,
                     rect: [hood.x_min_mm, hood.y_min_mm, hood.x_max_mm, hood.y_max_mm],
                     canopy_height_mm: hood.canopy_height_mm,
-                    exhaust_cfm: hood.exhaust_cfm,
+                    exhaust_cfm: self.exhaust_cfm(hood),
+                    rated_exhaust_cfm: hood.exhaust_cfm,
                     makeup_air_fraction: hood.makeup_air_fraction,
                     members,
                     crossdraft_m_s: op.map(|o| o.crossdraft_m_s),
@@ -1453,7 +1461,7 @@ impl<'a> Screen<'a> {
                         "TypeII"
                     }),
                 ),
-                ("exhaust_cfm", num(hood.exhaust_cfm)),
+                ("exhaust_cfm", num(self.exhaust_cfm(hood))),
                 (
                     "appliances_under",
                     strings(under.iter().map(|p| p.fx.fixture_id.as_str())),
@@ -1613,7 +1621,7 @@ impl<'a> Screen<'a> {
                 hood_op.side_panel_fraction,
             )
         };
-        let exhaust = hood.exhaust_cfm * CFM_TO_M3_S;
+        let exhaust = self.exhaust_cfm(hood) * CFM_TO_M3_S;
         let operating = HoodOperatingPoint {
             exhaust_volume_flow_m3_s: exhaust,
             mua_volume_flow_m3_s: exhaust * hood.makeup_air_fraction,
@@ -2113,16 +2121,22 @@ const RUSH_TICKET_FIELDS: [Field; 4] = [
     ("max_min", "min", Better::Lower),
     ("unfinished", "count", Better::Lower),
 ];
-const RUSH_ACHIEVABLE_FIELDS: [Field; 2] = [
+const RUSH_ARRIVAL_FIELDS: [Field; 2] = [
     ("tickets_per_hour", "tickets/h", Better::Higher),
     ("covers_per_hour", "covers/h", Better::Higher),
+];
+const RUSH_COMPLETION_FIELDS: [Field; 2] = [
+    ("completed_tickets_per_hour", "tickets/h", Better::Higher),
+    ("completed_covers_per_hour", "covers/h", Better::Higher),
 ];
 const RUSH_INTERVAL_FIELDS: [Field; 2] = [
     ("p90_min", "min", Better::Lower),
     ("binding_wait_min", "min", Better::Lower),
 ];
-const RUSH_STATION_FIELDS: [Field; 5] = [
+const RUSH_STATION_FIELDS: [Field; 7] = [
     ("basket_utilization", "1", Better::None),
+    ("slots", "count", Better::None),
+    ("slot_utilization", "1", Better::None),
     ("mean_cook_s", "s", Better::Lower),
     ("max_cook_s", "s", Better::Lower),
     ("oil_low_k", "K", Better::Higher),
@@ -2136,14 +2150,28 @@ fn rush_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
     };
     if let Some(t) = key(rush, "tickets") {
         push_fields(out, "rush.tickets", t, &RUSH_TICKET_FIELDS, BASIS_RUSH);
+        push_fields(
+            out,
+            "rush.tickets",
+            t,
+            &RUSH_COMPLETION_FIELDS,
+            "ungraded, completed checks from first arrival through last finish or closing",
+        );
     }
     if let Some(a) = key(rush, "achievable") {
         push_fields(
             out,
             "rush.achievable",
             a,
-            &RUSH_ACHIEVABLE_FIELDS,
-            BASIS_RUSH,
+            &RUSH_ARRIVAL_FIELDS,
+            "ungraded, arrival rate over a finite burst at the p90 target, excludes queue drain",
+        );
+        push_fields(
+            out,
+            "rush.achievable",
+            a,
+            &RUSH_COMPLETION_FIELDS,
+            "ungraded, first arrival through last finish at the passing compression",
         );
     }
     for row in items(key(rush, "intervals")) {
@@ -2180,14 +2208,16 @@ fn rush_flags(r: &JsonValue, out: &mut Vec<Flag>) {
             });
         }
     }
-    let Some(target) = number_of(dotted(rush, "achievable.p90_target_min")) else {
-        return;
-    };
+    // Saved v1 reports may have only the displayed minutes. Prefer the replay's
+    // decision in seconds whenever available, including a near-threshold pass.
+    let target = number_of(dotted(rush, "achievable.p90_target_min"));
     for row in items(key(rush, "intervals")) {
-        let over = match key(row, "p90_min") {
-            Some(JsonValue::Number(p90)) => *p90 > target,
-            // An interval with an unfinished ticket has no finite p90.
-            _ => number_of(key(row, "unfinished")).is_some_and(|u| u > 0.0),
+        let over = match key(row, "p90_over_target") {
+            Some(JsonValue::Bool(over)) => *over,
+            _ => target.is_some_and(|limit| match number_of(key(row, "p90_min")) {
+                Some(minutes) => minutes > limit,
+                None => number_of(key(row, "unfinished")).is_some_and(|u| u > 0.0),
+            }),
         };
         if let (true, Some(start)) = (over, string_of(key(row, "start"))) {
             out.push(Flag {
@@ -2201,6 +2231,16 @@ fn rush_flags(r: &JsonValue, out: &mut Vec<Flag>) {
 /// The `ventilation` section (`kitchen_vent`): each hood's installed, current and best rates,
 /// demand control, and the year's make-up-air and fan cost per scenario.
 const VENT_HOOD_FIELDS: [Field; 1] = [("installed_exhaust_cfm", "cfm", Better::None)];
+const VENT_FAN_FIELDS: [Field; 8] = [
+    ("volume_flow_m3_s", "m3/s", Better::None),
+    ("mass_flow_kg_s", "kg/s", Better::None),
+    ("total_pressure_pa", "Pa", Better::None),
+    ("electrical_power_w", "W", Better::None),
+    ("gas_heat_w", "W", Better::None),
+    ("rejected_heat_w", "W", Better::None),
+    ("current_shortfall_cfm", "cfm", Better::Lower),
+    ("best_shortfall_cfm", "cfm", Better::Lower),
+];
 const VENT_ARRANGEMENT_FIELDS: [Field; 5] = [
     ("capture_cfm", "cfm", Better::Lower),
     ("idle_capture_cfm", "cfm", Better::Lower),
@@ -2234,18 +2274,33 @@ fn vent_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
         };
         let path = format!("ventilation.hoods[{id}]");
         push_fields(out, &path, hood, &VENT_HOOD_FIELDS, basis);
+        if let Some(fan) = key(hood, "exhaust_fan") {
+            push_fields(
+                out,
+                &format!("{path}.exhaust_fan"),
+                fan,
+                &VENT_FAN_FIELDS,
+                "ungraded",
+            );
+        }
         for part in ["current", "best"] {
             if let Some(a) = key(hood, part) {
                 let p = format!("{path}.{part}");
                 push_fields(out, &p, a, &VENT_ARRANGEMENT_FIELDS, basis);
             }
         }
-        if let Some(d) = key(hood, "dckv") {
+        if let Some(d) = key(hood, "dckv")
+            && !matches!(key(d, "meets_design"), Some(JsonValue::Bool(false)))
+        {
             push_fields(out, &format!("{path}.dckv"), d, &VENT_DCKV_FIELDS, basis);
         }
         if let Some(a) = key(hood, "annual") {
             let cost_basis = string_of(key(a, "basis")).unwrap_or(basis);
             for row in items(key(a, "scenarios")) {
+                // Keep the bill in the report, but never reward a fan for falling short.
+                if matches!(key(row, "meets_design"), Some(JsonValue::Bool(false))) {
+                    continue;
+                }
                 if let Some(name) = string_of(key(row, "scenario")) {
                     let p = format!("{path}.annual[{name}]");
                     push_fields(out, &p, row, &VENT_COST_FIELDS, cost_basis);
@@ -2266,6 +2321,11 @@ fn vent_flags(r: &JsonValue, out: &mut Vec<Flag>) {
         for (field, code) in [
             ("capture_below_code_floor", "CODE_FLOOR_ABOVE_CAPTURE"),
             ("installed_below_capture", "INSTALLED_EXHAUST_BELOW_CAPTURE"),
+            ("fan_below_requirement", "HOOD_FAN_BELOW_REQUIREMENT"),
+            (
+                "fan_below_dckv_requirement",
+                "HOOD_FAN_BELOW_DCKV_REQUIREMENT",
+            ),
         ] {
             if matches!(key(hood, field), Some(JsonValue::Bool(true))) {
                 out.push(Flag {
@@ -2306,6 +2366,15 @@ const COLD_DOOR_FIELDS: [Field; 4] = [
     ("curtain_saved_per_year", "currency", Better::Higher),
     ("gasket_leak_kwh_per_year", "kWh", Better::Lower),
     ("gasket_leak_cost_per_year", "currency", Better::Lower),
+];
+const FROST_FIELDS: [Field; 7] = [
+    ("clean_air_capacity_w", "W", Better::Higher),
+    ("min_air_capacity_w", "W", Better::Higher),
+    ("before_defrost_air_capacity_w", "W", Better::Higher),
+    ("after_defrost_air_capacity_w", "W", Better::Higher),
+    ("peak_frost_kg", "kg", Better::Lower),
+    ("drained_kg", "kg", Better::None),
+    ("coil_defrost_kwh", "kWh", Better::None),
 ];
 const COLD_SUMMER_FIELDS: [Field; 8] = [
     ("condenser_ambient_k", "K", Better::None),
@@ -2360,6 +2429,15 @@ fn cold_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
             for row in items(key(d, "days")) {
                 if let Some(v) = string_of(key(row, "variant")) {
                     push_fields(out, &format!("{p}[{v}]"), row, &COLD_DAY_FIELDS, basis);
+                    if let Some(frost) = key(row, "frost") {
+                        push_fields(
+                            out,
+                            &format!("{p}[{v}].frost"),
+                            frost,
+                            &FROST_FIELDS,
+                            "ungraded",
+                        );
+                    }
                 }
             }
         }
@@ -2485,6 +2563,11 @@ const OIL_FIELDS: [Field; 6] = [
     ("oil_cost_per_month", "currency", Better::Lower),
 ];
 
+const OIL_DAY_FIELDS: [Field; 3] = [
+    ("oil_uptake_kg", "kg", Better::None),
+    ("oil_absorbed_kg", "kg", Better::None),
+    ("oil_film_kg", "kg", Better::None),
+];
 const OIL_SAVED_FIELDS: [Field; 2] = [
     ("oil_kg_saved_per_month", "kg", Better::Higher),
     ("oil_cost_saved_per_month", "currency", Better::Higher),
@@ -2497,16 +2580,25 @@ fn oil_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
     let Some(basis) = string_of(key(oil, "basis")) else {
         return;
     };
+    let scenario = |out: &mut Vec<Metric>, path: &str, row: &JsonValue| {
+        push_fields(out, path, row, &OIL_FIELDS, basis);
+        for day in items(key(row, "day_types")) {
+            if let Some(name) = string_of(key(day, "day_type")) {
+                let p = format!("{path}.day_types[{name}]");
+                push_fields(out, &p, day, &OIL_DAY_FIELDS, basis);
+            }
+        }
+    };
     for fryer in items(key(oil, "fryers")) {
         let Some(id) = string_of(key(fryer, "fixture_id")) else {
             continue;
         };
         let p = format!("oil.fryers[{id}]");
-        push_fields(out, &p, fryer, &OIL_FIELDS, basis);
+        scenario(out, &p, fryer);
         for alt in items(key(fryer, "alternatives")) {
             if let Some(action) = string_of(key(alt, "action")) {
                 let ap = format!("{p}.alternatives[{action}]");
-                push_fields(out, &ap, alt, &OIL_FIELDS, basis);
+                scenario(out, &ap, alt);
                 push_fields(out, &ap, alt, &OIL_SAVED_FIELDS, basis);
             }
         }

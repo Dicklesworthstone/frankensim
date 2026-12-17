@@ -124,6 +124,37 @@ with zero external runtime crates and zero dependencies on `fs-couple` or
   - Verified in `crates/fs-system/tests/process_owner_migration.rs`
     (`observed_order = 2.000291`, zero warm allocs, exact Langmuir equilibrium
     and 3-owner coupled process train).
+- `transport_ladder` (`frankensim-ext-porous-capillary-biz5`, `e5.porous_capillary`):
+  - **PO-15 type discipline:** distinct `IntrinsicPermeabilityM2`,
+    `HydraulicConductivityMS`, `MembranePermeability`, and `MembranePermeance`
+    types with zero silent conversions; crosswalks require validated
+    `HydraulicCrosswalkReceipt` or `MembraneCrosswalkReceipt` binding
+    thickness, fluid/gas mixture, `(T, p, RH)`, and test method.
+  - **Anisotropic Darcy / Brinkman / Klinkenberg:** SPD `PermeabilityTensor2d`
+    with exact `Q K Q^T` rotation, `LayeredAnisotropicSlab` arithmetic/harmonic
+    homogenization, 2nd-order finite-volume `solve_brinkman_channel_fv`, and
+    `evaluate_klinkenberg_slip` refusing free-molecular `Kn > 1.0`.
+  - **PO-11 multicomponent Maxwell-Stefan (`solve_maxwell_stefan`):** explicit
+    `DiffusionReferenceFrame` (`BarycentricMass` or `MolarAverage`), exact
+    Gibbs-Duhem closure check, zero-sum flux constraint, `(N_s - 1)` reduced
+    Onsager resistance/mobility Cholesky SPD proof, and optional Onsager-reciprocal
+    Soret-Dufour coupling (`L_qq = lambda T^2`).
+  - **Membrane breakthrough (`simulate_membrane_breakthrough`):** transient 1-D
+    solution-diffusion solver with optional concentration-dependent sorption
+    swelling and feed/permeate interface resistances, verified against the
+    Daynes-Barrer time-lag and series-resistance oracles.
+  - **Capillary & wetting ladder:** 3-phase `InterfaceSystemCard` (solid-liquid-gas
+    system with advancing/receding hysteresis), `evaluate_young_laplace_equilibrium`
+    explicitly tagged `WettingAuthority::LimitedEquilibriumOracle`, Cox-Voinov
+    and MKT dynamic rungs, `evaluate_capillary_advance_recede_cycle` closing
+    mass, capillary work, and surface free energy in three separate receipts,
+    and van Genuchten/Mualem drainage-vs-imbibition retention hysteresis.
+  - **Biot 1-D Terzaghi consolidation (`simulate_biot_consolidation_1d`):**
+    conservative 2nd-order Crank-Nicolson poroelastic consolidation verified
+    against the 200-term analytical Terzaghi Fourier series and exact drainage/
+    storage balance.
+  - Verified by `crates/fs-porous/tests/porous_capillary_e5.rs` and registered
+    in `tests/e2e/new_domains/contributions/biz5/e5.toml`.
 
 ## Invariants
 

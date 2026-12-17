@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -46,6 +47,7 @@ from instrgrade import GRADER_VERSION, cents, decode_wav, highpass, hz_of, load 
 
 PHRASE_GRADER_VERSION = f"{GRADER_VERSION}+phrase-3"
 PHRASE_INDEX = _HERE.parents[3] / "data/instruments/phrases/index.json"
+REFERENCE_MANIFEST = PHRASE_INDEX.parents[1] / "references.json"
 DEFAULT_FMIN_HZ = 35.0
 DEFAULT_FMAX_HZ = 2400.0
 DEFAULT_HOP_S = 0.004
@@ -1020,8 +1022,7 @@ def read_reference(entry, path: Path | None) -> np.ndarray:
     if data[:4] == b"RIFF":
         return decode_wav(data, path)[0]
     # Iowa pins the AIFF, so a separately converted WAV cannot match its hash.
-    manifest = _HERE.parents[3] / "data/instruments/references.json"
-    source = next((r for r in json.loads(manifest.read_text())["files"]
+    source = next((r for r in json.loads(REFERENCE_MANIFEST.read_text())["files"]
                    if r["id"] == entry.get("reference_id") and r["sha256"] == entry["sha256"]), None)
     if not source or not source.get("gradable") or source["licence"] != entry.get("licence"):
         raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: unverified source for {path}")
@@ -1282,6 +1283,21 @@ def load_phrase_index(index_path: str | Path) -> dict[str, Any]:
     return json.loads(Path(index_path).read_text(encoding="utf-8"))
 
 
+def indexed_recording_paths(spec: Mapping[str, Any], root: Path) -> tuple[Path, Path]:
+    """Locate the two original takes in index order. read_reference verifies their bytes."""
+    ref = spec["reference"]
+    if isinstance(ref, str) and ref.startswith("BLOCKED"):
+        raise ReferenceBlocked(f"IRPPHRASE_REFERENCE_BLOCKED: {ref}")
+    pair = ref.get("real_vs_real_pair") if isinstance(ref, Mapping) else None
+    if not isinstance(pair, Mapping):
+        raise ReferenceNotFrozen("IRPPHRASE_REFERENCE_NOT_FROZEN: need two indexed recordings")
+    files = {r["id"]: root / r["path"] for r in json.loads(REFERENCE_MANIFEST.read_text())["files"]}
+    try:
+        return files[ref["reference_id"]], files[pair["reference_id"]]
+    except KeyError as exc:
+        raise ReferenceNotFrozen(f"IRPPHRASE_REFERENCE_NOT_FROZEN: missing recording {exc}") from exc
+
+
 def compare_recordings(spec: Mapping[str, Any], first: Path, second: Path) -> PhraseResult:
     """Measure the second take relative to the first, without a simulation or acceptance threshold."""
     ref = spec["reference"]
@@ -1306,8 +1322,9 @@ def _main(argv: Sequence[str] | None = None) -> int:
     g.add_argument("--ref-wav", type=Path, default=None, help="Original file matching the index hash (WAV or Iowa AIFF).")
     c = sub.add_parser("compare-recordings", help="Measure two indexed recordings, second relative to first.")
     c.add_argument("phrase_id")
-    c.add_argument("--first", type=Path, required=True, help="Original reference recording.")
-    c.add_argument("--second", type=Path, required=True, help="Original real_vs_real_pair recording.")
+    c.add_argument("--reference-dir", type=Path, help="Fetched originals (defaults to FRANKENSIM_REFERENCE_DIR).")
+    c.add_argument("--first", type=Path, help="Original reference recording. Use with --second.")
+    c.add_argument("--second", type=Path, help="Original real_vs_real_pair recording. Use with --first.")
     s = sub.add_parser("summary", help="Print status counts from data/instruments/phrases/index.json.")
     s.add_argument("--index", type=Path, default=PHRASE_INDEX)
     args = ap.parse_args(argv)
@@ -1316,8 +1333,18 @@ def _main(argv: Sequence[str] | None = None) -> int:
         spec = next((s for entries in families.values() for s in entries if s["phrase_id"] == args.phrase_id), None)
         if spec is None:
             ap.error(f"Unknown phrase {args.phrase_id}")
+        if (args.first is None) != (args.second is None):
+            ap.error("Supply --first and --second together.")
+        if args.first is not None and args.reference_dir is not None:
+            ap.error("Choose --reference-dir or an explicit pair of recordings.")
         try:
-            result = compare_recordings(spec, args.first, args.second)
+            first, second = args.first, args.second
+            if first is None:
+                root = args.reference_dir or os.environ.get("FRANKENSIM_REFERENCE_DIR")
+                if not root:
+                    ap.error("Set FRANKENSIM_REFERENCE_DIR, pass --reference-dir, or supply --first and --second.")
+                first, second = indexed_recording_paths(spec, Path(root))
+            result = compare_recordings(spec, first, second)
         except GraderRefusalError as exc:
             ap.error(str(exc))
         print(json.dumps(result.to_dict(), indent=2, allow_nan=False))

@@ -40,14 +40,6 @@ pub const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
 /// Standard gravitational acceleration [m/s²].
 pub const STANDARD_GRAVITY_M_S2: f64 = 9.80665;
 
-const WATER_CRITICAL_TEMPERATURE_K: f64 = 647.096;
-const WATER_CRITICAL_PRESSURE_PA: f64 = 22.064e6;
-const WAGNER_PRUSS_A1: f64 = -7.859_517_83;
-const WAGNER_PRUSS_A2: f64 = 1.844_082_59;
-const WAGNER_PRUSS_A3: f64 = -11.786_649_7;
-const WAGNER_PRUSS_A4: f64 = 22.680_741_1;
-const WAGNER_PRUSS_A5: f64 = -15.961_871_9;
-const WAGNER_PRUSS_A6: f64 = 1.801_225_02;
 const DRY_AIR_GAS_CONSTANT_J_KG_K: f64 = 8.314_462_618 / 0.028_964_7;
 const WATER_AIR_MOLAR_MASS_RATIO: f64 = 18.015_28 / 28.964_7;
 const FREEZING_POINT_WATER_K: f64 = 273.15;
@@ -101,6 +93,51 @@ impl WbgtInputs {
     pub const fn with_barometric_pressure_pa(mut self, barometric_pressure_pa: f64) -> Self {
         self.barometric_pressure_pa = barometric_pressure_pa;
         self
+    }
+
+    /// Move the inlet air to a warmer sensor location at constant pressure,
+    /// without adding water. Radiation and air speed describe the sensor.
+    /// Fixed humidity ratio implies fixed vapor partial pressure, so local
+    /// RH falls as the liquid-water saturation pressure rises.
+    pub fn after_sensible_heating(self, local_k: f64) -> Result<Self, WbgtError> {
+        validate_inputs(self, WbgtGeometry::default())?;
+        let vapor_pa = self.vapor_pressure_pa()?;
+        if !(MIN_AIR_TEMPERATURE_K..=MAX_AIR_TEMPERATURE_K).contains(&local_k) {
+            return Err(WbgtError::InvalidAirTemperature {
+                temperature_k: local_k,
+            });
+        }
+        if local_k < self.air_temperature_k {
+            return Err(WbgtError::OutOfDomain {
+                reason: "sensible heating cannot lower the inlet temperature",
+            });
+        }
+        if local_k == self.air_temperature_k {
+            return Ok(self);
+        }
+        let relative_humidity = vapor_pa / saturation_vapor_pressure_water_pa(local_k)?;
+        if self.relative_humidity > 0.0 && relative_humidity == 0.0 {
+            return Err(WbgtError::OutOfDomain {
+                reason: "local humidity underflows after sensible heating",
+            });
+        }
+        Ok(Self {
+            air_temperature_k: local_k,
+            relative_humidity,
+            ..self
+        })
+    }
+
+    fn vapor_pressure_pa(self) -> Result<f64, WbgtError> {
+        let vapor =
+            self.relative_humidity * saturation_vapor_pressure_water_pa(self.air_temperature_k)?;
+        if !vapor.is_finite() || vapor >= 0.999 * self.barometric_pressure_pa {
+            return Err(WbgtError::AmbientAtOrAboveBoiling {
+                vapor_pressure_pa: vapor,
+                barometric_pressure_pa: self.barometric_pressure_pa,
+            });
+        }
+        Ok(vapor)
     }
 }
 
@@ -280,35 +317,11 @@ impl std::error::Error for WbgtError {}
 /// Valid across `[180.0, 647.096] K` (liquid water above `273.15 K`, smooth
 /// supercooled liquid extension below `273.15 K`).
 pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> Result<f64, WbgtError> {
-    if !temperature_k.is_finite()
-        || temperature_k < 180.0
-        || temperature_k > WATER_CRITICAL_TEMPERATURE_K
-    {
-        return Err(WbgtError::OutOfDomain {
+    fs_thermochem::psychrometrics::liquid_pressure_and_slope(temperature_k)
+        .map(|(pressure, _)| pressure)
+        .map_err(|_| WbgtError::OutOfDomain {
             reason: "temperature outside water saturation correlation range [180, 647.096] K",
-        });
-    }
-    let tau = 1.0 - temperature_k / WATER_CRITICAL_TEMPERATURE_K;
-    let tau_05 = if tau <= 0.0 { 0.0 } else { det::sqrt(tau) };
-    let tau_15 = tau * tau_05;
-    let tau_3 = tau * tau * tau;
-    let tau_35 = tau_3 * tau_05;
-    let tau_4 = tau_3 * tau;
-    let tau_75 = tau_4 * tau_35;
-    let poly = WAGNER_PRUSS_A1 * tau
-        + WAGNER_PRUSS_A2 * tau_15
-        + WAGNER_PRUSS_A3 * tau_3
-        + WAGNER_PRUSS_A4 * tau_35
-        + WAGNER_PRUSS_A5 * tau_4
-        + WAGNER_PRUSS_A6 * tau_75;
-    let p_sat = WATER_CRITICAL_PRESSURE_PA
-        * det::exp((WATER_CRITICAL_TEMPERATURE_K / temperature_k) * poly);
-    if !p_sat.is_finite() || p_sat <= 0.0 {
-        return Err(WbgtError::OutOfDomain {
-            reason: "non-finite saturation vapor pressure",
-        });
-    }
-    Ok(p_sat)
+        })
 }
 
 /// Solve steady indoor WBGT (`WBGT_in = 0.7 * T_nw + 0.3 * T_g`) using standard
@@ -324,17 +337,13 @@ pub fn solve_indoor_wbgt_with_geometry(
 ) -> Result<WbgtSolution, WbgtError> {
     validate_inputs(inputs, geometry)?;
 
-    let p_sat_air = saturation_vapor_pressure_water_pa(inputs.air_temperature_k)?;
-    let e_a = inputs.relative_humidity * p_sat_air;
-    if !e_a.is_finite() || e_a >= 0.999 * inputs.barometric_pressure_pa {
-        return Err(WbgtError::AmbientAtOrAboveBoiling {
-            vapor_pressure_pa: e_a,
-            barometric_pressure_pa: inputs.barometric_pressure_pa,
-        });
-    }
+    let e_a = inputs.vapor_pressure_pa()?;
 
-    let t_boil = water_boiling_temperature_k(inputs.barometric_pressure_pa)?;
-    let dew_point_k = if e_a > 0.0 {
+    let t_boil = invert_saturation_temperature_k(
+        inputs.barometric_pressure_pa,
+        fs_thermochem::water::CRITICAL_TEMPERATURE_K,
+    )?;
+    let dew_point_k = if inputs.relative_humidity > 0.0 {
         Some(invert_saturation_temperature_k(
             e_a,
             inputs.air_temperature_k,
@@ -711,33 +720,21 @@ fn solve_wick_temperature(
     solve_bracketed_root_fallible(sensor, lo, f_lo, hi, f_hi, eval)
 }
 
-fn water_boiling_temperature_k(pressure_pa: f64) -> Result<f64, WbgtError> {
-    let mut lo = FREEZING_POINT_WATER_K;
-    let mut hi = WATER_CRITICAL_TEMPERATURE_K;
-    if saturation_vapor_pressure_water_pa(lo)? >= pressure_pa {
-        lo = 200.0;
-    }
-    for _ in 0..80 {
-        let mid = 0.5 * (lo + hi);
-        if mid.to_bits() == lo.to_bits() || mid.to_bits() == hi.to_bits() {
-            break;
-        }
-        if saturation_vapor_pressure_water_pa(mid)? < pressure_pa {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(0.5 * (lo + hi))
-}
-
+// The wick is liquid throughout. The handbook dew/frost inverse would
+// switch to ice, even though the unaspirated wick remains supercooled.
 fn invert_saturation_temperature_k(
     vapor_pressure_pa: f64,
     t_upper_k: f64,
 ) -> Result<f64, WbgtError> {
     let mut lo = 180.0_f64;
-    let mut hi = t_upper_k.min(WATER_CRITICAL_TEMPERATURE_K);
-    if saturation_vapor_pressure_water_pa(lo)? >= vapor_pressure_pa {
+    let mut hi = t_upper_k;
+    let floor = saturation_vapor_pressure_water_pa(lo)?;
+    if vapor_pressure_pa < floor {
+        return Err(WbgtError::OutOfDomain {
+            reason: "liquid dew point below 180 K correlation lower bound",
+        });
+    }
+    if vapor_pressure_pa == floor {
         return Ok(lo);
     }
     for _ in 0..80 {

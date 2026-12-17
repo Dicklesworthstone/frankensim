@@ -45,6 +45,15 @@
 //!   step by step, between the idle floor and the design rate; the floor is the idle capture rate
 //!   or the hood listing's minimum, whichever is higher).
 //!
+//! - **Fan curve** (`operation.ventilation.hoods.<id>.exhaust_fan`, optional):
+//!   static pressure samples and quadratic duct and filter losses share a reference density.
+//!   One fan at full speed, equal endpoint pressures and a fixed exhaust temperature. The
+//!   inlet is sensibly heated room air with unchanged composition. Capture and make-up use
+//!   room-equivalent volume. The curve overrides the plant's exhaust fan estimate.
+//!   A speed-controlled operating point scales exactly along this system curve, bounded by
+//!   the declared minimum speed and full speed. No wind head or dynamic filter loading.
+//!   See `tests/kitchen_wasm_parity/mall_fan_400.request.json` for a complete example.
+//!
 //! The capture model's base case closes the back with a wall (a wall canopy) or a back-to-back
 //! row. Open-back capture is not modelled: a row whose back is open under an island canopy is
 //! computed with a back panel, and the report names the rows that need one for the rates to hold.
@@ -56,6 +65,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use fs_airflow::compartment::mechanical::MAX_FAN_POINTS;
+use fs_airflow::component::{
+    FanDuctComponent, FanDuctConfig, FanDuctState, fan_duct_ports as port,
+    kitchen_gas_stream_effort, kitchen_moist_air_wire_fractions,
+};
 use fs_airflow::hood_plume::{
     HeskestadPlumeInputs, HeskestadPlumeState, HoodCaptureSolution, HoodGeometry,
     HoodOperatingPoint, evaluate_heskestad_plume, evaluate_hood_capture,
@@ -63,7 +77,13 @@ use fs_airflow::hood_plume::{
 use fs_airflow::opening::{
     MoistAirState, evaluate_moist_air, saturation_vapor_pressure_moist_air_pa,
 };
+use fs_airflow::{
+    FanArrangement, FanCurve, FanPoint, LossElement, LossNetwork, LossResistance, SourceProvenance,
+    ToleranceBasis,
+};
 use fs_math::det;
+use fs_ports::component::{Component, PortLayout, Proposal};
+use fs_qty::{Pressure, VolumetricFlowRate};
 use fs_scenario::kitchen::JsonValue;
 
 use crate::kitchen_appliance::{DayPhase, THERM_J};
@@ -159,6 +179,8 @@ pub(crate) struct HoodLine {
     pub(crate) rect: [f64; 4],
     pub(crate) canopy_height_mm: f64,
     pub(crate) exhaust_cfm: f64,
+    /// The supply fan's pressure is specified at the original assembly flow.
+    pub(crate) rated_exhaust_cfm: f64,
     pub(crate) makeup_air_fraction: f64,
     pub(crate) members: Vec<Member>,
     /// `operation.hoods` entry: cross-draft [m/s] and end-panel fraction.
@@ -224,6 +246,7 @@ const NO_CHANGE: Canopy = Canopy {
 
 #[derive(Clone, Debug, PartialEq)]
 struct HoodRequest {
+    fan: Option<ExhaustFan>,
     floor: Floor,
     fixed: BTreeSet<String>,
     apart: Vec<(String, String)>,
@@ -250,6 +273,160 @@ struct Cooling {
 struct Fan {
     static_pa: f64,
     efficiency: f64,
+}
+
+/// One installed exhaust fan. The existing plant fan remains the fallback for other hoods.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ExhaustFan {
+    state: FanDuctState,
+    room_m3_s: f64,
+    min_speed: f64,
+    total_pa: f64,
+    rejected_w: f64,
+}
+
+impl ExhaustFan {
+    /// Even when the appliance heat inputs are incomplete the fan itself is solvable.
+    fn json(self, rated_m3_s: f64, needs: Option<(f64, f64)>) -> JsonValue {
+        let mut fields = vec![
+            ("basis", text("ungraded")),
+            (
+                "method",
+                text(
+                    "full speed, equal endpoint pressures, fixed quadratic losses, \
+                             installed cfm at room conditions",
+                ),
+            ),
+            ("rated_exhaust_cfm", cfm(rated_m3_s)),
+            ("volume_flow_m3_s", num(self.state.volume_flow_m3_s)),
+            ("mass_flow_kg_s", num(self.state.mass_flow_kg_s)),
+            ("total_pressure_pa", num(self.total_pa)),
+            ("electrical_power_w", num(self.state.electrical_power_w)),
+            ("gas_heat_w", num(self.state.gas_heat_w)),
+            ("rejected_heat_w", num(self.rejected_w)),
+            ("min_speed_ratio", num(self.min_speed)),
+        ];
+        if let Some((current, best)) = needs {
+            let shortfall = |q: f64| cfm((q - self.room_m3_s).max(0.0));
+            fields.push(("current_shortfall_cfm", shortfall(current)));
+            fields.push(("best_shortfall_cfm", shortfall(best)));
+        }
+        object(fields)
+    }
+
+    /// At equal endpoint pressures, both total rise and duct loss scale with density and
+    /// speed squared. Their intersection scales with speed and electrical power with its cube.
+    fn deliver(self, requested: f64) -> f64 {
+        if requested > 0.0 {
+            requested.clamp(self.min_speed * self.room_m3_s, self.room_m3_s)
+        } else {
+            0.0
+        }
+    }
+
+    fn solve(v: &JsonValue, p: &str, air: Air, rh: f64) -> Result<Self, String> {
+        let m = obj_of(v, p)?;
+        let read = |key, lo, hi| num_in(m, key, p, lo, hi);
+        let citation = str_in(m, "source", p)?.trim();
+        if citation.is_empty() {
+            return Err(format!("{p}.source must identify the curve and losses"));
+        }
+        let source = SourceProvenance::new(citation, p);
+        let tolerance = ToleranceBasis::EngineeringAllowance;
+        let min_speed = read("min_speed_ratio", 0.001, 1.0)?;
+        let rows = array(Some(req(m, "curve", p)?), &format!("{p}.curve"))?;
+        if !(2..=MAX_FAN_POINTS).contains(&rows.len()) {
+            return Err(format!(
+                "{p}.curve needs 2 to {MAX_FAN_POINTS} static-pressure samples"
+            ));
+        }
+        let mut points = Vec::with_capacity(rows.len());
+        for (i, row) in rows.iter().enumerate() {
+            let path = format!("{p}.curve[{i}]");
+            let point = obj_of(row, &path)?;
+            points.push(FanPoint::new(
+                VolumetricFlowRate::new(num_in(point, "flow_m3_s", &path, 0.0, 1_000.0)?),
+                Pressure::new(num_in(point, "static_pa", &path, 0.0, 100_000.0)?),
+            ));
+        }
+        let curve = FanCurve::new(
+            p,
+            points,
+            source.clone(),
+            0.0,
+            tolerance,
+            VolumetricFlowRate::new(read("stall_flow_m3_s", 0.0, 1_000.0)?),
+            (min_speed, 1.0),
+        )
+        .map_err(|e| format!("{p}.curve: {e:?}"))?;
+        let loss = |key| {
+            let k = read(key, 0.0, 1.0e12)?;
+            if k == 0.0 {
+                return Err(format!("{p}.{key} must be positive"));
+            }
+            LossElement::new(key, LossResistance::new(k), 0.0, source.clone(), tolerance)
+                .map(LossNetwork::Element)
+                .map_err(|e| format!("{p}.{key}: {e:?}"))
+        };
+        let losses = LossNetwork::series(vec![loss("duct_pa_s2_m6")?, loss("filter_pa_s2_m6")?])
+            .map_err(|e| format!("{p}: {e:?}"))?;
+        let JsonValue::Bool(in_air) = req(m, "motor_in_airstream", p)? else {
+            return Err(format!("{p}.motor_in_airstream must be boolean"));
+        };
+        let err = |e| format!("{p}: {e:?}");
+        let mut cfg = FanDuctConfig::new(
+            curve,
+            1,
+            FanArrangement::Parallel,
+            losses,
+            read("reference_density_kg_m3", 0.1, 5.0)?,
+            read("outlet_area_m2", 1.0e-6, 100.0)?,
+            read("total_efficiency", 0.001, 1.0)?,
+            read("motor_efficiency", 0.001, 1.0)?,
+            *in_air,
+            source,
+        )
+        .map_err(err)?;
+        cfg.energy.rejected_loss_fraction = read("rejected_loss_fraction", 0.0, 1.0)?;
+        let fan = FanDuctComponent::new(cfg).map_err(err)?;
+        let layout = PortLayout::new(fan.ports()).map_err(|e| format!("{p}: {e:?}"))?;
+        let t_k = read("exhaust_k", air.room_k, 600.0)?;
+        let y = kitchen_moist_air_wire_fractions(air.room_k, rh, air.p_pa).map_err(err)?;
+        let inlet = kitchen_gas_stream_effort(air.p_pa, t_k, &y).map_err(err)?;
+        let mut inputs = vec![0.0; layout.input_len()];
+        for i in [port::AIR_IN, port::AIR_OUT] {
+            inputs[layout.input_range(i)].copy_from_slice(&inlet);
+        }
+        inputs[layout.input_range(port::ELECTRICAL_POWER)][0] = read("supply_v", 1.0, 1_000.0)?;
+        inputs[layout.input_range(port::MOTOR_HEAT)][0] = air.room_k;
+        inputs[layout.input_range(port::SPEED_COMMAND)][0] = 1.0;
+        let mut outputs = vec![0.0; layout.output_len()];
+        let mut state = FanDuctState::off();
+        // Algebraic component. A one-second proposal reads the steady power and flow ports.
+        let proposal = crate::kitchen_appliance::with_cx(0, |cx| {
+            fan.propose(
+                &FanDuctState::off(),
+                1.0,
+                &inputs,
+                &mut state,
+                &mut outputs,
+                cx,
+            )
+        })
+        .map_err(err)?;
+        let Proposal::Step(_) = proposal else {
+            return Err(format!(
+                "{p}: fan did not accept its steady operating point"
+            ));
+        };
+        Ok(Self {
+            room_m3_s: state.volume_flow_m3_s * air.room_k / t_k,
+            state,
+            min_speed,
+            total_pa: outputs[layout.output_range(port::DIAGNOSTICS)][2],
+            rejected_w: -outputs[layout.output_range(port::MOTOR_HEAT)][0],
+        })
+    }
 }
 
 /// One day of the climate file: dry bulb [K] and relative humidity [0, 1] each hour.
@@ -280,14 +457,21 @@ struct Plant {
     days: Vec<ClimateDay>,
     heating: Option<Heating>,
     cooling: Option<Cooling>,
-    exhaust_fan: Fan,
+    exhaust_fan: Option<Fan>,
     supply_fan: Option<Fan>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct VentRequest {
+pub(crate) struct VentRequest {
+    air: Air,
     hoods: BTreeMap<String, HoodRequest>,
     plant: Option<Plant>,
+}
+
+impl VentRequest {
+    pub(crate) fn delivered_cfm(&self, id: &str) -> Option<f64> {
+        self.hoods.get(id)?.fan.map(|f| f.room_m3_s / CFM_TO_M3_S)
+    }
 }
 
 fn id_list(v: Option<&JsonValue>, p: &str) -> Result<Vec<String>, String> {
@@ -312,7 +496,7 @@ fn array<'a>(v: Option<&'a JsonValue>, p: &str) -> Result<&'a [JsonValue], Strin
     }
 }
 
-fn parse_hood(v: &JsonValue, p: &str) -> Result<HoodRequest, String> {
+fn parse_hood(v: &JsonValue, p: &str, air: Air, rh: f64) -> Result<HoodRequest, String> {
     let m = obj_of(v, p)?;
     let fp = format!("{p}.code_floor");
     let fm = obj_of(req(m, "code_floor", p)?, &fp)?;
@@ -385,6 +569,9 @@ fn parse_hood(v: &JsonValue, p: &str) -> Result<HoodRequest, String> {
         }
     };
     Ok(HoodRequest {
+        fan: field(m, "exhaust_fan")
+            .map(|v| ExhaustFan::solve(v, &format!("{p}.exhaust_fan"), air, rh))
+            .transpose()?,
         floor,
         fixed,
         apart,
@@ -443,8 +630,18 @@ fn parse_plant(m: &BTreeMap<String, JsonValue>, dir: &Path, p: &str) -> Result<P
         ));
     }
     let fp = format!("{p}.fans");
-    let fm = obj_of(req(m, "fans", p)?, &fp)?;
-    let exhaust_fan = parse_fan(fm, "exhaust", &fp)?;
+    let empty = BTreeMap::new();
+    let fm = field(m, "fans")
+        .map(|v| obj_of(v, &fp))
+        .transpose()?
+        .unwrap_or(&empty);
+    let exhaust_fan = match (
+        field(fm, "exhaust_static_pa"),
+        field(fm, "exhaust_efficiency"),
+    ) {
+        (None, None) => None,
+        _ => Some(parse_fan(fm, "exhaust", &fp)?),
+    };
     let supply_fan = match (
         field(fm, "supply_static_pa"),
         field(fm, "supply_efficiency"),
@@ -543,19 +740,27 @@ fn parse_climate(text: &str, file: &str) -> Result<Vec<ClimateDay>, String> {
     Ok(days)
 }
 
-fn parse_request(v: &JsonValue, dir: &Path) -> Result<VentRequest, String> {
+fn parse_request(v: &JsonValue, dir: &Path, air: Air, rh: f64) -> Result<VentRequest, String> {
     let p = "operation.ventilation";
     let m = obj_of(v, p)?;
     let hp = format!("{p}.hoods");
     let mut hoods = BTreeMap::new();
     for (id, e) in obj_of(req(m, "hoods", p)?, &hp)? {
-        hoods.insert(id.clone(), parse_hood(e, &format!("{hp}.{id}"))?);
+        hoods.insert(id.clone(), parse_hood(e, &format!("{hp}.{id}"), air, rh)?);
     }
     if hoods.is_empty() {
         return Err(format!("{hp} must name at least one hood"));
     }
     let plant = if field(m, "climate").is_some() {
-        Some(parse_plant(m, dir, p)?)
+        let plant = parse_plant(m, dir, p)?;
+        if plant.exhaust_fan.is_none()
+            && let Some((id, _)) = hoods.iter().find(|(_, h)| h.fan.is_none())
+        {
+            return Err(format!(
+                "{hp}.{id} needs exhaust_fan or {p}.fans.exhaust_static_pa and exhaust_efficiency"
+            ));
+        }
+        Some(plant)
     } else {
         for key in ["tempering", "fans"] {
             if field(m, key).is_some() {
@@ -564,7 +769,7 @@ fn parse_request(v: &JsonValue, dir: &Path) -> Result<VentRequest, String> {
         }
         None
     };
-    Ok(VentRequest { hoods, plant })
+    Ok(VentRequest { air, hoods, plant })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1803,17 +2008,10 @@ fn day_cost(
     day_type: &str,
     h: &Hourly,
     tempering: &[(f64, f64); 24],
-    anchor_m3_s: f64,
-    makeup_air_fraction: f64,
+    cube_coef: f64,
 ) -> Cost {
     let (mut fan_kw, mut cool_kw, mut heat_kw) = ([0.0; 24], [0.0; 24], [0.0; 24]);
     let mut therms = 0.0;
-    let fan_w_per_cube =
-        |f: Fan, share: f64| f.static_pa * share / (anchor_m3_s * anchor_m3_s * f.efficiency);
-    let mut cube_coef = fan_w_per_cube(plant.exhaust_fan, 1.0);
-    if let Some(f) = plant.supply_fan {
-        cube_coef += fan_w_per_cube(f, makeup_air_fraction);
-    }
     for hour in 0..24 {
         let (heat_w, cool_w) = (
             h.mean[hour] * tempering[hour].0,
@@ -1854,7 +2052,25 @@ fn price(
     plant: &Plant,
     tariff: &Tariff,
     flows: &[Vec<Vec<f64>>],
+    fan: Option<ExhaustFan>,
+    rated_m3_s: f64,
 ) -> Result<Vec<MonthCost>, String> {
+    // The supply fan is rated at the assembly flow, even with a loaded exhaust filter.
+    let rated_w_per_cube =
+        |f: Fan, share: f64| f.static_pa * share / (rated_m3_s * rated_m3_s * f.efficiency);
+    let mut cube_coef = match fan {
+        Some(f) => f.state.electrical_power_w / (f.room_m3_s * f.room_m3_s * f.room_m3_s),
+        None => rated_w_per_cube(plant.exhaust_fan.ok_or("missing exhaust fan")?, 1.0),
+    };
+    if let Some(f) = plant.supply_fan {
+        cube_coef += rated_w_per_cube(f, line.makeup_air_fraction);
+    }
+    if !cube_coef.is_finite() || cube_coef <= 0.0 || rated_m3_s <= 0.0 {
+        return Err(format!(
+            "hood {} needs a positive rated exhaust_cfm for fan pricing",
+            line.hood_id
+        ));
+    }
     let air = line.air;
     let hours: Vec<Vec<Hourly>> = flows
         .iter()
@@ -1880,8 +2096,7 @@ fn price(
                         &line.day_types[day],
                         h,
                         &tempering,
-                        line.exhaust_m3_s,
-                        line.makeup_air_fraction,
+                        cube_coef,
                     );
                     rows[sc]
                         .1
@@ -1999,6 +2214,7 @@ fn full(model: &Model<'_>, assign: &[usize], v: Variant, floor: &Floor) -> Resul
 #[allow(clippy::too_many_lines)]
 fn hood_json(
     line: &Line,
+    rated_m3_s: f64,
     hr: &HoodRequest,
     sources: &[SourceRow],
     plant: Option<&Plant>,
@@ -2062,7 +2278,14 @@ fn hood_json(
     let mut pairs = vec![
         ("hood_id", text(&line.hood_id)),
         ("computed", JsonValue::Bool(true)),
-        ("basis", text(&basis_capture())),
+        (
+            "basis",
+            if hr.fan.is_some() {
+                text("ungraded")
+            } else {
+                text(&basis_capture())
+            },
+        ),
         ("installed_exhaust_cfm", cfm(line.exhaust_m3_s)),
         ("code_floor_kind", text(hr.floor.kind())),
         ("code_floor_basis", text(hr.floor.basis())),
@@ -2092,6 +2315,14 @@ fn hood_json(
             ]),
         ),
     ];
+    if let Some(fan) = hr.fan {
+        pairs.push((
+            "fan_below_requirement",
+            JsonValue::Bool(fan.room_m3_s < current.recommended_m3_s),
+        ));
+        let needs = (current.recommended_m3_s, best.recommended_m3_s);
+        pairs.push(("exhaust_fan", fan.json(rated_m3_s, Some(needs))));
+    }
     if floor_above_capture {
         pairs.push((
             "floor_note",
@@ -2120,6 +2351,7 @@ fn hood_json(
         ));
     }
     // Demand control on the best arrangement.
+    let deliver = |q| hr.fan.map_or(q, |fan| fan.deliver(q));
     let dckv = match (hr.dckv_min_cfm, best.idle_m3_s) {
         (Some(min_cfm), Some(idle)) => {
             let floor = idle.max(min_cfm * CFM_TO_M3_S);
@@ -2133,7 +2365,7 @@ fn hood_json(
                         .zip(r)
                         .map(|(&q, &on)| {
                             if on {
-                                q.clamp(floor, best.recommended_m3_s.max(floor))
+                                deliver(q.clamp(floor, best.recommended_m3_s.max(floor)))
                             } else {
                                 0.0
                             }
@@ -2161,24 +2393,28 @@ fn hood_json(
             .collect();
         let least = running.iter().copied().fold(f64::INFINITY, f64::min);
         let mean = running.iter().sum::<f64>() / running.len().max(1) as f64;
-        pairs.push((
-            "dckv",
-            object(vec![
-                ("idle_capture_cfm", cfm(*idle)),
-                ("listing_min_cfm", num(*min_cfm)),
-                ("floor_cfm", cfm(*floor)),
-                ("design_cfm", cfm(best.recommended_m3_s.max(*floor))),
-                (
-                    "least_running_cfm",
-                    cfm(if least.is_finite() { least } else { 0.0 }),
-                ),
-                ("mean_running_cfm", cfm(mean)),
-            ]),
-        ));
+        let mut control = vec![
+            ("idle_capture_cfm", cfm(*idle)),
+            ("listing_min_cfm", num(*min_cfm)),
+            ("floor_cfm", cfm(*floor)),
+            ("design_cfm", cfm(best.recommended_m3_s.max(*floor))),
+            (
+                "least_running_cfm",
+                cfm(if least.is_finite() { least } else { 0.0 }),
+            ),
+            ("mean_running_cfm", cfm(mean)),
+        ];
+        if let Some(fan) = hr.fan {
+            let meets = fan.room_m3_s >= best.recommended_m3_s.max(*floor);
+            control.push(("meets_design", JsonValue::Bool(meets)));
+            pairs.push(("fan_below_dckv_requirement", JsonValue::Bool(!meets)));
+        }
+        pairs.push(("dckv", object(control)));
     }
     if let (Some(plant), Some(tariff)) = (plant, tariff) {
         let model_running = model.running();
         let constant = |q: f64| -> Vec<Vec<f64>> {
+            let q = deliver(q);
             model_running
                 .iter()
                 .map(|r| r.iter().map(|&on| if on { q } else { 0.0 }).collect())
@@ -2190,7 +2426,14 @@ fn hood_json(
             constant(current.recommended_m3_s),
             constant(best.recommended_m3_s),
         ];
-        if let Some((_, _, _, flow)) = dckv {
+        let mut required = [
+            current.recommended_m3_s,
+            current.recommended_m3_s,
+            best.recommended_m3_s,
+            best.recommended_m3_s,
+        ];
+        if let Some((floor, _, _, flow)) = dckv {
+            required[3] = best.recommended_m3_s.max(floor);
             names.push(SCENARIOS[3]);
             flows.push(flow);
         }
@@ -2200,7 +2443,7 @@ fn hood_json(
             Some(best.recommended_m3_s),
             None,
         ];
-        let months = price(line, plant, tariff, &flows)?;
+        let months = price(line, plant, tariff, &flows, hr.fan, rated_m3_s)?;
         let covered = months.len();
         if covered < 12 {
             not_computed.push(format!(
@@ -2257,10 +2500,30 @@ fn hood_json(
                     .zip(&line.days_per_month)
                     .map(|(f, dpm)| dpm * hourly(f, line.step_s).running_s / 3_600.0)
                     .sum();
-                let extra = vec![
+                let mut extra = vec![
                     ("design_cfm", design[sc].map_or(JsonValue::Null, cfm)),
                     ("running_h_per_month", num(round3(running_h))),
                 ];
+                if let Some(fan) = hr.fan {
+                    extra.push(("required_cfm", cfm(required[sc])));
+                    extra.push((
+                        "meets_design",
+                        JsonValue::Bool(fan.room_m3_s >= required[sc]),
+                    ));
+                    extra.push((
+                        "delivered_cfm",
+                        design[sc].map_or_else(
+                            || {
+                                num(if running_h > 0.0 {
+                                    round3(cfm_h / (running_h * covered as f64))
+                                } else {
+                                    0.0
+                                })
+                            },
+                            |q| cfm(deliver(q)),
+                        ),
+                    ));
+                }
                 if covered == 12 {
                     scenario_json(n, cfm_h, c, extra)
                 } else {
@@ -2739,14 +3002,12 @@ pub(crate) fn room_heat(
     Ok(out)
 }
 
-pub(crate) fn section(
+pub(crate) fn prepare(
     operation: Option<&JsonValue>,
-    lines: &[HoodLine],
-    typed: &BTreeMap<String, (f64, f64)>,
     month: Option<&OperatingMonth>,
     site: &Site,
     dir: &Path,
-) -> Result<Option<JsonValue>, String> {
+) -> Result<Option<VentRequest>, String> {
     let Some(JsonValue::Object(op)) = operation else {
         return Ok(None);
     };
@@ -2754,13 +3015,28 @@ pub(crate) fn section(
         return Ok(None);
     };
     let month = month.ok_or("operation.ventilation needs operation.schedule")?;
-    let request = parse_request(v, dir)?;
+    let air = Air::new(month.schedule.room_k, month.schedule.p_pa, site.rh)?;
+    let request = parse_request(v, dir, air, site.rh)?;
     if request.plant.is_some() && month.tariff.is_none() {
         return Err(
             "operation.ventilation.climate needs operation.tariff to price the energy".to_owned(),
         );
     }
-    let air = Air::new(month.schedule.room_k, month.schedule.p_pa, site.rh)?;
+    Ok(Some(request))
+}
+
+pub(crate) fn section(
+    request: Option<&VentRequest>,
+    lines: &[HoodLine],
+    typed: &BTreeMap<String, (f64, f64)>,
+    month: Option<&OperatingMonth>,
+    site: &Site,
+) -> Result<Option<JsonValue>, String> {
+    let Some(request) = request else {
+        return Ok(None);
+    };
+    let month = month.ok_or("operation.ventilation needs operation.schedule")?;
+    let air = request.air;
     let mut rows = Vec::new();
     let mut not_computed = Vec::new();
     for (id, hr) in &request.hoods {
@@ -2789,6 +3065,7 @@ pub(crate) fn section(
         match build_line(h, request_of, crossdraft, panel, month, typed, site, air) {
             Ok((line, sources)) => rows.push(hood_json(
                 &line,
+                h.rated_exhaust_cfm * CFM_TO_M3_S,
                 hr,
                 &sources,
                 request.plant.as_ref(),
@@ -2797,22 +3074,43 @@ pub(crate) fn section(
             )?),
             Err(Why::Skip(reason)) => {
                 not_computed.push(format!("ventilation[{id}]: {reason}"));
-                rows.push(object(vec![
+                let mut row = vec![
                     ("hood_id", text(id)),
                     ("computed", JsonValue::Bool(false)),
                     ("reason", text(&reason)),
-                ]));
+                ];
+                if let Some(fan) = hr.fan {
+                    row.push(("basis", text("ungraded")));
+                    row.push(("installed_exhaust_cfm", cfm(fan.room_m3_s)));
+                    row.push((
+                        "exhaust_fan",
+                        fan.json(h.rated_exhaust_cfm * CFM_TO_M3_S, None),
+                    ));
+                }
+                rows.push(object(row));
             }
             Err(Why::Fail(e)) => return Err(e),
         }
     }
-    not_computed.push(
+    let modeled = request.hoods.values().any(|h| h.fan.is_some());
+    not_computed.push(if modeled {
+        "ventilation.room_effect: fixed exhaust temperature and filter resistance. Fan heat is \
+         reported separately. No motor location in the room or two-zone feedback is modeled."
+            .to_owned()
+    } else {
         "ventilation.room_effect: kitchen-run has no room model; the make-up-air balance and the \
          two-zone room are not run"
-            .to_owned(),
-    );
+            .to_owned()
+    });
     Ok(Some(object(vec![
-        ("basis", text(&basis_capture())),
+        (
+            "basis",
+            if modeled {
+                text("ungraded")
+            } else {
+                text(&basis_capture())
+            },
+        ),
         ("window_s", num(WINDOW_S)),
         ("room_k", num(round3(air.room_k))),
         ("site_pressure_pa", num(round3(air.p_pa))),
@@ -2915,6 +3213,7 @@ mod tests {
 
     fn request(floor_cfm: f64) -> HoodRequest {
         HoodRequest {
+            fan: None,
             floor: Floor::Listed {
                 cfm: floor_cfm,
                 basis: "test listing".to_owned(),
@@ -3158,10 +3457,10 @@ mod tests {
                 max_rh: 0.5,
                 cop: 3.0,
             }),
-            exhaust_fan: Fan {
+            exhaust_fan: Some(Fan {
                 static_pa: 400.0,
                 efficiency: 0.5,
-            },
+            }),
             supply_fan: None,
         };
         let a = air();

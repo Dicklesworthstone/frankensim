@@ -72,6 +72,7 @@ mod enumeration;
 mod identities;
 mod instrument_claims;
 mod kitchen_claims;
+mod manifest_cycle_gate;
 mod manifest_fixture;
 mod matdb_pack;
 mod maturity;
@@ -8699,6 +8700,131 @@ fn main() -> ExitCode {
             let report = manifest_fixture::check_manifest_fixture(&root);
             policy_notes = report.decisions;
             (report.violations, vec!["manifest-fixture"])
+        }
+        "check-manifest-cycle-gate" => {
+            let pos_path = root.join("tests/fixtures/manifest_cycle_gate/positive_dag.v2.json");
+            let neg_path = root.join("tests/fixtures/manifest_cycle_gate/hostile_cycle.v2.json");
+            let v1_path = root.join("tests/fixtures/manifest_cycle_gate/legacy_positive.v1.json");
+            let mut violations = Vec::new();
+            let pos_opts = manifest_cycle_gate::GateOptions {
+                stage_id: "positive_dag".to_string(),
+                ..manifest_cycle_gate::GateOptions::default()
+            };
+            let neg_opts = manifest_cycle_gate::GateOptions {
+                stage_id: "hostile_cycle".to_string(),
+                ..manifest_cycle_gate::GateOptions::default()
+            };
+            let mut pos_hash = None;
+            match std::fs::read(&pos_path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    let g = manifest_cycle_gate::parse_manifest_graph_v2(&b)
+                        .map_err(|e| e.to_string())?;
+                    let rcpt = manifest_cycle_gate::evaluate_manifest_graph(
+                        &g,
+                        &pos_opts,
+                        &mut || false,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    manifest_cycle_gate::verify_retained_receipt(&b, &rcpt, &pos_opts)
+                        .map_err(|e| e.to_string())?;
+                    Ok(rcpt)
+                }) {
+                Ok(rcpt) => {
+                    pos_hash = Some(rcpt.graph_content_id.clone());
+                    policy_notes.push(PolicyNote {
+                        check: "manifest-cycle-gate",
+                        crate_name: "<positive_dag>".to_string(),
+                        verdict: "admit",
+                        detail: format!(
+                            "nodes={} edges={} blake3={}",
+                            rcpt.node_count,
+                            rcpt.edge_count,
+                            &rcpt.graph_content_id[..16]
+                        ),
+                    });
+                }
+                Err(detail) => violations.push(Violation {
+                    check: "manifest-cycle-gate",
+                    crate_name: "<positive_dag>".to_string(),
+                    detail,
+                }),
+            }
+            match std::fs::read(&v1_path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    let g = manifest_cycle_gate::migrate_v1_to_v2(&b)
+                        .map_err(|e| e.to_string())?;
+                    manifest_cycle_gate::evaluate_manifest_graph(&g, &pos_opts, &mut || false)
+                        .map_err(|e| e.to_string())
+                }) {
+                Ok(rcpt) if pos_hash.as_deref() == Some(rcpt.graph_content_id.as_str()) => {
+                    policy_notes.push(PolicyNote {
+                        check: "manifest-cycle-gate",
+                        crate_name: "<legacy_v1_migration>".to_string(),
+                        verdict: "admit",
+                        detail: format!("migrated_v1_to_v2 blake3={}", &rcpt.graph_content_id[..16]),
+                    });
+                }
+                Ok(rcpt) => violations.push(Violation {
+                    check: "manifest-cycle-gate",
+                    crate_name: "<legacy_v1_migration>".to_string(),
+                    detail: format!(
+                        "v1->v2 migration digest {} diverged from positive_dag",
+                        rcpt.graph_content_id
+                    ),
+                }),
+                Err(detail) => violations.push(Violation {
+                    check: "manifest-cycle-gate",
+                    crate_name: "<legacy_v1_migration>".to_string(),
+                    detail,
+                }),
+            }
+            match std::fs::read(&neg_path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| {
+                    let g = manifest_cycle_gate::parse_manifest_graph_v2(&b)
+                        .map_err(|e| e.to_string())?;
+                    let (rcpt, err) = manifest_cycle_gate::evaluate_manifest_graph_with_refusal_receipt(
+                        &g,
+                        &neg_opts,
+                        &mut || false,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    manifest_cycle_gate::verify_retained_receipt(&b, &rcpt, &neg_opts)
+                        .map_err(|e| e.to_string())?;
+                    Ok((rcpt, err))
+                }) {
+                Ok((rcpt, Some(manifest_cycle_gate::ManifestGateError::DirectedCycle { .. }))) => {
+                    policy_notes.push(PolicyNote {
+                        check: "manifest-cycle-gate",
+                        crate_name: "<hostile_cycle>".to_string(),
+                        verdict: "admit",
+                        detail: format!(
+                            "hostile_refused={} witness={}",
+                            rcpt.reason_code,
+                            rcpt.cycle_witness
+                                .as_deref()
+                                .map(|w| w.join("->"))
+                                .unwrap_or_default()
+                        ),
+                    });
+                }
+                Ok((rcpt, _)) => violations.push(Violation {
+                    check: "manifest-cycle-gate",
+                    crate_name: "<hostile_cycle>".to_string(),
+                    detail: format!(
+                        "hostile fixture failed to refuse with DirectedCycle (got {})",
+                        rcpt.reason_code
+                    ),
+                }),
+                Err(detail) => violations.push(Violation {
+                    check: "manifest-cycle-gate",
+                    crate_name: "<hostile_cycle>".to_string(),
+                    detail,
+                }),
+            }
+            (violations, vec!["manifest-cycle-gate"])
         }
         "check-constellation-assessment" => (
             constellation_assessment::check(&root),

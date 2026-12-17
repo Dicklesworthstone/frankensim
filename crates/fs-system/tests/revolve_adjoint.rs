@@ -8,7 +8,7 @@
 //!   recomputations vs 200 stored checkpoints).
 //! - `T = 100`, `max_snapshots = 7` matches `fs_ad::revolve`'s pinned optimum
 //!   (`280` forward recomputations).
-//! - Budget sweep `[2, 3, 4, 6, 8, 24, 32]` over `T = 24` hits the exact
+//! - Budget sweep `[2, 3, 4, 6, 8, 23, 24, 32]` over `T = 24` hits the exact
 //!   binomial optimum and passes `fs_adjoint::verify_gradient` against central FD.
 //! - Single-step `max_snapshots = 1`, invalid budgets (`0`, and `1` when `steps > 1`),
 //!   and cancellation return typed errors and restore the initial checkpoint.
@@ -25,7 +25,7 @@ use fs_system::elements::{
 };
 use fs_system::{
     AnalysisError, NodeId, PortRef, SensitivityConfig, StateMap, System, SystemBuilder,
-    TrajectoryAdjointResult, TrajectoryStepPartials,
+    TrajectoryAdjointResult, TrajectoryObservation, TrajectoryStepPartials,
 };
 
 fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
@@ -297,6 +297,167 @@ fn assert_adjoint_parity(
 }
 
 #[test]
+fn terminal_time_replays_the_short_step_and_restores_on_exhaustion() {
+    // G3/G5. Start away from zero. The absolute endpoint requires four
+    // full steps and a half step after the already accepted step.
+    let (mut sys, map, _, _) = build_nonlinear_thermo_oscillator(0.15, -0.4, 308.0);
+    let gate = CancelGate::new();
+    with_cx(&gate, |cx| {
+        let dt = 1.0 / 256.0;
+        let end = 5.5 * dt;
+        sys.step(dt, cx).unwrap();
+        let term = TrajectoryObservation::Terminal(&[1.0, 0.5, -0.2]);
+        let config = SensitivityConfig::default();
+        let mut initial = [0.0; 3];
+        map.read(&sys, &mut initial).unwrap();
+        let err = sys
+            .trajectory_adjoint_to(&map, end, None, dt, 4, term, config, cx)
+            .unwrap_err();
+        assert!(matches!(err, AnalysisError::Invalid { .. }));
+        let mut restored = [0.0; 3];
+        map.read(&sys, &mut restored).unwrap();
+        assert_eq!(initial.map(f64::to_bits), restored.map(f64::to_bits));
+        assert_eq!(sys.time_s().to_bits(), dt.to_bits());
+        let full = sys
+            .trajectory_adjoint_to(&map, end, None, dt, 5, term, config, cx)
+            .unwrap();
+        assert_eq!(full.step_dts_s, [dt, dt, dt, dt, dt / 2.0]);
+        for slots in [2, 5] {
+            let rev = sys
+                .trajectory_adjoint_to(
+                    &map,
+                    end,
+                    None,
+                    dt,
+                    20,
+                    term,
+                    config.with_checkpoint_budget(slots),
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(
+                rev.forward_recomputations,
+                expected_binomial_reevals(5, slots)
+            );
+            assert_adjoint_parity("terminal time", &full, &rev, 1.0e-15);
+            assert_eq!(sys.time_s().to_bits(), dt.to_bits());
+        }
+        while sys.time_s() < end {
+            sys.step_toward(end, dt, cx).unwrap();
+        }
+        let mut expected = [0.0; 3];
+        map.read(&sys, &mut expected).unwrap();
+        assert_eq!(full.final_state, expected);
+    });
+}
+
+#[test]
+fn terminal_time_observation_cannot_change_the_step_grid() {
+    // G3. The nominal third tick rounds above the accepted time. Using
+    // the tick as a step cap would split the last step to avoid roundoff.
+    let (mut sys, map, _, _) = build_nonlinear_thermo_oscillator(0.15, -0.4, 308.0);
+    with_cx(&CancelGate::new(), |cx| {
+        let dt = 0.01;
+        let term = [1.0, 0.5, -0.2];
+        let obs = TrajectoryObservation::Terminal(&term);
+        let config = SensitivityConfig::default().with_checkpoint_budget(5);
+        let tick = 3.0 * (5.0 * dt);
+        assert!(tick > 15.0 * dt);
+        let on_grid = sys
+            .trajectory_adjoint_to(&map, 0.17, Some((tick, 1e-6)), dt, 15, obs, config, cx)
+            .unwrap();
+        assert_eq!(on_grid.step_dts_s, [dt; 15]);
+        let whole = sys
+            .trajectory_adjoint(&map, dt, 15, &term, &[], config, cx)
+            .unwrap();
+        assert_adjoint_parity("observed tick", &whole, &on_grid, 1e-15);
+        let err = sys
+            .trajectory_adjoint_to(&map, 0.17, Some((0.015, 1e-6)), dt, 15, obs, config, cx)
+            .unwrap_err();
+        assert!(matches!(err, AnalysisError::Invalid { .. }));
+        assert_eq!(sys.time_s(), 0.0);
+    });
+}
+
+#[test]
+fn terminal_time_derived_reading_seeds_once_and_restores_on_invalid_gradient() {
+    // G3. The product rule must use the accepted sample, before any replay.
+    let (mut sys, map, _, _) = build_nonlinear_thermo_oscillator(0.15, -0.4, 308.0);
+    with_cx(&CancelGate::new(), |cx| {
+        let cfg = SensitivityConfig::default().with_checkpoint_budget(2);
+        let calls = std::cell::Cell::new(0);
+        let product = |sys: &System, seed: &mut [f64]| {
+            calls.set(calls.get() + 1);
+            let mut x = [0.0; 3];
+            map.read(sys, &mut x)?;
+            seed[0] = x[2];
+            seed[2] = x[0];
+            Ok(x[0] * x[2])
+        };
+        let run = |sys: &mut System, obs| {
+            sys.trajectory_adjoint_to(&map, 0.08, Some((0.05, 1e-9)), 0.01, 8, obs, cfg, cx)
+        };
+        let result = run(&mut sys, TrajectoryObservation::Derived(&product)).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(result.steps, 5);
+        let x = &result.final_state;
+        assert_eq!(result.observed_value, Some(x[0] * x[2]));
+        let seed = [x[2], 0.0, x[0]];
+        let direct = run(&mut sys, TrajectoryObservation::Terminal(&seed)).unwrap();
+        assert_adjoint_parity("terminal product", &result, &direct, 1e-15);
+        let invalid = TrajectoryObservation::Derived(&|_, seed| {
+            seed[0] = f64::NAN;
+            Ok(1.0)
+        });
+        assert!(matches!(
+            run(&mut sys, invalid),
+            Err(AnalysisError::Invalid { .. })
+        ));
+        assert_eq!(sys.time_s(), 0.0);
+    });
+}
+
+#[test]
+fn terminal_time_first_order_observation_includes_initial_state() {
+    // G3/G5. Hold each interval's *end* temperature over the interval.
+    // Check the weighted sum independently of the sensor recurrence.
+    let (mut sys, map, _, _) = build_nonlinear_thermo_oscillator(0.15, -0.4, 308.0);
+    with_cx(&CancelGate::new(), |cx| {
+        let (dt, end, tau_s) = (0.01, 0.045, 0.03);
+        let sensor = TrajectoryObservation::FirstOrder { slot: 2, tau_s };
+        let cfg = SensitivityConfig::default();
+        let full = sys
+            .trajectory_adjoint_to(&map, end, None, dt, 5, sensor, cfg, cx)
+            .unwrap();
+        let two = cfg.with_checkpoint_budget(2);
+        let limited = sys
+            .trajectory_adjoint_to(&map, end, None, dt, 5, sensor, two, cx)
+            .unwrap();
+        assert_adjoint_parity("lagged temperature", &full, &limited, 1e-15);
+        assert_eq!(limited.observed_value, full.observed_value);
+        assert_eq!(sys.time_s(), 0.0);
+        let measure = |initial| {
+            let (mut body, map, _, _) = build_nonlinear_thermo_oscillator(0.15, -0.4, initial);
+            let mut y = initial * (-end / tau_s).exp();
+            let mut raw = [0.0; 3];
+            while body.time_s() < end {
+                let start = body.time_s();
+                body.step_toward(end, dt, cx).unwrap();
+                map.read(&body, &mut raw).unwrap();
+                y += raw[2]
+                    * (((body.time_s() - end) / tau_s).exp() - ((start - end) / tau_s).exp());
+            }
+            (y, raw[2])
+        };
+        let (expected, raw) = measure(308.0);
+        assert_eq!(full.final_state[2], raw);
+        assert!((full.observed_value.unwrap() - expected).abs() < 1e-12);
+        let fd = (measure(308.01).0 - measure(307.99).0) / 0.02;
+        assert!((fd - full.grad_initial_state[2]).abs() < 1e-7);
+    });
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn revolve_t200_max_snapshots_8_matches_full_checkpointing() {
     let steps = 200;
@@ -499,7 +660,7 @@ fn revolve_budget_sweep_matches_full_and_passes_verify_gradient() {
             )
             .expect("full T=24");
 
-        for max_snapshots in [2_usize, 3, 4, 6, 8, 24, 32] {
+        for max_snapshots in [2_usize, 3, 4, 6, 8, 23, 24, 32] {
             let rev = sys
                 .trajectory_adjoint(
                     &map,

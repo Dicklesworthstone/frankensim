@@ -11,6 +11,12 @@ description = "FrankenSim Commercial Kitchen Digital Twin Engine (native + wasm3
 name = "fs_kitchen_engine"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Studio needs only StudioKitchenKernel. Leave the four Lab rigs out of
+# its JS interface so the WASM linker can discard their unreachable code.
+default = ["lab-exports"]
+lab-exports = []
+
 [package.metadata.frankensim]
 layer = "L6"
 

@@ -4,12 +4,38 @@ import {MAX_BYTES, MAX_POINTS} from './protocol.mjs';
 export const SYSTEM_BUILD = 'cargo build --release -p fs-cli --bin frankensim';
 export const SYSTEM_LIMITS = Object.freeze({bytes:1024*1024,elements:64,connections:256,
   steps:100000,samples:MAX_POINTS,sampledValues:200000});
+// Self-contained scenes with a recording interval. The companion reads only
+// these tracked names, never a path supplied by the editor.
+export const SYSTEM_EXAMPLES = Object.freeze({
+  phase_change_store:'Phase change · heated store',
+  phase_change_conduction:'Phase change · conduction through a wall',
+  radiative_exchange:'Radiation between two bodies',
+  heated_body:'Heated body with cooling',
+  dc_motor:'DC motor and winding heat',
+  closed_loop_speed:'Motor speed control and reversal',
+  parallel_rlc:'Parallel RLC circuit',
+  nonlinear_rlc:'Nonlinear RLC circuit',
+  signal_current_charge:'Charge from a current signal',
+  controlled_sources:'Controlled electrical and mechanical sources',
+  controlled_hydraulics:'Hydraulic accumulator and pump',
+  quarter_car:'Quarter-car suspension',
+  rack_and_pinion:'Rack and pinion',
+  variable_transmission:'Variable transmission',
+  thermally_softening_drag:'Temperature-dependent drag',
+  driven_oscillator:'Driven oscillator',
+  adaptive_oscillator:'Adaptive oscillator',
+  geared_oscillator:'Geared oscillator',
+  feedback_position:'Position feedback',
+  sampled_pi_velocity:'Sampled PI velocity control',
+  sampled_two_axis:'Two-axis sampled control',
+});
 export const SYSTEM_KINDS = Object.freeze([
   'mass','spring','damper','force','inertia','torsion_spring','rotary_damper','torque',
   'voltage','inductor','resistor','capacitor','node_capacitor','resistor_branch','current_source',
   'accumulator','hydraulic_resistor','flow_source','pressure','gyrator','modulated_transformer',
   'heat_capacity','heater','conductance','signal_source','affine_signal','signal_limiter',
   'controlled_effort','controlled_flow','sampled_controller',
+  'enthalpy_body','layer_conductor','gray_radiation','nonlinear_capacitor','nonlinear_inductor','speed_controller',
 ]);
 export const SYSTEM_V1 = 'frankensim.system.v1';
 const RESULT_V1 = 'frankensim.system.result.v1';
@@ -85,7 +111,7 @@ export function readSystemScene(text){
   const duration=v1 ? clockSeconds(scene.duration,'duration') : positive(scene.duration_s,'duration_s');
   const step=v1 ? clockSeconds(scene.step,'step') : positive(scene.step_s,'step_s');
   const sampling=v1 ? clockSeconds(scene.sample_every,'sample_every') : positive(scene.sample_every_s,'sample_every_s (required for recorded channels)');
-  if(Math.ceil(duration/step)>SYSTEM_LIMITS.steps)fail('Scene exceeds the 100,000 planned-step budget. Use the native CLI for larger runs.');
+  let plannedSteps = Math.ceil(duration/step);
   const samples=Math.ceil(duration/sampling)+2;
   if(samples>SYSTEM_LIMITS.samples)fail(`Scene exceeds the ${SYSTEM_LIMITS.samples.toLocaleString('en-US')}-sample budget. Increase the sample interval.`);
   const arrayIds = v1 && Array.isArray(scene.elements);
@@ -103,7 +129,14 @@ export function readSystemScene(text){
       ids.add(name);
     }
     if(!object(element)||!SYSTEM_KINDS.includes(element.kind))fail(`Element ${name}: ${element?.kind??'missing kind'} is not supported by this local runner. Use the native CLI for this model.`);
-    if(Object.hasOwn(element,'material')||Object.hasOwn(element,'solid'))fail(`Element ${name}: external material or solid references require the native CLI.`);
+    if(['material','materials','solid'].some(k=>Object.hasOwn(element,k)))fail(`Element ${name}: external material or solid references require the native CLI.`);
+    // A controller event splits a physical step even when the requested
+    // recording interval is much longer. Count off-grid clocks conservatively.
+    if (element.kind === 'speed_controller' || element.kind === 'sampled_controller') {
+      const period = v1 ? clockSeconds(element.sample_period, name+'.sample_period')
+        : positive(element.sample_period_s, name+'.sample_period_s');
+      if (!Number.isInteger(period / step)) plannedSteps += Math.ceil(duration/period);
+    }
     // These are bounds on retained native samples, not inferred physical data.
     // Scalar kernels report at most eight values. Signal dimensions are explicit.
     let count=8;
@@ -113,6 +146,7 @@ export function readSystemScene(text){
     if(element.kind==='sampled_controller')count=width(element.initial,`${name}.initial`)+width(element.d,`${name}.d`)+2;
     channels+=count;
   }
+  if(plannedSteps>SYSTEM_LIMITS.steps)fail('Scene exceeds the 100,000 planned-step budget. Use the native CLI for larger runs.');
   if(samples*channels>SYSTEM_LIMITS.sampledValues)fail('Scene exceeds the 200,000 recorded-value budget. Increase the sample interval or use the native CLI.');
   return {scene,summary:{elements:elements.length,connections:scene.connections.length,
     duration_s:duration,step_s:step,sample_every_s:sampling}};

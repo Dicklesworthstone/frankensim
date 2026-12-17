@@ -238,9 +238,12 @@ linear-Gaussian core of weak-constraint assimilation.
 - `dimensioned::assimilate_dimensioned` — runs the production scalar
   updater under the bound schema, verifies the weighted misfit
   dimensionless by schema algebra, and returns the posterior with a
-  `dimensioned-assimilation:v1:<64 lowercase hex>` receipt identity
-  binding the schema identity, the PSD admission policy version, the
-  execution mode, and the exact posterior bits.
+  `dimensioned-assimilation:v2:<64 lowercase hex>` receipt identity.
+  The v2 domain binds the ordered state schema, the reading's canonical
+  `QuantitySpec` (including kind and value form), PSD admission policy
+  version, length-framed execution mode, canonical observation record and
+  exact prior and posterior means and covariances. V1 omitted the reading
+  schema and prior bits. Reproducing v2 requires the original inputs.
 - `groups::GroupedBatch` — shared calibration/registration covariance
   modeling (bead sj31i.16): every record carries a bounded `RowId` (a
   repeated row refuses at admission; a repeated record is never a new
@@ -309,14 +312,16 @@ linear-Gaussian core of weak-constraint assimilation.
 - Factor-path allocation is fallible (`try_reserve_exact` ->
   `AllocationRefused`), the work plan is checked before work begins, and
   polling follows the same scalar strides as the dense path.
-- The dimensioned lane enforces units mechanically: schema/belief shape,
-  operator length, and the misfit quotient are checked before arithmetic;
-  a dimensional refusal is `AssimError::Dimensional` wrapping the typed
-  `fs_qty::inference::InferenceError`, and every mismatch names both
-  rendered sides. The state schema is invariant under the linear update,
-  so the posterior shares the prior schema exactly. The receipt identity
-  binds dimensions and numeric policy: the same posterior bits under a
-  mutated schema produce a different identity.
+- Dimensioned observations require representable noise variance, operator
+  column and gain dimensions at construction. Before arithmetic the operator
+  must match the prior's complete ordered state schema. A length mismatch
+  returns `AssimError::DimMismatch`. An equal-length schema substitution
+  returns `AssimError::Dimensional` with both schema identities. Pressure
+  and stress, for example, share dimensions and have distinct meanings.
+  The posterior retains the prior schema exactly. Both misfit passes, the
+  update and receipt hashing share one admitted work and poll budget.
+  Receipt hashing charges the header and canonical observation bytes plus
+  `16(n+n²)` bytes for both beliefs and polls at the identity-hash stride.
 - Grouped batches make correlation structure explicit data: row identities
   are unique per batch, shared-source memberships are declared and used
   exactly, the covariance diagonal is the per-record total variance, and
@@ -645,11 +650,12 @@ checked work-plan estimates; and bounded schema-valid structured log emission.
 `tests/assimilate.rs` dimensioned battery (bead `sj31i.7.3`): bit-exact match
 with the production update under a bound schema; shape/operator-length
 refusals; mechanical H/R, gain, covariance, and information dimensions;
-affine-temperature traps and the difference-conversion route; receipt identity
-binding to schema and numeric policy (same bits, mutated schema, divergent
-identity); deterministic replay; and zero-quota cancellation without partial
-posterior. `tests/robust.rs` adds the two-channel batch covariance-dimension
-algebra case and the sj31i.16 shared-calibration battery: exact common-mode
+affine-temperature traps and the difference-conversion route. G0/G3/G4/G5
+also cover derived-unit overflow, equal-dimension state substitution,
+reading-kind changes, distinct priors rounded to the same posterior,
+deterministic replay and quota exhaustion at entry or during receipt hashing
+(bead `sj31i.36`). `tests/robust.rs` adds the two-channel batch
+covariance-dimension algebra case and the sj31i.16 shared-calibration battery: exact common-mode
 floor bounds on replicated readings with the naive update exposed diving
 below the floor, exact independent and dominating-correlation limits, typed
 duplicate-row and source-declaration refusals, symmetric PSD derived
@@ -748,11 +754,11 @@ and clean pre-cancellation.
   scale heuristic (fixed multiple of epsilon times magnitude and dimension);
   a `Verified` verdict means agreement within that stated tolerance, not a
   proof of bitwise equivalence.
-- The dimensioned lane binds declared schemas to carriers and enforces the
-  dimensional algebra mechanically; it does not prove that a caller's
-  DECLARED schema matches the physical system, and its receipt carries no
-  contraction authority — contraction claims come only from the factor
-  lane's executable receipts.
+- The dimensioned receipt binds the declared schemas and numeric update.
+  It cannot authenticate the instrument, identify a sample or calibration
+  split, or establish that the schema describes the physical system. A lower
+  in-sample misfit provides no independent validation. Contraction claims
+  require the factor lane's executable receipts.
 - Logical-work totals and fixed poll strides are accounting/cancellation
   semantics, not claims about instructions, wall-clock time, allocation peaks,
   pause/resume state, deadline/cost enforcement, drain latency, or a

@@ -96,7 +96,7 @@ pub fn with_clock_free_cx<R>(f: impl FnOnce(&fs_exec::Cx<'_>) -> R) -> R {
 }
 
 /// Top-level unified FrankenSim Commercial Kitchen Digital Twin exported to native Rust & WASM.
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+#[cfg_attr(all(target_arch = "wasm32", feature = "lab-exports"), wasm_bindgen)]
 pub struct KitchenTwinSim {
     active_lab: u8,
     stove: StoveRig,
@@ -117,10 +117,10 @@ impl Default for KitchenTwinSim {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+#[cfg_attr(all(target_arch = "wasm32", feature = "lab-exports"), wasm_bindgen)]
 impl KitchenTwinSim {
     /// Construct a fresh unified 4-lab FrankenSim Commercial Kitchen Digital Twin.
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[cfg_attr(all(target_arch = "wasm32", feature = "lab-exports"), wasm_bindgen(constructor))]
     #[must_use]
     pub fn new() -> Self {
         let _ = library(); // eagerly validate embedded kitchen-v1 matdb & Planck LUT

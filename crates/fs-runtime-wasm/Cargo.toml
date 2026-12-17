@@ -16,6 +16,13 @@ layer = "L6"
 
 [features]
 default = []
+# Optional physics owners used by the Observatory transient gallery.
+gallery = [
+    "fs-runtime/aero-slices",
+    "fs-runtime/cht-slices",
+    "fs-runtime/conduction-slices",
+    "fs-runtime/nuclear-slices",
+]
 # Opt in to MJCF/URDF/.mjz robotics simulation, interactive Studio pacing/history,
 # depth-camera rendering, signed distance queries, and DebugScene JSON overlays.
 robotics = ["fs-runtime/robotics-import"]

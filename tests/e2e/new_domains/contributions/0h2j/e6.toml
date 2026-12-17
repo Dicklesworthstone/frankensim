@@ -1,0 +1,19 @@
+# 0h2j's release case contribution. The E6 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e6"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e6.scale_qualification"
+version = 1
+purpose = "ScaleQualification matched-QoI performance receipts (fs-roofline): hardware/ISA-pinned motor, gear, and LBM moving-boundary matrix, strong-scaling efficiency and deterministic-mode overhead, seeded performance regression wired through fs_roofline::regress::gate with phase attribution, canonical BLAKE3 round-trip, and 8/8 hostile refusals."
+owning_bead = "frankensim-ext-scale-qualification-0h2j"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-roofline --test scale_qualification_e6 e6_scale_qualification_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E6_SCALE_QUALIFICATION_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E6_SCALE_QUALIFICATION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Motor flagship 8t strong scaling (>0.75 eff), deterministic overhead (<15%), LBM moving-boundary overhead (<=15% provisional band), HIL p99/jitter/WCET row, seeded regression tripping GateVerdict::Red on sparse_kkt_solve, permutation-invariant canonical BLAKE3 round-trip, and 8/8 hostile refusals."

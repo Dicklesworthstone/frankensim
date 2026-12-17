@@ -1,9 +1,12 @@
-//! Schema admission for local power-port graphs and the reed–bore schedule.
+//! Power-port graph admission, analytic interface equations and the local reed–bore schedule.
 
 use crate::acoustic_realize::AcousticRealizeError;
 use crate::render::ReedBoreVoice;
 use fs_ports::{CoupleError, JunctionLaw, JunctionSchema, PortSchema, StableId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod tangent;
+pub use tangent::{JunctionProblem, JunctionRefusal};
 
 /// A node's position in declaration order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -13,6 +16,8 @@ pub struct NodeId(usize);
 #[derive(Debug)]
 pub struct PortGraph {
     junctions: Vec<JunctionSchema>,
+    // [node][local port] -> (junction, endpoint in the law's sign vector).
+    slots: Vec<Vec<(usize, usize)>>,
 }
 
 impl PortGraph {
@@ -27,7 +32,7 @@ impl PortGraph {
 #[derive(Debug, Default)]
 pub struct PortGraphBuilder {
     nodes: Vec<Vec<PortSchema>>,
-    linked: BTreeSet<(NodeId, usize)>,
+    linked: BTreeMap<(NodeId, usize), (usize, usize)>,
     junctions: Vec<JunctionSchema>,
 }
 
@@ -50,7 +55,7 @@ impl PortGraphBuilder {
             }
             scoped.push(rename(
                 schema,
-                StableId::new(format!("node/{}/{}", node.0, schema.id().as_str()))?,
+                StableId::new(scoped_name(node, schema.id()))?,
             )?);
         }
         self.nodes.push(scoped);
@@ -85,7 +90,7 @@ impl PortGraphBuilder {
                 .ok_or(CoupleError::InvalidJunction {
                     field: "unknown_endpoint",
                 })?;
-            if self.linked.contains(&(node, port)) || !new_links.insert((node, port)) {
+            if self.linked.contains_key(&(node, port)) || !new_links.insert((node, port)) {
                 return Err(CoupleError::DuplicateIdentity {
                     id: schema.id().as_str().to_owned(),
                 });
@@ -93,24 +98,42 @@ impl PortGraphBuilder {
             ports.push(schema.clone());
         }
         let junction = JunctionSchema::try_new(id, ports, law)?;
-        self.linked.extend(new_links);
+        // Commit only after admission. Sorted node order is not endpoint order.
+        for (endpoint, &port) in endpoints.iter().enumerate() {
+            self.linked.insert(port, (self.junctions.len(), endpoint));
+        }
         self.junctions.push(junction);
         Ok(())
     }
 
     /// Finalize a schedule once every declared port belongs to one junction.
     pub fn build(self) -> Result<PortGraph, CoupleError> {
-        if self.junctions.is_empty()
-            || self.linked.len() != self.nodes.iter().map(Vec::len).sum::<usize>()
-        {
+        if self.junctions.is_empty() {
             return Err(CoupleError::InvalidJunction {
                 field: "unconnected_port",
             });
         }
+        let mut slots = Vec::with_capacity(self.nodes.len());
+        for (node, ports) in self.nodes.iter().enumerate() {
+            let mut local = Vec::with_capacity(ports.len());
+            for port in 0..ports.len() {
+                local.push(*self.linked.get(&(NodeId(node), port)).ok_or(
+                    CoupleError::InvalidJunction {
+                        field: "unconnected_port",
+                    },
+                )?);
+            }
+            slots.push(local);
+        }
         Ok(PortGraph {
             junctions: self.junctions,
+            slots,
         })
     }
+}
+
+fn scoped_name(node: NodeId, port: &StableId) -> String {
+    format!("node/{}/{}", node.0, port.as_str())
 }
 
 fn rename(schema: &PortSchema, id: StableId) -> Result<PortSchema, CoupleError> {

@@ -32,7 +32,8 @@
 //!   oil at the close before a day would take it to the discard limit. It reports the discard
 //!   day, the steady cycle's fresh oil and cost a month, and the same under the setback
 //!   advisor's setback and switch-off, so an idle setback reports its oil savings beside its
-//!   energy.
+//!   energy. Each day type splits the oil one vat loses into oil absorbed by the food and
+//!   the film left on its surface after draining. Both count toward the same top-off.
 //!
 //! Every day type is one day, midnight to midnight, starting with the meter's window empty.
 
@@ -1386,11 +1387,7 @@ fn model_series(
     }
     Ok(FixtureDay {
         fixture_id: id.to_owned(),
-        basis: basis_at(
-            "appliance-day",
-            model.grade_family(),
-            &model.appliance.day_envelope_point(day, Some(&trace)),
-        ),
+        basis: model.appliance.day_basis(model.grade_family(), day, &trace),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
         trace: Some(trace),
@@ -3571,7 +3568,7 @@ pub fn oil_section(
         let units = m.schedule.models[id].units;
         // One vat's day on `day_type`: the advisor's under `action` where it ran one, else the
         // schedule's.
-        let day = |day_type: &str, action: Option<&str>| -> Result<OilDay, String> {
+        let day = |day_type: &str, action: Option<&str>| -> Result<(OilDay, f64), String> {
             let alt = action.and_then(|a| {
                 advice
                     .as_ref()?
@@ -3590,11 +3587,12 @@ pub fn oil_section(
                     .ok_or_else(|| format!("{id} has no day on {day_type}"))?,
             };
             let no_oil = || format!("{id}'s day carries no oil state");
-            Ok(OilDay {
+            let oil_day = OilDay {
                 tpm_gain_pct: trace.totals.oil_tpm_pct.ok_or_else(no_oil)?,
                 ffa_gain_pct: trace.totals.oil_ffa_gain_pct.ok_or_else(no_oil)?,
                 uptake_kg: trace.totals.oil_uptake_kg,
-            })
+            };
+            Ok((oil_day, trace.totals.oil_film_kg))
         };
         let follow = |action: Option<&str>| -> Result<(Vec<JsonValue>, OilLife), String> {
             let (mut types, mut listed, mut week) = (Vec::new(), BTreeSet::new(), Vec::new());
@@ -3603,13 +3601,15 @@ pub fn oil_section(
                     week.push(None);
                     continue;
                 };
-                let od = day(dt, action)?;
+                let (od, film_kg) = day(dt, action)?;
                 if listed.insert(dt.as_str()) {
                     types.push(object(vec![
                         ("day_type", text(dt)),
                         ("tpm_gain_pct", num(round3(od.tpm_gain_pct))),
                         ("ffa_gain_pct", num(round5(od.ffa_gain_pct))),
                         ("oil_uptake_kg", num(round3(od.uptake_kg))),
+                        ("oil_absorbed_kg", num(round3(od.uptake_kg - film_kg))),
+                        ("oil_film_kg", num(round3(film_kg))),
                     ]));
                 }
                 week.push(Some(od));

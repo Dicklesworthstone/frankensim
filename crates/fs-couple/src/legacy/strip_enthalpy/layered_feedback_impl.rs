@@ -94,7 +94,7 @@ pub fn step_candidate<'t, 'm, S, E>(
     let step = BackwardEulerStep::new(thermal, target_s, checkpoint)?;
     let dt = step.duration_s();
     let trials = Cell::new(0usize);
-    let evaluate = |x: &[f64]| step.evaluate(x, |endpoint| {
+    let evaluate = |x: &[f64]| step.evaluate_with_generated_sources(x, |endpoint| {
         checkpoint()?;
         if trials.get() >= config.maximum_structural_trials { return Err(StripEnthalpyError::StructuralBudget); }
         trials.set(trials.get()+1);
@@ -110,7 +110,7 @@ pub fn step_candidate<'t, 'm, S, E>(
         checkpoint()?;
         let other_heat = finite(dt * endpoint.external_step_power_w(&coefficients.sources_w,
             &coefficients.conductances_w_k, checkpoint)?)?;
-        let mut sources = coefficients.sources_w;
+        let mut material_w = BTreeMap::new();
         let mut deposited = 0.0;
         let mut exchange = LayerThermalExchange::default();
         for (&id, energy) in &layer_energy {
@@ -119,7 +119,7 @@ pub fn step_candidate<'t, 'm, S, E>(
             let local = layer_exchange(&strip.layers()[&id], &next.layers()[&id],
                 &thermal.cells()[&binding.cell], &endpoint.cells()[&binding.cell],
                 binding, strip.length_m(), *energy)?;
-            deposited = finite(deposited + deposit_heat_j(&mut sources, binding.cell,
+            deposited = finite(deposited + deposit_heat_j(&mut material_w, binding.cell,
                 local.total_material_heat_j, dt, config.total_energy_tolerance_j)?)?;
             exchange.mechanical_internal_energy_change_j = finite(
                 exchange.mechanical_internal_energy_change_j+local.mechanical_internal_energy_change_j)?;
@@ -133,9 +133,9 @@ pub fn step_candidate<'t, 'm, S, E>(
             || finite(deposited-exchange.total_material_heat_j)?.abs() > config.total_energy_tolerance_j {
             return Err(StripEnthalpyError::Invalid("layer losses or signed heat differ from the complete material account"));
         }
-        Ok::<_, StripEnthalpyError<E>>(StepCoefficients { sources_w: sources,
+        Ok::<_, StripEnthalpyError<E>>((StepCoefficients { sources_w: coefficients.sources_w,
             conductances_w_k: coefficients.conductances_w_k,
-            payload: (next, mechanical, layer_energy, coefficients.source, deposited, other_heat, exchange) })
+            payload: (next, mechanical, layer_energy, coefficients.source, deposited, other_heat, exchange) }, material_w))
     }, checkpoint);
     let problem = FallibleFiniteDifference::new(step.cell_ids().len(), config.difference_step_j,
         |x: &[f64]| evaluate(x).map(|trial| trial.residual_j().to_vec())).map_err(numerical)?;

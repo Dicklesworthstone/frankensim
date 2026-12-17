@@ -491,9 +491,26 @@ fn integrated_links_refuse_missing_source_paths_heat_error_and_cancellation() {
         );
         assert_eq!(source.performance.samples_rendered(), 0);
 
-        let loose = conduction_profile("integrated-link 9 30 31 1e-6 1e-5 1e-5 1 1 0");
+        // At perfect contact a loose heat tolerance still requires a
+        // continuous interface temperature. One trial exhausts that solve.
+        let one_trial = conduction_profile("integrated-link 9 30 31 1e-6 1e-5 1e-5 1 1 0");
         let values = [(280.0, 0.1), (300.0, 0.2), (320.0, 0.3)];
-        let source = conduction_ready(cx, gate, &loose, &values);
+        let source = conduction_ready(cx, gate, &one_trial, &values);
+        let error = one_trial.prepare(&source, gate).err().expect("one trial cannot close the jump");
+        assert!(error.to_string().contains("layer-conduction iterations"), "{error}");
+        assert_eq!(source.performance.samples_rendered(), 0);
+
+        // With equal 2^-16 m layers and k = 5/32, the exact flux is
+        // 102400 W/m². Lowering Q to G = Q/20 then back loses one ulp.
+        // The layer solve admits it, but the sample's heat budget must not.
+        let mut loose = conduction_profile(
+            "integrated-link 9 30 31 7e-6 0.0000152587890625 0.0000152587890625 96 1 0",
+        );
+        loose.controls.thermal_energy_tolerance_j = 1e-21;
+        let power = 7e-6_f64 * 102400.0;
+        let lost = (power - (power / 20.0) * 20.0).abs() / 48_000.0;
+        assert!(lost > loose.controls.thermal_energy_tolerance_j);
+        let source = conduction_ready(cx, gate, &loose, &[(280.0, 0.15625), (320.0, 0.15625)]);
         let error = match loose.prepare(&source, gate) {
             Ok(_) => panic!("loose layer tolerance bypassed the finite-cell heat budget"),
             Err(error) => error,

@@ -86,7 +86,9 @@ fn network_with_prepared(
                     ModalAcousticMode {
                         angular_frequency_rad_s: [1800.0, 2700.0][i],
                         damping_ratio: [0.025, 0.04][i],
-                        pressure_per_modal_velocity: C64 { re: 0.5, im: 0.1 },
+                        // Both links allow common translation. Observe velocity
+                        // without imposing a static reference on the pair.
+                        pressure_per_modal_velocity: C64 { re: 0.5, im: 0.0 },
                     },
                 ],
                 budget,

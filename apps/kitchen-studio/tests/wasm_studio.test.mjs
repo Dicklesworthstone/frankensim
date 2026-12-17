@@ -4,14 +4,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { KITCHEN_ARCHETYPES } from "../src/sim/KitchenSpecs.ts";
+import { getBlueprint, KITCHEN_ARCHETYPES } from "../src/sim/KitchenSpecs.ts";
 import { ParamBus } from "../src/sim/ParamBus.ts";
 import { KitchenPhysicsEngine } from "../src/sim/PhysicsModel.ts";
 import { STUDIO_SNAP_IDX, StudioWasmAdapter } from "../src/sim/StudioWasmBridge.ts";
 import { computeComparisonDiff } from "../src/controls/ComparisonEngine.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WASM_PKG_DIR = path.resolve(HERE, "..", "..", "kitchen-lab", "public", "live", "wasm-pkg");
+const WASM_PKG_DIR = path.resolve(HERE, "..", "public", "wasm-pkg");
 
 let wasmModPromise = null;
 async function loadWasmModule() {
@@ -20,6 +20,7 @@ async function loadWasmModule() {
       const jsUrl = pathToFileURL(path.join(WASM_PKG_DIR, "fs_kitchen_engine.js")).href;
       const wasmBytes = readFileSync(path.join(WASM_PKG_DIR, "fs_kitchen_engine_bg.wasm"));
       const mod = await import(jsUrl);
+      assert.equal(mod.KitchenTwinSim, undefined, "Studio should not bundle the four Lab rigs");
       await mod.default({ module_or_path: wasmBytes });
       return mod;
     })();
@@ -28,6 +29,108 @@ async function loadWasmModule() {
 }
 
 describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKernel)", () => {
+  it("G3 resolves a small WBGT difference independently in the packaged live and What-If kernel", async () => {
+    const mod = await loadWasmModule();
+    const kernel = new mod.StudioKitchenKernel();
+    const args = [false, 0.1, 16000, 0, 30, 101325, 0.15, 0, 25, 4, false, 90];
+    const { LOWER_ZONE_WBGT_C: lower, UPPER_ZONE_WBGT_C: upper,
+      COOK_GLOBE_TEMP_C: globe, COOK_WET_BULB_C: wet } = STUDIO_SNAP_IDX;
+    try {
+      const before = kernel.state_digest_hex();
+      const trial = kernel.evaluate_whatif(...args);
+      assert.equal(kernel.state_digest_hex(), before);
+      kernel.set_params(...args);
+      const live = kernel.evaluate_snapshot();
+      assert.deepEqual(live.slice(lower, wet + 1), trial.slice(lower, wet + 1));
+      assert.ok(Math.abs(live[lower] - (0.7 * live[wet] + 0.3 * live[globe])) < 1e-10);
+      const gap = live[upper] - live[lower];
+      assert.ok(gap > 0 && gap < 1.2 - 1e-10, `unexpected WBGT gap ${gap} K`);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it("G5 seeks and rewinds to the same state as uninterrupted 60 Hz Rust steps", async () => {
+    const mod = await loadWasmModule();
+    const adapter = new StudioWasmAdapter(new mod.StudioKitchenKernel());
+    const reference = new mod.StudioKitchenKernel();
+    const control = new StudioWasmAdapter(reference);
+    const engine = new KitchenPhysicsEngine("fast-casual-v1", null, "surrogate");
+    const busy = { ...new ParamBus().snapshot(), walkin_door_duty_pct: 45, hood_cfm: 900 };
+    const quiet = { ...busy, walkin_door_duty_pct: 0, hood_cfm: 5200 };
+    const compare = (tick, params) => {
+      const frame = engine.evaluateAt(tick / 60, tick, params);
+      const actual = adapter.evaluateSnapshot();
+      const expected = reference.evaluate_snapshot();
+      assert.ok(Math.abs(actual[STUDIO_SNAP_IDX.SIM_TIME_S] - tick / 60) < 1e-9);
+      for (const key of ["WALKIN_FROST_MASS_KG", "EPROC_LOG_E", "EPROC_ALARM"]) {
+        assert.equal(actual[STUDIO_SNAP_IDX[key]], expected[STUDIO_SNAP_IDX[key]], key);
+      }
+      assert.equal(frame.plume.state_digest_hex, reference.state_digest_hex(), `tick ${tick}`);
+    };
+    const advance = (count) => {
+      for (let i = 0; i < count; i++) reference.step(1 / 60);
+    };
+    try {
+      control.syncBlueprint(engine.getBlueprint());
+      control.syncParams(busy);
+      engine.evaluateAt(15, 900, busy);
+      engine.attachWasmKernel(adapter);
+      advance(900);
+      compare(900, busy);
+      control.syncParams(quiet);
+      compare(900, quiet);
+      advance(4500);
+      compare(5400, quiet);
+      advance(5400);
+      compare(10800, quiet);
+      assert.throws(() => adapter.seekTick(10801, busy), RangeError);
+      compare(10800, quiet);
+
+      control.reset();
+      control.syncParams(busy);
+      advance(900);
+      control.syncParams(quiet);
+      advance(60);
+      compare(960, quiet);
+      control.reset();
+      control.syncParams(busy);
+      advance(300);
+      control.syncParams(quiet);
+      compare(300, quiet);
+      advance(1);
+      compare(301, quiet);
+      adapter.step(0.5);
+      compare(301, quiet);
+      control.reset();
+      compare(0, quiet);
+    } finally {
+      adapter.dispose();
+      control.dispose();
+    }
+  });
+
+  it("keeps live and What-If sensors in sync below display precision", async () => {
+    const mod = await loadWasmModule();
+    const adapter = new StudioWasmAdapter(new mod.StudioKitchenKernel());
+    const bp = getBlueprint("fast-casual-v1");
+    const base = { ...new ParamBus().snapshot(), ambient_temp_c: 25 };
+    const changed = { ...base, ambient_temp_c: 25.001 };
+    const { LOWER_ZONE_WBGT_C: lower, COOK_WET_BULB_C: wet } = STUDIO_SNAP_IDX;
+    try {
+      adapter.syncBlueprint(bp);
+      adapter.syncParams(base);
+      const before = adapter.evaluateSnapshot()[lower];
+      const trial = adapter.evaluateWhatIf(bp, changed);
+      assert.notEqual(trial[lower], before);
+      assert.equal(adapter.evaluateSnapshot()[lower], before);
+      adapter.syncParams(changed);
+      assert.deepEqual(adapter.evaluateSnapshot().slice(lower, wet + 1), trial.slice(lower, wet + 1));
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it("verifies Mode P Law 8 callable step() -> Core Solve [WASM] and all 5 exemplars", async () => {
     const mod = await loadWasmModule();
     assert.equal(typeof mod.StudioKitchenKernel, "function", "StudioKitchenKernel export missing");
@@ -132,6 +235,12 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     const oodSnap = engine.evaluateAt(45, 2701, bus.snapshot());
     assert.equal(oodSnap.surrogate?.decision, "escalate");
     assert.equal(oodSnap.surrogate?.in_validity_domain, false);
+    const refused = computeComparisonDiff("catering-commissary-v1", "gas_vs_induction", bus.snapshot(), 45, 2701, adapter);
+    assert.equal(refused.baseline.peakWalkinF, null);
+    assert.equal(refused.candidate.walkinPass41F, null);
+    assert.equal(refused.deltaPeakWalkinF, null);
+    assert.ok(refused.deltaRtuCoolingKw < 0);
+    assert.equal(adapter.getStateDigestHex(), oodSnap.plume.state_digest_hex);
 
     // 48 kHz acoustics + ISO 532-1 loudness: muted probe SPL must match continuous streaming within 2.5 dB
     const kAudio = new mod.StudioKitchenKernel();

@@ -286,10 +286,28 @@ fn molecular_heat_excludes_viscothermal_wall_transport_and_retains_all_radial_me
             .len(),
         original.viscothermal_model().unwrap().series_terms().len()
     );
+    // Heating changes molecular relaxation. With fixed mass and volume
+    // and constant viscosity, the wall time scale rho*r²/mu can stay fixed.
+    let molecular = bound.duct().molecular_relaxation().unwrap();
+    let accepted = gas.gas_state();
+    assert_eq!(molecular.gas(), accepted);
+    assert!(accepted.temperature > old_gas.gas_state().temperature);
     assert_ne!(
-        bound.duct().viscothermal_model().unwrap().series_terms()[0].rate_per_s,
-        original.viscothermal_model().unwrap().series_terms()[0].rate_per_s
+        molecular.processes()[0].relaxation_time_s,
+        original.molecular_relaxation().unwrap().processes()[0].relaxation_time_s
     );
+    let expected = fs_phs::ZkDiffusive::new(
+        RADIUS,
+        accepted.density,
+        accepted.dynamic_viscosity,
+        accepted.gamma,
+        accepted.prandtl,
+        8,
+        original.viscothermal_model().unwrap().band_rad_s(),
+        0.02,
+    )
+    .unwrap();
+    assert_eq!(bound.duct().viscothermal_model(), Some(&expected));
     let residual = energy_change(&old_gas, &gas) + state.stored_energy_j()
         - initial.stored_energy_j()
         + step.exported_acoustic_dissipation_j

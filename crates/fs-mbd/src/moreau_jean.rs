@@ -2760,3 +2760,355 @@ pub fn step_articulated_moreau_jean<E>(
         },
     })
 }
+
+// ============================================================================
+// Painleve Paradox Classification, Contact Dissipation Partition (PO-21) & No-Claim
+// ============================================================================
+
+/// Explicit NO-CLAIM boundary for the nonsmooth Moreau--Jean contact lane:
+/// begins without a classical adjoint (use smooth IPC or generalized sensitivities).
+pub const MOREAU_JEAN_ADJOINT_NO_CLAIM: &str =
+    "MoreauJeanNonsmoothLane/NoClassicalAdjointClaim:UseSmoothIpcOrGeneralizedSensitivity";
+
+/// Slender rigid rod sliding on a flat frictional plane (Painleve 1895 / Genot--Brogliato 1999).
+///
+/// The rod leans upward into `+x/+y` at inclination `inclination_rad in (0, pi/2)` above the
+/// horizontal floor with its contact tip at the origin. Negative `tip_tangent_velocity_mps < 0`
+/// corresponds to sliding into the acute angle where Coulomb friction generates a jamming torque.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PainleveRodSpec {
+    /// Rod mass `m > 0` [kg].
+    pub mass_kg: f64,
+    /// Half-length from contact tip to center of mass `l > 0` [m].
+    pub half_length_m: f64,
+    /// Planar rotational inertia about the center of mass `I > 0` [kg m^2]
+    /// (`m * l^2 / 3` for a uniform slender rod).
+    pub inertia_kg_m2: f64,
+    /// Inclination angle `theta in (0, pi/2)` [rad] above the horizontal plane.
+    pub inclination_rad: f64,
+    /// Coulomb sliding friction coefficient `mu >= 0`.
+    pub friction_coeff: f64,
+    /// Downward gravitational acceleration `g >= 0` [m/s^2].
+    pub gravity_mps2: f64,
+    /// Angular velocity `omega` [rad/s] (positive counter-clockwise).
+    pub angular_velocity_rad_s: f64,
+    /// Tangential tip slip velocity `v_t` [m/s] (`< 0` into acute angle, `> 0` away, `0` incipient).
+    pub tip_tangent_velocity_mps: f64,
+}
+
+/// Exact rigid-body complementarity classification for the Painleve rod contact state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PainleveClassification {
+    /// Unique finite-force lift-off solution (`lambda_n = 0, a_n >= 0`).
+    UniqueLiftoff {
+        /// Resulting upward tip normal acceleration `a_n >= 0` [m/s^2].
+        normal_accel_mps2: f64,
+    },
+    /// Unique persistent sliding solution (`lambda_n > 0, a_n = 0`).
+    UniquePersistentSliding {
+        /// Unique required normal contact force `lambda_n > 0` [N].
+        normal_force_n: f64,
+    },
+    /// Zero-slip (`v_t == 0`) incipient/stick configuration.
+    UniqueStickOrIncipient {
+        /// Unconstrained normal tip acceleration `a_free` [m/s^2].
+        free_normal_accel_mps2: f64,
+        /// True if `mu > mu_c(theta)`, meaning negative slip would enter the Painleve regime.
+        exceeds_negative_slip_painleve_mu: bool,
+    },
+    /// Painleve inconsistency: no finite-force rigid-body solution exists (`B <= 0, a_free < 0`).
+    /// Requires a tangential impulsive jump or an explicitly calibrated compliant contact model.
+    InconsistentNoFiniteForceSolution {
+        /// Effective normal mobility `B <= 0` [1/kg].
+        mobility_b: f64,
+        /// Unconstrained normal acceleration `a_free < 0` [m/s^2].
+        free_normal_accel_mps2: f64,
+    },
+    /// Painleve indeterminacy: multiple distinct consistent rigid-body solutions exist
+    /// (both lift-off and jammed sliding satisfy Signorini--Coulomb complementarity).
+    IndeterminateMultipleSolutions {
+        /// Lift-off branch normal acceleration `a_n >= 0` [m/s^2].
+        liftoff_accel_mps2: f64,
+        /// Persistent-sliding branch normal force `lambda_n >= 0` [N].
+        sliding_normal_force_n: f64,
+        /// Effective normal mobility `B <= 0` [1/kg].
+        mobility_b: f64,
+    },
+}
+
+/// Structured Painleve paradox classification receipt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PainleveClassificationReceipt {
+    /// Exact critical friction threshold `mu_c(theta)` above which negative slip triggers Painleve
+    /// (`min_theta mu_c = 4/3` at `theta = atan(2)` for a uniform rod `I = m l^2 / 3`).
+    pub critical_friction_mu_c: f64,
+    /// Effective friction-coupled normal mobility `B` in `a_n = a_free + B * lambda_n` [1/kg].
+    pub effective_normal_mobility_b: f64,
+    /// Free-flight contact-point normal acceleration `a_free = -g + l sin(theta) omega^2` [m/s^2].
+    pub free_normal_accel_mps2: f64,
+    /// Exact existence / nonexistence / nonuniqueness classification.
+    pub classification: PainleveClassification,
+    /// True when rigid-body finite-force dynamics is inconsistent or nonunique and must escalate
+    /// to an impulsive jump or a separately calibrated compliant model.
+    pub requires_impulsive_or_compliant_resolution: bool,
+}
+
+/// Classify existence, nonexistence (inconsistency), and nonuniqueness (indeterminacy)
+/// for the classical Painleve rigid rod on a frictional flat plane.
+pub fn classify_painleve_rod(
+    spec: &PainleveRodSpec,
+) -> Result<PainleveClassificationReceipt, MoreauJeanError> {
+    if !spec.mass_kg.is_finite()
+        || spec.mass_kg <= 0.0
+        || !spec.half_length_m.is_finite()
+        || spec.half_length_m <= 0.0
+        || !spec.inertia_kg_m2.is_finite()
+        || spec.inertia_kg_m2 <= 0.0
+        || !spec.inclination_rad.is_finite()
+        || spec.inclination_rad <= 0.0
+        || spec.inclination_rad >= core::f64::consts::FRAC_PI_2
+        || !spec.friction_coeff.is_finite()
+        || spec.friction_coeff < 0.0
+        || !spec.gravity_mps2.is_finite()
+        || spec.gravity_mps2 < 0.0
+        || !spec.angular_velocity_rad_s.is_finite()
+        || !spec.tip_tangent_velocity_mps.is_finite()
+    {
+        return Err(MoreauJeanError::Invalid(
+            "invalid PainleveRodSpec parameters (require positive m,l,I; theta in (0,pi/2); mu,g>=0)",
+        ));
+    }
+
+    let (s, c) = det::sin_cos(spec.inclination_rad);
+    let inv_m = 1.0 / spec.mass_kg;
+    let rot_term = (spec.half_length_m * spec.half_length_m) / spec.inertia_kg_m2;
+    let b_stick = inv_m + rot_term * c * c;
+    let b_couple = rot_term * s * c;
+    let critical_friction_mu_c = b_stick / b_couple;
+    let a_free = -spec.gravity_mps2
+        + spec.half_length_m * s * spec.angular_velocity_rad_s * spec.angular_velocity_rad_s;
+    if !b_stick.is_finite()
+        || !b_couple.is_finite()
+        || b_couple <= 0.0
+        || !critical_friction_mu_c.is_finite()
+        || !a_free.is_finite()
+    {
+        return Err(MoreauJeanError::Invalid(
+            "PainleveRodSpec mobility or acceleration overflowed/underflowed",
+        ));
+    }
+
+    let (b_eff, classification, escalates) = if spec.tip_tangent_velocity_mps == 0.0 {
+        (
+            b_stick,
+            PainleveClassification::UniqueStickOrIncipient {
+                free_normal_accel_mps2: a_free,
+                exceeds_negative_slip_painleve_mu: spec.friction_coeff > critical_friction_mu_c,
+            },
+            false,
+        )
+    } else if spec.tip_tangent_velocity_mps > 0.0 {
+        let b_pos = b_stick + spec.friction_coeff * b_couple;
+        let cls = if a_free >= 0.0 {
+            PainleveClassification::UniqueLiftoff {
+                normal_accel_mps2: a_free,
+            }
+        } else {
+            PainleveClassification::UniquePersistentSliding {
+                normal_force_n: -a_free / b_pos,
+            }
+        };
+        (b_pos, cls, false)
+    } else {
+        // Negative tip velocity (sliding into acute angle): friction jams tip into plane!
+        let b_neg = b_stick - spec.friction_coeff * b_couple;
+        let tol_b = 1.0e-12 * b_stick;
+        let tol_a = 1.0e-12;
+        if b_neg > tol_b {
+            let cls = if a_free >= 0.0 {
+                PainleveClassification::UniqueLiftoff {
+                    normal_accel_mps2: a_free,
+                }
+            } else {
+                PainleveClassification::UniquePersistentSliding {
+                    normal_force_n: -a_free / b_neg,
+                }
+            };
+            (b_neg, cls, false)
+        } else if b_neg < -tol_b {
+            if a_free < -tol_a {
+                (
+                    b_neg,
+                    PainleveClassification::InconsistentNoFiniteForceSolution {
+                        mobility_b: b_neg,
+                        free_normal_accel_mps2: a_free,
+                    },
+                    true,
+                )
+            } else if a_free > tol_a {
+                (
+                    b_neg,
+                    PainleveClassification::IndeterminateMultipleSolutions {
+                        liftoff_accel_mps2: a_free,
+                        sliding_normal_force_n: -a_free / b_neg,
+                        mobility_b: b_neg,
+                    },
+                    true,
+                )
+            } else {
+                (
+                    b_neg,
+                    PainleveClassification::UniqueLiftoff {
+                        normal_accel_mps2: 0.0,
+                    },
+                    false,
+                )
+            }
+        } else if a_free < -tol_a {
+            (
+                b_neg,
+                PainleveClassification::InconsistentNoFiniteForceSolution {
+                    mobility_b: b_neg,
+                    free_normal_accel_mps2: a_free,
+                },
+                true,
+            )
+        } else if a_free > tol_a {
+            (
+                b_neg,
+                PainleveClassification::UniqueLiftoff {
+                    normal_accel_mps2: a_free,
+                },
+                false,
+            )
+        } else {
+            (
+                b_neg,
+                PainleveClassification::IndeterminateMultipleSolutions {
+                    liftoff_accel_mps2: 0.0,
+                    sliding_normal_force_n: 0.0,
+                    mobility_b: b_neg,
+                },
+                true,
+            )
+        }
+    };
+
+    if !b_eff.is_finite() {
+        return Err(MoreauJeanError::Invalid(
+            "PainleveRodSpec effective mobility overflowed",
+        ));
+    }
+    match classification {
+        PainleveClassification::UniquePersistentSliding { normal_force_n }
+            if !normal_force_n.is_finite() =>
+        {
+            return Err(MoreauJeanError::Invalid(
+                "PainleveRodSpec sliding normal force overflowed",
+            ));
+        }
+        PainleveClassification::IndeterminateMultipleSolutions {
+            sliding_normal_force_n,
+            ..
+        } if !sliding_normal_force_n.is_finite() => {
+            return Err(MoreauJeanError::Invalid(
+                "PainleveRodSpec indeterminate normal force overflowed",
+            ));
+        }
+        _ => {}
+    }
+
+    Ok(PainleveClassificationReceipt {
+        critical_friction_mu_c,
+        effective_normal_mobility_b: b_eff,
+        free_normal_accel_mps2: a_free,
+        classification,
+        requires_impulsive_or_compliant_resolution: escalates,
+    })
+}
+
+/// Declared physical energy partition fractions for contact dissipation (PO-21).
+///
+/// Fractions must be non-negative and sum to `1.0` within `1e-12`. Only `heat_fraction`
+/// exports into thermal domains; plastic/damage/surface-energy, lubricant chemistry, and
+/// exported debris remain explicitly accounted so total dissipation closes identically.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactEnergyPartition {
+    /// Share routed to thermal heat export (`in [0, 1]`).
+    pub heat_fraction: f64,
+    /// Share routed to plastic deformation, damage, and new surface energy (`in [0, 1]`).
+    pub plastic_damage_surface_fraction: f64,
+    /// Share routed to tribo-chemical / lubricant film dissipation (`in [0, 1]`).
+    pub lubricant_chemistry_fraction: f64,
+    /// Share carried away by exported wear debris (`in [0, 1]`).
+    pub exported_debris_fraction: f64,
+}
+
+/// Closed First-Law contact dissipation partition receipt (PO-21).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactEnergyPartitionReceipt {
+    /// Total contact dissipation partitioned [J] (`>= 0`).
+    pub total_dissipation_j: f64,
+    /// Thermal heat share eligible for thermal-domain intake [J].
+    pub thermal_heat_export_j: f64,
+    /// Plastic/damage/surface-energy share [J].
+    pub plastic_damage_surface_j: f64,
+    /// Lubricant chemistry share [J].
+    pub lubricant_chemistry_j: f64,
+    /// Exported debris share [J].
+    pub exported_debris_j: f64,
+    /// Exact closure residual `|total - sum(shares)|` [J].
+    pub closure_residual_j: f64,
+}
+
+/// Partition non-negative contact dissipation across declared physical sinks (PO-21),
+/// refusing negative energy injection or non-unit partition sums fail-closed.
+pub fn partition_contact_dissipation(
+    total_dissipation_j: f64,
+    partition: ContactEnergyPartition,
+) -> Result<ContactEnergyPartitionReceipt, MoreauJeanError> {
+    if !total_dissipation_j.is_finite() || total_dissipation_j < 0.0 {
+        return Err(MoreauJeanError::Invalid(
+            "contact dissipation must be finite and non-negative",
+        ));
+    }
+    let fracs = [
+        partition.heat_fraction,
+        partition.plastic_damage_surface_fraction,
+        partition.lubricant_chemistry_fraction,
+        partition.exported_debris_fraction,
+    ];
+    if fracs.iter().any(|f| !f.is_finite() || !(0.0..=1.0).contains(f)) {
+        return Err(MoreauJeanError::Invalid(
+            "contact energy partition fractions must lie in [0, 1]",
+        ));
+    }
+    let sum_frac = fracs[0] + fracs[1] + fracs[2] + fracs[3];
+    if (sum_frac - 1.0).abs() > 1.0e-12 {
+        return Err(MoreauJeanError::Invalid(
+            "contact energy partition fractions must sum to 1.0 within 1e-12",
+        ));
+    }
+    let thermal_heat_export_j = total_dissipation_j * fracs[0];
+    let plastic_damage_surface_j = total_dissipation_j * fracs[1];
+    let lubricant_chemistry_j = total_dissipation_j * fracs[2];
+    let exported_debris_j = total_dissipation_j * fracs[3];
+    let sum_j = thermal_heat_export_j
+        + plastic_damage_surface_j
+        + lubricant_chemistry_j
+        + exported_debris_j;
+    let closure_residual_j = (total_dissipation_j - sum_j).abs();
+    if !sum_j.is_finite() || !closure_residual_j.is_finite() {
+        return Err(MoreauJeanError::Invalid(
+            "contact energy partition sum overflowed",
+        ));
+    }
+    Ok(ContactEnergyPartitionReceipt {
+        total_dissipation_j,
+        thermal_heat_export_j,
+        plastic_damage_surface_j,
+        lubricant_chemistry_j,
+        exported_debris_j,
+        closure_residual_j,
+    })
+}

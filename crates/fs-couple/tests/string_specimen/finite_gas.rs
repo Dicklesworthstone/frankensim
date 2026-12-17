@@ -258,6 +258,105 @@ fn g3_live_source_gas_rebind_preserves_motion_and_changes_physical_drag() {
 }
 
 #[test]
+fn g1_unresolved_drag_is_retained_until_a_single_checked_gas_transfer() {
+    with_string_cx(|cx, gate| {
+        let mut gas = parcel(0.028, 100000.0);
+        let mut live = runtime(cx, gas.state().state());
+        let mut generated = 0.0;
+        let mut supplied = 0.0;
+        let mut released = false;
+        let mut held_samples = 0;
+        for epoch in 0..64 {
+            let before = gas.clone();
+            let pending = live.pending_drag_heat_j();
+            let frame = live
+                .step_with_isochoric_gas(
+                    cx,
+                    epoch,
+                    &[0.0; 2],
+                    &mut gas,
+                    FiniteGasStringHeat::default(),
+                    solve(),
+                )
+                .unwrap();
+            generated += frame.drag_heat_j;
+            supplied += frame.gas.supplied_heat_j;
+            let available = pending + frame.drag_heat_j;
+            assert_eq!(
+                frame.pending_drag_change_j,
+                live.pending_drag_heat_j() - pending
+            );
+            assert!(frame.energy_balance_residual_j.abs() <= frame.energy_tolerance_j);
+            if live.pending_drag_heat_j() > 0.0 {
+                held_samples += 1;
+                assert_eq!(live.pending_drag_heat_j(), available);
+                assert_eq!(frame.gas.supplied_heat_j, 0.0);
+                assert_eq!(gas, before);
+                let mut strict = before.clone();
+                assert!(matches!(
+                    strict.add_heat(available, solve().gas, || false),
+                    Err(
+                        fs_material::thermochemical_gas::energy::GasEnergyError::NotConverged { .. }
+                    )
+                ));
+                assert_eq!(strict, before);
+                if held_samples == 1 {
+                    // A stricter subsequent solve must refuse without
+                    // consuming the saved energy or advancing the epoch.
+                    let mut limits = solve();
+                    limits.gas.energy_tolerance_j_kg = 0.1 * available / gas.mass_kg();
+                    assert!(
+                        live.step_with_isochoric_gas(
+                            cx,
+                            epoch + 1,
+                            &[0.0; 2],
+                            &mut gas,
+                            FiniteGasStringHeat::default(),
+                            limits,
+                        )
+                        .is_err()
+                    );
+                    assert_eq!(live.pending_drag_heat_j(), available);
+                    assert_eq!(live.mechanical().epoch(), epoch + 1);
+                    assert_eq!(gas, before);
+                }
+            } else {
+                assert_eq!(frame.gas.supplied_heat_j, available);
+                if pending > 0.0 {
+                    let mut strict = before;
+                    assert_eq!(
+                        strict.add_heat(available, solve().gas, || false).unwrap(),
+                        frame.gas
+                    );
+                    assert_eq!(gas, strict);
+                    released = true;
+                }
+            }
+            let defect = generated - supplied - live.pending_drag_heat_j();
+            assert!(defect.abs() <= 64.0 * f64::EPSILON * generated);
+        }
+        assert!(held_samples >= 2 && released);
+        let before = gas.clone();
+        let pending = live.pending_drag_heat_j();
+        gate.request();
+        assert!(
+            live.step_with_isochoric_gas(
+                cx,
+                64,
+                &[0.0; 2],
+                &mut gas,
+                FiniteGasStringHeat::default(),
+                solve(),
+            )
+            .is_err()
+        );
+        assert_eq!(live.pending_drag_heat_j(), pending);
+        assert_eq!(live.mechanical().epoch(), 64);
+        assert_eq!(gas, before);
+    });
+}
+
+#[test]
 fn g1_finite_gas_energy_and_endpoint_pressure_use_the_same_accepted_medium() {
     with_string_cx(|cx, _| {
         let mut gas = parcel(0.028, 100000.0);

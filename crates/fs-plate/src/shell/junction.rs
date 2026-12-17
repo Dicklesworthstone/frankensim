@@ -20,9 +20,10 @@
 //! $K_r = T^T K T$, $M_r = T^T M T$, preserving exact symmetry, positive-semidefinite
 //! energy, and zero net virtual interface power $P_m + P_s = 0$.
 
+use super::mitc::{DrillingFan, MitcShellModel};
 use super::stiffened::timoshenko::{BeamKind, assemble_beam_chain_impl};
 use super::stiffened::{BeamMass, BeamReferenceInertiaField, BeamSection, BeamSectionInertia};
-use super::{ShellMesh, ShellModel, dot, sub};
+use super::{ShellMesh, ShellModel, cross, dot, sub};
 use crate::PlateError;
 use fs_math::{dd::Dd, det};
 use fs_sparse::{Coo, Csr};
@@ -215,7 +216,8 @@ pub struct SlaveDofCoupling {
 /// Coupled multi-component shell pencil produced by [`tie_shells`].
 #[derive(Debug, Clone)]
 pub struct TiedShellModel {
-    /// Congruence-reduced stiffness and mass pencil $(K_r = T^T K T + K_{\text{glue}},\ M_r = T^T M T)$.
+    /// Congruence-reduced stiffness and mass, including glue. The planar MITC
+    /// entry point also combines numerical gauges at shared physical nodes.
     pub model: ShellModel,
     /// Per-component `[component][node][dof_0..6]` map to retained reduced coordinate in `0..model.free`.
     /// Eliminated slave DOFs and essential-BC fixed DOFs have `None`.
@@ -224,6 +226,7 @@ pub struct TiedShellModel {
     pub receipt: TieReceipt,
     /// Pure compliant interface stiffness matrix $K_{\text{glue}}$ (`model.free × model.free`).
     pub glue_stiffness: Csr,
+    drilling_change: Option<Csr>,
     /// Optional compliant Kelvin–Voigt interface damping matrix $C_{\text{glue}}$ (`model.free × model.free`).
     pub glue_damping: Option<Csr>,
     /// Original viscous jump rows and directional square factors, moved from
@@ -238,6 +241,13 @@ pub struct TiedShellModel {
 }
 
 impl TiedShellModel {
+    /// Change from separate component spin penalties to one common nodal
+    /// gauge. Use this term when auditing forces from the original pieces.
+    #[must_use]
+    pub fn drilling_stiffness_change(&self) -> Option<&Csr> {
+        self.drilling_change.as_ref()
+    }
+
     /// Assemble signed component stiffnesses through these exact retained
     /// junction rows, including the original compliant-interface stiffness.
     ///
@@ -280,6 +290,9 @@ impl TiedShellModel {
             for (&column, &value) in columns.iter().zip(values) {
                 sum.push(row, column, value);
             }
+        }
+        if let Some(change) = &self.drilling_change {
+            append_entries(&mut sum, change, &mut cancelled)?;
         }
         let result = sum.assemble();
         for row in 0..result.nrows() {
@@ -751,6 +764,13 @@ fn norm3(v: [f64; 3]) -> f64 {
     det::sqrt(dot(v, v))
 }
 
+// A normalized diagonal can have a self-dot one ulp below unity. The
+// cross product resolves small misalignments even when the dot rounds to
+// one, and retaining the signed dot distinguishes opposite directions.
+fn frame_angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+    det::atan2(norm3(cross(a, b)), dot(a, b))
+}
+
 fn scale3(v: [f64; 3], s: f64) -> [f64; 3] {
     [v[0] * s, v[1] * s, v[2] * s]
 }
@@ -953,8 +973,7 @@ pub fn assemble_polyline_dual_mortar(
             }
 
             // Check tangent angle mismatch between slave segment k and master segment j.
-            let cos_theta = dot(s_seg_tan[k], m_seg_tan[j]).clamp(-1.0, 1.0);
-            let angle = det::acos(cos_theta);
+            let angle = frame_angle(s_seg_tan[k], m_seg_tan[j]);
             max_angle_rad = max_angle_rad.max(angle);
             if angle > budget.angle_tolerance_rad {
                 return Err(PlateError::BadConstraint {
@@ -1256,6 +1275,205 @@ fn mesh_free_edge_nodes(mesh: &ShellMesh) -> BTreeSet<usize> {
         .filter(|&(_, count)| count == 1)
         .flat_map(|((i, k), _)| [i, k])
         .collect()
+}
+
+fn append_entries(
+    sum: &mut Coo,
+    source: &Csr,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), PlateError> {
+    for i in 0..source.nrows() {
+        if i % 64 == 0 && cancelled() {
+            return Err(PlateError::Cancelled);
+        }
+        let (cols, values) = source.row(i);
+        for (&j, &value) in cols.iter().zip(values) {
+            sum.push(i, j, value);
+        }
+    }
+    Ok(())
+}
+
+fn add_fan(
+    k: &mut Coo,
+    m: &mut Coo,
+    fan: &DrillingFan,
+    sign: f64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), PlateError> {
+    for (&i, &a) in &fan.row {
+        if cancelled() {
+            return Err(PlateError::Cancelled);
+        }
+        for (&j, &b) in fan.row.range(i..) {
+            let product = sign * (a / fan.area) * (b / fan.area);
+            for (out, weight) in [(&mut *k, fan.stiffness), (&mut *m, fan.inertia)] {
+                let value = weight * product;
+                if value != 0.0 {
+                    out.push(i, j, value);
+                    if i != j {
+                        out.push(j, i, value);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Join planar MITC pieces with global supports. At a conforming, fully
+/// welded midsurface edge with aligned directors, the incident panels share
+/// a drilling coordinate.
+/// Penalizing each relative spin independently would also penalize the
+/// physical difference of their displacement gradients. Replace just those
+/// numerical rows, in both K and M, with the area-averaged MITC nodal row.
+/// Folds, nonmatching mortar, offsets and compliant interfaces retain their
+/// separate gauges. All physical rows use the original mortar transformation.
+pub fn tie_planar_mitc_shells(
+    models: &[(&MitcShellModel, &[f64])],
+    edges: &[EdgeTie],
+    faces: &[FaceTie],
+    budget: TieBudget,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<TiedShellModel, PlateError> {
+    let mut parts = Vec::with_capacity(models.len());
+    for (id, &(model, nodal_thickness_m)) in models.iter().enumerate() {
+        if cancelled() {
+            return Err(PlateError::Cancelled);
+        }
+        if !model.has_global_support_coordinates() {
+            return Err(PlateError::BadConstraint {
+                what: "planar MITC ties require Cartesian supports",
+            });
+        }
+        parts.push(ShellComponent {
+            id,
+            mesh: model.original_geometry().0,
+            model: model.pencil(),
+            nodal_thickness_m,
+        });
+    }
+    let mut tied = tie_shells_with_faces(&parts, edges, faces, budget, &mut cancelled)?;
+    let mut welds = BTreeMap::<(usize, usize), Vec<(usize, usize)>>::new();
+    for edge in edges {
+        if cancelled() {
+            return Err(PlateError::Cancelled);
+        }
+        if edge.kind != TieKind::Rigid
+            || edge.rotations != RotationCoupling::Full
+            || edge.offset != TieOffset::Midsurface
+            || edge.a.nodes.len() != edge.b.nodes.len()
+        {
+            continue;
+        }
+        let (a, b) = (edge.a.component, edge.b.component);
+        let (ma, da, _) = models[a].0.original_geometry();
+        let (mb, db, _) = models[b].0.original_geometry();
+        let mut slave = edge.b.nodes.clone();
+        if ma.nodes[edge.a.nodes[0]] != mb.nodes[slave[0]] {
+            slave.reverse();
+        }
+        if !edge.a.nodes.iter().zip(&slave).all(|(&i, &j)| {
+            ma.nodes[i] == mb.nodes[j] && norm3(sub(da.vectors()[i], db.vectors()[j])) <= 1e-12
+        }) {
+            continue;
+        }
+        for (&i, j) in edge.a.nodes.iter().zip(slave) {
+            if parts[b].model.dof_map[6 * j..6 * j + 6]
+                .iter()
+                .any(Option::is_none)
+            {
+                return Err(PlateError::BadConstraint {
+                    what: "shared MITC gauge requires a free slave node",
+                });
+            }
+            welds.entry((a, i)).or_default().push((b, j));
+            welds.entry((b, j)).or_default().push((a, i));
+        }
+    }
+    if welds.is_empty() {
+        return Ok(tied);
+    }
+    let mut fans: Vec<_> = models.iter().map(|_| BTreeMap::new()).collect();
+    for &(c, node) in welds.keys() {
+        fans[c].entry(node).or_insert_with(DrillingFan::default);
+    }
+    for (rows, &(model, _)) in fans.iter_mut().zip(models) {
+        if !rows.is_empty() {
+            super::mitc::thermal::prestress::admit_planar(model, &mut cancelled)?;
+            model.drilling_fans(rows, &mut cancelled)?;
+        }
+    }
+    let n = tied.model.free;
+    let (mut k, mut m) = (Coo::new(n, n), Coo::new(n, n));
+    // A shared corner may be a slave on one seam and master on the next.
+    // Assemble each connected fan once, in component and node order.
+    while let Some((first, mut pending)) = welds.pop_first() {
+        let mut members = BTreeSet::from([first]);
+        while let Some(node) = pending.pop() {
+            if cancelled() {
+                return Err(PlateError::Cancelled);
+            }
+            if let Some(mut adjacent) = welds.remove(&node) {
+                members.insert(node);
+                pending.append(&mut adjacent);
+            }
+        }
+        let mut common = DrillingFan::default();
+        let mut supported = false;
+        for (c, node) in members {
+            let model = models[c].0;
+            let dir = model.original_geometry().1.vectors()[node];
+            let map = &model.pencil().dof_map;
+            let free: f64 = (0..3)
+                .filter(|&i| map[6 * node + 3 + i].is_some())
+                .map(|i| dir[i] * dir[i])
+                .sum();
+            if free <= 0.25 {
+                // A restrained master has no gauge in the assembled fan.
+                supported = true;
+                continue;
+            }
+            let source = &fans[c][&node];
+            let mut local = DrillingFan {
+                area: source.area,
+                stiffness: source.stiffness,
+                inertia: source.inertia,
+                ..DrillingFan::default()
+            };
+            for (&full, &value) in &source.row {
+                if value != 0.0
+                    && let Some(index) = map[full]
+                {
+                    for &(i, w) in &tied.comp_t[c][index] {
+                        *local.row.entry(i).or_default() += w * value;
+                    }
+                }
+            }
+            local.row.retain(|_, value| *value != 0.0);
+            add_fan(&mut k, &mut m, &local, -1.0, &mut cancelled)?;
+            common.area += local.area;
+            common.stiffness += local.stiffness;
+            common.inertia += local.inertia;
+            for (i, value) in local.row {
+                *common.row.entry(i).or_default() += value;
+            }
+        }
+        if !supported {
+            add_fan(&mut k, &mut m, &common, 1.0, &mut cancelled)?;
+        }
+    }
+    tied.drilling_change = Some(k.assemble());
+    for (matrix, mut change) in [(&mut tied.model.k, k), (&mut tied.model.m, m)] {
+        append_entries(&mut change, matrix, &mut cancelled)?;
+        *matrix = change.assemble();
+        if matrix.values().iter().any(|x| !x.is_finite()) {
+            return Err(PlateError::BadSection {
+                what: "shared drilling gauge overflow",
+            });
+        }
+    }
+    Ok(tied)
 }
 
 /// Tie multiple [`ShellComponent`] models along 1-D [`EdgeTie`] seams using work-conjugate
@@ -1715,7 +1933,7 @@ pub fn tie_shells_with_faces(
             let mut min_angle = f64::INFINITY;
             for &mt in &ftie.master_tris {
                 let gm = m_mesh.facet(mt)?;
-                let ang = det::acos(dot(gs.frame[2], gm.frame[2]).clamp(-1.0, 1.0));
+                let ang = frame_angle(gs.frame[2], gm.frame[2]);
                 min_angle = min_angle.min(ang);
             }
             max_angle_rad = max_angle_rad.max(min_angle);
@@ -2010,6 +2228,7 @@ pub fn tie_shells_with_faces(
             slave_dofs: total_budget_dofs,
         },
         glue_stiffness,
+        drilling_change: None,
         glue_damping,
         glue_damping_sources,
         comp_t,
@@ -3539,6 +3758,7 @@ mod tests {
                 slave_dofs: 1,
             },
             glue_stiffness: empty,
+            drilling_change: None,
             glue_damping: Some(damping.assemble()),
             glue_damping_sources: vec![GlueDampingSource {
                 rows: [vec![(0, 0, 0, -1.0), (1, 0, 0, 1.0)], vec![], vec![]],
@@ -4311,6 +4531,20 @@ mod tests {
             })
             .collect();
         ShellMesh::new(nodes, mesh.tris.clone()).expect("rotated mesh")
+    }
+
+    #[test]
+    fn frame_angle_resolves_parallel_diagonals_and_sub_sqrt_epsilon_rotations() {
+        let h = 1.0 / det::sqrt(2.0);
+        let diagonal = [h, -h, 0.0];
+        assert_eq!(frame_angle(diagonal, diagonal), 0.0);
+        assert_eq!(frame_angle(diagonal, [-h, h, 0.0]), core::f64::consts::PI);
+        for theta in [5e-11, 2e-10] {
+            let tilted = [h, -h, theta];
+            let angle = frame_angle(diagonal, tilted);
+            assert!((angle - theta).abs() < theta * 1e-14);
+            assert_eq!(angle > 1e-10, theta > 1e-10);
+        }
     }
 
     #[test]

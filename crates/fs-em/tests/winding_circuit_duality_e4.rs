@@ -16,9 +16,10 @@ mod material;
 use fs_em::{
     planar::PlanarMagnetostatics,
     spatial::{
-        SpatialMagneticMaterial, SpatialVectorMagnetostatics, VectorMagneticBoundary,
-        vector_potential::gauged::{
-            GaugeLane, GaugedSpatialControls, GaugedSpdSolver, solve_gauged_spatial_magnetostatics,
+        SpatialMagneticMaterial,
+        vector_potential::{
+            SpatialVectorMagnetostatics, VectorMagneticBoundary, VectorPotentialFace,
+            gauged::{GaugeLane, GaugedMagneticControls, GaugedSpdSolver},
         },
     },
     winding::{
@@ -36,7 +37,6 @@ use fs_em::{
 use fs_feec::weighted::WeightedAssemblyLimits;
 use fs_material::conductor::ElectricalPropertyBasis;
 use fs_rep_mesh::{Metric2, TetComplex, TriComplex2};
-use fs_solver::{CheckedCgConfig, LinearSolverControls};
 use material::{bundle, card, limits, linear};
 
 const MU0: f64 = 4.0e-7 * core::f64::consts::PI;
@@ -92,7 +92,7 @@ fn oriented_edge_step(mesh: &TriComplex2, a: usize, b: usize) -> (usize, i8) {
     }
 }
 
-fn build_cube_tet_mesh(n: usize) -> (TetComplex, Vec<[f64; 3]>) {
+fn build_cube_tet_mesh(n: usize) -> (TetComplex, Vec<[f64; 3]>, Vec<[u32; 4]>) {
     let mut positions = Vec::with_capacity((n + 1).pow(3));
     for k in 0..=n {
         for j in 0..=n {
@@ -123,7 +123,34 @@ fn build_cube_tet_mesh(n: usize) -> (TetComplex, Vec<[f64; 3]>) {
             }
         }
     }
-    (TetComplex::from_tets(positions.len(), &tets), positions)
+    (TetComplex::from_tets(positions.len(), tets.clone()), positions, tets)
+}
+
+fn uniform_bz_boundary(
+    problem: &SpatialVectorMagnetostatics,
+    positions: &[[f64; 3]],
+    b0: f64,
+) -> VectorMagneticBoundary {
+    let edge_vals: Vec<f64> = problem
+        .mesh()
+        .edges
+        .iter()
+        .map(|&[u, v]| {
+            let pu = positions[u as usize];
+            let pv = positions[v as usize];
+            b0 * 0.5 * (pu[0] + pv[0]) * (pv[1] - pu[1])
+        })
+        .collect();
+    VectorMagneticBoundary {
+        potential: problem
+            .exterior_faces()
+            .into_iter()
+            .map(|face| VectorPotentialFace {
+                face,
+                edge_integrals_wb: problem.face_edges(face).unwrap().map(|e| edge_vals[e]),
+            })
+            .collect(),
+    }
 }
 
 #[test]
@@ -316,21 +343,20 @@ fn g1_planar_filament_vs_distributed_homologous_cut_and_gauge_invariance() {
 
 #[test]
 fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
-    let (mesh, positions) = build_cube_tet_mesh(3);
+    let (mesh, positions, tets) = build_cube_tet_mesh(3);
     let n_tets = mesh.tets.len();
     let n_edges = mesh.edges.len();
-    let air = SpatialMagneticMaterial::Isotropic {
-        permeability_h_m: MU0,
-    };
+    let basis = ElectricalPropertyBasis::Conductivity;
+    let air_card = card(1.0e8, 0.0, MU0, basis);
+    let air = SpatialMagneticMaterial::Linear(bundle(&air_card, 300.0, basis));
     let problem = SpatialVectorMagnetostatics::new(
-        mesh.clone(),
         positions.clone(),
+        tets,
         vec![air; n_tets],
         WeightedAssemblyLimits {
             max_cells: 20_000,
-            max_edges: 20_000,
-            max_faces: 20_000,
-            max_nnz: 500_000,
+            max_dofs: 20_000,
+            max_triplets: 500_000,
         },
         &mut || false,
     )
@@ -338,59 +364,22 @@ fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
 
     // Prescribe tangential A on exterior boundary matching B = (0, 0, B0) => A = (0, B0 * x, 0).
     let b0 = 0.75;
-    let mut prescribed = Vec::new();
-    let ext_faces = problem.exterior_faces();
-    let mut is_ext_edge = vec![false; n_edges];
-    for f in ext_faces {
-        for e in problem.face_edges(f).unwrap() {
-            is_ext_edge[e] = true;
-        }
-    }
-    for (e, &[u, v]) in mesh.edges.iter().enumerate() {
-        if is_ext_edge[e] {
-            let pu = positions[u as usize];
-            let pv = positions[v as usize];
-            let mid_x = 0.5 * (pu[0] + pv[0]);
-            let dy = pv[1] - pu[1];
-            prescribed.push((e, b0 * mid_x * dy));
-        }
-    }
-    let boundary = VectorMagneticBoundary {
-        potential_wb: prescribed,
-    };
+    let boundary = uniform_bz_boundary(&problem, &positions, b0);
     let zero_j = vec![[0.0; 3]; n_tets];
-    let ctrls = GaugedSpatialControls {
-        linear: LinearSolverControls {
-            tolerance: 1.0e-11,
-            max_iters: 400,
-        },
-        regularization_beta: 1.0e-8,
-        harmonic_penalty: 1.0,
-        compatibility_tolerance: 1.0e-7,
-        spd_solver: GaugedSpdSolver::Cg,
-        fgmres_restart: 40,
-        fgmres_max_cycles: 20,
-    };
-    let sol_tc = solve_gauged_spatial_magnetostatics(
-        &problem,
-        &zero_j,
-        &boundary,
-        GaugeLane::TreeCotree,
-        &[],
-        ctrls,
-        &mut || false,
-    )
-    .unwrap();
-    let sol_cs = solve_gauged_spatial_magnetostatics(
-        &problem,
-        &zero_j,
-        &boundary,
-        GaugeLane::CoulombSaddle,
-        &[],
-        ctrls,
-        &mut || false,
-    )
-    .unwrap();
+    let mut tc_ctrl = GaugedMagneticControls::for_lane(GaugeLane::TreeCotree {
+        solver: GaugedSpdSolver::Cg,
+    });
+    tc_ctrl.linear_tolerance = 1.0e-13;
+    tc_ctrl.current_tolerance_a = 1.0e-3; // 1.6e-9 relative to B0/mu0 = 6e5 A/m
+    let mut cs_ctrl = GaugedMagneticControls::for_lane(GaugeLane::CoulombSaddle);
+    cs_ctrl.linear_tolerance = 1.0e-13;
+    cs_ctrl.current_tolerance_a = 1.0e-3;
+    let sol_tc = problem
+        .solve_gauged(&zero_j, &boundary, &[], tc_ctrl, &mut || false)
+        .unwrap();
+    let sol_cs = problem
+        .solve_gauged(&zero_j, &boundary, &[], cs_ctrl, &mut || false)
+        .unwrap();
 
     // Build a certified 3-D spanning surface S on the z = 1/3 interior plane (square [0,1]x[0,1])
     // and extract its EXACT oriented boundary 1-cycle c = d1^T S!
@@ -436,10 +425,10 @@ fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
 
     // Evaluate across TreeCotree AND CoulombSaddle (homologous gauge change!) AND exact analytic 5 * 0.75 * 1.0 = 3.75 Wb!
     let r_tc = spatial_loop
-        .evaluate_cochains(&mesh, &sol_tc.potential_wb, &sol_tc.face_flux_wb, 0.0, &mut || false)
+        .evaluate_cochains(&mesh, sol_tc.potential_wb(), sol_tc.face_flux_wb(), 0.0, &mut || false)
         .unwrap();
     let r_cs = spatial_loop
-        .evaluate_cochains(&mesh, &sol_cs.potential_wb, &sol_cs.face_flux_wb, 0.0, &mut || false)
+        .evaluate_cochains(&mesh, sol_cs.potential_wb(), sol_cs.face_flux_wb(), 0.0, &mut || false)
         .unwrap();
     assert!(r_tc.stokes_defect_wb < 1.0e-12 && r_cs.stokes_defect_wb < 1.0e-12);
     assert!((r_tc.total_linkage_wb - 3.75).abs() < 1.0e-9);
@@ -447,7 +436,7 @@ fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
 
     // Explicit 3-D gauge shift a -> a + d0 * phi leaves <a, c> invariant to machine epsilon!
     let d0 = mesh.d0();
-    let mut a_gauged = sol_tc.potential_wb.clone();
+    let mut a_gauged = sol_tc.potential_wb().to_vec();
     for (e, row) in d0.rows.iter().enumerate() {
         let mut grad_phi = 0.0;
         for &(v, ds) in row {
@@ -458,7 +447,7 @@ fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
         a_gauged[e] += grad_phi;
     }
     let r_gauged = spatial_loop
-        .evaluate_cochains(&mesh, &a_gauged, &sol_tc.face_flux_wb, 0.0, &mut || false)
+        .evaluate_cochains(&mesh, &a_gauged, sol_tc.face_flux_wb(), 0.0, &mut || false)
         .unwrap();
     assert!((r_gauged.active_linkage_de_rham_wb - r_tc.active_linkage_de_rham_wb).abs() < 1.0e-12);
 
@@ -467,7 +456,7 @@ fn g1_spatial_3d_de_rham_stokes_gauge_and_homologous_lane_invariance() {
     let dot_vjp: f64 = vjp
         .d_lambda_d_potential
         .iter()
-        .zip(&sol_tc.potential_wb)
+        .zip(sol_tc.potential_wb())
         .map(|(&g, &a)| g * a)
         .sum();
     assert!((dot_vjp - r_tc.active_linkage_de_rham_wb).abs() < 1.0e-13);
@@ -528,7 +517,7 @@ fn g1_reciprocity_massive_ampere_period_and_circuit_terminal_closure() {
             current_balance_tolerance_turns: 1.0e-9,
             inverse_residual_tolerance: 1.0e-9,
         },
-        CheckedCgConfig::default(),
+        linear(),
         &mut || false,
     )
     .unwrap();
@@ -624,87 +613,42 @@ fn g1_reciprocity_massive_ampere_period_and_circuit_terminal_closure() {
 #[test]
 fn e4_winding_circuit_end_to_end_gate() {
     // 1. Certified 3-D de Rham + Stokes + homologous gauge invariance (TreeCotree vs CoulombSaddle) + replay.
-    let (mesh3, pos3) = build_cube_tet_mesh(3);
-    let air3 = SpatialMagneticMaterial::Isotropic {
-        permeability_h_m: MU0,
-    };
+    let (mesh3, pos3, tets3) = build_cube_tet_mesh(3);
+    let basis3 = ElectricalPropertyBasis::Conductivity;
+    let air3_card = card(1.0e8, 0.0, MU0, basis3);
+    let air3 = SpatialMagneticMaterial::Linear(bundle(&air3_card, 300.0, basis3));
     let prob3 = SpatialVectorMagnetostatics::new(
-        mesh3.clone(),
         pos3.clone(),
+        tets3,
         vec![air3; mesh3.tets.len()],
         WeightedAssemblyLimits {
             max_cells: 20_000,
-            max_edges: 20_000,
-            max_faces: 20_000,
-            max_nnz: 500_000,
+            max_dofs: 20_000,
+            max_triplets: 500_000,
         },
         &mut || false,
     )
     .unwrap();
-    let mut is_ext = vec![false; mesh3.edges.len()];
-    for f in prob3.exterior_faces() {
-        for e in prob3.face_edges(f).unwrap() {
-            is_ext[e] = true;
-        }
-    }
     let b0 = 0.75;
-    let prescribed: Vec<(usize, f64)> = mesh3
-        .edges
-        .iter()
-        .enumerate()
-        .filter(|(e, _)| is_ext[*e])
-        .map(|(e, &[u, v])| {
-            let pu = pos3[u as usize];
-            let pv = pos3[v as usize];
-            (e, b0 * 0.5 * (pu[0] + pv[0]) * (pv[1] - pu[1]))
-        })
-        .collect();
-    let bc3 = VectorMagneticBoundary {
-        potential_wb: prescribed,
-    };
+    let bc3 = uniform_bz_boundary(&prob3, &pos3, b0);
     let zj = vec![[0.0; 3]; mesh3.tets.len()];
-    let ctrls = GaugedSpatialControls {
-        linear: LinearSolverControls {
-            tolerance: 1.0e-11,
-            max_iters: 400,
-        },
-        regularization_beta: 1.0e-8,
-        harmonic_penalty: 1.0,
-        compatibility_tolerance: 1.0e-7,
-        spd_solver: GaugedSpdSolver::Cg,
-        fgmres_restart: 40,
-        fgmres_max_cycles: 20,
-    };
-    let s_tc1 = solve_gauged_spatial_magnetostatics(
-        &prob3,
-        &zj,
-        &bc3,
-        GaugeLane::TreeCotree,
-        &[],
-        ctrls,
-        &mut || false,
-    )
-    .unwrap();
-    let s_tc2 = solve_gauged_spatial_magnetostatics(
-        &prob3,
-        &zj,
-        &bc3,
-        GaugeLane::TreeCotree,
-        &[],
-        ctrls,
-        &mut || false,
-    )
-    .unwrap();
-    let s_cs = solve_gauged_spatial_magnetostatics(
-        &prob3,
-        &zj,
-        &bc3,
-        GaugeLane::CoulombSaddle,
-        &[],
-        ctrls,
-        &mut || false,
-    )
-    .unwrap();
+    let mut tc_ctrl = GaugedMagneticControls::for_lane(GaugeLane::TreeCotree {
+        solver: GaugedSpdSolver::Cg,
+    });
+    tc_ctrl.linear_tolerance = 1.0e-13;
+    tc_ctrl.current_tolerance_a = 1.0e-3; // 1.6e-9 relative to B0/mu0 = 6e5 A/m
+    let mut cs_ctrl = GaugedMagneticControls::for_lane(GaugeLane::CoulombSaddle);
+    cs_ctrl.linear_tolerance = 1.0e-13;
+    cs_ctrl.current_tolerance_a = 1.0e-3;
+    let s_tc1 = prob3
+        .solve_gauged(&zj, &bc3, &[], tc_ctrl, &mut || false)
+        .unwrap();
+    let s_tc2 = prob3
+        .solve_gauged(&zj, &bc3, &[], tc_ctrl, &mut || false)
+        .unwrap();
+    let s_cs = prob3
+        .solve_gauged(&zj, &bc3, &[], cs_ctrl, &mut || false)
+        .unwrap();
 
     let d1 = mesh3.d1();
     let z_plane = 1.0 / 3.0;
@@ -743,13 +687,13 @@ fn e4_winding_circuit_end_to_end_gate() {
         spanning_faces: span_f,
     };
     let r1 = sloop
-        .evaluate_cochains(&mesh3, &s_tc1.potential_wb, &s_tc1.face_flux_wb, 2.0, &mut || false)
+        .evaluate_cochains(&mesh3, s_tc1.potential_wb(), s_tc1.face_flux_wb(), 2.0, &mut || false)
         .unwrap();
     let r2 = sloop
-        .evaluate_cochains(&mesh3, &s_tc2.potential_wb, &s_tc2.face_flux_wb, 2.0, &mut || false)
+        .evaluate_cochains(&mesh3, s_tc2.potential_wb(), s_tc2.face_flux_wb(), 2.0, &mut || false)
         .unwrap();
     let r_cs = sloop
-        .evaluate_cochains(&mesh3, &s_cs.potential_wb, &s_cs.face_flux_wb, 2.0, &mut || false)
+        .evaluate_cochains(&mesh3, s_cs.potential_wb(), s_cs.face_flux_wb(), 2.0, &mut || false)
         .unwrap();
     let replay_exact = r1.total_linkage_wb.to_bits() == r2.total_linkage_wb.to_bits();
     let gauge_diff = (r1.total_linkage_wb - r_cs.total_linkage_wb).abs();
@@ -786,6 +730,45 @@ fn e4_winding_circuit_end_to_end_gate() {
         Err(WindingDualityError::TerminalLawViolated { .. })
     );
     assert!(h1 && h2 && h3);
+
+    // Extra fresh-eyes edge guards:
+    // (a) Self-canceling 0-cycle 3-D loop is refused:
+    let mut zero_3d = sloop.clone();
+    zero_3d.loop_edges = vec![(0, 1), (0, -1)];
+    assert!(matches!(
+        zero_3d.certify_topology(&mesh3),
+        Err(WindingDualityError::InvalidInput(_))
+    ));
+    // (b) Negative WindingOrientation reverses active linkage on a fixed field:
+    let mut neg_loop = sloop.clone();
+    neg_loop.terminal.orientation = WindingOrientation::Negative;
+    let r_neg = neg_loop
+        .evaluate_cochains(&mesh3, s_tc1.potential_wb(), s_tc1.face_flux_wb(), 2.0, &mut || false)
+        .unwrap();
+    assert!((r_neg.active_linkage_de_rham_wb + r1.active_linkage_de_rham_wb).abs() < 1.0e-14);
+    assert!((r_neg.end_leakage_wb - r1.end_leakage_wb).abs() < 1.0e-15);
+    // (c) Axisymmetric mesh is refused by planar_filament_linkage_vjp and planar_distributed_linkage_vjp:
+    let axi_mesh = TriComplex2::from_indexed_triangles(
+        "c8pn-axi-refusal",
+        vec![[0.1, 0.0], [0.2, 0.0], [0.1, 0.1]],
+        vec![[0, 1, 2]],
+        Metric2::Axisymmetric {
+            angular_span: core::f64::consts::TAU,
+        },
+    )
+    .unwrap();
+    let axi_term = WindingTerminal {
+        terminal_id: "axi_test".to_string(),
+        turns: 1.0,
+        orientation: WindingOrientation::Positive,
+        resistance_model: WindingResistanceModel::LumpedOhm(0.1),
+        leakage_model: WindingLeakageModel::EndInductanceH(0.0),
+        realization: WindingRealization::DistributedStranded,
+    };
+    assert!(matches!(
+        planar_distributed_linkage_vjp(&axi_mesh, &axi_term, &[1.0]),
+        Err(WindingDualityError::InvalidInput(_))
+    ));
 
     println!(
         "E4_WINDING_CIRCUIT_OK case=e4.winding_circuit seed=0 lambda_3d_wb={:.6} stokes_defect_wb={:.3e} gauge_diff_wb={gauge_diff:.3e} v_res_v={:.3e} replay_exact={replay_exact} hostile_refused=3/3",

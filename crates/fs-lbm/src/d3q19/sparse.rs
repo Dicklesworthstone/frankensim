@@ -452,6 +452,12 @@ impl SparseGrid3 {
         self.steps
     }
 
+    /// The free-surface owner streams directly into these populations.
+    /// Count its completed sweeps on the same clock as the sparse kernels.
+    pub(super) fn finish_sweep(&mut self) {
+        self.steps += 1;
+    }
+
     /// Bytes of population state currently allocated — exactly
     /// proportional to the active set.
     #[must_use]
@@ -638,7 +644,7 @@ impl SparseGrid3 {
             return Err(SparseError3::Cancelled);
         }
         std::mem::swap(&mut self.pre, &mut self.next);
-        self.steps += 1;
+        self.finish_sweep();
         Ok(())
     }
 
@@ -764,7 +770,7 @@ impl SparseGrid3 {
         }
         let publication_started = observed.then(std::time::Instant::now);
         std::mem::swap(&mut self.pre, &mut self.next);
-        self.steps += 1;
+        self.finish_sweep();
         let publication_wall_ns = publication_started.map(|start| nonzero_wall_ns(start.elapsed()));
 
         Ok(

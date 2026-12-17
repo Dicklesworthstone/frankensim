@@ -9,6 +9,10 @@
 #[cfg(feature = "ensemble")]
 pub mod ensemble;
 
+/// Weak-constraint nonlinear 4D-Var variational assimilation (`fs-ascent` L-BFGS + FD gate).
+#[cfg(feature = "variational")]
+pub mod variational;
+
 /// Damped, iterated observation updates with caller-supplied model Jacobians.
 pub mod iterated;
 

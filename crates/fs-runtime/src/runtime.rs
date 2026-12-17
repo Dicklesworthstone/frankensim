@@ -87,6 +87,9 @@ impl ProbeTarget {
             Self::ObserverCell(index) => match (observers[*index])(system) {
                 Some(Observed::Cell(value)) => Some(value),
                 Some(Observed::Gas { temperature_k, .. }) => Some(temperature_k),
+                Some(Observed::VoxelCht {
+                    peak_temperature_k, ..
+                }) => Some(peak_temperature_k),
                 _ => None,
             },
             _ => None,
@@ -731,6 +734,9 @@ impl AssemblyRuntime {
                 dst[0] = match (self.observers[*i])(&self.system) {
                     Some(Observed::Cell(t)) => t,
                     Some(Observed::Gas { temperature_k, .. }) => temperature_k,
+                    Some(Observed::VoxelCht {
+                        peak_temperature_k, ..
+                    }) => peak_temperature_k,
                     _ => f64::NAN,
                 };
             }
@@ -748,6 +754,7 @@ impl AssemblyRuntime {
             ProbeTarget::ObserverHeatRate(i) => {
                 dst[0] = match (self.observers[*i])(&self.system) {
                     Some(Observed::HeatRate(q)) => q,
+                    Some(Observed::VoxelCht { base_heat_w, .. }) => base_heat_w,
                     _ => f64::NAN,
                 };
             }

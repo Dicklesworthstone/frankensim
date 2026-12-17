@@ -77,7 +77,8 @@ pub struct FitOptions {
     /// Pole count (pairs count 2); the starting pole set has exactly
     /// this order.
     pub order: usize,
-    /// Pole-relocation iterations (each is one LS + one eigensolve).
+    /// Pole-relocation iterations. A collapsed transfer normalization may
+    /// require a second least-squares solve before the eigensolve.
     pub iterations: usize,
     /// Row weighting preset (recorded in the report).
     pub weights: WeightPreset,
@@ -323,7 +324,9 @@ pub fn vector_fit(omega: &[f64], h: &[C64], opts: &FitOptions) -> Result<FitOutc
 /// use `s=i*omega`, so acoustic `exp(-i*omega*t)` samples must be conjugated.
 ///
 /// # Errors
-/// The same input, order, eigensolve and sigma-collapse refusals as [`vector_fit`].
+/// The same input, order and eigensolve refusals as [`vector_fit`]. A
+/// vanishing relaxed normalization gets one fixed-direct solve, as for
+/// multiport fits. Nonfinite solutions still refuse as [`VfError::SigmaCollapse`].
 pub fn vector_fit_transfer(
     omega: &[f64],
     h: &[C64],
@@ -356,7 +359,7 @@ fn vector_fit_with_policy(
     let mut iterations_run = 0usize;
     let mut final_move = 0.0f64;
     for _ in 0..opts.iterations {
-        let (new_terms, movement) = relocate_once(omega, h, &weights, &terms, opts)?;
+        let (new_terms, movement) = relocate_once(omega, h, &weights, &terms, opts, &policy)?;
         terms = new_terms;
         iterations_run += 1;
         final_move = movement;
@@ -441,6 +444,66 @@ fn validate(omega: &[f64], h: &[C64], opts: &FitOptions) -> Result<(), VfError> 
     Ok(())
 }
 
+/// Solve the homogeneous sample equations plus their normalization row.
+/// With a vanishing direct term we cannot divide the relaxed solution by
+/// that term. Fix it at the signed floor and solve the sample equations
+/// again without the normalization row (relaxed VF, Gustavsen 2006).
+pub(crate) fn solve_relaxed_sigma(
+    a: &mut [f64],
+    rows: usize,
+    columns: usize,
+    rhs: &[f64],
+) -> Result<Vec<f64>, VfError> {
+    let samples = a[..(rows - 1) * columns].to_vec();
+    let mut x = solve_ls_equilibrated(a, rows, columns, rhs);
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(VfError::SigmaCollapse);
+    }
+    let direct = x[columns - 1];
+    let floor = 1.0e-12_f64;
+    if direct.abs() < floor {
+        x = fixed_sigma_direct(&samples, rows - 1, columns, floor.copysign(direct));
+        if x.iter().any(|v| !v.is_finite()) {
+            return Err(VfError::SigmaCollapse);
+        }
+    }
+    Ok(x)
+}
+
+#[test]
+fn collapsed_normalization_resolves_the_sample_equations_with_either_sign() {
+    // In coordinates y = x - 2d the relaxed objective is
+    // y² + d² + (y + eps*d - 1)². It gives y ≈ 1/2 and d ≈ eps/2.
+    // With d fixed and the last row removed, the minimum has y = 0.
+    // Merely clamping the relaxed d leaves an O(1) residual.
+    for eps in [-1.0e-13_f64, 1.0e-13] {
+        let mut a = [1.0, -2.0, 0.0, 1.0, 1.0, -2.0 + eps];
+        let solution = solve_relaxed_sigma(&mut a, 3, 2, &[0.0, 0.0, 1.0]).expect("full rank");
+        let d = 1.0e-12_f64.copysign(eps);
+        assert_eq!(solution[1].to_bits(), d.to_bits());
+        assert!((solution[0] / d - 2.0).abs() < 1.0e-13);
+    }
+}
+
+/// Sample columns may include a local numerator before the sigma residues.
+pub(crate) fn fixed_sigma_direct(
+    sample_rows: &[f64],
+    rows: usize,
+    ncols: usize,
+    d_tilde: f64,
+) -> Vec<f64> {
+    let free = ncols - 1;
+    let mut a = vec![0.0f64; rows * free];
+    let mut rhs = vec![0.0f64; rows];
+    for r in 0..rows {
+        a[r * free..(r + 1) * free].copy_from_slice(&sample_rows[r * ncols..r * ncols + free]);
+        rhs[r] = -d_tilde * sample_rows[r * ncols + free];
+    }
+    let mut x = solve_ls_equilibrated(&mut a, rows, free, &rhs);
+    x.push(d_tilde);
+    x
+}
+
 /// One relocation: LS solve of the relaxed sigma system, then the new
 /// poles as zeros of sigma. Returns the conjugate-closed, stability-
 /// flipped new terms and the largest pole movement.
@@ -450,6 +513,7 @@ fn relocate_once(
     weights: &[f64],
     terms: &[PoleTerm],
     opts: &FitOptions,
+    policy: &DirectTermPolicy,
 ) -> Result<(Vec<PoleTerm>, f64), VfError> {
     let order: usize = terms.iter().map(PoleTerm::state_dim).sum();
     // Residue coords + optional d + optional e; a pinned term gets NO
@@ -505,7 +569,10 @@ fn relocate_once(
         let _ = i;
     }
     rhs[last] = mean_wt * omega.len() as f64;
-    let x = solve_ls_equilibrated(&mut a, nrows, ncols, &rhs);
+    let x = match policy {
+        DirectTermPolicy::SignedTransfer => solve_relaxed_sigma(&mut a, nrows, ncols, &rhs)?,
+        DirectTermPolicy::Impedance => solve_ls_equilibrated(&mut a, nrows, ncols, &rhs),
+    };
     let d_tilde = x[ncols - 1];
     if d_tilde.abs() < 1.0e-12 {
         return Err(VfError::SigmaCollapse);

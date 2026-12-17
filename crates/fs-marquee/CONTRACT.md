@@ -19,7 +19,8 @@ no-claim boundary.
 - `scope_summary()`: static diagnostic text for agents, ledgers, and reports.
 - `VERSION`: crate version for provenance stamping.
 - With `marquee`: `study::{PlateWithHoles, StudyConfig, StudyReport,
-  IterRecord, StudyRunner, StudyAdvance, ThermalSource, run_study, solve_and_grade_with_source}`.
+  IterRecord, StudyRunner, StudyAdvance, ThermalSource, TemperatureMap, run_study,
+  solve_and_grade_with_source}`.
   `ThermalSource` declares a finite affine load, nonnegative on the unit plate
   and not identically zero. `StudyRunner::new_with_source` uses it in the state,
   compliance, DWR goal and every line-search trial, and binds it into the trace.
@@ -79,13 +80,28 @@ inputs and code, but it is not yet a cross-ISA golden-proofed lane.
 The synchronous `StudyRunner` admits and projects once, then `advance` performs
 one accepted transition without mutating its previous state on a solver error.
 `design`, `iterations`, and `report` expose the retained state. The batch
-`run_study` delegates to this same runner. A caller can stop, meter or persist
-between transitions; each transition has one current-design solve and at most
-nine line-search solves (each grade also runs its DWR estimator).
+`run_study` delegates to this same runner. Each evaluation uses one coarse
+primal solve and one enriched solve. The homogeneous compliance adjoint is
+the primal. Its nodal field also supplies the shape-gradient probes.
+
+By default the runner retains only the accepted gradient and scalar evidence alongside
+the design. The next transition starts from these values. For a complete
+uninterrupted run, the thermal CLI budgets zero evaluations for zero steps,
+one for a stationary study, and at most `1 + 9 × steps` otherwise (initial
+design plus bounded Armijo trials). The solver iteration fields describe
+the solve that produced each value, including a reused value.
+
+Before stepping, `enable_temperature_map` opts into retaining samples from
+the same coarse Q1 solution at uniform cell centers, up to 32 × 32. The
+plate SDF masks holes and their rims. `temperature_map` is absent until
+the first committed transition. Rejected trials and interruptions leave
+the last accepted samples intact. Sampling adds no solve and does not enter
+the objective or trace hash. G3 checks every sample against a fresh solve
+of the accepted geometry. Sample extrema give no bound on the continuous peak.
 
 `advance_controlled` additionally accepts a continuation callback. It polls
 before assembly, between state-solve/goal/DWR phases, for each hole's gradient,
-between Armijo trials, and before committing a transition. A false callback
+between Armijo trials, per sampled row, and before committing a transition. A false callback
 returns `StudyAdvance::Interrupted` with the prior accepted design, trace and
 iteration count unchanged. `Advanced` and `Complete` distinguish a committed
 transition from an already-finished run. The ordinary `advance` delegates with
@@ -94,9 +110,9 @@ an always-true callback and retains its existing boolean API.
 The thermal CLI uses these checks for cancellation and wall-budget enforcement,
 including during prefix replay. It retains the last accepted state with a
 cancelled or budget-exhausted terminal and the observed elapsed charge. Failed
-replay leaves the existing durable checkpoint untouched. No callback polls
-inside individual assembly, linear-solve or DWR kernels, and no intra-kernel
-cancellation-latency guarantee is claimed.
+replay leaves the existing durable checkpoint untouched. DWR also polls
+before and after the enriched solve. Individual assemblies, linear solves
+and indicator integration remain synchronous.
 
 ## Unsafe boundary
 

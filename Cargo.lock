@@ -1088,6 +1088,7 @@ name = "fs-assimilate"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-ascent",
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
@@ -2051,6 +2052,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-kinematics"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-motion",
+ "fs-obs",
+ "fs-qty",
+ "fs-query",
+ "fs-solver",
+ "fs-spectral",
+]
+
+[[package]]
 name = "fs-la"
 version = "0.0.1"
 dependencies = [
@@ -2130,6 +2147,18 @@ dependencies = [
  "fsqlite",
  "fsqlite-ext-json",
  "fsqlite-types",
+]
+
+[[package]]
+name = "fs-machine"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-kinematics",
+ "fs-obs",
+ "fs-qty",
+ "fs-symmetry",
 ]
 
 [[package]]
@@ -2395,9 +2424,11 @@ dependencies = [
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
+ "fs-la",
  "fs-qty",
  "fs-rand",
  "fs-toleralloc",
+ "fs-uq",
  "fs-voi",
 ]
 
@@ -2765,6 +2796,7 @@ dependencies = [
  "fs-geom",
  "fs-ivl",
  "fs-math",
+ "fs-rep-mesh",
 ]
 
 [[package]]

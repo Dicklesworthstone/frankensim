@@ -1,0 +1,19 @@
+# e2iz's release case contribution. The E1 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e1"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e1.tangent_rigidity"
+version = 1
+purpose = "Tangent rigidity, dual self-stress, whitened normal-operator N_V/N_C spectral health via fs-spectral, Maxwell-Calladine index falsifier, Bennett 4R and Bricard 6R overconstrained oracles, second-order collinear-toggle rigidity, near-singular Unknown band, and SingularityMarginMonitor demotion."
+owning_bead = "frankensim-ext-kinematics-tangent-rigidity-e2iz"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test tangent_rigidity_e1 e1_tangent_rigidity_whitening_invariance_gauge_convention_and_refusals -- --exact --nocapture 2>&1 | awk "/^E1_TANGENT_RIGIDITY_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E1_TANGENT_RIGIDITY_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Bennett 4R and Bricard 6R exact overconstrained mobility/self-stress, unit-rescaling and permutation invariance of whitened normal spectra, Maxwell-Calladine index identity = 0, second-order toggle prestress rigidity, near-singular Unknown band, SpectralHealthConvention lossless round-trip, and cancellation refusal."

@@ -22,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use fs_contact::sustained::{
     ContactLawError, ContactLinearization, ContactPoint, NaturalMapScales, linearize,
 };
-use fs_math::eft::fused_mul_add;
+use fs_math::eft::{fused_mul_add, hypot};
 use fs_solver::{
     Globalization, LineSearchConfig, NewtonError, NewtonKrylovConfig, NewtonKrylovState,
     NewtonStallDiagnosis, NonlinearProblem,
@@ -214,9 +214,11 @@ fn pose_rounding_force(
     capacity: f64,
     step: f64,
 ) -> f64 {
-    let error = step * slip_rounding[0].hypot(slip_rounding[1]);
-    let trial = (step * centered_slip[0] + opposing_force[0])
-        .hypot(step * centered_slip[1] + opposing_force[1]);
+    let error = step * hypot(slip_rounding[0], slip_rounding[1]);
+    let trial = hypot(
+        step * centered_slip[0] + opposing_force[0],
+        step * centered_slip[1] + opposing_force[1],
+    );
     if trial - error > capacity {
         error * capacity / (trial - error)
     } else {
@@ -276,15 +278,15 @@ fn friction_audit(
     pose_rounding_n: f64,
     controls: Controls,
 ) -> Result<FrictionCheck, ContactLawError> {
-    let magnitude = opposing_force[0].hypot(opposing_force[1]);
-    let slip = centered_slip[0].hypot(centered_slip[1]);
+    let magnitude = hypot(opposing_force[0], opposing_force[1]);
+    let slip = hypot(centered_slip[0], centered_slip[1]);
     let capacity = mu * normal_force.max(0.0);
     let force_scale =
         controls.force_tolerance + controls.relative_tolerance * magnitude.max(capacity);
     let predicted = if centered_slip == predicted_slip {
         slip
     } else {
-        predicted_slip[0].hypot(predicted_slip[1])
+        hypot(predicted_slip[0], predicted_slip[1])
     };
     let slip_scale =
         controls.displacement_tolerance + controls.relative_tolerance * slip.max(predicted);
@@ -300,7 +302,7 @@ fn friction_audit(
     let residual_norm = if capacity == 0.0 {
         magnitude
     } else {
-        natural_residual[0].hypot(natural_residual[1])
+        hypot(natural_residual[0], natural_residual[1])
     };
     let residual = residual_norm / (force_scale + pose_rounding_n);
     let cone = (magnitude - capacity).max(0.0) / force_scale;
@@ -371,7 +373,7 @@ pub(crate) fn check_friction(
                 residual: 0.0,
                 friction_work_j: -0.5 * (qx * x + qy * y),
                 work_tolerance_j: 0.5
-                    * (controls.force_tolerance * x.hypot(y)
+                    * (controls.force_tolerance * hypot(x, y)
                         + controls.force_tolerance * controls.displacement_tolerance),
                 magnitude_n: 0.0,
                 stuck: false,
@@ -1123,9 +1125,8 @@ impl Workspace {
                 } else {
                     self.force[t.normal].max(self.cache.normal_force[t.normal])
                 };
-                let reference = self.force[a]
-                    .hypot(self.force[a + 1])
-                    .max(t.mu * normal_reference);
+                let reference =
+                    hypot(self.force[a], self.force[a + 1]).max(t.mu * normal_reference);
                 let scale = controls.force_tolerance + controls.relative_tolerance * reference;
                 self.scales[a] = scale;
                 self.scales[a + 1] = scale;

@@ -15,6 +15,25 @@
 
 export const PEAK_CEILING = 0.55;
 
+// The wire preload ramp can finish while the head is still moving. Start
+// calibration and playback from the same unstruck state. Use Live's own
+// sleep decision and its 8.4 s snare test horizon at 48 kHz.
+/** Return the settled snare, freeing the unpublished candidate on refusal. */
+export function settleSnare(p) {
+  try {
+    for (let frames = 0; !p.asleep(); frames += 128) {
+      if (frames >= 8.4 * 48000) throw new Error('Snare wire preload did not settle within 8.4 s.');
+      if (!p.render(128, 1).every(Number.isFinite) || !Number.isFinite(p.kinetic())) {
+        throw new Error('Snare wire preload produced nonfinite pressure or kinetic energy.');
+      }
+    }
+    return p;
+  } catch (e) {
+    p.free();
+    throw e;
+  }
+}
+
 /** The table's row for `scale`: exact, else interpolated in log level between the neighbours. */
 export function levelAt(rows, scale) {
   const keys = Object.keys(rows).map(Number).filter((s) => Number.isFinite(s) && rows[s]).sort((a, b) => a - b);

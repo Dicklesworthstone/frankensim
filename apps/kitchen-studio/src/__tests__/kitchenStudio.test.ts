@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 import {
   EQUIPMENT_CATALOG,
@@ -28,13 +29,13 @@ import {
   webglYUpToBlenderZUp,
   type SimReplayArchiveV2,
 } from "../sim/ReplaySchema.ts";
-import { TickScheduler, createLcg } from "../sim/TickScheduler.ts";
+import { RUSH_TICKS, TickScheduler, createLcg } from "../sim/TickScheduler.ts";
 import {
   CLIMATE_PRESETS,
   computeComparisonDiff,
   getClimateSpec,
 } from "../controls/ComparisonEngine.ts";
-import { buildCanonicalWhatIfFsim } from "../controls/NativeLoopbackClient.ts";
+import { buildCanonicalWhatIfFsim, validatedProjectHash } from "../controls/NativeLoopbackClient.ts";
 import {
   evaluateWalkInSurrogatePack,
   FDA_BOX_AIR_MAX_DECIDEGF,
@@ -47,6 +48,39 @@ import {
 } from "../three/ProceduralMaterials.ts";
 
 describe("TickScheduler & Seeded LCG Determinism", () => {
+  it("keeps the exact 180 s endpoint and begins the next loop on tick one", () => {
+    const scheduler = new TickScheduler({ cycleTicks: RUSH_TICKS });
+    scheduler.seek(0.019);
+    assert.equal(scheduler.simTimeSec, 1 / 60);
+    scheduler.seek(180 - 1 / 60);
+    const visited: number[][] = [];
+    scheduler.advanceFixedDelta(2 / 60, (_, time, tick) => visited.push([time, tick]));
+    assert.deepEqual(visited, [[180, 10800], [1 / 60, 1]]);
+    scheduler.seek(999);
+    assert.equal(scheduler.tickIndex, 10800);
+  });
+
+  it("G3 keeps the requested playback rate across refresh rates and loop boundaries", () => {
+    for (const hz of [30, 60, 120, 144]) {
+      for (const speed of [0.25, 1, 4, 16]) {
+        const scheduler = new TickScheduler({ cycleTicks: RUSH_TICKS });
+        scheduler.setSpeed(speed);
+        for (let frame = 0; frame <= hz; frame++) {
+          scheduler.advanceHostFrame(frame * 1000 / hz);
+        }
+        assert.equal(scheduler.tickIndex, speed * 60, `${speed}× at ${hz} Hz`);
+      }
+    }
+    const scheduler = new TickScheduler({ cycleTicks: RUSH_TICKS });
+    scheduler.seek(179.9);
+    scheduler.setSpeed(16);
+    scheduler.advanceHostFrame(0);
+    assert.equal(scheduler.advanceHostFrame(1000 / 60).tickIndex, 10);
+    assert.equal(scheduler.advanceHostFrame(120).stepsExecuted, 48);
+    assert.equal(scheduler.advanceHostFrame(500).stepsExecuted, 0);
+    assert.equal(scheduler.advanceFixedDelta(1 / 60).stepsExecuted, 1);
+  });
+
   it("produces bit-identical seeded LCG streams for identical seeds", () => {
     const a = createLcg(0x51a7f3);
     const b = createLcg(0x51a7f3);
@@ -429,12 +463,51 @@ describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engin
     assert.ok(ood.escalate_reason !== null);
   });
 
+  it("accepts only structural validation of the submitted cookline project", async () => {
+    const bus = new ParamBus();
+    const source = buildCanonicalWhatIfFsim("mall-qsr-v1", bus.snapshot());
+    // CLI wire example only. No native run is implied by this parser test.
+    const receipt = {
+      schema: "frankensim.cli.result.v1", command: "validate", status: "ok",
+      authority: "structural-project-admission", finding_count: 0, project_hash: "ab".repeat(32),
+    };
+    const packet = (result: typeof receipt) => JSON.stringify({
+      status: "ok", exit_code: 0, source_sha256: createHash("sha256").update(source).digest("hex"),
+      receipt_stdout: JSON.stringify(result),
+    });
+    assert.equal(await validatedProjectHash(source, packet(receipt)), receipt.project_hash);
+    bus.set("fuel_mode", 1);
+    const changed = buildCanonicalWhatIfFsim("mall-qsr-v1", bus.snapshot());
+    assert.equal(await validatedProjectHash(changed, packet(receipt)), null);
+    assert.equal(await validatedProjectHash(source, packet({ ...receipt, finding_count: 1 })), null);
+    assert.equal(await validatedProjectHash(source, packet({ ...receipt, command: "run" })), null);
+    assert.equal(await validatedProjectHash(source, "<html>Studio</html>"), null);
+  });
+
+  it("G0 withholds the walk-in verdict and delta when a comparison leaves the model range", () => {
+    const bus = new ParamBus();
+    const compare = () => computeComparisonDiff("fast-casual-v1", "gas_vs_induction", bus.snapshot(), 45, 2700);
+    bus.set("walkin_hot_pans", 31);
+    const refused = compare();
+    for (const side of [refused.baseline, refused.candidate]) {
+      assert.equal(side.peakWalkinF, null);
+      assert.equal(side.walkinPass41F, null);
+      assert.equal(side.surrogate.decision, "escalate");
+      assert.ok(side.surrogate.escalate_reason);
+      assert.ok(!("peak_box_air_decidegf" in side.surrogate));
+    }
+    assert.equal(refused.deltaPeakWalkinF, null);
+    assert.ok(refused.deltaRtuCoolingKw < 0);
+    bus.set("walkin_hot_pans", 30);
+    assert.equal(compare().deltaPeakWalkinF, 0);
+  });
+
   it("Split-screen comparison computes quantitative deltas and generates Law V-L16 clean canonical .fsim", () => {
     const bus = new ParamBus();
     const walkinDiff = computeComparisonDiff("catering-commissary-v1", "walkin_btu_wall", bus.snapshot(), 45, 2700);
     assert.equal(walkinDiff.baseline.walkinPass41F, false);
     assert.equal(walkinDiff.candidate.walkinPass41F, true);
-    assert.ok(walkinDiff.deltaPeakWalkinF < -4.0);
+    assert.ok(walkinDiff.deltaPeakWalkinF !== null && walkinDiff.deltaPeakWalkinF < -4.0);
 
     const fuelDiff = computeComparisonDiff("michelin-brigade-v1", "gas_vs_induction", bus.snapshot(), 45, 2700);
     assert.ok(fuelDiff.deltaRtuCoolingKw < -1.0);

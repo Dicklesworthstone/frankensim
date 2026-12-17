@@ -42,6 +42,25 @@ and dimensionless values), valid SI prefix rescalings (`mm`, `mm/s`, `mW`,
 preserved, and resolved units survive receipts, JSON/HTML reports, and
 format-9 `EvidencePackage` claims.
 
+Fixed-step transient studies eligible to request terminal adjoints use
+`assembly-decision-v9` when the assembly contains a fluid cavity without
+chemistry, including coupled mechanical readings. Otherwise they use
+`assembly-decision-v8` if they vary an initial state or select a thermocouple,
+`temperature`, `displacement` or `angular-velocity` reading. This includes
+automatic solver selection and tangent uncertainty propagation. Other
+eligible studies retain `assembly-decision-v7`. Studies outside this group
+using `beat-frequency` or decimated or lagged fixed-step `final` readings
+use `assembly-decision-v6`.
+Old reports remain readable. A checkpoint with a different decision
+revision requires a fresh run for these studies.
+
+The beat-frequency estimate counts half cycles between zero crossings
+on the probe's own sample clock. A zero plateau counts once at its temporal
+midpoint when bracketed by opposite signs. A touch does not count.
+The estimate excludes unsampled solver steps. Microphones
+emit on complete decimation blocks. Event times and spectra do not define
+sampled waveforms. No aliasing or harmonic rejection is claimed.
+
 Admission also intersects study limits and capability grants with the base
 assembly's budget and operation grants before opening a ledger: effective wall
 and memory budgets are `min(study, model)`, `materialize_assembly` propagates
@@ -55,11 +74,39 @@ replicate products, LHS `replicates in 2..=256` with exact divisibility and
 `>= 2` strata per replicate, QMC `replicates in 2..=256` with power-of-two
 points per replicate `>= 2` and `1..=10` parameters (refusing non-power-of-two
 combinations such as `samples=10, replicates=2` rather than rounding up past
-author ceilings), atomic tangent minimum evaluation requirements (`2 + 2 * n`),
+author ceilings), atomic tangent minimum evaluation requirements (`2 + 2 * n`
+plus one when the nominal point differs from the mean),
 and checked workspace/output memory estimates against the intersected memory
 ceiling (`cli-assembly-study-budget` / `cli-assembly-study-memory-budget`).
 
-Gradients come from `System::trajectory_adjoint` (transient, using
+For a transient `final` reading the trajectory ends at that probe's last
+sample, even when a different constraint samples through the horizon.
+The adjoint keeps the original run horizon when stepping to an observation.
+It uses the forward sampler's tolerance and refuses a missed tick. Full-rate
+probes retain a shortened last step at the horizon. The solver requires one
+to 200,000 accepted steps and uses up to 128 simultaneous checkpoints.
+For a part with separate mechanical and thermal states, each reading or
+initial condition must resolve to a unique matching coordinate. A lagged
+thermocouple starts at the initial temperature and applies gain
+`1 - exp(-Δt/τ)` to the difference between the accepted end temperature
+and the previous reading at every step, before output decimation.
+Its adjoint includes the initial reading. The time constant and step
+schedule stay fixed. Adaptive trajectory adjoints remain unsupported.
+
+The motion coordinate must match the forward reader's translational or
+rotational port, including when an initial velocity is zero. A closed
+ideal-gas cavity exposes volume and temperature in SI. The state map
+uses `V/V₀` internally so centered perturbations scale with cavity size.
+At the last sample the pressure derivative uses `dp = (p/T) dT - (p/V) dV` and total
+internal energy uses `dU = m (cp(T) - R) dT`. These derivatives hold
+mass and composition fixed. Changing the initial gas temperature at
+prescribed pressure also changes the loaded mass, so that design input
+is refused by the adjoint. The reverse sweep uses centered differences
+for state transitions. G1/G3 compare the force-balanced piston derivatives
+against the pressure law, insulated work, a change of scale and forward
+perturbations.
+
+Gradients come from `System::trajectory_adjoint_to` (transient, using
 boundary-backed constant sources via `with_boundary_backed_sources`) or
 `System::step_sensitivity_adjoint` + exact conductance pullback (stationary),
 and BOTH the objective and EVERY inequality constraint (with signed `at-most`
@@ -89,6 +136,79 @@ failure). Completed design studies run `assembly_run`'s eight-term QoI
 uncertainty budget at the accepted incumbent (`optimum_budget_target:
 "accepted-incumbent"`).
 
+Each writable physical input has one study variable. Assignment aliases such
+as `velocity_x` and `velocity-x` resolve to the same slot. Assembly names
+remain literal. Duplicate writers refuse before ledger creation. Transient
+and modal probe units come from declarations. Reading a retained lowering
+checks its artifact, canonical body hash and admitted assembly without
+constructing a new system. The wall budget includes study setup, including
+card discovery. Design and uncertainty studies share one wall deadline
+across forward solves, adjoint lowering and reverse sweeps. A deadline
+requests cancellation at the next kernel checkpoint. Expiry during a design
+eligibility check ends the search without charging a solve or triggering
+fallback. A solver result returned after the deadline consumes an attempt
+and contributes no observation or incumbent. Completion requires
+the cumulative charge to fit the grant on both write and replay. Cached
+tangent studies must match the mean to their retained sample and trace hash.
+A completed search can reuse a retained winner on resume.
+`incumbent_rebuilt` identifies an extra forward solve to reconstruct its
+artifacts. The solver charges its elapsed time separately from the count of
+design trials.
+
+For transient voxel CHT, admission queries the selected material properties
+and grid shape without solving the flow. A prescribed alloy conductivity
+displaces the bulk conductivity in lowering and uncertainty propagation.
+This changes the lowering hash for assemblies with that override. Earlier
+receipts remain readable. A partial assembly needing reconstruction from
+the old hash requires a fresh run. The memory
+estimate includes 4 KiB per voxel and is checked again on trial grids. This
+is a workspace estimate, not a measured peak. The 32,768-cell owner limit
+still applies. The remaining wall grant drives a shared cancellation gate
+through flow initialization, stepping and verification solves. Cancellation
+is cooperative at solver polls. Resumed assemblies reconstruct the system
+inside the first stage that needs it, after the original grant is restored.
+
+New assembly studies share the `run` artifact kinds for assembly source and
+material and interface packs. The same bytes can be inputs to both operations
+in one ledger. Earlier study-only inputs keep their original artifact kinds
+when read or resumed. No existing ledger is relabeled. Auxiliary solve times
+are operation metrics keyed by `wall_s_metric`. Their values stay outside
+the content hashes of selected-point budgets, reports and packages.
+
+In revision `assembly-decision-v4`, `feasible` requires all nominal study
+constraints to hold at their declared inclusive limits. KKT convergence
+uses the optimizer's numerical tolerance separately. A converged adjoint
+point with a small positive residual still has `feasible: false` and a
+negative nominal margin for that constraint. Derivative-free
+search minimizes the largest constraint violation (zero for a feasible
+point), then the objective, keeping the earliest exact tie.
+Non-finite objective or constraint arithmetic cannot produce a winner.
+If the feasibility flags in an older checkpoint disagree with the limits,
+start a fresh run. Uncertainty studies outside the v6 and v7 cases retain revision v3.
+
+Card-only and mixed designs evaluate the declared card indices first.
+Remaining combinations follow declaration order, last variable varying
+fastest. The solver decodes one combination at a time. A nonzero starting
+index selects revision v5 unless v6 applies, to avoid reusing a result computed in the old
+order. A checkpoint that started on the wrong cards requires a fresh run.
+
+Design reports identify the objective
+sense and target, variable order and SI dimensions, selected cards and
+constraint relations. For a discrete winner, `pack_hash` identifies the
+retained file bytes and `card_hash` identifies the material used by the
+solver. HTML displays both identities. Replay checks the selected design
+against its checkpoint and the selected material against that option's
+pack. A positive nominal margin means clearance in probe
+units. Each supported constraint (final, min, max) gets its own requirement
+at the selected point, alongside the base requirements. Its `budget_id`
+links to the terms and missing bounds in `optimum_qoi_budget`. Other
+statistics and unfinished assessments are marked `unassessed`. The final
+line of a study package claim is the retained JSON report. The Estimated
+dispersion is the model standard deviation for UQ when available, and the
+package's unquantified sentinel otherwise. Design packages also use that
+sentinel. Energy defects in joules stay separate. An older report remains
+readable but cannot satisfy a fresh study request.
+
 Uncertainty studies (`(kind uncertainty)`) propagate continuous variable boxes
 and admitted `fs-matdb` card uncertainties (`:propagate-cards true`) via `fs-uq`
 `LhsExecution`, `QmcExecution`, `AnytimeProbabilityState::advance_interruptible`
@@ -102,13 +222,24 @@ invariant to moving `:initial`), propagates supported mixed continuous+card
 uncertainties (exact Box `thermal_conductivity` pullback on stationary
 `heat_rate`, verified by `fs_adjoint::verify::verify_gradient`) or explicitly
 refuses unsupported card mixes rather than dropping coordinates, separates
-`nominal_value`/`nominal_compliant` from exact linearized-uniform
-`compliance_prob` (both `at-most` and `at-least`) and exact linearized-uniform
+`nominal_value`/`nominal_compliant` from linearized-uniform
+`compliance_prob` (both `at-most` and `at-least`) and linearized-uniform
 `q05`/`q50`/`q95`, distinguishes `variance`/model spread `std_dev` from
 sampling `estimator_se`/`standard_error` (`null` with reason for deterministic
 tangent or `< 2` replicates/draws) and `anytime_cs.half_width`, and returns
 `null` with an explicit reason for unsupported small-sample empirical tails
 (`n < 20`).
+
+A tangent study reuses its mean evaluation for the nominal decision only
+when all initial SI values equal the computed midpoints. Any difference
+requires one additional evaluation, even a single floating-point step.
+
+The tangent law uses a scaled positive-part integral for up to ten active
+uniform inputs, then bounded Fourier inversion. The analytic controls in
+`engine.rs` check absolute CDF and scaled quantile errors below 1e-9. The
+inversion can return unavailable when the integration work limit is reached.
+These checks apply only to the linearized distribution. They do not bound
+error from nonlinear response or establish physical coverage.
 
 Exact paid-prefix resumption (`3gc12.17.5`): `frankensim study --resume
 study-<hash> <ledger.db>` reconstructs the admitted study strictly from
@@ -140,7 +271,7 @@ verified receipts return idempotently with zero extra evaluations; elapsed time
 remains an operational metric (`study.consumed_wall_s`) outside content-addressed
 receipt bytes. Worked files live in `examples/studies/` (`forced_oscillator_adjoint`,
 `srm1453_slab_adjoint`, `hairspring_rate_study`, `srm1453_slab_uq`,
-`gas_cavity_modal_tuning`, `heatsink_fin_spacing_study`); coverage is
+`gas_cavity_modal_tuning`, `gas_piston_temperature_uq`, `heatsink_fin_spacing_study`). Coverage is
 in `tests/assembly_study.rs` and `study_assembly::engine::budget_and_limits_tests`.
 No-claim: all UQ outputs preserve the `Estimated` authority ceiling across CLI,
 JSON, HTML, `EvidencePackage`, and replay; optimum design estimates remain
@@ -1055,7 +1186,7 @@ and populating `DraftPartDecl.uncertainty`; at most 4 inputs / 16 corners per
 swept category, disclosing that per-category sweeps omit `O(eps^2)`
 cross-category terms; positive `:half-width` + non-empty `:source` on
 `model-form`), and fixes third-body (`ShearFilm` / TIM) material-card auditing and
-corner remapping (`frankensim-0h46c`) plus `Surface2D` claim perturbation. Stage 2b-1 adds `dim() == 0` stationary solves reporting the port solver's own residual norm (`StepDiagnostic.residual_l2`), lowers `(Solid, [Thermal], (one-d-field 1))` to `Conductance` along box `x` (`G = k*(ly*lz)/lx`) with `Observed::HeatRate` (refusing `cells != 1`, non-box geometry, and non-stationary analyses by name), adds part-level `:query-at` sharing the `:fluid-at` pair parser (refusing `:query-at` with `:query-temp`), evaluates stationary `heat_rate` (`W`) probes, and tracks `examples/assemblies/srm1453_slab.fsim` + `examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk` (verified to `<= 1e-12` relative). Stage 2b-2 enables stationary eight-term QoI budgets (`W` probe dims, stationary port-residual + `8*eps*|Q|` roundoff, exact 1-D steady-conductance negligible discretization, tightened solver, and parameter/geometry/BC corner sweeps), adds strictly domain-gated `(envelope model-form :probe "..." :covered-by-source "<citation>")` (proving stationary analysis, `(one-d-field 1)` conductance on `eps-nist-srm1453-2013`, single-board thickness `lx` in `[12.86, 13.88] mm` per SP 260-175 Table 2, face `dT = 20 K` matching `mean-temperature`, `mean-temperature`/`bulk-density` in bounds, and all three certificate flags = `1`, refusing any miss by name), and yields the gallery's first determinate `pass` on `srm1453_slab.fsim` (`lx = 13.43 mm`, SP 260-175 Table 8) against its `3.35 W` declared design limit (with declared apparatus tolerances, not measured) alongside `fail` and `indeterminate` drills. Stage 3 adds optional `:analysis` scoping on `(requirement ...)`, derives built-in `stationary.state.*` and `harmonic.transfer_magnitude` units from component `state_dimensions()` / `PortSpec::input_dimensions()` (refusing requirements on untyped `"SI"` probes by name), extends eight-term QoI budgets to `modal`, `harmonic`, `dim > 0` `stationary`, and owner-group `roundoff` (`mass * specific_heat_capacity`, `inertia_{x,y,z}`), and populates verdict tables on every gallery run (`shear_film_pair`, `fo_modal`, `fo_harmonic`, `fo_stationary`). The CLI lineage/replay-audit verbs landed separately (`frankensim-dhqf7`,
+corner remapping (`frankensim-0h46c`) plus `Surface2D` claim perturbation. Stage 2b-1 adds `dim() == 0` stationary solves reporting the port solver's own residual norm (`StepDiagnostic.residual_l2`), lowers `(Solid, [Thermal], (one-d-field 1))` to `Conductance` along box `x` (`G = k*(ly*lz)/lx`) with `Observed::HeatRate` (refusing `cells != 1`, non-box geometry, and non-stationary analyses by name), adds part-level `:query-at` sharing the `:fluid-at` pair parser (refusing `:query-at` with `:query-temp`), evaluates stationary `heat_rate` (`W`) probes, and tracks `examples/assemblies/srm1453_slab.fsim` + `examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk` (verified to `<= 1e-12` relative). Stage 2b-2 enables stationary eight-term QoI budgets (`W` probe dims, stationary port-residual + `8*eps*|Q|` roundoff, exact 1-D steady-conductance negligible discretization, tightened solver, and parameter/geometry/BC corner sweeps), adds strictly domain-gated `(envelope model-form :probe "..." :covered-by-source "<citation>")` (proving stationary analysis, `(one-d-field 1)` conductance on `eps-nist-srm1453-2013`, single-board thickness `lx` in `[12.86, 13.88] mm` per SP 260-175 Table 2, face `dT = 20 K` matching `mean-temperature`, `mean-temperature`/`bulk-density` in bounds, and all three certificate flags = `1`, refusing any miss by name), and checks the support of the full tolerance envelope. On the isolated stationary conductance the joint width charges conductivity first, then geometry scaled by the conductivity factor, then the boundary response scaled by both preceding factors. The independent face temperatures in `srm1453_slab.fsim` span 19.9 to 20.1 K difference. The model-form term is therefore missing and the physical verdict is indeterminate. With fixed faces and only ambient temperature varying, the 3.35, 2.95 and 3.20 W controls respectively pass, fail and straddle the interval. Stage 3 adds optional `:analysis` scoping on `(requirement ...)`, derives built-in `stationary.state.*` and `harmonic.transfer_magnitude` units from component `state_dimensions()` / `PortSpec::input_dimensions()` (refusing requirements on untyped `"SI"` probes by name), extends eight-term QoI budgets to `modal`, `harmonic`, `dim > 0` `stationary`, and owner-group `roundoff` (`mass * specific_heat_capacity`, `inertia_{x,y,z}`), and populates verdict tables on every gallery run (`shear_film_pair`, `fo_modal`, `fo_harmonic`, `fo_stationary`). The CLI lineage/replay-audit verbs landed separately (`frankensim-dhqf7`,
 ed1876af96; see the section above).
 
 Stage 4 (`frankensim-rc-1109-root-3gc12.11.8`) extends geometry tolerance
@@ -1085,6 +1216,13 @@ Their accepted samples survive the retained run trace and cancellation/resume,
 so the probe stage needs no thermodynamic reconstruction. Integration tests
 check the gas law, volume-displacement relation, independent external-work
 balance, and the torsional oscillator's angular-speed recurrence.
+
+Transient `reaction` probes name a Hertz contact or rope with `:interface`.
+The optional `reactions_n` trace stores the scalar `reaction_n` output by
+probe name, independently of same-named parts. The initial sample is zero.
+Subsequent samples use the most recent accepted step. The probe stage
+applies the declared sample rate and reports N. A missing or misaligned
+series refuses. A sampled maximum gives no bound on the continuous peak.
 
 Assembly driver version 2 advances transient runs to their declared horizon
 using the accepted kernel clock. The last requested step is capped to the

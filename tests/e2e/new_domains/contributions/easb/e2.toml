@@ -1,0 +1,19 @@
+# easb's release case contribution. The E2 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e2"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e2.adjoint_composition"
+version = 1
+purpose = "Hybrid adjoint composition over L1 fs-ad saltation schedules, operator-family VJP completeness lint, and central-FD gradient evidence gate."
+owning_bead = "frankensim-ext-adjoint-composition-easb"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-adjoint --test adjoint_composition_e2 e2_adjoint_composition_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_ADJOINT_COMPOSITION_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_ADJOINT_COMPOSITION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Two-bounce hybrid saltation gradient vs central-FD max_rel_err<1e-7 across 5 informative dirs, weighted Hodge star & sparse linear VJP adjoint err<1e-13, bitwise replay, and 4/4 hostile refusals (grazing, tampered smooth event, excluded winding geometry_motion, cancellation)."

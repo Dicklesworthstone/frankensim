@@ -3754,6 +3754,39 @@ fn g0_v18_scenario_assembly_and_performance_round_trip_and_lower() {
 }
 
 #[test]
+fn g0_v18_validation_requires_an_importable_performance() {
+    for bad_smf in [true, false] {
+        let mut spec = scenario_assembly_project();
+        let section = spec.scenario_assembly.as_mut().unwrap();
+        let performance = section.performance.as_mut().unwrap();
+        if bad_smf {
+            // Valid hex, truncated SMF header.
+            performance.midi_hex = "4d546864".into();
+        } else {
+            // The fixture plays middle C, the chart now covers only C sharp.
+            performance.note_bindings[0].note = 61;
+        }
+        let error = spec.lower_to_scenario_assembly().unwrap_err();
+        assert_eq!(error.code, "fsim-assembly-lower-performance");
+        for decoded in [
+            parse_sexpr(&print_sexpr(&spec).unwrap()).unwrap(),
+            parse_json(&print_json(&spec).unwrap()).unwrap(),
+        ] {
+            let findings = decoded.findings();
+            assert_eq!(findings.len(), 1, "{findings:?}");
+            assert_eq!(findings[0].code, error.code);
+            assert_eq!(findings[0].what, error.detail);
+        }
+    }
+    let mut spec = scenario_assembly_project();
+    let section = spec.scenario_assembly.as_mut().unwrap();
+    section.performance.as_mut().unwrap().midi_hex = "00".repeat(65_537);
+    let findings = spec.validate();
+    assert_eq!(findings.len(), 1);
+    assert!(findings[0].what.contains("65536 bytes"));
+}
+
+#[test]
 fn g0_v17_migration_preserves_thermal_projects_and_refuses_hidden_scenario_assembly() {
     let historical = reference_project();
     let current = print_sexpr(&historical).unwrap();

@@ -1,0 +1,1 @@
+{"objective":{"metric":"cold_rooms.rooms[wi-freezer-comm-10x14].door_discipline[as_planned].frost.min_air_capacity_w"},"options":[{"name":"Keep the freezer door open for five seconds per visit","ops":[{"op":"set_operation","patch":{"cold_rooms":{"rooms":{"wi-freezer-comm-10x14":{"door":{"open_seconds":5}}}}}}]}],"schema":"frankensim.kitchen_changes.v1"}

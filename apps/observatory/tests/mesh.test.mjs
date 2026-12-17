@@ -1,11 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {MESH_SCHEMA,validateMeshSnapshot,frameAt,fieldRange,probe,joinFrames} from '../mesh-data.mjs';
+import {MESH_SCHEMA,validateMeshSnapshot,frameAt,fieldRange,fieldExtrema,probe,joinFrames,compareMeshField} from '../mesh-data.mjs';
 import {parseVTU,exterior} from '../import-vtu.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+
+test('G0 field extrema identify original samples, with earliest frame and lowest index winning ties', () => {
+  const field = {components:3, values:[[3,4,0, -5,0,0], [-5,0,0, 0,-8,6]]};
+  assert.deepEqual(fieldExtrema(field), {
+    min:{value:5,frame:0,entity:0}, max:{value:10,frame:1,entity:1},
+  });
+  assert.deepEqual(fieldExtrema(field, '0').min, {value:-5,frame:0,entity:1});
+  assert.deepEqual(fieldExtrema(field, '1', 1), {
+    min:{value:-8,frame:1,entity:1}, max:{value:0,frame:1,entity:0},
+  });
+  assert.deepEqual(fieldRange(field, '1'), [-8,4]);
+  assert.deepEqual(fieldExtrema({components:1,values:[[-2,-2],[-3,-1]]}).max,
+    {value:-1,frame:1,entity:1});
+});
+
 export function fixture({type=10, points=[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],cells=[[0,1,2,3]],field='310 320 330 340'}={}) {
   return `<?xml version="1.0"?>
 <VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian" header_type="UInt64">
@@ -20,6 +35,45 @@ export function fixture({type=10, points=[[0,0,0],[1,0,0],[0,1,0],[0,0,1]],cells
 </Piece></UnstructuredGrid></VTKFile>`;
 }
 const imported=()=>parseVTU(fixture(),{lengthUnit:'m'});
+test('G3 paired fields follow original entities, recorded times and field identity across reorderings',()=>{
+  const sequence=joinFrames([imported(),imported(),imported()],[0,.1,.8]).mesh;
+  const current=structuredClone(sequence);
+  current.fields.reverse();
+  const temperatures=current.fields[2].values;
+  temperatures[1][3]-=11;
+  temperatures[1][2]+=11;
+  temperatures[2][0]-=11;
+  assert.deepEqual(compareMeshField(current,sequence,2),{pinned:0,peak:{frame:1,entity:2,delta:11}});
+  assert.deepEqual(compareMeshField(sequence,current,0).peak,{frame:1,entity:2,delta:-11});
+  current.fields[1].values[2][0]=-3;
+  assert.deepEqual(compareMeshField(current,sequence,1).peak,{frame:0,entity:0,delta:0});
+  assert.deepEqual(compareMeshField(current,sequence,1,'0').peak,{frame:2,entity:0,delta:-6});
+  current.time_s[1]=.2;
+  assert.deepEqual(compareMeshField(current,sequence,2),{pinned:0,peak:null});
+  assert.deepEqual(compareMeshField(current,imported().mesh,2),{pinned:0,peak:null});
+});
+test('G0 source geometry, cell identity, field type and declared units constrain comparisons',()=>{
+  const original=imported().mesh;
+  assert.equal(compareMeshField(original,imported().mesh,2),null); // Unspecified unit
+  original.fields[2].unit='Pa';
+  const current=structuredClone(original);
+  current.fields[2].values[0][0]=3;
+  assert.deepEqual(compareMeshField(current,original,2).peak,{frame:0,entity:0,delta:-4});
+  const surface=structuredClone(current);
+  delete surface.source_cells;delete surface.source_types;
+  assert.equal(compareMeshField(surface,structuredClone(surface),2),null);
+  for(const change of [
+    m=>m.positions_m[0][0]=1e-13,
+    m=>m.source_cells[0].reverse(),
+    m=>m.fields[2].unit='kPa',
+    m=>m.fields[2].label='pressure',
+    m=>m.fields[2].association='point',
+    m=>m.fields[2].components=3,
+  ]){
+    const other=structuredClone(original);change(other);
+    assert.equal(compareMeshField(current,other,2),null);
+  }
+});
 test('read native writer layout: retain units, vectors, cell ownership and exact values',()=>{
  const s=imported(); assert.equal(s.schema,MESH_SCHEMA);assert.equal(s.mesh.triangles.length,4);
  assert.deepEqual(s.mesh.triangle_cells,[0,0,0,0]); assert.deepEqual(s.mesh.fields[0].values,[[310,320,330,340]]);

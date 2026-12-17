@@ -8,13 +8,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fs_blake3::hash_bytes;
+use fs_blake3::{hash_bytes, hash_domain};
 use fs_cli::{
     AssemblyAnalysisMode, AssemblyCancelPlan, AssemblyStage, CardPackKind, CardPackSet,
     RawCardPack, exit, run_assembly,
 };
 use fs_ledger::{EdgeRole, Ledger};
 use fs_package::EvidencePackage;
+use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
 
 mod heatsink_golden;
 
@@ -56,6 +57,13 @@ fn jstr<'a>(json: &'a str, key: &str) -> &'a str {
         .nth(1)
         .and_then(|r| r.split('"').next())
         .unwrap_or_else(|| panic!("missing `{key}` in {json}"))
+}
+
+fn field<'a>(value: &'a JsonValue, key: &str) -> &'a JsonValue {
+    let JsonValue::Object(fields) = value else {
+        panic!("expected an object containing {key}");
+    };
+    &fields[key]
 }
 
 fn run_slider_binary(project: &Path, ledger: &Path) -> String {
@@ -274,6 +282,18 @@ fn binary_runs_three_assemblies_explains_and_resumes_interrupted_run() {
     let rj = s(&res.stdout);
     assert!(rj.contains("\"status\":\"completed\"") && rj.contains("\"stages_completed\":6"));
     assert_eq!((jstr(&rj, "run"), jstr(&rj, "plan_hash")), (run1, plan1));
+    for key in ["report_content_hash", "package_root"] {
+        assert_eq!(jstr(&rj, key), jstr(&j1, key), "resumed {key}");
+    }
+    // G5: reopen the resumed ledger in another process and compare the whole
+    // history and outcome, including samples before the last time step.
+    let reopened = bin_run(&["--json", "explain", run1, partial_lstr]);
+    assert!(reopened.status.success(), "{}", s(&reopened.stderr));
+    let resumed = parse_canonical_json(&s(&reopened.stdout)).unwrap();
+    let direct = parse_canonical_json(&ej1).unwrap();
+    for key in ["probe_series", "qoi_budget"] {
+        assert_eq!(field(&resumed, key), field(&direct, key), "retained {key}");
+    }
 
     // 3. Assembly 2 (two-body conduction with tracked NBS C447 Al + Atkins 1964 joint)
     let out2 = bin_run(&[
@@ -474,7 +494,56 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     );
     let j2 = s(&out2.stdout);
     assert!(j2.contains("\"verb\":\"cooling.run\"") && j2.contains("\"status\":\"completed\""));
-    assert!(j2.contains(heatsink_golden::RUN_ID));
+    for key in ["run", "report_content_hash", "package_root", "verdict"] {
+        assert_eq!(jstr(&j2, key), jstr(&j1, key), "FrankenScript {key}");
+    }
+
+    // G3: the saved program must leave a usable report after the process exits.
+    let export = bin_run(&[
+        "--json",
+        "report",
+        heatsink_golden::RUN_ID,
+        l2.to_str().unwrap(),
+    ]);
+    assert!(export.status.success(), "{}", s(&export.stderr));
+    let receipt = s(&export.stdout);
+    let html = std::fs::read(jstr(&receipt, "report_html")).unwrap();
+    assert_eq!(
+        hash_domain("org.frankensim.report.engineering.v1", &html).to_hex(),
+        heatsink_golden::REPORT_HASH
+    );
+    let twin = std::fs::read_to_string(jstr(&receipt, "report_json")).unwrap();
+    let report = parse_canonical_json(&twin).expect("exported engineering report");
+    let JsonValue::Array(requirements) = field(&report, "requirements") else {
+        panic!("missing report requirements");
+    };
+    let temperature = requirements
+        .iter()
+        .find(|r| field(r, "qoi") == &JsonValue::String("temperature-max".into()))
+        .expect("retained heatsink temperature requirement");
+    assert_eq!(jstr(&receipt, "verdict"), "indeterminate");
+    assert_eq!(
+        field(temperature, "outcome"),
+        &JsonValue::String("indeterminate".into())
+    );
+    let JsonValue::Array(missing) = field(temperature, "unmeasured_terms") else {
+        panic!("missing uncertainty disclosure");
+    };
+    assert!(
+        !missing.is_empty(),
+        "heatsink has incomplete uncertainty data"
+    );
+    let JsonValue::Array(budget) = field(&report, "budget_terms") else {
+        panic!("missing uncertainty budget");
+    };
+    for kind in missing {
+        let term = budget
+            .iter()
+            .find(|t| field(t, "qoi") == field(temperature, "qoi") && field(t, "kind") == kind)
+            .unwrap_or_else(|| panic!("missing budget row for {kind:?}"));
+        assert_eq!(field(term, "state"), &JsonValue::String("no-data".into()));
+        assert_eq!(field(term, "value"), &JsonValue::Null, "{kind:?}");
+    }
 }
 
 #[test]

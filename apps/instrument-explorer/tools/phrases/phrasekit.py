@@ -3,6 +3,8 @@
 usage: python3 phrasekit.py JOBS_DIR PLAN.json EXTRA.json OUT_DIR [--piano]
        python3 phrasekit.py --piano [--piano-board BOARD.bin] OUT_DIR
        python3 phrasekit.py --cello-shell CAPTURED_DIR STEADY_DIR OUT_DIR
+       python3 phrasekit.py --flute-replay TITLE REPLAY_DIR OUT_DIR
+       python3 phrasekit.py --flute-exteriors TITLE BAFFLE_DIR SHELL_DIR HARMONICS.tsv OUT_DIR
   JOBS_DIR   the per-note and native renders (jobs2/)
   PLAN.json  phrases.py's plan
   EXTRA.json [{id, family, kind, title, audio, how, notes?: [[at, dur, note, wav?]]}]: clips that already exist
@@ -13,6 +15,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import subprocess
 import sys
 import wave
@@ -204,8 +207,8 @@ def place(out, x, at):
     return out
 
 
-def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, control=None):
-    peak = np.max(np.abs(x))
+def finish(pid, fam, kind, title, how, x, notes, f_hi, extra=None, *, control=None, group_peak=0.0):
+    peak = max(np.max(np.abs(x)), group_peak)
     if control is not None:
         if len(control) != len(x):
             raise ValueError(f"{pid}: control must use the same time span")
@@ -237,8 +240,8 @@ HOW = {
                "(a rigid stop, no finger on the string) and the bow lifted at the end of the note. The renders are "
                "placed at their note times; a note on the same string stops the one before (40 ms fade), a note on "
                "another string lets it ring.",
-    "tongued": "Each note is its own render of that fingering's committed description, only its duration changed; "
-               "the renders are placed at their note times with a 30 ms fade where one note meets the next.",
+    "tongued": "Each fingering run is rendered separately. Repeated beats marked as continuing share the "
+               "previous render. Separate renders meet with a 30 ms fade.",
     "cut": "Every note this family can play today, each from its own render (the committed description of that "
            "fingering, string or setting, unchanged), cut to its slot with a 40 ms fade. The pitch under each note "
            "is measured on the render.",
@@ -422,6 +425,130 @@ def cello_shell(captured, steady):
     raise ValueError("expected a captured D3 and its steady-speed control at the same mean contact point")
 
 
+def read_flute_replay(directory):
+    root = Path(directory)
+    run = json.loads((root / "replay.json").read_text())
+    if run["schema"] != "frankensim-aperture-reobservation-replay-v1" or run["output_rate_hz"] != SR:
+        raise ValueError(f"{root}: expected a 48 kHz aperture replay")
+    levels = {r["receiver"]: r["rms_pa"] for r in run["receivers"]}
+    if len(levels) != len(run["receivers"]):
+        raise ValueError(f"{root}: duplicate receiver in replay")
+    audio = {}
+    for mic in ("overhead", "head", "foot"):
+        x, sr = read_wav(root / f"{mic}.wav")
+        # The replay writes f32 pressure samples and reports RMS before rounding.
+        if (sr != SR or len(x) != run["output_samples"] or not np.isfinite(x).all()
+                or not levels.get(mic, 0) > 0
+                or not math.isclose(np.sqrt(np.mean(x * x)), levels[mic], rel_tol=1e-6)):
+            raise ValueError(f"{root}: {mic} audio does not match the replay")
+        audio[mic] = x
+    return run, audio
+
+
+def flute_replay(title, directory, stem):
+    """Listen to one solved performance from all three PF-661 receivers."""
+    run, audio = read_flute_replay(directory)
+    kernel = Path(run.get("kernels", "")).name
+    flat = kernel == "disk.kernels"
+    # Both PF-661 archive filters begin tapering at 2.8 kHz.
+    plot_hz = 2800 if kernel in ("disk.kernels", "pfbody.kernels") else 12_000
+    model = ("The flat baffle omits scattering by the flute body." if flat else
+             "The rigid shell scatters the sound without feeding it back into the bore.")
+    peak = max(np.max(np.abs(x)) for x in audio.values())
+    for end in ("head", "foot"):
+        how = ("Both microphones hear the same signed flows through the flute’s openings. "
+               f"The first is toward the {end} joint and the second is overhead. {model} "
+               f"All three positions share one gain and the same {run['observation_latency_samples']}-sample "
+               "delay. The model omits the player and keys. Treat its directional balance as an estimate.")
+        exterior = "baffle" if flat else "body"
+        yield finish(f"flute__{exterior}-{stem}-{end}", "flute", "microphone", f"{title} · toward the {end} joint",
+                     how, audio[end], [], plot_hz, dict(native=True), control=audio["overhead"], group_peak=peak)
+
+
+def flute_partials(path, flows, audio, delays):
+    """Compare the two FIR replays and independently sum the harmonic shell's complex pressures."""
+    lines = Path(path).read_text().splitlines()
+    if not lines or lines[0] != "frankensim-aperture-harmonics-v1":
+        raise ValueError(f"{path}: expected reobserve_apertures harmonics --contributions")
+    if not any(line.startswith("# body ") and f", flows {flows}, bind " in line for line in lines):
+        raise ValueError(f"{path}: harmonic solve must use the replay's signed flows")
+    window, sources, terms, pressures, frequencies = None, {}, {}, {}, {}
+    for line in lines:
+        if line.startswith("# window_s "):
+            window = [float(s) for s in line.split(";")[0].split()[2:]]
+        if not line.startswith(("flow\t", "pressure\t", "contribution\t")):
+            continue
+        kind, k, hz, name, *values = line.split("\t")
+        k, hz = int(k), float(hz)
+        if k < 1 or not 0 < hz <= 2800 or frequencies.setdefault(k, hz) != hz:
+            raise ValueError(f"{path}: inconsistent or out-of-band H{k}")
+        if kind == "flow":
+            sources.setdefault(k, set()).add(name)
+            continue
+        if name not in audio:
+            continue  # The solve can include the separate measurement array.
+        if kind == "contribution":
+            target, key = terms.setdefault((k, name), {}), values.pop(0)
+        else:
+            target, key = pressures, (k, name)
+        mag, phase = map(float, values)
+        if key in target or mag < 0 or not math.isfinite(mag) or not math.isfinite(phase):
+            raise ValueError(f"{path}: invalid or duplicate {kind} at {name}, H{k}")
+        target[key] = mag * np.exp(1j * phase)
+    if not window or len(window) != 2 or not (0 <= window[0] < window[1] < math.inf) or 1 not in frequencies:
+        raise ValueError(f"{path}: need a harmonic window and fundamental")
+    lo, hi = (round(t * SR) for t in window)
+    if hi - lo < 3 or hi + max(delays) > len(audio["overhead"][0]):
+        raise ValueError(f"{path}: harmonic window outside replay")
+    w = np.hanning(hi - lo)
+    rows = {mic: [] for mic in audio}
+    for k, hz in sorted(frequencies.items()):
+        # exp(-i omega t) phasors, like the harmonic solve. Only the relative phase is used.
+        basis = w * np.exp(2j * np.pi * hz * np.arange(len(w)) / SR) * math.sqrt(2) / w.sum()
+        for mic, pair in audio.items():
+            parts = terms.get((k, mic), {})
+            pressure = pressures.get((k, mic))
+            if not parts or parts.keys() != sources.get(k) or pressure is None:
+                raise ValueError(f"{path}: incomplete opening contributions at {mic}, H{k}")
+            bound = sum(abs(v) for v in parts.values())
+            if abs(sum(parts.values()) - pressure) > 1e-8 * bound:
+                raise ValueError(f"{path}: signed openings do not reconstruct {mic}, H{k}")
+            baffle, shell = (np.dot(x[lo + d:hi + d], basis) for x, d in zip(pair, delays))
+            rows[mic].append(dict(partial=k, hz=hz, baffle_pa=abs(baffle), shell_pa=abs(shell),
+                                  phase_deg=np.angle(shell * baffle.conjugate(), deg=True) if baffle and shell else None,
+                                  cancellation_db=20 * math.log10(abs(pressure) / bound) if pressure else None))
+    return window, rows
+
+
+def flute_exteriors(title, stem, baffle_dir, shell_dir, harmonics):
+    """Change only the exterior at each of the three PF-661 listening positions."""
+    a, baffle = read_flute_replay(baffle_dir)
+    b, shell = read_flute_replay(shell_dir)
+    for key in ("flows", "mechanics_rate_hz", "frames", "decimation", "output_samples"):
+        if not a.get(key) or a[key] != b.get(key):
+            raise ValueError(f"{title}: replays must share {key}")
+    if (a["kernels"] == b["kernels"] or Path(a["kernels"]).name == "pfbody.kernels"
+            or Path(b["kernels"]).name == "disk.kernels"):
+        raise ValueError(f"{title}: expected distinct baffle then shell kernels")
+    delays = [run["observation_latency_samples"] for run in (a, b)]
+    if not all(type(d) is int and 0 <= d < a["output_samples"] for d in delays):
+        raise ValueError(f"{title}: invalid observation latency")
+    pairs = {mic: (baffle[mic], shell[mic]) for mic in shell}
+    window, rows = flute_partials(harmonics, a["flows"], pairs, delays)
+    # Align filter latency only. Keep propagation time and the entire trailing response.
+    delay = max(delays)
+    peak = max(np.max(np.abs(x)) for pair in pairs.values() for x in pair)
+    for mic, pair in pairs.items():
+        flat, body = (np.pad(x, (delay - d, d - min(delays))) for x, d in zip(pair, delays))
+        position = "overhead" if mic == "overhead" else f"30° toward the {mic} joint"
+        how = (f"The microphone stays {position}, 1.524 m from the mouth. Both exteriors use the same "
+               "signed opening flows. Neither feeds back into the bore. All six tracks share one gain. "
+               "Only the filter delays are aligned. The rigid cylinder omits the player, lip plate and keys.")
+        comparison = dict(receiver=mic, window_s=window, delay_samples=delay, partials=rows[mic])
+        yield finish(f"flute__exterior-{stem}-{mic}", "flute", "microphone", f"{title} · {position}",
+                     how, body, [], 2800, dict(native=True, flute_exterior=comparison), control=flat, group_peak=peak)
+
+
 def main():
     global JOBS, PLAN, EXTRA, OUT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -430,11 +557,23 @@ def main():
                         help="include piano phrases using a gen_board file in place of the embedded board")
     parser.add_argument("--cello-shell", nargs=2, type=Path, metavar=("CAPTURED_DIR", "STEADY_DIR"),
                         help="compare two native four-string D3 runs made with --bow-mean-station")
+    parser.add_argument("--flute-replay", nargs=2, action="append", default=[], metavar=("TITLE", "REPLAY_DIR"),
+                        help="compare three PF-661 microphones from reobserve_apertures replay")
+    parser.add_argument("--flute-exteriors", nargs=4, action="append", default=[],
+                        metavar=("TITLE", "BAFFLE_DIR", "SHELL_DIR", "HARMONICS"),
+                        help="compare PF-661 exteriors at each microphone using a shell harmonic solve with contributions")
     parser.add_argument("inputs", type=Path, nargs="*", metavar="INPUT")
     parser.add_argument("out", type=Path)
     args = parser.parse_args()
-    if len(args.inputs) != 3 and not ((args.piano or args.piano_board or args.cello_shell) and not args.inputs):
-        parser.error("supply JOBS_DIR PLAN.json EXTRA.json or --piano or --cello-shell DIR DIR before OUT_DIR")
+    standalone = args.piano or args.piano_board or args.cello_shell or args.flute_replay or args.flute_exteriors
+    if len(args.inputs) != 3 and not (standalone and not args.inputs):
+        parser.error("supply JOBS_DIR PLAN.json EXTRA.json or a piano, cello or flute option before OUT_DIR")
+    replays = {}
+    for title, *paths in args.flute_replay + args.flute_exteriors:
+        stem = re.sub("[^a-z0-9]+", "-", title.lower()).strip("-")
+        if not stem or (stem, len(paths)) in replays:
+            parser.error("use distinct flute replay titles containing letters or digits")
+        replays[stem, len(paths)] = (title, paths)
     OUT = args.out
     OUT.mkdir(parents=True, exist_ok=True)
     docs = []
@@ -448,6 +587,11 @@ def main():
         docs.extend(piano_phrases(args.piano_board))
     if args.cello_shell:
         docs.append(cello_shell(*args.cello_shell))
+    for (stem, count), (title, paths) in replays.items():
+        if count == 1:
+            docs.extend(flute_replay(title, paths[0], stem))
+        else:
+            docs.extend(flute_exteriors(title, stem, *paths))
     (OUT / "phrases.json").write_text(json.dumps(dict(phrases=docs, pitch_method=(
         "Candidate periods from the autocorrelation of the note's steady part, checked against its spectrum: a period "
         "with no line at its own frequency whose lines all fall at multiples of k is k times too long and is moved; "
@@ -460,6 +604,8 @@ def main():
 
 
 def render_planned(pid, p):
+    if ("native" in p) == ("join" in p):
+        raise ValueError(f"{pid}: specify exactly one of native or join")
     fam, kind = p["family"], p["kind"]
     sid = pid.replace("/", "__")
     f_hi = 12000.0
@@ -498,6 +644,14 @@ def render_planned(pid, p):
                         f"and {held['f0_hz']:.1f} Hz with {second}.")
         player_motion = p.get("player_motion")
         width_pair = kind == "jet-width"
+        aim = width_pair and p.get("timing") == "aim"
+        feedback = width_pair and p.get("timing") == "feedback"
+        rim_drive = width_pair and p.get("timing") == "rim-drive"
+        repeat = rim_drive or width_pair and p.get("timing") in ("repeat", "entry", "feedback")
+        coupling = rim_drive or width_pair and p.get("timing") in ("drive", "loss")
+        edge = width_pair and p.get("timing") == "edge"
+        sheet = aim or repeat or edge or coupling or width_pair and p.get("timing") == "sheet"
+        area_pair = sheet or width_pair and p.get("timing") in ("area", "shape")
         returning = kind == "jet-length" and p.get("timing") == "return"
         has_width = width_pair or returning or bool(player_motion)
         travel = kind == "jet-length" or has_width
@@ -506,6 +660,8 @@ def render_planned(pid, p):
             extra["breath"] = {}
             if kind == "breath-release":
                 extra["audition_notes"] = [notes[0]["note"]]
+            if p.get("breath_vibrato"):
+                extra.update(breath_vibrato=True, audition_notes=[notes[0]["note"]])
             if travel:
                 extra.update(jet_length={}, audition_notes=p.get("audition_notes", []))
                 if player_motion:
@@ -514,6 +670,8 @@ def render_planned(pid, p):
                     extra.update(jet_width={}, timing="return")
                 elif width_pair:
                     extra["jet_width"] = {}
+                    if area_pair:
+                        extra["timing"] = p["timing"]
                 else:
                     extra["timing"] = p["timing"]
             for side, key in (("sim", "native"), ("control", pair)):
@@ -521,15 +679,22 @@ def render_planned(pid, p):
                 body, schedule = card.split("frankensim-gesture-schedule-v1\n")
                 blow, _, motion = schedule.partition("track\tlip\tjet-length\n" if travel else "track\tangle\tjet-angle\n")
                 motion, _, width = motion.partition("track\tspan\tjet-width\n")
+                width, _, slit = width.partition("track\tslit\tjet-height\n")
+                slit, _, angle = slit.partition("track\tangle\tjet-angle\n")
                 rows = blow.splitlines()
                 hz_control = int(rows[0].split()[1])
                 turning = p.get("jet_offset") and side == "sim"
-                count = 3 if has_width else 2 if turning or travel else 1
-                if (bool(motion) != bool(turning or travel) or bool(width) != (count == 3) or rows[1:4] != [
+                count = 5 if aim else 4 if sheet else 3 if has_width else 2 if turning or travel else 1
+                if (bool(motion) != bool(turning or travel) or bool(width) != has_width or bool(slit) != sheet
+                        or bool(angle) != aim
+                        or rows[1:4] != [
                         f"tracks\t{count}", "track\tblow\tblowing-pressure", "initial\tpressure-pa\t0e0"]):
                     raise ValueError(f"{pid}: unexpected pressure or jet tracks")
                 extra["breath"][side] = dict(hz=hz_control,
                     events=[[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[5:])])
+                if p.get("breath_vibrato") and not turning and side == "sim":
+                    receiver = next(line.split() for line in body.splitlines() if line.startswith("receiver "))
+                    extra["receiver_band_hz"] = float(receiver[-1])
                 if not (turning or travel):
                     continue
                 flue = next(line.split() for line in body.splitlines() if line.startswith("flue "))
@@ -538,8 +703,37 @@ def render_planned(pid, p):
                 turns = motion.splitlines()
                 events = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, turns[2:])]
                 if travel:
+                    if p.get("timing") == "pressure":
+                        # More pressure events increase only the compile-work budget.
+                        budget = next(r for r in body.splitlines() if r.startswith("controls "))
+                        body = body.replace(budget, budget.rsplit(" ", 1)[0], 1)
+                    if p.get("timing") in ("height", "shape"):
+                        expected = 0.00078 if side == "sim" else 0.00098
+                        if height != expected:
+                            raise ValueError(f"{pid}: unexpected slit height on {side}")
+                        # Compare every other instrument field, including the jet reference.
+                        body = body.replace(" ".join(flue), " ".join([*flue[:2], "<height>", *flue[3:]]), 1)
                     if side == "sim":
                         instrument = body
+                        if feedback:
+                            rows = [r for r in body.splitlines() if r.startswith("jet_feedback acoustic ")]
+                            if len(rows) != 1 or float(rows[0].split()[2]) <= 0:
+                                raise ValueError(f"{pid}: expected an acoustic feedback path")
+                            instrument = body.replace(rows[0] + "\n", "", 1)
+                        elif edge:
+                            rim = f"jet_edge ellipse {math.radians(39)}\n"
+                            if body.count(rim) != 1:
+                                raise ValueError(f"{pid}: missing elliptical edge")
+                            instrument = body.replace(rim, "", 1)
+                        elif coupling:
+                            # Each comparison may change exactly one physical law.
+                            old, new = (("momentum_drive bickley-profile\n", "momentum_drive 1\n")
+                                        if rim_drive or p["timing"] == "drive" else
+                                        ("jet_forcing_area open-strip source contraction\n",
+                                         "jet_forcing_area open-strip source\n"))
+                            if old not in body:
+                                raise ValueError(f"{pid}: missing {p['timing']} comparison")
+                            instrument = body.replace(old, new, 1)
                     elif body != instrument:
                         raise ValueError(f"{pid}: jet comparison changed the instrument")
                     if turns[0].split()[:2] != ["initial", "length-m"] or float(turns[0].split()[2]) != length:
@@ -550,12 +744,41 @@ def render_planned(pid, p):
                         rows = width.splitlines()
                         initial = float(rows[0].split()[2])
                         spans = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[2:])]
-                        if (initial != float(flue[1]) or [e[:2] for e in spans] != [e[:2] for e in events]
-                                or not spans or spans[-1][2] != initial):
-                            raise ValueError(f"{pid}: expected aligned lip tracks returning to their initial width")
-                        if width_pair and (len(spans) != 2 or (spans[0][2] == initial) != (side == "control")):
-                            raise ValueError(f"{pid}: expected a width excursion and a fixed control")
-                        extra["jet_width"][side] = dict(hz=hz_control, initial=initial, events=spans)
+                        if sheet:
+                            rows = slit.splitlines()
+                            start = float(rows[0].split()[2])
+                            heights = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[2:])]
+                            held = side == "control" and p["timing"] == "sheet"
+                            if (len(heights) != (701 if repeat else 350) or start != 0.000778
+                                    or all(e[2] == start for e in heights) != held):
+                                raise ValueError(f"{pid}: unexpected slit height trajectory on {side}")
+                            if aim:
+                                rows = angle.splitlines()
+                                tilt = float(rows[0].split()[2])
+                                angles = [[float(e[i]) for i in (1, 2, 4)] for e in map(str.split, rows[2:])]
+                                if (rows[0].split()[:2] != ["initial", "angle-rad"]
+                                        or [e[:2] for e in angles] != [e[:2] for e in heights]
+                                        or (tilt == 0 and all(e[2] == 0 for e in angles)) != (side == "control")):
+                                    raise ValueError(f"{pid}: expected a turn on the slit grid and a fixed control")
+                                extra.setdefault("jet_aim", {})[side] = dict(
+                                    hz=hz_control, initial=tilt, events=angles, offset_m=offset)
+                        if not spans or [e[:2] for e in spans] != [e[:2] for e in (heights if sheet else events)]:
+                            raise ValueError(f"{pid}: expected aligned lip tracks")
+                        command = dict(hz=hz_control, initial=initial, events=spans)
+                        if sheet:
+                            command["height"] = dict(hz=hz_control, initial=start, events=heights)
+                        elif area_pair:
+                            # These tracks start at the first observed opening and
+                            # hold the last sounding value through pressure cutoff.
+                            if len(spans) != 35 or spans[-1][2] != spans[-2][2]:
+                                raise ValueError(f"{pid}: expected the measured area through release")
+                            command["height_m"] = height
+                        else:
+                            if initial != float(flue[1]) or spans[-1][2] != initial:
+                                raise ValueError(f"{pid}: expected lip tracks returning to their initial width")
+                            if width_pair and (len(spans) != 2 or (spans[0][2] == initial) != (side == "control")):
+                                raise ValueError(f"{pid}: expected a width excursion and a fixed control")
+                        extra["jet_width"][side] = command
                 else:
                     if float(flue[5]) or turns[0].split() != ["initial", "angle-rad", "0e0"]:
                         raise ValueError(f"{pid}: expected zero initial tilt")
@@ -577,8 +800,59 @@ def render_planned(pid, p):
                                 or moves != (side == "sim" and player_motion == "lips")):
                             raise ValueError(f"{pid}: expected aligned player readings and a fixed lip control")
                 change = ramps[0][0]
+            elif travel and p.get("timing") == "pressure":
+                fine, coarse = (extra["breath"][s]["events"] for s in ("sim", "control"))
+                if (extra["jet_length"]["sim"] != extra["jet_length"]["control"]
+                        or len(fine) != 506 or len(coarse) != 35
+                        or any(a[0][0] != 0 or round(sum(a[-1][:2]), 6) != 2.027 or a[-1][2] != 0
+                               for a in (fine, coarse))):
+                    raise ValueError(f"{pid}: expected the same lip travel and two pressure grids")
+                change = 0.0
+            elif feedback or rim_drive:
+                if any(extra[k]["sim"] != extra[k]["control"] for k in ("breath", "jet_length", "jet_width")):
+                    raise ValueError(f"{pid}: repeated octave comparison changed the player")
+                change = 0.0
+            elif repeat and p["timing"] == "entry":
+                a, b = (extra["breath"][s]["events"] for s in ("sim", "control"))
+                # The two releases differ only at the eleven final nonzero
+                # readings. Both use the same lip geometry through the break.
+                change = 2.027
+                differences = [(u, v) for u, v in zip(a, b) if u != v]
+                if (any(extra[k]["sim"] != extra[k]["control"] for k in ("jet_length", "jet_width"))
+                        or len(a) != 1025 or len(b) != len(a) or len(differences) != 11
+                        or a[-507] != [2.071, 0.004, 0.0] or a[-506][0] != 2.075
+                        or any(u[:2] != [(2027 + 4 * i) / 1000, 0.004] or v[:2] != u[:2]
+                               or u[2] <= 0 or v[2] != 0 for i, (u, v) in enumerate(differences))
+                        or not np.any(x[:2*SR])):
+                    raise ValueError(f"{pid}: expected a shared first octave and two pressure tails")
+            elif repeat:
+                a, b = (extra["breath"][s]["events"] for s in ("sim", "control"))
+                if (any(extra[k]["sim"] != extra[k]["control"] for k in ("jet_length", "jet_width"))
+                        or len(a) != 1013 or len(b) != len(a) or a[506] != [2.027, 0.048, 0.0]
+                        or a[506:] != b[506:] or any(e[2] for e in b[:506])
+                        or [e[2] for e in a[:506]] != [e[2] for e in a[507:]]
+                        or not np.any(x[:2*SR]) or np.any(control[:2*SR])):
+                    raise ValueError(f"{pid}: expected the same G octave after a sounding octave or rest")
+                change = 0.0
             elif (travel or p.get("jet_offset")) and extra["breath"]["sim"] != extra["breath"]["control"]:
                 raise ValueError(f"{pid}: jet comparison changed the breath")
+            elif aim or coupling or edge:
+                if any(extra[k]["sim"] != extra[k]["control"] for k in ("jet_length", "jet_width")):
+                    raise ValueError(f"{pid}: comparison changed the lip geometry")
+                change = 0.0
+            elif area_pair:
+                if extra["jet_length"]["sim"] != extra["jet_length"]["control"]:
+                    raise ValueError(f"{pid}: lip travel must match across openings")
+                def knots(track):
+                    return np.array([track["initial"], *(e[2] for e in track["events"])])
+
+                a, b = ((knots(track["height"]) if sheet else track["height_m"]) * knots(track)
+                        for track in (extra["jet_width"]["sim"], extra["jet_width"]["control"]))
+                # Widths round to 1 nm. Compare the areas at shared knots.
+                target = np.median(a[2:18]) if p["timing"] == "area" else a
+                if (not sheet and np.ptp(a) == 0) or not np.allclose(b, target, rtol=0, atol=1e-12):
+                    raise ValueError(f"{pid}: expected matched openings or the constant low-G median")
+                change = 0.114 if sheet else 0.0
             elif returning:
                 a, b = (extra["jet_length"][side]["events"] for side in ("sim", "control"))
                 ramps = extra["breath"]["sim"]["events"][-4:-1]
@@ -589,6 +863,21 @@ def render_planned(pid, p):
                         or not (a[1][2] > start == b[1][2] == a[2][2])):
                     raise ValueError(f"{pid}: expected only the return distance to change")
                 change = a[1][0]
+            elif travel and p.get("timing") == "height":
+                moving = extra["jet_length"]["sim"]
+                if (moving != extra["jet_length"]["control"]
+                        or not any(e[2] != moving["initial"] for e in moving["events"])):
+                    raise ValueError(f"{pid}: expected identical lip travel at both heights")
+                change = 0.0
+            elif travel and p.get("timing") == "played":
+                moving, fixed = (extra["jet_length"][s] for s in ("sim", "control"))
+                times = [e[:2] for e in extra["breath"]["sim"]["events"]]
+                if (any([e[:2] for e in path["events"]] != times for path in (moving, fixed))
+                        or any(e[2] != fixed["initial"] for e in fixed["events"])):
+                    raise ValueError(f"{pid}: expected synchronized lip readings and a fixed control")
+                change = next((t for t, _, w in moving["events"] if w != fixed["initial"]), None)
+                if change is None:
+                    raise ValueError(f"{pid}: expected lip travel during the octave")
             elif travel:
                 together, shifted = (extra["jet_length"][s] for s in ("sim", "control"))
                 lag = 0.0 if width_pair else {"early": -0.2, "late": 0.2}[p["timing"]]
@@ -681,8 +970,9 @@ def render_planned(pid, p):
             if m and p.get("vibrato_hz"):  # legato, so this reads the note's own render and its times are the render's
                 m = whole_cycles(load(n["wav"])[0], VIBRATO_SETTLED_S, max(lead + 0.06, n["dur"] - 0.04), p["vibrato_hz"], m, want)
         row = dict(at=n["at"], dur=n["dur"], note=n["note"])
-        if offset:
-            row["continues"] = True
+        if k:
+            # The offset was validated above. A fade alone cannot carry solver state.
+            row["continues"] = bool(offset)
         if not is_chord and want and hz(want):
             row["target_hz"] = round(hz(want), 2)
         if n.get("string"):
@@ -699,7 +989,8 @@ def render_planned(pid, p):
         for _, y in tracks:
             out[:len(y)] += y
     # a plan may say how its renders were made (another engine than the cards); otherwise the join's own text
-    return finish(sid, fam, kind, p["title"], p.get("how") or HOW[p["join"]], out, notes, f_hi, dict(native=False))
+    return finish(sid, fam, kind, p["title"], p.get("how") or HOW[p["join"]], out, notes, f_hi,
+                  dict(native=False, join=p["join"]))
 
 
 def render_extra(e):
@@ -713,8 +1004,11 @@ def render_extra(e):
             if m:
                 row.update(m)
         notes.append(row)
-    doc = finish(e["id"], e["family"], e["kind"], e["title"], e["how"], x, notes, e.get("f_hi", 12000.0),
-                 {k: v for k, v in e.items() if k in ("real_audio", "credit", "licence", "source")})
+    # Imported audio alone cannot establish continuity. Keep explicit joins.
+    extra = {k: v for k, v in e.items() if k in ("real_audio", "credit", "licence", "source", "join")}
+    if "join" in e or e.get("native") is False:
+        extra["native"] = False
+    doc = finish(e["id"], e["family"], e["kind"], e["title"], e["how"], x, notes, e.get("f_hi", 12000.0), extra)
     if e.get("real_audio"):
         xr = decode(e["real_audio"])
         spectrogram(xr, doc["f_lo_hz"], doc["f_hi_hz"]).save(OUT / f"{e['id']}-real.webp", quality=88, method=6)

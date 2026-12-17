@@ -7,6 +7,9 @@ export function createNativeGestureControls(readSource: () => string, writeSourc
   const selection = el("select", {"aria-label": "Player gesture track"});
   const context = el("p", {class: "small muted"});
   const initial = el("div", {class: "nw-gas-policy"});
+  const initialCommand = el("div", {}, el("h4", {}, "Initial command"), initial);
+  const instructions = el("p", {class: "small muted"});
+  const heading = el("h4");
   const events = el("div");
   const add = el("button", {type: "button", class: "btn"}, "Add event");
   const apply = el("button", {type: "button", class: "btn primary"}, "Apply gesture");
@@ -15,23 +18,23 @@ export function createNativeGestureControls(readSource: () => string, writeSourc
   const fields = el("fieldset", {class: "nw-gas-fields"},
     el("legend", {}, "Player gesture"),
     el("div", {class: "nw-gas-policy"}, el("label", {}, "Track", selection)),
-    context, el("h4", {}, "Initial command"), initial, el("h4", {}, "Timed events"), events,
+    context, initialCommand, heading, events,
     el("div", {class: "btn-row"}, add, apply, discard));
   const element = el("details", {class: "nw-gas-controls nw-atmosphere", "aria-label": "Edit player gestures"},
     el("summary", {}, "Player gestures"),
-    el("p", {class: "small muted"}, "Set the initial command and the time, ramp duration and target of each event. Times are seconds from the start of the performance. A later event can interrupt a ramp. Apply or discard your changes before rendering or editing another part of the source."),
+    instructions,
     fields, status);
   type ValueInput = HTMLInputElement | HTMLSelectElement;
   let schedule: NativeGestureSchedule | null = null;
   let selected: NativeGestureTrack | undefined;
   let snapshot = "", dirty = false, locked = false;
   let initialInputs: ValueInput[] = [];
-  let rows: {time: HTMLInputElement; transition: HTMLInputElement; values: ValueInput[]; element: HTMLElement}[] = [];
+  let rows: {time: HTMLInputElement; transition?: HTMLInputElement; values: ValueInput[]; element: HTMLElement}[] = [];
   const controls = (): void => {
     fields.disabled = locked;
     selection.disabled = locked || dirty;
     apply.disabled = discard.disabled = locked || !dirty;
-    add.disabled = locked || !selected;
+    add.disabled = locked || !selected || (!!selected.voice && rows.length >= 4096);
   };
   const changed = (): void => {
     dirty = true;
@@ -63,20 +66,28 @@ export function createNativeGestureControls(readSource: () => string, writeSourc
   const addRow = (event?: NativeGestureEvent): void => {
     if (!selected) return;
     const index = rows.length + 1;
-    const time = field("Event " + index + " start time in seconds", event?.time ?? "");
-    const transition = field("Event " + index + " ramp duration in seconds", event?.transition ?? (selected.stepOnly ? "0" : ""));
-    transition.readOnly = selected.stepOnly;
-    const remove = el("button", {type: "button", class: "btn"}, "Remove event");
+    const move = selected.voice?.moves ? selected.voice.points[index - 1] : undefined;
+    const point = selected.voice && !move;
+    const prefix = (move ? "Move " : point ? "Point " : "Event ") + index;
+    const time = field(prefix + (point ? " time in seconds" : " start time in seconds"), event?.time ?? "");
+    const remove = el("button", {type: "button", class: "btn"}, selected.voice ? "Remove point" : "Remove event");
     const rowElement = el("div", {class: "nw-gas-policy"},
-      el("label", {}, "Start (s)", time), el("label", {}, "Ramp (s)", transition));
-    const values = valueInputs(rowElement, event?.values ?? [], "Event " + index);
+      el("label", {}, point ? "Time (s)" : "Start (s)", time));
+    let transition: HTMLInputElement | undefined;
+    if (!selected.voice) {
+      transition = field(prefix + " ramp duration in seconds", event?.transition ?? (selected.stepOnly ? "0" : ""));
+      transition.readOnly = selected.stepOnly;
+      rowElement.append(el("label", {}, "Ramp (s)", transition));
+    }
+    const values = valueInputs(rowElement, event?.values ?? [], prefix);
     const row = {time, transition, values, element: rowElement};
-    rowElement.append(remove);
+    if (move) rowElement.append(el("span", {}, "To " + move.words[3] + " · " + move.words[4] + " shapes"));
+    else rowElement.append(remove);
     remove.addEventListener("click", () => {
       rows = rows.filter(item => item !== row); rowElement.remove();
       // Use the displayed order in accessible names after a deletion.
       rows.forEach((item, i) => item.element.querySelectorAll("[aria-label]").forEach(input => {
-        input.setAttribute("aria-label", input.getAttribute("aria-label")!.replace(/^Event \d+/, "Event " + (i + 1)));
+        input.setAttribute("aria-label", input.getAttribute("aria-label")!.replace(/^(Event|Point) \d+/, (_, name) => name + " " + (i + 1)));
       }));
       changed();
     });
@@ -85,12 +96,24 @@ export function createNativeGestureControls(readSource: () => string, writeSourc
   const load = (): void => {
     selected = schedule?.tracks[Number(selection.value)];
     dirty = false; rows = []; initial.replaceChildren(); events.replaceChildren();
-    initialInputs = valueInputs(initial, selected?.initial ?? [], "Initial");
+    const voice = selected?.voice;
+    instructions.textContent = (voice?.moves
+      ? "Set each movement’s start and end in seconds. The tract holds its last shape between moves. The destination called card returns to the original shape. Breath and fold timing stay fixed."
+      : voice
+      ? "Enter times in increasing order from the start of the performance. Values change linearly between points and hold at the first and last values outside them."
+      : "Set the initial command and the time, ramp duration and target of each event. Times are seconds from the start of the performance. A later event can interrupt a ramp.")
+      + " Apply or discard your changes before rendering or editing another part of the source.";
+    heading.textContent = voice?.moves ? "Tract movements" : voice ? "Time points" : "Timed events";
+    add.hidden = !!voice?.moves;
+    add.textContent = voice ? "Add point" : "Add event";
+    initialCommand.hidden = !!voice;
+    initialInputs = voice ? [] : valueInputs(initial, selected?.initial ?? [], "Initial");
     selected?.events.forEach(addRow);
     context.textContent = schedule
-      ? "Control clock " + schedule.controlRate.toLocaleString() + " Hz."
+      ? (voice ? "Sampled at " + voice.sampleRate.toLocaleString() : "Control clock " + schedule.controlRate.toLocaleString()) + " Hz."
         + (schedule.duration !== null ? " This source renders " + schedule.duration.toPrecision(6) + " s." : "")
         + (selected?.stepOnly ? " This discrete command uses zero-duration events." : "")
+        + (voice && !voice.moves && selected?.id !== "subglottal" ? " Remove all points to use the fold’s original settings." : "")
       : "";
     controls();
   };
@@ -122,10 +145,11 @@ export function createNativeGestureControls(readSource: () => string, writeSourc
     try {
       if (readSource() !== snapshot) throw new Error("The source changed. Discard these edits and select the track again.");
       const values = {initial: initialInputs.map(input => input.value),
-        events: rows.map(row => ({time: row.time.value, transition: row.transition.value, values: row.values.map(input => input.value)}))};
+        events: rows.map(row => ({time: row.time.value, transition: row.transition?.value ?? "0", values: row.values.map(input => input.value)}))};
       const next = editNativeGestureTrack(snapshot, selected, values);
-      const beyondEnd = schedule?.duration !== null && schedule?.duration !== undefined
-        && values.events.some(event => Number(event.time) + Number(event.transition) >= schedule!.duration!);
+      const duration = schedule?.duration;
+      const beyondEnd = duration != null && values.events.some(event => selected?.voice
+        ? Number(event.time) > duration : Number(event.time) + Number(event.transition) >= duration);
       dirty = false;
       writeSource(next);
       load();

@@ -1,0 +1,19 @@
+# 0a1k's release case contribution. The E4 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e4"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e4.control_runtime"
+version = 1
+purpose = "Sampled-data control runtime: 16-convention typed Clarke/Park battery + power identity, superdense multirate scheduling, Q16.16 fixed-point anti-windup replay, IPMSM MTPA + voltage-ellipse field weakening, PLL/Kalman observers with fault isolation, and PO-23 stability honesty (LTI margins vs saturated reachability & Floquet)."
+owning_bead = "frankensim-ext-control-runtime-0a1k"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-control --test control_runtime_e4 e4_control_runtime_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E4_CONTROL_RUNTIME_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E4_CONTROL_RUNTIME_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "16-combination Clarke/Park round-trip & 3-phase power identity (<1e-11), superdense multirate clock & Q16.16 PI replay, IPMSM MTPA + field-weakening allocation, observability rank refusal & PLL/Kalman fault-isolation receipts, PO-23 LTI-passing yet saturated-unstable refusal + Floquet audit, bit-exact drive-cycle replay, and 3/3 hostile refusals."

@@ -263,7 +263,7 @@ fn admit_limits(limits: MembranePrestressLimits) -> Result<(), PlateError> {
     }
     Ok(())
 }
-fn admit_planar(
+pub(in crate::shell) fn admit_planar(
     model: &MitcShellModel,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), PlateError> {

@@ -15,7 +15,6 @@ use fs_material::thermal::transport::stack::transient::implicit::{
     LayeredThermalSolveControls, LayeredThermalWorkspace,
 };
 use fs_plate::shell::mitc::strain::integration_rule;
-use fs_plate::shell::mitc::{ConstraintFrame, ShellConstraint};
 
 const T0: f64 = 300.0;
 const ALPHA: f64 = 1e-5;
@@ -76,19 +75,11 @@ fn g1_restrained_heating_uses_the_affine_modulus_cubic_and_updated_prestress() {
     let bound = body.bind(&heat_laws, ids()).unwrap();
     let heater = 6000.0;
     let thermal = initial_with_sources(&bound, &[T0], &[heater]);
-    let mut mesh = discretization();
-    for node in 1..4 {
-        mesh.constraints.push(ShellConstraint {
-            node,
-            mask: [true, true, false, false, false, true],
-            frame: ConstraintFrame::Global,
-        });
-    }
     let shell = LayeredThermalShell::try_new(
         &bound,
         mechanical(&cards),
         ReferenceSurface::Midsurface,
-        mesh,
+        restrained_discretization(),
         limits(),
         || false,
     )

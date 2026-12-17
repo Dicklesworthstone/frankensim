@@ -61,7 +61,9 @@ pub mod shared_pad;
 pub mod small_dense;
 
 mod windows;
-pub use windows::{MultiSliceReport, SliceTimingReceipt, WindowPlan, slice_windows};
+pub use windows::{
+    MultiSliceReport, SliceTimingReceipt, WindowPlan, slice_windows, slice_windows_refined,
+};
 
 mod damping;
 pub use damping::{
@@ -326,7 +328,7 @@ pub struct SliceStats {
     /// Number of (K − σM) factorization attempts (window endpoints and any
     /// re-picked interior shifts included).
     pub factorizations: usize,
-    /// Total Lanczos steps across restarts.
+    /// Total Lanczos steps across restarts, including shifted solves for the starting block.
     pub lanczos_iters: usize,
     /// Deflation restarts taken (each recovers eigenvector directions a
     /// single Krylov space cannot represent, e.g. degenerate clusters).
@@ -362,7 +364,7 @@ pub struct SliceReport {
 #[derive(Debug, Clone, Copy)]
 pub struct SliceOptions {
     /// Total Lanczos-step budget across restarts. `0` selects
-    /// `min(n, 20 + 6·expected)`.
+    /// `min(n, (20 + 6·expected) · (1 + max_restarts))` after resolving defaults.
     pub max_lanczos: usize,
     /// Maximum deflation restarts. `0` selects `2 + expected`.
     pub max_restarts: usize,
@@ -851,6 +853,78 @@ fn tridiagonal_values_and_last_row(alphas: &[f64], betas: &[f64]) -> Option<(Vec
 // Public sparse path: inertia-certified spectrum slicing
 // ---------------------------------------------------------------------------
 
+// A scalar Krylov start spans only one direction of a repeated eigenvalue.
+// Some pencils expose an entire M-orthogonal block in their coordinates
+// (e.g. relative spin gauges with matching inertia). Screen the symmetric
+// rows for proportionality, then test the actual shift-invert residual.
+// Return the number of shifted solves, including rejected candidates.
+#[allow(clippy::too_many_arguments)]
+fn coordinate_block(
+    k: &Csr,
+    m: &Csr,
+    factor: &LdltFactor,
+    sigma: f64,
+    window: (f64, f64),
+    expected: usize,
+    budget: usize,
+    tol: f64,
+    converged: &mut Vec<(f64, Vec<f64>)>,
+    checkpoint: &mut dyn FnMut() -> Result<(), ModalError>,
+) -> Result<usize, ModalError> {
+    let n = k.nrows();
+    let mut locked = vec![false; n];
+    let mut residual = vec![0.0; n];
+    let mut image = vec![0.0; n];
+    let mut solves = 0;
+    for i in 0..n {
+        if converged.len() == expected || solves == budget {
+            break;
+        }
+        if i % 256 == 0 {
+            checkpoint()?;
+        }
+        let mass = m.get(i, i);
+        let lambda = k.get(i, i) / mass;
+        if !(lambda > window.0 && lambda <= window.1) || lambda == sigma {
+            continue;
+        }
+        let (columns, values) = m.row(i);
+        if columns
+            .iter()
+            .zip(values)
+            .any(|(&j, &v)| locked[j] && v != 0.0)
+        {
+            continue;
+        }
+        if !k.row(i).0.iter().chain(columns).all(|&j| {
+            let a = k.get(i, j);
+            let b = lambda * m.get(i, j);
+            (a - b).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs())
+        }) {
+            continue;
+        }
+        checkpoint()?;
+        // For B = (K - sigma M)^-1 M, theta = 1/(lambda - sigma),
+        // (B v - theta v)/theta = -(K - sigma M)^-1 (K - lambda M)v.
+        // Form the small residual first to avoid cancellation in B v - theta v.
+        residual.fill(0.0);
+        for &j in k.row(i).0.iter().chain(columns) {
+            residual[j] = lambda.mul_add(-m.get(j, i), k.get(j, i));
+        }
+        let error = factor.solve(&residual);
+        solves += 1;
+        m.spmv(&error, &mut image);
+        let squared: f64 = error.iter().zip(&image).map(|(a, b)| a * b).sum();
+        if squared.is_finite() && squared >= 0.0 && squared.sqrt() <= tol * mass.sqrt() {
+            locked[i] = true;
+            let mut v = vec![0.0; n];
+            v[i] = 1.0 / mass.sqrt();
+            converged.push((lambda, v));
+        }
+    }
+    Ok(solves)
+}
+
 /// Slice the window `(low, high]` of the pencil (K, M): certify the exact
 /// in-window eigenvalue count by Sylvester inertia at both endpoints, then
 /// harvest exactly that many eigenpairs by shift-invert Lanczos in the
@@ -890,6 +964,7 @@ struct PreparedPencil<'a> {
     scaled: Option<(Csr, Csr)>,
     p_sym: SymbolicLdlt,
     separate_mass_symbolic_analysis: bool,
+    refine_above: Option<f64>,
 }
 impl<'a> PreparedPencil<'a> {
     fn new(
@@ -956,6 +1031,7 @@ impl<'a> PreparedPencil<'a> {
             scaled,
             p_sym,
             separate_mass_symbolic_analysis: !shared_pattern,
+            refine_above: None,
         })
     }
 
@@ -1060,8 +1136,9 @@ impl<'a> PreparedPencil<'a> {
         // Total budget spans all restarts; each sweep gets its own slice sized
         // to what it still needs, so an early sweep cannot starve the deflation
         // restarts that degenerate clusters require.
+        let initial_width = 20 + 6 * expected;
         let budget_total = if opts.max_lanczos == 0 {
-            n.min((20 + 6 * expected) * (1 + max_restarts))
+            n.min(initial_width.saturating_mul(max_restarts.saturating_add(1)))
         } else {
             opts.max_lanczos
         };
@@ -1076,6 +1153,26 @@ impl<'a> PreparedPencil<'a> {
         let mut converged: Vec<(f64, Vec<f64>)> = Vec::new();
         let mut iters_used = 0usize;
         let mut restarts = 0usize;
+        let mut minimum_width = 0;
+        // Even with ample restarts, a single sweep can spend all n solves
+        // resolving a mixed spectrum. Out-of-band directions then leave no
+        // restart for repeated in-band coordinates (e.g. flat shell spins).
+        // Lock those directions first and charge each probe to the same cap.
+        let full_sweep = expected > 1 && expected < n && budget_total == n && initial_width >= n;
+        if (full_sweep || expected > max_restarts.saturating_add(1)) && budget_total >= expected {
+            iters_used = coordinate_block(
+                work_k,
+                work_m,
+                &f_mid,
+                sigma,
+                window,
+                expected,
+                budget_total,
+                opts.ritz_tol,
+                &mut converged,
+                checkpoint,
+            )?;
+        }
         while converged.len() < expected {
             checkpoint()?;
             if restarts > max_restarts || iters_used >= budget_total {
@@ -1086,11 +1183,12 @@ impl<'a> PreparedPencil<'a> {
                 });
             }
             let need = expected - converged.len();
+            let width = (20 + 6 * need).max(minimum_width);
             let sweep = lanczos_sweep(
                 n,
                 sigma,
                 Some(window),
-                (20 + 6 * need).min(budget_total - iters_used),
+                width.min(budget_total - iters_used),
                 need,
                 opts.ritz_tol,
                 0xF5_0DA1 + restarts as u64,
@@ -1101,6 +1199,13 @@ impl<'a> PreparedPencil<'a> {
             )?;
             iters_used += sweep.iters;
             let found_any = !sweep.accepted.is_empty();
+            // After deflation, a few remaining modes near the window edge
+            // can need a *larger* Krylov space than their count suggests.
+            // Widen an exhausted, fruitless sweep within the original basis
+            // allocation. A genuine breakdown still gets a fresh start.
+            if !found_any && sweep.iters == width {
+                minimum_width = width.saturating_mul(2).min(initial_width);
+            }
             for (lambda, phi) in sweep.accepted {
                 if converged.len() < expected {
                     converged.push((lambda, phi));
@@ -1120,6 +1225,42 @@ impl<'a> PreparedPencil<'a> {
         // residual, and derive the M⁻¹-norm interval per mode.
         let mut modes: Vec<ModePair> = Vec::with_capacity(expected);
         let mut scratch = vec![0.0f64; n];
+        let certify = |lambda: f64, mut phi: Vec<f64>, scratch: &mut [f64]| {
+            m.spmv(&phi, scratch);
+            let mass = phi
+                .iter()
+                .zip(scratch.iter())
+                .map(|(a, b)| a * b)
+                .sum::<f64>();
+            if !(lambda.is_finite() && mass > 0.0 && mass.is_finite()) {
+                return None;
+            }
+            let mnorm = mass.sqrt();
+            for slot in &mut phi {
+                *slot /= mnorm;
+            }
+            let mut kphi = vec![0.0f64; n];
+            k.spmv(&phi, &mut kphi);
+            m.spmv(&phi, scratch);
+            let r: Vec<f64> = kphi
+                .iter()
+                .zip(scratch.iter())
+                .map(|(kk, mm)| lambda.mul_add(-mm, *kk))
+                .collect();
+            let minv_r = m_fact.solve(&r);
+            let squared = r.iter().zip(&minv_r).map(|(a, b)| a * b).sum::<f64>();
+            if !(squared.is_finite() && squared >= 0.0) {
+                return None;
+            }
+            let bound = squared.sqrt();
+            let interval = (lambda - bound, lambda + bound);
+            (interval.0.is_finite() && interval.1.is_finite()).then_some(ModePair {
+                lambda,
+                phi,
+                residual: bound,
+                interval,
+            })
+        };
         for (lambda, mut phi) in converged {
             checkpoint()?;
             if let Some(scales) = scales {
@@ -1127,41 +1268,59 @@ impl<'a> PreparedPencil<'a> {
                     *coordinate *= scale;
                 }
             }
-            m.spmv(&phi, &mut scratch);
-            let mnorm: f64 = phi
-                .iter()
-                .zip(&scratch)
-                .map(|(a, b)| a * b)
-                .sum::<f64>()
-                .max(f64::MIN_POSITIVE)
-                .sqrt();
-            for slot in &mut phi {
-                *slot /= mnorm;
-            }
-            let mut kphi = vec![0.0f64; n];
-            k.spmv(&phi, &mut kphi);
-            m.spmv(&phi, &mut scratch);
-            let r: Vec<f64> = kphi
-                .iter()
-                .zip(&scratch)
-                .map(|(kk, mm)| lambda.mul_add(-mm, *kk))
-                .collect();
-            let minv_r = m_fact.solve(&r);
-            let bound = r
-                .iter()
-                .zip(&minv_r)
-                .map(|(a, b)| a * b)
-                .sum::<f64>()
-                .max(0.0)
-                .sqrt();
-            modes.push(ModePair {
-                lambda,
-                phi,
-                residual: bound,
-                interval: (lambda - bound, lambda + bound),
-            });
+            let pair = certify(lambda, phi, &mut scratch).ok_or(ModalError::WindowUnresolved {
+                expected,
+                converged: modes.len(),
+                window,
+            })?;
+            modes.push(pair);
         }
         modes.sort_by(|a, b| a.lambda.total_cmp(&b.lambda));
+
+        if let Some(cap) = self.refine_above {
+            for i in 0..modes.len() {
+                let mode = &modes[i];
+                let relative = mode.residual / mode.lambda.abs().max(f64::MIN_POSITIVE);
+                if iters_used >= budget_total || !relative.is_finite() || relative <= cap {
+                    continue;
+                }
+                checkpoint()?;
+                // One inverse iteration in residual form. For x = D y the
+                // physical correction is D [D (K - σ M) D]^-1 D (K - λ M) x.
+                let mut delta = vec![0.0; n];
+                k.spmv(&mode.phi, &mut delta);
+                m.spmv(&mode.phi, &mut scratch);
+                for (j, d) in delta.iter_mut().enumerate() {
+                    *d = mode.lambda.mul_add(-scratch[j], *d)
+                        * scales.as_ref().map_or(1.0, |s| s[j]);
+                }
+                f_mid.solve_in_place(&mut delta);
+                iters_used += 1;
+                checkpoint()?;
+                if let Some(scales) = scales {
+                    for (d, scale) in delta.iter_mut().zip(scales) {
+                        *d *= scale;
+                    }
+                }
+                // Remove the in-window component so an adjacent mode near
+                // the shift cannot replace the direction being polished.
+                m.spmv(&delta, &mut scratch);
+                for locked in &modes {
+                    let dot: f64 = locked.phi.iter().zip(&scratch).map(|(x, y)| x * y).sum();
+                    for (d, x) in delta.iter_mut().zip(&locked.phi) {
+                        *d -= dot * x;
+                    }
+                }
+                for (d, x) in delta.iter_mut().zip(&mode.phi) {
+                    *d = x - *d;
+                }
+                if let Some(trial) = certify(mode.lambda, delta, &mut scratch)
+                    && trial.residual < mode.residual
+                {
+                    modes[i] = trial;
+                }
+            }
+        }
 
         Ok(SliceReport {
             window,
@@ -2252,6 +2411,120 @@ mod tests {
         let err = slice_window(&k, &m, (0.1, 1.0), &SliceOptions::default()).unwrap_err();
         assert!(matches!(err, ModalError::MassNotSpd { negative: 1 }));
         assert!(err.to_string().contains("FS-MODAL-MASS-NOT-SPD"));
+    }
+
+    #[test]
+    fn coupled_coordinate_multiplicity_preserves_the_full_pencil() {
+        // Eight unit-mass coordinates x_i + x_8/4 have lambda=2.
+        // The independent physical coordinates x_8 and x_9 have lambda=4,9.
+        // The diagonal quotient at 8 lies in the band but is not a mode.
+        let mut k = Coo::new(10, 10);
+        let mut m = Coo::new(10, 10);
+        for (a, scale, physical, outside) in [(&mut k, 2.0, 4.0, 9.0), (&mut m, 1.0, 1.0, 1.0)] {
+            for i in 0..8 {
+                a.push(i, i, scale);
+                a.push(i, 8, scale / 4.0);
+                a.push(8, i, scale / 4.0);
+                a.push(8, 8, scale / 16.0);
+            }
+            a.push(8, 8, physical);
+            a.push(9, 9, outside);
+        }
+        let k = k.assemble();
+        let m = m.assemble();
+        let options = SliceOptions {
+            max_lanczos: 10,
+            max_restarts: 1,
+            ritz_tol: 1e-13,
+            mass_diagonal_equilibration: true,
+            ..SliceOptions::default()
+        };
+        let band = (0.5, 5.5);
+        let report = slice_window(&k, &m, band, &options).unwrap();
+        assert_eq!((report.below_low, report.below_high), (0, 9));
+        assert_eq!(report.modes.len(), 9);
+        assert_eq!(report.stats.lanczos_iters, 10);
+        assert_eq!(report.stats.restarts, 0);
+        // The default n-solve limit must admit this block too, even though
+        // the nominal restart count exceeds the multiplicity.
+        let automatic = SliceOptions {
+            max_lanczos: 0,
+            max_restarts: 0,
+            ..options
+        };
+        let default_report = slice_window(&k, &m, band, &automatic).unwrap();
+        assert_eq!(default_report.stats.lanczos_iters, 10);
+        for (a, b) in default_report.modes.iter().zip(&report.modes) {
+            assert_eq!(a.lambda.to_bits(), b.lambda.to_bits());
+            assert_eq!(a.phi, b.phi);
+        }
+        for (i, mode) in report.modes.iter().enumerate() {
+            let exact = if i < 8 { 2.0 } else { 4.0 };
+            assert!((mode.lambda - exact).abs() < 1e-12);
+            assert!(mode.residual < 1e-12);
+            let mut image = [0.0; 10];
+            m.spmv(&mode.phi, &mut image);
+            for (j, other) in report.modes.iter().enumerate() {
+                let dot: f64 = other.phi.iter().zip(image).map(|(a, b)| a * b).sum();
+                assert!((dot - f64::from(i == j)).abs() < 1e-12);
+            }
+        }
+        // All eight probes count. A single step cannot isolate lambda=4
+        // from the surviving out-of-band direction.
+        let short = SliceOptions {
+            max_lanczos: 9,
+            ..options
+        };
+        assert!(matches!(
+            slice_window(&k, &m, band, &short),
+            Err(ModalError::WindowUnresolved {
+                expected: 9,
+                converged: 8,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn stalled_edge_mode_recovers_within_the_existing_window_budget() {
+        // Three isolated modes close to the pole and a fourth near the
+        // dense exterior spectrum. A 26-step restart cannot resolve the last.
+        let n = 160;
+        let mut k = Coo::new(n, n);
+        let expected = [49.0, 50.0, 51.0, 99.0];
+        for i in 0..n {
+            k.push(i, i, expected.get(i).copied().unwrap_or(97.0 + i as f64));
+        }
+        let k = k.assemble();
+        let m = diag(n, 1.0);
+        let options = SliceOptions {
+            max_lanczos: 320,
+            max_restarts: 9,
+            ritz_tol: 1e-12,
+            ..SliceOptions::default()
+        };
+        let window = (0.5, 100.5);
+        let report = slice_window(&k, &m, window, &options).unwrap();
+        assert_eq!(report.modes.len(), expected.len());
+        assert!(report.stats.lanczos_iters <= options.max_lanczos);
+        assert!(report.stats.restarts <= options.max_restarts);
+        for (mode, exact) in report.modes.iter().zip(expected) {
+            assert!((mode.lambda - exact).abs() < 1e-10);
+            assert!(mode.residual < 1e-9);
+        }
+        // The first sweep and one short restart exhaust this exact budget.
+        let short = SliceOptions {
+            max_lanczos: 70,
+            ..options
+        };
+        assert!(matches!(
+            slice_window(&k, &m, window, &short),
+            Err(ModalError::WindowUnresolved {
+                expected: 4,
+                converged: 3,
+                ..
+            })
+        ));
     }
 
     #[test]

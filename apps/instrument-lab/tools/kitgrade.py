@@ -10,15 +10,20 @@ archive.org/details/SalamanderDrumkit), whose sizes the kit copies.
 Every descriptor is computed identically on both signals and each gap is placed against a ruler
 made of REAL recordings: two strokes of the same drum at the same dynamic (what a drummer cannot
 repeat), and the same drum one dynamic apart.
-Writes PUBLIC_DIR/data/kit.json, level-matched excerpts in audio/ and spectrograms in img/.
+Writes PUBLIC_DIR/data/kit.json, level-matched excerpts (Float32 WAV for Explorer,
+AAC for Instrument Lab) in audio/ and spectrograms in img/.
 """
 from __future__ import annotations
-import json, math, sys
+import hashlib, json, math, sys
 from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
 import verisim as V  # noqa: E402  (same reader, onset, spectrogram and encoder)
+sys.path.insert(0, str(Path(__file__).parent / "instrgrade"))
+from kitdecay import observed_frames  # noqa: E402
+from descriptors import blackman_harris  # noqa: E402
+sys.path.pop(0)
 
 SR = V.SR
 SOURCE = "https://archive.org/details/SalamanderDrumkit"
@@ -45,7 +50,29 @@ def highpass(x):
 
 
 def clip(path: Path, dur: float):
-    return V.segment(highpass(V.load(path)), dur)
+    raw = path.read_bytes()
+    sr, samples = V.decode_wav(raw, path)
+    if sr != SR:
+        raise ValueError(f"{path}: expected {SR} Hz, got {sr}")
+    filtered = highpass(samples)
+    start = V.onset(filtered)
+    return V.segment(filtered, dur, start=start), {
+        "sha256_wav": hashlib.sha256(raw).hexdigest(), "input_channel": 0, "sample_rate": sr,
+        "highpass_hz": [20, 30], "start_frame": start, "frames": int(dur * sr),
+        "observed_frames": min(int(dur * sr), max(0, observed_frames(samples, sr) - start))}
+
+
+def listening_pair(pid, real, ours):
+    """Only the matched excerpts leave the grader. Bind the WAV that feeds both players."""
+    audio = {}
+    for side, samples in (("real", real), ("ours", ours)):
+        name = f"kit-{pid}-{side}"
+        wav = V.OUT / "audio" / f"{name}.wav"
+        data = V.listening_wav(samples)
+        wav.write_bytes(data)
+        audio[side + "_sha256"] = hashlib.sha256(data).hexdigest()
+        audio[side] = V.encode_aac(wav, name)
+    return audio
 
 
 def fundamental(x):
@@ -61,22 +88,34 @@ def shares(x):
     return float(100 * p[f > 1000].sum() / tot), float(100 * p[f > 4000].sum() / tot), float((f * p).sum() / p.sum())
 
 
-def decay_ms(x):
-    """Per octave band: time from the band's peak to 20 dB below it (None if it never falls that far)."""
-    n = int(0.01 * SR)
-    fr = np.array([x[i:i + n] for i in range(0, len(x) - n, n)])
-    S = np.abs(np.fft.rfft(fr * np.hanning(n), axis=1)) ** 2
-    f = np.fft.rfftfreq(n, 1 / SR)
+FLOOR_DB = -50.0
+
+
+def decay_ms(x, observed=None):
+    """Restore octave-decay-stft/3 windows, excluding padded tails before the transform."""
+    hop = int(0.01 * SR)
+    end = observed_frames(x, SR) if observed is None else observed
+    x = x[:end]
     out = []
     for fc in OCT[1:8]:
-        e = 10 * np.log10(S[:, (f >= fc / math.sqrt(2)) & (f < fc * math.sqrt(2))].sum(1) + 1e-30)
-        k = int(np.argmax(e))
-        d = np.where(e[k:] < e[k] - 20)[0]
-        out.append(int(d[0] * 10) if len(d) else None)
+        # Twelve cycles separate the 125 Hz band from the kick's 44 Hz mode.
+        # Drop the repeated endpoint to obtain the periodic analysis window.
+        n = max(hop, 1 << math.ceil(math.log2(12 * SR / fc)))
+        if len(x) < n + hop:
+            out.append(None)
+            continue
+        frames = np.lib.stride_tricks.sliding_window_view(x, n)[::hop]
+        power = np.abs(np.fft.rfft(frames * blackman_harris(n + 1)[:-1], axis=1)) ** 2
+        f = np.fft.rfftfreq(n, 1 / SR)
+        band = 2 * power[:, (f >= fc / math.sqrt(2)) & (f < fc * math.sqrt(2))].sum(axis=1)
+        # Compare peaks over the full clip so a late transfer is eligible.
+        # Only DC and Nyquist lack a negative-frequency partner.
+        broadband = 2 * power.sum(axis=1) - power[:, 0] - power[:, -1]
+        k = int(np.argmax(band))
+        crossing = np.flatnonzero(band[k:] < band[k] * 0.01)
+        excited = band[k] > broadband.max() * 10 ** (FLOOR_DB / 10)
+        out.append(int(crossing[0]) * 10 if excited and len(crossing) else None)
     return out
-
-
-FLOOR_DB = -50.0
 
 
 def balance(x):
@@ -93,6 +132,7 @@ def log_decay_gap(a, b):
 
 
 def main(kit_dir: Path, oh: Path):
+    (V.OUT / "data").mkdir(parents=True, exist_ok=True)
     (V.OUT / "img").mkdir(parents=True, exist_ok=True)
     (V.OUT / "audio").mkdir(parents=True, exist_ok=True)
     pairs = []
@@ -101,9 +141,14 @@ def main(kit_dir: Path, oh: Path):
         if not p.exists():
             print("skip", pid)
             continue
-        real, ours = clip(oh / f"{real_id}.wav", dur), clip(p, dur)
-        again, other = clip(oh / f"{again_id}.wav", dur), clip(oh / f"{other_id}.wav", dur)
-        rn, on = real / V.early_rms(real), ours / V.early_rms(ours)
+        real, ref = clip(oh / f"{real_id}.wav", dur)
+        ours, render = clip(p, dur)
+        again, repeat = clip(oh / f"{again_id}.wav", dur)
+        other, dynamic = clip(oh / f"{other_id}.wav", dur)
+        rr, ro = V.early_rms(real), V.early_rms(ours)
+        if not all(np.isfinite(x).all() for x in (real, ours, again, other)) or min(rr, ro) <= 0:
+            raise ValueError(f"{pid}: non-finite stroke or silent comparison window")
+        rn, on = real / rr, ours / ro
         play = 10 ** (-1 / 20) / max(np.abs(rn).max(), np.abs(on).max())
         d = {}
         sr_, so = shares(real), shares(ours)
@@ -111,24 +156,29 @@ def main(kit_dir: Path, oh: Path):
         d["centroid_hz"] = {"real": V.r(sr_[2], 4), "ours": V.r(so[2], 4), "note": "spectral centroid, first 250 ms"}
         d["above_1k_pct"] = {"real": V.r(sr_[0], 3), "ours": V.r(so[0], 3), "note": "share of energy above 1 kHz, first 250 ms"}
         d["above_4k_pct"] = {"real": V.r(sr_[1], 3), "ours": V.r(so[1], 3), "note": "share of energy above 4 kHz, first 250 ms"}
-        dr, do = decay_ms(real), decay_ms(ours)
-        d["decay_ms"] = {"bands_hz": OCT[1:8], "real": dr, "ours": do, "note": "time for each octave band to fall 20 dB from its peak; a dash never falls that far in the excerpt"}
+        dr, do = decay_ms(real, ref["observed_frames"]), decay_ms(ours, render["observed_frames"])
+        d["decay_ms"] = {"method": "octave-decay-stft/4", "bands_hz": OCT[1:8], "real": dr, "ours": do,
+                         "note": "Windows span 10–171 ms and advance by 10 ms. A dash means the band was at least 50 dB below the stroke, "
+                                 "or the observed audio did not resolve a 20 dB drop. Terminal digital silence is excluded."}
         br, bo, ba, bx = balance(real), balance(ours), balance(again), balance(other)
         gap = V.rms_db(br, bo)
         d["balance_gap_db"] = {"real": [V.r(v, 3) for v in br], "ours": [V.r(v, 3) for v in bo], "bands_hz": OCT, "rms_gap_db": V.r(gap, 3),
                                "note": "octave-band levels relative to total, first 250 ms, floored at -50 dB (inaudible beside the stroke)"}
         pairs.append({
             "id": pid, "title": title, "duration_s": dur,
-            "real": {"file": real_id, "url": SOURCE, "rights": RIGHTS, "sha256_wav": V.sha(oh / f"{real_id}.wav"),
+            "real": {"file": real_id, "url": SOURCE, "rights": RIGHTS, **ref, "gain": play / rr,
                      "recording": "overhead microphones in a room (first channel used), 24-bit 48 kHz"},
-            "ours": {"clip": ours_id, "label": "fs-vkplate render: one finite-difference plate solver for every piece; overhead point about 1 m away"},
-            "audio": {"real": V.encode(rn * play, f"kit-{pid}-real"), "ours": V.encode(on * play, f"kit-{pid}-ours"),
+            "ours": {"clip": ours_id, **render, "gain": play / ro,
+                     "label": "fs-vkplate render: one finite-difference plate solver for every piece; overhead point about 1 m away"},
+            "audio": {**listening_pair(pid, rn * play, on * play),
                       "level_match": "both scaled to equal RMS over the first 300 ms after onset"},
             "images": V.images(rn, on, f"kit-{pid}"),
             "descriptors": d,
             "ruler": {"real_same_stroke_db": V.r(V.rms_db(br, ba), 3), "real_other_dynamic_db": V.r(V.rms_db(br, bx), 3), "ours_db": V.r(gap, 3),
-                      "decay_same_stroke_oct": V.r(log_decay_gap(dr, decay_ms(again)), 3), "decay_ours_oct": V.r(log_decay_gap(dr, do), 3),
-                      "strokes": [real_id, again_id, other_id]},
+                      "decay_same_stroke_oct": V.r(log_decay_gap(dr, decay_ms(again, repeat["observed_frames"])), 3),
+                      "decay_ours_oct": V.r(log_decay_gap(dr, do), 3),
+                      "strokes": [real_id, again_id, other_id],
+                      "stroke_sha256": [s["sha256_wav"] for s in (ref, repeat, dynamic)]},
         })
         print(pid, {k: (v.get("real"), v.get("ours")) for k, v in d.items() if not isinstance(v.get("real"), list)}, "gap", round(gap, 1),
               "ruler", pairs[-1]["ruler"]["real_same_stroke_db"], pairs[-1]["ruler"]["real_other_dynamic_db"])
@@ -171,7 +221,7 @@ def build_groove(kit_dir: Path, oh: Path):
                 mix[key][i:i + n] += x[:n]
     peak = max(np.abs(mix["real"]).max(), np.abs(mix["ours"]).max())
     g = 10 ** (-1 / 20) / peak
-    return {"real": V.encode(mix["real"] * g, "kit-groove-real"), "ours": V.encode(mix["ours"] * g, "kit-groove-ours"),
+    return {**listening_pair("groove", mix["real"] * g, mix["ours"] * g),
             "pattern": "Two bars at 100 bpm: crash and kick on the downbeat, closed hi-hat in eighths, snare on 2 and 4, the ride in bar 2, a tom fill, and the crash again. Each kit repeats one stroke per piece, so the two differ only in how each piece sounds.",
             "level_match": "FrankenSim's level for each piece is matched to the real kit's recorded balance (equal RMS over each stroke's first 300 ms); both grooves are then scaled together."}
 

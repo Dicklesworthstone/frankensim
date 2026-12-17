@@ -30,6 +30,10 @@
 //!   shut, as planned, without a curtain, with the strip curtain, with the gasket leak), each
 //!   giving kWh, the tariff's cost on `day_type`, the warmest room air and the compressor's
 //!   runtime; the door's share of each is that day less the doors-shut day.
+//!   With `refrigeration.frosting_evaporator: true`, the evaporator is a separate
+//!   fs-multiphase coil. The thermostat switches the refrigerant flow at the two band edges.
+//!   The room and coil exchange the accepted air-port heat. Incoming humidity crosses the
+//!   moisture port once, and electric defrost heats the coil after the direct box share.
 //! - **Summer** (`summer`): the refrigeration cycle at the climate file's hottest hour
 //!   (capacity, compressor power, condenser rejection, COP) against the planned day's peak
 //!   hourly load, and the hours a day the compressor needs at that capacity.
@@ -50,13 +54,18 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 use std::path::Path;
 
-use fs_airflow::opening::{DoorwaySpec, MoistAirState, solve_gosney_olama_infiltration};
+use fs_airflow::opening::{
+    DoorwaySpec, GosneyOlamaSolution, MoistAirState, solve_gosney_olama_infiltration,
+};
 use fs_exec::Cx;
 use fs_material::gas::{GasSpec, GasState};
 use fs_multiphase::{
+    CondenserEvaporatorHXComponent, CondenserEvaporatorHXConfig, CondenserEvaporatorHXStateV1,
     CycleOperatingPointV1, IceHarvesterComponent, IceHarvesterConfig, RefrigerantModelV1,
 };
-use fs_ports::component::RefrigerantSpecies;
+use fs_ports::component::{
+    Component, Proposal, RefrigerantSpecies, STREAM_ENTHALPY_RATE, audit_mass_step, audit_step,
+};
 use fs_scenario::kitchen::{JsonValue, KitchenAssembly};
 use fs_thermochem::caloric::proximate::{ChoiOkosTable, ICE_POINT_K};
 
@@ -163,6 +172,7 @@ impl Defrost {
 #[derive(Clone, Debug)]
 struct Refrigeration {
     outdoor: bool,
+    frosting: bool,
     band_k: f64,
     evaporator_fan_w: f64,
     condenser_fan_w: f64,
@@ -243,6 +253,9 @@ struct Duty {
     compressor_w: f64,
     rejection_w: f64,
     cop: f64,
+    p_evap_pa: f64,
+    h_in_j_kg: f64,
+    flow_kg_s: f64,
 }
 
 /// The refrigeration of a room, ready to evaluate.
@@ -266,6 +279,7 @@ impl Plant {
                 compressor_w: capacity_w / cop,
                 rejection_w: capacity_w * (1.0 + 1.0 / cop),
                 cop: *cop,
+                ..Duty::default()
             }),
             Self::Cycle {
                 cycle,
@@ -293,6 +307,9 @@ impl Plant {
                     compressor_w: s.w_comp_w,
                     rejection_w: s.q_cond_w,
                     cop: s.cop_cooling,
+                    p_evap_pa: s.p_evap_pa,
+                    h_in_j_kg: s.throttle.outlet_enthalpy_j_kg,
+                    flow_kg_s: s.m_dot_kg_s,
                 })
             }
         }
@@ -436,6 +453,13 @@ fn parse_refrigeration(v: &JsonValue, p: &str) -> Result<Refrigeration, String> 
         },
         _ => return Err(format!("{p} needs exactly one of cycle and rated_cop")),
     };
+    let frosting =
+        field(m, "frosting_evaporator").is_some() && bool_in(m, "frosting_evaporator", p)?;
+    if frosting && !matches!(plant, PlantSpec::Cycle { .. }) {
+        return Err(format!(
+            "{p}.frosting_evaporator needs a refrigeration cycle"
+        ));
+    }
     let dp = format!("{p}.defrost");
     let d = obj_of(req(m, "defrost", p)?, &dp)?;
     let starts_h = numbers(req(d, "starts_h", &dp)?, &format!("{dp}.starts_h"))?
@@ -444,6 +468,7 @@ fn parse_refrigeration(v: &JsonValue, p: &str) -> Result<Refrigeration, String> 
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Refrigeration {
         outdoor: condenser(m, p)?,
+        frosting,
         band_k: num_in(m, "thermostat_band_k", p, 0.1, 10.0)?,
         evaporator_fan_w: num_in(m, "evaporator_fan_w", p, 0.0, 1.0e4)?,
         condenser_fan_w: num_in(m, "condenser_fan_w", p, 0.0, 1.0e4)?,
@@ -718,6 +743,25 @@ fn resolve(
 
 /// Gosney-Olama exchange load [W] through an opening of `width_m` by `height_m` with the room
 /// air at `t_box_k` (sensible, latent and frost; negative when the room is the warmer side).
+fn exchange(
+    kitchen: Kitchen,
+    door: Door,
+    t_box_k: f64,
+    width_m: f64,
+    height_m: f64,
+    transmission: f64,
+) -> Result<GosneyOlamaSolution, String> {
+    let spec = DoorwaySpec::gosney_olama(width_m, height_m)
+        .with_curtain_transmission(transmission)
+        .with_barometric_pressure_pa(kitchen.p_pa);
+    solve_gosney_olama_infiltration(
+        spec,
+        MoistAirState::new(kitchen.t_k, kitchen.rh),
+        MoistAirState::new(t_box_k, door.interior_rh),
+    )
+    .map_err(|e| format!("door exchange: {e}"))
+}
+
 fn exchange_w(
     kitchen: Kitchen,
     door: Door,
@@ -726,16 +770,10 @@ fn exchange_w(
     height_m: f64,
     transmission: f64,
 ) -> Result<f64, String> {
-    let spec = DoorwaySpec::gosney_olama(width_m, height_m)
-        .with_curtain_transmission(transmission)
-        .with_barometric_pressure_pa(kitchen.p_pa);
-    let s = solve_gosney_olama_infiltration(
-        spec,
-        MoistAirState::new(kitchen.t_k, kitchen.rh),
-        MoistAirState::new(t_box_k, door.interior_rh),
+    Ok(
+        exchange(kitchen, door, t_box_k, width_m, height_m, transmission)?
+            .total_refrigeration_load_w,
     )
-    .map_err(|e| format!("door exchange: {e}"))?;
-    Ok(s.total_refrigeration_load_w)
 }
 
 fn open_fraction(rr: &RoomRequest, door: Door, hour: usize) -> f64 {
@@ -925,6 +963,9 @@ pub(crate) fn thermostat(
 
 /// The room air's heat gain at one moment and what made it.
 struct Gains {
+    /// Incoming vapor and the part of gain_w it carries, routed together if captured.
+    vapor_kg_s: f64,
+    vapor_w: f64,
     /// Heat into the room air [W]: panels, slab, door, gasket leak, fans and defrost heater.
     gain_w: f64,
     /// Hour of the day.
@@ -960,11 +1001,21 @@ fn gains(
         refr.evaporator_fan_w
     };
     let heater_w = if defrost { refr.defrost.heater_w } else { 0.0 };
+    let mut vapor_kg_s = 0.0;
+    let mut vapor_w = 0.0;
+    let mut ingress = |width, curtain, fraction: f64| -> Result<f64, String> {
+        let s = exchange(kitchen, d, t_k, width, d.height_m, curtain)?;
+        if s.moisture_infiltration_kg_s > 0.0 {
+            vapor_kg_s += fraction * s.moisture_infiltration_kg_s;
+            vapor_w += fraction * (s.latent_infiltration_power_w + s.frost_fusion_power_w);
+        }
+        Ok(fraction * s.total_refrigeration_load_w)
+    };
     let door_w = match transmission {
         Some(transmission) => {
             let u = open_fraction(rr, d, hour);
             if u > 0.0 {
-                u * exchange_w(kitchen, d, t_k, d.width_m, d.height_m, transmission)?
+                ingress(d.width_m, transmission, u)?
             } else {
                 0.0
             }
@@ -973,11 +1024,13 @@ fn gains(
     };
     let leak_w = if leak {
         let width = rr.gasket_leak_area_m2 / d.height_m;
-        exchange_w(kitchen, d, t_k, width, d.height_m, 1.0)?
+        ingress(width, 1.0, 1.0)?
     } else {
         0.0
     };
     Ok(Gains {
+        vapor_kg_s,
+        vapor_w,
         gain_w: room.ua_kitchen_w_k * (kitchen.t_k - t_k)
             + room.ua_slab_w_k * (kitchen.slab_k - t_k)
             + door_w
@@ -991,8 +1044,211 @@ fn gains(
     })
 }
 
+/// The air side is evaluated at a fixed design lift for before/after comparisons.
+/// Actual room heat removal comes directly from the component's air port.
+struct FrostCoil {
+    hx: CondenserEvaporatorHXComponent,
+    state: CondenserEvaporatorHXStateV1,
+    outputs: Vec<f64>,
+    running: bool,
+    lift_k: f64,
+    defrost_start_w: Option<f64>,
+}
+
+#[derive(Default)]
+struct FrostDay {
+    clean_w: f64,
+    minimum_w: f64,
+    last_defrost_w: Option<(f64, f64)>,
+    peak_kg: f64,
+    incoming_kg: f64,
+    drained_kg: f64,
+    stored_delta_kg: f64,
+    coil_error_j: f64,
+    room_error_j: f64,
+    defrost_heat_j: f64,
+    steps: usize,
+}
+
+impl FrostDay {
+    fn json(&self) -> JsonValue {
+        object(vec![
+            ("basis", text("ungraded")),
+            ("steps", num(self.steps as f64)),
+            ("clean_air_capacity_w", num(round3(self.clean_w))),
+            ("min_air_capacity_w", num(round3(self.minimum_w))),
+            (
+                "before_defrost_air_capacity_w",
+                self.last_defrost_w
+                    .map_or(JsonValue::Null, |(w, _)| num(round3(w))),
+            ),
+            (
+                "after_defrost_air_capacity_w",
+                self.last_defrost_w
+                    .map_or(JsonValue::Null, |(_, w)| num(round3(w))),
+            ),
+            ("peak_frost_kg", num(round3(self.peak_kg))),
+            ("captured_kg", num(round3(self.incoming_kg))),
+            ("drained_kg", num(round3(self.drained_kg))),
+            ("storage_change_kg", num(round3(self.stored_delta_kg))),
+            ("coil_defrost_kwh", num(round3(self.defrost_heat_j / 3.6e6))),
+            (
+                "energy_defect_j",
+                num(self.coil_error_j + self.room_error_j),
+            ),
+            (
+                "water_defect_kg",
+                num((self.incoming_kg - self.drained_kg - self.stored_delta_kg).abs()),
+            ),
+        ])
+    }
+}
+
+impl FrostCoil {
+    fn new(room: &Room, cycle: Cycle, duty: Duty) -> Result<Self, String> {
+        let lift_k = room.setpoint_k - cycle.t_evap_k;
+        if lift_k <= 0.0 || cycle.t_evap_k >= ICE_POINT_K {
+            return Err(
+                "frosting_evaporator needs t_evap_k below freezing and the set point".into(),
+            );
+        }
+        let mut config = CondenserEvaporatorHXConfig::evaporator_default(cycle.species);
+        config.target_approach_k = cycle.superheat_k;
+        let mut hx = CondenserEvaporatorHXComponent::new(config).map_err(|e| e.to_string())?;
+        hx.prepare_evaporator(duty.p_evap_pa)
+            .map_err(|e| e.to_string())?;
+        let state = hx
+            .initial_state(cycle.t_evap_k)
+            .map_err(|e| e.to_string())?;
+        let outputs = vec![0.0; hx.layout().output_len()];
+        Ok(Self {
+            hx,
+            state,
+            outputs,
+            running: false,
+            lift_k,
+            defrost_start_w: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step(
+        &mut self,
+        room: &Room,
+        refr: &Refrigeration,
+        duty: Duty,
+        gains: &Gains,
+        t: f64,
+        dt: f64,
+        log: Option<&mut FrostDay>,
+        cx: &Cx<'_>,
+    ) -> Result<(f64, f64, f64), String> {
+        // Switch the compressor at the band edges. Keep the coil and pan alive
+        // during off intervals, including across the two simulated days.
+        let half = 0.5 * refr.band_k;
+        if gains.defrost || t <= room.setpoint_k - half {
+            self.running = false;
+        } else if t >= room.setpoint_k + half {
+            self.running = true;
+        }
+        let flow = if self.running { duty.flow_kg_s } else { 0.0 };
+        let capture = !gains.defrost && self.state.t_coil_k < ICE_POINT_K;
+        let vapor = if capture { gains.vapor_kg_s } else { 0.0 };
+        let air_gain = gains.gain_w - if capture { gains.vapor_w } else { 0.0 };
+        let heater = gains.heater_w * (1.0 - refr.defrost.to_box);
+        let inputs = self
+            .hx
+            .build_inputs(
+                &self.state,
+                dt,
+                duty.p_evap_pa,
+                duty.h_in_j_kg,
+                flow,
+                t,
+                heater,
+                1.0,
+                vapor,
+                1.0,
+            )
+            .map_err(|e| e.to_string())?;
+        let mut next = self.state.clone();
+        let Proposal::Step(receipt) = self
+            .hx
+            .propose(&self.state, dt, &inputs, &mut next, &mut self.outputs, cx)
+            .map_err(|e| format!("frosting_evaporator at {} s: {e}", self.state.time_s))?
+        else {
+            return Err("frosting_evaporator requested a shorter step".into());
+        };
+        let layout = self.hx.layout();
+        let ports = self.hx.ports();
+        let audit = audit_step(
+            ports,
+            layout,
+            dt,
+            &inputs,
+            &self.outputs,
+            &receipt,
+            self.state.stored_energy_j,
+            next.stored_energy_j,
+        )
+        .map_err(|e| e.to_string())?;
+        audit_mass_step(
+            ports,
+            layout,
+            dt,
+            &inputs,
+            &self.outputs,
+            Some(self.state.total_mass_kg()),
+            Some(next.total_mass_kg()),
+        )
+        .map_err(|e| e.to_string())?;
+        let probes = &self.outputs[layout.output_range(self.hx.probes_port())];
+        let air_j = (air_gain - probes[1]) * dt;
+        let t1 = t + air_j / room.c_j_k;
+        if !t1.is_finite() {
+            return Err("frosting_evaporator produced a non-finite room temperature".into());
+        }
+        // Pair the two edges of the same heating window, even across midnight.
+        // A window still in progress at the end of the run has no recovery reading.
+        if probes[8] != 0.0 && self.defrost_start_w.is_none() {
+            self.defrost_start_w = Some(self.lift_k * self.hx.effective_ua_w_k(&self.state, 1.0));
+        }
+        let completed = if self.defrost_start_w.is_some() && !refr.defrost.on(next.time_s) {
+            self.defrost_start_w.take()
+        } else {
+            None
+        };
+        if let Some(book) = log {
+            book.steps += 1;
+            let after_w = self.lift_k * probes[2];
+            if book.steps == 1 {
+                book.clean_w = self.lift_k * self.hx.config().ua_clean_w_k;
+                book.minimum_w = self.lift_k * self.hx.effective_ua_w_k(&self.state, 1.0);
+            }
+            book.minimum_w = book.minimum_w.min(after_w);
+            if let Some(before_w) = completed {
+                book.last_defrost_w = Some((before_w, after_w));
+            }
+            book.peak_kg = book.peak_kg.max(self.state.m_frost_kg).max(next.m_frost_kg);
+            book.incoming_kg += vapor * dt;
+            book.drained_kg += next.cumulative_drain_kg - self.state.cumulative_drain_kg;
+            book.stored_delta_kg += next.total_h2o_kg() - self.state.total_h2o_kg();
+            book.defrost_heat_j += heater * dt;
+            book.coil_error_j += audit.balance_defect_j.abs();
+            book.room_error_j += (room.c_j_k * (t1 - t) - air_j).abs();
+        }
+        // Refrigerant ports are signed into the coil. The cycle carries
+        // both sensible removal and deposition heat, less coil storage.
+        let ref_w = -self.outputs[layout.output_range(0)][STREAM_ENTHALPY_RATE]
+            - self.outputs[layout.output_range(1)][STREAM_ENTHALPY_RATE];
+        self.state = next;
+        Ok((t1, ref_w, if self.running { 1.0 } else { 0.0 }))
+    }
+}
+
 /// One door-discipline day.
 struct DayRun {
+    frost: Option<FrostDay>,
     kw: Vec<f64>,
     kwh: f64,
     peak_k: f64,
@@ -1008,6 +1264,7 @@ fn day(
     duties: &[Duty; 24],
     variant: &str,
     dt: f64,
+    cx: &Cx<'_>,
 ) -> Result<DayRun, String> {
     let refr = &rr.refrigeration;
     let d = room.door;
@@ -1021,7 +1278,29 @@ fn day(
     let steps = (DAY_S / dt).round() as usize;
     let lo = room.setpoint_k - 0.5 * refr.band_k;
     let mut t = room.setpoint_k;
+    let mut coil = match refr.plant {
+        PlantSpec::Cycle { cycle, .. } if refr.frosting => {
+            let d = &refr.defrost;
+            if dt > 60.0
+                || d.starts_h.iter().any(|h| (h * HOUR_S / dt).fract() != 0.0)
+                || (d.minutes * 60.0 / dt).fract() != 0.0
+            {
+                return Err(
+                    "frosting_evaporator needs step_s <= 60 s and aligned defrost windows".into(),
+                );
+            }
+            let heat = d.heater_w * (1.0 - d.to_box);
+            if !d.starts_h.is_empty() && d.minutes > 0.0 && heat > 0.0 && heat <= 1.0 {
+                return Err(
+                    "frosting_evaporator needs more than 1 W to activate coil defrost".into(),
+                );
+            }
+            Some(FrostCoil::new(room, cycle, duties[0])?)
+        }
+        _ => None,
+    };
     let mut run = DayRun {
+        frost: coil.as_ref().map(|_| FrostDay::default()),
         kw: Vec::with_capacity(steps),
         kwh: 0.0,
         peak_k: f64::NEG_INFINITY,
@@ -1031,13 +1310,7 @@ fn day(
     for pass in 0..2 {
         for n in 0..steps {
             let tod = n as f64 * dt;
-            let Gains {
-                gain_w,
-                hour,
-                defrost,
-                fans_w,
-                heater_w,
-            } = gains(
+            let g = gains(
                 room,
                 kitchen,
                 rr,
@@ -1046,15 +1319,22 @@ fn day(
                 doors.then_some(transmission),
                 leak,
             )?;
-            let duty = duties[hour];
-            let cap = if defrost { 0.0 } else { duty.capacity_w };
-            let (t1, q) = thermostat(t, gain_w, cap, room.c_j_k, lo, refr.band_k, dt);
-            let on = if duty.capacity_w > 0.0 {
-                q / duty.capacity_w
+            let duty = duties[g.hour];
+            let (t1, q, on) = if let Some(coil) = &mut coil {
+                let book = if pass == 1 { run.frost.as_mut() } else { None };
+                coil.step(room, refr, duty, &g, t, dt, book, cx)?
             } else {
-                0.0
+                let cap = if g.defrost { 0.0 } else { duty.capacity_w };
+                let (t1, q) = thermostat(t, g.gain_w, cap, room.c_j_k, lo, refr.band_k, dt);
+                let on = if duty.capacity_w > 0.0 {
+                    q / duty.capacity_w
+                } else {
+                    0.0
+                };
+                (t1, q, on)
             };
-            let kw = (on * (duty.compressor_w + refr.condenser_fan_w) + fans_w + heater_w) / 1e3;
+            let kw =
+                (on * (duty.compressor_w + refr.condenser_fan_w) + g.fans_w + g.heater_w) / 1e3;
             if pass == 1 {
                 run.kw.push(kw);
                 run.kwh += kw * dt / HOUR_S;
@@ -1242,7 +1522,7 @@ fn room_json(
     if let Some(duties) = &duties {
         let mut runs = Vec::new();
         for v in DAY_VARIANTS {
-            runs.push((v, day(room, c.kitchen, rr, duties, v, r.step_s)?));
+            runs.push((v, day(room, c.kitchen, rr, duties, v, r.step_s, cx)?));
         }
         let cost = |kw: &[f64]| c.priced.map(|(t, d)| t.energy_cost(d, kw, r.step_s));
         let (shut_kwh, shut_cost) = (runs[0].1.kwh, cost(&runs[0].1.kw));
@@ -1255,6 +1535,9 @@ fn room_json(
                 ("box_peak_k", num(round3(run.peak_k))),
                 ("runtime", num(round3(run.runtime))),
             ];
+            if let Some(frost) = &run.frost {
+                fields.push(("frost", frost.json()));
+            }
             if let (Some(spent), Some(shut)) = (cost(&run.kw), shut_cost) {
                 fields.push(("cost", num(round3(spent))));
                 fields.push(("door_cost", num(round3(spent - shut))));
@@ -1494,10 +1777,15 @@ pub(crate) fn section(
         out.push(("climate_file", text(file)));
         out.push(("climate_days", num(days.len() as f64)));
     }
-    out.push((
-        "assumptions",
-        JsonValue::Array(ASSUMPTIONS.iter().map(|a| text(a)).collect()),
-    ));
+    let mut assumptions: Vec<_> = ASSUMPTIONS.iter().map(|a| text(a)).collect();
+    if request.rooms.values().any(|r| r.refrigeration.frosting) {
+        assumptions[0] = text(
+            "Room air, shelving and panel skins share one temperature. For steady rooms include the coil in structure heat capacity. For frosting rooms exclude it. Walk-in floors see the slab and reach-in floors see kitchen air.",
+        );
+        assumptions.push(text("For frosting door days the evaporator starts clean and switches at the band edges. Positive infiltration vapor goes to a freezing coil outside defrost. The heater warms the box directly by heat_to_box_fraction and the coil by the remainder. Melt drains on the following step."));
+        assumptions.push(text("Air-side capacities are coil UA times the set-point to evaporating temperature difference. Metered operation uses actual air-port heat and full compressor draw when on. Summer capacities remain steady clean-cycle ratings."));
+    }
+    out.push(("assumptions", JsonValue::Array(assumptions)));
     out.push((
         "not_computed",
         JsonValue::Array(not_computed.iter().map(|s| text(s)).collect()),
@@ -1614,6 +1902,12 @@ pub(crate) fn room_model<'a>(
     let rr = rooms
         .remove(id)
         .ok_or_else(|| format!("operation.cold_rooms.rooms has no room {id}"))?;
+    if rr.refrigeration.frosting {
+        return Err(format!(
+            "cold room {id}: kitchen-coldwatch and pan cooling require the steady model. \
+             Use frosting_evaporator for door-discipline days only."
+        ));
+    }
     let kitchen = kitchen_of(assembly);
     let room = match resolve(id, &rr, assembly, doors, kitchen.p_pa) {
         Ok(room) => room,
@@ -1709,14 +2003,17 @@ impl RoomModel<'_> {
         for d in &mut duties {
             d.capacity_w *= capacity_scale;
         }
-        let run = day(
-            &room,
-            self.kitchen,
-            &self.rr,
-            &duties,
-            "as_planned",
-            self.step_s,
-        )?;
+        let run = crate::kitchen_appliance::with_cx(SEED, |cx| {
+            day(
+                &room,
+                self.kitchen,
+                &self.rr,
+                &duties,
+                "as_planned",
+                self.step_s,
+                cx,
+            )
+        })?;
         let cost = self
             .priced
             .as_ref()
@@ -1889,6 +2186,7 @@ mod tests {
             gasket_leak_area_m2: 0.002,
             refrigeration: Refrigeration {
                 outdoor: false,
+                frosting: false,
                 band_k: 1.5,
                 evaporator_fan_w: 150.0,
                 condenser_fan_w: 250.0,
@@ -2002,8 +2300,10 @@ mod tests {
             compressor_w: 2_100.0,
             rejection_w: 6_300.0,
             cop: 2.0,
+            ..Duty::default()
         }; 24];
-        let kwh = |v: &str| day(&room, k, &rr, &duties, v, 60.0).expect("day").kwh;
+        let kwh =
+            |v: &str| with_cx(|cx| day(&room, k, &rr, &duties, v, 60.0, cx).expect("day").kwh);
         let (shut, without, with, leak, planned) = (
             kwh("doors_shut"),
             kwh("without_curtain"),

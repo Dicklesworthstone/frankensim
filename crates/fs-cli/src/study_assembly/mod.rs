@@ -2,7 +2,7 @@
 //! bead `frankensim-rc-1109-root-3gc12.11.12`).
 //!
 //! Runs over ANY admitted `.fsim` assembly through `assembly_run`, `fs-system`
-//! discrete adjoints (`System::trajectory_adjoint` / `step_sensitivity_adjoint`),
+//! discrete adjoints (`System::trajectory_adjoint_to` / `step_sensitivity_adjoint`),
 //! `fs-adjoint::verify::verify_gradient`, `fs-dfo::neldermead::state::NelderMeadState`,
 //! and `fs-uq` (`LhsExecution`, `QmcExecution`, `estimate_probability_anytime`),
 //! retaining iterates, resume checkpoints, reports, optimum 8-term verdict tables,
@@ -18,10 +18,13 @@ use std::path::Path;
 use std::time::Instant;
 
 use fs_blake3::{ContentHash, hash_bytes};
+use fs_evidence::uncertainty::RequirementRelation;
 use fs_fsim::codec::{PackCatalog, admit_assembly_source};
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, LedgerError, OpOutcome};
 use fs_package::{Claim, EvidencePackage, Provenance};
 
+use crate::assembly_run::ASSEMBLY_SOURCE_KIND;
+use crate::cards::CardPackKind;
 use crate::json_read::JsonValue;
 use crate::study::{
     STUDY_OP_END_T, STUDY_OP_START_T, STUDY_RUN_RECEIPT_SCHEMA, record_study_wall_s,
@@ -45,12 +48,139 @@ use self::spec::{
 };
 
 const DRIVER: &str = "assembly-study-v1";
+// Old reports remain readable, but their incomplete decisions and old
+// probability calculations must never shadow a corrected same-ledger run.
+const DESIGN_REVISION: &str = "assembly-decision-v4";
+const INITIAL_CARD_REVISION: &str = "assembly-decision-v5";
+const PROBE_CLOCK_REVISION: &str = "assembly-decision-v6";
+const ENDPOINT_REVISION: &str = "assembly-decision-v7";
+const SENSOR_REVISION: &str = "assembly-decision-v8";
+const CAVITY_REVISION: &str = "assembly-decision-v9";
+const UQ_REVISION: &str = "assembly-decision-v3";
+
+fn decision_revision(study: &AdmittedStudy) -> &'static str {
+    use crate::assembly_run::report::{fixed_probe_stride, plan_step_s};
+    use fs_scenario::assembly::draft::{DraftPartKind, PhysicsDomain, ProbeKind};
+    use spec::ProbeStatistic::{BeatFrequency, Final};
+    let spec = &study.spec;
+    let input = study.base_assembly.draft.input();
+    // A formerly refused gradient can change an automatic solver choice.
+    let terminal_adjoint = match spec.kind {
+        StudyKind::Design => {
+            spec.optimizer.method != spec::OptimizerMethod::Dfo
+                && spec.discrete_vars.is_empty()
+                && spec.objective.as_ref().is_some_and(|o| o.stat == Final)
+                && spec.constraints.iter().all(|c| c.stat == Final)
+        }
+        StudyKind::Uncertainty => spec
+            .uncertainty
+            .as_ref()
+            .is_some_and(|u| u.method == UqMethod::Tangent && u.stat == Final),
+    };
+    if terminal_adjoint
+        && study.adjoint_granted
+        && spec.analysis == fs_fsim::codec::AssemblyAnalysisMode::Transient
+        && plan_step_s(&input.time_plan).is_some()
+    {
+        // The gas volume coordinate affects every coupled state, including
+        // a piston-only observation of a mechanical part.
+        if input.parts.iter().any(|part| {
+            part.kind == DraftPartKind::Cavity
+                && part.physics.contains(&PhysicsDomain::Fluid)
+                && !part.physics.contains(&PhysicsDomain::Chemistry)
+        }) {
+            return CAVITY_REVISION;
+        }
+        let selected = |name: &str| {
+            spec.objective.as_ref().is_some_and(|o| o.probe == name)
+                || spec.constraints.iter().any(|c| c.probe == name)
+                || spec.uncertainty.as_ref().is_some_and(|u| u.probe == name)
+        };
+        // A previously unsupported sensor or split mechanical/thermal
+        // state can now take the verified adjoint route instead of DFO.
+        if input.probes.iter().any(|p| {
+            selected(&p.name)
+                && match &p.kind {
+                    ProbeKind::Thermocouple { .. } => true,
+                    ProbeKind::FieldQuantity { quantity, .. } => matches!(
+                        quantity.name.as_str(),
+                        "temperature" | "displacement" | "angular-velocity"
+                    ),
+                    _ => false,
+                }
+        }) || spec
+            .continuous_vars
+            .iter()
+            .any(|v| matches!(v.target, spec::VarTarget::Initial { .. }))
+        {
+            return SENSOR_REVISION;
+        }
+        return ENDPOINT_REVISION;
+    }
+    let uses_clock = |name: &str, stat| {
+        if stat != Final || spec.analysis != fs_fsim::codec::AssemblyAnalysisMode::Transient {
+            return stat == BeatFrequency;
+        }
+        let Some(dt) = plan_step_s(&input.time_plan) else {
+            return false;
+        };
+        input.probes.iter().filter(|p| p.name == name).any(|p| {
+            fixed_probe_stride(p, dt).is_ok_and(|n| n > 1.0)
+                || matches!(
+                    p.kind,
+                    ProbeKind::Thermocouple {
+                        time_constant: Some(_),
+                        ..
+                    }
+                )
+        })
+    };
+    if spec
+        .objective
+        .as_ref()
+        .is_some_and(|o| uses_clock(&o.probe, o.stat))
+        || spec
+            .constraints
+            .iter()
+            .any(|c| uses_clock(&c.probe, c.stat))
+        || spec
+            .uncertainty
+            .as_ref()
+            .is_some_and(|u| uses_clock(&u.probe, u.stat))
+    {
+        return PROBE_CLOCK_REVISION;
+    }
+    match spec.kind {
+        // Only nonzero starting indices change the search order.
+        StudyKind::Design if spec.discrete_vars.iter().any(|v| v.initial_index != 0) => {
+            INITIAL_CARD_REVISION
+        }
+        StudyKind::Design => DESIGN_REVISION,
+        StudyKind::Uncertainty => UQ_REVISION,
+    }
+}
+
+fn relation_label(relation: RequirementRelation) -> &'static str {
+    match relation {
+        RequirementRelation::AtMost => "at-most",
+        RequirementRelation::AtLeast => "at-least",
+    }
+}
+
+fn objective_label(sense: spec::ObjectiveSense) -> &'static str {
+    match sense {
+        spec::ObjectiveSense::Minimize => "minimize",
+        spec::ObjectiveSense::Maximize => "maximize",
+        spec::ObjectiveSense::Target => "target",
+    }
+}
+
 const RECEIPT_KIND: &str = "study-run-receipt";
 const DESIGN_CHECKPOINT_SCHEMA_V2: &str = "assembly-study-checkpoint-v2";
 const LEGACY_DESIGN_CHECKPOINT_SCHEMA_V1: &str = "assembly-study-checkpoint-v1";
 const UQ_CHECKPOINT_SCHEMA_V1: &str = "assembly-study-uq-checkpoint-v1";
 const MAX_ARTIFACT_BYTES: u64 = MAX_STUDY_ARTIFACT_BYTES;
-const NO_CLAIM: &str = "Generic assembly study over lowered fs-system Components; Estimate authority only unless every term of the optimum 8-term QoI budget is independently bounded. Adjoint gradients are verified by fs-adjoint::verify_gradient prior to optimization; derivative-free and sampling runs disclose refusal/stopping status honestly without claiming global optimality.";
+const NO_CLAIM: &str = "Estimated for the declared inputs and model. A nominal margin does not establish robustness. A comparison at one geometry does not validate changed geometry. Search termination does not establish global optimality. Tangent spread excludes nonlinear response error.";
 
 enum ResumePayload {
     Design(DesignCheckpoint),
@@ -174,19 +304,49 @@ pub(crate) fn study_path(
     }
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn resume_path(
     pointer: &str,
     ledger_path: &Path,
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
+    read_or_resume(pointer, ledger_path, override_text, mode, None)
+}
+
+// The final charge includes estimator work and draining the solve after
+// the last evaluator call. Enforce the same boundary on write and replay.
+fn check_completion_wall(status: &str, wall_s: f64, limit_s: f64) -> Result<()> {
+    if status == "completed" && wall_s > limit_s {
+        return Err(Failure::budget(
+            "cli-assembly-study-budget",
+            format!("study consumed {wall_s}s beyond its {limit_s}s wall budget"),
+        ));
+    }
+    Ok(())
+}
+
+// Same-ledger replay must check the seal, wall charge, checkpoint and
+// stopping reason just like explicit resume. Reuse the caller's admission.
+#[allow(clippy::too_many_lines)]
+fn read_or_resume(
+    pointer: &str,
+    ledger_path: &Path,
+    override_text: Option<&str>,
+    mode: OutputMode,
+    replay: Option<&AdmittedStudy>,
+) -> CommandOutput {
     let res = (|| -> Result<CommandOutput> {
         let ledger = open_ledger(ledger_path)?;
         let loaded = load_receipt(&ledger, pointer)?;
         let prev_wall = resolve_study_wall_s(&ledger, &loaded.hash, &loaded.value)
             .map_err(|e| Failure::budget("cli-study-resume-budget", e))?;
-        let admitted = reconstruct_admitted_from_ledger(&ledger, &loaded.value)?;
+        let reconstructed;
+        let admitted = if let Some(study) = replay {
+            study
+        } else {
+            reconstructed = reconstruct_admitted_from_ledger(&ledger, &loaded.value)?;
+            &reconstructed
+        };
 
         // 1. Validate content-addressed study identity against the receipt BEFORE any resume work.
         let expected_study_id = admitted.study_id.to_hex();
@@ -202,6 +362,17 @@ pub(crate) fn resume_path(
             ));
         }
 
+        let revision = decision_revision(admitted);
+        if matches!(
+            revision,
+            PROBE_CLOCK_REVISION | ENDPOINT_REVISION | SENSOR_REVISION | CAVITY_REVISION
+        ) && loaded.value.str_field("decision_revision") != Some(revision)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-version",
+                "checkpoint predates the current probe or state mapping. Run the study afresh.",
+            ));
+        }
         // 2. Validate study kind and receipt status.
         let receipt_kind = loaded.value.str_field("kind").ok_or_else(|| {
             Failure::refused("cli-assembly-study-resume", "receipt missing `kind`")
@@ -224,14 +395,15 @@ pub(crate) fn resume_path(
                 format!("receipt status `{receipt_status}` is not resumable"),
             ));
         }
-        let _ = validate_step_override(&admitted, override_text)?;
+        let _ = validate_step_override(admitted, override_text)?;
+        check_completion_wall(receipt_status, prev_wall, admitted.effective_wall_budget_s)?;
 
         let payload = match admitted.spec.kind {
             StudyKind::Design => {
                 let ckpt_bytes = linked(&ledger, &loaded.value, "checkpoint", "study-checkpoint")?;
                 let ckpt_txt = std::str::from_utf8(&ckpt_bytes)
                     .map_err(|e| Failure::refused("cli-assembly-study-resume", e.to_string()))?;
-                let parsed = parse_design_checkpoint(ckpt_txt)?;
+                let parsed = parse_design_checkpoint(ckpt_txt, &loaded.value)?;
                 let lo: Vec<f64> = admitted
                     .spec
                     .continuous_vars
@@ -244,7 +416,48 @@ pub(crate) fn resume_path(
                     .iter()
                     .map(|v| v.upper.value)
                     .collect();
-                validate_design_checkpoint(&admitted, &parsed, &lo, &hi)?;
+                validate_design_checkpoint(admitted, &parsed, &lo, &hi)?;
+                // The first adjoint solve can pause before iterate zero is
+                // recorded. Once there is a trace, the winner must be in it.
+                if !parsed.iterates.is_empty()
+                    && !parsed.best_point.as_ref().is_some_and(|best| {
+                        parsed.iterates.iter().any(|row| {
+                            same_design_point(best, &row.x, &row.discrete)
+                                && row.raw_objective_qoi == best.raw_objective_qoi
+                                && row.scalar_objective == best.scalar_objective
+                                && row.max_violation == best.max_violation
+                                && row.feasible == best.feasible
+                        })
+                    })
+                {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-resume-corrupt",
+                        "selected design is absent from the accepted iteration trace",
+                    ));
+                }
+                if matches!(
+                    loaded.value.str_field("decision_revision"),
+                    Some(
+                        CAVITY_REVISION
+                            | SENSOR_REVISION
+                            | ENDPOINT_REVISION
+                            | PROBE_CLOCK_REVISION
+                            | INITIAL_CARD_REVISION
+                            | DESIGN_REVISION
+                            | "assembly-decision-v3"
+                    )
+                ) {
+                    let (cards, _) = design_cards(admitted, parsed.best_point.as_ref())?;
+                    let expected = JsonValue::parse(&format!("[{cards}]")).map_err(|e| {
+                        Failure::refused("cli-assembly-study-pack", e.to_string())
+                    })?;
+                    if loaded.value.get("card_variables") != Some(&expected) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-resume-corrupt",
+                            "receipt material choices disagree with the selected design",
+                        ));
+                    }
+                }
 
                 // Cross-check receipt counters, budget summary, solver, status/stop_reason
                 // consistency, linked `iterations` artifact, and `trace_hash` against checkpoint.
@@ -287,7 +500,7 @@ pub(crate) fn resume_path(
                     Failure::refused("cli-assembly-study-resume", "receipt missing `trace_hash`")
                 })?;
                 let actual_trace =
-                    hash_bytes(serialize_design_iterates(&admitted, &parsed.iterates).as_bytes())
+                    hash_bytes(serialize_design_iterates(admitted, &parsed.iterates).as_bytes())
                         .to_hex();
                 if actual_trace != rec_trace {
                     return Err(Failure::refused(
@@ -308,12 +521,7 @@ pub(crate) fn resume_path(
                     ));
                 }
 
-                let total_combos: usize = admitted
-                    .spec
-                    .discrete_vars
-                    .iter()
-                    .try_fold(1usize, |acc, dv| acc.checked_mul(dv.option_paths.len()))
-                    .unwrap_or(usize::MAX);
+                let total_combos = admitted.discrete_combos;
                 let is_pause_stop = matches!(
                     rec_stop,
                     "iteration-limit-this-invocation" | "evaluation-limit-this-invocation"
@@ -418,6 +626,37 @@ pub(crate) fn resume_path(
                     )
                 })?;
                 if uq.method == UqMethod::Tangent {
+                    if replay.is_some()
+                        && receipt_status == "completed"
+                        && loaded.value.str_field("method") == Some(uq.method.as_str())
+                        && loaded.value.str_field("stop_reason") == Some("tangent-complete")
+                    {
+                        // Atomic tangent runs retain a single mean and no native checkpoint.
+                        let samples = linked(&ledger, &loaded.value, "samples", "study-uq-samples")?;
+                        let mean = parse_f64_field(&loaded.value, "mean")?;
+                        let trace = hash_bytes(&samples).to_hex();
+                        // The receipt normalizes signed zero, the sample trace preserves it.
+                        let mean_matches = samples == serialize_uq_samples(admitted, &[mean]).as_bytes()
+                            || (mean == 0.0
+                                && samples == serialize_uq_samples(admitted, &[-0.0]).as_bytes());
+                        if loaded.value.f64_field("samples_completed") != Some(1.0)
+                            || loaded.value.str_field("trace_hash") != Some(trace.as_str())
+                            || !mean_matches
+                        {
+                            return Err(Failure::refused(
+                                "cli-assembly-study-resume-corrupt",
+                                "tangent study mean disagrees with the retained sample trace",
+                            ));
+                        }
+                        return Ok(format_study_output(
+                            pointer,
+                            &loaded.text,
+                            "completed",
+                            prev_wall,
+                            (admitted.effective_wall_budget_s - prev_wall).max(0.0),
+                            mode,
+                        ));
+                    }
                     return Err(Failure::refused(
                         "cli-assembly-study-resume-unsupported",
                         "first-order tangent UQ is atomic and has no resumable mid-run boundary; existing outcomes remain readable via `report`/`package`, or re-run fresh with sufficient budget",
@@ -490,7 +729,7 @@ pub(crate) fn resume_path(
                     Failure::refused("cli-assembly-study-resume", "receipt missing `trace_hash`")
                 })?;
                 let actual_trace = hash_bytes(
-                    serialize_uq_samples(&admitted, &parsed.sample_values).as_bytes(),
+                    serialize_uq_samples(admitted, &parsed.sample_values).as_bytes(),
                 )
                 .to_hex();
                 if actual_trace != rec_trace {
@@ -541,7 +780,7 @@ pub(crate) fn resume_path(
                     ));
                 }
                 verify_uq_checkpoint_for_resume(
-                    &admitted,
+                    admitted,
                     &parsed,
                     receipt_status == "completed",
                 )?;
@@ -579,7 +818,7 @@ pub(crate) fn resume_path(
         };
 
         Ok(run_admitted(
-            &admitted,
+            admitted,
             ledger_path,
             override_text,
             Some((loaded.hash, prev_wall, payload)),
@@ -711,6 +950,7 @@ fn run_admitted(
                     && let Ok(text) = std::str::from_utf8(&bytes)
                     && let Ok(val) = JsonValue::parse(text)
                     && val.str_field("driver") == Some(DRIVER)
+                    && val.str_field("decision_revision") == Some(decision_revision(admitted))
                     && val.str_field("status") == Some("completed")
                 {
                     if admitted.spec.kind == StudyKind::Uncertainty
@@ -720,14 +960,13 @@ fn run_admitted(
                         continue;
                     }
                     let pointer = format!("study-{}", hash.to_hex());
-                    let wall_s = resolve_study_wall_s(&ledger, &hash, &val).unwrap_or(0.0);
-                    return Ok(format_study_output(
+                    drop(ledger);
+                    return Ok(read_or_resume(
                         &pointer,
-                        text,
-                        "completed",
-                        wall_s,
-                        (admitted.effective_wall_budget_s - wall_s).max(0.0),
+                        ledger_path,
+                        None,
                         mode,
+                        Some(admitted),
                     ));
                 }
             }
@@ -739,7 +978,7 @@ fn run_admitted(
             None => (None, 0.0, None, None),
         };
         let t0 = Instant::now();
-        let elapsed = || t0.elapsed().as_secs_f64();
+        let elapsed = || admitted.setup_wall_s + t0.elapsed().as_secs_f64();
 
         let (pointer, receipt_json, status, wall_consumed, wall_remaining) = match admitted.spec.kind {
             StudyKind::Design => {
@@ -795,6 +1034,43 @@ fn run_admitted(
     }
 }
 
+// Use one decode of the selected option for the JSON decision and its HTML label.
+fn design_cards(
+    a: &AdmittedStudy,
+    best: Option<&DesignEvalPoint>,
+) -> Result<(String, Vec<String>)> {
+    let mut cards = Vec::new();
+    let mut labels = Vec::new();
+    for (i, v) in a.spec.discrete_vars.iter().enumerate() {
+        let (pack_hash, card_hash) = if let Some(best) = best {
+            let bytes = best
+                .discrete
+                .get(i)
+                .and_then(|&idx| v.option_bytes.get(idx))
+                .ok_or_else(|| {
+                    Failure::refused("cli-assembly-study-pack", "missing selected material pack")
+                })?;
+            let pack = fs_matdb::NormalizedMaterialCardPack::from_bytes(bytes)
+                .map_err(|e| Failure::refused("cli-assembly-study-pack", e.to_string()))?;
+            let artifact = hash_bytes(bytes).to_hex();
+            let material = pack.card().content_hash().to_hex();
+            labels.push(format!(
+                "{} on {} = card {material}, pack {artifact}",
+                v.name, v.part
+            ));
+            (quoted(&artifact), quoted(&material))
+        } else {
+            ("null".to_owned(), "null".to_owned())
+        };
+        cards.push(format!(
+            "{{\"name\":{},\"part\":{},\"pack_hash\":{pack_hash},\"card_hash\":{card_hash}}}",
+            quoted(&v.name),
+            quoted(&v.part),
+        ));
+    }
+    Ok((cards.join(","), labels))
+}
+
 #[allow(clippy::too_many_lines)]
 fn persist_design_study(
     a: &AdmittedStudy,
@@ -816,10 +1092,14 @@ fn persist_design_study(
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_gradient_verification);
     let probe_gvs_json = serialize_probe_gradient_verifications(&ckpt.probe_gradient_verifications);
-    let optimum_budget_json = out
-        .optimum_budget
-        .as_ref()
-        .map_or_else(|| "null".to_owned(), |(_, j)| j.clone());
+    let (optimum_budget_json, metrics) = match &out.optimum_budget {
+        Some((_, artifact, metrics)) => (
+            std::str::from_utf8(&artifact.bytes)
+                .map_err(|e| Failure::refused("cli-assembly-study-budget", e.to_string()))?,
+            metrics.as_slice(),
+        ),
+        None => ("null", &[][..]),
+    };
     let optimum_budget_target_json = out
         .optimum_budget_target
         .map_or_else(|| "null".to_owned(), quoted);
@@ -830,7 +1110,7 @@ fn persist_design_study(
     } else {
         "null".to_owned()
     };
-    let verdict_summary = out.optimum_budget.as_ref().map(|(qb, _)| {
+    let verdict_summary = out.optimum_budget.as_ref().map(|(qb, _, _)| {
         qb.requirements
             .iter()
             .map(|it| format!("{}:{}", it.id, it.outcome))
@@ -885,22 +1165,67 @@ fn persist_design_study(
             .map(String::as_str)
             .filter(|u| !u.is_empty())
             .unwrap_or(c.resolved_unit.as_str());
+        let value = ckpt
+            .best_point
+            .as_ref()
+            .and_then(|b| b.constraint_values.get(i))
+            .copied();
+        let margin = value.map(|v| -eval::constraint_residual(c, v));
+        let nominal = margin.map_or("null", |m| if m >= 0.0 { "true" } else { "false" });
+        let id = eval::constraint_id(a, i);
+        let assessed = out
+            .optimum_budget
+            .as_ref()
+            .and_then(|(budget, _, _)| budget.requirements.iter().find(|r| r.id == id));
         let _ = write!(
             constraints_meta_json,
-            "{{\"name\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"limit\":{}}}",
+            "{{\"name\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"limit\":{},\"relation\":{},\"value\":{},\"nominal_margin\":{},\"nominal_compliant\":{nominal},\"budget_id\":{},\"robust_status\":{}}}",
             quoted(&c.name),
             quoted(&c.probe),
             quoted(c.stat.as_str()),
             quoted(cunit),
             fmt_f64_json(c.limit.value),
+            quoted(relation_label(c.relation)),
+            opt_f64_json(value),
+            opt_f64_json(margin),
+            assessed.map_or_else(|| "null".to_owned(), |_| quoted(&id)),
+            quoted(assessed.map_or("unassessed", |r| r.outcome.as_str())),
         );
         constraints_claim_summary.push(format!("{}:{cunit}", c.name));
     }
     constraints_meta_json.push(']');
+    let obj = a
+        .spec
+        .objective
+        .as_ref()
+        .expect("admitted design objective");
+    let sense = objective_label(obj.sense);
+    let target = opt_f64_json(obj.target.map(|t| t.value));
+    let variables = a.spec.continuous_vars.iter().enumerate().map(|(i, v)| {
+        let selected = ckpt.best_point.as_ref().and_then(|b| b.x.get(i)).copied();
+        let (kind, owner, field) = match &v.target {
+            spec::VarTarget::Source { name } => ("source", name, "constant"),
+            spec::VarTarget::Geometry { part, field } => ("geometry", part, field.as_str()),
+            spec::VarTarget::Joint { name, field } => ("joint", name, field.as_str()),
+            spec::VarTarget::Initial { part, field } => ("initial", part, field.as_str()),
+            spec::VarTarget::Card { .. } => unreachable!("card variables are discrete"),
+        };
+        format!(
+            "{{\"name\":{},\"kind\":\"{kind}\",\"owner\":{},\"field\":{},\"si_dimensions\":{},\"lower\":{},\"upper\":{},\"selected\":{}}}",
+            quoted(&v.name), quoted(owner), quoted(field), quoted(&spec::fmt_dims(v.initial.dims)),
+            fmt_f64_json(v.lower.value), fmt_f64_json(v.upper.value), opt_f64_json(selected),
+        )
+    }).collect::<Vec<_>>().join(",");
+    let (cards, card_labels) = design_cards(a, ckpt.best_point.as_ref())?;
+    let question = format!(
+        r#""analysis":"{}","objective_sense":"{sense}","objective_target":{target},"variables":[{variables}],"card_variables":[{cards}],"constraints":{constraints_meta_json},"incumbent_rebuilt":{}"#,
+        a.spec.analysis.as_str(),
+        out.incumbent_rebuilt,
+    );
 
     let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},\"constraints\":{constraints_meta_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -920,24 +1245,19 @@ fn persist_design_study(
         quoted(&trace_hash),
         quoted(NO_CLAIM),
     );
-    let report_html = build_design_html(a, out, &trace_hash, verdict_summary.as_deref());
+    let report_html = build_design_html(a, out, &trace_hash, card_labels);
 
     let mut package = EvidencePackage::new(Provenance::new(
         format!("fs-cli/{}+{DRIVER}", env!("CARGO_PKG_VERSION")),
         hash_bytes(include_bytes!("../../../../constellation.lock")).to_hex(),
     ));
-    let claim_err = ckpt
-        .best_point
-        .as_ref()
-        .and_then(|b| b.energy_residual_j)
-        .map_or(0.0, f64::abs);
     let constraints_claim = if constraints_claim_summary.is_empty() {
         "none".to_owned()
     } else {
         constraints_claim_summary.join(", ")
     };
     let claim_stmt = format!(
-        "Assembly design study `{}` status={} solver={} stop={} objective={obj_probe}.{obj_stat}[{obj_unit}] constraints=[{constraints_claim}] iters={} evals={} kkt={} verdict=[{}] trace={}. {NO_CLAIM}",
+        "Assembly design study `{}` status={} solver={} stop={} objective={obj_probe}.{obj_stat}[{obj_unit}] constraints=[{constraints_claim}] iters={} evals={} kkt={} verdict=[{}] trace={}. {NO_CLAIM}\n{report_json}",
         a.spec.name,
         out.status,
         ckpt.solver_used,
@@ -946,13 +1266,15 @@ fn persist_design_study(
         ckpt.evals_used,
         final_kkt.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.3e}")),
         verdict_summary.as_deref().unwrap_or("none"),
-        trace_hash
+        trace_hash,
     );
     package = package.with_claim(Claim::estimated(
         "assembly.design-study",
         claim_stmt,
         &ckpt.solver_used,
-        claim_err,
+        // The energy residual is a diagnostic in joules. It cannot quantify
+        // dispersion of an objective or an optimum in arbitrary probe units.
+        f64::INFINITY,
     ));
     let package_json = package
         .to_json()
@@ -978,7 +1300,7 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
@@ -1000,6 +1322,7 @@ fn persist_design_study(
         predecessor,
         out.status,
         wall_s,
+        metrics,
         &extra_artifacts,
         &receipt_extra,
     )
@@ -1056,6 +1379,18 @@ fn persist_uq_study(
         .as_ref()
         .and_then(|u| u.requirement.as_ref())
         .map_or_else(|| "null".to_owned(), |r| quoted(&r.resolved_unit));
+    let uq = a.spec.uncertainty.as_ref().expect("admitted UQ study");
+    let requirement = uq.requirement.as_ref();
+    let relation =
+        requirement.map_or_else(|| "null".to_owned(), |r| quoted(relation_label(r.relation)));
+    let threshold = opt_f64_json(requirement.map(|r| r.limit.value));
+    let question = format!(
+        r#""analysis":"{}","requirement_id":{req_id_json},"requirement_unit":{req_unit_json},"requirement_relation":{relation},"requirement_limit":{threshold},"propagate_cards":{},"alpha":{},"half_width":{}"#,
+        a.spec.analysis.as_str(),
+        uq.propagate_cards,
+        fmt_f64_json(uq.alpha),
+        fmt_f64_json(uq.half_width)
+    );
     let opt_str_json = |s: Option<&str>| s.map_or_else(|| "null".to_owned(), quoted);
     let opt_bool_json = |b: Option<bool>| match b {
         Some(true) => "true".to_owned(),
@@ -1065,7 +1400,7 @@ fn persist_uq_study(
 
     let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v2\",\"uq_semantics_version\":{},\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"requirement_id\":{req_id_json},\"requirement_unit\":{req_unit_json},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v2\",\"uq_semantics_version\":{},\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},{question},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         out.uq_semantics_version,
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
@@ -1106,11 +1441,22 @@ fn persist_uq_study(
         .and_then(|u| u.requirement.as_ref())
         .map_or_else(
             || "none".to_owned(),
-            |r| format!("{}({}.{}[{}])", r.id, r.probe, r.stat.as_str(), r.resolved_unit),
+            |r| {
+                format!(
+                    "{}({}.{}[{}]) {} {} {}",
+                    r.id,
+                    r.probe,
+                    r.stat.as_str(),
+                    r.resolved_unit,
+                    relation_label(r.relation),
+                    r.limit.value,
+                    r.resolved_unit
+                )
+            },
         );
     let fmt_opt = |v: f64| {
         if v.is_finite() {
-            format!("{v:.6e}")
+            v.to_string()
         } else {
             "n/a".to_owned()
         }
@@ -1152,7 +1498,7 @@ fn persist_uq_study(
         fmt_maybe(out.q95),
         escape_html(out.tail_quantiles_reason.as_deref().unwrap_or("computed")),
         out.compliance_prob
-            .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.4}")),
+            .map_or_else(|| "n/a".to_owned(), |p| p.to_string()),
         escape_html(out.compliance_prob_model.as_deref().unwrap_or("none")),
         escape_html(&cs_json),
         escape_html(NO_CLAIM),
@@ -1166,12 +1512,12 @@ fn persist_uq_study(
     let claim_disp = if out.std_dev.is_finite() {
         out.std_dev.abs()
     } else {
-        0.0
+        f64::INFINITY
     };
     package = package.with_claim(Claim::estimated(
         "assembly.uncertainty-study",
         format!(
-            "Assembly UQ study `{}` uq_v={} status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} nominal={}({}) mean={} var={} sd={} se={} prob={}({}) cs={cs_json} trace={trace_hash}. {NO_CLAIM}",
+            "Assembly UQ study `{}` uq_v={} status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} nominal={}({}) mean={} var={} sd={} se={} prob={}({}) cs={cs_json} trace={trace_hash}. {NO_CLAIM}\n{report_json}",
             a.spec.name,
             out.uq_semantics_version,
             out.status,
@@ -1190,8 +1536,7 @@ fn persist_uq_study(
             fmt_opt(out.variance),
             fmt_opt(out.std_dev),
             fmt_maybe(out.standard_error),
-            out.compliance_prob
-                .map_or_else(|| "n/a".to_owned(), |p| format!("{p:.6}")),
+            fmt_maybe(out.compliance_prob),
             out.compliance_prob_model.as_deref().unwrap_or("none"),
         ),
         &out.method,
@@ -1219,7 +1564,7 @@ fn persist_uq_study(
         extra_artifacts.push(("uq_checkpoint", "study-uq-checkpoint", ckpt_s.as_bytes()));
     }
     let receipt_extra = format!(
-        ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},{question},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
         out.uq_semantics_version,
         quoted(&out.stop_reason),
         quoted(&out.method),
@@ -1252,21 +1597,24 @@ fn persist_uq_study(
         predecessor,
         out.status,
         wall_s,
+        &[],
         &extra_artifacts,
         &receipt_extra,
     )
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn commit_study_op(
     a: &AdmittedStudy,
     ledger: &Ledger,
     predecessor: Option<ContentHash>,
     status: &'static str,
     wall_s: f64,
+    metrics: &[(i64, String, f64)],
     extra_artifacts: &[(&str, &str, &[u8])],
     receipt_extra: &str,
 ) -> Result<(String, String, &'static str)> {
+    check_completion_wall(status, wall_s, a.effective_wall_budget_s)?;
     // Defense-in-depth artifact size check before mutating ledger.
     let mut output_bytes: u64 = 0;
     for &(key, _, bytes) in extra_artifacts {
@@ -1341,17 +1689,17 @@ fn commit_study_op(
         }
         let src_art = ledger.put_artifact("study-source", a.study_source.as_bytes(), None)?;
         link_in(src_art.hash)?;
-        let asm_art = ledger.put_artifact("study-assembly-source", &a.assembly_bytes, None)?;
-        link_in(asm_art.hash)?;
+        let asm_hash = retain_input(ledger, "study-assembly-source", &a.assembly_bytes)?;
+        link_in(asm_hash)?;
 
         let mut pack_hashes_json = String::from("[");
         for (i, bytes) in a.base_pack_bytes.iter().enumerate() {
-            let art = ledger.put_artifact("study-card-pack", bytes, None)?;
-            link_in(art.hash)?;
+            let hash = retain_input(ledger, "study-card-pack", bytes)?;
+            link_in(hash)?;
             if i > 0 {
                 pack_hashes_json.push(',');
             }
-            pack_hashes_json.push_str(&quoted(&art.hash.to_hex()));
+            pack_hashes_json.push_str(&quoted(&hash.to_hex()));
         }
         pack_hashes_json.push(']');
 
@@ -1362,12 +1710,12 @@ fn commit_study_op(
             }
             disc_packs_json.push('[');
             for (j, bytes) in dv.option_bytes.iter().enumerate() {
-                let art = ledger.put_artifact("study-card-pack", bytes, None)?;
-                link_in(art.hash)?;
+                let hash = retain_input(ledger, "study-card-pack", bytes)?;
+                link_in(hash)?;
                 if j > 0 {
                     disc_packs_json.push(',');
                 }
-                disc_packs_json.push_str(&quoted(&art.hash.to_hex()));
+                disc_packs_json.push_str(&quoted(&hash.to_hex()));
             }
             disc_packs_json.push(']');
         }
@@ -1383,13 +1731,14 @@ fn commit_study_op(
             let _ = write!(refs, ",{key:?}:{}", quoted(&art.hash.to_hex()));
         }
 
+        let revision = decision_revision(a);
         let receipt = format!(
-            "{{\"schema\":{STUDY_RUN_RECEIPT_SCHEMA:?},\"driver\":{DRIVER:?},\"study_id\":{},\"name\":{},\"status\":{},\"source\":{},\"assembly_source\":{},\"card_packs\":{pack_hashes_json},\"discrete_option_packs\":{disc_packs_json},\"predecessor\":{}{receipt_extra}{refs}}}",
+            "{{\"schema\":{STUDY_RUN_RECEIPT_SCHEMA:?},\"driver\":{DRIVER:?},\"decision_revision\":{revision:?},\"study_id\":{},\"name\":{},\"status\":{},\"source\":{},\"assembly_source\":{},\"card_packs\":{pack_hashes_json},\"discrete_option_packs\":{disc_packs_json},\"predecessor\":{}{receipt_extra}{refs}}}",
             quoted(&a.study_id.to_hex()),
             quoted(&a.spec.name),
             quoted(status),
             quoted(&src_art.hash.to_hex()),
-            quoted(&asm_art.hash.to_hex()),
+            quoted(&asm_hash.to_hex()),
             predecessor.map_or_else(|| "null".to_owned(), |h| quoted(&h.to_hex())),
         );
         let rec_art = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
@@ -1400,6 +1749,9 @@ fn commit_study_op(
             ledger.seal_artifact_output(&rec_art.hash, op)?;
         }
         record_study_wall_s(ledger, op, wall_s)?;
+        for (_, name, value) in metrics {
+            ledger.record_metric(op, STUDY_OP_END_T, name, *value)?;
+        }
         ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
         Ok((format!("study-{}", rec_art.hash.to_hex()), receipt, status))
     })();
@@ -1419,9 +1771,44 @@ fn build_design_html(
     a: &AdmittedStudy,
     out: &DesignRunOutcome,
     trace_hash: &str,
-    verdicts: Option<&str>,
+    card_labels: Vec<String>,
 ) -> String {
     let ckpt = &out.checkpoint;
+    let mut checks = String::new();
+    if let Some((budget, _, _)) = &out.optimum_budget {
+        checks.push_str("<table><tr><th>Requirement</th><th>Probe</th><th>Limit</th><th>Nominal margin</th><th>Outcome</th><th>Missing bounds</th></tr>");
+        for r in &budget.requirements {
+            let unit = escape_html(&r.unit);
+            let relation = a
+                .base_assembly
+                .requirements
+                .iter()
+                .find(|req| req.id == r.id)
+                .map(|req| req.relation)
+                .or_else(|| {
+                    a.spec
+                        .constraints
+                        .iter()
+                        .enumerate()
+                        .find(|(i, _)| eval::constraint_id(a, *i) == r.id)
+                        .map(|(_, c)| c.relation)
+                })
+                .map_or("", relation_label);
+            let _ = write!(
+                checks,
+                "<tr><td>{}</td><td>{}</td><td>{relation} {} {unit}</td><td>{} {unit}</td><td>{}</td><td>{}</td></tr>",
+                escape_html(&r.id),
+                escape_html(&r.qoi),
+                r.effective_limit,
+                r.nominal_margin,
+                escape_html(&r.outcome),
+                escape_html(&r.unmeasured_terms.join(", ")),
+            );
+        }
+        checks.push_str("</table>");
+    } else {
+        checks.push_str("<p>No uncertainty budget was evaluated.</p>");
+    }
     let mut rows = String::new();
     for r in &ckpt.iterates {
         let _ = writeln!(
@@ -1444,7 +1831,32 @@ fn build_design_html(
                 .best_point
                 .as_ref()
                 .map_or(o.resolved_unit.as_str(), |b| b.objective_unit.as_str());
-            format!("{}.{} [{u}]", o.probe, o.stat.as_str())
+            let intent = objective_label(o.sense);
+            let target = o
+                .target
+                .map_or_else(String::new, |t| format!(" {} {u}", t.value));
+            let achieved = ckpt.best_point.as_ref().map_or_else(
+                || "no selected design".to_owned(),
+                |p| format!("selected value {} {u}", p.raw_objective_qoi),
+            );
+            format!(
+                "{}.{} [{u}] {intent}{target}, {achieved}",
+                o.probe,
+                o.stat.as_str()
+            )
+        },
+    );
+    let selected = ckpt.best_point.as_ref().map_or_else(
+        || "none".to_owned(),
+        |best| {
+            a.spec
+                .continuous_vars
+                .iter()
+                .zip(&best.x)
+                .map(|(v, x)| format!("{} = {x} SI {}", v.name, spec::fmt_dims(v.initial.dims)))
+                .chain(card_labels)
+                .collect::<Vec<_>>()
+                .join(", ")
         },
     );
     let constraints_html = if a.spec.constraints.is_empty() {
@@ -1462,25 +1874,45 @@ fn build_design_html(
                     .map(String::as_str)
                     .filter(|u| !u.is_empty())
                     .unwrap_or(c.resolved_unit.as_str());
-                format!("{}:{}.{} [{u}]", c.name, c.probe, c.stat.as_str())
+                let observed = ckpt
+                    .best_point
+                    .as_ref()
+                    .and_then(|b| b.constraint_values.get(i))
+                    .map_or_else(
+                        || "no selected design".to_owned(),
+                        |&v| {
+                            format!(
+                                "selected value {v} {u}, nominal margin {} {u}",
+                                -eval::constraint_residual(c, v)
+                            )
+                        },
+                    );
+                format!(
+                    "{}:{}.{} [{u}] {} {} {u}, {observed}",
+                    c.name,
+                    c.probe,
+                    c.stat.as_str(),
+                    relation_label(c.relation),
+                    c.limit.value
+                )
             })
             .collect::<Vec<_>>()
             .join(", ")
     };
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><p>Optimum verdict table ({}): {}</p><p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
         escape_html(&ckpt.solver_used),
         escape_html(&out.stop_reason),
         escape_html(&obj_label),
+        escape_html(&selected),
         escape_html(&constraints_html),
         ckpt.completed_iters,
         ckpt.evals_used,
         ckpt.rejected_trial_count,
         escape_html(out.optimum_budget_target.unwrap_or("none")),
-        escape_html(verdicts.unwrap_or("none")),
         escape_html(NO_CLAIM),
         escape_html(trace_hash),
     )
@@ -1640,19 +2072,49 @@ fn load_receipt(ledger: &Ledger, pointer: &str) -> Result<LoadedReceipt> {
     Ok(LoadedReceipt { hash, text, value })
 }
 
+// One ledger assigns one envelope to each content hash. Derive the pack kind
+// from the same wire tags as PackCatalog, never from a filename or variable.
+fn shared_input_kind(role: &str, bytes: &[u8]) -> Option<&'static str> {
+    match role {
+        "study-assembly-source" => Some(ASSEMBLY_SOURCE_KIND),
+        "study-card-pack" => match bytes.get(..8) {
+            Some(b"FSMCDPK\0") => Some(CardPackKind::Material.artifact_kind()),
+            Some(b"FSINTPK\0") => Some(CardPackKind::Interface.artifact_kind()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn retain_input(ledger: &Ledger, role: &str, bytes: &[u8]) -> Result<ContentHash> {
+    // An existing study-only ledger must still resume without rewriting history.
+    let kind = if ledger
+        .artifact_info(&hash_bytes(bytes))?
+        .is_some_and(|i| i.kind == role)
+    {
+        role
+    } else {
+        shared_input_kind(role, bytes).ok_or_else(|| {
+            Failure::refused("cli-assembly-study-pack", "unknown assembly input format")
+        })?
+    };
+    Ok(ledger.put_artifact(kind, bytes, None)?.hash)
+}
+
 fn artifact(ledger: &Ledger, hash: ContentHash, kind: &str) -> Result<Vec<u8>> {
     let info = ledger
         .artifact_info(&hash)?
         .ok_or_else(|| Failure::refused("cli-study-artifact", "missing study artifact"))?;
-    if info.kind != kind {
+    let bytes = ledger
+        .get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)?
+        .ok_or_else(|| Failure::refused("cli-study-artifact", "missing study artifact bytes"))?;
+    if info.kind != kind && shared_input_kind(kind, &bytes) != Some(info.kind.as_str()) {
         return Err(Failure::refused(
             "cli-study-artifact",
             format!("expected artifact kind `{kind}`, found `{}`", info.kind),
         ));
     }
-    ledger
-        .get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)?
-        .ok_or_else(|| Failure::refused("cli-study-artifact", "missing study artifact bytes"))
+    Ok(bytes)
 }
 
 fn linked(ledger: &Ledger, value: &JsonValue, key: &str, kind: &str) -> Result<Vec<u8>> {
@@ -2156,7 +2618,7 @@ fn parse_opt_f64_bits_arr(v: &JsonValue, key: &str) -> Result<Option<Vec<f64>>> 
 }
 
 #[allow(clippy::too_many_lines)]
-fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
+fn parse_design_checkpoint(raw: &str, receipt: &JsonValue) -> Result<DesignCheckpoint> {
     let v = JsonValue::parse(raw).map_err(|e| {
         Failure::refused(
             "cli-assembly-study-resume",
@@ -2271,6 +2733,12 @@ fn parse_design_checkpoint(raw: &str) -> Result<DesignCheckpoint> {
             step_norm: parse_f64_field(item, "step_norm")?,
             energy_residual_j: item.get("energy_residual_j").and_then(JsonValue::as_f64),
         });
+    }
+    if v.get("best_point") != receipt.get("best_design") {
+        return Err(Failure::refused(
+            "cli-assembly-study-resume-corrupt",
+            "receipt best_design disagrees with the checkpoint incumbent",
+        ));
     }
     let best_point = match v.get("best_point") {
         Some(JsonValue::Null) => None,

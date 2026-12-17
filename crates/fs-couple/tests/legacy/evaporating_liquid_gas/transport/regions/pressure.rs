@@ -46,7 +46,7 @@ fn pressure_from_inventory(gas: &ClosedGasParcel) -> f64 {
 #[test]
 fn transport_then_regional_phase_and_heat_load_actual_final_pressures_in_one_native_step() {
     for with_heat in [false, true] {
-        with_liquid_interfaces_pressure(0.0, &CELLS, Some(REFERENCE), |liquid, gate| {
+        with_planar_front(&CELLS, Some(REFERENCE), |liquid, gate| {
             let source = source(-13.4e6);
             let parcels = pressure_parcels(&source);
             let preserved = parcels.clone();
@@ -94,6 +94,11 @@ fn transport_then_regional_phase_and_heat_load_actual_final_pressures_in_one_nat
             }
             .unwrap();
             let report = next.report();
+            // The flat-front oracle measures streaming alone.
+            assert_eq!(
+                next.liquid().flow().lattice().conversions(),
+                liquid.flow().lattice().conversions()
+            );
             let receipt = report.coupled.pressure.as_ref().unwrap();
             assert_eq!(&report.transport, moved.step());
             assert_eq!(next.parcels(), unloaded.parcels());

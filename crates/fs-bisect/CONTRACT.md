@@ -185,3 +185,18 @@ they are not linked into `fs-bisect` production code.
 - The v3 manifest/content fixtures are reproduced in debug and release on the
   aarch64 Apple M4 Pro. Post-v3 x86-64 reproduction is pending and cross-ISA
   equality is not yet claimed.
+
+
+## Hierarchical Delta Debugging (`hdd`) & Lineage-Driven Fault Injection (`ldfi`)
+
+- `hdd::hdd_minimize` minimizes any failing generic tree (`HddNode<T>`)
+  level-by-level via memoized `ddmin` repeated to a fixed point (`HDD*`),
+  preserving non-removable structural anchors, honoring explicit `HddBudget`
+  caps, certifying 1-minimality only on uncached final re-confirmation, and
+  returning `HddOutcome::FlakyOracle` on non-deterministic verdict flips.
+- `ldfi::ldfi_search` performs provenance-guided fault injection over AND/OR
+  derivation DAGs (`LineageGraph`), computing bounded minimal hitting sets via
+  exact branch-and-bound (`max_fault_budget <= 4`, deterministic greedy beyond),
+  iteratively learning newly revealed fallback paths, returning minimal
+  `Counterexample` fault sets or proving `ResilienceCertified` within budget.
+- Both modules are pure Rust, zero-dependency, and strictly deterministic.

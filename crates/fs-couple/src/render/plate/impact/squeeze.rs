@@ -126,7 +126,11 @@ impl ImpactSystem {
             if !support.has_finite_strain_axial_viscosity() {continue;}
             let end=first+support.mode_count();
             if !support.viscous_reaction(&q[*first..end],&v[*first..end],&mut f[..end-first]) {return false;}
-            for (i,&force) in f[..end-first].iter().enumerate() {out[2*(first+i)+1]+=force;}
+            // The support returns the force on the body. fs-phs subtracts
+            // the resisting flow D, so D = -F and effort · D is the heat rate.
+            for (i, &force) in f[..end - first].iter().enumerate() {
+                out[2 * (first + i) + 1] -= force;
+            }
         }
         for film in &self.power_law_films {
             if Self::power_law_is_newtonian(film) { continue; }
@@ -207,7 +211,9 @@ impl ImpactSystem {
             let end=first+support.mode_count();
             if !support.viscous_reaction_tangent(&q[*first..end],&v[*first..end],
                 &dq[*first..end],&dv[*first..end],&mut f[..end-first]) {return false;}
-            for (i,&force) in f[..end-first].iter().enumerate() {out[2*(first+i)+1]+=force;}
+            for (i, &d_force) in f[..end - first].iter().enumerate() {
+                out[2 * (first + i) + 1] -= d_force;
+            }
         }
         for film in &self.squeeze_films {
             if film.tangent_into(&q[..self.modes], &v[..self.modes], &dq[..self.modes],

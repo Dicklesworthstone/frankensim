@@ -1,0 +1,12 @@
+frankensim.specimen-bridge-vector.v1
+feature	x0_mm	y0_mm	x1_mm	y1_mm	length_mm	note
+bridge-edge-neck-side	324.030	92.241	321.903	-90.523	182.78	long edge of the bridge on the neck side, top to bottom of the drawing; printed length 182,8
+bridge-edge-tail-side	352.827	92.188	350.594	-90.682	182.88	long edge on the tail side
+bridge-end-top	324.030	92.241	352.827	92.188	28.80	end edge at +y; the printed width is 28
+bridge-end-bottom	321.903	-90.523	350.594	-90.682	28.69	end edge at -y
+saddle-section	325.998	-39.966	326.930	40.785	80.76	line of the raised central section, printed length 80,8 (the saddle zone; its tilt of 0.66 degrees equals the bridge's)
+saddle-hairline	326.464	0.727	326.464	35.853	35.13	hairline at x = 326.464 mm: the nut line of fret-lines-vector.tsv (x -323.53 mm) plus the printed 650 mm scale length is 326.47 mm
+patch-edge-neck-side	317.807	101.131	320.072	-103.329	204.47	long edge of the light rectangle, printed 204
+patch-edge-tail-side	347.800	101.353	350.065	-103.001	204.37	long edge on the tail side
+patch-end-top	317.807	101.131	347.800	101.353	29.99	end edge at +y, printed 30
+patch-end-bottom	350.065	-103.001	320.072	-103.329	29.99	end edge at -y

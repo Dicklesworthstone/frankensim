@@ -16,6 +16,29 @@ use fs_airflow::opening::{
 const C_TO_K: f64 = 273.15;
 
 #[test]
+fn g1_doorway_uses_ice_for_freezers_and_keeps_hot_oven_states() {
+    use fs_airflow::opening::evaluate_moist_air;
+    use fs_thermochem::psychrometrics::{Mode, Spec, state};
+
+    let p = 83_500.0;
+    for (t, rh) in [(230.0, 0.8), (298.15, 0.5), (600.0, 0.001)] {
+        let air = evaluate_moist_air("test", MoistAirState::new(t, rh), p).unwrap();
+        let owner = state(Mode::IdealGasWagner, p, t, rh, Spec::TPhi).unwrap();
+        assert_eq!(air.relative_humidity, rh);
+        assert_eq!(air.humidity_ratio_kg_kg_da, owner.humidity_ratio);
+        assert_eq!(air.enthalpy_j_kg_dry_air, owner.enthalpy_j_per_kg_dry_air);
+        // Independent partial-density sum for dry air and water vapor.
+        let pv = air.vapor_pressure_pa;
+        let density = ((p - pv) * 0.028_964_7 + pv * 0.018_015_28) / (8.314_462_618 * t);
+        assert!((air.density_kg_m3 - density).abs() < 1e-12 * density);
+    }
+    assert!(matches!(
+        evaluate_moist_air("oven", MoistAirState::new(600.0, 0.01), p),
+        Err(OpeningError::VaporPressureAtOrAboveTotal { side: "oven", .. })
+    ));
+}
+
+#[test]
 fn gosney_olama_cooler_and_freezer_door_match_ashrae_ch24_and_mass_balance() {
     let door = DoorwaySpec::gosney_olama(1.0, 2.1);
     let kitchen = MoistAirState::new(25.0 + C_TO_K, 0.50);

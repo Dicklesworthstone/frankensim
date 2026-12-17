@@ -35,6 +35,8 @@ pub mod ionization_network;
 
 /// Coupled electron-impact, photoionization and escaping radiative recombination.
 pub mod collisional_radiative;
+/// Combustion chemistry fidelity ladder: pinned provenance, CalibrationSplit, Livengood-Wu knock, work-precision.
+pub mod combustion_ladder;
 /// Original Milne spectra with isotropic self-absorption and nonlocal slab transfer.
 pub mod diffuse_recombination;
 /// Constant-pressure evolution through the shared extent integrator.

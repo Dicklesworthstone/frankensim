@@ -41,6 +41,14 @@ fs-evidence = { path = "../fs-evidence" }
 name = "component"
 required-features = ["component"]
 
+[[test]]
+name = "gas_1d_network_e5"
+required-features = ["experimental-euler"]
+
+[[test]]
+name = "gas_entropy_lane_e5"
+required-features = ["experimental-euler"]
+
 [[example]]
 name = "shock_tube"
 required-features = ["experimental-euler"]

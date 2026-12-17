@@ -28,9 +28,13 @@ use crate::{PhsError, PortHamiltonian, ResistanceWitness, StepRecord};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Distinct keys one cache keeps. A coupled block needs four (its R, the component and connection channels and one
-/// dashpot row). The oldest entry is dropped first; a dropped key is simply rebuilt.
+/// Default factor count and independent held-input transition count.
 const CAPACITY: usize = 8;
+
+// Each heat factor and its key contain a fixed number of dense arrays.
+// Across all keys, keep at most the matrix area of eight maximum-size
+// systems. Also cap entry count for very small systems.
+const FACTOR_AREA: usize = CAPACITY * super::MAX_LINEAR_EXPONENTIAL_BLOCK_DIM.pow(2);
 
 fn same(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
@@ -205,6 +209,7 @@ impl TransitionKey {
 /// not to its copies.
 pub struct HeatCache {
     entries: Mutex<Vec<(HeatKey, Arc<PositiveHeat>)>>,
+    factor_capacity: usize,
     transitions: Mutex<Vec<(TransitionKey, Arc<Vec<f64>>)>>,
     builds: AtomicU64,
     reuses: AtomicU64,
@@ -217,8 +222,19 @@ impl HeatCache {
     /// An empty cache that reuses factors on an exactly equal key.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_factor_capacity(CAPACITY)
+    }
+
+    /// Request room for the distinct loss channels of a fixed operator.
+    /// A sweep larger than the default FIFO would evict every factor before
+    /// its next use. Entries are built lazily, capped at 256 and additionally
+    /// bounded by the summed matrix area of eight maximum-size systems.
+    /// The transition cache stays at eight entries regardless of this hint.
+    #[must_use]
+    pub fn with_factor_capacity(channels: usize) -> Self {
         Self {
             entries: Mutex::new(Vec::new()),
+            factor_capacity: channels.clamp(CAPACITY, super::MAX_LINEAR_EXPONENTIAL_BLOCK_DIM),
             transitions: Mutex::new(Vec::new()),
             builds: AtomicU64::new(0),
             reuses: AtomicU64::new(0),
@@ -286,7 +302,11 @@ impl Default for HeatCache {
 
 impl Clone for HeatCache {
     fn clone(&self) -> Self {
-        if self.enabled { Self::new() } else { Self::disabled() }
+        if self.enabled {
+            Self::with_factor_capacity(self.factor_capacity)
+        } else {
+            Self::disabled()
+        }
     }
 }
 
@@ -435,9 +455,19 @@ pub(super) fn obtain(
     cache.builds.fetch_add(1, Ordering::Relaxed);
     if cache.enabled {
         let mut entries = cache.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries.len() >= CAPACITY {
-            entries.remove(0);
+        // Keep the newest suffix that fits alongside the incoming factor.
+        // Count actual matrix sizes even if a caller changes systems.
+        let mut remaining = FACTOR_AREA.saturating_sub(resistance.len());
+        let mut keep = 0;
+        for (key, _) in entries.iter().rev().take(cache.factor_capacity - 1) {
+            let Some(left) = remaining.checked_sub(key.resistance.len()) else {
+                break;
+            };
+            remaining = left;
+            keep += 1;
         }
+        let drop_count = entries.len() - keep;
+        entries.drain(..drop_count);
         entries.push((
             HeatKey::of(sys, split, dt, resistance, witness),
             Arc::clone(&heat),
@@ -881,6 +911,42 @@ mod tests {
                 "{which:?}: the original key is still served"
             );
         }
+    }
+
+    #[test]
+    fn a_fixed_channel_sweep_reuses_every_factor_without_expanding_transitions() {
+        let (sys, split, _) = fresh();
+        let count = 41;
+        let cache = HeatCache::with_factor_capacity(count);
+        for sweep in 0..2 {
+            let x = [0.3, -0.1 + f64::from(sweep)];
+            for i in 0..count {
+                let channel = [0.0, 0.0, 0.0, 0.01 * (i + 1) as f64];
+                let u = input(i);
+                let plain = integrated_resistance_loss(&sys, &split, &x, &u, DT, &channel).unwrap();
+                let cached =
+                    integrated_resistance_loss_cached(&sys, &split, &x, &u, DT, &channel, &cache)
+                        .unwrap();
+                assert_eq!(
+                    plain.to_bits(),
+                    cached.to_bits(),
+                    "sweep {sweep}, channel {i}"
+                );
+            }
+        }
+        assert_eq!(cache.len(), count);
+        assert_eq!(
+            (cache.builds(), cache.reuses()),
+            (count as u64, count as u64)
+        );
+        assert_eq!(cache.transition_len(), CAPACITY);
+        let cloned = cache.clone();
+        assert_eq!(cloned.factor_capacity, count);
+        assert!(cloned.is_empty());
+        assert_eq!(
+            HeatCache::with_factor_capacity(usize::MAX).factor_capacity,
+            256
+        );
     }
 
     #[test]

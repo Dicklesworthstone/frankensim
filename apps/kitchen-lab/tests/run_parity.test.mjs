@@ -2,7 +2,7 @@
  * WASM side of the browser build's parity (bead frankensim-hzfis.17).
  *
  * Loads the built `public/live/wasm-pkg-run/fs_kitchen_run_bg.wasm` (fs-cli's kitchen modules,
- * compiled unchanged for wasm32) in Node, runs kitchen-run and kitchen-whatif on the five exemplar
+ * compiled unchanged for wasm32) in Node, runs kitchen-run and kitchen-whatif on the exemplar
  * fixtures in crates/fs-cli/tests/kitchen_wasm_parity/, and checks every output's SHA-256 against
  * parity.json, the digests crates/fs-cli/tests/kitchen_wasm_parity.rs checks the native binary's
  * files against. Equal digests mean byte-identical reports. Also checks the module's size against
@@ -44,11 +44,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PKG = path.resolve(HERE, "../public/live/wasm-pkg-run");
+// Exercise a candidate before publishing it. The size test still checks the live manifest.
+const PKG = process.env.KITCHEN_RUN_WASM_DIR
+  ? path.resolve(process.env.KITCHEN_RUN_WASM_DIR)
+  : path.resolve(HERE, "../public/live/wasm-pkg-run");
 const FIXTURES = path.resolve(HERE, "../../../crates/fs-cli/tests/kitchen_wasm_parity");
 const MANIFEST = path.resolve(HERE, "../public/live/wasm-manifest.json");
 const EXEMPLARS = [
   "mall_qsr_400",
+  "mall_fan_400",
   "freestanding_qsr_1450",
   "fast_casual_1100",
   "fine_dining_950",
@@ -61,6 +65,7 @@ const EXEMPLARS = [
   "commissary_griddle_3200",
   "commissary_cabinet_3200",
   "commissary_combi_3200",
+  "commissary_frost_3200",
 ];
 const PHYSICS_EXEMPLAR = "commissary_models_3200";
 const LPG_EXEMPLAR = "commissary_lpg_3200";
@@ -69,6 +74,7 @@ const OVEN_EXEMPLAR = "commissary_oven_3200";
 const GRIDDLE_EXEMPLAR = "commissary_griddle_3200";
 const CABINET_EXEMPLAR = "commissary_cabinet_3200";
 const COMBI_EXEMPLAR = "commissary_combi_3200";
+const FROST_EXEMPLAR = "commissary_frost_3200";
 const PHYSICS_EXEMPLARS = [
   PHYSICS_EXEMPLAR,
   "commissary_fried_3200",
@@ -78,6 +84,7 @@ const PHYSICS_EXEMPLARS = [
   GRIDDLE_EXEMPLAR,
   CABINET_EXEMPLAR,
   COMBI_EXEMPLAR,
+  FROST_EXEMPLAR,
 ];
 // One therm [kWh], and the report's three-decimal rounding over a book of four phases and the
 // electric meter (half a Wh each) and the gas meter (half a millitherm), as natively.
@@ -211,10 +218,11 @@ test("the module is no larger than the kitchen twin module the lab page loads", 
   const run = manifest.engines.kitchen_run;
   const twin = manifest.engines.kitchen_twin;
   const wasm = readFileSync(path.join(PKG, "fs_kitchen_run_bg.wasm"));
-  assert.equal(wasm.length, run.bytes, "wasm-manifest.json bytes");
-  assert.equal(createHash("sha256").update(wasm).digest("hex"), run.sha256, "wasm-manifest.json sha256");
   console.log(`case=kitchen-wasm-size run_bytes=${wasm.length} twin_bytes=${twin.bytes}`);
   assert.ok(wasm.length < twin.bytes, `${wasm.length} bytes is over the ${twin.bytes}-byte budget`);
+  assert.ok(run, "wasm-manifest.json has no kitchen_run entry");
+  assert.equal(wasm.length, run.bytes, "wasm-manifest.json bytes");
+  assert.equal(createHash("sha256").update(wasm).digest("hex"), run.sha256, "wasm-manifest.json sha256");
 });
 
 for (const name of EXEMPLARS) {
@@ -241,7 +249,85 @@ for (const name of EXEMPLARS) {
       kitchen_whatif_sha256: sha256(json),
       report_html_sha256: sha256(html),
     };
-    const physics = physicsCoverage(JSON.parse(request), JSON.parse(run));
+    const report = JSON.parse(run);
+    const physics = physicsCoverage(JSON.parse(request), report);
+    if (name === PHYSICS_EXEMPLAR) {
+      // G0, hzfis.4. Rebuild the modeled commissary's bill from the appliance rows.
+      // Its tariff charges electric demand once at the month's peak, even on a tie.
+      const { tariff } = JSON.parse(request).operation;
+      const { day_types, month } = report.bill;
+      assert.equal(month.gas_demand_cost, 0);
+      let energy = 0;
+      for (const day of day_types) {
+        let daily = 0;
+        for (const a of day.appliances) {
+          assert.ok(Number.isFinite(a.energy_cost), a.fixture_id);
+          daily += a.energy_cost;
+        }
+        // Each appliance and each of the two fuel totals is rounded to 0.001.
+        assert.ok(Math.abs(daily - day.energy_cost - day.gas_cost) <= (day.appliances.length + 2) * 0.0005, day.day_type);
+        energy += daily * day.days_per_month;
+      }
+      const peak = day_types.find(d => d.day_type === month.peak_day_type);
+      assert.equal(month.peak_15min_kw, Math.max(...day_types.filter(d => d.days_per_month > 0).map(d => d.peak_15min_kw)));
+      const shares = peak.appliances.filter(a => a.peak_share_kw > 0).map(a => [a.fixture_id, a.peak_share_kw]);
+      assert.deepEqual(month.peak_attribution.map(a => [a.fixture_id, a.kw]), shares);
+      const kw = shares.reduce((sum, [, share]) => sum + share, 0);
+      assert.ok(Math.abs(kw - month.peak_15min_kw) < 0.001, `appliance shares sum to ${kw} kW`);
+      const demand = kw * tariff.demand_per_kw_month;
+      const total = energy + demand + tariff.fixed_per_month;
+      // For this fixed input the rounded components reconcile to within one cent.
+      assert.equal(month.fixed_cost, tariff.fixed_per_month);
+      assert.ok(Math.abs(energy - month.energy_cost - month.gas_cost) < 0.01, `appliance energy ${energy}`);
+      assert.ok(Math.abs(demand - month.demand_cost) < 0.01, `demand ${demand} vs ${month.demand_cost}`);
+      assert.ok(Math.abs(total - month.total_cost) < 0.01, `appliances and fixed charges ${total} vs ${month.total_cost}`);
+      console.log(`case=commissary-bill kwh=${month.electric_kwh} therms=${month.gas_therm} peak_kw=${kw}` +
+        ` currency=${tariff.currency} electric=${month.energy_cost} gas=${month.gas_cost} demand=${month.demand_cost}` +
+        ` fixed=${month.fixed_cost} total=${month.total_cost} from_appliances=${total.toFixed(4)}`);
+    }
+    if (name === "mall_fan_400") {
+      const { hood_id, exhaust_fan: fan } = report.ventilation.hoods[0];
+      const card = JSON.parse(request).operation.ventilation.hoods[hood_id].exhaust_fan;
+      assert.ok(fan, `missing installed fan for ${hood_id}`);
+      assert.equal(fan.basis, "ungraded");
+      assert.ok(Math.abs(fan.volume_flow_m3_s - 2) < 1e-9 && fan.electrical_power_w > 0);
+      // G0. Air power, motor input and the two heat paths must agree independently
+      // of the native hashes. Options carry only the readings that changed.
+      const checkPower = (f) => {
+        const air = f.total_pressure_pa * f.volume_flow_m3_s;
+        assert.ok(Math.abs(air - f.electrical_power_w * card.total_efficiency * card.motor_efficiency) < 1e-9);
+        assert.ok(Math.abs(f.electrical_power_w - f.gas_heat_w - f.rejected_heat_w) < 1e-9);
+      };
+      checkPower(fan);
+      const prefix = `ventilation.hoods[${hood_id}].exhaust_fan.`;
+      const [loaded, hotter] = JSON.parse(json).options.map(({ metric_changes }) => {
+        const next = { ...fan };
+        for (const change of metric_changes) {
+          if (!change.path.startsWith(prefix)) continue;
+          assert.equal(change.basis, "ungraded");
+          const field = change.path.slice(prefix.length);
+          assert.equal(change.before, fan[field]);
+          next[field] = change.after;
+        }
+        checkPower(next);
+        return next;
+      });
+      // G3. The filter restricts flow. Hotter air carries less mass at the same volume flow.
+      assert.ok(loaded.volume_flow_m3_s < fan.volume_flow_m3_s && loaded.current_shortfall_cfm > 0);
+      assert.equal(hotter.volume_flow_m3_s, fan.volume_flow_m3_s);
+      assert.ok(hotter.mass_flow_kg_s < fan.mass_flow_kg_s && hotter.electrical_power_w < fan.electrical_power_w);
+    }
+    if (name === FROST_EXEMPLAR) {
+      const days = report.cold_rooms.rooms[0].door_discipline.days;
+      const planned = days.find(d => d.variant === "as_planned").frost;
+      assert.equal(planned.basis, "ungraded");
+      assert.equal(planned.steps, 1440);
+      assert.ok(planned.captured_kg > 0 && planned.drained_kg > 0);
+      assert.ok(planned.min_air_capacity_w <= planned.before_defrost_air_capacity_w);
+      assert.ok(planned.before_defrost_air_capacity_w < planned.after_defrost_air_capacity_w);
+      assert.ok(planned.energy_defect_j < 1e-4 && planned.water_defect_kg < 1e-10);
+      assert.equal(days.find(d => d.variant === "doors_shut").frost.captured_kg, 0);
+    }
     if (PHYSICS_EXEMPLARS.includes(name)) {
       const models =
         name === CABINET_EXEMPLAR ? 5 : [OVEN_EXEMPLAR, GRIDDLE_EXEMPLAR, COMBI_EXEMPLAR].includes(name) ? 3 : 2;

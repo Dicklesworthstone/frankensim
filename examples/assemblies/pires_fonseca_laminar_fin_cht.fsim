@@ -44,4 +44,7 @@
   (source "grid_nz" :part "fin_channel" :port "nz" :history (constant 8))
 
   (probe "fin_peak_temp" :kind thermocouple :target "fin_channel" :sample-rate 0.5Hz)
+  ;; Heat entering this half-pitch through the prescribed base, including storage.
+  (probe "base_power" :kind field-quantity :target "fin_channel"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 0.5Hz)
   (requirement "fin_temp_cap" :probe "fin_peak_temp" :stat max :relation at-most :limit 313.15K))

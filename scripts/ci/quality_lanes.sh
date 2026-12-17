@@ -14,6 +14,7 @@
 #      tests; the browser build itself stays a wasm-pack lane).
 #   5. PERCUSSION AUDIO: fast descriptor, reference and bench regression tests;
 #      physical renders remain an explicit, bounded per-piece lane.
+#   6. INSTRUMENT DESCRIPTIONS: string and flue cards and gesture schedules.
 #
 # Every lane writes its COMPLETE log and a provisional JSONL verdict to a
 # unique run directory. The terminal seal binds all preceding rows to root +
@@ -202,6 +203,15 @@ if bash scripts/ci/percussion_audio.sh --tests-only >"$PERCUSSION_TEST_LOG" 2>&1
 else
   row "percussion-audio-tests" "fail" \
     "percussion benchmark tests failed or exceeded their time budget" "$PERCUSSION_TEST_LOG"
+  FAILURES=$((FAILURES + 1))
+fi
+
+DESCRIPTION_LOG="$LOG_DIR/instrument-descriptions.log"
+if (cd apps/instrument-lab/tools && python3 -B -S -m unittest -v \
+    test_string_instrument_description test_flue_instrument_description test_performance_cli) >"$DESCRIPTION_LOG" 2>&1; then
+  row "instrument-descriptions" "pass" "string and flue performance cards" "$DESCRIPTION_LOG"
+else
+  row "instrument-descriptions" "fail" "instrument description tests failed" "$DESCRIPTION_LOG"
   FAILURES=$((FAILURES + 1))
 fi
 
@@ -563,6 +573,17 @@ patterns = (
     ".cargo/config.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
     "constellation.lock", "scripts/ci/*.sh", "xtask/src/**/*.rs",
     "apps/instrument-lab/tools/*percussion*.py",
+    "apps/instrument-lab/tools/*instrument_description.py",
+    "apps/instrument-lab/tools/test_performance_cli.py",
+    "apps/instrument-lab/tools/render_material_strings.py",
+    "apps/instrument-lab/tools/wind_phrase.py",
+    "data/instruments/descriptions/*/*.tsv", "data/instruments/descriptions/*/*.performance",
+    "data/instruments/descriptions/guitar/esteso-*", "data/instruments/descriptions/guitar/render.sh",
+    "data/instruments/geometry/tinwhistle-clare-d-davies2006/*.tsv",
+    "data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv",
+    "data/instruments/geometry/guitar-esteso-1964-zimmer2024/shell-assembly-h12-bridge.tsv",
+    "crates/fs-couple/examples/material_strings/cannone-h6.assembly",
+    "crates/fs-couple/examples/material_strings/packs/*.fsmatpk",
     "apps/instrument-lab/tools/instrgrade/kitdecay.py",
     "data/instruments/percussion-*.json",
     "crates/fs-couple/examples/percussion/estimated*",
@@ -648,7 +669,7 @@ if [[ "$SNAPSHOT_AFTER" == "$SNAPSHOT_BEFORE" \
 fi
 
 python3 - "$HEAD_SHA" "$DIRTY" "$SNAPSHOT_BEFORE" "$SNAPSHOT_AFTER" \
-  "$CONSTELLATION_LOCK_HASH" "$((LANE_COUNT + 12))" "$FAILURES" "$LOG_DIR" <<'PY' | tee -a "$VERDICTS"
+  "$CONSTELLATION_LOCK_HASH" "$((LANE_COUNT + 13))" "$FAILURES" "$LOG_DIR" <<'PY' | tee -a "$VERDICTS"
 import json
 import sys
 

@@ -262,19 +262,19 @@
       "level": "L2",
       "owner": "jemanuel",
       "last_review": "2026-07-22",
-      "crates": ["fs-thrust-e2e"],
+      "crates": ["fs-flagship-e2e"],
       "evidence": [
         {
           "kind": "contract",
-          "ref": "crates/fs-thrust-e2e/CONTRACT.md"
+          "ref": "crates/fs-flagship-e2e/CONTRACT.md"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-thrust-e2e/tests/thrust.rs::a_four_vortex_thruster_self_propels_and_conserves_impulse"
+          "ref": "crates/fs-flagship-e2e/tests/campaign_thrust.rs::a_four_vortex_thruster_self_propels_and_conserves_impulse"
         },
         {
           "kind": "test",
-          "ref": "crates/fs-thrust-e2e/tests/thrust.rs::the_campaign_illuminates_a_screened_diverse_family"
+          "ref": "crates/fs-flagship-e2e/tests/campaign_thrust.rs::the_campaign_illuminates_a_screened_diverse_family"
         }
       ],
       "notes": "Deliberately NOT L3 despite being an e2e crate: impulse conservation is a screen, every drift is Estimated, and no interval certificate exists for the QoI. A validated drift bound needs validated integration in fs-vpm."
@@ -687,18 +687,18 @@
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
-      "crates": ["fs-cli", "fs-kitchen", "fs-system", "fs-ports"],
+      "crates": ["fs-cli", "fs-thermal", "fs-system", "fs-ports"],
       "evidence": [
         {
           "kind": "contract",
-          "ref": "crates/fs-kitchen/CONTRACT.md"
+          "ref": "crates/fs-thermal/CONTRACT.md"
         },
         {
           "kind": "doc",
           "ref": "kitchen-claims.json"
         }
       ],
-      "notes": "L1: exposes 12 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`, `kitchen-whatif`) backed by extracted `fs-kitchen` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults."
+      "notes": "L1: exposes 12 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`, `kitchen-whatif`) backed by `fs_thermal::facility` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults."
     },
     {
       "id": "demos.kitchen-explorer",
@@ -706,7 +706,7 @@
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
-      "crates": ["fs-cli", "fs-kitchen"],
+      "crates": ["fs-cli", "fs-thermal"],
       "evidence": [
         {
           "kind": "doc",
@@ -721,7 +721,7 @@
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
-      "crates": ["fs-kitchen", "fs-system", "fs-ports"],
+      "crates": ["fs-thermal", "fs-system", "fs-ports"],
       "evidence": [
         {
           "kind": "doc",
@@ -736,7 +736,7 @@
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
-      "crates": ["fs-kitchen", "fs-system", "fs-ports"],
+      "crates": ["fs-thermal", "fs-system", "fs-ports"],
       "evidence": [
         {
           "kind": "doc",
@@ -751,7 +751,7 @@
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
-      "crates": ["fs-kitchen"],
+      "crates": ["fs-thermal"],
       "evidence": [
         {
           "kind": "doc",

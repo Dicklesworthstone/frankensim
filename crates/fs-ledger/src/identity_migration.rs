@@ -6825,6 +6825,68 @@ mod tests {
     }
 
     #[test]
+    fn stale_opener_does_not_replay_a_completed_tune_backfill() {
+        // G4: another opener finished upgrading after our v18 preflight.
+        // An already-open legacy writer has since inserted a cache entry.
+        let ledger = Ledger::open(":memory:").unwrap();
+        ledger
+            .conn
+            .execute(
+                "INSERT INTO tune(kernel, shape_class, machine, params, measured)
+                 VALUES ('legacy', 'shape', X'01', '{}', '{}')",
+            )
+            .unwrap();
+        ledger.migrate_from_observed_version(18).unwrap();
+        assert_eq!(ledger.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(!ledger.in_transaction());
+        assert_eq!(ledger.table_count("tune_content_identities").unwrap(), 0);
+        ledger
+            .reconcile_tune_content_identity("legacy", "shape", &[1])
+            .unwrap()
+            .expect("only explicit reconciliation should publish the missing sidecar");
+    }
+
+    #[test]
+    fn stale_opener_never_overwrites_a_future_marker() {
+        // G4: the peer committed a future marker after our preflight.
+        let ledger = Ledger::open(":memory:").unwrap();
+        let future = SCHEMA_VERSION + 1;
+        ledger
+            .conn
+            .execute(&format!("PRAGMA user_version = {future}"))
+            .unwrap();
+        for observed in [0, SCHEMA_VERSION - 1, SCHEMA_VERSION] {
+            let result = ledger.migrate_from_observed_version(observed);
+            assert_eq!(ledger.schema_version().unwrap(), future);
+            assert!(!ledger.in_transaction());
+            assert_eq!(
+                result,
+                Err(LedgerError::FutureSchema {
+                    found: future,
+                    supported: SCHEMA_VERSION,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn stale_opener_refuses_regressed_and_negative_markers() {
+        let ledger = Ledger::open(":memory:").unwrap();
+        for (observed, actual) in [(19, 18), (19, -1), (-1, -1)] {
+            ledger
+                .conn
+                .execute(&format!("PRAGMA user_version = {actual}"))
+                .unwrap();
+            assert!(matches!(
+                ledger.migrate_from_observed_version(observed),
+                Err(LedgerError::SchemaMismatch { claimed_version, .. }) if claimed_version == actual
+            ));
+            assert_eq!(ledger.schema_version().unwrap(), actual);
+            assert!(!ledger.in_transaction());
+        }
+    }
+
+    #[test]
     fn v19_backfills_tune_fields_and_replays_a_stale_marker() {
         for preapply_v19 in [false, true] {
             let ledger = Ledger::open(":memory:").expect("fresh v20 ledger");

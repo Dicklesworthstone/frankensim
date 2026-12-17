@@ -22,7 +22,8 @@ pub mod schedule;
 /// Material-derived strings with reciprocal interior body connections.
 pub mod reciprocal;
 
-/// One completed audio sample. All mechanical channels describe the endpoint.
+/// One completed audio sample. Work and loss span the sample, other mechanical
+/// channels describe the endpoint.
 /// A rigid termination has no acoustic observer: its acoustic channels are None,
 /// never velocity mislabeled as pressure.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,6 +41,13 @@ pub struct BowedSample {
     pub radiated_pressure_pa: Option<f64>,
     /// Endpoint string modal energy [J]; does not include soundboard energy.
     pub total_modal_energy_j: f64,
+    /// Signed work delivered to the string by the held contact forces [J].
+    /// Uses modal displacements, including at a moving bow station. This is
+    /// neither player work nor a balance for the one-way driven soundboard.
+    pub string_work_j: f64,
+    /// Viscous heat [J] integrated along the forced modal trajectories.
+    /// Excludes frictional heating at the bow.
+    pub string_viscous_loss_j: f64,
     /// Contact receipt of this sample's last substep.
     pub contact: BowContactReceipt,
     /// Substeps of this sample that ended stuck.
@@ -80,6 +88,7 @@ pub struct BowContactReceipt {
 /// The one-way
 /// rigid-bridge/body approximation is unchanged. Control changes are physical
 /// inputs, not mode resets or frequency assignments.
+#[derive(Clone)]
 pub struct BowedStringState {
     card: BowedStringCard,
     island: FrictionIsland,
@@ -116,6 +125,7 @@ fn invalid(what: &'static str) -> BowedRunError {
 /// load acts on the body's motion, and the listener hears it at t - r/c,
 /// replayed exactly from the recorded exact-ZOH step (the plate renderer's
 /// scheme).
+#[derive(Clone)]
 struct RadiatingBody {
     body: CompactBody,
     density: f64,
@@ -454,6 +464,8 @@ impl BowedStringState {
 
     fn advance_sample(&mut self) -> Result<BowedSample, BowedRunError> {
         self.receipts.clear();
+        let mut string_work_j = 0.0;
+        let mut string_viscous_loss_j = 0.0;
         for _ in 0..self.subsamples {
             let v_str: f64 = self.model.states().iter().zip(&self.shapes_at_bow)
                 .map(|(s, phi)| phi * s.velocity_m_sqrt_kg_per_s).sum();
@@ -479,6 +491,10 @@ impl BowedStringState {
             let stepped = self.model.step_duration_into(&self.forces, self.sub_dt, &mut self.workspace)
                 .map_err(BowedRunError::LimitExceeded)?;
             let energy = stepped.total_modal_energy_j;
+            // The contact solve uses endpoint velocity. Multiplying that by
+            // traction and dt would miss motion within the held-force step.
+            string_work_j += stepped.input_work_j;
+            string_viscous_loss_j += stepped.viscous_dissipation_j;
             if self.gesture.normal_force_n > 0.0
                 && matches!(&self.island, FrictionIsland::InterfaceStribeck { .. } | FrictionIsland::Interface { .. })
             {
@@ -487,6 +503,9 @@ impl BowedStringState {
                 self.island.check_state(self.gesture.v_bow_m_s - endpoint, self.gesture.normal_force_n)?;
             }
             self.peak_energy_j = self.peak_energy_j.max(energy);
+        }
+        if !string_work_j.is_finite() || !string_viscous_loss_j.is_finite() {
+            return Err(invalid("bowed string work or viscous loss overflowed"));
         }
         let bridge_force: f64 = self.model.states().iter().zip(&self.bridge_force_factors)
             .zip(&self.bridge_viscous_factors).map(|((s, factor), viscous)| {
@@ -526,6 +545,8 @@ impl BowedStringState {
             relative_velocity_m_s: self.gesture.v_bow_m_s - endpoint_velocity,
             bridge_force_n: bridge_force, body_volume_velocity_m3_s, radiated_pressure_pa,
             total_modal_energy_j: frame_total_energy(&self.model),
+            string_work_j,
+            string_viscous_loss_j,
             contact: self.receipts.last().copied().unwrap_or_default(),
             stuck_substeps: u32::try_from(stuck).map_err(|_| invalid("bow substep count exceeds u32"))?,
         })

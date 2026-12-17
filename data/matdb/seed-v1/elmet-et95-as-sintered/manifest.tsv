@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	elmet-et95-as-sintered
+redistribution	permitted	Selected attributed numerical facts and original notes only. No supplier document, prose or table layout is redistributed.
+citation	Elmet Technologies, Tungsten Heavy Alloy, standard grades, as-sintered ET95 column, https://www.elmettechnologies.com/materials/tungsten-heavy-alloy/ and Tungsten Heavy Alloy Products, 2025-09 file, p. 2, ET95 column, https://www.elmettechnologies.com/wp-content/uploads/2025/09/Tungsten-Heavy-Alloy-Product-Datasheet.pdf ; accessed 2026-12-14
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	elmet-et95-as-sintered	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+axis	grade	source-grade-elmet-et95	dimensional
+axis	as_sintered	as-sintered	dimensional
+axis	temperature_known	source-test-temperature-known	dimensional
+axis	pressure_known	source-pressure-known	dimensional

@@ -7,6 +7,8 @@
 # usage: render.sh MUSIC_RENDER_BIN OUT_DIR [BOW_CHANGE_SECONDS]
 # With a change time, also render a continuous reversal and its rest control.
 # Example: NOTES=A3 bash render.sh MUSIC_RENDER_BIN OUT_DIR 1.25
+# Reuse completed pairs without running the solver (b3sum, NumPy, Pillow required)
+#   bash render.sh --phrases OUT_DIR 1.25 NEW_PHRASES_DIR
 # Matching UIowa MIS reference (the first note of each file is the open string):
 #   C2  Cello.arco.mf.sulC.C2Ab2
 #   G2  Cello.arco.mf.sulG.G2Bb2
@@ -19,6 +21,17 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 repo="$(cd "$here/../../../.." && pwd -P)"
 desc="$here/description.tsv"
 desc_tool="$repo/apps/instrument-lab/tools/string_instrument_description.py"
+if [[ "$bin" == --phrases ]]; then
+    change="${3:?expected the original change time}"
+    phrases="${4:?expected a new phrase directory}"
+    tools="$repo/apps/instrument-explorer/tools/phrases"
+    plan="$(python3 "$desc_tool" "$desc" --bow-phrases "$out" --bow-change-s "$change")"
+    mkdir "$phrases"
+    printf '%s\n' "$plan" > "$phrases/plan.json"
+    python3 "$tools/phrasekit.py" "$out" "$phrases/plan.json" "$phrases/extra.json" "$phrases"
+    python3 "$tools/analyze.py" "$phrases"
+    exit
+fi
 mkdir -p "$out" "$out/_lowered"
 python3 "$desc_tool" "$desc" --lower "$out/_lowered" >/dev/null
 full_scale_pa="$(python3 "$desc_tool" "$desc" --meta full_scale_pa)"

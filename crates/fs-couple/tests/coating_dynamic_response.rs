@@ -38,6 +38,18 @@ fn image(gate: &CancelGate) -> MaterialShellImage {
     image_with_modes(gate, 1)
 }
 
+fn coupon_surfaces(triangles: usize) -> ShellPressureSurfaces {
+    let facets = |side| {
+        (0..triangles)
+            .map(|triangle| OrientedShellFacet { triangle, side })
+            .collect()
+    };
+    ShellPressureSurfaces {
+        exterior: facets(ShellFace::Positive),
+        cavity: facets(ShellFace::Negative),
+    }
+}
+
 fn image_with_modes(gate: &CancelGate, modes: usize) -> MaterialShellImage {
     let (shell, directors, constraints) = fixture::coupon(gate);
     let shell = shell
@@ -61,15 +73,7 @@ fn image_with_modes(gate: &CancelGate, modes: usize) -> MaterialShellImage {
             gate,
         )
         .unwrap();
-    let facets = |side| {
-        (0..shell.mesh().tris.len())
-            .map(|triangle| OrientedShellFacet { triangle, side })
-            .collect()
-    };
-    let surfaces = ShellPressureSurfaces {
-        exterior: facets(ShellFace::Positive),
-        cavity: facets(ShellFace::Negative),
-    };
+    let surfaces = coupon_surfaces(shell.mesh().tris.len());
     let shell = shell.with_pressure_surfaces(surfaces, gate).unwrap();
     let ports: Vec<_> = [5, 6]
         .into_iter()
@@ -824,15 +828,7 @@ fn g3_assembled_forcing_keeps_every_original_component_film_and_its_own_limit() 
                 &gate,
             )
             .unwrap();
-        let facets = |side| {
-            (0..shell.mesh().tris.len())
-                .map(|triangle| OrientedShellFacet { triangle, side })
-                .collect()
-        };
-        let surfaces = ShellPressureSurfaces {
-            exterior: facets(ShellFace::Positive),
-            cavity: facets(ShellFace::Negative),
-        };
+        let surfaces = coupon_surfaces(shell.mesh().tris.len());
         let shell = shell.with_pressure_surfaces(surfaces, &gate).unwrap();
         let mut row = vec![0.0; 6 * shell.mesh().nodes.len()];
         row[6 * 5 + 2] = 1.0;

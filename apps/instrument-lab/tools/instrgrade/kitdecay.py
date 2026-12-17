@@ -13,6 +13,11 @@ by its clip_sha256; on trj they live under /data/tmp/wa-inst/refs/u4/clips/kit.
 
 Estimator (declared before any run, applied identically to renders and references):
 - The channels are averaged to one signal.
+- A terminal run of digital zeros lasting at least one 10 ms frame cannot
+  establish a decay. Exclude it before filtering except for the known
+  unit impulse used to measure the filter's own time resolution.
+- As on the percussion bench, the unfiltered signal must have more than
+  one millionth of its spectral power in the octave. Otherwise mark it "nm".
 - Each octave band, fc in 63..8000 Hz, is cut from the whole signal by a zero-phase
   Butterworth band-pass magnitude (third-order prototype, edges fc/sqrt2 and fc*sqrt2,
   as in ANSI S1.11), applied to the signal's FFT.
@@ -21,9 +26,9 @@ Estimator (declared before any run, applied identically to renders and reference
   its last sample ends in a step, which spreads into the final frames of every band.
   (Added after the first run, where that step produced spurious end-of-clip peaks; the
   cells it did not touch are unchanged.)
-- decay = the time from the band's peak frame to the first later frame 20 dB below that peak.
-  This is kitgrade.decay_ms's definition; only the band filter differs. kitgrade's 10 ms
-  frame FFT has 100 Hz bins and cannot resolve the 63-250 Hz bands.
+- Decay is the time from the band's peak frame to the first later frame 20 dB below that peak.
+  The kitgrade comparison uses a windowed spectrum at 125–8000 Hz. This estimator uses
+  the filtered waveform and also measures the 63 Hz octave.
 - A recording's band whose floor (the median frame energy of the clip's last 10 %) lies
   within 26 dB of its peak is NOT MEASURABLE ("nm"). Renders have no noise, so they skip
   this test.
@@ -43,6 +48,13 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+if __package__:
+    from .descriptors import blackman_harris
+else:
+    if __name__ == "__main__":  # standalone python -I invocation
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from descriptors import blackman_harris
 
 OCT = [63, 125, 250, 500, 1000, 2000, 4000, 8000]
 FRAME_S = 0.010
@@ -128,15 +140,47 @@ def band_energy_db(x, sr):
     return out
 
 
+def observed_frames(samples, sr):
+    """Exclude terminal digital silence from decay fits, preserving internal rests."""
+    active = np.flatnonzero(samples if samples.ndim == 1 else np.any(samples, axis=1))
+    end = int(active[-1]) + 1 if len(active) else 0
+    return end if len(samples) - end >= round(FRAME_S * sr) else len(samples)
+
+
+def excited_octaves(samples, sr):
+    """Guard against filter ringing with a Welch spectrum of the observed input.
+
+    Use half-overlapped windows spanning up to twelve cycles of the lowest
+    octave. Sum power across windows and channels before testing each band.
+    """
+    n = min(len(samples), round(12 * sr / OCT[0]))
+    if n < 2:
+        return set()
+    frames = np.lib.stride_tricks.sliding_window_view(samples, n, axis=0)[::n - n // 2]
+    spectrum = np.fft.rfft(frames * blackman_harris(n + 1)[:-1], axis=-1)
+    power = (np.abs(spectrum) ** 2).reshape(-1, n // 2 + 1).sum(axis=0)
+    power[1:-1 if n % 2 == 0 else None] *= 2
+    freq = np.fft.rfftfreq(n, 1 / sr)
+    floor = 1e-6 * power.sum()
+    return {fc for fc in OCT if power[(freq >= fc / math.sqrt(2)) &
+                                       (freq < fc * math.sqrt(2))].sum() > floor}
+
+
 def analysed_band_energy_db(x, sr):
     """band_energy_db without its last EDGE_S, where the band filter's response to the cut lies."""
     edge = int(round(EDGE_S / FRAME_S))
-    return [e[: len(e) - edge] for e in band_energy_db(x, sr)]
+    return [e[: max(0, len(e) - edge)] for e in band_energy_db(x, sr)]
 
 
-def decays(x, sr, floors=None, recording=False):
+def decays(x, sr, floors=None, recording=False, *, calibration=False):
+    if not calibration:
+        x = x[:observed_frames(x, sr)]
+    excited = OCT if calibration else excited_octaves(x, sr)
     rows = []
     for k, e in enumerate(analysed_band_energy_db(x, sr)):
+        if not len(e) or OCT[k] not in excited:
+            rows.append(dict(fc_hz=OCT[k], peak_s=None, peak_db=None, floor_db=None, decay_ms=None, mark="nm"))
+            continue
         p = int(np.argmax(e))
         tail = e[int(0.9 * len(e)):]
         floor = float(np.median(tail)) if len(tail) else -300.0
@@ -179,7 +223,7 @@ def main(manifest, clips_dir, renders_dir, out_path):
     sr0 = 48000
     impulse = np.zeros(3 * sr0)
     impulse[sr0 // 2] = 1.0
-    floors = [r["decay_ms"] for r in decays(impulse, sr0)]
+    floors = [r["decay_ms"] for r in decays(impulse, sr0, calibration=True)]
     report = {"bead": "frankensim-irp-v5-instrument-realism-pexfp.370", "done_when": 3,
               "estimator": __doc__.split("Estimator (")[1].split("usage:")[0].strip(),
               "bands_hz": OCT, "resolution_floor_ms": floors, "pieces": []}

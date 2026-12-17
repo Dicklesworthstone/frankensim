@@ -24,6 +24,8 @@ thin-film-evolution = ["dep:fs-solver", "dep:fs-conduction"]
 hood-lbm = []
 # Executable fs-ports::Component adapter over conjugate::simple_flow + transient::energy_step.
 component = ["dep:fs-ports"]
+# Cross-crate tests observe real steady-flow sweeps and request cancellation.
+flow-test-hooks = []
 
 [dependencies]
 # `fs-conduction` here is an alias for fs-thermal, the shared enthalpy timeline owner:

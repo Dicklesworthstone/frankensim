@@ -657,6 +657,25 @@ pub struct TrajectoryStepPartials {
     pub dj_db: Vec<f64>,
 }
 
+/// Observation differentiated at the last retained time of a trajectory.
+#[derive(Clone, Copy)]
+pub enum TrajectoryObservation<'a> {
+    /// Gradient of a terminal objective with respect to the final state.
+    Terminal(&'a [f64]),
+    /// Evaluate a pure function of the accepted terminal state once and
+    /// write its gradient in state-map order to the zeroed slice. Any
+    /// parameters outside that state must be fixed during differentiation.
+    Derived(&'a dyn Fn(&System, &mut [f64]) -> Result<f64, AnalysisError>),
+    /// First-order sensor initialized from the observed state. Each
+    /// accepted step holds its endpoint reading over the elapsed interval.
+    FirstOrder {
+        /// Coordinate of the observed state in the caller's state map.
+        slot: usize,
+        /// Positive finite sensor time constant [s].
+        tau_s: f64,
+    },
+}
+
 /// Result of a checkpointed reverse-mode trajectory adjoint sweep.
 #[derive(Debug, Clone)]
 pub struct TrajectoryAdjointResult {
@@ -666,6 +685,9 @@ pub struct TrajectoryAdjointResult {
     pub step_dts_s: Vec<f64>,
     /// Terminal state `x_N` reached at the end of the primal rollout.
     pub final_state: Vec<f64>,
+    /// Derived or filtered reading. A bare terminal gradient specifies no
+    /// value. The physical `final_state` retains its original coordinates.
+    pub observed_value: Option<f64>,
     /// Total gradient `dJ / d x_0` with respect to the initial accepted state.
     pub grad_initial_state: Vec<f64>,
     /// Total gradient `dJ / d b_k` with respect to each step's boundary vector.
@@ -2792,6 +2814,85 @@ impl System {
         config: SensitivityConfig,
         cx: &Cx<'_>,
     ) -> Result<TrajectoryAdjointResult, AnalysisError> {
+        self.trajectory_pullback(
+            state_map,
+            dt_s,
+            steps,
+            None,
+            None,
+            TrajectoryObservation::Terminal(terminal_dj_ds),
+            step_partials,
+            config,
+            cx,
+        )
+    }
+
+    /// Terminal-state adjoint at an absolute time [s]. Advance by
+    /// [`Self::step_toward`] and reverse the accepted intervals, including
+    /// event cuts and the last fractional step. Holds the event schedule
+    /// fixed during differentiation. Restores the initial checkpoint.
+    ///
+    /// For a sampled output, pass `Some((sample_time_s, tolerance_s))`
+    /// to stop at the first accepted time within tolerance. The original
+    /// horizon still limits the steps. An observation cannot insert a step.
+    ///
+    /// # Errors
+    /// As for [`Self::trajectory_adjoint`], also refusing an invalid endpoint
+    /// or a rollout that cannot reach it in `max_steps` accepted steps.
+    #[allow(clippy::too_many_arguments)]
+    pub fn trajectory_adjoint_to<S: StateMap + ?Sized>(
+        &mut self,
+        state_map: &S,
+        end_s: f64,
+        sample: Option<(f64, f64)>,
+        dt_max_s: f64,
+        max_steps: usize,
+        observation: TrajectoryObservation<'_>,
+        config: SensitivityConfig,
+        cx: &Cx<'_>,
+    ) -> Result<TrajectoryAdjointResult, AnalysisError> {
+        if !end_s.is_finite() || end_s <= self.time_s() {
+            return Err(AnalysisError::Invalid {
+                what: "trajectory endpoint must be finite and after the initial time",
+            });
+        }
+        if let Some((at, tol)) = sample
+            && !(at.is_finite()
+                && tol.is_finite()
+                && tol >= 0.0
+                && at - self.time_s() > tol
+                && at - end_s <= tol)
+        {
+            return Err(AnalysisError::Invalid {
+                what: "trajectory sample must follow the initial time and be within the horizon",
+            });
+        }
+        self.trajectory_pullback(
+            state_map,
+            dt_max_s,
+            max_steps,
+            Some(end_s),
+            sample,
+            observation,
+            &[],
+            config,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn trajectory_pullback<S: StateMap + ?Sized>(
+        &mut self,
+        state_map: &S,
+        dt_s: f64,
+        steps: usize,
+        end_s: Option<f64>,
+        sample: Option<(f64, f64)>,
+        observation: TrajectoryObservation<'_>,
+        step_partials: &[TrajectoryStepPartials],
+        config: SensitivityConfig,
+        cx: &Cx<'_>,
+    ) -> Result<TrajectoryAdjointResult, AnalysisError> {
         self.check_analysis_capabilities(AnalysisKind::AdjointSensitivity)?;
         let n = state_map.dim();
         let n_in = self.inputs.len();
@@ -2801,15 +2902,30 @@ impl System {
             || steps == 0
             || !dt_s.is_finite()
             || dt_s <= 0.0
-            || terminal_dj_ds.len() != n
-            || !terminal_dj_ds.iter().all(|v| v.is_finite())
             || (!step_partials.is_empty() && step_partials.len() != steps)
             || !config.state_fd_eps.is_finite()
             || config.state_fd_eps <= 0.0
         {
             return Err(AnalysisError::Invalid {
-                what: "trajectory_adjoint requires positive dim/steps/dt_s, terminal_dj_ds of length dim, and empty or length-steps step_partials",
+                what: "trajectory_adjoint requires positive dim/steps/dt_s and empty or length-steps step_partials",
             });
+        }
+        match observation {
+            TrajectoryObservation::Terminal(seed)
+                if seed.len() != n || !seed.iter().all(|v| v.is_finite()) =>
+            {
+                return Err(AnalysisError::Invalid {
+                    what: "terminal gradient must be finite and match the state dimension",
+                });
+            }
+            TrajectoryObservation::FirstOrder { slot, tau_s }
+                if slot >= n || !tau_s.is_finite() || tau_s <= 0.0 =>
+            {
+                return Err(AnalysisError::Invalid {
+                    what: "first-order observation requires a state slot and a positive finite time constant",
+                });
+            }
+            _ => {}
         }
         for sp in step_partials {
             if (!sp.dj_ds.is_empty() && sp.dj_ds.len() != n)
@@ -2828,7 +2944,7 @@ impl System {
                     what: "trajectory_adjoint checkpoint_budget.max_snapshots must be >= 1",
                 });
             }
-            if steps > 1 && budget.max_snapshots < 2 {
+            if end_s.is_none() && steps > 1 && budget.max_snapshots < 2 {
                 return Err(AnalysisError::Invalid {
                     what: "trajectory_adjoint checkpoint_budget.max_snapshots must be >= 2 when steps > 1",
                 });
@@ -2836,42 +2952,98 @@ impl System {
         }
         cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
 
-        let use_revolve = config
-            .checkpoint_budget
-            .is_some_and(|budget| budget.max_snapshots < steps);
-
-        // 1. Forward primal rollout (either full-storage checkpoints or O(1) snapshot metadata for Revolve).
-        let mut tail_checkpoints = if use_revolve {
-            Vec::new()
+        // An endpoint supplies a ceiling, not an allocation size. Keep the
+        // short trajectory until it actually outgrows its checkpoint budget.
+        let slots = config.checkpoint_budget.map_or(steps, |b| b.max_snapshots);
+        let reserve = if end_s.is_some() { 0 } else { steps };
+        let mut use_revolve = slots < reserve;
+        let mut tail_checkpoints = Vec::with_capacity(if use_revolve {
+            0
         } else {
-            Vec::with_capacity(steps.saturating_sub(1))
-        };
-        let mut step_dts_s = Vec::with_capacity(steps);
+            reserve.saturating_sub(1)
+        });
+        let mut step_dts_s = Vec::with_capacity(reserve);
         let initial_cp = self.checkpoint()?;
         let saved_bias = self.boundary_bias.clone();
 
+        let mut observed_value = None;
         let rollout_res = (|| -> Result<Vec<f64>, AnalysisError> {
+            let mut final_state = vec![0.0_f64; n];
+            if let TrajectoryObservation::FirstOrder { slot, .. } = observation {
+                state_map.read(self, &mut final_state)?;
+                observed_value = Some(final_state[slot]);
+            }
+            let mut reached = end_s.is_none();
             for k in 0..steps {
                 cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+                if !use_revolve && k >= slots {
+                    if slots < 2 {
+                        return Err(AnalysisError::Invalid {
+                            what: "multi-step trajectory needs at least two checkpoints",
+                        });
+                    }
+                    tail_checkpoints.clear();
+                    use_revolve = true;
+                }
                 if !use_revolve && k > 0 {
                     tail_checkpoints.push(self.checkpoint()?);
                 }
-                let rep = self.step(dt_s, cx)?;
+                let before = self.time_s();
+                let rep = match end_s {
+                    Some(end) => self.step_toward(end, dt_s, cx)?,
+                    None => self.step(dt_s, cx)?,
+                };
                 step_dts_s.push(rep.dt_s);
+                if let Some(end) = end_s {
+                    let now = self.time_s();
+                    if !now.is_finite() || now <= before {
+                        return Err(AnalysisError::Invalid {
+                            what: "trajectory step made no finite clock progress",
+                        });
+                    }
+                    if let (TrajectoryObservation::FirstOrder { slot, tau_s }, Some(value)) =
+                        (observation, &mut observed_value)
+                    {
+                        state_map.read(self, &mut final_state)?;
+                        let gain = 1.0 - (-(now - before) / tau_s).exp();
+                        *value += gain * (final_state[slot] - *value);
+                        if !value.is_finite() {
+                            return Err(AnalysisError::Invalid {
+                                what: "non-finite first-order observation",
+                            });
+                        }
+                    }
+                    reached = sample.map_or(now >= end, |(at, tol)| (now - at).abs() <= tol);
+                    if reached {
+                        break;
+                    }
+                    if now >= end || sample.is_some_and(|(at, _)| now > at) {
+                        return Err(AnalysisError::Invalid {
+                            what: "trajectory sample is not an accepted step",
+                        });
+                    }
+                }
             }
-            let mut final_state = vec![0.0_f64; n];
-            state_map.read(self, &mut final_state)?;
+            if !reached {
+                return Err(AnalysisError::Invalid {
+                    what: "trajectory step budget exhausted before the endpoint",
+                });
+            }
+            if observed_value.is_none() {
+                state_map.read(self, &mut final_state)?;
+            }
             Ok(final_state)
         })();
         let final_state = match rollout_res {
             Ok(s) => s,
             Err(err) => {
                 self.boundary_bias = saved_bias;
-                let _ = self.restore(&initial_cp);
+                self.restore(&initial_cp)?;
                 return Err(err);
             }
         };
 
+        let steps = step_dts_s.len();
         // 2. Reverse sweep over k = steps-1 down to 0 (full-storage or Revolve binomial checkpointing).
         let boundary_map = self.flat_boundary_map();
         let reverse_res = (|| -> Result<TrajectoryAdjointResult, AnalysisError> {
@@ -2880,7 +3052,22 @@ impl System {
             step_cfg.checkpoint_budget = None;
 
             let mut accum = TrajectoryReverseAccum {
-                bar_s: terminal_dj_ds.to_vec(),
+                bar_s: match observation {
+                    TrajectoryObservation::Terminal(seed) => seed.to_vec(),
+                    TrajectoryObservation::Derived(evaluate) => {
+                        let mut seed = vec![0.0; n];
+                        let value = evaluate(self, &mut seed)?;
+                        if !value.is_finite() || !seed.iter().all(|v| v.is_finite()) {
+                            return Err(AnalysisError::Invalid {
+                                what: "non-finite terminal observation or gradient",
+                            });
+                        }
+                        observed_value = Some(value);
+                        seed
+                    }
+                    TrajectoryObservation::FirstOrder { .. } => vec![0.0; n],
+                },
+                bar_sensor: 1.0,
                 grad_boundary_per_step: vec![vec![0.0_f64; n_b]; steps],
                 grad_boundary_total: vec![0.0_f64; n_b],
                 step_reports: Vec::with_capacity(steps),
@@ -2897,11 +3084,13 @@ impl System {
             };
 
             let rev_params = TrajectoryReverseParams {
+                observation,
                 n,
                 n_in,
                 n_out,
                 n_b,
                 dt_s,
+                end_s,
                 step_dts_s: &step_dts_s,
                 step_partials,
                 saved_bias: &saved_bias,
@@ -2912,14 +3101,10 @@ impl System {
             if let Some(budget) = config.checkpoint_budget
                 && use_revolve
             {
-                let slots = budget.max_snapshots - 1;
                 self.revolve_binomial_sweep(
                     state_map,
                     &initial_cp,
-                    0,
-                    steps,
-                    slots,
-                    1,
+                    budget.max_snapshots,
                     &rev_params,
                     &mut accum,
                     cx,
@@ -2935,11 +3120,16 @@ impl System {
                 }
             }
             accum.step_reports.reverse();
+            // The sensor starts at the physical reading, y_0 = x_0[slot].
+            if let TrajectoryObservation::FirstOrder { slot, .. } = observation {
+                accum.bar_s[slot] += accum.bar_sensor;
+            }
 
             Ok(TrajectoryAdjointResult {
                 steps,
                 step_dts_s,
                 final_state,
+                observed_value,
                 grad_initial_state: accum.bar_s,
                 grad_boundary_per_step: accum.grad_boundary_per_step,
                 grad_boundary_total: accum.grad_boundary_total,
@@ -2950,59 +3140,58 @@ impl System {
         })();
 
         self.boundary_bias = saved_bias;
-        let _ = self.restore(&initial_cp);
+        self.restore(&initial_cp)?;
         reverse_res
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn revolve_binomial_sweep<S: StateMap + ?Sized>(
         &mut self,
         state_map: &S,
-        state: &Checkpoint,
-        begin: usize,
-        end: usize,
-        slots: usize,
-        held: usize,
+        initial: &Checkpoint,
+        max_snapshots: usize,
         params: &TrajectoryReverseParams<'_>,
         accum: &mut TrajectoryReverseAccum,
         cx: &Cx<'_>,
     ) -> Result<(), AnalysisError> {
-        accum.peak_checkpoints = accum.peak_checkpoints.max(held);
-        let span = (end - begin) as u64;
-        if span == 1 {
-            return self.reverse_trajectory_step(state_map, begin, state, params, accum, cx);
-        }
-        let lhat = usize::try_from(revolve_binomial_split(span, slots)).unwrap_or(1);
-        let mid = begin + lhat;
-
-        // Recompute forward from `begin` to `mid` while holding `state` live.
-        self.restore(state)?;
-        for i in begin..mid {
+        // Visit the right interval first. Its starting checkpoint lives
+        // until that step is reversed, then the parent resumes at that
+        // index. No call stack grows with the number of steps.
+        let mut saved: Vec<(usize, Checkpoint)> = Vec::new();
+        let mut end = params.step_dts_s.len();
+        while end > 0 {
             cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
-            let rep = self.step(params.dt_s, cx)?;
-            let expected_dt = params.step_dts_s[i];
-            if (rep.dt_s - expected_dt).abs() > 1.0e-12 * expected_dt {
-                return Err(AnalysisError::Singular {
-                    analysis: AnalysisKind::AdjointSensitivity,
-                    what: "revolve checkpoint replay step size diverged from primal rollout",
-                });
+            let (begin, state) = saved.last().map_or((0, initial), |(i, cp)| (*i, cp));
+            let span = end - begin;
+            if span == 1 {
+                self.reverse_trajectory_step(state_map, begin, state, params, accum, cx)?;
+                saved.pop();
+                end = begin;
+                continue;
             }
-            accum.forward_recomputations += 1;
+            let slots = max_snapshots - 1 - saved.len();
+            let split = usize::try_from(revolve_binomial_split(span as u64, slots)).unwrap_or(1);
+            debug_assert!((1..span).contains(&split));
+            let mid = begin + split;
+            self.restore(state)?;
+            for i in begin..mid {
+                cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
+                let rep = match params.end_s {
+                    Some(end_s) => self.step_toward(end_s, params.dt_s, cx)?,
+                    None => self.step(params.dt_s, cx)?,
+                };
+                let expected_dt = params.step_dts_s[i];
+                if (rep.dt_s - expected_dt).abs() > 1.0e-12 * expected_dt {
+                    return Err(AnalysisError::Singular {
+                        analysis: AnalysisKind::AdjointSensitivity,
+                        what: "revolve checkpoint replay step size diverged from primal rollout",
+                    });
+                }
+                accum.forward_recomputations += 1;
+            }
+            saved.push((mid, self.checkpoint()?));
+            accum.peak_checkpoints = accum.peak_checkpoints.max(saved.len() + 1);
         }
-        let s_mid = self.checkpoint()?;
-        self.revolve_binomial_sweep(
-            state_map,
-            &s_mid,
-            mid,
-            end,
-            slots - 1,
-            held + 1,
-            params,
-            accum,
-            cx,
-        )?;
-        drop(s_mid);
-        self.revolve_binomial_sweep(state_map, state, begin, mid, slots, held, params, accum, cx)
+        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3021,6 +3210,16 @@ impl System {
         let n_out = params.n_out;
         let n_b = params.n_b;
         let dt_k = params.step_dts_s[k];
+        if let TrajectoryObservation::FirstOrder { slot, tau_s } = params.observation {
+            // Replay the compensated clock increment, including rounding
+            // of both timestamps, exactly as in the forward sampler.
+            let mut next = cp_k.time;
+            next.add(dt_k);
+            let gain = 1.0 - (-(next.value() - cp_k.time_s()) / tau_s).exp();
+            // y_{k+1} = (1-gain) y_k + gain x_{k+1}[slot].
+            accum.bar_s[slot] += gain * accum.bar_sensor;
+            accum.bar_sensor *= 1.0 - gain;
+        }
         let sp = params.step_partials.get(k);
         let state_fd_eps = params.step_cfg.state_fd_eps;
 
@@ -3179,11 +3378,13 @@ impl System {
 }
 
 struct TrajectoryReverseParams<'a> {
+    observation: TrajectoryObservation<'a>,
     n: usize,
     n_in: usize,
     n_out: usize,
     n_b: usize,
     dt_s: f64,
+    end_s: Option<f64>,
     step_dts_s: &'a [f64],
     step_partials: &'a [TrajectoryStepPartials],
     saved_bias: &'a [Vec<f64>],
@@ -3192,6 +3393,7 @@ struct TrajectoryReverseParams<'a> {
 }
 
 struct TrajectoryReverseAccum {
+    bar_sensor: f64,
     bar_s: Vec<f64>,
     grad_boundary_per_step: Vec<Vec<f64>>,
     grad_boundary_total: Vec<f64>,
@@ -3242,6 +3444,9 @@ fn revolve_t_opt(l: u64, s: usize) -> u64 {
     if s == 0 {
         return u64::MAX / 4;
     }
+    if s == 1 {
+        return u64::try_from(u128::from(l) * u128::from(l - 1) / 2).unwrap_or(u64::MAX);
+    }
     let r = revolve_reps(l, s);
     (r as u64) * l - revolve_beta(s + 1, r - 1)
 }
@@ -3249,6 +3454,15 @@ fn revolve_t_opt(l: u64, s: usize) -> u64 {
 /// Exact optimal binomial split point minimizing `lhat + t_opt(lhat, s) + t_opt(l - lhat, s - 1)`,
 /// identical to `fs_ad::revolve`'s piecewise-linear breakpoint scan.
 fn revolve_binomial_split(l: u64, s: usize) -> u64 {
+    // With one free slot the right interval cannot hold another
+    // checkpoint, so it must be a single step. With room for every
+    // remaining start, a one-step prefix attains the l - 1 lower bound.
+    if s == 1 {
+        return l - 1;
+    }
+    if s as u64 >= l - 1 {
+        return 1;
+    }
     let r = revolve_reps(l, s);
     let mut best_cost = u64::MAX;
     let mut best = 1_u64;

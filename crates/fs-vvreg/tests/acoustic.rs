@@ -4,9 +4,13 @@
 //! of the code catalog and must byte-equal its rendering, so neither can
 //! drift from the other.
 
+use fs_qty::Dims;
 use fs_vvreg::acoustic::{
-    ACOUSTIC_MANIFEST_LOCATOR, AcousticAcceptance, AcousticLevel, acoustic_absences,
-    acoustic_cases, render_acoustic_manifest,
+    ACOUSTIC_MANIFEST_LOCATOR, AcousticAcceptance, AcousticFamily, AcousticLevel, LENGTH_DIMS,
+    acoustic_absences, acoustic_cases, render_acoustic_manifest,
+};
+use fs_vvreg::instrument_data::{
+    ArtifactRef, INSTRUMENT_DATA_LEDGER_LOCATOR, parse_instrument_data_ledger,
 };
 use std::collections::BTreeSet;
 
@@ -155,6 +159,114 @@ fn absences_carry_their_hunt_rationale() {
         .find(|absence| absence.id == "acoustic-refused-openwind-curves")
         .expect("the openwind retention refusal must stay recorded");
     assert!(refusal.why.contains("GPLv3"));
+}
+
+const TL5_SOURCE: &str = "gazengel-2025-tenor-sax-quasistatic-lip-surface";
+
+fn machine_event(test: &str, start: std::time::Instant, sources: &[&str], rows: usize, error: f64) {
+    let manifest = std::fs::read(repo_root().join(ACOUSTIC_MANIFEST_LOCATOR)).unwrap();
+    println!(
+        r#"IRPDATA {{"bead":"frankensim-irp-v5-instrument-realism-pexfp.216","test":"{test}","source_ids":{sources:?},"artifacts":[{{"path":"{ACOUSTIC_MANIFEST_LOCATOR}","blake3":"{}"}}],"rows_checked":{rows},"refusals_exercised":0,"ladder":[],"tolerance":{},"observed":{error},"verdict":"pass","elapsed_ms":{}}}"#,
+        fs_blake3::hash_bytes(&manifest).to_hex(),
+        f64::EPSILON,
+        start.elapsed().as_millis()
+    );
+}
+
+#[test]
+fn machine_player_rows_name_apparatus_and_specimen() {
+    let start = std::time::Instant::now();
+    let mut count = 0;
+    for case in acoustic_cases() {
+        if case.family != AcousticFamily::MachinePlayer {
+            continue;
+        }
+        assert_eq!(case.level, AcousticLevel::PublishedExperiment);
+        assert!(!case.context.is_empty());
+        let Some(cut) = case.id.strip_prefix("acoustic-tl5-") else {
+            panic!("add specimen checks for {}", case.id);
+        };
+        assert!(case.title.contains("Tenor saxophone Vandoren TL5"));
+        let reed = cut.replace('-', " ");
+        assert!(case.title.to_lowercase().contains(&reed));
+        assert_eq!(case.metric, "equivalent-reed-area");
+        assert_eq!(case.metric_dims, Dims([2, 0, 0, 0, 0, 0]));
+        let x = case
+            .context
+            .iter()
+            .find(|c| c.name == "lip-position-x")
+            .unwrap();
+        assert_eq!(x.dims, LENGTH_DIMS);
+        assert!((x.lo - 0.0035).abs() < f64::EPSILON && (x.hi - 0.0035).abs() < f64::EPSILON);
+        assert_eq!(case.status, "reference-only");
+        count += 1;
+    }
+    assert_eq!(count, 4);
+    machine_event(
+        "machine_player_rows_name_apparatus_and_specimen",
+        start,
+        &[TL5_SOURCE],
+        count,
+        0.0,
+    );
+}
+
+#[test]
+fn machine_player_rows_or_absences_cover_every_q1_family() {
+    let start = std::time::Instant::now();
+    let raw = std::fs::read_to_string(repo_root().join(INSTRUMENT_DATA_LEDGER_LOCATOR)).unwrap();
+    let ledger = parse_instrument_data_ledger(&raw).unwrap();
+    let mut sources = Vec::new();
+    // The TL5 area rows do not give a register threshold. Every current
+    // gate still needs a spread for its own observable and apparatus.
+    for gate in [
+        "M-CL-QP1", "M-SX-QP1", "M-DR-QP1", "M-BR-QP1", "M-HN-QP1", "M-TU-QP1", "X-Bw0",
+        "M-VN-QP1", "X-Rc1", "M-FL-QP1", "M-VO-QP1", "M-DK-QP1", "M-TW-QP1", "M-PP-QP1",
+    ] {
+        let gap = acoustic_absences()
+            .iter()
+            .find(|a| a.unblocks == gate)
+            .unwrap_or_else(|| panic!("missing measurement or gap for {gate}"));
+        let refs = ledger.for_artifact(&ArtifactRef::VvregAbsence(gap.id.to_owned()));
+        assert!(!refs.is_empty(), "{} has no source", gap.id);
+        sources.extend(refs.iter().map(|r| r.source_id.as_str()));
+    }
+    machine_event(
+        "machine_player_rows_or_absences_cover_every_q1_family",
+        start,
+        &sources,
+        14,
+        0.0,
+    );
+}
+
+#[test]
+fn machine_player_acceptance_is_the_measurement_spread() {
+    let start = std::time::Instant::now();
+    let mut error = 0.0_f64;
+    // G0: the paper reports cm² and percent, the registry stores m² and fractions.
+    for (reed, area_cm2, percent) in [
+        ("classic-cane", 3.37, 1.5),
+        ("jazz-cane", 3.08, 1.0),
+        ("classic-synthetic", 2.90, 3.0),
+        ("american-synthetic", 2.94, 1.4),
+    ] {
+        let id = format!("acoustic-tl5-{reed}");
+        let row = acoustic_cases().iter().find(|c| c.id == id).unwrap();
+        let AcousticAcceptance::Relative { rtol } = row.acceptance else {
+            panic!("{id} requires a relative spread");
+        };
+        error = error.max((row.reference_value_si - area_cm2 / 10_000.0).abs());
+        error = error.max((rtol - percent / 100.0).abs());
+        assert!(error < f64::EPSILON, "{id}");
+    }
+    machine_event(
+        "machine_player_acceptance_is_the_measurement_spread",
+        start,
+        &[TL5_SOURCE],
+        4,
+        error,
+    );
 }
 
 #[test]

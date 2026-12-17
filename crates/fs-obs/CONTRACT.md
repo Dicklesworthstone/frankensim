@@ -323,3 +323,39 @@ privilege downgrade.
   scanner. External salted/keyed tokens remain caller assertions until an
   admitted cryptographic owner verifies them. Legal hold controls retention;
   it never grants disclosure.
+
+## V.3.4 Pre-publication event/artifact scanning & wire-parity addendum (i94v.7.3.4)
+- `privacy::ExportRealm::Controlled` is forbidden for `ShareAudience::Public`
+  even when an authorization list is present (yielding `ShareBlock::Export`
+  and `OperationalSupport::Unsupported`).
+- `privacy::RetentionClass::UntilWithLegalHold` and
+  `RetentionDisposition::ExpiredUnderLegalHold` make expiry-vs-legal-hold
+  conflicts explicit: once `now_ns >= deadline_ns`, local custody stays
+  preserved under the named hold while external sharing is blocked with
+  `ShareBlock::ExpiredUnderLegalHold`.
+- `privacy::scan_for_publication` (and mutation-testable
+  `scan_for_publication_with_mask` with `PrivacyCheckMask`) exhaustively scans
+  every string/byte field of every `Event` variant plus bounded nested
+  `ArtifactInput` trees across raw bytes and six deterministic evasion layers
+  (`UnicodeNormalized`, `PercentDecoded`, `Base64Decoded`, `HexDecoded`,
+  `Utf16LeDecoded`, `Utf16BeDecoded`), detects credentials, unauthorized PII,
+  and protected-standard excerpts without echoing matched secrets, verifies
+  declared artifact hashes and event-referenced artifact closure, and emits a
+  content-hashed `PublicationScanReceipt` whose `to_jsonl()` and
+  `render_pretty()` surfaces parse to the exact same typed summary via
+  `verify_publication_receipt_parity`.
+
+## V.3.3 Multi-sink fan-out, two-phase spill commit, and stream-audit addendum (i94v.7.3.3)
+- `process::evaluate_multi_sink` enforces required-sink quorum for
+  `ProcessEventClass::Critical` while allowing optional slow/dead mirror sinks
+  to degrade without blocking durable proof capture.
+- `process::DurableSpillStage::verify_and_commit` prohibits constructing a
+  `DurableArtifactPointer` before durable flush and digest match;
+  `recover_durable_spills` reconciles committed pointers against crash-orphaned
+  staged spills with `ReceiptImpact::non_eligible()`.
+- `process::audit_process_stream` (and `audit_process_stream_with_mask` with
+  `ProcessAuditGuardMask`) verifies event lint/schema validity, exact
+  `dropped_frames` and `omitted_inline_bytes` gap conservation against
+  `CaptureMetrics`, zero critical failures, and `ProcessClosure::Reconciled`;
+  `render_process_event_pretty` derives pretty CLI output directly from typed
+  events.

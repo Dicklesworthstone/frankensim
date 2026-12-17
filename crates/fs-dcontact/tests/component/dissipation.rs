@@ -56,7 +56,13 @@ fn lossy_linear_contact_settles_at_the_closed_form_load_line_root() {
             panic!("the admitted contact step must settle");
         };
 
-        assert!((outputs[0] - expected).abs() <= 1.0e-8);
+        // G1: the analytic root resolves well below the configured 1e-9 N
+        // tolerance. A coupled neighbour can see the last bisection jump.
+        let error = (outputs[0] - expected).abs();
+        assert!(
+            error <= 8.0 * f64::EPSILON * expected,
+            "force error {error:e} N"
+        );
         assert_eq!(outputs[1].to_bits(), (-outputs[0]).to_bits());
         assert!(next.closure_m > 0.0);
 

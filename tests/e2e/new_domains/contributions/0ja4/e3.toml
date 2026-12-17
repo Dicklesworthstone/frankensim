@@ -1,0 +1,19 @@
+# 0ja4's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.acoustics"
+version = 1
+purpose = "Acoustics ladder (fs-duct + fs-bem): 1-D viscothermal ducts & Levine-Schwinger/flanged/piston loads, P1/P0 Galerkin transpose reciprocity vs Hermitian power closure, exterior Helmholtz Burton-Miller resonance rescue at ka=pi, convected Myers power conservation, BLAKE3 replay, and 6/6 hostile refusals."
+owning_bead = "frankensim-ext-acoustics-core-0ja4"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-bem --test acoustics_core_e3 e3_acoustics_core_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E3_ACOUSTICS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E3_ACOUSTICS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Closed/open lossless ducts (<1e-10), Bessel/WideTube passivity, Levine-Schwinger/flanged/piston low-ka oracles, Burton-Miller sphere off-resonance (<6%) and ka=pi resonance rescue (>5x vs PlainCbie, >2x vs wrong-alpha), P1/P0 Galerkin transpose reciprocity (<1e-10) vs Hermitian gap + First-Law flux (<1e-8), convected Myers power ((1+M)^2 & <1e-12), BLAKE3 replay, 6/6 refusals."

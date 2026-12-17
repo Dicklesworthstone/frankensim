@@ -1,0 +1,19 @@
+# u7ay's release case contribution. The E6 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e6"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e6.conservative_remap"
+version = 1
+purpose = "Dynamic mesh adaptivity, geometric tet-to-Cartesian overlap conservative remap, and topology-change lineage: conforming edge-star Kuhn tet refinement with exact P1 affine prolongation, actual convex tet/box clipping and affine density moment conservation, unity-partition conservative extensive cell remap, declaration-only AdaptivityReceipt covering both QoI improvement and visible QoI regression, byte-exact replay, cooperative cancellation, and 6/6 hostile typed refusals."
+owning_bead = "frankensim-ext-adaptivity-remap-u7ay"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-mesh --test conservative_remap_e6 e6_conservative_remap_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E6_CONSERVATIVE_REMAP_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E6_CONSERVATIVE_REMAP_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "6->12 conforming Kuhn tet edge-star refinement with mark-order invariance and exact P1 affine prolongation (<1e-14), geometric tet/box overlap volume (1.0), affine density mass (1.6), and first moment (0.85) (<1e-12), conservative cell remap unity partition & uniform-density reproduction (<1e-12), AdaptivityReceipt QoI improvement and transparent QoI-regression/balance-exceeded receipts, byte-exact replay, and 6/6 hostile refusals."

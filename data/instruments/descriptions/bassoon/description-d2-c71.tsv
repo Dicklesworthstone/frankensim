@@ -1,6 +1,7 @@
 frankensim.wind-description.v1
 key	value	unit	status	source
 description_id	bassoon-heckel1-grenserh3-grothe-d2-c71-v2	-	authored	-
+chart.pitch_basis	concert	-	authored	Fingering keys name written and sounding pitch.
 family	bassoon, double reed, conical bore with 23 modelled tone holes: Heckel1-O-Murry body (Almenraeder/Heckel 18 keys, c. 1840-50), Grenser H3 bocal (another instrument), Grothe plastic reed (another source); a labelled stand-in, not the recorded instrument	-	authored	-
 specimen_dir	data/instruments/geometry/bassoon-heckel1-murry-rachor-grenserh3-bocal	path	published-measured	hichwa-rachor-heckel1-o-murry-data-sheet; hichwa-rachor-grenserh3-o-basel1904-312-data-sheet; see specimen.tsv
 fingering_chart	data/instruments/geometry/bassoon-heckel1-murry-rachor-grenserh3-bocal/fingerings.tsv	path	inferred	row d2 comes from Almenraeder 1824 Tabelle II as a DECLARED stand-in chart (15 keys, used for an 18-key instrument of 1840-50); C3 is not built (its plate column needs rows of unidentified keys)

@@ -213,9 +213,28 @@ check, not a validation of the turbulence model.
 
 ## Examples
 
+- `compact-board.json` places two illustrative two-resistor packages on a
+  shared board in a 0.1 m/s air stream. Copy the scene to a fresh directory
+  and run `frankensim --json cooling-cht compact-board.json > board.report.json`
+  there. Open `board.report.json` and `board.vtr` together in
+  [Observatory](../../apps/observatory/README.md#can-an-idle-chip-warm-up-after-power-shuts-off).
+  U1 draws 20 mW through the 10 s step. The schedule falls linearly to zero
+  at 10.25 s, the first unpowered step. U2 draws no electrical power.
+  At 25 s its negative `board_w` means it receives heat from the board.
+  For each junction, `power_w - case_w - board_w` gives the rate of change
+  of stored energy in watts. Each has a heat capacity of 0.5 J/K.
 - `heatsink-duct.json`: the ducted plate-fin heatsink of
   `crates/fs-lbm/examples/heatsink_cht.rs` at 1 mm voxels (2 W chip,
   0.25 m/s air at 300 K).
+- `fin-study.json` uses the small duct from the CLI fin-count test.
+  Run `frankensim --json cooling-cht examples/cooling-cht/fin-study.json`
+  from the repository root. The study tries 2–5 fins and inlet speeds of
+  0.25, 0.5 and 0.75 m/s. It minimizes total inflow subject to a 330 K
+  maximum on the 0.2 W chip. At 1 mm resolution, some fin gaps contain
+  no fluid cell. The solver refuses those designs. The study reports
+  the best feasible sampled point or `null` if none qualify.
+  [Observatory](../../apps/observatory/README.md#choose-a-fin-design-for-a-chip-temperature-limit)
+  also collects the 3D field of each completed design.
 - `vented-heatsink-natural.json`: a vertical plate-fin heatsink (three 2 mm
   fins) in a 30 x 20 x 60 mm column open at the bottom and top, cooled by
   natural convection only, at 2 mm voxels. Measured (debug build, 315 s):

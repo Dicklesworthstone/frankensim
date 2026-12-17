@@ -26,7 +26,7 @@ pub fn project_tangent_disk_with_input_norm(
     input: [f64; 2],
     capacity: f64,
 ) -> Result<([f64; 2], f64), CohesiveError> {
-    let length = input[0].hypot(input[1]);
+    let length = fs_math::eft::hypot(input[0], input[1]);
     if !length.is_finite() || !capacity.is_finite() || capacity < 0.0 {
         return Err(CohesiveError::Invalid(
             "finite tangent effort and nonnegative Coulomb capacity required",

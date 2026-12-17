@@ -173,7 +173,9 @@ fn actual_trial_slip_moves_film_heat_and_changes_traction_without_resetting_hist
         let transfer = transfer(&card, caloric.curve(), &original_layer, &context, &heat);
         let bound = binding(&card, caloric.curve());
         let forces = vec![0.0; moving.mode_count()];
-        let drives = [drive(0.1, 0.1), drive(0.0, 0.0)];
+        // Keep the viscous stress well inside the film's 5% elastic
+        // strain chart while driving plastic slip across the cell edge.
+        let drives = [drive(0.01, 0.1), drive(0.0, 0.0)];
         let initial_heat = total_heat(&heat);
         let (mut plastic, mut pressure_difference) = (0.0, 0.0);
         for _ in 0..128 {

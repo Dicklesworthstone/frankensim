@@ -51,13 +51,19 @@ export function hashString32(input: string): number {
   return h >>> 0;
 }
 
+export const STUDIO_DT_SEC = 1 / 60;
+export const RUSH_SECONDS = 180;
+export const RUSH_TICKS = Math.round(RUSH_SECONDS / STUDIO_DT_SEC);
+
 export interface TickSchedulerOptions {
   /** Fixed simulation timestep in seconds (default 1/60 s). */
   readonly fixedDtSec?: number;
-  /** Maximum substeps per display frame to prevent spiral-of-death (default 3). */
+  /** Maximum elapsed host ticks to catch up before applying playback speed (default 3). */
   readonly maxCatchup?: number;
   /** Wall-clock gap threshold in seconds that triggers a tab-switch re-anchor (default 0.25 s). */
   readonly reanchorGapSec?: number;
+  /** Optional inclusive last tick. The following step starts a new run. */
+  readonly cycleTicks?: number;
 }
 
 export interface TickAdvanceResult {
@@ -72,6 +78,7 @@ export class TickScheduler {
   readonly fixedDtSec: number;
   readonly maxCatchup: number;
   readonly reanchorGapSec: number;
+  private readonly cycleTicks: number;
 
   private accumulatorSec: number;
   private lastHostTimeMs: number | null;
@@ -81,7 +88,8 @@ export class TickScheduler {
   private speedScale: number;
 
   constructor(options: TickSchedulerOptions = {}) {
-    this.fixedDtSec = options.fixedDtSec ?? 1 / 60;
+    this.fixedDtSec = options.fixedDtSec ?? STUDIO_DT_SEC;
+    this.cycleTicks = options.cycleTicks ?? Infinity;
     this.maxCatchup = Math.max(1, Math.floor(options.maxCatchup ?? 3));
     this.reanchorGapSec = options.reanchorGapSec ?? 0.25;
     this.accumulatorSec = 0;
@@ -127,9 +135,8 @@ export class TickScheduler {
     if (!Number.isFinite(targetTimeSec)) {
       return;
     }
-    const clamped = Math.max(0, targetTimeSec);
-    this.simTimeSecValue = clamped;
-    this.tickCount = Math.round(clamped / this.fixedDtSec);
+    this.tickCount = Math.min(this.cycleTicks, Math.round(Math.max(0, targetTimeSec) / this.fixedDtSec));
+    this.simTimeSecValue = this.tickCount * this.fixedDtSec;
     this.accumulatorSec = 0;
     this.lastHostTimeMs = null;
   }
@@ -147,7 +154,7 @@ export class TickScheduler {
    */
   advanceHostFrame(
     hostNowMs: number,
-    onStep: (fixedDtSec: number, simTimeSec: number, tickIndex: number) => void,
+    onStep?: (fixedDtSec: number, simTimeSec: number, tickIndex: number) => void,
   ): TickAdvanceResult {
     if (this.lastHostTimeMs === null) {
       this.lastHostTimeMs = hostNowMs;
@@ -185,7 +192,7 @@ export class TickScheduler {
       };
     }
 
-    return this.advanceFixedDelta(rawDeltaSec * this.speedScale, onStep);
+    return this.advanceElapsed(rawDeltaSec, this.speedScale, onStep);
   }
 
   /**
@@ -193,7 +200,15 @@ export class TickScheduler {
    */
   advanceFixedDelta(
     deltaSec: number,
-    onStep: (fixedDtSec: number, simTimeSec: number, tickIndex: number) => void,
+    onStep?: (fixedDtSec: number, simTimeSec: number, tickIndex: number) => void,
+  ): TickAdvanceResult {
+    return this.advanceElapsed(deltaSec, 1, onStep);
+  }
+
+  private advanceElapsed(
+    deltaSec: number,
+    rate: number,
+    onStep?: (fixedDtSec: number, simTimeSec: number, tickIndex: number) => void,
   ): TickAdvanceResult {
     if (!Number.isFinite(deltaSec) || deltaSec <= 0) {
       return {
@@ -205,15 +220,18 @@ export class TickScheduler {
       };
     }
 
-    const maxAccum = this.fixedDtSec * this.maxCatchup;
-    this.accumulatorSec = Math.min(this.accumulatorSec + deltaSec, maxAccum);
+    // Cap delayed host time, preserving fractional ticks already earned.
+    // At 16× a normal 60 Hz frame owes 16 solver ticks, not three.
+    const elapsed = Math.min(deltaSec, this.fixedDtSec * this.maxCatchup);
+    this.accumulatorSec += elapsed * rate;
+    const maxSteps = Math.ceil(this.maxCatchup * rate);
 
     let steps = 0;
-    while (this.accumulatorSec >= this.fixedDtSec - 1e-12 && steps < this.maxCatchup) {
+    while (this.accumulatorSec >= this.fixedDtSec - 1e-12 && steps < maxSteps) {
       this.accumulatorSec = Math.max(0, this.accumulatorSec - this.fixedDtSec);
-      this.tickCount += 1;
+      this.tickCount = this.tickCount === this.cycleTicks ? 1 : this.tickCount + 1;
       this.simTimeSecValue = this.tickCount * this.fixedDtSec;
-      onStep(this.fixedDtSec, this.simTimeSecValue, this.tickCount);
+      onStep?.(this.fixedDtSec, this.simTimeSecValue, this.tickCount);
       steps += 1;
     }
 

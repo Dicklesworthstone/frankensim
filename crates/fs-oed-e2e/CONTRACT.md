@@ -317,3 +317,20 @@ partial plan.
   Policy v4 additionally charges acquisition-cost comparison, score-schema
   derivation/retention, the separate allocation coefficient, and both expanded
   report preimages.
+
+
+### Noise-Whitened Submodular Sensor Ranking & Optimality Receipts (`submodular_ranking`)
+
+- `submodular_ranking::rank_sensors_submodular` transforms SPD prior covariance
+  `Sigma_0 = P_0 P_0^T`, sensor Jacobians `H_g`, and SPD measurement noise
+  covariances `R_g = L_R L_R^T` into unit-invariant whitened rows
+  `tilde_J_g = L_R^{-1} H_g P_0` so the D-optimal objective equals exact
+  Gaussian mutual information `I(theta; y_S)` in nats.
+- Independent cross-group noise (`CrossGroupNoiseModel::Independent`) delegates
+  to `fs_uq::submodular_oed` (`CELF` or knapsack `CELF`) and attaches
+  `OptimalityCertificateStatus::Certified` for the discrete subset selection
+  ratio while keeping `model_color` strictly `Color::Estimated` (zero authority
+  laundering).
+- Correlated cross-group noise (`CrossGroupNoiseModel::Correlated`) refuses
+  submodular optimality certification with
+  `OptimalityCertificateStatus::UnavailableCorrelated`.

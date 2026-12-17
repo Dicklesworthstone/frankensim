@@ -304,6 +304,9 @@ fn direct_probe_value(
             .unwrap(),
         "temperature" => match obs {
             Some(Observed::Cell(t)) => t,
+            Some(Observed::VoxelCht {
+                peak_temperature_k, ..
+            }) => peak_temperature_k,
             Some(Observed::Gas { temperature_k, .. }) => temperature_k,
             _ if is_th => nodes
                 .iter()
@@ -326,6 +329,7 @@ fn direct_probe_value(
         },
         "heat_rate" => match obs {
             Some(Observed::HeatRate(q)) => q,
+            Some(Observed::VoxelCht { base_heat_w, .. }) => base_heat_w,
             _ => panic!("no heat_rate for {}", decl.name),
         },
         other => {
@@ -427,6 +431,23 @@ fn assert_registry_parity(
         "{tag} ledger residual"
     );
     rt
+}
+
+#[cfg(feature = "cht-slices")]
+#[test]
+fn fin_base_power_and_temperature_follow_the_same_accepted_steps() {
+    let rt = assert_registry_parity(
+        "fin-base",
+        include_bytes!("../../../examples/assemblies/pires_fonseca_laminar_fin_cht.fsim"),
+        &[include_bytes!(
+            "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk"
+        )],
+        None,
+        2.0,
+        2,
+        &[],
+    );
+    assert_eq!(rt.probes().probes[1].unit, "W");
 }
 
 #[cfg(feature = "conduction-slices")]

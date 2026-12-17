@@ -17,7 +17,8 @@
 //!   time). A station works the fixture of its own id, or the `fixtures` it lists (a bank of
 //!   fryers whose vats all take its baskets); a hands station may hold at most `slots` portions
 //!   at once, from a step's start to the end of its unattended time (the places on a griddle).
-//!   Items the kitchen does not make are listed under `ignore`; any other unrouted item refuses
+//!   Items under `ignore` contribute the check's opening time and covers but create no work.
+//!   Checks with no kitchen items stay out of service statistics. Other unrouted items refuse
 //!   the run.
 //! - **Request** (`operation.rush`): the room, the site elevation, when the stations switch on and
 //!   when the run ends (seconds of the day), the cooks of each group, the appliance models in the
@@ -31,12 +32,14 @@
 //! - **Report** ([`KITCHEN_RUSH_SCHEMA`]): ticket times (arrival to the last portion's last step)
 //!   p50, p90 and max over the service and per 15 minutes of arrivals, the binding station of each
 //!   interval (the most portion-minutes waiting for it), station and cook utilization, each
-//!   fryer's oil trace and low points, and the tickets (and covers, when the export has them) per
-//!   hour the kitchen sustains at the p90 target, found by compressing or stretching the arrivals
-//!   and replaying them.
+//!   fryer's oil trace and low points. The achievable search compresses or stretches arrivals.
+//!   Its tickets_per_hour and covers_per_hour describe the offered burst. The completed_* rates
+//!   include time spent clearing the queue, both for the service and for the fastest passing
+//!   arrival pattern tested. Neither extrapolates to steady-state capacity.
 //!
-//! Time runs in 1 s steps from the stations' switch-on, from cold, to the request's end; a ticket
-//! still open then is reported unfinished with where it waits.
+//! Time runs in 1 s steps from cold switch-on. At closing we count completions, elapsed work
+//! and waits (including portions still queued), then report open tickets without dispatching
+//! another load. A compressed replay can end with a fractional step.
 
 #![forbid(unsafe_code)]
 
@@ -582,7 +585,7 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
     let mut date: Option<(String, usize)> = None;
     let (mut out_of_order, mut last_t, mut n_rows) = (0usize, f64::NEG_INFINITY, 0usize);
     let mut ignored: BTreeMap<String, u64> = BTreeMap::new();
-    let mut ignored_tickets: BTreeSet<String> = BTreeSet::new();
+    let mut has_kitchen_item = BTreeMap::<String, bool>::new();
     for (i, line) in lines {
         let n = i + 1;
         n_rows += 1;
@@ -636,21 +639,21 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
             },
             _ => None,
         };
+        let routed = has_kitchen_item.entry(ticket.to_owned()).or_default();
         if routes.ignore.contains(item) {
             *ignored.entry(item.to_owned()).or_insert(0) += u64::from(qty);
-            ignored_tickets.insert(ticket.to_owned());
-            continue;
-        }
-        if !routes.items.contains_key(item) {
+        } else if !routes.items.contains_key(item) {
             return Err(format!(
                 "tickets.csv row {n}: item {item:?} has no route in menu_routes.items and is not \
                  under ignore"
             ));
+        } else {
+            *routed = true;
+            if t < last_t {
+                out_of_order += 1;
+            }
+            last_t = last_t.max(t);
         }
-        if t < last_t {
-            out_of_order += 1;
-        }
-        last_t = last_t.max(t);
         rows.push(Row {
             n,
             ticket: ticket.to_owned(),
@@ -665,6 +668,9 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
     let mut list: Vec<Ticket> = Vec::new();
     let mut ticket_lines = Vec::with_capacity(rows.len());
     for r in &rows {
+        if !has_kitchen_item[&r.ticket] {
+            continue;
+        }
         let k = *index.entry(r.ticket.clone()).or_insert_with(|| {
             list.push(Ticket {
                 id: r.ticket.clone(),
@@ -674,14 +680,16 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
             });
             list.len() - 1
         });
-        ticket_lines.push(Line {
-            t: r.t,
-            ticket: k,
-            item: r.item.clone(),
-            qty: r.qty,
-        });
         let tk = &mut list[k];
-        tk.lines += 1;
+        if !routes.ignore.contains(&r.item) {
+            ticket_lines.push(Line {
+                t: r.t,
+                ticket: k,
+                item: r.item.clone(),
+                qty: r.qty,
+            });
+            tk.lines += 1;
+        }
         if let Some(cv) = r.covers {
             match tk.covers {
                 None => tk.covers = Some(cv),
@@ -704,10 +712,7 @@ fn parse_tickets(csv: &str, routes: &Routes) -> Result<Tickets, String> {
             ));
         }
     }
-    let without_kitchen_items = ignored_tickets
-        .iter()
-        .filter(|t| !index.contains_key(*t))
-        .count();
+    let without_kitchen_items = has_kitchen_item.len() - list.len();
     Ok(Tickets {
         list,
         lines: ticket_lines,
@@ -819,14 +824,14 @@ fn prepare(rush: Rush, routes: Routes, tickets: Tickets) -> Result<Inputs, Strin
             }
         }
     }
-    let (Some(first), Some(last)) = (tickets.lines.first(), tickets.lines.last()) else {
+    let (Some(first), Some(last)) = (tickets.list.first(), tickets.lines.last()) else {
         return Err("tickets.csv has no ticket with a kitchen item".to_owned());
     };
-    if first.t < rush.on_s {
+    if first.arrival_s < rush.on_s {
         return Err(format!(
             "the first ticket arrives at {}, before the stations switch on at {} \
              (operation.rush.stations_on_s)",
-            clock(first.t),
+            clock(first.arrival_s),
             clock(rush.on_s)
         ));
     }
@@ -875,8 +880,9 @@ struct Wait {
 
 #[derive(Default)]
 struct StationOut {
-    /// Fryer: load-seconds in the oil; hands: cook-seconds at the station.
-    busy_s: f64,
+    /// A hands step at a fryer occupies a cook, not a basket.
+    cook_busy_s: f64,
+    basket_busy_s: f64,
     /// Hands: portion-seconds held, from a step's start to the end of its unattended time.
     held_s: f64,
     loads: usize,
@@ -1075,6 +1081,10 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                     waiting.push(j);
                 }
             }
+            // A step may finish exactly at closing. Its successor has no time to start.
+            if (next_line == nl && done_tickets == n) || t >= horizon - EPS_S {
+                return Ok(());
+            }
             waiting.sort_by(|&a, &b| jobs[a].ready_s.total_cmp(&jobs[b].ready_s).then(a.cmp(&b)));
             // Dispatch, oldest first: a hands step takes a free cook of its group and a free
             // slot of its station; a cook step drops a basket of the waiting portions of the same
@@ -1100,10 +1110,12 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                             continue;
                         }
                         held[si] += 1;
-                        out.stations[si].held_s += hands_s + unattended_s;
+                        let remaining = horizon - t;
+                        let worked = hands_s.min(remaining);
+                        out.stations[si].held_s += (hands_s + unattended_s).min(remaining);
                         *free.get_mut(group).expect("cook group") -= 1;
-                        *out.cook_busy_s.get_mut(group).expect("cook group") += hands_s;
-                        out.stations[si].busy_s += hands_s;
+                        *out.cook_busy_s.get_mut(group).expect("cook group") += worked;
+                        out.stations[si].cook_busy_s += worked;
                         hands.push((t + hands_s, j, si));
                         out.waits.push(Wait {
                             station: si,
@@ -1175,18 +1187,16 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                     }
                 }
             }
-            if (next_line == nl && done_tickets == n) || t >= horizon - EPS_S {
-                return Ok(());
-            }
             // The vats over the step; the baskets that come out go on to their next step.
-            let t_end = t + RUSH_STEP_S;
+            let t_end = (t + RUSH_STEP_S).min(horizon);
+            let dt = t_end - t;
             let sample = ((t_end - rush.on_s) / TRACE_EVERY_S).fract().abs() < EPS_S;
             let interval = interval_of(t_end, base);
             let mut vat_no: BTreeMap<usize, usize> = BTreeMap::new();
             for v in &mut vats {
                 let so = &mut out.stations[v.station];
-                so.busy_s += v.run.loads_in() as f64 * RUSH_STEP_S;
-                for l in v.run.step(RUSH_STEP_S, v.setpoint_k, cx)? {
+                so.basket_busy_s += v.run.loads_in() as f64 * dt;
+                for l in v.run.step(dt, v.setpoint_k, cx)? {
                     let (_, batch, dropped) = batches.remove(&l.load).expect("a dropped load");
                     so.cook_s.push(t_end - dropped);
                     for jj in batch {
@@ -1219,6 +1229,12 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
     for &j in &waiting {
         let job = &jobs[j];
         let step = &inp.items[job.item].1[job.step];
+        // Binding uses portion-seconds, even when several portions belong to one open ticket.
+        out.waits.push(Wait {
+            station: inp.station_ix[&step.station],
+            ready_s: job.ready_s,
+            wait_s: (t - job.ready_s).max(0.0),
+        });
         at(
             job.ticket,
             format!("{} (waiting for {})", inp.items[job.item].0, step.station),
@@ -1295,7 +1311,7 @@ fn binding(o: &Outcome, base: f64) -> BTreeMap<i64, (usize, f64)> {
 }
 
 /// Tickets (and covers) per hour of the arrival window at compression `c`.
-fn rates(inp: &Inputs, c: f64) -> (Option<f64>, Option<f64>) {
+fn arrival_rates(inp: &Inputs, c: f64) -> (Option<f64>, Option<f64>) {
     let t = &inp.tickets.list;
     let span = t.last().map_or(0.0, |l| l.arrival_s) - t[0].arrival_s;
     if t.len() < 2 || span <= 0.0 {
@@ -1312,10 +1328,48 @@ fn p90_all(o: &Outcome) -> f64 {
     percentile(&o.sorted_times(|_| true), 0.9).unwrap_or(f64::INFINITY)
 }
 
-/// The rate the kitchen sustains at the p90 target: arrivals compressed or stretched about the
-/// first one until the p90 ticket time crosses the target.
+/// Count guests once per finished check. Use the precise last finish (hands steps can end
+/// between ticks), or closing if there is still work. Cold switch-on precedes this window.
+fn completion_fields(inp: &Inputs, run: Option<&Outcome>) -> [(&'static str, JsonValue); 3] {
+    let mut completed = 0;
+    let mut covers = 0.0;
+    let elapsed = run.map(|o| {
+        let first = o.arrival_s[0];
+        let mut end = first;
+        for (ticket, done) in inp.tickets.list.iter().zip(&o.done_s) {
+            end = end.max(done.unwrap_or(o.until_s));
+            if done.is_some() {
+                completed += 1;
+                covers += ticket.covers.unwrap_or(0.0);
+            }
+        }
+        end - first
+    });
+    let per_hour = elapsed.filter(|&s| s > 0.0).map(|s| 3_600.0 / s);
+    [
+        ("elapsed_s", opt_num(elapsed)),
+        (
+            "completed_tickets_per_hour",
+            opt_num(per_hour.map(|h| completed as f64 * h)),
+        ),
+        (
+            "completed_covers_per_hour",
+            opt_num(per_hour.filter(|_| inp.has_covers).map(|h| covers * h)),
+        ),
+    ]
+}
+
+/// A finite p90 can hide up to 10% unfinished tickets. Only a cleared queue qualifies.
 fn achievable(inp: &Inputs, base_run: &Outcome, target_s: f64) -> Result<JsonValue, String> {
-    let ok = |o: &Outcome| p90_all(o) <= target_s;
+    // Each passing trial replaces the lower bound. Keep its rates without replaying it.
+    let mut passing = completion_fields(inp, None);
+    let mut ok = |o: &Outcome| {
+        if o.done_s.iter().any(Option::is_none) || p90_all(o) > target_s {
+            return false;
+        }
+        passing = completion_fields(inp, Some(o));
+        true
+    };
     let mut runs = 1usize;
     let (mut lo, mut hi) = if ok(base_run) {
         (Some(1.0), None)
@@ -1363,11 +1417,11 @@ fn achievable(inp: &Inputs, base_run: &Outcome, target_s: f64) -> Result<JsonVal
         (Some(_), None) => "met_at_eight_times_the_rate",
         (None, _) => "missed_at_an_eighth_of_the_rate",
     };
-    let (base_tickets, base_covers) = rates(inp, 1.0);
-    let at = |c: Option<f64>| c.map_or((None, None), |c| rates(inp, c));
+    let (base_tickets, base_covers) = arrival_rates(inp, 1.0);
+    let at = |c: Option<f64>| c.map_or((None, None), |c| arrival_rates(inp, c));
     let (lo_t, lo_c) = at(lo);
     let (hi_t, hi_c) = at(hi);
-    Ok(object(vec![
+    let mut fields = vec![
         ("p90_target_min", num(round3(target_s / 60.0))),
         ("status", text(status)),
         ("service_tickets_per_hour", opt_num(base_tickets)),
@@ -1382,13 +1436,17 @@ fn achievable(inp: &Inputs, base_run: &Outcome, target_s: f64) -> Result<JsonVal
         (
             "method",
             text(
-                "arrivals compressed or stretched about the first ticket, doubling or halving \
-                 from the service's own rate, then four geometric bisections; tickets_per_hour \
-                 holds the target, tickets_per_hour_missed does not",
+                "tickets_per_hour and covers_per_hour measure arrivals from first to last check. \
+                 Double or halve the arrival rate, then bisect a bracket four times. Passing \
+                 requires all checks finished by closing and p90 within target. completed_* \
+                 rates include the time through the last finish at the passing compression. \
+                 This finite replay does not establish sustained capacity.",
             ),
         ),
         ("basis", text("ungraded")),
-    ]))
+    ];
+    fields.extend(passing);
+    Ok(object(fields))
 }
 
 fn interval_rows(inp: &Inputs, o: &Outcome, base: f64) -> Vec<JsonValue> {
@@ -1406,6 +1464,11 @@ fn interval_rows(inp: &Inputs, o: &Outcome, base: f64) -> Vec<JsonValue> {
             ("unfinished", num(unfinished as f64)),
         ];
         fields.extend(times_json(&times));
+        // Decide on seconds, before rounding to display minutes. Even a single arrival has
+        // a target, though it cannot define an arrival rate.
+        if let (Some(target), Some(p90)) = (inp.rush.p90_target_s, percentile(&times, 0.9)) {
+            fields.push(("p90_over_target", JsonValue::Bool(p90 > target)));
+        }
         let (station, wait) = bind.get(&i).map_or((JsonValue::Null, 0.0), |&(si, w)| {
             (text(&inp.stations[si].id), w)
         });
@@ -1456,7 +1519,11 @@ fn station_rows(inp: &Inputs, o: &Outcome, window_s: f64) -> Vec<JsonValue> {
             f.extend([
                 (
                     "basket_utilization",
-                    num(round3(if cap > 0.0 { so.busy_s / cap } else { 0.0 })),
+                    num(round3(if cap > 0.0 {
+                        so.basket_busy_s / cap
+                    } else {
+                        0.0
+                    })),
                 ),
                 ("vats", num(st.vats() as f64)),
                 ("baskets", num(so.baskets as f64)),
@@ -1483,7 +1550,7 @@ fn station_rows(inp: &Inputs, o: &Outcome, window_s: f64) -> Vec<JsonValue> {
                 ),
             ]);
         } else {
-            f.push(("cook_minutes", num(round3(so.busy_s / 60.0))));
+            f.push(("cook_minutes", num(round3(so.cook_busy_s / 60.0))));
             if let Some(slots) = st.rules.slots {
                 let cap = slots as f64 * window_s;
                 f.push(("slots", num(slots as f64)));
@@ -1535,7 +1602,7 @@ fn report(inp: &Inputs, o: &Outcome, digests: [String; 3]) -> Result<JsonValue, 
         .collect();
     let mut not_computed = Vec::new();
     let achievable = match inp.rush.p90_target_s {
-        Some(target) if rates(inp, 1.0).0.is_some() => Some(achievable(inp, o, target)?),
+        Some(target) if arrival_rates(inp, 1.0).0.is_some() => Some(achievable(inp, o, target)?),
         Some(_) => {
             not_computed.push("achievable rate: needs two tickets at different times");
             None
@@ -1554,6 +1621,13 @@ fn report(inp: &Inputs, o: &Outcome, digests: [String; 3]) -> Result<JsonValue, 
         ("unfinished", num((n - completed) as f64)),
     ];
     ticket_fields.extend(times_json(&o.sorted_times(|_| true)));
+    ticket_fields.extend(completion_fields(inp, Some(o)));
+    if window <= 0.0 {
+        not_computed.push("completed rates: no service time between first arrival and closing");
+    }
+    if let Some(target) = inp.rush.p90_target_s {
+        ticket_fields.push(("p90_target_min", num(round3(target / 60.0))));
+    }
     ticket_fields.push(("basis", text("ungraded")));
     let t = &inp.tickets;
     let [request_b3, tickets_b3, routes_b3] = digests;
@@ -1956,6 +2030,26 @@ mod tests {
     }
 
     #[test]
+    fn ignored_items_keep_their_checks_opening_time_and_guest_count() {
+        let mut r = routes(0.7);
+        r.columns.covers = Some("Guests".to_owned());
+        let csv = "Check,Opened,Menu Item,Qty,Guests\n1,11:02,Fries,1,\n2,11:01,Shake,1,1\n\
+                   3,10:59,Soda,1,\n1,11:00,Soda,3,3\n";
+        let t = parse_tickets(csv, &r).expect("covers can appear on a counter item");
+        assert_eq!(t.without_kitchen_items, 1);
+        assert_eq!(t.list.len(), 2);
+        assert_eq!(t.list[0].id, "1");
+        assert_eq!(t.list[0].arrival_s, 11.0 * 3_600.0);
+        assert_eq!(t.list[0].covers, Some(3.0));
+        assert_eq!(t.list[0].lines, 1);
+        assert_eq!(t.lines.len(), 2);
+        assert_eq!((t.lines[0].ticket, t.lines[1].ticket), (1, 0));
+        assert_eq!(t.lines[1].t, 11.0 * 3_600.0 + 120.0);
+        let conflict = format!("{csv}1,11:03,Soda,1,2\n");
+        assert!(parse_tickets(&conflict, &r).unwrap_err().contains("row 6"));
+    }
+
+    #[test]
     fn routes_refuse_what_cannot_run() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let e = parse_routes(&routes_json(0.1), dir).unwrap_err();
@@ -2115,6 +2209,135 @@ mod tests {
                 .collect(),
         };
         prepare(rush, r, tickets)
+    }
+
+    /// G0. One griddle place, three portions. Only the first occupies a slot, and its cook
+    /// leaves after 20 s. The other two accrue wait even though neither starts.
+    #[test]
+    fn closing_counts_elapsed_work_and_every_pending_portion() {
+        let csv = "Check,Opened,Menu Item,Qty\n1,10:45:00,Burger,3\n";
+        let mut inp = bank_kitchen(&bank_routes(1, 1), 1, csv).expect("inputs");
+        let si = inp.station_ix["griddle-1"];
+        for (elapsed, worked) in [(10.0, 10.0), (30.0, 20.0)] {
+            inp.rush.end_s = ON_S + elapsed;
+            let o = simulate(&inp, 1.0).expect("short service");
+            assert_eq!(o.done_s, [None]);
+            assert_eq!(o.stations[si].held_s, elapsed);
+            assert_eq!(o.stations[si].cook_busy_s, worked);
+            assert_eq!(o.cook_busy_s["grill"], worked);
+            assert_eq!(binding(&o, ON_S)[&0], (si, 2.0 * elapsed));
+            let rush = report(&inp, &o, digests()).expect("report");
+            let metrics = crate::kitchen_run::report_metrics(&object(vec![("rush", rush)]));
+            for field in ["slots", "slot_utilization"] {
+                let path = format!("rush.stations[griddle-1].{field}");
+                let metric = metrics
+                    .iter()
+                    .find(|m| m.path == path)
+                    .expect("what-if metric");
+                assert_eq!(metric.value, 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn closing_finishes_due_work_without_starting_a_new_basket() {
+        let csv = "Check,Opened,Menu Item,Qty\n1,10:45:00,Shake,1\n2,10:46:00,Fries,1\n";
+        let inp = inputs(17_000.0, ON_S + 60.0, csv);
+        let o = simulate(&inp, 1.0).expect("short service");
+        assert_eq!(o.done_s, [Some(ON_S + 60.0), None]);
+        assert_eq!(o.stations[inp.station_ix["fryer-1"]].loads, 0);
+        assert_eq!(
+            o.waiting_at[1].as_deref(),
+            Some("Fries (waiting for fryer-1)")
+        );
+    }
+
+    #[test]
+    fn compressed_replay_stops_at_fractional_closing_time() {
+        let csv = "Check,Opened,Menu Item,Qty\n1,10:45:00,Shake,1\n2,10:45:01,Shake,1\n";
+        let mut inp = inputs(17_000.0, ON_S + 60.0, csv);
+        // A hands step at the fry station uses its cook but leaves every basket free.
+        inp.items[inp.item_ix["Shake"]].1[0].station = "fryer-1".to_owned();
+        let o = simulate(&inp, 2.0).expect("compressed service");
+        assert_eq!(o.until_s, ON_S + 59.5);
+        assert_eq!(o.done_s, [None, None]);
+        assert_eq!(o.cook_busy_s["fry"], 59.5);
+        assert_eq!(o.stations[inp.station_ix["fryer-1"]].basket_busy_s, 0.0);
+    }
+
+    /// G0. A single arrival instant has no arrival rate, but both the target and elapsed
+    /// service still apply. Count the guests only when their whole check finishes.
+    #[test]
+    fn simultaneous_checks_keep_their_target_and_only_finished_covers() {
+        let csv = "Check,Opened,Menu Item,Qty,Guests\n1,10:45,Shake,1,2\n2,10:45,Shake,1,3\n";
+        let mut inp = inputs(17_000.0, ON_S + 150.0, csv);
+        inp.rush.on_s = ON_S - 60.0;
+        let mut r = routes(0.7);
+        r.columns.covers = Some("Guests".to_owned());
+        inp.tickets = parse_tickets(csv, &r).unwrap();
+        inp.has_covers = true;
+        for (end, target, rate, over) in [
+            (150.0, 120.0, Some(150.0), false),
+            (150.0, 119.99, Some(150.0), true), // both display as 2.000 minutes
+            (90.0, 120.0, Some(80.0), true),
+            (0.0, 120.0, None, true),
+        ] {
+            inp.rush.end_s = ON_S + end;
+            inp.rush.p90_target_s = Some(target);
+            let o = simulate(&inp, 1.0).unwrap();
+            let doc = object(vec![("rush", report(&inp, &o, digests()).unwrap())]);
+            let metrics = crate::kitchen_run::report_metrics(&doc);
+            assert_eq!(
+                metrics
+                    .iter()
+                    .find(|m| m.path == "rush.tickets.completed_covers_per_hour")
+                    .map(|m| m.value),
+                rate
+            );
+            assert_eq!(
+                crate::kitchen_run::report_flags(&doc)
+                    .iter()
+                    .any(|f| f.code == "RUSH_P90_OVER_TARGET"),
+                over
+            );
+        }
+    }
+
+    #[test]
+    fn saved_rush_intervals_keep_their_target_warnings() {
+        let doc = parse_canonical_json(
+            r#"{"rush":{"achievable":{"p90_target_min":6},
+            "intervals":[{"start":"11:00","p90_min":6.5},
+                         {"start":"11:15","p90_min":null,"unfinished":1},
+                         {"start":"11:30","p90_min":null,"unfinished":0}]}}"#,
+        )
+        .unwrap();
+        let flags = crate::kitchen_run::report_flags(&doc);
+        let warnings: Vec<_> = flags
+            .iter()
+            .filter(|f| f.code == "RUSH_P90_OVER_TARGET")
+            .map(|f| f.subject.as_str())
+            .collect();
+        assert_eq!(warnings, ["11:00", "11:15"]);
+    }
+
+    #[test]
+    fn a_passing_p90_cannot_hide_an_unfinished_last_check() {
+        let mut csv = String::from("Check,Opened,Menu Item,Qty\n");
+        for i in 1..=9 {
+            csv.push_str(&format!("{i},10:45,Shake,1\n"));
+        }
+        // Last check arrives exactly at closing under every compression.
+        csv.push_str("10,10:54,Shake,1\n");
+        let inp = inputs(17_000.0, ON_S + 540.0, &csv);
+        let o = simulate(&inp, 1.0).unwrap();
+        assert_eq!(p90_all(&o), 540.0);
+        let JsonValue::Object(a) = achievable(&inp, &o, 600.0).unwrap() else {
+            panic!()
+        };
+        assert_eq!(a["compression"], JsonValue::Null);
+        assert_eq!(a["completed_tickets_per_hour"], JsonValue::Null);
+        assert_eq!(a["service_covers_per_hour"], JsonValue::Null);
     }
 
     /// Forty checks 45 s apart: fries on each, two burgers on every other.

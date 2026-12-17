@@ -29,6 +29,37 @@ def read(x, note):
     return m, whole_cycles(x, 0.26, 0.86, RATE, m, note)
 
 
+def test_g3_recorder_bands_keep_reversals_and_distinguish_spectral_peak():
+    import analyze
+    sweep = dict(fingering="A4", low_pa=10, high_pa=110, rise_s=0.05, fall_s=1.5, ramp_s=1)
+    # Three sustained pitches on the way up. The first has its strongest
+    # line at the third harmonic. No detector should force monotone jumps.
+    f0 = [None] * 260
+    f0[5:80] = [409] * 25 + [818] * 25 + [409] * 25
+    f0[150:175] = [1227] * 25
+    track = dict(f0=f0, peak_hz=[1227] * len(f0))
+    pressure, spans = analyze.recorder_cycle(sweep, track)
+    assert pressure[0] is None and pressure[-1] is None and pressure[124] == 110
+    assert pressure[30] == pressure[225] == 35
+    assert [s["band"] for s in spans] == ["First", "Second", "First", "Other"]
+    assert spans[0]["median_hz"] == 409 and spans[0]["peak_hz"] == 1227
+    assert spans[-1]["direction"] == "Falling" and spans[-1]["to_pa"] == 86
+    changed = dict(sweep, artificial_mouth=dict(rising_pa=15, falling_pa=14))
+    assert analyze.recorder_cycle(changed, track) == (pressure, spans)
+
+
+def test_recorder_gaps_are_neither_interpolated_nor_counted_as_registers():
+    import analyze
+    sweep = dict(fingering="A4", low_pa=3, high_pa=600, rise_s=0, fall_s=1.5, ramp_s=1)
+    f0 = [409] * 10 + [None] + [409] * 10 + [None] * 230
+    assert not analyze.recorder_cycle(sweep, dict(f0=f0))[1]
+    f0[21] = 409
+    assert len(analyze.recorder_cycle(sweep, dict(f0=f0))[1]) == 1
+    for bad in (dict(sweep, fall_s=0.5), dict(sweep, ramp_s=0), dict(sweep, fall_s=2)):
+        with np.testing.assert_raises(ValueError):
+            analyze.recorder_cycle(bad, dict(f0=f0))
+
+
 def test_g3_ringing_lower_key_does_not_relabel_a_piano_attack():
     # A quiet line remains from the preceding octave. The strongest
     # periodic tone and its harmonics belong to the new key.
@@ -75,6 +106,22 @@ def test_a_span_under_one_cycle_keeps_the_first_reading():
     assert whole_cycles(tone("C4", -20, 83, PLAIN), 0.26, 0.40, RATE, m, "C4") == m
 
 
+def test_g3_volume_troughs_preserve_pitch_and_a_real_octave_change():
+    argv, sys.argv = sys.argv, ["analyze.py", ".", ".", ".", "."]
+    import analyze
+    sys.argv = argv
+    # The 5 Hz envelope changes amplitude alone. A genuine octave
+    # change separates the two notes. No requested pitch or anchor.
+    t = np.arange(SR // 2) / SR
+    x = np.concatenate([np.cos(2 * np.pi * f * t) * (1 - 0.6 * np.cos(10 * np.pi * t))
+                        for f in (440, 880)])
+    track = analyze.frames(x, lambda _: None, 3 * SR / analyze.WIN, lambda _: None)
+    for start, expected in ((0, 440), (50, 880)):
+        for i in range(start + 4, start + 46):
+            f = track["f0"][i]
+            assert f and abs(f - expected) < 1, (i, f, expected)
+
+
 def test_a_vibrato_note_keeps_its_reading_through_the_analyzer():
     argv, sys.argv = sys.argv, ["analyze.py", ".", ".", ".", "."]  # analyze.py reads its directories on import
     import analyze
@@ -89,6 +136,8 @@ def test_a_vibrato_note_keeps_its_reading_through_the_analyzer():
     assert got["cents"] == -19.0 and "speaks_ms" not in got, got
     plain = analyze.note_measures(x, fr, n, "voice")
     assert plain["cents"] == 61.0 and "speaks_ms" in plain, plain  # the planted failure: the mistracked frames win
+    breath = analyze.note_measures(x, fr, n, "flute", breath_vibrato=True)
+    assert breath["cents"] == 61.0 and "speaks_ms" not in breath, breath
     tracked = analyze.note_measures(x, dict(fr, f0=[right] * frames), n, "voice")
     assert got["partials_db"] == tracked["partials_db"], (got, tracked)
 

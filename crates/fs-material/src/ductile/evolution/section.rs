@@ -116,6 +116,7 @@ impl<'m, L: DifferentiableDuctileInitiationLaw + Clone + Debug + PartialEq>
             .into());
         }
         let mut account = DuctileSectionEnergy::default();
+        let mut resultants = crate::plastic::section::SectionResultants::default();
         for (index, point) in self.points().iter().enumerate() {
             let law = &self.layers()[point.layer].law;
             let before = &old.points[index];
@@ -171,11 +172,9 @@ impl<'m, L: DifferentiableDuctileInitiationLaw + Clone + Debug + PartialEq>
                 + 2.0 * stress[4] * (after.strain[4] - before.strain[4])
                 + 2.0 * stress[5] * (after.strain[5] - before.strain[5]);
             account.transverse_residual_work_j_m2 += weight * transverse;
-            for (i, component) in [0, 1, 3].into_iter().enumerate() {
-                account.resultants[i] += weight * stress[component];
-                account.resultants[i + 3] += (weight * point.z_m) * stress[component];
-            }
+            resultants.add(*point, [stress[0], stress[1], stress[3]]);
         }
+        account.resultants = resultants.finish();
         account.generalized_work_j_m2 = (0..6)
             .map(|i| {
                 account.resultants[i] * (new.generalized_strain[i] - old.generalized_strain[i])

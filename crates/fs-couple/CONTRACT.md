@@ -17,6 +17,107 @@
 
 ## New sections (newest first)
 
+### Scalar port-graph residuals and analytic tangents (pexfp.164)
+
+`port_graph::JunctionProblem` binds each node's `PortTangent` and accepted
+state for one positive step. It implements `fs_solver::FallibleNonlinearProblem`.
+There is one unknown per common-effort or common-flow junction in declaration
+order. Every endpoint receives that variable and returns its conjugate.
+Binding checks local port order, identifiers, role, kind, SI dimensions and
+scalar pairing. Field, stream, signal, heat and Dirac bindings are outside
+this interface.
+
+The graph uses outward flow. Components count power into the owner. Thus
+the signed gather B applies the law sign for effort inputs and its negative
+for flow inputs. The residual sums −Bᵀ f(Bx) and the Jacobian action sums
+−Bᵀ Df(Bx) Bv in node order. A refused or cancelled evaluation leaves the
+destination untouched. Trials never publish component state. Even a
+converged interface solve requires separate step admission.
+
+G1/G3 `port_graph_tangents` checks three modal banks against a direct solve
+and central differences, a nonlinear capacitor across a constitutive knot,
+and signed storage and cancellation. This covers matrix-free interface
+equations only. The local reed–bore schedule is unchanged. Full-state Schur
+elimination, thermal faces and an accepted global step remain outside this
+claim.
+
+### Glottal cycle and spectrum support (frankensim-5r4d5)
+
+For an admitted pitch, `GlottalQois` counts intervals between upward mean
+crossings. Fewer than three intervals or any interval outside 60–140% of
+the initial YIN period leaves jitter undefined. Equal periods can give a
+measured zero. Spectral slope needs at least two of the six fitted harmonics
+above the numerical and residual floor. G0 and G1 cover both decisions.
+
+`vw_003` renders both folds on the same /u/ tract and round-trips a fresh
+D21 receipt in memory. Both rows include the support counts, fitted peaks
+and residual RMS. Jitter and slope enter the comparison independently when
+both folds support them. The rationale retains one-sided observations.
+The stored decision remains historical. This fixture measures neither an
+onset threshold nor perceived voice quality.
+
+### Open flute jet feedback (.20.31)
+
+Optional `jet_feedback acoustic PATH_M` before `jet_length_domain`
+estimates the through-flow of a free lip jet on a fixed open fingering.
+The one-way length follows the bore to the first open vent, including its
+chimney. Two successive moving averages use the rounded round-trip time
+at the source sound speed. One period rejects the standing harmonics of
+an ideal open cylinder. The second average reduces first-order leakage
+from detuning. This is an approximation for a branched, lossy instrument.
+There is no claim of a measured separation of steady and acoustic flow.
+
+Only accepted velocities through the **previous** step enter this
+estimate. The current trial and the committed jet see the same subtraction.
+The onset seed, physical inlet flow, loss laws and work accounting are
+unchanged. Each averaging stage stores one round trip of f64 velocities,
+bounded by the existing convection history length. The history continues
+through rests. The original full-flow feedback remains the default.
+G3 `g3_acoustic_feedback_changes_the_jet_independent_of_audio_blocks`
+checks limits, response and partition invariance.
+
+### Projected flute edge (.20.29)
+
+Optional `jet_edge ellipse INCIDENCE_RAD` after the window and any
+`jet_forcing_area`, before `jet_length_domain`, uses the mouth aperture
+rectangle as the bounding box of a planar elliptical rim. The free jet
+must fit along the hole and use `jet_cut_width station`, zero relative tilt
+and fixed incidence in [0, π/2). For half axes a across and b along, the
+outside offset at z increases by a sin(incidence) (1 − √(1 − (z/b)²)).
+Eight Gauss–Legendre nodes average the cut across the current span.
+The same split at zero displacement supplies the lumped momentum baseline.
+With `momentum_drive bickley-profile`, each node uses its local flow
+fraction f to compute the change from its own rest momentum. Only then
+are the pressures averaged. Each strip satisfies 0 ≤ dJ/dQ ≤ ρU and
+its cut increases with deflection. The positive quadrature weights
+therefore preserve the same bound for the implicit mouth solve.
+
+G3 `g3_elliptical_edge_preserves_the_flat_limit_and_moves_the_split`
+checks the zero-incidence limit, pressure change, block partition and
+work balance for both drives. The quadrature is approximate, particularly for wide jets
+and narrow shear layers. All slices share one station response and delay.
+The acoustic load remains fixed. No measured rim shape or timbre claim.
+
+### Free lip jet height (.20.28)
+
+An optional `jet_height_min H_MIN_M` immediately after `jet_length_domain`
+prepares a free Kutta sheet for a length-valued `jet-height` track. The
+flue height is the upper bound and reference. The span covers the full
+rectangle of allowed distances and heights in X = W/(0.75 h). Narrowing
+the jet shortens its memory in physical time. The reference history ring
+therefore still suffices at the declared minimum speed. Each interval
+keeps its own convective advance. The cut, swing, flux and noise use the
+current height, while the bore, window, forcing area and reaction stay fixed.
+The v2 and v3 aperture headers give cold widths before controls. Only v3
+also records the accepted cut flow at every frame.
+
+This is a fixed-reference-Re similarity approximation for slow lip motion.
+It neglects moving-wall work, the adjustment of the base profile in flight
+and changes in the stability operator with Reynolds number. G3
+`g3_height_moves_the_free_sheet_and_preserves_earlier_flow` checks a common
+prefix, held control, changed pressure, block invariance and acoustic work.
+It supplies no measured register or timbre claim.
+
 ### Accepted flue pressures and work (.20.10)
 
 `music_render wind INPUT OUT --aperture-flows FILE --mouth-work` records

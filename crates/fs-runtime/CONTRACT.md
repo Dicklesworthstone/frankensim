@@ -150,6 +150,12 @@ and the next interval's commands as CSV.
   accepted-state reads, with no reconstructed equation of state or fixed-Cv
   fit. Gas thermocouples retain the same optional lag. Wrong dimensions or a
   non-gas target refuse; each probe still has one pre-resolved scalar slot.
+- A `reaction` field probe binds the unique scalar `reaction_n` output of
+  its Hertz contact or rope at load. It reads the nonnegative step reaction
+  in N from the last accepted outputs, including after a checkpoint restore.
+  The initial read is zero before the first step, even for a preloaded rope.
+  This is the force used in the discrete momentum update. Instantaneous
+  substep peaks and the force vector in world coordinates are outside its scope.
 - On refusal or non-finite/overflowing probe output during `render_f32`, the runtime halts, writes exact `0.0` silence for remaining frames, and returns the refusal once from `take_refusal()`.
 - Canonical JSON encoders escape strings deterministically and emit `null` for non-finite `default_value`.
 

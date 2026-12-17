@@ -13,8 +13,11 @@ layer = "L4"
 [features]
 # Opt-in ensemble estimation beyond the dense Gaussian state envelope.
 ensemble = []
+# Opt-in weak-constraint nonlinear 4D-Var driven by fs-ascent L-BFGS.
+variational = ["ensemble", "dep:fs-ascent"]
 
 [dependencies]
+fs-ascent = { path = "../fs-ascent", optional = true }
 fs-blake3 = { path = "../fs-blake3" }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
@@ -31,3 +34,7 @@ workspace = true
 [[example]]
 name = "ensemble_heat"
 required-features = ["ensemble"]
+
+[[test]]
+name = "enkf_4dvar_twin"
+required-features = ["variational"]

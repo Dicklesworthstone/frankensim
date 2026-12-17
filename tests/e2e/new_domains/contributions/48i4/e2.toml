@@ -1,0 +1,19 @@
+# 48i4's release case contribution. The E2 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e2"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e2.geneva_retention"
+version = 1
+purpose = "Parametric Geneva intermittent-motion ideal G1 closed forms, interval-certified engagement/disengagement transitions, two-case honesty (zero-clearance Farkas + spectral IdealFormClosureCertificate vs real-clearance global-box DwellRetentionCertificate), brute-force sampled motion falsifier, and wear-box sensitivity."
+owning_bead = "frankensim-ext-kinematics-geneva-retention-48i4"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test geneva_retention_e2 e2_geneva_two_case_honesty_form_closure_vs_clearance_retention -- --exact --nocapture 2>&1 | awk "/^E2_GENEVA_RETENTION_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E2_GENEVA_RETENTION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Ideal 3..=16 station Geneva closed-form motion, interval transition certification, nonzero-clearance form-closure refusal, global-box DwellRetentionCertificate verified by brute-force sampled-motion falsifier, monotone wear-box sensitivity and escape detection, and cooperative cancellation refusal."

@@ -11,6 +11,9 @@
 #mesh-section-position-box .sr-only{margin:0}#mesh-section-position-box[hidden]{display:none}
 .mesh-source-card{border:1px solid var(--line-soft);border-radius:8px;background:var(--input);padding:13px;margin:20px 0}
 .mesh-source-card strong{font:12px var(--mono);display:block;margin:9px 0}.mesh-source-card p{font-size:10px}
+#board-junctions{border-block:1px solid var(--line-soft);padding:12px 0;margin:12px 0;overflow-wrap:anywhere}
+#board-junctions label{margin-top:0}#board-paths p{font:11px/1.5 var(--mono);margin:6px 0}
+#board-paths strong{color:var(--accent)}
 .mesh-hint{margin-top:9px;font-size:10px}#mesh-inspector .mesh-check{display:flex;gap:9px;justify-content:start;align-items:center}
 .mesh-check input{accent-color:var(--accent);width:15px;height:15px}#mesh-deformation-box p{margin-top:7px;font-size:10px}
 #mesh-new-experiment{width:100%;white-space:normal}#mesh-scene{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
@@ -26,6 +29,21 @@
 .mesh-mode .metrics strong{font-size:21px}.mesh-mode .metrics strong>span{display:inline}
 .mesh-mode #channels{gap:8px;color:var(--muted);font:10px var(--mono);overflow-wrap:anywhere;display:grid}
 .mesh-mode #signal-heading{font-size:14px}.mesh-mode .scene-heading h2{font-size:17px}
+#cht-history{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:6px 20px 10px}
+#cht-history label{margin:0}#cht-history select{flex:1 1 210px;min-width:0}
+#cht-history p{flex-basis:100%}
+.fin-map{width:100%;border-spacing:4px;text-align:center;font:11px var(--mono)}
+.fin-map caption{padding:5px 0 10px;color:var(--text)}
+.fin-map th{font-weight:400;padding:4px 0}.fin-map td{padding:0}
+.fin-map td>*{width:100%;display:grid;gap:3px;border:1px solid var(--line);border-radius:7px;background:var(--panel2);padding:7px 2px}
+.fin-map strong{font-size:13px;color:var(--text)}.fin-map td span:last-child{font-size:10px;color:var(--cold)}
+.fin-map td .chosen{border-color:var(--accent);background:var(--input)}
+.fin-map .chosen span:last-child{color:var(--accent)}.fin-map .exceeds span:last-child{color:var(--hot)}
+.fin-map button:hover{border-color:var(--cold)}
+.fin-actions{display:flex;flex-wrap:wrap;gap:6px}
+#fin-recheck-index{display:block;width:100%;margin:6px 0 10px}
+#fin-three,#grid-quantity{display:block;width:100%;margin:8px 0}
+@media(max-width:520px){#cht-history{padding-inline:12px}#cht-history select{flex-basis:100%}}
 #confirm-mesh-import{margin-top:18px}#import-length-unit{max-width:260px;margin-bottom:8px}
 @media(min-width:1720px){.mesh-mode .canvas-stage{height:510px}}
 @media(max-width:850px){.mesh-mode .canvas-stage{height:380px}#mesh-inspector{display:grid;grid-template-columns:1fr 1fr;gap:4px 20px}#mesh-inspector>.panel-heading,#mesh-inspector>h2,#mesh-inspector>p,#mesh-inspector>.mesh-source-card,#mesh-new-experiment{grid-column:1/-1}#mesh-inspector>select,#mesh-inspector>input,#mesh-component-box,#mesh-deformation-box{grid-column:1/-1}#mesh-inspector>label{grid-column:1/-1;margin-top:12px}}

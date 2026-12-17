@@ -82,6 +82,11 @@ path = "tests/incompressible_sgs.rs"
 required-features = ["continuum", "experimental-sgs"]
 
 [[test]]
+name = "moving_boundary_lbm_e5"
+path = "tests/moving_boundary_lbm_e5.rs"
+required-features = ["continuum", "experimental-sgs"]
+
+[[test]]
 name = "miscibility_flow"
 path = "tests/miscibility_flow.rs"
 required-features = ["continuum", "experimental-miscibility"]
@@ -90,6 +95,11 @@ required-features = ["continuum", "experimental-miscibility"]
 name = "miscibility_material"
 path = "tests/miscibility_material.rs"
 required-features = ["experimental-miscibility-material"]
+
+[[test]]
+name = "reacting_moving_domain_e6"
+path = "tests/reacting_moving_domain_e6.rs"
+required-features = ["experimental-compressible"]
 
 [[example]]
 name = "pressure_channel"

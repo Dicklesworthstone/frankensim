@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
+import { settleSnare } from "../public/live/kit/levels.js";
 
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
 async function kit(options: Record<string, unknown> = {}, prepare = true,
-  features: { filmCurve?: boolean; copy?: boolean; retryCopyFails?: boolean; expectReady?: boolean; curveError?: string } = {}) {
+  features: { filmCurve?: boolean; copy?: boolean; retryCopyFails?: boolean; expectReady?: boolean; curveError?: string; preloadFrames?: number } = {}) {
   let wall = 0, benchmarking = true, corrections = 0;
   const tasks: (() => void)[] = [], messages: any[] = [], audio: any[] = [];
   const instances: Piece[] = [];
@@ -14,6 +15,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     pedal = 0;
     hits = 0;
     active = false;
+    preload = features.preloadFrames ?? 0;
     freed = false;
     copiedFrom?: Piece;
     inputs: unknown[] = [];
@@ -42,6 +44,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
       if (features.retryCopyFails && this.copiedFrom) throw new Error("retry copy unavailable");
       const p = new Piece(this.name, this.scale);
       p.copiedFrom = this;
+      p.preload = this.preload;
       p.pedal = this.pedal; p.inputs = this.inputs; p.factory = this.factory; p.filmCurve = this.filmCurve; return p;
     }
     setPedalForce(force: number, seconds: number) {
@@ -50,9 +53,13 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     strike() { this.hits++; this.active = true; }
     render(n: number, gain: number) {
       if (benchmarking) wall++;
+      if (this.preload > 0 && !this.hits) {
+        this.preload -= n;
+        return new Float32Array(n).fill(gain);
+      }
       return new Float32Array(n).fill((this.pedal + this.hits * 100) * gain);
     }
-    asleep() { return !this.active; }
+    asleep() { return !this.active && this.preload <= 0; }
     free() { this.freed = true; }
     radius() { return 0.2; }
     surfaceXY() { return new Float32Array([0, 0]); }
@@ -81,7 +88,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     .replace(/^import .*;\n/gm, "")
     .replaceAll("import.meta.url", '"https://example.invalid/live/kit/worker.js"');
   runInNewContext(`${lane}\n${worker}`, {
-    self, KitPiece: Piece, init: async () => {}, MessageChannel: Channel, setInterval: () => 0,
+    self, KitPiece: Piece, init: async () => {}, MessageChannel: Channel, setInterval: () => 0, settleSnare,
     performance: { now: () => wall }, URL, Float32Array, Uint8Array,
     fetch: async () => ({ ok: true, clone() { return this; },
       arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ measured: true }) }),
@@ -108,6 +115,24 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     },
   };
 }
+
+test("the snare settles before joining the mix and wakes on its first scheduled hit", async () => {
+  const options = { piece: "snare", hihatPedal: undefined };
+  for (const copy of [true, false]) {
+    const k = await kit(options, true, { copy, preloadFrames: 512 });
+    assert.equal(k.live!.preload, 0);
+    assert.equal(k.live!.hits, 0);
+    await k.send({ type: "strike", frame: 512, x: 0.05, y: 0, speed: 0.65 });
+    k.clock();
+    assert.equal(k.live!.hits, 1);
+    assert.equal(k.corrections, 0, "old levels were measured before wire settlement");
+    assert.equal(k.sample(512), 100);
+  }
+  const failed = await kit(options, true, { preloadFrames: Infinity, expectReady: false });
+  assert.equal(failed.live, undefined);
+  assert.deepEqual(failed.messages.map(m => m.type), ["error"]);
+  assert.match(failed.messages[0].message, /preload did not settle/);
+});
 
 test("a slow loaded hi-hat probe settles once and leaves the playback state unstruck", async () => {
   for (const piece of ["hihat", "hihat-closed"]) {

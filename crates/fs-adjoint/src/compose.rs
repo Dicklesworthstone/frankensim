@@ -161,6 +161,23 @@ where
     cx.checkpoint()
         .map_err(|_| AdjointCompositionError::Cancelled)?;
 
+    if terminal_cotangent.len() != schedule.state_dim() {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "terminal_cotangent",
+            detail: format!(
+                "length {} != schedule state_dim {}",
+                terminal_cotangent.len(),
+                schedule.state_dim()
+            ),
+        });
+    }
+    if !terminal_cotangent.iter().all(|v| v.is_finite()) {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "terminal_cotangent",
+            detail: "must be finite".to_owned(),
+        });
+    }
+
     let mut regularity_checks = Vec::new();
     let mut first_nonsmooth: Option<(usize, u64, EventTransitionKind, String)> = None;
 
@@ -228,7 +245,7 @@ where
                 DerivativeFreeFallback::DerivativeFreeSearch
             }
         };
-        let digest = digest_refusal(primal_ancestry, segment_index, event_id, kind);
+        let digest = digest_refusal(primal_ancestry, segment_index, event_id, kind, &excuse);
         return Ok(HybridAdjointOutcome::RefusedNonSmooth {
             segment_index,
             event_id,
@@ -566,6 +583,61 @@ where
     // 1. Registry completeness lint (merge-blocking).
     let mut regularity_checks = registry.lint_differentiability_claim(claimed_operators)?;
 
+    // Validate finite-difference gate inputs upfront so malformed/non-finite
+    // probes fail closed immediately without executing reverse sweeps.
+    if !(fd_eps.is_finite() && fd_eps > 0.0) {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "fd_eps",
+            detail: format!("must be finite and > 0, got {fd_eps}"),
+        });
+    }
+    if !(fd_tol.is_finite() && fd_tol > 0.0) {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "fd_tol",
+            detail: format!("must be finite and > 0, got {fd_tol}"),
+        });
+    }
+    if params.len() != schedule.param_dim() {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "params",
+            detail: format!(
+                "parameter slice length {} != schedule param_dim {}",
+                params.len(),
+                schedule.param_dim()
+            ),
+        });
+    }
+    if !params.iter().all(|v| v.is_finite()) {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "params",
+            detail: "parameters must be finite".to_owned(),
+        });
+    }
+    if directions.is_empty() {
+        return Err(AdjointCompositionError::InvalidInput {
+            field: "directions",
+            detail: "must provide at least one verification direction".to_owned(),
+        });
+    }
+    for (idx, d) in directions.iter().enumerate() {
+        if d.len() != params.len() {
+            return Err(AdjointCompositionError::InvalidInput {
+                field: "directions",
+                detail: format!(
+                    "direction[{idx}] length {} != params length {}",
+                    d.len(),
+                    params.len()
+                ),
+            });
+        }
+        if !d.iter().all(|v| v.is_finite()) || d.iter().all(|v| *v == 0.0) {
+            return Err(AdjointCompositionError::InvalidInput {
+                field: "directions",
+                detail: format!("direction[{idx}] must be finite and non-zero"),
+            });
+        }
+    }
+
     // 2. Hybrid adjoint composition.
     let outcome = compose_hybrid_adjoint(
         cx,
@@ -605,46 +677,6 @@ where
             ..
         } => {
             regularity_checks.extend(ev_checks.iter().cloned());
-            if !(fd_eps.is_finite() && fd_eps > 0.0) {
-                return Err(AdjointCompositionError::InvalidInput {
-                    field: "fd_eps",
-                    detail: format!("must be finite and > 0, got {fd_eps}"),
-                });
-            }
-            if !(fd_tol.is_finite() && fd_tol > 0.0) {
-                return Err(AdjointCompositionError::InvalidInput {
-                    field: "fd_tol",
-                    detail: format!("must be finite and > 0, got {fd_tol}"),
-                });
-            }
-            if directions.is_empty() {
-                return Err(AdjointCompositionError::InvalidInput {
-                    field: "directions",
-                    detail: "must provide at least one verification direction".to_owned(),
-                });
-            }
-            if params.len() != grad_p.len() {
-                return Err(AdjointCompositionError::InvalidInput {
-                    field: "params",
-                    detail: format!(
-                        "parameter slice length {} != schedule param_dim {}",
-                        params.len(),
-                        grad_p.len()
-                    ),
-                });
-            }
-            for (idx, d) in directions.iter().enumerate() {
-                if d.len() != params.len() {
-                    return Err(AdjointCompositionError::InvalidInput {
-                        field: "directions",
-                        detail: format!(
-                            "direction[{idx}] length {} != params length {}",
-                            d.len(),
-                            params.len()
-                        ),
-                    });
-                }
-            }
             let verdict = verify_gradient(objective, params, grad_p, directions, fd_eps, fd_tol);
             let gate_passed = verdict.pass;
             let summary = if gate_passed {
@@ -677,7 +709,13 @@ where
 }
 
 fn canonical_f64_bits(v: f64) -> u64 {
-    if v == 0.0 { 0.0_f64.to_bits() } else { v.to_bits() }
+    if v.is_nan() {
+        f64::NAN.to_bits()
+    } else if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
 }
 
 fn digest_smooth_composed(
@@ -687,14 +725,16 @@ fn digest_smooth_composed(
     smooth_steps: usize,
     events: usize,
 ) -> ContentHash {
-    let mut b = Vec::with_capacity(96 + (lambda_init.len() + grad_p.len()) * 8);
+    let mut b = Vec::with_capacity(112 + (lambda_init.len() + grad_p.len()) * 8);
     b.extend_from_slice(b"fs-adjoint:hybrid-composed:v1:");
     b.extend_from_slice(ancestry.as_bytes());
     b.extend_from_slice(&(smooth_steps as u64).to_le_bytes());
     b.extend_from_slice(&(events as u64).to_le_bytes());
+    b.extend_from_slice(&(lambda_init.len() as u64).to_le_bytes());
     for &v in lambda_init {
         b.extend_from_slice(&canonical_f64_bits(v).to_le_bytes());
     }
+    b.extend_from_slice(&(grad_p.len() as u64).to_le_bytes());
     for &v in grad_p {
         b.extend_from_slice(&canonical_f64_bits(v).to_le_bytes());
     }
@@ -706,13 +746,16 @@ fn digest_refusal(
     segment_index: usize,
     event_id: u64,
     kind: EventTransitionKind,
+    excuse: &str,
 ) -> ContentHash {
-    let mut b = Vec::with_capacity(96);
+    let mut b = Vec::with_capacity(104 + excuse.len());
     b.extend_from_slice(b"fs-adjoint:hybrid-refused:v1:");
     b.extend_from_slice(ancestry.as_bytes());
     b.extend_from_slice(&(segment_index as u64).to_le_bytes());
     b.extend_from_slice(&event_id.to_le_bytes());
     b.push(kind as u8);
+    b.extend_from_slice(&(excuse.len() as u64).to_le_bytes());
+    b.extend_from_slice(excuse.as_bytes());
     fs_blake3::hash_bytes(&b)
 }
 

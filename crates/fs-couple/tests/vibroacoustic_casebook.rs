@@ -338,7 +338,9 @@ fn modal_loading_bake_feeds_loaded_frequency_response() {
 fn modal_loading_agrees_with_original_panel_projection() {
     use fs_bem::helmholtz::{Formulation, Medium, radiation_impedance_matrix};
     use fs_bem::modal_loading::{LoadingRoute, SurfaceModeTraces, modal_radiation_loading};
-    let surface = fs_bem::panel3d::SpherePanels::icosphere(1.0, 0).unwrap();
+    // The unrefined icosahedron resolves k=1 with only 5.976 panels
+    // per wavelength. Use the same resolved mesh for both projections.
+    let surface = fs_bem::panel3d::SpherePanels::icosphere(1.0, 1).unwrap();
     let shapes = vec![
         vec![1.0; surface.areas().len()],
         vec![-0.5; surface.areas().len()],
@@ -463,6 +465,8 @@ fn box_with_flexible_top_matches_perturbation_and_stiffens() {
     let rho_c2 = 1.204 * 343.0 * 343.0;
 
     let coupled = model.undamped_natural_frequencies().expect("pencil");
+    assert_eq!(coupled[0], 0.0, "sealed uniform pressure mode");
+    assert!(coupled[1] > 0.0, "unexpected extra null mode");
     // Perturbation prediction per structural mode.
     let mut rows = String::new();
     let mut first = true;

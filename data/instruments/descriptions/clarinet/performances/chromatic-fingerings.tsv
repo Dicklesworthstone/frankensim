@@ -1,0 +1,14 @@
+frankensim.clarinet-additional-fingerings.v1
+fingering	written	concert	register	open_holes	diagram	mapping
+fs3	F#3	E3	first	1,2	Fsharp3	F-sharp key opens the second port
+gs3	G#3	F#3	first	1,3,4	Gsharp3	G-sharp lever, same holes as the Gb3 performance
+b3	B3	A3	first	1,3,5,8	B3	Right middle finger covers 6 and operates the shared ring pad 9
+cs4	C#4	B3	first	1,3,5,6,8,9,10	Csharp4	Left little finger opens the C-sharp port
+ds4	D#4	C#4	first	1,3,5,6,8,9,11,12	Dsharp4	Side key inferred as Mib3 C, ambiguous between 12 and 13
+fs4	F#4	E4	first	1,3,5,6,8,9,11,14,15,18	Fsharp4	Thumb up, left index down
+as4	A#4	G#4	first	1,3,5,6,8,9,11,14,15,16,18,19,20,21,24	Asharp4	Throat A plus register vent
+cs5	C#5	B4	second	1,2,24	Csharp5	F-sharp key plus register vent
+ds5	D#5	C#5	second	1,3,4,24	Dsharp5	G-sharp lever plus register vent
+fs5	F#5	E5	second	1,3,5,8,24	Fsharp5	Forked B plus register vent
+gs5	G#5	F#5	second	1,3,5,6,8,9,10,24	Gsharp5	As in the Gb5 performance
+as5	A#5	G#5	second	1,3,5,6,8,9,11,12,24	Asharp5	Side key inferred as Mib3 C plus register vent

@@ -196,19 +196,21 @@ fn read_report_receipt(ledger: &Ledger, receipt_hex: &str) -> String {
     String::from_utf8(ledger.get_artifact(&h).unwrap().unwrap()).unwrap()
 }
 
-fn check_retained_package(ledger: &Ledger, report_op: i64, expected_root: &str) {
-    let edges = ledger
-        .op_artifact_edges_bounded(report_op, 64)
+fn retained_output(ledger: &Ledger, op: i64, kind: &str) -> ContentHash {
+    ledger
+        .op_artifact_edges_bounded(op, 64)
         .unwrap()
-        .edges;
-    let pkg_h = edges
+        .edges
         .into_iter()
         .find_map(|e| {
             let info = ledger.artifact_info(&e.artifact).unwrap()?;
-            (e.role == EdgeRole::Out && info.kind == "assembly-evidence-package")
-                .then_some(e.artifact)
+            (e.role == EdgeRole::Out && info.kind == kind).then_some(e.artifact)
         })
-        .expect("retained evidence package edge");
+        .unwrap_or_else(|| panic!("missing retained output {kind} for op {op}"))
+}
+
+fn check_retained_package(ledger: &Ledger, report_op: i64, expected_root: &str) {
+    let pkg_h = retained_output(ledger, report_op, "assembly-evidence-package");
     let pkg_json = String::from_utf8(ledger.get_artifact(&pkg_h).unwrap().unwrap()).unwrap();
     let parsed = EvidencePackage::from_json(&pkg_json).expect("valid format-9 package");
     let chk = fs_checker::check(&parsed);
@@ -792,6 +794,16 @@ fn assembly1_thermo_mech_slider_runs_explains_and_resumes_at_every_stage() {
         )
         .expect_err("cancelled after stage");
         assert_eq!(err.code, "cli-solve-cancelled");
+        let before = ledger.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap();
+        let partial = explain_assembly_run(&ledger, run_id).expect("read sealed prefix");
+        assert_eq!(
+            ledger.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap(),
+            before
+        );
+        if kill_stage as usize >= AssemblyStage::Lower as usize {
+            assert_eq!(partial.lowering_receipt_hash.as_deref(), Some(receipt_hash));
+            assert_eq!(partial.lowering_receipt_json.as_deref(), Some(receipt));
+        }
         let (resumed, _) =
             resume_assembly(&ledger, run_id, &mut clk, AssemblyCancelPlan::default())
                 .expect("resume completes");
@@ -847,6 +859,173 @@ fn assembly2_two_body_thermal_with_interface_card_and_timing_probe() {
         out.stages[5].op_id,
         json_str_field(&report_json, "package_root"),
     );
+}
+
+#[test]
+fn voxel_flow_deadline_and_resume_keep_explain_free_of_solver_work() {
+    use fs_lbm::conjugate::FLOW_SWEEP;
+    thread_local! {
+        static ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let src = include_bytes!("../../../examples/assemblies/pires_fonseca_laminar_fin_cht.fsim");
+    let packs = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "aluminum".into(),
+        bytes: include_bytes!(
+            "../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk"
+        )
+        .to_vec(),
+        expect: None,
+    }])
+    .unwrap();
+    FLOW_SWEEP.set(Some(|n, _| {
+        if n == 0 {
+            ENTRIES.set(ENTRIES.get() + 1);
+        }
+    }));
+    let run = |db: &Ledger, after| {
+        run_assembly(
+            db,
+            src,
+            &packs,
+            AssemblyAnalysisMode::Transient,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan {
+                cancel_after: after,
+                cancel_pre_publish: None,
+            },
+        )
+    };
+    let db = Ledger::open(":memory:").unwrap();
+    let (fresh, _) = run(&db, None).unwrap();
+    let id = SolveRunId::parse_hex(&fresh.run).unwrap();
+    let total = ENTRIES.get();
+    assert!(total > 1, "nominal and verification flow solves expected");
+    let baseline = explain_assembly_run(&db, id).unwrap();
+    // G1. At t=0 the plate drives two parallel half-cell conductances,
+    // one through the air strip and one through the solid fin.
+    let power = extract_probe_values(baseline.probe_series_json.as_deref(), "base_power");
+    let half_dz = 0.0113 / (2.0 * 8.0);
+    let initial_w = 0.090 * (0.00093 * 0.02514 + 0.00043 * 200.0) * 22.0 / half_dz;
+    assert_eq!(power.len(), 11);
+    assert!((power[0] - initial_w).abs() < 1e-10, "{power:?}");
+    assert!(power[1..].iter().all(|&q| q > 0.0 && q < power[0]));
+    assert!(power[10] < power[1], "expected a falling start-up load");
+    let receipt = baseline.lowering_receipt_json.as_deref().unwrap();
+    assert!(receipt.contains("fin_alloy_k"));
+    assert!(!receipt.contains("solid.thermal_conductivity"));
+    // Explain annotates extra runs with measured wall time. Compare the
+    // complete budget as stored, before attaching those live metrics.
+    let budget = |ledger: &Ledger, op| retained_output(ledger, op, "assembly-qoi-budget");
+    let probe = AssemblyStage::Probe as usize;
+    let expected_budget = budget(&db, fresh.stages[probe].op_id);
+    assert_eq!(ENTRIES.get(), total);
+    for stage in [
+        AssemblyStage::Lower,
+        AssemblyStage::Plan,
+        AssemblyStage::Run,
+    ] {
+        let db = Ledger::open(":memory:").unwrap();
+        ENTRIES.set(0);
+        assert_eq!(
+            run(&db, Some(stage)).unwrap_err().code,
+            "cli-solve-cancelled"
+        );
+        assert_eq!(ENTRIES.get(), 1);
+        let ops = db.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap();
+        let prefix = explain_assembly_run(&db, id).unwrap();
+        assert_eq!(prefix.stages_completed, stage as usize + 1);
+        assert_eq!(ENTRIES.get(), 1, "{stage:?} explain ran SIMPLE");
+        assert_eq!(
+            ops,
+            db.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap()
+        );
+        let (resumed, _) =
+            resume_assembly(&db, id, &mut step_clock(0.1), AssemblyCancelPlan::default()).unwrap();
+        assert_eq!(resumed.status, SolveRunStatus::Completed);
+        let result = explain_assembly_run(&db, id).unwrap();
+        assert_eq!(
+            result.probe_series_json, baseline.probe_series_json,
+            "{stage:?}"
+        );
+        assert_eq!(
+            budget(&db, result.stages[probe].1),
+            expected_budget,
+            "{stage:?}"
+        );
+        assert_eq!(ENTRIES.get(), total + 1, "{stage:?} one reconstruction");
+    }
+    FLOW_SWEEP.set(None);
+}
+
+#[test]
+fn oscillator_velocity_limit_reverses_on_lighter_device_after_refinement() {
+    let pack = RawCardPack {
+        kind: CardPackKind::Material,
+        source: "steel".into(),
+        bytes: include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        )
+        .to_vec(),
+        expect: None,
+    };
+    let packs = CardPackSet::admit(vec![pack]).unwrap();
+    let base = include_str!("../../../examples/assemblies/forced_oscillator.fsim");
+    // Independent G2 oracle for the exact step from rest, per newton.
+    let gain = |mass: f64| {
+        let beta = 4.0 / (2.0 * mass);
+        let w = (200.0 / mass - beta * beta).sqrt();
+        let decay = (-beta * 0.05).exp();
+        let (s, c) = (w * 0.05).sin_cos();
+        (
+            (1.0 - decay * (c + beta * s / w)) / 200.0,
+            decay * s / (mass * w),
+        )
+    };
+    let binding = 0.32 / gain(1.95).1;
+    for length in [0.099, 0.100, 0.101] {
+        let m = 7800.0 * length * 0.05 * 0.05;
+        let (x, v) = gain(m);
+        for load in [binding, 13.5] {
+            let mut prev = (f64::INFINITY, f64::INFINITY);
+            for dt in [0.001, 0.0005] {
+                let source = base
+                    .replace("(box 0.1m ", &format!("(box {length}m "))
+                    .replace("(constant 10N)", &format!("(constant {load:.17}N)"))
+                    .replace(":dt 0.001s", &format!(":dt {dt}s"));
+                let db = Ledger::open(":memory:").unwrap();
+                let (out, _) = run_assembly(
+                    &db,
+                    source.as_bytes(),
+                    &packs,
+                    AssemblyAnalysisMode::Transient,
+                    &mut step_clock(0.01),
+                    AssemblyCancelPlan::default(),
+                )
+                .unwrap();
+                let exp =
+                    explain_assembly_run(&db, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+                let last = |key| {
+                    *extract_probe_values(exp.probe_series_json.as_deref(), key)
+                        .last()
+                        .unwrap()
+                };
+                let (pos, vel) = (last("mass_pos"), last("mass_vel"));
+                let errors = ((pos - load * x).abs(), (vel - load * v).abs());
+                let margin = 0.32 - vel;
+                let case = format!(
+                    "dt={dt} m={m} F={load} x={pos} v={vel} margin={margin} errors={errors:?}"
+                );
+                assert!(errors.0 < 3e-7 && errors.1 < 3e-6, "{case}");
+                assert!(errors.0 < 0.4 * prev.0 && errors.1 < 0.4 * prev.1, "{case}");
+                prev = errors;
+                if load == 13.5 || length != 0.100 {
+                    assert!(margin.abs() > errors.1, "{case}");
+                    assert_eq!(margin < 0.0, load == binding && length < 0.100, "{case}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1322,10 +1501,11 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
     assert!((q - qr).abs() / qr <= 1.0e-12 && ps.contains("stationary.residual_norm"));
     let qb = exp.qoi_budget_json.unwrap();
     for k in [
-        "\"outcome\":\"pass\"",
-        "\"unmeasured_terms\":[]",
+        "\"outcome\":\"indeterminate\"",
+        "\"unmeasured_terms\":[\"model-form\"]",
         "\"kind\":\"discretization\",\"state\":\"negligible\"",
-        "\"kind\":\"model-form\",\"state\":\"negligible\"",
+        "\"kind\":\"model-form\",\"state\":\"no-data\"",
+        "Independent face inputs",
         "covered by source",
     ] {
         assert!(qb.contains(k), "missing `{k}` in {qb}");
@@ -1341,15 +1521,62 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
             .qoi_budget_json
             .unwrap()
     };
-    assert!(q_of("3.35W", "2.95W").contains("\"outcome\":\"fail\""));
+    // Independent endpoint oracle for the known response, including the
+    // declared 5 mW observation error. A cross-category sum misses 3.262 W.
+    let k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15;
+    let hi = 1.015 * k * 0.2505_f64.powi(2) * 20.1 / 0.01318 + 0.005;
+    let lo = 0.985 * k * 0.2495_f64.powi(2) * 19.9 / 0.01368 - 0.005;
+    let width: f64 = [
+        "geometry",
+        "parameters",
+        "boundary-conditions",
+        "measurement",
+    ]
+    .iter()
+    .map(|term| json_term_val(&qb, term))
+    .sum();
+    assert!(
+        (qr + width - hi).abs() < 1e-11 && qr - width <= lo,
+        "{lo} {hi} {qb}"
+    );
+    assert!(lo < 3.262 && hi > 3.262);
+    let gap = q_of("3.35W", "3.262W");
+    assert!(gap.contains("\"outcome\":\"indeterminate\""), "{gap}");
+    assert_eq!(json_number_field(&gap, "decision_headroom"), 0.0, "{gap}");
+    assert!(q_of("3.35W", "2.95W").contains("\"outcome\":\"indeterminate\""));
     assert!(q_of("3.35W", "3.20W").contains("\"outcome\":\"indeterminate\""));
+    // In this separate model the two prescribed faces are fixed. Only the
+    // ambient temperature varies, which does not change either Dirichlet value.
+    let fixed = s_str.lines().filter(|l| !l.contains("(envelope boundary-conditions"))
+        .collect::<Vec<_>>().join("\n")
+        .replace("(envelope measurement", "(envelope boundary-conditions :target \"environment.ambient-temp\" :half-width 0.05K :source \"fixed faces, varying ambient\")\n  (envelope measurement");
+    for (limit, verdict) in [
+        ("3.35W", "pass"),
+        ("2.95W", "fail"),
+        ("3.20W", "indeterminate"),
+    ] {
+        let (o, _) = run_src(
+            &fixed.replace("3.35W", limit),
+            &p,
+            AssemblyAnalysisMode::Stationary,
+        )
+        .unwrap();
+        let budget = explain_assembly_run(&l, SolveRunId::parse_hex(&o.run).unwrap())
+            .unwrap()
+            .qoi_budget_json
+            .unwrap();
+        assert_eq!(json_str_field(&budget, "outcome"), verdict, "{budget}");
+        assert!(budget.contains("\"unmeasured_terms\":[]"), "{budget}");
+        assert!(budget.contains("\"kind\":\"model-form\",\"state\":\"negligible\""));
+        assert_eq!(json_term_val(&budget, "boundary-conditions"), 0.0);
+    }
     let drop_m = q_of(
         "(envelope measurement :probe \"slab_heat_rate\" :half-width 0.005W :source \"declared apparatus tolerance (not measured)\")",
         "",
     );
     assert!(
         drop_m.contains("\"outcome\":\"indeterminate\"")
-            && drop_m.contains("\"unmeasured_terms\":[\"measurement\"]")
+            && drop_m.contains("\"unmeasured_terms\":[\"model-form\",\"measurement\"]")
     );
     let assert_ref = |src: &str, packs: &CardPackSet, mode, needle: &str| {
         let w = run_src(src, packs, mode).unwrap_err().what;
@@ -3649,6 +3876,61 @@ fn precision_and_fidelity_ladder_populate_roundoff_and_model_form_budgets() {
             "missing `{needle}` in QoI budget: {qb}"
         );
     }
+}
+
+/// G2: the Otis hand solution predicts a 2076.096 N peak on the second
+/// plate. Parts and contact interfaces deliberately share the plate names.
+#[test]
+fn elevator_interface_reactions_survive_native_run_and_explain() {
+    let packs = CardPackSet::admit(
+        [
+            "steel-a36-onlinemetals-reference.fsmcdpk",
+            "wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk",
+            "katsivardi-2025-pla-metal-dry-air-interface.fsintpk",
+        ]
+        .into_iter()
+        .map(|name| RawCardPack {
+            kind: if name.ends_with(".fsintpk") {
+                CardPackKind::Interface
+            } else {
+                CardPackKind::Material
+            },
+            source: name.to_owned(),
+            bytes: std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../examples/assemblies/packs")
+                    .join(name),
+            )
+            .unwrap(),
+            expect: None,
+        })
+        .collect(),
+    )
+    .unwrap();
+    let mut src = include_str!("../../../examples/assemblies/elevator.fsim")
+        .trim_end()
+        .strip_suffix(')')
+        .unwrap()
+        .to_owned();
+    for name in ["rope", "plate0", "plate1"] {
+        src.push_str(&format!(
+            r#"(probe "{name}_N" :kind field-quantity :interface "{name}"
+                :quantity "reaction" :dims (1 1 -2 0 0 0) :sample-rate 1048576Hz)"#
+        ));
+    }
+    src.push(')');
+    let ledger = Ledger::open(":memory:").unwrap();
+    let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+    let report = explain_assembly_run(&ledger, id).unwrap();
+    let series = |name| extract_probe_values(report.probe_series_json.as_deref(), name);
+    let rope = series("rope_N");
+    assert_eq!(rope.len(), 23553);
+    assert_eq!(rope[0], 0.0);
+    assert!(rope[1] > 0.0);
+    assert_eq!(rope.last(), Some(&0.0));
+    assert_eq!(series("plate0_N"), vec![0.0; rope.len()]);
+    let peak = series("plate1_N").into_iter().fold(0.0_f64, f64::max);
+    assert!((peak - 2076.096).abs() < 0.25, "peak {peak} N");
 }
 
 /// End-to-end emergence test of the tracked `examples/assemblies/pocket_watch_escapement.fsim`

@@ -1,11 +1,13 @@
 // Browser File objects (or equivalent readers) are the only source of bytes.
 // A complete validated run is returned once; callers publish it atomically.
 import {MAX_BYTES, MAX_POINTS, SCHEMA, validateSnapshot as validateSignalSnapshot, parseCSV} from './protocol.mjs';
-import {MESH_SCHEMA, MESH_LIMITS, fail, validateMeshSnapshot} from './mesh-data.mjs';
+import {MESH_SCHEMA, MESH_LIMITS, CHT_SCHEMA, fail, validateMeshSnapshot, coolingSnapshot, chtSnapshot,
+  FIN_STUDY_SCHEMA, finVariant, readFinStudy, GRID_STUDY_SCHEMA, readGridStudy} from './mesh-data.mjs';
 import {parseVTK, parsePVD, localVTKPath} from './import-vtu.mjs';
-import {ANALYSIS_SCHEMA, PROBE_SCHEMA, readAnalysisReport, validateAnalysisSnapshot} from './analysis-data.mjs';
+import {ANALYSIS_SCHEMA, PROBE_SCHEMA, PROBABILITY_SCHEMA, readAnalysisReport, readPlateSensitivity, readProbabilityStudy, readStartupPair, validateAnalysisSnapshot} from './analysis-data.mjs';
 
 import {isSystemResultSchema, readSystemReport} from './system-scene.mjs';
+import {galleryStudy, readGalleryUncertainty} from './assembly-gallery.mjs';
 
 export function importKind(files) {
   const selected=Array.from(files);
@@ -13,6 +15,14 @@ export function importKind(files) {
   const manifests=selected.filter(f=>/\.pvd$/i.test(f.name));
   if (manifests.length>1) fail('Select one PVD collection at a time.');
   if (manifests.length===1) return 'collection';
+  if (selected.length===2 && selected.some(f=>/\.json$/i.test(f.name)) && selected.some(f=>/\.vtr$/i.test(f.name)))
+    return 'cht';
+  if (selected.length===2 && selected.every(f=>/\.json$/i.test(f.name))) return 'json-pair';
+  if (selected.some(f=>f.name.endsWith('.report.json')) && selected.some(f=>f.name.endsWith('.field.vtu'))) {
+    if (selected.length===2 || (selected.length===3 && selected.some(f=>f.name.endsWith('.json') && !f.name.endsWith('.report.json'))))
+      return 'cooling';
+    fail('Select one cooling report and field, optionally with their sizing JSON.');
+  }
   if (selected.length!==1) fail('For a recorded sequence, select its PVD collection together with all referenced VTU/VTR files.');
   return /\.(vtu|vtr)$/i.test(selected[0].name)?'mesh':'signal';
 }
@@ -25,6 +35,8 @@ const systemUnits = new Map(Object.entries({
   temperature_k:'K', pressure_pa:'Pa', heat_w:'W', current_a:'A', voltage_v:'V',
   energy_j:'J', energy_in_j:'J', heat_rate_w:'W', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
   time_s:'s', sample_count:'1', ratio:'1', torque_n_m:'N·m', twist_rad:'rad',
+  specific_enthalpy_j_kg:'J/kg', liquid_mass_fraction:'1', bulk_density_kg_m3:'kg/m³',
+  held_torque_nm:'N·m', integral_torque_nm:'N·m', sample_phase_s:'s',
 }));
 
 async function systemSignal(report, title, chooseChannels) {
@@ -89,7 +101,49 @@ async function systemSignal(report, title, chooseChannels) {
   }))}});
 }
 
-export async function readImport(files, {lengthUnit,timeUnit,chooseChannels,onSystemReport}={}) {
+export function readFinGrid(grid,scene,row,mode='base') {
+  if (typeof grid?.field!=='string' || typeof grid.report!=='string')
+    fail('Missing a completed fin design field or report.');
+  const refine=mode!=='base', variant=finVariant(scene,row,mode), title=variant.output.vtk;
+  const source=JSON.stringify(variant,null,2)+'\n';
+  if (refine && grid.source!==source) fail('The finer solve changed the requested scene.');
+  const s=chtSnapshot(grid.report,time=>parseVTK(grid.field,{title,lengthUnit:'m',time}));
+  const raw=JSON.parse(grid.report), study=s.cht.study;
+  if (!!study!==(mode==='study') || (study && (raw.threads!==1 || study.splits.join()!=='2,3,4' ||
+      study.quantities.find(q=>q.name==='source:chip')?.values[0]!==row.peak)))
+    fail('Three-grid result does not match the original fin study.');
+  const r=study?raw.fine_result:raw, chip=r.sources?.[0], heat=scene.sources[0].power_w;
+  // Halving spacing in all three directions preserves the physical volumes.
+  const scale=refine?8:1;
+  if (r.solver!=='fv-simplec' || r.cells!==768*scale || r.voxel_m!==(refine ? .0005 : .001) || r.graded ||
+      r.materials.length!==1 || r.materials[0].name!=='aluminium' || r.materials[0].cells!==(80+30*row.count)*scale ||
+      chip?.name!=='chip' || r.sources.length!==1 || chip.cells!==32*scale || chip.power_w!==heat ||
+      chip.max_temperature_k!==s.cht.peak || (!refine && (s.cht.peak!==row.peak || s.cht.flow!==row.flow)) ||
+      Math.abs(s.cht.heat-heat)>1e-9 || Math.abs(s.cht.out-heat)>1e-6)
+    fail('Replayed grid disagrees with fin design '+(row.index+1)+'.');
+  return {snapshot:s,scene:source};
+}
+
+// Inspecting another candidate never evaluates the request from an import.
+// The local companion supplies the individual reports and VTRs up front.
+export function readFinBundle(bundle) {
+  if (bundle?.schema!==FIN_STUDY_SCHEMA || typeof bundle.source!=='string' || bundle.source.length>65536)
+    fail('Expected the exported fin study with its input scene.');
+  const scene=JSON.parse(bundle.source), study=readFinStudy(scene,bundle.report);
+  if (!Array.isArray(bundle.grids) || bundle.grids.length!==study.rows.length)
+    fail('Fin study fields must match all evaluation slots.');
+  for (const row of study.rows) {
+    const grid=bundle.grids[row.index];
+    if (row.reason) {
+      if (grid!==null) fail('A refused design cannot supply a field.');
+      continue;
+    }
+    Object.assign(row,readFinGrid(grid,scene,row));
+  }
+  return study;
+}
+
+export async function readImport(files, {lengthUnit,timeUnit,chooseChannels,onSystemReport,onProbability,onSensitivity,onStartup,onGalleryStudy,onFinStudy,onGridStudy}={}) {
   const selected=Array.from(files),kind=importKind(selected);
   if (selected.length>MESH_LIMITS.frames+1) fail('Select at most one PVD collection and 512 frame files.');
   const paths=new Map(); let bytes=0;
@@ -109,6 +163,49 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannels,onSy
     if (decodedBytes>MESH_LIMITS.bytes) fail('Decoded input exceeds the aggregate 32 MiB budget.');
     return text;
   };
+  if (kind==='json-pair') {
+    if (selected.some(file=>file.size>MAX_BYTES)) fail('Select two JSON files of at most 8 MiB each.');
+    const pair=[];
+    for (const file of selected) {
+      const text=await read(file);
+      if (new TextEncoder().encode(text).length>MAX_BYTES) fail('JSON pairs are limited to 8 MiB each.');
+      pair.push({text,raw:JSON.parse(text)});
+    }
+    const report=pair.find(f=>f.raw?.schema==='frankensim.cooling-cht.study.v1');
+    if (report && onFinStudy) {
+      const input=pair.find(f=>f!==report);
+      onFinStudy({source:input.text,report:report.text},readFinStudy(input.raw,report.text));
+      return null;
+    }
+    if (!onStartup) fail('Select the matching pair of study files.');
+    if (pair[0].raw?.qoi==='temperature-max') pair.reverse();
+    const [peak,final]=pair;
+    onStartup({peak:peak.text,final:final.text},readStartupPair(peak.raw,final.raw));
+    return null;
+  }
+  if (kind==='cht') {
+    if (lengthUnit!=='m') fail('Native CHT fields require coordinates in metres.');
+    const [path,report]=[...paths].find(([,f])=>/\.json$/i.test(f.name));
+    const field=selected.find(f=>f!==report);
+    if (paths.get(path.slice(0,path.lastIndexOf('/')+1)+field.name)!==field)
+      fail('Select the CHT report and VTR from the same directory.');
+    if (report.size>MAX_BYTES) fail('CHT reports are limited to 8 MiB.');
+    const text=await read(report);
+    const xml=await read(field);
+    return chtSnapshot(text,time=>parseVTK(xml,{lengthUnit,title:field.name,time}));
+  }
+  if (kind==='cooling') {
+    const [path,report]=[...paths].find(([,f])=>f.name.endsWith('.report.json'));
+    const field=paths.get(path.slice(0,-'.report.json'.length)+'.field.vtu');
+    if (!field) fail('Select RUN.report.json and RUN.field.vtu from the same run and directory.');
+    if (lengthUnit!=='m') fail('Native cooling fields require coordinates in metres.');
+    const study=selected.find(f=>f!==report && f!==field);
+    if (report.size>MAX_BYTES || study?.size>MAX_BYTES) fail('Cooling reports are limited to 8 MiB each.');
+    const text=await read(report);
+    const design=study ? await read(study) : undefined;
+    const xml=await read(field);
+    return coolingSnapshot(text,time=>parseVTK(xml,{lengthUnit,title:field.name,time}),design);
+  }
   if (kind!=='collection') {
     const file=selected[0],csv=/\.csv$/i.test(file.name);
     if (csv && file.size>MAX_BYTES) fail('Signal CSV files remain limited to 8 MiB.');
@@ -119,12 +216,48 @@ export async function readImport(files, {lengthUnit,timeUnit,chooseChannels,onSy
       return parseCSV(text,title);
     }
     const raw=JSON.parse(text);
+    if (raw.schema===GRID_STUDY_SCHEMA && onGridStudy) {
+      if (new TextEncoder().encode(text).length>MAX_BYTES) fail('CHT reports are limited to 8 MiB.');
+      onGridStudy(text,readGridStudy(raw));
+      return null;
+    }
+    if (raw.schema===FIN_STUDY_SCHEMA && onFinStudy) {
+      if (file.size>MAX_BYTES) fail('Fin study exports are limited to 8 MiB.');
+      onFinStudy(raw,readFinBundle(raw));
+      return null;
+    }
+    if (raw.schema==='frankensim.cooling-cht.study.v1')
+      fail('Select the native fin study report and its input scene together, or open the full study download.');
+    if (raw.schema===CHT_SCHEMA || raw.schema===GRID_STUDY_SCHEMA)
+      fail('Select the cooling-cht JSON report and its original .vtr field together.');
+    if (raw.schema==='frankensim.report.engineering.v1')
+      fail('Select the cooling RUN.report.json together with its original RUN.field.vtu.');
+    if (['fan-case','power','schedule-case'].some(kind => raw.schema==='frankensim.cli.native-'+kind+'-design-result.v1'))
+      fail('Select the sizing JSON together with the selected RUN.report.json and RUN.field.vtu.');
     if (raw.schema===MESH_SCHEMA) return validateMeshSnapshot(raw);
     // Analysis snapshots retain the original JSON text; its escaped wrapper can
     // exceed 8 MiB. The aggregate limit still applies, and the inner report has
     // its own 8 MiB admission boundary.
     if (raw.schema === ANALYSIS_SCHEMA) return validateAnalysisSnapshot(raw);
     if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal and analysis JSON files remain limited to 8 MiB.');
+    if (raw.schema===PROBABILITY_SCHEMA && raw.method==='sobol-sensitivity') {
+      if(!onSensitivity)fail('Open this sensitivity study in Observatory.');
+      onSensitivity(text,readPlateSensitivity(raw));
+      return null;
+    }
+    if (raw.schema === PROBABILITY_SCHEMA && onProbability) {
+      if (raw.termination === 'fixed-sample-count' && !raw.compliance)
+        fail('For a startup comparison, select the peak and final study JSON files together.');
+      onProbability(text, readProbabilityStudy(raw));
+      return null;
+    }
+    if (raw.driver === 'assembly-study-v1' && raw.receipt?.kind === 'uncertainty' && onGalleryStudy) {
+      const study = galleryStudy(raw.receipt.name)?.[1];
+      if (!study) fail('Only the slab and piston uncertainty receipts can be displayed.');
+      const receipt = readGalleryUncertainty(raw, study, raw.receipt.requirement_limit);
+      onGalleryStudy(text, study, receipt);
+      return null;
+    }
     if (raw.schema === PROBE_SCHEMA || raw.schema === 'frankensim.cli.result.v1') return readAnalysisReport(text, title);
     if (isSystemResultSchema(raw.schema)) {
       const snapshot = await systemSignal(readSystemReport(text), title, chooseChannels);

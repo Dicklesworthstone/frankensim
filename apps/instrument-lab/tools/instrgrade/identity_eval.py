@@ -58,8 +58,16 @@ CANDIDATES = ("A", "B", "C")
 REFUSALS = dc.REFUSALS + (FloatingPointError, ZeroDivisionError)
 
 
-def key(e):
-    return f'{e["file"]}@{e["start"]:.3f}'
+key = dc.reference_key
+
+
+def saved_features(path, entries):
+    # Old files name only a rounded onset. An empty join would silently publish
+    # an empty evaluation in place of the original candidates.
+    data = json.loads(path.read_text())
+    if set(data["features"]).union(data.get("refused", {})) != {key(e) for e in entries}:
+        raise ValueError(f"{path}: recording cuts differ from the library; recompute features in a fresh directory")
+    return data["features"]
 
 
 def shift(y, cents):
@@ -120,7 +128,8 @@ def cand_job(args):
 
 
 def load_lib(which):
-    return json.loads(Path(SETS[which]["lib"]).read_text())
+    source = SETS[which]
+    return dc.Refs(source["lib"], source["wav"]).lib
 
 
 def canon(e):
@@ -131,9 +140,10 @@ def sample(d):
     rng = random.Random(SEED)
     out = []
     for which in SETS:
-        feats = json.loads((d / f"lib-{which}.json").read_text())["features"]
+        lib = load_lib(which)
+        feats = saved_features(d / f"lib-{which}.json", lib)
         groups = defaultdict(list)
-        for e in load_lib(which):
+        for e in lib:
             if key(e) in feats and e["art"] == canon(e):
                 groups[(e["inst"], e["art"], e["kind"])].append(e)
         for _, es in sorted(groups.items()):
@@ -182,8 +192,9 @@ def verdicts(c, S, others):
 
 
 def phase3(d):
-    libs = {w: json.loads((d / f"lib-{w}.json").read_text())["features"] for w in SETS}
-    entries = {w: {key(e): e for e in load_lib(w) if key(e) in libs[w]} for w in SETS}
+    inputs = {w: load_lib(w) for w in SETS}
+    libs = {w: saved_features(d / f"lib-{w}.json", inputs[w]) for w in SETS}
+    entries = {w: {key(e): e for e in inputs[w] if key(e) in libs[w]} for w in SETS}
     pages = {}
     for w in SETS:
         for f in json.loads(Path(SETS[w]["refs"]).read_text())["files"]:
@@ -197,8 +208,11 @@ def phase3(d):
     def members(w, e, protocol, inst=None, art=None):
         inst, art = inst or e["inst"], art or e["art"]
         out = []
+        target = key(e)
         for k, x in entries[w].items():
-            if k == key(e) or not idn.in_set(x, inst, art, e["kind"], e["note"]):
+            if k == target or not idn.in_set(x, inst, art, e["kind"], e["note"]):
+                continue
+            if inst == e["inst"] and not dc.same_condition(x, e):
                 continue
             if inst == e["inst"] and ((protocol == "leave-file-out" and x["file"] == e["file"])
                                       or (protocol == "leave-era-out" and page(x) == page(e))
@@ -262,7 +276,7 @@ def phase3(d):
         return [sum(n), len(n)]
 
     out = dict(schema="frankensim.identity-eval.v1", identity_version=idn.IDENTITY_VERSION, utc=datetime.now(timezone.utc).isoformat(),
-               per_group=PER_GROUP, seed=SEED, sets=SETS,
+               grader_version=dc.GRADER_VERSION, per_group=PER_GROUP, seed=SEED, sets=SETS,
                real={f"{g}|{p}": {c: rate(vv[c]) for c in CANDIDATES} for (g, p), vv in sorted(real.items())},
                real_pooled={c: rate([x for vv in real.values() for x in vv[c]]) for c in CANDIDATES},
                real_cross_specimen={c: rate([x for (g, p), vv in real.items() if p != "leave-file-out" for x in vv[c]]) for c in CANDIDATES},
@@ -324,7 +338,8 @@ def _dinit():
 
 
 def decay_lib():
-    return [e for e in json.loads(Path(DECAY_SET["lib"]).read_text()) if e["kind"] == "decaying"]
+    refs = dc.Refs(DECAY_SET["lib"], DECAY_SET["wav"])
+    return [e for e in refs.lib if e["kind"] == "decaying"]
 
 
 def as_render_y(raw, f0):
@@ -375,10 +390,10 @@ def dphase1(d, jobs):
     print("decaying features", len(feats), "refused", len(res) - len(feats), flush=True)
 
 
-def dsample(feats):
+def dsample(feats, lib):
     rng = random.Random(SEED)
     groups = defaultdict(list)
-    for e in decay_lib():
+    for e in lib:
         if key(e) in feats:
             groups[(e["inst"], e["art"])].append(e)
     out = []
@@ -392,7 +407,8 @@ def dsample(feats):
 
 
 def dphase2(d, jobs):
-    cands = dsample(json.loads((d / "decay-lib.json").read_text())["features"])
+    lib = decay_lib()
+    cands = dsample(saved_features(d / "decay-lib.json", lib), lib)
     print("sampled decaying notes", len(cands), flush=True)
     with ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("fork"), initializer=_dinit) as pool:
         res = list(pool.map(dcand_job, cands, chunksize=1))
@@ -401,8 +417,9 @@ def dphase2(d, jobs):
 
 
 def dphase3(d):
-    feats = json.loads((d / "decay-lib.json").read_text())["features"]
-    entries = {key(e): e for e in decay_lib() if key(e) in feats}
+    lib = decay_lib()
+    feats = saved_features(d / "decay-lib.json", lib)
+    entries = {key(e): e for e in lib if key(e) in feats}
     pages = {Path(f["path"]).stem.replace(" ", ""): f["page"] for f in json.loads(Path(DECAY_SET["refs"]).read_text())["files"]}
     page = lambda e: pages.get(Path(e["file"]).stem, "?")  # noqa: E731
     eras = defaultdict(set)
@@ -413,7 +430,9 @@ def dphase3(d):
         return "leave-era-out" if len(eras[(e["inst"], e["art"])]) > 1 else "leave-file-out"
 
     def members(e, p):
-        return [(k, feats[k]) for k, x in entries.items() if k != key(e) and idn.in_set(x, e["inst"], e["art"], e["kind"], e["note"])
+        target = key(e)
+        return [(k, feats[k]) for k, x in entries.items() if k != target and idn.in_set(x, e["inst"], e["art"], e["kind"], e["note"])
+                and dc.same_condition(x, e)
                 and not (p == "leave-file-out" and x["file"] == e["file"]) and not (p == "leave-era-out" and page(x) == page(e))]
 
     C = list(DECAY_CANDIDATES)
@@ -449,7 +468,8 @@ def dphase3(d):
         return [sum(n), len(n)]
 
     out = dict(schema="frankensim.identity-eval-decay.v1", decay_version=idn.DECAY_VERSION, utc=datetime.now(timezone.utc).isoformat(),
-               per_group=PER_GROUP, seed=SEED, set=DECAY_SET, candidates={c: list(ms) for c, ms in DECAY_CANDIDATES.items()},
+               grader_version=dc.GRADER_VERSION, per_group=PER_GROUP, seed=SEED, set=DECAY_SET,
+               candidates={c: list(ms) for c, ms in DECAY_CANDIDATES.items()},
                notes=n_cands, errors=errors,
                real={f"{g}|{p}": {c: rate(vv[c]) for c in C} for (g, p), vv in sorted(real.items())},
                real_pooled={c: rate([x for vv in real.values() for x in vv[c]]) for c in C},

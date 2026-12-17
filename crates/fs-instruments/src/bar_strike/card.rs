@@ -215,6 +215,10 @@ fn gib(n: usize, key: &str, low: usize, high: usize) -> Result<usize, String> {
 /// is exact are accepted; anything else is refused rather than guessed.
 pub fn pack_scalar(path: &Path, property: &str) -> Result<f64, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    scalar_from_text(path, &text, property)
+}
+
+fn scalar_from_text(path: &Path, text: &str, property: &str) -> Result<f64, String> {
     for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
         if f.first() != Some(&"scalar") || f.get(3) != Some(&property) {
@@ -249,6 +253,15 @@ impl Card {
     }
 
     pub fn parse(text: &str, root: &Path) -> Result<Card, String> {
+        Self::parse_recorded(text, root, &mut super::Inputs::new())
+    }
+
+    pub(super) fn parse_recorded(
+        text: &str,
+        root: &Path,
+        inputs: &mut super::Inputs,
+    ) -> Result<Card, String> {
+        inputs.insert("card", fs_blake3::hash_bytes(text.as_bytes()).to_hex());
         let mut lines = text
             .lines()
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
@@ -284,13 +297,16 @@ impl Card {
         };
         // The wood is three cited packs, never numbers typed into the card: the density's pack, the
         // longitudinal modulus' pack and the pack whose Handbook ratios stand in for the unmeasured ones.
-        let density_kg_m3 = pack_scalar(&root.join(rows.text("wood_density")?), "density")?;
-        let e_l = pack_scalar(
-            &root.join(rows.text("wood_youngs_longitudinal")?),
-            "young_modulus_longitudinal",
-        )?;
+        let mut wood = |role, property| {
+            let path = root.join(rows.text(role)?);
+            let source = super::read_input(inputs, role, &path)?;
+            scalar_from_text(&path, &source, property)
+        };
+        let density_kg_m3 = wood("wood_density", "density")?;
+        let e_l = wood("wood_youngs_longitudinal", "young_modulus_longitudinal")?;
         let ratios_pack = root.join(rows.text("wood_ratios")?);
-        let ratio = |property: &str| pack_scalar(&ratios_pack, property);
+        let ratios = super::read_input(inputs, "wood_ratios", &ratios_pack)?;
+        let ratio = |property: &str| scalar_from_text(&ratios_pack, &ratios, property);
         // Mesh axes: x = length (L), y = width (T), z = thickness (R), as in Rucz et al. Sec. III.A.
         let youngs_pa = [e_l, e_l * ratio("et_over_el")?, e_l * ratio("er_over_el")?];
         let poisson = [ratio("nu_lt")?, ratio("nu_lr")?, ratio("nu_tr")?];

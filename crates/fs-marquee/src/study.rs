@@ -17,8 +17,8 @@
 //! radii at a fixed material-area budget — the canonical heat-sink
 //! layout problem, meshed never.
 use fs_cutfem::sdf::CutSdf;
-use fs_cutfem::{FemParams, Quadtree, ScalarSample, Space};
-use fs_dwr::{GoalContext, estimate, goal_value};
+use fs_cutfem::{FemParams, Quadtree, ScalarSample};
+use fs_dwr::estimate_compliance_controlled;
 use fs_evidence::{Color, ColorRank, IntervalOp, compose};
 use fs_ledger::hash_bytes;
 
@@ -479,17 +479,35 @@ pub fn solve_and_grade_with_source(
     level: u32,
     source: ThermalSource,
 ) -> Result<(f64, Vec<f64>, [f64; 3], usize, usize), fs_cutfem::CutFemError> {
-    solve_and_grade_controlled(design, level, source, &mut || true)
+    solve_and_grade_controlled(design, level, source, None, &mut || true)
         .map(|grade| grade.expect("uninterrupted solve cannot stop"))
 }
 
 type SolveGrade = (f64, Vec<f64>, [f64; 3], usize, usize);
+
+/// Samples of the normalized temperature on the accepted plate.
+/// The centers are ((i + 0.5) / side, (j + 0.5) / side), with y increasing
+/// upwards. This is a point sample of the coarse Q1 solution, not a cell mean.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemperatureMap {
+    /// Number of sample columns and rows, at most 32.
+    pub side: u32,
+    /// Row-major from the lower left. A hole or its rim has no material value.
+    pub samples: Vec<Option<f64>>,
+}
+
+struct FieldCapture<'a> {
+    // Only an accepted trial may replace the current design's samples.
+    max_compliance: f64,
+    output: &'a mut Option<TemperatureMap>,
+}
 
 /// None means the caller stopped work; no partial numerical result escapes.
 fn solve_and_grade_controlled(
     design: &PlateWithHoles,
     level: u32,
     source: ThermalSource,
+    capture: Option<FieldCapture<'_>>,
     keep_going: &mut impl FnMut() -> bool,
 ) -> Result<Option<SolveGrade>, fs_cutfem::CutFemError> {
     source.validate()?;
@@ -499,25 +517,13 @@ fn solve_and_grade_controlled(
     let grid = Quadtree::uniform(level);
     let params = fem_params(level);
     let f = |x: f64, y: f64| source.value(x, y);
-    let g = |_x: f64, _y: f64| 0.0;
-    let space = Space::build(&grid, design, params)?;
-    if !keep_going() {
+    let Some(solved) = estimate_compliance_controlled(&grid, design, params, &f, keep_going)?
+    else {
         return Ok(None);
-    }
-    let sol = space.solve(&f, &g)?;
-    if !keep_going() {
-        return Ok(None);
-    }
-    let nodal = space.nodal_values(&sol.free, &g);
-    // Compliance J = ∫ f·u over Ω (the DWR goal functional with w = f).
-    let goal = GoalContext { weight: &f };
-    let j = goal_value(&space, &nodal, &goal)?;
-    if !keep_going() {
-        return Ok(None);
-    }
-    // DWR discretization estimate for THIS goal (estimated color: DWR
-    // constants are not guaranteed — the lmp4.4 rule).
-    let dwr = estimate(&grid, design, params, &f, &g, &goal)?;
+    };
+    let space = solved.space;
+    let dwr = solved.estimate;
+    let j = dwr.j_primal;
     // Self-adjoint shape gradient: dJ/dr_k = −∮_{Γ_k} (∂u/∂n)² dΓ.
     // For compliance J(u) = ∫ f·u over Ω with homogeneous Dirichlet data
     // on the hole boundaries Γ_k, enlarging a hole removes material from Ω
@@ -550,7 +556,7 @@ fn solve_and_grade_controlled(
             // clamp keeps legal probes inside the half-open background
             // box; validated hole layouts keep probes interior anyway.
             let q = [q[0].clamp(1e-9, 1.0 - 1e-9), q[1].clamp(1e-9, 1.0 - 1e-9)];
-            let u_q = match space.sample_scalar(&nodal, q)? {
+            let u_q = match space.sample_scalar(&dwr.nodal, q)? {
                 ScalarSample::Active(v) => v,
                 ScalarSample::CertifiedOutside => 0.0,
             };
@@ -562,7 +568,8 @@ fn solve_and_grade_controlled(
         grads.push(-(acc * circ));
     }
     let euclidean_rel_residual =
-        sol.euclidean_rel_residual()
+        solved
+            .euclidean_rel_residual
             .ok_or_else(|| fs_cutfem::CutFemError::InvalidFemInput {
                 what: "marquee certificate requires a recomputed Euclidean solver residual"
                     .to_string(),
@@ -573,7 +580,41 @@ fn solve_and_grade_controlled(
             what: "thermal solve produced non-finite objective, gradient or error estimate".into(),
         });
     }
-    Ok(Some((j, grads, cert, sol.iters, space.cut_rules().len())))
+    if let Some(capture) = capture.filter(|request| j <= request.max_compliance) {
+        let side = 1_u32 << level.min(5);
+        let center = |i: u32| (f64::from(i) + 0.5) / f64::from(side);
+        let mut samples = Vec::with_capacity((side * side) as usize);
+        for row in 0..side {
+            if !keep_going() {
+                return Ok(None);
+            }
+            for col in 0..side {
+                let p = [center(col), center(row)];
+                // A cut leaf also contains the extension into the hole.
+                // Test the actual SDF before reading the material field.
+                if design.value(p) >= 0.0 {
+                    samples.push(None);
+                    continue;
+                }
+                match space.sample_scalar(&dwr.nodal, p)? {
+                    ScalarSample::Active(v) if v.is_finite() => samples.push(Some(v)),
+                    _ => {
+                        return Err(fs_cutfem::CutFemError::InvalidFemInput {
+                            what: format!("no finite temperature for material point {p:?}"),
+                        });
+                    }
+                }
+            }
+        }
+        *capture.output = Some(TemperatureMap { side, samples });
+    }
+    Ok(Some((
+        j,
+        grads,
+        cert,
+        solved.solver_iters,
+        space.cut_rules().len(),
+    )))
 }
 
 /// Sufficient decrease parameter (c1) in the Armijo line search condition.
@@ -601,12 +642,22 @@ pub fn armijo_next_design(
         current_solver_iters,
         current_cut_cell_count,
         ThermalSource::UNIT,
+        None,
         &mut || true,
     )
-    .map(|accepted| accepted.expect("uninterrupted line search cannot stop"))
+    .map(|accepted| {
+        let a = accepted.expect("uninterrupted line search cannot stop");
+        let (j, _, cert, iters, count) = a.grade;
+        (a.design, j, a.step, a.backtracks, cert, iters, count)
+    })
 }
 
-type AcceptedDesign = (PlateWithHoles, f64, f64, usize, [f64; 3], usize, usize);
+struct AcceptedDesign {
+    design: PlateWithHoles,
+    grade: SolveGrade,
+    step: f64,
+    backtracks: usize,
+}
 
 fn armijo_with_source(
     design: &PlateWithHoles,
@@ -617,18 +668,23 @@ fn armijo_with_source(
     current_solver_iters: usize,
     current_cut_cell_count: usize,
     source: ThermalSource,
+    mut field: Option<&mut Option<TemperatureMap>>,
     keep_going: &mut impl FnMut() -> bool,
 ) -> Result<Option<AcceptedDesign>, fs_cutfem::CutFemError> {
-    if config.step_size == 0.0 {
-        return Ok(Some((
-            design.clone(),
+    let unchanged = |backtracks| AcceptedDesign {
+        design: design.clone(),
+        grade: (
             current_objective,
-            0.0,
-            0,
+            gradient.to_vec(),
             current_cert,
             current_solver_iters,
             current_cut_cell_count,
-        )));
+        ),
+        step: 0.0,
+        backtracks,
+    };
+    if config.step_size == 0.0 {
+        return Ok(Some(unchanged(0)));
     }
 
     for backtracks in 0..=MAX_ARMIJO_BACKTRACKS {
@@ -659,40 +715,27 @@ fn armijo_with_source(
             continue;
         }
 
-        let Some((
-            candidate_objective,
-            _,
-            candidate_cert,
-            candidate_solver_iters,
-            candidate_cut_cell_count,
-        )) = solve_and_grade_controlled(&candidate, config.level, source, keep_going)?
+        let limit = current_objective + ARMIJO_SUFFICIENT_DECREASE * directional_derivative;
+        let capture = field.as_deref_mut().map(|output| FieldCapture {
+            max_compliance: limit,
+            output,
+        });
+        let Some(grade) =
+            solve_and_grade_controlled(&candidate, config.level, source, capture, keep_going)?
         else {
             return Ok(None);
         };
-        if candidate_objective
-            <= current_objective + ARMIJO_SUFFICIENT_DECREASE * directional_derivative
-        {
-            return Ok(Some((
-                candidate,
-                candidate_objective,
+        if grade.0 <= limit {
+            return Ok(Some(AcceptedDesign {
+                design: candidate,
+                grade,
                 step,
                 backtracks,
-                candidate_cert,
-                candidate_solver_iters,
-                candidate_cut_cell_count,
-            )));
+            }));
         }
     }
 
-    Ok(Some((
-        design.clone(),
-        current_objective,
-        0.0,
-        MAX_ARMIJO_BACKTRACKS,
-        current_cert,
-        current_solver_iters,
-        current_cut_cell_count,
-    )))
+    Ok(Some(unchanged(MAX_ARMIJO_BACKTRACKS)))
 }
 
 fn certificate_color(cert: [f64; 3]) -> Color {
@@ -748,6 +791,10 @@ pub enum StudyAdvance {
 #[derive(Debug, Clone)]
 pub struct StudyRunner {
     design: PlateWithHoles,
+    // Committed with design. Source and discretization are fixed for this runner.
+    accepted_grade: Option<SolveGrade>,
+    capture_temperature: bool,
+    temperature: Option<TemperatureMap>,
     config: StudyConfig,
     iterations: Vec<IterRecord>,
     source: ThermalSource,
@@ -775,10 +822,33 @@ impl StudyRunner {
         ensure_projected_hole_geometry(&design)?;
         Ok(Self {
             design,
+            accepted_grade: None,
+            capture_temperature: false,
+            temperature: None,
             config,
             iterations: Vec::new(),
             source,
         })
+    }
+
+    /// Sample accepted fields during the existing solves. No mesh is retained.
+    ///
+    /// # Errors
+    /// Enabling capture after a transition would require an extra state solve.
+    pub fn enable_temperature_map(&mut self) -> Result<(), fs_cutfem::CutFemError> {
+        if !self.iterations.is_empty() {
+            return Err(fs_cutfem::CutFemError::InvalidFemInput {
+                what: "enable temperature sampling before the first transition".into(),
+            });
+        }
+        self.capture_temperature = true;
+        Ok(())
+    }
+
+    /// Last committed field, absent before the first transition or if disabled.
+    #[must_use]
+    pub fn temperature_map(&self) -> Option<&TemperatureMap> {
+        self.temperature.as_ref()
     }
 
     /// The currently accepted geometry, including initial area projection.
@@ -817,20 +887,35 @@ impl StudyRunner {
         }
         let design = &self.design;
         let config = &self.config;
-        let Some((j, grads, cert, iters, cut_cell_count)) =
-            solve_and_grade_controlled(design, config.level, self.source, &mut keep_going)?
-        else {
-            return Ok(StudyAdvance::Interrupted);
+        let mut pending = None;
+        let (j, grads, cert, iters, cut_cell_count) = if let Some(grade) = &self.accepted_grade {
+            if !keep_going() {
+                return Ok(StudyAdvance::Interrupted);
+            }
+            grade.clone()
+        } else {
+            let capture = self.capture_temperature.then_some(FieldCapture {
+                max_compliance: f64::INFINITY,
+                output: &mut pending,
+            });
+            let Some(grade) = solve_and_grade_controlled(
+                design,
+                config.level,
+                self.source,
+                capture,
+                &mut keep_going,
+            )?
+            else {
+                return Ok(StudyAdvance::Interrupted);
+            };
+            grade
         };
-        let Some((
-            next_design,
-            accepted_compliance,
-            accepted_step,
+        let Some(AcceptedDesign {
+            design: next_design,
+            grade,
+            step: accepted_step,
             backtracks,
-            accepted_cert,
-            accepted_solver_iters,
-            accepted_cut_cell_count,
-        )) = armijo_with_source(
+        }) = armijo_with_source(
             design,
             config,
             j,
@@ -839,6 +924,7 @@ impl StudyRunner {
             iters,
             cut_cell_count,
             self.source,
+            self.capture_temperature.then_some(&mut pending),
             &mut keep_going,
         )?
         else {
@@ -847,6 +933,8 @@ impl StudyRunner {
         if !keep_going() {
             return Ok(StudyAdvance::Interrupted);
         }
+        let (accepted_compliance, _, accepted_cert, accepted_solver_iters, accepted_cut_cell_count) =
+            grade;
         let color = certificate_color(cert);
         let accepted_color = certificate_color(accepted_cert);
         let gradient_norm = grads
@@ -868,7 +956,7 @@ impl StudyRunner {
             accepted_color,
             accepted_solver_iters,
             accepted_cut_cell_count,
-            gradient: grads.clone(),
+            gradient: grads,
             gradient_norm,
             cert_geometry: cert[0],
             cert_dwr: cert[1],
@@ -881,6 +969,10 @@ impl StudyRunner {
             backtracks,
         });
         self.design = next_design;
+        self.accepted_grade = Some(grade);
+        if pending.is_some() {
+            self.temperature = pending;
+        }
         Ok(StudyAdvance::Advanced)
     }
 
@@ -1008,6 +1100,83 @@ mod controlled_tests {
     }
 
     #[test]
+    fn g5_reusing_accepted_grades_matches_fresh_affine_solves() {
+        let initial = runner(3);
+        let source = ThermalSource {
+            constant: 1.0,
+            x_slope: 0.4,
+            y_slope: -0.1,
+        };
+        let mut study =
+            StudyRunner::new_with_source(initial.design, initial.config, source).unwrap();
+        let mut fresh = study.clone();
+        let mut polls = 0;
+        let mut fresh_polls = 0;
+        for _ in 0..3 {
+            fresh.accepted_grade = None;
+            for (runner, counter) in [(&mut study, &mut polls), (&mut fresh, &mut fresh_polls)] {
+                let outcome = runner
+                    .advance_controlled(|| {
+                        *counter += 1;
+                        true
+                    })
+                    .unwrap();
+                assert_eq!(outcome, StudyAdvance::Advanced);
+            }
+            assert_eq!(study.design(), fresh.design());
+            assert_eq!(study.iterations(), fresh.iterations());
+            assert_eq!(study.report().trace_hash, fresh.report().trace_hash);
+        }
+        assert!(study.iterations()[0].accepted_step > 0.0);
+        assert!(polls < fresh_polls);
+    }
+
+    #[test]
+    fn g3_temperature_map_matches_an_independent_accepted_design_solve() {
+        let mut study = runner(2);
+        let mut plain = study.clone();
+        study.enable_temperature_map().unwrap();
+        assert!(study.temperature_map().is_none());
+        assert!(study.advance().unwrap());
+        assert!(plain.advance().unwrap());
+        assert!(plain.temperature_map().is_none());
+        assert_eq!(study.report().trace_hash, plain.report().trace_hash);
+        assert!(study.iterations()[0].accepted_step > 0.0);
+        assert!(plain.enable_temperature_map().is_err());
+
+        let grid = Quadtree::uniform(4);
+        let space = fs_cutfem::Space::build(&grid, study.design(), fem_params(4)).unwrap();
+        let sol = space.solve(&|_, _| 1.0, &|_, _| 0.0).unwrap();
+        let field = study.temperature_map().unwrap();
+        assert_eq!((field.side, field.samples.len()), (16, 256));
+        assert!(field.samples.iter().any(Option::is_none));
+        assert!(field.samples.iter().flatten().any(|&v| v > 0.0));
+        for (k, sample) in field.samples.iter().enumerate() {
+            let x = (k % 16) as f64 / 16.0 + 1.0 / 32.0;
+            let y = (k / 16) as f64 / 16.0 + 1.0 / 32.0;
+            if study.design().value([x, y]) >= 0.0 {
+                assert_eq!(*sample, None);
+            } else {
+                assert_eq!(
+                    space.sample_scalar(&sol.nodal, [x, y]).unwrap(),
+                    ScalarSample::Active(sample.unwrap())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn g5_stationary_design_keeps_its_field_across_steps() {
+        let mut study = runner(2);
+        study.config.step_size = 0.0;
+        study.enable_temperature_map().unwrap();
+        assert!(study.advance().unwrap());
+        let first = study.temperature_map().unwrap().clone();
+        assert!(study.advance().unwrap());
+        assert_eq!(study.temperature_map(), Some(&first));
+    }
+
+    #[test]
     fn interruption_before_work_preserves_the_initial_checkpoint() {
         let mut study = runner(1);
         let before = study.report();
@@ -1048,8 +1217,10 @@ mod controlled_tests {
     #[test]
     fn interruption_at_commit_preserves_an_accepted_prefix() {
         let mut study = runner(2);
+        study.enable_temperature_map().unwrap();
         assert!(study.advance().unwrap());
         let before = study.report();
+        let before_field = study.temperature_map().unwrap().clone();
         let mut reference = study.clone();
         let mut poll_count = 0;
         assert_eq!(
@@ -1070,8 +1241,10 @@ mod controlled_tests {
         assert_eq!(study.report().trace_hash, before.trace_hash);
         assert_eq!(study.iterations(), before.iterations.as_slice());
         assert_eq!(study.design(), &before.design);
+        assert_eq!(study.temperature_map(), Some(&before_field));
         assert!(study.advance().unwrap());
         assert_eq!(study.report().trace_hash, reference.report().trace_hash);
+        assert_eq!(study.temperature_map(), reference.temperature_map());
     }
 
     #[test]

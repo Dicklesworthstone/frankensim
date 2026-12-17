@@ -57,6 +57,10 @@ def render_command(renderer, performance, duration, wav, variant):
             "--duration", format(duration, ".12g"), "--render", str(wav)]
 
 
+def held_score(note, velocity):
+    return f"sample,event,key,value\n2400,note_on,{note},{velocity:.17g}\n".encode()
+
+
 def inspect_wav(path, expected_frames=None):
     """Validate the complete RIFF, including chunks the shared reader skips.
 
@@ -64,7 +68,11 @@ References may be native-rate mono/stereo PCM16, PCM24 or Float32. Renderer outp
 have exactly the requested number of 48 kHz stereo Float32 frames. Float excursions
 beyond +/-1 are pressure samples, not evidence of clipping.
     """
-    data = Path(path).read_bytes()
+    return inspect_wav_bytes(Path(path).read_bytes(), path, expected_frames)
+
+
+def inspect_wav_bytes(data, path, expected_frames=None):
+    """Use the same checks when the caller already holds the bytes it will decode."""
     if (len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE"
             or struct.unpack_from("<I", data, 4)[0] + 8 != len(data)):
         raise ValueError(f"{path}: incomplete or invalid RIFF/WAVE")
@@ -276,6 +284,7 @@ def measured(path, duration_s, onset, excerpt=False, frames=None, *, max_frequen
                                   or k == "3_4khz_relative_to_200_400hz_db"}
                              for ch, row in result["metrics"].items()}
         if "measurement_support" in result:
+            result["measurement_support"].pop("decay_rebounds", None)
             reasons = result["measurement_support"]["unavailable_metrics"]
             result["measurement_support"]["unavailable_metrics"] = {
                 ch: {k: v for k, v in row.items() if k in result["metrics"][ch]}
@@ -443,8 +452,7 @@ def run_benchmark(args, *, references=None, expected_renderer_sha=None, expected
     excerpt = args.performance is not None
     if references is None:
         references = reference_measurements(args)
-    score = (args.performance.read_bytes() if excerpt else
-             f"sample,event,key,value\n2400,note_on,{args.note},{args.velocity:.17g}\n".encode())
+    score = args.performance.read_bytes() if excerpt else held_score(args.note, args.velocity)
     if expected_performance_sha is not None and hashlib.sha256(score).hexdigest() != expected_performance_sha:
         raise ValueError("performance changed since campaign preparation")
     renderer_sha = digest(renderer)

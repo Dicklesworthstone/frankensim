@@ -1,0 +1,19 @@
+# biz5's release case contribution. The E5 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e5"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e5.porous_capillary"
+version = 1
+purpose = "PO-15 typed permeability, hydraulic conductivity, membrane permeability, and permeance with mandatory crosswalk receipts; anisotropic Darcy, layered arithmetic/harmonic homogenization, 2nd-order Brinkman, and Klinkenberg/Knudsen slip; PO-11 multicomponent Maxwell-Stefan diffusion with proved (Ns-1) Cholesky PSD entropy production and Onsager Soret-Dufour; solution-diffusion membrane breakthrough; solid-liquid-gas InterfaceSystemCard capillary hysteresis with separate receipts; and Biot 1-D consolidation."
+owning_bead = "frankensim-ext-porous-capillary-biz5"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-porous --test porous_capillary_e5 e5_porous_capillary_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E5_POROUS_CAPILLARY_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E5_POROUS_CAPILLARY_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "PO-15 crosswalk roundtrips and missing-receipt refusals, anisotropic Darcy rotation equivariance, layered parallel/series homogenization, Brinkman 2nd-order convergence (>1.95), Klinkenberg Kn>1 refusal, PO-11 ternary Maxwell-Stefan (Ns-1) Cholesky PSD + frame invariance + Soret-Dufour reciprocity, Daynes-Barrer membrane lag (<1%) + swelling + balance (<1e-12), Young-Laplace oracle + Cox-Voinov/MKT separate receipts, Biot 1-D order (>1.90), replay, and 4/4 refusals."

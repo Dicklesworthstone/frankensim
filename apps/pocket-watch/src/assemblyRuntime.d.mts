@@ -7,6 +7,7 @@ export declare const POCKET_WATCH_ASSETS: Readonly<{
   dtS: number;
   horizonS: number;
   turnProbe: string;
+  spinProbe: string;
 }>;
 
 export interface RuntimeRefusalInfo {

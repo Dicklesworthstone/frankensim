@@ -24,6 +24,8 @@ use crate::wire::ProjectError;
 /// SI acceleration dimensions [m/s^2].
 pub const ACCELERATION_DIMS: Dims = Dims([1, 0, -2, 0, 0, 0]);
 
+const MAX_MIDI_BYTES: usize = 65_536;
+
 /// One dimensioned parameter assignment inside a named project configuration state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectParameterAssignment {
@@ -299,7 +301,16 @@ pub(super) fn validate_section(
                 "supply the 64-character lowercase hex digest of the observation prior",
             ));
         }
-        if decode_hex_bytes(&perf.midi_hex).is_none() || perf.midi_hex.is_empty() {
+        if perf.midi_hex.len() > 2 * MAX_MIDI_BYTES {
+            out.push(violation(
+                "project-scenario-assembly-performance",
+                format!("performance MIDI exceeds {MAX_MIDI_BYTES} bytes"),
+                "shorten the Standard MIDI File before encoding it as hexadecimal",
+            ));
+        } else if perf.midi_hex.is_empty()
+            || !perf.midi_hex.len().is_multiple_of(2)
+            || perf.midi_hex.bytes().any(|b| hex_nibble(b).is_none())
+        {
             out.push(violation(
                 "project-scenario-assembly-performance",
                 "performance midi-hex is empty or not valid lowercase hexadecimal bytes",
@@ -365,7 +376,7 @@ fn lower_error(code: &'static str, detail: impl Into<String>, hint: &'static str
 /// canonical `Scenario`, `AssemblyInput`, frozen `AssemblyDescription` v2, and
 /// optional `Performance`.
 pub(super) fn lower_project(spec: &ProjectSpec) -> Result<LoweredProjectAssembly, ProjectError> {
-    let violations = spec.validate();
+    let violations = spec.validate_fields();
     if !violations.is_empty() {
         return Err(lower_error(
             "fsim-assembly-lower-invalid",
@@ -377,6 +388,11 @@ pub(super) fn lower_project(spec: &ProjectSpec) -> Result<LoweredProjectAssembly
             "fix all validation violations before lowering to fs-scenario",
         ));
     }
+    lower_validated(spec)
+}
+
+/// Call only after `ProjectSpec::validate_fields` has resolved all references.
+pub(super) fn lower_validated(spec: &ProjectSpec) -> Result<LoweredProjectAssembly, ProjectError> {
     let section = spec.scenario_assembly.as_ref().ok_or_else(|| {
         lower_error(
             "fsim-assembly-lower-missing",
@@ -587,7 +603,7 @@ pub(super) fn lower_project(spec: &ProjectSpec) -> Result<LoweredProjectAssembly
             }],
         };
         let limits = SmfLimits {
-            max_input_bytes: 65_536,
+            max_input_bytes: MAX_MIDI_BYTES,
             max_tracks: 16,
             max_events: 4_096,
             max_control_ticks: 10_000_000,

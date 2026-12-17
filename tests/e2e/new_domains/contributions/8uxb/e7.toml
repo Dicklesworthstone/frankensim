@@ -1,0 +1,19 @@
+# 8uxb's release case contribution. The E7 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e7"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e7.cad_step"
+version = 1
+purpose = "Quarantined CAD/STEP interchange round trip: strict AP203 FACETED_BREP decode, STEP-tessellation-to-TiledSdf conversion with honest Estimate authority and outward-rounded combined error bounds, deterministic pure-Rust STEP re-export and bit-exact IEEE-754 vertex/triangle/SDF re-import verification, provenance sensitivity, bitwise BLAKE3 replay, and 6/6 hostile typed refusals including localized leaky-solid and non-manifold defects."
+owning_bead = "frankensim-ext-cad-step-interchange-8uxb"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-io --test cad_step_interchange_e7 e7_cad_step_interchange_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E7_CAD_STEP_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E7_CAD_STEP_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Closed outward AP203 FACETED_BREP -> TiledSdf (Estimate authority, outward-rounded combined bound, interior<0 / exterior>0 separation) -> pure-Rust STEP export -> re-parse/re-decode with bitwise IEEE-754 vertex/triangle equality and 0.0 round-trip SDF diff, provenance sensitivity, bit-exact BLAKE3 replay, and 6/6 hostile refusals (leaky solid localized BoundaryEdge, non-manifold edge, Fast mode, export cap, non-ASCII metadata, cooperative cancellation)."

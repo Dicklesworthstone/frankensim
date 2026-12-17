@@ -2,14 +2,13 @@
 // between the wasm engine's JSON envelopes and the worker protocol.
 // Shape tests use contract-exact synthetic envelopes PLUS hostile
 // twins (missing field, non-finite, unknown phase, malformed refusal);
-// the LIVE section drives the REAL nodejs wasm pkg when WF_PKG points
-// at it (fs_flyer_wasm.js) and proves parser-vs-engine agreement and
-// the payload round trip on actual output — loudly reported either way.
+// the LIVE section checks the payload round trip against the browser
+// package or the explicitly selected Node build.
 // Repro: WF_PKG=<pkg>/fs_flyer_wasm.js node --test test/simFacade.test.ts
 
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
 import { test } from "node:test";
+import { liveEngine, skipEngine } from "./flyerTestEngine.ts";
 
 import {
   type EngineInitializationApi,
@@ -557,32 +556,33 @@ test("terminal seals human replay without render sampling in fallback and SAB mo
 });
 
 // --------------------------------------------------------------------------
-// LIVE section: the real wasm engine (nodejs target) when WF_PKG is set.
+// Each live test starts its own scenario so name-filtered runs work too.
 // --------------------------------------------------------------------------
-const pkgPath = process.env.WF_PKG;
-if (pkgPath === undefined) {
-  // Loud, structured, and impossible to mistake for coverage.
-  jlog({
-    case: "live-engine",
-    skipped: true,
-    reason: "WF_PKG unset — parser-vs-engine agreement NOT verified in this run",
-  });
-} else {
-  const require = createRequire(import.meta.url);
-  const wasm = require(pkgPath);
+async function startFlight(maxTicks: bigint) {
+  const wasm = await liveEngine();
+  const init = parseInitEnvelope(
+    wasm.flyer_engine_init(1903n, 1.294, 11.0, MODE_FIXED, 0, 18.3, maxTicks, false, false),
+  );
+  assert.equal(init.kind, "ok");
+  return { wasm, init };
+}
 
-  test("LIVE: init envelope from the real engine parses with identity fields", () => {
-    const init = parseInitEnvelope(
-      wasm.flyer_engine_init(1903n, 1.294, 11.0, MODE_FIXED, 0, 18.3, 24n, false, false),
-    );
-    assert.equal(init.kind, "ok");
-    if (init.kind !== "ok") return;
+test(
+  "LIVE: init envelope from the real engine parses with identity fields",
+  { skip: skipEngine },
+  async () => {
+    const { init } = await startFlight(24n);
     assert.match(init.tick0Digest, /^[0-9a-f]{64}$/);
     assert.ok(init.trimVMps > 5.0);
     jlog({ case: "live-init", tick0: init.tick0Digest.slice(0, 16) });
-  });
+  },
+);
 
-  test("LIVE: every step parses; payload round-trips; terminal in-band", () => {
+test(
+  "LIVE: every step parses; payload round-trips; terminal in-band",
+  { skip: skipEngine },
+  async () => {
+    const { wasm } = await startFlight(24n);
     let last: ReturnType<typeof parseStepEnvelope> | null = null;
     const out = new Float64Array(PAYLOAD_F64S);
     for (let i = 0; i < 24; i += 1) {
@@ -601,9 +601,16 @@ if (pkgPath === undefined) {
       case: "live-lifecycle",
       digest: typeof digest === "string" ? digest.slice(0, 16) : "?",
     });
-  });
+  },
+);
 
-  test("LIVE: real refusal envelopes parse as refusals with stable codes", () => {
+test(
+  "LIVE: real refusal envelopes parse as refusals with stable codes",
+  { skip: skipEngine },
+  async () => {
+    const { wasm } = await startFlight(1n);
+    const last = parseStepEnvelope(wasm.flyer_engine_step(false, 0, 0));
+    assert.ok(last.kind === "ok" && last.ended, "single-tick scenario should finish");
     const past = parseStepEnvelope(wasm.flyer_engine_step(false, 0, 0));
     assert.equal(past.kind, "refusal");
     if (past.kind === "refusal") {
@@ -616,5 +623,5 @@ if (pkgPath === undefined) {
     if (bad.kind === "refusal") {
       assert.equal(bad.refusal.code, "mode-invalid");
     }
-  });
-}
+  },
+);

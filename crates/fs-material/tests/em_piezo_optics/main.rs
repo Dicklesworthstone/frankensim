@@ -1,5 +1,7 @@
 //! Consolidated `fs-material` `em_piezo_optics` integration tests (bead 3gc12.10.2).
 
+#[path = "../active_materials_e6.rs"]
+mod active_materials_e6;
 #[path = "../conductor_bundle.rs"]
 mod conductor_bundle;
 #[path = "../conductor_graph.rs"]

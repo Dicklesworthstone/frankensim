@@ -20,5 +20,11 @@ fs-math = { path = "../fs-math" }
 fs-rand = { path = "../fs-rand" }
 fs-robust = { path = "../fs-robust" }
 
+[features]
+default = []
+# Gated [F/M] Pareto-front sheaf, simplicial topology, and continuation theorem ratchets (7tv.24.18).
+# Strictly opt-in; baseline NSGA-III/WFG functionality stays completely intact and ungated.
+pareto-topology-ratchets = []
+
 [lints]
 workspace = true

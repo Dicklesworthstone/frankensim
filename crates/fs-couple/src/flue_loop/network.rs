@@ -78,6 +78,8 @@ pub struct FlueSourcePaths {
     pub jet_length: ParameterPath,
     /// Free jet exit width along the blowing edge [m].
     pub jet_width: ParameterPath,
+    /// Height of the free lip jet across the blowing edge [m].
+    pub jet_height: ParameterPath,
 }
 impl FlueSourcePaths {
     /// Bind the physical parameters to an explicitly declared source entity.
@@ -88,6 +90,7 @@ impl FlueSourcePaths {
             jet_angle: ParameterPath { entity, parameter: ParameterKey::new("jet_angle", fs_qty::Dims::NONE) },
             jet_length: ParameterPath { entity, parameter: ParameterKey::new("jet_length", fs_scenario::gesture::path::LENGTH) },
             jet_width: ParameterPath { entity, parameter: ParameterKey::new("jet_width", fs_scenario::gesture::path::LENGTH) },
+            jet_height: ParameterPath { entity, parameter: ParameterKey::new("jet_height", fs_scenario::gesture::path::LENGTH) },
         }
     }
 }

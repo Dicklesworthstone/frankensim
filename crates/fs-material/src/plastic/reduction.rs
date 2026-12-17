@@ -591,6 +591,19 @@ impl<L: SmallStrainLaw> PlaneStressReduction<L> {
                 core::array::from_fn(|k| tangent[TRANSVERSE[k / 3]][TRANSVERSE[k % 3]]);
             workspace.transverse.factor(&block)?;
             if residual <= self.config.stress_tolerance_pa {
+                // On unloading, a retained transverse stress within the
+                // absolute allowance can dominate the in-plane forces. The
+                // condensed tangent assumes the transverse strains relax,
+                // even when the warm start would otherwise freeze them.
+                if iteration == 0
+                    && IN_PLANE.into_iter().all(|i| stress[i].abs() < residual)
+                    && let Some((candidate, trial)) =
+                        self.refine_warm_start(strain, &stress, residual, old, workspace)
+                {
+                    strain = candidate;
+                    first = Some(trial);
+                    continue;
+                }
                 let mut reduced = [[0.0; 3]; 3];
                 for j in 0..3 {
                     let rhs =
@@ -662,6 +675,32 @@ impl<L: SmallStrainLaw> PlaneStressReduction<L> {
             }
         }
         unreachable!("bounded Newton exits on its final iteration")
+    }
+
+    // Spend at most the first Newton step (max_iterations >= 1) on a
+    // strictly improving trial. Retain the admissible start on refusal.
+    fn refine_warm_start(
+        &self,
+        mut strain: Voigt,
+        stress: &Voigt,
+        residual: f64,
+        old: &ReducedState<L::State>,
+        workspace: &mut PlaneStressWorkspace,
+    ) -> Option<(Voigt, Voigt)> {
+        let rhs = TRANSVERSE.map(|i| -stress[i]);
+        let mut correction = [0.0; 3];
+        workspace
+            .transverse
+            .solve_factored_into(&rhs, &mut correction)
+            .ok()?;
+        for i in 0..3 {
+            strain[TRANSVERSE[i]] += correction[i];
+        }
+        if !self.admitted_strain(&strain) {
+            return None;
+        }
+        let trial = self.law.stress(&strain, &old.history);
+        (transverse_residual(&trial).ok()? < residual).then_some((strain, trial))
     }
 
     /// Starts tried, in order, when the retained guess has no finite native

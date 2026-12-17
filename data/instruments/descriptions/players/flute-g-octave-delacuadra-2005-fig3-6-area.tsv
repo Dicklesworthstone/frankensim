@@ -1,0 +1,44 @@
+# P. de la Cuadra (2005), dissertation p. 62, Fig. 3.6, FA octave series, final pair.
+# https://www.dalembert.upmc.fr/lelam/Publications/Theses/these-patricio-de-la-cuadra.pdf#page=80
+# S_m lower left, zero-based pixels in the 1022 x 800 image. Read the blue trace
+# at round(82 + 44.5 t), t in seconds on the Fig. 6 lip-distance grid (2008).
+# Row 742 is zero, 645 is 40 mm². One column is 22.5 ms, one row 0.41 mm².
+# In the multi-row column at 8351 ms use the last narrow point before release,
+# where W is still 5.38 mm. Hold it to zero pressure at 8405 ms, omitting the
+# apparent area spike as the lips open after the note.
+time_ms	sm_px
+6378	734
+6434	732
+6492	731
+6553	728
+6619	729
+6674	728
+6730	730
+6792	729
+6849	731
+6905	731
+6964	732
+7020	732
+7074	730
+7138	732
+7193	731
+7249	733
+7312	733
+7368	735
+7425	733
+7483	735
+7540	735
+7595	734
+7652	734
+7708	735
+7767	735
+7824	734
+7882	734
+7942	735
+7999	735
+8056	734
+8117	736
+8176	735
+8232	737
+8292	735
+8351	737

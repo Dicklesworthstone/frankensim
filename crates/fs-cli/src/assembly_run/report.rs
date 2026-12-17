@@ -80,7 +80,7 @@ pub(crate) fn probe_unit_and_dims(p: &ProbeDecl) -> Option<(&'static str, Dims)>
             ("pressure", d) if d == PRESSURE => Some(("Pa", PRESSURE)),
             ("volume", d) if d == VOLUME => Some(("m^3", VOLUME)),
             ("internal-energy", d) if d == ENERGY => Some(("J", ENERGY)),
-            ("thrust", d) if d == FORCE => Some(("N", FORCE)),
+            ("thrust" | "reaction", d) if d == FORCE => Some(("N", FORCE)),
             ("aerodynamic-torque", d) if d == ENERGY => Some(("N*m", ENERGY)),
             ("induced-velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
             (name, dims) => motion_component(name, dims).map(|(_, u)| (u, dims)),
@@ -114,6 +114,8 @@ pub(crate) struct RunTrace {
     pub(crate) times_s: Vec<f64>,
     pub(crate) entities: BTreeMap<String, Vec<EntitySample>>,
     pub(crate) microphones: BTreeMap<String, Vec<f64>>,
+    /// Interface reactions by probe name, on the accepted step clock.
+    pub(crate) reactions_n: BTreeMap<String, Vec<f64>>,
     pub(crate) modal_modes: Vec<(f64, f64, f64)>,
     /// Verified Wilkinson eigenpair roundoff bounds `(natural_rad_s, frequency_hz, damping_ratio)`
     /// for retained simple modal eigenvalues; `None` when non-modal, defective, or `dim > 64`.
@@ -240,9 +242,15 @@ impl RunTrace {
             }
             out.push(']');
         }
-        if !self.microphones.is_empty() {
-            out.push_str(",\"microphones\":{");
-            for (i, (name, vals)) in self.microphones.iter().enumerate() {
+        for (key, series) in [
+            ("microphones", &self.microphones),
+            ("reactions_n", &self.reactions_n),
+        ] {
+            if series.is_empty() {
+                continue;
+            }
+            let _ = write!(out, ",\"{key}\":{{");
+            for (i, (name, vals)) in series.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
@@ -327,17 +335,19 @@ impl RunTrace {
                     .collect()
             })
             .unwrap_or_default();
-        let mut microphones = BTreeMap::new();
-        if let Some(JsonValue::Object(entries)) = root.get("microphones") {
-            for (k, v) in entries {
-                if let Some(arr) = v.as_array() {
-                    microphones.insert(
-                        k.clone(),
-                        arr.iter().filter_map(JsonValue::as_f64).collect(),
-                    );
+        let read_series = |key| {
+            let mut series = BTreeMap::new();
+            if let Some(JsonValue::Object(entries)) = root.get(key) {
+                for (name, value) in entries {
+                    let values = value
+                        .as_array()
+                        .and_then(|a| a.iter().map(JsonValue::as_f64).collect::<Option<Vec<_>>>())
+                        .ok_or_else(|| probe_refusal(name, "invalid retained probe series"))?;
+                    series.insert(name.clone(), values);
                 }
             }
-        }
+            Ok::<_, SolveRefusal>(series)
+        };
         Ok(Self {
             analysis: root
                 .str_field("analysis")
@@ -349,7 +359,8 @@ impl RunTrace {
                 .map(|a| a.iter().filter_map(JsonValue::as_f64).collect())
                 .unwrap_or_default(),
             entities,
-            microphones,
+            microphones: read_series("microphones")?,
+            reactions_n: read_series("reactions_n")?,
             modal_modes: parse_triples("modal_modes"),
             modal_roundoff: parse_modal_roundoff(&root),
             harmonic_points: parse_triples("harmonic_points"),
@@ -471,6 +482,34 @@ fn rate_refusal(probe: &str, why: impl Into<String>) -> SolveRefusal {
     )
 }
 
+/// The same time tolerance applies when selecting observed values and
+/// locating the terminal observation for a reverse sweep.
+pub(crate) fn fixed_sample_tolerance(dt_s: f64) -> f64 {
+    1.0e-4 * dt_s
+}
+
+/// Number of integration steps per output tick for a fixed plan.
+pub(crate) fn fixed_probe_stride(p: &ProbeDecl, dt: f64) -> Result<f64, SolveRefusal> {
+    let (rate, step_rate) = (p.sample_rate.value, 1.0 / dt);
+    let steps = step_rate / rate;
+    if (steps - 1.0).abs() <= 1.0e-9 {
+        return Ok(1.0);
+    }
+    let whole = steps.round();
+    if !(steps.is_finite() && steps > 1.0) {
+        let why =
+            format!("samples at {rate} Hz, faster than the time plan's step rate {step_rate} Hz");
+        return Err(rate_refusal(&p.name, why));
+    }
+    if (steps - whole).abs() > 1.0e-9 * whole {
+        let why = format!(
+            "samples at {rate} Hz, a period of {steps:.6} steps of {dt} s, not a whole number"
+        );
+        return Err(rate_refusal(&p.name, why));
+    }
+    Ok(whole)
+}
+
 /// A transient series at its probe's declared `:sample-rate`, read on the time plan's step `dt`.
 ///
 /// A rate of `1 / dt` keeps every accepted step, source knots and the horizon-capped final step
@@ -481,25 +520,25 @@ fn rate_refusal(probe: &str, why: impl Into<String>) -> SolveRefusal {
 /// Adaptive runs land on each declared output tick and select those retained values;
 /// internal error-control steps and a final endpoint off the output grid are not samples.
 #[allow(clippy::cast_precision_loss)]
-fn at_declared_rate(
+pub(crate) fn at_declared_rate(
     p: &ProbeDecl,
     times_s: &[f64],
     plan_dt_s: Option<f64>,
-    values: Vec<f64>,
+    values: impl AsRef<[f64]> + Into<Vec<f64>>,
 ) -> Result<Vec<f64>, SolveRefusal> {
+    if values.as_ref().len() != times_s.len() {
+        return Err(rate_refusal(
+            &p.name,
+            "has a series whose length is not the trace's",
+        ));
+    }
+    let Some(&origin_s) = times_s.first() else {
+        return Ok(values.into());
+    };
     let Some(dt) = plan_dt_s else {
-        if values.len() != times_s.len() {
-            return Err(rate_refusal(
-                &p.name,
-                "has a series whose length is not the trace's",
-            ));
-        }
-        let Some(&origin_s) = times_s.first() else {
-            return Ok(values);
-        };
         let period_s = 1.0 / p.sample_rate.value;
         let mut kept = Vec::new();
-        for (&time_s, &value) in times_s.iter().zip(&values) {
+        for (&time_s, &value) in times_s.iter().zip(values.as_ref()) {
             let sample_s = origin_s + kept.len() as f64 * period_s;
             if (time_s - sample_s).abs()
                 <= super::adaptive::sample_tolerance(time_s, sample_s, period_s)
@@ -514,36 +553,15 @@ fn at_declared_rate(
         }
         return Ok(kept);
     };
+    let whole = fixed_probe_stride(p, dt)?;
+    if whole <= 1.0 {
+        return Ok(values.into());
+    }
     let (rate, step_rate) = (p.sample_rate.value, 1.0 / dt);
-    let steps = step_rate / rate;
-    if (steps - 1.0).abs() <= 1.0e-9 {
-        return Ok(values);
-    }
-    let whole = steps.round();
-    if !(steps.is_finite() && steps > 1.0) {
-        let why =
-            format!("samples at {rate} Hz, faster than the time plan's step rate {step_rate} Hz");
-        return Err(rate_refusal(&p.name, why));
-    }
-    if (steps - whole).abs() > 1.0e-9 * whole {
-        let why = format!(
-            "samples at {rate} Hz, a period of {steps:.6} steps of {dt} s, not a whole number"
-        );
-        return Err(rate_refusal(&p.name, why));
-    }
-    if values.len() != times_s.len() {
-        return Err(rate_refusal(
-            &p.name,
-            "has a series whose length is not the trace's",
-        ));
-    }
-    let Some(&t0) = times_s.first() else {
-        return Ok(values);
-    };
-    let (period, tol) = (whole * dt, 1.0e-4 * dt);
+    let (period, tol) = (whole * dt, fixed_sample_tolerance(dt));
     let mut kept = Vec::new();
-    for (&t, &v) in times_s.iter().zip(&values) {
-        let next = t0 + kept.len() as f64 * period;
+    for (&t, &v) in times_s.iter().zip(values.as_ref()) {
+        let next = origin_s + kept.len() as f64 * period;
         if (t - next).abs() <= tol {
             kept.push(v);
         } else if t > next {
@@ -747,6 +765,18 @@ pub(crate) fn evaluate_probes(
                             |s| s.internal_energy_j,
                             "internal_energy_j",
                         )?,
+                    ),
+                    ("reaction", d) if d == FORCE => (
+                        "field-quantity",
+                        "N",
+                        trace
+                            .reactions_n
+                            .get(&p.name)
+                            .filter(|s| !s.is_empty() && s.len() == trace.times_s.len())
+                            .ok_or_else(|| {
+                                probe_refusal(&p.name, "missing or misaligned reaction")
+                            })?
+                            .clone(),
                     ),
                     ("thrust", d) if d == FORCE => (
                         "field-quantity",
@@ -1238,6 +1268,7 @@ mod tests {
             stationary_norm: None,
             stationary_state: Vec::new(),
             microphones: BTreeMap::new(),
+            reactions_n: BTreeMap::new(),
         };
         // The motion survives the written trace.
         let trace = RunTrace::from_json(&trace.to_json()).unwrap();

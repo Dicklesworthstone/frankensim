@@ -12,6 +12,8 @@ layer = "L4"
 
 [dependencies]
 fs-assimilate = { path = "../fs-assimilate" }
+fs-la = { path = "../fs-la" }
+fs-uq = { path = "../fs-uq" }
 fs-voi = { path = "../fs-voi" }
 fs-toleralloc = { path = "../fs-toleralloc" }
 fs-evidence = { path = "../fs-evidence" }

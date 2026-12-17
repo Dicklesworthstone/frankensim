@@ -1,0 +1,15 @@
+# B-flat hybrid. Axial coordinate from the internal start of the barrel. SI units.
+# Fobes (Intonation, R-13) gives a straight 14.95 mm barrel. BC1131 standard 66 mm
+# minus two estimated 18.05 mm sockets, one mm longer than the host's working barrel.
+# First 40 mm of the joint: 14.94 mm at entry from the Rosecroft interpretation
+# of Gibson. End at Gibson's R13 no. 198644 plateau (14.84 mm, vs Rosecroft 14.83).
+# Use the 14.62 mm centre and lower cylinder measured on 198644. Fobes places the
+# narrow part in the lower two-thirds of the upper joint. Transition here is
+# estimated halfway between holes 22 and 21 to avoid splitting either chimney.
+# End at the host's last straight station. Keep the following taper and bell.
+# Neither cutting survey is for 198644. All transitions carry unknown uncertainty.
+section	end_m	entry_diameter_m	exit_diameter_m
+barrel	0.0299	0.01495	0.01495
+joint	0.0699	0.01494	0.01484
+plateau	0.10935	0.01484	0.01484
+centre	0.364	0.01462	0.01462

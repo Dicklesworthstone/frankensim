@@ -288,11 +288,19 @@ fn g4_thermal_reference_refuses_foreign_sources_dynamic_axes_and_wrong_temperatu
     let curve_card = MaterialCard::assemble(
         card.id().clone(), curve_claims, card.models().to_vec(),
     ).unwrap();
+    // The curve carries pressure dimensions, but there is no typed validity
+    // axis for stress. A query with an extra descriptor must refuse.
     assert!(fs_material::state_point::resolve_mean_thermal_expansion_strain(
         &curve_card, &key, &stress, "T_reference", "T_endpoint",
         MaterialPropertySelection::SingleClaimOnly,
-    ).is_ok());
-    assert!(resolve(&curve_card, &stress).is_err());
+    ).is_err());
+    let curve_point = thermal_query(300.0, 310.0).with("stress", 20.0).unwrap();
+    let expansion = fs_material::state_point::resolve_mean_thermal_expansion_strain(
+        &curve_card, &key, &curve_point, "T_reference", "T_endpoint",
+        MaterialPropertySelection::SingleClaimOnly,
+    ).unwrap();
+    near(expansion.engineering_strain(), 0.07, 1e-15);
+    assert!(resolve(&curve_card, &curve_point).is_err());
     let impossible = thermal_card(-0.11, 1.0, false);
     assert!(resolve(&impossible, &thermal_query(300.0, 310.0)).is_err());
     assert!(resolve(&source_card(6.0, 1.0, false, false), &thermal_query(300.0, 310.0)).is_err());

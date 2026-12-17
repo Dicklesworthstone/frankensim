@@ -61,6 +61,66 @@ fn grid(
 }
 
 #[test]
+fn one_tick_remainder_needs_room_for_a_complete_comparison() {
+    with_cx(|cx| {
+        let field = slab(card([0.01; 2], 0.3), 1.0, vec![0.1], cx);
+        let sealed = [MoistureFace::Sealed, MoistureFace::Sealed];
+        let target = 1.0_f64.next_up();
+        let mut controls = time_controls(1.0, 1e-6);
+        controls.maximum_evaluations = 3;
+        assert!(matches!(
+            field.advance_adaptive_to(target, &sealed, config(), controls, cx),
+            Err(MoistureAdvanceError::TimeResolution { time_s: 1.0, .. })
+        ));
+        assert_eq!(field.time_s(), 0.0);
+
+        controls.maximum_step_s = target;
+        let (end, report) = field
+            .advance_adaptive_to(target, &sealed, config(), controls, cx)
+            .unwrap();
+        assert_eq!(end.time_s(), target);
+        assert_eq!(report.evaluations, 3);
+        assert_eq!(report.accepted_substeps, 2);
+        assert_eq!(end.moisture(), field.moisture());
+    });
+}
+
+#[test]
+fn rounded_minimum_step_does_not_repeat_a_rejected_endpoint() {
+    with_cx(|cx| {
+        let field = slab(card([0.01; 2], 0.3), 1.0, vec![0.1], cx);
+        let (start, _) = field
+            .advance(
+                1.0,
+                &[MoistureFace::Sealed, MoistureFace::Sealed],
+                config(),
+                cx,
+            )
+            .unwrap();
+        // (1.0 + 0.1) - 1.0 exceeds 0.1. Re-requesting the minimum
+        // would nevertheless land on the same endpoint.
+        let mut controls = time_controls(0.1, 1e-12);
+        controls.minimum_step_s = 0.1;
+        controls.maximum_evaluations = 6;
+        let mut step = config();
+        step.maximum_content_increment = 1e-5;
+        assert!(matches!(
+            start.advance_adaptive_to(1.2, &faces(0.2), step, controls, cx),
+            Err(MoistureAdvanceError::Step {
+                evaluations: 1,
+                error: MoistureError::ContentIncrement { .. },
+                ..
+            })
+        ));
+        assert!(matches!(
+            start.advance_adaptive_to(1.2, &faces(0.2), config(), controls, cx),
+            Err(MoistureAdvanceError::Accuracy { .. })
+        ));
+        assert_eq!(start.time_s(), 1.0);
+    });
+}
+
+#[test]
 fn whole_duration_refinement_converges_to_discrete_diffusion_semigroup_and_replays() {
     with_cx(|cx| {
         let n = 8;

@@ -91,16 +91,11 @@ fn jc_001_tonal_interim_card_mints_the_recorded_stage_one_point() {
     // card as data so the instrument-claims lint can read each card's
     // class without depending on this crate. Minted bitwise-identically
     // or refused, like the refusal-boundary card.
-    let card_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/receipts/jet-card-tonal-interim.json");
-    let json = card.to_json();
-    match std::fs::read_to_string(&card_path) {
-        Ok(retained) => assert_eq!(
-            retained, json,
-            "the retained tonal interim card must reproduce bitwise from the staging record"
-        ),
-        Err(_) => std::fs::write(&card_path, &json).expect("retain the minted card"),
-    }
+    assert_eq!(
+        include_str!("receipts/jet-card-tonal-interim.json"),
+        card.to_json(),
+        "the retained tonal interim card must reproduce bitwise from the staging record"
+    );
 }
 
 #[test]
@@ -457,11 +452,8 @@ fn jc_013_nyquist_edge_peaks_are_parity_artifacts_and_cannot_back_a_card() {
 #[test]
 fn jc_014_refusal_boundary_card_mints_from_the_archived_campaign_receipts() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/receipts");
-    let parity_path = dir.join("slot-jet-3d-re-sweep-parity.jsonl");
-    let Ok(parity_text) = std::fs::read_to_string(&parity_path) else {
-        return;
-    };
-    let rows = parse_parity_receipts(&parity_text).expect("parity receipts parse");
+    let parity_text = include_str!("receipts/slot-jet-3d-re-sweep-parity.jsonl");
+    let rows = parse_parity_receipts(parity_text).expect("parity receipts parse");
     assert!(rows.len() >= 2, "the campaign completed at least two rungs");
     let profile = MeanJetProfile {
         u_centerline: ladder_config(RE_LADDER[0]).u_jet,
@@ -494,8 +486,8 @@ fn jc_014_refusal_boundary_card_mints_from_the_archived_campaign_receipts() {
     let rig_fingerprint = fnv1a(&fingerprint_bytes);
     let mut receipts: Vec<String> = std::fs::read_dir(&dir)
         .expect("receipt dir")
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|entry| entry.expect("read campaign entry").file_name())
+        .map(|name| name.into_string().expect("UTF-8 campaign filename"))
         .filter(|n| n.starts_with("slot-jet-3d-re-sweep") && n.ends_with(".jsonl"))
         .collect();
     receipts.sort();
@@ -537,15 +529,11 @@ fn jc_014_refusal_boundary_card_mints_from_the_archived_campaign_receipts() {
         card
     );
     // Retained artifact: minted bitwise-identically or refused.
-    let card_path = dir.join("jet-card-refusal-boundary.json");
-    let json = card.to_json();
-    match std::fs::read_to_string(&card_path) {
-        Ok(retained) => assert_eq!(
-            retained, json,
-            "the retained refusal-boundary card must reproduce bitwise from the receipts"
-        ),
-        Err(_) => std::fs::write(&card_path, &json).expect("retain the minted card"),
-    }
+    assert_eq!(
+        include_str!("receipts/jet-card-refusal-boundary.json"),
+        card.to_json(),
+        "the retained refusal-boundary card must reproduce bitwise from the receipts"
+    );
     println!(
         "{{\"suite\":\"fs-aeroac\",\"case\":\"jc-014-refusal-boundary-card\",\"content_hash\":\"{:016x}\",\"max_reynolds_probed\":{max_reynolds_probed},\"rungs_probed\":{rungs_probed}}}",
         card.content_hash()
@@ -558,12 +546,9 @@ fn jc_014_refusal_boundary_card_mints_from_the_archived_campaign_receipts() {
 #[test]
 fn jc_012_archived_sweep_receipts_parse() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/receipts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    let mut files = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
+    let mut files = std::fs::read_dir(&dir)
+        .expect("archived sweep receipts directory")
+        .map(|entry| entry.expect("read sweep entry").path())
         .filter(|p| {
             p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                 // The campaign file and the per-rung files; the
@@ -574,6 +559,7 @@ fn jc_012_archived_sweep_receipts_parse() {
             })
         })
         .collect::<Vec<_>>();
+    assert!(!files.is_empty(), "no sweep receipts in {}", dir.display());
     files.sort();
     for path in files {
         let text = std::fs::read_to_string(&path).expect("receipt readable");

@@ -59,6 +59,8 @@ pub mod kitchen_human;
 /// Unilateral launch-rail constraint with force-based release.
 pub mod launch_rail;
 pub mod linear_drag;
+/// Rigid multibody core: PGA canonicalization, certified inertia, Krawczyk enclosures, and 3 integrator lanes.
+pub mod mbd_core;
 /// Shared `Arc<ArticulatedModel>` and per-world mutable `ArticulatedData`.
 pub mod model_data;
 /// Persistent Moreau--Jean Signorini--Coulomb contact stepper with witness migration.

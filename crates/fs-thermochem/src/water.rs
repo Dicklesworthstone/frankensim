@@ -416,8 +416,9 @@ fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), WaterSaturationError
     }
 }
 
-// Equation (1) and its analytic derivative. Only admitted temperatures enter.
-fn pressure_and_derivative(t: f64) -> (f64, f64) {
+// Equation (1) and its analytic derivative. Psychrometrics also evaluates
+// this pressure fit for supercooled liquid, without admitting a water state.
+pub(crate) fn pressure_and_derivative(t: f64) -> (f64, f64) {
     let tau = (CRITICAL_TEMPERATURE_K - t) / CRITICAL_TEMPERATURE_K;
     let root = det::sqrt(tau);
     let tau2 = tau * tau;

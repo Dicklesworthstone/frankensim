@@ -5,7 +5,7 @@
 // Zero `engine-watch` imports, zero hard-coded 176-f64 snapshot offsets, and
 // zero physics state-update equations in JS: every step advances the compiled
 // `fs-runtime-wasm` kernel (`PocketWatchAssemblySession`), reads the declared
-// `turn` probe through `SnapshotDescriptor`, and exposes real `WindowLedgerTotals`.
+// `turn` and `spin` probes through `SnapshotDescriptor`, and exposes real `WindowLedgerTotals`.
 // Visual gear-train & hand angles are display-only projections of the emergent
 // balance crossings/time and are disclosed as such in the UI and README.
 
@@ -133,12 +133,13 @@ export class AssemblyWatchAdapter {
     this._encoder = new TextEncoder();
     this._session = null;
     this._turnOffset = 0;
+    this._spinOffset = 0;
     this._regime = ASSEMBLY_WATCH_REGIMES[0];
     this._accumDtS = 0;
     this._lastRefusal = null;
     this._silentAudio = new Float32Array(0);
 
-    // Observational display state derived strictly from the kernel's `turn` probe.
+    // Observations from the same accepted balance state.
     this._prev2Angle = 0;
     this._prevAngle = 0;
     this._angle = 0;
@@ -200,9 +201,18 @@ export class AssemblyWatchAdapter {
       this._encoder.encode(fsimText),
       this._packs,
     );
-    let turnDesc;
+    let turnDesc, spinDesc;
     try {
       turnDesc = nextSession.probe(POCKET_WATCH_ASSETS.turnProbe);
+      spinDesc = nextSession.probe(POCKET_WATCH_ASSETS.spinProbe);
+      for (const [probe, quantity] of [[turnDesc, 'angle'], [spinDesc, 'angular-velocity']]) {
+        if (probe.target !== 'balance' || probe.quantity !== quantity || probe.len !== 1) {
+          throw new AssemblyRuntimeError({
+            code: 'invalid-balance-probe', stage: 'probe',
+            message: `Expected "${probe.name}" to read scalar balance ${quantity}`,
+          });
+        }
+      }
     } catch (err) {
       nextSession.dispose();
       throw err;
@@ -212,6 +222,7 @@ export class AssemblyWatchAdapter {
     }
     this._session = nextSession;
     this._turnOffset = turnDesc.offset;
+    this._spinOffset = spinDesc.offset;
     this._regime = regime;
     this._resetObservations();
   }
@@ -220,11 +231,11 @@ export class AssemblyWatchAdapter {
     this._accumDtS = 0;
     this._lastRefusal = null;
     const raw = this._session.readRawProbes();
-    const angle0 = raw[this._turnOffset] ?? 0;
+    const angle0 = raw[this._turnOffset];
     this._prev2Angle = angle0;
     this._prevAngle = angle0;
     this._angle = angle0;
-    this._omega = 0;
+    this._omega = raw[this._spinOffset];
     this._samplesSeen = 1;
     this._totalBeats = 0;
     this._lastPeakRad = Math.abs(angle0);
@@ -242,12 +253,12 @@ export class AssemblyWatchAdapter {
     this._mechHeatW = 0;
   }
 
-  _observeTurnSample(timeS, angle) {
+  _observeTurnSample(timeS, angle, omega) {
     const dt = POCKET_WATCH_ASSETS.dtS;
     const prev2 = this._prev2Angle;
     const prev = this._prevAngle;
 
-    this._omega = (angle - prev) / dt;
+    this._omega = omega;
 
     // Turning-point peak detection on the kernel's `turn` probe stream.
     if (this._samplesSeen >= 2) {
@@ -314,7 +325,7 @@ export class AssemblyWatchAdapter {
       try {
         this._session.step(dt);
         const raw = this._session.readRawProbes();
-        this._observeTurnSample(this._session.timeS(), raw[this._turnOffset] ?? 0);
+        this._observeTurnSample(this._session.timeS(), raw[this._turnOffset], raw[this._spinOffset]);
         this._accumDtS = Math.max(0, this._accumDtS - dt);
         ran += 1;
       } catch (err) {
@@ -603,7 +614,9 @@ export class AssemblyWatchAdapter {
  */
 export async function loadBrowserAssemblyWatch(baseUrl = '/', options = {}) {
   const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const dir = `${normalizedBase}assembly/`;
+  // Load the generated public module as served. Vite rewrites relative
+  // dynamic imports with ?import, which it refuses for public assets.
+  const dir = new URL(`${normalizedBase}assembly/`, document.baseURI).href;
   const wasmJsUrl = `${dir}fs_runtime_wasm.js`;
   const wasmBinUrl = `${dir}fs_runtime_wasm_bg.wasm`;
 

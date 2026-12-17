@@ -1,0 +1,19 @@
+# t2td's release case contribution. The E6 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e6"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e6.crosswalk_router"
+version = 1
+purpose = "ModelCrosswalk, FidelitySheaf, anti-thrashing router audit, and ProofCarryingMachineTwin (fs-ladder): 0-D lumped vs 1-D Euler gas commutation and shock naturality defect, sheaf glueing obstruction triggering FidelityGraph escalation, router vs fixed-fidelity cost/error gate, downstream-only twin invalidation and OED selection, BLAKE3 replay, and 6/6 hostile refusals."
+owning_bead = "frankensim-ext-fidelity-crosswalk-t2td"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-ladder --test fidelity_crosswalk_e6 e6_crosswalk_router_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E6_CROSSWALK_ROUTER_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E6_CROSSWALK_ROUTER_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Uniform 0-D/1-D Euler commutation (<1e-12 mass/energy/pressure), shock-wave conservation (<1e-12) vs >15% QoI naturality defect, sheaf obstruction triggering FidelityGraph 0-D->1-D escalation, >50% transient cost savings at matched decision error with min_dwell=4 anti-thrashing, downstream-only twin claim invalidation + OED ranking, BLAKE3 replay, and 6/6 hostile refusals."

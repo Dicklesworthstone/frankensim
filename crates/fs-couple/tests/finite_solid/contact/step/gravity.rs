@@ -35,6 +35,17 @@ impl RigidGravityField for ObservedField<'_> {
         }
         load
     }
+
+    fn potential_energy_increment(
+        &self,
+        frame: u64,
+        before: Pose,
+        after: Pose,
+        properties: MassProperties,
+    ) -> Result<Option<f64>, GravityError> {
+        self.field
+            .potential_energy_increment(frame, before, after, properties)
+    }
 }
 fn flight_settings(energy: f64) -> FreeFlightControls {
     FreeFlightControls {
@@ -314,10 +325,11 @@ fn explicitly_declared_quadrupole_retains_native_tidal_spin_and_orbital_exchange
                     )
             ) > 1e-6
         );
-        near(
+        // Absolute endpoint energies round away part of the tidal work.
+        // The instrumented field must preserve the native increment exactly.
+        assert_eq!(
             report.rigid_gravity_work_j,
-            native.load_before.potential_energy_j - native.load_after.potential_energy_j,
-            0.0,
+            -native.potential_energy_change_j
         );
         near(
             kinetic(next[0], property) - kinetic(body, property),

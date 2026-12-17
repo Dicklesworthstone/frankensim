@@ -1,8 +1,8 @@
 //! Isobaric adiabatic mixing, on the handbook dry-air enthalpy reference.
 
 use super::{
-    CP_DRY, CP_VAPOR, FREEZING_K, HANDBOOK_FUSION_J_KG, MoistAirState, PsyError, Spec,
-    enthalpy, humidity_ratio, saturation_pressure, state, wick_h,
+    CP_DRY, CP_VAPOR, FREEZING_K, HANDBOOK_FUSION_J_KG, Mode, MoistAirState, PsyError, Spec,
+    admit_mode, enthalpy, humidity_ratio, state, wick_h,
 };
 
 /// Outlet gas and separated condensed water, all on one kilogram of outlet dry air.
@@ -34,17 +34,17 @@ fn weighted(a: f64, b: f64, wa: f64, wb: f64) -> f64 {
     }
 }
 
-fn gas_water(p: f64, t: f64, total_w: f64) -> Result<f64, PsyError> {
-    let ps = saturation_pressure(t)?;
+fn gas_water(mode: Mode, p: f64, t: f64, total_w: f64) -> Result<f64, PsyError> {
+    let ps = mode.saturation_pressure(t)?;
     if ps >= p {
         // There is no finite saturated vapor loading at this T and p.
         return Ok(total_w);
     }
-    Ok(total_w.min(humidity_ratio(p, ps)?))
+    Ok(total_w.min(humidity_ratio(admit_mode(mode)?, p, ps)?))
 }
 
-fn equilibrium_h(p: f64, t: f64, total_w: f64, ice: bool) -> Result<f64, PsyError> {
-    let w = gas_water(p, t, total_w)?;
+fn equilibrium_h(mode: Mode, p: f64, t: f64, total_w: f64, ice: bool) -> Result<f64, PsyError> {
+    let w = gas_water(mode, p, t, total_w)?;
     let condensed_h = if ice && t == FREEZING_K { -HANDBOOK_FUSION_J_KG } else { wick_h(t) };
     Ok((total_w - w).mul_add(condensed_h, enthalpy(t, w)))
 }
@@ -65,7 +65,7 @@ pub fn mix(
     if a.mode != b.mode {
         return Err(PsyError::ModeMismatch);
     }
-    super::admit_mode(a.mode)?;
+    admit_mode(a.mode)?;
     if !a.pressure_pa.is_finite() || !b.pressure_pa.is_finite() {
         return Err(PsyError::NonFinite);
     }
@@ -104,7 +104,7 @@ pub fn mix(
     let mut lo = t_gas;
     let mut hi = a.temperature_k.max(b.temperature_k);
     if lo <= FREEZING_K && FREEZING_K <= hi {
-        let vapor = gas_water(p, FREEZING_K, w)?;
+        let vapor = gas_water(a.mode, p, FREEZING_K, w)?;
         let condensed = w - vapor;
         let liquid_h = enthalpy(FREEZING_K, vapor);
         let ice_h = (-condensed).mul_add(HANDBOOK_FUSION_J_KG, liquid_h);
@@ -128,17 +128,23 @@ pub fn mix(
     let ice = hi <= FREEZING_K;
     for _ in 0..64 {
         let mid = lo.midpoint(hi);
-        if mid == lo || mid == hi { break; }
-        if equilibrium_h(p, mid, w, ice)? < h { lo = mid; } else { hi = mid; }
+        if mid == lo || mid == hi {
+            break;
+        }
+        if equilibrium_h(a.mode, p, mid, w, ice)? < h {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
-    let low_error = (equilibrium_h(p, lo, w, ice)? - h).abs();
-    let high_error = (equilibrium_h(p, hi, w, ice)? - h).abs();
+    let low_error = (equilibrium_h(a.mode, p, lo, w, ice)? - h).abs();
+    let high_error = (equilibrium_h(a.mode, p, hi, w, ice)? - h).abs();
     let (t, error) = if low_error < high_error { (lo, low_error) } else { (hi, high_error) };
     let scale = h.abs() + CP_DRY * t + w * super::H_VAPOR_ZERO_C;
     if !(error <= 256.0 * f64::EPSILON * scale) {
         return Err(PsyError::IllConditionedPair);
     }
-    let vapor = gas_water(p, t, w)?;
+    let vapor = gas_water(a.mode, p, t, w)?;
     if vapor == w {
         return state(a.mode, p, t, w, Spec::TW).map(gas_only);
     }
@@ -154,7 +160,6 @@ pub fn mix(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::Mode;
 
     const P: f64 = 101_325.0;
 

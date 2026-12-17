@@ -2,8 +2,8 @@
 use super::*;
 use fs_couple::bowed_string::runtime::reciprocal::bank::nonlinear::longitudinal::relaxation::LongitudinalRelaxationSelection;
 use fs_couple::render::plate::impact::ImpactBody;
-use fs_material::section::relaxation::LayerRelaxationProperties;
 use fs_material::section::axial::YOUNG_VISCOSITY_PROPERTY;
+use fs_material::section::relaxation::LayerRelaxationProperties;
 use fs_qty::Time;
 
 #[path = "hereditary/viscous.rs"]
@@ -74,7 +74,7 @@ fn material(young: f64, delta: f64, limit: f64, viscosity: f64) -> ResolvedMater
     .unwrap()
 }
 
-fn source(cx: &Cx<'_>, gate: &CancelGate, limit: f64) -> NonlinearMaterialString {
+fn source(cx: &Cx<'_>, gate: &CancelGate, rate: u32, limit: f64) -> NonlinearMaterialString {
     let section = ConcentricElasticSection::try_new(
         0.0,
         vec![
@@ -94,6 +94,7 @@ fn source(cx: &Cx<'_>, gate: &CancelGate, limit: f64) -> NonlinearMaterialString
     polar(
         cx,
         gate,
+        rate,
         MaterialStringSource::Concentric {
             template: template(3),
             section,
@@ -127,7 +128,7 @@ fn g1_layer_memory_reinforcement_and_relaxed_cancellation_keep_original_state_of
     with_cx(|cx, gate| {
         let displacement = 2e-5;
         let amplitudes = [2e-6, 1e-6];
-        let source = source(cx, gate, 1e9);
+        let source = source(cx, gate, MULTIMODE_RATE, 1e9);
         let ea = source.axial_rigidity_n();
         let original = image(
             source,
@@ -165,14 +166,14 @@ fn g1_layer_memory_reinforcement_and_relaxed_cancellation_keep_original_state_of
                 .unwrap();
             let mut lossy_bodies = loaded.bodies().to_vec();
             lossy_bodies[0].potential = BodyPotential::SupportedStrings(lossy);
-            let error = ImpactSystem::new(lossy_bodies, vec![], vec![], vec![], config_at(RATE));
+            let config = config_at(MULTIMODE_RATE);
+            let error = ImpactSystem::new(lossy_bodies, vec![], vec![], vec![], config);
             assert!(matches!(error, Err(ref e) if format!("{e:?}").contains("viscous")));
             let mut bodies = vec![ImpactBody::free_mass(0.3, 0.0, 0.0).unwrap().0];
             bodies.extend_from_slice(loaded.bodies());
-            let composed =
-                ImpactSystem::new(bodies, vec![], vec![], vec![], config_at(RATE)).unwrap();
+            let composed = ImpactSystem::new(bodies, vec![], vec![], vec![], config).unwrap();
             assert!(composed.support_tensile_assessment(0, 0).unwrap().is_none());
-            let run = loaded.prepare(config_at(RATE), gate).unwrap();
+            let run = loaded.prepare(config, gate).unwrap();
             let assessed = run.tensile_assessment(0).unwrap().unwrap();
             assert_eq!(
                 assessed,
@@ -231,7 +232,7 @@ fn g1_layer_memory_reinforcement_and_relaxed_cancellation_keep_original_state_of
 #[test]
 fn g0_actual_hereditary_tensile_crossing_rolls_back_native_and_prepared_histories() {
     with_cx(|cx, gate| {
-        let prototype = source(cx, gate, 1e9);
+        let prototype = source(cx, gate, RATE, 1e9);
         let limit = SLEEVE_E * 20.0 / prototype.axial_rigidity_n() + 1e6;
         let axial = vec![ModalAcousticState {
             displacement_m_sqrt_kg: 0.0,
@@ -242,7 +243,7 @@ fn g0_actual_hereditary_tensile_crossing_rolls_back_native_and_prepared_historie
             .unwrap()
             .with_material_longitudinal_relaxation(selection(), InitialMemory::Relaxed, 2, gate)
             .unwrap();
-        let elastic = image(source(cx, gate, limit), support, rail(0.0), gate).unwrap();
+        let elastic = image(source(cx, gate, RATE, limit), support, rail(0.0), gate).unwrap();
         let guarded = elastic
             .clone()
             .with_material_longitudinal_relaxation(selection(), InitialMemory::Relaxed, 2, gate)

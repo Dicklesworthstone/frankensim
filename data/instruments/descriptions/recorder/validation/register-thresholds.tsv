@@ -1,0 +1,12 @@
+# S. Terrien, R. Blandin, C. Vergez and B. Fabre, https://arxiv.org/pdf/1403.7487v1#page=8
+# Fig. 10, Zen-On Bressan alto, pressure-controlled artificial mouth. First to second register
+# on the positive ramp, second to first on the negative ramp. Use the plotted legend, including
+# B4 (+) and Bb4 (triangle). These are separate from the Fig. 2 and 3 held-note inputs.
+# Marker centres read at 360 dpi. The 50 to 600 Pa ticks span 715 pixels. Round to 5 Pa.
+# Allow 5 Pa for reading and rounding each point. Experimental scatter is unknown.
+fingering	ramp_abs_pa_s	rising_pa	falling_pa	read_error_pa
+F4	100	280	125	5
+G4	100	265	160	5
+A4	100	335	205	5
+Bb4	100	545	500	5
+B4	100	515	400	5

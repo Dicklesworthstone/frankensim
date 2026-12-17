@@ -25,6 +25,7 @@ mod refine;
 pub mod regions;
 pub mod continuation;
 pub mod adaptive_continuation;
+pub mod marquee;
 pub mod response;
 pub mod stress;
 pub mod design;

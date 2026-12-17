@@ -84,6 +84,10 @@ path = "tests/epoch_topological_split.rs"
 required-features = ["cutting-split"]
 
 [[test]]
+name = "flexible_machine_e3"
+path = "tests/flexible_machine_e3.rs"
+
+[[test]]
 name = "fracture_damage"
 path = "tests/fracture_damage/main.rs"
 
@@ -111,6 +115,10 @@ path = "tests/plasticity/main.rs"
 [[test]]
 name = "solid_core_thermal"
 path = "tests/solid_core_thermal/main.rs"
+
+[[test]]
+name = "solid_life_ladder_e3"
+path = "tests/solid_life_ladder_e3.rs"
 
 [[test]]
 name = "solid_misc"

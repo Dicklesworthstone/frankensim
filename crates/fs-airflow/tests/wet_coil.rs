@@ -196,6 +196,18 @@ fn fully_wet_fixed_surface_matches_independent_local_cp_integral() {
 }
 
 #[test]
+fn g0_doorway_air_keeps_its_saturation_law_through_a_wet_coil() {
+    let input = state(Mode::IdealGasWagner, 83_500.0, 303.15, 0.5, Spec::TPhi).unwrap();
+    let output = coil()
+        .step(&input, DryAirMassFlow::new(1.0).unwrap(), coolant(), 1.0)
+        .unwrap();
+    assert_eq!(output.air_outlet.mode, input.mode);
+    assert_eq!(output.air_outlet.pressure_pa, input.pressure_pa);
+    assert!(output.transfer.condensate_kg_per_s > 0.0);
+    assert_balance(input, output, 1.0, coolant(), 1.0);
+}
+
+#[test]
 fn finite_coolant_fully_wet_balance_keeps_drain_enthalpy() {
     let input = air(0.5);
     let output = coil()

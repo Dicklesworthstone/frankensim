@@ -107,6 +107,42 @@ class MaterialPreparation(unittest.TestCase):
             self.assertEqual([r[:-1] for r in commands], [r[:-1] for r in old])
             self.assertTrue(all(r[-1] == "7.707571801566581e-1" for r in commands))
 
+    def test_g3_solo_bass_keeps_each_material_gesture_and_bridge_together(self):
+        shell = REPO / "data/instruments/geometry/double-bass-johannsson-shell"
+        bass = CARDS.parent / "double-bass/description.tsv"
+        root = Path(tempfile.mkdtemp())
+        for note in ("E1", "A1", "D2", "G2"):
+            with self.subTest(note=note):
+                out = root / note
+                self.assertEqual(R.main(["--instrument", str(bass), "--note", note,
+                                         "--out", str(out), "--prepare-only"]), 0)
+                packet = json.loads((out / "experiment.native.json").read_bytes())
+                version = "al6" if note == "E1" else "al6la"
+                card = shell / f"bass-shell-lb-eq13-{version}-{note}.material-strings"
+                self.assertEqual(base64.b64decode(packet["source"]), card.read_bytes())
+                files = {a["path"]: base64.b64decode(a["bytes"]) for a in packet["attachments"]}
+                profiles = packet["stringProfiles"]
+                self.assertEqual(files[profiles["shellTablePath"]], (shell / "bass-h19-s2d.tsv").read_bytes())
+                bridge = shell / f"bass-h19-{note[0]}-lb.assembly"
+                self.assertEqual(files[profiles["shellOptionsPath"]], bridge.read_bytes())
+                for token in (card.read_text() + "\n" + bridge.read_text()).split():
+                    if token.endswith(".fsmatpk"):
+                        self.assertEqual(files[token], (EXAMPLES / "packs" / token).read_bytes())
+
+    def test_solo_material_render_refuses_missing_performance_and_conflicting_controls(self):
+        bass = CARDS.parent / "double-bass/description.tsv"
+        desc = sid.StringInstrumentDescription.load(bass)
+        del desc.notes["D2"]["performance"]
+        with self.assertRaisesRegex(ValueError, r"note\.D2\.performance"):
+            desc.resolve_note_plan("D2", REPO)
+        out = Path(tempfile.mkdtemp()) / "conflict"
+        for option in ("--performance", "--bow-card", "--string-index", "--bow-distance-from-bridge"):
+            with self.subTest(option=option), self.assertRaises(SystemExit) as refusal:
+                R.main(["--instrument", str(bass), "--note", "D2", "--out", str(out),
+                        "--prepare-only", option, "0"])
+            self.assertEqual(refusal.exception.code, 2)
+            self.assertFalse(out.exists())
+
     def test_original_shell_sources_reach_native_render_and_portable_export_without_python_lowering(self):
         root = Path(tempfile.mkdtemp()).resolve()
         source = EXAMPLES / "cannone-dominant-g3.material-strings"
@@ -643,16 +679,33 @@ Path(sys.argv[2]).write_bytes(b'render witness')
                  for name in ("wire.fsmatpk", "body.fsmatpk", "fiber.fsmatpk")}
         for name, data in packs.items():
             (root / name).write_bytes(data)
-        self.assertEqual(R.main(["--renderer", str(executable), "--performance", str(source),
-                                 "--stop-profile", str(stops), "--decimate", "--out", str(root / "run")]), 0)
+        args = ["--renderer", str(executable), "--performance", str(source),
+                "--stop-profile", str(stops), "--decimate"]
+        self.assertEqual(R.main([*args, "--bow-trace", "--energy-trace", "--out", str(root / "run")]), 0)
         witness = json.loads((root / "run/render.log").read_text())
         self.assertEqual(witness["performance"], original)
         self.assertEqual(witness["stop"], stop_bytes.hex())
         self.assertEqual((root / "run/stops.profile").read_bytes(), stop_bytes)
         self.assertEqual(witness["packs"], {name: data.hex() for name, data in packs.items()})
-        self.assertEqual(witness["args"], ["--stop-profile", str(root / "run/stops.profile"), "--decimate"])
+        self.assertEqual(witness["args"], ["--stop-profile", str(root / "run/stops.profile"), "--decimate",
+                         "--bow-trace", str(root / "run/bow-trace.tsv"),
+                         "--energy-trace", str(root / "run/energy-trace.tsv")])
+        self.assertEqual(R.main([*args, "--bridge-force", "--out", str(root / "force")]), 0)
+        force = json.loads((root / "force/render.log").read_text())
+        self.assertEqual(force["performance"], original)
+        self.assertEqual(force["args"][-2:], ["--bridge-force", str(root / "force/bridge-force.tsv")])
         self.assertEqual(source.read_text(), original)
         self.assertEqual(stops.read_bytes(), stop_bytes)
+
+    def test_traces_refuse_incompatible_native_writers_before_staging(self):
+        out = Path(tempfile.mkdtemp()) / "conflict"
+        for flags in (["--bridge-force", "--bow-trace"], ["--bridge-force", "--energy-trace"],
+                      ["--energy-trace", "--contact-thermal", "profile"], ["--bow-trace", "--prepare-only"],
+                      ["--bridge-force", "--loaded-response-only", "100", "200", "3", "0"]):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit) as refusal:
+                R.main(["--performance", "absent", "--renderer", "python3", "--out", str(out), *flags])
+            self.assertEqual(refusal.exception.code, 2)
+            self.assertFalse(out.exists())
 
 
 class LoadedResponses(unittest.TestCase):

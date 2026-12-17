@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "serve:native": "node ../kitchen-lab/tools/serve-native-kitchen.mjs --studio",
     "lint": "tsc --noEmit",
     "test": "node --test src/__tests__/kitchenStudio.test.ts",
     "test:wasm": "node --test tests/wasm_studio.test.mjs",

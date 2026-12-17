@@ -56,6 +56,75 @@ pub const EULER_EVOLVED_SOLID_PROFILE_IDENTITY_DOMAIN: &str =
 pub const EULER_MATERIAL_SPECIMEN_IDENTITY_DOMAIN: &str =
     "org.frankensim.fs-euler-disc-e2e.material-specimen.v1";
 
+/// One outer rim in the body frame. The axial run is measured inward
+/// from that rim's cap, independent of which face is presented to the base.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DiscRim {
+    /// Retain the cap/band intersection.
+    Sharp,
+    /// A quarter circle tangent to the cap and the cylindrical band.
+    CircularFillet {
+        /// Positive meridian radius (m).
+        radius_m: f64,
+    },
+    /// A straight meridian cut, with two distinct sharp joins.
+    Chamfer {
+        /// Positive inset from the outer radius (m).
+        radial_m: f64,
+        /// Positive run from the cap plane (m).
+        axial_m: f64,
+    },
+}
+
+impl DiscRim {
+    fn scaled(self, scale: f64) -> Self {
+        match self {
+            Self::Sharp => Self::Sharp,
+            Self::CircularFillet { radius_m } => Self::CircularFillet {
+                radius_m: radius_m * scale,
+            },
+            Self::Chamfer { radial_m, axial_m } => Self::Chamfer {
+                radial_m: radial_m * scale,
+                axial_m: axial_m * scale,
+            },
+        }
+    }
+
+    fn runs(self) -> Result<(f64, f64), DiscProfileError> {
+        match self {
+            Self::Sharp => Ok((0.0, 0.0)),
+            Self::CircularFillet { radius_m } => {
+                positive("fillet_radius_m", radius_m)?;
+                Ok((radius_m, radius_m))
+            }
+            Self::Chamfer { radial_m, axial_m } => {
+                positive("chamfer_radial_m", radial_m)?;
+                positive("chamfer_axial_m", axial_m)?;
+                Ok((radial_m, axial_m))
+            }
+        }
+    }
+
+    fn segment(self, start: MeridianPoint, end: MeridianPoint) -> Option<MeridianSegment> {
+        match self {
+            Self::Sharp => None,
+            Self::CircularFillet { .. } => Some(MeridianSegment::Arc {
+                start,
+                end,
+                // The center shares the cap endpoint's radius and the
+                // band endpoint's height. Both arcs turn counterclockwise.
+                center: if start.radius < end.radius {
+                    point(start.radius, end.axial)
+                } else {
+                    point(end.radius, start.axial)
+                },
+                clockwise: false,
+            }),
+            Self::Chamfer { .. } => Some(MeridianSegment::Line { start, end }),
+        }
+    }
+}
+
 /// The bounded, user-facing profile families admitted by the Euler campaign.
 ///
 /// Every variant revolves a single simple meridian about its local `z` axis.
@@ -64,6 +133,22 @@ pub const EULER_MATERIAL_SPECIMEN_IDENTITY_DOMAIN: &str =
 /// latter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DiscProfileSpec {
+    /// Flat caps and a cylindrical band of strictly positive width. Each
+    /// rim may extend past the midplane if the opposite rim leaves room.
+    RimmedCylinder {
+        /// Radius of the retained outer band (m).
+        outer_radius_m: f64,
+        /// Positive through-bore radius (m), or `None` for a solid.
+        bore_radius_m: Option<f64>,
+        /// Separation of the two cap planes (m).
+        thickness_m: f64,
+        /// Rim adjoining the negative-z cap.
+        lower_outer_edge: DiscRim,
+        /// Rim adjoining the positive-z cap.
+        upper_outer_edge: DiscRim,
+        /// Reject different treatments or dimensions when set.
+        require_symmetric: bool,
+    },
     /// A solid squat cylinder with either sharp or true circular-filleted rims.
     SolidCylinder {
         /// Maximum cylindrical radius (m).
@@ -1263,6 +1348,21 @@ impl DiscProfileSpec {
             }
         };
         let scaled = match self {
+            Self::RimmedCylinder {
+                outer_radius_m,
+                bore_radius_m,
+                thickness_m,
+                lower_outer_edge,
+                upper_outer_edge,
+                require_symmetric,
+            } => Self::RimmedCylinder {
+                outer_radius_m: outer_radius_m * linear_scale,
+                bore_radius_m: bore_radius_m.map(|r| r * linear_scale),
+                thickness_m: thickness_m * linear_scale,
+                lower_outer_edge: lower_outer_edge.scaled(linear_scale),
+                upper_outer_edge: upper_outer_edge.scaled(linear_scale),
+                require_symmetric,
+            },
             Self::SolidCylinder {
                 outer_radius_m,
                 thickness_m,
@@ -1435,6 +1535,71 @@ impl DiscProfileSpec {
         self,
     ) -> Result<(AxisymmetricChart, DiscProfileDimensions), DiscProfileError> {
         match self {
+            Self::RimmedCylinder {
+                outer_radius_m,
+                bore_radius_m,
+                thickness_m,
+                lower_outer_edge,
+                upper_outer_edge,
+                require_symmetric,
+            } => {
+                positive("outer_radius_m", outer_radius_m)?;
+                positive("thickness_m", thickness_m)?;
+                if let Some(radius) = bore_radius_m {
+                    positive("bore_radius_m", radius)?;
+                }
+                let bore = bore_radius_m.unwrap_or(0.0);
+                let (lower_inset, lower_run) = lower_outer_edge.runs()?;
+                let (upper_inset, upper_run) = upper_outer_edge.runs()?;
+                if require_symmetric && lower_outer_edge != upper_outer_edge {
+                    return Err(DiscProfileError::InvalidRelationship {
+                        detail: "symmetric rims require identical lower and upper edges",
+                    });
+                }
+                let half = thickness_m * 0.5;
+                let lower_cap = point(outer_radius_m - lower_inset, -half);
+                let lower_band = point(outer_radius_m, -half + lower_run);
+                let upper_band = point(outer_radius_m, half - upper_run);
+                let upper_cap = point(outer_radius_m - upper_inset, half);
+                // Check both the declared runs and the represented endpoints.
+                // A rounded-away cut must not silently turn into a sharp rim.
+                if lower_inset.max(upper_inset) >= outer_radius_m - bore
+                    || lower_cap.radius <= bore
+                    || upper_cap.radius <= bore
+                    || lower_run + upper_run >= thickness_m
+                    || lower_band.axial >= upper_band.axial
+                {
+                    return Err(DiscProfileError::InvalidRelationship {
+                        detail: "rim cuts must leave both caps and the outer band nonempty",
+                    });
+                }
+                if (lower_run > 0.0
+                    && (lower_cap.radius == outer_radius_m || lower_band.axial == -half))
+                    || (upper_run > 0.0
+                        && (upper_cap.radius == outer_radius_m || upper_band.axial == half))
+                {
+                    return Err(DiscProfileError::InvalidRelationship {
+                        detail: "rim cut is below the resolution of the cap or band",
+                    });
+                }
+                let mut segments = Vec::with_capacity(6);
+                segments.push(line(bore, -half, lower_cap.radius, -half));
+                segments.extend(lower_outer_edge.segment(lower_cap, lower_band));
+                segments.push(MeridianSegment::Line {
+                    start: lower_band,
+                    end: upper_band,
+                });
+                segments.extend(upper_outer_edge.segment(upper_band, upper_cap));
+                segments.push(line(upper_cap.radius, half, bore, half));
+                segments.push(line(bore, half, bore, -half));
+                Ok((
+                    chart_from_segments(segments)?,
+                    DiscProfileDimensions {
+                        outer_radius_m,
+                        thickness_m,
+                    },
+                ))
+            }
             Self::SolidCylinder {
                 outer_radius_m,
                 thickness_m,

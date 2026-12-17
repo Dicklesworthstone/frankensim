@@ -397,6 +397,12 @@ fn current_control_resistivity_swap_changes_solved_expansion_and_retains_termina
                 first_temperature,
                 first.solid().solution().displacement_m[3][0],
             ));
+            // Predict the next increment from the accepted cell powers. A
+            // zero predictor asks Newton to re-equilibrate a stress-free
+            // expansion using only roundoff as its relative force scale.
+            let dt = 0.25;
+            let power = first.report().circuit_thermal.electrical.field.power_w;
+            let guess = [dt * power / 3.0; 3]; // three equal-volume cells in a uniform field
             let (thermal, solid, problem, _) = first.into_parts();
             // Reversing the held current reverses terminal voltage/flux, while
             // its I^2 heat continues on the SAME expanded, source-bound mesh.
@@ -406,16 +412,16 @@ fn current_control_resistivity_swap_changes_solved_expansion_and_retains_termina
                     &problem,
                     prepared,
                     current_drive(terminals, -current),
-                    1.25,
+                    thermal.time_s() + dt,
                     &supports,
                     &[],
                     IncrementSettings::default(),
                     prism_controls(),
-                    &[0.0; 3],
+                    &guess,
                     cx,
                 )
                 .unwrap();
-            check_free_expansion(&next, terminals, rho, -current, first_temperature, 0.25);
+            check_free_expansion(&next, terminals, rho, -current, first_temperature, dt);
             assert_eq!(thermal.time_s(), 1.0);
             assert_eq!(solid.time_s(), 1.0);
         });

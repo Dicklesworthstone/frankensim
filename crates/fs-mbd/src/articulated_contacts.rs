@@ -1,10 +1,13 @@
-//! Simultaneous point impacts over free and supported articulated systems.
+//! Point contact over free and supported articulated systems.
 //!
-//! One contact-space inverse mass is assembled from the existing ABA owner.
+//! For simultaneous impacts one contact-space inverse mass is assembled from the existing ABA owner.
 //! All impulses are solved together and accumulated before any physical state
 //! is evaluated. The caller supplies the event configuration and contact set;
 //! this is not collision detection, position repair, or a contact time stepper.
 //! The normal-only, [`friction`] and [`tangential`] entries share native mechanics.
+
+/// Instantaneous compliant point loads for externally integrated links.
+pub mod compliant;
 
 /// Coupled normal and circular Coulomb friction on original articulated states.
 pub mod friction;

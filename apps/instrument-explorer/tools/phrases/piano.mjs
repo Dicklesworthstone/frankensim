@@ -11,6 +11,27 @@ const directory = process.env.FRANKENSIM_PIANO_BINDING_DIR;
 export const pianoBinding = directory ? pathToFileURL(directory + '/')
   : new URL('../../../instrument-lab/public/live/piano/', import.meta.url);
 
+// Start an independent engine at the destination strike. Only the damper
+// pedal can span this cut. A held key or a latched sostenuto needs history.
+export function restartScore(events, at) {
+  if (!Number.isSafeInteger(at) || at <= 0 ||
+      !events.some(([sample, action]) => sample === at && action === 'note_on')) {
+    throw new RangeError('Expected a strike at the restart frame');
+  }
+  const held = new Set();
+  let pedal = 0;
+  for (const [sample, action, key, value] of events) {
+    if (sample >= at) break;
+    if (action === 'sustain') pedal = value;
+    else if (action === 'note_on') held.add(key);
+    else if (action === 'note_off') held.delete(key);
+    else throw new Error(`Cannot restart across ${action}`);
+  }
+  if (held.size) throw new Error('Cannot restart across a held key');
+  return [[0, 'sustain', 0, pedal],
+    ...events.filter(([sample]) => sample >= at).map(([sample, ...row]) => [sample - at, ...row])];
+}
+
 export function playScore(engine, events, end, block = 1024) {
   const start = engine.stats()[0];
   if (!Number.isSafeInteger(end) || end <= start || end > 48000 * 120 ||
@@ -64,7 +85,7 @@ export function pianoEnergy(engine) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { events, frames, inspectAt, boardPath } = JSON.parse(readFileSync(0, 'utf8'));
+  const { events, frames, inspectAt, boardPath, restartAt } = JSON.parse(readFileSync(0, 'utf8'));
   const { PianoEngine, initSync } = await import(new URL('engine.js', pianoBinding).href);
   const wasm = readFileSync(new URL('engine_bg.wasm', pianoBinding));
   initSync({ module: wasm });
@@ -72,16 +93,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const piano = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10, boardBytes });
   try {
     // playScore uses half-open spans, so simultaneous key events all follow this observation.
-    const prefix = inspectAt == null ? null : playScore(piano, events, inspectAt);
-    const before = prefix && pianoEnergy(piano);
-    const pcm = playScore(piano, events, frames);
+    const restart = restartAt != null;
+    const prefix = restart || inspectAt == null ? null : playScore(piano, events, inspectAt);
+    const before = restart || prefix ? pianoEnergy(piano) : null;
+    const pcm = restart ? playScore(piano, restartScore(events, restartAt), frames - restartAt)
+      : playScore(piano, events, frames);
     const run = { before, end: pianoEnergy(piano), peakPa: piano.stats()[4] };
     const info = JSON.parse(piano.info());
     const { boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz } = info;
     console.error(JSON.stringify({ boardCoordinates, boardExactLowModes, mechanicalRateHz, silentBankHz,
       boardSha256: boardBytes && createHash('sha256').update(boardBytes).digest('hex'),
       wasmSha256: createHash('sha256').update(wasm).digest('hex'), run }));
-    // Raw mono float pressure / 10 Pa. Only phrasekit applies listening gain.
+    // Raw mono float pressure / 10 Pa. The caller applies the shared listening gain.
     if (prefix) process.stdout.write(new Uint8Array(prefix.buffer));
     process.stdout.write(new Uint8Array(pcm.buffer));
   } finally {

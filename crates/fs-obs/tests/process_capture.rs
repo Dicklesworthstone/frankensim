@@ -600,3 +600,315 @@ fn termination_never_substitutes_for_a_final_receipt() {
         } if final_receipt == receipt
     ));
 }
+
+// =========================================================================
+// V.3.3 Burst volume, multi-sink fan-out, retention/disk exhaustion,
+// durable-spill commit-before-pointer & crash recovery, pretty projection,
+// and gap-count deletion mutation kills (i94v.7.3.3)
+// =========================================================================
+
+use fs_obs::process::{
+    DurableSpillStage, ProcessAuditError, ProcessAuditGuardMask, SinkEndpointState,
+    SpillCommitError, audit_process_stream, audit_process_stream_with_mask, evaluate_multi_sink,
+    recover_durable_spills, render_process_event_pretty,
+};
+
+#[test]
+fn burst_and_sustained_volume_stays_bounded_and_conserves_every_drop_and_byte() {
+    let mut capture = ProcessCapture::new(policy(8, 8, 16, 4));
+    let mut emitter = Emitter::new("burst-session", "worker-7");
+    let mut emitted_events = Vec::new();
+
+    // 4,000 burst telemetry + diagnostic frames with periodic drains.
+    for ordinal in 1..=2_000u64 {
+        let class = if ordinal % 5 == 0 {
+            ProcessEventClass::Diagnostic
+        } else {
+            ProcessEventClass::Telemetry
+        };
+        let payload = if ordinal % 7 == 0 {
+            b"oversized-payload-exceeding-16-bytes-cap".as_slice()
+        } else {
+            b"ok".as_slice()
+        };
+        let decision = capture.offer(
+            frame(ProcessStream::Stdout, ordinal, class, payload),
+            CaptureCancellation::Running,
+            SinkAvailability::Ready,
+        );
+        if matches!(decision, CaptureDecision::Backpressure { .. }) {
+            while let Some(g) = capture.pop_gap() {
+                emitted_events.push(g.into_event(&mut emitter, None));
+            }
+            while let Some(f) = capture.pop_frame() {
+                emitted_events.push(f.into_event(&mut emitter, None));
+            }
+            let retry = capture.offer(
+                frame(ProcessStream::Stdout, ordinal, class, payload),
+                CaptureCancellation::Running,
+                SinkAvailability::Ready,
+            );
+            assert!(matches!(
+                retry,
+                CaptureDecision::Enqueued { .. } | CaptureDecision::Dropped { .. }
+            ));
+        }
+        assert!(
+            capture.frame_len() <= 8,
+            "resident frames must stay bounded"
+        );
+        assert!(capture.gap_len() <= 8, "resident gaps must stay bounded");
+        if ordinal % 25 == 0 {
+            while let Some(f) = capture.pop_frame() {
+                emitted_events.push(f.into_event(&mut emitter, None));
+            }
+            while let Some(g) = capture.pop_gap() {
+                emitted_events.push(g.into_event(&mut emitter, None));
+            }
+        }
+    }
+    while let Some(f) = capture.pop_frame() {
+        emitted_events.push(f.into_event(&mut emitter, None));
+    }
+    while let Some(g) = capture.pop_gap() {
+        emitted_events.push(g.into_event(&mut emitter, None));
+    }
+
+    let metrics = capture.metrics();
+    assert_eq!(metrics.original_frames, 2_000);
+    assert_eq!(metrics.enqueued_frames + metrics.dropped_frames, 2_000);
+    assert!(metrics.dropped_frames > 0);
+    assert!(metrics.max_queue_depth <= 8);
+    assert!(metrics.max_gap_depth <= 8);
+
+    let closure = ProcessClosure::reconcile(
+        process(),
+        ProcessTermination::Exited(0),
+        Some(FinalReceiptId::new("op-receipt-burst").expect("id")),
+    );
+    let audit = audit_process_stream(&emitted_events, metrics, &closure)
+        .expect("full burst stream must conserve every drop and omitted byte");
+    assert!(audit.closure_complete);
+    assert_eq!(audit.accounted_dropped_frames, metrics.dropped_frames);
+    assert_eq!(audit.accounted_omitted_bytes, metrics.omitted_inline_bytes);
+
+    // Pretty CLI lines render directly from typed events.
+    for ev in emitted_events.iter().take(10) {
+        let pretty = render_process_event_pretty(ev).expect("typed process event renders pretty");
+        assert!(pretty.starts_with("[frame ") || pretty.starts_with("[gap "));
+    }
+}
+
+#[test]
+fn multi_sink_dead_slow_and_retention_exhaustion_preserve_critical_honesty() {
+    // 1. Optional mirror dead + required durable sink ready -> Critical STILL succeeds!
+    let sinks_mirror_dead = [
+        SinkEndpointState {
+            sink_id: "ledger-durable".to_string(),
+            availability: SinkAvailability::Ready,
+            required_for_critical: true,
+        },
+        SinkEndpointState {
+            sink_id: "tty-mirror".to_string(),
+            availability: SinkAvailability::Failed(SinkFailure::BrokenPipe),
+            required_for_critical: false,
+        },
+    ];
+    let d_crit = evaluate_multi_sink(&sinks_mirror_dead, ProcessEventClass::Critical);
+    assert_eq!(d_crit.effective, SinkAvailability::Ready);
+    assert_eq!(d_crit.degraded_sinks.len(), 1);
+    assert!(d_crit.failed_blocking_sinks.is_empty());
+
+    // 2. Required durable sink hits RetentionBudgetExhausted -> Critical MUST fail closed!
+    let sinks_required_dead = [
+        SinkEndpointState {
+            sink_id: "ledger-durable".to_string(),
+            availability: SinkAvailability::Failed(SinkFailure::RetentionBudgetExhausted),
+            required_for_critical: true,
+        },
+        SinkEndpointState {
+            sink_id: "tty-mirror".to_string(),
+            availability: SinkAvailability::Ready,
+            required_for_critical: false,
+        },
+    ];
+    let d_crit_fail = evaluate_multi_sink(&sinks_required_dead, ProcessEventClass::Critical);
+    assert_eq!(
+        d_crit_fail.effective,
+        SinkAvailability::Failed(SinkFailure::RetentionBudgetExhausted)
+    );
+    let mut capture = ProcessCapture::new(policy(4, 4, 64, 1));
+    assert!(matches!(
+        capture.offer(
+            frame(
+                ProcessStream::Stdout,
+                1,
+                ProcessEventClass::Critical,
+                b"proof-record",
+            ),
+            CaptureCancellation::Running,
+            d_crit_fail.effective,
+        ),
+        CaptureDecision::CriticalFailure {
+            failure: fs_obs::process::CriticalCaptureFailure {
+                reason: CriticalFailureReason::Sink(SinkFailure::RetentionBudgetExhausted),
+                ..
+            },
+            ..
+        }
+    ));
+
+    // Meanwhile diagnostic traffic can still use the healthy mirror sink.
+    let d_diag = evaluate_multi_sink(&sinks_required_dead, ProcessEventClass::Diagnostic);
+    assert_eq!(d_diag.effective, SinkAvailability::Ready);
+
+    // Empty sink list always fails closed.
+    let d_empty = evaluate_multi_sink(&[], ProcessEventClass::Critical);
+    assert_eq!(
+        d_empty.effective,
+        SinkAvailability::Failed(SinkFailure::Unavailable)
+    );
+}
+
+#[test]
+fn durable_spill_requires_commit_before_pointer_and_crash_recovery_flags_orphans() {
+    let payload = b"large-proof-witness-content-0123456789";
+    let staged_unflushed =
+        DurableSpillStage::stage("artifact://spill/unflushed", payload).expect("stage");
+    let expected = staged_unflushed.expected_hash().to_string();
+
+    // Commit before durable flush MUST refuse!
+    assert!(matches!(
+        staged_unflushed.verify_and_commit(&expected, false),
+        Err(SpillCommitError::NotDurablyFlushed { .. })
+    ));
+
+    // Commit with mismatched digest MUST refuse!
+    let staged_bad_hash =
+        DurableSpillStage::stage("artifact://spill/corrupt", payload).expect("stage");
+    assert!(matches!(
+        staged_bad_hash.verify_and_commit("deadbeefdeadbeef", true),
+        Err(SpillCommitError::HashMismatch { .. })
+    ));
+
+    // Commit AFTER durable flush + exact hash match succeeds!
+    let staged_ok = DurableSpillStage::stage("artifact://spill/ok", payload).expect("stage");
+    let pointer = staged_ok
+        .verify_and_commit(&expected, true)
+        .expect("verified durable commit");
+
+    // Crash recovery with one committed pointer and one uncommitted orphan staged spill.
+    let orphan = DurableSpillStage::stage("artifact://spill/orphan", b"lost-on-crash").unwrap();
+    let report = recover_durable_spills(&[pointer.clone()], &[orphan]);
+    assert_eq!(report.recovered_committed, vec![pointer]);
+    assert_eq!(
+        report.uncommitted_orphans,
+        vec!["artifact://spill/orphan".to_string()]
+    );
+    assert_eq!(report.lost_staged_bytes, 13);
+    let impact = report
+        .impact
+        .expect("uncommitted orphan must demote closure");
+    assert_eq!(impact.completeness, EvidenceCompleteness::Incomplete);
+    assert_eq!(impact.integrity, EvidenceIntegrity::Unchecked);
+    assert_eq!(impact.promotion, PromotionEffect::Demoted);
+}
+
+#[test]
+fn favorable_gap_count_deletion_and_missing_receipt_mutation_kills() {
+    let mut capture = ProcessCapture::new(policy(1, 4, 64, 1));
+    let mut emitter = Emitter::new("mut-session", "worker-7");
+    let _ = capture.offer(
+        frame(
+            ProcessStream::Stderr,
+            1,
+            ProcessEventClass::Diagnostic,
+            b"kept",
+        ),
+        CaptureCancellation::Running,
+        SinkAvailability::Ready,
+    );
+    let _ = capture.offer(
+        frame(
+            ProcessStream::Stderr,
+            2,
+            ProcessEventClass::Diagnostic,
+            b"drop-1",
+        ),
+        CaptureCancellation::Running,
+        SinkAvailability::Ready,
+    );
+    let _ = capture.offer(
+        frame(
+            ProcessStream::Stderr,
+            3,
+            ProcessEventClass::Diagnostic,
+            b"drop-2",
+        ),
+        CaptureCancellation::Running,
+        SinkAvailability::Ready,
+    );
+
+    let mut events = Vec::new();
+    while let Some(f) = capture.pop_frame() {
+        events.push(f.into_event(&mut emitter, None));
+    }
+    while let Some(g) = capture.pop_gap() {
+        events.push(g.into_event(&mut emitter, None));
+    }
+    let metrics = capture.metrics();
+    let good_closure = ProcessClosure::reconcile(
+        process(),
+        ProcessTermination::Exited(0),
+        Some(FinalReceiptId::new("receipt-ok").unwrap()),
+    );
+
+    // Baseline passes.
+    assert!(audit_process_stream(&events, metrics, &good_closure).is_ok());
+
+    // Hostile mutation: delete the ProcessGap record to try to hide 2 dropped frames!
+    let gap_deleted: Vec<_> = events
+        .iter()
+        .filter(|e| !matches!(e.kind, EventKind::ProcessGap { .. }))
+        .cloned()
+        .collect();
+    assert!(matches!(
+        audit_process_stream(&gap_deleted, metrics, &good_closure),
+        Err(ProcessAuditError::DroppedCountMismatch {
+            metrics_dropped: 2,
+            emitted_gap_dropped: 0,
+        })
+    ));
+    // Disabling the conservation guard lets the gap deletion slip through (proving the guard kills it).
+    assert!(
+        audit_process_stream_with_mask(
+            &gap_deleted,
+            metrics,
+            &good_closure,
+            ProcessAuditGuardMask {
+                enforce_gap_count_conservation: false,
+                ..ProcessAuditGuardMask::ALL
+            }
+        )
+        .is_ok()
+    );
+
+    // Signal/host death without a final receipt -> closure_complete MUST be false under ALL,
+    // and disabling enforce_final_receipt_reconciliation would falsely flip it green!
+    let gap_closure = ProcessClosure::reconcile(process(), ProcessTermination::HostLost, None);
+    let real = audit_process_stream(&events, metrics, &gap_closure).unwrap();
+    let mutated = audit_process_stream_with_mask(
+        &events,
+        metrics,
+        &gap_closure,
+        ProcessAuditGuardMask {
+            enforce_final_receipt_reconciliation: false,
+            ..ProcessAuditGuardMask::ALL
+        },
+    )
+    .unwrap();
+    assert!(!real.closure_complete);
+    assert!(real.impact.is_some());
+    assert!(mutated.closure_complete);
+    assert!(mutated.impact.is_none());
+}

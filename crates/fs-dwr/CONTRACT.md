@@ -31,6 +31,13 @@ that knows the difference.
   `z_{h/2} - z_h`; every requested corner in either active space must
   exist and be finite, so a non-nested topology never becomes a plausible
   zero coefficient.
+- `estimate_compliance_controlled` fixes the boundary data to zero and
+  the goal weight to the deterministic source `f`. For this symmetric
+  problem the primal also solves the coarse adjoint equation. `ScalarSolve`
+  retains its space, nodal values, iteration count and typed residual
+  measurement for downstream sampling. The enriched solve and active
+  hierarchy checks still apply. Stopping between phases returns `Ok(None)`.
+  G5 compares the indicators and objective to the general three-solve path.
 - `estimate_elasticity_compliance` → `ElasticityDwrEstimate`: vector
   CutFEM compliance estimator with `J_h = b_h^T u_h`. Symmetry makes the
   compliance adjoint equal to the primal, so the enriched weight is the

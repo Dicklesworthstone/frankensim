@@ -16,6 +16,7 @@ pub mod kinetics;
 pub mod solver1d;
 #[cfg(feature = "porous-3d")]
 pub mod solver3d;
+pub mod transport_ladder;
 
 use core::fmt;
 use fs_exec::Cancelled;

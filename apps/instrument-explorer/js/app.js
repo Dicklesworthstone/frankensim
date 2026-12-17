@@ -1,5 +1,5 @@
 // Instrument Explorer: data loading, DOM helpers and the hash router shared by the views.
-import { stopAll, mountNowPlaying } from './audio.js';
+import { stopAll, mountNowPlaying, registerPhraseAudio } from './audio.js';
 
 export const DATA = 'data/';
 
@@ -16,7 +16,10 @@ export function getJSON(path) {
     });
     const p = load().catch(e => e instanceof TypeError || e instanceof SyntaxError || e.transient
       ? new Promise(res => setTimeout(res, 600)).then(load)
-      : Promise.reject(e));
+      : Promise.reject(e)).then(doc => {
+        if (Array.isArray(doc?.phrases)) registerPhraseAudio(doc.phrases);
+        return doc;
+      });
     cache.set(path, p);
     p.catch(() => { if (cache.get(path) === p) cache.delete(path); });
   }

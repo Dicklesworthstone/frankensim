@@ -11,6 +11,66 @@ from percussion_metrics import describe, measure_wav
 
 
 class PercussionMetricsTests(unittest.TestCase):
+    def test_octave_falls_reject_kick_leakage_and_keep_delayed_energy(self):
+        """G1/G3. A 20 dB amplitude drop of exp(-t/tau) takes tau * ln(10)."""
+        import kitgrade
+        t = np.arange(2 * kitgrade.SR) / kitgrade.SR
+        bass = np.sin(2 * np.pi * 44 * t) * np.exp(-t / .55)
+        for i, fc in enumerate(kitgrade.OCT[1:8]):
+            tone = np.sin(2 * np.pi * fc * t) * np.exp(-t / .12)
+            decay = kitgrade.decay_ms(tone)
+            self.assertAlmostEqual(decay[i], 120 * np.log(10), delta=10)
+            self.assertEqual(sum(ms is not None for ms in decay), 1)
+            if fc == 125:
+                self.assertEqual(kitgrade.decay_ms(bass + .1 * tone)[0], decay[i])
+        for onset in (.6, 1.6):
+            late = np.where(t >= onset, .3 * np.sin(2 * np.pi * 4000 * t) * np.exp(-(t - onset) / .1), 0)
+            self.assertAlmostEqual(kitgrade.decay_ms(bass + late)[5], 100 * np.log(10), delta=10)
+
+    def test_zero_padding_does_not_measure_the_gate_or_the_filter_ring_down(self):
+        """G3. Cut, slowly decaying and short impulse inputs have no observed tail."""
+        import kitgrade
+        sr = 48000
+        t = np.arange(2 * sr) / sr
+        tone = np.cos(2 * np.pi * 1000 * t)
+        for x in (np.where(t < .25, tone, 0), np.where(t < .25, tone * 10**(-t), 0),
+                  np.where(t < .005, tone, 0)):
+            d = describe(x, sr)
+            for key, value in d.items():
+                if key.startswith(("edt_", "t20_")) or key == "time_to_minus40_s":
+                    self.assertIsNone(value, key)
+            self.assertEqual(kitgrade.decay_ms(x), [None] * 7)
+        ringing = tone * 10**(-3*t)
+        times = kitgrade.decay_ms(ringing)
+        self.assertAlmostEqual(times[3], 1000 / 3, delta=10)
+        self.assertEqual(sum(d is not None for d in times), 1)
+        self.assertIsNone(kitgrade.log_decay_gap(times, [None] * 7))
+        # A zero channel cannot censor another microphone or a later strike.
+        stereo = np.column_stack((np.zeros_like(t), ringing))
+        self.assertAlmostEqual(describe(stereo, sr)["t20_1000_s"], 1, delta=.01)
+        stereo[sr // 2:sr, :] = 0
+        stereo[sr:, 0] = tone[sr:]
+        states = {}
+        self.assertIsNone(describe(stereo, sr, centroid_states=states)["time_to_minus40_s"])
+        self.assertEqual(states["centroid_1000ms_hz"], "observed")
+        # A partly captured window cannot use a digital cut as its second half.
+        stereo[sr:, :] = 0
+        stereo[sr // 2:sr, 1] = tone[sr // 2:sr]
+        describe(stereo, sr, centroid_states=states)
+        self.assertEqual(states["centroid_1000ms_hz"], "short")
+
+    def test_quiet_extension_cannot_supply_a_missing_octave_fit(self):
+        """G3. The high tone is quiet relative to the drum but never decays."""
+        sr = 48000
+        t = np.arange(sr // 2) / sr
+        drum = np.sin(2 * np.pi * 125 * t) * 10 ** (-8 * t)
+        hit = drum + .002 * np.sin(2 * np.pi * 4000 * t)
+        for audio in (hit, np.pad(hit, (0, sr))):
+            d = describe(audio, sr)
+            for method in ("edt", "t20"):
+                self.assertIsNone(d[f"{method}_4000_s"])
+                self.assertAlmostEqual(d[f"{method}_125_s"], 60 / 160, delta=.005)
+
     def test_centroid_and_click_follow_onset_in_antiphase_stereo(self):
         sr = 44100
         t = np.arange(round(1.2 * sr)) / sr

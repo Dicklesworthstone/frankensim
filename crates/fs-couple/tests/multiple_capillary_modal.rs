@@ -77,7 +77,9 @@ fn network(
                 modes.push(ModalAcousticMode {
                     angular_frequency_rad_s: [180.0, 230.0, 270.0][i],
                     damping_ratio: 0.03,
-                    pressure_per_modal_velocity: C64 { re: 0.5, im: 0.1 },
+                    // The bridges transmit internal forces and cannot fix the
+                    // common translation required by a static pressure offset.
+                    pressure_per_modal_velocity: C64 { re: 0.5, im: 0.0 },
                 });
             }
             let mut model =

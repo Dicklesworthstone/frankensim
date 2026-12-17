@@ -194,6 +194,18 @@ branch, no per-task branch, and no scratch worktree.
 > checkout on `main`; when mirroring `master` is explicitly requested by the
 > owner, fast-forward/reset `master` and `origin/master` to match `main` so
 > `main` remains the single canonical source of truth.
+>
+> **Owner re-verification (2026-12-14):** Re-audited `git worktree list`,
+> `.git/worktrees`, sibling project paths, `refs/jade/merge-c11`, and
+> `stash@{0}` — confirmed zero linked worktrees or stray frankensim clones
+> exist and all prior worktree/merge-c11 code is already on `main`. The
+> absolute ban on git worktrees for any reason remains permanently in force.
+>
+> **Owner reinforcement (2026-12-17):** The owner again asked for all useful
+> code to live on `main`, mirrored to `master`, and for **no git worktree ever
+> to be used again for any reason**. An audit that day found zero linked
+> worktrees. Uncommitted work in this checkout counts as unlanded work: finish
+> it, verify it and commit it to `main`, or say in Agent Mail who owns it.
 
 ### FORBIDDEN
 
@@ -510,9 +522,9 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-12-06:
+As of 2026-12-17:
 
-- `crates/` holds 201 flat `fs-*` crates (179 in the native workspace, 22
+- `crates/` holds 169 flat `fs-*` crates (164 in the native workspace, 5
   standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
@@ -530,7 +542,8 @@ As of 2026-12-06:
   verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
   `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
   `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`,
-  `kitchen-whatif`) backed by the extracted L3 domain crate `crates/fs-kitchen`.
+  `kitchen-whatif`) backed by `fs_thermal::facility` and
+  `fs_system::lowering::owners::facility`.
 - `data/` holds material database packs (`data/matdb`), instrument
   measurements (`data/instruments`), and reference and V&V corpora.
 - `docs/` holds design and decision records.

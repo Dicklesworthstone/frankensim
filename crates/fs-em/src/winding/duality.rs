@@ -400,6 +400,15 @@ impl PlanarFilamentLoop {
         let end_leakage_wb = self.terminal.leakage_model.leakage_h() * terminal_current_a;
         let stokes_defect_wb = (active_de_rham - active_stokes).abs();
         let total_linkage_wb = active_de_rham + end_leakage_wb;
+        if !active_de_rham.is_finite()
+            || !active_stokes.is_finite()
+            || !end_leakage_wb.is_finite()
+            || !total_linkage_wb.is_finite()
+        {
+            return Err(WindingDualityError::InvalidInput(
+                "planar filament linkage overflowed representable finite range",
+            ));
+        }
 
         Ok(FilamentPairingReceipt {
             terminal_id: self.terminal.terminal_id.clone(),
@@ -463,6 +472,11 @@ impl SpatialFilamentLoop {
             }
             c_vec[e] += i64::from(s);
         }
+        if c_vec.iter().all(|&v| v == 0) {
+            return Err(WindingDualityError::InvalidInput(
+                "SpatialFilamentLoop::loop_edges cancels to a trivial zero 1-cycle",
+            ));
+        }
         // Check d0^T c == 0:
         let mut vert_bal = vec![0i64; n_verts];
         for (e, &ce) in c_vec.iter().enumerate() {
@@ -483,7 +497,8 @@ impl SpatialFilamentLoop {
             }
         }
 
-        // Check d1^T S == c:
+        // Check d1^T S == c and nonzero net 2-chain:
+        let mut s_vec = vec![0i64; n_faces];
         let mut boundary_s = vec![0i64; n_edges];
         for &(f, sf) in &self.spanning_faces {
             if f >= n_faces || (sf != 1 && sf != -1) {
@@ -491,9 +506,15 @@ impl SpatialFilamentLoop {
                     "invalid face index or sign in SpatialFilamentLoop::spanning_faces",
                 ));
             }
+            s_vec[f] += i64::from(sf);
             for &(e, de) in &d1.rows[f] {
                 boundary_s[e] += i64::from(sf) * i64::from(de);
             }
+        }
+        if s_vec.iter().all(|&v| v == 0) {
+            return Err(WindingDualityError::InvalidInput(
+                "SpatialFilamentLoop::spanning_faces cancels to a trivial zero 2-chain",
+            ));
         }
         for e in 0..n_edges {
             if boundary_s[e] != c_vec[e] {
@@ -557,6 +578,16 @@ impl SpatialFilamentLoop {
         let active_de_rham = sign * turns * loop_sum;
         let active_stokes = sign * turns * surf_sum;
         let end_leakage_wb = self.terminal.leakage_model.leakage_h() * terminal_current_a;
+        let total_linkage_wb = active_de_rham + end_leakage_wb;
+        if !active_de_rham.is_finite()
+            || !active_stokes.is_finite()
+            || !end_leakage_wb.is_finite()
+            || !total_linkage_wb.is_finite()
+        {
+            return Err(WindingDualityError::InvalidInput(
+                "spatial filament linkage overflowed representable finite range",
+            ));
+        }
         Ok(FilamentPairingReceipt {
             terminal_id: self.terminal.terminal_id.clone(),
             orientation_sign: sign,
@@ -565,7 +596,7 @@ impl SpatialFilamentLoop {
             active_linkage_stokes_wb: active_stokes,
             stokes_defect_wb: (active_de_rham - active_stokes).abs(),
             end_leakage_wb,
-            total_linkage_wb: active_de_rham + end_leakage_wb,
+            total_linkage_wb,
             cycle_edge_count: self.loop_edges.len(),
             spanning_entity_count: self.spanning_faces.len(),
         })
@@ -699,9 +730,26 @@ pub fn evaluate_planar_distributed_linkage(
         }
     }
 
+    if (pos_turns - terminal.turns).abs() > turn_balance_tolerance
+        || (neg_turns - terminal.turns).abs() > turn_balance_tolerance
+    {
+        return Err(WindingDualityError::InvalidInput(
+            "unit_current_profile_per_m2 positive/negative turn integral does not match terminal.turns",
+        ));
+    }
+
     let sign = terminal.orientation.sign();
     let active_linkage_wb = sign * active_int;
     let end_leakage_wb = terminal.leakage_model.leakage_h() * terminal_current_a;
+    let total_linkage_wb = active_linkage_wb + end_leakage_wb;
+    if !active_linkage_wb.is_finite()
+        || !end_leakage_wb.is_finite()
+        || !total_linkage_wb.is_finite()
+    {
+        return Err(WindingDualityError::InvalidInput(
+            "distributed planar linkage overflowed representable finite range",
+        ));
+    }
     Ok(DistributedPairingReceipt {
         terminal_id: terminal.terminal_id.clone(),
         orientation_sign: sign,
@@ -710,7 +758,7 @@ pub fn evaluate_planar_distributed_linkage(
         max_component_turn_imbalance: max_imbalance,
         active_linkage_wb,
         end_leakage_wb,
-        total_linkage_wb: active_linkage_wb + end_leakage_wb,
+        total_linkage_wb,
     })
 }
 
@@ -755,9 +803,11 @@ pub fn cross_check_filament_vs_distributed(
         || max_rel_discrepancy < 0.0
         || !max_abs_discrepancy_wb.is_finite()
         || max_abs_discrepancy_wb < 0.0
+        || !filament.total_linkage_wb.is_finite()
+        || !distributed.total_linkage_wb.is_finite()
     {
         return Err(WindingDualityError::InvalidInput(
-            "cross-check tolerances must be finite and non-negative",
+            "cross-check linkages and tolerances must be finite and non-negative",
         ));
     }
     let abs_disc = (filament.total_linkage_wb - distributed.total_linkage_wb).abs();
@@ -843,17 +893,24 @@ pub fn verify_massive_conductor_ampere_period(
             "ampere_loop_edges must be non-empty and within budget",
         ));
     }
-    // Certify closed 1-cycle d0^T gamma == 0:
+    // Certify closed nonzero 1-cycle d0^T gamma == 0:
     let mut vert_bal = vec![0i64; n_verts];
+    let mut edge_bal = vec![0i64; n_edges];
     for &(e, s) in &spec.ampere_loop_edges {
         if e >= n_edges || (s != 1 && s != -1) {
             return Err(WindingDualityError::InvalidInput(
                 "invalid edge or sign in ampere_loop_edges",
             ));
         }
+        edge_bal[e] += i64::from(s);
         let [u, v] = mesh.edges()[e];
         vert_bal[u as usize] -= i64::from(s);
         vert_bal[v as usize] += i64::from(s);
+    }
+    if edge_bal.iter().all(|&c| c == 0) {
+        return Err(WindingDualityError::InvalidInput(
+            "ampere_loop_edges cancels to a trivial zero 1-cycle",
+        ));
     }
     for (v, &bal) in vert_bal.iter().enumerate() {
         if bal != 0 {
@@ -900,6 +957,11 @@ pub fn verify_massive_conductor_ampere_period(
     }
     let expected = spec.terminal.orientation.sign() * spec.terminal.turns * enclosed_current_a;
     let defect_a = (circulation_a - expected).abs();
+    if !circulation_a.is_finite() || !expected.is_finite() || !defect_a.is_finite() {
+        return Err(WindingDualityError::InvalidInput(
+            "massive conductor Ampere circulation overflowed representable finite range",
+        ));
+    }
     if defect_a > tolerance_a {
         return Err(WindingDualityError::AmperePeriodRefused {
             reason: "ampere_circulation_mismatch",
@@ -1055,6 +1117,20 @@ pub fn planar_filament_linkage_vjp(
             "thickness_m must be finite positive",
         ));
     }
+    match mesh.metric() {
+        fs_rep_mesh::Metric2::Planar { thickness } => {
+            if (thickness - thickness_m).abs() > 1.0e-12 * thickness_m.max(1.0) {
+                return Err(WindingDualityError::InvalidInput(
+                    "thickness_m does not match mesh Metric2::Planar thickness",
+                ));
+            }
+        }
+        _ => {
+            return Err(WindingDualityError::InvalidInput(
+                "planar_filament_linkage_vjp requires a Metric2::Planar mesh",
+            ));
+        }
+    }
     filament.certify_topology(mesh)?;
     let mut grad = vec![0.0_f64; mesh.vertices().len()];
     let coeff = filament.terminal.orientation.sign() * filament.terminal.turns * thickness_m;
@@ -1075,6 +1151,11 @@ pub fn planar_distributed_linkage_vjp(
     unit_current_profile_per_m2: &[f64],
 ) -> Result<LinearPairingVjpReceipt, WindingDualityError> {
     terminal.validate()?;
+    if !matches!(mesh.metric(), fs_rep_mesh::Metric2::Planar { .. }) {
+        return Err(WindingDualityError::InvalidInput(
+            "planar_distributed_linkage_vjp requires a Metric2::Planar mesh",
+        ));
+    }
     if terminal.realization != WindingRealization::DistributedStranded {
         return Err(WindingDualityError::InvalidInput(
             "planar_distributed_linkage_vjp requires WindingRealization::DistributedStranded",

@@ -256,6 +256,17 @@ fn assembly_study_run_enforces_units_qmc_ceiling_tiny_memory_capabilities_and_pa
     // 1. Typed preflight refusals through FrankenScript `(study.run ...)` never create a ledger.
     let cases = [
         (
+            "fo_duplicate_load",
+            "0x111201",
+            fo_src.replace(
+                "(variables",
+                r#"(variables (var "shadow" :target (source "load") :initial 9N :bounds (2N 25N))"#,
+            ),
+            "",
+            "cli-assembly-study-duplicate-target",
+            "shadow",
+        ),
+        (
             "fo_bad_unit",
             "0x111201",
             fo_src.replace(":target 0.009m", ":target 0.009K"),
@@ -323,7 +334,7 @@ fn assembly_study_run_enforces_units_qmc_ceiling_tiny_memory_capabilities_and_pa
                 .replace(":propagate-cards true", ":propagate-cards false"),
             " :budget 4",
             "frankenscript-study-budget",
-            "at least 8 atomic evaluations",
+            "at least 9 atomic evaluations",
         ),
     ];
     for (tag, seed, src, budget_clause, code_needle, detail_needle) in cases {

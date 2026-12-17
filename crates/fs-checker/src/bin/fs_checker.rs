@@ -167,6 +167,13 @@ fn main() -> ExitCode {
                 i += 1;
             }
             "--expected-root" => {
+                if expected_root.is_some() {
+                    eprint!(
+                        "{}",
+                        format_error_json("checker-usage", "duplicate --expected-root")
+                    );
+                    return ExitCode::from(EXIT_USAGE);
+                }
                 let Some(hex) = args.get(i + 1) else {
                     eprint!(
                         "{}",

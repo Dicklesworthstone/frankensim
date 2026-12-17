@@ -51,7 +51,7 @@
 //   {type:'error', message}
 import init, { KitPiece } from './engine.js';
 import { createLane } from '../lane.js';
-import { levelFix } from './levels.js';
+import { levelFix, settleSnare } from './levels.js';
 import { gasSourcePacket } from '../gas-sources.js';
 
 let piece = null;
@@ -311,12 +311,14 @@ self.onmessage = async (event) => {
       const gasSources = gasSourcePacket(gasRecord, m.gasSources);
       const refused = [];
       const pick = choose(m.piece, m.scales || [2.5, 3, 3.5, 4, 5, 6, 7, 8], m.minRealtime || 1.7, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112, gasRecord, materials, gasSources, hihatPedal, refused);
-      piece = pick.piece || makePiece(m.piece, pick.scale, gasRecord, materials, gasSources, hihatPedal);
+      const selected = pick.piece || makePiece(m.piece, pick.scale, gasRecord, materials, gasSources, hihatPedal);
+      piece = m.piece === 'snare' ? settleSnare(selected) : selected;
       // The grid correction table describes the original material presets.
       // A source-bound swap keeps the declared pressure gain; it is never
       // normalized back to a bronze/Mylar stroke's level.
       // The shared pedal trajectory has no measured level table; keep its declared gain.
-      const measuredLevels = m.piece !== 'hihat' && materials === undefined && gasSources === undefined;
+      const measuredLevels = m.piece !== 'hihat' && materials === undefined && gasSources === undefined
+        && (m.piece !== 'snare' || table?.snarePreloadSettled === true);
       fix = measuredLevels ? levelFix(table, m.piece, pick.scale, pageGain) : 1;
       gain = pageGain * fix;
       const engine = {

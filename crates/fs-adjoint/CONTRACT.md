@@ -590,3 +590,10 @@ between the two policy passes.
   central FD through the gate, grazing refusal with explicit excuse, exact VJP
   dot-product identities, completeness-lint failures (unregistered, excluded
   non-free input, non-smooth op), and cancellation.
+- `tests/adjoint_composition_e2.rs` (`e2.adjoint_composition`, registered via
+  `tests/e2e/new_domains/contributions/easb/e2.toml`) verifies a multi-event
+  two-bounce coupled saltation trajectory against independent central FD,
+  operator-family VJP identities, bitwise replay determinism, upfront
+  finiteness/length checks on `terminal_cotangent`/`params`/`directions`,
+  length-prefixed content-addressed digests, vacuous-signal refusal, and 4/4
+  hostile refusals.

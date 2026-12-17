@@ -2,11 +2,11 @@
  * Local Native Loopback Companion for apps/kitchen-lab (`tools/serve-native-kitchen.mjs`).
  *
  * Mirrors apps/instrument-lab/tools/serve-native-wind.mjs:
- * - Serves the built `dist/` static app with COOP/COEP headers on localhost
+ * - Serves the built Lab or (--studio) Studio app and API on the same origin
  * - Exposes `GET /api/status` disclosing whether native `frankensim` binary is available
  * - Exposes `POST /api/run-fsim` validating raw `.fsim` edits against Law V-L16 OEM gate
  *   and invoking native `frankensim` with bounded memory/wall-time timeout to return
- *   verified conservation receipts (or an honest HTTP 503 JSON explanation when the
+ *   structural project validation (or an HTTP 503 JSON explanation when the
  *   native binary is not built yet).
  */
 
@@ -21,7 +21,6 @@ import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_ROOT = path.resolve(HERE, "..");
-const DIST_DIR = path.join(APP_ROOT, "dist");
 const MAX_FSIM_BYTES = 256 * 1024;
 const NATIVE_TIMEOUT_MS = 30_000;
 
@@ -148,7 +147,40 @@ function runBinaryValidate(binPath, fsimPath) {
   });
 }
 
-export function createNativeKitchenServer() {
+// The browser-only preview never needs the native API, a dist build, or access
+// to the rest of the candidate directory. Pin the JS and WASM together at startup.
+export function createKitchenRunServer(engine = process.env.KITCHEN_RUN_WASM_DIR) {
+  const live = path.join(APP_ROOT, "public/live");
+  const pkg = engine || path.join(live, "wasm-pkg-run");
+  const fixtures = path.resolve(APP_ROOT, "../../crates/fs-cli/tests/kitchen_wasm_parity");
+  const assets = new Map();
+  function add(dir, name, prefix = "") {
+    assets.set(`/live/${prefix}${name}`, readFileSync(path.join(dir, name)));
+  }
+  try {
+    add(pkg, "fs_kitchen_run.js", "wasm-pkg-run/");
+    add(pkg, "fs_kitchen_run_bg.wasm", "wasm-pkg-run/");
+  } catch (error) {
+    throw new Error(`Set KITCHEN_RUN_WASM_DIR to a built kitchen-run package. ${error.message}`, { cause: error });
+  }
+  add(live, "try-your-kitchen.html");
+  add(live, "run-worker.mjs");
+  add(fixtures, "commissary_catering_3200.request.json");
+  add(fixtures, "commissary_catering_3200.changes.json");
+  add(fixtures, "mall_fan_400.request.json");
+  return http.createServer((req, res) => {
+    if (req.method !== "GET") return res.writeHead(405, { Allow: "GET" }).end();
+    const route = req.url.split("?")[0];
+    if (route === "/") return res.writeHead(302, { Location: "/live/try-your-kitchen.html?preview" }).end();
+    const body = assets.get(route);
+    if (!body) return res.writeHead(404).end();
+    res.writeHead(200, { "Content-Type": MIME[path.extname(route)], "Cache-Control": "no-store" });
+    res.end(body);
+  });
+}
+
+export function createNativeKitchenServer({ studio = false } = {}) {
+  const distDir = studio ? path.resolve(APP_ROOT, "../kitchen-studio/dist") : path.join(APP_ROOT, "dist");
   return http.createServer(async (req, res) => {
     const urlPath = (req.url ?? "/").split("?")[0];
     const commonHeaders = {
@@ -225,8 +257,8 @@ export function createNativeKitchenServer() {
 
     // Serve built dist/ static files
     const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
-    const target = path.resolve(DIST_DIR, rel);
-    if (target !== DIST_DIR && !target.startsWith(`${DIST_DIR}${path.sep}`)) {
+    const target = path.resolve(distDir, rel);
+    if (target !== distDir && !target.startsWith(`${distDir}${path.sep}`)) {
       res.writeHead(403, commonHeaders);
       res.end("Forbidden");
       return;
@@ -252,9 +284,12 @@ export function createNativeKitchenServer() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.PORT ?? 4177);
-  const server = createNativeKitchenServer();
+  const studio = process.argv.includes("--studio");
+  const preview = process.argv.includes("--try");
+  const port = Number(process.env.PORT ?? (preview ? 4179 : studio ? 4178 : 4177));
+  const server = preview ? createKitchenRunServer() : createNativeKitchenServer({ studio });
   server.listen(port, "127.0.0.1", () => {
-    console.log(`FrankenSim Kitchen Lab native loopback listening on http://127.0.0.1:${port}`);
+    const label = preview ? "browser preview" : `${studio ? "Studio" : "Lab"} native loopback`;
+    console.log(`FrankenSim Kitchen ${label} listening on http://127.0.0.1:${server.address().port}`);
   });
 }

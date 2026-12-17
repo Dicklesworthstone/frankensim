@@ -200,6 +200,10 @@ impl<E: std::error::Error + 'static> std::error::Error for MoistureAdvanceError<
 
 trait Retryable {
     fn retryable(&self) -> bool;
+
+    fn retry_fraction(&self) -> f64 {
+        0.5
+    }
 }
 impl Retryable for MoistureError {
     fn retryable(&self) -> bool {
@@ -687,12 +691,29 @@ fn evolve_fields_with_method<S: Clone, R: ReportTransfers<N>, E: Retryable, cons
     let mut last = None;
     while time < target_s {
         checkpoint(cx)?;
-        let end = if next_dt >= target_s - time {
-            target_s
-        } else {
-            time + next_dt
+        // Accumulated rounding can leave the proposed end one float short
+        // of the target. That remainder has no representable midpoint.
+        // Compare the whole remaining span now, with both half steps and
+        // all the usual error checks, only if the duration limit permits.
+        let remaining = target_s - time;
+        let endpoint = |dt: f64| {
+            let proposed = time + dt;
+            if dt >= remaining
+                || (proposed.next_up() == target_s && remaining <= controls.maximum_step_s)
+            {
+                target_s
+            } else {
+                proposed
+            }
         };
+        let end = endpoint(next_dt);
         let span = end - time;
+        // At the floor, subtracting the clock can make the measured span
+        // larger than the requested one. Never repeat the same comparison.
+        let shorter = |fraction: f64| {
+            let dt = (span * fraction).max(controls.minimum_step_s);
+            (dt < span && endpoint(dt) < end).then_some(dt)
+        };
         let middle = time + 0.5 * span;
         if !(time < middle && middle < end) {
             return Err(MoistureAdvanceError::TimeResolution {
@@ -748,10 +769,16 @@ fn evolve_fields_with_method<S: Clone, R: ReportTransfers<N>, E: Retryable, cons
         let (coarse, fine, report, first_water) = match pair {
             Ok(result) => result,
             Err(error) => {
-                let retry =
-                    matches!(&error, MoistureAdvanceError::Step { error, .. } if error.retryable());
-                let smaller = (span * 0.5).max(controls.minimum_step_s);
-                if retry && smaller < span {
+                if let MoistureAdvanceError::Step { error: cause, .. } = &error
+                    && cause.retryable()
+                    // For a rejected final comparison, reserve an equal
+                    // span for the tail instead of leaving a sliver.
+                    && let Some(smaller) = shorter(if end == target_s {
+                        0.5
+                    } else {
+                        cause.retry_fraction()
+                    })
+                {
                     next_dt = smaller;
                     rejected += 1;
                     continue;
@@ -794,8 +821,7 @@ fn evolve_fields_with_method<S: Clone, R: ReportTransfers<N>, E: Retryable, cons
                 .max(reservoir_error)
                 .max(extra);
         if error > 1.0 {
-            let smaller = (span * 0.5).max(controls.minimum_step_s);
-            if smaller < span {
+            if let Some(smaller) = shorter(0.5) {
                 next_dt = smaller;
                 rejected += 1;
                 continue;

@@ -26,13 +26,19 @@ pub mod api;
 pub mod checker;
 #[cfg(feature = "tolerance-invalidation")]
 pub mod invalidate;
+/// Pin-respecting, byte-budgeted S3-FIFO eviction cache (Yang et al., SOSP '23).
+pub mod s3fifo;
 pub mod semantic_determinism;
+/// Tolerance-slack provenance semiring (`oplus`, Lipschitz propagation, anti-laundering skip gate).
+pub mod semiring;
 
 pub use checker::{CheckerDisposition, IndependentChecker};
+pub use s3fifo::{MAX_S3FIFO_FREQ, S3FifoCache, S3FifoConfig, S3FifoError, S3FifoStats};
 pub use semantic_determinism::{
     ComputationKey, DeterminismClass, DeterminismDisposition, ExecutionPolicy, OperationFamily,
     OutputObservation, SemanticKeyError, ToleranceRole,
 };
+pub use semiring::{EvidenceRank, SemiringError, SemiringSkipDecision, SlackProvenance};
 
 use fs_ledger::{ContentHash, hash_bytes};
 use std::collections::BTreeMap;

@@ -1,0 +1,19 @@
+# lfwd's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.rotordynamics"
+version = 1
+purpose = "Full-mass rotor-bearing dynamics: Jeffcott unbalance response and 5-term power balance, gyroscopic forward/backward whirl split, multiplicity-aware 1x Campbell critical-speed brackets, cross-coupled bearing oil-whirl stability transition bisection, and parametric Floquet monodromy multipliers."
+owning_bead = "frankensim-ext-mbd-rotordynamics-lfwd"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --release -j 2 -p fs-mbd --test rotordynamics_e3 e3_rotordynamics_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E3_ROTORDYNAMICS_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E3_ROTORDYNAMICS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Jeffcott unbalance complex displacement & 5-term power closure err<1e-12, gyroscopic BW/FW Campbell 1x critical speeds err<1e-8 rad/s, cross-coupled bearing oil-whirl stability threshold err<1e-9 rad/s, parametric Floquet spectral radius=2.0 err<1e-11, bitwise BLAKE3 replay, and 4/4 hostile refusals."

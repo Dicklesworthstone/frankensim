@@ -70,6 +70,27 @@ fn network(
     absolute: f64,
     relative: f64,
 ) -> CoupledModalSystem {
+    // The three bodies can translate together. Velocity is observable without
+    // choosing a static origin for the floating spring network.
+    network_with_observer(
+        elastic,
+        moving,
+        displacement_limit,
+        absolute,
+        relative,
+        C64 { re: 0.5, im: 0.0 },
+    )
+    .unwrap()
+}
+
+fn network_with_observer(
+    elastic: bool,
+    moving: bool,
+    displacement_limit: f64,
+    absolute: f64,
+    relative: f64,
+    transfer: C64,
+) -> Result<CoupledModalSystem, ModalCouplingError> {
     let models = MASS
         .into_iter()
         .enumerate()
@@ -85,7 +106,7 @@ fn network(
                 modes.push(ModalAcousticMode {
                     angular_frequency_rad_s: [1800.0, 2300.0, 2700.0][i],
                     damping_ratio: 0.03,
-                    pressure_per_modal_velocity: C64 { re: 0.5, im: 0.1 },
+                    pressure_per_modal_velocity: transfer,
                 });
             }
             let mut model =
@@ -158,8 +179,19 @@ fn network(
         },
         &CancelGate::new_clock_free(),
     )
-    .unwrap()
 }
+
+#[test]
+fn floating_network_refuses_equilibrium_quadrature_before_contact() {
+    let result = network_with_observer(true, true, 1.0, 2e-24, 3e-9, C64 { re: 0.5, im: 0.1 });
+    assert!(matches!(
+        result,
+        Err(ModalCouplingError::Invalid {
+            what: "bilateral springs and declared gauges do not span every free coordinate"
+        })
+    ));
+}
+
 fn junctions<'a>(
     normal: [&'a SourceDmtSphereContact; 2],
     shear: [&'a SourceAdhesiveShear; 2],
@@ -328,6 +360,12 @@ fn zero_junction_strength_recovers_the_original_complete_prepared_network() {
             expected.connection_dissipation_j,
         );
         compare(frame.observer_pressure_pa, expected.observer_pressure_pa);
+        let velocity_pressure: f64 = system
+            .components()
+            .iter()
+            .map(|model| 0.5 * model.states()[1].velocity_m_sqrt_kg_per_s)
+            .sum();
+        compare(frame.observer_pressure_pa, velocity_pressure);
         compare(frame.external_work_j, expected.external_work_j);
         assert_eq!(frame.friction_dissipation_j, 0.0);
     }

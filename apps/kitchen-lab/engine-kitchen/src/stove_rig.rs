@@ -812,11 +812,12 @@ impl StoveRig {
                 let wetted_area = (pan_mat.base_area_m2() * 0.78)
                     * (self.deglaze_liquid_kg / 0.060).clamp(0.08, 1.0);
                 let h_fg = self.wine_boiling.fluid_properties().latent_heat_j_kg;
-                let max_evap_kg = self.deglaze_liquid_kg;
+                // Apply the rig's power limit to the mass as well as the heat.
+                let max_evap_kg = self.deglaze_liquid_kg.min(18_000.0 * dt / h_fg);
                 let m_evap = (ev.vaporization_mass_flux_kg_m2_s * wetted_area * dt).min(max_evap_kg);
                 self.deglaze_liquid_kg = (self.deglaze_liquid_kg - m_evap).max(0.0);
                 self.vapor_released_kg += m_evap;
-                q_deglaze_w = (m_evap * h_fg / dt).min(18_000.0);
+                q_deglaze_w = m_evap * h_fg / dt;
                 // Fond dissolution accelerates during vigorous nucleate/transition boiling
                 let dissol_rate = match ev.regime {
                     BoilingRegimeV1::NucleateBoiling => 0.18,
@@ -863,10 +864,10 @@ impl StoveRig {
         {
             Ok((next, rec)) => {
                 self.steak_state = next;
-                let q_w = ((rec.inner_heat_in_j + rec.boundary_stream_enthalpy_in_j) / dt)
-                    .clamp(-500.0, 12_000.0);
+                // The pan exchanges signed heat at the contact face. Both faces'
+                // JANAF stream enthalpies travel with mass, never through the pan.
                 (
-                    q_w.max(0.0),
+                    rec.inner_heat_in_j / dt,
                     rec.mass_conservation_defect,
                     rec.enthalpy_conservation_defect,
                 )
@@ -1032,4 +1033,45 @@ impl StoveRig {
             self.last.slice_maillard[i] = c.kinetics.maillard;
         }
     }
+}
+
+#[test]
+fn g1_pan_pays_for_contact_heat_and_realized_vapor() {
+    let mut rig = StoveRig::new(StoveConfig::default());
+    let mat = library().cookware(&rig.config.pan_id);
+    let pan = CookwareThermalComponent::new(mat);
+    let area = rig.steak_solver.geometry().face_area_m2(0.0);
+    let latent = rig.wine_boiling.fluid_properties().latent_heat_j_kg;
+    let dt = 0.5;
+    crate::with_clock_free_cx(|cx| {
+        for pour in [false, true] {
+            if pour {
+                rig.trigger_deglaze(120.0);
+            }
+            let before = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
+            let liquid = rig.deglaze_liquid_kg;
+            rig.step(dt, cx);
+            let after = *rig.pan_system.state::<CookwareState>(rig.pan_node).unwrap();
+            let vapor = liquid - rig.deglaze_liquid_kg;
+            assert_eq!(vapor > 0.0, pour);
+            assert!((vapor - rig.vapor_released_kg).abs() < 1e-14);
+
+            // Backward Euler slab. The contact film and half a cell are in series.
+            let face = &rig.steak_state.cells[0];
+            let k = rig
+                .steak_solver
+                .cell_thermal_conductivity_w_m_k(face, face.temperature_k);
+            let h = mat.contact_conductance_oiled_w_m2_k * if pour { 1.15 } else { 1.0 };
+            let contact = area * (before.t_surface_k - face.temperature_k)
+                / (1.0 / h + face.volume_m3 / (2.0 * area * k));
+            let stored = pan.c_bottom_j_k * (after.t_bottom_k - before.t_bottom_k)
+                + pan.c_surface_j_k * (after.t_surface_k - before.t_surface_k);
+            let expected =
+                dt * (rig.last.net_power_in_w - after.q_loss_amb_w - contact) - vapor * latent;
+            assert!(
+                (stored - expected).abs() < 1e-5,
+                "{stored} J vs {expected} J"
+            );
+        }
+    });
 }

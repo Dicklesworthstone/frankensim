@@ -58,9 +58,11 @@ bash data/instruments/fetch-references.sh --list --instrument Violin
 bash data/instruments/fetch-references.sh --list \
   --manifest data/instruments/references-supplemental.json
 
-# One existing Iowa note sequence.
+# Both original Iowa violin takes in the indexed comparison.
 bash data/instruments/fetch-references.sh \
+  --id uiowa-violin-violin-arco-mf-sula-a4b4 \
   --id uiowa-violin2012-violin-arco-mf-sula-a4b4-mono
+python3 apps/instrument-lab/tools/instrgrade/phrase.py compare-recordings violin-scale-v1
 
 # One supplemental family, without fetching any archives.
 bash data/instruments/fetch-references.sh \
@@ -72,7 +74,14 @@ bash data/instruments/fetch-references.sh \
   --id vcsl-tenor-saxophone-c3-nv-vl2
 ```
 
-`--instrument` is case-insensitive and exact; both selectors are repeatable.
+The comparison reads the two takes from `FRANKENSIM_REFERENCE_DIR` in index
+order and checks both original hashes before grading. Use `--reference-dir`
+to choose a different collection or supply both `--first` and `--second`.
+The same command accepts `cello-scale-v1` and `double-bass-scale-v1` with
+their corresponding originals. The verdict stays `indeterminate` because
+the comparison measures variation between performances.
+
+`--instrument` is case-insensitive and exact. Both selectors are repeatable.
 Combining `--instrument` and `--id` intersects them. Unknown selectors and empty
 intersections fail before downloading. No selector chooses every entry.
 The supplement's complete listening archives include the 1.61 GB TU-Note ZIP

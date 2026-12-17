@@ -205,7 +205,7 @@ pub struct AtmosphereMoistureSolve {
     /// Source-supported closed RH interval in [0,1], containing the initial RH.
     /// All proposed diffusion/source states in this bracket must be admissible.
     pub relative_humidity_bracket: [f64; 2],
-    /// Maximum bisection iterations, in 1..=256; initial and two endpoint trials
+    /// Maximum bracket iterations, in 1..=256; initial and two endpoint trials
     /// are extra. An already balanced initial RH needs only one native solve.
     pub maximum_iterations: usize,
     /// Absolute total-water, total-mass AND per-carrier mass tolerance [kg].
@@ -821,14 +821,47 @@ impl FiniteMoistureAtmosphere {
             }
             Ok((residual, endpoint, water_change, end_time))
         };
+        // The continuous RH equation determines the bracket direction. Near
+        // its root the represented gas may still miss the mass budget after
+        // composition and pressure are reconstructed. Check that inventory
+        // before ending the search, without repeating the field proposal.
+        let admit = |rh: f64, residual: f64, water_change: f64| {
+            if residual.abs() > controls.mass_tolerance_kg {
+                return Ok(None);
+            }
+            let atmosphere = if rh.to_bits() == initial_rh.to_bits() {
+                self.clone()
+            } else {
+                self.endpoint(self.saturation_mass_kg * rh, &old_inventory)?
+            };
+            let inventory = atmosphere.inventory()?;
+            let errors = self.exchange_residuals_from(
+                &atmosphere,
+                &old_inventory,
+                &inventory,
+                water_change,
+            )?;
+            for error in errors {
+                if !error.is_finite() {
+                    return Err(AtmosphereMoistureError::MassBalance {
+                        residual_kg: error,
+                        tolerance_kg: controls.mass_tolerance_kg,
+                    });
+                }
+                if error.abs() > controls.mass_tolerance_kg {
+                    return Ok(None);
+                }
+            }
+            Ok(Some((atmosphere, inventory[self.water], errors)))
+        };
         let mut iterations = 0;
         let start = evaluate(initial_rh)?;
         let start_residual = start.0;
-        let (rh, accepted) = if start.0.abs() <= controls.mass_tolerance_kg {
-            (initial_rh, start)
+        let (gas, accepted) = if let Some(gas) = admit(initial_rh, start.0, start.2)? {
+            (gas, start)
         } else {
             // Failed trials retain no full spatial fields during the bracket
-            // solve. Only residual signs are needed to refine the interval.
+            // solve. Only scalar residuals are needed to refine the interval.
             drop(start);
             if all_sealed {
                 return Err(AtmosphereMoistureError::MassBalance {
@@ -838,10 +871,10 @@ impl FiniteMoistureAtmosphere {
             }
             let low = evaluate(lower)?;
             let high = evaluate(upper)?;
-            if low.0.abs() <= controls.mass_tolerance_kg {
-                (lower, low)
-            } else if high.0.abs() <= controls.mass_tolerance_kg {
-                (upper, high)
+            if let Some(gas) = admit(lower, low.0, low.2)? {
+                (gas, low)
+            } else if let Some(gas) = admit(upper, high.0, high.2)? {
+                (gas, high)
             } else {
                 if low.0.is_sign_positive() == high.0.is_sign_positive() {
                     return Err(AtmosphereMoistureError::Unbracketed {
@@ -849,15 +882,28 @@ impl FiniteMoistureAtmosphere {
                     });
                 }
                 let mut low_residual = low.0;
+                let mut high_residual = high.0;
                 drop(low);
                 drop(high);
                 loop {
                     poll(cx)?;
-                    let middle = lower + 0.5 * (upper - lower);
+                    // For affine transport a single secant can replace dozens
+                    // of nested field solves per chamber. Bisect first, then
+                    // spend at most one trial on interpolation. Stick to
+                    // bisection if the chord rounds to either endpoint.
+                    let mut middle = lower + 0.5 * (upper - lower);
+                    if iterations == 1 {
+                        let weight =
+                            low_residual.abs() / (low_residual.abs() + high_residual.abs());
+                        let chord = lower + weight * (upper - lower);
+                        if lower < chord && chord < upper {
+                            middle = chord;
+                        }
+                    }
                     let trial = evaluate(middle)?;
                     iterations += 1;
-                    if trial.0.abs() <= controls.mass_tolerance_kg {
-                        break (middle, trial);
+                    if let Some(gas) = admit(middle, trial.0, trial.2)? {
+                        break (gas, trial);
                     }
                     if iterations == controls.maximum_iterations
                         || middle == lower
@@ -873,31 +919,13 @@ impl FiniteMoistureAtmosphere {
                         low_residual = trial.0;
                     } else {
                         upper = middle;
+                        high_residual = trial.0;
                     }
                 }
             }
         };
         let (_, endpoint, water_to_solids_kg, end_time) = accepted;
-        let atmosphere = if rh.to_bits() == initial_rh.to_bits() {
-            self.clone()
-        } else {
-            self.endpoint(self.saturation_mass_kg * rh, &old_inventory)?
-        };
-        let new_inventory = atmosphere.inventory()?;
-        let [residual, carrier_residual, mass_residual] = self.exchange_residuals_from(
-            &atmosphere,
-            &old_inventory,
-            &new_inventory,
-            water_to_solids_kg,
-        )?;
-        for error in [residual, carrier_residual, mass_residual] {
-            if !error.is_finite() || error.abs() > controls.mass_tolerance_kg {
-                return Err(AtmosphereMoistureError::MassBalance {
-                    residual_kg: error,
-                    tolerance_kg: controls.mass_tolerance_kg,
-                });
-            }
-        }
+        let (atmosphere, vapor_mass_kg, [residual, carrier_residual, mass_residual]) = gas;
         let gas_internal_energy_change_j = atmosphere.gas.mass_kg()
             * atmosphere.gas.state().specific_internal_energy_j_kg()
             - self.gas.mass_kg() * self.gas.state().specific_internal_energy_j_kg();
@@ -907,7 +935,7 @@ impl FiniteMoistureAtmosphere {
         let step = SharedAtmosphereMoistureStep {
             interval_s: [time_s, end_time],
             relative_humidity: [initial_rh, atmosphere.relative_humidity()?],
-            vapor_mass_kg: [old_inventory[self.water], new_inventory[self.water]],
+            vapor_mass_kg: [old_inventory[self.water], vapor_mass_kg],
             water_to_solids_kg,
             water_balance_residual_kg: residual,
             total_mass_residual_kg: mass_residual,

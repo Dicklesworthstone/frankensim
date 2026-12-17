@@ -1,0 +1,19 @@
+# z4mq's release case contribution. The E3 phase owns promotion into its manifest.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e3"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e3.trochoid_geometry"
+version = 1
+purpose = "Constant-width Reuleaux and smooth Fourier curve generators, derived epitrochoid/hypotrochoid/peritrochoid symbolic-check receipts, Wankel 4-object certified separation (ideal epitrochoid, seal center, bore contact envelope, non-constant-width conjugate rotor flank) plus V(theta) oracle/quadrature, and separate rolling constant-width Pfaffian nonholonomic kinematics with slip/loss-of-contact branch transitions."
+owning_bead = "frankensim-ext-machine-trochoid-kit-z4mq"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test trochoid_kit_e3 e3_rolling_constant_width_nonholonomic_oracles_transitions_and_replay -- --exact --nocapture 2>&1 | awk "/^E3_TROCHOID_KIT_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E3_TROCHOID_KIT_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Barbier perimeter (<1e-13), Blaschke-Lebesgue area, epitrochoid/hypotrochoid/peritrochoid SE(2) rolling + 4th-order FD symbolic derivation receipts, Wankel 4-object separation with concave-waist cusp guard and V(alpha) Green's-theorem quadrature, Pfaffian no-slip rolling separation with slip/loss-of-contact transitions, bit-exact replay, and hostile refusals."

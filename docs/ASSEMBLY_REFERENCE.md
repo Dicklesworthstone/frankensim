@@ -23,7 +23,7 @@ Every `.fsim` assembly begins with `(assembly "<name>" ...)` (or the isomorphic 
 4. **Budgets & Capabilities**: `(budget (wall 60s) (mem 64MiB))` and `(capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))`.
 5. **Reference State, Environment & Time Plan**:
    - `(reference-state unloaded | assembled | operating)`
-   - `(environment earth-lab-air)` or `(environment [earth-lab-air] [:ambient-temp 293.15K] [:ambient-pressure 101325Pa] [:relative-humidity 0.45] [:wind (0m/s 0m/s 0m/s)])`
+   - `(environment earth-lab-air)` or `(environment [earth-lab-air] [:ambient-temp 293.15K] [:ambient-pressure 101325Pa] [:relative-humidity 0.45] [:wind (0m/s 0m/s 0m/s)] [:gravity (0m/s^2 0m/s^2 -9.80665m/s^2)])`
    - `(time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz [:scheme explicit|backward-euler|sdirk2])` or adaptive stepping `:adaptive (:dt-initial ... :dt-min ... :dt-max ... :relative-tol ... :order ...)`.
 
 Optional top-level clauses:
@@ -169,6 +169,7 @@ Fields:
 - `:fidelity` — `lumped` | `(modal <n>)` | `(reduced-order <n>)` | `(one-d-field <cells>)` | `(finite-element :order <1..6> :h-target <m>)` | `(lattice-boltzmann :dx <m>)` | `(boundary-element <panels>)` (lifting-surface vortex lattice uses `(boundary-element <spanwise panels>)`; blade-element rotor uses `(one-d-field <stations>)`)
 - Optional `:initial (:position (...) :orientation (w x y z) :linear-velocity (...) :angular-velocity (...) [:temperature <K>] [:fission-power <W>])`, `:source "<provenance note>"`
 - Environment wind: `(environment [earth-lab-air] [:ambient-temp <K>] [:ambient-pressure <Pa>] [:relative-humidity <0..1>] [:wind (<u> <v> <w>)])` where each wind component has velocity dimensions `[1, 0, -1, 0, 0, 0]` (`m/s`). Omitting `:wind` omits the optional `draft-aero` v2 wire extension section.
+- Gravity is a world-frame acceleration vector. Use `(environment earth-lab-air :gravity (0m/s^2 0m/s^2 0m/s^2))` for zero gravity. Omitting `:gravity` keeps the Earth default. The shear-film and rubber-mount networks apply the vector directly to their 3D bodies. A scalar piston has no implied axis. To let its weight act along a vertical guide, insert `(joint "guide" :kind prismatic :parent root :child "piston" :axis (0 0 1))` after the piston declaration in `gas_piston.fsim`. Downward gravity then acts against positive travel.
 
 Minimal example (gallery: [`examples/assemblies/forced_oscillator.fsim`](../examples/assemblies/forced_oscillator.fsim)):
 ```lisp
@@ -311,13 +312,24 @@ Minimal example (gallery: [`examples/assemblies/servo_mass.fsim`](../examples/as
 
 Fields:
 - `:kind` — `field-quantity` | `thermocouple` | `microphone` | `timing` | `strain-gauge`
-- `:target "<part-or-joint>"` and `:sample-rate <Hz>`
+- `:target "<part-or-joint>"` and `:sample-rate <Hz>`. An interface reaction uses `:interface "<name>"` in place of `:target`.
 - Kind-specific fields:
-  - `field-quantity`: `:quantity "<name>"` (`position`, `velocity`, `angle`, `angular_velocity`, `temperature`, `heat_rate`, `pressure`, ...) and `:dims (L M T Theta I N)`
+  - `field-quantity`: `:quantity "<name>"` (`position`, `velocity`, `angle`, `angular-velocity`, `temperature`, `heat_rate`, `pressure`, `reaction`, ...) and `:dims (L M T Theta I N)`
   - `thermocouple`: optional `:position (x y z)` and `:time-constant <s>`
   - `microphone`: `:position (x y z)`, optional `:aim (dx dy dz)` and `:pattern omnidirectional|cardioid|figure-eight|supercardioid`
   - `timing`: `:threshold <qty>` and `:edge rising|falling|both`
   - `strain-gauge`: `:position (x y z)` and `:direction (dx dy dz)`
+
+A reaction probe reads the force in N applied during the last accepted step.
+Its initial value is zero. Name a preceding Hertz contact or rope, even when
+a part shares its name. The runtime and WASM binding expose each step. Native
+transient reports retain the declared samples. To capture a short impact,
+sample at the step rate, as in this example for `elevator.fsim`.
+
+```lisp
+(probe "rack_load" :kind field-quantity :interface "plate1"
+  :quantity "reaction" :dims (1 1 -2 0 0 0) :sample-rate 1048576Hz)
+```
 
 Minimal examples (gallery: [`examples/assemblies/two_body_conduction.fsim`](../examples/assemblies/two_body_conduction.fsim), [`examples/assemblies/drum_strike.fsim`](../examples/assemblies/drum_strike.fsim)):
 ```lisp

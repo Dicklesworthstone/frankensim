@@ -30,6 +30,93 @@
         <div class="import-actions"><button id="run-assembly" class="button secondary">▶ Run assembly</button><button id="run-system" class="button secondary">▶ Run system scene</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
+          <section id="system-inspector" hidden>
+            <p id="system-origin" class="eyebrow"></p>
+            <h2 id="system-title"></h2>
+            <p id="system-steps"></p>
+            <p class="small muted">Whole-scene energy residual</p>
+            <strong id="system-residual"></strong>
+            <details id="system-ledger" class="model-details" open>
+              <summary>Energy breakdown</summary>
+              <dl id="system-energy"></dl>
+            </details>
+            <p class="small muted">Accounting covers every element, including channels outside this plot.</p>
+            <button id="system-reselect" class="button primary">Change channels</button>
+            <button id="system-download" class="button secondary">↧ Download scene JSON</button>
+            <button id="system-back" class="text-button">New native experiment</button>
+          </section>
+          <section id="assembly-inspector" hidden>
+            <p id="assembly-origin" class="eyebrow"></p>
+            <h2 id="assembly-title"></h2>
+            <p id="assembly-steps"></p>
+            <p class="small muted">Window energy residual</p>
+            <strong id="assembly-residual"></strong>
+            <details id="assembly-ledger" class="model-details" hidden>
+              <summary>Energy breakdown</summary>
+              <dl id="assembly-energy"></dl>
+              <button id="ledger-download" class="small-button">Download window ledger</button>
+            </details>
+            <p class="small muted">This measures energy accounting. Run native analysis for requirement verdicts.</p>
+            <details id="assembly-solver" class="model-details" hidden>
+              <summary>Block precision · <span id="assembly-precision"></span></summary>
+              <p id="assembly-rungs"></p>
+              <div id="precision-edit">
+                <label for="precision-mode">Compare against</label>
+                <select id="precision-mode"></select>
+                <p>Mixed uses f32 wires and f64 accounting. Component support varies.</p>
+                <button id="precision-review" class="small-button">Pin run &amp; review precision</button>
+              </div>
+            </details>
+            <details id="trial-panel" class="model-details" hidden>
+              <summary>Compare input trials</summary>
+              <div id="study-result" aria-live="polite"></div>
+              <div id="trial-results" aria-live="polite"></div>
+              <form id="trial-form">
+                <fieldset id="trial-fields">
+                  <label for="trial-source">Constant source · original value</label>
+                  <select id="trial-source"></select>
+                  <label for="trial-values">Other values · comma separated</label>
+                  <input id="trial-values" type="text" maxlength="160" required autocomplete="off">
+                  <p>Enter up to five alternatives in the source unit. Each applies for the entire run.</p>
+                  <label for="trial-probe">Final reading to target</label>
+                  <select id="trial-probe"></select>
+                  <label for="trial-target">Target value</label>
+                  <input id="trial-target" type="number" step="any" required>
+                  <label for="trial-cap-probe">Optional final upper limit</label>
+                  <select id="trial-cap-probe"></select>
+                  <div id="trial-cap-field" hidden>
+                    <label for="trial-cap">Maximum value</label>
+                    <input id="trial-cap" type="number" step="any" disabled required>
+                  </div>
+                  <button id="run-trials" class="small-button">Compare trials</button>
+                  <p>Or search between the lowest and highest values, including the original. The native CLI runs up to 60 evaluations. The browser replays the selected input.</p>
+                  <button id="run-study" class="small-button" disabled>Optimize between values</button>
+                </fieldset>
+              </form>
+            </details>
+            <details id="step-check" class="model-details" hidden>
+              <summary>Step size sensitivity</summary>
+              <div id="step-results" aria-live="polite"></div>
+              <p>Halve this run’s step twice and keep the same sample times. Changes show sensitivity to step size. They give no error bound.</p>
+              <button id="check-step" class="small-button">Check step size</button>
+            </details>
+            <details id="assembly-differences" class="model-details" open hidden>
+              <summary>Largest absolute differences</summary>
+              <div id="probe-peaks"></div>
+            </details>
+            <details id="assembly-inputs" class="model-details" hidden>
+              <summary>Change an input at the cursor</summary>
+              <label for="source-input">Constant source</label>
+              <select id="source-input"></select>
+              <label id="source-label" for="source-value">New value</label>
+              <input id="source-value" type="number" step="any" required>
+              <p id="source-time" class="small muted"></p>
+              <button id="source-review" class="small-button">Pin run &amp; review change</button>
+            </details>
+            <button id="assembly-reopen" class="button primary">Edit this run</button>
+            <button id="assembly-download" class="button secondary">↧ Download .fsim</button>
+            <button id="assembly-back" class="text-button">New native experiment</button>
+          </section>
           <div class="panel-heading"><span class="eyebrow">01 / EXPERIMENT</span><span class="tag">NATIVE RUST</span></div>
           <h2 id="experiment-heading">Heated material section</h2>
           <p class="muted small">Electricity → heat → mechanics → sound</p>
@@ -51,12 +138,12 @@
           <p class="inspector-note">Material and strain limits are enforced by the solver. Refused runs never replace accepted data.</p>
           <details class="model-details"><summary>What this model does &amp; origin</summary>
             <p>Two uniform-temperature layers on fixed geometry. Cold and heated sound are separate 50 ms observations of the same pluck. No continuous heated audio, phase change, buckling, or heat/work closure.</p>
-            <div style="overflow-x:auto">
+            <div class="evidence-scroll">
               <table class="evidence-table">
                 <thead><tr><th>Part</th><th>Origin</th></tr></thead>
                 <tbody>
                   <tr><th>Temperatures, stress &amp; pressure</th><td>Core solve (<code>fs-couple</code> <code>heated_section_sound</code>; <code>server.mjs</code>)</td></tr>
-                  <tr><th>Canonical <code>.fsim</code> gallery runs</th><td>Core solve (<code>fs-cli run</code> + <code>explain</code> with pinned tracked packs; <code>server.mjs</code>, <code>assembly-gallery.mjs</code>)</td></tr>
+                  <tr><th>Canonical <code>.fsim</code> gallery runs</th><td>Core solve using <code>fs-runtime-wasm</code> or <code>fs-cli run</code> + <code>explain</code> with pinned tracked packs</td></tr>
                   <tr><th>Imported mesh fields</th><td>Data from <code>fs-viz</code> VTU writer, verbatim (<code>import-vtu.mjs</code>)</td></tr>
                   <tr><th>Cutaway, traces &amp; playback</th><td>Display &amp; signal analysis only (<code>app.mjs</code>, <code>visuals.mjs</code>)</td></tr>
                   <tr><th>Test fixtures</th><td>Test doubles, not physics evidence (<code>tests/</code>)</td></tr>
@@ -84,6 +171,13 @@
           <section class="panel signal-panel" aria-labelledby="signal-heading">
             <div class="signal-heading"><div><span class="eyebrow">03 / MEASURE</span><h2 id="signal-heading">The physical signal</h2></div><div class="signal-tools"><label for="zoom">Window</label><select id="zoom"><option value="1">Full trace</option><option value="2">½ trace</option><option value="4">¼ trace</option><option value="8">⅛ trace</option></select><button id="export-csv" class="small-button" disabled>CSV ↗</button></div></div>
             <div class="plot-tabs" id="plot-tabs" aria-label="Signal unit"></div>
+            <div id="cht-history" hidden>
+              <label for="cht-channel">Recorded quantity</label>
+              <select id="cht-channel"></select>
+              <button id="cht-peak" type="button" class="small-button">Recorded peak</button>
+              <button id="cht-save" type="button" class="small-button">Export history CSV</button>
+              <p class="small muted">Tap the chart or use its arrow keys. Energy changes cover one solver step. <span id="cht-clock-note"></span></p>
+            </div>
             <div class="plot-wrap"><canvas id="trace" tabindex="0" aria-label="Time-domain signal chart. Use left and right arrows to move the cursor."></canvas><p class="empty-chart" id="empty-chart">Your accepted samples will appear here.<br><span>No placeholder waveforms. No invented results.</span></p></div>
             <div class="trace-controls"><label for="cursor">Inspect <output id="cursor-value">— s</output></label><input id="cursor" type="range" min="0" max="1000" value="0" aria-label="Signal inspection time"><span id="sample-count">0 samples</span></div>
             <div class="channel-legend" id="channels"></div>
@@ -97,6 +191,144 @@
           <div class="panel-heading"><span class="eyebrow">YOUR WORKSPACE</span><span class="local-badge">LOCAL</span></div><h2 id="runs-heading">Run library</h2><p class="small muted">Compare ideas, not screenshots.</p>
           <div id="run-list" class="run-list"><p class="empty-library">Your experiments live here.<br><span>Import a file or run the model to begin.</span></p></div>
           <div class="baseline-box"><span class="eyebrow">PINNED COMPARISON</span><p id="baseline-label">No baseline selected</p><button id="pin-baseline" class="small-button" disabled>Pin current run</button><button id="clear-baseline" class="text-button" hidden>Clear baseline</button></div>
+          <div class="baseline-box">
+            <label class="eyebrow" for="cooling-case">COOLING EXAMPLE</label>
+            <select id="cooling-case">
+              <option value="cooling-transient">5 W for 2 s</option>
+              <option value="cooling-pulsed">20 W for 0.25 s, then off</option>
+              <option value="cooling-reference">Steady 5 W</option>
+              <optgroup label="Plate · gray surface radiation">
+                <option value="cooling-radiation-only">Radiation only · 5 W</option>
+                <option value="cooling-radiation">Add fixed convection · 5 W</option>
+                <option value="cooling-natural-radiation">Add natural convection · 5 W</option>
+                <option value="cooling-radiative-pulse">Pulse · fixed convection</option>
+                <option value="cooling-passive-pulse">Pulse · natural convection</option>
+              </optgroup>
+              <option value="heatsink-fan">Heatsink + fan · steady</option>
+              <option value="heatsink-duct">3D airflow · finned duct</option>
+              <option value="compact-board">3D board · two chip junctions</option>
+              <option value="cooling-sensitivity">Plate · power vs ambient</option>
+              <option value="fin-airflow">3D design · minimum inflow</option>
+              <option value="heated-wake">3D startup · heated obstacle</option>
+              <option value="heatsink-fan-chip">Chip placement · 3 W</option>
+              <option value="heatsink-fan-pulse">Heatsink pulse · heat capacity</option>
+              <option value="heatsink-fan-enthalpy">Heatsink pulse · latent heat</option>
+              <option value="heatsink-natural">Passive heatsink · 3 W</option>
+              <option value="fan-case-design">Size fan · 2 operating cases</option>
+              <option value="pulse-design">Size startup pulse · 2 inlet temperatures</option>
+              <option value="pulse-amplitude">Startup peaks · vary power</option>
+              <option value="pulse-peak">Startup peaks · vary fan speed</option>
+              <option value="power-design">Find plate power limit</option>
+              <option value="heatsink-compliance">Heatsink · probability study</option>
+            </select>
+            <div id="board-input" hidden>
+              <label for="board-load">Where to apply 20 mW</label>
+              <select id="board-load">
+                <option value="upstream">U1 · upstream</option>
+                <option value="shared">10 mW per chip</option>
+                <option value="downstream">U2 · downstream</option>
+              </select>
+              <label for="board-drive">Power schedule</label>
+              <select id="board-drive">
+                <option value="pulse">10 s on, then 15 s off</option>
+                <option value="startup">25 s on from cold</option>
+                <option value="steady">Continuous · steady state</option>
+              </select>
+            </div>
+            <div id="duct-input" hidden>
+              <label for="duct-heat">Chip power (W)</label>
+              <select id="duct-heat">
+                <option value="1">1 W</option>
+                <option value="2" selected>2 W</option>
+              </select>
+              <label for="duct-speed">Inlet air at 300 K (m/s)</label>
+              <select id="duct-speed">
+                <option value="0.25" selected>0.25 m/s</option>
+                <option value="0.375">0.375 m/s</option>
+                <option value="0.5">0.5 m/s</option>
+              </select>
+            </div>
+            <div id="fin-airflow-input" hidden>
+              <label for="fin-airflow-power">Chip power (W)</label>
+              <select id="fin-airflow-power">
+                <option value="0.1">0.1 W</option>
+                <option value="0.2" selected>0.2 W</option>
+                <option value="0.3">0.3 W</option>
+              </select>
+              <label for="fin-airflow-limit">Maximum chip temperature (K)</label>
+              <input id="fin-airflow-limit" type="number" min="300" max="400" step="any" value="330" required aria-describedby="cooling-hint">
+            </div>
+            <div id="wake-input" hidden>
+              <label for="wake-model">Subgrid model and mesh</label>
+              <select id="wake-model">
+                <option value="wale">WALE · 288 uniform cells</option>
+                <option value="vreman">Vreman · 256 graded cells</option>
+              </select>
+              <label for="wake-heat">Obstacle power (W)</label>
+              <select id="wake-heat">
+                <option value="0.25">0.25 W</option>
+                <option value="0.5" selected>0.5 W</option>
+              </select>
+              <label for="wake-output">3D fields</label>
+              <select id="wake-output">
+                <option value="final">Final grid · 20 ms</option>
+                <option value="playback">Play all 40 grids · slower</option>
+              </select>
+            </div>
+            <div id="cooling-adjoint-input" hidden>
+              <label for="cooling-adjoint">Peak analysis</label>
+              <select id="cooling-adjoint" aria-describedby="cooling-hint">
+                <option value="samples">Eight samples</option>
+                <option value="adjoint">Also estimate sensitivities</option>
+              </select>
+            </div>
+            <div id="cooling-reservoir-input" hidden>
+              <label for="cooling-reservoir">Radiative surroundings (K)</label>
+              <input id="cooling-reservoir" type="number" min="270" max="350" step="0.01" required value="293.15" aria-describedby="cooling-hint">
+            </div>
+            <div id="cooling-study-input" hidden>
+              <label for="cooling-target">Required probability</label>
+              <select id="cooling-target" aria-describedby="cooling-hint">
+                <option value="80">80% · 8 samples</option>
+                <option value="full">80% · up to 32 samples</option>
+                <option value="50">50% · 8 samples</option>
+              </select>
+            </div>
+            <div id="cooling-chip-input" hidden>
+              <label for="cooling-placement">Heat source</label>
+              <select id="cooling-placement" aria-describedby="cooling-hint">
+                <option value="center">Center · 20 × 20 mm chip</option>
+                <option value="edge">Edge · 20 × 20 mm chip</option>
+                <option value="distributed">Throughout the metal</option>
+              </select>
+            </div>
+            <div id="cooling-fan-input" hidden>
+              <label for="cooling-speed">Fan speed (%)</label>
+              <input id="cooling-speed" type="number" min="50" max="200" step="1" required value="70" aria-describedby="cooling-hint">
+            </div>
+            <div id="cooling-load-input" hidden>
+              <label for="cooling-heat">Heat load (W)</label>
+              <input id="cooling-heat" type="number" min="2" max="3.5" step="any" required value="3" aria-describedby="cooling-range">
+              <label for="cooling-inlet">Inlet air (K)</label>
+              <input id="cooling-inlet" type="number" min="293.15" max="313.15" step="any" required value="293.15" aria-describedby="cooling-range">
+              <p id="cooling-range">2–3.5 W · 293.15–313.15 K</p>
+            </div>
+            <div id="cooling-mesh-input" hidden>
+              <label for="cooling-fidelity">Mesh accuracy</label>
+              <select id="cooling-fidelity" aria-describedby="cooling-hint">
+                <option value="auto">Single mesh</option>
+                <option value="adaptive">Adaptive · estimate mesh error</option>
+              </select>
+            </div>
+            <p id="cooling-hint">Requires the local frankensim CLI.</p>
+            <button id="run-cooling" class="small-button" disabled>Run cooling example</button>
+            <button id="cancel-cooling" class="button danger" hidden>Cancel cooling run</button>
+            <a id="cooling-study-source" class="text-button" hidden>Download study .fsim</a>
+            <button id="cooling-last-study" class="text-button" hidden>Review last probability study</button>
+            <button id="cooling-last-sensitivity" class="text-button" hidden>Review temperature sensitivity</button>
+            <button id="cooling-last-startup" class="text-button" hidden>Review last peak comparison</button>
+            <button id="cooling-last-fins" class="text-button" hidden>Review 12 fin designs</button>
+          </div>
           <button id="export-json" class="button secondary" disabled>↧ Export snapshot</button>
           <button id="export-native-report" class="button secondary" disabled>↧ Export native report</button>
           <div class="selection-card"><span class="eyebrow">SELECTED LAYER</span><h3 id="selected-layer">Core</h3><dl id="layer-details"><dt>Outer radius</dt><dd>0.250 mm</dd><dt>Material basis</dt><dd>Preview only</dd></dl></div>
@@ -108,7 +340,7 @@
     </main>
   </div>
 </div>
-<input id="file-input" type="file" accept=".csv,.json,.vtu,.vtr,.pvd,text/csv,application/json" multiple hidden>
+<input id="file-input" type="file" accept=".fsim,.csv,.json,.vtu,.vtr,.pvd,text/csv,application/json" multiple hidden>
 <input id="folder-input" type="file" webkitdirectory multiple hidden>
 <div id="drop-zone" class="drop-zone" hidden><strong>Drop a run into the Observatory</strong><span>Snapshot JSON or numeric CSV · up to 8 MiB</span></div>
 <div id="notification" class="notification" role="status" aria-live="polite" hidden></div>

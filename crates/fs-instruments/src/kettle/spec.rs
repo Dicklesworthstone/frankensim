@@ -21,6 +21,9 @@ pub struct Spec {
     pub rate_hz: u32,
     // Effective mass, radius, thickness, gap, speed, strike x, strike y.
     pub mallet: [f64; 7],
+    /// External force on the existing mallet, in N positive toward the head.
+    /// Each assignment holds from its zero-based mechanical sample until replaced.
+    pub mallet_force: Vec<(u64, f64)>,
     // Reference stress/strain, loading/unloading powers, crush, densification, history.
     pub felt: [f64; 7],
     pub creep: Vec<[f64; 2]>,
@@ -52,6 +55,7 @@ impl Spec {
         let mut profile = Vec::new();
         let mut exterior = Vec::new();
         let mut creep = Vec::new();
+        let mut mallet_force = Vec::new();
         for line in lines {
             let fields: Vec<_> = line.split(',').map(str::trim).collect();
             match fields[0] {
@@ -64,6 +68,12 @@ impl Spec {
                 "creep" => {
                     creep.push(scalars(&fields[1..])?);
                     if creep.len() > 4 { return Err("at most four whole-face Kelvin branches".into()); }
+                }
+                "mallet_force" => {
+                    let [_, sample, force] = fields.as_slice() else {
+                        return Err("mallet_force needs a mechanical sample and a force in N".into());
+                    };
+                    mallet_force.push((sample.parse()?, force.parse()?));
                 }
                 "head" | "head_mesh" | "head_band_hz" | "maximum_slope" | "air"
                 | "air_mesh" | "air_maximum_hz" | "air_finite_tail_hz" | "rate_hz" | "mallet" | "felt" => {
@@ -95,7 +105,7 @@ impl Spec {
             air_finite_tail_hz: rows.get("air_finite_tail_hz")
                 .map(|values| scalars::<1>(values).map(|[frequency]| frequency)).transpose()?,
             rate_hz: rate[0].parse()?, mallet: scalars(row("mallet")?)?, felt: scalars(row("felt")?)?, creep,
-            head_film_loss: None,
+            mallet_force, head_film_loss: None,
         };
         result.validate()?;
         Ok(result)
@@ -138,6 +148,9 @@ impl Spec {
             || self.felt[6] < 0.0 || self.felt[6] >= self.felt[5]
             || self.creep.len() > 4 || self.creep.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0)
         { return Err("invalid physical mallet, felt history or Kelvin data".into()); }
+        if self.mallet_force.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || self.mallet_force.iter().any(|&(_, f)| !f.is_finite() || (f / self.mallet[0].sqrt()).abs() > 1e6)
+        { return Err("mallet_force needs strictly increasing samples and finite forces within the impact budget".into()); }
         fs_material::fiber::WoolFelt::new(self.felt[0], self.felt[1], self.felt[2], self.felt[3], self.felt[4], self.felt[5])?;
         if !self.exterior.is_empty() { self.validate_exterior()?; }
         Ok(())

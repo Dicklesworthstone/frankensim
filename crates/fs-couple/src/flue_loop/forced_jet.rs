@@ -575,6 +575,12 @@ impl ForcedJetKernel {
     /// A kernel that has accepted an interval or is already prepared, lengths that are not finite,
     /// positive and ordered, or the integrator's refusal of the span.
     pub fn span_jet_lengths(&mut self, near_m: f64, far_m: f64) -> Result<(), &'static str> {
+        self.span_sheet(near_m, far_m, self.half_width_m)
+    }
+
+    // Prepare all X = W/b along the track. The widest sheet is the cold
+    // reference, so the slowest convective clock still fits the original ring.
+    pub(super) fn span_sheet(&mut self, near_m: f64, far_m: f64, min_b: f64) -> Result<(), &'static str> {
         if self.used != 0 || self.track_span_m.is_some() {
             return Err("jet-length span requires one preparation of a cold forced jet");
         }
@@ -583,7 +589,7 @@ impl ForcedJetKernel {
         }
         let exit = self.step.exit();
         let reynolds = self.reynolds;
-        if near_m.to_bits() == far_m.to_bits() {
+        if near_m.to_bits() == far_m.to_bits() && min_b == self.half_width_m {
             if near_m.to_bits() != self.jet_length_m.to_bits() {
                 let station = near_m / self.half_width_m;
                 let resolution = resolution_at(self.spec, self.spreading, station, reynolds)?;
@@ -592,7 +598,7 @@ impl ForcedJetKernel {
                 self.jet_length_m = near_m;
             }
         } else {
-            let (near, far) = (near_m / self.half_width_m, far_m / self.half_width_m);
+            let (near, far) = (near_m / self.half_width_m, far_m / min_b);
             let resolution = resolution_at(self.spec, self.spreading, far, reynolds)?;
             let span = bickley_step_span(near, far, &resolution, exit, self.spreading.base())
                 .map_err(refusal)?;
@@ -613,7 +619,13 @@ impl ForcedJetKernel {
     /// # Errors
     /// A length outside the prepared span, or any change of length without a span.
     pub fn set_jet_length(&mut self, length_m: f64) -> Result<(), &'static str> {
-        if length_m.to_bits() == self.jet_length_m.to_bits() {
+        self.read_station(length_m, self.half_width_m)
+    }
+
+    // Fixed-Re similarity approximation. Earlier intervals keep the U dt/b
+    // advances they had when accepted. Only the new interval uses the new b.
+    pub(super) fn read_station(&mut self, length_m: f64, b: f64) -> Result<(), &'static str> {
+        if length_m.to_bits() == self.jet_length_m.to_bits() && b == self.half_width_m {
             return Ok(());
         }
         let Some(span) = &self.span else {
@@ -623,7 +635,13 @@ impl ForcedJetKernel {
         if !(near_m..=far_m).contains(&length_m) {
             return Err("jet length moves only inside the span its track prepared");
         }
-        self.step = span.response_at(length_m / self.half_width_m).map_err(refusal)?;
+        self.step = span.response_at(length_m / b).map_err(refusal)?;
+        if b != self.half_width_m {
+            // Even a constant bulk speed now has nonuniform convective time.
+            self.nonuniform_history |= self.used != 0;
+            self.uniform_intervals = 0;
+            self.half_width_m = b;
+        }
         self.jet_length_m = length_m;
         self.weights.clear();
         self.weights_bulk_bits = 0;
