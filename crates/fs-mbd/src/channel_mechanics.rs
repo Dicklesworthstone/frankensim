@@ -9,13 +9,13 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
-use fs_couple::{PortKind, PortOrientation, StableId};
-use fs_mbd::{
+use fs_ports::{PortKind, PortOrientation, StableId};
+use crate::{
     DynamicsError, Gravity, MassProperties, RigidBodyIntegrator, RigidBodyState, StepReceipt, Vec3,
     Wrench,
 };
 
-use crate::ports::{
+use crate::channel_ports::{
     ChannelActivity, ContributionOwnership, EulerChannel, EulerPortError, EulerPortRegistry,
     PortDeclaration,
 };

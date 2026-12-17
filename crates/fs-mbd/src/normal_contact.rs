@@ -15,7 +15,7 @@ use fs_contact::normal_patch::{
     NormalPatchEmbedRequest, NormalPatchEmbedState, NormalPatchEmbedTransition,
     NormalPatchGeometry, NormalPatchLaw, NormalPatchRequest,
 };
-use fs_mbd::Vec3;
+use crate::Vec3;
 use fs_tribo::{InputAuthority, InterfaceSystemRef};
 
 use crate::patch_kinematics::{CurvatureMetadata, PatchContactStatus, PatchKinematics};
@@ -445,7 +445,8 @@ pub fn evaluate_normal_contact(
 /// This crate-private seam is used only after the production driver has
 /// admitted and retained the immutable input card. It deliberately performs
 /// the same validation in the same order as [`evaluate_normal_contact`].
-pub(crate) fn evaluate_normal_contact_borrowed(
+/// Evaluate normal contact with borrowed patch kinematics.
+pub fn evaluate_normal_contact_borrowed(
     input: &EulerNormalContactInput,
     kinematics: &PatchKinematics,
     state: &NormalPatchEmbedState,

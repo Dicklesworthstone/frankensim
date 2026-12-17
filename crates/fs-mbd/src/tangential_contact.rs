@@ -12,7 +12,7 @@ use core::fmt;
 use fs_contact::tangential::smooth::{
     SmoothTangentialAdapter, SmoothTangentialError, SmoothTangentialQuery, SmoothTangentialState,
 };
-use fs_mbd::Vec3;
+use crate::Vec3;
 use fs_tribo::partial_slip::{
     GeneralizedWorkOwnership, NormalPatchView, PartialSlipCheckpoint, PartialSlipError,
     PartialSlipInterface, PartialSlipKinematics, PartialSlipLaw, PartialSlipState,

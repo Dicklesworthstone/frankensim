@@ -6,12 +6,12 @@
 
 use core::fmt;
 
-use fs_couple::StableId;
-use fs_mbd::{DynamicsError, MassProperties, PointKinematics, RigidBodyState, Vec3};
+use fs_ports::StableId;
+use crate::{DynamicsError, MassProperties, PointKinematics, RigidBodyState, Vec3};
 use fs_rep_frep::AxisymmetricSupportAuthority;
 use fs_tribo::InputAuthority;
 
-use crate::contact_dynamics::ProfileContactGeometry;
+use crate::disc_contact::ProfileContactGeometry;
 
 /// Kinematic statuses only; no value is a constitutive contact regime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

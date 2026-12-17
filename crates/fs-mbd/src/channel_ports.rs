@@ -10,7 +10,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use std::collections::BTreeSet;
 
-use fs_couple::{CoordinateBinding, PortKind, PortTimestamp, StableId};
+use fs_ports::{CoordinateBinding, PortKind, PortTimestamp, StableId};
 
 /// Version of this Euler-local composition declaration surface.
 pub const EULER_COMPOSITION_PORT_SCHEMA_VERSION: u16 = 1;

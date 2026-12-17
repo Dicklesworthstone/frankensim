@@ -29,6 +29,10 @@ pub mod articulated_contacts;
 pub mod articulated_impact;
 /// Full-inertia rigid assembly, separation, and inelastic latching.
 pub mod assembly;
+/// Atomic fixed-step composition of declared multi-channel mechanical wrenches.
+pub mod channel_mechanics;
+/// Typed multi-channel mechanical composition declarations and exactly-once energy receipts.
+pub mod channel_ports;
 pub mod component;
 /// Crossover-class human-in-the-loop neuromuscular/remanent pilot controller.
 pub mod crossover_pilot;
@@ -57,10 +61,14 @@ pub mod linear_drag;
 pub mod model_data;
 /// Persistent Moreau--Jean Signorini--Coulomb contact stepper with witness migration.
 pub mod moreau_jean;
+/// Coordinate and admission adapter for finite-patch normal contact laws.
+pub mod normal_contact;
 pub mod otis;
 pub mod otto;
 /// Partitioned integrator, time-scale certificates, and articulated contact/impact/stops.
 pub mod partitioned;
+/// Finite-patch contact kinematics, curvature metadata, and surface-order creepage.
+pub mod patch_kinematics;
 /// Deterministic multi-cue perceptual sensor/delay model over rigid-body motion.
 pub mod pilot_perception;
 pub mod planar_drive;
@@ -82,6 +90,8 @@ pub mod rotordynamics;
 pub mod salisbury;
 /// Deterministic state ring buffer and record/replay ledger.
 pub mod state_replay;
+/// Finite-patch tangential partial-slip and smooth friction contact adapter.
+pub mod tangential_contact;
 /// Three-stage robotics sensors, lazy `rne_post_constraint`, and `ContactSensor`.
 pub mod sensors;
 /// World-held torques and forces at rotating material points.

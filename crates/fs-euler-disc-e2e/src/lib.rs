@@ -27,14 +27,14 @@ pub mod control_stream;
 pub mod convergence;
 pub mod coupled_runner;
 pub use fs_flux::external_air;
-pub mod mechanics;
+pub use fs_mbd::channel_mechanics as mechanics;
 pub mod mechanism_registry;
 pub mod modal_base_response;
 pub use fs_aeroac::modal_synthesis;
-pub mod normal_contact;
-pub mod patch_kinematics;
+pub use fs_mbd::normal_contact;
+pub use fs_mbd::patch_kinematics;
 pub mod physical_audio_artifact;
-pub mod ports;
+pub use fs_mbd::channel_ports as ports;
 pub mod production_coupling;
 #[cfg(feature = "scientific-contract")]
 pub mod protocol;
@@ -55,7 +55,7 @@ pub mod scientific_overlay;
 pub use fs_aeroac::spatial_audio;
 pub mod specimen;
 pub mod structural_acoustics;
-pub mod tangential_contact;
+pub use fs_mbd::tangential_contact;
 pub mod terminal_sound;
 pub mod timeline_resampling;
 
