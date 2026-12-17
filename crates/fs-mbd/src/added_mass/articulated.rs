@@ -23,9 +23,9 @@
 use super::{
     AeroGeneralizedLoads, MAX_CONTROL_COORDS, MAX_STRIPS, Strip, admit_strip, refuse, strip_modes,
 };
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_ga::{Twist, Vec3, Wrench};
-use fs_mbd::articulated::generalized::GeneralizedKinematics;
+use crate::articulated::generalized::GeneralizedKinematics;
 
 #[path = "articulated/affine.rs"]
 mod affine;

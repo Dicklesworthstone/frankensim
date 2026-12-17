@@ -20,6 +20,10 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+/// Joint generalized fluid added-mass assembly for hinged and articulated rigid bodies.
+pub mod added_mass;
+/// Offline cross-term added-mass extraction panel.
+pub mod added_mass_panel;
 pub mod articulated;
 pub mod articulated_contacts;
 pub mod articulated_impact;
@@ -32,6 +36,8 @@ pub mod davinci;
 pub mod frictional_impact;
 pub mod goddard;
 /// Conservative uniform and spatial gravity on the native rigid-body state.
+/// Type-adapter seam between `fs-mbd` rigid-body state and `fs-geom` frames.
+pub mod geom_adapter;
 pub mod gravity;
 pub mod howe;
 /// Commercial kitchen multi-agent crew, `20.5" x 26"` speed-rack & dynamic door-swing spatial-contact flow (`KM6.4`).
@@ -40,6 +46,8 @@ pub mod kitchen_flow;
 /// bidirectional physics coupling, zero-collision locomotion & `fldt.catering.sim_replay.v2` (`KM10.6`).
 pub mod kitchen_human;
 /// Exact held linear drag, spherical spin decay and integrated source work.
+/// Unilateral launch-rail constraint with force-based release.
+pub mod launch_rail;
 pub mod linear_drag;
 /// Shared `Arc<ArticulatedModel>` and per-world mutable `ArticulatedData`.
 pub mod model_data;
@@ -47,7 +55,11 @@ pub mod model_data;
 pub mod moreau_jean;
 pub mod otis;
 pub mod otto;
+/// Partitioned integrator, time-scale certificates, and articulated contact/impact/stops.
+pub mod partitioned;
 pub mod planar_drive;
+/// Fixed-step 6-DOF Lie-group rigid-body spine and geared/passive rotor dynamics.
+pub mod rigid_spine;
 /// Full-inertia RATTLE projection for rigid material-point constraints.
 pub mod rigid_rattle;
 pub mod robot_models;
@@ -58,6 +70,8 @@ pub mod roomba;
 /// Full-mass rotor-bearing spectra, forced response and momentum-aware trajectories.
 pub mod rotordynamics;
 pub mod salisbury;
+/// Deterministic state ring buffer and record/replay ledger.
+pub mod state_replay;
 /// Three-stage robotics sensors, lazy `rne_post_constraint`, and `ContactSensor`.
 pub mod sensors;
 /// World-held torques and forces at rotating material points.

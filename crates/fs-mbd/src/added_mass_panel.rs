@@ -19,8 +19,8 @@
 //! the interpolant). Runtime finite-differencing is FORBIDDEN and the
 //! entry point that would do it refuses.
 
-use crate::addedmass::{Strip, assemble_analytic_strip};
-use crate::{Refusal, refuse};
+use crate::added_mass::{Strip, assemble_analytic_strip};
+use fs_evidence::refusal::{Refusal, refuse};
 use fs_blake3::hash_domain;
 use fs_math::det;
 

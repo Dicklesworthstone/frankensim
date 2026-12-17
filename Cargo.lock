@@ -2217,6 +2217,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-ga",
+ "fs-geom",
  "fs-la",
  "fs-matdb",
  "fs-material",

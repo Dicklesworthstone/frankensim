@@ -15,9 +15,9 @@
 //! conservation is a time-refinement property, not a finite-step exact claim.
 
 use super::{HingeParams, MemoryState, PartitionedState, refuse};
-use crate::Refusal;
-use crate::addedmass::{AeroGeneralizedLoads, solve_joint};
-use crate::spine::{Loads, RigidBody, admit_and_canonicalize_state};
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::{AeroGeneralizedLoads, solve_joint};
+use crate::rigid_spine::{Loads, RigidBody, admit_and_canonicalize_state};
 use fs_ga::{GaError, Quat, So3, So3Tangent, Vec3};
 
 /// Maximum midpoint iterations admitted for one tick.
@@ -151,7 +151,7 @@ fn admit_fluid(loads: &CoupledLoads) -> Result<(), Refusal> {
 /// over the tick. The callback observes their exact half-tick state, the actual
 /// midpoint pose/hinge state, and `nu = [v_body, omega_body]`. It must be a pure
 /// evaluation: nonlinear iterations may call it more than once at the same time.
-/// [`crate::addedmass::hinged::assemble_hinged_strips`] supplies finite-deflection
+/// [`crate::added_mass::hinged::assemble_hinged_strips`] supplies finite-deflection
 /// fluid inertia and its analytic bias directly at this boundary.
 ///
 /// Linear spring/damping are eliminated into `I + c*dt/2 + k*dt²/4` within

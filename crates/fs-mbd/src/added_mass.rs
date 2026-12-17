@@ -39,17 +39,17 @@
 //! referee mode, E4 lane). Propeller disks are EXCLUDED — rotor terms
 //! stay in fs-airscrew.
 
-use crate::Refusal;
-use crate::spine::RigidBody;
+use fs_evidence::refusal::Refusal;
+use crate::rigid_spine::RigidBody;
 
-#[path = "addedmass/hinged.rs"]
+#[path = "added_mass/hinged.rs"]
 pub mod hinged;
 
-#[path = "addedmass/joint.rs"]
+#[path = "added_mass/joint.rs"]
 pub(crate) mod joint;
 pub use joint::{PreparedArticulatedMass, solve_articulated_joint};
 
-#[path = "addedmass/articulated.rs"]
+#[path = "added_mass/articulated.rs"]
 pub mod articulated;
 
 /// Active-dynamic control-coordinate cap (refusals at cap AND cap+1).

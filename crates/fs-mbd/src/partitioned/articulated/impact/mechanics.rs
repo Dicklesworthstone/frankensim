@@ -2,16 +2,16 @@
 
 use super::super::{ArticulatedState, MAX_ARTICULATED_LINKS};
 use super::{finite, native, poll, refusal};
-use crate::Refusal;
-use crate::addedmass::joint::native_index;
-use crate::addedmass::{AeroGeneralizedLoads, MAX_CONTROL_COORDS, PreparedArticulatedMass};
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::joint::native_index;
+use crate::added_mass::{AeroGeneralizedLoads, MAX_CONTROL_COORDS, PreparedArticulatedMass};
 use crate::partitioned::MAX_CERT_STATES;
 use fs_ga::{Se3, Twist, Vec3, Wrench};
-use fs_mbd::articulated::contact_geometry::{
+use crate::articulated::contact_geometry::{
     NormalContactGeometry, PointDirection, relative_point_speed,
 };
-use fs_mbd::articulated::generalized::{GeneralizedKinematics, free_floating_terms};
-use fs_mbd::articulated::{ArticulatedModel, BaseState, Kinematics, forward_kinematics};
+use crate::articulated::generalized::{GeneralizedKinematics, free_floating_terms};
+use crate::articulated::{ArticulatedModel, BaseState, Kinematics, forward_kinematics};
 
 /// One independently assembled dry/fluid tree participating in a common event.
 #[derive(Clone, Copy, Debug)]

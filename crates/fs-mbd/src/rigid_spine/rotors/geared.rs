@@ -16,7 +16,7 @@ use super::{
     CarrierImpulse, MAX_ROTORS, admit_held_shaft_transfer, admit_stored_transfer, array, dd,
     dot_dd, finite, impulse_increment, impulse_kinematics, vec,
 };
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_ga::{Mat3, So3, Vec3};
 use fs_time::lie::gyrostat::{HeldTorque, InertiaTensor3};
 
@@ -262,7 +262,8 @@ impl<const N: usize> GearedAssembly<N> {
         self.cross_inertia.scale(momentum / self.equivalent_inertia)
     }
 
-    pub(super) fn admit_state(&self, state: &GearedState, dt_s: f64) -> Result<So3, Refusal> {
+    /// Validate a geared-rotor state and timestep, returning the body rotation matrix.
+    pub fn admit_state(&self, state: &GearedState, dt_s: f64) -> Result<So3, Refusal> {
         admit_step(&state.rigid, dt_s)?;
         if !state.momentum.is_finite() || !state.phase_rad.is_finite() {
             return Err(reject("gear momentum and phase must be finite"));

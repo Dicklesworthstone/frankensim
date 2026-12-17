@@ -1,8 +1,8 @@
 //! One joint factorization for the constant-body and articulated inertia paths.
 
 use super::{AeroGeneralizedLoads, MAX_CONTROL_COORDS, refuse};
-use crate::Refusal;
-use fs_mbd::articulated::generalized::FreeFloatingTerms;
+use fs_evidence::refusal::Refusal;
+use crate::articulated::generalized::FreeFloatingTerms;
 
 pub(crate) fn native_index(i: usize) -> usize {
     if i < 3 {

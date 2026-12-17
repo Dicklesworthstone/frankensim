@@ -21,9 +21,9 @@
 use fs_blake3::hash_domain;
 
 pub mod abcompare;
-pub mod adapter;
-pub mod addedmass;
-pub mod addedmasspanel;
+pub use fs_mbd::geom_adapter as adapter;
+pub use fs_mbd::added_mass as addedmass;
+pub use fs_mbd::added_mass_panel as addedmasspanel;
 pub use fs_wing::aero_warp as aerowarp;
 pub mod aircraft;
 pub use fs_wing::control_assist as assist;
@@ -50,11 +50,11 @@ pub mod perception;
 pub mod pilot;
 pub mod prelaunch;
 pub use fs_airscrew::wing_coupling as propcoupling;
-pub mod rail;
+pub use fs_mbd::launch_rail as rail;
 pub mod referee;
 pub mod refereeharness;
 pub mod registryaudit;
-pub mod replay;
+pub use fs_mbd::state_replay as replay;
 pub mod replayenv;
 pub use fs_robust::robust_screen as robustopt;
 pub mod sections;

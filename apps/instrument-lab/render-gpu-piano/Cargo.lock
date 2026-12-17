@@ -1030,9 +1030,12 @@ version = "0.0.1"
 name = "fs-mbd"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-contact",
+ "fs-evidence",
  "fs-exec",
  "fs-ga",
+ "fs-geom",
  "fs-la",
  "fs-math",
  "fs-modal",

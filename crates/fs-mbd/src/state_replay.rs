@@ -10,8 +10,8 @@
 //! tick, not just "hashes differ" — the seed of the E3.5 structured-
 //! checkpoint program.
 
-use crate::Refusal;
-use crate::spine::{
+use fs_evidence::refusal::Refusal;
+use crate::rigid_spine::{
     Loads, RigidBody, SixDofState, admit_and_canonicalize_state, step, tick_digest,
 };
 use fs_blake3::hash_domain;

@@ -9,20 +9,20 @@ use super::{
     JointImpedance, StepSystem, VelocityResponseContext, admit_state, cancelled, pose_at,
     step_systems_with_velocity_response,
 };
-use crate::Refusal;
-use crate::addedmass::joint::native_index;
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::joint::native_index;
 use fs_contact::frictional_multicontact::{
     FrictionalContact, FrictionalContactConfig, FrictionalContactDeterminacy,
     FrictionalContactError, FrictionalContactResiduals, FrictionalContactResult, NormalVelocityLaw,
     solve_frictional_contacts,
 };
 use fs_ga::{Twist, Vec3, Wrench};
-use fs_mbd::articulated::contact_geometry::{
+use crate::articulated::contact_geometry::{
     ContactCounterpart, ContactFrameGeometry, prepare_contact_frame,
 };
-use fs_mbd::articulated::generalized::GeneralizedKinematics;
-use fs_mbd::articulated::{ArticulatedModel, BaseState, Kinematics, forward_kinematics};
-pub use fs_mbd::articulated_contacts::friction::ArticulatedFrictionalContact;
+use crate::articulated::generalized::GeneralizedKinematics;
+use crate::articulated::{ArticulatedModel, BaseState, Kinematics, forward_kinematics};
+pub use crate::articulated_contacts::friction::ArticulatedFrictionalContact;
 
 /// Simultaneous sustained contact among independently assembled fluid-bearing trees.
 #[path = "contact/systems.rs"]

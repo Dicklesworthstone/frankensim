@@ -13,9 +13,9 @@ use super::{
     GeneralizedKinematics, JointImpedance, MAX_CONTROL_COORDS, Refusal, cancelled, refuse,
 };
 use fs_math::dd::Dd;
-use fs_mbd::articulated::JointKind;
-use fs_mbd::rotordynamics::transient::drive::RotorCurrentDrive;
-use fs_mbd::rotordynamics::transient::drive::voltage::{RotorVoltageControl, RotorWindingMotor};
+use crate::articulated::JointKind;
+use crate::rotordynamics::transient::drive::RotorCurrentDrive;
+use crate::rotordynamics::transient::drive::voltage::{RotorVoltageControl, RotorWindingMotor};
 use std::cell::Cell;
 
 /// Original sustained Coulomb contact with the same winding/current solve.

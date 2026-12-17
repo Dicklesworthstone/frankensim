@@ -10,16 +10,16 @@ pub mod constrained;
 
 use super::mechanics::{ImpactWorkspace, PointImpactRow};
 use super::{ArticulatedImpactSystem, ImpactMechanics};
-use crate::Refusal;
-use crate::addedmass::AeroGeneralizedLoads;
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::AeroGeneralizedLoads;
 use fs_contact::frictional_multicontact::{
     FrictionalContact, FrictionalContactConfig, FrictionalContactDeterminacy,
     FrictionalContactError, FrictionalContactResult, solve_frictional_contacts,
 };
-use fs_mbd::articulated::Kinematics;
-use fs_mbd::articulated::contact_geometry::{ContactCounterpart, prepare_contact_frame};
-use fs_mbd::articulated::generalized::GeneralizedKinematics;
-pub use fs_mbd::articulated_contacts::friction::ArticulatedFrictionalContact;
+use crate::articulated::Kinematics;
+use crate::articulated::contact_geometry::{ContactCounterpart, prepare_contact_frame};
+use crate::articulated::generalized::GeneralizedKinematics;
+pub use crate::articulated_contacts::friction::ArticulatedFrictionalContact;
 use std::borrow::Borrow;
 
 /// A fully audited event, retaining the original contact-law determinacy result.

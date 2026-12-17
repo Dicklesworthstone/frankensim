@@ -19,7 +19,7 @@ use super::{
     Loads, RotorAssembly, RotorState, RotorTorques, admit_derived_state, admit_loads,
     admitted_state_and_rotation, array, dd, dot_dd, finite, reject, rotation_to_boundary, vec,
 };
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_ga::Vec3;
 use fs_time::lie::LieStepError;
 use fs_time::lie::gyrostat::{

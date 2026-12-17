@@ -15,8 +15,8 @@
 //! complementarity pair (N, gap) both never negative and never both
 //! positive.
 
-use crate::Refusal;
-use crate::spine::RigidBody;
+use fs_evidence::refusal::Refusal;
+use crate::rigid_spine::RigidBody;
 
 /// Hysteresis-tick cap (refusals at cap AND cap+1).
 pub const MAX_HYSTERESIS_TICKS: u32 = 120;

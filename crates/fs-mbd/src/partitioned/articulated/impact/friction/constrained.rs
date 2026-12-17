@@ -9,20 +9,20 @@ use super::{
     ImpactWorkspace, PointImpactRow, admit_support_work, contact_order, law_refusal, poll,
     prepare_contacts, refusal,
 };
-use crate::Refusal;
-use crate::addedmass::AeroGeneralizedLoads;
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::AeroGeneralizedLoads;
 use fs_contact::frictional_multicontact::{FrictionalContactConfig, solve_frictional_contacts};
-use fs_mbd::articulated::generalized::GeneralizedKinematics;
-use fs_mbd::articulated::motion::MAX_FREE_FLOATING_STEP_LINKS;
-use fs_mbd::articulated_contacts::ArticulatedContactError;
-pub use fs_mbd::articulated_contacts::friction::constrained::bilateral::{
+use crate::articulated::generalized::GeneralizedKinematics;
+use crate::articulated::motion::MAX_FREE_FLOATING_STEP_LINKS;
+use crate::articulated_contacts::ArticulatedContactError;
+pub use crate::articulated_contacts::friction::constrained::bilateral::{
     ImpactBilateralConstraint, ImpactBilateralRow, ImpactBilateralRowKind, ImpactPointConstraint,
     ImpactWeldConstraint, MAX_IMPACT_BILATERAL_ROWS,
 };
-use fs_mbd::articulated_contacts::friction::constrained::operators::{
+use crate::articulated_contacts::friction::constrained::operators::{
     ConstrainedMobility, prepare_bilateral_rows, validate_constraint_config,
 };
-pub use fs_mbd::articulated_contacts::friction::constrained::{
+pub use crate::articulated_contacts::friction::constrained::{
     ConstrainedImpactConfig, ImpactDistanceConstraint,
 };
 

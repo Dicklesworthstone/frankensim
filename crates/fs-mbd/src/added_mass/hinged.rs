@@ -16,7 +16,7 @@ use super::{
     AeroGeneralizedLoads, MAX_CONTROL_COORDS, Strip, StripModes, admit_strip, assemble_modes,
     cross, refuse, strip_modes,
 };
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_math::det;
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

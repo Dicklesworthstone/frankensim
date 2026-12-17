@@ -20,10 +20,10 @@
 //! spine's admitted unit-norm roundoff without changing source replay bits
 //! or admitting a non-unit source quaternion.
 
-use crate::Refusal;
-use crate::spine::{Loads, RigidBody, SixDofState, rotation_from_boundary};
+use fs_evidence::refusal::Refusal;
+use crate::rigid_spine::{Loads, RigidBody, SixDofState, rotation_from_boundary};
 use fs_geom::Point3;
-use fs_mbd::{
+use crate::{
     DynamicsError, Gravity, MassProperties, Pose, PreparedRigidPointMotion, RigidBodyIntegrator,
     RigidBodyState, UnitQuaternion, Vec3 as MbdVec3, Wrench,
 };

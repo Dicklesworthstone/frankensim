@@ -15,19 +15,19 @@ pub use mechanics::{ArticulatedImpactSystem, ImpactMechanics};
 pub mod friction;
 
 use super::ArticulatedState;
-use crate::Refusal;
-use crate::addedmass::{AeroGeneralizedLoads, PreparedArticulatedMass};
+use fs_evidence::refusal::Refusal;
+use crate::added_mass::{AeroGeneralizedLoads, PreparedArticulatedMass};
 use fs_contact::multicontact::{
     MultiImpactConfig, MultiImpactError, MultiImpactResult, NormalContactImpact,
     solve_normal_impacts,
 };
 use fs_ga::Vec3;
-use fs_mbd::articulated::ArticulatedModel;
-use fs_mbd::articulated::contact_geometry::prepare_normal_contact;
-pub use fs_mbd::articulated::contact_geometry::{
+use crate::articulated::ArticulatedModel;
+use crate::articulated::contact_geometry::prepare_normal_contact;
+pub use crate::articulated::contact_geometry::{
     ArticulatedNormalContact, ContactCounterpart, LinkContactPoint,
 };
-use fs_mbd::articulated::generalized::{GeneralizedError, GeneralizedKinematics};
+use crate::articulated::generalized::{GeneralizedError, GeneralizedKinematics};
 use mechanics::{ImpactWorkspace, PointImpactRow};
 
 /// Positive separating row in Flyer `[linear, angular, joints]` coordinates.

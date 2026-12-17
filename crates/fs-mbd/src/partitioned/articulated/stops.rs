@@ -17,14 +17,15 @@ use super::{
     ArticulatedLoads, ArticulatedState, ArticulatedStepConfig, JointImpedance, admit_state,
     cancelled, native_error, step_with_velocity_response,
 };
-use crate::addedmass::joint::{admit_fluid, native_index};
-use crate::addedmass::{MAX_CONTROL_COORDS, PreparedArticulatedMass};
-use crate::{Refusal, partitioned::refuse};
+use crate::added_mass::joint::{admit_fluid, native_index};
+use crate::added_mass::{MAX_CONTROL_COORDS, PreparedArticulatedMass};
+use crate::partitioned::refuse;
+use fs_evidence::refusal::Refusal;
 use fs_contact::ballistic::{BallisticContactInput, first_ballistic_contact};
 use fs_contact::multicontact::MultiImpactConfig;
 use fs_ga::{Twist, Vec3};
-use fs_mbd::articulated::ArticulatedModel;
-use fs_mbd::articulated::generalized::{GeneralizedKinematics, free_floating_terms};
+use crate::articulated::ArticulatedModel;
+use crate::articulated::generalized::{GeneralizedKinematics, free_floating_terms};
 use fs_solver::orthant::active_set::{SpdOrthantError, solve_spd_orthant};
 
 /// One joint's mechanical lower and upper stops, in native radians or metres.

@@ -5,7 +5,7 @@ use super::super::{
     dd, dot_dd, finite, impulse_kinematics, reject, vec,
 };
 use super::{ShaftMotion, native_refusal};
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_ga::Vec3;
 use fs_time::lie::gyrostat::rotors::RotorImpulse as NativeImpulse;
 
