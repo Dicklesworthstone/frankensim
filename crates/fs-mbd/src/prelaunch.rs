@@ -6,8 +6,8 @@
 //! (HeldOnRailEquilibrated with real aero) is E4.6d — this is the schema
 //! + constrained-state scaffold the plan asks for early.
 
-use crate::Refusal;
-use crate::rail::RailSpec;
+use fs_evidence::refusal::Refusal;
+use crate::launch_rail::RailSpec;
 use fs_blake3::hash_domain;
 
 /// Certificate bands (declared; consumers cite the certificate, not raw

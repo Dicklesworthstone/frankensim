@@ -1018,6 +1018,7 @@ dependencies = [
  "fs-exec",
  "fs-ga",
  "fs-math",
+ "fs-mbd",
  "fs-ports",
  "fs-wing",
 ]
@@ -2227,6 +2228,7 @@ dependencies = [
  "fs-ports",
  "fs-qty",
  "fs-query",
+ "fs-rand",
  "fs-simd",
  "fs-solver",
  "fs-sparse",

@@ -22,7 +22,7 @@
 //! damping acts over the fraction of the step spent beyond either stop.
 //! Friction, stop loss, and drive work use the same accepted velocity.
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_math::det;
 
 /// Hinge-axis prior band [% chord from LE] (canard-mechanics-v1

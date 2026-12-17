@@ -13,13 +13,14 @@
 //! TICK (fs-rand doctrine) — checkpoint/resume reproduces the identical
 //! remnant sequence.
 
-use crate::Refusal;
-use crate::adapter::vec_to_mbd;
+use fs_evidence::refusal::Refusal;
+use crate::geom_adapter::vec_to_mbd;
 use fs_math::det;
-use fs_mbd::PreparedRigidPointMotion;
+use crate::PreparedRigidPointMotion;
 use fs_rand::{Stream, StreamKey};
 
 mod deferred;
+pub use deferred::DeferredHeaveSample;
 
 /// The perception baseline rate [Hz] (plan Round-5 decision).
 pub const PERCEPTION_HZ: f64 = 120.0;
@@ -98,7 +99,8 @@ pub struct PerceptionState {
 
 impl PerceptionState {
     /// Reuse delay-ring storage when staging an atomic simulation step.
-    pub(crate) fn copy_state_from(&mut self, source: &Self) {
+    /// Copy internal delay/filter/tick state from another instance.
+    pub fn copy_state_from(&mut self, source: &Self) {
         self.rings.clone_from(&source.rings);
         self.filters = source.filters;
         self.tick = source.tick;

@@ -11,7 +11,7 @@
 //! consumers) pass it in, and a doctored registry refuses before any
 //! row is judged.
 
-use crate::{Refusal, refuse};
+use crate::refusal::{Refusal, refuse};
 use fs_blake3::{hash_bytes, hash_domain};
 use std::fs;
 use std::path::Path;

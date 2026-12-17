@@ -17,8 +17,8 @@
 //! controlled elements; H-02c against the Wright airframe is a
 //! COMPATIBILITY record at Estimated — never a validation claim.
 
-use crate::Refusal;
-use crate::perception::{N_CUES, PERCEPTION_HZ, PerceivedCues};
+use fs_evidence::refusal::Refusal;
+use crate::pilot_perception::{N_CUES, PERCEPTION_HZ, PerceivedCues};
 use fs_math::det;
 use fs_rand::{Stream, StreamKey};
 
@@ -152,7 +152,8 @@ pub struct PilotState {
 
 impl PilotState {
     /// Reuse delay-ring storage when staging an atomic simulation step.
-    pub(crate) fn copy_state_from(&mut self, source: &Self) {
+    /// Copy internal pilot state from another instance.
+    pub fn copy_state_from(&mut self, source: &Self) {
         self.ring_long.clone_from(&source.ring_long);
         self.ring_lat.clone_from(&source.ring_lat);
         self.nm_long = source.nm_long;

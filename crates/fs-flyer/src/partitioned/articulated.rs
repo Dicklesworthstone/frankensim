@@ -1,8 +1,6 @@
 //! Articulated dry/fluid midpoint dynamics re-exported from
-//! [`fs_mbd::partitioned::articulated`], with lifting-surface aerodynamics attached.
+//! [`fs_mbd::partitioned::articulated`], with lifting-surface aerodynamics
+//! re-exported from [`fs_airscrew::articulated_aero`].
 
+pub use fs_airscrew::articulated_aero as aerodynamics;
 pub use fs_mbd::partitioned::articulated::*;
-
-/// Lifting-surface aerodynamic coupling on the articulated body tree.
-#[path = "articulated/aerodynamics.rs"]
-pub mod aerodynamics;

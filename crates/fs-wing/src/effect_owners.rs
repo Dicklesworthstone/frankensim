@@ -11,7 +11,7 @@
 //! carry no apparent-mass term, and this admission is what makes that
 //! division checkable rather than folklore.
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_blake3::hash_domain;
 
 /// The six owned physical effects (plan §5.2 effect-ownership graph).

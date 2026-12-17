@@ -30,6 +30,8 @@ pub mod articulated_impact;
 /// Full-inertia rigid assembly, separation, and inelastic latching.
 pub mod assembly;
 pub mod component;
+/// Crossover-class human-in-the-loop neuromuscular/remanent pilot controller.
+pub mod crossover_pilot;
 pub mod daimler;
 pub mod davinci;
 /// Coupled normal/Coulomb events on native rigid-body momenta.
@@ -57,7 +59,11 @@ pub mod otis;
 pub mod otto;
 /// Partitioned integrator, time-scale certificates, and articulated contact/impact/stops.
 pub mod partitioned;
+/// Deterministic multi-cue perceptual sensor/delay model over rigid-body motion.
+pub mod pilot_perception;
 pub mod planar_drive;
+/// Terrain heightfield grid and launch-rail clearance pre-launch support.
+pub mod prelaunch;
 /// Fixed-step 6-DOF Lie-group rigid-body spine and geared/passive rotor dynamics.
 pub mod rigid_spine;
 /// Full-inertia RATTLE projection for rigid material-point constraints.

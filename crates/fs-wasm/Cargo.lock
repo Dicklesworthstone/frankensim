@@ -1139,6 +1139,7 @@ dependencies = [
  "fs-modal",
  "fs-phs",
  "fs-ports",
+ "fs-rand",
  "fs-simd",
  "fs-solver",
  "fs-sparse",

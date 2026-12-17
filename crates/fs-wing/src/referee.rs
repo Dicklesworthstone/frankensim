@@ -12,7 +12,7 @@
 //! geometry constants cross the boundary, and each receipt carries an
 //! independence note saying so.
 
-use crate::Refusal;
+use fs_evidence::refusal::Refusal;
 use fs_blake3::hash_domain;
 
 /// Receipt schema id (the E10.1 harness format, first minted here).

@@ -30,6 +30,8 @@ pub mod sections;
 pub mod slipstream;
 pub mod swirl;
 /// Generic coupled rotor/propeller–lifting-surface slipstream solver.
+/// Lifting-surface circulation driven by moving articulated rigid-body link geometry.
+pub mod articulated_aero;
 pub mod wing_coupling;
 
 pub use fs_airfoil::Refusal as SectionRefusal;

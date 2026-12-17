@@ -29,9 +29,15 @@ pub mod component;
 /// Generic component-wise aerodynamic parasite-drag and required-power ledger.
 /// Hard-bounded rate-damper stability augmentation with calibration-subset isolation.
 pub mod control_assist;
+/// One-DOF nonlinear control-surface linkage dynamics with friction and travel stops.
+pub mod control_linkage;
 pub mod drag_ledger;
+/// Aerodynamic effect-ownership registry preventing added-mass/circulatory double-counting.
+pub mod effect_owners;
 /// Set-valued equilibrium, stiction, and sliding branch semantics for released control surfaces.
 pub mod free_control;
+/// Independent closed-form aerodynamic referee fixtures and discrepancy receipt format.
+pub mod referee;
 pub mod hinge;
 pub mod images;
 pub mod nonlinear;

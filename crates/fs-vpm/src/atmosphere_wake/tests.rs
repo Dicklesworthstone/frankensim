@@ -1,9 +1,9 @@
 use super::*;
 use fs_atmo::mann::MannParams;
 use fs_atmo::mann_field::{HomogeneousMannField, MannQuadrature, MannSpectralModel};
-use fs_vpm::farfield3d::WakeCoreEvolutionMode;
-use fs_vpm::filament3d::WakeRateCertificate;
-use fs_vpm::images3d::ImagePlane;
+use crate::farfield3d::WakeCoreEvolutionMode;
+use crate::filament3d::WakeRateCertificate;
+use crate::images3d::ImagePlane;
 
 #[path = "tests/affine.rs"]
 mod affine;

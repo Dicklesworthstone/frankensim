@@ -55,6 +55,8 @@ pub mod identity;
 pub mod prediction_bundle;
 /// Shared structured refusal record (`Refusal`, `refuse`) usable across all layers.
 pub mod refusal;
+/// Content-hash conformance audit for frozen evidence registries.
+pub mod registry_audit;
 pub mod uncertainty;
 pub mod useful_bound;
 pub mod vv;

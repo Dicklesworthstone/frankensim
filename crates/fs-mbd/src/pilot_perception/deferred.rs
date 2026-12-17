@@ -7,7 +7,7 @@ use super::{N_CUES, PerceivedCues, PerceptionModelSpec, PerceptionState, Refusal
 const HEAVE: usize = 2;
 
 // A move-only token binds completion to one channel, tick and exact ring slot.
-pub(crate) struct DeferredHeaveSample {
+pub struct DeferredHeaveSample {
     tick: u64,
     channel: usize,
     slot: usize,
@@ -46,7 +46,7 @@ impl PerceptionModelSpec {
         })
     }
 
-    pub(crate) fn admit_deferred_heave(
+    pub fn admit_deferred_heave(
         &self,
         state: &PerceptionState,
         sample_tick: u64,
@@ -54,7 +54,7 @@ impl PerceptionModelSpec {
         self.reserve_heave_sample(state, sample_tick).map(|_| ())
     }
 
-    pub(crate) fn step_with_deferred_heave(
+    pub fn step_with_deferred_heave(
         &self,
         state: &mut PerceptionState,
         sample_tick: u64,
@@ -65,7 +65,7 @@ impl PerceptionModelSpec {
         Ok((self.step(state, raw)?, pending))
     }
 
-    pub(crate) fn complete_heave_sample(
+    pub fn complete_heave_sample(
         &self,
         state: &mut PerceptionState,
         pending: DeferredHeaveSample,
@@ -87,7 +87,7 @@ impl PerceptionModelSpec {
         Ok(())
     }
 
-    pub(crate) fn latest_heave_input(&self, state: &PerceptionState) -> Option<(u64, f64)> {
+    pub fn latest_heave_input(&self, state: &PerceptionState) -> Option<(u64, f64)> {
         let tick = state.tick.checked_sub(1)?;
         let ring = state.rings.get(HEAVE)?;
         if ring.len() != self.cues[HEAVE].delay_ticks + 1 {
@@ -119,7 +119,7 @@ impl PerceptionModelSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::perception::{PERCEPTION_HZ, perception_v1};
+    use crate::pilot_perception::{PERCEPTION_HZ, perception_v1};
 
     #[test]
     fn acquisition_after_control_has_exactly_six_ticks_of_delay() {

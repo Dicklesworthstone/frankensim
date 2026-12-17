@@ -1,6 +1,6 @@
 //! Real rotating native sources driven by the original conditioned wind.
 use super::*;
-use fs_vpm::filament3d::RigidLineMotion;
+use crate::filament3d::RigidLineMotion;
 
 fn boundary() -> RigidWakeBoundary {
     RigidWakeBoundary {

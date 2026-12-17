@@ -6,8 +6,8 @@
 //! use one world Cartesian frame. No second motion or aerodynamic solver is
 //! introduced, and fluid inertia remains in the separate added-mass owner.
 
-use super::MAX_ARTICULATED_LINKS;
-use crate::Refusal;
+use fs_mbd::partitioned::articulated::MAX_ARTICULATED_LINKS;
+use fs_evidence::refusal::Refusal;
 use fs_ga::{Vec3, Wrench};
 use fs_mbd::articulated::generalized::GeneralizedKinematics;
 use fs_wing::nonlinear::{
