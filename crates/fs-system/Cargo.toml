@@ -18,6 +18,10 @@ slices = ["process-slices", "mbd-slices", "fs-gas/component", "dep:fs-contact", 
 process-slices = ["dep:fs-gas", "fs-gas/process-component", "dep:fs-porous"]
 # Lightweight MBD mechanism slice (fs-mbd rotational gear/backlash/clutch Components).
 mbd-slices = ["dep:fs-mbd"]
+# Generic multi-component dynamic mechanism families (nozzle rocket, four-stroke, hoist arrest, cam shuttle, planar rover).
+mechanism-systems = ["mbd-slices", "dep:fs-alloc", "dep:fs-ga"]
+# Generic multi-body contact, articulated arm manipulation, and bipedal locomotion systems.
+locomotion-systems = ["mechanism-systems", "dep:fs-contact", "dep:fs-geom", "dep:fs-query", "dep:fs-scene", "dep:fs-time", "dep:fs-tribo"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -50,7 +54,9 @@ fs-dcontact = { path = "../fs-dcontact", features = ["component"], optional = tr
 fs-em = { path = "../fs-em", features = ["component"], optional = true }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-ga = { path = "../fs-ga", optional = true }
 fs-gas = { path = "../fs-gas", optional = true }
+fs-geom = { path = "../fs-geom", optional = true }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["component"], optional = true }
 fs-matdb = { path = "../fs-matdb" }
@@ -66,10 +72,13 @@ fs-porous = { path = "../fs-porous", optional = true }
 fs-orbit = { path = "../fs-orbit" }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
+fs-query = { path = "../fs-query", optional = true }
+fs-scene = { path = "../fs-scene", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-solid = { path = "../fs-solid", features = ["component"], optional = true }
 fs-solver = { path = "../fs-solver" }
 fs-thermal = { path = "../fs-thermal", optional = true }
+fs-time = { path = "../fs-time", optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
 fs-wing = { path = "../fs-wing", features = ["component"], optional = true }
 
@@ -77,6 +86,7 @@ fs-wing = { path = "../fs-wing", features = ["component"], optional = true }
 fs-airscrew = { path = "../fs-airscrew", features = ["component"] }
 fs-alloc = { path = "../fs-alloc" }
 fs-conform = { path = "../fs-conform" }
+fs-dfo = { path = "../fs-dfo" }
 fs-nuclear = { path = "../fs-nuclear", features = ["component"] }
 fs-wing = { path = "../fs-wing", features = ["component"] }
 
@@ -195,6 +205,10 @@ required-features = ["nuclear-slices"]
 [[test]]
 name = "aero_lowering"
 required-features = ["aero-slices"]
+
+[[test]]
+name = "facility_elements"
+required-features = ["slices"]
 
 [lints]
 workspace = true

@@ -954,6 +954,9 @@ dependencies = [
 name = "fs-aeroac"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
+ "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-flux",
@@ -1231,7 +1234,6 @@ dependencies = [
  "fs-io",
  "fs-ir",
  "fs-ivl",
- "fs-kitchen",
  "fs-lbm",
  "fs-ledger",
  "fs-marquee",
@@ -2026,6 +2028,7 @@ dependencies = [
 name = "fs-instruments"
 version = "0.0.1"
 dependencies = [
+ "fs-aeroac",
  "fs-alloc",
  "fs-bem",
  "fs-blake3",
@@ -2094,20 +2097,6 @@ dependencies = [
  "fs-evidence",
  "fs-math",
  "fs-propcheck",
-]
-
-[[package]]
-name = "fs-kitchen"
-version = "0.0.1"
-dependencies = [
- "fs-alloc",
- "fs-exec",
- "fs-matdb",
- "fs-math",
- "fs-ports",
- "fs-qty",
- "fs-scenario",
- "fs-system",
 ]
 
 [[package]]
@@ -3198,10 +3187,13 @@ dependencies = [
  "fs-conform",
  "fs-contact",
  "fs-dcontact",
+ "fs-dfo",
  "fs-em",
  "fs-evidence",
  "fs-exec",
+ "fs-ga",
  "fs-gas",
+ "fs-geom",
  "fs-la",
  "fs-lbm",
  "fs-matdb",
@@ -3217,10 +3209,13 @@ dependencies = [
  "fs-porous",
  "fs-ports",
  "fs-qty",
+ "fs-query",
  "fs-scenario",
+ "fs-scene",
  "fs-solid",
  "fs-solver",
  "fs-thermal",
+ "fs-time",
  "fs-tribo",
  "fs-wing",
 ]
@@ -3506,6 +3501,7 @@ name = "fs-vpm"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-atmo",
  "fs-blake3",
  "fs-exec",
  "fs-ga",

@@ -59,7 +59,7 @@ use fs_scenario::kitchen::{
     assert_wire_oem_clean, barometric_pressure_pa, is_valid_generic_archetype_id,
     parse_canonical_json,
 };
-use fs_kitchen::{
+use fs_thermal::facility::{
     HighLimitState, HighLimitThermostat, PourValve, UL197_FRYER_HIGH_LIMIT_K,
 };
 

@@ -48,7 +48,7 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::det;
 use fs_ports::component::Component;
 use fs_robust::{ColoredObjective, empirical_cvar, robust_optimum};
-use fs_kitchen::{
+use fs_thermal::facility::{
     BreakerPanelComponent, BreakerPanelState, UtilityDemandMeterComponent, UtilityDemandMeterState,
 };
 

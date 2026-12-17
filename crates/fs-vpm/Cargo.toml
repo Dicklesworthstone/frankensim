@@ -11,6 +11,7 @@ description = "Vortex particle methods: checked 2-D Biot-Savart advection with c
 layer = "L3"
 
 [dependencies]
+fs-atmo = { path = "../fs-atmo" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-exec = { path = "../fs-exec" }
 fs-ga = { path = "../fs-ga" }

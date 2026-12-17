@@ -21,6 +21,8 @@
 use core::f64::consts::PI;
 use fs_exec::{AdmittedBudget, BudgetConsumption, BudgetRefusal, Cx};
 
+/// Conditioned Mann atmospheric turbulence coupled with connected 3-D vortex wake evolution.
+pub mod atmosphere_wake;
 pub mod coarsen3d;
 /// Momentum-preserving inviscid advection by symmetric exact-pair splitting.
 pub mod conservative;

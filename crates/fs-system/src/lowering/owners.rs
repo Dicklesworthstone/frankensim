@@ -43,6 +43,8 @@ pub mod fsi;
 #[cfg(feature = "conduction-slices")]
 pub mod conduction;
 pub mod contact;
+/// Modulated thermal-conductance facility interface lowering from `fs-thermal::facility`.
+pub mod facility;
 pub mod eddy_brake;
 pub mod escapement;
 pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;

@@ -573,6 +573,8 @@ dependencies = [
 name = "fs-aeroac"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-ivl",
@@ -614,6 +616,15 @@ dependencies = [
  "fs-ivl",
  "fs-obs",
  "fs-qty",
+]
+
+[[package]]
+name = "fs-atmo"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-math",
+ "fs-rand",
 ]
 
 [[package]]
@@ -1780,6 +1791,7 @@ dependencies = [
 name = "fs-vpm"
 version = "0.0.1"
 dependencies = [
+ "fs-atmo",
  "fs-blake3",
  "fs-exec",
  "fs-ga",

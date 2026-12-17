@@ -73,7 +73,7 @@ use fs_session::{
     EpochSpec, EpochSystemBridge, EpochTransferReceipt, EpochTransition, MemberStateSnapshot,
     SplitPiece, StateTransferOp, verify_transfer,
 };
-use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
+use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, exit, push_json_string, refusal,

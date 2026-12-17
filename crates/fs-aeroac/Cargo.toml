@@ -16,6 +16,8 @@ compressible-volume = ["dep:fs-flux"]
 
 [dependencies]
 fs-flux = { path = "../fs-flux", default-features = false, features = ["experimental-compressible"], optional = true }
+fs-blake3 = { path = "../fs-blake3" }
+fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-fft = { path = "../fs-fft" }
 fs-ivl = { path = "../fs-ivl" }
@@ -24,6 +26,7 @@ fs-material = { path = "../fs-material" }
 fs-math = { path = "../fs-math" }
 
 [dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
 fs-gas = { path = "../fs-gas", features = ["experimental-euler"] }
 fs-qty = { path = "../fs-qty" }
 fs-thermochem = { path = "../fs-thermochem" }

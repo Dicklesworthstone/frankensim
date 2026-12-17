@@ -3,7 +3,6 @@ resolver = "3"
 # The clean-machine bootstrap and its repository-local writer library build
 # without resolving this workspace's sibling path dependencies (bead 1t8i).
 exclude = [
-    "crates/fs-g1-train",
     "tools/bootstrap",
     "tools/constellation-writers",
     "tools/fs-adapter-usd",
@@ -123,7 +122,6 @@ members = [
     "crates/fs-spectral",
     "crates/fs-symmetry",
     "crates/fs-system",
-    "crates/fs-kitchen",
     "crates/fs-instruments",
     "crates/fs-runtime",
     "crates/fs-conform",

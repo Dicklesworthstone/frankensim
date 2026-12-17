@@ -26,6 +26,8 @@ pub mod dro;
 pub mod moo;
 pub mod neldermead;
 pub mod ot;
+/// Deterministic policy optimization: GQA Transformer policies, PPO+GAE, Muon/AdamW, HPO.
+pub mod policy_opt;
 pub mod population;
 pub mod steer;
 pub mod wfg;

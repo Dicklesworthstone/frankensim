@@ -19,6 +19,8 @@ pub mod component;
 /// with its conservative finite-cell discretisation.
 pub mod diffusion;
 pub mod enthalpy;
+/// Universal thermal/fluid interface, hysteretic safety-interlock, and electrical/gas utility Components.
+pub mod facility;
 pub mod observers;
 /// Mass-owned layer/cylinder/sphere fronts and thermostatted extinction.
 pub mod phase_geometry;

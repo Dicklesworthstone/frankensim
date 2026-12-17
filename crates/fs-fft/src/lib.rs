@@ -50,6 +50,9 @@ pub use nd_scratch::FftNdScratch;
 /// records containing a non-integer number of fundamental periods.
 pub mod harmonic;
 
+/// Generic 2D planned radix-2 FFT toroidal convolution and continuous reaction-diffusion field stepper.
+pub mod toroidal_conv2d;
+
 /// Crate version, re-exported for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

@@ -566,6 +566,8 @@ dependencies = [
 name = "fs-aeroac"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-ivl",
@@ -607,6 +609,15 @@ dependencies = [
  "fs-ivl",
  "fs-obs",
  "fs-qty",
+]
+
+[[package]]
+name = "fs-atmo"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-math",
+ "fs-rand",
 ]
 
 [[package]]
@@ -1498,6 +1509,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-scene"
+version = "0.0.1"
+dependencies = [
+ "fs-ga",
+ "fs-geom",
+ "fs-query",
+]
+
+[[package]]
 name = "fs-schedule-e2e"
 version = "0.0.1"
 dependencies = [
@@ -1610,6 +1630,33 @@ version = "0.0.1"
 [[package]]
 name = "fs-symmetry"
 version = "0.0.1"
+
+[[package]]
+name = "fs-system"
+version = "0.0.1"
+dependencies = [
+ "fs-adjoint",
+ "fs-alloc",
+ "fs-blake3",
+ "fs-contact",
+ "fs-evidence",
+ "fs-exec",
+ "fs-ga",
+ "fs-geom",
+ "fs-la",
+ "fs-matdb",
+ "fs-math",
+ "fs-mbd",
+ "fs-orbit",
+ "fs-ports",
+ "fs-qty",
+ "fs-query",
+ "fs-scenario",
+ "fs-scene",
+ "fs-solver",
+ "fs-time",
+ "fs-tribo",
+]
 
 [[package]]
 name = "fs-thermal"
@@ -1773,6 +1820,7 @@ dependencies = [
 name = "fs-vpm"
 version = "0.0.1"
 dependencies = [
+ "fs-atmo",
  "fs-blake3",
  "fs-exec",
  "fs-ga",
@@ -1803,6 +1851,7 @@ dependencies = [
  "fs-bem",
  "fs-bo",
  "fs-cheb",
+ "fs-conduction",
  "fs-couple",
  "fs-cutfem",
  "fs-dfo",
@@ -1826,10 +1875,12 @@ dependencies = [
  "fs-lbm",
  "fs-material",
  "fs-math",
+ "fs-mbd",
  "fs-metamat-e2e",
  "fs-neuroshape-e2e",
  "fs-oed-e2e",
  "fs-ornith",
+ "fs-ports",
  "fs-qty",
  "fs-race",
  "fs-rand",
@@ -1839,6 +1890,7 @@ dependencies = [
  "fs-robust",
  "fs-robustopt-e2e",
  "fs-scenario",
+ "fs-scene",
  "fs-schedule-e2e",
  "fs-shapeprog",
  "fs-solid",
@@ -1848,6 +1900,7 @@ dependencies = [
  "fs-spectral",
  "fs-substrate",
  "fs-symmetry",
+ "fs-system",
  "fs-toleralloc",
  "fs-tropical",
  "fs-truss",

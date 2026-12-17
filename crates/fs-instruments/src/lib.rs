@@ -9,8 +9,8 @@
 #![allow(missing_docs)]
 
 pub mod bar_strike;
-pub mod breath_noise;
+pub use fs_aeroac::jet_noise as breath_noise;
 pub mod kettle;
-pub mod mutes;
-pub mod room;
-pub mod valve_port;
+pub use fs_duct::termination_networks as mutes;
+pub use fs_aeroac::room;
+pub use fs_duct::valve_port;

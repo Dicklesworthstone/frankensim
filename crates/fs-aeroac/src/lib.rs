@@ -59,6 +59,8 @@
 //!   honest refusal-boundary card, under the "no card -> refuse"
 //!   menu law and the X-Struct-needs-a-residual authority rule.
 
+/// Deterministic stereo WAV codec, true-peak metering, stem mixing, and audio artifact manifests.
+pub mod audio_artifact;
 pub mod bessel;
 pub mod bickley;
 pub mod curle2d;
@@ -68,15 +70,23 @@ pub mod diffraction;
 pub mod forced_jet;
 /// Generic real-time slot-channel, spatial Bickley jet, and sharp-edge aeroacoustic exciter.
 pub mod jet_edge;
+/// Generic turbulent jet/slot broadband aeroacoustic noise source.
+pub mod jet_noise;
 pub mod jetcard;
 pub mod jetlab;
 pub mod material;
+/// Deterministic time-domain modal audio stem synthesizer.
+pub mod modal_synthesis;
 /// Causal three-dimensional radiation from physical compact volume sources.
 pub mod monopole;
 pub mod noisetable;
 pub mod observation;
 pub mod regime;
+/// Generic 3D image-source and reverberation room acoustics model.
+pub mod room;
 pub mod slot_jet_3d;
+/// Deterministic 3D offline stereo spatializer (delay, Doppler/retarded tracks, directivity, room IR).
+pub mod spatial_audio;
 
 /// The honest-scope statement the two-dimensional flow-derived artifacts embed (the
 /// bead's marketing-mutation guard asserts its presence): 2D line

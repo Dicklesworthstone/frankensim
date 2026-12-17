@@ -36,6 +36,8 @@
 pub mod debug_scene;
 pub mod field_registry;
 mod isosurface;
+/// Generic 2D scalar-field RGBA colormap rasterizer and benchmark landscape registry.
+pub mod raster2d;
 mod scalar_field;
 pub mod vtu;
 pub mod xdmf;

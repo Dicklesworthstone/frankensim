@@ -73,6 +73,8 @@ pub mod elements;
 mod erased;
 pub mod ledger;
 pub mod lowering;
+#[cfg(feature = "mechanism-systems")]
+pub mod mechanisms;
 pub mod multi_basis_routing;
 #[cfg(feature = "phs")]
 pub mod phs;

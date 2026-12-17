@@ -51,6 +51,8 @@ pub mod reduced_aero;
 pub mod resistive_film;
 #[cfg(feature = "continuum")]
 pub mod trimesh;
+/// Analytic transonic lifting-line wing aerodynamics and root-bending screening model.
+pub mod wing_analytic;
 
 #[cfg(feature = "capillary")]
 pub use capillary::inertia::{

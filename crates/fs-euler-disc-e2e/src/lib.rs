@@ -9,7 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod air;
-pub mod audio_artifact;
+pub use fs_aeroac::audio_artifact;
 pub mod audio_excitation;
 pub mod audio_resampling;
 pub mod base_response;
@@ -30,7 +30,7 @@ pub mod external_air;
 pub mod mechanics;
 pub mod mechanism_registry;
 pub mod modal_base_response;
-pub mod modal_synthesis;
+pub use fs_aeroac::modal_synthesis;
 pub mod normal_contact;
 pub mod patch_kinematics;
 pub mod physical_audio_artifact;
@@ -49,10 +49,10 @@ pub mod render_sharding;
 pub mod render_trajectory;
 pub mod render_trajectory_codec;
 pub mod report;
-pub mod rolling_contact;
+pub use fs_mbd::rolling_contact;
 #[cfg(feature = "cinematic-render")]
 pub mod scientific_overlay;
-pub mod spatial_audio;
+pub use fs_aeroac::spatial_audio;
 pub mod specimen;
 pub mod structural_acoustics;
 pub mod tangential_contact;

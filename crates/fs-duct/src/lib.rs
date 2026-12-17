@@ -110,6 +110,10 @@ pub mod dg;
 /// Generic time-domain staggered finite-volume viscothermal branched duct and
 /// coherent retarded-time multi-aperture receiver.
 pub mod live_duct;
+/// Passive acoustic duct/horn termination impedance networks (cavity/baffle loads).
+pub mod termination_networks;
+/// Branching duct valve-port switching and cross-fading admittance models.
+pub mod valve_port;
 /// One-way diagnostic for periodically driven nonlinear pressure waves.
 pub mod burgers;
 /// Opt-in, finite-expansion Landau first/second sound and thermal counterflow.

@@ -538,6 +538,8 @@ dependencies = [
 name = "fs-aeroac"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
+ "fs-evidence",
  "fs-exec",
  "fs-fft",
  "fs-ivl",
@@ -584,6 +586,15 @@ dependencies = [
 [[package]]
 name = "fs-archive"
 version = "0.0.1"
+
+[[package]]
+name = "fs-atmo"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-math",
+ "fs-rand",
+]
 
 [[package]]
 name = "fs-bem"
@@ -928,15 +939,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-kitchen"
-version = "0.0.1"
-dependencies = [
- "fs-exec",
- "fs-math",
- "fs-ports",
-]
-
-[[package]]
 name = "fs-kitchen-run-wasm"
 version = "0.1.0"
 dependencies = [
@@ -950,7 +952,6 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-gas",
- "fs-kitchen",
  "fs-material",
  "fs-math",
  "fs-multiphase",
@@ -1546,6 +1547,7 @@ dependencies = [
 name = "fs-vpm"
 version = "0.0.1"
 dependencies = [
+ "fs-atmo",
  "fs-blake3",
  "fs-exec",
  "fs-ga",

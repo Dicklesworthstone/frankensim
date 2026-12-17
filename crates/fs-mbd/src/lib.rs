@@ -52,6 +52,8 @@ pub mod planar_drive;
 pub mod rigid_rattle;
 pub mod robot_models;
 pub mod rocket;
+/// Generic world-frame rolling and contour-loss contact wrench adapter over `fs-tribo`.
+pub mod rolling_contact;
 pub mod roomba;
 /// Full-mass rotor-bearing spectra, forced response and momentum-aware trajectories.
 pub mod rotordynamics;

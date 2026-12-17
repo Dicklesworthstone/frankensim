@@ -46,7 +46,7 @@ use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
     FixtureInstance, HeatingSourceKind, JsonValue, KitchenAssembly, barometric_pressure_pa,
 };
-use fs_kitchen::{UtilityDemandMeterComponent, UtilityDemandMeterState};
+use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,

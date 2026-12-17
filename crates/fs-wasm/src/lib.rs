@@ -47,12 +47,20 @@ pub mod diffusion1d;
 pub mod campaigns;
 pub mod certified;
 pub mod deep;
+/// Consolidated packed CMA-ES ask/tell, learned policy rollout, and locomotion/manipulation browser surface.
+pub mod dfo_viz;
 pub mod dynamics;
 pub mod flagships;
 pub mod geom;
 pub mod laminar_vessel;
+/// Consolidated closed-form and kinematic mechanism browser screens (fs-flux, fs-conduction, fs-mbd).
+pub mod mechanism_screens;
+/// Consolidated multi-component dynamic mechanism browser boundaries (fs-system::mechanisms).
+pub mod mechanism_systems;
 pub mod pde;
 pub mod philox_normals;
+/// Consolidated 2D scalar-field rasterizer, toroidal FFT field stepper, and analytic screening surfaces.
+pub mod viz_kernels;
 
 pub use brownian::{
     BROWNIAN_MAX_OUTPUT_LEN, BROWNIAN_STREAM_KERNEL_ID, admit_brownian_checkpoint,

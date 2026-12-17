@@ -11,6 +11,7 @@ description = "Importable musical instrument engine library modules moved out of
 layer = "L3"
 
 [dependencies]
+fs-aeroac = { path = "../fs-aeroac" }
 fs-alloc = { path = "../fs-alloc" }
 fs-bem = { path = "../fs-bem" }
 fs-blake3 = { path = "../fs-blake3" }
