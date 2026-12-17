@@ -1,0 +1,130 @@
+"""Reduce the two existing 48 kHz takes for the studio's acoustic views.
+
+The open D uses a compact source and a pair of discs. The Prelude uses
+signed shell velocities and the cavity plug. Both keep three microphones.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+
+import numpy as np
+from scipy import signal
+from scipy.io import wavfile
+
+from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, spacing
+import cello_shell as shell
+from cello_prelude import microphones
+
+
+def header(data):
+    base = 8+int.from_bytes(data[4:8], "little")
+    return base, json.loads(data[8:base])
+
+
+def pack(path, take, direct, force, listeners, acc, lead):
+    # Axisymmetric disc strength before propagation, in Pa m. The two
+    # patches in cello_receiver.rocking have equal area and opposite sign.
+    gap = spacing()
+    velocity_rate = signal.oaconvolve(force, acc)[lead:lead+len(force)]
+    strength = velocity_rate * RHO*(gap/2)**2/2
+    arrays = [direct, strength, *listeners]
+    codes = np.empty((len(force)//4, 5), dtype="i1")
+    scales = []
+    for i, field in enumerate(arrays):
+        down = signal.resample_poly(field, 1, 4)
+        scale = float(np.max(np.abs(down)))
+        assert np.isfinite(scale) and scale > 0 and len(down) == len(codes)
+        scales.append(scale)
+        codes[:, i] = np.rint(127*np.sign(down)*np.sqrt(np.abs(down)/scale))
+    info = dict(rate=RATE//4, count=len(codes), gap=gap, speed=C, scales=scales,
+                take=hashlib.sha256(take).hexdigest())
+    meta = json.dumps(info).encode()
+    with path.open("xb") as out:
+        out.write(b"ACF2"+struct.pack("<I", len(meta))+meta)
+        codes.tofile(out)
+    print(path.name, len(codes), "samples at", info["rate"], "Hz")
+
+
+def stroke_field(hits, dest):
+    stroke = LAB/"src/cello-stroke.bin"
+    raw = stroke.read_bytes()
+    acc, lead = accelerance(impacts(hits))
+    offset, h = header(raw)
+    n = h["count"]
+    direct = np.ndarray((n,), "<i2", raw, offset, (32,)).astype(float)*h["scalePa"]/32767
+    force = -np.ndarray((n, 4), "<f4", raw, offset+16, (32, 4)).sum(1, dtype=float)
+    side = (LAB/"src/cello-rocking.bin").read_bytes()
+    assert side[:32] == hashlib.sha256(raw).digest()
+    delay = int.from_bytes(side[32:36], "little")
+    common = np.pad(direct, (delay, 0))[:n]
+    delta = np.frombuffer(side, "<f4", offset=36)
+    pack(dest/"cello-air-stroke.bin", raw, direct, force,
+         (common-delta, common, common+delta), acc, lead)
+
+def prelude_field(basis, run, dest):
+    take = (run/"cello-prelude.bin").read_bytes()
+    _, h = header(take)
+    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 11)
+    forces = -data[:, 3:7].astype(float)
+    wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
+    model = shell.modes(basis, wires)
+    body, _, _, neck = model
+    controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
+    if not np.array_equal(body.ravel(), controls):
+        raise ValueError("The shell reduction differs from the played instrument")
+    rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
+    centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)
+    assert rate == centre_rate == RATE and len(data) == len(stereo) == len(centre) == h["count"]*16
+    angles = [-75, -45, -22.5, 0, 22.5, 45, 75]
+    # Seven one-metre direct paths + volume acceleration of the aperture
+    # at 6 kHz. Interleave two 12 kHz microphone frames for the spectrum.
+    codes = np.empty((len(data)//8, 14), dtype="i1")
+    scales = np.zeros(11)
+
+    def record(i, field):
+        down = signal.resample_poly(field, 1, 8 if i < 8 else 4)
+        scales[i] = np.max(np.abs(down))
+        assert 0 < scales[i] < np.inf
+        stream = np.rint(127*np.sign(down)*np.sqrt(np.abs(down)/scales[i]))
+        if i < 8:
+            codes[:, i] = stream
+        else:
+            codes[:, i::3] = stream.reshape(-1, 2)
+
+    for i, degrees in enumerate(angles):
+        angle = np.deg2rad(degrees)
+        direct = shell.microphone(model, forces, angle)
+        record(i, direct)
+    for i, predicted in enumerate(microphones(model, forces)):
+        pcm = (stereo[:, 0], centre, stereo[:, 1])[i]
+        assert np.max(abs(predicted*(32767/h["scalePa"])-pcm)) <= .5
+        record(8+i, predicted)
+    strength = shell.response(forces, shell.kernels(body, neck[None, :]))*RHO/(4*np.pi)
+    record(7, strength)
+    top = [(v, t) for name, v, t, _ in shell.geometry(shell.TABLE.read_bytes()) if name.startswith("top-")]
+    openings = []
+    end = len(model[1])
+    for pts, share in reversed(list(shell.apertures(top))):
+        centre = np.average(model[1][end-len(pts):end], axis=0, weights=share)
+        openings.append([*centre, share.sum()])
+        end -= len(pts)
+    info = dict(rate=RATE//4, count=len(data)//4, speed=C, scales=scales.tolist(), angles=angles, openings=openings,
+                take=hashlib.sha256(take).hexdigest())
+    meta = json.dumps(info).encode()
+    with (dest/"cello-air-prelude.bin").open("xb") as out:
+        out.write(b"ACF3"+struct.pack("<I", len(meta))+meta)
+        codes.tofile(out)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("basis", type=Path)
+    parser.add_argument("run", type=Path)
+    parser.add_argument("--stroke-hits", type=Path, help="Also rebuild the separate open D field")
+    parser.add_argument("--dest", type=Path, default=LAB/"src/cello-performance")
+    args = parser.parse_args()
+    if args.stroke_hits:
+        stroke_field(args.stroke_hits, args.dest)
+    prelude_field(args.basis, args.run, args.dest)

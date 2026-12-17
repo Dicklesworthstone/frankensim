@@ -2607,3 +2607,191 @@ fn g1_frankenscript_study_program_matches_the_study_verb() {
         direct.stdout
     );
 }
+
+#[test]
+fn g1_vented_enclosure_corpus_body_matches_exact_cavity_energy_balance() {
+    // q61wp.53 C3 corpus body: 60 x 40 x 30 mm thin-walled aluminium shell
+    // (t = 5 mm) with a 12 x 20 mm slot vent into its 50 x 30 x 20 mm interior
+    // cavity. All 5 W leave by uniform h = 10 W/(m^2*K) convection to 293.15 K
+    // across outer, interior cavity, and vent walls (A = 1.684e-2 m^2), fixing
+    // the exact area-weighted skin mean at 293.15 + 5 / (10 * 1.684e-2) =
+    // 322.84121140 K. Losing the interior cavity shifts the mean by +16.6 K.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fsim = root.join("examples/vented-enclosure/vented-enclosure.fsim");
+    let stl = root.join("examples/vented-enclosure/vented-enclosure.stl");
+    let pack = root.join("data/reference-project/aa6061.fsmcdpk");
+    let dir = scratch("vented-enclosure");
+    let ledger = dir.join("vent.db");
+
+    // Falsifier: altering the STL without updating the pinned source-hash must refuse import.
+    let mutated = dir.join("mutated.stl");
+    let mut bytes = std::fs::read(&stl).expect("vented-enclosure.stl readable");
+    bytes.push(b'\n');
+    std::fs::write(&mutated, &bytes).expect("write mutated stl");
+    let bad = run(args(&[
+        "--json",
+        "import",
+        fsim.to_string_lossy().as_ref(),
+        mutated.to_string_lossy().as_ref(),
+        dir.join("bad.db").to_string_lossy().as_ref(),
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(bad.exit_code, exit::REFUSED, "stdout: {}", bad.stdout);
+    assert!(
+        bad.stderr.contains("cli-import-source-hash-mismatch"),
+        "{}",
+        bad.stderr
+    );
+
+    let imported = run(args(&[
+        "--json",
+        "import",
+        fsim.to_string_lossy().as_ref(),
+        stl.to_string_lossy().as_ref(),
+        ledger.to_string_lossy().as_ref(),
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(
+        imported.exit_code,
+        exit::SUCCESS,
+        "stderr: {}",
+        imported.stderr
+    );
+    let solved = run(args(&[
+        "--json",
+        "solve",
+        fsim.to_string_lossy().as_ref(),
+        ledger.to_string_lossy().as_ref(),
+        "--materials",
+        pack.to_string_lossy().as_ref(),
+    ]));
+    assert_eq!(solved.exit_code, exit::SUCCESS, "stderr: {}", solved.stderr);
+    assert!(
+        solved.stdout.contains("\"stages_completed\":7"),
+        "{}",
+        solved.stdout
+    );
+    let run_id = solved
+        .stdout
+        .split("\"run\":\"")
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .expect("run id");
+    let ledger = fs_ledger::Ledger::open(ledger.to_str().unwrap()).expect("ledger");
+    let receipts = stage_receipt_hashes(&ledger, run_id);
+    let qoi = receipt_text(&ledger, &receipts[5]);
+    let row = qoi
+        .split("\"name\":\"surface-mean-temperature\"")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no surface-mean row in {qoi}"));
+    assert!(row.contains("\"region\":\"skin\""), "{row}");
+    let mean = number_after(row, "\"value\":");
+    let exact = 293.15 + 5.0 / (10.0 * 1.684e-2);
+    assert!(
+        (mean - exact).abs() < 1e-4,
+        "vented-enclosure skin mean {mean} K disagrees with exact energy balance {exact} K"
+    );
+}
+
+#[test]
+fn g1_pcb_slab_corpus_body_conducts_exact_heat_and_jump_across_declared_joint() {
+    // q61wp.53 C3 corpus body: two-region 40 x 30 mm PCB stack (3.2 mm substrate
+    // + 1.6 mm spreader) meeting on a matching 1.2e-3 m^2 contact plane at
+    // z = 3.2 mm with R'' = 0.1 m^2 K/W. All 0.12 W generated in the adiabatic
+    // spreader cross the joint into the 293.15 K substrate, fixing exact
+    // heat_rate_a_to_b_w = -0.12 W and mean_jump_k = -10.0 K.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pcb_dir = root.join("examples/pcb-slab");
+    let fsim = pcb_dir.join("pcb-slab.fsim");
+    let sub = pcb_dir.join("pcb-substrate.stl");
+    let spr = pcb_dir.join("pcb-spreader.stl");
+    let pack = root.join("data/reference-project/aa6061.fsmcdpk");
+    let iface = root.join("examples/contact-pair/cold-hot.fsintpk");
+    let dir = scratch("pcb-slab");
+
+    // Falsifier: swapped sources fail the pinned source hashes.
+    let swapped = run(args(&[
+        "--json",
+        "import",
+        fsim.to_string_lossy().as_ref(),
+        spr.to_string_lossy().as_ref(),
+        sub.to_string_lossy().as_ref(),
+        dir.join("swapped.db").to_string_lossy().as_ref(),
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(swapped.exit_code, exit::REFUSED, "stdout: {}", swapped.stdout);
+    assert!(
+        swapped.stderr.contains("cli-import-source-hash-mismatch"),
+        "{}",
+        swapped.stderr
+    );
+
+    let ledger_path = dir.join("pcb.db");
+    let imported = run(args(&[
+        "--json",
+        "import",
+        fsim.to_string_lossy().as_ref(),
+        sub.to_string_lossy().as_ref(),
+        spr.to_string_lossy().as_ref(),
+        ledger_path.to_string_lossy().as_ref(),
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(
+        imported.exit_code,
+        exit::SUCCESS,
+        "stderr: {}",
+        imported.stderr
+    );
+    assert!(
+        imported.stdout.contains("\"artifact_count\":2"),
+        "{}",
+        imported.stdout
+    );
+
+    let solved = run(args(&[
+        "--json",
+        "solve",
+        fsim.to_string_lossy().as_ref(),
+        ledger_path.to_string_lossy().as_ref(),
+        "--materials",
+        pack.to_string_lossy().as_ref(),
+        "--interfaces",
+        iface.to_string_lossy().as_ref(),
+    ]));
+    assert_eq!(solved.exit_code, exit::SUCCESS, "stderr: {}", solved.stderr);
+    assert!(
+        solved.stdout.contains("\"stages_completed\":7"),
+        "{}",
+        solved.stdout
+    );
+    let run_id = solved
+        .stdout
+        .split("\"run\":\"")
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .expect("run id");
+    let ledger = fs_ledger::Ledger::open(ledger_path.to_str().unwrap()).expect("ledger");
+    let receipts = stage_receipt_hashes(&ledger, run_id);
+    let text = receipt_text(&ledger, &receipts[4]);
+    let field = |key: &str| number_after(&text, &format!("\"{key}\":"));
+    assert!(
+        text.contains("\"interface\":\"substrate-spreader-joint\""),
+        "{text}"
+    );
+    assert!((field("source_w") - 0.12).abs() < 1e-11, "{text}");
+    assert!((field("heat_rate_a_to_b_w") + 0.12).abs() < 2e-5, "{text}");
+    assert!((field("mean_jump_k") + 10.0).abs() < 2e-4, "{text}");
+    assert!(field("relative_closure") < 1e-6, "{text}");
+}

@@ -7,6 +7,7 @@
 //! topo-levelset bead's, per CONTRACT no-claims).
 
 use crate::dense::{SdfBuildError, finite_positive};
+use crate::flat_vdb::{FlatVdbError, FlatVdbGrid, VdbBudgetTracker};
 use crate::vdb::VdbGrid;
 use fs_exec::Cx;
 use fs_geom::{Aabb, Chart, ClippedChart, Point3, SamplingDomain, Vec3};
@@ -214,6 +215,17 @@ impl NarrowBand {
     /// `reinitialize`/`rebuild`).
     pub fn grid_mut(&mut self) -> &mut VdbGrid<f32> {
         &mut self.grid
+    }
+
+    /// Compile the underlying sparse VDB narrow band into a cache-contiguous
+    /// [`FlatVdbGrid`] with precomputed 6-neighbor tile indirection for
+    /// zero-hash stencil sweeps.
+    pub fn compile_flat(
+        &self,
+        budget: &mut VdbBudgetTracker,
+        cx: &Cx<'_>,
+    ) -> Result<FlatVdbGrid<f32>, FlatVdbError> {
+        FlatVdbGrid::compile_from(&self.grid, budget, cx)
     }
 
     fn world(&self, c: [i32; 3]) -> Point3 {

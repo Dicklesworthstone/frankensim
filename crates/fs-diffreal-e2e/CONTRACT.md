@@ -417,3 +417,21 @@ misfits, full allocation/GD&T rows and totals, and the robustness verdict.
   scientific correctness, trusted-hardware execution, external validation,
   calibration custody, ledger persistence, release admission, or permission to
   strengthen any evidence color.
+
+## Opt-in `inverse-render` feature (`frankensim-iqh9`)
+
+When built with `--features inverse-render`, `fs-diffreal-e2e` additionally
+exposes `inverse_render` (`src/inverse_render.rs`) composing L5 edge-aware
+differentiable rendering (`fs-render::diff`), L4 typed problem registration
+(`fs-opt::Problem`), and L4 first-order optimization (`fs-ascent::LbfgsState`)
+into a differentiable sensor-to-geometry inverse-rendering loop
+(`tests/inverse_render_sensor.rs`).
+
+- **Default build unchanged:** The default feature set remains empty and does
+  not pull `fs-render`, `fs-opt`, `fs-qty`, or `fs-ascent`.
+- **Provenance & verification:** Every inverse-render run verifies edge-aware
+  gradients against independent central finite-difference checks, emits
+  deterministic JSONL trajectory rows and `fs-blake3` provenance digests,
+  supports cooperative `&Cx` cancellation, and carries explicit
+  `FixtureScaleDeterministicQuadratureOnly:NoMonteCarloOrGlobalOptimalityClaim`
+  no-claim bounds.

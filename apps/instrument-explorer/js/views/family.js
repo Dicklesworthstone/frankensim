@@ -1,7 +1,7 @@
 // One family: listen (simulation against recording), grades, grading history, qualification evidence, timeline and
 // the screened reference recordings.
 import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack, physicsPreview } from '../app.js';
-import { Player, controls, focusPlayer, loadBuffer } from '../audio.js';
+import { Player, controls, focusPlayer, loadBuffer, onCurrent, stopAll } from '../audio.js';
 import { mapFrame, computeMap } from '../spectro.js';
 import { rulerBar, historyChart, bodyModes, bowedSweep, bandDecays, reedFlow, reedTable } from '../charts.js';
 import { phraseCard } from './phrase.js';
@@ -12,6 +12,7 @@ export function title() {
 }
 
 const TABS = [
+  ['studio', '3D studio'],
   ['hear', 'Hear it'],
   ['listen', 'Compare'],
   ['grades', 'Grades'],
@@ -21,7 +22,23 @@ const TABS = [
   ['references', 'References'],
 ];
 
-const VIEWS = { hear, listen, grades, history, qualification, timeline, references };
+const VIEWS = { studio, hear, listen, grades, history, qualification, timeline, references };
+
+// The same-origin scene owns its GPU context and audio clock. Removing its
+// frame when leaving the family also releases its event handlers and buffers.
+onCurrent(player => {
+  if (player) document.querySelector('#cello-studio')?.dispatchEvent(new Event('studio-pause'));
+});
+
+function studio() {
+  const frame = h('iframe', {
+    id: 'cello-studio', title: 'Bach’s fourth cello suite, Prelude in E-flat major, with live force traces',
+    src: './cello/?embed', loading: 'lazy',
+    style: { display: 'block', width: '100%', border: '0', height: innerWidth < 840 ? '1200px' : '745px' },
+  });
+  frame.addEventListener('studio-play', stopAll);
+  return frame;
+}
 
 /** One page per family: every section stacked, a section bar that follows the scroll, and each section built as it
  *  comes near the screen. A section link (#/f/<family>/<section>[/<item>]) scrolls to it and, with an item, rebuilds
@@ -32,6 +49,7 @@ export async function render(root, r, sameFamily) {
   lastTitle = doc.title;
   let page = root.querySelector(`.familypage[data-id="${CSS.escape(r.id)}"]`);
   const counts = {
+    studio: 'Bach',
     hear: doc.phrases.length,
     listen: doc.pairs.filter(p => p.kind !== 'reference-only').length + doc.extras.length + doc.fixtures.length,
     grades: doc.pairs.filter(p => !p.shared && p.kind === 'graded').length,
@@ -40,14 +58,15 @@ export async function render(root, r, sameFamily) {
     timeline: doc.timeline_total + doc.closes.length,
     references: doc.references.length,
   };
-  const shown = TABS.filter(([id]) => id !== 'hear' || counts.hear);
+  const shown = TABS.filter(([id]) => (id !== 'hear' || counts.hear) && (id !== 'studio' || doc.id === 'cello'));
   if (!sameFamily || !page) {
     const nav = h('nav.tabs.sectionbar', { 'aria-label': `${doc.title} sections` }, shown.map(([id, label]) =>
       h('a', { href: link('f', doc.id, id), 'data-sec': id }, label, h('span.count', null, String(counts[id])))));
     const sections = shown.map(([id, label]) => {
       const body = h('div.fbody', { 'data-built': '' });
       return h(`section.fsec`, { id: `sec-${id}`, 'data-sec': id, 'aria-labelledby': `h-${id}` },
-        h('h2.fsechead', { id: `h-${id}` }, label, h('span.count', null, String(counts[id]))), body);
+        h('h2.fsechead', { id: `h-${id}` }, id === 'studio' ? 'Cello in motion' : label,
+          h('span.count', null, String(counts[id]))), body);
     });
     if (nav.firstChild) nav.firstChild.classList.add('active'); // until the scroll reaches a section
     page = h('div.familypage', { 'data-id': r.id }, header(doc), nav, h('div.fsections', null, sections));
@@ -175,10 +194,12 @@ function header(doc) {
     h('nav.crumbs', { 'aria-label': 'Breadcrumb' }, h('a', { href: '#/instruments' }, 'Instruments'), h('span', { 'aria-hidden': 'true' }, '/'), h('span', null, doc.section)),
     h('div.titlerow', null, h('h1', null, doc.title), badge(v.badge, v.label)),
     st.reference_instrument ? h('p.small.muted', null, `${v.counts && !v.counts.graded && v.counts.compared ? 'Compared with' : 'Graded against'}: ${st.reference_instrument}`) : null,
-    summary, more, newer,
+    doc.id === 'cello'
+      ? h('details.physics', null, h('summary', null, 'About the graded cello recordings'), summary, more, newer, physics)
+      : [summary, more, newer],
     st.draft ? h('p.small.muted', { role: 'note' }, st.draft) : null,
     v.blocked ? h('p.blocked', null, `Blocked: ${typeof v.blocked === 'string' ? v.blocked : JSON.stringify(v.blocked)}`) : null,
-    physics);
+    doc.id === 'cello' ? null : physics);
 }
 
 // ---------------------------------------------------------------- Listen
@@ -212,6 +233,9 @@ function listen(doc, itemKey) {
       h('span.t', null, i.title), h(`span.s.k-${i.kind}`, null, i.sub))))));
   const detail = h('div.detail');
   const parts = sel.kind === 'extra' || sel.kind === 'fixture' ? clipDetail(sel.data, sel.kind) : pairDetail(doc, sel.data);
+  if (doc.id === 'cello' && sel.key === 'D3') {
+    detail.append(h('p', null, h('a', { href: link('f', doc.id, 'studio') }, 'Open the 3D studio and select Open D₃ ↑')));
+  }
   detail.append(...parts.filter(Boolean));
   return h('div.listen', null, list, detail);
 }

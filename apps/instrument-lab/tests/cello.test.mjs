@@ -1,0 +1,177 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
+import { decodePrelude } from "../src/celloPrelude.ts";
+import { readAir, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
+
+const bytes = readFileSync(new URL("../src/cello-stroke.bin", import.meta.url));
+const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+
+test("G1. The pressure front travels at the model sound speed and spreads as 1/r", () => {
+  const direct = new Float32Array(64);
+  direct[0] = 1;
+  const air = { direct, disc:new Float32Array(64), gap:.07, rate:12000, speed:343.2239 };
+  const radius = air.speed*12/air.rate;
+  const grid = pressureGrid(air,[radius,2*radius],[0]);
+  assert.deepEqual([...grid(11,false,false)],[0,0]);
+  assert.ok(Math.abs(grid(12,false,false)[0]*radius-1)<1e-6);
+  assert.ok(Math.abs(grid(24,false,false)[1]*radius-.5)<1e-6);
+  assert.ok(Math.abs(grid(23,true,false)[0]*radius-1/Math.sqrt(12))<1e-6);
+});
+
+test("G3. The D3 rocking field cancels on axis and reverses across the bridge", async () => {
+  const bin = readFileSync(new URL("../src/cello-performance/cello-air-stroke.bin",import.meta.url));
+  const data = bin.buffer.slice(bin.byteOffset,bin.byteOffset+bin.byteLength);
+  const air = await readAir(data,bytes,take.count/take.rate);
+  const grid = pressureGrid(air,[1],[-Math.PI/4,0,Math.PI/4]);
+  let max=0, sum=0, error=0;
+  for (let i=0;i<air.count;i+=7) {
+    const [left,centre,right] = grid(i,false,true);
+    assert.ok(Math.abs(centre)<1e-8 && Math.abs(left+right)<1e-8);
+    max=Math.max(max,Math.abs(right));
+    const side=(air.positions[2][i]-air.positions[0][i])/2;
+    error+=(right-side)**2;
+    sum+=side**2;
+  }
+  assert.ok(max>.005);
+  assert.ok(error/sum<.1, "six-point disc estimate should track the dense quadrature");
+  await assert.rejects(readAir(data,bytes.subarray(1),take.count/take.rate),/another performance/);
+});
+
+test("G1. The spectrum recovers sinusoidal pressure amplitude, frequency and microphone direction", () => {
+  const rate=12000, count=2*fftSize;
+  const centre=Float32Array.from({length:count},(_,i)=>.3*Math.sin(2*Math.PI*24*i/fftSize));
+  const air={rate,count,positions:[new Float32Array(count),centre,centre.map(x=>x*2)]};
+  const a=spectrum(air,fftSize,1);
+  assert.ok(Math.abs(a[24]-.3)<1e-6);
+  assert.ok(Math.abs(strongest(a,rate)-24*rate/fftSize)<1e-5);
+  assert.equal(strongest(spectrum(air,fftSize,0),rate),0);
+  assert.ok(Math.abs(spectrum(air,fftSize,2)[24]-.6)<1e-6);
+});
+
+test("G3. Stress includes cancellation between strings over the entire RMS interval", () => {
+  const links = [[0,1,2],[0,-1,-2],[0,0,0],[0,0,0]].map(x=>new Float32Array(x));
+  const moment = secondMoment(links,1,2);
+  const basis = new Float32Array([1,1,0,0, 2,1,0,0]);
+  assert.equal(alongGrain(basis,0,[],moment),0);
+  assert.equal(alongGrain(basis,4,[2,-2,0,0]),-2);
+  assert.equal(alongGrain(basis,4,[],moment),Math.sqrt(2.5));
+});
+
+test("G3. The Prelude follows the score, keeps the bass ringing and rolls the last chord", () => {
+  const packed = readFileSync(new URL("../src/cello-performance/cello-prelude.bin",import.meta.url));
+  const data = packed.buffer.slice(packed.byteOffset,packed.byteOffset+packed.byteLength);
+  const music = decodePrelude(data);
+  assert.deepEqual(Array.from(new Set(music.notes.map(n=>n[4]))),Array.from({length:91},(_,i)=>i+1));
+  assert.equal(music.notes.length,826+2*8);
+  assert.equal(music.weight.string,1);
+  assert.equal(music.weight.distance,.045);
+  assert.ok(Math.abs(music.weight.mass-.00261)<.00001);
+  assert.equal(music.velocities.length,4);
+  for (const [i,v] of music.velocities.entries()) {
+    assert.ok(peak(v)>0 && v.some(x=>x!==0));
+    for (const other of music.velocities.slice(0,i))
+      assert.ok(v.some((x,j)=>Math.abs(x-other[j])>1e-5),"two notches share one motion");
+  }
+  assert.ok(music.positions.every(data=>data.subarray(0,220).every(x=>x===0)),
+    "silence before first contact, without premature body or room response");
+  assert.equal(music.at(3*150).label,"E♭₂");
+  const second=music.notes[1][0];
+  assert.equal(music.at(3*(second+100)).label,"E♭₄");
+  assert.equal(music.at(3*(second+100)).string,3);
+  assert.ok(music.links[2].slice(3*(second+60),3*(second+150)).some(x=>Math.abs(x)>.001));
+  assert.ok(music.positions[1].some((p,i)=>Math.abs(p-(music.positions[0][i]+music.positions[2][i])/2)>.01),
+    "centre has an independent reflected path");
+  const end = music.notes.find(n=>n[4]===91)[0];
+  assert.equal(music.at(3*(end+60)).crossing,.5);
+  assert.equal(music.at(3*(end+220)).crossing,2.5);
+  assert.equal(music.at(3*(end+2000)).crossing,2.5);
+  assert.equal(music.contact(music.count-1),"Released");
+  assert.ok(music.positions[2].some((x,i)=>Math.abs(x-music.positions[0][i])>.001));
+  assert.throws(()=>decodePrelude(data.slice(0,-1)),/Incomplete/);
+});
+
+test("G3. The shell map follows the direct paths, separate from the cavity and hall", async () => {
+  const take=readFileSync(new URL("../src/cello-performance/cello-prelude.bin",import.meta.url));
+  const file=readFileSync(new URL("../src/cello-performance/cello-air-prelude.bin",import.meta.url));
+  const data=file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength);
+  const music=decodePrelude(take.buffer.slice(take.byteOffset,take.byteOffset+take.byteLength));
+  const air=await readAir(data,take,music.count/music.rate);
+  const grid=pressureGrid(air,[1],[-Math.PI/4,0,Math.PI/4]);
+  assert.equal(air.rays.length,7);
+  let distinct=false,open=false;
+  for (let i=0;i<air.count;i+=1262) {
+    const direct=[...grid(i,false,false)], holes=grid(i,false,true);
+    for (let j=0;j<3;j++) {
+      assert.ok(Math.abs(direct[j]-air.rays[2*j+1][i/2])<1e-6);
+      assert.ok(Number.isFinite(air.positions[j][i]));
+      if (Math.abs(holes[j])>1e-4) open=true;
+      if (Math.abs(direct[j]-air.positions[j][i])>.001) distinct=true;
+    }
+  }
+  assert.ok(open && distinct);
+  await assert.rejects(readAir(data.slice(0,-1),take,music.count/music.rate),/Inconsistent/);
+});
+
+test("G3. Mirrored listeners recover the delayed compact pressure and share the same take", async () => {
+  const file = readFileSync(new URL("../src/cello-rocking.bin", import.meta.url));
+  const delta = file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength);
+  const [left,centre,right] = await listeningPositions(bytes,take,delta);
+  assert.ok(centre.subarray(0,140).every(x => x === 0));
+  assert.deepEqual(centre.subarray(140),take.pressure.subarray(0,-140));
+  assert.ok(peak(left) < take.scalePa && peak(right) < take.scalePa);
+  assert.ok(right.some((p,i) => Math.abs(p-centre[i]) > .01));
+  assert.ok(centre.every((p,i) => Math.abs(p-(left[i]+right[i])/2) < 1e-7));
+  new Uint8Array(delta)[0] ^= 1;
+  await assert.rejects(listeningPositions(bytes,take,delta), /different renders/);
+});
+
+test("G5. Playback belongs to the current D3 card and projected shell", () => {
+  const tools = new URL("../tools/", import.meta.url);
+  const stroke = execFileSync("python3", ["-B", "-c",
+    "import cello_stroke as c; print(c.stroke(), end='')"], { cwd: tools });
+  const shell = new URL("../../../data/instruments/geometry/cello-castelbarco-1697-shell/", import.meta.url);
+  const sha = createHash("sha256").update(stroke);
+  for (const file of ["shell-assembly-h12.5-outline-r24-bem.tsv", "cello-quartet.assembly"])
+    sha.update(readFileSync(new URL(file, shell)));
+  assert.equal(sha.digest("hex"), take.inputSha256);
+  assert.equal(take.count, 77600);
+  assert.equal(take.position(53599), take.bowM.at(-1));
+  assert.equal(take.position(77599), take.bowM.at(-1));
+  assert.throws(() => decodeStroke(new ArrayBuffer(16)), /Invalid cello/);
+});
+
+test("G3. Only D is bowed, all four strings respond and the body rings after release", () => {
+  const rms = data => Math.sqrt(data.reduce((sum, x) => sum + x*x, 0) / data.length);
+  for (const trace of [take.pcm, take.pressure, take.traction, take.slip, ...take.links]) {
+    assert.equal(trace.length, take.count);
+    assert.ok(trace.every(Number.isFinite));
+    assert.ok(rms(trace.subarray(9600, 48000)) > 0);
+  }
+  assert.ok(peak(take.pcm) < 1);
+  for (const link of take.links.slice(1)) assert.ok(link.some((x,i) => x !== take.links[0][i]));
+  const states = new Set();
+  for (let i=0; i<take.count; i++) states.add(take.contact(i));
+  assert.deepEqual(states, new Set(["Sliding", "Sticking", "Mixed", "Released"]));
+  assert.equal(take.contact(take.count-1), "Released");
+  assert.ok(take.load.subarray(55000).every(x => x === 0));
+  assert.ok(take.traction.subarray(55000).every(x => x === 0));
+  assert.ok(rms(take.pressure.subarray(55000, 59800)) > rms(take.pressure.subarray(-4800)));
+});
+
+test("G2. The pressure period agrees with the open string wave speed", () => {
+  // Compare the observed repeat length to the flexible-string approximation
+  // from Mansour's D tension, linear density and speaking length.
+  const idealHz = Math.sqrt(135.9 / .00331) / (2 * .69);
+  const y = take.pressure.subarray(14400, 38400);
+  let error = Infinity, period = 0;
+  for (let lag=250; lag<=400; lag++) {
+    let sum = 0;
+    for (let i=0; i<y.length-400; i++) sum += (y[i]-y[i+lag])**2;
+    if (sum < error) { error = sum; period = lag; }
+  }
+  assert.ok(Math.abs(take.rate / period / idealHz - 1) < .01);
+});

@@ -1,0 +1,15 @@
+frankensim-shell-assembly-options-v1
+# Castelbarco composite, measured outline. One shared bridge in D, G, C, A card order.
+# Original D-bar-r24 projection allowance, spruce pack window and force axis.
+window-hz 15 5000
+projection-work 17592186044416
+reference-thickness-m 0.003
+pack spruce @body
+pack maple violin-maple-sycamore-sonderegger2013-shell.fsmatpk
+bridge-component bridge
+bridge-direction 1 0 0
+# Nominal notch positions from string-contacts.tsv, snapped by assemble-shell.
+bridge 0.007833 -0.112000
+bridge -0.007833 -0.112750
+bridge -0.023500 -0.111250
+bridge 0.023500 -0.107500

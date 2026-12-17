@@ -230,10 +230,10 @@ impl AffineSourceTetProblem<'_> {
     {
         self.prepare(budget, &mut keep_going).map(|_| ())
     }
-    fn prepare(&self, budget: FluxBudget, keep_going: &mut impl FnMut() -> bool) -> Result<Vec<Tensor>, TetError> {
+    pub(super) fn prepare(&self, budget: FluxBudget, keep_going: &mut impl FnMut() -> bool) -> Result<Vec<Tensor>, TetError> {
         prepare_tensors(self.vertices.len(), self.tets.len(), self.conductivity, budget, keep_going)
     }
-    fn problem<'a>(&'a self, tensors: &'a [Tensor]) -> Problem<'a> {
+    pub(super) fn problem<'a>(&'a self, tensors: &'a [Tensor]) -> Problem<'a> {
         Problem { vertices: self.vertices, tets: self.tets, conductivity: Conductivity::Tensor(tensors),
             source: Source::Affine(self.source), boundary: self.boundary }
     }

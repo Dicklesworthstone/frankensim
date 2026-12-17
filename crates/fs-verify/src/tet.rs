@@ -32,12 +32,19 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::interval::Iv;
 
+mod audit;
 mod contact;
 mod geometry;
 mod goal;
 mod source;
 use source::Source;
 mod tensor;
+pub use audit::{
+    ConsumerAuditError, EnergyAuditReport, ErrorTermStatus, PresentedRegionMeanCertificate,
+    REGION_MEAN_CERTIFICATE_SCHEMA, RegionMeanAuditReport, RequirementVerdict, aggregate_verdicts,
+    evaluate_upper_bound_requirement, seal_region_mean_certificate,
+    verify_energy_bound_independently, verify_region_mean_certificate,
+};
 pub use goal::{GoalBound, MeanBound, goal_bound, mean_bound};
 pub use tensor::{ConductivityTensor, TensorTetProblem, tensor_energy_bound, tensor_goal_bound, tensor_mean_bound};
 pub use tensor::{AffineSourceTetProblem, affine_source_energy_bound, affine_source_goal_bound, affine_source_mean_bound};

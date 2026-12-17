@@ -1,0 +1,114 @@
+// Read the compact performance export from tools/cello_prelude.py.
+// The audio stays at 48 kHz. Each probe spans 16 audio frames.
+type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
+type Header = {
+  count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number;
+  weight:{string:number; distance:number; mass:number};
+  spans:[number,number,number][];
+};
+const order = [2,1,0,3];
+const open = [36,43,50,57];
+const names = ["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
+function name(m: number) {
+  return names[m%12]! + "₀₁₂₃₄₅₆₇₈₉"[Math.floor(m/12)-1];
+}
+
+export function decodePrelude(bytes:ArrayBuffer) {
+  const raw = new DataView(bytes);
+  if (raw.getUint32(0) !== 0x42575636) throw new Error("Invalid Prelude");
+  const size = raw.getUint32(4,true);
+  const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
+  const base = size+8, ms = h.count/3;
+  const offset = base + ms*2;
+  if (h.rate !== 3000 || !Number.isSafeInteger(ms) || offset+h.count*14 !== bytes.byteLength ||
+      h.scales.length !== 14 || h.spans.length !== 4 || h.notes.at(-1)?.[4] !== 91 ||
+      !(h.weight?.mass > 0 && h.weight.distance > 0 && h.weight.distance < .116 &&
+        h.weight.string === order[1]))
+    throw new Error("Incomplete Prelude");
+  const fields = h.scales.map((scale,j) => {
+    const data = new Float32Array(h.count);
+    for (let i=0; i<h.count; i++) {
+      const code = raw.getInt8(offset+14*i+j)/127;
+      data[i] = code*Math.abs(code)*scale;
+    }
+    return data;
+  });
+  const positions = fields.slice(7,10);
+  const velocities = order.map(i=>fields[10+i]!);
+  const load = fields[1]!, slip = fields[2]!;
+  const groups:Note[][] = [];
+  for (const note of h.notes) {
+    const last = groups.at(-1);
+    if (last && last[0]![0] === note[0]) last.push(note);
+    else groups.push([note,...(last?.filter(n=>n[1]>note[0]) ?? [])]);
+  }
+  function at(sample:number) {
+    const t = sample/3;
+    let lo=0, hi=groups.length;
+    while (hi-lo > 1) {
+      const mid = (lo+hi) >> 1;
+      if (groups[mid]![0]![0] <= t) lo=mid;
+      else hi=mid;
+    }
+    const notes = groups[lo]!;
+    const active = notes.filter(([a,b])=>t>=a && t<b);
+    const current = active.reduce((lead,n)=>n[2]>lead[2] ? n : lead,active[0] ?? notes[0]!);
+    const next = groups[lo+1];
+    // The string index gives the bow plane. Double stops use the plane
+    // through both contact points. Carry the bow across during release.
+    const plane = (row:Note[]) => row.reduce((total,n)=>total+n[2],0)/row.length;
+    let crossing = plane(active.length ? active : notes);
+    if (next) {
+      const u = Math.min(1,(next[0]![0]-t)/18);
+      crossing += (plane(next)-crossing)*(.5+.5*Math.cos(Math.PI*u));
+    }
+    return {
+      bar:current[4], string:order[current[2]]!, crossing,
+      label:active.map(n=>name(n[3])).join("·") || (t < h.notes[0]![0] ? name(current[3]) : "—"),
+      stops:active.map(n=>({string:order[n[2]]!, ratio:2**((open[n[2]]!-n[3])/12)})),
+    };
+  }
+  return {
+    ...h, positions, velocities, at, bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
+    links:order.map(i=>fields[3+i]!), traction:fields[0]!, load, slip,
+    position:(sample:number)=>raw.getUint16(base+2*Math.floor(sample/3),true)/100000,
+    contact:(sample:number)=>!load[sample] ? "Released" : slip[sample] ? "Sliding" : "Sticking",
+  };
+}
+export type PerformanceFrame = ReturnType<ReturnType<typeof decodePrelude>["at"]>;
+
+export function scoreStrip(notes:Note[], jump:(n:number)=>void) {
+  const bars = document.querySelector<HTMLSelectElement>("#bars")!;
+  const pitch = document.getElementById("pitch")!, strip = document.getElementById("phrase")!;
+  const prev = document.querySelector<HTMLButtonElement>("#prev-bar")!;
+  const next = document.querySelector<HTMLButtonElement>("#next-bar")!;
+  const measures = Array.from({length:91},(_,i)=>notes.filter(n=>n[4]===i+1));
+  for (let i=1; i<=measures.length; i++) bars.add(new Option("Bar "+i,String(i)));
+  const go = (index:number)=>jump(3*measures[index]![0]![0]);
+  bars.onchange = ()=>go(bars.selectedIndex);
+  prev.onclick = ()=>go(bars.selectedIndex-1);
+  next.onclick = ()=>go(bars.selectedIndex+1);
+  let showing = 0;
+  return (state:PerformanceFrame,sample:number) => {
+    const row = measures[state.bar-1]!;
+    if (showing !== state.bar) {
+      showing = state.bar;
+      bars.value = String(showing);
+      prev.disabled = showing === 1;
+      next.disabled = showing === measures.length;
+      const start = row[0]![0];
+      const length = (measures[showing]?.[0]?.[0] ?? Math.max(...row.map(n=>n[1]))) - start;
+      strip.replaceChildren(...row.map(([a,b,,m])=>{
+        const mark=document.createElement("span");
+        mark.style.left = (a-start)*100/length+"%";
+        mark.style.bottom = (m-36)*2.65+"%";
+        mark.style.width = "max(2px, calc("+((b-a)*100/length)+"% - 2px))";
+        return mark;
+      }));
+    }
+    pitch.textContent = state.label;
+    row.forEach(([a,b],i)=>{
+      strip.children[i]!.className = sample>=3*b ? "past" : sample>=3*a ? "now" : "";
+    });
+  };
+}

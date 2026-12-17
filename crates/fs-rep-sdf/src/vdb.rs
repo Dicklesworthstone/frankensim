@@ -11,11 +11,19 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-const LEAF_LOG2: i32 = 3;
-const LEAF_DIM: i32 = 1 << LEAF_LOG2; // 8
-const LEAF_VOLUME: usize = 512;
-const INTERNAL_LOG2: i32 = 5;
-const INTERNAL_DIM: i32 = 1 << INTERNAL_LOG2; // 32
+pub(crate) const LEAF_LOG2: i32 = 3;
+pub(crate) const LEAF_DIM: i32 = 1 << LEAF_LOG2; // 8
+pub(crate) const LEAF_VOLUME: usize = 512;
+pub(crate) const INTERNAL_LOG2: i32 = 5;
+pub(crate) const INTERNAL_DIM: i32 = 1 << INTERNAL_LOG2; // 32
+/// Layout-derived resident byte overhead per `32^3` internal node in [`VdbGrid`].
+pub(crate) const INTERNAL_NODE_RESIDENT_BYTES: u64 = 64;
+
+/// Layout-derived resident byte cost of one allocated `8^3` leaf entry in
+/// [`VdbGrid`], matching [`VdbGrid::memory_stats`] exactly.
+pub(crate) const fn leaf_entry_bytes<T>() -> u64 {
+    (size_of::<Leaf<T>>() + size_of::<u32>() + size_of::<usize>()) as u64
+}
 
 /// An 8³ bitmasked leaf: full value array + active mask.
 struct Leaf<T> {
@@ -218,7 +226,46 @@ impl<T: Copy> VdbGrid<T> {
             && let Some(leaf) = node.children.get_mut(&ii)
         {
             leaf.deactivate(li);
+            leaf.values[li] = self.background;
         }
+    }
+
+    /// Number of currently allocated 8³ leaf blocks.
+    pub(crate) fn leaf_count(&self) -> usize {
+        self.root.values().map(|n| n.children.len()).sum()
+    }
+
+    /// Deterministic leaf-block iterator yielding `(origin_8_aligned, &mask, &values)`.
+    ///
+    /// Leaf voxel order is `(x & 7) + 8*(y & 7) + 64*(z & 7)`, allowing
+    /// [`crate::FlatVdbGrid::compile_from`] to copy each 512-voxel block directly
+    /// in O(n_tiles) without re-indexing or scanning voxel-by-voxel.
+    pub(crate) fn iter_leaves(
+        &self,
+    ) -> impl Iterator<Item = ([i32; 3], &[u64; LEAF_VOLUME / 64], &[T; LEAF_VOLUME])> + '_ {
+        self.root.iter().flat_map(|(rk, node)| {
+            node.children
+                .iter()
+                .map(move |(ii, leaf)| (unsplit(*rk, *ii, 0), &leaf.mask, &leaf.values))
+        })
+    }
+
+    /// Insert a full 8³ leaf block at an 8-aligned tile origin in O(log root + log node).
+    pub(crate) fn insert_leaf_block(
+        &mut self,
+        origin: [i32; 3],
+        mask: [u64; LEAF_VOLUME / 64],
+        values: [T; LEAF_VOLUME],
+    ) {
+        debug_assert_eq!(origin[0] & (LEAF_DIM - 1), 0);
+        debug_assert_eq!(origin[1] & (LEAF_DIM - 1), 0);
+        debug_assert_eq!(origin[2] & (LEAF_DIM - 1), 0);
+        let (root, ii, _li) = split(origin);
+        self.root
+            .entry(root)
+            .or_insert_with(InternalNode::new)
+            .children
+            .insert(ii, Box::new(Leaf { mask, values }));
     }
 
     /// Active voxel count.
@@ -296,8 +343,8 @@ impl<T: Copy> VdbGrid<T> {
     pub fn memory_stats(&self) -> VdbStats {
         let leaves: u64 = self.root.values().map(|n| n.children.len() as u64).sum();
         let internals = self.root.len() as u64;
-        let leaf_bytes = (size_of::<Leaf<T>>() + size_of::<u32>() + size_of::<usize>()) as u64;
-        let resident = leaves * leaf_bytes + internals * 64;
+        let leaf_bytes = leaf_entry_bytes::<T>();
+        let resident = leaves * leaf_bytes + internals * INTERNAL_NODE_RESIDENT_BYTES;
         let active = self.active_count();
         VdbStats {
             active,

@@ -29,6 +29,9 @@ mod chart;
 mod complex;
 mod contour;
 mod convert;
+/// EFT expansion-fallback exact-volume watertight ray-triangle intersector and
+/// quantized-BVH monotone decoded-extrema AABB inflation.
+pub mod exact_ray;
 mod halfedge;
 mod polygon;
 mod repair;
@@ -56,6 +59,12 @@ pub use contour::{
     dual_contour_clipped,
 };
 pub use convert::{IncrementalMeshSdf, MeshQuality, MeshSdfError, assess_quality, mesh_to_sdf};
+pub use exact_ray::{
+    ExactBvhHit, ExactHitKind, ExactTriangleHit, ScaledSignedVolume, encapsulate_decoded_extrema,
+    encapsulate_decoded_extrema_per_leaf, ray_triangle_exact_volume,
+    ray_triangle_exact_volume_classified, ray_triangle_exact_volume_strict_min,
+    signed_volume_exact, signed_volume_exact_scaled, signed_volume_exact_sign,
+};
 pub use halfedge::{HalfEdge, HalfEdgeMesh, MeshBuildError, NO_FACE};
 pub use polygon::{MAX_POLYGON_VERTICES, MAX_POLYGON_WORK, PolygonError, triangulate_polygon};
 pub use repair::{RepairOutcome, RepairReceipt, repair};

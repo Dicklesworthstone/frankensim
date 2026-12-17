@@ -14513,3 +14513,26 @@ complete CSR structure and value bits and all assembly diagnostics across worker
   `PDelta` (`6.3255e-2 m` vs `6.2778e-2 m`, ratio `1.0076`, energy balance error `3.84e-10`), plus
   separate strict `0.006` unspalled cover refusal test. Pointwise G2 bands only (no a posteriori
   error enclosure claim).
+
+## Geometrically Exact Cosserat Rod Dynamics on `SO(3)`/`SE(3)` (`frankensim-irp-v5-instrument-realism-pexfp.40`, M1.1-W4b)
+
+- Extends the single Cosserat rod owner (`fs_solid::rod`) via `rod::reference` (`RodReference`,
+  `admit_canonical_frame`, curved/nonuniform reference geometry up to `MAX_DYNAMIC_ROD_SEGMENTS = 512`,
+  explicitly raised from `MAX_MATERIAL_ROD_SEGMENTS = 64` for dynamics and tested at cap and cap+1)
+  and `rod::dynamics` (`DynamicRod`, `RodInertia`, `RodState`, `RodLoads`, `RodBoundary`,
+  `RodDynamicsOptions`, `NewtonBudget`, `RodStepReceipt`), plus `MaterialRod::{try_with_reference,
+  with_reference, step_energy_momentum, linearize_about}` over `ConcentricShearSection`.
+- Time integration: Simo–Tarnow–Doblaré (1995) / Gonzalez (2000) energy–momentum conserving
+  Lie-group discrete-gradient stepper on `SO(3)`/`SE(3)` using canonical `fs_ga::So3` exponential
+  updates, exact Noether-balanced midpoint segment resultants, and banded LU (`kl, ku <= 11`, `O(N)`).
+  Conserves total energy (`<= 1e-10` rel/step), linear momentum (`<= 1e-12`), and spatial angular
+  momentum (`<= 1e-12`) in free flight, and preserves exact `SE(3)` objectivity.
+- Determinism & admission: same-host bitwise deterministic (checkpoint/resume verified bitwise),
+  `fs_math::det` transcendentals, cooperative `fs_exec::Cx` cancellation, explicit `omega_max * dt`
+  admission refusal, canonical hemisphere quaternion validation, and atomic non-mutation on
+  `SolidError::NewtonStalled`.
+- Verified by `crates/fs-solid/tests/rod_dynamics.rs` (analytic tangent vs FD oracle, `SE(3)`
+  objectivity, Simo & Vu-Quoc 1986 2pi circle rollup, Bathe & Bolourchi 1979 / Simo & Vu-Quoc 1986
+  45-degree curved bend, 10^4-step free-flight flying rod, Δt warping ladder, Kirchhoff–Carrier
+  amplitude glide, Miles/Hanson whirling onset trend, G5 bitwise checkpoint replay, and refusals).
+  Cross-crate `fs-string` small-amplitude comparison remains pending `fs-string` creation (`pexfp.34`/`pexfp.39`).

@@ -6,7 +6,15 @@ use super::*;
 use crate::{DofMap, InterfaceSurface, LinearConfig, ThermalInterfaces};
 use crate::adjoint::{LinearGoalAnalysis, LinearGoalAnalysisConfig, LinearGoalAnalyzer};
 pub use fs_solver::goal::GoalResidualLimits;
-pub use fs_verify::tet::{RegionMeanBound, RegionMeanSelection};
+pub use fs_verify::tet::{
+    ConsumerAuditError, EnergyAuditReport, ErrorTermStatus, PresentedRegionMeanCertificate,
+    REGION_MEAN_CERTIFICATE_SCHEMA, RegionMeanAuditReport, RegionMeanBound, RegionMeanSelection,
+    RequirementVerdict, aggregate_verdicts, evaluate_upper_bound_requirement,
+};
+
+/// Localized regularized-peak bounds with explicit point-maximum gap accounting and
+/// independent consumer certificate verification.
+pub mod hotspot;
 
 /// Finite material domains admitted by an independent continuum comparison.
 pub mod material_range;

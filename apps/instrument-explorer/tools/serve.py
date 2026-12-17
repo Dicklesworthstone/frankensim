@@ -32,6 +32,8 @@ class Handler(SimpleHTTPRequestHandler):
     def translate_path(self, path: str) -> str:
         rel = unquote(urlsplit(path).path)
         root, rel = (self.data_dir, rel[len("/data/"):]) if rel.startswith("/data/") else (APP, rel.lstrip("/"))
+        if root == APP and rel.startswith("cello/"):
+            root = APP / "dist-cf/instrument-tests"
         target = (root / rel).resolve()
         if root.resolve() not in (target, *target.parents):
             return str(root / "__outside__")  # refuses ../ escapes with a 404

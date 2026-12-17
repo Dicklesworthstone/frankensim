@@ -2121,3 +2121,140 @@ results remain non-authoritative data. Scientific, live-source, durability,
 verification, admission, promotion, release, and rjoq authority can arise only
 from their separately owned, explicitly capability-bearing protocols and
 retained evidence.
+
+## Runner V2 diagnostics, budgets, grants, and capability-policy work package (`.24.1.1.1.2`)
+
+Work package `frankensim-epic-foundations-huq.24.1.1.1.2` exclusively owns
+`crates/fs-evidence-runner/src/runner_v2/work_packages/diagnostics.rs`,
+`declare_24_1_1_1_2_v1`, crate-private `evaluate_24_1_1_1_2_cell_v1`, the
+normal-build three-profile publication capability-profile registry
+(`RunnerV2PublicationCapabilityProfileRegistryV1`), and the pure stored-byte
+grant conservation ledger (`RunnerV2StoredByteGrantLedgerV1`).
+
+### Ownership, route, and Stage-A boundary
+
+- **Package ID:** `runner-v2.work-package.24-1-1-1-2.v1`
+- **Local route ID:** `runner-v2.route.24-1-1-1-2.local.work-package.v1`
+- **Frozen future public entry point:** `fs_evidence_runner::runner_v2::work_packages::run_24_1_1_1_2_v1`
+  (symbol frozen only; `.24.1.1.1.7` later defines and source-owns the thin
+  wrapper in `execution.rs` and owns AC57/log/reproduction/retention/telemetry
+  runtime evidence).
+- **Route counts & class:** `LocalOnly` with `LocalInProcess=1`,
+  `ExecutionOwned=0`, `ContributionOnly=0`, `Inapplicable=0`, capability
+  profile `fs-evidence-runner.close-capability.none.v1`, and `TypedOptionV1::Absent`
+  external driver.
+- **Inherited common contracts:** Exact ordered 31 common-contract requirements
+  and 13 typed-absent future-source requirements inherited from `.24.1.1.1.1`;
+  every unavailable `.4`–`.6` root remains `TypedOptionV1::Absent`.
+- **Owner source fragment & dependency closure:** Owner fragment is exclusively
+  `crates/fs-evidence-runner/src/runner_v2/work_packages/diagnostics.rs`
+  (1 member; excludes `execution.rs`); dependency closure binds all 20 current
+  source files whose bytes can affect Stage-A semantics.
+- **AC58 & schema deferral:** 18 owned canonical schemas deferred to
+  `frankensim-epic-foundations-huq.24.1.1.1.3` with typed-absent future manifest
+  root; local lightweight AC58 fragment classifies consumed
+  `runner-v2-local-work-package-handoff-v1` as `InapplicableNoCanonicalFrame` /
+  `NoSchemaPredecessor` with present-empty authority surfaces.
+- **Shard/resume applicability:** Explicitly `ShardInapplicable` (complete
+  single-pass evaluator) and `ResumeInapplicable` (fresh invocation recomputes
+  complete package).
+
+### Normal-build production publication capability-profile registry
+
+`RunnerV2PublicationCapabilityProfileRegistryV1` is compiled unconditionally in
+normal builds (never hidden behind `cfg(test)`) and freezes exact least-privilege
+semantic policy rows for the three downstream publication adapters:
+
+1. `fs-evidence-runner.close-capability.local-publication-posix.v1` (`.24.2.2.2.2`)
+2. `fs-evidence-runner.close-capability.local-publication-windows.v1` (`.24.2.2.2.3`)
+3. `fs-evidence-runner.close-capability.content-store.v1` (`.24.2.2.2.4`)
+
+Each row encodes nonempty protocol-specific input/read, explicit publication
+output/effect, retained-evidence, and resource-reconciliation semantic rights as
+inert data only; it contains no process-control, ambient filesystem/store/network,
+credential, handle, or authority surface, and neither grants nor acquires any
+capability.
+
+### Pure stored-byte grant algebra and 73-cell Stage-A oracle matrix
+
+`RunnerV2StoredByteGrantLedgerV1` enforces exact conservation
+(`available + reserved + used == grant` across artifact, system-publication, and
+whole-publication pools, with `artifact_grant + system_grant == whole_grant`),
+reserve-versus-use-versus-refund semantics, exact additive partitioning, and
+fail-closed behavior under modeled cancellation and allocation-failure fault
+points. `evaluate_24_1_1_1_2_cell_v1` freshly executes all 73 stable cells
+spanning all ten verification groups and returns a bounded, rootless
+`RunnerV2LocalWorkPackageHandoffV1`; Stage A proves only declaration completeness
+and pure local domain compliance and mints no runtime AC57, retention,
+durability, scientific, admission, or release-E2E authority.
+
+## Runner V2 source-frozen schema registry, migration policy, and resolver work package (`.24.1.1.1.3`)
+
+Work package `frankensim-epic-foundations-huq.24.1.1.1.3` exclusively owns
+`crates/fs-evidence-runner/src/runner_v2/work_packages/schema_registry.rs`,
+`declare_24_1_1_1_3_v1`, crate-private `evaluate_24_1_1_1_3_cell_v1`, the
+source-frozen owner-scoped AC58 contribution model
+(`RunnerV2BaseValuesAc58ContributionManifestV1`,
+`RunnerV2RootlessAc58ValidatedFragmentV1`,
+`RunnerV2SchemaContributionFragmentV1`),
+`RunnerV2CommonContractRealizationV1`, and the pure resolver ABI
+(`RunnerV2PureSchemaResolverV1`).
+
+### Ownership, route, and Stage-A boundary
+
+- **Package ID:** `runner-v2.work-package.24-1-1-1-3.v1`
+- **Local route ID:** `runner-v2.route.24-1-1-1-3.local.work-package.v1`
+- **Frozen future public entry point:** `fs_evidence_runner::runner_v2::work_packages::run_24_1_1_1_3_v1`
+  (symbol frozen only; `.24.1.1.1.7` exclusively defines the thin wrapper in
+  `execution.rs` and joins all owner-scoped canonical and rootless fragments on
+  the final compatible snapshot).
+- **Route counts & class:** `LocalOnly` with `LocalInProcess=1`,
+  `ExecutionOwned=0`, `ContributionOnly=0`, `Inapplicable=0`, capability
+  profile `fs-evidence-runner.close-capability.none.v1`, and no external driver.
+- **Inherited common contracts:** Binds all 31 ordered common-contract
+  requirements from `.24.1.1.1.1` via `RunnerV2CommonContractRealizationV1` on
+  the active compatible source snapshot with every unavailable `.4`–`.6` future
+  root typed `TypedOptionV1::Absent`, plus all 13 frozen future source
+  requirements.
+- **Owner source fragment & dependency closure:** Owner fragment is exclusively
+  `crates/fs-evidence-runner/src/runner_v2/work_packages/schema_registry.rs`
+  (1 member; excludes `diagnostics.rs`, `execution.rs`, and mutable future
+  aggregators); dependency closure binds all 20 content-rooted source/build
+  files whose bytes can affect Stage-A semantics.
+- **Shard/resume applicability:** Explicitly `ShardInapplicable` and
+  `ResumeInapplicable`.
+
+### Exact 42-row canonical vs 1-row rootless AC58 consumption gate
+
+`RunnerV2PureSchemaResolverV1` consumes `.24.1.1.1.1`'s separately typed 42-row
+canonical deferral (`RunnerV2CanonicalAc58ContributionInputV1`) and constructs
+exactly 42 owner-scoped canonical AC58 rows (`01 runner-v2-stage-a-declaration-root-v1`
+through `42 runner-v2-raw-cell-observation-v1`) with V1 version, `.1`
+semantic/source ownership, `NewV1NoPredecessor`, `NoSchemaPredecessor`, exact
+nominal role/domain/magic/field layout/source path, empty Stage-A authority
+surfaces, compatible snapshot identity, and typed-absent future manifest root.
+The sole noncanonical semantic type `runner-v2-local-work-package-handoff-v1`
+is validated through the compile-time-distinct
+`RunnerV2RootlessAc58ContributionInputV1` -> `RunnerV2RootlessAc58ValidatedFragmentV1`
+path (`InapplicableNoCanonicalFrame`, `NoSchemaPredecessor`, empty authority,
+no canonical frame or nominal root) and can never be promoted as row 43,
+mixed into a 43-row canonical list, substituted in a 41+1 list, or filtered
+out from a combined array. Every divergence emits a bounded, redacted,
+first-divergence diagnostic (`RunnerV2SchemaDivergenceV1`) naming exact
+1-based ordinal, expected schema/field, error kind, owner, retryability, and
+ranked non-executable repairs with zero caller-text echo.
+
+### Pure resolver, migration policy, and 56-cell Stage-A oracle matrix
+
+`RunnerV2PureSchemaResolverV1::resolve_fragments` enforces all six
+`CanonicalSchemaImpactDispositionV1` values (`1..=6`), all three
+`CanonicalSchemaMigrationPolicyV1` values (`1..=3`), single compatible-snapshot
+agreement, unique owner and schema membership, acyclic predecessor DAGs
+(refusing self-cycles, 2-cycles, 3-cycles, V2->V1 downgrades, missing
+predecessors, replayed predecessors, and policy mismatches), and deterministic
+topological migration ranking with zero ambient filesystem or live-tree I/O.
+`evaluate_24_1_1_1_3_cell_v1` freshly executes all 56 stable cells spanning all
+ten verification groups; Stage A proves only declaration completeness, exact
+source membership, and pure local schema-registry compliance and mints no
+runtime AC57, migration execution, durability, scientific, admission, or
+release-E2E authority.

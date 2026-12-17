@@ -8637,3 +8637,27 @@ trajectories, source events, nonmultiple horizons, mixed output rates,
 analytic oscillator convergence and the refinement comparison. The helper
 unit tests cover unit rescaling, zero/nonfinite coordinates and genuine
 refinement of a nonuniform grid.
+
+## Schema introspection (`--help-schema`) and preflight refusal seam (`0vyf4.16`)
+
+`frankensim [--json] --help-schema [<module>]` exposes the single-source-of-truth
+`fs_session::ActionableSchema` introspection surface (`preflight_cli`):
+
+- Without `<module>`, prints the sorted list of built-in schema modules
+  (`governor`, `preflight`, `step-driver`) on stdout (`exit::SUCCESS`).
+- With `<module>`, emits parameter names, types, units, inclusive bounds,
+  defaults, and one copy-pasteable minimal example derived directly from code
+  constants (`RULE_1_1_MAX_HOST_BYTES`, `RULE_1_1_MAX_THREADS`,
+  `RULE_1_1_MAX_WALL_S`, `MAX_LEDGER_SCOPE_BYTES`,
+  `DEFAULT_MAX_OVERFLOW_RETRIES`) on stdout (`exit::SUCCESS`, empty stderr).
+- Unknown `<module>` values exit with `exit::USAGE`, empty stdout, and a
+  deterministic `ActionableRefusal` on stderr suggesting the closest valid
+  module name via pure-Rust Damerau–Levenshtein distance.
+- `preflight_cli::render_actionable_refusal` and
+  `preflight_cli::run_preflight_check` format structured preflight admissions
+  and `RULE 1.1` / address-space refusals (`exit::BUDGET`) matching `--json`
+  single-line discipline without introducing any new frozen interchange schema
+  per `docs/SCHEMA_POLICY.md`.
+- No claim: `--help-schema` and `run_preflight_check` surface code-owned
+  parameter metadata and host admission estimates; they do not enforce OS
+  kernel cgroups or establish physical validity.

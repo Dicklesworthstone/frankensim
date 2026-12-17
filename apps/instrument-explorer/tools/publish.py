@@ -151,6 +151,9 @@ def main() -> None:
     app_files = ["css/app.css", *sorted(str(p.relative_to(APP)) for p in (APP / "js").rglob("*.js"))]
     for rel in app_files:
         copy_if_newer(APP / rel, out / rel)
+    studio = APP.parent / "instrument-lab" / "tools" / "build-cello.mjs"
+    built = subprocess.check_output(["node", str(studio), str(out / "cello")], text=True, timeout=120)
+    app_files.extend("cello/" + name for name in json.loads(built))
     page = (APP / "index.html").read_text()
     marker = '<link rel="preconnect"'
     if marker not in page:

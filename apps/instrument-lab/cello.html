@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111718">
+  <title>Cello · Struck Instrument Lab</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<main>
+  <header>
+    <a href="./index.html" aria-label="Back to Struck">← &nbsp; Struck</a>
+    <span>Instrument lab</span>
+    <span>01 &nbsp; / &nbsp; Bowed strings</span>
+  </header>
+  <section class="intro">
+    <h1>Cello<span>.</span></h1>
+    <div><h2>Cello in motion</h2><p>Four strings and a shared bridge.</p></div>
+    <div class="source">Native simulation &nbsp; / &nbsp; 48 kHz</div>
+  </section>
+  <section class="repertoire" aria-label="Cello performance">
+    <div>
+      <p id="composer">J. S. Bach &nbsp; · &nbsp; BWV 1010</p>
+      <h2 id="piece">Cello Suite No. 4 in E♭ major <i>Prelude</i></h2>
+    </div>
+    <button id="switch">Open D₃</button>
+  </section>
+  <div class="bench">
+    <div id="score" hidden>
+      <div class="measure">
+        <button id="prev-bar" aria-label="Previous bar">‹</button>
+        <select id="bars" aria-label="Go to bar"></select>
+        <button id="next-bar" aria-label="Next bar">›</button>
+      </div>
+      <div id="phrase" aria-hidden="true"></div>
+      <span id="pitch" aria-label="Current pitch">—</span>
+    </div>
+    <div class="listener">
+      <span>Mic at <strong>1 metre</strong></span>
+      <div role="group" aria-label="Microphone angle">
+        <button data-listener="0" aria-pressed="false">45° left</button>
+        <button data-listener="1" aria-pressed="false">Centre</button>
+        <button data-listener="2" aria-pressed="true">45° right</button>
+      </div>
+    </div>
+    <section class="visual" aria-label="Explore the cello" data-lens="whole">
+      <nav aria-label="Explore the physics">
+        <button data-view="whole" aria-pressed="true">Cello</button>
+        <button data-view="bridge" aria-pressed="false">Bridge</button>
+        <button data-view="inside" aria-pressed="false">Cutaway</button>
+        <button data-view="air" aria-pressed="false">Pressure</button>
+        <button data-view="spectrum" aria-pressed="false">Spectrum</button>
+      </nav>
+      <div class="stage">
+      <canvas id="instrument" aria-label="3D cello. Drag to rotate or use the arrow keys." tabindex="0"></canvas>
+      <div id="scene-note">Drag to rotate</div>
+      <span class="part left" id="bar" hidden>Bass bar</span>
+      <span class="part right" id="post" hidden>Soundpost</span>
+      <div class="key"><span>Bow pull</span><span>String reaction</span></div>
+      <div id="renderer"></div>
+      <div class="zoom" role="group" aria-label="Camera distance">
+        <button id="closer" aria-label="Zoom in">+</button>
+        <button id="farther" aria-label="Zoom out">−</button>
+      </div>
+      <div class="bridge-load">
+        <div><span>Bridge moment</span><output id="torque">—</output></div>
+        <div><span>Foot pair · est.</span><output id="feet">—</output></div>
+      </div>
+      <div class="map-key">
+        <span id="scale-low"></span><i></i><span id="scale-high"></span>
+      </div>
+      <div class="stress-key">
+        <div>Along the grain <output id="stress-value"></output></div>
+        <div class="stress-scale"><span>Compression</span><i></i><span>Tension</span></div>
+      </div>
+      <div class="mics" aria-label="Choose microphone on the map">
+        <button data-listener="0" aria-label="Left microphone" aria-pressed="false">L</button>
+        <button data-listener="1" aria-label="Centre microphone" aria-pressed="false">C</button>
+        <button data-listener="2" aria-label="Right microphone" aria-pressed="true">R</button>
+      </div>
+      <div class="analysis">
+        <div class="frequency"><span>Strongest component</span><output id="frequency">—</output></div>
+        <div class="spectral-plot"><canvas id="spectrum" aria-label="Spectrogram of pressure at the selected microphone. The vertical line marks the current time."></canvas></div>
+        <label for="tune">Listen near <output id="band">—</output></label>
+        <input type="range" aria-label="Band centre frequency" id="tune" min="0" max="1000" step="1" value="380">
+        <button id="isolate" aria-pressed="false">Solo band</button>
+      </div>
+      <div id="field-status" role="status" hidden></div>
+      <div id="scene-error" role="status">Building the 3D cello…</div>
+      </div>
+      <div class="lesson">
+        <div id="experiment">
+          <button id="inspect" title="Pause the audio and advance the model at 1/400 speed">Slow motion</button>
+          <button id="stress" aria-pressed="true">Stress map</button>
+          <button id="rocking" aria-pressed="false">Foot pair only</button>
+          <output id="distance"></output>
+        </div>
+        <p id="explain">Select a view to follow energy from the bow to the air. Drag to rotate, or use the arrow keys.</p>
+      </div>
+    </section>
+    <section class="traces" aria-label="Mechanical and acoustic traces">
+      <div class="eyebrow"><span>Force &amp; sound</span><span id="window">24 ms window</span></div>
+      <section class="bow">
+        <div class="reading"><h3>Bow traction</h3><output id="traction">—</output></div>
+        <canvas id="pull" aria-label="Sum of traction across the bow ribbon in newtons"></canvas>
+        <div class="figures">
+          <button id="contact" aria-label="Jump to next change in bow contact" title="Next contact change">Contact</button>
+          <span>Load <output id="normal">—</output></span><span>Slip <output id="slip">—</output></span>
+        </div>
+      </section>
+      <section class="bridge">
+        <div class="reading">
+          <h3 id="reaction-heading">Bridge reaction</h3>
+          <select id="quantity" aria-label="Bridge measurement" hidden>
+            <option value="force">String reaction</option>
+            <option value="velocity">Notch velocity</option>
+          </select>
+          <output id="reaction">—</output>
+        </div>
+        <canvas id="link" aria-label="Signed bridge reaction on the selected string in newtons"></canvas>
+        <div class="strings" role="group" aria-label="Inspect string reaction">
+          <button id="follow" aria-pressed="true" hidden>Auto</button>
+          <button data-string="2" aria-pressed="false">C₂</button>
+          <button data-string="1" aria-pressed="false">G₂</button>
+          <button data-string="0" aria-pressed="true">D₃</button>
+          <button data-string="3" aria-pressed="false">A₃</button>
+        </div>
+      </section>
+      <section class="pressure">
+        <div class="reading"><h3>Sound pressure</h3><output id="pressure">—</output></div>
+        <canvas id="sound" aria-label="Pressure at the selected microphone in pascals"></canvas>
+        <div class="figures"><span><span id="sample-unit">Sample</span> <output id="sample">—</output></span><div class="steps"><button id="back" aria-label="Previous audio sample">−1</button><button id="next" aria-label="Next audio sample">+1</button></div></div>
+      </section>
+    </section>
+    <section class="transport" aria-label="Playback">
+      <button id="play" disabled>Play</button>
+      <div class="track">
+        <canvas id="wave" aria-hidden="true"></canvas>
+        <input type="range" id="seek" min="0" max="1" value="0" step="1" aria-label="Playback position" disabled>
+      </div>
+      <output id="time">0.000 s</output>
+      <label><select id="rate" aria-label="Playback speed">
+        <option value="1">1×</option><option value=".5">½×</option><option value=".125">⅛×</option>
+      </select></label>
+      <button id="loop" aria-pressed="false">Loop</button>
+    </section>
+  </div>
+  <p id="status" role="status">Loading the cello…</p>
+  <details>
+    <summary>Reading the physics views</summary>
+    <div class="notes">
+      <section><h3>Under the spruce</h3>
+        <p>The Bridge view applies the four string forces to 723 triangular elements cut from the maple outline. It estimates stress along the grain with the feet held fixed. During playback the colour shows 24 ms RMS stress. Pause for tension in gold and compression in blue. The scale saturates at 50 kPa and uses square-root shading to reveal weaker stresses.</p>
+        <p>This is a static estimate at each instant. It omits inertia, the steady downward load and changes in grain direction. It cannot predict damage.</p>
+        <p>The Cutaway removes the top. The strings pull sideways on the bridge, above its feet. Their combined turning effect is the bridge moment. The two gold and blue arrows show the equal and opposite foot forces that would balance this moment on a rigid bridge. The estimate omits bridge inertia and the static string load.</p>
+        <p>Arrow lengths are exaggerated. The bass bar runs along the top on the low-string side. The soundpost connects the top to the back on the high-string side. The outlines show where the top would sit.</p>
+      </section>
+      <section><h3>From wood to air</h3>
+        <p>Pressure shows a slice of air in front of the bridge. The three markers lie one metre away. Select one to move the microphone. Brighter colours show greater pressure over 1 ms. Pause or use silent slow motion to see compression and rarefaction.</p>
+        <p>For Bach, the map interpolates seven direct pressure readings along the one-metre arc. It estimates other distances using travel time and spreading. The picture is least accurate near the wood. F-holes only shows the air flowing through both openings, each drawn as a point source. The open D₃ study instead lets you isolate the opposing foot patches.</p>
+        <p>The map uses square-root shading and excludes room reflections. Isolating a source changes only the picture.</p>
+      </section>
+      <section><h3>Reading the colours</h3>
+        <p>In Spectrum, each horizontal band follows a frequency at the selected microphone. Gold marks stronger components. The brightest band can be an overtone. The readout gives that component’s wavelength in air at the original speed.</p>
+        <p>Move the slider and turn on Solo band to listen through a band-pass filter. The force traces and spectrum continue to show the original model. Switching views restores full sound. All readings follow the simulation clock, including during slow playback.</p>
+      </section>
+    </div>
+  </details>
+  <details id="music-notes">
+    <summary>How the cello plays Bach</summary>
+    <p class="finding">The opening leaps two octaves from E♭ to E♭. Watch the bow cross from C to A, then select C to see how the low string keeps ringing. Auto follows the bow again.</p>
+    <div class="notes">
+      <section><h3>Reading the score</h3>
+        <p>The pitches and rhythms come from <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=518">Andreas Scherer’s public-domain Mutopia edition</a>. The player sets finger positions, bow speed and load. Listen for the pause in bar 49, the rolled chords in 59 and the opening figure returning in 82. The pitch display uses flats for accidentals.</p>
+        <p>The dot marks a stop on the fingerboard. The amber arrow shows the pull of the bow. The green arrow shows the bridge’s reaction on the selected string. Each uses its own peak scale.</p>
+      </section>
+      <section><h3>Inside the instrument</h3>
+        <p>The hair takes up load before the bow accelerates. On longer notes the player rocks the fingertip to change the vibrating length. Waves travel both ways on each side of the bridge, including the short string sections leading to the tailpiece. The D string also twists.</p>
+        <p>Each string moves its own notch along a different bow angle. Select Notch velocity, pause and switch between C and A. The signed speed shows motion along each string’s bow direction, even when the bow is on another string.</p>
+        <p>String properties come from Mansour, Percival and <a href="https://doi.org/10.1121/10.0034330">Lampis and colleagues</a>. The body combines dimensions and outlines of the <a href="https://www.loc.gov/item/2022560102/">1697 Castelbarco</a> with estimated thicknesses and wood properties.</p>
+      </section>
+      <section><h3>Hearing the model</h3>
+        <p>Look just below the bridge on the G string. A 2.61 g brass sleeve changes how the short section rings and how waves return to the bridge.</p>
+        <p>The shell solver joins the arched plates, ribs, bridge, bass bar and soundpost. The air inside acts as a spring. As the plates flex, air moves through the f-holes. Each microphone sums waves arriving from the surface and the openings. Motion in opposite directions can cancel at one microphone and reinforce at another.</p>
+        <p>Each microphone receives its own reflections from a model room. The Pressure view shows the direct waves. The Spectrum view includes the reflections. Try switching microphones while the low E♭ rings.</p>
+        <p>The 764 simulated modes span 81 to 4,939 Hz. The model omits higher modes and treats the air inside as one volume. The display shows 3,000 readings per second. Slip and contact follow the heaviest bow load.</p>
+        <p>The simulation runs offline at 48 kHz. Playback drives the 3D scene and the reduced traces in real time. The strip shows the written notes in each bar. The bow path between strings is illustrative. Slow playback also lowers pitch. The separate open D₃ study exposes every solver sample.</p>
+      </section>
+    </div>
+  </details>
+  <details id="stroke-notes" hidden>
+    <summary>How the stroke becomes sound</summary>
+    <p class="finding">The bow drives the D string at about 147 Hz. As the bridge rocks, one foot presses down while the other lifts. Straight ahead, the waves from those motions cancel in this model. At 45° one wave arrives first. Listen for the extra edge in the sound.</p>
+    <div class="notes">
+      <section><h3>Grip and release</h3>
+        <p>The bow loads a 10 mm ribbon of hair. Three contact points can stick and slide independently. The amber arrow shows their combined pull. Slip is bow speed minus string surface speed at the centre, averaged over one sample. Twisting the D string changes that surface speed.</p>
+        <p>Bow position and speed come from <a href="https://zenodo.org/records/10696680">Pàmies-Vilà, Mayer, Matusiak and Chatziioannou</a>, frames 1897–2165 (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). We assigned the stroke to D, held its mean distance from the bridge and prescribed the model’s 1.72 N load before lifting.</p>
+      </section>
+      <section><h3>Listen through the bridge</h3>
+        <p>The bow drives D. Each string pulls against the same maple bridge, which moves the plates and enclosed air. Switch strings to follow the returning force on that string. The bars under the string names compare RMS forces over the visible interval on a common scale. The trace covers each spring and damper. The solver also transfers a correction for omitted modes.</p>
+        <p>Centre plays the compact pressure model. The side positions add the sound from two circular patches of the top plate moving in opposite directions. Their centres are 70.3 mm apart at the bridge feet. We estimated their motion from the simulated string forces and <a href="https://doi.org/10.5281/zenodo.20797149">Pàmies-Vilà and Mayer’s ten maple bridge impacts</a> on a different cello (2026, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>). The response comes from the body accelerometer. The patch sizes and symmetry are assumptions.</p>
+        <p>Each trace has its own scale. The three microphones share one playback gain. Pause and step one sample at a time, or slow the stroke to lower its pitch.</p>
+      </section>
+      <section><h3>What is measured</h3>
+        <p>The shell uses the <a href="https://www.loc.gov/item/2022560102/">1697 Castelbarco</a> outline with composite arching and internal parts. String data come from Mansour, Percival and <a href="https://doi.org/10.1121/10.0034330">Lampis, Mayer and Chatziioannou</a> (<a href="https://doi.org/10.1051/aacus/2024034">2024</a>, CC BY 4.0). G has a separate 700 mm stop, the other strings 690 mm. All have 116 mm behind the bridge.</p>
+        <p>The native solver rendered this experimental take offline. The 3D view replays its probes in real time. Fittings, bow shape and the lifted gap are illustrative. The body is shown at rest. Each arrow uses its trace’s peak scale. This take is separate from the graded clips.</p>
+      </section>
+    </div>
+  </details>
+</main>
+<script type="module" src="./src/cello.ts"></script>
+</body>
+</html>

@@ -536,6 +536,96 @@ impl ConvexHull {
         })
     }
 
+    /// Shift `points` by their AABB midpoint `mid` and divide by `size = max_extent`
+    /// into `[-0.5, 0.5]^3` before constructing a validated 3D convex hull.
+    ///
+    /// Eliminates world-offset coordinate cancellation (e.g. millimeter parts at
+    /// `1e8 m` offsets) and `span^3` overflow/underflow across extreme physical
+    /// scales (`1e-110..1e110 m`). Returns `(hull, mid, size)` where world
+    /// coordinates reconstruct as `mid + size * q`.
+    ///
+    /// # Errors
+    /// Refuses fewer than 4 points, non-finite coordinates, or degenerate
+    /// (coincident/collinear/coplanar) point clouds.
+    pub fn from_points_scale_normalized(
+        points: &[[f64; 3]],
+    ) -> Result<(Self, [f64; 3], f64), HullError> {
+        Self::from_points_scale_normalized_with_options(
+            points,
+            None,
+            DEFAULT_COPLANAR_ANGLE_TOL_RAD,
+        )
+    }
+
+    /// Scale-normalized [`Self::from_points_capped`] constructor shifting by the
+    /// AABB midpoint `mid` and dividing by `size = max_extent` into `[-0.5, 0.5]^3`.
+    ///
+    /// # Errors
+    /// Refuses invalid angle tolerance, `max_vertices < Some(4)`, fewer than 4
+    /// points, non-finite coordinates, or degenerate point clouds.
+    pub fn from_points_scale_normalized_with_options(
+        points: &[[f64; 3]],
+        max_vertices: Option<usize>,
+        angle_tol_rad: f64,
+    ) -> Result<(Self, [f64; 3], f64), HullError> {
+        if let Some(cap) = max_vertices
+            && cap < 4
+        {
+            return Err(HullError::TooFewPoints { got: cap });
+        }
+        if !angle_tol_rad.is_finite()
+            || angle_tol_rad < 0.0
+            || angle_tol_rad >= core::f64::consts::FRAC_PI_2
+        {
+            return Err(HullError::InvalidAngleTolerance { angle_tol_rad });
+        }
+        if points.len() < 4 {
+            return Err(HullError::TooFewPoints { got: points.len() });
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for (index, p) in points.iter().enumerate() {
+            if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+                return Err(HullError::NonFinite { index });
+            }
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        let size = ext[0].max(ext[1]).max(ext[2]);
+        if !size.is_finite() || size <= 0.0 {
+            return Err(HullError::DegeneratePointCloud {
+                reason: "all points are coincident or span is not finite",
+            });
+        }
+        let mid = [
+            lo[0] + 0.5 * ext[0],
+            lo[1] + 0.5 * ext[1],
+            lo[2] + 0.5 * ext[2],
+        ];
+        if !(mid[0].is_finite() && mid[1].is_finite() && mid[2].is_finite()) {
+            return Err(HullError::DegeneratePointCloud {
+                reason: "point cloud midpoint is not finite",
+            });
+        }
+        let mut normalized = Vec::with_capacity(points.len());
+        for (index, &p) in points.iter().enumerate() {
+            let q = [
+                (p[0] - mid[0]) / size,
+                (p[1] - mid[1]) / size,
+                (p[2] - mid[2]) / size,
+            ];
+            if !(q[0].is_finite() && q[1].is_finite() && q[2].is_finite()) {
+                return Err(HullError::NonFinite { index });
+            }
+            normalized.push(q);
+        }
+        let hull = Self::from_points_capped(&normalized, max_vertices, angle_tol_rad)?;
+        Ok((hull, mid, size))
+    }
+
     /// Convenience constructor for an axis-aligned box hull with given positive
     /// `half_extents`.
     ///
@@ -1206,5 +1296,74 @@ mod tests {
         assert!(outline.contains(&b_idx), "snapped vertex must lie on polygon outline");
         assert!((b_pt[0] - 1.0).abs() < 1e-12 && (b_pt[1] - 1.0).abs() < 1e-12);
         assert_eq!(b_pt, h_pt);
+    }
+
+    #[test]
+    fn from_points_scale_normalized_handles_micro_macro_offset_and_extreme_scales() {
+        let base_cube = [
+            [-0.5, -0.5, -0.5],
+            [0.5, -0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [-0.5, 0.5, -0.5],
+            [-0.5, -0.5, 0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, 0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+        ];
+
+        for (scale_m, offset) in [
+            (1.0e-5, [0.0, 0.0, 0.0]),
+            (1.0e3, [0.0, 0.0, 0.0]),
+            (1.0e-5, [1.0e8, -1.0e8, 1.0e8]),
+            (1.0e-3, [1.0e8, 1.0e8, 1.0e8]),
+            (1.0e-110, [0.0, 0.0, 0.0]),
+            (1.0e110, [0.0, 0.0, 0.0]),
+        ] {
+            let pts: Vec<[f64; 3]> = base_cube
+                .iter()
+                .map(|p| {
+                    [
+                        offset[0] + p[0] * scale_m,
+                        offset[1] + p[1] * scale_m,
+                        offset[2] + p[2] * scale_m,
+                    ]
+                })
+                .collect();
+            let (hull, mid, size) = ConvexHull::from_points_scale_normalized(&pts)
+                .expect("scale-normalized hull must succeed");
+            assert_eq!(hull.vertices().len(), 8);
+            assert_eq!(hull.polygons().len(), 6);
+            for &v in hull.vertices() {
+                assert!(v[0].abs() <= 0.5 + 1e-9);
+                assert!(v[1].abs() <= 0.5 + 1e-9);
+                assert!(v[2].abs() <= 0.5 + 1e-9);
+            }
+            assert!((size - scale_m).abs() <= 1e-2 * scale_m);
+            for k in 0..3 {
+                assert!((mid[k] - offset[k]).abs() <= 1e-3 * scale_m + 1e-12 * offset[k].abs());
+            }
+        }
+
+        // Degenerate clouds refuse cleanly with DegeneratePointCloud.
+        let coplanar = [
+            [1.0e8, 1.0e8, 0.0],
+            [1.0e8 + 1.0, 1.0e8, 0.0],
+            [1.0e8 + 1.0, 1.0e8 + 1.0, 0.0],
+            [1.0e8, 1.0e8 + 1.0, 0.0],
+        ];
+        assert!(matches!(
+            ConvexHull::from_points_scale_normalized(&coplanar),
+            Err(HullError::DegeneratePointCloud { .. })
+        ));
+        let collinear = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        assert!(matches!(
+            ConvexHull::from_points_scale_normalized(&collinear),
+            Err(HullError::DegeneratePointCloud { .. })
+        ));
     }
 }

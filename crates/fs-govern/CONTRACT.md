@@ -320,6 +320,57 @@ authority or capability can be consumed. Cohomological/tropical summaries and
 automatic e-process execution remain future versioned inference-rule work;
 they are not implied by this solid graph core.
 
+### Phase 0B-C v3 Semantic Repairs and Exact Branch-and-Bound Allocator (`EVIDENCE_GRAPH_VERSION = 3`, bead `rjoq.7.3`)
+
+- **Schema boundary (`v3`):** All `evidence_graph` identity domains bump to
+  `.v3` (`evidence-graph-node.v3`, `evidence-constraint-edge.v3`,
+  `evidence-graph-snapshot.v3`, `doubt-dependence-theorem.v3`,
+  `allocation-work-scope.v3`, `anytime-accounting-candidate.v3`,
+  `evidence-allocation-candidate.v3`, `evidence-allocation-policy.v3`,
+  `evidence-allocation-decision.v3`), with `EVIDENCE_GRAPH_VERSION = 3` and
+  `ALLOCATION_SOLVER_VERSION = 1`.
+- **Dependence-robust `DoubtEnvelope`:** Without an authenticated dependence
+  theorem receipt, `DoubtProfile::envelope()` computes the universal
+  Fréchet-Boole bounds `lower = max(r_i)`, `upper = min(1, sum r_i)` in exact
+  fixed-point integer arithmetic, and `DoubtProfile::combined()` plus
+  `AllocationScore::doubt()` rank by `upper` (never by the anti-conservative
+  independent product `1 - prod(1 - r_i)`). Tightening via
+  `MutuallyIndependent` (exact `u128` 1-ULP outward enclosure),
+  `ComonotoneNested`, or `CertifiedCopulaEnvelope` (validated within
+  Fréchet-Boole) requires a profile-bound `DependenceTheoremReceipt`; profile
+  mismatch refuses fail-closed (`DependenceTheoremProfileMismatch`).
+- **Exact work-scope binding & anti-replay (`AllocationWorkScopeId`):**
+  Every `AnytimeAccountingCandidate` binds either `AnytimeScopeBinding::ExactScope(AllocationWorkScopeId)`
+  over `(graph, claim, lane, independence_class, kind, work_artifact)` or a
+  validated `AnytimeScopeBinding::JointSpendingLedger { ledger_id, authorized_scopes }`
+  (at least two distinct scopes). Cross-scope replay refuses at candidate
+  construction (`AnytimeScopeMismatch`), and duplicate non-joint `state_root` or
+  conflicting joint-ledger reuse refuses in `plan_allocations`
+  (`AnytimeStateReplay`).
+- **Shared downstream consumer semantics:** `GraphSnapshot` admits repeated
+  bindings of the same semantic `consumer` hash across distinct claims with
+  identical consequence weight, refuses conflicting weights
+  (`ConflictingConsumerConsequence`) and duplicate `(claim, consumer)` bindings,
+  and deduplicates `consequence()` by semantic `consumer: ContentHash` across
+  diamond/sibling support paths.
+- **Typed non-support `ConstraintEdge`:** `GraphSnapshot::new_with_constraints`
+  binds `ConstraintEdge` (`MutualCompatibility`, `ConservationCoupling`,
+  `Obstruction`) under snapshot preimage tag `4`. Constraint edges may form
+  mutual cycles, never enter `support_adjacency` or inflate `consequence()`,
+  enforce disjoint non-support `EvidenceKind` admission, and propagate
+  `Obstruction` threats to conservatively raise affected safety doubt upper
+  bounds to `FixedRate::ONE`.
+- **Exact branch-and-bound optimality certificates:** Default
+  `AllocationPolicy` uses `AllocationSolverMode::ExactBranchAndBound` with
+  overflow-free fractional-knapsack, cardinality, and per-class admissible dual
+  upper bounds maximizing `(total_value, -used_budget, -selected_count, canonical_ids)`.
+  Decisions retain `OptimalityCertificate { solver_version, status, primal_value,
+  dual_upper_bound, optimality_gap_abs, optimality_gap_ppm, nodes_explored,
+  nodes_pruned }`. Exhausting `max_nodes` without meeting `max_optimality_gap_ppm`
+  fails closed (`OptimalityGapExceeded` or `FeasibilitySearchLimit`). Legacy
+  greedy fill remains available only behind the explicit, distinctly-hashed
+  `AllocationSolverMode::HeuristicNoOptimalityClaim` policy.
+
 ## Proof-lane admission (`lanes` module, bead rjoq.6)
 
 - `LaneCharter::new(statement, admissible_domain, assumptions,
@@ -1280,3 +1331,89 @@ No-claim boundaries:
   `fs-blake3`.
 - Editing either governance module now rebuilds only `fs-govern` (`UTIL`,
   sibling-free cone) rather than 1M-line `fs-couple`.
+
+
+## Horizon Trigger C — Proposal C VoI Readiness (`horizon_voi` module, bead `frankensim-epic-addendum-xpck.5.2`)
+
+- **Three-way production join:** `evaluate_trigger_c` / `mint_trigger_c_receipt`
+  (and cooperative cancellation twins `*_with_cancel`) join retained Proposal-3
+  `UncertaintyInventoryEntry` records, Proposal-9/2 `CheapSweepCapabilityReceipt`
+  records, and governed `OperatorModeReceipt` records for `primary_vertical`
+  at `observed_epoch_secs`.
+- **Governance Rule 4 circularity discount:** `OperatorMode::HumanDriven`
+  always emits `TriggerCVerdict::Rule4HumanDrivenDefer` (`VoiTriggerDisposition::Defer`,
+  `circularity_discount_applied = true`). `OperatorMode::AgentOperator` requires
+  `governed_transition_recorded == true`; ungoverned claims refuse fail-closed
+  (`UngovernedOperatorTransition`), and conflicting modes refuse (`MixedOperatorModes`).
+- **Live-capability and freshness enforcement:** `CapabilityLiveness::ClosedCodeOnly`
+  and `Retired`, incomplete inventory entries, zero sweep capacity, unverified
+  replay, or expired timestamps (`observed_epoch_secs > valid_until_epoch_secs`)
+  defer (`DeferPrerequisiteUnmet`). Corrupt zero roots, synthetic evidence,
+  duplicates, vertical mismatches, non-finite wall times, cap breaches, and
+  cancellation fail closed (`NoData`).
+- **Canonical receipt & no-claim:** Receipts hash canonically sorted inputs under
+  `TRIGGER_C_RECEIPT_DOMAIN` (order-invariant), retain `voi_scientific_authority_claimed = false`,
+  and carry `TRIGGER_C_VOI_NO_CLAIM` ("VoI recommendations remain estimated decision
+  support and never create scientific authority.").
+- **Conformance:** `tests/horizon_voi.rs` covers happy activation, Rule-4
+  deferral, missing prerequisites, exact expiry and one-past expiry, closed-code /
+  zero-capacity / unverified-replay / incomplete mutants, mixed/ungoverned/corrupt/synthetic
+  refusals, receipt-order invariance, monotonicity under evidence removal, and
+  caps/cancellation.
+
+## Horizon Trigger A — Proposal A Certified-RB 20% Query-Coverage Gate (`horizon_rb_coverage` module, bead `frankensim-epic-addendum-xpck.5.3`)
+
+- **Exact integer 20% gate:** `evaluate_trigger_a` / `mint_trigger_a_receipt`
+  (and cooperative cancellation twins `*_with_cancel`) freeze
+  `FrozenWedgeDenominator` and test `served_certified * 5 >= declared_denominator`
+  in overflow-free `u128` arithmetic (no floating-point rounding across 20%) with
+  `leak_alarm_count == 0`.
+- **Eligibility & honesty boundaries:** Only `QueryServiceKind::CertifiedRb`
+  queries within the frozen time window, inside `[param_range_min, param_range_max]`,
+  served by a fresh (`observed_epoch_secs <= valid_until_epoch_secs`),
+  independently checked (`certified_bounds_verified == true`) RB model with
+  `leak_alarm_triggered == false` enter the certified numerator. Out-of-range
+  RB service refuses (`OutOfRangeRbService`); denominator tampering refuses
+  (`DenominatorMismatch`); `EstimatedCoarseView`, expired models, unverified
+  bounds, and all-level leak alarms never count toward activation.
+- **Park-without-erasure:** Below 20% (or with any leak alarm), emits
+  `TriggerAVerdict::ParkCertification` while setting
+  `estimated_coarse_views_preserved = true`, `closed_beachhead_history_preserved = true`,
+  and `validates_non_rb_or_out_of_range_queries = false` (`TRIGGER_A_NO_CLAIM`).
+- **Order/chunking invariance, caps, and prefix retention:** Canonical sorting
+  and `ProposalAPremises::from_query_chunks` guarantee identical `receipt_hash`
+  across query orderings and chunkings, refuse over-cap inputs before allocation,
+  and retain exact `processed_prefix` with `NoData` on cancellation.
+- **Conformance:** `tests/horizon_rb_coverage.rs` covers 0, one-below (`1999/10000`),
+  exact (`2000/10000`), and one-above (`2001/10000`) boundaries, expired/unverified/coarse/leak
+  cases, out-of-range/denominator/empty/corrupt refusals, chunking/order invariance,
+  exact cancellation prefix retention, and caps.
+
+## Quarterly Horizon Trigger Adjudication (`horizon_quarterly` module, bead `frankensim-epic-addendum-xpck.5.8`)
+
+- **Exact seven-child join:** `adjudicate_quarterly_horizon` /
+  `adjudicate_quarterly_horizon_with_controls` independently joins the exact
+  seven Horizon trigger receipts (`.5.1`..`.5.7`: Proposals `11`, `C`, `A`, `4`,
+  `13b`, `B`, `D`) at one frozen `QuarterlySnapshot`, verifying each entry's
+  child Bead binding, source population, validity interval, threshold, budget
+  ceiling, falsifier, fallback, non-zero replay root, operator-mode consistency,
+  and per-trigger payload invariants.
+- **Closed inert dispositions & no-claim:** Emits one inert decision per
+  proposal from `{Activate, Defer, InstrumentOnly, DetectionOnly,
+  ParkCertification, ReturnBudget, Kill, NoData}` with exact terminal
+  cardinality `7`, `broad_horizon_activated = false`,
+  `scientific_authority_minted = false`, `budget_moved = false`,
+  `closed_beads_provenance_only = true`, order-invariant BLAKE3
+  `adjudication_hash`, and `QUARTERLY_HORIZON_NO_CLAIM`.
+- **Fail-closed controls & artifact-only replay:** Missing, duplicate, stale,
+  conflicting, forged, cancelled, deadline-expired, or over-cap inputs drain
+  cleanly and publish zero partial authority. `to_bounded_jsonl` and
+  `verify_quarterly_jsonl_artifact` enforce bounded JSONL output and
+  artifact-only replay verification.
+- **Conformance:** `tests/horizon_quarterly.rs` covers the honest baseline,
+  all eight dispositions, order invariance, missing/duplicate/stale/conflicting/forged
+  refusals, 11 mutation guard kills, cancellation/deadline/caps, and parser
+  faults; `scripts/ci/e2e_addendum_horizon_activation.sh` runs all eight
+  Horizon trigger batteries with bounded JSONL, artifact-only replay, negative
+  cases, terminal cardinality, and DSR command provenance.
+

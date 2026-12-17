@@ -44,6 +44,15 @@
 #  10. examples/perforated-plate — the mesher complexity gate: an 8652-facet
 #                                OBLIQUE plate generated in the work dir,
 #                                imported, solved (7 stages) in < 120 s.
+#  11. examples/vented-enclosure — thin-walled 60 x 40 x 30 mm box shell with
+#                                a 12 x 20 mm slot vent into its interior
+#                                cavity, no air network: seven stages and the
+#                                exact energy-balance bracket with cavity +
+#                                vent walls counted in A = 16840 mm^2.
+#  12. examples/pcb-slab       — two-region 40 x 30 mm PCB substrate + metal
+#                                spreader joined by a declared matching contact
+#                                at z = 3.2 mm: seven stages, swapped-source
+#                                hash refusal, and exact -0.12 W / -10.0 K check.
 #
 # FROZEN BYTES: the canonical project hashes are frozen as literals in the
 # G0 battery (`crates/fs-cli/tests/cli.rs`,
@@ -389,6 +398,68 @@ natural_hotter() {
     && awk -v a="${AXIS_TMAX}" -v n="${NATURAL_TMAX}" 'BEGIN { exit !(n > a + 5.0) }'
 }
 check "the passive heatsink runs more than 5 K hotter than the fan-cooled one (fan ${AXIS_TMAX:-?} K, passive ${NATURAL_TMAX:-?} K)" natural_hotter
+
+# ---- 15. vented enclosure: thin-walled cavity with through-vent -------------
+# generate_vented_enclosure_stl.py asserts closure, volume 4.08e-5 m^3, area
+# 1.684e-2 m^2 (outer + interior cavity + vent tunnel walls), and Euler 2.
+# At steady state all 5 W leave by h = 10 W/(m^2*K) convection to 293.15 K,
+# fixing the exact area-weighted mean surface temperature at
+# 293.15 + 5 / (10 * 1.684e-2) = 322.84121140 K (a lost cavity puts it at
+# 339.4463 K, +16.6 K higher).
+VENT_DIR="${REPO_ROOT}/examples/vented-enclosure"
+VENT="${VENT_DIR}/vented-enclosure.fsim"
+VENT_STL="${VENT_DIR}/vented-enclosure.stl"
+check "vented-enclosure validates ok" validate_ok "${VENT}"
+vent_generate_matches() {
+  python3 "${VENT_DIR}/generate_vented_enclosure_stl.py" "${WORK}/vented-enclosure.stl" > /dev/null \
+    && cmp -s "${WORK}/vented-enclosure.stl" "${VENT_STL}"
+}
+check "vented-enclosure generator reproduces the tracked STL bytes" vent_generate_matches
+vent_solve_completes() {
+  "${BINARY}" --json import "${VENT}" "${VENT_STL}" "${WORK}/vent.db" --unit m --max-hole-edges 0 > "${WORK}/vimp.json" 2> "${WORK}/vimp.err" \
+    && "${BINARY}" --json solve "${VENT}" "${WORK}/vent.db" --materials "${PACK}" > "${WORK}/vs.json" 2> "${WORK}/vs.err"
+}
+check "vented-enclosure imports and solves" vent_solve_completes
+check "vented-enclosure solve reports seven completed stages" grep -q '"stages_completed":7' "${WORK}/vs.json"
+VENT_RUN="$(grep -oE '"run":"[0-9a-f]{64}"' "${WORK}/vs.json" | head -1 | cut -d'"' -f4)"
+vent_report_ok() {
+  (cd "${WORK}" && "${BINARY}" --json report "${VENT_RUN}" "${WORK}/vent.db" > "${WORK}/vrep.json" 2> "${WORK}/vrep.err")
+}
+check "vented-enclosure report exports" vent_report_ok
+VENT_TMAX="$(t_max_of "${WORK}/${VENT_RUN}.report.json")"
+VENT_TMIN="$(grep -oE '"temperature_min": ?"[0-9.]+"' "${WORK}/${VENT_RUN}.report.json" | head -1 | grep -oE '[0-9]+\.[0-9]+')"
+vent_bracket() {
+  test -n "${VENT_TMIN}" && test -n "${VENT_TMAX}" \
+    && awk -v lo="${VENT_TMIN}" -v hi="${VENT_TMAX}" 'BEGIN { m = 293.15 + 5.0 / (10.0 * 1.684e-2); exit !(lo <= m && m <= hi) }'
+}
+check "vented-enclosure brackets the exact mean surface temperature 322.8412 K (T_min ${VENT_TMIN:-?}, T_max ${VENT_TMAX:-?})" vent_bracket
+
+# ---- 16. pcb slab: two-region substrate + spreader with contact joint -------
+# generate_pcb_slab_stl.py asserts closure, volumes 3.84e-6 / 1.92e-6 m^3, areas
+# 2.848e-3 / 2.624e-3 m^2, Euler 2, and exact 24-triangle coincidence on z=3.2mm.
+# All 0.12 W from the adiabatic spreader cross the 1.2e-3 m^2 contact (R''=0.1)
+# into the 293.15 K substrate, fixing heat_rate = -0.12 W and mean_jump = -10.0 K.
+PCB_DIR="${REPO_ROOT}/examples/pcb-slab"
+PCB="${PCB_DIR}/pcb-slab.fsim"
+check "pcb-slab validates ok" validate_ok "${PCB}"
+pcb_generate_matches() {
+  python3 "${PCB_DIR}/generate_pcb_slab_stl.py" "${WORK}/pcb-substrate.stl" "${WORK}/pcb-spreader.stl" > /dev/null \
+    && cmp -s "${WORK}/pcb-substrate.stl" "${PCB_DIR}/pcb-substrate.stl" \
+    && cmp -s "${WORK}/pcb-spreader.stl" "${PCB_DIR}/pcb-spreader.stl"
+}
+check "pcb-slab generator reproduces both tracked STL files" pcb_generate_matches
+pcb_solve_completes() {
+  "${BINARY}" --json import "${PCB}" "${PCB_DIR}/pcb-substrate.stl" "${PCB_DIR}/pcb-spreader.stl" "${WORK}/pcb.db" --unit m --max-hole-edges 0 > "${WORK}/pcbimp.json" 2> "${WORK}/pcbimp.err" \
+    && "${BINARY}" --json solve "${PCB}" "${WORK}/pcb.db" --materials "${PACK}" --interfaces "${PAIR_DIR}/cold-hot.fsintpk" > "${WORK}/pcbs.json" 2> "${WORK}/pcbs.err"
+}
+check "pcb-slab imports both layers and solves" pcb_solve_completes
+check "pcb-slab import retained two artifacts" grep -q '"artifact_count":2' "${WORK}/pcbimp.json"
+check "pcb-slab solve reports seven completed stages" grep -q '"stages_completed":7' "${WORK}/pcbs.json"
+pcb_swapped_refuses() {
+  ! "${BINARY}" --json import "${PCB}" "${PCB_DIR}/pcb-spreader.stl" "${PCB_DIR}/pcb-substrate.stl" "${WORK}/pcb-swapped.db" --unit m --max-hole-edges 0 > /dev/null 2> "${WORK}/pcbswap.err" \
+    && grep -q 'cli-import-source-hash-mismatch' "${WORK}/pcbswap.err"
+}
+check "pcb-slab refuses swapped sources on the pinned source hashes" pcb_swapped_refuses
 
 # ------------------------------------------------------------------- verdict
 log summary "checks=${CHECKS} failures=${FAILURES}"

@@ -1,0 +1,36 @@
+frankensim-material-strings-v3
+audio 48000 144000 4 128
+state 293.15 1000
+gas mixture 293.15 101325 mole 4 N2 0.78084 O2 0.20946 Ar 0.00934 CO2 0.00036
+body violin-spruce-norway-viala2020-shell.fsmatpk 0.442119427 0.259879391 0.003 192 1
+strings 4
+string cello-ks510.fsmatpk 0.806 0.0004 tension 135.9 64 8 0.8560794044665011 200000 0.1
+section measured 1 temperature_known 0 playing_length diameter_ks510_d3 tension_ks510_d3 linear_density_ks510_d3 bending_stiffness_ks510_d3 loss-factors loss_friction_ks510_d3 loss_bending_ks510_d3 speaking-length
+polarizations single
+torsion-measured mansour-2016-kaplan-cello-d3-open
+string cello-g-whole.fsmatpk 0.816 0.000575 tension 116.3 40 0 0.8578431372549019 200000 0.1
+section measured 1 temperature_known 0 playing_length diameter_dominant tension_dominant linear_density_dominant bending_stiffness_dominant loss-factors loss_factor_tension_dominant loss_factor_bending_dominant speaking-length
+polarizations single
+string cello-ks510.fsmatpk 0.806 0.0007 tension 131.5 56 0 0.8560794044665011 200000 0.1
+section measured 1 temperature_known 0 playing_length diameter_ks510_c2 tension_ks510_c2 linear_density_ks510_c2 bending_stiffness_ks510_c2 loss-factors loss_friction_ks510_c2 loss_bending_ks510_c2 speaking-length
+polarizations single
+string cello-ks510.fsmatpk 0.806 0.00034 tension 171 24 0 0.8560794044665011 200000 0.1
+section measured 1 temperature_known 0 playing_length diameter_ks510_a3 tension_ks510_a3 linear_density_ks510_a3 bending_stiffness_ks510_a3 loss-factors loss_friction_ks510_a3 loss_bending_ks510_a3 speaking-length
+polarizations single
+prepared-linear 1024 4294967296 1000000000000000
+residual-flexibility exact-static-green
+bow-residual-flexibility exact-static-green
+cavity physical-neck 0.031830810 0.055371376 0.004411040 flanged flanged 1
+friction rosin-wg2025-eq13
+bow_ribbon 0.010 3
+bow_compliance quasistatic-continuation bow-hair-horse-pitteroff-woodhouse-acustica1998.fsmatpk 0.000095 0.65 50 0.5 2 frequency 0 relative_humidity_known 0 young_modulus_static density viscosity kelvin_voigt_young_viscosity_pw98_model
+forces retain 0 0
+schedule
+frankensim-gesture-schedule-v1
+control_rate_hz	1000
+tracks	1
+track	bow	bow	0
+initial	bow	0e0	1e0	7.782540040604555e-1
+events	2
+event	0e0	1.5e-1	bow	1.5e-1	1e0	7.782540040604555e-1
+event	2.5e0	2e-2	bow	1.5e-1	0e0	7.782540040604555e-1

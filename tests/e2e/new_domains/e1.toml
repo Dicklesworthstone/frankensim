@@ -1,0 +1,202 @@
+# E1 — Prescribed motion and nonlinear kinematics on SE(3) / PGA
+# (epic frankensim-ext-epic-e1-74c3, phase battery frankensim-ext-e1-test-battery-2rqi).
+# Immutable 12-case membership owned exclusively by frankensim-ext-e1-test-battery-2rqi.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e1"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e1.motion_motor_tube"
+version = 1
+purpose = "CertifiedMotorTube Taylor models in local Lie-algebra chart, SpacetimeChart snapshots/evals, screw & Wankel paths, deterministic double-cover sign, and dense fs-ga::Motor falsifier."
+owning_bead = "frankensim-ext-motion-motor-tube-c70j"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-motion", "--test", "conformance"]
+expected_output_pattern = "test result: ok."
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Zero falsifier misses across dense fs-ga::Motor samples; unit-defect and retraction bounds certified."
+
+[[case]]
+id = "e1.swept_envelope"
+version = 1
+purpose = "Swept-volume and envelope implicit enclosure charts with derived involute-rack conjugate oracle and exhaustive time partitioning."
+owning_bead = "frankensim-ext-motion-swept-envelope-c58q"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-motion", "--test", "swept_envelope"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Derived involute rack conjugate oracle verified; budget exhaustion and rank degeneracy remain honestly Unknown."
+
+[[case]]
+id = "e1.clearance_volume"
+version = 1
+purpose = "Two-sided clearance over time with verified witnesses, error-inflation accounting, and ideal Wankel chamber-volume oracle."
+owning_bead = "frankensim-ext-motion-clearance-volume-v6t4"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-motion", "--test", "clearance_volume"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Verified separation/overlap witnesses with audited per-contribution inflation and Wankel chamber volume agreement."
+
+[[case]]
+id = "e1.configuration_graph"
+version = 1
+purpose = "Nonlinear SE(3)/SE(2) kinematic configuration graph: 11-joint catalog with analytic/AD/FD triple-verified Jacobians and exact catalog nullities, dual reaction virtual-work powerlessness, certified sheaf restrictions, non-commutative holonomy and motor_log chart reach, planar four-bar branch continuation, singularity-free covering and Spin(3) monodromy, and Pfaffian nonholonomic Frobenius refusal."
+owning_bead = "frankensim-ext-kinematics-config-graph-krc5"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test configuration_graph_e1 e1_configuration_graph_end_to_end_gate -- --exact --nocapture 2>&1 | awk "/^E1_CONFIGURATION_GRAPH_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E1_CONFIGURATION_GRAPH_OK"
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "11/11 joint catalog Analytic==AD (<1e-13) & FD (<1e-7) + exact nullities + virtual-work (<1e-13), SE(3) commutator holonomy 2*pi/3 vs zero additive cocycle, overconstrained 4-bar GK=-2 vs nullity=1, four-bar continuation (<1e-12), Spin(3) double-cover -1/+1, Frobenius refusal, bit-exact replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e1.tangent_rigidity"
+version = 1
+purpose = "Tangent rigidity, dual self-stress, whitened normal-operator N_V/N_C spectral health via fs-spectral, Maxwell-Calladine index falsifier, Bennett 4R and Bricard 6R overconstrained oracles, second-order collinear-toggle rigidity, near-singular Unknown band, and SingularityMarginMonitor demotion."
+owning_bead = "frankensim-ext-kinematics-tangent-rigidity-e2iz"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test tangent_rigidity_e1 e1_tangent_rigidity_whitening_invariance_gauge_convention_and_refusals -- --exact --nocapture 2>&1 | awk "/^E1_TANGENT_RIGIDITY_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E1_TANGENT_RIGIDITY_OK"
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Bennett 4R and Bricard 6R exact overconstrained mobility/self-stress, unit-rescaling and permutation invariance of whitened normal spectra, Maxwell-Calladine index identity = 0, second-order toggle prestress rigidity, near-singular Unknown band, and cancellation refusal."
+
+[[case]]
+id = "e1.spectral_service"
+version = 1
+purpose = "Generic resumable L1 eigensolver service (fs-spectral) accuracy, clustering, warm-start continuation, bitwise split replay, and cancellation."
+owning_bead = "frankensim-ext-spectral-eigensolver-service-bfid"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-spectral", "--test", "service"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Both backends match dense reference eigenvalues with certified intervals and bitwise checkpoint/resume."
+
+[[case]]
+id = "e1.validated_prescribed_events"
+version = 1
+purpose = "Validated events on prescribed analytic motor paths with complete root-count certificates, grazing Unknown honesty, and dense-scan falsifier."
+owning_bead = "frankensim-ext-events-validated-prescribed-6b8h"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-motion", "--test", "events"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Zero missed true crossings against dense-scan falsifier; grazing tangency honestly emits Possible/Unknown."
+
+[[case]]
+id = "e1.query_geometry_upgrades"
+version = 1
+purpose = "Certified GeometricMoments, support maps, and gap oracles with capability routing in fs-query."
+owning_bead = "frankensim-ext-query-geometry-upgrades-rjnd"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-query", "--test", "moments", "--test", "gap"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Outward-rounded volume, centroid, inertia tensors, and certified gap brackets enclose exact analytic geometry."
+
+[[case]]
+id = "e1.scenario_payloads"
+version = 1
+purpose = "Typed scenario payloads and one-way FrameTree lowering into fs-motion with deterministic canonical encoding."
+owning_bead = "frankensim-ext-scenario-payloads-40eu"
+gauntlet_tier = "G0"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-scenario", "--test", "payloads", "--test", "motion_lowering"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "All payload variants round-trip bit-exactly; FrameTree lowers cleanly into CertifiedMotorTube."
+
+[[case]]
+id = "e1.conversion_error_inflation"
+version = 1
+purpose = "Rep Router conversion and motion errors inflate every contact, gap, CCD, and moment bound monotonically."
+owning_bead = "frankensim-fugfk"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-query", "--test", "inflation"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Zero inflation is bit-neutral; positive conversion/motion error inflates every bound monotonically outward."
+
+[[case]]
+id = "e1.penetration_lower_bounds"
+version = 1
+purpose = "EPA-style certified penetration-depth lower bounds with sealed witnesses, budget monotonicity, and cancellation."
+owning_bead = "frankensim-hk8f5"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-query", "--test", "penetration"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Certified penetration brackets enclose true sphere/box depths; malformed inputs and cancellation fail closed."
+
+[[case]]
+id = "e1.integrated_kinematics_journey"
+version = 1
+purpose = "Integrated E1 Lie-algebra/SE(3)/PGA kinematics journey: derived Wankel trochoid oracle on CertifiedMotorTube, free-floating Bennett 4R (7 = 6 gauge + 1 internal) & Bricard 6R, SE(3) rigid-frame conjugation & m<->mm unit invariance, spherical-triangle holonomy & Spin(3) double-cover monodromy, bitwise replay, and 4/4 hostile refusals."
+owning_bead = "frankensim-ext-e1-test-battery-2rqi"
+gauntlet_tier = "G3"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test integrated_kinematics_e1 e1_integrated_kinematics_journey_gate -- --exact --nocapture 2>&1 | awk "/^E1_INTEGRATED_KINEMATICS_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E1_INTEGRATED_KINEMATICS_OK"
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Trochoid oracle err <1e-9, free-floating Bennett kernel=7 (6 gauge+1 internal), SE(3) conjugation margin diff <1e-10, holonomy=2pi/3, Spin(3) 2pi=-1/4pi=+1, bitwise replay, 4/4 hostile refusals."
+
+[[negative]]
+id = "e1-negative-schema-mismatch"
+purpose = "shared runner refuses a manifest whose schema string is not admitted"
+probe = "schema-mismatch"
+expect_exit = 10
+
+[[negative]]
+id = "e1-negative-duplicate-case-id"
+purpose = "shared runner refuses duplicate immutable case_ids in E1 manifest"
+probe = "duplicate-case-id"
+expect_exit = 10

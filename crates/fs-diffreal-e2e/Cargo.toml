@@ -20,6 +20,16 @@ fs-blake3 = { path = "../fs-blake3" }
 fs-alloc = { path = "../fs-alloc" }
 fs-exec = { path = "../fs-exec" }
 fs-toleralloc = { path = "../fs-toleralloc" }
+fs-render = { path = "../fs-render", features = ["differentiable"], optional = true }
+fs-opt = { path = "../fs-opt", optional = true }
+fs-ascent = { path = "../fs-ascent", optional = true }
+fs-qty = { path = "../fs-qty", optional = true }
+
+[features]
+default = []
+# [F]-gated P6 inverse-rendering optimization sensor (bead frankensim-iqh9):
+# composes L5 fs-render::diff with L4 fs-opt + fs-ascent at L6.
+inverse-render = ["dep:fs-render", "dep:fs-opt", "dep:fs-ascent", "dep:fs-qty"]
 
 [dev-dependencies]
 # Test-only: the as-built product chain (bead f85xj.12.2) needs the scenario
@@ -38,3 +48,7 @@ fs-rep-mesh = { path = "../fs-rep-mesh" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "inverse_render_sensor"
+required-features = ["inverse-render"]

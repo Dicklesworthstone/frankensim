@@ -21,10 +21,20 @@ use fs_ga::{GaError, So3, Vec3};
 
 mod derivatives;
 use derivatives::{RodEnergy, UniformEnergy};
+/// Geometrically exact Cosserat rod dynamics on `SO(3)` / `SE(3)` (energy-momentum stepper).
+pub mod dynamics;
+/// Curved and nonuniform stress-free reference configurations for Cosserat rods.
+pub mod reference;
 mod stability;
 
 /// Spatial material assignments using this same rod kinematics/Newton owner.
 pub mod material_field;
+
+pub use dynamics::{
+    DynamicRod, MAX_ROD_NEWTON_ITERS, NewtonBudget, NodalLoad, RodBoundary, RodDynamicsOptions,
+    RodInertia, RodLoads, RodState, RodStepReceipt,
+};
+pub use reference::{MAX_DYNAMIC_ROD_SEGMENTS, RodReference, admit_canonical_frame};
 
 /// Diagonal section stiffness of a Cosserat rod.
 #[derive(Debug, Clone, Copy)]
@@ -547,7 +557,7 @@ impl Rod {
 impl RodSection {
     // Keep the original operation tree for the uniform path. The spatial
     // path changes coefficients, not the constitutive equation or kinematics.
-    fn twice_energy_per_length(&self, g: [f64; 3], k: [f64; 3]) -> f64 {
+    pub(crate) fn twice_energy_per_length(&self, g: [f64; 3], k: [f64; 3]) -> f64 {
         self.ea * g[0] * g[0]
             + self.ga * (g[1] * g[1] + g[2] * g[2])
             + self.gj * k[0] * k[0]
@@ -623,6 +633,7 @@ pub struct MaterialRod {
     section: fs_material::section::ConcentricShearSection,
     reference_length_m: f64,
     reference_mass_kg: f64,
+    reference: Option<RodReference>,
 }
 
 impl MaterialRod {
@@ -654,9 +665,124 @@ impl MaterialRod {
         }
         let coefficients = RodSection::try_from_concentric_material(&section)?;
         Ok(Self {
-            rod: Rod::straight(length_m, segments, coefficients), section,
-            reference_length_m: length_m, reference_mass_kg: mass,
+            rod: Rod::straight(length_m, segments, coefficients),
+            section,
+            reference_length_m: length_m,
+            reference_mass_kg: mass,
+            reference: None,
         })
+    }
+
+    /// Build a source-bound [`MaterialRod`] directly on a curved or nonuniform
+    /// [`RodReference`], admitting up to [`MAX_DYNAMIC_ROD_SEGMENTS`] segments.
+    ///
+    /// # Errors
+    /// Refuses invalid reference geometry, unrepresentable mass, or unsupported
+    /// source material laws.
+    pub fn try_with_reference(
+        reference: RodReference,
+        section: fs_material::section::ConcentricShearSection,
+    ) -> Result<Self, SolidError> {
+        let valid = reference.validate_with_cap(MAX_DYNAMIC_ROD_SEGMENTS)?;
+        let length_m = reference.total_length_m();
+        let mass = length_m * section.elastic().line_density_kg_m();
+        if !length_m.is_finite() || length_m <= 0.0 || !mass.is_finite() || mass <= 0.0 {
+            return Err(SolidError::InvalidInput {
+                what: "material rod reference length or mass is unrepresentable".into(),
+            });
+        }
+        let coefficients = RodSection::try_from_concentric_material(&section)?;
+        let rod = Rod {
+            positions: reference.positions_m.clone(),
+            frames: reference.frames.clone(),
+            l0: valid.segment_lengths_m[0],
+            section: coefficients,
+        };
+        Ok(Self {
+            rod,
+            section,
+            reference_length_m: length_m,
+            reference_mass_kg: mass,
+            reference: Some(reference),
+        })
+    }
+
+    /// Install an explicit curved or nonuniform [`RodReference`] on this
+    /// source-bound rod, updating its reference length, mass, and initial pose.
+    ///
+    /// # Errors
+    /// Refuses invalid reference geometry or unrepresentable mass.
+    pub fn with_reference(self, reference: RodReference) -> Result<Self, SolidError> {
+        Self::try_with_reference(reference, self.section)
+    }
+
+    /// Return the active [`RodReference`] (constructing the straight uniform
+    /// reference when constructed via [`Self::try_straight`]).
+    ///
+    /// # Errors
+    /// Propagates reference validation errors.
+    pub fn rod_reference(&self) -> Result<RodReference, SolidError> {
+        if let Some(ref reference) = self.reference {
+            return Ok(reference.clone());
+        }
+        RodReference::try_straight(self.reference_length_m, self.rod.positions.len() - 1)
+    }
+
+    /// Build the consistent [`DynamicRod`] view from this source-bound rod's
+    /// stiffness, reference geometry, and section inertia receipts.
+    ///
+    /// # Errors
+    /// Refuses invalid reference geometry or unrepresentable inertia receipts.
+    pub fn as_dynamic_rod(&self) -> Result<DynamicRod, SolidError> {
+        let reference = self.rod_reference()?;
+        let inertia =
+            RodInertia::try_from_concentric_section(reference.segment_count(), &self.section)?;
+        DynamicRod::try_new(reference, self.rod.section, inertia)
+    }
+
+    /// Advance a dynamic [`RodState`] on this source-bound rod using the exact
+    /// Simo-Tarnow-Doblaré / Gonzalez energy-momentum conserving Lie-group
+    /// stepper.
+    ///
+    /// # Errors
+    /// Propagates admission, cancellation, and Newton-stall refusals without
+    /// mutating `state`.
+    pub fn step_energy_momentum(
+        &self,
+        state: &RodState,
+        loads: &RodLoads,
+        opts: &RodDynamicsOptions,
+        cx: &fs_exec::Cx<'_>,
+    ) -> Result<(RodState, RodStepReceipt), SolidError> {
+        self.as_dynamic_rod()?
+            .step_energy_momentum(state, loads, opts, cx)
+    }
+
+    /// Assemble exact analytical tangent stiffness `K_t` and lumped mass `M` in
+    /// sparse `fs_sparse::Csr` format about `state` (clamped root boundary).
+    ///
+    /// # Errors
+    /// Propagates state or linearization refusals.
+    pub fn linearize_about(
+        &self,
+        state: &RodState,
+    ) -> Result<(fs_sparse::Csr, fs_sparse::Csr), SolidError> {
+        let dyn_rod = self.as_dynamic_rod()?;
+        let bc = RodBoundary::clamped_root(dyn_rod.node_count());
+        dyn_rod.linearize_about(state, &bc)
+    }
+
+    /// Assemble exact analytical `(K_t, M)` in sparse `fs_sparse::Csr` format
+    /// about `state` under an explicit [`RodBoundary`].
+    ///
+    /// # Errors
+    /// Propagates state, boundary, or linearization refusals.
+    pub fn linearize_about_with_boundary(
+        &self,
+        state: &RodState,
+        boundary: &RodBoundary,
+    ) -> Result<(fs_sparse::Csr, fs_sparse::Csr), SolidError> {
+        self.as_dynamic_rod()?.linearize_about(state, boundary)
     }
 
     /// Solved geometry, nodal frames, energy and strains from the existing rod.

@@ -89,6 +89,146 @@ ASSUMPTION. `specimen.tsv` gives the identity and the source ids of
 
 All the scripts are in `crates/fs-couple/examples/shell_body_modes/`.
 
+## Play and inspect the open D
+
+Open `cello.html` in Instrument Lab. Click the bow state to stop on its next
+change. Select C, G or A to inspect the reaction returning through that string's
+bridge link while the player continues bowing D.
+
+`open-D3.material-strings` and `cello-quartet.assembly` use the measured-outline
+24-layer shell and the BEM neck above. The 192 requested shell modes receive
+forces at the four distinct bridge nodes nearest the notch coordinates in
+`string-contacts.tsv` (D, G, C, A). This projection ignores the 10.67 mm axial
+offset between the contact table and the idealized bridge plane. In-plane
+errors range from 0.60 to 2.02 mm. Link stiffness and damping come from the
+single-string example. The reduced model uses the x direction at each link.
+
+The bow and all four bridge links act along x. The card retains the driven
+bending plane and D twist. In the two-plane trial the perpendicular modes
+started at rest and had zero projection onto either port. Including those
+modes put the dense setup above the card's 4 GiB limit. Keeping 64 bending
+modes on every string with 256 shell modes also exceeded the network's
+48 kHz stiffness guard (152508 versus 135717 rad/s). The driven D keeps 64.
+G, C and A keep 40, 56 and 24 respectively. For their uncoupled full spans
+these cutoffs are 3.46, 3.47 and 4.56 kHz from
+`sqrt((T k² + EI k⁴) / μ) / (2π)` at `k = nπ/L`.
+This bounds the work while keeping the passive strings comparable in
+bandwidth. It does not establish convergence in the upper partials.
+
+The card preserves the playing lengths from the whole-string measurements.
+The KS510 strings speak over 690 mm. The Lampis Dominant G has its own 700 mm
+span, represented by an offset stop. This is a composite setup. Each string
+continues 116 mm behind the bridge, the midpoint of the 115–117 mm range in
+[Fouilhé and Houssay, SMAC 2013](https://www.academia.edu/6738126/String_After_length_and_the_Cello_Tailpiece_Acoustics_and_Perception_Stockholm_SMAC_2013_).
+The tail termination is fixed. Tailpiece, fingerboard and neck dynamics are absent.
+The G data come from Lampis, Mayer and Chatziioannou, [JASA Express Letters](https://doi.org/10.1121/10.0034330)
+and [Acta Acustica](https://doi.org/10.1051/aacus/2024034), 2024 (CC BY 4.0).
+
+The driver replaces the template gesture with frames 1897–2165 of
+[Pàmies-Vilà, Mayer, Matusiak and Chatziioannou](https://zenodo.org/records/10696680)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Speed drives the
+three ribbon contacts. Position moves the bow in the viewer. The mean
+bridge distance keeps the static Green correction at fixed points. D's
+eight twist modes use the measured Kaplan torsion row. The steady-sliding
+[Woodhouse and Galluzzo fit](https://link.springer.com/article/10.1007/s11249-025-02062-4)
+extrapolates beyond its measured slip range. The 1.719 N load comes from the
+earlier hyperbolic-law sweep in `descriptions/cello/sources.tsv`. The D assignment,
+load and 20 ms lift are assumptions. The markers identify none of them.
+
+With the native `material_strings` and `xtask` binaries built, run from the
+repo root using a fresh output directory under the session's resource limits.
+
+```bash
+tool=apps/instrument-lab/tools/cello_stroke.py
+timeout 3500 python3 -B "$tool" "$bin/material_strings" "$bin/xtask" "$out"
+python3 -B "$tool" "$out" --pack "$out/cello-stroke.bin"
+```
+
+The two observer runs use one binary and must give identical unclipped WAVs.
+The packed file used by `apps/instrument-lab/src/cello.ts` has a JSON header
+and a 32-byte record per PCM frame. Frame i reads native step i+1. The forces
+are the summed ribbon traction, prescribed normal load and four signed link
+reactions on the strings. The centre slip is the mean over the step. The
+static correction also loads the shell, so a link alone omits some of its
+loading. The pressure trace is limited by the 16-bit encoder. G0 and G3
+checks exercise the contact locations, clock, passive reactions and ring-down.
+These checks cannot establish perceived similarity to a recording.
+
+### Included playback
+
+The bundled take used the existing optimized Linux x86-64 `material_strings`
+binary (SHA-256 `e8468da1a002d7f778cd273aa604fd4f44b19f63285c607392177db66bf778ef`)
+and cached KS510 and Lampis packs. The latter has the earlier pack ID
+`cello-g-strings-whole-lampis-2024-lossq`. Regeneration compiles the current
+manifests. Expect byte comparisons only within one build and set of packs.
+Both observers gave WAV SHA-256
+`5e330fafa10838e70c8fdc93a6b1d6f4644d3e61d647a1a15226657feab6b893`.
+
+On 0.30–0.80 s of the take the pressure repeats after 326 samples. The 2–5 kHz
+share of each signal's own power (remove mean, Hann window, squared FFT)
+is −2.9 dB at the bow, −14.6 dB on the D bridge link and −50.8 dB in the
+pressure. The same window of the local Iowa D3 analysis clip gives −21.9 dB.
+These are different gestures. The ratios locate an upper-band deficit and
+cannot separate modal truncation from radiation or establish a transfer
+function. The BEM aperture conductance here describes cavity flow only.
+The native listener supplies the compact pressure at 1 m.
+
+### Directional D3 in the [cello studio](https://frankensim.org/instrument-tests/#/f/cello/studio)
+
+The centre position delays that pressure by the nearest 140 samples for
+propagation. At ±45° we add the part of the top motion that cancels on the
+centre line. The model assumes opposite accelerations on two tangent discs
+centred symmetrically about the bridge. Their 70.291 mm centre separation
+comes from the two foot ties in the projected shell. Each radius is half that
+distance. These discs approximate rocking and have zero net volume velocity.
+
+The input is the **negative sum** of all four measured link reactions on
+the simulated strings. The force drives the acceleration response above the
+treble f-hole from [Pàmies-Vilà and Mayer, 2026](https://doi.org/10.5281/zenodo.20797149)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The reduction
+uses the Day 1 maple bridge, all ten 100 kHz hits, hammer and body channels.
+It estimates accelerance in (m/s²)/N by summing the cross spectra and
+dividing by summed hammer power. The 100–5000 Hz material band has unity
+weight, with cosine tapers to DC and 6 kHz. The band-limited offline
+deconvolution has a small pre-response. No played audio enters that estimate.
+
+For each patch, sum delayed acceleration times ρ dS/(2πR), the
+[baffled Rayleigh integral](https://www.comsol.com/blogs/phase-decomposition-analysis-of-loudspeaker-vibrations).
+R is the distance from each area sample to the mic. The 1 m arc, patch
+extent, polarity and use of the single body sensor for a symmetric pair
+are modelling choices. The donor was a different cello. This one-way
+estimate leaves bridge feedback and native pressure unchanged. It omits
+spatial variation within each patch, the static correction forces, other
+radiation patterns and room reflections.
+
+On the same window as above, the 2–5 kHz shares are −29.4 dB left,
+−50.8 dB centre and −30.2 dB right. The strongest peak stays at 147 Hz.
+The third and fourth partials are still weak and several higher ones too
+strong. The Iowa comparison is diagnostic only. The graded clips stay
+separate. G1/G3 checks cover quadrature refinement, on-axis cancellation,
+mirror symmetry and recovery of the delayed native signal.
+
+To build the viewer, keep the generated take and side pressure local.
+Use the Lab's installed Vite dependencies, a sibling `franken_threed`
+checkout (tested at `7d81a4de4a2705e9b7af74f9b79e66d6ba1e0bde`) and
+NumPy for offline reduction. Set `wood` to the extracted
+`Day1_21_10_2025/01_Wood_Orig_23_6g/100kSR` directory. Use fresh output
+paths for the two binary files. From the repository root run
+
+```bash
+lab=apps/instrument-lab
+python3 -B "$lab/tools/cello_stroke.py" "$out" --pack "$lab/src/cello-stroke.bin"
+python3 -B "$lab/tools/cello_receiver.py" "$wood" "$lab/src/cello-rocking.bin"
+node "$lab/tools/build-cello.mjs" apps/instrument-explorer/dist-cf/instrument-tests/cello
+```
+
+The receiver file binds the stroke SHA-256, propagation delay and signed
+off-axis contribution in Pa on the 48 kHz clock. Explorer's `tools/serve.py`
+serves the built scene at `/#/f/cello/studio`. Its `tools/publish.py` runs the
+same scene build. The browser renders the geometry through FrankenThreeD's
+WebGPU scene renderer, with a labelled WebGL 2 fallback. It follows the
+audio clock and replays the native probes. It does no mechanical integration.
+
 ## Reproduce the bytes
 
 ```bash

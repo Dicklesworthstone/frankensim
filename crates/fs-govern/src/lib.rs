@@ -68,8 +68,11 @@ pub mod evidence_graph;
 pub mod horizon_explanation;
 pub mod horizon_goodhart;
 pub mod horizon_metrology;
+pub mod horizon_quarterly;
+pub mod horizon_rb_coverage;
 pub mod horizon_splitting;
 pub mod horizon_symmetry;
+pub mod horizon_voi;
 pub mod lanes;
 pub mod moonshots;
 /// Program metrics dashboard: outcome metrics as one deterministic artifact.

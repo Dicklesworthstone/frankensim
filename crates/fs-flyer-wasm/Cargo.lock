@@ -982,7 +982,9 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-obs",
+ "fs-rand",
  "fs-rep-sdf",
 ]
 
@@ -1156,6 +1158,7 @@ dependencies = [
  "fs-la",
  "fs-math",
  "fs-phs",
+ "fs-qty",
  "fs-solver",
 ]
 

@@ -22,6 +22,7 @@ pub mod grant;
 pub mod guidance;
 pub mod long_job;
 pub mod prediction_executor;
+pub mod preflight;
 pub mod program_risk;
 pub mod token;
 
@@ -76,6 +77,15 @@ pub use long_job::{
     LONG_JOB_REQUEST_IDENTITY_SCHEMA_DECLARATION, LONG_JOB_REQUEST_IDENTITY_VERSION, LongJobBudget,
     LongJobKind, LongJobRequest, LongJobRequestError, MAX_LONG_JOB_MODEL_FAMILY_BYTES,
     MAX_LONG_JOB_OPERATOR_BYTES, ResumableModelIdentity,
+};
+pub use preflight::{
+    ActionableRefusal, ActionableSchema, DEFAULT_MAX_OVERFLOW_RETRIES, GrowthEvent, GrowthStrategy,
+    HostBudgetLedger, HostBudgetSnapshot, HostPreflight, ModuleStepOutcome, OsLimitProbe,
+    OwnerBudgetOverride, ParamSchema, PreflightAdmission, PreflightSessionError, ProbeSource,
+    RULE_1_1_MAX_HOST_BYTES, RULE_1_1_MAX_THREADS, RULE_1_1_MAX_WALL_S, RetainedDelta,
+    Rule11Limits, StepDriverError, StepExecutionReceipt, TableCapacity, TransactionalModule,
+    TransactionalStepDriver, builtin_schema_names, builtin_schemas, damerau_levenshtein_distance,
+    lookup_builtin_schema, probe_os_limits, suggest_closest_key,
 };
 pub use program_risk::{
     PROGRAM_RISK_REGISTER_ARTIFACT_KIND, PROGRAM_RISK_REPORT_CODEC_VERSION,

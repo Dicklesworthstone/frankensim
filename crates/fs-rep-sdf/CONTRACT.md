@@ -82,6 +82,36 @@ fs-alloc, fs-obs.
   HashMap anywhere near results), face-6 `dilate` (new voxels copy the
   activating value)/`erode`, `memory_stats` (layout-derived footprint +
   bytes-per-active, ledgered).
+- `FlatVdbGrid<T: Copy>` — compiled flat 8³ sparse tile companion to
+  `VdbGrid<T>`: allocated 8³ tiles stored in strict canonical `(z, y, x)`
+  order of their 8-aligned origins `key = [x & !7, y & !7, z & !7]`.
+  Flat SoA arrays (`keys`, `masks`, contiguous `n_tiles * 512` `values`
+  using identical `(x & 7) + 8*(y & 7) + 64*(z & 7)` local indexing for
+  zero-reindex `O(n_tiles)` leaf-block copies from `VdbGrid`, precomputed
+  6-face `neighbors` using `TILE_ABSENT = u32::MAX` including `i32`
+  overflow boundary checks, and power-of-two open-addressed `lookup` of
+  size `next_pow2(2 * n_tiles).max(1)` with deterministic wrapping-`u32`
+  spatial hashing and load factor `<= 0.5`). Supports `compile_from`,
+  `compile_from_tiles` (refusing misaligned, duplicate, unsorted, or
+  count-overflowing inputs), `decompile_to_vdb` / `decompile_to_vdb_budgeted`,
+  O(1) `tile_row` / `neighbor_tile`, zero-hash `stencil_6_for_each_tile`,
+  and `stencil_26_neighbor_tiles` (composing face hops with exact checked
+  fallback on disconnected diagonals and `i32` boundaries).
+- `splat_quartic_conserving` / `splat_quartic_into_existing` — leaf-boundary-split
+  normalized compact quartic particle-to-grid splatting. Refuses invalid
+  spacing `h <= 0` / non-finite `h^3`, non-finite inputs, or `|p_i / h| >= 1e9`.
+  Partitions each 4³ particle footprint across 8³ tile boundaries so each
+  touched sparse tile is looked up at most once (1–8 lookups per particle
+  instead of 64 naive voxel lookups) and normalizes 1D quartic weights per
+  axis so discrete integral conservation `sum_voxels rho * h^3 == sum_p M_p`
+  holds to floating-point roundoff (`< 1e-13` relative error across 10k
+  particles, including negative and tile-straddling coordinates).
+- `VdbBudgetTracker` — layout-derived memory-budget accounting matching
+  FrankenVDB's actual 2-level hierarchy (`root -> 32^3 InternalNode -> 8^3 Leaf`,
+  cross-checked against `VdbStats::resident_bytes`) plus `FlatVdbGrid`
+  flat arrays (`keys`, `masks`, `values`, `neighbors`, `lookup`), refusing
+  atomically with `VdbBudgetError::LimitExceeded` before exceeding the
+  caller's byte cap and polling `Cx::checkpoint()`.
 - `NarrowBand` — band of `half_width_cells` around a chart's zero set on
   the VDB: cancellable `from_chart` / `from_chart_clipped`, with a
   16,777,216-point deterministic pre-sparsification scan cap and checked signed
@@ -146,16 +176,35 @@ fs-alloc, fs-obs.
    their nonuniform gaps or refuse a collapsed lattice; outside propagation
    uses theorem `L=1`, contains its nominal value, and fails closed on
    non-finite arithmetic; raycast refuses weak authority.
+9. Compiled flat VDB & conserving splatting (tests/flat_vdb.rs, G0–G5):
+   `VdbGrid <-> FlatVdbGrid` round-trips every active voxel, bitmask, and
+   background value bitwise identically; `neighbor_tile` matches
+   `tile_row(origin ± 8 * e_d)` on 100% of tiles and faces (with exact
+   symmetry `nbr(nbr(t, +d), -d) == t` and `TILE_ABSENT` at `i32` overflow
+   boundaries); `stencil_26_neighbor_tiles` matches checked-offset `tile_row`
+   across all 27 entries including negative coordinates, disconnected
+   diagonals, and `i32::MIN` / `i32::MAX` edges; 7-point Laplacian of
+   `x^2 + y^2 + z^2` equals `6.0` identically on `VdbGrid` and `FlatVdbGrid`;
+   `splat_quartic_conserving` conserves `sum(rho * h^3) == sum(M_p)` to
+   `< 1e-13` relative error across 10,000 random/negative/tile-straddling
+   particles using `<= 8` tile lookups per particle; shifting coordinates by
+   `8 * k` shifts `keys` by `8 * k` while keeping `values`, `masks`, and
+   `neighbors` bitwise identical (G3); `VdbBudgetTracker` matches
+   `VdbStats::resident_bytes` and refuses before exceeding caps, extreme
+   coordinates refuse cleanly, and pre-cancelled `Cx` aborts cleanly (G4);
+   repeated builds and splats are bitwise identical (G5).
 
 ## Error model
-Structured teaching errors (`SdfBuildError`) wrap `SamplingDomainError` and
-name invalid spacing, count/coordinate overflow, deterministic work caps, and
-cancellation, plus non-finite/unrepresentable samples and non-finite
-constructed bounds. Unrepresentable dense axes and adaptive midpoints are
-structured refusals, not coincident nodes or degenerate child cells.
-Estimate-vs-Enclosure-vs-NoClaim honesty is carried in every `ChartSample`;
-invalid derived Lipschitz claims are structured refusals. No panics across the
-boundary.
+Structured teaching errors (`SdfBuildError`, `FlatVdbError`, `VdbBudgetError`)
+wrap `SamplingDomainError` and name invalid spacing, count/coordinate overflow,
+deterministic work and byte caps, misaligned/duplicate/unsorted tile keys,
+inadmissible splat coordinates (`|p/h| >= 1e9` or non-finite), missing tiles
+on fixed-topology splats, and cancellation, plus non-finite/unrepresentable
+samples and non-finite constructed bounds. Unrepresentable dense axes and
+adaptive midpoints are structured refusals, not coincident nodes or degenerate
+child cells. Estimate-vs-Enclosure-vs-NoClaim honesty is carried in every
+`ChartSample`; invalid derived Lipschitz claims are structured refusals. No
+panics across the boundary.
 
 ## Determinism class
 Deterministic: seeded probes, BTreeMap orders everywhere, no clocks or
@@ -167,8 +216,11 @@ probes; `TiledSdf::measure_eikonal` polls every 256 probes and before
 publication; `TiledSdf::resample_box` polls per staged row and once before its
 mutation-only commit; `NarrowBand::from_chart` polls at most every 256 source
 evaluations and once more before publishing the completed grid;
-`AdaptiveSdf::build` polls per cell; `raycast` polls per step. Bounded work
-between polls (P7).
+`AdaptiveSdf::build` polls per cell; `raycast` polls per step;
+`FlatVdbGrid::compile_from`, `compile_from_tiles`, `decompile_to_vdb_budgeted`
+poll per 64-tile batch and at entry/exit; `splat_quartic_conserving` and
+`splat_quartic_into_existing` poll per 256-particle batch and at entry/exit.
+Bounded work between polls (P7).
 
 ## Unsafe boundary
 None. `unsafe_code` denied workspace-wide.
@@ -177,7 +229,9 @@ None. `unsafe_code` denied workspace-wide.
 None. `[S]` solid-tier throughout.
 
 ## Conformance tests
-tests/conformance.rs, cases rsdf-001..rsdf-008, covering invariants 1–8.
+tests/conformance.rs, cases rsdf-001..rsdf-008, covering invariants 1–8;
+tests/flat_vdb.rs covering invariant 9 (Gauntlet G0–G5 for `FlatVdbGrid`,
+`splat_quartic_conserving`, `VdbBudgetTracker`, and `NarrowBand::compile_flat`).
 Each case's aggregate verdict uses the canonical fs-obs `ConformanceCase`
 schema; randomized cases carry their input seed. Eikonal stats, VDB
 footprint, band stats, and adaptive residuals remain separate fs-obs-validated
@@ -205,3 +259,15 @@ ordinary Rust test diagnostics rather than structured verdict events.
   nightly/perf-lane job.
 - Curvature is a labeled estimate; certified stencils arrive with
   fs-ivl integration.
+- `VdbBudgetTracker` accounts for layout-derived resident sizes of
+  FrankenVDB's 2-level hierarchy (`32^3` internal nodes + `8^3` leaves) and
+  `FlatVdbGrid`'s flat SoA arrays, NOT OS allocator heap overhead or `Vec`
+  spare capacity; `splat_quartic_conserving` temporarily accounts for the
+  combined peak of its dynamic 2-level accumulator and compiled `FlatVdbGrid`
+  before releasing the accumulator upon return.
+- `FlatVdbGrid` is a compiled fixed-topology companion to `VdbGrid`; dynamic
+  structural topology edits (inserting/removing tiles, dilation/erosion) stay
+  on `VdbGrid` and recompile via `FlatVdbGrid::compile_from`.
+- Stencil throughput comparisons in `tests/flat_vdb.rs` measure local speedup
+  relative to `VdbGrid` on the same machine/build; hardware roofline claims
+  belong to the `fs-roofline` / cross-crate benchmark lane.

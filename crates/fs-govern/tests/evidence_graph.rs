@@ -18,12 +18,17 @@ use fs_govern::{
     },
     evidence_graph::{
         ALLOCATION_CANDIDATE_IDENTITY_DOMAIN, ALLOCATION_DECISION_IDENTITY_DOMAIN,
-        ALLOCATION_POLICY_IDENTITY_DOMAIN, ANYTIME_ACCOUNTING_IDENTITY_DOMAIN, AllocationCandidate,
-        AllocationFloors, AllocationPolicy, AnytimeAccountingCandidate, DoubtProfile,
-        EVIDENCE_GRAPH_AUTHORITY_ALGEBRA_TAG, EVIDENCE_GRAPH_VERSION, FIXED_RATE_SCALE, FixedRate,
-        GRAPH_NODE_IDENTITY_DOMAIN, GRAPH_SNAPSHOT_IDENTITY_DOMAIN, GraphError, GraphNode,
-        GraphNodeKind, GraphSnapshot, MAX_ALLOCATION_CANDIDATES, MAX_ALLOCATION_SELECTIONS,
-        MAX_GRAPH_NODES, MAX_GRAPH_TEXT_BYTES, PlanningPass, WorkKind, plan_allocations,
+        ALLOCATION_POLICY_IDENTITY_DOMAIN, ALLOCATION_SOLVER_VERSION,
+        ALLOCATION_WORK_SCOPE_IDENTITY_DOMAIN, ANYTIME_ACCOUNTING_IDENTITY_DOMAIN,
+        AllocationCandidate, AllocationFloors, AllocationPolicy, AllocationSolverMode,
+        AllocationWorkScope, AllocationWorkScopeId, AnytimeAccountingCandidate,
+        AnytimeScopeBinding, CONSTRAINT_EDGE_IDENTITY_DOMAIN, ConstraintEdge, ConstraintKind,
+        DEPENDENCE_THEOREM_IDENTITY_DOMAIN, DependenceTheoremKind, DependenceTheoremReceipt,
+        DoubtDependenceRegime, DoubtProfile, EVIDENCE_GRAPH_AUTHORITY_ALGEBRA_TAG,
+        EVIDENCE_GRAPH_VERSION, FIXED_RATE_SCALE, FixedRate, GRAPH_NODE_IDENTITY_DOMAIN,
+        GRAPH_SNAPSHOT_IDENTITY_DOMAIN, GraphError, GraphNode, GraphNodeKind, GraphSnapshot,
+        MAX_ALLOCATION_CANDIDATES, MAX_ALLOCATION_SELECTIONS, MAX_GRAPH_NODES,
+        MAX_GRAPH_TEXT_BYTES, OptimalityStatus, PlanningPass, WorkKind, plan_allocations,
         plan_allocations_with_cancel,
     },
 };
@@ -193,8 +198,9 @@ fn doubt(
     )
 }
 
-fn anytime(label: &str) -> AnytimeAccountingCandidate {
-    AnytimeAccountingCandidate::new(
+fn anytime_for_scope(scope: AllocationWorkScopeId, label: &str) -> AnytimeAccountingCandidate {
+    AnytimeAccountingCandidate::new_for_scope(
+        scope,
         "descriptive wsr e-process candidate",
         1,
         17,
@@ -287,18 +293,23 @@ fn allocation_candidate(
     claim: &ClaimInstance,
     spec: CandidateSpec<'_>,
 ) -> AllocationCandidate {
+    let charter = lane(spec.statement, spec.independence_class);
+    let work_artifact = hash(&format!("{}/work", spec.work_artifact));
+    let scope = AllocationWorkScope::new(graph, claim, &charter, spec.kind, work_artifact)
+        .expect("allocation work scope");
     AllocationCandidate::new(
         graph,
         claim,
-        &lane(spec.statement, spec.independence_class),
+        &charter,
         spec.kind,
-        hash(&format!("{}/work", spec.work_artifact)),
+        work_artifact,
         spec.cost,
         spec.utility_weight,
         spec.doubt,
         hash(&format!("{}/prior", spec.prior)),
         hash(&format!("{}/correlation", spec.correlation_class)),
-        spec.include_anytime.then(|| anytime(spec.label)),
+        spec.include_anytime
+            .then(|| anytime_for_scope(scope.identity(), spec.label)),
     )
     .expect("allocation candidate")
 }
@@ -376,51 +387,63 @@ fn representative_orders<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Independent v2 node and snapshot preimages are intentionally explicit.
-fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
-    assert_eq!(EVIDENCE_GRAPH_VERSION, 2);
+#[allow(clippy::too_many_lines)] // Independent v3 node and snapshot preimages are intentionally explicit.
+fn g0_graph_v3_domains_and_node_snapshot_preimages_are_schema_locked() {
+    assert_eq!(EVIDENCE_GRAPH_VERSION, 3);
     assert_eq!(EVIDENCE_GRAPH_AUTHORITY_ALGEBRA_TAG, 250);
     assert_eq!(
         GRAPH_NODE_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.evidence-graph-node.v2"
+        "frankensim.fs-govern.evidence-graph-node.v3"
+    );
+    assert_eq!(
+        CONSTRAINT_EDGE_IDENTITY_DOMAIN,
+        "frankensim.fs-govern.evidence-constraint-edge.v3"
     );
     assert_eq!(
         GRAPH_SNAPSHOT_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.evidence-graph-snapshot.v2"
+        "frankensim.fs-govern.evidence-graph-snapshot.v3"
+    );
+    assert_eq!(
+        DEPENDENCE_THEOREM_IDENTITY_DOMAIN,
+        "frankensim.fs-govern.doubt-dependence-theorem.v3"
+    );
+    assert_eq!(
+        ALLOCATION_WORK_SCOPE_IDENTITY_DOMAIN,
+        "frankensim.fs-govern.allocation-work-scope.v3"
     );
     assert_eq!(
         ANYTIME_ACCOUNTING_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.anytime-accounting-candidate.v2"
+        "frankensim.fs-govern.anytime-accounting-candidate.v3"
     );
     assert_eq!(
         ALLOCATION_CANDIDATE_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.evidence-allocation-candidate.v2"
+        "frankensim.fs-govern.evidence-allocation-candidate.v3"
     );
     assert_eq!(
         ALLOCATION_POLICY_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.evidence-allocation-policy.v2"
+        "frankensim.fs-govern.evidence-allocation-policy.v3"
     );
     assert_eq!(
         ALLOCATION_DECISION_IDENTITY_DOMAIN,
-        "frankensim.fs-govern.evidence-allocation-decision.v2"
+        "frankensim.fs-govern.evidence-allocation-decision.v3"
     );
     assert_eq!(
         TEST_EVIDENCE_GRAPH_FIXTURE_IDENTITY_DOMAIN,
         "frankensim.fs-govern.test-evidence-graph.v2"
     );
 
-    let claim = claim("graph v2 preimage lock", "graph-v2-preimage/class");
+    let claim = claim("graph v3 preimage lock", "graph-v3-preimage/class");
     let state = unknown_state(&claim);
     let counterexample_evidence = evidence(
         &claim,
         EvidenceKind::Counterexample,
-        "graph-v2-preimage/counterexample",
+        "graph-v3-preimage/counterexample",
     );
     let counterexample = CounterexampleCandidate::new(&claim, counterexample_evidence)
         .expect("counterexample candidate");
-    let checker = hash("graph-v2-preimage/checker");
-    let falsifier = hash("graph-v2-preimage/falsifier");
-    let consumer = hash("graph-v2-preimage/consumer");
+    let checker = hash("graph-v3-preimage/checker");
+    let falsifier = hash("graph-v3-preimage/falsifier");
+    let consumer = hash("graph-v3-preimage/consumer");
     let nodes = [
         GraphNode::claim(&claim),
         GraphNode::authority_with_consequence(&state, 7).expect("nonzero authority consequence"),
@@ -434,19 +457,19 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
 
     // Claim: tag 1, exact claim and lane payload.
     let mut preimage = Vec::new();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[1]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
     push_graph_identity_field(&mut preimage, 3, claim.proof_lane().as_hash().as_bytes());
     assert_eq!(
         nodes[0].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // AuthorityState: tag 2, state and consequence payload (not a duplicate Claim fixture).
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[2]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
@@ -454,12 +477,12 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     push_graph_identity_field(&mut preimage, 4, &7_u64.to_le_bytes());
     assert_eq!(
         nodes[1].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // AssumptionSet: tag 3 and exact assumption-set root.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[3]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
@@ -470,12 +493,12 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     );
     assert_eq!(
         nodes[2].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // Evidence: tag 4 and every retained EvidenceRef field.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[4]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
@@ -498,36 +521,36 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     push_graph_identity_field(&mut preimage, 7, &2_u32.to_le_bytes());
     assert_eq!(
         nodes[3].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // Checker: tag 5.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[5]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
     push_graph_identity_field(&mut preimage, 3, checker.as_bytes());
     assert_eq!(
         nodes[4].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // Falsifier: tag 6.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[6]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
     push_graph_identity_field(&mut preimage, 3, falsifier.as_bytes());
     assert_eq!(
         nodes[5].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // Consumer: tag 7, semantic consumer identity and consequence.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[7]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
@@ -535,12 +558,12 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     push_graph_identity_field(&mut preimage, 4, &11_u64.to_le_bytes());
     assert_eq!(
         nodes[6].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     // Counterexample: tag 8, candidate and exact counterexample-evidence roots.
     preimage.clear();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 1, &[8]);
     push_graph_identity_field(&mut preimage, 2, claim.identity().as_hash().as_bytes());
@@ -556,7 +579,7 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     );
     assert_eq!(
         nodes[7].identity().as_hash(),
-        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v2", &preimage)
+        &fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-node.v3", &preimage)
     );
 
     let snapshot = GraphSnapshot::new(nodes.into_iter().rev().collect(), vec![], vec![])
@@ -572,7 +595,7 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
         canonical_node_identities.to_vec()
     );
     let mut snapshot_preimage = Vec::new();
-    push_graph_identity_field(&mut snapshot_preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut snapshot_preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut snapshot_preimage, 250, &2_u32.to_le_bytes());
     for node_identity in canonical_node_identities {
         push_graph_identity_field(
@@ -584,7 +607,7 @@ fn g0_graph_v2_domains_and_node_snapshot_preimages_are_schema_locked() {
     assert_eq!(
         snapshot.identity(),
         fs_blake3::hash_domain(
-            "frankensim.fs-govern.evidence-graph-snapshot.v2",
+            "frankensim.fs-govern.evidence-graph-snapshot.v3",
             &snapshot_preimage,
         )
     );
@@ -657,7 +680,7 @@ fn g0_edge_bearing_snapshot_literal_preimage_pins_node_support_and_attack_order(
     );
 
     let mut preimage = Vec::new();
-    push_graph_identity_field(&mut preimage, 0, &2_u32.to_le_bytes());
+    push_graph_identity_field(&mut preimage, 0, &3_u32.to_le_bytes());
     push_graph_identity_field(&mut preimage, 250, &2_u32.to_le_bytes());
     for node in &expected_nodes {
         push_graph_identity_field(&mut preimage, 1, node.as_hash().as_bytes());
@@ -670,7 +693,7 @@ fn g0_edge_bearing_snapshot_literal_preimage_pins_node_support_and_attack_order(
     }
     assert_eq!(
         snapshot.identity(),
-        fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-snapshot.v2", &preimage,)
+        fs_blake3::hash_domain("frankensim.fs-govern.evidence-graph-snapshot.v3", &preimage,)
     );
 }
 
@@ -878,7 +901,7 @@ fn g0_duplicate_semantics_and_unknown_claim_endpoints_are_refused() {
     );
 
     let shared_consumer = hash("duplicates/shared-consumer");
-    let duplicate_semantic = GraphSnapshot::new(
+    let conflicting_consumer = GraphSnapshot::new(
         vec![
             GraphNode::claim(&first),
             GraphNode::claim(&second),
@@ -888,8 +911,30 @@ fn g0_duplicate_semantics_and_unknown_claim_endpoints_are_refused() {
         vec![],
         vec![],
     );
+    assert!(matches!(
+        conflicting_consumer,
+        Err(GraphError::ConflictingConsumerConsequence {
+            consumer,
+            first: 3,
+            second: 5,
+        }) | Err(GraphError::ConflictingConsumerConsequence {
+            consumer,
+            first: 5,
+            second: 3,
+        }) if consumer == shared_consumer
+    ));
+
+    let same_claim_duplicate = GraphSnapshot::new(
+        vec![
+            GraphNode::claim(&first),
+            GraphNode::consumer(&first, shared_consumer, 3).expect("first consumer"),
+            GraphNode::consumer(&first, shared_consumer, 5).expect("second consumer on same claim"),
+        ],
+        vec![],
+        vec![],
+    );
     assert_eq!(
-        duplicate_semantic,
+        same_claim_duplicate,
         Err(GraphError::DuplicateSemanticIdentity {
             kind: "consumer",
             identity: shared_consumer,
@@ -1283,7 +1328,15 @@ fn g0_doubt_components_are_named_bounded_and_conservatively_combined() {
         FixedRate::new(500_000).expect("independent support"),
         FixedRate::new(800_000).expect("assumption resolution"),
     );
-    assert_eq!(profile.combined().parts_per_million(), 760_000);
+    // Risks = [0.20, 0.25, 0.50, 0.20]: dependence-free Frechet-Boole envelope is [0.50, 1.00].
+    let env = profile.envelope();
+    assert_eq!(env.lower().parts_per_million(), 500_000);
+    assert_eq!(env.upper().parts_per_million(), FIXED_RATE_SCALE);
+    assert_eq!(
+        env.regime(),
+        DoubtDependenceRegime::DependenceFreeFrechetBoole
+    );
+    assert_eq!(profile.combined().parts_per_million(), FIXED_RATE_SCALE);
     assert_eq!(
         profile.calibrated_uncertainty().parts_per_million(),
         200_000
@@ -1291,6 +1344,35 @@ fn g0_doubt_components_are_named_bounded_and_conservatively_combined() {
     assert_eq!(profile.attack_coverage().parts_per_million(), 750_000);
     assert_eq!(profile.independent_support().parts_per_million(), 500_000);
     assert_eq!(profile.assumption_resolution().parts_per_million(), 800_000);
+
+    // Mutual-independence tightening requires an explicit profile-bound theorem receipt.
+    let indep_receipt = DependenceTheoremReceipt::new(
+        1,
+        DependenceTheoremKind::MutuallyIndependent,
+        profile,
+        hash("doubt/indep-theorem"),
+        hash("doubt/indep-checker"),
+    )
+    .expect("mutually independent theorem receipt");
+    let indep_env = profile
+        .envelope_with_theorem(&indep_receipt)
+        .expect("profile-matched theorem tightening");
+    assert_eq!(indep_env.lower().parts_per_million(), 760_000);
+    assert_eq!(indep_env.upper().parts_per_million(), 760_000);
+    assert_eq!(
+        indep_env.regime(),
+        DoubtDependenceRegime::MutuallyIndependentTheorem
+    );
+
+    let moderate = DoubtProfile::new(
+        FixedRate::new(100_000).expect("uncertainty"),
+        FixedRate::new(800_000).expect("attack coverage"),
+        FixedRate::new(900_000).expect("independent support"),
+        FixedRate::new(950_000).expect("assumption resolution"),
+    );
+    // Risks = [0.10, 0.20, 0.10, 0.05] -> Frechet-Boole [0.20, 0.45].
+    assert_eq!(moderate.envelope().lower().parts_per_million(), 200_000);
+    assert_eq!(moderate.combined().parts_per_million(), 450_000);
 
     let fully_resolved = DoubtProfile::new(
         FixedRate::ZERO,
@@ -1307,7 +1389,7 @@ fn g0_doubt_components_are_named_bounded_and_conservatively_combined() {
         FixedRate::ONE,
     );
     assert_eq!(uncovered_attacks.combined(), FixedRate::ONE);
-    assert!(uncovered_attacks.combined() > profile.combined());
+    assert!(uncovered_attacks.combined() > moderate.combined());
     assert_eq!(
         FixedRate::new(FIXED_RATE_SCALE + 1),
         Err(GraphError::InvalidRate {
@@ -1823,7 +1905,8 @@ fn g0_snapshot_duplicates_and_anytime_accounting_are_refused_before_selection() 
     assert_eq!(accepted.selected().len(), 1);
 
     assert_eq!(
-        AnytimeAccountingCandidate::new(
+        AnytimeAccountingCandidate::new_for_scope(
+            complete.scope(),
             "descriptive wsr e-process candidate",
             1,
             0,
@@ -1851,7 +1934,18 @@ fn g0_allocation_candidates_require_registered_claim_exact_lane_cost_and_utility
         FIXED_RATE_SCALE,
         FIXED_RATE_SCALE,
     );
-    let accounting = Some(anytime("allocation-constructor"));
+    let registered_scope = AllocationWorkScope::new(
+        &graph,
+        &registered,
+        &lane(statement, class),
+        WorkKind::IndependentCheck,
+        hash("allocation-constructor/zero-cost-work"),
+    )
+    .expect("registered scope");
+    let accounting = Some(anytime_for_scope(
+        registered_scope.identity(),
+        "allocation-constructor",
+    ));
 
     assert_eq!(
         AllocationCandidate::new(
@@ -1942,9 +2036,19 @@ fn g0_public_limits_and_checked_policy_arithmetic_refuse_before_partial_planning
         })
     );
 
+    let limit_graph = allocation_graph(&[(&claim, "limits/consumer", 10)]);
+    let limit_scope = AllocationWorkScope::new(
+        &limit_graph,
+        &claim,
+        &lane(statement, class),
+        WorkKind::IndependentCheck,
+        hash("limits/work"),
+    )
+    .expect("limit scope");
     let oversized_method = "x".repeat(MAX_GRAPH_TEXT_BYTES + 1);
     assert_eq!(
-        AnytimeAccountingCandidate::new(
+        AnytimeAccountingCandidate::new_for_scope(
+            limit_scope.identity(),
             &oversized_method,
             1,
             1,
@@ -2769,22 +2873,80 @@ fn g3_candidate_identity_is_sensitive_to_every_planning_input() {
 #[test]
 #[allow(clippy::too_many_lines)] // Each canonical field has one change-only mutation.
 fn g3_anytime_accounting_and_policy_identities_bind_every_declared_field() {
-    let make_accounting = |method, schema, observations, state, evidence| {
-        AnytimeAccountingCandidate::new(method, schema, observations, hash(state), hash(evidence))
-            .expect("anytime identity fixture")
+    let scope_claim = claim("anytime scope identity claim", "anytime-identity/class");
+    let scope_graph = allocation_graph(&[(&scope_claim, "anytime-identity/consumer", 10)]);
+    let scope_a = AllocationWorkScope::new(
+        &scope_graph,
+        &scope_claim,
+        &lane("anytime scope identity claim", "anytime-identity/class"),
+        WorkKind::IndependentCheck,
+        hash("anytime-identity/work-a"),
+    )
+    .expect("scope a")
+    .identity();
+    let scope_b = AllocationWorkScope::new(
+        &scope_graph,
+        &scope_claim,
+        &lane("anytime scope identity claim", "anytime-identity/class"),
+        WorkKind::Falsification,
+        hash("anytime-identity/work-b"),
+    )
+    .expect("scope b")
+    .identity();
+    let make_accounting = |scope, method, schema, observations, state, evidence| {
+        AnytimeAccountingCandidate::new_for_scope(
+            scope,
+            method,
+            schema,
+            observations,
+            hash(state),
+            hash(evidence),
+        )
+        .expect("anytime identity fixture")
     };
     let accounting = [
-        make_accounting("wsr e-process", 1, 7, "anytime/state", "anytime/evidence"),
         make_accounting(
+            scope_a,
+            "wsr e-process",
+            1,
+            7,
+            "anytime/state",
+            "anytime/evidence",
+        ),
+        make_accounting(
+            scope_b,
+            "wsr e-process",
+            1,
+            7,
+            "anytime/state",
+            "anytime/evidence",
+        ),
+        make_accounting(
+            scope_a,
             "safe wsr e-process",
             1,
             7,
             "anytime/state",
             "anytime/evidence",
         ),
-        make_accounting("wsr e-process", 2, 7, "anytime/state", "anytime/evidence"),
-        make_accounting("wsr e-process", 1, 8, "anytime/state", "anytime/evidence"),
         make_accounting(
+            scope_a,
+            "wsr e-process",
+            2,
+            7,
+            "anytime/state",
+            "anytime/evidence",
+        ),
+        make_accounting(
+            scope_a,
+            "wsr e-process",
+            1,
+            8,
+            "anytime/state",
+            "anytime/evidence",
+        ),
+        make_accounting(
+            scope_a,
             "wsr e-process",
             1,
             7,
@@ -2792,12 +2954,23 @@ fn g3_anytime_accounting_and_policy_identities_bind_every_declared_field() {
             "anytime/evidence",
         ),
         make_accounting(
+            scope_a,
             "wsr e-process",
             1,
             7,
             "anytime/state",
             "anytime/other-evidence",
         ),
+        AnytimeAccountingCandidate::new_joint_ledger(
+            hash("anytime/joint-ledger"),
+            vec![scope_a, scope_b],
+            "wsr e-process",
+            1,
+            7,
+            hash("anytime/state"),
+            hash("anytime/evidence"),
+        )
+        .expect("joint ledger accounting"),
     ];
     assert_eq!(
         accounting
@@ -2810,6 +2983,7 @@ fn g3_anytime_accounting_and_policy_identities_bind_every_declared_field() {
     assert_eq!(
         accounting[0].identity(),
         make_accounting(
+            scope_a,
             "  wsr   e-process ",
             1,
             7,
@@ -3039,4 +3213,1425 @@ fn g3_crossing_lane_and_correlation_constraints_choose_the_feasible_portfolio() 
             Ok(decision.clone())
         );
     }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Covers Frechet-Boole, theorem tightening, outward rounding, and adversarial mutants.
+fn g0_doubt_envelope_is_dependence_robust_and_theorem_tightening_is_bound_and_outward_rounded() {
+    // Two disjoint 0.5 risks have true union 1.0; dependence-free default MUST NOT return 0.75.
+    let disjoint_pair = doubt(500_000, 500_000, FIXED_RATE_SCALE, FIXED_RATE_SCALE);
+    let default_env = disjoint_pair.envelope();
+    assert_eq!(default_env.lower().parts_per_million(), 500_000);
+    assert_eq!(default_env.upper().parts_per_million(), FIXED_RATE_SCALE);
+    assert_eq!(
+        default_env.regime(),
+        DoubtDependenceRegime::DependenceFreeFrechetBoole
+    );
+    assert_eq!(
+        disjoint_pair.combined().parts_per_million(),
+        FIXED_RATE_SCALE
+    );
+
+    // MutuallyIndependent theorem receipt tightens [0.5, 1.0] to exact [0.75, 0.75].
+    let indep_receipt = DependenceTheoremReceipt::new(
+        1,
+        DependenceTheoremKind::MutuallyIndependent,
+        disjoint_pair,
+        hash("dep/indep-artifact"),
+        hash("dep/indep-checker"),
+    )
+    .expect("mutually independent receipt");
+    let indep_env = disjoint_pair
+        .envelope_with_theorem(&indep_receipt)
+        .expect("mutually independent envelope");
+    assert_eq!(indep_env.lower().parts_per_million(), 750_000);
+    assert_eq!(indep_env.upper().parts_per_million(), 750_000);
+
+    // ComonotoneNested theorem receipt collapses [0.5, 1.0] to [0.5, 0.5].
+    let comonotone_receipt = DependenceTheoremReceipt::new(
+        1,
+        DependenceTheoremKind::ComonotoneNested,
+        disjoint_pair,
+        hash("dep/comonotone-artifact"),
+        hash("dep/comonotone-checker"),
+    )
+    .expect("comonotone receipt");
+    let comonotone_env = disjoint_pair
+        .envelope_with_theorem(&comonotone_receipt)
+        .expect("comonotone envelope");
+    assert_eq!(comonotone_env.lower().parts_per_million(), 500_000);
+    assert_eq!(comonotone_env.upper().parts_per_million(), 500_000);
+    assert_eq!(
+        comonotone_env.regime(),
+        DoubtDependenceRegime::ComonotoneNestedTheorem
+    );
+
+    // CertifiedCopulaEnvelope admits interior tightening strictly inside Frechet-Boole.
+    let copula_receipt = DependenceTheoremReceipt::new(
+        1,
+        DependenceTheoremKind::CertifiedCopulaEnvelope {
+            lower: FixedRate::new(600_000).expect("lower"),
+            upper: FixedRate::new(850_000).expect("upper"),
+        },
+        disjoint_pair,
+        hash("dep/copula-artifact"),
+        hash("dep/copula-checker"),
+    )
+    .expect("valid copula receipt");
+    let copula_env = disjoint_pair
+        .envelope_with_theorem(&copula_receipt)
+        .expect("copula envelope");
+    assert_eq!(copula_env.lower().parts_per_million(), 600_000);
+    assert_eq!(copula_env.upper().parts_per_million(), 850_000);
+    assert_eq!(
+        copula_env.regime(),
+        DoubtDependenceRegime::CertifiedCopulaTheorem
+    );
+
+    // Outward fixed-point rounding mutant: r = [1_001, 1_001, 0, 0] ppm has exact
+    // independent union 0.002000998999 = 2_000.998999 ppm -> [2_000, 2_001].
+    let sub_ppm = doubt(
+        1_001,
+        FIXED_RATE_SCALE - 1_001,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+    );
+    let sub_ppm_receipt = DependenceTheoremReceipt::new(
+        1,
+        DependenceTheoremKind::MutuallyIndependent,
+        sub_ppm,
+        hash("dep/rounding-artifact"),
+        hash("dep/rounding-checker"),
+    )
+    .expect("rounding receipt");
+    let sub_ppm_env = sub_ppm
+        .envelope_with_theorem(&sub_ppm_receipt)
+        .expect("rounding envelope");
+    assert_eq!(sub_ppm_env.lower().parts_per_million(), 2_000);
+    assert_eq!(sub_ppm_env.upper().parts_per_million(), 2_001);
+    assert!(sub_ppm_env.lower() < sub_ppm_env.upper());
+
+    // Adversarial copula bounds outside Frechet-Boole or inverted must refuse.
+    assert!(matches!(
+        DependenceTheoremReceipt::new(
+            1,
+            DependenceTheoremKind::CertifiedCopulaEnvelope {
+                lower: FixedRate::new(499_999).expect("too low"),
+                upper: FixedRate::new(800_000).expect("ok"),
+            },
+            disjoint_pair,
+            hash("dep/bad-low"),
+            hash("dep/checker"),
+        ),
+        Err(GraphError::InvalidDependenceTheorem { .. })
+    ));
+    let small = doubt(100_000, 900_000, FIXED_RATE_SCALE, FIXED_RATE_SCALE);
+    assert!(matches!(
+        DependenceTheoremReceipt::new(
+            1,
+            DependenceTheoremKind::CertifiedCopulaEnvelope {
+                lower: FixedRate::new(100_000).expect("ok"),
+                upper: FixedRate::new(200_001).expect("above Boole sum"),
+            },
+            small,
+            hash("dep/bad-high"),
+            hash("dep/checker"),
+        ),
+        Err(GraphError::InvalidDependenceTheorem { .. })
+    ));
+    assert!(matches!(
+        DependenceTheoremReceipt::new(
+            1,
+            DependenceTheoremKind::CertifiedCopulaEnvelope {
+                lower: FixedRate::new(800_000).expect("inverted lower"),
+                upper: FixedRate::new(700_000).expect("inverted upper"),
+            },
+            disjoint_pair,
+            hash("dep/inverted"),
+            hash("dep/checker"),
+        ),
+        Err(GraphError::InvalidDependenceTheorem { .. })
+    ));
+
+    // Replaying a theorem receipt onto a different DoubtProfile must refuse.
+    assert_eq!(
+        small.envelope_with_theorem(&indep_receipt),
+        Err(GraphError::DependenceTheoremProfileMismatch)
+    );
+
+    // Unadjudicated threat conservatively forces upper = 1 while retaining certified lower.
+    let threatened = disjoint_pair
+        .envelope_with_unadjudicated_threats(1, Some(&indep_receipt))
+        .expect("threatened envelope");
+    assert_eq!(threatened.lower().parts_per_million(), 750_000);
+    assert_eq!(threatened.upper(), FixedRate::ONE);
+
+    // Safety ranking in plan_allocations uses upper bound (1.0 default vs 0.75 with theorem).
+    let stmt = "dependence ranking claim";
+    let cls = "dep/rank-class";
+    let c = claim(stmt, cls);
+    let g = allocation_graph(&[(&c, "dep/consumer", 100)]);
+    let charter = lane(stmt, cls);
+    let work = hash("dep/work");
+    let scope =
+        AllocationWorkScope::new(&g, &c, &charter, WorkKind::Falsification, work).expect("scope");
+    let acct = anytime_for_scope(scope.identity(), "dep/acct");
+    let cand_default = AllocationCandidate::new(
+        &g,
+        &c,
+        &charter,
+        WorkKind::Falsification,
+        work,
+        1,
+        1,
+        disjoint_pair,
+        hash("dep/prior"),
+        hash("dep/corr"),
+        Some(acct.clone()),
+    )
+    .expect("default candidate");
+    let cand_indep = AllocationCandidate::new_with_dependence_theorem(
+        &g,
+        &c,
+        &charter,
+        WorkKind::Falsification,
+        work,
+        1,
+        1,
+        disjoint_pair,
+        Some(indep_receipt),
+        hash("dep/prior"),
+        hash("dep/corr"),
+        Some(acct.clone()),
+    )
+    .expect("theorem candidate");
+    assert_ne!(cand_default.identity(), cand_indep.identity());
+    assert_eq!(
+        AllocationCandidate::new_with_dependence_theorem(
+            &g,
+            &c,
+            &charter,
+            WorkKind::Falsification,
+            work,
+            1,
+            1,
+            small,
+            Some(indep_receipt),
+            hash("dep/prior"),
+            hash("dep/corr"),
+            Some(acct),
+        ),
+        Err(GraphError::DependenceTheoremProfileMismatch)
+    );
+
+    let pol = allocation_policy(10, 0, 1, 0, true, AllocationFloors::zero(), "dep/pol");
+    let dec_default = plan_allocations(&g, &pol, &[cand_default]).expect("default decision");
+    let dec_indep = plan_allocations(&g, &pol, &[cand_indep]).expect("indep decision");
+    assert_eq!(dec_default.ranked()[0].score().weighted_value(), 100);
+    assert_eq!(
+        dec_default.ranked()[0]
+            .score()
+            .doubt_lower()
+            .parts_per_million(),
+        500_000
+    );
+    assert_eq!(
+        dec_default.ranked()[0]
+            .score()
+            .doubt_upper()
+            .parts_per_million(),
+        FIXED_RATE_SCALE
+    );
+    assert_eq!(dec_indep.ranked()[0].score().weighted_value(), 75);
+    assert_eq!(
+        dec_indep.ranked()[0]
+            .score()
+            .doubt_upper()
+            .parts_per_million(),
+        750_000
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercises all cross-scope replay axes plus legitimate joint spending ledger.
+fn g0_anytime_accounting_enforces_exact_work_scope_anti_replay_and_joint_spending_ledger() {
+    let stmt_a = "anytime scope claim alpha";
+    let stmt_b = "anytime scope claim beta";
+    let stmt_c = "anytime scope claim gamma";
+    let cls_a = "scope/class-alpha";
+    let cls_b = "scope/class-beta";
+    let cls_c = "scope/class-gamma";
+    let claim_a = claim(stmt_a, cls_a);
+    let claim_b = claim(stmt_b, cls_b);
+    let claim_c = claim(stmt_c, cls_c);
+    let graph1 = allocation_graph(&[
+        (&claim_a, "scope/cons-a", 100),
+        (&claim_b, "scope/cons-b", 100),
+        (&claim_c, "scope/cons-c", 100),
+    ]);
+    let graph2 = allocation_graph(&[(&claim_a, "scope/cons-a-alt", 101)]);
+
+    let charter_a = lane(stmt_a, cls_a);
+    let charter_b = lane(stmt_b, cls_b);
+    let charter_c = lane(stmt_c, cls_c);
+    let work_a = hash("scope/work-a");
+    let work_b = hash("scope/work-b");
+    let work_c = hash("scope/work-c");
+
+    let scope_a = AllocationWorkScope::new(
+        &graph1,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+    )
+    .expect("scope a")
+    .identity();
+    let scope_b =
+        AllocationWorkScope::new(&graph1, &claim_b, &charter_b, WorkKind::Holdout, work_b)
+            .expect("scope b")
+            .identity();
+    let scope_c =
+        AllocationWorkScope::new(&graph1, &claim_c, &charter_c, WorkKind::Exploration, work_c)
+            .expect("scope c")
+            .identity();
+    let scope_a_other_kind = AllocationWorkScope::new(
+        &graph1,
+        &claim_a,
+        &charter_a,
+        WorkKind::IndependentCheck,
+        work_a,
+    )
+    .expect("scope a other kind")
+    .identity();
+    let scope_a_other_work = AllocationWorkScope::new(
+        &graph1,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_b,
+    )
+    .expect("scope a other work")
+    .identity();
+    let scope_a_graph2 = AllocationWorkScope::new(
+        &graph2,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+    )
+    .expect("scope a graph2")
+    .identity();
+
+    let acct_a = anytime_for_scope(scope_a, "scope/a");
+    let prof = doubt(
+        500_000,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+    );
+
+    // 1. Cross-claim / cross-lane / cross-independence-class replay refuses.
+    assert_eq!(
+        AllocationCandidate::new(
+            &graph1,
+            &claim_b,
+            &charter_b,
+            WorkKind::Holdout,
+            work_b,
+            1,
+            1,
+            prof,
+            hash("scope/p-b"),
+            hash("scope/c-b"),
+            Some(acct_a.clone()),
+        ),
+        Err(GraphError::AnytimeScopeMismatch { expected: scope_b })
+    );
+    // 2. Cross-work-kind replay refuses.
+    assert_eq!(
+        AllocationCandidate::new(
+            &graph1,
+            &claim_a,
+            &charter_a,
+            WorkKind::IndependentCheck,
+            work_a,
+            1,
+            1,
+            prof,
+            hash("scope/p-k"),
+            hash("scope/c-k"),
+            Some(acct_a.clone()),
+        ),
+        Err(GraphError::AnytimeScopeMismatch {
+            expected: scope_a_other_kind,
+        })
+    );
+    // 3. Cross-work-artifact replay refuses.
+    assert_eq!(
+        AllocationCandidate::new(
+            &graph1,
+            &claim_a,
+            &charter_a,
+            WorkKind::Falsification,
+            work_b,
+            1,
+            1,
+            prof,
+            hash("scope/p-w"),
+            hash("scope/c-w"),
+            Some(acct_a.clone()),
+        ),
+        Err(GraphError::AnytimeScopeMismatch {
+            expected: scope_a_other_work,
+        })
+    );
+    // 4. Cross-graph replay refuses.
+    assert_eq!(
+        AllocationCandidate::new(
+            &graph2,
+            &claim_a,
+            &charter_a,
+            WorkKind::Falsification,
+            work_a,
+            1,
+            1,
+            prof,
+            hash("scope/p-g"),
+            hash("scope/c-g"),
+            Some(acct_a),
+        ),
+        Err(GraphError::AnytimeScopeMismatch {
+            expected: scope_a_graph2,
+        })
+    );
+
+    // 5. Laundered state_root replay across two distinct ExactScope objects refuses in planner.
+    let shared_state = hash("scope/laundered-state");
+    let acct_exact_a = AnytimeAccountingCandidate::new_for_scope(
+        scope_a,
+        "wsr e-process",
+        1,
+        10,
+        shared_state,
+        hash("scope/ev-a"),
+    )
+    .expect("exact a");
+    let acct_exact_b = AnytimeAccountingCandidate::new_for_scope(
+        scope_b,
+        "wsr e-process",
+        1,
+        10,
+        shared_state,
+        hash("scope/ev-b"),
+    )
+    .expect("exact b");
+    let cand_a_replay = AllocationCandidate::new(
+        &graph1,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+        1,
+        1,
+        prof,
+        hash("scope/p1"),
+        hash("scope/corr1"),
+        Some(acct_exact_a),
+    )
+    .expect("cand a");
+    let cand_b_replay = AllocationCandidate::new(
+        &graph1,
+        &claim_b,
+        &charter_b,
+        WorkKind::Holdout,
+        work_b,
+        1,
+        1,
+        prof,
+        hash("scope/p2"),
+        hash("scope/corr2"),
+        Some(acct_exact_b),
+    )
+    .expect("cand b");
+    let pol = allocation_policy(10, 0, 3, 0, true, AllocationFloors::zero(), "scope/pol");
+    assert_eq!(
+        plan_allocations(&graph1, &pol, &[cand_a_replay, cand_b_replay]),
+        Err(GraphError::AnytimeStateReplay {
+            state_root: shared_state,
+        })
+    );
+
+    // 6. Legitimate JointSpendingLedger composition authorizes both scope_a and scope_b together.
+    let ledger_id = hash("scope/joint-ebh-ledger");
+    let joint_state = hash("scope/joint-state");
+    assert_eq!(
+        AnytimeScopeBinding::joint_ledger(ledger_id, vec![scope_a, scope_a]),
+        Err(GraphError::DuplicateScopeInJointLedger { scope: scope_a })
+    );
+    let joint_acct = AnytimeAccountingCandidate::new_joint_ledger(
+        ledger_id,
+        vec![scope_b, scope_a],
+        "e-bh joint alpha spending",
+        1,
+        24,
+        joint_state,
+        hash("scope/joint-evidence"),
+    )
+    .expect("valid joint ledger");
+    assert_eq!(joint_acct.joint_ledger_id(), Some(ledger_id));
+    assert!(joint_acct.covers_scope(scope_a));
+    assert!(joint_acct.covers_scope(scope_b));
+    assert!(!joint_acct.covers_scope(scope_c));
+
+    let cand_joint_a = AllocationCandidate::new(
+        &graph1,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+        2,
+        1,
+        prof,
+        hash("scope/jp1"),
+        hash("scope/jcorr1"),
+        Some(joint_acct.clone()),
+    )
+    .expect("joint cand a");
+    let cand_joint_b = AllocationCandidate::new(
+        &graph1,
+        &claim_b,
+        &charter_b,
+        WorkKind::Holdout,
+        work_b,
+        2,
+        1,
+        prof,
+        hash("scope/jp2"),
+        hash("scope/jcorr2"),
+        Some(joint_acct.clone()),
+    )
+    .expect("joint cand b");
+    // Unauthorized third scope cannot piggyback on the joint ledger.
+    assert_eq!(
+        AllocationCandidate::new(
+            &graph1,
+            &claim_c,
+            &charter_c,
+            WorkKind::Exploration,
+            work_c,
+            2,
+            1,
+            prof,
+            hash("scope/jp3"),
+            hash("scope/jcorr3"),
+            Some(joint_acct),
+        ),
+        Err(GraphError::AnytimeScopeMismatch { expected: scope_c })
+    );
+    let joint_decision =
+        plan_allocations(&graph1, &pol, &[cand_joint_a.clone(), cand_joint_b.clone()])
+            .expect("legitimate joint spending ledger co-selects both authorized scopes");
+    assert_eq!(joint_decision.selected().len(), 2);
+    assert_eq!(joint_decision.used_budget(), 4);
+
+    // Conflicting joint ledger reusing same ledger_id with different observations refuses.
+    let drifted_joint = AnytimeAccountingCandidate::new_joint_ledger(
+        ledger_id,
+        vec![scope_a, scope_b],
+        "e-bh joint alpha spending",
+        1,
+        25,
+        hash("scope/joint-state-drifted"),
+        hash("scope/joint-evidence"),
+    )
+    .expect("drifted joint ledger");
+    let cand_drifted_b = AllocationCandidate::new(
+        &graph1,
+        &claim_b,
+        &charter_b,
+        WorkKind::Holdout,
+        work_b,
+        2,
+        1,
+        prof,
+        hash("scope/jp2"),
+        hash("scope/jcorr2"),
+        Some(drifted_joint),
+    )
+    .expect("drifted cand b");
+    assert!(matches!(
+        plan_allocations(&graph1, &pol, &[cand_joint_a, cand_drifted_b]),
+        Err(GraphError::AnytimeStateReplay { .. })
+    ));
+}
+
+#[test]
+fn g0_shared_consumer_diamond_deduplicates_by_semantic_hash_and_refuses_weight_conflicts() {
+    let root = claim("diamond shared consumer root", "diamond-consumer/root");
+    let left = claim("diamond shared consumer left", "diamond-consumer/left");
+    let right = claim("diamond shared consumer right", "diamond-consumer/right");
+    let root_state = unknown_state(&root);
+    let shared_consumer = hash("diamond-consumer/shared-downstream-system");
+    let extra_right_consumer = hash("diamond-consumer/right-only");
+
+    let nodes = vec![
+        GraphNode::claim(&root),
+        GraphNode::authority(&root_state),
+        GraphNode::claim(&left),
+        GraphNode::claim(&right),
+        support_evidence_node(&left, "diamond-consumer/root-left"),
+        support_evidence_node(&right, "diamond-consumer/root-right"),
+        GraphNode::consumer(&left, shared_consumer, 50).expect("left shared consumer"),
+        GraphNode::consumer(&right, shared_consumer, 50).expect("right shared consumer"),
+        GraphNode::consumer(&right, extra_right_consumer, 20).expect("right extra consumer"),
+    ];
+    let support_edges = vec![
+        support(&root_state, &left, "diamond-consumer/root-left"),
+        support(&root_state, &right, "diamond-consumer/root-right"),
+    ];
+    let snap = GraphSnapshot::new(nodes.clone(), support_edges.clone(), vec![])
+        .expect("shared consumer across sibling claims with identical consequence is admitted");
+    let reversed = GraphSnapshot::new(
+        nodes.into_iter().rev().collect(),
+        support_edges.into_iter().rev().collect(),
+        vec![],
+    )
+    .expect("reversed diamond snapshot");
+    assert_eq!(snap.identity(), reversed.identity());
+
+    // Sibling claims each see the shared consumer (50), and root deduplicates it to 50 + 20 + root_auth(1) = 71!
+    assert_eq!(snap.consequence(left.identity()), Ok(50));
+    assert_eq!(snap.consequence(right.identity()), Ok(70));
+    assert_eq!(snap.consequence(root.identity()), Ok(71));
+
+    // Conflicting consequence weight for the same semantic consumer refuses.
+    let conflict = GraphSnapshot::new(
+        vec![
+            GraphNode::claim(&left),
+            GraphNode::claim(&right),
+            GraphNode::consumer(&left, shared_consumer, 50).expect("left"),
+            GraphNode::consumer(&right, shared_consumer, 51).expect("right conflict"),
+        ],
+        vec![],
+        vec![],
+    );
+    assert!(matches!(
+        conflict,
+        Err(GraphError::ConflictingConsumerConsequence {
+            consumer,
+            first: 50,
+            second: 51,
+        }) | Err(GraphError::ConflictingConsumerConsequence {
+            consumer,
+            first: 51,
+            second: 50,
+        }) if consumer == shared_consumer
+    ));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Covers two-way mutual constraints, obstruction propagation, and edge-kind mutants.
+fn g0_non_support_constraint_edges_permit_mutual_cycles_without_support_leakage() {
+    let stmt_a = "mutual constraint claim alpha";
+    let stmt_b = "mutual constraint claim beta";
+    let stmt_c = "downstream dependent claim gamma";
+    let cls_a = "constraint/class-a";
+    let cls_b = "constraint/class-b";
+    let cls_c = "constraint/class-c";
+    let claim_a = claim(stmt_a, cls_a);
+    let claim_b = claim(stmt_b, cls_b);
+    let claim_c = claim(stmt_c, cls_c);
+    let state_a = unknown_state(&claim_a);
+    let state_b = unknown_state(&claim_b);
+
+    let ev_ab = evidence(&claim_b, EvidenceKind::Satisfiable, "constraint/ab");
+    let ev_ba = evidence(&claim_a, EvidenceKind::KernelProof, "constraint/ba");
+    let c_ab = ConstraintEdge::new(
+        &claim_a,
+        &claim_b,
+        ConstraintKind::MutualCompatibility,
+        ev_ab,
+        hash("constraint/artifact-ab"),
+    )
+    .expect("mutual compatibility A->B");
+    let c_ba = ConstraintEdge::new(
+        &claim_b,
+        &claim_a,
+        ConstraintKind::ConservationCoupling,
+        ev_ba,
+        hash("constraint/artifact-ba"),
+    )
+    .expect("conservation coupling B->A");
+
+    // Self-constraint refuses.
+    let ev_aa = evidence(&claim_a, EvidenceKind::Satisfiable, "constraint/aa");
+    assert_eq!(
+        ConstraintEdge::new(
+            &claim_a,
+            &claim_a,
+            ConstraintKind::MutualCompatibility,
+            ev_aa,
+            hash("constraint/self"),
+        ),
+        Err(GraphError::SelfConstraint {
+            claim: claim_a.identity(),
+        })
+    );
+
+    // Edge-kind substitution mutants: Support evidence cannot enter ConstraintEdge,
+    // and structural vs Obstruction evidence kinds are strictly disjoint.
+    let sup_ev = evidence(
+        &claim_b,
+        EvidenceKind::Support,
+        "constraint/smuggled-support",
+    );
+    assert!(matches!(
+        ConstraintEdge::new(
+            &claim_a,
+            &claim_b,
+            ConstraintKind::MutualCompatibility,
+            sup_ev,
+            hash("constraint/art"),
+        ),
+        Err(GraphError::EndpointMismatch { .. })
+    ));
+    assert!(matches!(
+        ConstraintEdge::new(
+            &claim_a,
+            &claim_b,
+            ConstraintKind::Obstruction,
+            sup_ev,
+            hash("constraint/art"),
+        ),
+        Err(GraphError::EndpointMismatch { .. })
+    ));
+    assert!(matches!(
+        ConstraintEdge::new(
+            &claim_a,
+            &claim_b,
+            ConstraintKind::Obstruction,
+            ev_ab,
+            hash("constraint/art"),
+        ),
+        Err(GraphError::EndpointMismatch { .. })
+    ));
+    let atk_ev = evidence(&claim_b, EvidenceKind::Attack, "constraint/obstruction-ev");
+    assert!(matches!(
+        ConstraintEdge::new(
+            &claim_a,
+            &claim_b,
+            ConstraintKind::MutualCompatibility,
+            atk_ev,
+            hash("constraint/art"),
+        ),
+        Err(GraphError::EndpointMismatch { .. })
+    ));
+
+    // Mutual two-way constraint cycle A <-> B succeeds with zero support leakage!
+    let nodes = vec![
+        GraphNode::claim(&claim_a),
+        GraphNode::claim(&claim_b),
+        GraphNode::claim(&claim_c),
+        GraphNode::authority(&state_a),
+        GraphNode::authority(&state_b),
+        GraphNode::consumer(&claim_a, hash("constraint/cons-a"), 10).expect("cons a"),
+        GraphNode::consumer(&claim_b, hash("constraint/cons-b"), 40).expect("cons b"),
+        GraphNode::consumer(&claim_c, hash("constraint/cons-c"), 100).expect("cons c"),
+        GraphNode::evidence(ev_ab),
+        GraphNode::evidence(ev_ba),
+        support_evidence_node(&claim_c, "constraint/a-c"),
+        support_evidence_node(&claim_c, "constraint/b-c"),
+    ];
+    let sup_edges = vec![
+        support(&state_a, &claim_c, "constraint/a-c"),
+        support(&state_b, &claim_c, "constraint/b-c"),
+    ];
+    let snap = GraphSnapshot::new_with_constraints(
+        nodes.clone(),
+        sup_edges.clone(),
+        vec![],
+        vec![c_ab, c_ba],
+    )
+    .expect("two-way mutual constraint cycle is admitted");
+    let snap_rev = GraphSnapshot::new_with_constraints(
+        nodes.clone(),
+        sup_edges.clone(),
+        vec![],
+        vec![c_ba, c_ab],
+    )
+    .expect("reversed constraint order");
+    assert_eq!(snap.identity(), snap_rev.identity());
+    assert_eq!(snap.constraint_edges().len(), 2);
+    assert_eq!(snap.direct_constraint_count(claim_a.identity()), 2);
+    assert_eq!(snap.direct_constraint_count(claim_b.identity()), 2);
+    assert_eq!(snap.obstruction_count(claim_a.identity()), 0);
+    // Support reachability from A reaches ONLY {A, C}, NEVER B!
+    assert_eq!(
+        snap.support_reachable(claim_a.identity()),
+        Ok(BTreeSet::from([claim_a.identity(), claim_c.identity()]))
+    );
+    // Consequence(A) = auth_a(1) + cons_a(10) + cons_c(100) = 111 (does NOT include cons_b=40!).
+    assert_eq!(snap.consequence(claim_a.identity()), Ok(111));
+    assert_eq!(snap.consequence(claim_b.identity()), Ok(141));
+
+    // Support-cycle refusal still holds if someone tries to replace the mutual constraint with SupportEdges.
+    let mut cycle_nodes = vec![
+        GraphNode::claim(&claim_a),
+        GraphNode::claim(&claim_b),
+        GraphNode::authority(&state_a),
+        GraphNode::authority(&state_b),
+        support_evidence_node(&claim_b, "constraint/sup-ab"),
+        support_evidence_node(&claim_a, "constraint/sup-ba"),
+    ];
+    cycle_nodes.reverse();
+    assert_eq!(
+        GraphSnapshot::new(
+            cycle_nodes,
+            vec![
+                support(&state_a, &claim_b, "constraint/sup-ab"),
+                support(&state_b, &claim_a, "constraint/sup-ba"),
+            ],
+            vec![],
+        ),
+        Err(GraphError::SupportCycle)
+    );
+
+    // Obstruction edge between A and B propagates to A, B, and common downstream C (counted ONCE on C!),
+    // and conservatively raises safety doubt upper bound on C to 1.0.
+    let obs_edge = ConstraintEdge::new(
+        &claim_a,
+        &claim_b,
+        ConstraintKind::Obstruction,
+        atk_ev,
+        hash("constraint/obstruction-artifact"),
+    )
+    .expect("obstruction edge");
+    let mut obs_nodes = nodes;
+    obs_nodes.push(GraphNode::evidence(atk_ev));
+    let obs_snap =
+        GraphSnapshot::new_with_constraints(obs_nodes, sup_edges, vec![], vec![c_ab, obs_edge])
+            .expect("obstruction snapshot");
+    assert_ne!(obs_snap.identity(), snap.identity());
+    assert_eq!(obs_snap.direct_obstruction_count(claim_a.identity()), 1);
+    assert_eq!(obs_snap.direct_obstruction_count(claim_b.identity()), 1);
+    assert_eq!(obs_snap.direct_obstruction_count(claim_c.identity()), 0);
+    assert_eq!(obs_snap.obstruction_count(claim_c.identity()), 1);
+
+    let low_doubt = doubt(
+        100_000,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+    );
+    let cand_c_clean = allocation_candidate(
+        &snap,
+        &claim_c,
+        CandidateSpec::new(
+            stmt_c,
+            cls_c,
+            "constraint/cand-c",
+            WorkKind::IndependentCheck,
+        )
+        .doubt(low_doubt),
+    );
+    let cand_c_obs = allocation_candidate(
+        &obs_snap,
+        &claim_c,
+        CandidateSpec::new(
+            stmt_c,
+            cls_c,
+            "constraint/cand-c",
+            WorkKind::IndependentCheck,
+        )
+        .doubt(low_doubt),
+    );
+    let pol = allocation_policy(
+        10,
+        0,
+        1,
+        0,
+        true,
+        AllocationFloors::zero(),
+        "constraint/pol",
+    );
+    let dec_clean = plan_allocations(&snap, &pol, &[cand_c_clean]).expect("clean decision");
+    let dec_obs = plan_allocations(&obs_snap, &pol, &[cand_c_obs]).expect("obstructed decision");
+    assert_eq!(
+        dec_clean.ranked()[0].score().doubt().parts_per_million(),
+        100_000
+    );
+    assert_eq!(dec_clean.ranked()[0].score().obstruction_count(), 0);
+    assert_eq!(dec_obs.ranked()[0].score().doubt(), FixedRate::ONE);
+    assert_eq!(dec_obs.ranked()[0].score().obstruction_count(), 1);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Tests greedy-trap knapsack, cost tie-break, bounded-gap refusal, and 256-subset brute-force oracle.
+fn g2_g3_g5_exact_branch_and_bound_beats_greedy_certifies_optimality_and_matches_bruteforce() {
+    // 1. Greedy-trap knapsack: A(val=100, cost=10) vs B(val=70, cost=5) + C(val=70, cost=5), budget=10.
+    let stmts = ["knap greedy trap A", "knap pair B", "knap pair C"];
+    let classes = ["knap/a", "knap/b", "knap/c"];
+    let claims = stmts
+        .iter()
+        .zip(classes)
+        .map(|(s, c)| claim(s, c))
+        .collect::<Vec<_>>();
+    let graph = allocation_graph(&[
+        (&claims[0], "knap/cons-a", 200),
+        (&claims[1], "knap/cons-b", 140),
+        (&claims[2], "knap/cons-c", 140),
+    ]);
+    // With default doubt=0.5, weighted_values are A=100, B=70, C=70.
+    let cand_a = allocation_candidate(
+        &graph,
+        &claims[0],
+        CandidateSpec::new(stmts[0], classes[0], "knap/a", WorkKind::IndependentCheck).cost(10),
+    );
+    let cand_b = allocation_candidate(
+        &graph,
+        &claims[1],
+        CandidateSpec::new(stmts[1], classes[1], "knap/b", WorkKind::Falsification).cost(5),
+    );
+    let cand_c = allocation_candidate(
+        &graph,
+        &claims[2],
+        CandidateSpec::new(stmts[2], classes[2], "knap/c", WorkKind::Holdout).cost(5),
+    );
+    let cands = vec![cand_a.clone(), cand_b.clone(), cand_c.clone()];
+
+    let exact_pol = allocation_policy(10, 0, 2, 0, true, AllocationFloors::zero(), "knap/exact");
+    let exact_dec = plan_allocations(&graph, &exact_pol, &cands).expect("exact B&B plan");
+    let exact_sel = exact_dec
+        .selected()
+        .iter()
+        .map(|r| r.candidate())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        exact_sel,
+        BTreeSet::from([cand_b.identity(), cand_c.identity()])
+    );
+    let cert = exact_dec.optimality_certificate();
+    assert_eq!(cert.solver_version(), ALLOCATION_SOLVER_VERSION);
+    assert_eq!(cert.status(), OptimalityStatus::ExactCertifiedOptimal);
+    assert_eq!(cert.primal_value(), 140);
+    assert_eq!(cert.dual_upper_bound(), Some(140));
+    assert_eq!(cert.optimality_gap_abs(), Some(0));
+    assert_eq!(cert.optimality_gap_ppm(), Some(0));
+    for perm in permutations(&cands) {
+        assert_eq!(
+            plan_allocations(&graph, &exact_pol, &perm),
+            Ok(exact_dec.clone())
+        );
+    }
+
+    // Explicit HeuristicNoOptimalityClaim mode retains distinct policy identity and chooses greedy A(100).
+    let heur_pol = AllocationPolicy::new_with_solver_mode(
+        10,
+        0,
+        2,
+        0,
+        true,
+        AllocationFloors::zero(),
+        hash("knap/exact/utility-model"),
+        hash("knap/exact/sensitivity"),
+        AllocationSolverMode::HeuristicNoOptimalityClaim {
+            max_feasibility_nodes: 1_000,
+        },
+    )
+    .expect("heuristic policy");
+    assert_ne!(exact_pol.identity(), heur_pol.identity());
+    let heur_dec = plan_allocations(&graph, &heur_pol, &cands).expect("heuristic plan");
+    assert_eq!(heur_dec.selected().len(), 1);
+    assert_eq!(heur_dec.selected()[0].candidate(), cand_a.identity());
+    assert_eq!(
+        heur_dec.optimality_certificate().status(),
+        OptimalityStatus::HeuristicNoOptimalityClaim
+    );
+    assert_eq!(heur_dec.optimality_certificate().primal_value(), 100);
+    assert_eq!(heur_dec.optimality_certificate().dual_upper_bound(), None);
+
+    // 2. Lexicographic lower-cost tie-break: equal total value (100) chooses cost 4 over cost 6.
+    let cheap_claims = [
+        claim("cost tie cheap", "cost-tie/cheap"),
+        claim("cost tie expensive", "cost-tie/expensive"),
+    ];
+    let cheap_graph = allocation_graph(&[
+        (&cheap_claims[0], "cost-tie/c1", 200),
+        (&cheap_claims[1], "cost-tie/c2", 200),
+    ]);
+    let cheap = allocation_candidate(
+        &cheap_graph,
+        &cheap_claims[0],
+        CandidateSpec::new(
+            "cost tie cheap",
+            "cost-tie/cheap",
+            "ct/cheap",
+            WorkKind::Falsification,
+        )
+        .cost(4),
+    );
+    let expensive = allocation_candidate(
+        &cheap_graph,
+        &cheap_claims[1],
+        CandidateSpec::new(
+            "cost tie expensive",
+            "cost-tie/expensive",
+            "ct/expensive",
+            WorkKind::Falsification,
+        )
+        .cost(6),
+    );
+    let cost_pol = allocation_policy(10, 0, 1, 0, true, AllocationFloors::zero(), "ct/pol");
+    let cost_dec = plan_allocations(&cheap_graph, &cost_pol, &[expensive, cheap.clone()])
+        .expect("cost tie decision");
+    assert_eq!(cost_dec.selected().len(), 1);
+    assert_eq!(cost_dec.selected()[0].candidate(), cheap.identity());
+    assert_eq!(cost_dec.used_budget(), 4);
+    assert_eq!(cost_dec.unallocated_budget(), 6);
+
+    // 3. Search cap fail-closed at max_optimality_gap_ppm=0 vs explicit BoundedGapCertified.
+    let cap_fail_pol = AllocationPolicy::new_with_solver_mode(
+        10,
+        0,
+        2,
+        0,
+        true,
+        AllocationFloors::zero(),
+        hash("knap/cap/u"),
+        hash("knap/cap/s"),
+        AllocationSolverMode::ExactBranchAndBound {
+            max_nodes: 1,
+            max_optimality_gap_ppm: 0,
+        },
+    )
+    .expect("strict cap policy");
+    assert!(matches!(
+        plan_allocations(&graph, &cap_fail_pol, &cands),
+        Err(GraphError::OptimalityGapExceeded {
+            explored: 1,
+            cap: 1,
+            primal_value: 0,
+            dual_upper_bound: 140,
+            gap_ppm: FIXED_RATE_SCALE,
+            max_gap_ppm: 0,
+        })
+    ));
+    let cap_admit_pol = AllocationPolicy::new_with_solver_mode(
+        10,
+        0,
+        2,
+        0,
+        true,
+        AllocationFloors::zero(),
+        hash("knap/cap/u"),
+        hash("knap/cap/s"),
+        AllocationSolverMode::ExactBranchAndBound {
+            max_nodes: 1,
+            max_optimality_gap_ppm: FIXED_RATE_SCALE,
+        },
+    )
+    .expect("bounded-gap policy");
+    let bounded_dec = plan_allocations(&graph, &cap_admit_pol, &cands)
+        .expect("explicit bounded-gap policy admits gap-certified decision");
+    let bcert = bounded_dec.optimality_certificate();
+    assert_eq!(bcert.status(), OptimalityStatus::BoundedGapCertified);
+    assert_eq!(bcert.primal_value(), 0);
+    assert_eq!(bcert.dual_upper_bound(), Some(140));
+    assert_eq!(bcert.optimality_gap_abs(), Some(140));
+    assert_eq!(bcert.optimality_gap_ppm(), Some(FIXED_RATE_SCALE));
+
+    // 4. Exhaustive 2^8 = 256 subset brute-force oracle with mixed floors, lane/corr conflicts, and zero-value item.
+    let bf_specs: [(&str, &str, u64, WorkKind, u64, u32, &str); 8] = [
+        (
+            "bf claim 0",
+            "bf/lane-0",
+            120,
+            WorkKind::Falsification,
+            3,
+            500_000,
+            "bf/corr-a",
+        ),
+        (
+            "bf claim 1",
+            "bf/lane-1",
+            180,
+            WorkKind::IndependentCheck,
+            6,
+            500_000,
+            "bf/corr-b",
+        ),
+        (
+            "bf claim 2",
+            "bf/lane-2",
+            90,
+            WorkKind::Holdout,
+            2,
+            500_000,
+            "bf/corr-c",
+        ),
+        (
+            "bf claim 3",
+            "bf/lane-3",
+            200,
+            WorkKind::Exploration,
+            5,
+            500_000,
+            "bf/corr-d",
+        ),
+        (
+            "bf claim 4",
+            "bf/lane-4",
+            150,
+            WorkKind::Falsification,
+            4,
+            500_000,
+            "bf/corr-b",
+        ),
+        (
+            "bf claim 5",
+            "bf/lane-5",
+            110,
+            WorkKind::Holdout,
+            3,
+            500_000,
+            "bf/corr-e",
+        ),
+        (
+            "bf claim 0",
+            "bf/lane-0",
+            120,
+            WorkKind::Holdout,
+            2,
+            500_000,
+            "bf/corr-f",
+        ), // shares lane-0!
+        (
+            "bf claim 6",
+            "bf/lane-6",
+            100,
+            WorkKind::Exploration,
+            2,
+            0,
+            "bf/corr-g",
+        ), // zero doubt -> zero value!
+    ];
+    let mut unique_claims = Vec::new();
+    let mut seen_stmts = BTreeSet::new();
+    let mut bf_claims = Vec::new();
+    for (i, &(stmt, cls, cons, _, _, _, _)) in bf_specs.iter().enumerate() {
+        let c = claim(stmt, cls);
+        if seen_stmts.insert(stmt) {
+            unique_claims.push((c.clone(), format!("bf/cons-{i}"), cons));
+        }
+        bf_claims.push(c);
+    }
+    let graph_specs = unique_claims
+        .iter()
+        .map(|(c, lbl, w)| (c, lbl.as_str(), *w))
+        .collect::<Vec<_>>();
+    let bf_graph = allocation_graph(&graph_specs);
+    let bf_cands = bf_specs
+        .iter()
+        .enumerate()
+        .map(|(i, &(stmt, cls, _, kind, cost, unc, corr))| {
+            let lbl = format!("bf/cand-{i}");
+            allocation_candidate(
+                &bf_graph,
+                &bf_claims[i],
+                CandidateSpec::new(stmt, cls, &lbl, kind)
+                    .cost(cost)
+                    .doubt(doubt(
+                        unc,
+                        FIXED_RATE_SCALE,
+                        FIXED_RATE_SCALE,
+                        FIXED_RATE_SCALE,
+                    ))
+                    .correlation(corr),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let bf_floors = AllocationFloors {
+        falsification: 3,
+        independent_check: 0,
+        holdout: 2,
+        exploration: 2,
+    };
+    let bf_pol = allocation_policy(12, 1, 4, 3, true, bf_floors, "bf/pol");
+    let bf_dec = plan_allocations(&bf_graph, &bf_pol, &bf_cands).expect("B&B exact solution");
+
+    // Independent exhaustive enumeration over all 256 subsets.
+    let allocatable = bf_pol.total_budget() - bf_pol.no_action_reserve();
+    let mut oracle_best: Option<(u128, u64, usize, Vec<_>)> = None;
+    for mask in 0u32..(1u32 << bf_cands.len()) {
+        let mut used = 0u64;
+        let mut total_val = 0u128;
+        let mut lanes = BTreeSet::new();
+        let mut indeps = BTreeSet::new();
+        let mut corrs = BTreeSet::new();
+        let mut kind_spend = [0u64; 5];
+        let mut ids = Vec::new();
+        let mut valid = true;
+        for (i, cand) in bf_cands.iter().enumerate() {
+            if (mask & (1u32 << i)) == 0 {
+                continue;
+            }
+            if !lanes.insert(cand.lane())
+                || !indeps.insert(cand.independence_class())
+                || !corrs.insert(cand.correlation_class())
+            {
+                valid = false;
+                break;
+            }
+            used += cand.cost();
+            let k_idx = match cand.kind() {
+                WorkKind::Falsification => 0,
+                WorkKind::IndependentCheck => 1,
+                WorkKind::Holdout => 2,
+                WorkKind::Exploration => 3,
+                WorkKind::Reproduction => 4,
+            };
+            kind_spend[k_idx] += cand.cost();
+            let cons = bf_graph.consequence(cand.claim()).expect("cons");
+            let v = u128::from(cons)
+                * u128::from(cand.doubt().combined().parts_per_million())
+                * u128::from(cand.utility_weight())
+                / u128::from(FIXED_RATE_SCALE);
+            total_val += v;
+            ids.push(cand.identity());
+        }
+        if !valid
+            || ids.len() > bf_pol.max_selections() as usize
+            || used > allocatable
+            || kind_spend[0] < bf_floors.falsification
+            || kind_spend[1] < bf_floors.independent_check
+            || kind_spend[2] < bf_floors.holdout
+            || kind_spend[3] < bf_floors.exploration
+            || (corrs.len() as u32) < bf_pol.min_correlation_classes()
+        {
+            continue;
+        }
+        ids.sort_unstable();
+        let key = (total_val, used, ids.len(), ids);
+        let better = match &oracle_best {
+            None => true,
+            Some(best) => {
+                key.0 > best.0
+                    || (key.0 == best.0 && key.1 < best.1)
+                    || (key.0 == best.0 && key.1 == best.1 && key.2 < best.2)
+                    || (key.0 == best.0 && key.1 == best.1 && key.2 == best.2 && key.3 < best.3)
+            }
+        };
+        if better {
+            oracle_best = Some(key);
+        }
+    }
+    let (exp_val, exp_used, exp_len, exp_ids) = oracle_best.expect("oracle feasible optimum");
+    let mut got_ids = bf_dec
+        .selected()
+        .iter()
+        .map(|r| r.candidate())
+        .collect::<Vec<_>>();
+    got_ids.sort_unstable();
+    assert_eq!(
+        bf_dec.optimality_certificate().status(),
+        OptimalityStatus::ExactCertifiedOptimal
+    );
+    assert_eq!(bf_dec.optimality_certificate().primal_value(), exp_val);
+    assert_eq!(
+        bf_dec.optimality_certificate().dual_upper_bound(),
+        Some(exp_val)
+    );
+    assert_eq!(bf_dec.used_budget(), exp_used);
+    assert_eq!(bf_dec.selected().len(), exp_len);
+    assert_eq!(got_ids, exp_ids);
+}
+
+#[test]
+fn g4_g5_eproc_anytime_validity_and_portfolio_ledger_idempotent_admission_replay() {
+    use fs_eproc::BettingEProcess;
+    use fs_govern::lanes::{
+        IdempotencyKey, LaneError, PortfolioLedger, PortfolioPolicy, ResourceEnvelope,
+    };
+
+    // 1. Optional-stopping adversary under H0 (mean = 0.5): peeking at EVERY step across 200 streams
+    // must keep familywise false-rejection rate <= alpha = 0.05 (Ville's inequality).
+    let alpha = 0.05;
+    let mut null_rejections = 0usize;
+    let total_null_streams = 200usize;
+    for stream in 0..total_null_streams {
+        let mut proc = BettingEProcess::new(0.5);
+        let mut state = (stream as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut rejected = false;
+        for _ in 0..60 {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            let u =
+                ((state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) / ((1u64 << 53) as f64);
+            let _ = proc.observe(u);
+            if proc.rejects_at(alpha) {
+                rejected = true;
+                break;
+            }
+        }
+        if rejected {
+            null_rejections += 1;
+        }
+    }
+    assert!(
+        null_rejections <= 10,
+        "optional-stopping adversary exceeded Ville bound: {null_rejections}/{total_null_streams}"
+    );
+
+    // 2. Real BettingEProcess under H1 (mean = 0.85) mints scope-bound AnytimeAccountingCandidate.
+    let mut active_eproc = BettingEProcess::new(0.5);
+    for step in 0..24u64 {
+        let obs = if step % 5 == 0 { 0.70 } else { 0.90 };
+        let _ = active_eproc.observe(obs);
+    }
+    assert!(active_eproc.rejects_at(alpha));
+    let mut eproc_state_bytes = Vec::new();
+    eproc_state_bytes.extend_from_slice(&active_eproc.len().to_le_bytes());
+    eproc_state_bytes.extend_from_slice(&active_eproc.log_e_value().to_bits().to_le_bytes());
+    let eproc_state_root =
+        fs_blake3::hash_domain("frankensim.fs-govern.test-eproc.v1", &eproc_state_bytes);
+
+    let stmt_a = "eproc ledger claim alpha";
+    let stmt_b = "eproc ledger claim beta";
+    let cls_a = "eproc-ledger/alpha";
+    let cls_b = "eproc-ledger/beta";
+    let claim_a = claim(stmt_a, cls_a);
+    let claim_b = claim(stmt_b, cls_b);
+    let charter_a = lane(stmt_a, cls_a);
+    let charter_b = lane(stmt_b, cls_b);
+    let graph = allocation_graph(&[
+        (&claim_a, "eproc-ledger/cons-a", 200),
+        (&claim_b, "eproc-ledger/cons-b", 120),
+    ]);
+    let work_a = hash("eproc-ledger/work-a");
+    let work_b = hash("eproc-ledger/work-b");
+    let scope_a = AllocationWorkScope::new(
+        &graph,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+    )
+    .expect("scope a")
+    .identity();
+    let scope_b = AllocationWorkScope::new(&graph, &claim_b, &charter_b, WorkKind::Holdout, work_b)
+        .expect("scope b")
+        .identity();
+
+    let acct_a = AnytimeAccountingCandidate::new_for_scope(
+        scope_a,
+        "fs-eproc BettingEProcess WSR",
+        1,
+        active_eproc.len(),
+        eproc_state_root,
+        hash("eproc-ledger/evidence-a"),
+    )
+    .expect("eproc accounting a");
+    let acct_b = anytime_for_scope(scope_b, "eproc-ledger/b");
+    let prof = doubt(
+        500_000,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+        FIXED_RATE_SCALE,
+    );
+    let cand_a = AllocationCandidate::new(
+        &graph,
+        &claim_a,
+        &charter_a,
+        WorkKind::Falsification,
+        work_a,
+        5,
+        1,
+        prof,
+        hash("eproc-ledger/prior-a"),
+        hash("eproc-ledger/corr-a"),
+        Some(acct_a),
+    )
+    .expect("cand a");
+    let cand_b = AllocationCandidate::new(
+        &graph,
+        &claim_b,
+        &charter_b,
+        WorkKind::Holdout,
+        work_b,
+        3,
+        1,
+        prof,
+        hash("eproc-ledger/prior-b"),
+        hash("eproc-ledger/corr-b"),
+        Some(acct_b),
+    )
+    .expect("cand b");
+    let pol = allocation_policy(
+        10,
+        2,
+        2,
+        2,
+        true,
+        AllocationFloors {
+            falsification: 5,
+            independent_check: 0,
+            holdout: 3,
+            exploration: 0,
+        },
+        "eproc-ledger/pol",
+    );
+    let decision = plan_allocations(&graph, &pol, &[cand_a.clone(), cand_b.clone()])
+        .expect("eproc allocation plan");
+    assert_eq!(decision.used_budget(), 8);
+    assert_eq!(decision.selected().len(), 2);
+
+    // 3. Admit selected reservations into PortfolioLedger with deterministic idempotency keys
+    // and verify allocator-restart replay (zero double-charge) + conflict refusal.
+    let mut ledger = PortfolioLedger::new(PortfolioPolicy {
+        global: ResourceEnvelope {
+            work_units: 8,
+            memory_bytes: 8 * 1024 * 1024,
+            reviewer_slots: 2,
+            falsification_capacity: 2,
+        },
+        max_active_mechanisms: 2,
+    });
+    for (idx, res) in decision.selected().iter().enumerate() {
+        let charter = if res.claim() == claim_a.identity() {
+            &charter_a
+        } else {
+            &charter_b
+        };
+        let mech = charter
+            .mechanism_id(&format!("alloc-mech-{idx}"), 1)
+            .expect("mechanism id");
+        let env = ResourceEnvelope {
+            work_units: res.cost(),
+            memory_bytes: 1024 * 1024,
+            reviewer_slots: 1,
+            falsification_capacity: 1,
+        };
+        let key = IdempotencyKey::derive(&format!("{}:{}", decision.identity(), res.candidate()));
+        ledger
+            .admit(charter, mech, env, key)
+            .expect("initial admission");
+        // Simulated restart / exact retry must replay without double-charging.
+        ledger
+            .admit(charter, mech, env, key)
+            .expect("idempotent restart replay");
+        // Conflicting request under the same idempotency key must refuse cleanly without mutation.
+        let mutated_env = ResourceEnvelope {
+            work_units: res.cost() + 1,
+            ..env
+        };
+        assert!(matches!(
+            ledger.admit(charter, mech, mutated_env, key),
+            Err(LaneError::IdempotencyConflict { .. })
+        ));
+    }
+    assert_eq!(ledger.active_count(), 2);
+    assert_eq!(ledger.reserved().work_units, decision.used_budget());
 }

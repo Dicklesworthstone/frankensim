@@ -1,0 +1,398 @@
+"""Offline player and receiver for BWV 1010. See data/instruments/phrases/bwv1010.md."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import struct
+
+import numpy as np
+from scipy import signal
+from scipy.io import wavfile
+from cello_receiver import LAB, RATE, C
+import cello_shell as shell
+
+DATA = LAB.parents[1] / "data"
+OPEN = (36, 43, 50, 57)
+BOW = .075  # player choice, metres from the bridge
+AFTERLENGTH = .116  # m, open-D3.material-strings supported minus speaking spans
+VIEW = (2, 1, 0, 3)  # C G D A to scene's D G C A order and vice versa
+
+
+def strings():
+    wires = []
+    for midi, tag in zip(OPEN, ("ks510_c2", "dominant", "ks510_d3", "ks510_a3")):
+        g = tag == "dominant"
+        glob = "cello-g-*/properties.tsv" if g else "cello-ks510-*/properties.tsv"
+        path, = (DATA / "matdb/seed-v1").glob(glob)
+        card = {r[3]: float(r[4]) for r in (line.split("\t") for line in
+                path.read_text().splitlines()) if r[0] == "scalar"}
+        length = card["playing_length"]
+        density = card["linear_density_" + tag]
+        bending = card["bending_stiffness_" + tag]
+        # Tune before playing, including first-order bending stiffness.
+        hz = 440 * 2**((midi-69)/12)
+        tension = density*(2*length*hz)**2 - bending*(np.pi/length)**2
+        eta = card[("loss_factor_tension_" if g else "loss_friction_") + tag]
+        eta_b = card[("loss_factor_bending_" if g else "loss_bending_") + tag]
+        twist = [0., 0., 0.]
+        if midi == 50:
+            table = DATA.parent / "crates/fs-couple/examples/material_strings/measured-torsion.tsv"
+            row, = [s.split("\t") for s in table.read_text().splitlines()
+                    if s.startswith("mansour-2016-kaplan-cello-d3-open\t")]
+            assert float(row[3]) == length
+            twist = list(map(float, row[4:7]))
+        wires.append([length, tension, density, bending, eta, eta_b, BOW, *twist])
+    return np.array(wires)
+
+
+def hair():
+    path, = (DATA / "matdb/seed-v1").glob("bow-hair-horse-*/properties.tsv")
+    card = {r[3]: float(r[4]) for r in (line.split("\t") for line in
+            path.read_text().splitlines()) if r[0] == "scalar"}
+    area = card["hairs_in_contact_with_string_at_most"] * np.pi * .000095**2
+    return [card["young_modulus_dynamic"]*area, card["nominal_ribbon_damping_pw98_model"],
+            card["cello_bow_hair_length_frog_to_tip"]]
+
+
+def wolf_weight(wires):
+    """Keep the earlier G sleeve unchanged for the shell comparison."""
+    index = OPEN.index(43)  # G afterlength
+    distance = .045  # clamp centre from bridge, player setup in metres
+    _, tension, density = wires[index, :3]
+    omega = 2*np.pi*194  # fixed-end accessory tuning, not a shell frequency
+    # Transverse dynamic stiffness of each taut segment is T k cot(k L).
+    k = omega*np.sqrt(density/tension)
+    stiffness = tension*k*sum(1/np.tan(k*d) for d in (distance, AFTERLENGTH-distance))
+    mass = stiffness/omega**2
+    if not 0 < mass < .02:
+        raise ValueError("Cannot tune this afterlength with a small brass weight")
+    return index, distance, mass
+
+
+# Stroke starts within a bar, in sixteenths. Unlisted notes are détaché.
+SLURS = {49: [0, 10], 50: [6], 51: [0], 59: [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+         60: [0, 4, 7, 8, 12], 61: [0, 4, 7, 8], 74: [0, 4, 6, 8, 10, 12, 14],
+         76: [0, 8, 12], 78: [0, 4, 6, 8, 10, 12, 14], 79: [0, 2, 4, 6, 8, 10, 12],
+         80: [0, 5, 8, 12], 81: [0, 4, 8], 88: [0, 8], 89: [0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+         90: [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}
+for bar in (56, 57, 58, 77):
+    SLURS[bar] = [0, 4, 8, 12]
+for bar in range(70, 74):
+    SLURS[bar] = [0, 2, 4, 8, 10, 12]
+
+# Interpretive markings, like a conductor's pencil marks. Fractional bar,
+# half notes/minute and right-hand speed (m/s). Interpolate through each
+# phrase, including the two statements of the opening figure.
+PHRASING = np.array([
+    (1, 37, .16), (3, 41, .22), (6, 42, .19), (9, 38, .15),
+    (13, 42, .23), (17, 41, .20), (21, 40, .17), (24, 37, .21),
+    (25, 39, .15), (28, 42, .19), (31, 42, .24), (34, 40, .19),
+    (37, 38, .17), (39, 41, .20), (43, 42, .22), (45, 40, .17),
+    (48, 39, .21), (49, 34, .18), (50, 41, .14), (52, 40, .17),
+    (56, 42, .22), (59, 38, .18), (61, 39, .20), (62, 38, .15),
+    (65, 41, .20), (70, 42, .22), (74, 40, .18), (79, 43, .23),
+    (81, 38, .17), (82, 36, .14), (85, 41, .20), (88, 40, .23),
+    (90, 36, .17), (91, 29, .18), (92, 29, .20),
+]).T
+
+
+def score(bars=91):
+    lines = (DATA / "instruments/phrases/bwv1010-prelude.tsv").read_text().splitlines()
+    notes = []
+    strokes = []
+    t = 80.
+    for line in (line for line in lines if not line.startswith("#")):
+        bar, events = line.split("\t")
+        bar = int(bar)
+        if bar > bars:
+            break
+        # Broad half-note pulse. Leave the opening bass and the return
+        # of the same figure time to speak before crossing three strings.
+        beat = np.arange(16)/16
+        beats = 60_000/np.interp(bar+beat, *PHRASING[:2])/8
+        if len(events.split()) == 8 and bar not in SLURS:
+            # Leave room for the sweep across the strings after the bass.
+            beats[:2] *= 1.13
+            beats[2:10] *= .9675
+        if bar in (1, 82):
+            beats[:2] *= 2
+        if bar == 49:
+            beats[:6] *= 1.85
+        grid = np.rint(t + np.r_[0, beats.cumsum()]).astype(int).tolist()
+        t += sum(beats)
+        chords = {}
+        for part in events.split():
+            pos, length, pitch = map(int, part.split(":"))
+            chords.setdefault(pos, []).append((pitch, length))
+        for pos, chord in sorted(chords.items()):
+            if pos in SLURS.get(bar, chords):
+                strokes.append(grid[pos])
+            below = 4
+            for rank, (pitch, length) in enumerate(sorted(chord, reverse=True)):
+                wire = max(i for i in range(below) if OPEN[i] <= pitch)
+                below = wire
+                # Roll from the bass pair to the treble pair. Let go of
+                # the lower strings with the bow, leave them free to ring.
+                bass = rank >= len(chord)-2
+                roll = 210 if bar == 91 else 125 if len(chord) > 2 else 0
+                start = grid[pos] + (0 if bass else roll)
+                if bar == 91:
+                    # Fermata. Sustain the upper pair through the third beat.
+                    length = 12
+                end = grid[pos+length] if rank < 2 else grid[pos]+roll
+                trill = bar in (61, 81) and pos == 8 and length == 6
+                edges = np.rint(np.linspace(start, end, 10)).astype(int).tolist() if trill else [start, end]
+                for i, (a, b) in enumerate(zip(edges, edges[1:])):
+                    notes.append([a, b, wire, pitch+i%2, bar])
+    return sorted(notes), strokes, round(t+1450)
+
+
+def gestures(notes, strokes, duration, wires):
+    control = np.zeros((duration+1, 4, 4))
+    control[:, :, :2] = 1.
+    # Smooth changes of bow direction. Re-centre within the usable hair
+    # length by shortening strokes that approach the tip or frog.
+    speed = np.zeros(duration+1)
+    cruise = np.zeros(duration+1)
+    x = .27
+    sign = 1
+    ease = lambda u: .5-.5*np.cos(np.pi*np.clip(u, 0, 1))
+    bars = [next(n[0] for n in notes if n[4] == bar)
+            for bar in range(1, notes[-1][4]+1)] + [duration-1450]
+    marking = np.interp(np.arange(duration+1), bars, np.arange(1, len(bars)+1))
+    bow_speed = np.interp(marking, PHRASING[0], PHRASING[2])
+    # Allocate a stroke by hand effort. For comparable stick/slip motion
+    # the load scale is Z v / beta and the work rate scales as Z v² / beta.
+    # Use open D as the player's reference speed. Double stops share
+    # the hand speed and slurred strokes keep the initial allocation.
+    impedance = np.sqrt(wires[:, 1]*wires[:, 2])
+    resistance = impedance*wires[:, 0]/wires[:, 6]
+    for start, stop in zip(strokes, strokes[1:]+[duration]):
+        end = min(stop, max(b for a, b, *_ in notes if start <= a < stop))
+        u = np.arange(end-start)
+        # Guettler start. Seat the hair at rest, then accelerate under
+        # load. A 250 Hz bow capture gives 4.73 m/s² at the 98th percentile
+        # (Pàmies-Vilà et al., cello-open-strings-bow-kinematics).
+        # A longer acceleration on the bass gives the returning wave
+        # time to capture the hair. Lift before the hand reverses.
+        pitch, string = min((m, i) for a, _, i, m, _ in notes if a == start)
+        effort = resistance[string]*2**((OPEN[string]-pitch)/12)
+        period = 1000 / (440*2**((pitch-69)/12))
+        settle = 6
+        ramp = min(.4*(end-start-settle), max(72., 11*period))
+        fall = min(.29*(end-start), 320. if end-start > 1500 else 86.)
+        rise = np.clip((u-settle)/ramp, 0, 1)
+        retreat = np.clip((end-start-u)/fall, 0, 1)
+        arc = (np.sin(np.pi/2*rise)*np.sin(np.pi/2*retreat))**1.35
+        # In the arpeggios lean into the high note, then draw away.
+        slot = int(8*(marking[start] % 1) + .5) % 8
+        emphasis = (.83, 1.15, 1., .87, 1.06, .93, .77, .79)[slot]
+        phase = (u/(end-start))**(1.28 if slot < 2 else .67)
+        pulse = bow_speed[start:end]*(.85+.48*np.sin(np.pi*phase))
+        pulse *= np.sqrt(resistance[2]/effort)
+        if 300 < end-start < 900:
+            pulse *= emphasis
+        room = .575-x if sign > 0 else x-.04
+        if room < min(.25, max(.06, (arc @ pulse)/1000)):
+            sign *= -1
+            room = .575-x if sign > 0 else x-.04
+        # Recover hair gradually after unequal slurs instead of arriving
+        # at the frog with no room left for the next down-bow.
+        pulse *= 1 + sign*(.30-x)
+        travel = (arc*pulse).sum()/1000
+        cruise[start:end] = pulse * min(1, room/travel)
+        speed[start:end] = sign * arc * cruise[start:end]
+        # The hair carries part of the load at rest. Relieve pressure
+        # faster than speed as the stick begins to lift.
+        cruise[start:end] *= np.maximum(.45*(1+rise), arc)*retreat**1.75
+        x += speed[start:end].sum()/1000
+        sign *= -1
+    control[:, :, 2] = speed[:, None]
+    last = [-1]*4
+    for j, (a, b, i, pitch, bar) in enumerate(notes):
+        idle = a - last[i]
+        legato = last[i] == a and a not in strokes
+        last[i] = b
+        ratio = 2**((OPEN[i]-pitch)/12)
+        old = control[a-10, i, 0]
+        if old == ratio and idle >= 100 and i < 2:
+            # Quiet the sympathetic bass before crossing back to it. A
+            # light finger touch absorbs returning waves for a few cycles
+            # and clears the string before the new bow stroke starts.
+            control[a-85:a-5, i, 1] *= 1 - .95*ease(np.arange(80)/24)*ease(np.arange(80, 0, -1)/22)
+        if old != ratio:
+            # A change of fingers switches between two stationary stops.
+            # A continuously moving stop here would play a glissando.
+            control[a-5:, i, 0] = ratio
+            if legato:
+                control[a-10:a, i, 1] *= 1 - .45*ease(np.arange(10)/5)*ease(np.arange(10,0,-1)/5)
+            else:
+                control[a-27:a, i, 1] *= 1 - .95*ease(np.arange(27)/12)*ease(np.arange(27, 0, -1)/5)
+        length, tension, density, _, eta, *_ = wires[i]
+        if ratio < 1:
+            control[a:b, i, 1] *= np.exp(-2*np.pi*eta)
+            # The finger can stay down briefly to let the bass ring. When
+            # it lifts, damp the old stop before opening up to the nut.
+            next_use = next((n[0] for n in notes[j+1:] if n[2] == i), duration)
+            if bar == 91:
+                # Keep the closing chord fingered while both pairs decay.
+                # Relax all four fingers together, without snapping to the nut.
+                off = notes[-1][1]
+                control[off:, i, 1] *= 1-.96*ease(np.arange(duration+1-off)/340)
+            elif next_use > b+225:
+                lift = b+115
+                control[lift:lift+90, i, 1] *= 1-.97*ease(np.arange(90)/48)*ease(np.arange(90,0,-1)/16)
+                control[lift+60:, i, 0] = 1
+        u = np.arange(b-a)
+        # Keep the load proportional to Z*v/beta for each stop. These
+        # are player settings, chosen after a bow-force sweep.
+        weight = (1.24, 1.19, .91, .81)[i]
+        normal = weight*np.sqrt(tension*density)*cruise[a:b]*length*ratio/BOW
+        # Keep the load through acceleration. Unload as the bow slows
+        # into the reversal, letting the string ring through a crossing.
+        release_stroke = b in strokes or b == notes[-1][1] or bar == 49 and a in strokes
+        # A crossing needs clearance. Reversing on the same string only
+        # requires releasing enough pressure for the next finger to land.
+        crossing = j+1 < len(notes) and notes[j+1][2] != i
+        lift = min(.12*(b-a), 43. if crossing else 12.) if release_stroke else 0.
+        release = min(.16*(b-a), 35.)
+        control[a:b, i, 3] = normal*ease(u/6)*ease((b-a-u-lift)/release)
+        if legato:
+            control[a-35:a+3, i, 3] = np.linspace(control[a-35, i, 3], normal[3], 38)
+    # Rock the fingertip on sustained stopped notes. Motion is in metres
+    # on the fingerboard and changes the wave travel distance. Keep the
+    # final 30 ms clear for the next finger's landing or shift.
+    for a, b, i, pitch, _ in notes:
+        if pitch == OPEN[i] or b-a < 300:
+            continue
+        u = np.arange(b-a)
+        travel = .0022*ease((u-30)/110)*ease((b-a-u-30)/65)
+        rate = 5.5 + .4*np.cos(a/530)
+        control[a:b, i, 0] += travel*np.sin(2*np.pi*rate*(a+u)/1000)/wires[i, 0]
+    return control, .27 + np.r_[0, np.cumsum(speed[:-1]+speed[1:])/2000]
+
+
+def images(angle, order):
+    """Unfold the listener through specular walls, in shell coordinates."""
+    index = np.arange(-order, order+1)
+    cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
+    cells = cells[np.abs(cells).sum(axis=1) <= order]
+    length = np.array([11.6, 16.7, 7.8])
+    origin = np.array([5.2, 5.1, .88])
+    mic = origin+[np.sin(angle), np.cos(angle), 0.]
+    delta = cells*length + np.where(cells%2 == 0, mic, length-mic) - origin
+    gain = np.prod(np.array([.923, .88, .94])**abs(cells), axis=1)
+    return delta*[1., -1., 1.], gain, abs(cells).sum(axis=1)
+
+
+def microphones(model, forces):
+    """Exact paths to first reflections. Group distant images by departure angle."""
+    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
+    rays = rays[np.any(rays, axis=1)]
+    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
+    kernels = [shell.receiver(model, ray, far=True) for ray in rays]
+    for angle in (-np.pi/4, 0., np.pi/4):
+        points, gain, order = images(angle, 40)
+        late = order >= 2
+        distance = np.linalg.norm(points[late], axis=1)
+        nearest = np.argmax(points[late] @ rays.T, axis=1)
+        delay = (distance-1)*RATE/C
+        strength = gain[late]/distance
+        result = np.zeros((4, kernels[0].shape[1]+int(delay.max())+2))
+        for point, wall in zip(points[~late], gain[~late]):
+            path = shell.receiver(model, point)
+            result[:, :path.shape[1]] += wall*path
+        for i, kernel in enumerate(kernels):
+            subset = nearest == i
+            t = delay[subset]
+            k = t.astype(int)
+            train = np.zeros(k.max()+2)
+            np.add.at(train, k, strength[subset]*(1-(t-k)))
+            np.add.at(train, k+1, strength[subset]*(t-k))
+            path = signal.fftconvolve(kernel, train[None, :], axes=1)
+            result[:, :path.shape[1]] += path
+        yield shell.response(forces, result)
+
+
+def export(args, notes, bow, wires, weight, model):
+    raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, 11)
+    forces = -raw[:, 3:7].astype(float)
+    work = np.einsum("ij,ij->", forces, raw[:, 7:])/RATE
+    print("Bridge work (J)", work)
+    if not 0 < work:
+        raise ValueError("Nonpositive bridge work")
+    # Replay the linear observation from each independent string load.
+    # Check it against the actual feedback velocities before evaluating air.
+    body = model[0]
+    for i in range(4):
+        port = shell.kernels(body, body[None, :, i+2], acceleration=False)
+        v = shell.response(forces, port)
+        error = np.linalg.norm(v-raw[:, i+7])/np.linalg.norm(v)
+        if not error < 1e-5:
+            raise ValueError(f"Velocity mismatch at notch {i}: {error}")
+    # The centre mic has its own reflected paths. Preserve one gain for
+    # all three channels and exactly the same time origin in both files.
+    left, centre, right = microphones(model, forces)
+    scale = max(np.max(abs(x)) for x in (left, centre, right))/.85
+    assert np.isfinite(scale) and scale > 0
+    # WebKit can retain encoder padding on mono MP3 while trimming the
+    # stereo file. Give the centre path an exact sample count with FLAC.
+    for name, channels, codec, extension in (
+        ("prelude", np.column_stack((left, right)), ["-c:a", "libmp3lame", "-b:a", "256k"], ".mp3"),
+        ("centre", centre, ["-c:a", "flac"], ".flac"),
+    ):
+        path = args.output/(name+".wav")
+        wavfile.write(path, RATE, np.rint(channels*(32767/scale)).astype("<i2"))
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-n", "-i", path,
+                        *codec, "-threads", "1",
+                        args.output/("cello-"+name+extension)], timeout=120, check=True)
+
+    # Anti-alias before downsampling force and pressure. Take contact
+    # variables at the centre sample so actual stick/slip zeros survive.
+    traces = np.empty((len(raw)//16, 14), dtype=np.float32)
+    for j, x in enumerate([*raw.T[:7], left, centre, right, *raw.T[7:]]):
+        traces[:, j] = x[::16] if j in (1, 2) else signal.resample_poly(x, 1, 16)
+    scales = abs(traces).max(axis=0)
+    assert (scales > 0).all()
+    codes = np.rint(np.sign(traces)*np.sqrt(abs(traces)/scales)*127).astype("i1")
+    spans = []
+    for i in VIEW:
+        length = wires[i, 0]
+        spans.append([length+AFTERLENGTH, (.0007, .000575, .0004, .00034)[i], length/(length+AFTERLENGTH)])
+    i, distance, mass = weight
+    header = dict(count=len(codes), rate=3000, notes=notes, scales=scales.tolist(), spans=spans,
+                  bowDistance=BOW, scalePa=scale,
+                  weight=dict(string=VIEW.index(i), distance=distance, mass=mass))
+    meta = json.dumps(header, separators=(",", ":")).encode()
+    with (args.output/"cello-prelude.bin").open("xb") as out:
+        out.write(b"BWV6"+struct.pack("<I", len(meta))+meta)
+        np.rint(bow[:-1]*100000).astype("<u2").tofile(out)
+        codes.tofile(out)
+
+
+def run(args):
+    wires = strings()
+    model = shell.modes(args.basis, wires)
+    bridge = model[0]
+    notes, strokes, duration = score(args.bars)
+    control, bow = gestures(notes, strokes, duration, wires)
+    args.output.mkdir()
+    path = args.output / "controls.f64"
+    with path.open("xb") as f:
+        rows = np.column_stack((bow, control.reshape(duration+1, 16)))
+        for row in ([duration, len(bridge)], hair(), [AFTERLENGTH], wires, bridge, rows):
+            np.asarray(row, dtype="<f8").tofile(f)
+    probes = args.output / "probes.f32"
+    weight = wolf_weight(wires)
+    subprocess.run([args.solver, path, probes, *map(str, weight)], check=True, timeout=300)
+    print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
+    export(args, notes, bow, wires, weight, model)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("basis", type=Path)
+    parser.add_argument("solver", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--bars", type=int, default=91, choices=range(1, 92))
+    run(parser.parse_args())

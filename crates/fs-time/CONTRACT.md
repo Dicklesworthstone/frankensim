@@ -1586,3 +1586,72 @@ the workspace (`SDIRK2_GAMMA`, `SDIRK2_A21`, `SDIRK2_EMBEDDED_B1`,
   injected drift refusal, Krawczyk isolation, grazing and simultaneous
   classification, R5 RK45 fallback logs, exact JVP/VJP adjoint identities and
   bouncing-ball FD saltation parity, and fail-closed cancellation.
+
+## Exact 128-bit reduced rational clock and 0-ULP IEEE-754 conversion (`rational_clock`, bead `frankensim-physika-uplift-root-0vyf4.14`)
+
+- `rational_clock::RationalTime` stores a canonical reduced signed fraction
+  `num / den` in SI seconds with invariants `num: i128`,
+  `1 <= den <= MAX_DEN` (`MAX_DEN = 2^127 - 1`), `gcd(|num|, den) == 1`, and
+  `num == 0 => den == 1`. Intermediate arithmetic (`checked_add`,
+  `checked_sub`, `checked_mul`, `checked_div`, `checked_mul_u64`, `divided_by`,
+  `advance_ticks`, `lcm_step`, `gcd_step`, `exact_ticks_of`) runs in a private,
+  pure-Rust, zero-allocation fixed-width `U320([u64; 5])` kernel (`#![deny(unsafe_code)]`,
+  zero external bignum crates). A span prefix `t0 + k * dt` requires at most
+  319 bits before GCD reduction, so intermediate products and sums cannot
+  overflow `U320`; narrowing back to `(i128, 1..2^127)` fails closed with
+  `RationalClockError::Overflow`.
+- Canonical string representation (`Display` / `parse_canonical` / `FromStr`)
+  emits `"n"` when `den == 1` (including `"0"`) and `"n/d"` when `den > 1`.
+  `parse_canonical` strictly refuses whitespace, leading `+`, leading zeros
+  (`"02/4"`, `"-0"`, `"00"`), unreduced fractions (`"2/4"`, `"0/2"`), explicit
+  `"/1"` denominators (`"3/1"`), zero or negative denominators (`"1/0"`,
+  `"1/-4"`), and 128-bit range overflow (`RationalClockError::InvalidFormat`,
+  `NonCanonical`, `ZeroDenominator`, `Overflow`).
+- `rational_clock::{ClockSpan, ClockTick, RationalClock}` provides a
+  piecewise-constant rational tick schedule (`ticks >= 1`, `dt >= 0`) with
+  automatic coalescing of consecutive equal-`dt` spans. At admission (`new` /
+  `uniform` / `push_span`), `check_interior` verifies `lcm(start.den, dt.den) < 2^127`
+  and checks that the unreduced common-denominator numerators at `tick = 1` and
+  `tick = ticks - 1` both lie within `i128` (sufficient by linearity of
+  `N(k) = A + k * B` to prove every interior tick `1 <= k < ticks` fits without
+  overflow), failing closed with `RationalClockError::InteriorOverflow` before
+  tick 0 rather than mid-simulation. `RationalClock::at(k)` locates the active
+  span via `O(log(span_count))` binary search with zero heap allocations,
+  returning `ClockTick { tick: k, time, dt }` where `at(k).time + at(k).dt ==
+  at(k + 1).time` for `0 <= k < total_ticks`, `dt == RationalTime::ZERO` at the
+  terminal tick `k == total_ticks`, and `TickOutOfRange` for `k > total_ticks`.
+- Exact 0-ULP IEEE-754 round-to-nearest-ties-to-even conversions
+  (`RationalTime::to_f64_subdivided`, `to_f32_subdivided`, `to_f64`, `to_f32`)
+  and SI [`fs_qty::Time`] interop (`to_qty_time`, `to_qty_time_subdivided`,
+  `From<RationalTime> for fs_qty::Time`) convert `num / (den * subdivisions)`
+  directly using exact `U320` shifts, `div_rem`, tie-to-even remainder checks,
+  and implicit-bit carry addition (`((e + 1022) << 52) + mant` for `f64`;
+  `((e + 126) << 23) + mant` for `f32`). Because `bit_len(den * subdivisions)
+  <= 159`, shifted numerators stay `<= 212` bits (`f64`) / `<= 183` bits (`f32`)
+  and `2 * rem <= 160` bits inside `U320`. This eliminates double rounding on
+  `>53`-bit / `>24`-bit fractions and guarantees cross-ISA bitwise determinism.
+  Exact zero (`num == 0`) always converts to `+0.0`; every representable
+  `RationalTime` satisfies `|x| <= 2^127 < f32::MAX < f64::MAX` (including
+  `i128::MIN = -2^127`, finite in both `f64` and `f32`), so neither conversion
+  can overflow to infinity; nonzero negative fractions that underflow below
+  half the smallest `f32` subnormal (`2^-150`) preserve IEEE-754 `-0.0_f32`.
+- Multi-rate rational alignment (`RationalTime::{from_hz, lcm_step, gcd_step,
+  lcm_steps, gcd_steps, exact_ticks_of}` and `MultirateAlignment::from_steps`)
+  computes exact rendezvous periods (`lcm(p_i/q_i) = lcm(p_i)/gcd(q_i)`),
+  finest common steps (`gcd(p_i/q_i) = gcd(p_i)/lcm(q_i)`), and exact integer
+  ticks per rendezvous window.
+- Zero-allocation runtime guarantee: `RationalClock::at`, `to_f64_subdivided`,
+  `to_f32_subdivided`, `to_qty_time`, `to_qty_time_subdivided`, and scalar
+  `RationalTime` arithmetic perform zero heap allocations (verified by a
+  counting `GlobalAlloc` in `tests/rational_clock.rs`).
+- Verification and no-claim boundaries: `tests/rational_clock.rs` and unit
+  tests in `src/rational_clock.rs` cover Gauntlet G0–G5 (U320 laws, exact
+  Voronoi-cell IEEE-754 0-ULP oracle across ties/subnormals/carry-outs/
+  double-rounding counterexamples/`i128::MIN`/negative `f32` underflow, `1e9`-tick
+  48 kHz zero-drift, 48 kHz + 60 Hz + 1000 Hz multi-rate LCM rendezvous,
+  span-split metamorphic invariance, admission & overflow refusals, determinism,
+  and 0-alloc proof). Storage remains fixed 128-bit reduced rationals (no
+  unbounded bignum heap growth), and `check_interior` is conservatively
+  fail-closed when `lcm(start.den, dt.den) >= 2^127` or an unreduced interior
+  common-denominator numerator leaves `i128`. Wiring into `fs-system::MultiratePlan`
+  is outside this crate's boundary.

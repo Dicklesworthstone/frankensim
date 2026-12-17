@@ -109,6 +109,7 @@ export default defineConfig({
         assemblies: resolve(here, "assemblies.html"),
         clarinet: resolve(here, "clarinet.html"),
         tinWhistle: resolve(here, "tin-whistle.html"),
+        cello: resolve(here, "cello.html"),
       },
     },
   },
@@ -117,7 +118,7 @@ export default defineConfig({
   server: {
     port: 5199,
     strictPort: false,
-    fs: { allow: ["../.."] },
+    fs: { allow: ["../..", "../../../franken_threed/tools/ingest"] },
     watch: { ignored: ["**/target/**", "**/dist/**", "**/dist-cf/**", "**/.wrangler/**", "**/.vercel/**"] },
   },
 });

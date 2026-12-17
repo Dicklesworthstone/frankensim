@@ -363,3 +363,39 @@ schema lint and wire validation remain fail-closed.
   emits `SignVerdict::CertifiedInside` / `CertifiedOutside` strictly when
   `[w_lo, w_hi]` excludes `0.5`, failing closed to `SignVerdict::Indeterminate`
   on open holes, on-surface points, `Cx` cancellation, or budget exhaustion.
+
+
+## Exact-Volume Watertight Ray-Triangle Intersector & Quantized BVH Inflation (`exact_ray`)
+
+- Opt-in exact-volume Plücker intersector (`ray_triangle_exact_volume`,
+  `ray_triangle_exact_volume_classified`, `ray_triangle_exact_volume_strict_min`,
+  and `Bvh::raycast_exact*`) leaves legacy `ray_triangle_watertight` and
+  `Bvh::raycast` untouched.
+- `signed_volume_exact` / `signed_volume_exact_scaled` canonicalize `(x, y)` and
+  `(z, w)` via lexicographical `f64::total_cmp` prior to arithmetic, guaranteeing
+  bitwise antisymmetry (`V(a, b, o, z, w).to_bits() == (-V(b, a, o, z, w)).to_bits()`)
+  on both the fast non-FMA filter (`8 * f64::EPSILON * scale`) and the stack-only
+  (`[f64; 192]`, 0 heap bytes) Shewchuk non-overlapping expansion fallback using
+  `fs_math::eft::{two_sum, two_prod}` over all 6 triple-product groups.
+- Two-factor independent power-of-two row scaling (`{x, y, o}` and `{z, w}`)
+  composed with per-axis column scaling and exact equal-coordinate cancellation
+  keeps intermediates strictly normal across mismatched extreme scales
+  (`1e150` vs `1e-150`), anisotropic axes (`1e200` vs `1e-200`), and tiny
+  coordinates (`1e-120`); `t = (num_m / denom_m) * 2^(num_exp - denom_exp)`
+  preserves exact ray distances and sign bounds even when raw volumes or `t`
+  would overflow or underflow `f64`, with automatic high-accuracy expansion
+  refinement on heavy-cancellation hits.
+- Non-finite coordinates (`NaN`/`±Inf`) in origin, direction, or triangle vertices
+  are refused immediately (`None` for ray queries, `f64::NAN` for
+  `signed_volume_exact`).
+- **No-claim boundary for coplanar rays:** rays lying in the triangle plane
+  (`ab == 0 && bc == 0 && ca == 0`, including degenerate zero-area triangles) are
+  cleanly refused with `None` rather than dividing `0 / 0`.
+- `encapsulate_decoded_extrema` / `encapsulate_decoded_extrema_per_leaf` (and
+  `Bvh::encapsulate_decoded_extrema*`) widen every leaf AABB to contain its
+  monotone-decoded extrema and propagate widened bounds bottom-up via iterative
+  post-order traversal (valid for both DFS and van Emde Boas layouts).
+- `Bvh::raycast_exact*` pairs exact-volume triangle tests with 4-ULP conservative
+  slab bounds (Ize 2013) and a fixed `[(u32, f64); 64]` stack (zero heap
+  allocations per query for depth `<= 63`), resolving ties deterministically by
+  minimum `t` then minimum `tri_index`.

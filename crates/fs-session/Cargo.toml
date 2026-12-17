@@ -21,6 +21,7 @@ fs-ledger = { path = "../fs-ledger" }
 fs-package = { path = "../fs-package" }
 fs-plan = { path = "../fs-plan" }
 fs-qty = { path = "../fs-qty" }
+fs-substrate = { path = "../fs-substrate" }
 fs-voi = { path = "../fs-voi" }
 
 [dev-dependencies]

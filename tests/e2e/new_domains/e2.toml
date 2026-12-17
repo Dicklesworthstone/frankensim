@@ -1,0 +1,186 @@
+# E2 — Dynamic interaction: multibody, SE(3) Lie-group lanes, contact, dry tribology
+# (epic frankensim-ext-epic-e2-q8wx, phase battery frankensim-ext-e2-test-battery-xxgv).
+# Immutable 11-case membership owned exclusively by frankensim-ext-e2-test-battery-xxgv.
+schema = "frankensim.new-domains.case-manifest.v1"
+phase = "e2"
+obs_event_identity_version = 10
+
+[[case]]
+id = "e2.se3_integrator_lanes"
+version = 1
+purpose = "SE(3) Lie-group exponential, RKMK4+Bortz SO(3), and variational Euler-Poincare integrator lanes in fs-time."
+owning_bead = "frankensim-ext-time-se3-lanes-3ol0"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-time", "--test", "se3", "--test", "rkmk4"]
+expected_output_pattern = "test result: ok."
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Asymmetric rigid-body energy/momentum conservation, 4th-order RKMK+Bortz convergence, and honest conditional claim tags."
+
+[[case]]
+id = "e2.validated_step_events"
+version = 1
+purpose = "ValidatedStep true-flow tubes, Krawczyk certified multi-guard event isolation, Index-1/2 DAE manifold residual tubes, R5 RK45 fallback authority logs, and L1 fs-ad::saltation schedule handoff."
+owning_bead = "frankensim-ext-time-validated-step-ow2o"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-time --test validated_step_events_e2 e2_validated_step_events_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_VALIDATED_STEP_EVENTS_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_VALIDATED_STEP_EVENTS_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Harmonic validated tube encloses 1e-12 RK45 reference at all endpoints, Krawczyk linear root width <1e-12, ballistic transverse/grazing/simultaneous classification, DAE manifold residual <=0.05, R5 fallback err <1e-7, bitwise replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e2.mbd_core"
+version = 1
+purpose = "Rigid multibody core: PGA double-cover motors, certified GeometricMoments x density spatial inertia, Krawczyk ConstraintStateEnclosure vs ConstraintResidualReceipt, canonical ProjectionReceipt, Generalized-alpha GGL Index-2 DAE, and discrete Lagrange-d'Alembert nonholonomic lane with ledgered slip transition."
+owning_bead = "frankensim-ext-mbd-core-vqqt"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-mbd --test mbd_core_e2 e2_mbd_core_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_MBD_CORE_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_MBD_CORE_OK"
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Asymmetric Euler top energy drift <1e-11 and momentum drift <1e-12, large-angle 60 deg pendulum period within 1e-3 s of exact AGM elliptic integral, Krawczyk manifold distance bound <1e-13 m, Chaplygin sleigh no-slip energy drift <1e-13 J and zero ideal work <1e-15 W with ledgered low-traction slip transition, bitwise replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e2.contact_detection_ccd"
+version = 1
+purpose = "Capability-routed broad/narrow-phase contact detection and certified CCD over screw/motor motions."
+owning_bead = "frankensim-ext-contact-detection-ccd-tqag"
+gauntlet_tier = "G1"
+entry_command = ["cargo", "test", "-q", "--locked", "--offline", "--release", "-j", "2", "-p", "fs-contact", "--test", "contact"]
+expected_output_pattern = "test result: ok."
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Zero tunneled contacts on analytic screw CCD fixtures; conservative broadphase matches exact narrowphase."
+
+[[case]]
+id = "e2.contact_ipc"
+version = 1
+purpose = "IPC smooth log-barrier contact lane with interval-certified CCD, conditional non-intersection receipts, Li et al. 2020 C^1 mollified Coulomb friction, and explainable lane selection."
+owning_bead = "frankensim-ext-contact-ipc-lane-wmwt"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-contact --test contact_ipc_e2 e2_contact_ipc_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_CONTACT_IPC_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_CONTACT_IPC_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Fast drop certifies ConditionalVerified non-intersection across 45 steps with ccd_clamps>0 and BE dissipation closure, 2-sphere collision momentum err<1e-7, sliding friction dissipation>0.05 J, bitwise digest replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e2.contact_nonsmooth"
+version = 1
+purpose = "Moreau-Jean non-associated Signorini-Coulomb contact stepper with penetration bounds, Painleve existence/nonexistence/nonuniqueness classification, and PO-21 dissipation partitioning."
+owning_bead = "frankensim-ext-contact-nonsmooth-lane-oh0i"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-mbd --test contact_nonsmooth_e2 e2_contact_nonsmooth_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_CONTACT_NONSMOOTH_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_CONTACT_NONSMOOTH_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Coulomb flat arrest time within dt and tangential dissipation err<1e-10, zero static incline creep, Painleve uniform-rod mu_c=4/3 err<1e-14, PO-21 energy partition closure <1e-14, bitwise replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e2.tribology_dry"
+version = 1
+purpose = "Dry friction ladder, ordered fs-matdb InterfaceSystemCard receipts, Hertz closed forms, thermal partition/flash temperature, Archard wear, and checkpointed runtime replay."
+owning_bead = "frankensim-ext-tribo-dry-baseline-tgbj"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-tribo --test tribology_dry_e2 e2_tribology_dry_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_TRIBOLOGY_DRY_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_TRIBOLOGY_DRY_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Hertz sphere/cylinder closed-form error <1e-13, block-on-incline stick/slip exact at tan(theta)=mu_s, real seed-v1 matdb receipts, work=heat_a+heat_b+other closure <1e-14, effusivity flash equality, Archard wear & checkpoint replay."
+
+[[case]]
+id = "e2.geneva_retention"
+version = 1
+purpose = "Parametric Geneva intermittent-motion ideal G1 closed forms, interval-certified engagement/disengagement transitions, two-case honesty (zero-clearance IdealFormClosureCertificate vs real-clearance DwellRetentionCertificate), brute-force sampled motion falsifier, and wear-box sensitivity."
+owning_bead = "frankensim-ext-kinematics-geneva-retention-48i4"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test geneva_retention_e2 e2_geneva_two_case_honesty_form_closure_vs_clearance_retention -- --exact --nocapture 2>&1 | awk "/^E2_GENEVA_RETENTION_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E2_GENEVA_RETENTION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Ideal 3..=16 station Geneva closed-form motion, interval transition certification, nonzero-clearance form-closure refusal, global-box DwellRetentionCertificate verified by brute-force sampled-motion falsifier."
+
+[[case]]
+id = "e2.adjoint_composition"
+version = 1
+purpose = "Hybrid adjoint composition over L1 fs-ad saltation schedules, operator-family VJP completeness lint, and central-FD gradient evidence gate."
+owning_bead = "frankensim-ext-adjoint-composition-easb"
+gauntlet_tier = "G1"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-adjoint --test adjoint_composition_e2 e2_adjoint_composition_end_to_end_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_ADJOINT_COMPOSITION_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_ADJOINT_COMPOSITION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Two-bounce hybrid saltation gradient vs central-FD max_rel_err<1e-7 across 5 informative dirs, weighted Hodge star & sparse linear VJP adjoint err<1e-13, bitwise replay, and 4/4 hostile refusals."
+
+[[case]]
+id = "e2.geneva_flagship"
+version = 1
+purpose = "Geneva intermittent-motion retention and wear-envelope verification gate (deferred standalone fs-geneva-e2e flagship placeholder bound to real fs-kinematics retention producer until un-deferred)."
+owning_bead = "frankensim-ext-flagship-geneva-b4hj"
+gauntlet_tier = "G2"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-kinematics --test geneva_retention_e2 -- --nocapture 2>&1 | awk "/^E2_GENEVA_RETENTION_OK/{print; fflush(); next} /^(error|thread )|FAILED|panicked/{print > \"/dev/stderr\"}"']
+expected_output_pattern = "E2_GENEVA_RETENTION_OK"
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Real fs-kinematics Geneva retention & wear-box suite; full standalone fs-geneva-e2e flagship bead b4hj remains deferred."
+
+[[case]]
+id = "e2.integrated_dynamic_interaction"
+version = 1
+purpose = "Integrated E2 G3/G5 Lie-algebra/PGA dynamic interaction gate: full-scene PGA sandwich frame invariance (Ad/Ad* power pairing, PointPlaneRattle projection, RKMK4+Bortz SO(3), and SE(3) rigid-body steps), variational time-reversal invariance, mirrored-scene axial parity, bitwise BLAKE3 replay, and 4/4 hostile refusals."
+owning_bead = "frankensim-ext-e2-test-battery-xxgv"
+gauntlet_tier = "G3"
+entry_command = ["bash", "-o", "pipefail", "-c", 'cargo test -q --locked --offline --release -j 2 -p fs-mbd --test integrated_dynamic_interaction_e2 e2_integrated_dynamic_interaction_gate -- --exact --nocapture 2>&1 | while IFS= read -r line; do case "$line" in E2_INTEGRATED_DYNAMIC_INTERACTION_OK*) printf "%s\n" "$line";; error*|*FAILED*|*panicked*|*"test result:"*) printf "%s\n" "$line" >&2;; esac; done']
+expected_output_pattern = "E2_INTEGRATED_DYNAMIC_INTERACTION_OK"
+profiles = ["smoke"]
+seed = 0
+seed_overridable = false
+max_wall_seconds = 1800
+expected = "authority"
+determinism_class = "repo-deterministic"
+qoi_notes = "Full-scene PGA sandwich conjugacy <1e-11, Ad/Ad* power err <1e-13, RKMK4 left-equivariance <1e-13, variational time-reversal <1e-11, XZ-mirror axial parity <1e-12, bitwise BLAKE3 replay, 4/4 hostile refusals."
+
+[[negative]]
+id = "e2-negative-schema-mismatch"
+purpose = "shared runner refuses a manifest whose schema string is not admitted"
+probe = "schema-mismatch"
+expect_exit = 10
+
+[[negative]]
+id = "e2-negative-duplicate-case-id"
+purpose = "shared runner refuses duplicate immutable case_ids in E2 manifest"
+probe = "duplicate-case-id"
+expect_exit = 10

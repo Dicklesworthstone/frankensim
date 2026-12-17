@@ -419,3 +419,26 @@ transport data.
 - The generic callback seam is not itself `Cx` integration and does not prove
   request→drain→finalize behavior, leak freedom, or cross-ISA/thread-count bit
   stability for a surrounding async or future parallel scope.
+
+## Independent tetrahedral equilibrated-flux & region-mean consumer audit (`tet::audit`)
+
+- `tet::verify_energy_bound_independently` re-validates a presented
+  `EnergyBound` from raw problem inputs and candidate fields without trusting
+  the producer's majorant or forest solve: it checks every shared interior and
+  matching-contact face for normal-flux continuity, every Neumann face for exact
+  `q_N * area` agreement, every tetrahedron for local divergence equilibrium,
+  global exterior flux balance, outward Prager-Synge + Robin + Contact majorant
+  recomputation, and independent rooted-forest conservative witness existence.
+- `tet::seal_region_mean_certificate` and `tet::verify_region_mean_certificate`
+  bind the canonical problem, declared functional label/selection, candidate
+  fields, and flux/bound arrays under domain-separated BLAKE3 digests
+  (`fs-verify.tet.region-mean-certificate.v1`) and independently verify primal
+  and dual equilibrated fluxes, exact residual correction, remainder, volume,
+  and final enclosure. Any mutation to QoI, conductivity, source, BCs, single-
+  patch flux, residual, enclosure, or digest fails closed.
+- `tet::evaluate_upper_bound_requirement` and `tet::aggregate_verdicts` enforce
+  that `NoData` or `Estimated` terms never yield `Satisfied` and `Indeterminate`
+  never aggregates into `Satisfied`.
+- No-claim: remains domain-conditional on conforming non-overlapping polyhedral
+  tetrahedralizations and nominal linear constant-tensor/affine-source PDEs;
+  does not certify CAD fidelity, nonlinear `k(T)`, or unstated input uncertainty.

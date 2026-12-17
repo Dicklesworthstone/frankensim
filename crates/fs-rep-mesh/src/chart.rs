@@ -14,6 +14,7 @@
 use crate::certified_winding::{
     CertifiedWindingBudget, CertifiedWindingStats, CertifiedWindingTree, SignVerdict,
 };
+use crate::exact_ray::ExactBvhHit;
 use crate::sah_bvh::{BvhBuildError, BvhHit, BvhTraversalStats, SahBuildBudget, SahCostCertificate};
 use crate::winding::{Soup, WindingOctree};
 use fs_evidence::NumericalCertificate;
@@ -463,6 +464,34 @@ impl MeshChart {
         t_max: f64,
     ) -> (Option<BvhHit>, BvhTraversalStats) {
         self.bvh.raycast_with_stats(&self.soup, origin, dir, t_max)
+    }
+
+    /// Exact-volume watertight raycast over `[t_min, t_max]` using adaptive
+    /// Shewchuk-expansion fallback (`0` heap allocations for BVH depth `<= 63`).
+    #[must_use]
+    pub fn raycast_exact(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+    ) -> Option<BvhHit> {
+        self.bvh.raycast_exact(&self.soup, origin, dir, t_min, t_max)
+    }
+
+    /// Classified exact-volume watertight raycast over `[t_min, t_max]`
+    /// returning hit distance, triangle index, interior/edge/vertex kind, and
+    /// orientation sign.
+    #[must_use]
+    pub fn raycast_exact_classified(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+    ) -> Option<ExactBvhHit> {
+        self.bvh
+            .raycast_exact_classified(&self.soup, origin, dir, t_min, t_max)
     }
 
     /// Build a reusable outward-rounded hierarchical dipole tree over this

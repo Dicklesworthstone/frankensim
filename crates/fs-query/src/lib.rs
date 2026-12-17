@@ -62,6 +62,12 @@ pub mod primitives;
 /// and 4-wide SoA edge blocks (`HullEdgeBlocks4`) for hill-climbing support.
 pub mod hull;
 
+/// Concavity-preserving concave-to-convex mesh decomposition via surface-normal
+/// ray-exit tolerance, reentrant-crease interior-bisector splitting, manifold
+/// shell extraction, and Van Oosterom–Strackee solid-angle cavity pairing
+/// (bead `frankensim-physika-uplift-root-0vyf4.3`).
+pub mod convex_decomp;
+
 /// Shrunk-core Montanari signed-volume GJK and caller-scratch zero-allocation
 /// EPA with packed 3×10-bit vertex indices and degeneracy recovery.
 pub mod gjk_epa;
@@ -116,9 +122,15 @@ pub use convex::{
     ConvexOrientedBox, ConvexSeparation, ConvexSphere, ConvexSupportMap, convex_separation,
     convex_separation_with_inflation,
 };
+pub use convex_decomp::{
+    DEFAULT_DECOMP_MAX_BYTES, DEFAULT_DECOMP_MAX_DEPTH, DEFAULT_DECOMP_MAX_PARTS,
+    DEFAULT_DECOMP_MAX_WORK_UNITS, DecompBudget, DecompConfig, DecompError, DecomposedPart,
+    DecomposedSolid, DecompositionSurfaceFallback, OrientationPolicy, decompose_concave_indexed,
+    decompose_concave_mesh, shell_winding_det, triangle_winding_det,
+};
 pub use moments::{
-    GeometricMoments, MAX_MOMENT_CELLS, MomentEnclosure, SecondMoments, geometric_moments,
-    geometric_moments_with_inflation,
+    GeometricMoments, MAX_MOMENT_CELLS, MeshMoments, MeshMomentsError, MomentEnclosure,
+    SecondMoments, geometric_moments, geometric_moments_with_inflation,
 };
 pub use penetration::{
     CONVEX_PENETRATION_DEFAULT_ITERATIONS, CONVEX_PENETRATION_MAX_ITERATIONS, ConvexOverlapWitness,

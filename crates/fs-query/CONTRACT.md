@@ -749,3 +749,58 @@ law (10,000 normals and hints, extreme scales, parallel hints, tilted planes),
 roller hints, support maximality, exact closest points, ellipsoid Lagrange
 conditions, near-parallel segments, the certified support-map bridge and
 refusals.
+
+
+## Concavity-preserving convex decomposition, scale-normalized hulls, and cancellation-free mesh moments
+
+`convex_decomp` (`decompose_concave_mesh`, `decompose_concave_indexed`),
+`ConvexHull::from_points_scale_normalized`, and `MeshMoments` (bead
+`frankensim-physika-uplift-root-0vyf4.3`) provide pure-Rust L2 geometry
+primitives for concave rigid-body decomposition and unit-density geometric
+mass integration:
+
+- `MeshMoments` integrates signed tetrahedra shifted relative to a local
+  reference vertex `p0` (never the world origin) with `fs_math::dd::Dd`
+  compensated summation and optional exact power-of-two scale guards. Inertia
+  diagonals are formed strictly from transverse variances `I_ii = C_jj + C_kk`
+  (never `tr(C) - C_ii`) so shifted slender rods preserve axial inertia without
+  catastrophic cancellation. Moments remain material-free unit-density
+  geometric integrals (`unit_mass_inertia`, `unit_density_inertia`); downstream
+  owners supply cited `fs-matdb` densities.
+- `ConvexHull::from_points_scale_normalized` shifts input clouds by their AABB
+  midpoint `mid` and divides by `size = max_extent` into `[-0.5, 0.5]^3` before
+  constructing the hull, returning `(ConvexHull, mid, size)` and eliminating
+  large-offset subtraction cancellation (`1e8 m`) and `span^3` overflow or
+  underflow across extreme physical scales (`1e-110..1e110 m`).
+- `decompose_concave_mesh` unifies coincident UV-split vertices by exact
+  coordinates, pairs opposite directed half-edges via Union-Find to isolate
+  closed oriented 2-manifold shells, and pairs inward-oriented cavity shells
+  (`volume < 0`) with their smallest-volume enclosing positive outer shell via
+  AABB containment and Van Oosterom–Strackee normalized winding number
+  (`|W| > 0.5`, i.e. `|Omega| > 2*pi`) evaluated strictly with
+  `fs_math::det::atan2` and `Dd` summation. Standalone globally inverted shells
+  obey `OrientationPolicy` (`RefuseInverted` default; `FlipInverted` opt-in).
+- Concavity is measured by 7-point-per-triangle surface-normal ray-exit depth
+  in normalized hull coordinates against wall-thickness-aware tolerance
+  `tau = min(0.02 * max_extent, V / A)` (caller-overridable). Splitting prefers
+  balanced sharp reentrant creases (`(n_other x n_this) . (q - p) > 0.3 * ||q - p||`,
+  interior bisector `normalize(n_other - n_this)`), falls back to 5-iteration
+  deterministic power iteration snapped within `0.15 * (high - low)` on smooth
+  concavities, clips triangles and creases via canonical Sutherland–Hodgman
+  clipping, and cleanly discards zero-thickness sub-regions below `0.05 * tol`
+  (recorded in `discarded_sliver_count`).
+- Authority, determinism, and refusal semantics: `DecomposedSolid.authority` is
+  always `NumericalKind::Estimate` (surface-sampled concavity bound over 7
+  points per triangle, not a certified Hausdorff enclosure). Execution is
+  bitwise deterministic on the same ISA, enforces explicit
+  `DecompBudget { max_parts, max_depth, max_work_units, max_bytes }`, polls `Cx`
+  cancellation throughout, and fails closed with typed refusals on open
+  boundaries, duplicate/non-manifold edges, zero-volume shells,
+  triangle-triangle self-intersections (`DecompositionSurfaceFallback`),
+  standalone inverted shells (`InvertedShell`), budget exhaustion
+  (`BudgetExceeded`), and cancellation (`Cancelled`). `tests/convex_decomp.rs`
+  covers G0–G5 invariants, analytical moment oracles, canonical engineering
+  fixtures (12-tooth spur gear, hollow box, L-bracket, C-channel, escapement
+  wheel, hollow cylinder, concave impact crater) with recess probe clearance,
+  scale/translation metamorphics, budget/cancellation/non-solid refusals, and
+  bitwise replay determinism.

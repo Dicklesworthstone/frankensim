@@ -1525,12 +1525,16 @@ dependencies = [
  "fs-adjoint",
  "fs-alloc",
  "fs-asbuilt",
+ "fs-ascent",
  "fs-assimilate",
  "fs-blake3",
  "fs-conduction",
  "fs-evidence",
  "fs-exec",
  "fs-matdb",
+ "fs-opt",
+ "fs-qty",
+ "fs-render",
  "fs-rep-mesh",
  "fs-report",
  "fs-scenario",
@@ -2771,7 +2775,9 @@ dependencies = [
  "fs-exec",
  "fs-geom",
  "fs-ivl",
+ "fs-math",
  "fs-obs",
+ "fs-rand",
  "fs-rep-sdf",
 ]
 
@@ -2946,6 +2952,7 @@ dependencies = [
  "fs-plan",
  "fs-qty",
  "fs-regime",
+ "fs-substrate",
  "fs-voi",
 ]
 
@@ -3193,6 +3200,7 @@ dependencies = [
  "fs-math",
  "fs-mms",
  "fs-phs",
+ "fs-qty",
  "fs-solver",
  "fs-vvreg",
  "fsci-integrate",

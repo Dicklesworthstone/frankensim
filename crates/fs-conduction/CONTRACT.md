@@ -6799,3 +6799,27 @@ refusal of temperature-dependent conductivity and non-insulated boundaries.
 No claim: `ConductionBody::owned` covers constant conductivity and uniform
 volumetric heat capacity only; temperature-dependent `k(T)` and
 `EnthalpyBody` remain on their borrowed constructors.
+
+## Localized regularized-peak functional & consumer audit (`verification::region::hotspot`)
+
+`verification::region::hotspot::{bound_hotspot_peak, solve_with_hotspot_peak_bound}`
+selects an explicit localized cell patch (`VertexStar` or `Ball`) around the
+hottest vertex of a declared region, computes a Verified Prager-Synge enclosure
+for the regularized peak average `J_rho(u)` labeled
+`hotspot-regularized-peak-mean-temperature`, derives a rigorous Verified lower
+bound on `ess sup u` via the exact integral mean-value inequality, and pairs it
+with the sharpest admitted continuum comparison upper barrier (`OneSidedSlab`,
+`TwoSidedSlab`, or `LayeredContactSlab`) plus its explicit outward
+`regularization_gap_upper_k`, or explicit `PeakUpperBound::NoData` when no
+continuum barrier applies (never fabricating a 3-D point-maximum upper bound
+from `H^1` energy error alone). Every returned `HotspotPeakBound` is sealed with
+canonical BLAKE3 digests and independently re-verified via
+`fs_verify::tet::verify_region_mean_certificate` (`audit_region_certificate`
+exposes the same independent check to callers).
+
+No claim: temperature-dependent `k(T)` refuses (frozen conductivity never mints
+Verified); non-slab geometries emit `PeakUpperBound::NoData` so upper
+`temperature-max` requirements remain `Indeterminate` unless the Verified lower
+bound already exceeds the limit (`Violated`). Unstated material, boundary, or
+model-form uncertainty terms force `Indeterminate` and never aggregate into
+`Satisfied`.

@@ -113,6 +113,10 @@ name = "plasticity"
 path = "tests/plasticity/main.rs"
 
 [[test]]
+name = "rod_dynamics"
+path = "tests/rod_dynamics.rs"
+
+[[test]]
 name = "solid_core_thermal"
 path = "tests/solid_core_thermal/main.rs"
 

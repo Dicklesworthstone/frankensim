@@ -8,10 +8,11 @@
 //! is edited here. `drive` records name the node nearest a point on a part and the global direction of a unit force there.
 //!
 //!   shell_body_modes ASSEMBLY.tsv PACK_DIR [--modes N] [--fmin HZ] [--fmax HZ] [--omega RAD_S] [--drilling-alpha A] [--shapes PATH]
-//!                    [--node-shapes PATH] [--fholes RASTER.tsv] [--point-mass PART:MASS_KG:NODE,NODE,...]
+//!                    [--node-shapes PATH] [--modal-basis PATH] [--fholes RASTER.tsv] [--point-mass PART:MASS_KG:NODE,NODE,...]
 //!
 //! `PACK_DIR/<pack>.fsmatpk` is read for each pack name in the table. `--shapes` writes the displacement of the top and back
 //! nodes along their directors; `--node-shapes` writes the three displacement components of every node of every part.
+//! `--modal-basis` keeps the entire signed, mass-normalized basis for reciprocal loads and spatial observers.
 //! `--point-mass` (repeatable) shares a mass equally over nodes of a part, as a v4 profile's `point-mass` record does.
 //! `--fholes` computes the sound holes' conductance from their raster (`frankensim.specimen-raster-runs.v1`) with
 //! `fs_bem::plate_aperture` at the table's neck length, and the neck becomes the circular flanged neck of that conductance.
@@ -515,7 +516,7 @@ fn jacobi(mut a: Vec<Vec<f64>>) -> (Vec<f64>, Vec<Vec<f64>>) {
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 3 {
-        return Err("usage: shell_body_modes ASSEMBLY.tsv PACK_DIR [--modes N] [--fmin HZ] [--fmax HZ] [--omega RAD_S] [--drilling-alpha A] [--projection-work TERMS] [--shapes PATH] [--node-shapes PATH] [--fholes RASTER.tsv] [--point-mass PART:MASS_KG:NODE,NODE,...]".into());
+        return Err("usage: shell_body_modes ASSEMBLY.tsv PACK_DIR [--modes N] [--fmin HZ] [--fmax HZ] [--omega RAD_S] [--drilling-alpha A] [--projection-work TERMS] [--shapes PATH] [--node-shapes PATH] [--modal-basis PATH] [--fholes RASTER.tsv] [--point-mass PART:MASS_KG:NODE,NODE,...]".into());
     }
     let (mut n_modes, mut fmin, mut fmax, mut omega) = (
         10usize,
@@ -525,6 +526,7 @@ fn main() -> Result<()> {
     );
     let mut shapes: Option<String> = None;
     let mut node_shapes: Option<String> = None;
+    let mut modal_basis: Option<String> = None;
     let mut fholes: Option<String> = None;
     let mut drilling_alpha = DRILLING_ALPHA;
     let mut projection_work = PROJECTION_WORK;
@@ -541,12 +543,14 @@ fn main() -> Result<()> {
             "--projection-work" => projection_work = value.parse()?,
             "--shapes" => shapes = Some(value.clone()),
             "--node-shapes" => node_shapes = Some(value.clone()),
+            "--modal-basis" => modal_basis = Some(value.clone()),
             "--fholes" => fholes = Some(value.clone()),
             "--point-mass" => point_mass_flags.push(value.clone()),
             other => return Err(format!("unknown flag {other}").into()),
         }
     }
-    let table = parse(&fs::read_to_string(&args[1])?)?;
+    let source = fs::read_to_string(&args[1])?;
+    let table = parse(&source)?;
     let dir = Path::new(&args[2]);
     for (k, v) in &table.meta {
         println!("meta {k} = {v}");
@@ -914,6 +918,36 @@ fn main() -> Result<()> {
         }
     }
     let (order, vectors) = (open_order, open_vectors);
+    if let Some(path) = modal_basis {
+        // Store the factors, avoiding an O(nodes * modes²) matrix product here.
+        // Embed the original table so later observers cannot mix up node orders.
+        let mut out = std::io::BufWriter::new(fs::File::create_new(path)?);
+        out.write_all(b"FSHELL01")?;
+        for size in [source.len(), n, total_nodes] {
+            out.write_all(&(size as u64).to_le_bytes())?;
+        }
+        out.write_all(source.as_bytes())?;
+        for &idx in &order {
+            let w = open_values[idx].sqrt();
+            let v: Vec<_> = vectors.iter().map(|row| row[idx]).collect();
+            // rad/s, solid loss rate (1/s), signed outward neck volume shape
+            // (m²/sqrt(kg)), then the n dry-shell coefficients of the wet mode.
+            let rate = w / q_hysteretic(&v[..n], w);
+            for value in [w, rate, a_neck * v[n]].iter().chain(&v[..n]) {
+                out.write_all(&value.to_le_bytes())?;
+            }
+        }
+        for part in image.physical_modes() {
+            for mode in part {
+                for node in mode.chunks_exact(6) {
+                    for value in &node[..3] {
+                        out.write_all(&value.to_le_bytes())?;
+                    }
+                }
+            }
+        }
+        out.flush()?;
+    }
     // Share of the shell kinetic energy that each group of parts carries in every open-sound-hole mode, with lumped nodal masses
     // (a third of each triangle's area x thickness x density): a mode carried by one small part, such as the bridge, shows here.
     let mut lumped: Vec<Vec<f64>> = table

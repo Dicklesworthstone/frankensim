@@ -4053,6 +4053,7 @@ struct Inner {
     recovered_durable_claims: BTreeSet<fs_blake3::ContentHash>,
     durable_recovery_membership_verified: bool,
     program_risk_publications: BTreeSet<fs_blake3::ContentHash>,
+    host_ledgers: BTreeMap<u64, crate::preflight::HostBudgetLedger>,
 }
 
 fn checked_retained_add(current: usize, added: usize) -> usize {
@@ -7547,6 +7548,191 @@ impl Governor {
             encoded_bytes: prepared.encoded_bytes,
             remaining_dirty,
         })
+    }
+
+    /// Evaluate a [`CapabilityToken`] against OS address-space limits, cgroup
+    /// CPU quotas, and `RULE 1.1` ceilings without mutating governor state.
+    pub fn preflight_check(
+        &self,
+        token: &CapabilityToken,
+        preflight: &crate::preflight::HostPreflight,
+    ) -> Result<crate::preflight::PreflightAdmission, crate::preflight::ActionableRefusal> {
+        preflight.check_capability_token(token)
+    }
+
+    /// Open a declared session only after clearing [`crate::preflight::HostPreflight`]
+    /// (OS `RLIMIT_AS`, cgroup CPU quota, and `RULE 1.1` defaults or written
+    /// owner override), and bind a session-local [`crate::preflight::HostBudgetLedger`].
+    pub fn open_session_preflighted(
+        &self,
+        open_id: SessionOpenId,
+        token: CapabilityToken,
+        preflight: &crate::preflight::HostPreflight,
+    ) -> Result<SessionOpenReceipt, crate::preflight::PreflightSessionError> {
+        let admission = preflight.check_capability_token(&token)?;
+        let session_id = token.session.0;
+        let receipt = self.register_session(open_id, token, None, false)?;
+        let mut g = self.inner.lock().expect("governor lock");
+        g.host_ledgers
+            .entry(session_id)
+            .or_insert_with(|| {
+                crate::preflight::HostBudgetLedger::new(
+                    admission.admitted_bytes,
+                    preflight.probe(),
+                )
+            });
+        Ok(receipt)
+    }
+
+    /// Gated counterpart of [`Governor::open_session_preflighted`], binding
+    /// both the session's cancellation gate and its [`crate::preflight::HostBudgetLedger`].
+    pub fn open_session_preflighted_gated(
+        &self,
+        open_id: SessionOpenId,
+        token: CapabilityToken,
+        gate: Arc<CancelGate>,
+        preflight: &crate::preflight::HostPreflight,
+    ) -> Result<SessionOpenReceipt, crate::preflight::PreflightSessionError> {
+        let admission = preflight.check_capability_token(&token)?;
+        let session_id = token.session.0;
+        let receipt = self.register_session(open_id, token, Some(gate), false)?;
+        let mut g = self.inner.lock().expect("governor lock");
+        g.host_ledgers
+            .entry(session_id)
+            .or_insert_with(|| {
+                crate::preflight::HostBudgetLedger::new(
+                    admission.admitted_bytes,
+                    preflight.probe(),
+                )
+            });
+        Ok(receipt)
+    }
+
+    /// Attach a [`crate::preflight::HostBudgetLedger`] to an already-open
+    /// session (e.g., opened via [`Governor::open_session_granted`]) after
+    /// verifying its admitted token against `preflight`.
+    pub fn bind_host_preflight(
+        &self,
+        session: SessionId,
+        preflight: &crate::preflight::HostPreflight,
+    ) -> Result<crate::preflight::PreflightAdmission, crate::preflight::PreflightSessionError> {
+        let token = self.token(session)?;
+        let admission = preflight.check_capability_token(&token)?;
+        let mut g = self.inner.lock().expect("governor lock");
+        g.host_ledgers
+            .entry(session.0)
+            .or_insert_with(|| {
+                crate::preflight::HostBudgetLedger::new(
+                    admission.admitted_bytes,
+                    preflight.probe(),
+                )
+            });
+        Ok(admission)
+    }
+
+    /// Charge a pre-allocation workspace reservation against the session's
+    /// bound [`crate::preflight::HostBudgetLedger`].
+    pub fn host_budget_charge(
+        &self,
+        session: SessionId,
+        module_id: &str,
+        bytes_per_item: u64,
+        count: u64,
+    ) -> Result<u64, crate::preflight::PreflightSessionError> {
+        let mut g = self.inner.lock().expect("governor lock");
+        if !g.tokens.contains_key(&session.0) {
+            return Err(SessionError::UnknownSession { id: session.0 }.into());
+        }
+        let Some(ledger) = g.host_ledgers.get_mut(&session.0) else {
+            return Err(crate::preflight::ActionableRefusal::new(
+                "governor.preflight_unbound",
+                "governor",
+                "session.host_budget",
+                format!(
+                    "Session {} has no bound HostBudgetLedger",
+                    session.0
+                ),
+                "open the session with open_session_preflighted or call bind_host_preflight first",
+                None,
+            )
+            .into());
+        };
+        Ok(ledger.charge_for_module(module_id, bytes_per_item, count)?)
+    }
+
+    /// Reconcile a module's retained workspace footprint across step boundaries
+    /// in the session's bound [`crate::preflight::HostBudgetLedger`].
+    pub fn host_budget_reconcile_retained(
+        &self,
+        session: SessionId,
+        module_id: &str,
+        new_retained_bytes: u64,
+    ) -> Result<crate::preflight::RetainedDelta, crate::preflight::PreflightSessionError> {
+        let mut g = self.inner.lock().expect("governor lock");
+        if !g.tokens.contains_key(&session.0) {
+            return Err(SessionError::UnknownSession { id: session.0 }.into());
+        }
+        let Some(ledger) = g.host_ledgers.get_mut(&session.0) else {
+            return Err(crate::preflight::ActionableRefusal::new(
+                "governor.preflight_unbound",
+                "governor",
+                "session.host_budget",
+                format!(
+                    "Session {} has no bound HostBudgetLedger",
+                    session.0
+                ),
+                "open the session with open_session_preflighted or call bind_host_preflight first",
+                None,
+            )
+            .into());
+        };
+        Ok(ledger.reconcile_retained(module_id, new_retained_bytes)?)
+    }
+
+    /// Read a point-in-time snapshot of the session's host workspace budget.
+    pub fn host_budget_snapshot(
+        &self,
+        session: SessionId,
+    ) -> Result<crate::preflight::HostBudgetSnapshot, SessionError> {
+        let g = self.inner.lock().expect("governor lock");
+        let Some(token) = g.tokens.get(&session.0) else {
+            return Err(SessionError::UnknownSession { id: session.0 });
+        };
+        if let Some(ledger) = g.host_ledgers.get(&session.0) {
+            return Ok(ledger.snapshot());
+        }
+        Ok(crate::preflight::HostBudgetSnapshot {
+            host_budget_bytes: token.mem_bytes,
+            used_bytes: 0,
+            remaining_bytes: token.mem_bytes,
+            available_address_space_bytes: None,
+            retained_by_module: BTreeMap::new(),
+        })
+    }
+
+    /// Evaluate the session's bound [`crate::preflight::HostBudgetLedger`] onto
+    /// the governor's declared `1..=3` memory-pressure degradation ladder.
+    pub fn host_budget_pressure_level(&self, session: SessionId) -> Result<Option<u8>, SessionError> {
+        let g = self.inner.lock().expect("governor lock");
+        if !g.tokens.contains_key(&session.0) {
+            return Err(SessionError::UnknownSession { id: session.0 });
+        }
+        Ok(g.host_ledgers
+            .get(&session.0)
+            .and_then(crate::preflight::HostBudgetLedger::pressure_level))
+    }
+
+    /// Apply memory pressure to the session's degradation ladder when its bound
+    /// [`crate::preflight::HostBudgetLedger`] crosses a pressure threshold.
+    pub fn apply_host_budget_pressure(
+        &self,
+        action_id: PressureActionId,
+    ) -> Result<Option<PressureReceipt>, SessionError> {
+        let Some(level) = self.host_budget_pressure_level(action_id.session)? else {
+            return Ok(None);
+        };
+        let receipt = self.apply_memory_pressure(action_id, level)?;
+        Ok(Some(receipt))
     }
 }
 

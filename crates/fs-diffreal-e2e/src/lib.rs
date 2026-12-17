@@ -29,6 +29,10 @@
 
 use fs_ad::dual::{Dual64, gradient as dual_gradient};
 use fs_adjoint::transpose::{Tape, TransposeError, Vjp, VjpRegistry, fd_falsifier};
+/// P6 inverse-rendering optimization sensor composing `fs-render::diff` with
+/// `fs-opt` and `fs-ascent` (bead `frankensim-iqh9`, opt-in `inverse-render`).
+#[cfg(feature = "inverse-render")]
+pub mod inverse_render;
 mod invocation;
 
 use fs_asbuilt::{Fiducial, Point2, as_built_diff_budgeted, register_budgeted};

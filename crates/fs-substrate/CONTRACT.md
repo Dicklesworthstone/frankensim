@@ -22,6 +22,19 @@ Probe surface:
   probe_time (this crate is clock-free outside the bandwidth measurement).
 - `dispatch_tier() -> SimdTier` (Scalar/Neon/Avx2/Avx512) — resolved EXACTLY
   once (OnceLock; `dispatch_resolution_count()` test hook proves it).
+- `limits::{OsLimitProbe, ProbeSource, probe_os_limits}` (bead
+  `frankensim-physika-uplift-root-0vyf4.16`) — safe, zero-FFI, once-per-startup
+  (`OnceLock`-cached; `os_limits_probe_count() <= 1`) OS resource-limit probe
+  reporting `address_space_limit_bytes`, `current_vsize_bytes`,
+  `cgroup_cpu_quota_threads`, and `source`. Linux reads `/proc/self/limits`,
+  `/proc/self/statm`, and cgroup v2 `cpu.max` (with cgroup v1 fallback); macOS
+  runs once-per-startup `sh -c 'ulimit -v'` and `sysctl -n hw.memsize` with
+  conservative host-RAM fallback when `ulimit -v` is `unlimited`; restricted
+  sandboxes and unknown targets degrade to `ProbeSource::Fallback` without
+  panicking. Pure text parsers (`parse_proc_limits_address_space`,
+  `parse_proc_statm_vsize`, `parse_proc_self_cgroup_v2_path`,
+  `parse_cgroup_v2_cpu_max`, `parse_cgroup_v1_cpu_quota`,
+  `parse_ulimit_v_output`, `parse_sysctl_u64`) are unit-tested on every target.
 - `bandwidth::measure` — STREAM-triad sweep (24 B/elem accounting, 64 MiB
   arrays, safe 16-element unroll plus exact scalar tail), best-of-5
   single-thread + best-of-3 all-core aggregate. The fixed-width body exposes
@@ -171,3 +184,8 @@ placement replay, prefetch optimality, repeatability, or statistical confidence.
   tiles are a MORPH-layer bead.
 - Thread pinning, NUMA binding, and actual first-touch scheduling are
   fs-exec's contract; this crate only produces maps, views, and tags.
+- `limits::probe_os_limits` captures a once-per-startup snapshot of OS ceilings
+  without FFI; it does not enforce kernel cgroup limits or live RSS traps. On
+  macOS with `ulimit -v` unlimited, `address_space_limit_bytes` reports
+  `hw.memsize` as a conservative host-RAM ceiling while `current_vsize_bytes`
+  and `cgroup_cpu_quota_threads` remain `None`.

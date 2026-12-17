@@ -23,10 +23,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub mod affinity;
 pub mod bandwidth;
 pub mod field;
+pub mod limits;
 pub mod morton;
 pub mod os_affinity;
 pub mod prefetch;
 pub mod tile;
+
+pub use limits::{OsLimitProbe, ProbeSource, probe_os_limits};
 
 /// Crate version, re-exported for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

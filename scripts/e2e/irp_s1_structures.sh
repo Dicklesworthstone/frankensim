@@ -6,7 +6,7 @@ readonly REPO_ROOT
 readonly BUILD_JOBS=2
 readonly -a EIGEN_BINARIES=(nested_dissection direct_casebook parallel_windows cross_isa_golden modal_casebook)
 readonly -a STRUCTURAL_BINARIES=(
-  tet10 fs_solid_lib shell_obstacle_course planar_outline arched_outline_shell
+  tet10 fs_solid_lib rod_dynamics shell_obstacle_course planar_outline arched_outline_shell
   hex visco_elements nested_dissection parallel_windows solid_parts tet_improve
   gmsh_high_order step_import shell_solid_crosscheck
   nonlinear_eigen fs_la_lib fs_bem_lib bem_loaded_plate_modes
@@ -108,6 +108,12 @@ readonly -a LOADED_PLATE_TESTS=(
   g2_source_owned_plate_pole_and_contour_agree_in_original_equations
   g1_panel_and_source_modal_axes_are_independent_and_live
 )
+# M1.1-W4b: geometrically exact Cosserat rod dynamics on SO(3)/SE(3).
+readonly -a ROD_DYNAMICS_TESTS=(
+  g1_end_moment_rollup_to_circle
+  g2_bathe_bolourchi_45_degree_bend
+  g0_g1_free_flight_energy_momentum
+)
 
 list() {
   local test
@@ -129,6 +135,7 @@ list() {
   printf 'fs-la:lib::nonlinear_eig::beyn::tests::%s\n' "$LAMBERT_TEST"
   for test in "${COMPLEX_BEM_TESTS[@]}"; do printf 'fs-bem:lib::helmholtz::laplace::complex::tests::%s\n' "$test"; done
   for test in "${LOADED_PLATE_TESTS[@]}"; do printf 'fs-couple:bem_loaded_plate_modes::%s\n' "$test"; done
+  for test in "${ROD_DYNAMICS_TESTS[@]}"; do printf 'fs-solid:rod_dynamics::%s\n' "$test"; done
   printf 'fs-modal:lib::time::tests::%s\n' "$MODAL_TIME_TEST"
   printf 'fs-couple:bakeoff_string::string_bakeoff_receipt_is_reproduced_and_golden_pinned\n'
   printf 'fs-couple:bakeoff_dispersion::committed_dispersion_receipt_decides_and_modal_rows_are_untouched\n'
@@ -189,6 +196,9 @@ check() {
   done
   for test in "${LOADED_PLATE_TESTS[@]}"; do
     grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-couple/tests/bem_loaded_plate_modes.rs" || { printf 'missing test: %s\n' "$test" >&2; return 1; }
+  done
+  for test in "${ROD_DYNAMICS_TESTS[@]}"; do
+    grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-solid/tests/rod_dynamics.rs" || { printf 'missing rod_dynamics test: %s\n' "$test" >&2; return 1; }
   done
   grep -Fq "fn ${MODAL_TIME_TEST}(" "${REPO_ROOT}/crates/fs-modal/src/time.rs" || { printf 'missing test: %s\n' "$MODAL_TIME_TEST" >&2; return 1; }
   grep -Fq 'fn string_bakeoff_receipt_is_reproduced_and_golden_pinned(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_string.rs" || return 1
@@ -274,8 +284,9 @@ run() {
   structural_stage fs_la_lib '' release fs-la --lib '' "$lambert"
   structural_stage fs_bem_lib '' release fs-bem --lib '' "${complex_bem[@]}"
   structural_stage bem_loaded_plate_modes '' release fs-couple --test bem_loaded_plate_modes "${LOADED_PLATE_TESTS[@]}"
+  structural_stage rod_dynamics "${IRP_S1_ROD_DYNAMICS_BIN:-}" release fs-solid --test rod_dynamics "${ROD_DYNAMICS_TESTS[@]}"
 
-  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}" "$QUADRATIC_TEST" "$lambert" "${complex_bem[@]}" "${LOADED_PLATE_TESTS[@]}"; do
+  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}" "$QUADRATIC_TEST" "$lambert" "${complex_bem[@]}" "${LOADED_PLATE_TESTS[@]}" "${ROD_DYNAMICS_TESTS[@]}"; do
     if ! grep -Fqx "test ${test} ... ok" "${output_dir}/stdout.log" "${output_dir}/stderr.log"; then missing=1; fi
   done
   for test in "${EXPECTED_TESTS[@]}" "${VISCO_TESTS[@]}" "$REDUCE_TEST" "${SHELL_TESTS[@]}" "${OUTLINE_TESTS[@]}" "${ARCHING_TESTS[@]}" "${HEX_TESTS[@]}"; do
