@@ -1,30 +1,24 @@
 //! G0/G3 fixtures for the Euler finite-patch tangential adapter.
 
-#[path = "../src/contact_dynamics.rs"]
-mod contact_dynamics;
-#[path = "../src/patch_kinematics.rs"]
-mod patch_kinematics;
-#[path = "../src/tangential_contact.rs"]
-mod tangential_contact;
-
 use fs_contact::tangential::smooth::{
     SmoothAuthorityPolicy, SmoothRegularization, SmoothTangentialAdapter,
 };
 use fs_couple::StableId;
+use fs_euler_disc_e2e::patch_kinematics;
+use fs_euler_disc_e2e::patch_kinematics::{
+    OrderedSurfacePair, PatchContactStatus, PatchGeometryMetadata, PatchKinematicThresholds,
+    PatchKinematics, PatchKinematicsInput, ProfileSupportKinematics, SurfaceOrder,
+    TangentGaugeInput, compute_patch_kinematics,
+};
+use fs_euler_disc_e2e::tangential_contact::{
+    EulerTangentialContactAdapter, TangentialContactError, TangentialContactLane,
+    TangentialContactRequest,
+};
 use fs_mbd::{MassProperties, PointKinematics, Pose, RigidBodyState, UnitQuaternion, Vec3};
 use fs_rep_frep::AxisymmetricSupportAuthority;
 use fs_tribo::partial_slip::{
     GeneralizedWorkOwnership, NormalPatchAuthority, NormalPatchView, PARTIAL_SLIP_MODEL_ID,
     PartialSlipInterface, PartialSlipLaw, PartialSlipParameters,
-};
-use patch_kinematics::{
-    OrderedSurfacePair, PatchContactStatus, PatchGeometryMetadata, PatchKinematicThresholds,
-    PatchKinematics, PatchKinematicsInput, ProfileSupportKinematics, SurfaceOrder,
-    TangentGaugeInput, compute_patch_kinematics,
-};
-use tangential_contact::{
-    EulerTangentialContactAdapter, TangentialContactError, TangentialContactLane,
-    TangentialContactRequest,
 };
 
 fn id(value: &str) -> StableId {

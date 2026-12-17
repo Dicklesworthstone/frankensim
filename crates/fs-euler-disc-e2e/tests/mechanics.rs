@@ -1,21 +1,16 @@
 //! G0/G3 tests for the atomic Euler mechanics composition rung.
 
-#[path = "../src/mechanics.rs"]
-mod mechanics;
-#[path = "../src/ports.rs"]
-mod ports;
-
 use fs_couple::{CoordinateBinding, PortKind, PortOrientation, PortTimestamp, StableId};
-use fs_mbd::{Gravity, MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
-use mechanics::{
+use fs_euler_disc_e2e::mechanics::{
     BodyAction, EnergyAcceptanceBound, InactiveMechanicsChannel, InactiveMechanicsChannels,
     MechanicsContribution, MechanicsMacroStepError, MechanicsMacroStepInput, MechanicsReference,
     run_mechanics_macro_step,
 };
-use ports::{
+use fs_euler_disc_e2e::ports::{
     ChannelActivity, ContributionDomain, ContributionOwnership, DecompositionReceipt, EulerChannel,
     GeneralizedVelocityCoordinate, PatchRegion, PortDeclaration, PortInterval, SurfacePair,
 };
+use fs_mbd::{Gravity, MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
 
 fn stable(value: &str) -> StableId {
     StableId::new(value).expect("canonical test identity")

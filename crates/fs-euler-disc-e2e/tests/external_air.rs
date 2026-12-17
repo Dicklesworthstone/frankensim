@@ -1,8 +1,9 @@
 use fs_euler_disc_e2e::external_air::{
-    EulerDiscBodyFrame, EulerDiscExteriorGeometry, EulerDiscExteriorState, EulerExternalAirInput,
-    EulerExternalAirWorkState, EulerExternalAirWorkWindow, ExteriorAirHeatDisposition,
-    ExteriorAirPressure, ExteriorAirPressureScaling, ExternalAirDomain, ExternalAirError,
-    ExternalAirIdentity, evaluate_euler_disc_external_air,
+    EulerDiscBodyFrame, EulerDiscExteriorGeometry, EulerDiscExteriorState,
+    EulerExternalAirCandidate, EulerExternalAirInput, EulerExternalAirWorkState,
+    EulerExternalAirWorkWindow, ExteriorAirHeatDisposition, ExteriorAirPressure,
+    ExteriorAirPressureScaling, ExternalAirDomain, ExternalAirError, ExternalAirIdentity,
+    evaluate_euler_disc_external_air,
 };
 use fs_flux::{
     ApplicabilityEnvelope, ClosedRange, ContributionFamily, CorrelationIdentity,
@@ -99,7 +100,7 @@ fn fixture() -> EulerExternalAirInput {
     }
 }
 
-fn candidate(input: &EulerExternalAirInput) -> external_air::EulerExternalAirCandidate {
+fn candidate(input: &EulerExternalAirInput) -> EulerExternalAirCandidate {
     evaluate_euler_disc_external_air(input)
         .expect("admitted exterior request")
         .candidates

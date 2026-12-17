@@ -1,12 +1,5 @@
 //! G0/G3 coverage for the Euler finite-patch normal-contact adapter.
 
-#[path = "../src/contact_dynamics.rs"]
-mod contact_dynamics;
-#[path = "../src/normal_contact.rs"]
-mod normal_contact;
-#[path = "../src/patch_kinematics.rs"]
-mod patch_kinematics;
-
 use fs_blake3::hash_domain;
 use fs_contact::normal_patch::{
     ApplicabilityInput, ApplicabilityLimits, FiniteGapChartSamplingAuthority,
@@ -15,19 +8,19 @@ use fs_contact::normal_patch::{
     NormalPatchReceipt,
 };
 use fs_couple::StableId;
-use fs_mbd::{PointKinematics, Vec3};
-use fs_rep_frep::AxisymmetricSupportAuthority;
-use fs_tribo::{InputAuthority, InterfaceMedium, InterfaceSystemRef};
-use normal_contact::{
+use fs_euler_disc_e2e::normal_contact::{
     EulerNormalContactInput, EulerNormalContactOutcome, EulerNormalGeometry,
     FiniteGapNormalResponse, NORMAL_CONTACT_ADAPTER_ID, NormalContactError, NormalContactIdentity,
     NormalContactIntegrationRegime, NormalDissipation, NormalElasticStorage,
     NormalMaterialInterface, NormalRateResponse, evaluate_normal_contact,
 };
-use patch_kinematics::{
+use fs_euler_disc_e2e::patch_kinematics::{
     Creepage, CurvatureMetadata, OrderedSurfacePair, PatchContactStatus, PatchGeometryMetadata,
     PatchKinematics, SurfaceOrder, TangentBasis, TangentComponents, TangentGaugeSource,
 };
+use fs_mbd::{PointKinematics, Vec3};
+use fs_rep_frep::AxisymmetricSupportAuthority;
+use fs_tribo::{InputAuthority, InterfaceMedium, InterfaceSystemRef};
 use std::sync::Arc;
 
 fn id(value: &str) -> StableId {

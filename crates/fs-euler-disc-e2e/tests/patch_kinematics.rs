@@ -1,15 +1,8 @@
 //! G0/G3 coverage for the unintegrated pre-constitutive patch kinematics leaf.
 
-#[path = "../src/contact_dynamics.rs"]
-mod contact_dynamics;
-#[path = "../src/patch_kinematics.rs"]
-mod patch_kinematics;
-
 use fs_couple::StableId;
-use fs_mbd::{MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
-use fs_rep_frep::AxisymmetricSupportAuthority;
-use fs_tribo::InputAuthority;
-use patch_kinematics::{
+use fs_euler_disc_e2e::patch_kinematics;
+use fs_euler_disc_e2e::patch_kinematics::{
     Creepage, CurvatureMetadata, MovingOneModeBaseState, MovingOneModePatchBridgeInput,
     MovingOneModePatchKinematicsInput, OrderedSurfacePair, PatchContactStatus,
     PatchGeometryMetadata, PatchKinematicThresholds, PatchKinematicsInput,
@@ -17,6 +10,9 @@ use patch_kinematics::{
     bridge_moving_one_mode_patch_kinematics, compute_moving_one_mode_patch_kinematics,
     compute_patch_kinematics,
 };
+use fs_mbd::{MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
+use fs_rep_frep::AxisymmetricSupportAuthority;
+use fs_tribo::InputAuthority;
 
 fn id(value: &str) -> StableId {
     StableId::new(value).expect("test identity")
