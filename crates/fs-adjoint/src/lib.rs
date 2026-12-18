@@ -32,6 +32,8 @@ pub mod hessian;
 pub mod ift;
 #[cfg(feature = "diff-mitigations")]
 pub mod mitigate;
+/// Goal-oriented verified QoI interval theorem and independent verifier (`sj31i.25`).
+pub mod qoi_interval;
 pub mod sobolev;
 pub mod timedep;
 #[cfg(feature = "ledger-transpose")]

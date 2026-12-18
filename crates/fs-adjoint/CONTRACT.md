@@ -597,3 +597,26 @@ between the two policy passes.
   finiteness/length checks on `terminal_cotangent`/`params`/`directions`,
   length-prefixed content-addressed digests, vacuous-signal refusal, and 4/4
   hostile refusals.
+
+## Goal-oriented verified QoI interval theorem (`qoi_interval`, bead `frankensim-sj31i.25`)
+
+- `qoi_interval::{QoiTheoremHypotheses, QoiErrorComponents, QoiIntervalReceipt,
+  QoiVerificationVerdict, QoiVerificationReport, Elliptic1dSpec, Certified1dEllipticSolution,
+  assemble_qoi_interval_receipt, verify_qoi_interval_receipt, certify_1d_elliptic_qoi}`:
+  - implements the constant-free Prager–Synge hypercircle goal-oriented enclosure
+    `J(u) in [J(u_h) + Delta_h - E_total, J(u_h) + Delta_h + E_total]` using strictly
+    outward-rounded `fs_ivl::Interval` arithmetic, binding the computable signed correction
+    `Delta_h = (r_p)^T z_h + 0.5 <D_u, D_z>`, equilibrated flux norms, data oscillation,
+    algebraic residual, Neumann-series coefficient uncertainty (`delta_kappa < 1`), and
+    quadrature/nonlinear remainders;
+  - emits `Color::Verified { lo, hi }` ONLY when every required hypothesis in
+    `QoiTheoremHypotheses` is proved, and honestly downgrades to `Color::Estimated` with explicit
+    reasons otherwise;
+  - `verify_qoi_interval_receipt` independently verifies the BLAKE3 `theorem_digest`, recomputes
+    all outward-rounded interval arithmetic without invoking any PDE solver, checks `Color::Verified`
+    payload enclosure, and refuses tampered or hypothesis-deficient `Verified` claims.
+- `tests/qoi_interval_theorem.rs` verifies exact containment against analytical manufactured
+  solutions across mesh refinement, sign-changing functionals, primal- and dual-dominant errors,
+  algebraic stagnation, interval coefficient uncertainty, nonsymmetric/nonlinear hypothesis gates,
+  adversarial tampering, cancellation, budget caps, and bitwise replay determinism.
+
