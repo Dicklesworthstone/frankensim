@@ -12,7 +12,26 @@ potential flow and normal plane-wave impedance. It does not solve diffraction
 at every frequency. Each impedance rho s / (lambda + s/c) is positive real.
 """
 import numpy as np
-from scipy import linalg, signal
+from scipy import linalg, signal, special
+from scipy.spatial.distance import cdist
+
+
+def half_space_inertance(points, shares, density, wavenumber):
+    """Resolved part of a baffled aperture's static end mass, kg/m⁴.
+
+    The Neumann half-space Green function is twice the free-space
+    inverse Laplacian at the plane. Integrate its Fourier symbol 2/k²
+    over the ball |k| <= K. Angular integration leaves
+    rho/pi² integral_0^K sinc(k r) dk for two planar point fluxes.
+    The diagonal has the finite limit rho K/pi². Shares are signed
+    volume flow per unit generalized flow, including mutual terms.
+    """
+    if not (density > 0 and wavenumber >= 0 and points.shape == (len(shares), 2)):
+        raise ValueError("Invalid aperture geometry or fluid")
+    r = cdist(points, points)
+    integral = np.divide(special.sici(r*wavenumber)[0], r,
+                         out=np.full_like(r, wavenumber), where=r > 0)
+    return density/np.pi**2 * shares @ integral @ shares
 
 
 class Exterior:
@@ -40,6 +59,18 @@ class Exterior:
         k = omega/self.speed
         h = self.values[:, None]
         return density*np.sum((self.trace.T @ flux)**2*h/(h*h+k*k), axis=0)
+
+    def mass_form(self, omega, flux, density):
+        """Polarize the energy of the common exterior potential.
+
+        Each column is a unit modal velocity at its own frequency.
+        Freeze those spatial responses for one real Ritz solve. The
+        Gram form preserves cross inertia even for degenerate modes.
+        This is an approximation away from equal frequencies.
+        """
+        h = self.values[:, None]
+        field = (self.trace.T @ flux)*np.sqrt(density*h)/(h+1j*omega/self.speed)
+        return (field.conj().T @ field).real
 
     def far_field(self, omega, projection, direction, coupling, delays, step):
         """Double layer in the exp(+i omega t) convention, common delay removed by caller."""

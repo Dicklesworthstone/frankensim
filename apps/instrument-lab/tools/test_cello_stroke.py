@@ -185,12 +185,13 @@ class CelloStroke(unittest.TestCase):
         """G1. Rigid box with opposite pressures at the two ends."""
         import numpy as np
         import cello_shell as s
-        x,w = np.polynomial.legendre.leggauss(12)
+        # Integrate all pairs of degree-20 trial functions exactly.
+        x,w = np.polynomial.legendre.leggauss(21)
         extent = np.array([.22, .12, .72])
         points = np.array(np.meshgrid(x,x,x)).reshape(3,-1).T*extent/2
         weights = np.prod(np.meshgrid(w,w,w),axis=0).ravel()*extent.prod()/8
         ends = np.array([[0.,0.,-.36],[0.,0.,.36]])
-        omega, shapes = s.standing_waves(points, weights, ends)
+        omega, shapes = s.standing_waves(points, weights, ends, matched=True)
         self.assertAlmostEqual(omega[0]/(2*np.pi),s.C/(2*.72),places=5)
         np.testing.assert_allclose(shapes[0,0], -shapes[0,1], atol=1e-6)
         self.assertAlmostEqual(abs(shapes[0,0]),np.sqrt(2),places=5)
@@ -205,6 +206,35 @@ class CelloStroke(unittest.TestCase):
         self.assertTrue(f[0]<w[0]<f[1])
         self.assertTrue((loss>0).all())
         np.testing.assert_allclose(np.sum((p[:,0]/f)**2),1/w[0]**2,rtol=1e-10)
+
+    def test_matched_aperture_mass(self):
+        """G1/G3. Independent angular integral, signed mutual mass and plug budget."""
+        import numpy as np
+        import cello_shell as s
+        from radiating_surface import half_space_inertance
+        xy = np.array([[0.,0.],[.12,.05]])
+        k = 42.
+        # Integrate sin(kr)/(kr) independently by Gauss quadrature.
+        nodes,weights = np.polynomial.legendre.leggauss(16)
+        mutual = weights @ np.sinc((1+nodes)*k*.13/(2*np.pi))/2
+        unit = s.RHO*k/np.pi**2
+        for sign in (-1,1):
+            mass = half_space_inertance(xy,np.array([.5,sign*.5]),s.RHO,k)
+            self.assertAlmostEqual(mass,unit*(1+sign*mutual)/2)
+        self.assertAlmostEqual(half_space_inertance(xy*0,np.array([1.,-1.]),s.RHO,k),0.)
+        # One unit-mass spring, with 1/4 of its inertia already
+        # represented in the resolved region. The spring stays fixed.
+        def mode(end):
+            return s.couple_air(np.array([100.]),np.array([3.]),np.eye(1),
+                                np.eye(1),np.array([.5]),np.empty(0),np.empty((0,1)),
+                                .02,resolved_end=end)
+        w,loss,port,flux,neck = mode(1.)
+        np.testing.assert_allclose([w[0]**2,port.item()**2,flux.item()**2,neck[0]**2],
+                                   np.array([10000.,1.,1.,.25])/.75)
+        # Hysteretic loss keeps the original loss factor at the new frequency.
+        self.assertAlmostEqual(loss[0]/w[0],3./100.)
+        with self.assertRaises(ValueError):
+            mode(4.)
 
     def test_notch_polarization(self):
         """G1. A symmetric crown produces mirrored, unit bow tangents."""
@@ -235,6 +265,11 @@ class CelloStroke(unittest.TestCase):
         k = omega/s.C
         impedance = s.RHO*area*1j*omega*radius/(1+1j*k*radius)
         np.testing.assert_allclose(ext.added_mass(omega, flux, s.RHO), impedance.imag/omega)
+        # Identical breathing patterns of opposite sign cancel, including
+        # the exterior kinetic energy. Diagonal masses alone fail this.
+        pair = ext.mass_form(omega.repeat(2),np.hstack((flux,-flux)),s.RHO)
+        np.testing.assert_allclose(pair,impedance.imag/omega*np.array([[1.,-1.],[-1.,1.]]))
+        self.assertAlmostEqual(pair.sum(),0.)
         power = s.radiation_loss(omega, xyz, flux, rays=12, surface=ext)
         np.testing.assert_allclose(power, impedance.real, rtol=.0005)
         offset = [0., 0., .6]-xyz
@@ -453,11 +488,14 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual(control[a+6,i,2], 0.)
         self.assertGreater(control[a+6,i,3], 0.)
         self.assertGreater(control[a+18,i,3], control[a+6,i,3])
-        # G3. A sustained draw uses the whole stroke to accelerate and
-        # brake. Check travel divided by peak speed and duration against
-        # the central 80% of long draws in the open-string capture.
-        speed = abs(control[a:b,i,2])
-        self.assertTrue(.57 < speed.mean()/speed.max() < .74)
+        # Legato regression. The separate bow on the high E-flat must
+        # arrive on the beat. A long exercise ramp left the low string
+        # at 9% of peak speed and the high one at 34% at these offsets.
+        speed = abs(control[:,i,2])
+        self.assertGreater(speed[b-80], .65*speed[a:b].max())
+        self.assertGreater(speed[b+95], .75*speed[b:notes[1][1]].max())
+        for start,stop in zip(strokes[1:10:4],strokes[2:11:4],strict=True):
+            self.assertGreater(speed[start+95:stop-80].min(),.6*speed[start:stop].max())
         # G3. Separate bow for the leap, same stroke through the next
         # finger change and the adjoining A-to-D crossing.
         self.assertEqual(strokes[:4], [notes[j][0] for j in (0,1,4,6)])

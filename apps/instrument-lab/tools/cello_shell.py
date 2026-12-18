@@ -9,12 +9,13 @@ from scipy.spatial import cKDTree
 
 from cello_receiver import SHELL, C, RHO, RATE
 from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
-from radiating_surface import Exterior
+from radiating_surface import Exterior, half_space_inertance
 from cello_alloy import substitute
 
 TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
 AIR_VISCOSITY = 1.813e-5
+CAVITY_LIMIT = 2*np.pi*2000/C  # rad/m, shared by pressure and aperture projections
 
 
 def geometry(source):
@@ -254,10 +255,11 @@ def cavity_points(source, step=.007, blocks=()):
     return points, np.outer((back-top)*weights, w/2).ravel()
 
 
-def standing_waves(points, weights, boundary, degree=10):
+def standing_waves(points, weights, boundary, *, matched=False):
     """Rigid Neumann pressure modes by Rayleigh-Ritz on the irregular air domain."""
     lo, hi = points.min(0), points.max(0)
-    orders = [(i,j,k) for i in range(degree+1) for j in range(4)
+    degree, height, limit = (20,5,CAVITY_LIMIT) if matched else (10,4,2*np.pi*1250/C)
+    orders = [(i,j,k) for i in range(degree+1) for j in range(height)
               for k in range(degree+1) if 1.5*i+2*j+k <= degree]
     def basis_at(xyz, derivative=-1):
         scaled = (2*xyz-lo-hi)/(hi-lo)
@@ -276,7 +278,7 @@ def standing_waves(points, weights, boundary, degree=10):
     values, vectors = eigh(sum(gram(i) for i in range(3)), gram(-1))
     # The constant mode is already represented by the shell's air
     # spring. Keep only spatial waves resolved by the basis.
-    select = (values > 1e-5) & (values <= (2*np.pi*1250/C)**2)
+    select = (values > 1e-5) & (values <= limit**2)
     return C*np.sqrt(values[select]), vectors[:, select].T @ basis_at(boundary)
 
 
@@ -327,7 +329,8 @@ def bore_loss(omega, neck, depth, throats):
     return drag*neck**2*depth*sum(p*(share/area)**2 for p,area,share in throats)
 
 
-def couple_air(w, solid, ports, flux, neck, acoustic, shapes, volume, supports=(), cavity=None):
+def couple_air(w, solid, ports, flux, neck, acoustic, shapes, volume, supports=(), cavity=None,
+               resolved_end=0.):
     # Potential energy of each nonuniform compression is half the square
     # of (rho*c²/V)^.5 * wall displacement integral + omega_air*q_air.
     # The transpose applies the very same pressure to the shell and plug.
@@ -339,7 +342,17 @@ def couple_air(w, solid, ports, flux, neck, acoustic, shapes, volume, supports=(
         k[:len(w),:len(w)] += (ratio-1)*np.outer(uniform,uniform)
     for trace, stiffness, _ in supports:
         k[:len(w),:len(w)] += stiffness*np.outer(trace,trace)
-    values, vectors = np.linalg.eigh(k)
+    # The aperture solve included two infinite half-spaces. Replace
+    # just the resolved part of its INNER end by the actual cavity
+    # waves. Unresolved flow, bore and outer end stay in the plug.
+    if not 0 <= resolved_end*(neck @ neck) < 1:
+        raise ValueError("Resolved air exhausts the available plug inertia")
+    if resolved_end:
+        inertia = np.eye(len(k))
+        inertia[:len(w),:len(w)] -= resolved_end*np.outer(neck,neck)
+        values, vectors = eigh(k,inertia,driver="gvd")
+    else:
+        values, vectors = np.linalg.eigh(k)
     if not np.all(values > 0):
         raise ValueError("Nonpositive coupled stiffness")
     omega = np.sqrt(values)
@@ -478,7 +491,7 @@ def player_supports(xyz, flux):
         yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
 
 
-def project(path, distance, lengths, elements=None, metal=None):
+def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
     wet, vectors = basis(path)
     source = TABLE.read_bytes()
@@ -507,7 +520,7 @@ def project(path, distance, lengths, elements=None, metal=None):
             normal = np.einsum("mij,ij->im", dry, normals)
             flux.append(normal @ rotation.T)
             plate = name.split("-")[0]
-            if elements and name == "rib":
+            if lined and elements and name == "rib":
                 rib = nodes[:,:3], nodes[:,3:], np.linalg.norm(normals,axis=1), dry
             if elements and plate in ("top","back"):
                 for sign,bound,width in BLOCKS:
@@ -533,9 +546,13 @@ def project(path, distance, lengths, elements=None, metal=None):
     if offset != len(vectors):
         raise ValueError("Unexpected shell vertex count")
     throats = []
+    openings = []
     for points, share in apertures(top, throats):
         xyz.append(points)
         flux.append(share[:, None]*neck)
+        openings.append(np.column_stack((points[:, [0, 2]], share)))
+    plane = np.vstack(openings)
+    resolved_end = half_space_inertance(plane[:, :2], plane[:, 2], RHO, CAVITY_LIMIT) if matched else 0.
     # The six-DOF shell also has rotation-only modes. They have no
     # translational work port, no volume flow and no physical wood loss.
     # Test squared participation at floating-point precision, including
@@ -559,12 +576,13 @@ def project(path, distance, lengths, elements=None, metal=None):
             blocked |= (sign*points[:,2] > end-.030) & (abs(points[:,0]) < width/2)
         volume -= weights[blocked].sum()
         points, weights = points[~blocked], weights[~blocked]
-    acoustic, shapes = standing_waves(points, weights, xyz)
+    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched)
     omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
     if elements:
         uniform = uniform_compression(omega,neck)
         frame = fittings(skins,rotation[keep],metal=metal)
-        volume -= linings(frame,rib,rotation[keep],metal)
+        if lined:
+            volume -= linings(frame,rib,rotation[keep],metal)
         omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
         ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
         wall_shape = np.vstack((np.ones(len(xyz)),shapes))
@@ -572,7 +590,7 @@ def project(path, distance, lengths, elements=None, metal=None):
         cavity = uniform @ transform, original/volume, mass, shear, depth, throats
     supports = list(player_supports(xyz,flux)) if elements else []
     omega, solid, ports, flux, neck = couple_air(
-        omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity)
+        omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity, resolved_end)
     return omega, solid, ports, xyz-origin, flux, neck
 
 
@@ -635,18 +653,29 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None):
     return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
-def modes(path, wires, elements=None, metal=None):
-    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal)
+def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False):
+    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal,
+                                              lined=lined, matched=matched)
     surface, skin = exterior(xyz)
-    # The plug already has a Rayleigh end correction. Use only the solid
-    # for incremental inertia, but the full boundary for radiated power.
-    wall = flux.copy()
-    wall[skin:] = 0
-    mass = 1+surface.added_mass(w, wall, RHO)
-    scale = 1/np.sqrt(mass)
-    w, ports = w*scale, ports*scale[:, None]
-    flux, neck = flux*scale, neck*scale
-    damping = loss/mass+radiation_loss(w, xyz, flux, surface=surface)
+    if matched:
+        # The plug already pays for its exterior end. Keep the wall and
+        # wall–aperture cross terms only. Require positive total inertia.
+        plug = flux.copy()
+        plug[:skin] = 0
+        extra = surface.mass_form(w, flux, RHO)-surface.mass_form(w, plug, RHO)
+        values, rotation = eigh(np.diag(w*w), np.eye(len(w))+extra, driver="gvd")
+        w, ports = np.sqrt(values), rotation.T @ ports
+        flux, neck = flux @ rotation, neck @ rotation
+        damping = loss @ (rotation**2)
+    else:
+        wall = flux.copy()
+        wall[skin:] = 0
+        mass = 1+surface.added_mass(w, wall, RHO)
+        scale = 1/np.sqrt(mass)
+        w, ports = w*scale, ports*scale[:, None]
+        flux, neck = flux*scale, neck*scale
+        damping = loss/mass
+    damping += radiation_loss(w, xyz, flux, surface=surface)
     body = np.column_stack((w, damping, ports))
     if not np.all(np.isfinite(body)) or not np.all(damping > 0) or np.linalg.matrix_rank(ports) != 8:
         raise ValueError("Expected four independent notches in two planes")

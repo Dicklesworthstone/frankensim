@@ -121,7 +121,8 @@ def prelude_field(basis, run, dest, elements):
     forces = -data[:, 3:11].astype(float)
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
     metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
-    model = shell.modes(basis, wires, elements, metal)
+    model = shell.modes(basis, wires, elements, metal,
+                        lined=take[:4] == b"BWV9", matched=h.get("matchedAir", False))
     body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if not np.array_equal(body.ravel(), controls):

@@ -308,33 +308,23 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
         # Guettler start. Seat the hair at rest, then accelerate under
         # load. A 240 Hz bow capture gives 4.54 m/s² at the 98th percentile
         # (Pàmies-Vilà et al., cello-open-strings-bow-kinematics).
-        # For isolated draws spread acceleration and braking over the
-        # stroke. The Pàmies-Vilà long draws average about 65% of peak
-        # speed. Slurs must already move through the first change of
-        # finger, and keep moving until the last note.
+        # Keep the draw moving between slurs. A slow open-string exercise
+        # has a different attack and release from the running arpeggios.
         pitch, string = min((m, i) for a, _, i, m, _ in notes if a == start)
         effort = resistance[string]*2**((tuning[string]-pitch)/12)
         period = 1000 / (440*2**((pitch-69)/12))
         settle = 6
+        ramp = min(.4*(end-start-settle), max(72., 11*period))
         closing = start == strokes[-1] and notes[-1][4] == 91
-        first = min(b for a,b,*_ in notes if a == start) - start
-        last = end - max(a for a,*_ in notes if start <= a < end)
-        ramp = min(.39*(end-start-settle), max(72., 11*period, .4*(first-settle)))
-        fall = min(.31*(end-start), 86. if closing else max(86.,.4*last))
+        fall = min(.29*(end-start), 320. if end-start > 1500 and not closing else 86.)
         rise = np.clip((u-settle)/ramp, 0, 1)
         retreat = np.clip((end-start-u)/fall, 0, 1)
-        # Cubic speed ramps minimize integrated squared jerk for a fixed
-        # speed change, time and zero acceleration at each endpoint.
-        arc = (rise**2*(3-2*rise))*(retreat**2*(3-2*retreat))
+        arc = (np.sin(np.pi/2*rise)*np.sin(np.pi/2*retreat))**1.35
         # In the arpeggios lean into the high note, then draw away.
         slot = int(8*(marking[start] % 1) + .5) % 8
         emphasis = (.83, 1.15, 1., .87, 1.06, .93, .77, .79)[slot]
         phase = (u/(end-start))**(1.28 if slot < 2 else .67)
         pulse = bow_speed[start:end]*(.85+.48*np.sin(np.pi*phase))
-        # Use the allocated mean speed to set travel. A broader ramp
-        # requires a higher peak speed for that distance.
-        if end-start > 300 and not closing:
-            pulse = bow_speed[start:end] * (end-start-settle)/arc.sum()
         if closing:
             # Spend some hair seating the bass pair. Save enough for the
             # arm to accelerate through the upper pair before lifting.
@@ -354,7 +344,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
         speed[start:end] = sign * arc * cruise[start:end]
         # The hair carries part of the load at rest. Relieve pressure
         # faster than speed as the stick begins to lift.
-        cruise[start:end] *= (.1+.9*arc)*retreat
+        cruise[start:end] *= np.maximum(.45*(1+rise), arc)*retreat**1.75
         x += speed[start:end].sum()/1000
         sign *= -1
     control[:, :, 2] = speed[:, None]
@@ -608,7 +598,8 @@ def probe_codes(traces, scales):
 
 
 def export(args, notes, strokes, bow, wires, weight, model):
-    raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, 29)
+    width = 28 if args.experimental_physics else 27
+    raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
     forces = -raw[:, 3:11].astype(float)
     work = np.einsum("ij,ij->", forces, raw[:, 11:19])/RATE
     print("Bridge work (J)", work)
@@ -642,12 +633,13 @@ def export(args, notes, strokes, bow, wires, weight, model):
 
     # Anti-alias before downsampling force and pressure. Take contact
     # variables at the centre sample so actual stick/slip zeros survive.
-    traces = np.empty((len(raw)//16, 28), dtype=np.float32)
+    traces = np.empty((len(raw)//16, width), dtype=np.float32)
     channels = [*raw.T[:7], left, centre, right, *raw.T[11:15], *raw.T[7:11], *raw.T[19:]]
     for j, x in enumerate(channels):
         traces[:, j] = x[::16] if j in (1, 2) or j >= 18 else signal.resample_poly(x, 1, 16)
     scales = abs(traces).max(axis=0)
-    scales[27] = 1.
+    if args.experimental_physics:
+        scales[27] = 1.
     assert (scales > 0).all()
     codes = probe_codes(traces, scales)
     radii = [card["diameter_"+tag]/2 for _,tag,card in string_cards()]
@@ -666,9 +658,12 @@ def export(args, notes, strokes, bow, wires, weight, model):
                   transfers=[b for b,_,_ in transfers(notes, strokes)],
                   bowDistance=BOW, scalePa=scale,
                   weight=dict(string=VIEW.index(i), distance=distance, mass=mass))
+    if args.experimental_physics:
+        header["matchedAir"] = True
     meta = json.dumps(header, separators=(",", ":")).encode()
     with (args.output/"cello-prelude.bin").open("xb") as out:
-        out.write(b"BWV9"+struct.pack("<I", len(meta))+meta)
+        tag = b"BWV9" if args.experimental_physics else b"BWV8"
+        out.write(tag+struct.pack("<I", len(meta))+meta)
         np.rint(bow[:-1]*100000).astype("<u2").tofile(out)
         codes.tofile(out)
 
@@ -676,7 +671,8 @@ def export(args, notes, strokes, bow, wires, weight, model):
 def run(args):
     metal = yellow_gold() if args.gold else None
     wires = strings(metal)
-    model = shell.modes(args.basis, wires, args.elements, metal)
+    model = shell.modes(args.basis, wires, args.elements, metal,
+                        lined=args.experimental_physics, matched=args.experimental_physics)
     bridge = model[0]
     notes, strokes, duration = score(args.bars)
     control, bow = gestures(notes, strokes, duration, wires, GOLD_OPEN if metal else OPEN)
@@ -688,7 +684,9 @@ def run(args):
                 np.asarray(row, dtype="<f8").tofile(f)
             if metal is not None:
                 np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
-            np.asarray([*ribbon_modes(), 2], dtype="<f8").tofile(f)
+            np.asarray(ribbon_modes(), dtype="<f8").tofile(f)
+            if args.experimental_physics:
+                np.asarray([2], dtype="<f8").tofile(f)
 
     # Rehearsal has no receiver. Its only output is a pressure choice
     # per stroke. Replay continuously from rest, including every release.
@@ -720,5 +718,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--elements", type=Path, required=True)
     parser.add_argument("--gold", action="store_true")
+    parser.add_argument("--experimental-physics", action="store_true",
+                        help="Test independent ribbon loads, linings and shared fluid inertia")
     parser.add_argument("--bars", type=int, default=91, choices=range(1, 92))
     run(parser.parse_args())
