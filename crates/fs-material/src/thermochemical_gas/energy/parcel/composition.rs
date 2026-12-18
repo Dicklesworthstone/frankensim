@@ -143,7 +143,21 @@ impl ClosedGasParcel {
             controls,
             &mut cancelled,
         )?;
-        let final_state = solution.state().clone();
+        // Still admit the caller's bracket, source laws and work budget above.
+        // For an idle parcel the original state is already an exact root.
+        // Rounding T and recomputing p from mass/volume can otherwise create
+        // a pressure jump across a previously equilibrated junction.
+        let final_state = if heat_j == 0.0
+            && work_by_gas_j == 0.0
+            && volume == initial_volume
+            && (controls.minimum_temperature_k..=controls.maximum_temperature_k)
+                .contains(&initial.state().temperature)
+            && &model == self.model()
+        {
+            initial.clone()
+        } else {
+            solution.state().clone()
+        };
         let stored = mass * (final_state.specific_internal_energy_j_kg() - specific_u);
         let residual = (stored + work_by_gas_j) - heat_j;
         let tolerance_j = mass * controls.energy_tolerance_j_kg;
@@ -226,9 +240,11 @@ mod tests {
         let report = gas.replace_model_conserving_mass_energy(
             model(vec![0.75, 0.25], 0.001), controls(), || false,
         ).unwrap();
-        // The new model re-solves T(rho, u), so the state agrees within the
-        // inversion's declared energy tolerance, not bitwise: |dT| <= tol / cv
-        // with the ideal-gas cv = R / (gamma - 1) of the accepted state.
+        // G0: an idle replacement preserves the complete accepted endpoint.
+        assert_eq!(gas, before);
+        assert_eq!(report.final_state, report.initial);
+        assert_eq!(report.stored_energy_change_j, 0.0);
+        assert_eq!(report.energy_residual_j, 0.0);
         let (after, initial) = (gas.state().state(), before.state().state());
         let cv = initial.specific_gas_constant / (initial.gamma - 1.0);
         let temperature_tolerance = controls().energy_tolerance_j_kg / cv;

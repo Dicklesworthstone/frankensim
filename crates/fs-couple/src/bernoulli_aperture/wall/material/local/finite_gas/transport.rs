@@ -761,8 +761,8 @@ impl<N: FiniteGasTransportNode> PreparedFiniteGasTransport<'_, N> {
             };
             let endpoint_input = heated_input.as_ref().unwrap_or(input);
             let transported_gas = &transported[&id];
-            let enthalpy = transport.exchange.parcels.iter().find(|row| row.id == id)
-                .ok_or(Error::Invalid("original transport lost a parcel account"))?.net_enthalpy_j;
+            let exchange = transport.exchange.parcels.iter().find(|row| row.id == id)
+                .ok_or(Error::Invalid("original transport lost a parcel account"))?;
             // Start the acoustic transaction with the ORIGINAL source snapshot.
             // Its repeatable callback reads the ONE immutable transported inventory.
             let mut gas = parcels[&id].clone();
@@ -773,9 +773,14 @@ impl<N: FiniteGasTransportNode> PreparedFiniteGasTransport<'_, N> {
                 let supplied_heat_j = compose_heat(
                     evolution.node_supplied_heat_j(endpoint_input, &source), -internal_heat_j,
                 ).map_err(T::Error::from)?;
+                // Effusive crossing energy differs from partial enthalpy. The
+                // transported state already includes this signed heat. Account
+                // for it locally only, since it cancels between parcels.
+                let supplied_heat_j = compose_heat(supplied_heat_j, exchange.net_additional_heat_j)
+                    .map_err(T::Error::from)?;
                 Ok::<_, T::Error>(FiniteGasDgBackground {
                     gas: endpoint, supplied_heat_j,
-                    transported_enthalpy_j: enthalpy, source,
+                    transported_enthalpy_j: exchange.net_enthalpy_j, source,
                 })
             };
             let step = node.advance(&mut gas, node_input, prepared, evolve, cancelled)

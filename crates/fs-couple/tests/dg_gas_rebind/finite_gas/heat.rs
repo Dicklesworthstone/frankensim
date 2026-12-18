@@ -481,7 +481,9 @@ fn independent_branch_passage_heat_stays_outside_main_inventory_with_zero_source
     let branch = field(370.0, 0.0, 101_325.0, 0.015);
     let mut load = super::super::regional::branched(&cold, &branch);
     let mut gas = inventory(&cold, main_volume());
+    let initial_gas = gas.clone();
     warm(&mut load, &mut gas, controls());
+    assert_eq!(gas, initial_gas);
     let (mut reference, mut reference_gas) = (load.clone(), gas.clone());
     let expected = reference
         .step_with_finite_gas_heat_controlled(
@@ -524,6 +526,7 @@ fn independent_branch_passage_heat_stays_outside_main_inventory_with_zero_source
         expected.acoustic_dissipation_j
     );
     assert!(result.exported_acoustic_dissipation_j >= branch_heat - 1e-14);
+    assert_eq!(gas, initial_gas);
     assert_eq!(load.branches()[0].duct().gas_field(), Some(&branch));
 }
 

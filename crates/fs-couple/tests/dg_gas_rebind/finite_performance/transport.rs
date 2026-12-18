@@ -273,6 +273,14 @@ fn effusive_playback_replays_species_cooling_and_rejects_late_area_atomically() 
         assert_eq!(player.applied_effusion_controls(),
             &effusion.controls[..effusion.controls.iter().take_while(|event| event.sample <= sample).count()]);
         assert_eq!(actual.transport.effusion[0].flux.species.is_empty(), area_m2 == 0.0);
+        // G0: the crossing-energy correction belongs to the parcel, while
+        // neither the nozzle nor the molecular path heats the enclosure.
+        let exchange = actual.transport.exchange.parcels.iter().find(|row| row.id == 10).unwrap();
+        let gas = &actual.acoustics[&10].gas;
+        assert_eq!(exchange.net_additional_heat_j == 0.0, area_m2 == 0.0);
+        assert_eq!(gas.supplied_heat_j, exchange.net_additional_heat_j);
+        assert_eq!(gas.transported_enthalpy_j, exchange.net_enthalpy_j);
+        assert_eq!(actual.supplied_heat_j, 0.0);
         same_state(retained(&player), &nodes[&10]);
     }
     assert!(parcels[&10].mass_kg() < source_gas.mass_kg());

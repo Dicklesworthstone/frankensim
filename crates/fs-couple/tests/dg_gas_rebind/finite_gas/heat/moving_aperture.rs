@@ -137,14 +137,25 @@ fn independent_branch_and_aperture_losses_preserve_zero_heat_identity() {
         live.step(drive(sample)).unwrap();
     }
     let (mut reference, mut reference_gas) = (live.clone(), gas.clone());
+    // The branch has an independent fixed background. Heating only the
+    // main volume would break equilibrium and must leave both owners intact.
+    let refused = live.step_with_finite_gas_viscous_molecular_heat_controlled(
+        &mut gas, drive(24), 2e-5, 2e-6, energy_solve(), controls(), no_budgets(),
+        &mut || false,
+    );
+    assert!(matches!(refused, Err(FiniteGasDgError::Acoustic(
+        fs_couple::acoustic_realize::AcousticRealizeError::InvalidDescription { what }
+    )) if what.contains("equal equilibrium pressure")));
+    same_scalar(&live, &reference);
+    assert_eq!(gas, reference_gas);
     let expected = reference.step_with_finite_gas_heat_controlled(
-        &mut reference_gas, drive(24), 2e-5, 2e-6, energy_solve(), controls(), &mut || false,
+        &mut reference_gas, drive(24), 2e-5, 0.0, energy_solve(), controls(), &mut || false,
     ).unwrap();
     let branch_heat = reference.load().last_terminal_channel_frames()[0].step.unwrap()
         .viscous_dissipation_j;
     assert!(branch_heat > 0.0 && expected.coupled.aperture.dissipated_energy_j > 0.0);
     let result = live.step_with_finite_gas_viscous_molecular_heat_controlled(
-        &mut gas, drive(24), 2e-5, 2e-6, energy_solve(), controls(), no_budgets(),
+        &mut gas, drive(24), 2e-5, 0.0, energy_solve(), controls(), no_budgets(),
         &mut || false,
     ).unwrap();
     same_scalar(&live, &reference);
