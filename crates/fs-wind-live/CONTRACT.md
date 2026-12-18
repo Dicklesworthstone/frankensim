@@ -131,7 +131,7 @@ lateral motion, room reflections or the microphone polar response.
   change the solution.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
 - On `wasm32` only, `src/wasm.rs` exports 14 `wind_*` functions for one voice
-  per instance, and `room` supplies the stereo listening response.
+  per instance (each forwards to `src/instance.rs`, which holds the engine), and `room` supplies the stereo listening response.
 
 ## Invariants
 
@@ -164,7 +164,8 @@ audio callback, so the host can stop between calls.
 ## Unsafe boundary
 
 The crate denies unsafe code. `src/wasm.rs` allows it only for the attributes
-that keep the exported names, and has no unsafe block. See `src/SAFETY.md`.
+that keep the exported names, and has no unsafe block. The engine behind the
+exports, `src/instance.rs`, is safe code. See `src/SAFETY.md`.
 
 ## Feature flags
 

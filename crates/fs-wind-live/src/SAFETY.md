@@ -3,14 +3,17 @@
 This module exists only on `wasm32`. It allows `unsafe_code` for one reason:
 the 14 `#[unsafe(no_mangle)]` attributes that keep the exported `wind_*` names.
 It contains no `unsafe` block, no `unsafe fn`, no raw pointer read or write in
-Rust, and no imported host function. The rest of the crate denies unsafe code.
+Rust, and no imported host function. Each export forwards to the safe function
+of the same name in `instance.rs`, which owns the engine and its buffers. The
+rest of the crate, `instance.rs` included, denies unsafe code.
 
 ## Invariants
 
 - The 14 exported names are unique in the linked module. They all start with
   `wind_`.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
-  owned by the thread-local `INSTANCE` or `AUDITION`, or is null.
+  owned by the thread-local `INSTANCE` or `AUDITION` in `instance.rs`, or is
+  null.
 
 ## Aliasing assumptions
 

@@ -78,7 +78,8 @@ observes. `CrewJob<'static, Caps>` is `Send`/shareable because the
 underlying `dyn Fn` is `Sync` (bound in the type alias).
 
 ## Miri coverage
-The crew tests (`every_worker_runs_each_dispatched_job_and_borrows_locals`,
+The crew tests in `crew/tests.rs`
+(`every_worker_runs_each_dispatched_job_and_borrows_locals`,
 `job_panic_is_captured_and_the_latch_still_completes`) exercise the
 erasure + latch under Miri when the fs-exec Miri lane runs; the capsule
 uses no intrinsics or FFI, so Miri sees every access. OS-thread condvar

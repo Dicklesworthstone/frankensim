@@ -7,6 +7,8 @@ mod bending;
 mod blade;
 #[cfg(any(target_arch = "wasm32", test))]
 mod field;
+#[cfg(target_arch = "wasm32")]
+mod instance;
 mod jet;
 mod mutual;
 pub mod profile;
