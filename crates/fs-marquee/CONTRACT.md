@@ -180,3 +180,24 @@ evidence; these additions were not run in the authoring environment.
 - Thermal (Poisson) compliance, not elasticity: the canonical heat-sink
   layout study — the elasticity marquee follows the same seam once
   CutFEM elasticity lands.
+
+## 3-D Adaptive Octree CutFEM Marquee (`study3d`, bead `q61wp.19`)
+
+- With `marquee`, `study3d::{Study3dConfig, Study3dCertificate, Study3dReport, TurntableArtifact3d,
+  Verdict3dPolicy, Study3dVerdict, VerdictCheckReport, run_study_3d, render_turntable_sdf3,
+  verify_study_3d_verdict}` runs 3-D adaptive octree CutFEM compliance topology optimization via
+  `fs_topols::topopt3d::optimize_3d_cantilever`.
+- **Same-bytes rendering:** `render_turntable_sdf3` reconstructs `fs_cutfem::sampled3::SampledSdf3`
+  from the terminal `OptimizedSdfGrid3d` and traces four cardinal turntable frames using a certified
+  outward-rounded Lipschitz bound derived from `SampledSdf3::derivative_enclose`, binding
+  `turntable.sdf_digest` to `report.sdf_digest`.
+- **Solver-free independent verdict checker:** `verify_study_3d_verdict` consumes only the retained
+  `Study3dReport` and `Verdict3dPolicy` with zero solver invocations. It recomputes the BLAKE3
+  certificate integrity digest, checks equal-material baseline feasibility and objective reduction,
+  validates adjoint FD sign and accuracy, checks Goodhart finer-rung and independent body-fitted CSR
+  Q1 cross-solve tolerances, and refuses `CertifiedL3` whenever geometric certification is disabled,
+  absent (`Estimated`/`NoData`), or tampered.
+- **No-claim boundary:** L3 promotion covers verified discrete residuals, conservative `quad3`
+  domain-volume enclosures, exact discrete adjoints, and cross-representation agreement on the
+  admitted PDE; it does not claim L4 experimental validation or cross-ISA bitwise identity.
+

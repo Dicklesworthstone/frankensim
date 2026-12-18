@@ -15,6 +15,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "marquee")]
 pub mod study;
 
+/// 3-D adaptive octree CutFEM marquee runner, certified Lipschitz sphere-traced
+/// turntable over the exact same SDF bytes, and solver-free L3 verdict checker
+/// (`frankensim-rc-root-q61wp.19`).
+#[cfg(feature = "marquee")]
+pub mod study3d;
+
 /// Import the exact normalized lattice used by the elasticity exporters.
 pub mod level_set_csv;
 

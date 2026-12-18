@@ -278,3 +278,22 @@ no-mutation refusals.
   theorem. fs-topo's shipped persistence pairing is H0; the nucleated planar
   hole is checked by exact cubical `b1`, not laundered into an H1 persistence
   claim.
+
+## 3-D Adaptive Octree CutFEM Topology Optimization (`topopt3d`, bead `q61wp.19`)
+
+- `topopt3d::optimize_3d_cantilever` composes `fs-cutfem::elastic3::adaptive::AdaptiveElasticity3`,
+  `Octree3`, `AdaptiveTransfer3`, `SampledSdf3`, and `quad3` for zero-remeshing 3-D compliance
+  minimization under a binding material volume constraint.
+- **Volume-conserving Helmholtz filter:** solves `(diag(V) + r^2 L_w) rho_tilde = V rho` over
+  `AdaptiveElasticity3::filter_edges()`, preserving total material volume identically (`1^T V rho_tilde = 1^T V rho`)
+  with exact discrete adjoint `dJ/drho = V (diag(V) + r^2 L_w)^{-1} (dJ/drho_tilde)` verified
+  against centered finite differences.
+- **Equal-material feasible baseline & cross-representation checks:** records the feasible
+  equal-volume/equal-load baseline compliance, DWR-marked 2:1-balanced octree refinement via
+  `AdaptiveTransfer3::cell_residuals`, Goodhart finer-rung compliance delta, and an independent
+  matched-PDE body-fitted CSR Q1 hex cross-solve (`fs-sparse::Csr`, zero calls to `CutElasticity3`).
+- **No-claim boundaries:** `topopt3d` certifies discrete algebraic residuals, exact discrete
+  filter/scale adjoints, conservative `quad3` domain-volume enclosures, and bounded cross-solve
+  agreement. It does not claim continuum optimality, L4 experimental validation, or global KKT
+  uniqueness.
+

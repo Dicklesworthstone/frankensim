@@ -722,3 +722,27 @@ admission and cancellation without changing the record.
   Armijo backtracking descent over explicit `design_vars` (disjoint from
   `uncertain_vars`) with optional box bounds, `Cx` cancellation, and
   `StochasticOptError::GradientUnavailable` refusal on `Quantile`.
+
+
+### Rare-Event Structural Reliability, Failure Attribution & RUL Maintenance Policy (`reliability`)
+
+- `reliability::ReliabilitySpace` binds named physical random variables
+  (`Normal`, `Lognormal`, `Uniform`, `GumbelMax`, `WeibullMin`), optional
+  Cholesky-validated Gaussian-copula/Nataf correlation matrices (`fs-la`), and
+  an explicit PO-24 [`PopulationEvidence`] record (`MeasuredPopulation` with
+  `sample_count >= 20` vs `AssumedPrior`, refusing silent population claims).
+- `reliability::run_form` (Zhang–Der Kiureghian iHLRF with Armijo merit search)
+  and `reliability::run_sorm` (Householder tangent Hessian + `fs-la::eigen::jacobi_eigh`
+  Breitung 1984 and Hohenbichler–Rackwitz 1988 curvature corrections) provide
+  explicitly `Color::Estimated` single-MPP baselines, refusing curvature
+  breakdown (`1 + factor * kappa <= 0`).
+- `reliability::run_subset_simulation` implements Au & Beck (2001) adaptive
+  subset simulation with component-wise Modified Metropolis–Hastings in
+  standard-normal space, reporting exact lag-autocorrelation variance-inflation
+  factors `gamma_k`, uncorrelated/upper CoV envelopes, `Series`/`Parallel`
+  multi-mode [`FailureModeAttribution`], and BLAKE3 content-addressed receipts.
+- `reliability::evaluate_rul_and_maintenance_policy` outputs the complete
+  empirical RUL quantile distribution (`min/p05/p10/p25/p50/p75/p90/max`),
+  Wilson 95% horizon failure bounds, and a risk-constrained sequential
+  `Continue / Inspect / Repair / Retire` [`DecisionErrorReceipt`] with explicit
+  false-alarm cost, missed-failure risk, value of inspection, and PO-24 flag.

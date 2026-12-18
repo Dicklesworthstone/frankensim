@@ -77,6 +77,10 @@ pub use robust_descent_v2 as robust_descent;
 pub mod robust_stress;
 pub mod stress;
 pub mod topder;
+/// 3-D adaptive octree CutFEM topology optimization with DWR refinement,
+/// self-adjoint gradient audit, Goodhart finer-rung check, and body-fitted
+/// CSR Q1 cross-solve.
+pub mod topopt3d;
 pub mod veloext;
 pub mod volume;
 pub mod weno;

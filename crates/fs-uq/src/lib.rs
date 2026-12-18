@@ -46,6 +46,9 @@ pub mod seismic;
 pub mod submodular_oed;
 /// Weighted CVaR adjoints, 1-Wasserstein DRO dual, Sinkhorn OT, and POT-GPD tail certificates.
 pub mod tail_risk;
+/// Rare-event structural reliability (FORM/SORM baselines, Au–Beck subset simulation,
+/// multi-mode attribution, PO-24 population gate, and RUL maintenance policy).
+pub mod reliability;
 /// Stochastic runner bridge executing `fs-opt` `Expr::Expectation`/`Cvar`/`Quantile` nodes.
 pub mod opt_stochastic;
 
