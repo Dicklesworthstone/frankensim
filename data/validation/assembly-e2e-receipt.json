@@ -5,7 +5,7 @@
     "script": "scripts/e2e/assemblies.sh",
     "binary_provenance": "cargo-build-head",
     "binary_sha256": "301499e1af6fa9f6af7fd01a2a4659aae6069629cfca252bc8f7b0f68a920eda",
-    "head_sha": "2d13d531d368508704ab34975908ca2c668d68ca",
+    "head_sha": "1a5840f42776df2ac90049447b13086cafe761b4",
     "producer_merkle_root": "93fc79dc57a96c99ca5e162d36f8c0a5267a3c8adfb2c441dc42a95dbad759e1",
     "host": "Darwin-arm64",
     "recorded_utc": "2026-12-18T14:10:00Z"
