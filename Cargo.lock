@@ -1211,6 +1211,7 @@ dependencies = [
  "fs-archive",
  "fs-ascent",
  "fs-assimilate",
+ "fs-bisect",
  "fs-blake3",
  "fs-checker",
  "fs-conduction",
@@ -1232,6 +1233,7 @@ dependencies = [
  "fs-io",
  "fs-ir",
  "fs-ivl",
+ "fs-ladder",
  "fs-lbm",
  "fs-ledger",
  "fs-machine",
@@ -1247,11 +1249,13 @@ dependencies = [
  "fs-nlmodal",
  "fs-opt",
  "fs-package",
+ "fs-plan",
  "fs-porous",
  "fs-ports",
  "fs-project",
  "fs-psycho",
  "fs-qty",
+ "fs-race",
  "fs-render",
  "fs-rep-mesh",
  "fs-report",
@@ -1262,6 +1266,7 @@ dependencies = [
  "fs-solver",
  "fs-sos",
  "fs-surrogate",
+ "fs-symmetry",
  "fs-system",
  "fs-thermal",
  "fs-thermochem",
@@ -1272,6 +1277,7 @@ dependencies = [
  "fs-uq",
  "fs-viz",
  "fs-voi",
+ "fs-vvreg",
 ]
 
 [[package]]
@@ -1503,6 +1509,7 @@ version = "0.0.1"
 dependencies = [
  "fs-alloc",
  "fs-exec",
+ "fs-math",
  "fs-oed-e2e",
  "fs-rand",
  "fs-substrate",
@@ -2791,6 +2798,7 @@ dependencies = [
 name = "fs-rep-neural"
 version = "0.0.1"
 dependencies = [
+ "fs-ad",
  "fs-blake3",
  "fs-ivl",
  "fs-math",
@@ -3098,10 +3106,14 @@ dependencies = [
  "asupersync 0.5.0",
  "fs-alloc",
  "fs-blake3",
+ "fs-cheb",
  "fs-evidence",
  "fs-exec",
+ "fs-fft",
  "fs-ladder",
  "fs-rand",
+ "fs-regime",
+ "fs-system",
 ]
 
 [[package]]
@@ -3387,9 +3399,13 @@ dependencies = [
 name = "fs-voi"
 version = "0.0.1"
 dependencies = [
+ "fs-ad",
  "fs-blake3",
+ "fs-convection",
  "fs-evidence",
+ "fs-la",
  "fs-math",
+ "fs-qty",
 ]
 
 [[package]]

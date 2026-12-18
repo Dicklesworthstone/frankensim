@@ -388,6 +388,106 @@ impl ExplainNode {
             }
         }
     }
+
+    /// Extract minimal leaf-input why-provenance sets directly from this
+    /// existing `explain()` causal lineage tree (Artifact G3, bead `.28.30`,
+    /// zero duplicate lineage store).
+    #[must_use]
+    pub fn why_provenance_summary(&self) -> WhyProvenanceSummary {
+        let mut minimal_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+        let mut producer_ops: BTreeSet<i64> = BTreeSet::new();
+
+        fn collect(node: &ExplainNode, ops: &mut BTreeSet<i64>) -> BTreeSet<BTreeSet<String>> {
+            if node.produced_by.is_empty() {
+                let mut leaf = BTreeSet::new();
+                let prefix_len = node.hash_hex.len().min(16);
+                leaf.insert(format!("{}:{}", node.kind, &node.hash_hex[..prefix_len]));
+                let mut out = BTreeSet::new();
+                out.insert(leaf);
+                return out;
+            }
+            let mut alternatives: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+            for prod in &node.produced_by {
+                ops.insert(prod.id);
+                let mut joint: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+                joint.insert(BTreeSet::new());
+                for inp in &prod.inputs {
+                    let sub = collect(inp, ops);
+                    let mut next: BTreeSet<BTreeSet<String>> = BTreeSet::new();
+                    for a in &joint {
+                        for b in &sub {
+                            let mut merged = a.clone();
+                            merged.extend(b.iter().cloned());
+                            if next.len() < 64 {
+                                next.insert(merged);
+                            }
+                        }
+                    }
+                    joint = next;
+                }
+                for s in joint {
+                    if !alternatives.iter().any(|existing| existing.is_subset(&s)) {
+                        alternatives.retain(|existing| !s.is_subset(existing));
+                        if alternatives.len() < 64 {
+                            alternatives.insert(s);
+                        }
+                    }
+                }
+            }
+            alternatives
+        }
+
+        for s in collect(self, &mut producer_ops) {
+            minimal_sets.insert(s);
+        }
+
+        WhyProvenanceSummary {
+            target_hash_hex: self.hash_hex.clone(),
+            target_kind: self.kind.clone(),
+            minimal_input_sets: minimal_sets
+                .into_iter()
+                .map(|s| s.into_iter().collect())
+                .collect(),
+            producer_ops: producer_ops.into_iter().collect(),
+        }
+    }
+}
+
+/// Minimal why-provenance polynomial derived directly from an [`ExplainNode`]
+/// causal DAG in `fs-ledger` (zero duplicate lineage store).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhyProvenanceSummary {
+    /// Target artifact BLAKE3 hash (hex).
+    pub target_hash_hex: String,
+    /// Target artifact kind.
+    pub target_kind: String,
+    /// Antichain of minimal contributing leaf-input sets (`kind:hash16`).
+    pub minimal_input_sets: Vec<Vec<String>>,
+    /// Distinct producing operation IDs traversed along the derivation DAG.
+    pub producer_ops: Vec<i64>,
+}
+
+impl WhyProvenanceSummary {
+    /// Canonical JSON representation for LDFI cut-sets and Galaxy-Brain L2 cards.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let sets: Vec<String> = self
+            .minimal_input_sets
+            .iter()
+            .map(|set| {
+                let items: Vec<String> = set.iter().map(|s| json_string(s)).collect();
+                format!("[{}]", items.join(","))
+            })
+            .collect();
+        let ops: Vec<String> = self.producer_ops.iter().map(i64::to_string).collect();
+        format!(
+            "{{\"target\":{},\"kind\":{},\"minimal_input_sets\":[{}],\"producer_ops\":[{}]}}",
+            json_string(&self.target_hash_hex),
+            json_string(&self.target_kind),
+            sets.join(","),
+            ops.join(","),
+        )
+    }
 }
 
 /// One segment of a branch's ancestry: ops on `branch` with id ≤ `cap`
@@ -1183,6 +1283,22 @@ impl Ledger {
     ) -> Result<Option<ExplainNode>, LedgerError> {
         let mut expanded = BTreeSet::new();
         self.explain_inner(artifact, max_depth, &mut expanded)
+    }
+
+    /// Derive algebraic why-provenance minimal input sets for `artifact`
+    /// directly from [`Ledger::explain`] without creating any duplicate
+    /// lineage tables (Artifact G3, bead `.28.30`).
+    ///
+    /// # Errors
+    /// Propagates any underlying [`LedgerError`] from [`Ledger::explain`].
+    pub fn explain_why_provenance(
+        &self,
+        artifact: &ContentHash,
+        max_depth: usize,
+    ) -> Result<Option<WhyProvenanceSummary>, LedgerError> {
+        Ok(self
+            .explain(artifact, max_depth)?
+            .map(|node| node.why_provenance_summary()))
     }
 
     fn explain_inner(
@@ -2331,5 +2447,47 @@ mod tests {
             "checkpoint receipts root solver-state artifacts"
         );
         assert!(l.lint().unwrap().is_clean());
+    }
+
+    #[test]
+    fn explain_why_provenance_extracts_minimal_contributing_input_sets() {
+        let l = mem();
+        let card = l
+            .put_artifact("material-card", b"steel316-k16", None)
+            .unwrap();
+        let mesh = l.put_artifact("mesh", b"tet-100", None).unwrap();
+        let out = l.put_artifact("solution", b"T=341.2K", None).unwrap();
+
+        let exp = FiveExplicits {
+            seed: &[1],
+            versions: "{\"crate\":\"0.0.1\"}",
+            budget: "{}",
+            capability: "{}",
+        };
+        let op1 = l
+            .begin_op_on(
+                MAIN_BRANCH,
+                ExecMode::Deterministic,
+                None,
+                "{\"op\":\"solve\"}",
+                &exp,
+                1,
+            )
+            .unwrap();
+        l.link(op1, &card.hash, crate::EdgeRole::In).unwrap();
+        l.link(op1, &mesh.hash, crate::EdgeRole::In).unwrap();
+        l.link(op1, &out.hash, crate::EdgeRole::Out).unwrap();
+        l.finish_op(op1, OpOutcome::Ok, None, 2).unwrap();
+
+        let why = l
+            .explain_why_provenance(&out.hash, 8)
+            .unwrap()
+            .expect("existing artifact must yield why-provenance");
+        assert_eq!(why.target_kind, "solution");
+        assert_eq!(why.producer_ops, vec![op1]);
+        assert_eq!(why.minimal_input_sets.len(), 1);
+        assert_eq!(why.minimal_input_sets[0].len(), 2);
+        assert!(why.to_json().contains("material-card:"));
+        assert!(why.to_json().contains("mesh:"));
     }
 }

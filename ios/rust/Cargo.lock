@@ -1379,6 +1379,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-regime"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-evidence",
+ "fs-math",
+ "fs-qty",
+]
+
+[[package]]
 name = "fs-render"
 version = "0.0.1"
 dependencies = [
@@ -1592,6 +1602,13 @@ dependencies = [
 [[package]]
 name = "fs-surrogate"
 version = "0.0.1"
+dependencies = [
+ "fs-cheb",
+ "fs-evidence",
+ "fs-fft",
+ "fs-regime",
+ "fs-system",
+]
 
 [[package]]
 name = "fs-symmetry"
@@ -1760,9 +1777,13 @@ dependencies = [
 name = "fs-voi"
 version = "0.0.1"
 dependencies = [
+ "fs-ad",
  "fs-blake3",
+ "fs-convection",
  "fs-evidence",
+ "fs-la",
  "fs-math",
+ "fs-qty",
 ]
 
 [[package]]

@@ -86,7 +86,7 @@ pub use state_checkpoint::{
 pub use travel::{
     BranchDiff, BranchInfo, ControlledVisibleOpPage, ExecMode, ExplainNode, ExplainOp, GcReport,
     MAIN_BRANCH, MAX_VISIBLE_OP_PAGE_ROWS, ReplayMismatch, ReplayVerdict, ViewSnapshot,
-    VisibleOpCursor, VisibleOpPage, VisibleOpPageProgress,
+    VisibleOpCursor, VisibleOpPage, VisibleOpPageProgress, WhyProvenanceSummary,
 };
 
 /// Maximum byte slice hashed before a controlled artifact reader invokes its
