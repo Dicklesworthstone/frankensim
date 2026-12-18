@@ -8,6 +8,40 @@ type Stroke = {gap:number; direct:Float32Array; disc:Float32Array};
 type Probes = {rate:number; count:number; speed:number; positions:Float32Array[]};
 export type Air = Probes & (Stroke | Shell);
 
+// PWR1 stores the mean watts over each 48-sample interval. One watt
+// sustained for one millisecond contributes one millijoule of work.
+export async function readPower(buffer:ArrayBuffer,take:ArrayBuffer,ms:number){
+  const header=36;
+  if(!Number.isSafeInteger(ms) || ms<=0 || buffer.byteLength!==header+16*ms ||
+     new DataView(buffer).getUint32(0)!==0x50575231)throw new Error("Invalid bridge power");
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
+  const stored=new Uint8Array(buffer,4,32);
+  if(digest.some((b,i)=>b!==stored[i]))throw new Error("Bridge power belongs to another performance");
+  const watts=new Float32Array(buffer,header);
+  // C G D A in the solver, D G C A in the scene. Prefix work makes
+  // the result independent of frame rate, loop count and seek history.
+  const work=[2,1,0,3].map(port=>{
+    const row=new Float64Array(ms+1);
+    for(let j=0;j<ms;j++)row[j+1]=row[j]!+watts[4*j+port]!;
+    if(!Number.isFinite(row[ms]))throw new Error("Nonfinite bridge work");
+    return row;
+  });
+  const sum=(end:number)=>work.reduce((total,row)=>total+row[end]!,0);
+  return (at:number,windowMs:number)=>{
+    const end=Math.min(ms,1+Math.floor(at/3));
+    const traces=work.map(row=>Float32Array.from({length:144},(_,i)=>{
+      const stop=end-143+i;
+      if(stop<=0)return 0;
+      const start=Math.max(0,stop-windowMs);
+      return 1000*(row[stop]!-row[start]!)/(stop-start);
+    }));
+    const values=traces.map(row=>row.at(-1)!);
+    return {traces,values,net:values.reduce((a,b)=>a+b,0),work:sum(end),total:sum(ms)};
+  };
+}
+
+export type BridgePower=ReturnType<Awaited<ReturnType<typeof readPower>>>;
+
 // RMS of linear stress b·F is sqrt(bᵀ E[FFᵀ] b). Retain cross terms:
 // equal and opposite forces can cancel even when both strings are loud.
 export function secondMoment(links:Float32Array[], start:number, n:number) {

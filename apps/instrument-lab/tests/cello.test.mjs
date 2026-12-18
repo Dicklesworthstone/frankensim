@@ -11,7 +11,7 @@ import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3, Float32BufferAttribute } from "three";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
-import { readAir, readModes, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
+import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
 const bytes = readFileSync(new URL("../src/cello-stroke.bin", import.meta.url));
 const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
@@ -119,6 +119,24 @@ test("G3. Signed plate velocities cancel before RMS and solo uses the same clock
   plateVelocity(m,0,true,-1,out);
   assert.equal(out[0],0);
   assert.ok(Math.abs(out[1]-Math.sqrt((8**2+18**2)/2))<1e-6);
+});
+
+test("G3. Signed notch power follows the playing clock, including seeks and crossings",async()=>{
+  const take=new Uint8Array([7,4,1]).buffer;
+  const bytes=new ArrayBuffer(36+16*3);
+  new DataView(bytes).setUint32(0,0x50575231);
+  new Uint8Array(bytes,4,32).set(createHash("sha256").update(new Uint8Array(take)).digest());
+  new Float32Array(bytes,36).set([1,2,-3,4, -1,-2,3,0, 0,0,0,-1]);
+  const flow=await readPower(bytes,take,3);
+  assert.deepEqual(flow(2,24).values,[-3000,2000,1000,4000]);
+  assert.equal(flow(3,1).net,0);
+  assert.deepEqual(flow(5,24).values,[0,0,0,2000]);
+  assert.equal(flow(8,1).work,3);
+  assert.equal(flow(0,1).total,3);
+  assert.equal(flow(2,1).work,4);
+  assert.equal(flow(3,1).traces[0].at(-2),-3000);
+  await assert.rejects(readPower(bytes,take,4),/Invalid bridge/);
+  await assert.rejects(readPower(bytes,new ArrayBuffer(1),3),/another performance/);
 });
 
 test("G3. Both plates share the playing clock and use the selected material's modes",async()=>{

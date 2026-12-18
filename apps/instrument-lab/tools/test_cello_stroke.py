@@ -45,6 +45,20 @@ class CelloStroke(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Bridge reaction"):
                     prelude_probes(take, other)
 
+    def test_bridge_power(self):
+        """G3. Average work, not the product of two averaged signals."""
+        import numpy as np
+        from cello_fields import bridge_power
+        rows = np.zeros((96, 28), dtype="<f4")
+        rows[::2,3:11] = [-1, 2, 0, 0, -1, 0, -3, 1]
+        rows[1::2,3:11] = -rows[::2,3:11]
+        rows[:48:2,11:19] = [1, 1, 0, 0, 2, 0, 1, 0]
+        rows[1:48:2,11:19] = -rows[:48:2,11:19]
+        rows[48:,18] = rows[48:,10]
+        np.testing.assert_array_equal(bridge_power(rows), [[3,-2,3,0],[0,0,0,-1]])
+        with self.assertRaises(ValueError):
+            bridge_power(rows[48:])
+
     def test_alloy_shell(self):
         """G1. Unit square, rigid motion, uniaxial strain and a hinge."""
         import numpy as np

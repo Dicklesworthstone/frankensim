@@ -2,7 +2,7 @@ import "./cello.css";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { celloStage } from "./celloStage";
 import { decodePrelude, scoreStrip, verifyRecording } from "./celloPrelude";
-import { readAir, readModes, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
+import { readAir, readModes, readPower, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
 
 const el = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -144,6 +144,25 @@ async function start() {
       console.error(error);
     }finally{if(loadingModes===owner)loadingModes=undefined;}
   }
+  const windowMs=el<HTMLSelectElement>("power-window"),powerStatus=el("power-status");
+  el("power-view").hidden=!prelude?.ribbon;
+  windowMs.onchange=()=>paint();
+  let power:Awaited<ReturnType<typeof readPower>>|undefined,loadingPower:ArrayBuffer|undefined;
+  async function powerData(){
+    if(power || loadingPower===raw)return;
+    const owner=loadingPower=raw, ms=take.count/3;
+    powerStatus.textContent="Loading bridge power…";
+    try {
+      const next=await readPower(await load(takePath(gold)+"cello-power.bin"),owner,ms);
+      if(owner!==raw)return;
+      power=next;
+      powerStatus.textContent="";
+      if(lens==="power")paint();
+    } catch(error){
+      if(owner===raw)powerStatus.textContent="Power unavailable. Select Power to retry.";
+      console.error(error);
+    } finally { if(loadingPower===owner)loadingPower=undefined; }
+  }
   let stress=true;
   el("bridge-preview").onclick=()=>{
     stress=true;
@@ -243,6 +262,7 @@ async function start() {
     return listener===i ? prelude?.micGain ?? 1 : 0;
   }
   const lessons:Record<string,string>={
+    power:"Amber flows into the body. Blue returns to the string. Each plot shows the last 144 ms on a shared scale. Pause and try 1 ms to catch reversals.",
     modes:"The lowest 16 modes drive this view. Select one to see its nodes. Rotate for the back plate. Playback shows 24 ms RMS speed. Slow motion reveals direction. Colours and arrows scale to the current peak across both plates.",
     whole:music ? "Amber shows bow pull. Mint follows the selected string’s bridge reaction. Resultant combines the two axes. The ribbons trace 24 ms of force. Try Modes to see the plates vibrate."
       : "Amber shows the bow pulling the D string. Mint marks the selected string’s reaction. Drag to rotate or try Slow motion to catch a slip.",
@@ -315,7 +335,7 @@ async function start() {
     };
   }
   function explain() {
-    const stringsVisible=lens!=="air" && lens!=="spectrum" && lens!=="modes";
+    const stringsVisible=lens!=="air" && lens!=="spectrum" && lens!=="modes" && lens!=="power";
     el("explain").textContent=prelude && stringsVisible && thermalView()
       ? "Orange shows warm rosin. Partial means one side grips while the other slips. One edge means only one side touches the string."
       : prelude && stringsVisible && quantity.value==="normal"
@@ -334,6 +354,7 @@ async function start() {
     fieldStatus.hidden=true;
     stage?.view(name,stress);
     if(name==="modes")void motionData();
+    if(name==="power")void powerData();
     if (name==="air" || name==="spectrum") {
       if (pending) fieldStatus.hidden=false;
       else void acousticData();
@@ -401,10 +422,19 @@ async function start() {
     const index=air ? Math.min(air.count-1,Math.round((airTime ?? sample/take.rate)*air.rate)) : 0;
     if (lens==="spectrum") chart?.draw(index,listener,band);
     const average=(lens==="whole" || (lens==="bridge" && stress)) && source;
+    const flow=lens==="power" ? power?.(sample,Number(windowMs.value)) : undefined;
+    if(lens==="power"){
+      const net=el("net-power");
+      net.textContent=!flow ? "—" : flow.net && Math.abs(flow.net)<.1
+        ? signed(1000*flow.net,1)+" µW" : signed(flow.net,2)+" mW";
+      net.style.color=flow?.net ? (flow.net>0 ? "#ffca73" : "#72e2ff") : "";
+      el("bridge-work").textContent=flow ? flow.work.toFixed(2)+" / "+flow.total.toFixed(1)+" mJ" : "—";
+    }
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
        modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
        signal:{at:sample,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
+         power:flow && { ...flow, names:prelude!.stringNames },
          normal:!!normal,resultant:combined,phase:phase.getAttribute("aria-pressed")==="true",rate:take.rate,traction:take.traction,
          slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
          contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
@@ -598,6 +628,8 @@ async function start() {
       field=stereo;
       centreField=mono;
       take=prelude=ribbon=next;
+      power=undefined;
+      if(lens==="power")void powerData();
       modes=undefined;
       if(lens==="modes")void motionData();
       positions=next.positions;

@@ -139,12 +139,33 @@ def prelude_probes(take, data):
     return h, codes, raw
 
 
+def bridge_power(raw):
+    """Mean watts into each notch per millisecond, in native C G D A order."""
+    # The stored reactions act on the strings. The opposite forces do
+    # work on the body. Multiply BEFORE reduction so an oscillating pair
+    # with zero mean force and velocity can still deliver net work.
+    frames = RATE//1000
+    loads = raw[:, 3:11].reshape(-1, frames, 2, 4)
+    motion = raw[:, 11:19].reshape(loads.shape)
+    power = -np.einsum("mtpi,mtpi->mi", loads, motion, dtype=np.float64)/frames
+    if not np.isfinite(power).all() or power.sum() <= 0:
+        raise ValueError("Expected finite bridge power and positive total work")
+    return power.astype("<f4")
+
+
+def write_power(dest, take, power):
+    with (dest/"cello-power.bin").open("xb") as out:
+        out.write(b"PWR1"+hashlib.sha256(take).digest())
+        power.tofile(out)
+
+
 def prelude_field(basis, run, dest, elements):
-    for name in ("cello-modes.bin", "cello-air-prelude.bin"):
+    for name in ("cello-modes.bin", "cello-air-prelude.bin", "cello-power.bin"):
         if (dest/name).exists():
             raise FileExistsError(dest/name)
     take = (run/"cello-prelude.bin").read_bytes()
     h, codes3, data = prelude_probes(take, np.memmap(run/"probes.f32", "<f4", mode="r"))
+    power = bridge_power(data)
     rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
     centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)
     if (rate != RATE or centre_rate != RATE or stereo.shape != (len(data), 2) or
@@ -216,6 +237,7 @@ def prelude_field(basis, run, dest, elements):
     with (dest/"cello-air-prelude.bin").open("xb") as out:
         out.write(b"ACF3"+struct.pack("<I", len(meta))+meta)
         codes.tofile(out)
+    write_power(dest, take, power)
 
 
 if __name__ == "__main__":

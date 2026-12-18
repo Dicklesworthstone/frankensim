@@ -318,6 +318,25 @@ summary::marker { color: var(--gold); }
   background: #10151b; border-bottom: 1px solid var(--line);
 }
 .visual nav button { flex: 1; padding-inline: 4px; min-height: 40px; }
+.visual:not([data-lens=power]) :is(.power-window,.power-summary),
+.visual[data-lens=power] :is(#show-forces,#scene-note,#renderer) { display:none; }
+.power-window { display:flex; gap:7px; align-items:center; color:#c7d7e3; font-size:13px; }
+.power-summary {
+  position:absolute; top:12px; left:12px; right:65px; display:flex; flex-wrap:wrap;
+  gap:6px; pointer-events:none; font-variant-numeric:tabular-nums;
+}
+.power-summary div, #power-status:not(:empty) {
+  display:grid; gap:3px; border:1px solid #ffffff20; background:#07131fee;
+  padding:7px 11px; border-radius:10px; color:#c2d1dd; font-size:12px;
+}
+.power-summary output { font:15px var(--mono); color:#fff1d8; }
+.visual[data-lens=power] .zoom { top:9px; }
+@media(max-width:550px){
+  .power-summary { left:6px; top:8px; right:52px; gap:3px; }
+  .power-summary div { padding:5px 6px; font-size:10px; }
+  .power-summary output { font-size:11px; }
+  .visual[data-lens=power] .zoom { right:5px; }
+}
 .visual:not([data-lens=modes]) :is(.mode-tools,.mode-scale),
 .visual[data-lens=modes] :is(#scene-note,#renderer,#show-forces,#forces),
 .stage:has(#mode-status:not(:empty)) .mode-scale { display:none; }

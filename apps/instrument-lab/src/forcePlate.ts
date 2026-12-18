@@ -1,4 +1,5 @@
 import * as T from "three";
+import type { BridgePower } from "./celloAcoustics";
 
 // Read the history directly, including when stepping backwards. No render
 // frame history enters the plot or the arrows.
@@ -7,6 +8,7 @@ export type ForceSample = {
   parallel:Float32Array[]; perpendicular?:Float32Array[]; rate:number;
   bowPeak:number; linkPeak:number; contact:string; levels:number[];
   resultant?:boolean; phase?:boolean;
+  power?:BridgePower & {names:string[]};
 };
 
 export function phaseWindow(x:Float32Array,y:Float32Array,at:number,rate:number) {
@@ -185,6 +187,58 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) 
     }
     ctx.restore();
   }
+  // The direction of the arrows denotes energy exchange at the notch,
+  // not a spatial force. The spark lines share one signed vertical scale.
+  function exchange(flow:NonNullable<ForceSample["power"]>,notches:T.Vector3[]){
+    const small=w<485, pad=small?5:12, gap=small?3:7;
+    const width=(w-2*pad-3*gap)/4,height=small?80:93,y=h-pad-height;
+    const amber="#ffbf61",blue="#66daff",ink="#06111d";
+    const bound=Math.max(1e-9,...flow.traces.map(row=>Math.max(...row.map(Math.abs))));
+    // Keep a stable ordering as the camera rotates. Leads follow the
+    // actual projected notch, including from the back of the bridge.
+    ctx.save();
+    [2,1,0,3].forEach((port,lane)=>{
+      const x=pad+lane*(width+gap),mid=x+width/2,point=project(notches[port]!);
+      const value=flow.values[port]!,color=value>0?amber:value<0?blue:"#a0afba";
+      if(point.x>0 && point.x<w && point.y>0 && point.y<y-8){
+        const a=new T.Vector2(mid,y),delta=a.clone().sub(point),length=delta.length();
+        ctx.save();ctx.translate(point.x,point.y);ctx.rotate(Math.atan2(delta.y,delta.x));
+        ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(length,0);
+        ctx.strokeStyle=ink+"bb";ctx.lineWidth=4;ctx.stroke();
+        ctx.strokeStyle=color+"c0";ctx.lineWidth=1.3;ctx.stroke();
+        const r=4+Math.sqrt(Math.abs(value)/bound)*8;
+        ctx.shadowBlur=12;ctx.shadowColor=color;
+        ctx.beginPath();ctx.arc(0,0,r,0,tau);ctx.fillStyle=ink;ctx.fill();
+        ctx.strokeStyle=color;ctx.lineWidth=2;ctx.stroke();
+        ctx.fillStyle=color;ctx.beginPath();ctx.arc(0,0,r*.51,0,tau);ctx.fill();
+        if(value && length>32){
+          ctx.translate(length*.56,0);ctx.scale(value>0?1:-1,1);
+          ctx.beginPath();ctx.moveTo(7,0);ctx.lineTo(-5,5);ctx.lineTo(-2,0);ctx.lineTo(-5,-5);
+          ctx.closePath();ctx.fill();
+        }
+        ctx.restore();
+      }
+      ctx.save();ctx.translate(x,y);
+      ctx.beginPath();ctx.roundRect(0,0,width,height,9);ctx.fillStyle=ink+"f2";ctx.fill();
+      ctx.strokeStyle=color+"68";ctx.lineWidth=1;ctx.stroke();
+      ctx.textAlign="center";ctx.fillStyle="#f4f0e5";ctx.font='bold 15px Georgia, serif';
+      ctx.fillText(flow.names[port]!,width/2,17);
+      ctx.font=(small?"11":"13")+'px "JetBrains Mono",monospace';ctx.fillStyle=color;
+      const micro=value!==0 && Math.abs(value)<.1;
+      const level=(Math.abs(value)*(micro?1000:1)).toFixed(micro?1:2);
+      ctx.fillText((Number(level)===0?"":value>0?"+":"−")+level+(micro?" µW":" mW"),width/2,35,width-9);
+      const row=flow.traces[port]!,zero=(height+39)/2,scale=(height-46)/2;
+      ctx.fillStyle="#9ab5c350";ctx.fillRect(6,zero,width-12,1);
+      for(let i=0;i<row.length;i++){
+        const sample=row[i]!,amp=sample*scale/bound;
+        ctx.fillStyle=sample>0?amber:blue;
+        ctx.globalAlpha=.32+.68*i/row.length;
+        ctx.fillRect(6+(width-12)*i/row.length,zero,(width-12)/row.length+.45,-amp);
+      }
+      ctx.restore();
+    });
+    ctx.restore();
+  }
   return (lens:string,probe:ForceSample|undefined,bow:T.Vector3,angle:number,
     notches:T.Vector3[],axes:number[],feet:T.Vector3[],load:number,heat:boolean,lever:number[])=>{
     w=layer.clientWidth;h=layer.clientHeight;
@@ -196,6 +250,10 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) 
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
     if(!probe || lens==="air" || lens==="spectrum" || layer.hidden)return;
     const {at,string,normal,traction,parallel,perpendicular,slip}=probe;
+    if(lens==="power"){
+      if(probe.power)exchange(probe.power,notches);
+      return;
+    }
     if(lens==="inside"){
       const scale=Math.tanh(load/1.4);
       const centre=feet[0]!.clone().lerp(feet[1]!,.5);

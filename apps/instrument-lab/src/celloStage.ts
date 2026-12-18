@@ -989,9 +989,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     const show=!layer.hidden && lens!=="air" && lens!=="modes" && !detail;
     const pixel=height/Math.max(canvas.clientHeight,1);
     const signal=show ? inspection?.signal : undefined;
-    temperature(camera,pixel,show ? inspection?.rise : undefined,inspection?.bridgeSide);
+    temperature(camera,pixel,show && lens!=="power" ? inspection?.rise : undefined,inspection?.bridgeSide);
     history(lens==="whole" ? signal : undefined,pixel);
-    strings(pixel,heat ? undefined : signal?.levels);
+    strings(pixel,heat || lens==="power" ? undefined : signal?.levels);
     vectors(lens,signal,contact,stroke.bowDistance ? bowPlane() : 0,notches,axes,feet,load,heat,lever);
     if ("renderAsync" in renderer) {
       busy=true;
@@ -1151,6 +1151,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   function reset(redraw=true) {
     detail=false;
     if (heat) { target.set(0,-.214,.064); span=.164; elevation=-1.14; azimuth=-.12; }
+    else if (lens==="power") { target.set(0,-.206,.095); span=.223; elevation=-.88; azimuth=.19; }
     else if (lens==="bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
     else if (lens==="inside") { target.set(0,-.18,-.04); span=.77; elevation=-.72; azimuth=-.56; }
     else if (lens==="modes") { target.set(0,-.188,-.045); span=1.03; elevation=-.28; azimuth=.68; }
@@ -1187,6 +1188,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     view(name: string, showStress:boolean) {
       revision++;
       lens=name;
+      layer.hidden=name!=="power" && toggle.getAttribute("aria-pressed")!=="true";
       detail=false;
       delete canvas.dataset.ready;
       heat=name==="bridge" && showStress;
@@ -1198,7 +1200,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     },
     update(position:number,released:boolean,probe:Inspection,frame?:PerformanceFrame) {
       if (lens==="spectrum") return;
-      stick.visible=lens!=="modes";
+      stick.visible=lens!=="modes" && lens!=="power";
       if (frame) perform(frame);
       stick.position.x = position;
       stick.position.z = released ? (frame ? .004 : .025) : 0;

@@ -68,6 +68,7 @@
         <button data-view="whole" aria-pressed="true">Cello</button>
         <button data-view="modes" id="modes-view" aria-pressed="false">Modes</button>
         <button data-view="bridge" aria-pressed="false">Bridge</button>
+        <button data-view="power" id="power-view" aria-pressed="false" hidden>Power</button>
         <button data-view="inside" aria-pressed="false">Cutaway</button>
         <button data-view="air" aria-pressed="false">Pressure</button>
         <button data-view="spectrum" aria-pressed="false">Spectrum</button>
@@ -113,6 +114,11 @@
         <div><span>Bridge moment</span><output id="torque">—</output></div>
         <div><span>Foot pair · est.</span><output id="feet">—</output></div>
       </div>
+      <div class="power-summary">
+        <div><span>Net bridge power</span><output id="net-power">—</output></div>
+        <div><span>Work so far / full take</span><output id="bridge-work">—</output></div>
+        <span id="power-status" role="status"></span>
+      </div>
       <div class="mode-tools">
         <select id="mode" aria-label="Plate modes"><option value="-1">All 16 modes</option></select>
         <button id="glyphs" aria-pressed="true">Vectors</button>
@@ -149,6 +155,9 @@
           <button id="show-forces" aria-pressed="true" aria-controls="forces">Forces</button>
           <button id="resultant" aria-pressed="true" data-ribbon>Resultant</button>
           <button id="phase" aria-pressed="false">Phase plots</button>
+          <label class="power-window">Mean over
+            <select id="power-window"><option value="24">24 ms</option><option value="1">1 ms</option></select>
+          </label>
           <button id="inspect" title="Pause the audio and advance the model at 1/400 speed">Slow motion</button>
           <button id="rocking" aria-pressed="false">Foot pair only</button>
           <button id="relief" aria-pressed="true">Relief</button>
@@ -249,6 +258,7 @@
           <p>Slip follows the fingerboard side of the most heavily loaded string. Choose Heat · bridge to read slip on the other side. Pin a string to watch its temperature above room temperature fall as the bow moves away.</p>
         </div>
         <p>Each string moves its own notch along a different bow angle. Select Notch velocity, pause and switch strings. The signed speed shows motion along each string’s bow direction, even when the bow is on another string.</p>
+        <p data-ribbon>Choose Power to follow energy across the bridge. At each notch the simulation multiplies force by velocity along the bow and perpendicular to it, 48,000 times a second. Amber means the string delivers energy to the body. Blue means the body drives the string. Try 1 ms in slow motion to see the direction reverse. The four plots share a vertical scale and show the last 144 ms. Work accumulates from the beginning of the score. It includes energy stored and dissipated in the body as well as sound sent into the air.</p>
         <p>The original string properties come from Mansour, Percival and <a href="https://doi.org/10.1121/10.0034330">Lampis and colleagues</a>. Both bodies use dimensions and outlines of the <a href="https://www.loc.gov/item/2022560102/">1697 Castelbarco</a> with estimated thicknesses.</p>
       </section>
       <section><h3>Hearing the model</h3>
