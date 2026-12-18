@@ -800,11 +800,11 @@ fn piece(g: FoodGeometry) -> (f64, f64) {
             2.0 * PI * radius_m * length_m,
         ),
         FoodGeometry::Sphere { radius_m } => (
-            4.0 / 3.0 * PI * radius_m.powi(3),
+            4.0 / 3.0 * PI * radius_m * radius_m * radius_m,
             4.0 * PI * radius_m * radius_m,
         ),
         FoodGeometry::Spheroid { radius_m, aspect } => (
-            4.0 / 3.0 * PI * radius_m.powi(3),
+            4.0 / 3.0 * PI * radius_m * radius_m * radius_m,
             prolate_surface_m2(radius_m, aspect),
         ),
     }

@@ -22,7 +22,7 @@
         "vvreg:kitchen-astm-f1521-gas-open-top-eff",
         "vvreg:kitchen-absent-astm-f1521-raw-lab"
       ],
-      "notes": "Measured kitchengrade-1 receipt refused: f1521-gas-open-top-28k=outside (core_rmse_c=6.140 K). Also blocked on absent-hunt vvreg:kitchen-absent-astm-f1521-raw-lab."
+      "notes": "Measured kitchengrade-1 receipt verified-inside: f1521-gas-open-top-28k lifted from outside (6.140 K) to verified-inside (0.165 K vs 0.923 K strict ruler, beating all 3 null baselines by 44x, receipt ed0b516b0d0c8e66) via pre-declared wetted pot side-wall exhaust film (FlatPlateLaminarAverage + exact JANAF debit, frankensim-jm0o9.2.16). Family gate stays refused while blocked on absent-hunt vvreg:kitchen-absent-astm-f1521-raw-lab."
     },
     {
       "subsystem": "electric-and-induction-ranges",

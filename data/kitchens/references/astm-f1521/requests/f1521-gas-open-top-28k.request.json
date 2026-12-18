@@ -39,13 +39,13 @@
     "core_temp_k": {
       "label": "model water temperature",
       "timestamps_s": [0.0, 766.6],
-      "values": [293.9092592592592, 357.91065549072164],
+      "values": [293.9092592592592, 366.8274961121431],
       "unit": "K"
     },
     "scalars": {}
   },
   "conservation": {
-    "energy_residual_rel": 5.877103358246798e-16,
+    "energy_residual_rel": 1.7274795098190997e-15,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": 1.3042699431787997e-16,
     "kq0_limit": 1e-9
@@ -56,35 +56,40 @@
       "loose_bound": 5.139618733624445
     }
   },
-  "render_git_sha": "0d1261ffed28b01a991e5f8d4dbe3a0e83bb652a",
+  "render_git_sha": "f2652f135c803ddacceced81649286a6bbe05db7",
   "model": {
-    "component": "fs-gas burner: GRI-Mech 3.0 equilibrium flame, Martin (1977) impinging-jet convection and Smith-Shen-Friedman WSGGM gas radiation into the pot bottom",
+    "component": "fs-gas burner: GRI-Mech 3.0 equilibrium flame, impinging-jet convection and WSGGM gas radiation into the pot bottom, plus laminar flat-plate exhaust film along the wetted pot side wall",
     "assumptions": [
       "The fuel is pure methane (the model's natural-gas slot); HHV/LHV from methane stoichiometry and the IF97 latent heat of water at 25 C.",
       "Burner geometry is the commercial open-top preset (38 mm grate gap, 60 mm burner radius, 386 mm^2 of port area, equivalence ratio 0.72, 50% primary air, pot-bottom emissivity 0.78); the report does not measure it.",
       "The burner fires at the report's measured input rate, and the predicted energy is that rate times the predicted heat-up time; the standing pilot's 576 Btu/h is neither fired nor added.",
       "Water and pot share one temperature, and the pot bottom is at that temperature (the lumped pot of the F1521 efficiency formula).",
-      "The burner exhaust leaves the pot bottom and rises past the pot's side wall; the component does not carry it further, so the side wall exchanges no heat here.",
+      "Exhaust leaving the pot bottom rim sweeps the wetted pot side wall (height from IF97 liquid water volume, capped at the pot height) at rim speed m / (rho pi D gap) under the fs-convection flat-plate laminar average card (Z. Angew. Math. Mech. 1921) with USSA 1976 dry-air film properties and single-stream NTU cooling, debiting exact JANAF exhaust enthalpy (frankensim-jm0o9.2.16).",
       "The lid loses heat to room air by natural convection (ASHRAE horizontal-plate cards) and radiation (bright aluminium, emissivity 0.07)."
     ],
     "computed": {
       "hhv_over_lhv": 1.1096203882810505,
       "firing_rate_lhv_w": 7737.610233591673,
       "measured_input_hhv_w": 8585.810071765422,
+      "wetted_wall_m": 0.10614547488025412,
       "bottom_heat_w_at_start": 3445.8776649469773,
-      "bottom_heat_w_at_end": 3362.119657578924,
-      "exhaust_temp_k_at_start": 1234.7082806339743,
-      "exhaust_temp_k_at_end": 1251.2815965133725,
+      "bottom_heat_w_at_end": 3361.8881662903505,
+      "side_wall_heat_w_at_start": 493.2163219556096,
+      "side_wall_heat_w_at_end": 473.081342926713,
+      "rim_exhaust_temp_k_at_start": 1234.7082806339743,
+      "rim_exhaust_temp_k_at_end": 1251.327346261499,
+      "exhaust_temp_k_at_start": 1136.2547733910728,
+      "exhaust_temp_k_at_end": 1157.1673305690142,
       "lid_loss_w_at_target": 47.6417586531283,
-      "lid_evaluations_below_correlation_range": 49.0,
-      "burner_max_relative_enthalpy_residual": 5.877103358246798e-16,
+      "lid_evaluations_below_correlation_range": 43.0,
+      "burner_max_relative_enthalpy_residual": 6.244422318137223e-16,
       "site_pressure_pa": 98604.10835841559,
       "measured_mean_time_s": 766.6,
-      "predicted_time_s": 873.2238982276559,
+      "predicted_time_s": 764.0865489112326,
       "measured_mean_energy_j": 6632081.08956932,
-      "predicted_energy_j": 7497334.540309272,
+      "predicted_energy_j": 6560301.987342544,
       "measured_f1521_efficiency": 0.44546592339237134,
-      "predicted_f1521_efficiency": 0.3940555287607869
+      "predicted_f1521_efficiency": 0.45033995878211697
     }
   },
   "notes": [

@@ -387,10 +387,9 @@ pub fn prolate_shape_factor(aspect: f64) -> Option<f64> {
 /// Long and round semi-axes `(a, b)` [m] of the prolate spheroid of the volume of a sphere of
 /// `radius_m` whose long axis is `aspect` (>= 1) times its round one.
 fn prolate_semi_axes(radius_m: f64, aspect: f64) -> (f64, f64) {
-    (
-        radius_m * aspect.powf(2.0 / 3.0),
-        radius_m * aspect.powf(-1.0 / 3.0),
-    )
+    let cbrt = fs_math::det::exp(fs_math::det::ln(aspect) / 3.0);
+    let cbrt = (2.0 * cbrt + aspect / (cbrt * cbrt)) / 3.0;
+    (radius_m * cbrt * cbrt, radius_m / cbrt)
 }
 
 /// Surface [m^2] of the prolate spheroid of the volume of a sphere of `radius_m` whose long axis
@@ -402,7 +401,7 @@ pub fn prolate_surface_m2(radius_m: f64, aspect: f64) -> f64 {
     let e = (1.0 - (b * b) / (a * a)).max(0.0).sqrt();
     // asin(e) / e -> 1 + e^2 / 6 as e -> 0 (the sphere).
     let ratio = if e > 1.0e-6 {
-        e.asin() / e
+        fs_math::det::asin(e) / e
     } else {
         1.0 + e * e / 6.0
     };

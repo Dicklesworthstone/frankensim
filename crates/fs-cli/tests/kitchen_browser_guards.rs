@@ -37,11 +37,9 @@ const TRANSCENDENTALS: [&str; 25] = [
 ///
 /// `fs_math::det` has `exp`, `ln` and `powi`; it has no `cbrt` or `powf` yet. Lower a count when a
 /// site moves to `fs_math::det`; never raise one.
-const ALLOWLIST: [(&str, &str, usize); 10] = [
+const ALLOWLIST: [(&str, &str, usize); 8] = [
     ("kitchen_appliance.rs", "exp", 3),
     ("kitchen_appliance.rs", "powi", 13),
-    ("kitchen_cold.rs", "powi", 1),
-    ("kitchen_cook_yield.rs", "ln", 1),
     ("kitchen_cooling.rs", "cbrt", 1),
     ("kitchen_cooling.rs", "powi", 10),
     ("kitchen_delivery.rs", "exp", 1),

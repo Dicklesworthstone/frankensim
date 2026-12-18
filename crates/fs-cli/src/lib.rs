@@ -40,6 +40,7 @@ pub mod kitchen_motion;
 mod kitchen_opt_command;
 pub mod kitchen_ops;
 pub mod kitchen_run;
+mod kitchen_run_cli;
 pub mod kitchen_rush;
 pub mod kitchen_spatial;
 pub mod kitchen_vent;
@@ -369,7 +370,9 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                 kitchen_coldwatch::run(fwd, mode == OutputMode::Json)
             })
         }
-        Command::KitchenRun(arguments) => kitchen_run::run(&arguments, mode == OutputMode::Json),
+        Command::KitchenRun(arguments) => {
+            kitchen_run_cli::run(&arguments, mode == OutputMode::Json)
+        }
         Command::KitchenRush(arguments) => {
             workflow_ledger::drive_physics_verb("kitchen-rush", &arguments, mode, |fwd| {
                 kitchen_rush::run(fwd, mode == OutputMode::Json)

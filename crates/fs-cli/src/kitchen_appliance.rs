@@ -171,8 +171,8 @@ pub const GRADED: &[GradedMetric] = &[
         family: "gas-ranges-and-woks",
         metric: "astm-f1521-water-heat-up",
         reference: "f1521-gas-open-top-28k",
-        verdict: "outside",
-        error: 6.140_366_056,
+        verdict: "verified-inside",
+        error: 1.647_924_146e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -4163,7 +4163,7 @@ pub fn calibrate_convection_oven(
                 .to_owned(),
         );
     }
-    let cavity_j_k = -preheat_s * ua_w_k / (1.0 - ua_w_k * rise_k / power_w).ln();
+    let cavity_j_k = -preheat_s * ua_w_k / fs_math::det::ln(1.0 - ua_w_k * rise_k / power_w);
     Ok((ua_w_k, cavity_j_k))
 }
 
@@ -6994,7 +6994,7 @@ fn run_griddle_day(
                 // The top's coefficient is natural convection plus linearized radiation; the
                 // radiation's share of the top's exchange is its share of the coefficient.
                 let mean = 0.5 * (top_k + day.room_k);
-                let h_rad = 4.0 * EMISSIVITY_WATER * SIGMA_W_M2_K4 * mean.powi(3);
+                let h_rad = 4.0 * EMISSIVITY_WATER * SIGMA_W_M2_K4 * mean * mean * mean;
                 top_w -= air_j / dt;
                 top_radiant_w -= air_j / dt * (h_rad / h);
                 water_kg += fs.water_out_kg;
@@ -7796,6 +7796,10 @@ mod tests {
     /// - FPT 3 in walk-in refrigerator, failed-null-baseline to verified-inside (3-D quarter-pan
     ///   lateral conduction + split convective/radiative air face, 3gc12.28.5): its error fell
     ///   from 0.547 K to 0.257 K, beating the 0.393 K lumped constant-h null by 35%.
+    /// - F1521 gas open-top 28 kBtu/h, outside to verified-inside (exhaust-heated wetted pot
+    ///   side-wall film via flat-plate laminar average + exact JANAF debit,
+    ///   frankensim-jm0o9.2.16): its error fell from 6.140 K to 0.165 K (strict ruler 0.923 K,
+    ///   37x reduction, zero fitted parameters).
     #[test]
     fn graded_table_tallies_its_verdicts() {
         let mut tally = std::collections::BTreeMap::new();
@@ -7808,8 +7812,8 @@ mod tests {
             tally.into_iter().collect::<Vec<_>>(),
             [
                 ("failed-null-baseline", 2),
-                ("outside", 13),
-                ("verified-inside", 2),
+                ("outside", 12),
+                ("verified-inside", 3),
                 ("verified-loose-only", 2),
             ]
         );
