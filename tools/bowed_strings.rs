@@ -16,7 +16,115 @@ use std::{
 const RATE: f64 = 48_000.;
 const BLOCK: usize = 48;
 
-// Woodhouse & Galluzzo (2025), eq. 13, with set-valued static friction.
+// Woodhouse & Galluzzo (2025), eqs. 9, 11, 13 and 14. A steady sliding
+// curve cannot describe the jump from sticking: the contact is still cold.
+// Galluzzo et al. (2017), table 2, cello rig. Quantities per unit area.
+const RADIUS: f64 = 250e-6; // m at 1 N
+const CAPACITY: f64 = 1010. * 250. * 1e-6; // J/m²/K, 1 µm active rosin
+const PRESSURE: f64 = 1. / (PI * RADIUS * RADIUS);
+const POLES: usize = 36;
+
+fn steady(v: f64) -> f64 {
+    0.2 * (v + 0.011).powf(-0.4)
+}
+
+// Infer the contact effusivity from the authors' reported crossing
+// temperature (26.2 K above ambient), not from any musical recording.
+fn bow_effusivity() -> f64 {
+    let ratio = 0.4_f64.powf(2.5);
+    let v = (0.27 * ratio - 0.011) / (1. - ratio);
+    (PRESSURE * steady(v) / 26.2 - CAPACITY / (PI * RADIUS)) * (8. * RADIUS * v / 3.).sqrt()
+}
+
+fn equilibrium(v: f64) -> f64 {
+    PRESSURE * steady(v) * v.sqrt()
+        / (CAPACITY * v.sqrt() / (PI * RADIUS) + bow_effusivity() * (3. / (8. * RADIUS)).sqrt())
+}
+
+#[derive(Clone)]
+struct Rosin {
+    rise: f64,
+    sliding: bool,
+    // Temperatures of diffusion modes on each side of the sliding layer.
+    surface: [[f64; 2]; POLES],
+    rates: [(f64, f64); POLES],
+    bow: f64,
+    string: f64,
+    yield_table: [f64; 1025],
+}
+
+impl Rosin {
+    fn new() -> Self {
+        // Tabulate Y(T)/Y(T0). Eq. 13 is an extrapolation above 0.3 m/s.
+        // Hold the last tabulated yield above the 5 m/s end of Fig. 7.
+        let yield_table = std::array::from_fn(|i| {
+            let t = i as f64 * equilibrium(5.) / 1024.;
+            let (mut lo, mut hi) = (0., 5.);
+            for _ in 0..48 {
+                let v = (lo + hi) / 2.;
+                if equilibrium(v) < t { lo = v } else { hi = v }
+            }
+            steady(hi) / (0.5 * (hi + 0.27).powf(-0.4))
+        });
+        let step = 0.5 * std::f64::consts::LN_10;
+        Self {
+            rise: 0.,
+            sliding: false,
+            surface: [[0.; 2]; POLES],
+            rates: std::array::from_fn(|i| {
+                let rate = ((i as f64 + 0.5 - 12.) * step).exp();
+                (rate, step * rate.sqrt() / PI)
+            }),
+            bow: bow_effusivity(),
+            // Shielded string, Woodhouse (2003) Table I.
+            string: (1.4_f64 * 3000. * 1000.).sqrt(),
+            yield_table,
+        }
+    }
+
+    fn strength(&self) -> f64 {
+        let index = (self.rise * 1024. / equilibrium(5.)).min(1024.);
+        let i = (index as usize).min(1023);
+        self.yield_table[i] + (index - i as f64) * (self.yield_table[i + 1] - self.yield_table[i])
+    }
+
+    // Diffusive representation of a half-space: admittance e sqrt(s)
+    // = e/pi integral sqrt(r) s/(s+r) d log r. On the moving side,
+    // replace material at rate 3|v|/(8a), giving e sqrt(s+3|v|/(8a)).
+    // Thus steady sliding recovers Eq. 5. Solve all heat sinks implicitly.
+    fn heat(&mut self, normal: f64, traction: f64, slip: f64) {
+        let (source, turnover, advection) = if normal > 0. {
+            let travel = slip.abs() / (RADIUS * normal.sqrt());
+            (
+                PRESSURE * traction * slip / normal,
+                0.375 * travel,
+                CAPACITY * travel / PI,
+            )
+        } else {
+            // The hair leaves. Rosin on the string still conducts into it.
+            (0., 0., 0.)
+        };
+        let mut rhs = RATE * CAPACITY * self.rise + source;
+        let mut diagonal = RATE * CAPACITY + advection;
+        let bow = if normal > 0. { self.bow } else { 0. };
+        for (&(r, weight), &[x, y]) in self.rates.iter().zip(&self.surface) {
+            let a = self.string * weight / (RATE + r);
+            let b = bow * weight / (RATE + r + turnover);
+            diagonal += RATE * a + (RATE + turnover) * b;
+            rhs += RATE * (a * x + b * y);
+        }
+        self.rise = rhs / diagonal;
+        for (&(r, _), [x, y]) in self.rates.iter().zip(&mut self.surface) {
+            *x = (RATE * *x + r * self.rise) / (RATE + r);
+            *y = if normal > 0. {
+                (RATE * *y + r * self.rise) / (RATE + r + turnover)
+            } else {
+                0.
+            };
+        }
+    }
+}
+
 // F = 2 Z (v - v_free). Continue the high-speed sliding root until its
 // turning point, otherwise use stick whenever the static cone admits it.
 fn contact(delta: f64, load: f64, z: f64, sliding: &mut bool) -> (f64, f64) {
@@ -25,8 +133,8 @@ fn contact(delta: f64, load: f64, z: f64, sliding: &mut bool) -> (f64, f64) {
         return (0., delta);
     }
     let v = delta.abs();
-    let a = 0.2 * load / (2. * z);
-    let b: f64 = 0.011;
+    let a = 0.5 * load / (2. * z);
+    let b: f64 = 0.27;
     let limit = a * b.powf(-0.4);
     if v <= limit {
         let turn = (0.4 * a).powf(1. / 1.4) - b;
@@ -51,85 +159,307 @@ fn contact(delta: f64, load: f64, z: f64, sliding: &mut bool) -> (f64, f64) {
     (2. * z * (delta - slip), slip)
 }
 
+const HISTORY: usize = 1024;
+const GRID: f64 = 8.;
+type Fluid = [(f64, f64); HISTORY / 2];
+
+#[derive(Clone, Copy)]
+struct Medium {
+    bend: f64,
+    tension_loss: f64,
+    bending_loss: f64,
+}
+
+impl Medium {
+    // Exact travelling roots of μω² = Tk² + EI k⁴. Store EIμ/T² in bend.
+    // Mansour, Woodhouse & Scavone (2016) Part 1, Eqs. 2, 6 and 7.
+    fn propagation(self, seconds: f64, w: f64) -> (f64, f64) {
+        let ratio = 2. / (1. + (1. + 4. * self.bend * w * w).sqrt());
+        let inv_q = ratio * self.tension_loss + (1. - ratio) * self.bending_loss;
+        let gain = (-0.5 * seconds * w * inv_q).exp();
+        let (s, c) = (-w * seconds * ratio.sqrt()).sin_cos();
+        (gain * c, gain * s)
+    }
+
+    fn transit(self, samples: f64, fluid: &Fluid) -> Vec<f64> {
+        // Inverse transform once per length. A smooth sampling guard
+        // above 9.6 kHz avoids wrapping grid-scale precursors across t=0.
+        let mut spectrum = [(0., 0.); HISTORY];
+        for j in 0..HISTORY / 2 {
+            let u = 2. * j as f64 / HISTORY as f64;
+            let w = u * PI * RATE;
+            let (x, y) = self.propagation(samples / RATE, w);
+            // Perturb the propagating root by the fluid's distributed
+            // mechanical impedance Zf. With exp(iwt-ikx), delta k is
+            // -i Zf/(2 mu c_group). The imaginary load delays the wave.
+            let factor = (1. + 4. * self.bend * w * w).sqrt();
+            let time = samples / RATE * ((1. + factor) / 2.).sqrt() / factor;
+            let (drag, inertia) = fluid[j];
+            let (s, c) = (-inertia * time).sin_cos();
+            let attenuation = (-drag * time).exp();
+            let (x, y) = (attenuation * (x * c - y * s), attenuation * (x * s + y * c));
+            let window = (PI * (u - 0.4).max(0.) / 1.2).cos().powi(4);
+            spectrum[j] = (x * window, y * window);
+            if j > 0 {
+                spectrum[HISTORY - j] = (x * window, -y * window);
+            }
+        }
+        Self::transform(&mut spectrum);
+        // The bridge cannot see this step's outgoing wave. Retain the
+        // physical precursor and a tail past the slow transverse arrival.
+        let n = samples.ceil() as usize + 96;
+        let h = &spectrum[1..=n];
+        let dc: f64 = h.iter().map(|z| z.0).sum();
+        assert!(
+            (dc / HISTORY as f64 - 1.).abs() < 0.01,
+            "unresolved path: {samples} steps"
+        );
+        // Truncation can give very short spans a small active reflection.
+        // Check the resulting mechanical transmission on a 4x finer grid.
+        let mut check = [(0., 0.); 4 * HISTORY];
+        for (a, b) in check.iter_mut().zip(h) {
+            a.0 = b.0;
+        }
+        Self::transform(&mut check);
+        let peak = check
+            .iter()
+            .fold(dc * dc, |m, (x, y)| m.max(x * x + y * y))
+            .sqrt();
+        h.iter().map(|z| z.0 / peak).collect()
+    }
+
+    fn transform<const N: usize>(spectrum: &mut [(f64, f64); N]) {
+        for i in 0..N {
+            let j = i.reverse_bits() >> (usize::BITS - N.ilog2());
+            if j > i {
+                spectrum.swap(i, j);
+            }
+        }
+        for level in 1..=N.ilog2() {
+            let size = 1 << level;
+            for j in 0..size / 2 {
+                let (s, c) = (2. * PI * j as f64 / size as f64).sin_cos();
+                for chunk in spectrum.chunks_exact_mut(size) {
+                    let (a, b) = chunk[j];
+                    let (x, y) = chunk[j + size / 2];
+                    let (re, im) = (x * c - y * s, x * s + y * c);
+                    chunk[j] = (a + re, b + im);
+                    chunk[j + size / 2] = (a - re, b - im);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Path {
-    line: [f64; 1024],
+    line: [f64; 2 * HISTORY],
     head: usize,
-    // A first order allpass approximates the bending-wave phase.
-    // For phase delay d at DC, d(d²−1)/12 is the quadratic term in
-    // its phase-delay deficit. Match k(ω) for μω² = Tk² + EI k⁴.
-    d: f64,
-    a: f64,
-    history: f64,
+    medium: Medium,
+    fluid: std::sync::Arc<Fluid>,
+    nominal: f64,
+    fixed: std::cell::OnceCell<Vec<f64>>,
+    // Only encountered transit lengths need storage. Interpolate between
+    // two nearby physical solutions as the stopping finger rolls.
+    arrivals: std::rc::Rc<[std::cell::OnceCell<Vec<f64>>]>,
     attenuation: f64,
-    spread: f64,
 }
 
 impl Path {
     fn new(time: f64, speed: f64, ei_t: f64, eta: f64, eta_b: f64, share: f64) -> Self {
-        let rhs = 6. * time * ei_t * (RATE / speed).powi(2);
-        let mut d = 1. + rhs.cbrt();
-        for _ in 0..10 {
-            d -= (d * d * d - d - rhs) / (3. * d * d - 1.);
-        }
-        // Three-tap symmetric reflection kernel matched at the upper
-        // edge of the shell band.
-        let w = 2. * PI * 5000.;
-        let k2 = 2. * (w / speed).powi(2) / (1. + (1. + 4. * ei_t * (w / speed).powi(2)).sqrt());
-        let bend = ei_t * k2 / (1. + ei_t * k2);
-        let extra = 0.5 * w * time / RATE * (eta_b - eta).max(0.) * bend;
-        let spread = ((1. - (-extra).exp()) / (1. - (w / RATE).cos())).min(0.5);
         Self {
-            line: [0.; 1024],
+            line: [0.; 2 * HISTORY],
             head: 0,
-            d,
-            a: (1. - d) / (1. + d),
-            history: 0.,
+            nominal: time,
+            fluid: std::sync::Arc::new([(0., 0.); HISTORY / 2]),
+            fixed: Default::default(),
+            medium: Medium {
+                bend: ei_t / speed.powi(2),
+                tension_loss: eta,
+                bending_loss: eta_b,
+            },
+            arrivals: vec![Default::default(); (time * GRID).ceil() as usize + 2].into(),
             attenuation: (-PI * eta * share).exp(),
-            spread,
         }
     }
 
     fn read(&self, samples: f64) -> f64 {
-        let delay = samples - self.d;
-        assert!((3.0..1021.0).contains(&delay), "path outside delay budget");
-        let n = delay as usize;
-        let k = self.head + 1024 - n;
-        let val = |i: usize| self.line[i & 1023];
-        let smooth = |i| val(i) + self.spread * (0.5 * (val(i - 1) + val(i + 1)) - val(i));
-        // Interpolate around the two bracketing wave samples. Linear
-        // interpolation adds a second-order artificial loss on every
-        // transit, including the short journeys between bow and bridge.
-        // Centred cubic Lagrange is exact through the third time moment.
-        let t = delay - n as f64;
-        let (y, z) = (smooth(k), smooth(k - 1));
-        let left = smooth(k + 1) - 2. * y + z;
-        let right = y - 2. * z + smooth(k - 2);
-        let curve = t * (t - 1.) / 6. * ((2. - t) * left + (1. + t) * right);
-        self.attenuation * (y + t * (z - y) + curve)
+        assert!((2.0..900.).contains(&samples), "path outside delay budget");
+        let line = &self.line[self.head..self.head + HISTORY];
+        if self.medium.bend == 0. {
+            // Non-dispersive torsion and the analytic flexible-string limit.
+            let n = samples as usize;
+            let t = samples - n as f64;
+            let (y, z) = (line[n - 1], line[n]);
+            let left = line[n - 2] - 2. * y + z;
+            let right = y - 2. * z + line[n + 1];
+            let curve = t * (t - 1.) / 6. * ((2. - t) * left + (1. + t) * right);
+            return self.attenuation * (y + t * (z - y) + curve);
+        }
+        let convolve = |h: &[f64]| {
+            let mut sums = [0.; 4];
+            for (a, b) in line.chunks_exact(4).zip(h.chunks_exact(4)) {
+                for j in 0..4 {
+                    sums[j] += a[j] * b[j];
+                }
+            }
+            let mut total = sums.iter().sum::<f64>();
+            for k in h.len() / 4 * 4..h.len() {
+                total += line[k] * h[k];
+            }
+            total
+        };
+        if samples == self.nominal {
+            return convolve(
+                self.fixed
+                    .get_or_init(|| self.medium.transit(samples, &self.fluid)),
+            );
+        }
+        let value = |index: usize| {
+            convolve(
+                self.arrivals[index]
+                    .get_or_init(|| self.medium.transit(index as f64 / GRID, &self.fluid)),
+            )
+        };
+        let u = samples * GRID;
+        let i = u as usize;
+        let a = value(i);
+        a + (u - i as f64) * (value(i + 1) - a)
     }
+
     fn push(&mut self, x: f64) {
-        let y = self.a * x + self.history;
-        self.history = x - self.a * y;
-        self.line[self.head] = y;
-        self.head = (self.head + 1) & 1023;
+        self.head = (self.head + HISTORY - 1) % HISTORY;
+        self.line[self.head] = x;
+        self.line[self.head + HISTORY] = x;
     }
 }
 
 // Surface velocity from twist. Pinned ends reflect with a sign change.
 // The stop follows the finger, with constant torsional wave speed. Loss
 // matches open-string Q at the fundamental only.
+#[derive(Clone)]
 struct Twist {
     z: f64,
     full: f64,
     short: f64,
     bridge: Path,
     finger: Path,
+    inner: Span,
+}
+
+// A lossless short span between two work ports. Each direction has
+// integer travel followed by a scattering junction for the remaining
+// fraction of a step. The 2x2 scattering matrix is orthogonal. Keep
+// the direct term explicit for a transit shorter than one time step.
+#[derive(Clone)]
+struct Span {
+    delay: f64,
+    fifo: Vec<[f64; 2]>,
+    index: usize,
+    a: f64,
+    b: f64,
+    state: [f64; 2],
+}
+
+impl Span {
+    fn new(delay: f64) -> Self {
+        assert!((0.0..64.).contains(&delay));
+        let a = (1. - delay.fract()) / (1. + delay.fract());
+        Self {
+            delay,
+            fifo: vec![[0.; 2]; delay as usize],
+            index: 0,
+            a,
+            b: (1. - a * a).sqrt(),
+            state: [0.; 2],
+        }
+    }
+
+    fn direct(&self) -> f64 {
+        if self.fifo.is_empty() { self.a } else { 0. }
+    }
+
+    fn incoming(&self, outside: [f64; 2]) -> [f64; 2] {
+        let x = self.fifo.get(self.index).unwrap_or(&outside);
+        std::array::from_fn(|i| self.a * x[1 - i] + self.b * self.state[1 - i])
+    }
+
+    // Outside waves enter at opposite ends. Each applied force adds
+    // F/(2Z) to both the outgoing interior and exterior characteristics.
+    fn scatter(&mut self, outside: [f64; 2], launch: [f64; 2]) -> [f64; 2] {
+        let mut x = std::array::from_fn(|i| outside[i] + launch[i]);
+        let incoming = self.incoming(x);
+        if !self.fifo.is_empty() {
+            std::mem::swap(&mut x, &mut self.fifo[self.index]);
+            self.index = (self.index + 1) % self.fifo.len();
+        }
+        self.state = std::array::from_fn(|i| self.b * x[i] - self.a * self.state[i]);
+        std::array::from_fn(|i| incoming[i] + launch[i])
+    }
+}
+
+fn ribbon_load(normal: f64) -> [f64; 2] {
+    // A tilted ribbon bearing just up to its bridge edge. Linear
+    // pressure rises toward the fingerboard. Gauss integration gives
+    // a line of action one sixth of the width beyond the centre.
+    let part = 0.5 * (1. - 1. / 3.0_f64.sqrt());
+    [part * normal, (1. - part) * normal]
+}
+
+// Solve both tractions before advancing heat or wave storage.
+// Sub-step transmission couples even two sticking contacts.
+fn tractions(
+    free: [f64; 2],
+    normal: f64,
+    mobility: f64,
+    cross: f64,
+    film: &mut [Rosin; 2],
+) -> io::Result<([f64; 2], [f64; 2])> {
+    if normal == 0. {
+        for r in film {
+            r.sliding = false;
+            r.heat(0., 0., 0.);
+        }
+        return Ok(([0.; 2], free));
+    }
+    let loads = ribbon_load(normal);
+    let bound = [loads[0] * film[0].strength(), loads[1] * film[1].strength()];
+    let mut force = [0.; 2];
+    let mut slip = [0.; 2];
+    // Eliminate the other force at *fixed other slip*. The resulting
+    // Schur complement stays positive. Iterating on the two forces
+    // instead can oscillate near the stick/slide turning point.
+    let ratio = cross / mobility;
+    let effective = mobility - ratio * cross;
+    assert!(effective > 0.);
+    for _ in 0..2048 {
+        for i in 0..2 {
+            (force[i], slip[i]) = contact(
+                free[i] - ratio * (free[1 - i] - slip[1 - i]),
+                bound[i],
+                0.5 / effective,
+                &mut film[i].sliding,
+            );
+        }
+        if (0..2)
+            .all(|i| (free[i] - slip[i] - mobility * force[i] - cross * force[1 - i]).abs() < 1e-10)
+        {
+            for i in 0..2 {
+                assert!(force[i] * slip[i] >= -1e-13);
+                film[i].heat(loads[i], force[i], slip[i]);
+            }
+            return Ok((force, slip));
+        }
+    }
+    Err(io::Error::other(format!(
+        "contact imbalance {free:?} {slip:?} {force:?} {bound:?} {mobility} {cross}"
+    )))
 }
 
 // Brass wolf suppressor. A point mass separates the short span returning
 // to the bridge from the one terminating at the tailpiece. Midpoint
 // velocity makes the work at both wave ports equal to the mass's ΔKE.
+#[derive(Clone)]
 struct Weight {
     mass: f64,
     speed: f64,
@@ -147,8 +477,111 @@ impl Weight {
     }
 }
 
+// Axial vibration of a strip with both ends carried by the hand.
+// Linear elements on each side, with lag measured in the bow frame.
+// Treat the contact station as frozen over a step (no convective terms).
+const EACH: usize = 4;
+const DOF: usize = 2 * EACH - 1;
+const MID: usize = EACH - 1;
+#[derive(Default, Clone)]
+struct Strip {
+    lag: [f64; DOF],
+    rate: [f64; DOF],
+}
+
+impl Strip {
+    // Midpoint velocity is free motion plus mobility times the force.
+    // Assemble 2M/dt + C + K dt/2 and solve both right-hand sides.
+    fn predict(
+        &self,
+        lengths: [f64; 2],
+        ea: f64,
+        viscosity_area: f64,
+        line_mass: f64,
+        acceleration: f64,
+    ) -> [[f64; 2]; DOF] {
+        let mut d = [0.; DOF];
+        let mut off = [0.; DOF];
+        let mut rhs = [[0.; 2]; DOF];
+        rhs[MID][1] = 1.;
+        for (side, length) in lengths.into_iter().enumerate() {
+            let h = length / EACH as f64;
+            let mass = line_mass * h / 6.;
+            let k = ea / h;
+            let stiffness = viscosity_area / h + k / (2. * RATE);
+            for e in side * EACH..(side + 1) * EACH {
+                for end in 0..2 {
+                    let j = e + end;
+                    if j == 0 || j > DOF {
+                        continue;
+                    }
+                    let i = j - 1;
+                    d[i] += 4. * RATE * mass + stiffness;
+                    rhs[i][0] += 4. * RATE * mass * self.rate[i] - k * self.lag[i]
+                        + 3. * mass * acceleration;
+                    let other = e + 1 - end;
+                    if other > 0 && other <= DOF {
+                        let l = other - 1;
+                        off[i.min(l)] = 2. * RATE * mass - stiffness;
+                        rhs[i][0] += 2. * RATE * mass * self.rate[l] + k * self.lag[l];
+                    }
+                }
+            }
+        }
+        for i in 1..DOF {
+            let f = off[i - 1] / d[i - 1];
+            d[i] -= f * off[i - 1];
+            for j in 0..2 {
+                rhs[i][j] -= f * rhs[i - 1][j];
+            }
+        }
+        for i in (0..DOF).rev() {
+            for j in 0..2 {
+                if i + 1 < DOF {
+                    rhs[i][j] -= off[i] * rhs[i + 1][j];
+                }
+                rhs[i][j] /= d[i];
+            }
+        }
+        rhs
+    }
+
+    fn advance(&mut self, solution: [[f64; 2]; DOF], force: f64) {
+        for (i, [base, mobility]) in solution.into_iter().enumerate() {
+            let velocity = base + mobility * force;
+            self.lag[i] += velocity / RATE;
+            self.rate[i] = 2. * velocity - self.rate[i];
+        }
+    }
+}
+
+// A force-driven mass against a passive one-port u = free + mobility*N.
+// The midpoint step enforces nonpenetration at the end of the step.
+// Normal reaction N and remaining clearance are complementary. Closing
+// a gap dissipates N*old_gap. Sustained contact transfers work exactly.
+#[derive(Clone, Default)]
+struct Follower {
+    speed: f64,
+    gap: f64,
+}
+
+impl Follower {
+    fn advance(&mut self, dt: f64, mass: f64, drive: f64, free: f64, mobility: f64) -> f64 {
+        let y = dt / (2. * mass);
+        let closing = self.speed + y * drive - free - self.gap / dt;
+        let reaction = closing.max(0.) / (y + mobility);
+        self.gap = (-dt * closing).max(0.);
+        self.speed += 2. * y * (drive - reaction);
+        reaction
+    }
+}
+
+#[derive(Clone)]
 struct Wire {
-    hair_extension: f64,
+    follower: Follower,
+    strips: [Strip; 2],
+    last_speed: f64,
+    hair_density: f64,
     hair_ea: f64,
     hair_damping: f64,
     hair_length: f64,
@@ -162,7 +595,8 @@ struct Wire {
     tail_time: f64,
     weight: Option<Weight>,
     twist: Option<Twist>,
-    sliding: bool,
+    rosin: [Rosin; 2],
+    inner: Span,
 }
 
 impl Wire {
@@ -170,6 +604,7 @@ impl Wire {
         [length, tension, density, ei, eta, eta_b, bow_m, hz, z, q]: [f64; 10],
         [hair_ea, hair_damping, hair_length]: [f64; 3],
         afterlength: f64,
+        [width, mass]: [f64; 2],
     ) -> Self {
         assert!(
             length > bow_m
@@ -182,41 +617,51 @@ impl Wire {
         );
         let speed = (tension / density).sqrt();
         let full = length * RATE / speed;
-        let short = bow_m * RATE / speed;
+        // Gauss stations integrate constant pressure and its first
+        // two moments. Distances to BOTH outside ends shrink accordingly.
+        let separation = width / 3.0_f64.sqrt();
+        let near = bow_m - 0.5 * separation;
+        let far = bow_m + 0.5 * separation;
+        let short = near * RATE / speed;
         let path = |time| Path::new(time, speed, ei / tension, eta, eta_b, time / (2. * full));
         let to_bridge = path(short);
         let tail_time = 2. * afterlength * RATE / speed;
         let twist = (hz > 0.).then(|| {
             assert!(q > 0. && z > 0.);
             let full = RATE / hz;
-            let short = full * bow_m / length;
+            let short = full * near / length;
             let round_trip = |t| Path::new(t, 2. * length * hz, 0., 1. / q, 0., t / full);
             Twist {
                 z,
                 full,
                 short,
                 bridge: round_trip(short),
-                finger: round_trip(full - short),
+                finger: round_trip(full * (1. - far / length)),
+                inner: Span::new(full * separation / (2. * length)),
             }
         });
         Self {
-            hair_extension: 0.,
-            hair_ea,
-            hair_damping,
+            follower: Follower::default(),
+            strips: Default::default(),
+            last_speed: 0.,
+            hair_density: mass / (2. * hair_length),
+            hair_ea: hair_ea / 2.,
+            hair_damping: hair_damping / 2.,
             hair_length,
             z: tension / speed,
             short,
             full,
             from_bridge: to_bridge.clone(),
             to_bridge,
-            stop: path(2. * (full - short)),
+            stop: path(2. * (length - far) * RATE / speed),
             // One round trip to a fixed tailpiece. The shorter segment's
             // fundamental sees a full cycle of material loss per return.
             tail: Path::new(tail_time, speed, ei / tension, eta, eta_b, 1.),
             tail_time,
             weight: None,
             twist,
-            sliding: false,
+            rosin: [Rosin::new(), Rosin::new()],
+            inner: Span::new(separation * RATE / speed),
         }
     }
 
@@ -259,46 +704,122 @@ impl Wire {
         }
     }
 
-    fn bow(&mut self, [ratio, reflection, speed, normal]: [f64; 4], position: f64) -> [f64; 3] {
+    fn immerse(&mut self, fluid: std::sync::Arc<Fluid>) {
+        for path in [
+            &mut self.stop,
+            &mut self.from_bridge,
+            &mut self.to_bridge,
+            &mut self.tail,
+        ] {
+            path.fluid = fluid.clone();
+        }
+        if let Some(w) = &mut self.weight {
+            w.outward.fluid = fluid.clone();
+            w.far.fluid = fluid;
+        }
+    }
+
+    fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
+        [
+            self.from_bridge.read(self.short),
+            -reflection
+                * self
+                    .stop
+                    .read(2. * (self.full * ratio - self.short - self.inner.delay)),
+        ]
+    }
+
+    fn bow(
+        &mut self,
+        [ratio, reflection, speed, normal]: [f64; 4],
+        position: f64,
+    ) -> io::Result<[f64; 4]> {
         assert!((0.0..=1.).contains(&reflection) && (0.0..=20.).contains(&normal));
-        let left = -reflection * self.stop.read(2. * (self.full * ratio - self.short));
-        let right = self.from_bridge.read(self.short);
-        // Both halves of the ribbon stretch against the contact. Backward
-        // Euler for the Kelvin-Voigt law gives a known recoil velocity plus
-        // a positive mobility in series with the string surface.
+        let waves = self.outside(ratio, reflection);
+        let inner = self.inner.incoming(waves);
         assert!(position > 0. && position < self.hair_length);
-        let k = self.hair_ea * (1. / position + 1. / (self.hair_length - position));
-        let mobility = 1. / (self.hair_damping + k / RATE);
-        let recoil = mobility * k * self.hair_extension;
-        let free = speed + recoil - left - right;
-        let compliance = 1. / self.z + 2. * mobility;
-        let (traction, slip) = if let Some(t) = &mut self.twist {
-            let l = -reflection * t.finger.read(t.full * ratio - t.short);
-            let r = -t.bridge.read(t.short);
-            let combined = 1. / (compliance + 1. / t.z);
-            let pair = contact(free - l - r, normal, combined, &mut self.sliding);
-            t.bridge.push(l + pair.0 / (2. * t.z));
-            t.finger.push(r + pair.0 / (2. * t.z));
-            pair
+        let motion = self.strips.each_ref().map(|s| {
+            s.predict(
+                [position, self.hair_length - position],
+                self.hair_ea,
+                self.hair_damping,
+                self.hair_density,
+                (speed - self.last_speed) * RATE,
+            )
+        });
+        self.last_speed = speed;
+        let mobility = motion[0][MID][1];
+        let mut free = std::array::from_fn(|i| speed - motion[i][MID][0] - waves[i] - inner[i]);
+        let mut diagonal = 0.5 / self.z + mobility;
+        let mut cross = self.inner.direct() * 0.5 / self.z;
+        let mut twist = [0.; 2];
+        if let Some(t) = &self.twist {
+            twist = [
+                -t.bridge.read(t.short),
+                -reflection * t.finger.read(t.full * ratio - t.short - 2. * t.inner.delay),
+            ];
+            let back = t.inner.incoming(twist);
+            for i in 0..2 {
+                free[i] -= twist[i] + back[i];
+            }
+            diagonal += 0.5 / t.z;
+            cross += t.inner.direct() * 0.5 / t.z;
+        }
+        let (force, slip) = tractions(free, normal, diagonal, cross, &mut self.rosin)?;
+        if let Some(t) = &mut self.twist {
+            let [r, l] = t.inner.scatter(twist, force.map(|f| f / (2. * t.z)));
+            t.bridge.push(r);
+            t.finger.push(l);
+        }
+        for i in 0..2 {
+            self.strips[i].advance(motion[i], force[i]);
+        }
+        self.scatter(waves, force);
+        Ok([force[0] + force[1], slip[1], normal, slip[0]])
+    }
+
+    // Like fs-couple's BowContactLoad, a single normal reaction drives
+    // both the string and friction. Pull back the two normal velocities
+    // with exactly the same weights used to distribute the force.
+    fn press(&mut self, [ratio, reflection, _, drive]: [f64; 4]) -> f64 {
+        let waves = self.outside(ratio, reflection);
+        let normal = if drive == 0. {
+            // Prescribed lift. The player takes up the moving ribbon
+            // and seats it at rest at the start of the next stroke.
+            self.follower = Follower::default();
+            0.
         } else {
-            contact(free, normal, 1. / compliance, &mut self.sliding)
+            let inner = self.inner.incoming(waves);
+            let [a, b] = ribbon_load(1.);
+            let free = a * (waves[0] + inner[0]) + b * (waves[1] + inner[1]);
+            let mobility = (a * a + b * b + 2. * a * b * self.inner.direct()) / (2. * self.z);
+            // Piecewise-linear transverse shape from each held end
+            // to the crossing. Integral of shape squared is L/3.
+            let mass = 2. * self.hair_density * self.hair_length / 3.;
+            self.follower
+                .advance(1. / RATE, mass, drive, free, mobility)
         };
-        self.hair_extension += (traction * mobility - recoil) / RATE;
-        let wave = traction / (2. * self.z);
-        self.to_bridge.push(left + wave);
-        self.stop.push(right + wave);
-        [traction, slip, normal]
+        self.scatter(waves, ribbon_load(normal));
+        normal
+    }
+
+    fn scatter(&mut self, waves: [f64; 2], force: [f64; 2]) {
+        let [near, far] = self.inner.scatter(waves, force.map(|f| f / (2. * self.z)));
+        self.to_bridge.push(near);
+        self.stop.push(far);
     }
 }
 
-type Ports = [f64; 4];
+const PORTS: usize = 8;
+type Ports = [f64; PORTS];
 
 fn dot(a: Ports, b: Ports) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    (0..PORTS).map(|i| a[i] * b[i]).sum()
 }
 
 // Unit-mass shell + air coordinates. The same signed notch shapes map
 // forces into this coordinate and its velocity back to all four strings.
+#[derive(Clone)]
 struct Mode {
     shape: Ports,
     loss: f64,
@@ -337,19 +858,20 @@ impl Mode {
     }
 }
 
+#[derive(Clone)]
 struct Body {
     modes: Vec<Mode>,
     history: Ports,
-    lower: [Ports; 4],
+    lower: [Ports; PORTS],
 }
 
 impl Body {
     fn new(modes: Vec<Mode>, impedance: Ports) -> Self {
         // F = Z (incoming - v), v = history + B F. Both spans end
         // at the same notch. Factor Z^-1 + B once, positive definite
-        // even when the retained modes span fewer than four ports.
-        let mut lower = [[0.; 4]; 4];
-        for i in 0..4 {
+        // even when the retained modes span fewer than eight ports.
+        let mut lower = [[0.; PORTS]; PORTS];
+        for i in 0..PORTS {
             for j in 0..=i {
                 let mut a = if i == j { 1. / impedance[i] } else { 0. };
                 for m in &modes {
@@ -362,25 +884,25 @@ impl Body {
         }
         Self {
             modes,
-            history: [0.; 4],
+            history: [0.; PORTS],
             lower,
         }
     }
 
     fn step(&mut self, incoming: Ports) -> (Ports, Ports) {
-        let mut force = [0.; 4];
-        for i in 0..4 {
+        let mut force = [0.; PORTS];
+        for i in 0..PORTS {
             force[i] =
                 (incoming[i] - self.history[i] - dot(self.lower[i], force)) / self.lower[i][i];
         }
-        for i in (0..4).rev() {
-            for j in i + 1..4 {
+        for i in (0..PORTS).rev() {
+            for j in i + 1..PORTS {
                 force[i] -= self.lower[j][i] * force[j];
             }
             force[i] /= self.lower[i][i];
         }
-        let mut velocity = [0.; 4];
-        self.history = [0.; 4];
+        let mut velocity = [0.; PORTS];
+        self.history = [0.; PORTS];
         for m in &mut self.modes {
             let speed = m.accept(dot(m.shape, force));
             for (i, &c) in m.shape.iter().enumerate() {
@@ -399,6 +921,42 @@ impl Body {
     }
 }
 
+type Gesture = (f64, [[f64; 4]; 4]);
+
+// The player feels the slip of the hair. A single short release at the
+// same point of each wave round trip has a circular mean near unity.
+// Two equally strong, opposite releases cancel. No mic or pitch input.
+#[derive(Default)]
+struct Grip {
+    phase: f64,
+    moment: [f64; 2],
+    travel: f64,
+    previous: Option<f64>,
+    weakest: Option<f64>,
+}
+
+impl Grip {
+    fn observe(&mut self, transit: f64, slip: f64) {
+        self.phase += 1. / transit;
+        let (s, c) = (2. * PI * self.phase).sin_cos();
+        self.moment[0] += slip.abs() * c;
+        self.moment[1] += slip.abs() * s;
+        self.travel += slip.abs();
+        if self.phase >= 6. {
+            let lock = self.moment[0].hypot(self.moment[1]) / self.travel.max(f64::MIN_POSITIVE);
+            // Ignore an isolated transient (attack, finger change or lift).
+            if let Some(old) = self.previous {
+                let pair = old.max(lock);
+                self.weakest = Some(self.weakest.unwrap_or(pair).min(pair));
+            }
+            self.previous = Some(lock);
+            self.moment = [0.; 2];
+            self.travel = 0.;
+            self.phase -= 6.;
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     let mut args = env::args().skip(1);
     let input = File::open(args.next().expect("control file"))?;
@@ -412,66 +970,61 @@ fn main() -> io::Result<()> {
     let count = read() as usize;
     let n = read() as usize;
     assert!((1..=300_000).contains(&count) && (1..=1025).contains(&n));
-    assert_eq!(bytes.len(), 8 * (6 + 40 + 6 * n + (count + 1) * 17));
+    assert_eq!(
+        bytes.len(),
+        8 * (6 + 40 + (2 + PORTS) * n + (count + 1) * 17 + 2 + 4 * HISTORY)
+    );
     let hair = [read(), read(), read()];
     assert!(hair.iter().all(|&v| v > 0.));
     let afterlength = read();
     assert!(afterlength > 0.);
     let rows: [[f64; 10]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| read()));
-    let mut strings = rows.map(|row| Wire::new(row, hair, afterlength));
+    let mut extra = bytes[bytes.len() - (4 * HISTORY + 2) * 8..]
+        .chunks_exact(8)
+        .map(|b| f64::from_le_bytes(b.try_into().unwrap()));
+    let ribbon = [extra.next().unwrap(), extra.next().unwrap()];
+    assert!(ribbon[0] > 0. && ribbon[0] < 0.04 && ribbon[1] > 0. && ribbon[1] < 0.1);
+    let mut strings: [Wire; PORTS] = std::array::from_fn(|i| {
+        let mut row = rows[i % 4];
+        if i >= 4 {
+            row[7] = 0.; // no applied torque from a radial load
+        }
+        Wire::new(row, hair, afterlength, ribbon)
+    });
     if let Some(index) = args.next() {
         let i = index.parse::<usize>().expect("string index");
         let distance = args.next().unwrap().parse().expect("bridge distance (m)");
         let mass = args.next().unwrap().parse().expect("mass (kg)");
         strings[i].attach(rows[i], afterlength, distance, mass);
+        strings[4 + i].attach(rows[i], afterlength, distance, mass);
     }
     let modes = (0..n)
         .map(|_| Mode::new(read(), read(), std::array::from_fn(|_| read())))
         .collect();
     let mut body = Body::new(modes, strings.each_ref().map(|s| 2. * s.z));
-    let mut controls = || {
-        (
-            read(),
-            std::array::from_fn::<_, 4, _>(|_| std::array::from_fn::<_, 4, _>(|_| read())),
-        )
-    };
-    let (mut x, mut start) = controls();
-    let mut work = 0.;
-    for _ in 0..count {
-        let (next, end) = controls();
-        for step in 0..BLOCK {
-            let t = step as f64 / BLOCK as f64;
-            let mut row = [0.0_f64; 11];
-            let incoming = strings.each_ref().map(|s| s.to_bridge.read(s.short));
-            let tail = strings.each_ref().map(|s| {
-                let wave = s.tail.read(s.tail_time);
-                if s.weight.is_some() { wave } else { -wave }
-            });
-            let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
-            work += dot(loads, bridge) / RATE;
-            let mut largest = 0.;
-            for (i, s) in strings.iter_mut().enumerate() {
-                let control = std::array::from_fn(|j| start[i][j] + t * (end[i][j] - start[i][j]));
-                let [force, slip, load] = s.bow(control, x + t * (next - x));
-                row[0] += force;
-                row[1] += load;
-                if load > largest {
-                    row[2] = slip;
-                    largest = load;
-                }
-                row[3 + i] = -loads[i];
-                row[7 + i] = bridge[i];
-                s.from_bridge.push(bridge[i] - incoming[i]);
-                s.send(bridge[i] - tail[i]);
-            }
-            for x in row {
-                assert!(x.is_finite() && x.abs() < 1000.);
-                out.write_all(&(x as f32).to_le_bytes())?;
-            }
-        }
-        start = end;
-        x = next;
+    for i in 0..4 {
+        let fluid = std::sync::Arc::new(std::array::from_fn(|_| {
+            let (r, x) = (extra.next().unwrap(), extra.next().unwrap());
+            assert!(r >= 0. && x >= 0. && (r + x).is_finite());
+            (r, x)
+        }));
+        strings[i].immerse(fluid.clone());
+        strings[i + 4].immerse(fluid);
     }
+    let controls: Vec<Gesture> = (0..=count)
+        .map(|_| {
+            (
+                read(),
+                std::array::from_fn::<_, 4, _>(|_| std::array::from_fn::<_, 4, _>(|_| read())),
+            )
+        })
+        .collect();
+    if let Some(option) = args.next() {
+        assert_eq!(option, "--rehearse");
+        rehearse(&controls, strings.to_vec(), body, &mut out)?;
+        return out.flush();
+    }
+    let work = play(&controls, 1., &mut strings, &mut body, Some(&mut out))?.0;
     // For each prewarped midpoint mode the excess of input work over
     // dissipation is nonnegative stored energy (scaled by its time warp).
     let loss = body.dissipated();
@@ -480,14 +1033,314 @@ fn main() -> io::Result<()> {
     out.flush()
 }
 
+// Rehearse from a common physical state only at a bow lift. Keep the
+// nominal gesture unless consecutive windows lose single-slip motion.
+// Emit *only* hand loads. Playback starts afresh and never splices states.
+fn rehearse(
+    controls: &[Gesture],
+    mut strings: Vec<Wire>,
+    mut body: Body,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut begin = 0;
+    let mut changes = 0;
+    let mut attempts = 0;
+    out.write_all(&1_f64.to_le_bytes())?;
+    for end in 1..controls.len() {
+        if end + 1 < controls.len()
+            && (controls[end].1.iter().any(|c| c[3] > 0.)
+                || controls[end - 1].1.iter().all(|c| c[3] == 0.))
+        {
+            continue;
+        }
+        let mut best = None;
+        let mut score = -1.;
+        for factor in [1., 1.125, 0.875, 1.25, 0.75] {
+            let mut trial = strings.clone();
+            let mut shell = body.clone();
+            let (_, lock) = play(&controls[begin..=end], factor, &mut trial, &mut shell, None)?;
+            attempts += 1;
+            if lock > score {
+                best = Some((factor, trial, shell));
+                score = lock;
+            }
+            if score >= 0.5 {
+                break;
+            }
+        }
+        let (factor, trial, shell) = best.unwrap();
+        changes += usize::from(factor != 1.);
+        strings = trial;
+        body = shell;
+        for _ in begin..end {
+            out.write_all(&factor.to_le_bytes())?;
+        }
+        begin = end;
+    }
+    eprintln!("Rehearsal: {attempts} physical trials, {changes} pressure changes");
+    Ok(())
+}
+
+fn play(
+    controls: &[Gesture],
+    factor: f64,
+    strings: &mut [Wire],
+    body: &mut Body,
+    mut out: Option<&mut BufWriter<File>>,
+) -> io::Result<(f64, f64)> {
+    let mut grips: [Grip; 4] = Default::default();
+    let mut lock = 1_f64;
+    let mut adjusted = controls.iter().map(|&(x, mut row)| {
+        for c in &mut row {
+            c[3] *= factor;
+        }
+        (x, row)
+    });
+    let (mut x, mut start) = adjusted.next().unwrap();
+    let mut work = 0.;
+    for (next, end) in adjusted {
+        for step in 0..BLOCK {
+            let t = step as f64 / BLOCK as f64;
+            let mut row = [0.0_f64; 3 + 2 * PORTS + 4 + 4 + 1];
+            let incoming: Ports =
+                std::array::from_fn(|i| strings[i].to_bridge.read(strings[i].short));
+            let tail: Ports = std::array::from_fn(|i| {
+                let s = &strings[i];
+                let wave = s.tail.read(s.tail_time);
+                if s.weight.is_some() { wave } else { -wave }
+            });
+            let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
+            work += dot(loads, bridge) / RATE;
+            let mut largest = 0.;
+            let mut reactions = [0.; 4];
+            // Condense the four normal ports before evaluating slip.
+            for index in 0..PORTS {
+                let i = (index + 4) % PORTS;
+                let s = &mut strings[i];
+                let k = i % 4;
+                let mut control =
+                    std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]));
+                if i < 4 {
+                    control[3] = reactions[k];
+                    let [force, slip, load, near_slip] = s.bow(control, x + t * (next - x))?;
+                    if out.is_none() {
+                        if start[k][3] > 0. || end[k][3] > 0. {
+                            let [near, far] = ribbon_load(1.);
+                            let travel = near * near_slip.abs() + far * slip.abs();
+                            grips[k].observe(
+                                2. * s.full * control[0],
+                                if load > 0. { travel } else { 0. },
+                            );
+                        } else if grips[k].phase != 0. || grips[k].previous.is_some() {
+                            lock = lock.min(grips[k].weakest.unwrap_or(1.));
+                            grips[k] = Grip::default();
+                        }
+                    }
+                    row[0] += force;
+                    row[1] += load;
+                    if load > largest {
+                        row[2] = slip;
+                        row[27] = near_slip;
+                        largest = load;
+                    }
+                    row[3 + 2 * PORTS + i] = s.rosin[1].rise;
+                    row[7 + 2 * PORTS + i] = s.rosin[0].rise;
+                } else {
+                    reactions[k] = s.press(control);
+                }
+                row[3 + i] = -loads[i];
+                row[3 + PORTS + i] = bridge[i];
+                s.from_bridge.push(bridge[i] - incoming[i]);
+                s.send(bridge[i] - tail[i]);
+            }
+            if let Some(writer) = out.as_mut() {
+                for x in row {
+                    assert!(x.is_finite() && x.abs() < 1000.);
+                    writer.write_all(&(x as f32).to_le_bytes())?;
+                }
+            }
+        }
+        start = end;
+        x = next;
+    }
+    for g in grips {
+        lock = lock.min(g.weakest.unwrap_or(1.));
+    }
+    Ok((work, lock))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn g1_grip_counts_release_clusters_independently_of_slip_scale() {
+        for scale in [0.01, 1., -0.5] {
+            let mut one = Grip::default();
+            let mut two = Grip::default();
+            for i in 0..2400 {
+                one.observe(100., if i % 100 < 10 { scale } else { 0. });
+                two.observe(100., if i % 50 < 10 { scale } else { 0. });
+            }
+            assert!(one.weakest.unwrap() > 0.98);
+            assert!(two.weakest.unwrap() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn g0_fractional_span_balances_both_wave_ports_and_storage() {
+        for duration in [0.13, 0.341, 1., 2.5, 4.68] {
+            let mut span = Span::new(duration);
+            let norm = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
+            let storage = |s: &Span| norm(s.state) + s.fifo.iter().copied().map(norm).sum::<f64>();
+            let z = 1.42;
+            for i in 0..2000 {
+                let t = i as f64;
+                let wave = [t.sin(), (2.7 * t).cos()];
+                let f = [(0.2 * t).cos(), (0.3 * t).sin()];
+                let prev = storage(&span);
+                let out = span.scatter(wave, f.map(|x| x / (2. * z)));
+                let power = f[0] * (wave[0] + out[0]) + f[1] * (wave[1] + out[1]);
+                let balance = z * (storage(&span) - prev + norm(out) - norm(wave));
+                assert!((power - balance).abs() < 1e-13);
+            }
+        }
+    }
+
+    #[test]
+    fn g0_bar_midpoint_work_goes_into_strain_and_inertia() {
+        let mut s = Strip::default();
+        let lengths = [0.16, 0.45];
+        let (ea, mu) = (6400., 0.00078);
+        let mut work = 0.;
+        for i in 0..600 {
+            let f = (0.1 * i as f64).sin();
+            let v = s.predict(lengths, ea, 0., mu, 0.);
+            work += f * (v[MID][0] + v[MID][1] * f) / RATE;
+            s.advance(v, f);
+            let mut energy = 0.;
+            let at = |x: [f64; DOF], i: usize| if i == 0 || i > DOF { 0. } else { x[i - 1] };
+            for j in 0..DOF + 1 {
+                let h = lengths[j / EACH] / EACH as f64;
+                let (a, b) = (at(s.rate, j), at(s.rate, j + 1));
+                let strain = (at(s.lag, j + 1) - at(s.lag, j)) / h;
+                energy += h * (0.5 * ea * strain * strain + mu * (a * a + a * b + b * b) / 6.);
+            }
+            assert!((work - energy).abs() < 1e-16);
+        }
+    }
+
+    #[test]
+    fn g0_coupled_slip_uses_the_other_contact_velocity() {
+        let mut r = [Rosin::new(), Rosin::new()];
+        let mut partial = false;
+        for i in 0..1024 {
+            let t = i as f64 * 0.012;
+            let v = [t.sin(), (1.8 * t).sin()];
+            let (f, u) = tractions(v, 1.5, 1.58, 0.26, &mut r).unwrap();
+            partial |= (u[0] == 0.) != (u[1] == 0.);
+            for j in 0..2 {
+                assert!(f[j] * u[j] >= 0.);
+                assert!((v[j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
+            }
+        }
+        assert!(partial && r[0].rise != r[1].rise);
+    }
+
+    #[test]
+    fn g1_diffusion_reaches_sliding_equilibrium_then_cools() {
+        let mut r = Rosin::new();
+        let cold = r.strength();
+        // In the stationary half-space the steady flux vanishes. Remove
+        // that sink here to check the moving half-space in isolation.
+        r.string = 0.;
+        for _ in 0..2400 {
+            r.heat(1., steady(0.3), 0.3);
+        }
+        assert!((r.rise / equilibrium(0.3) - 1.).abs() < 0.01);
+        assert!(r.strength() < cold);
+        let mut r = Rosin::new();
+        for _ in 0..500 {
+            r.heat(1., steady(0.3), 0.3);
+        }
+        let hot = r.rise;
+        for _ in 0..48000 {
+            let previous = r.rise;
+            r.heat(0., 0., 0.);
+            assert!(r.rise < previous);
+        }
+        assert!(r.rise > 0. && r.rise < hot / 10.);
+    }
+
+    #[test]
+    fn g1_stiff_string_transit_preserves_phase_and_loss() {
+        let c = Medium {
+            bend: 6.2e-4 * 0.01614 / 131.48_f64.powi(2),
+            tension_loss: 0.00012,
+            bending_loss: 0.047,
+        };
+        for samples in [39.89, 654.14] {
+            let h = c.transit(samples, &[(0., 0.); HISTORY / 2]);
+            for hz in [65., 1000., 3000., 5000.] {
+                let w = 2. * PI * hz;
+                let (mut re, mut im) = c.propagation(samples / RATE, w);
+                for (i, a) in h.iter().enumerate() {
+                    let (s, t) = (-w * (i + 1) as f64 / RATE).sin_cos();
+                    re -= a * t;
+                    im -= a * s;
+                }
+                assert!(re.hypot(im) < 0.002);
+            }
+        }
+    }
+
+    #[test]
+    fn g1_normal_load_partitions_between_both_ends() {
+        let mut s = Wire::new(
+            [0.6, 100., 0.01, 0., 0., 0., 0.1, 0., 0., 0.],
+            [10000., 10., 0.61],
+            0.116,
+            [4. * 100. / RATE * 3.0_f64.sqrt(), 0.001],
+        );
+        // Constant 1 N load 1/6 of the distance from the bridge.
+        // Average the rigid-end reaction over one exact round trip.
+        let mut total = 0.;
+        for _ in 0..576 {
+            let incoming = s.to_bridge.read(s.short);
+            s.scatter(s.outside(1., 1.), ribbon_load(1.));
+            s.from_bridge.push(-incoming);
+            total += 2. * s.z * incoming;
+        }
+        let centroid = 0.1 + (4. * 100. / RATE * 3.0_f64.sqrt()) / 6.;
+        assert!((total / 576. - (1. - centroid / 0.6)).abs() < 1e-10);
+    }
+
+    #[test]
+    fn g0_unilateral_follower_balances_work_through_separation_and_return() {
+        let (dt, mass, drive, mobility) = (1. / RATE, 0.0003, 1., 0.35);
+        let mut state = Follower::default();
+        for free in [0., 1., 0., -2., 0.] {
+            let (v, gap) = (state.speed, state.gap);
+            let n = state.advance(dt, mass, drive, free, mobility);
+            let surface = free + mobility * n;
+            let mid = (state.speed + v) / 2.;
+            assert!(n >= 0. && state.gap >= 0. && n * state.gap == 0.);
+            assert!((state.gap - gap - dt * (surface - mid)).abs() < 1e-16);
+            let kinetic = mass * (state.speed.powi(2) - v * v) / 2.;
+            assert!((kinetic + dt * (n * surface - drive * mid) + n * gap).abs() < 1e-16);
+            if free == 1. {
+                assert!(n == 0. && state.gap > 0.);
+            }
+            if free == -2. {
+                assert!(n > 0. && gap > 0.);
+            }
+        }
+    }
+
+    #[test]
     fn g0_weight_takes_exactly_the_lost_wave_energy() {
         let row = [0.7, 116.7, 0.0062, 0., 0., 0., 0.105, 0., 0., 0.];
-        let mut wire = Wire::new(row, [10000., 10., 0.61], 0.116);
+        let mut wire = Wire::new(row, [10000., 10., 0.61], 0.116, [0.013, 0.001]);
         wire.attach(row, 0.116, 0.045, 0.0026);
         let w = wire.weight.as_mut().unwrap();
         for i in 0..1000 {
@@ -530,6 +1383,7 @@ mod tests {
             [0.69, 135.9, 0.00331, 0., 0., 0., 0.07, 0., 0., 0.],
             [10000., 10., 0.61],
             0.116,
+            [0.013, 0.001],
         );
         let mut amplitude = 0.;
         let mut moment = 0.;
@@ -554,21 +1408,25 @@ mod tests {
             assert!(slip * f >= 0.);
             assert!((f - 2. * z * (delta - slip)).abs() < 1e-10);
             if slip != 0. {
-                assert!((f.abs() - normal * 0.2 * (slip.abs() + 0.011).powf(-0.4)).abs() < 1e-8);
+                assert!((f.abs() - normal * 0.5 * (slip.abs() + 0.27).powf(-0.4)).abs() < 1e-8);
             }
         }
     }
     #[test]
     fn g3_opposite_notch_loads_rock_the_body_and_conserve_port_work() {
-        let shape = [1., 0.25, -0.25, -1.];
-        let z = [3., 2., 2., 3.];
+        let shape = [1., 0.25, -0.25, -1., 0.5, 0.2, -0.2, -0.5];
+        let z = [3., 2., 2., 3., 3., 2., 2., 3.];
         let mut body = Body::new(vec![Mode::new(1200., 31., shape)], z);
         let mut total = 0.;
         for i in 0..2000 {
-            let input = if i < 48 { [1., 0., 0., -1.] } else { [0.; 4] };
+            let mut input = [0.; PORTS];
+            if i < 48 {
+                input[0] = 1.;
+                input[3] = -1.;
+            }
             let (f, v) = body.step(input);
             assert!(f.iter().sum::<f64>().abs() < 1e-13);
-            for j in 0..4 {
+            for j in 0..PORTS {
                 assert!((z[j] * (input[j] - v[j]) - f[j]).abs() < 1e-13);
             }
             assert!((dot(f, v) - dot(shape, f) * v[0]).abs() < 1e-14);
@@ -581,17 +1439,17 @@ mod tests {
         let pulse = |port: usize| {
             let mut body = Body::new(
                 vec![
-                    Mode::new(900., 25., [2., 1., 0., -1.]),
-                    Mode::new(1260., 40., [1., 1., 1., 1.]),
+                    Mode::new(900., 25., [2., 1., 0., -1., -2., 0., -1., 0.]),
+                    Mode::new(1260., 40., [1.; PORTS]),
                 ],
-                [1.; 4],
+                [1.; PORTS],
             );
-            let mut input = [0.; 4];
+            let mut input = [0.; PORTS];
             input[port] = 1.;
             body.step(input).1
         };
-        for i in 0..4 {
-            for j in 0..4 {
+        for i in 0..PORTS {
+            for j in 0..PORTS {
                 assert!((pulse(i)[j] - pulse(j)[i]).abs() < 1e-15);
             }
         }
@@ -601,7 +1459,7 @@ mod tests {
     fn g1_mode_at_resonance() {
         let loss = 400. * PI / 20.;
         let shape = (0.07 * loss).sqrt();
-        let mut mode = Mode::new(400. * PI, loss, [shape; 4]);
+        let mut mode = Mode::new(400. * PI, loss, [shape; PORTS]);
         let mut error = 0.;
         for i in 0..24000 {
             let f = (2. * PI * i as f64 / 240.).sin();

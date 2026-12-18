@@ -6,6 +6,126 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_wall_heat_and_shear(self):
+        """G1. Linear pressure on a tilted 2 by 3 m patch, integrated exactly."""
+        import numpy as np
+        import cello_shell as s
+        x = np.array([0.,2.,2.,0.])
+        y = np.array([0.,0.,3.,3.])
+        points = np.column_stack([x,.8*y,.6*y])
+        p = np.stack([np.ones(4),x,y])
+        mass,shear = s.wall_forms(points,np.array([[0,1,2],[3,2,0]]),p)
+        np.testing.assert_allclose(shear,np.diag([0.,6.,6.]),atol=1e-13)
+        np.testing.assert_allclose(mass,[[6,6,9],[6,8,9],[9,9,18]])
+        w = np.array([500.])
+        rate = s.wall_loss(w,np.array([[500.],[0.],[0.]]),mass,shear,1.)
+        expected = .4*np.sqrt(2*.0257/(1005*s.RHO*500))*6*500/2
+        self.assertAlmostEqual(rate[0],expected)
+
+    def test_displaced_air(self):
+        """G1. Shrinking the void multiplies just the air spring by V/V'."""
+        import numpy as np
+        import cello_shell as s
+        g = np.array([23.,-70.,205.])
+        k = np.diag([200.**2,300.**2,0.])+np.outer(g,g)
+        values, vec = np.linalg.eigh(k)
+        w = np.sqrt(values)
+        q = s.uniform_compression(w,vec[-1]*.02)
+        np.testing.assert_allclose(vec @ q,g)
+        volume = .03
+        ratio = .032/volume
+        omega,*_ = s.couple_air(w,np.ones(3),np.eye(3),np.eye(3),vec[-1],
+            np.empty(0),np.empty((0,3)),volume,cavity=(q,ratio,np.zeros((1,1)),np.zeros((1,1)),0.,[]))
+        np.testing.assert_allclose(omega**2,np.linalg.eigvalsh(k+(ratio-1)*np.outer(g,g)))
+
+    def test_surface_wrench(self):
+        """G0. Rigid trace and its transpose preserve translation, torque and work."""
+        import numpy as np
+        from elastic_attachment import patch_frame, arm
+        pts = np.array([[.1,.1,0.],[-.2,.1,0.],[.2,-.1,0.],[.01,.03,0.]])
+        origin = np.array([.08,.05,-.1])
+        fit = patch_frame(pts, np.array([.2,.3,.1,.4]), origin)
+        rigid = np.vstack([arm(p-origin)[:3] for p in pts])
+        np.testing.assert_allclose(fit @ rigid, np.eye(6), atol=1e-13)
+        load = np.array([5.,-1.,.03,.4,2.,.1])
+        f = (fit.T @ load).reshape(-1,3)
+        np.testing.assert_allclose(f.sum(0),load[:3],atol=1e-13)
+        np.testing.assert_allclose(np.cross(pts-origin,f).sum(0),load[3:],atol=1e-13)
+
+    def test_supported_mode(self):
+        """G1. A dashpot absorbs power only where the substrate moves."""
+        import numpy as np
+        import cello_shell as s
+        k,d = s.half_space(.02,1000.,1000.,.5)
+        w,loss,*_ = s.couple_air(np.array([100.,200.]), np.zeros(2), np.eye(2),
+                np.eye(2), np.zeros(2), np.empty(0), np.empty((0,2)), .05,
+                [(np.array([2.,0.]),k,d)])
+        np.testing.assert_allclose(w**2,[10000+4*160,40000])
+        np.testing.assert_allclose(loss,[4*2.72,0.])
+
+    def test_unsteady_air_load(self):
+        """G1. Independent dimensionless oracle in fs-couple/air_path/cylinder/tests.rs."""
+        import numpy as np
+        import cello_prelude as p
+        z = p.cylinder_impedance(1.,np.array([.01,1.,100.]),1.,1.)
+        np.testing.assert_allclose(z,[4.710527336547042+1.467473027780596j,
+            14.346304543275211+12.465886293099675j,95.03108417164636+403.11396197909926j])
+        gas = p.fluid_loading(p.strings()).view('<c16')
+        self.assertFalse(gas[1].any())
+        self.assertTrue(np.all(gas[[0,2,3],1:].real > 0))
+
+    def test_native_frame(self):
+        """G1. A displaced cantilever under an eccentric axial force."""
+        import os
+        import numpy as np
+        from elastic_attachment import Frame, rectangle
+        if not os.getenv("BEAM_ELEMENTS"):
+            self.skipTest("set BEAM_ELEMENTS to the compiled tools/beam_elements.rs")
+        frame = Frame()
+        a = frame.node([0.,0.,0.])
+        b = frame.node([.3,0.,0.])
+        sec = rectangle(.04,.02)
+        frame.member(a,b,(0,0,1),sec,(1.e10,1.e9,650.,.02),(0.,.01,0.))
+        k,m,d = frame.matrices(os.environ["BEAM_ELEMENTS"])
+        rigid = np.tile([1.,0.,0.,0.,0.,0.],2)
+        self.assertAlmostEqual(rigid @ m @ rigid, .3*650*sec[0])
+        np.testing.assert_allclose(d,.02*k,atol=1e-9)
+        displacement = np.linalg.solve(k[6:,6:],[1.,0.,0.,0.,0.,0.])
+        expected = .3/1.e10*(1/sec[0]+.01**2/sec[2])
+        self.assertAlmostEqual(displacement[0]/expected,1.,places=8)
+
+        frame.ties[a] = np.zeros((6,1))
+        frame.ties[a][0,0] = 1.
+        w,loss,shape = frame.reduce(os.environ["BEAM_ELEMENTS"],np.array([200.]),np.array([2.]),1.e6)
+        self.assertTrue((loss>0).all())
+        self.assertLess(w[0],200.)
+        self.assertAlmostEqual(np.sum((shape[0]/w)**2)*200**2,1.,places=9)
+
+    def test_cavity_half_wave(self):
+        """G1. Rigid box with opposite pressures at the two ends."""
+        import numpy as np
+        import cello_shell as s
+        x,w = np.polynomial.legendre.leggauss(12)
+        extent = np.array([.22, .12, .72])
+        points = np.array(np.meshgrid(x,x,x)).reshape(3,-1).T*extent/2
+        weights = np.prod(np.meshgrid(w,w,w),axis=0).ravel()*extent.prod()/8
+        ends = np.array([[0.,0.,-.36],[0.,0.,.36]])
+        omega, shapes = s.standing_waves(points, weights, ends)
+        self.assertAlmostEqual(omega[0]/(2*np.pi),s.C/(2*.72),places=5)
+        np.testing.assert_allclose(shapes[0,0], -shapes[0,1], atol=1e-6)
+        self.assertAlmostEqual(abs(shapes[0,0]),np.sqrt(2),places=5)
+
+    def test_acoustic_coupling(self):
+        """G1. Nonuniform waves split frequencies but relax at zero frequency."""
+        import numpy as np
+        import cello_shell as s
+        w = np.array([1000.])
+        f, loss, p, _, _ = s.couple_air(w, np.array([10.]), np.ones((1,1)),
+            np.array([[.02],[-.02]]), np.zeros(1), w, np.array([[1.,-1.]]), .03)
+        self.assertTrue(f[0]<w[0]<f[1])
+        self.assertTrue((loss>0).all())
+        np.testing.assert_allclose(np.sum((p[:,0]/f)**2),1/w[0]**2,rtol=1e-10)
+
     def test_notch_polarization(self):
         """G1. A symmetric crown produces mirrored, unit bow tangents."""
         import numpy as np
@@ -17,6 +137,52 @@ class CelloStroke(unittest.TestCase):
         np.testing.assert_allclose(axes[::-1], axes*[1, -1])
         self.assertTrue(np.all(np.diff(axes[:, 1]) > 0))
 
+    def test_exterior_breathing_sphere(self):
+        """G1. Independent spherical wave, including near pressure and the inertial load."""
+        import numpy as np
+        import cello_shell as s
+        from radiating_surface import Exterior
+        radius, count = .12, 2048
+        z = (np.arange(count)+.5)*2/count-1
+        angle = np.pi*(3-np.sqrt(5))*np.arange(count)
+        r = np.sqrt(1-z*z)
+        unit = np.column_stack((r*np.cos(angle), r*np.sin(angle), z))
+        area = 4*np.pi*radius**2
+        flux = np.full((count, 1), area/count)
+        xyz = radius*unit
+        ext = Exterior(xyz, unit*flux, np.zeros((1, 3)), s.C)
+        omega = 2*np.pi*np.array([430.])
+        k = omega/s.C
+        impedance = s.RHO*area*1j*omega*radius/(1+1j*k*radius)
+        np.testing.assert_allclose(ext.added_mass(omega, flux, s.RHO), impedance.imag/omega)
+        power = s.radiation_loss(omega, xyz, flux, rays=12, surface=ext)
+        np.testing.assert_allclose(power, impedance.real, rtol=.0005)
+        offset = [0., 0., .6]-xyz
+        distance = np.linalg.norm(offset, axis=1)
+        time = distance*s.RATE/s.C
+        gain = 1/(4*np.pi*distance)
+        single = s.delays(time, gain, flux)
+        h = ext.impulse(time, gain, offset/distance[:, None], 1/distance, flux, s.delays, s.RATE)
+        h[:len(single)] += single
+        pressure = 1j*omega*s.RHO*(np.exp(-1j*omega*np.arange(len(h))/s.RATE) @ h)
+        expected = impedance/area*radius/.6*np.exp(-1j*k*(.6-radius))
+        np.testing.assert_allclose(pressure, expected, rtol=.001)
+
+    def test_diffuse_absorption_and_grazing_sign(self):
+        """G1. Compare the inverse wall law to an independent angular midpoint sum."""
+        import numpy as np
+        from room_boundary import diffuse_wall, reflection, paths
+        mu = (np.arange(20000)+.5)/20000
+        for alpha in (.10, .15, .60):
+            y = diffuse_wall(alpha)
+            reflected = reflection(mu, y)
+            self.assertLess(reflected.min(), 0.)
+            self.assertLess(np.max(abs(reflected)), 1.)
+            self.assertAlmostEqual((2*mu*(1-reflected**2)).mean(), alpha)
+        cells = np.array([[-3, 0, 0], [3, 0, 0], [0, 0, 0]])
+        result = paths(cells, np.tile([1., 0., 0.], (3, 1)), [(.5, .25)]*3)
+        np.testing.assert_allclose(result, [.6/9, .6**2/3, 1.])
+
     def test_prelude_propagation(self):
         """G1. Geometric floor echo."""
         import numpy as np
@@ -26,7 +192,13 @@ class CelloStroke(unittest.TestCase):
         np.testing.assert_allclose(centre[order == 0], [[0., -1., 0.]])
         floor = centre[:, 2] < 0
         np.testing.assert_allclose(centre[floor], [[0., -1., -1.76]])
-        self.assertAlmostEqual(gain[floor].item(), .94)
+        self.assertAlmostEqual(gain[order == 0].item(), 1.)
+        length = math.hypot(1,1.76)
+        y = p.diffuse_wall(.10)
+        pressure = (1.76-y*length)/(1.76+y*length)
+        self.assertAlmostEqual(gain[floor].item(),pressure*(1+1/length)/2)
+        # Ray off the wall behind the mic arrives in its rear null.
+        self.assertAlmostEqual(gain[centre[:,1] < -2].item(),0.)
         left, right = (p.images(t, 1)[0] for t in (-math.pi/4, math.pi/4))
         self.assertAlmostEqual(np.linalg.norm(left[floor]), np.linalg.norm(right[floor]))
         self.assertNotEqual(left[:, 0].min(), right[:, 0].min())
@@ -43,7 +215,14 @@ class CelloStroke(unittest.TestCase):
             np.testing.assert_allclose(normal, s.patches(nodes, tri[:, ::-1]), atol=1e-16)
             area -= normal[:, 1].sum()
         self.assertAlmostEqual(area, .247497-.001471-.001405, places=5)
-        (left, a), (right, b) = s.apertures(top)
+        throats = []
+        (left, a), (right, b) = s.apertures(top, throats)
+        self.assertAlmostEqual(sum(t[1] for t in throats), .001471+.001405,delta=.00005)
+        # Dividing the same total flow equally between two identical
+        # bores halves the shear dissipation.
+        single = s.bore_loss(500.,.3,.004,[(.3,.0014,1.)])
+        twin = s.bore_loss(500.,.3,.004,[(.3,.0014,.5)]*2)
+        self.assertAlmostEqual(2*twin,single)
         self.assertTrue(left[:, 0].max() < 0 < right[:, 0].min())
         self.assertAlmostEqual(a.sum()+b.sum(), 1.)
 
@@ -106,6 +285,18 @@ class CelloStroke(unittest.TestCase):
         end = k*(p.AFTERLENGTH-x)
         self.assertAlmostEqual(y*np.cos(end) + slope*np.sin(end)/k, 0.)
 
+    def test_common_nut(self):
+        """G1. One nut and four distinct distances to the loaded bridge nodes."""
+        import numpy as np
+        import cello_prelude as p
+        slots, bridge = p.shell.setup()
+        self.assertAlmostEqual(np.ptp(slots[:,0]), .022)
+        self.assertEqual(np.ptp(slots[:,2]), 0.)
+        lengths = p.strings()[:,0]
+        np.testing.assert_allclose(np.linalg.norm(slots-bridge,axis=1),lengths)
+        self.assertAlmostEqual(lengths[2],.690)
+        self.assertLess(np.ptp(lengths),.001)
+
     def test_bow_and_finger_motion(self):
         """G3. The opening attack seats the bow and keeps its travel on the hair."""
         import numpy as np
@@ -118,6 +309,12 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual(control[a+6,i,2], 0.)
         self.assertGreater(control[a+6,i,3], 0.)
         self.assertGreater(np.ptp(control[a:b-30,i,0]), 0.)
+        # The left hand can hold the bass through the leap. A later
+        # B-flat on G needs the same finger, so it has to let go.
+        self.assertAlmostEqual(control[b+200,i,0], 2**(-3/12))
+        self.assertGreater(control[b+200,i,1], .99)
+        self.assertLess(control[b+200,i,1], 1.)
+        self.assertEqual(control[notes[7][0],i,0], 1.)
         # The first two treble notes switch fingers on the A string.
         # Do not drag the previous stop through the intervening pitches.
         a,_,i,_,_ = notes[2]
@@ -125,6 +322,11 @@ class CelloStroke(unittest.TestCase):
         self.assertGreater(notes[-1][1]-notes[-1][0], 2000)
         self.assertGreater(duration-notes[-1][1], 1500)
         self.assertTrue(np.all((control[:,:,3]>0).sum(axis=1) <= 2))
+        for t,old,new in p.transfers(notes, strokes):
+            load = control[t-6, :, 3]
+            self.assertGreater(load[old], 0.)
+            self.assertAlmostEqual(load[old],load[new])
+            self.assertGreater(control[t-24:t+13,:,3].sum(axis=1).min(),0.)
         for a,b,i,_,_ in notes:
             self.assertGreater(control[a:b,i,3].max(), 0.)
         self.assertTrue(np.all(control[-1,:,3] == 0))

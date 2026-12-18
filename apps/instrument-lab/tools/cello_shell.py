@@ -3,10 +3,17 @@ import struct
 
 import numpy as np
 from scipy import signal, sparse
+from scipy.interpolate import LinearNDInterpolator
+from scipy.linalg import eigh
+from scipy.spatial import cKDTree
 
 from cello_receiver import SHELL, C, RHO, RATE
+from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
+from radiating_surface import Exterior
 
 TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
+BLOCKS = ((1,.185,.090),(-1,.551,.085))
+AIR_VISCOSITY = 1.813e-5
 
 
 def geometry(source):
@@ -33,7 +40,7 @@ def patches(nodes, tri):
     return normal
 
 
-def apertures(top):
+def apertures(top, throats=None):
     # Find the two interior boundary loops of the welded top, excluding
     # the overhanging rim. The one air plug shares flow in proportion to
     # isolated conductance. Distribute each share across its open area.
@@ -61,6 +68,10 @@ def apertures(top):
         hole = loops[label]
         mask = labels[i] == label
         a, b = xyz[i[mask]], xyz[j[mask]]
+        if throats is not None:
+            # Projected opening and developed side length of the traced
+            # bore. Outward edge winding is immaterial for either measure.
+            perimeter = np.linalg.norm(a-b,axis=1).sum()
         points, widths = [], []
         for z in np.arange(hole[:, 2].min()+.001, hole[:, 2].max(), .002):
             hit = (a[:, 2] > z) != (b[:, 2] > z)
@@ -69,6 +80,8 @@ def apertures(top):
             for left, right in cuts[cuts[:, 0].argsort()].reshape(-1, 2, 3):
                 points.append((left+right)/2)
                 widths.append(right[0]-left[0])
+        if throats is not None:
+            throats.append((perimeter,.002*sum(widths),share))
         yield np.array(points), share*np.array(widths)/sum(widths)
 
 
@@ -156,11 +169,38 @@ def combine(paths, output):
             offset += width
 
 
+def bridge_nodes(nodes):
+    rows = (SHELL/"cello-quartet.assembly").read_text().splitlines()
+    notch = np.array(sorted([list(map(float, r.split()[1:])) for r in rows
+                             if r.startswith("bridge ")]))
+    d = np.linalg.norm(nodes[None, :, :2]-notch[:, None, :], axis=2)
+    at = d.argmin(axis=1)
+    if len(set(at)) != 4 or d.min(axis=1).max() > .0021:
+        raise ValueError("Invalid bridge contacts")
+    return at
+
+
+# Shell Y points towards the back. Set the D speaking length on the
+# assembled instrument, then cut one transverse nut for all four strings.
+def nut_slots():
+    x = np.linspace(-.011, .011, 4)
+    return np.column_stack((x, .018 + .062 - np.sqrt(.062**2 - x*x)))
+
+
+def setup():
+    nodes = next(n for name,n,_,_ in geometry(TABLE.read_bytes()) if name == "bridge")
+    bridge = nodes[bridge_nodes(nodes),:3]
+    slots = nut_slots()
+    transverse = ((slots-bridge[:,:2])**2).sum(axis=1)
+    station = bridge[2,2]+np.sqrt(.690**2-transverse[2])
+    return np.column_stack((slots,np.full(4,station))), bridge
+
+
 def bow_axes(notches, distance, lengths):
     """Transverse polarization at the hair, in C G D A order (shell X,Y)."""
     # Use the displayed nut geometry. Interior tangents bisect adjacent
     # double-stop planes. Extrapolate the turn at each outer string.
-    nuts = np.column_stack((notches[:, 0]*.52, np.full(4, -.042)))
+    nuts = nut_slots()
     points = notches+(nuts-notches)*(distance/lengths)[:, None]
     dx, dy = np.diff(points, axis=0).T
     a, b, c = np.arctan2(dy, dx)
@@ -168,15 +208,250 @@ def bow_axes(notches, distance, lengths):
     return np.column_stack((np.cos(angles), np.sin(angles)))
 
 
-def project(path, distance, lengths):
-    """Return omega, solid loss, four work-conjugate ports and signed volume shapes."""
+def cavity_points(source, step=.007, blocks=()):
+    """Integrate between the inner faces inside the ribs. Seal the holes
+    for the rigid eigenproblem. Their volume flux enters at the boundary.
+    """
+    plates = {"top": [], "back": []}
+    thickness = {s[1]: float(s[3]) for s in map(str.split, source.decode().splitlines())
+                 if s and s[0] == "component"}
+    for name, nodes, _, _ in geometry(source):
+        skin = nodes[:, :3] - .5*thickness[name]*nodes[:, 3:]
+        group = name.split("-")[0]
+        if group in plates:
+            plates[group].append(skin)
+        elif name == "rib":
+            ring = skin.reshape(-1, 25, 3).mean(axis=1)[:, [0, 2]]
+    # Clip each strip to the actual C bouts, including re-entrant corners.
+    xz, weights = [], []
+    a, b = ring, np.roll(ring, 1, axis=0)
+    z0,z1 = ring[:,1].min(),ring[:,1].max()
+    cuts = [sign*(end-.030) for sign,end,_ in blocks]
+    edges = np.unique(np.r_[np.arange(z0,z1,step),cuts,z1])
+    for lower,upper in zip(edges,edges[1:]):
+        z = (lower+upper)/2
+        cross = (a[:, 1] > z) != (b[:, 1] > z)
+        x, y = a[cross].T
+        dx, dy = (b[cross]-a[cross]).T
+        for lo, hi in np.sort(x+(z-y)*dx/dy).reshape(-1, 2):
+            cuts = [p for sign,end,width in blocks if sign*z>end-.030
+                    for p in (-width/2,width/2) if lo<p<hi]
+            for start,stop in zip([lo,*cuts],[*cuts,hi]):
+                n = int(np.ceil((stop-start)/step))
+                xz.extend((start+(i+.5)*(stop-start)/n, z) for i in range(n))
+                weights.extend([(upper-lower)*(stop-start)/n]*n)
+    xz = np.array(xz)
+    def height(parts):
+        p = np.vstack(parts)
+        return LinearNDInterpolator(p[:, [0, 2]], p[:, 1])(xz)
+    top, back = map(height, plates.values())
+    if not np.all(back > top):
+        raise ValueError("Invalid interior section")
+    t, w = np.polynomial.legendre.leggauss(5)
+    y = (top+back)[:, None]/2 + np.outer(back-top, t)/2
+    points = np.column_stack((xz[:, 0].repeat(len(t)), y.ravel(), xz[:, 1].repeat(len(t))))
+    return points, np.outer((back-top)*weights, w/2).ravel()
+
+
+def standing_waves(points, weights, boundary, degree=10):
+    """Rigid Neumann pressure modes by Rayleigh-Ritz on the irregular air domain."""
+    lo, hi = points.min(0), points.max(0)
+    orders = [(i,j,k) for i in range(degree+1) for j in range(4)
+              for k in range(degree+1) if 1.5*i+2*j+k <= degree]
+    def basis_at(xyz, derivative=-1):
+        scaled = (2*xyz-lo-hi)/(hi-lo)
+        products = np.ones((len(orders), len(xyz)))
+        for axis, indices in enumerate(zip(*orders)):
+            n = max(indices)
+            values = np.polynomial.legendre.legvander(scaled[:, axis], n)
+            if axis == derivative:
+                diff = np.polynomial.legendre.legder(np.eye(n+1))
+                values = values[:, :-1] @ diff * (2/(hi-lo)[axis])
+            products *= values[:, indices].T
+        return products
+    def gram(axis):
+        f = basis_at(points, axis)*np.sqrt(weights/weights.sum())
+        return f @ f.T
+    values, vectors = eigh(sum(gram(i) for i in range(3)), gram(-1))
+    # The constant mode is already represented by the shell's air
+    # spring. Keep only spatial waves resolved by the basis.
+    select = (values > 1e-5) & (values <= (2*np.pi*1250/C)**2)
+    return C*np.sqrt(values[select]), vectors[:, select].T @ basis_at(boundary)
+
+
+def wall_forms(xyz, faces, shapes):
+    """Boundary mass and tangential gradient forms of the pressure basis.
+
+    Linear shape functions on each shell triangle. A constant field stores
+    heat at the wall but has identically zero tangential shear.
+    """
+    a,b,c = faces.T
+    e,f = xyz[b]-xyz[a], xyz[c]-xyz[a]
+    area = np.linalg.norm(np.cross(e,f),axis=1)/2
+    if not np.all(area>0):
+        raise ValueError("Degenerate wall face")
+    u,v,z = shapes[:,a],shapes[:,b],shapes[:,c]
+    mass = sum((p*(area/12)) @ p.T for p in (u,v,z,u+v+z))
+    dv,dz = v-u,z-u
+    shear = np.zeros_like(mass)
+    for es,fs in zip(e.T,f.T):
+        gradient = (dv*fs-dz*es)/(2*np.sqrt(area))
+        shear += gradient @ gradient.T
+    return mass,shear
+
+
+def wall_loss(omega, pressure, mass, shear, volume):
+    """First-order diagonal perturbation from fs-feec's Wentzell wall form.
+
+    pressure maps mass-normalized coordinates to the compression modes
+    in sqrt(J). Stationary smooth walls, isothermal thin-layer limit.
+    """
+    viscous = np.sqrt(2*AIR_VISCOSITY/(RHO*omega))
+    thermal = np.sqrt(2*.0257/(RHO*1005.*omega))
+    square = lambda form: np.sum(pressure*(form @ pressure),axis=0)
+    return (.4*thermal*square(mass) + viscous*(C/omega)**2*square(shear))/(2*omega*volume)
+
+
+def uniform_compression(w, neck):
+    # In the original wet basis the plug has zero structural stiffness.
+    # K e = g (g.T e) for plug direction e, hence g including its sign.
+    return w*w*neck/np.linalg.norm(w*neck)
+
+
+def bore_loss(omega, neck, depth, throats):
+    """Oscillating Stokes layer on each bore. The sidewall speed jump
+    is the local plug speed, flow share times volume velocity over area.
+    """
+    drag = np.sqrt(RHO*AIR_VISCOSITY*omega/2)
+    return drag*neck**2*depth*sum(p*(share/area)**2 for p,area,share in throats)
+
+
+def couple_air(w, solid, ports, flux, neck, acoustic, shapes, volume, supports=(), cavity=None):
+    # Potential energy of each nonuniform compression is half the square
+    # of (rho*c²/V)^.5 * wall displacement integral + omega_air*q_air.
+    # The transpose applies the very same pressure to the shell and plug.
+    links = C*np.sqrt(RHO/volume)*(shapes @ flux)
+    g = np.column_stack((links, np.diag(acoustic)))
+    k = np.diag(np.r_[w**2, np.zeros(len(acoustic))])+g.T @ g
+    if cavity is not None:
+        uniform,ratio,mass,shear,depth,throats = cavity
+        k[:len(w),:len(w)] += (ratio-1)*np.outer(uniform,uniform)
+    for trace, stiffness, _ in supports:
+        k[:len(w),:len(w)] += stiffness*np.outer(trace,trace)
+    values, vectors = np.linalg.eigh(k)
+    if not np.all(values > 0):
+        raise ValueError("Nonpositive coupled stiffness")
+    omega = np.sqrt(values)
+    rotation = vectors[:len(w)]
+    loss = (w*solid) @ (rotation**2) / omega
+    for trace, _, damping in supports:
+        loss += damping*(trace @ rotation)**2
+    if cavity is not None:
+        pressure = np.vstack((np.sqrt(ratio)*(uniform @ rotation), g @ vectors))
+        rate = wall_loss(omega, pressure, mass, shear, volume)
+        rate += bore_loss(omega, neck @ rotation, depth, throats)
+        if np.any((rate < 0) | (rate > .05*omega)):
+            raise ValueError("Wall load outside weak perturbation range")
+        # Equal resistive and reactive parts. Retain the first-order
+        # negative frequency shift as well as the added loss rate.
+        omega = omega-rate/2
+        loss += rate
+    return omega, loss, rotation.T @ ports, flux @ rotation, neck @ rotation
+
+
+def timber(tag):
+    pack = SHELL.parents[2]/"matdb"/"seed-v1"/tag/"properties.tsv"
+    s = {r[3]:float(r[4]) for r in map(str.split,pack.read_text().splitlines())
+         if r[0] == "scalar"}
+    e = s["young_modulus_1"]
+    eta = s["plane_stress_viscosity_11"]*s["constant_loss_reference_omega"]/e
+    return e, s["shear_modulus_12"], s["density"], eta
+
+
+def fittings(skins, rotation, spacing=.0125):
+    """Upper and lower blocks, laminated neck, overhanging fingerboard and scroll.
+
+    Axes are those of the structural mesh (+Y inward, +Z toward the scroll).
+    Dimensions follow Jóhannsson's full-size table, with the section and loss
+    assumptions documented in data/instruments/phrases/bwv1010.md.
+    """
+    maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
+    spruce = timber("violin-spruce-norway-viala2020-shell")
+    ebony = (14.1e9, maple[1], 1210., maple[3])
+    frame = Frame()
+    for sign, end, width in BLOCKS:
+        ends = []
+        for plate in ("top","back"):
+            patches_at_end = skins[plate,sign]
+            points, area, modes = [np.concatenate(part) for part in zip(*patches_at_end)]
+            centre = np.array([0.,np.average(points[:,1],weights=area),sign*(end-.015)])
+            fit = patch_frame(points, area, centre)
+            result = fit @ modes.reshape(3*len(points),-1) @ rotation.T
+            ends.append(frame.node(centre,result))
+        frame.member(*ends,(0,0,1),rectangle(width,.03),spruce)
+        if sign == 1:
+            root = ends[0]
+    # The heel fixes the start of the neck to the upper block. Work in
+    # a common reference line on the glue surface. Eccentric mass and
+    # stiffness both see the arm to the centroid of each layer.
+    # Neck overstand measured at the upper edge. The centre of the
+    # board is 11.5 mm thick at the nut, with 1 mm string clearance.
+    slots, _ = setup()
+    heel = np.array([0.,-.019,.190398])
+    axis = np.array([0.,.018+.001+.0115,slots[0,2]])-heel
+    length_to_nut = np.linalg.norm(axis)
+    up = axis/length_to_nut
+    depth = np.array([0.,up[2],-up[1]])
+    junction = frame.node(heel,arm(heel-frame.nodes[root]) @ frame.ties[root])
+    def stations(length):
+        return np.linspace(0.,length,int(np.ceil(abs(length)/spacing))+1)[1:]
+    for length in (length_to_nut-.580,length_to_nut):
+        prev = junction
+        last = 0.
+        for s in stations(length):
+            mid = (s+last)/2
+            width = .031+(length_to_nut-mid)*(.063-.031)/.58
+            node = frame.node(heel+up*s)
+            h = .010
+            frame.member(prev,node,depth,rectangle(width,h),ebony,-depth*h/2)
+            if s > 0:
+                thick = .019-.002*mid/length_to_nut
+                frame.member(prev,node,depth,rectangle(.78*width,thick),maple,depth*thick/2)
+            last,prev = s,node
+    # Equivalent solid sections for the hollow pegbox and carved scroll.
+    nut = frame.nodes[prev]
+    for s in [*stations(.135), *(.135+stations(.069))]:
+        node = frame.node(nut+[0.,.32*s,.9474*s])
+        section = rectangle(.024,.026) if s<=.135 else rectangle(.044,.043)
+        frame.member(prev,node,depth,section,maple)
+        prev = node
+    return frame
+
+
+def player_supports(xyz, flux):
+    # Assumed seating and clothing contact. Take a circular patch on
+    # each lower rib and the upper back. Its integrated normal motion
+    # divided by area is the velocity conjugate to total contact force.
+    for centre, radius in [([-.214,.061,-.355],.030),
+                           ([.214,.061,-.355],.030),
+                           ([.0,.135,.105],.035)]:
+        distance = np.linalg.norm(xyz-centre,axis=1)
+        total = flux[distance < radius].sum(axis=0)
+        if not np.any(total):
+            raise ValueError("Missing support patch")
+        yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
+
+
+def project(path, distance, lengths, elements=None):
+    """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
     wet, vectors = basis(path)
     source = TABLE.read_bytes()
     omega, solid, neck = wet[:, :3].T
     rotation = wet[:, 3:]
-    xyz, flux, top = [], [], []
+    xyz, flux, top, walls = [], [], [], []
     n = len(wet)-1
     translation = np.zeros(n)
+    skins = {(name,sign): [] for name in ("top","back") for sign in (1,-1)}
     offset = 0
     for name, nodes, tri, exterior in geometry(source):
         end = offset+3*n*len(nodes)
@@ -186,19 +461,28 @@ def project(path, distance, lengths):
         if name.startswith("top-"):
             top.append((nodes, tri))
         if exterior:
+            walls.append(tri+sum(map(len,xyz)))
             xyz.append(nodes[:, :3])
-            normal = np.einsum("mij,ij->im", dry, patches(nodes, tri))
+            normals = patches(nodes,tri)
+            normal = np.einsum("mij,ij->im", dry, normals)
             flux.append(normal @ rotation.T)
+            plate = name.split("-")[0]
+            if elements and plate in ("top","back"):
+                for sign,bound,width in BLOCKS:
+                    mask = ((abs(nodes[:,0]) < width/2) & (sign*nodes[:,2] <= bound)
+                            & (sign*nodes[:,2] > bound-.03))
+                    if mask.any():
+                        area = np.linalg.norm(normals[mask],axis=1)
+                        skins[plate,sign].append((nodes[mask,:3],area,dry[:,mask].transpose(1,2,0)))
         if name == "bridge":
-            rows = (SHELL/"cello-quartet.assembly").read_text().splitlines()
-            notch = np.array(sorted([list(map(float, r.split()[1:])) for r in rows
-                                     if r.startswith("bridge ")]))
-            d = np.linalg.norm(nodes[None, :, :2]-notch[:, None, :], axis=2)
-            at = d.argmin(axis=1)
-            if len(set(at)) != 4 or d.min(axis=1).max() > .0021:
-                raise ValueError("Invalid bridge contacts")
+            at = bridge_nodes(nodes)
             axes = bow_axes(nodes[at, :2], distance, lengths)
-            ports = rotation @ np.einsum("mij,ij->mi", dry[:, at, :2], axes)
+            # Shell +y is into the instrument. Use the same local frame
+            # for the loads and the work-conjugate feedback velocities.
+            inward = np.column_stack((-axes[:, 1], axes[:, 0]))
+            ports = rotation @ np.column_stack([
+                np.einsum("mij,ij->mi", dry[:, at, :2], direction)
+                for direction in (axes, inward)])
             lines = source.decode().splitlines()
             feet = [list(map(int, rowsplit.split()[1:])) for r, rowsplit in
                     zip(lines, lines[2:])
@@ -206,7 +490,8 @@ def project(path, distance, lengths):
             origin = nodes[np.ravel(feet), :3].mean(axis=0)
     if offset != len(vectors):
         raise ValueError("Unexpected shell vertex count")
-    for points, share in apertures(top):
+    throats = []
+    for points, share in apertures(top, throats):
         xyz.append(points)
         flux.append(share[:, None]*neck)
     # The six-DOF shell also has rotation-only modes. They have no
@@ -218,7 +503,34 @@ def project(path, distance, lengths):
     if not keep.all():
         print("Discarded rotation-only modes:", (~keep).sum(),
               "max excluded port displacement:", abs(ports[~keep]).max())
-    return omega[keep], solid[keep], ports[keep], np.vstack(xyz)-origin, np.vstack(flux)[:, keep], neck[keep]
+    xyz = np.vstack(xyz)
+    volume, _, depth = next(map(float,s.split()[1:]) for s in source.decode().splitlines()
+                            if s.startswith("cavity\t"))
+    points, weights = cavity_points(source,blocks=BLOCKS if elements else ())
+    if abs(weights.sum()/volume-1) > .02:
+        raise ValueError("Interior quadrature disagrees with shell volume")
+    cavity = None
+    original = volume
+    if elements:
+        blocked = np.zeros(len(points),dtype=bool)
+        for sign,end,width in BLOCKS:
+            blocked |= (sign*points[:,2] > end-.030) & (abs(points[:,0]) < width/2)
+        volume -= weights[blocked].sum()
+        points, weights = points[~blocked], weights[~blocked]
+    acoustic, shapes = standing_waves(points, weights, xyz)
+    omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
+    if elements:
+        uniform = uniform_compression(omega,neck)
+        frame = fittings(skins,rotation[keep])
+        omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
+        ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
+        wall_shape = np.vstack((np.ones(len(xyz)),shapes))
+        mass,shear = wall_forms(xyz,np.vstack(walls),wall_shape)
+        cavity = uniform @ transform, original/volume, mass, shear, depth, throats
+    supports = list(player_supports(xyz,flux)) if elements else []
+    omega, solid, ports, flux, neck = couple_air(
+        omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity)
+    return omega, solid, ports, xyz-origin, flux, neck
 
 
 def delays(samples, gain, flux):
@@ -230,35 +542,72 @@ def delays(samples, gain, flux):
     return matrix.tocsr() @ flux
 
 
-def radiation_loss(omega, xyz, flux, rays=128):
+def exterior(xyz):
+    """Close the shell with the two projected aperture patches for Green's identity."""
+    source = TABLE.read_bytes()
+    top, area, throats = [], [], []
+    for name, nodes, tri, outside in geometry(source):
+        if outside:
+            area.append(patches(nodes, tri))
+            if len(area) == 1:
+                origin = nodes[0, :3]-xyz[0]
+        if name.startswith("top-"):
+            top.append((nodes, tri))
+    skin = sum(map(len, area))
+    for _, share in apertures(top, throats):
+        _, opening, fraction = throats[-1]
+        area.append(share[:, None]/fraction*opening*[0., -1., 0.])
+    # Keep the singularities several mesh intervals behind the surface.
+    points, _ = cavity_points(source, step=.04)
+    points -= origin
+    poles = points[cKDTree(xyz).query(points)[0] > .036]
+    return Exterior(xyz, np.vstack(area), poles, C), skin
+
+
+def radiation_loss(omega, xyz, flux, rays=128, surface=None):
     """Outgoing power over a Fibonacci sphere, per unit modal velocity squared.
 
     The far field of each unit-mass mode is the spatial Fourier transform
     of its signed normal volume shape. Diagonal radiation resistance is
-    included in the mechanical solve. Cross damping and added mass omitted.
+    included in the mechanical solve. Sum the single and double layers
+    coherently before measuring power. Cross damping is omitted.
     """
     total = np.zeros(len(omega))
     offset = np.linalg.norm(xyz, axis=1).max()
+    if surface is not None:
+        coupling = surface.trace.T @ flux
     for i in range(rays):
         z = (2*i+1)/rays-1
         t = np.pi*(3-np.sqrt(5))*i
         r = np.sqrt(1-z*z)
-        projection = xyz @ [r*np.sin(t), r*np.cos(t), z]
+        direction = np.array([r*np.sin(t), r*np.cos(t), z])
+        projection = xyz @ direction
         # A common time shift rotates every phasor by the same angle.
         dt = 1/(2*RATE)
         h = delays((offset-projection)/(C*dt), np.ones(len(xyz)), flux)
         far = (h*np.exp(-1j*dt*np.outer(np.arange(len(h)), omega))).sum(axis=0)
+        if surface is not None:
+            far += surface.far_field(omega, (offset-projection)/(C*dt), direction, coupling, delays, dt)
         total += abs(far)**2
     return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
-def modes(path, wires):
-    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0])
-    damping = loss+radiation_loss(w, xyz, flux)
+def modes(path, wires, elements=None):
+    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements)
+    surface, skin = exterior(xyz)
+    # The plug already has a Rayleigh end correction. Use only the wood
+    # for incremental inertia, but the full boundary for radiated power.
+    wall = flux.copy()
+    wall[skin:] = 0
+    mass = 1+surface.added_mass(w, wall, RHO)
+    scale = 1/np.sqrt(mass)
+    w, ports = w*scale, ports*scale[:, None]
+    flux, neck = flux*scale, neck*scale
+    damping = loss/mass+radiation_loss(w, xyz, flux, surface=surface)
     body = np.column_stack((w, damping, ports))
-    if not np.all(np.isfinite(body)) or not np.all(damping > 0) or np.linalg.matrix_rank(ports) != 4:
-        raise ValueError("Expected a passive shell with four independent notches")
-    return body, xyz, flux, neck
+    if not np.all(np.isfinite(body)) or not np.all(damping > 0) or np.linalg.matrix_rank(ports) != 8:
+        raise ValueError("Expected four independent notches in two planes")
+    return body, xyz, flux, neck, surface
 
 
 def kernels(body, observation, acceleration=True):
@@ -279,7 +628,7 @@ def kernels(body, observation, acceleration=True):
     count = np.ceil(2*np.log(1e-9)/np.log(a2)).astype(int)+len(observation)+3
     if count.max() > 12*RATE:
         raise ValueError("Receiver impulse exceeds 12 seconds")
-    result = np.zeros((4, count.max()))
+    result = np.zeros((body.shape[1]-2, count.max()))
     for i, n in enumerate(count):
         src = np.zeros(n)
         src[:len(observation)] = observation[:, i]
@@ -297,14 +646,21 @@ def response(forces, kernel):
 
 
 def receiver(model, point, far=False):
-    body, xyz, flux, _ = model
+    body, xyz, flux, _, *surface = model
     # A distant ray is referenced to a one-metre plane perpendicular
     # to the direction. The image carries its own 1/R factor.
     distance = 1-xyz @ point if far else np.linalg.norm(xyz-point, axis=1)
     radius = np.ones(len(xyz)) if far else distance
     # The adjacent velocity difference observes acceleration half a sample
     # behind the clock, so subtract that half-step from the travel time.
-    h = delays(distance*RATE/C-.5, RHO/(4*np.pi*radius), flux)
+    samples, gain = distance*RATE/C-.5, RHO/(4*np.pi*radius)
+    h = delays(samples, gain, flux)
+    if surface:
+        direction = point if far else (point-xyz)/distance[:, None]
+        combined = surface[0].impulse(samples, gain, direction, 0. if far else 1/distance,
+                                      flux, delays, RATE)
+        combined[:len(h)] += h
+        h = combined
     return kernels(body, h)
 
 

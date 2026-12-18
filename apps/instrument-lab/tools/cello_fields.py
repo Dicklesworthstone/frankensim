@@ -63,14 +63,14 @@ def stroke_field(hits, dest):
     pack(dest/"cello-air-stroke.bin", raw, direct, force,
          (common-delta, common, common+delta), acc, lead)
 
-def prelude_field(basis, run, dest):
+def prelude_field(basis, run, dest, elements):
     take = (run/"cello-prelude.bin").read_bytes()
     _, h = header(take)
-    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 11)
-    forces = -data[:, 3:7].astype(float)
+    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 28)
+    forces = -data[:, 3:11].astype(float)
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
-    model = shell.modes(basis, wires)
-    body, _, _, neck = model
+    model = shell.modes(basis, wires, elements)
+    body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if not np.array_equal(body.ravel(), controls):
         raise ValueError("The shell reduction differs from the played instrument")
@@ -122,9 +122,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("basis", type=Path)
     parser.add_argument("run", type=Path)
+    parser.add_argument("--elements", type=Path, required=True)
     parser.add_argument("--stroke-hits", type=Path, help="Also rebuild the separate open D field")
     parser.add_argument("--dest", type=Path, default=LAB/"src/cello-performance")
     args = parser.parse_args()
     if args.stroke_hits:
         stroke_field(args.stroke_hits, args.dest)
-    prelude_field(args.basis, args.run, args.dest)
+    prelude_field(args.basis, args.run, args.dest, args.elements)
