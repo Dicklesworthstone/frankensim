@@ -47,11 +47,26 @@ fn factor(mass: &[f64], conductance: &[f64], dt: f64)
     let mut inverse = vec![0.0; mass.len()];
     let mut lower = vec![0.0; mass.len()];
     let mut upper = vec![0.0; mass.len()];
+    // On fine transient meshes, eliminating a large face term from the
+    // diagonal repeatedly loses cell inertia. Carry 1 - upper[i] as a
+    // positive quotient instead. Keep the original arithmetic for the
+    // steady solve and inertia-dominated clocks.
+    let stiff = mass.iter().enumerate().any(|(i, &m)| {
+        m > 0.0 && dt * (conductance[i] + conductance[i + 1]) > m
+    });
+    let mut retained = 1.0;
     for i in 0..mass.len() {
         let down = dt * conductance[i];
         let up = dt * conductance[i + 1];
-        let diagonal = mass[i] + down + up;
-        let pivot = diagonal - if i == 0 { 0.0 } else { down * upper[i - 1] };
+        let pivot = if stiff {
+            let base = mass[i] + down * retained;
+            let pivot = base + up;
+            retained = base / pivot;
+            pivot
+        } else {
+            let diagonal = mass[i] + down + up;
+            diagonal - if i == 0 { 0.0 } else { down * upper[i - 1] }
+        };
         inverse[i] = 1.0 / pivot;
         lower[i] = down * inverse[i];
         upper[i] = up * inverse[i];
