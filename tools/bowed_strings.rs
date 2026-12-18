@@ -6,6 +6,8 @@ edition = "2024"
 //! Offline force probes for the travelling-wave bow junction. No audio input.
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
+mod moving_span;
+use moving_span::MovingSpan;
 use std::{
     env,
     f64::consts::PI,
@@ -579,6 +581,8 @@ impl Follower {
 #[derive(Clone)]
 struct Wire {
     follower: Follower,
+    flexure: Option<MovingSpan>,
+    axial: Option<[MovingSpan; 2]>,
     strips: [Strip; 2],
     last_speed: f64,
     hair_density: f64,
@@ -642,6 +646,8 @@ impl Wire {
         });
         Self {
             follower: Follower::default(),
+            flexure: None,
+            axial: None,
             strips: Default::default(),
             last_speed: 0.,
             hair_density: mass / (2. * hair_length),
@@ -738,18 +744,28 @@ impl Wire {
         let waves = self.outside(ratio, reflection);
         let inner = self.inner.incoming(waves);
         assert!(position > 0. && position < self.hair_length);
-        let motion = self.strips.each_ref().map(|s| {
-            s.predict(
-                [position, self.hair_length - position],
-                self.hair_ea,
-                self.hair_damping,
-                self.hair_density,
-                (speed - self.last_speed) * RATE,
-            )
-        });
+        let acceleration = (speed - self.last_speed) * RATE;
         self.last_speed = speed;
-        let mobility = motion[0][MID][1];
-        let mut free = std::array::from_fn(|i| speed - motion[i][MID][0] - waves[i] - inner[i]);
+        let mut motion = [[[0.; 2]; DOF]; 2];
+        let response = if let Some(strips) = &mut self.axial {
+            strips.each_mut().map(|s| {
+                let [v, y, _] = s.predict(position / self.hair_length, acceleration);
+                [v, y]
+            })
+        } else {
+            motion = self.strips.each_ref().map(|s| {
+                s.predict(
+                    [position, self.hair_length - position],
+                    self.hair_ea,
+                    self.hair_damping,
+                    self.hair_density,
+                    acceleration,
+                )
+            });
+            motion.each_ref().map(|m| m[MID])
+        };
+        let mobility = response[0][1];
+        let mut free = std::array::from_fn(|i| speed - response[i][0] - waves[i] - inner[i]);
         let mut diagonal = 0.5 / self.z + mobility;
         let mut cross = self.inner.direct() * 0.5 / self.z;
         let mut twist = [0.; 2];
@@ -772,7 +788,11 @@ impl Wire {
             t.finger.push(l);
         }
         for i in 0..2 {
-            self.strips[i].advance(motion[i], force[i]);
+            if let Some(strips) = &mut self.axial {
+                strips[i].accept(force[i]);
+            } else {
+                self.strips[i].advance(motion[i], force[i]);
+            }
         }
         self.scatter(waves, force);
         Ok([force[0] + force[1], slip[1], normal, slip[0]])
@@ -781,9 +801,9 @@ impl Wire {
     // Like fs-couple's BowContactLoad, a single normal reaction drives
     // both the string and friction. Pull back the two normal velocities
     // with exactly the same weights used to distribute the force.
-    fn press(&mut self, [ratio, reflection, _, drive]: [f64; 4]) -> f64 {
+    fn press(&mut self, [ratio, reflection, _, drive]: [f64; 4], position: f64) -> f64 {
         let waves = self.outside(ratio, reflection);
-        let normal = if drive == 0. {
+        let normal = if drive == 0. && self.flexure.is_none() {
             // Prescribed lift. The player takes up the moving ribbon
             // and seats it at rest at the start of the next stroke.
             self.follower = Follower::default();
@@ -793,11 +813,12 @@ impl Wire {
             let [a, b] = ribbon_load(1.);
             let free = a * (waves[0] + inner[0]) + b * (waves[1] + inner[1]);
             let mobility = (a * a + b * b + 2. * a * b * self.inner.direct()) / (2. * self.z);
-            // Piecewise-linear transverse shape from each held end
-            // to the crossing. Integral of shape squared is L/3.
-            let mass = 2. * self.hair_density * self.hair_length / 3.;
-            self.follower
-                .advance(1. / RATE, mass, drive, free, mobility)
+            if let Some(span) = &mut self.flexure {
+                span.press(position / self.hair_length, drive, free, mobility)
+            } else {
+                let mass = 2. * self.hair_density * self.hair_length / 3.;
+                self.follower.advance(1. / RATE, mass, drive, free, mobility)
+            }
         };
         self.scatter(waves, ribbon_load(normal));
         normal
@@ -974,7 +995,7 @@ fn main() -> io::Result<()> {
     let standard = extra_start + 8 * (2 + 4 * HISTORY);
     // After fluid loading, solid wires can supply four shielded surface
     // effusivities in C G D treble order. Original strings use Table I.
-    assert!(bytes.len() == standard || bytes.len() == standard + 4 * 8);
+    assert!(bytes.len() >= standard && (bytes.len() - standard).is_multiple_of(8));
     let hair = [read(), read(), read()];
     assert!(hair.iter().all(|&v| v > 0.));
     let afterlength = read();
@@ -1012,10 +1033,30 @@ fn main() -> io::Result<()> {
         strings[i].immerse(fluid.clone());
         strings[i + 4].immerse(fluid);
     }
-    for (wire, e) in strings[..4].iter_mut().zip(extra) {
-        assert!(e.is_finite() && e > 0.);
-        for film in &mut wire.rosin {
-            film.string = e;
+    // Optional blocks: four effusivities, then six mechanical parameters.
+    // Old controls (no mechanical block) retain both original laws for A/B.
+    assert!(matches!(extra.len(), 0 | 4 | 6 | 10));
+    if matches!(extra.len(), 4 | 10) {
+        for wire in &mut strings[..4] {
+            let e = extra.next().unwrap();
+            assert!(e.is_finite() && e > 0.);
+            for film in &mut wire.rosin {
+                film.string = e;
+            }
+        }
+    }
+    if extra.len() == 6 {
+        let [mass, tension, ei, qt, n, qa] = std::array::from_fn(|_| extra.next().unwrap());
+        assert!(tension > 0. && (1.0..=256.).contains(&n) && n.fract() == 0.);
+        // Only surface fibres stretch under friction. The transverse
+        // reaction moves the entire tensioned bundle.
+        let normal = MovingSpan::new(RATE, hair[2], mass, tension, ei, qt, n as usize);
+        let axial = MovingSpan::new(RATE, hair[2], ribbon[1] / 2., hair[0] / 2., 0., qa, 8);
+        for wire in &mut strings[4..] {
+            wire.flexure = Some(normal.clone());
+        }
+        for wire in &mut strings[..4] {
+            wire.axial = Some([axial.clone(), axial.clone()]);
         }
     }
     let controls: Vec<Gesture> = (0..=count)
@@ -1153,7 +1194,7 @@ fn play(
                     row[3 + 2 * PORTS + i] = s.rosin[1].rise;
                     row[7 + 2 * PORTS + i] = s.rosin[0].rise;
                 } else {
-                    reactions[k] = s.press(control);
+                    reactions[k] = s.press(control, x + t * (next - x));
                 }
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];

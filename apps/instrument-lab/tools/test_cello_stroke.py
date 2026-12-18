@@ -348,6 +348,25 @@ class CelloStroke(unittest.TestCase):
         self.assertAlmostEqual(lengths[2],.690)
         self.assertLess(np.ptp(lengths),.001)
 
+    def test_ribbon_sections(self):
+        """G1. Independent fibres in parallel. Only the exposed layer stretches."""
+        import numpy as np
+        import cello_prelude as p
+        card = p.hair_card()
+        mass, tension, ei, qt, count, qa = p.ribbon_modes()
+        length = p.hair()[2]
+        number = card["cello_bow_hair_count_estimate"]
+        radius = np.sqrt(mass/(card["density"]*length*number*np.pi))
+        self.assertLess(p.ribbon()[1], mass)
+        self.assertGreaterEqual(2*radius, card["hair_diameter_printed_range_low"])
+        self.assertLessEqual(2*radius, card["hair_diameter_printed_range_high"])
+        self.assertAlmostEqual(ei, number*card["young_modulus_dynamic"]*np.pi*radius**4/4)
+        self.assertGreater(min(qt, qa), 0.)
+        k = count*np.pi/length
+        highest = k*np.sqrt((tension + ei*k*k)*length/mass)/(2*np.pi)
+        self.assertGreaterEqual(highest, 5000.)
+        self.assertLess(highest, p.RATE/2)
+
     def test_bow_and_finger_motion(self):
         """G3. The opening attack seats the bow and keeps its travel on the hair."""
         import numpy as np
@@ -359,6 +378,12 @@ class CelloStroke(unittest.TestCase):
         a,b,i,_,_ = notes[0]
         self.assertEqual(control[a+6,i,2], 0.)
         self.assertGreater(control[a+6,i,3], 0.)
+        self.assertGreater(control[a+18,i,3], control[a+6,i,3])
+        # G3. Separate bow for the leap, same stroke through the next
+        # finger change and the adjoining A-to-D crossing.
+        self.assertEqual(strokes[:4], [notes[j][0] for j in (0,1,4,6)])
+        self.assertIn((notes[3][0],3,2), p.transfers(notes, strokes))
+        self.assertTrue(np.all(control[b+1:notes[3][1]-80,:,3].sum(axis=1)>0.))
         self.assertGreater(np.ptp(control[a:b-30,i,0]), 0.)
         # The left hand can hold the bass through the leap. A later
         # B-flat on G needs the same finger, so it has to let go.
@@ -370,6 +395,15 @@ class CelloStroke(unittest.TestCase):
         # Do not drag the previous stop through the intervening pitches.
         a,_,i,_,_ = notes[2]
         self.assertEqual(len(np.unique(control[a-20:a+1,i,0])), 2)
+        # The next finger stops the same moving string. The stroke does
+        # not release and re-seat the bow three ms after that change.
+        for (_, end, i, *_), (start, _, k, *_) in zip(notes, notes[1:]):
+            if end == start and i == k and start not in strokes:
+                # The last millisecond must continue the ramp even
+                # when the player is steadily easing off the string.
+                drive = control[start-1:start+4, i, 3]
+                self.assertGreater(drive.min(), 0.)
+                np.testing.assert_allclose(np.diff(drive), np.diff(drive)[0], atol=1e-12)
         self.assertGreater(notes[-1][1]-notes[-1][0], 2000)
         self.assertGreater(duration-notes[-1][1], 1500)
         self.assertTrue(np.all((control[:,:,3]>0).sum(axis=1) <= 2))

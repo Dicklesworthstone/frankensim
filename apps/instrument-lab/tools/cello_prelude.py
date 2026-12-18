@@ -109,6 +109,17 @@ def ribbon():
     return [card["cello_bow_ribbon_width"], card["density"]*length*ea/card["young_modulus_dynamic"]]
 
 
+def ribbon_modes():
+    """Transverse bundle and axial skin. Mansour et al. Part 2, Table I."""
+    card = hair_card()
+    mass = card["cello_bow_hair_ribbon_mass"]
+    # Match the total moving mass. Unbonded round fibres bend about
+    # their own centroids, without a parallel-axis contribution.
+    area = mass/(card["density"]*card["cello_bow_hair_length_frog_to_tip"])
+    inertia = area**2/(4*np.pi*card["cello_bow_hair_count_estimate"])
+    return [mass, 70., card["young_modulus_dynamic"]*inertia, 20., 64, 10.]
+
+
 def wolf_weight(wires):
     """Size the G sleeve for the installed tension and afterlength."""
     index = OPEN.index(43)  # G afterlength
@@ -179,7 +190,10 @@ def score(bars=91):
             # Leave room for the sweep across the strings after the bass.
             beats[:2] *= 1.13
             beats[2:10] *= .9675
-        if bar in (1, 82):
+        if bar == 1:
+            beats[:2] *= 3.1
+            beats[2:4] *= 1.45
+        if bar == 82:
             beats[:2] *= 2
         if bar == 49:
             beats[:6] *= 1.85
@@ -196,8 +210,13 @@ def score(bars=91):
             pos, length, pitch = map(int, part.split(":"))
             pitch = READINGS.get((bar,pos),pitch)
             chords.setdefault(pos, []).append((pitch, length))
+        # Across the recurring eight-note figures, carry the treble
+        # descent in groups of three, two and two. Retake for any
+        # crossing over an intervening string. Keep written slurs intact.
+        grouped = (bar not in SLURS and sorted(chords) == list(range(0,16,2))
+                   and all(len(c) == 1 and c[0][1] == 2 for c in chords.values()))
         for pos, chord in sorted(chords.items()):
-            if pos in SLURS.get(bar, chords):
+            if pos in SLURS.get(bar, (0,2,8,12) if grouped else chords):
                 strokes.append(grid[pos])
             below = 4
             for rank, (pitch, length) in enumerate(sorted(chord, reverse=True)):
@@ -206,6 +225,8 @@ def score(bars=91):
                 # group, using fourth position to reach A and B flat.
                 if bar == 57 or (bar == 77 and pos < 8):
                     wire = 2
+                if grouped and strokes[-1] != grid[pos] and abs(wire-notes[-1][2]) > 1:
+                    strokes.append(grid[pos])
                 below = wire
                 # Roll from the bass pair to the treble pair. Let go of
                 # the lower strings with the bow, leave them free to ring.
@@ -327,6 +348,8 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
         x += speed[start:end].sum()/1000
         sign *= -1
     control[:, :, 2] = speed[:, None]
+    crossings = transfers(notes, strokes)
+    receiving = {(b, k) for b, _, k in crossings}
     last = [-1]*4
     for j, (a, b, i, pitch, bar) in enumerate(notes):
         idle = a - last[i]
@@ -380,9 +403,14 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
         crossing = j+1 < len(notes) and notes[j+1][2] != i and bar != 91
         lift = min(.12*(b-a), 28. if crossing else 12.) if release_stroke else 0.
         release = min(.16*(b-a), 35.)
-        control[a:b, i, 3] = normal*ease(u/6)*ease((b-a-u-lift)/release)
+        # Seat over the first six ms and continue loading through
+        # the start of the draw instead of reaching full pressure at rest.
+        # Within a stroke the finger transition or the crossing below
+        # already supplies a continuous load. Do not start the bow again.
+        loading = 1. if legato or (a, i) in receiving else ease(u/18)
+        control[a:b, i, 3] = normal*loading*ease((b-a-u-lift)/release)
         if legato:
-            control[a-35:a+3, i, 3] = np.linspace(control[a-35, i, 3], normal[3], 38)
+            control[a-35:a+3, i, 3] = np.linspace(control[a-35, i, 3], normal[3], 38, endpoint=False)
     # Rock the fingertip on sustained stopped notes. Motion is in metres
     # on the fingerboard and changes the wave travel distance. Keep the
     # final 30 ms clear for the next finger's landing or shift.
@@ -396,7 +424,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
     # During a slurred crossing the hand keeps pressing as the ribbon
     # rolls over both strings. Seat the new finger before first contact.
     # Transfer the shared normal force over 36 ms, centred 6 ms early.
-    for b,i,k in transfers(notes, strokes):
+    for b,i,k in crossings:
         q = np.arange(-36,13)
         u = ease((q+24)/36)
         force = (1-u)*control[b-37,i,3] + u*control[b+13,k,3]
@@ -562,6 +590,7 @@ def run(args):
                 np.asarray(row, dtype="<f8").tofile(f)
             if metal is not None:
                 np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
+            np.asarray(ribbon_modes(), dtype="<f8").tofile(f)
 
     # Rehearsal has no receiver. Its only output is a pressure choice
     # per stroke. Replay continuously from rest, including every release.
