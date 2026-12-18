@@ -2324,6 +2324,9 @@ pub struct TriMesh {
     order: Vec<u32>,
     // Any future BVH rebuild or refit must refresh this cached layout receipt.
     bvh_fingerprint: u64,
+    // Render-only closed-interface optical cull mask for intact transmissive
+    // fractured dielectric shards (`None` for all ordinary meshes; zero cost).
+    culled_triangles: Option<std::sync::Arc<[bool]>>,
 }
 
 #[derive(Debug, Clone)]
@@ -2420,6 +2423,7 @@ impl TriMesh {
             nodes: Vec::new(),
             order: Vec::new(),
             bvh_fingerprint: 0,
+            culled_triangles: None,
         };
         mesh.order = (0..mesh.triangles.len() as u32).collect();
         if !mesh.triangles.is_empty() {
@@ -2477,9 +2481,29 @@ impl TriMesh {
             nodes,
             order,
             bvh_fingerprint: 0,
+            culled_triangles: None,
         };
         mesh.bvh_fingerprint = mesh.calculate_bvh_fingerprint();
         Ok((mesh, cert))
+    }
+
+    /// Clone this mesh with an optional render-only per-triangle closed-interface
+    /// optical cull mask (skipping intact interior dielectric seams without
+    /// rebuilding the BVH or mutating geometry identity).
+    #[must_use]
+    pub fn with_closed_interface_cull(
+        &self,
+        culled_triangles: Option<std::sync::Arc<[bool]>>,
+    ) -> Self {
+        let mut cloned = self.clone();
+        cloned.culled_triangles = culled_triangles;
+        cloned
+    }
+
+    /// Optional render-only per-triangle closed-interface optical cull mask.
+    #[must_use]
+    pub fn closed_interface_cull(&self) -> Option<&[bool]> {
+        self.culled_triangles.as_deref()
     }
 
     /// Stable diagnostic fingerprint of the sorted BVH layout. This is not a
@@ -2587,7 +2611,7 @@ impl TriMesh {
     /// Closest watertight triangle intersection through the BVH.
     #[must_use]
     pub fn intersect(&self, ray: &Ray) -> Option<Hit> {
-        match self.intersect_surface_impl(None, ray, f64::INFINITY) {
+        match self.intersect_surface_impl(None, ray, f64::INFINITY, None) {
             Ok(hit) => hit.map(|hit| hit.hit),
             Err(_) => unreachable!("no cancellation context was supplied"),
         }
@@ -2597,7 +2621,7 @@ impl TriMesh {
     /// barycentric correspondence.
     #[must_use]
     pub fn intersect_surface(&self, ray: &Ray) -> Option<MeshHit> {
-        match self.intersect_surface_impl(None, ray, f64::INFINITY) {
+        match self.intersect_surface_impl(None, ray, f64::INFINITY, None) {
             Ok(hit) => hit,
             Err(_) => unreachable!("no cancellation context was supplied"),
         }
@@ -2605,7 +2629,7 @@ impl TriMesh {
 
     /// Cancellable closest triangle intersection for production render paths.
     pub fn intersect_with_cx(&self, cx: &Cx<'_>, ray: &Ray) -> Result<Option<Hit>, Cancelled> {
-        self.intersect_surface_impl(Some(cx), ray, f64::INFINITY)
+        self.intersect_surface_impl(Some(cx), ray, f64::INFINITY, None)
             .map(|hit| hit.map(|hit| hit.hit))
     }
 
@@ -2617,7 +2641,7 @@ impl TriMesh {
         ray: &Ray,
         t_max: f64,
     ) -> Result<Option<Hit>, Cancelled> {
-        self.intersect_surface_impl(Some(cx), ray, t_max)
+        self.intersect_surface_impl(Some(cx), ray, t_max, None)
             .map(|hit| hit.map(|hit| hit.hit))
     }
 
@@ -2628,7 +2652,7 @@ impl TriMesh {
         cx: &Cx<'_>,
         ray: &Ray,
     ) -> Result<Option<MeshHit>, Cancelled> {
-        self.intersect_surface_impl(Some(cx), ray, f64::INFINITY)
+        self.intersect_surface_impl(Some(cx), ray, f64::INFINITY, None)
     }
 
     /// Cancellable closest triangle intersection with local-surface
@@ -2639,7 +2663,19 @@ impl TriMesh {
         ray: &Ray,
         t_max: f64,
     ) -> Result<Option<MeshHit>, Cancelled> {
-        self.intersect_surface_impl(Some(cx), ray, t_max)
+        self.intersect_surface_impl(Some(cx), ray, t_max, None)
+    }
+
+    /// Cancellable closest triangle intersection with an optional per-instance
+    /// closed-interface optical cull mask overriding the mesh-level mask.
+    pub(crate) fn intersect_surface_with_cx_bounded_filtered(
+        &self,
+        cx: &Cx<'_>,
+        ray: &Ray,
+        t_max: f64,
+        override_cull: Option<&[bool]>,
+    ) -> Result<Option<MeshHit>, Cancelled> {
+        self.intersect_surface_impl(Some(cx), ray, t_max, override_cull)
     }
 
     fn intersect_surface_impl(
@@ -2647,6 +2683,7 @@ impl TriMesh {
         cx: Option<&Cx<'_>>,
         input_ray: &Ray,
         caller_t_max: f64,
+        override_cull: Option<&[bool]>,
     ) -> Result<Option<MeshHit>, Cancelled> {
         if let Some(cx) = cx {
             cx.checkpoint()?;
@@ -2657,6 +2694,7 @@ impl TriMesh {
         if self.nodes.is_empty() || caller_t_max.is_nan() || caller_t_max <= 0.0 {
             return Ok(None);
         }
+        let cull_mask = override_cull.or(self.culled_triangles.as_deref());
         let working_t_max = if caller_t_max.is_finite() {
             // Widen in caller space before scaling. Multiplication-only
             // rounding is insufficient when a slightly larger normalized
@@ -2692,6 +2730,11 @@ impl TriMesh {
                 for &ti in &self.order[node.a as usize..(node.a + node.b) as usize] {
                     if let Some(cx) = cx {
                         cx.checkpoint()?;
+                    }
+                    if cull_mask
+                        .is_some_and(|mask| mask.get(ti as usize).copied().unwrap_or(false))
+                    {
+                        continue;
                     }
                     let candidate = self.tri_hit(&ray, ti);
                     if let Some(cx) = cx {
@@ -2745,8 +2788,14 @@ impl TriMesh {
     #[must_use]
     pub fn intersect_surface_bruteforce(&self, input_ray: &Ray) -> Option<MeshHit> {
         let (ray, parameter_scale) = scaled_parameter_ray(input_ray)?;
+        let cull_mask = self.culled_triangles.as_deref();
         let mut best = None;
         for triangle in 0..self.triangles.len() as u32 {
+            if cull_mask
+                .is_some_and(|mask| mask.get(triangle as usize).copied().unwrap_or(false))
+            {
+                continue;
+            }
             if let Some(hit) = self.tri_hit(&ray, triangle)
                 && best
                     .as_ref()
@@ -3550,13 +3599,13 @@ mod tests {
             .intersect_surface(&ray)
             .expect("the triangle is hit without a bound");
         let at_bound = mesh
-            .intersect_surface_impl(None, &ray, unbounded.hit.t)
+            .intersect_surface_impl(None, &ray, unbounded.hit.t, None)
             .expect("a non-cancellable traversal cannot cancel")
             .expect("an exact-distance tie remains inside the inclusive bound");
 
         assert_eq!(at_bound, unbounded);
         assert!(
-            mesh.intersect_surface_impl(None, &ray, unbounded.hit.t.next_down())
+            mesh.intersect_surface_impl(None, &ray, unbounded.hit.t.next_down(), None)
                 .expect("a non-cancellable traversal cannot cancel")
                 .is_none(),
             "a hit beyond the caller's current-best bound is pruned"
@@ -3583,7 +3632,7 @@ mod tests {
         assert_eq!(tiny_unbounded.hit.t.to_bits(), caller_t.to_bits());
         assert_eq!(
             tiny_mesh
-                .intersect_surface_impl(None, &scaled_ray, caller_t)
+                .intersect_surface_impl(None, &scaled_ray, caller_t, None)
                 .expect("a non-cancellable traversal cannot cancel"),
             Some(tiny_unbounded),
             "outward scaling must preserve a hit that divides onto the exact caller bound"

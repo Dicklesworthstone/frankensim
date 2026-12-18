@@ -236,6 +236,9 @@ pub struct GeometryInstance {
     geometry: SharedGeometry,
     transform: RigidTransform,
     inverse_transform: RigidTransform,
+    // Render-only per-triangle optical cull mask for intact transmissive
+    // fractured dielectric seams (`None` on all ordinary instances).
+    closed_interface_cull: Option<Arc<[bool]>>,
     // Static instances initialize this at admission; transient animated
     // instances initialize it on their first identity request, normally their
     // first successful hit.
@@ -279,8 +282,35 @@ impl GeometryInstance {
             geometry,
             transform,
             inverse_transform,
+            closed_interface_cull: None,
             cached_frame_identity: OnceLock::new(),
         })
+    }
+
+    /// Return a clone of this instance with an optional render-only per-triangle
+    /// closed-interface optical cull mask. Leaves `geometry_identity` and shared
+    /// local geometry untouched while binding active cull state into `frame_identity`.
+    #[must_use]
+    pub fn with_closed_interface_cull(&self, cull: Option<Arc<[bool]>>) -> Self {
+        let mut instance = Self {
+            object_id: self.object_id,
+            geometry_identity: self.geometry_identity,
+            geometry: self.geometry.clone(),
+            transform: self.transform,
+            inverse_transform: self.inverse_transform,
+            closed_interface_cull: cull,
+            cached_frame_identity: OnceLock::new(),
+        };
+        if self.cached_frame_identity.get().is_some() {
+            instance.cached_frame_identity = OnceLock::from(instance.compute_frame_identity());
+        }
+        instance
+    }
+
+    /// Active render-only per-triangle closed-interface optical cull mask, if any.
+    #[must_use]
+    pub fn closed_interface_cull(&self) -> Option<&[bool]> {
+        self.closed_interface_cull.as_deref()
     }
 
     /// Stable nonzero object ID used for tie-breaking and AOVs.
@@ -325,6 +355,13 @@ impl GeometryInstance {
         hasher.update(&self.object_id.to_le_bytes());
         hasher.update(self.geometry_identity.as_bytes());
         hasher.update(self.transform.content_identity().as_bytes());
+        if let Some(mask) = &self.closed_interface_cull {
+            hasher.update(b"closed-interface-cull.v1");
+            hasher.update(&(mask.len() as u64).to_le_bytes());
+            for &flag in mask.iter() {
+                hasher.update(&[u8::from(flag)]);
+            }
+        }
         hasher.finalize()
     }
 
@@ -389,7 +426,12 @@ impl GeometryInstance {
             }
             SharedGeometry::Mesh(mesh) => {
                 let hit = mesh
-                    .intersect_surface_with_cx_bounded(cx, &local_ray, t_max)?
+                    .intersect_surface_with_cx_bounded_filtered(
+                        cx,
+                        &local_ray,
+                        t_max,
+                        self.closed_interface_cull.as_deref(),
+                    )?
                     .map(|mesh_hit| {
                         (
                             mesh_hit.hit,

@@ -10,6 +10,8 @@ mod aov_checkpoint_battery;
 mod checkpoint_battery;
 #[path = "../dielectric_battery.rs"]
 mod dielectric_battery;
+#[path = "../fracture_surface_battery.rs"]
+mod fracture_surface_battery;
 #[path = "../lighting_battery.rs"]
 mod lighting_battery;
 #[path = "../thermal_surface.rs"]

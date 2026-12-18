@@ -13779,3 +13779,35 @@ one- and two-tone exposures even when `fs-fft::harmonic_window` admits two-tone 
 (`a = pi * df * T / 2 <= 0.5`). All three-tone cancellation-sensitive short-window nulls
 (`short_band`, `exposure_jones_short_window`, `interferometer_short_band`, `shaped_shutter`),
 exact pre-evaluation work budgets, and exact two-tone beat references remain enforced.
+
+### Watertight Matched-Tessellation Fracture Relief and Closed-Interface Dielectric Seam Culling (`frankensim-physika-uplift-root-0vyf4.13`)
+
+`crates/fs-render/src/fracture_surface.rs` (`#![deny(unsafe_code)]`, behind `chart-backends`) plus
+per-triangle render-only optical cull masks on `TriMesh::with_closed_interface_cull` and
+`GeometryInstance::with_closed_interface_cull` implement display-only fracture geometry preparation
+and closed-interface transmissive seam culling:
+
+- **Display-only isolation:** Strictly presentation state (`FRACTURE_SURFACE_IDENTITY_DOMAIN`,
+  disjoint from physical chart/mass/contact identities); never fed back into collision, rigid-body
+  inertia, or continuum mechanics. Procedural morphologies (`Granular`, `FibrousPullout`,
+  `ConchoidalGlass`) emit `NumericalKind::Estimate` receipts and make no mechanical fracture-path
+  claim.
+- **Exact cut-patch pairing (`match_cut_tessellations`):** Verifies exact directed boundary-edge
+  cancellation (`E_a == reverse(E_b)`) across every bonded shard pair, mirrors shard `a`'s cut
+  patch with reversed winding onto shard `b`, tags interior cut triangles with nonzero
+  `neighbor_slot` (`0` = exterior skin), and fails closed (`MismatchedCutBoundary`) on any
+  T-junction or unmatched cut face.
+- **Non-piercing rest-frame relief (`generate_fracture_relief`):** Applies conforming 1-to-4
+  full-shard subdivision within explicit `subdiv_level <= 4` and `max_output_triangles` budgets,
+  strictly pins every exterior-skin vertex to zero displacement, evaluates deterministic
+  cross-ISA (`fs_math::det`, integer-lattice gradient noise) rest-frame relief, and tapers by
+  `d_skin / (d_skin + ||offset||)` against the shared exterior-skin `fs_rep_mesh::Bvh` so
+  `||bounded_offset|| < d_skin` holds strictly (zero exterior poke-through) while opposite
+  mating cut faces remain bitwise coincident. Folded post-displacement triangles refuse fail-closed.
+- **Closed-interface optical culling (`ClosedInterfaceGate`):** Evaluates the rigid-motion-invariant
+  symmetric interface metric `motion = ||t_rel + R_rel * h_b - h_a|| + 2 * acos(|q_rel.w|) * span`
+  against `close_tol_rel * span` (default `1e-5`), skipping optically closed interior dielectric
+  triangles in `TriMesh::intersect_surface_impl` and `intersect_surface_bruteforce` without
+  rebuilding BVHs so intact fractured transmissive glass reproduces monolithic glass radiance
+  with zero internal Fresnel seams while separating shards immediately expose full dielectric
+  reflection/refraction.
