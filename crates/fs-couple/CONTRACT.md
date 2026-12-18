@@ -17,6 +17,43 @@
 
 ## New sections (newest first)
 
+### Floating rigid-body multi-span termination junction (`frankensim-wcoys`)
+
+`floating_termination::FloatingTermination` couples `N >= 1` tensioned waveguide spans
+(cables, belt spans, suspended platform tendons, or instrument afterlengths) to a single
+suspended 6-DOF rigid body whose spatial inertia is validated and owned by
+`fs_mbd::articulated::SpatialInertia` (`[angular, linear]` ordering about reference origin `O`)
+and whose traveling-wave terminals obey `fs_vfit::waveguide::network::WaveguideNetwork`'s
+simultaneous scattering algebra (`f_k = a_k + b_k = 2 a_k - Z_k v_k`, `b_k = a_k - Z_k v_k`).
+
+- **Power-preserving kinematics:** Attachment `k` at body-frame offset `r_k` with unit
+  polarization `e_k` defines Jacobian row `g_k = [r_k x e_k, e_k]`, mapping rigid-body
+  velocity `v` to simultaneous attachment velocity `v_k = g_k . v` and pulling back span
+  forces `f` into spatial wrench `w_spans = sum_k f_k g_k = [tau_O, F_O]`. Instantaneous
+  power is preserved identically (`w_spans . v == sum_k f_k v_k`).
+- **Exact midpoint passivity:** Implicit midpoint integration over `dt > 0` solves the
+  constant SPD `6 x 6` operator `A = (2/dt) M + C + (dt/2) K + G^T Z G` via a diagonally
+  equilibrated Cholesky factor computed once at construction. Every accepted step satisfies
+  `dT_body + dV_body + D_body - W_spans_into_body - W_ext == 0` to floating-point roundoff,
+  guarantees monotonic total-energy decay under passive damping (`C >= 0`, passive far-end
+  terminations), and recovers independent fixed reflections (`b_k -> +a_k`, zero cross-talk)
+  at rate `O(1/alpha)` as support stiffness `K = alpha K_0 -> infinity`.
+- **Atomic multi-span composition & receiver seam:** `step_waveguide_pair`,
+  `step_waveguide_networks`, and `step_single_network` validate clocks/impedances and preview
+  all waveguide networks before advancing any wave buffer or rigid-body state.
+  `evaluate_measured_velocity` and `external_load_line` expose measured-velocity kinematics
+  and the exact simultaneous 6-DOF Thevenin load line `(v_free, A^{-1})` before connecting
+  any acoustic receiver.
+- **Verification (`tests/floating_termination.rs`):** Opposite-displacement force cancellation
+  and analytic couple torque on symmetric eccentric lines, in-phase force / zero-torque and
+  cross-span work exchange, lossless conservation and damped passive decay on 3-D asymmetric
+  4-span cable saddles, rigid-support stiffness sweep to fixed reflections, measured-velocity
+  and closed-loop simultaneous receiver feedback closure, `SO(3)` rotation invariance, hostile
+  refusals, atomic rollback on preview failure, and bitwise determinism.
+- **Scope limits (no-claims):** Linearized small-displacement rigid-body kinematics about the
+  reference pose; finite large-angle `SE(3)` geometric stiffness, gyroscopic `omega x (I omega)`
+  torque, unilateral slack/lift-off, and acoustic radiation receivers remain outside this claim.
+
 ### Scalar port-graph residuals and analytic tangents (pexfp.164)
 
 `port_graph::JunctionProblem` binds each node's `PortTangent` and accepted

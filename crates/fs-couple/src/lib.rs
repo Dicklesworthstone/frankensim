@@ -449,6 +449,8 @@ pub mod wind_line;
 /// Canonical domain-neutral ports, relations, and accounting.
 pub use fs_ports::*;
 
+/// Floating 6-DOF rigid-body multi-span waveguide termination junction (`frankensim-wcoys`).
+pub mod floating_termination;
 pub mod port_graph;
 
 /// Driven finite gas chambers with prescribed volume and explicit pressure work.

@@ -1879,6 +1879,31 @@ mod material_plate_tests {
         }
     }
 
+    // The 0.21 m² face has an equivalent piston radius of 0.259 m.
+    // At 8 kHz the 1.6 kHz band covers the fundamental and its widest
+    // training gap is <25 Hz, below c/(12r) (~110 Hz in room air).
+    // At most 15 travel-time intervals plus 31 dictionary terms leave
+    // room for both states of every pole, the panel and the cavity.
+    fn plate_pluck(tension_n: f64, duration_s: f64) -> AcousticAssembly {
+        AcousticAssembly {
+            sample_rate_hz: 8_000,
+            duration_s,
+            ..plucked(tension_n, 0.006, 1e-5)
+        }
+    }
+
+    #[test]
+    fn g0_large_plate_refuses_an_underresolved_piston_band() {
+        let mut input = plate_pluck(20.0, 0.02);
+        input.plate = Some(template());
+        input.sample_rate_hz = 192_000;
+        assert!(matches!(
+            realize_assembly(&input),
+            Err(AcousticRealizeError::Nonlinear(reason))
+                if reason.contains("training samples") && reason.contains("travel time")
+        ));
+    }
+
     fn source<'a>(card: &'a MaterialCard, point: &'a QueryPoint) -> MaterialSource<'a> {
         MaterialSource {
             card,
@@ -1959,8 +1984,7 @@ mod material_plate_tests {
 
     #[test]
     fn g3_isotropic_source_pairs_drive_the_same_plate_loss_and_acoustic_response() {
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.015;
+        let mut input = plate_pluck(20.0, 0.015);
         input.plate = Some(ThinPlate { damping_ratio: 0.0,
             kelvin_voigt_bending: Some(IsotropicPlateBendingViscosity {
                 viscosity_pa_s: 9e9, omega_band_rad_s: (1.0, 10_000.0),
@@ -2060,8 +2084,7 @@ mod material_plate_tests {
             .unwrap()
             .with("omega", 100.0)
             .unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.06;
+        let mut input = plate_pluck(20.0, 0.06);
         input.plate = Some(ThinPlate {
             damping_ratio: 0.0,
             kelvin_voigt_bending: Some(IsotropicPlateBendingViscosity {
@@ -2158,8 +2181,7 @@ mod material_plate_tests {
                 3e6,
             ),
         ];
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.06;
+        let mut input = plate_pluck(20.0, 0.06);
         input.plate = Some(ThinPlate {
             damping_ratio: 0.0,
             kelvin_voigt_bending: Some(IsotropicPlateBendingViscosity {
@@ -2290,8 +2312,7 @@ mod material_plate_tests {
                 .unwrap();
         }
         let card = MaterialCard::assemble(base.id().clone(), claims, vec![]).unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.06;
+        let mut input = plate_pluck(20.0, 0.06);
         input.plate = Some(ThinPlate {
             thermoelastic: None,
             ..thermal_template(true)
@@ -3024,8 +3045,11 @@ mod material_plate_tests {
         for viscous in [false, true] {
             let card = thermal_card(450.0, viscous.then_some(3e6));
             for (nonlinear, clamped) in [(false, false), (true, false), (true, true)] {
-                let mut input = plucked(20.0, 0.006, 1e-5);
-                input.duration_s = 0.06;
+                let mut input = plate_pluck(20.0, 0.06);
+                if nonlinear {
+                    // The von Kármán body keeps its original midpoint clock.
+                    input.sample_rate_hz = 192_000;
+                }
                 input.plate = Some(ThinPlate {
                     geometric_nonlinearity: nonlinear,
                     clamped,
@@ -3242,7 +3266,7 @@ mod material_plate_tests {
                 ordinary,
                 Model::Orthotropic12,
                 true,
-                "requires the isotropic material model",
+                "requires the original isotropic Young/Poisson material bundle",
             ),
         ] {
             input.plate = Some(thermal_template(viscous));
@@ -3360,8 +3384,7 @@ mod material_plate_tests {
     fn g1_card_compiler_matches_explicit_binding_and_retains_only_required_sources() {
         let card = isotropic_card(450.0);
         let point = QueryPoint::new().with("T", 293.15).unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.02;
+        let mut input = plate_pluck(20.0, 0.02);
         input.plate = Some(template());
         let original = input.clone();
         let bindings = AcousticMaterialBindings {
@@ -3439,8 +3462,7 @@ mod material_plate_tests {
                 },
             )
             .unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.02;
+        let mut input = plate_pluck(20.0, 0.02);
         input.plate = Some(template());
         let original = input.clone();
         let compile = |card| {
@@ -3543,8 +3565,7 @@ mod material_plate_tests {
                 ValidityDomain::unconstrained().with("T", 293.15, 293.15),
             );
             let point = QueryPoint::new().with("T", 293.15).unwrap();
-            let mut input = plucked(tension, 0.006, 1e-5);
-            input.duration_s = 0.02;
+            let mut input = plate_pluck(tension, 0.02);
             input.string.as_mut().unwrap().length_m = length;
             input.plate = Some(ThinPlate {
                 length_m: length,
@@ -3605,8 +3626,7 @@ mod material_plate_tests {
     fn g3_card_compiler_replaces_string_and_plate_material_at_fixed_mass() {
         let cards = [isotropic_card(450.0), isotropic_card(1800.0)];
         let point = QueryPoint::new().with("T", 293.15).unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.02;
+        let mut input = plate_pluck(20.0, 0.02);
         input.plate = Some(template());
         let mut results = Vec::new();
         for card in &cards {
@@ -3681,8 +3701,7 @@ mod material_plate_tests {
             &orthotropic_properties(1800.0, 1.0),
             ValidityDomain::unconstrained().with("T", 293.15, 293.15),
         );
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.02;
+        let mut input = plate_pluck(20.0, 0.02);
         input.string.as_mut().unwrap().moving_end = true;
         input.cavity = Some(HelmholtzCavity {
             volume_m3: 0.016,
@@ -3821,8 +3840,7 @@ mod material_plate_tests {
             .unwrap();
         let zero = viscous_card(0.0, Some((1.0, 10_000.0)));
         let viscous = viscous_card(3e6, Some((1.0, 10_000.0)));
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.08;
+        let mut input = plate_pluck(20.0, 0.08);
         input.string.as_mut().unwrap().moving_end = true;
         let gas = fs_material::gas::GasState::try_new(
             &fs_material::gas::GasSpec::dry_air_ussa1976(),
@@ -3878,9 +3896,10 @@ mod material_plate_tests {
             let dt = 1.0 / f64::from(input.sample_rate_hz);
             released.drive(1.0, dt).unwrap();
             let mut energy = 0.0;
-            for i in 0..19_200 {
+            let release_steps = input.sample_rate_hz / 10;
+            for i in 0..release_steps {
                 let acceleration = released.drive(0.0, dt).unwrap();
-                if i >= 9_600 {
+                if i >= release_steps / 2 {
                     let pressure = released.radiate(acceleration, gas.density, 1.0);
                     energy += pressure * pressure * dt;
                 }
@@ -4045,8 +4064,7 @@ mod material_plate_tests {
         use fs_qty::semantic::Composition;
         let card = isotropic_card(450.0);
         let point = QueryPoint::new().with("T", 293.15).unwrap();
-        let mut input = plucked(20.0, 0.006, 1e-5);
-        input.duration_s = 0.01;
+        let mut input = plate_pluck(20.0, 0.01);
         input.listener.distance_m = 100.0;
         // No ambient preset is available: supplied gas is the sole medium
         // owner, independently of the solid card's fixed 293.15 K state.
@@ -4576,8 +4594,7 @@ mod material_plate_tests {
         let mut outputs = Vec::new();
         let mut ids = Vec::new();
         let mut masses = Vec::new();
-        let mut assembly = plucked(20.0, 0.006, 1e-5);
-        assembly.duration_s = 0.02;
+        let mut assembly = plate_pluck(20.0, 0.02);
         assembly.string.as_mut().unwrap().moving_end = true;
         assembly.cavity = Some(HelmholtzCavity {
             volume_m3: 0.016,
@@ -4626,8 +4643,7 @@ mod material_plate_tests {
         )
         .unwrap();
         let (chart, opts) = chart_input(&uniform);
-        let mut assembly = plucked(20.0, 0.006, 1e-5);
-        assembly.duration_s = 0.02;
+        let assembly = plate_pluck(20.0, 0.02);
         let mut swapped_omegas = Vec::new();
         for fixed_mass in [false, true] {
             let policy = if fixed_mass {
@@ -4815,8 +4831,7 @@ mod material_plate_tests {
             .with_element_sections(vec![specimen.section().unwrap(); chart.mesh.tris.len()])
             .unwrap();
         for moving_end in [false, true] {
-            let mut assembly = plucked(20.0, 0.006, 1e-5);
-            assembly.duration_s = 0.02;
+            let mut assembly = plate_pluck(20.0, 0.02);
             assembly.string.as_mut().unwrap().moving_end = moving_end;
             if moving_end {
                 assembly.cavity = Some(HelmholtzCavity {
@@ -4866,8 +4881,7 @@ mod material_plate_tests {
         chart.mesh.nodes[14].1 -= 0.009;
         let mut frequencies = Vec::new();
         let mut pressures = Vec::new();
-        let mut assembly = plucked(20.0, 0.006, 1e-5);
-        assembly.duration_s = 0.02;
+        let mut assembly = plate_pluck(20.0, 0.02);
         assembly.string.as_mut().unwrap().moving_end = true;
         assembly.cavity = Some(HelmholtzCavity {
             volume_m3: 0.016,
@@ -5148,8 +5162,7 @@ mod material_plate_tests {
             assert_eq!(specimen.plate().material_angle_rad, angle);
             identities.push(specimen.specimen_identity());
             frequencies.push(certified_radiators(specimen.plate()).unwrap()[0].omega);
-            let mut assembly = plucked(20.0, 0.006, 1e-5);
-            assembly.duration_s = 0.02;
+            let mut assembly = plate_pluck(20.0, 0.02);
             assembly.plate = Some(specimen.plate());
             pressures.push(realize_assembly(&assembly).unwrap().pressure_pa);
         }
@@ -5232,8 +5245,7 @@ mod material_plate_tests {
                 "coarse DKT vs Navier"
             );
             frequencies.push(omega);
-            let mut assembly = plucked(20.0, 0.006, 1e-5);
-            assembly.duration_s = 0.02;
+            let mut assembly = plate_pluck(20.0, 0.02);
             assembly.plate = Some(plate);
             pressures.push(realize_assembly(&assembly).unwrap().pressure_pa);
         }

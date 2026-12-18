@@ -56,6 +56,8 @@ mod electric_chain;
 mod exterior_observer;
 #[path = "../felt_hammer_island.rs"]
 mod felt_hammer_island;
+#[path = "../floating_termination.rs"]
+mod floating_termination;
 #[path = "../force_schedule.rs"]
 mod force_schedule;
 #[path = "../forced_jet_exit_card.rs"]
