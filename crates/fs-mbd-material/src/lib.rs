@@ -19,6 +19,9 @@
 pub mod articulated;
 /// Source-bound compliant pads on the original articulated dynamics owner.
 pub mod attachments;
+/// Material-point enthalpy and reversible shear transport across dynamic,
+/// splitting, merging, and returning contact footprints.
+pub mod contact_footprint;
 /// Source-bound creeping-flow resistance and buoyancy on native rigid motion.
 pub mod creeping_flow;
 /// Compatible nonuniform deformation with conserved material mass.

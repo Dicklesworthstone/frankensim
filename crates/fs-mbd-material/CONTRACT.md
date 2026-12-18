@@ -2631,3 +2631,40 @@ observer, conduction/boundary admission, material temperature law and numerical
 rotor/pHS/math owners. Only unrelated runtime/assembly and unused thermal entry
 adapters are omitted. DSR/RCH are unavailable; no full-workspace or DSR gate,
 measured-material validation or coupled passivity certificate is claimed.
+
+
+## Contact-Footprint Enthalpy and Reversible Shear Transport (`contact_footprint`)
+
+Added for bead `frankensim-m9s9n` (`crates/fs-mbd-material/src/contact_footprint.rs`,
+`tests/contact_footprint_transport.rs`).
+
+### Composition and Physics
+- Attaches conserved thermal enthalpy (via `fs_thermal::enthalpy::DepositionSimulation`,
+  `ContactPatchUpdate`, and `DepositionObserver`) and two-region reversible tangential
+  shear strain (via `fs_tribo::partial_slip::PartialSlipLaw`) directly to material cells
+  on both moving solids (`SolidSide::A` and `SolidSide::B`), supporting both
+  `TrackTopology::Open` strips and `TrackTopology::PeriodicLoop` returning belts/rotors.
+- Computes canonical geometric overlap maps across contact birth, translation,
+  splitting, merging, periodic wrap-around, and lift-off via caller-declared
+  `MaterialVelocityStationMap`s and disjoint `ContactFootprintSegment`s.
+- Updates cross-body thermal contact links atomically via `replace_contact_patches`,
+  preserving exact exposed-area accounting and internal longitudinal conduction.
+- Evaluates temperature-dependent Coulomb friction (`FrictionTemperatureLaw`) from
+  material-point `fs-thermal` temperatures and closes the global First-Law energy
+  balance `(Delta H + Delta E_el + D_num) - (W_mech + Q_ext_ambient) = 0` to machine
+  precision by routing exact non-negative pre-contact series-spring mismatch heat
+  (`Q_mismatch >= 0`), sub-cell convex merge/remap variance heat (`Q_remap >= 0`),
+  optional free-surface relaxation heat (`Q_free_relax >= 0`), and microslip friction
+  heat (`Q_friction >= 0`) directly into the owning material cells while reporting
+  `fs-tribo` backward-Euler numerical dissipation separately.
+
+### Explicit No-Claim Boundaries
+- One-dimensional along-track material coordinates (`s`) with uniform contact width `w`
+  and declared active thermal layer depth `d` per solid; no 3-D subsurface depth mesh
+  or thermoelastic normal-pressure feedback is claimed.
+- First-order operator splitting within each step (start-of-step temperatures drive
+  friction; `fs-thermal` handles exact CFL substepping); time and mesh accuracy require
+  independent `(dt, N)` refinement.
+- All caloric laws, thermal conductivities, contact resistances, compliance splits,
+  heat partitions, and friction-temperature laws are caller-declared inputs; zero
+  waveform/audio targets or empirical output fitting are present.
