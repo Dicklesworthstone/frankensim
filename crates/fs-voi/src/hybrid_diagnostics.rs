@@ -33,6 +33,7 @@
 use crate::kitchen_sensing::{
     KitchenSensingConfig, KitchenSensingPlan, UnknownBoundsRow, plan_weekly_kitchen_sensing,
 };
+use fs_ad::Real;
 use fs_ad::dual::Dual64;
 use fs_ad::ift::{IftReport, ift_gradient};
 use fs_ad::revolve::{
@@ -44,8 +45,9 @@ use fs_ad::saltation::{
     HybridReverseSweepOutput, ResetTimeConvention, SaltationError, SaltationTransition,
     reverse_hybrid_sweep,
 };
-use fs_ad::Real;
-use fs_convection::{CorrelationId, CorrelationInputs, ThermalConductivity, evaluate as evaluate_convection};
+use fs_convection::{
+    CorrelationId, CorrelationInputs, ThermalConductivity, evaluate as evaluate_convection,
+};
 use fs_la::factor::lu;
 use fs_qty::Length;
 use std::collections::BTreeMap;
@@ -204,7 +206,8 @@ pub struct RevolveCycleAdjointReport {
 fn thermal_step_forward(params: &ThermalCycleParams, s: &[f64]) -> Vec<f64> {
     let t = s[0];
     let q_loss_conv = params.loss_conductance_w_k * (t - params.t_amb_k);
-    let q_loss_rad = params.rad_coeff_w_k4 * (t.powi(4) - params.t_amb_k.powi(4));
+    let q_loss_rad =
+        params.rad_coeff_w_k4 * (fs_math::det::powi(t, 4) - fs_math::det::powi(params.t_amb_k, 4));
     let q_loss = q_loss_conv + q_loss_rad;
     let q_net = params.heater_power_w - q_loss;
     let dt = params.dt_s;
@@ -227,11 +230,12 @@ fn thermal_step_reverse(params: &ThermalCycleParams, s: &[f64], bar: [f64; 4]) -
     let dt = params.dt_s;
     let c = params.heat_capacity_j_k;
     let q_loss = params.loss_conductance_w_k * (t - params.t_amb_k)
-        + params.rad_coeff_w_k4 * (t.powi(4) - params.t_amb_k.powi(4));
+        + params.rad_coeff_w_k4
+            * (fs_math::det::powi(t, 4) - fs_math::det::powi(params.t_amb_k, 4));
     let q_net = params.heater_power_w - q_loss;
 
-    let d_t_next_d_t = 1.0
-        - (dt / c) * (params.loss_conductance_w_k + 4.0 * params.rad_coeff_w_k4 * t.powi(3));
+    let d_t_next_d_t =
+        1.0 - (dt / c) * (params.loss_conductance_w_k + 4.0 * params.rad_coeff_w_k4 * t.powi(3));
     let d_t_next_d_p = dt / c;
     let d_t_next_d_ua = -(dt / c) * (t - params.t_amb_k);
     let d_t_next_d_c = -(dt / (c * c)) * q_net;
@@ -290,14 +294,8 @@ pub fn run_revolve_thermal_cycle_adjoint(
     let reverse = |_step: usize, s: &Vec<f64>, b: [f64; 4]| thermal_step_reverse(params, s, b);
     let seed = [1.0, 0.0, 0.0, 0.0];
 
-    let (sensitivities, revolve_stats) = checkpointed_adjoint_binomial(
-        &x0,
-        params.steps,
-        snapshot_budget,
-        &forward,
-        &reverse,
-        seed,
-    );
+    let (sensitivities, revolve_stats) =
+        checkpointed_adjoint_binomial(&x0, params.steps, snapshot_budget, &forward, &reverse, seed);
     let optimal_reevals = binomial_reevals(params.steps, snapshot_budget);
 
     let spill_stats = if let Some((store, ram_budget)) = spill_store {
@@ -312,7 +310,8 @@ pub fn run_revolve_thermal_cycle_adjoint(
         );
         // Verify bit-exact parity between in-RAM binomial revolve and spilled treeverse!
         for i in 0..4 {
-            if (spilled_sens[i] - sensitivities[i]).abs() > 1e-12 * sensitivities[i].abs().max(1.0) {
+            if (spilled_sens[i] - sensitivities[i]).abs() > 1e-12 * sensitivities[i].abs().max(1.0)
+            {
                 return Err(HybridDiagnosticError::InvalidInput {
                     detail: format!(
                         "spilled adjoint sensitivity[{i}] mismatch: {} vs {}",
@@ -414,10 +413,9 @@ pub fn evaluate_hybrid_thermostat_primal(p: &HybridThermostatParams) -> (f64, f6
 
     // Exact analytic First Law energy balance across Mode 1 [0, t*] and Mode 2 [t*, t_end]:
     let e_in = p.power_on_w * t_star + p.power_off_w * dt2;
-    let int_dt1 = (t_eq1 - p.t_amb_k) * t_star
-        + (p.t_init_k - t_eq1) * (1.0 - (-a1 * t_star).exp()) / a1;
-    let int_dt2 = (t_eq2 - p.t_amb_k) * dt2
-        + (t_at_star - t_eq2) * (1.0 - (-a2 * dt2).exp()) / a2;
+    let int_dt1 =
+        (t_eq1 - p.t_amb_k) * t_star + (p.t_init_k - t_eq1) * (1.0 - (-a1 * t_star).exp()) / a1;
+    let int_dt2 = (t_eq2 - p.t_amb_k) * dt2 + (t_at_star - t_eq2) * (1.0 - (-a2 * dt2).exp()) / a2;
     let e_loss = p.ua_pre_w_k * int_dt1 + p.ua_post_w_k * int_dt2;
     let delta_u = p.capacity_j_k * (t_end - p.t_init_k);
     let scale = e_in.abs().max(e_loss.abs()).max(delta_u.abs()).max(1.0);
@@ -549,10 +547,10 @@ pub fn run_hybrid_thermostat_saltation_adjoint(
         ResetTimeConvention::Continuing,
         vec![f_minus],
         vec![f_plus],
-        vec![1.0],                  // g_x = d(T - T_switch)/dT = 1
-        0.0,                        // g_t = 0
-        vec![0.0, 0.0, -1.0, 0.0],  // g_p = [0, 0, -1, 0]
-        vec![0.0],                  // R_t = 0
+        vec![1.0],                 // g_x = d(T - T_switch)/dT = 1
+        0.0,                       // g_t = 0
+        vec![0.0, 0.0, -1.0, 0.0], // g_p = [0, 0, -1, 0]
+        vec![0.0],                 // R_t = 0
         params.crossing_speed_floor,
     )?;
 
@@ -640,7 +638,9 @@ pub fn run_ift_convective_radiative_adjoint(
     let rad_a = wall_emissivity * STEFAN_BOLTZMANN_W_M2_K4 * wall_area_m2;
     let h_a = h_ext * wall_area_m2;
     for _ in 0..40 {
-        let f1 = h_a * (t_w - t_amb_k) + rad_a * (t_w.powi(4) - t_amb_k.powi(4)) - power_w;
+        let f1 = h_a * (t_w - t_amb_k)
+            + rad_a * (fs_math::det::powi(t_w, 4) - fs_math::det::powi(t_amb_k, 4))
+            - power_w;
         let df1 = h_a + 4.0 * rad_a * t_w.powi(3);
         let step = f1 / df1;
         t_w -= step;
@@ -660,6 +660,7 @@ pub fn run_ift_convective_radiative_adjoint(
         let tamb = Dual64::<1>::from_f64(t_amb_k);
         let rad = Dual64::<1>::from_f64(rad_a);
         let f0 = g_int * (ti - tw) - p_in;
+        // det-ok: Dual64 powi is Real::powi trait dispatch to fs_math::det::powi (4xnt)
         let f1 = h_c * area * (tw - tamb) + rad * (tw.powi(4) - tamb.powi(4)) - p_in;
         vec![f0, f1]
     };

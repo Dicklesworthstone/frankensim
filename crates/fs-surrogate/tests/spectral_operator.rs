@@ -11,16 +11,15 @@
 //!   Newton iteration reduction in-distribution + exact residual `<= 1e-11` +
 //!   bit-exact classical fallback when out-of-hull or poisoned).
 
-use fs_evidence::uncertainty::EngineeringUncertaintyKind;
 use fs_evidence::NumericalKind;
+use fs_evidence::uncertainty::EngineeringUncertaintyKind;
 use fs_surrogate::{
     AdaptiveGuardConfig, AdaptiveSurrogateGuard, ChebSpectralOperator1d, ChebSpectralOperator2d,
     ExtrapolationPolicy, FourierSpectralOperator1d, OutOfRegimeRefusal, RoughPathSignature,
     SignatureHull, SpectralWarmStartPredictor,
 };
 use fs_system::safeguarded_newton::{
-    SafeguardedNewtonWork, WarmStartContext, WarmStartOutcome, WarmStartPredictor,
-    WarmStartRefusal,
+    SafeguardedNewtonWork, WarmStartContext, WarmStartOutcome, WarmStartPredictor, WarmStartRefusal,
 };
 
 // Analytic 1D parametric fin heat-conduction solution with Robin/Biot parameter:
@@ -62,15 +61,21 @@ fn bvp_source(x: f64, q_load: f64) -> f64 {
     q_load * 0.65 * (std::f64::consts::PI * x).sin()
 }
 
+/// T^4 with the multiply order `fs_math::det::powi(x, 4)` pins, (x*x)*(x*x):
+/// `f64::powi` rounding depends on the optimization level (bead 4xnt).
+fn pow4(x: f64) -> f64 {
+    let x2 = x * x;
+    x2 * x2
+}
+
 fn eval_nonlinear_cht_bvp(t: &[f64], residual: &mut [f64], xs: &[f64], q_load: f64) {
     let n = t.len();
-    let t_wall_4 = T_WALL.powi(4);
+    let t_wall_4 = pow4(T_WALL);
     for i in 0..n {
         let t_l = if i == 0 { T_WALL } else { t[i - 1] };
         let t_r = if i + 1 == n { T_WALL } else { t[i + 1] };
         let ti = t[i];
-        residual[i] = K_EFF * (2.0 * ti - t_l - t_r)
-            + RAD_COEFF * (ti.powi(4) - t_wall_4)
+        residual[i] = K_EFF * (2.0 * ti - t_l - t_r) + RAD_COEFF * (pow4(ti) - t_wall_4)
             - bvp_source(xs[i], q_load);
     }
 }
@@ -464,14 +469,24 @@ fn out_of_regime_and_drift_queries_refuse_fail_closed_and_support_conservative_n
 
     // 1. In-regime + valid event order succeeds with Estimate authority.
     let ok = op
-        .predict(1.5, &[0.25, 0.75], Some(&good_trace), ExtrapolationPolicy::FailClosed)
+        .predict(
+            1.5,
+            &[0.25, 0.75],
+            Some(&good_trace),
+            ExtrapolationPolicy::FailClosed,
+        )
         .expect("in-regime prediction");
     assert_eq!(ok.authority, NumericalKind::Estimate);
     assert!(ok.signature_distance.is_some());
 
     // 2. Out-of-regime Bi = 9.5 fails closed under FailClosed policy.
     let ood = op
-        .predict(9.5, &[0.5], Some(&good_trace), ExtrapolationPolicy::FailClosed)
+        .predict(
+            9.5,
+            &[0.5],
+            Some(&good_trace),
+            ExtrapolationPolicy::FailClosed,
+        )
         .expect_err("out-of-regime must refuse");
     assert!(
         matches!(ood, OutOfRegimeRefusal::RegimeHullViolation { distance, .. } if distance > 0.0),
@@ -493,10 +508,18 @@ fn out_of_regime_and_drift_queries_refuse_fail_closed_and_support_conservative_n
 
     // 4. Reversed hybrid event order refuses with RoughPathOrderViolation.
     let bad_order = op
-        .predict(1.5, &[0.5], Some(&reversed_trace), ExtrapolationPolicy::FailClosed)
+        .predict(
+            1.5,
+            &[0.5],
+            Some(&reversed_trace),
+            ExtrapolationPolicy::FailClosed,
+        )
         .expect_err("reversed trace must refuse");
     assert!(
-        matches!(bad_order, OutOfRegimeRefusal::RoughPathOrderViolation { .. }),
+        matches!(
+            bad_order,
+            OutOfRegimeRefusal::RoughPathOrderViolation { .. }
+        ),
         "expected RoughPathOrderViolation, got {bad_order:?}"
     );
 
@@ -506,7 +529,12 @@ fn out_of_regime_and_drift_queries_refuse_fail_closed_and_support_conservative_n
         let _ = g.observe_truth(0.5, 2.5);
     }
     let drift_err = op
-        .predict(1.5, &[0.5], Some(&good_trace), ExtrapolationPolicy::FailClosed)
+        .predict(
+            1.5,
+            &[0.5],
+            Some(&good_trace),
+            ExtrapolationPolicy::FailClosed,
+        )
         .expect_err("drift alarm must refuse");
     assert!(
         matches!(drift_err, OutOfRegimeRefusal::AdaptiveDriftAlarm { .. }),

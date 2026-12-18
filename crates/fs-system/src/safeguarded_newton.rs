@@ -466,11 +466,9 @@ impl SafeguardedNewtonWork {
                 WarmStartRefusal::DimensionMismatch,
             ));
         }
-        if let Err(refusal) = predictor.propose_warm_start(
-            context,
-            &self.trial_inputs,
-            &mut self.step_direction,
-        ) {
+        if let Err(refusal) =
+            predictor.propose_warm_start(context, &self.trial_inputs, &mut self.step_direction)
+        {
             return Ok(WarmStartOutcome::PredictorDeclined(refusal));
         }
 
@@ -843,7 +841,7 @@ mod warm_start_tests {
 
     fn eval_radiative(inputs: &[f64], residual: &mut [f64], targets: &[f64]) {
         for ((r, &t), &t_eq) in residual.iter_mut().zip(inputs).zip(targets) {
-            *r = SIGMA_SB * (t.powi(4) - t_eq.powi(4));
+            *r = SIGMA_SB * (fs_math::det::powi(t, 4) - fs_math::det::powi(t_eq, 4));
         }
     }
 
@@ -874,7 +872,9 @@ mod warm_start_tests {
         work_base.set_merit_weights(&[1.0e12; 4], &[1.0e-12; 4], 1.0e-12);
         let mut x_base = [300.0_f64; 4];
         let rep_base = work_base
-            .solve_with_optional_warm_start::<ClosurePredictor<fn(&WarmStartContext<'_>, &[f64], &mut [f64]) -> Result<(), WarmStartRefusal>>, (), _, _>(
+            .solve_with_optional_warm_start::<ClosurePredictor<
+                fn(&WarmStartContext<'_>, &[f64], &mut [f64]) -> Result<(), WarmStartRefusal>,
+            >, (), _, _>(
                 None,
                 &ctx,
                 &unknowns,
@@ -890,13 +890,18 @@ mod warm_start_tests {
             )
             .expect("classical solve");
         assert!(rep_base.converged);
-        assert!(rep_base.iterations >= 5, "expected >= 5 classical Newton iterations, got {}", rep_base.iterations);
+        assert!(
+            rep_base.iterations >= 5,
+            "expected >= 5 classical Newton iterations, got {}",
+            rep_base.iterations
+        );
 
         // Poison 1: NaN coordinate
-        let poison_nan = ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
-            out.copy_from_slice(&[1200.0, f64::NAN, 1100.0, 1050.0]);
-            Ok(())
-        });
+        let poison_nan =
+            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+                out.copy_from_slice(&[1200.0, f64::NAN, 1100.0, 1050.0]);
+                Ok(())
+            });
         // Poison 2: Non-positive temperature (<= 0 K)
         let poison_neg_temp =
             ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
@@ -946,7 +951,10 @@ mod warm_start_tests {
                 "{label}: poisoned warm-start must be rejected, got {:?}",
                 rep.warm_start
             );
-            assert_eq!(rep.iterations, rep_base.iterations, "{label}: iteration drift");
+            assert_eq!(
+                rep.iterations, rep_base.iterations,
+                "{label}: iteration drift"
+            );
             for i in 0..4 {
                 assert_eq!(
                     x[i].to_bits(),
@@ -958,11 +966,10 @@ mod warm_start_tests {
 
         // Good in-distribution warm-start (within ~1e-6 K, matching spectral-operator accuracy):
         // reduces Newton iterations by >= 5x while converging to exact physical residual <= 1e-9 W/m^2.
-        let good_pred =
-            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
-                out.copy_from_slice(&[1199.999_999, 1150.000_001, 1099.999_999, 1050.000_001]);
-                Ok(())
-            });
+        let good_pred = ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+            out.copy_from_slice(&[1199.999_999, 1150.000_001, 1099.999_999, 1050.000_001]);
+            Ok(())
+        });
         let mut work_fast = SafeguardedNewtonWork::new(4);
         work_fast.set_merit_weights(&[1.0e12; 4], &[1.0e-12; 4], 1.0e-12);
         let mut x_fast = [300.0_f64; 4];
@@ -983,7 +990,10 @@ mod warm_start_tests {
             )
             .expect("warm-started solve");
         assert!(rep_fast.converged);
-        assert!(matches!(rep_fast.warm_start, WarmStartOutcome::Accepted { .. }));
+        assert!(matches!(
+            rep_fast.warm_start,
+            WarmStartOutcome::Accepted { .. }
+        ));
         assert!(
             rep_fast.iterations <= rep_base.iterations / 5,
             "expected >= 5x iteration reduction: fast={} vs base={}",

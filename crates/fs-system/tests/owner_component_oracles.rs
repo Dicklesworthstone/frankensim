@@ -3509,7 +3509,8 @@ fn zener_thermoelastic_beam_loss_peak_order2_and_lowering() {
     let thick_m = 0.001;
     let lambda1 = 1.875_104_068_711_961_3_f64;
     let m_eff = 0.25 * rho * width_m * thick_m * len_m;
-    let k_iso = (lambda1.powi(4) / 48.0) * e_pa * width_m * thick_m.powi(3) / len_m.powi(3);
+    let k_iso =
+        (fs_math::det::powi(lambda1, 4) / 48.0) * e_pa * width_m * thick_m.powi(3) / len_m.powi(3);
     let c_th = rho * cp * width_m * thick_m * len_m;
     let omega1 = (k_iso / m_eff).sqrt();
 
