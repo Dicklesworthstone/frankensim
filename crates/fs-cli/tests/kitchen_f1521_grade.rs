@@ -254,13 +254,18 @@ fn predict_gas(
     // fixed-orifice law scales the sea-level rating by sqrt((p + dp_reg) / (p_sea + dp_reg)),
     // and `GasHob::open_top` inverts it.
     let measured_hhv_w = measured_input_w(r);
-    let hob =
-        GasHob::open_top(r.vessel_d_m, measured_hhv_w, load.t_start_k, p).expect("open-top burner");
+    let wetted_m = load
+        .wetted_wall_m(r.vessel_d_m, r.vessel_h_m)
+        .expect("wetted wall height");
+    let hob = GasHob::open_top(r.vessel_d_m, measured_hhv_w, load.t_start_k, p)
+        .expect("open-top burner")
+        .with_wetted_wall(wetted_m)
+        .expect("wetted side wall");
     let (hhv_over_lhv, firing_lhv_w) = (hob.hhv_over_lhv, hob.firing_lhv_w);
     let cfg = &hob.cfg;
 
     let (mut max_elemental, mut max_enthalpy, mut lid_below) = (0.0_f64, 0.0_f64, 0usize);
-    let mut bottom: Vec<(f64, f64)> = Vec::new();
+    let mut trace_ops: Vec<(f64, f64, f64, f64)> = Vec::new();
     let heat_up = heat_up(
         load,
         target_k,
@@ -273,7 +278,12 @@ fn predict_gas(
             );
             max_elemental = max_elemental.max(op.elemental_residual_rel);
             max_enthalpy = max_enthalpy.max(op.enthalpy_residual_rel);
-            bottom.push((op.pan_heat_w, op.exhaust_temp_k));
+            trace_ops.push((
+                op.bottom_heat_w,
+                op.side_wall_heat_w,
+                op.rim_exhaust_temp_k,
+                op.exhaust_temp_k,
+            ));
             Ok(op.pan_heat_w)
         },
         |t| {
@@ -288,7 +298,7 @@ fn predict_gas(
         },
     )
     .expect("gas heat-up");
-    let (first, last) = (bottom[0], bottom[bottom.len() - 1]);
+    let (first, last) = (trace_ops[0], trace_ops[trace_ops.len() - 1]);
     let lid_end = lid_loss_w(
         target_k,
         room_k,
@@ -302,8 +312,9 @@ fn predict_gas(
     let mut out = Prediction {
         energy_j,
         elemental_residual_rel: Some(max_elemental),
-        component: "fs-gas burner: GRI-Mech 3.0 equilibrium flame, Martin (1977) impinging-jet \
-                    convection and Smith-Shen-Friedman WSGGM gas radiation into the pot bottom",
+        component: "fs-gas burner: GRI-Mech 3.0 equilibrium flame, impinging-jet convection and \
+                    WSGGM gas radiation into the pot bottom, plus laminar flat-plate exhaust film \
+                    along the wetted pot side wall",
         assumptions: vec![
             "The fuel is pure methane (the model's natural-gas slot); HHV/LHV from methane \
              stoichiometry and the IF97 latent heat of water at 25 C."
@@ -328,8 +339,11 @@ fn predict_gas(
             "Water and pot share one temperature, and the pot bottom is at that temperature \
              (the lumped pot of the F1521 efficiency formula)."
                 .into(),
-            "The burner exhaust leaves the pot bottom and rises past the pot's side wall; the \
-             component does not carry it further, so the side wall exchanges no heat here."
+            "Exhaust leaving the pot bottom rim sweeps the wetted pot side wall (height from IF97 \
+             liquid water volume, capped at the pot height) at rim speed m / (rho pi D gap) under \
+             the fs-convection flat-plate laminar average card (Z. Angew. Math. Mech. 1921) with \
+             USSA 1976 dry-air film properties and single-stream NTU cooling, debiting exact JANAF \
+             exhaust enthalpy (frankensim-jm0o9.2.16)."
                 .into(),
             format!(
                 "The lid loses heat to room air by natural convection (ASHRAE horizontal-plate \
@@ -340,10 +354,15 @@ fn predict_gas(
             ("hhv_over_lhv", hhv_over_lhv),
             ("firing_rate_lhv_w", firing_lhv_w),
             ("measured_input_hhv_w", measured_hhv_w),
+            ("wetted_wall_m", wetted_m),
             ("bottom_heat_w_at_start", first.0),
             ("bottom_heat_w_at_end", last.0),
-            ("exhaust_temp_k_at_start", first.1),
-            ("exhaust_temp_k_at_end", last.1),
+            ("side_wall_heat_w_at_start", first.1),
+            ("side_wall_heat_w_at_end", last.1),
+            ("rim_exhaust_temp_k_at_start", first.2),
+            ("rim_exhaust_temp_k_at_end", last.2),
+            ("exhaust_temp_k_at_start", first.3),
+            ("exhaust_temp_k_at_end", last.3),
             ("lid_loss_w_at_target", lid_end),
             ("lid_evaluations_below_correlation_range", lid_below as f64),
             ("burner_max_relative_enthalpy_residual", max_enthalpy),

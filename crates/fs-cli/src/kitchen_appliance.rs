@@ -1544,6 +1544,23 @@ impl PotLoad {
             + self.vessel_kg * self.vessel_cp)
     }
 
+    /// Wetted wall height [m] of the water charge in a straight-sided pot of diameter
+    /// `diameter_m` and height `height_m`, from IF97 liquid density at the start state, capped at
+    /// `height_m`.
+    ///
+    /// # Errors
+    /// IF97 refuses the start state, or the pot dimensions are not positive.
+    pub fn wetted_wall_m(&self, diameter_m: f64, height_m: f64) -> ApplianceResult<f64> {
+        if !(diameter_m.is_finite() && diameter_m > 0.0 && height_m.is_finite() && height_m > 0.0) {
+            return Err(format!(
+                "pot diameter {diameter_m} m and height {height_m} m must be positive"
+            ));
+        }
+        let rho = water_liquid(self.p_pa, self.t_start_k)?.density().value();
+        let area = 0.25 * PI * diameter_m * diameter_m;
+        Ok((self.water_kg / (rho * area)).min(height_m))
+    }
+
     /// Temperature holding enthalpy `h_j` (Newton on IF97 `h(T)`; converges to 1e-11 K). The
     /// iterates stay at or below the boil, where IF97's liquid region holds: a step that would
     /// land a hair past the saturation temperature (at the boil, rounding does) is held there.
@@ -1702,17 +1719,23 @@ pub fn pot_trace(
 pub struct GasOperatingPoint {
     /// Firing rate at the lower heating value [W].
     pub firing_rate_lhv_w: f64,
-    /// Heat into the pot bottom [W].
+    /// Heat into the pot bottom [W] (impinging-jet convection, gas radiation, and plaque radiation).
+    pub bottom_heat_w: f64,
+    /// Heat into the wetted pot side wall from the rising exhaust film [W] (`0.0` when film is off).
+    pub side_wall_heat_w: f64,
+    /// Total heat into the pot (`bottom_heat_w + side_wall_heat_w`) [W].
     pub pan_heat_w: f64,
-    /// Exhaust temperature leaving the pot bottom [K].
+    /// Exhaust temperature leaving the pot bottom rim before any side-wall heat transfer [K].
+    pub rim_exhaust_temp_k: f64,
+    /// Exhaust temperature leaving the pot after any wetted side-wall debit [K].
     pub exhaust_temp_k: f64,
     /// Worst elemental residual of the equilibrium flame.
     pub elemental_residual_rel: f64,
-    /// Enthalpy residual of the operating point.
+    /// Enthalpy residual of the operating point (flame + bottom + side-wall debit).
     pub enthalpy_residual_rel: f64,
     /// Carbon monoxide mole fraction of the exhaust leaving the pot bottom (wet).
     pub y_co_exhaust: f64,
-    /// Exhaust leaving the pot bottom [kg/s].
+    /// Exhaust leaving the pot [kg/s].
     pub exhaust_kg_s: f64,
     /// Exhaust mass fractions in `fs-gas`'s `kitchen_gas_v1` slot order.
     pub exhaust_mass_fractions: [f64; KITCHEN_GAS_SPECIES_COUNT],
@@ -1800,6 +1823,8 @@ pub struct GasHob {
     pub firing_lhv_w: f64,
     /// Firing rate at full input, HHV [W].
     pub input_hhv_w: f64,
+    /// Wetted pot side-wall height swept by the rising exhaust film [m] (`0.0` = bottom heat only).
+    pub wetted_wall_m: f64,
 }
 
 impl GasHob {
@@ -1888,13 +1913,83 @@ impl GasHob {
             hhv_over_lhv,
             firing_lhv_w,
             input_hhv_w,
+            wetted_wall_m: 0.0,
         })
+    }
+
+    /// Attach a wetted pot side-wall height [m] (`0.0` leaves the burner bottom-only, bit for bit).
+    ///
+    /// # Errors
+    /// `wetted_wall_m` is negative or non-finite.
+    pub fn with_wetted_wall(mut self, wetted_wall_m: f64) -> ApplianceResult<Self> {
+        if !(wetted_wall_m.is_finite() && wetted_wall_m >= 0.0) {
+            return Err(format!(
+                "wetted pot side-wall height must be non-negative and finite, got {wetted_wall_m} m"
+            ));
+        }
+        self.wetted_wall_m = wetted_wall_m;
+        Ok(self)
+    }
+
+    /// JANAF specific enthalpy [J/kg] of an exhaust mixture at `t_k` on the burner's own bank.
+    ///
+    /// # Errors
+    /// The thermochemistry bank refuses the temperature or mixture.
+    pub fn exhaust_enthalpy_j_kg(
+        &self,
+        t_k: f64,
+        mass_fractions: &[f64; KITCHEN_GAS_SPECIES_COUNT],
+    ) -> ApplianceResult<f64> {
+        self.bank
+            .specific_enthalpy_janaf_j_kg(t_k, mass_fractions)
+            .map_err(|e| format!("exhaust JANAF enthalpy at {t_k} K: {e:?}"))
+    }
+
+    /// Mean forced-convection film coefficient [W/(m^2 K)] and dry-air specific heat [J/(kg K)]
+    /// for exhaust leaving the burner-to-pot gap at `t_rim_k` and sweeping a wetted vertical pot
+    /// wall of diameter `d_m` and height `wetted_wall_m` at `t_pot_k` (flat-plate laminar average,
+    /// Z. Angew. Math. Mech. 1921, via `fs-convection`; USSA 1976 dry air at the film temperature).
+    ///
+    /// # Errors
+    /// The air model or convection correlation refuses the state.
+    pub fn side_wall_film_h_w_m2_k(
+        t_rim_k: f64,
+        t_pot_k: f64,
+        exhaust_kg_s: f64,
+        d_m: f64,
+        wetted_wall_m: f64,
+        gap_m: f64,
+        p_pa: f64,
+    ) -> ApplianceResult<(f64, f64)> {
+        let t_film = 0.5 * (t_rim_k + t_pot_k);
+        let g = GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film, p_pa)
+            .map_err(|e| format!("USSA 1976 dry air at {t_film} K: {e:?}"))?;
+        let u = exhaust_kg_s / (g.density * PI * d_m * gap_m);
+        let re = g.density * u * wetted_wall_m / g.dynamic_viscosity;
+        if re < 1.0 {
+            return Ok((0.0, g.specific_heat_cp));
+        }
+        let id = if re < 5.0e5 {
+            CorrelationId::FlatPlateLaminarAverage
+        } else {
+            CorrelationId::FlatPlateTurbulentAverage
+        };
+        let n = evaluate_convection(id, CorrelationInputs::forced(re, g.prandtl))
+            .map_err(|e| format!("{id:?} refused Re={re:e}, Pr={}: {e:?}", g.prandtl))?;
+        Ok((
+            n.evidence().value * g.thermal_conductivity / wetted_wall_m,
+            g.specific_heat_cp,
+        ))
     }
 
     /// The burner at setting `turndown_u` (1 = full input) under a pot at `t_pot_k`.
     ///
+    /// When `self.wetted_wall_m > 0.0`, exhaust leaving the pot bottom rim sweeps the wetted side
+    /// wall through [`Self::side_wall_film_h_w_m2_k`], adding `side_wall_heat_w` to `pan_heat_w`
+    /// and debiting the exact JANAF exhaust enthalpy so First-Law energy closure holds.
+    ///
     /// # Errors
-    /// The burner refuses the operating point.
+    /// The burner or exhaust enthalpy model refuses the operating point.
     pub fn operating_point(
         &self,
         t_pot_k: f64,
@@ -1915,12 +2010,66 @@ impl GasHob {
                 || false,
             )
             .map_err(|e| format!("burner operating point at {t_pot_k} K: {e:?}"))?;
+        let bottom_heat_w = op.pan_total_heat_w;
+        let rim_exhaust_temp_k = op.exhaust_temp_k;
+        let (side_wall_heat_w, exhaust_temp_k, enthalpy_residual_rel) = if self.wetted_wall_m > 0.0
+            && rim_exhaust_temp_k > t_pot_k
+            && op.exhaust_mass_rate_kg_s > 0.0
+        {
+            let m_exh = op.exhaust_mass_rate_kg_s;
+            let (h_side, cp_film) = Self::side_wall_film_h_w_m2_k(
+                rim_exhaust_temp_k,
+                t_pot_k,
+                m_exh,
+                self.cfg.pan_diameter_m,
+                self.wetted_wall_m,
+                self.cfg.standoff_gap_m,
+                p_pa,
+            )?;
+            let c_dot = m_exh * cp_film;
+            let area = PI * self.cfg.pan_diameter_m * self.wetted_wall_m;
+            let q_raw = if h_side > 0.0 && c_dot > 0.0 {
+                c_dot
+                    * (rim_exhaust_temp_k - t_pot_k)
+                    * (1.0 - fs_math::det::exp(-(h_side * area) / c_dot))
+            } else {
+                0.0
+            };
+            let h_rim =
+                self.exhaust_enthalpy_j_kg(rim_exhaust_temp_k, &op.exhaust_mass_fractions)?;
+            let t_floor = t_pot_k.max(200.0);
+            let h_floor = self.exhaust_enthalpy_j_kg(t_floor, &op.exhaust_mass_fractions)?;
+            let max_debit_w = (m_exh * (h_rim - h_floor)).max(0.0);
+            let q_side = q_raw.clamp(0.0, max_debit_w);
+            let h_target = h_rim - q_side / m_exh;
+            let mut lo = t_floor;
+            let mut hi = rim_exhaust_temp_k;
+            for _ in 0..64 {
+                let mid = 0.5 * (lo + hi);
+                let h_mid = self.exhaust_enthalpy_j_kg(mid, &op.exhaust_mass_fractions)?;
+                if h_mid < h_target {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let t_out = 0.5 * (lo + hi);
+            let h_out = self.exhaust_enthalpy_j_kg(t_out, &op.exhaust_mass_fractions)?;
+            let debit_w = m_exh * (h_rim - h_out);
+            let side_res = (debit_w - q_side).abs() / op.firing_rate_lhv_w.max(1.0);
+            (q_side, t_out, op.relative_enthalpy_residual.max(side_res))
+        } else {
+            (0.0, rim_exhaust_temp_k, op.relative_enthalpy_residual)
+        };
         Ok(GasOperatingPoint {
             firing_rate_lhv_w: op.firing_rate_lhv_w,
-            pan_heat_w: op.pan_total_heat_w,
-            exhaust_temp_k: op.exhaust_temp_k,
+            bottom_heat_w,
+            side_wall_heat_w,
+            pan_heat_w: bottom_heat_w + side_wall_heat_w,
+            rim_exhaust_temp_k,
+            exhaust_temp_k,
             elemental_residual_rel: op.max_relative_elemental_residual,
-            enthalpy_residual_rel: op.relative_enthalpy_residual,
+            enthalpy_residual_rel,
             y_co_exhaust: op.y_co_exhaust,
             exhaust_kg_s: op.exhaust_mass_rate_kg_s,
             exhaust_mass_fractions: op.exhaust_mass_fractions,
@@ -6199,17 +6348,17 @@ fn run_hob_day(
             input_hhv_w,
             burner,
             ..
-        } => (
-            Some(GasHob::new(
-                burner,
-                pot.diameter_m,
-                input_hhv_w,
-                day.room_k,
-                day.p_pa,
-            )?),
-            None,
-            0.5,
-        ),
+        } => {
+            let wetted_m = load.wetted_wall_m(pot.diameter_m, pot.height_m)?;
+            (
+                Some(
+                    GasHob::new(burner, pot.diameter_m, input_hhv_w, day.room_k, day.p_pa)?
+                        .with_wetted_wall(wetted_m)?,
+                ),
+                None,
+                0.5,
+            )
+        }
         HobKind::Induction {
             supply_v,
             band_k,
@@ -6320,22 +6469,28 @@ fn run_hob_day(
         }
         was_firing = firing;
         let (mut below_side, mut below_lid) = (0usize, 0usize);
-        let loss = side_loss_w(
-            temp,
-            day.room_k,
-            pot.diameter_m,
-            pot.height_m,
-            pot.emissivity,
-            day.p_pa,
-            &mut below_side,
-        )? + lid_loss_w(
-            temp,
-            day.room_k,
-            pot.diameter_m,
-            pot.emissivity,
-            day.p_pa,
-            &mut below_lid,
-        )?;
+        let side_w = if matches!(kind, HobKind::Gas { .. }) && firing {
+            0.0
+        } else {
+            side_loss_w(
+                temp,
+                day.room_k,
+                pot.diameter_m,
+                pot.height_m,
+                pot.emissivity,
+                day.p_pa,
+                &mut below_side,
+            )?
+        };
+        let loss = side_w
+            + lid_loss_w(
+                temp,
+                day.room_k,
+                pot.diameter_m,
+                pot.emissivity,
+                day.p_pa,
+                &mut below_lid,
+            )?;
         room_w += loss;
         let radiant_w = pot_radiant_w(temp, day.room_k, pot);
         let plume_w = room_w - radiant_w;
@@ -7810,6 +7965,138 @@ mod tests {
         assert!(
             (0.35..=0.45).contains(&e),
             "open-top natural gas heat-up efficiency {e}"
+        );
+    }
+
+    /// frankensim-jm0o9.2.16: carrying `fs-gas` exhaust along the wetted pot side wall keeps
+    /// firing, bottom heat, rim temperature, CO and composition bit-identical to film-off, debits
+    /// exact JANAF exhaust enthalpy to `< 1e-9`, and matches the laminar flat-plate similarity
+    /// solution (Z. Angew. Math. Mech. 1921) integrated independently via RK4 shooting.
+    #[test]
+    fn gas_side_wall_film_conserves_enthalpy_keeps_bottom_unchanged_and_matches_similarity() {
+        let input_hhv_w = 29_296.0 * BTU_J / 3_600.0;
+        let d_m = 13.0 * INCH_M;
+        let h_m = 9.0 * INCH_M;
+        let t0 = f_to_k(70.0);
+        let p = SEA_LEVEL_PRESSURE_PA;
+        let load = PotLoad::new(p, 20.0 * LB_KG, 6.38 * LB_KG, 921.1, t0).expect("pot load");
+        let wetted_m = load.wetted_wall_m(d_m, h_m).expect("wetted height");
+        assert!(wetted_m > 0.09 && wetted_m < 0.12, "wetted_m={wetted_m}");
+
+        let off = GasHob::open_top(d_m, input_hhv_w, t0, p).expect("film off");
+        let on = GasHob::open_top(d_m, input_hhv_w, t0, p)
+            .expect("film on")
+            .with_wetted_wall(wetted_m)
+            .expect("wetted wall");
+        for t_pot in [f_to_k(70.0), f_to_k(135.0), f_to_k(200.0)] {
+            let op_off = off.operating_point(t_pot, 1.0, p).expect("op off");
+            let op_on = on.operating_point(t_pot, 1.0, p).expect("op on");
+            assert_eq!(op_off.side_wall_heat_w, 0.0);
+            assert_eq!(op_off.pan_heat_w.to_bits(), op_off.bottom_heat_w.to_bits());
+            assert_eq!(
+                op_off.exhaust_temp_k.to_bits(),
+                op_off.rim_exhaust_temp_k.to_bits()
+            );
+            // Film-on leaves firing, bottom heat, rim temperature, CO and composition bit-identical.
+            assert_eq!(
+                op_on.firing_rate_lhv_w.to_bits(),
+                op_off.firing_rate_lhv_w.to_bits()
+            );
+            assert_eq!(
+                op_on.bottom_heat_w.to_bits(),
+                op_off.bottom_heat_w.to_bits()
+            );
+            assert_eq!(
+                op_on.rim_exhaust_temp_k.to_bits(),
+                op_off.rim_exhaust_temp_k.to_bits()
+            );
+            assert_eq!(op_on.exhaust_kg_s.to_bits(), op_off.exhaust_kg_s.to_bits());
+            assert_eq!(op_on.y_co_exhaust.to_bits(), op_off.y_co_exhaust.to_bits());
+            assert_eq!(op_on.exhaust_mass_fractions, op_off.exhaust_mass_fractions);
+            assert!(
+                op_on.side_wall_heat_w > 170.0,
+                "expected nonzero side-wall film heat > 170 W, got {}",
+                op_on.side_wall_heat_w
+            );
+            assert!(
+                (op_on.pan_heat_w - (op_on.bottom_heat_w + op_on.side_wall_heat_w)).abs() < 1.0e-12
+            );
+            assert!(op_on.exhaust_temp_k < op_on.rim_exhaust_temp_k);
+            // Exact JANAF enthalpy debit closure to 1e-9.
+            let h_rim = on
+                .exhaust_enthalpy_j_kg(op_on.rim_exhaust_temp_k, &op_on.exhaust_mass_fractions)
+                .expect("h_rim");
+            let h_out = on
+                .exhaust_enthalpy_j_kg(op_on.exhaust_temp_k, &op_on.exhaust_mass_fractions)
+                .expect("h_out");
+            let debit_w = op_on.exhaust_kg_s * (h_rim - h_out);
+            let rel_err = (debit_w - op_on.side_wall_heat_w).abs() / op_on.firing_rate_lhv_w;
+            assert!(
+                rel_err < 1.0e-9,
+                "exhaust debit {debit_w} W vs side_wall_heat_w {} W (rel {rel_err:e})",
+                op_on.side_wall_heat_w
+            );
+            assert!(op_on.enthalpy_residual_rel < 1.0e-9);
+        }
+
+        // Independent RK4 shooting solution of the laminar flat-plate similarity ODE
+        // f''' + 0.5 f f'' = 0, f(0)=0, f'(0)=0, f'(inf)=1 -> mean Nu = 2 f''(0) Re^(1/2) Pr^(1/3).
+        let shoot = |fpp0: f64| -> f64 {
+            let (mut f, mut fp, mut fpp) = (0.0_f64, 0.0_f64, fpp0);
+            let h = 0.01;
+            for _ in 0..1000 {
+                let k1 = (fp, fpp, -0.5 * f * fpp);
+                let k2 = (
+                    fp + 0.5 * h * k1.1,
+                    fpp + 0.5 * h * k1.2,
+                    -0.5 * (f + 0.5 * h * k1.0) * (fpp + 0.5 * h * k1.2),
+                );
+                let k3 = (
+                    fp + 0.5 * h * k2.1,
+                    fpp + 0.5 * h * k2.2,
+                    -0.5 * (f + 0.5 * h * k2.0) * (fpp + 0.5 * h * k2.2),
+                );
+                let k4 = (
+                    fp + h * k3.1,
+                    fpp + h * k3.2,
+                    -0.5 * (f + h * k3.0) * (fpp + h * k3.2),
+                );
+                f += h / 6.0 * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0);
+                fp += h / 6.0 * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1);
+                fpp += h / 6.0 * (k1.2 + 2.0 * k2.2 + 2.0 * k3.2 + k4.2);
+            }
+            fp
+        };
+        let (mut lo, mut hi) = (0.2_f64, 0.5_f64);
+        for _ in 0..50 {
+            let mid = 0.5 * (lo + hi);
+            if shoot(mid) < 1.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let fpp0 = 0.5 * (lo + hi);
+        let op_mid = on.operating_point(f_to_k(135.0), 1.0, p).expect("op mid");
+        let (h_card, _) = GasHob::side_wall_film_h_w_m2_k(
+            op_mid.rim_exhaust_temp_k,
+            f_to_k(135.0),
+            op_mid.exhaust_kg_s,
+            d_m,
+            wetted_m,
+            on.cfg.standoff_gap_m,
+            p,
+        )
+        .expect("side film");
+        let t_film = 0.5 * (op_mid.rim_exhaust_temp_k + f_to_k(135.0));
+        let g = GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film, p).expect("air");
+        let u = op_mid.exhaust_kg_s / (g.density * PI * d_m * on.cfg.standoff_gap_m);
+        let re = g.density * u * wetted_m / g.dynamic_viscosity;
+        let nu_sim = 2.0 * fpp0 * re.sqrt() * g.prandtl.cbrt();
+        let h_sim = nu_sim * g.thermal_conductivity / wetted_m;
+        assert!(
+            (h_card / h_sim - 1.0).abs() < 2.0e-3,
+            "card h={h_card} vs similarity h={h_sim} (f''(0)={fpp0:.6})"
         );
     }
 
