@@ -5997,15 +5997,38 @@ impl System {
                 // the update) has no scale yet — even if forward differencing
                 // produces a tiny O(sqrt(eps)) truncation correction — so
                 // curvature can open it on this update and it joins the merit
-                // on the next iterate. Energy-rate wires also respect the
-                // block's power scale so quadratic dissipation near zero slip
-                // does not divide by a vanishing wire scale.
+                // on the next iterate. Likewise, if a wire's preceding scale is
+                // pure floating-point dust (e.g. `sin(PI) * 1 ULP ~ 1e-31` at
+                // dead center) whose entire effect on every downstream reader
+                // is below `ROUNDING_UNITS * eps * scale[reader]`, use the
+                // reader-implied Jacobian scale `min_r(scale[r] / |J_{r,col}|)`
+                // so curvature opening the wire is measured in the reader's
+                // physical units rather than divided by 1e-31. Energy-rate
+                // wires also respect the block's power scale so quadratic
+                // dissipation near zero slip does not divide by a vanishing
+                // wire scale.
                 for (row, &index) in unknowns.iter().enumerate() {
                     let mut wire_scale = if scale[row] > 0.0 {
                         scale[row].max(residual[row].abs())
                     } else {
                         0.0
                     };
+                    if wire_scale > 0.0 {
+                        let mut reader_implied = f64::INFINITY;
+                        for &(r_row, col, through) in slopes.iter() {
+                            if col == row && through != 0.0 && scale[r_row] > 0.0 {
+                                let implied = scale[r_row] / through.abs();
+                                if implied.is_finite() {
+                                    reader_implied = reader_implied.min(implied);
+                                }
+                            }
+                        }
+                        if reader_implied.is_finite()
+                            && wire_scale <= ROUNDING_UNITS * eps * reader_implied
+                        {
+                            wire_scale = reader_implied;
+                        }
+                    }
                     if self.input_is_energy_rate[index] {
                         wire_scale = wire_scale.max(power_scale);
                     }
