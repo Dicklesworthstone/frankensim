@@ -1493,3 +1493,64 @@ The graph is the minting authority for `fs_evidence::AdmittedColor`:
   this module supplies its base/only-A/only-B views.
 - Commit leaves fold linked-artifact HASHES (content-addressed);
   artifact bytes are shared by the store, not re-hashed per commit.
+
+## BLAKE3 fixed-block column deduplication & hybrid topology checkpoints (bead 0vyf4.15, module `chunk_dedup`)
+
+- `ChunkedColumnStore` slices published columnar byte buffers into fixed
+  power-of-two blocks (`DEFAULT_CHUNK_BYTES = 256 KiB`, admissible range
+  `4 KiB..=4 MiB`, refusing any non-power-of-two or out-of-range size) and
+  indexes unique chunks in a deterministic `BTreeMap` catalog keyed by their
+  32-byte cryptographic BLAKE3 digest (`fs-blake3`). On a catalog hit, only a
+  compact `ChunkRef { digest, pack_id, offset, len }` is recorded with zero new
+  payload bytes written; length equality is always checked and byte-for-byte
+  content equality is verified when `audit_content_equality` is enabled
+  (default-on in debug builds).
+- Zero-byte empty columns emit a valid empty `chunks` vector with canonical
+  BLAKE3 Merkle root and column signature while writing zero pack bytes.
+- Every `ColumnManifest` carries a domain-separated binary BLAKE3 Merkle root
+  over ordered `(chunk_digest, chunk_len)` plus a canonical `column_signature`
+  binding `(column_name, tick, rational_time: fs_time::RationalTime,
+  chunk_bytes, total_bytes, chunk_count, chunks_merkle_root)`.
+- Every read (`read_column`, `read_column_bounded_cx`, `verify_column`) polls
+  cooperative `fs_exec::Cx` cancellation, re-verifies the manifest signature,
+  checks byte budgets before allocating, and re-hashes every chunk slice with
+  BLAKE3, failing closed on missing packs, truncated packs, or bit flips.
+  Cancelled `put_column_cx` calls roll back tentative pack and catalog updates
+  atomically.
+- `HybridTopologyCheckpoint` pairs an authoring-ordered, tick-monotone
+  structural event log (`StructuralEventRecord { tick, event_kind, parent_id,
+  deterministic_inputs }`) with deduplicated `ColumnManifest` blocks,
+  `fs_exec::solver::snapshot_v2::{StateIdentityCharterV2,
+  SnapshotExpectationV2}` bindings, `state_checkpoint::{StateSlotId,
+  KnownStateSemantics}` validation, and a canonical BLAKE3 commitment over
+  ordered `live_entity_ids` (`hash_live_entity_ids`). `verify_and_restore`
+  replays structural events deterministically, checks `hash(live_entity_ids)`,
+  verifies charter/expectation/semantics, and reconstructs every state column
+  bit-identically under caller memory budgets and `Cx` cancellation.
+- Pre-allocation deserialization admission: `admit(count, encoded_stride,
+  resident_stride, budget_bytes)` and `CheckpointBudget::admit_and_debit` check
+  checked `u64` multiplication overflow, `isize::MAX` / `usize` limits, and
+  caller byte ceilings BEFORE calling `Vec::try_reserve_exact`. Corrupted or
+  hostile count headers (e.g. `count = 1_000_000_000`) fail closed with
+  `Err(CheckpointError::BudgetExceeded { .. })` before allocating a single
+  byte. Canonical wire decoding (`HybridTopologyCheckpoint::from_canonical_bytes`)
+  enforces exact magic (`FSHYBCK1`), format version (`1`), canonical reduced
+  `RationalTime` encoding, ascending column order, zero trailing bytes, and
+  whole-checkpoint BLAKE3 digest verification.
+
+## No-claim boundaries (chunk_dedup & hybrid checkpoints)
+
+- **Integrity is not cryptographic authenticity:** BLAKE3 chunk digests, column
+  Merkle roots, column signatures, `live_entity_ids_digest`, and
+  `checkpoint_digest` detect accidental corruption, truncation, bit flips, and
+  structural tampering against a caller-retained digest or expectation, but
+  they do **not** mint cryptographic signer authenticity, producer provenance,
+  or trust-anchor authority without a caller-supplied cryptographic verifier
+  and external key policy.
+- `ChunkedColumnStore` is an in-memory/pack-buffer content-addressed store
+  independent of FrankenSQLite GC (`frankensim-fsqlite-fk-cascade-ordering-f2jag`);
+  unreferenced-pack garbage collection and cross-process concurrent pack writes
+  are not claimed here.
+- `admit` bounds logical encoded and resident collection sizes before
+  `Vec::try_reserve_exact`; allocator internal rounding, metadata overhead, and
+  OS RSS remain external to the logical budget check.

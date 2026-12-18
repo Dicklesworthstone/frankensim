@@ -435,3 +435,48 @@ corruption. For existing v1 replay records use `Stream::resume_retained`.
   independent aarch64 environments; the x86-64 run completes the trj
   proof the moment an x86 reference machine is available (the rch
   fleet is currently ARM-only, verified by census).
+
+## Identity-first canonical event ordering & lineage streams (bead 0vyf4.15, module `event_order`)
+
+- `EntityStreamId(u64)` packs `(stream: u16 << 48) | (seq: u48)` with strictly
+  nonzero `stream` (`1..=u16::MAX`, refusing `stream == 0`) and explicit
+  sequence overflow refusal at `2^48` (`ENTITY_SEQ_LIMIT`). `new`, `from_raw`,
+  `stream`, `seq`, `raw`, and `checked_add_seq` preserve exact round-trip
+  bijection with zero sentinel ambiguity.
+- `BirthCause`, `LineageSpan { first, count, cause, parent, root, tick }`, and
+  `LineageLedger` maintain compact contiguous birth spans per stream using
+  deterministic `BTreeMap`/`BTreeSet` storage (zero `HashMap`). `lookup`
+  answers queries in `O(1)` direct array indexing across each stream's
+  contiguous singleton prefix (`LineageLookupPath::SingletonFastPath`) and in
+  `O(log n)` binary search over sorted non-overlapping spans
+  (`LineageLookupPath::SpanBinarySearch`), with both paths verified identical.
+- `LineageLedger::commit_batch` validates every span in a multi-stream batch
+  before mutating any stream: nonzero count, `< 2^48` bounds, per-stream
+  sequence non-overlap and tick monotonicity, root invariants, parent existence
+  (committed or intra-batch), parent-to-child tick causality
+  (`parent.tick <= child.tick`), full acyclicity (self-cycles and multi-hop
+  intra-batch cycles), and root consistency. Any refusal rolls back ALL
+  streams atomically with zero partial state mutation.
+- `CanonicalEvent<T>` and `canonicalize_events_identity_first` validate
+  finiteness of `substep_fraction`, `position`, `velocity`, and `normal`
+  fail-closed (leaving the input slice unmodified on any `NaN`/`±Inf`), then
+  sort strictly by `(substep_fraction, persistent_link_id,
+  persistent_body_a_id, persistent_body_b_id)` (with `-0.0` canonicalized to
+  `+0.0`) BEFORE falling back to canonical `total_cmp` on
+  `(position, velocity, normal)`. `CanonicalOrderReport` reports
+  permutation-invariant `spatial_tie_break_count` and `used_spatial_tie_break`.
+- `derive_event_stream_key` / `EventStreamIdentity::derive_stream_key` derive
+  full-width `fs_rand::StreamKey` values strictly through
+  `StreamKey::from_exec_parts` and `Stream::at` from
+  `(scene_seed ^ emitter_domain_hash, stream_id, tick,
+  canonical_event_ordinal, particle_index)`, keeping downstream Philox draws
+  bitwise invariant under arbitrary rigid `SE(3)` rotations/translations and
+  input permutations (verified across 100 events × 10 `SO(3)` rotations).
+- **No-claim boundary:** when two events collide on the entire primary identity
+  tuple `(substep_fraction, persistent_link_id, persistent_body_a_id,
+  persistent_body_b_id)`, the deterministic fallback sorts by world-space
+  `(position, velocity, normal)`, which is NOT rotation-invariant; callers
+  requiring strict `SE(3)` invariance must assign distinct primary identity
+  tuples and treat `CanonicalOrderReport::used_spatial_tie_break == true` as a
+  diagnostic signal. `emitter_domain_hash` provides deterministic domain
+  separation, not cryptographic authentication.

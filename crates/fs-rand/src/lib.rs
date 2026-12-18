@@ -26,6 +26,7 @@ pub mod cbc_exec;
 pub mod cbc_limb;
 pub mod cbc_state;
 pub mod dist;
+pub mod event_order;
 pub mod philox;
 pub mod philox_normals;
 pub mod qmc;
@@ -33,6 +34,13 @@ mod wide;
 mod wide_checkpoint;
 pub mod ziggurat;
 
+pub use event_order::{
+    BirthCause, CanonicalEvent, CanonicalOrderReport, ENTITY_SEQ_BITS, ENTITY_SEQ_LIMIT,
+    ENTITY_SEQ_MASK, EntityStreamId, EventOrderError, EventStreamIdentity, LineageLedger,
+    LineageLookupPath, LineageSpan, canonicalize_events_identity_first,
+    canonicalize_events_identity_first_with_validator, derive_entity_event_stream_key,
+    derive_event_stream_key, emitter_domain_hash,
+};
 pub use wide::{EXEC_KEY_BRIDGE_VERSION_V2, STREAM_SEMANTICS_VERSION_V2, StreamKeyV2, StreamV2};
 pub use wide_checkpoint::{
     STREAM_CHECKPOINT_CANONICAL_LEN_V2, STREAM_CHECKPOINT_IDENTITY_DOMAIN_V2,

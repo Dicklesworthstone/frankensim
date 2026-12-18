@@ -397,7 +397,10 @@ impl ExplainNode {
         let mut minimal_sets: BTreeSet<BTreeSet<String>> = BTreeSet::new();
         let mut producer_ops: BTreeSet<i64> = BTreeSet::new();
 
-        fn collect(node: &ExplainNode, ops: &mut BTreeSet<i64>) -> BTreeSet<BTreeSet<String>> {
+        fn collect(
+            node: &ExplainNode,
+            ops: &mut BTreeSet<i64>,
+        ) -> BTreeSet<BTreeSet<String>> {
             if node.produced_by.is_empty() {
                 let mut leaf = BTreeSet::new();
                 let prefix_len = node.hash_hex.len().min(16);
@@ -2452,9 +2455,7 @@ mod tests {
     #[test]
     fn explain_why_provenance_extracts_minimal_contributing_input_sets() {
         let l = mem();
-        let card = l
-            .put_artifact("material-card", b"steel316-k16", None)
-            .unwrap();
+        let card = l.put_artifact("material-card", b"steel316-k16", None).unwrap();
         let mesh = l.put_artifact("mesh", b"tet-100", None).unwrap();
         let out = l.put_artifact("solution", b"T=341.2K", None).unwrap();
 

@@ -17,6 +17,7 @@
 //! Time travel, forkable worlds, `explain()`, the replay audit, and GC
 //! live in the [`travel`] module (schema v2).
 
+pub mod chunk_dedup;
 pub mod colors;
 pub mod crosswalk;
 pub mod hash;
@@ -31,6 +32,16 @@ pub mod tombstone;
 pub mod travel;
 pub mod vcs;
 
+pub use chunk_dedup::{
+    AdmittedAllocation, CharterBinding, CheckpointBudget, CheckpointError, ChunkDedupError,
+    ChunkRef, ChunkStoreConfig, ChunkStoreStats, ChunkedColumnStore, ColumnManifest,
+    DEFAULT_CHECKPOINT_BUDGET_BYTES, DEFAULT_CHUNK_BYTES, DEFAULT_MAX_PACK_BYTES,
+    HYBRID_CHECKPOINT_FORMAT_VERSION, HYBRID_CHECKPOINT_MAGIC, HybridCheckpointBuild,
+    HybridRestoreValidation, HybridTopologyCheckpoint, MAX_CHUNK_BYTES, MAX_COLUMN_NAME_BYTES,
+    MIN_CHUNK_BYTES, RestoredHybridCheckpoint, SnapshotExpectationBinding, StateSemanticsBinding,
+    StructuralEventKind, StructuralEventRecord, admit, compute_chunks_merkle_root,
+    hash_live_entity_ids,
+};
 pub use colors::{
     COLOR_DEMOTION_ROW_SCHEMA_VERSION, COLOR_WRITE_ROW_SCHEMA_VERSION, ColorDemotion, ColorGraph,
     ColorNode, ColorReplayError, ColorRowVerification, ColorRowVerificationError,
@@ -85,8 +96,9 @@ pub use state_checkpoint::{
 };
 pub use travel::{
     BranchDiff, BranchInfo, ControlledVisibleOpPage, ExecMode, ExplainNode, ExplainOp, GcReport,
+    WhyProvenanceSummary,
     MAIN_BRANCH, MAX_VISIBLE_OP_PAGE_ROWS, ReplayMismatch, ReplayVerdict, ViewSnapshot,
-    VisibleOpCursor, VisibleOpPage, VisibleOpPageProgress, WhyProvenanceSummary,
+    VisibleOpCursor, VisibleOpPage, VisibleOpPageProgress,
 };
 
 /// Maximum byte slice hashed before a controlled artifact reader invokes its
