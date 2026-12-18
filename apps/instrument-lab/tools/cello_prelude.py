@@ -11,7 +11,7 @@ from scipy import fft, signal, special
 from scipy.io import wavfile
 from cello_receiver import LAB, RATE, C, RHO
 import cello_shell as shell
-from room_boundary import diffuse_wall, paths, lined_paths, vented_panel
+from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths, vented_panel
 from cello_alloy import shielded_effusivity, yellow_gold
 
 DATA = LAB.parents[1] / "data"
@@ -496,8 +496,8 @@ def chamber_microphones(model, forces):
         yield shell.response(forces, result)
 
 
-RECITAL = dict(size=[7.4, 10.1, 4.8], source=[3.1, 3.75, .88], order=54,
-               coverage=.35, panel="vented-14mm-v1")
+RECITAL = dict(size=[8.6, 12.7, 5.7], source=[3.65, 2.55, .88], order=54,
+               humidity=.50, sides=.20, rear=.60, ceiling=.45, gapsMm=[8, 24])
 
 
 def recital_paths(model, angle, rays):
@@ -506,10 +506,23 @@ def recital_paths(model, angle, rays):
                                        np.array(RECITAL["source"]))
     late = abs(cells).sum(axis=1) >= 2
     floor, wall = diffuse_wall(.10), diffuse_wall(.15)
-    coverage = RECITAL["coverage"]
     size = 1024
-    panel = vented_panel(RATE, size, RHO, C)
-    first = lined_paths(cells[~late], points[~late], floor, wall, panel, coverage)
+    air = air_propagation(RATE, size, RECITAL["humidity"])
+    shallow, deep = (vented_panel(RATE, size, RHO, C, depth=d/1000) for d in RECITAL["gapsMm"])
+
+    def lined(fraction, panel):
+        if not 0 <= fraction <= 1:
+            raise ValueError("Invalid wall coverage")
+        return (1-fraction)*wall + fraction*panel
+
+    # Low Y is the stage reflector behind the player. The rear wall
+    # faces the player. Adjacent patches share pressure and add flows.
+    side = lined(RECITAL["sides"], shallow)
+    walls = [(side, side), (floor, lined(RECITAL["rear"], deep)),
+             (floor, lined(RECITAL["ceiling"], (shallow+deep)/2))]
+    first = cavity_paths(cells[~late], points[~late], walls, air)
+    if np.max(abs(first[:, -16:])) > 1e-9:
+        raise ValueError("First arrivals exceed the transform window")
     for point, weight, h in zip(points[~late], pickup[~late], first):
         if weight:
             yield shell.propagation(model, point), weight*h
@@ -528,7 +541,7 @@ def recital_paths(model, angle, rays):
         train = np.zeros(int(delay[indices].max())+size+1)
         for start in range(0, len(indices), 1024):
             ix = indices[start:start+1024]
-            impulses = lined_paths(cells[ix], points[ix], floor, wall, panel, coverage)
+            impulses = cavity_paths(cells[ix], points[ix], walls, air)
             if np.max(abs(impulses[:, -16:])) > 1e-9:
                 raise ValueError("Wall memory exceeds the transform window")
             t = delay[ix]
@@ -543,8 +556,9 @@ def recital_paths(model, angle, rays):
 def recital_kernel(model, angle):
     # Sum delayed observations BEFORE integrating the modal impulse.
     # A weakly damped metal mode then needs just one long recurrence.
-    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
-    rays = rays[np.any(rays, axis=1)]
+    # The cube's boundary gives 98 distinct outgoing directions.
+    rays = np.stack(np.mgrid[-2:3, -2:3, -2:3], axis=-1).reshape(-1, 3)
+    rays = rays[np.max(abs(rays), axis=1) == 2]
     rays = rays/np.linalg.norm(rays, axis=1)[:, None]
     paths = list(recital_paths(model, angle, rays))
     length = max(len(h)+len(w)-1 for h, w in paths)

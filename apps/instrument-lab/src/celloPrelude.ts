@@ -3,6 +3,7 @@
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
 type Recording = "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
+  room?:{size:[number,number,number];source:[number,number,number]};
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   audio?:Record<Recording,string>;
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];

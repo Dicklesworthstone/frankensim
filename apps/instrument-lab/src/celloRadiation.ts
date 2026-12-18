@@ -1,24 +1,27 @@
 import * as T from "three";
-import { type Air, pressureGrid } from "./celloAcoustics";
+import { type Air, pressureGrid } from "./celloAcoustics.ts";
 
 // Interpolate the physical scalar across a triangle *before* applying
 // the colour scale. A texel strip gives both renderers the same fine
 // contours, without building thousands of line segments every frame.
-export function fieldMap(rms:boolean, contours=true) {
+export function fieldMap(rms:boolean, contours=true, stress=false) {
   const stops=(rms ? [0x061122,0x173988,0x1486a6,0x20debe,0xffdb6e]
     : [0xb0fcff,0x17bfff,0x2043bb,0x091529,0xbb3426,0xff8932,0xffef9e])
     .map(hex=>new T.Color(hex));
-  const n=2049, pixels=new Uint8Array(n*4), white=new T.Color(0xffffff);
+  const n=stress ? 4096 : 2049, pixels=new Uint8Array(n*4), white=new T.Color(0xffffff);
   for(let i=0;i<n;i++){
     const raw=i/(n-1)*(rms?1:2)-(rms?0:1);
-    const value=Math.sign(raw)*Math.sqrt(Math.abs(raw));
+    // Sample pressure linearly in the mesh. Only the palette compresses
+    // dynamic range, so tension and compression still cancel at a seam.
+    const value=Math.sign(raw)*(stress ? Math.log1p(150*Math.abs(raw))/Math.log1p(150)
+      : Math.sqrt(Math.abs(raw)));
     const t=(rms ? value : .5+.5*value)*(stops.length-1);
     const k=Math.min(stops.length-2,Math.floor(t));
     const ink=stops[k]!.clone().lerp(stops[k+1]!,t-k);
     if(contours){
       const band=Math.abs(value)*10;
       const distance=Math.abs(band-Math.round(band));
-      if(band>.5 && band<9.5)ink.lerp(white,.36*Math.exp(-((distance/.036)**2)));
+      if(band>(stress?1.5:.5) && band<9.5)ink.lerp(white,.32*Math.exp(-((distance/.044)**2)));
     }
     ink.convertLinearToSRGB();
     pixels.set([ink.r*255,ink.g*255,ink.b*255,255],i*4);
@@ -32,6 +35,84 @@ export function fieldMap(rms:boolean, contours=true) {
   texture.magFilter=T.LinearFilter;
   texture.needsUpdate=true;
   return texture;
+}
+
+// The orthographic inset samples the same FE field as the 3D bridge.
+// Precompute barycentric weights on the undeformed section once, so
+// the miniature changes only when the measured bridge loads change.
+export function bridgePixels(points:T.Vector3[],faces:number[],width:number,height:number) {
+  const extent=Math.max(...points.map(p=>Math.abs(p.x)));
+  const low=Math.min(...points.map(p=>p.z)),high=Math.max(...points.map(p=>p.z));
+  const scale=Math.min((width-2)/(2*extent),(height-2)/(high-low));
+  const xy=points.map(p=>new T.Vector2(width/2+p.x*scale,height/2-(p.z-(high+low)/2)*scale));
+  const tri=new Int32Array(width*height).fill(-1);
+  const x=new Float32Array(tri.length),y=x.slice();
+  for(let i=0;i<faces.length;i+=3){
+    const a=xy[faces[i]!]!,b=xy[faces[i+1]!]!,c=xy[faces[i+2]!]!;
+    const det=(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+    if(!det)continue;
+    for(let v=Math.floor(Math.min(a.y,b.y,c.y));v<Math.max(a.y,b.y,c.y);v++)
+      for(let u=Math.floor(Math.min(a.x,b.x,c.x));u<Math.max(a.x,b.x,c.x);u++){
+        const dx=u+.5-a.x,dy=v+.5-a.y;
+        const s=(dx*(c.y-a.y)-dy*(c.x-a.x))/det,t=(dy*(b.x-a.x)-dx*(b.y-a.y))/det;
+        if(s<0||t<0||s+t>1)continue;
+        const k=v*width+u;
+        tri[k]=i;x[k]=s;y[k]=t;
+      }
+  }
+  return (uv:T.BufferAttribute, palette:T.DataTexture, pixels:Uint8ClampedArray)=>{
+    const {data,width:n}=palette.image;
+    if(!data)throw new Error("Missing bridge palette");
+    for(let k=0;k<tri.length;k++){
+      const i=tri[k]!;
+      if(i<0)continue;
+      const a=uv.getX(i);
+      const u=a+x[k]!*(uv.getX(i+1)-a)+y[k]!*(uv.getX(i+2)-a);
+      const j=4*Math.round((n-1)*T.MathUtils.clamp(u,0,1));
+      pixels[4*k]=data[j]!;pixels[4*k+1]=data[j+1]!;pixels[4*k+2]=data[j+2]!;pixels[4*k+3]=255;
+    }
+  };
+}
+
+// Both skins share the same in-plane solve. Keep a sparse set of actual
+// nodes so a change of viewpoint never reselects or reorients an arrow.
+export function bridgeVectors(mesh:T.Mesh,points:T.Vector3[],thickness:number) {
+  const nodes:number[]=[];
+  points.forEach((p,i)=>{
+    if(nodes.every(j=>points[j]!.distanceToSquared(p)>.013**2))nodes.push(i);
+  });
+  const geometry=new T.BufferGeometry(),index:number[]=[];
+  const positions=new T.BufferAttribute(new Float32Array(2*nodes.length*7*3),3);
+  for(let j=0;j<2*nodes.length;j++){
+    const k=j*7;
+    index.push(k,k+1,k+2,k+2,k+1,k+3,k+4,k+5,k+6);
+  }
+  geometry.setAttribute("position",positions.setUsage(T.DynamicDrawUsage));
+  geometry.setIndex(index);
+  const arrows=new T.Mesh(geometry,new T.MeshBasicMaterial({
+    color:0xfff7d3,toneMapped:false
+  }));
+  arrows.frustumCulled=false;
+  mesh.add(arrows);
+  return (show:boolean,offset:Float64Array,flex:number,maximum:number)=>{
+    arrows.visible=show && maximum>0;
+    if(!arrows.visible)return;
+    // Limit magnification near rest. All vectors use one length scale.
+    const scale=.009/Math.max(40e-9,maximum);
+    let k=0;
+    for(const side of [-1,1])for(const i of nodes){
+      const p=points[i]!,dx=offset[2*i]!,dz=-offset[2*i+1]!;
+      const x=p.x+dx*flex,z=p.z+dz*flex,y=p.y+side*(thickness/2+.00012);
+      const length=Math.hypot(dx,dz),nx=dx/(length||1),nz=dz/(length||1);
+      const l=length*scale,head=Math.min(l*.45,.0023),r=head*.14;
+      // Reverse winding on the near skin. A double-sided glyph on the
+      // far skin would peek out again through every opening and edge.
+      const vertex=(a:number,b:number)=>positions.setXYZ(k++,x+nx*a-side*nz*b,y,z+nz*a+side*nx*b);
+      vertex(0,-r);vertex(0,r);vertex(l-head,-r);vertex(l-head,r);
+      vertex(l-head,-.51*head);vertex(l-head,.51*head);vertex(l,0);
+    }
+    positions.needsUpdate=true;
+  };
 }
 
 // The plate is still the specimen mesh. At subdivision points interpolate

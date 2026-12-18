@@ -349,6 +349,10 @@ summary::marker { color: var(--gold); }
 .visual .stage { flex: 1; min-height: clamp(480px,58vh,650px); overflow: hidden; }
 .embedded .visual .stage { min-height: clamp(465px,50vw,600px); }
 .visual #instrument { inset: 0; height: 100%; }
+.visual[data-lens=whole] .falloff {
+  position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(ellipse 66% 88% at 50% 46%,transparent 28%,#02091b24 58%,#03081796 100%);
+}
 .visual .stage {
   background:
     radial-gradient(ellipse at 27% 27%, #99684352, transparent 47%),
@@ -369,6 +373,24 @@ summary::marker { color: var(--gold); }
 #preview { position:absolute; bottom:19px; left:14px; border-radius:6px; padding:6px 8px;
   font:10px var(--mono); color:#ffe0ac; background:#08131ce3; pointer-events:none; }
 .visual:not([data-lens=whole]) #preview { display:none; }
+#bridge-preview {
+  position:absolute; left:14px; top:max(104px,19%); width:122px; padding:8px;
+  text-align:left; color:#e5f9ff; font-size:11px; line-height:1.3;
+  border-radius:11px; border-color:#bbe0ff42; background:linear-gradient(125deg,#0e1c2ce8,#050d18db);
+  box-shadow:0 5px 18px #0003,inset 0 1px #ffffff0d;
+}
+#bridge-preview canvas { display:block; height:auto; width:100%; margin:5px auto; }
+#bridge-preview b { float:right; color:#80eedc; }
+#bridge-reading { display:block; color:#ffd794; font:11px var(--mono); text-align:center; }
+#bridge-preview:hover { border-color:#93dad3; background:#13253b; }
+.visual:not([data-lens=whole]) #bridge-preview,
+.visual:has(#phase[aria-pressed=true],#neck[aria-pressed=true],#show-forces[aria-pressed=false]) #bridge-preview,
+#instrument:not([data-ready=whole]) ~ #bridge-preview { display:none; }
+@media(max-width:780px){
+  #bridge-preview { width:92px; left:8px; top:100px; padding:5px; font-size:10px; }
+  #bridge-reading { font-size:9px; }
+  #bridge-preview canvas { width:86%; }
+}
 @media(max-width:490px) {
   #preview { bottom:70px; left:7px; font-size:9px; }
   .camera { bottom:8px; right:8px; }
@@ -422,9 +444,14 @@ summary::marker { color: var(--gold); }
 .bridge-tools [aria-pressed=true] { color:#adfff0; border-color:#65dcc093; background:#184644; }
 @media(max-width:480px) {
   .bridge-tools button { font-size:11px; padding:0 5px; min-height:39px; }
+  .bridge-tools { left:6px; max-width:calc(100% - 68px); }
+}
+@media(max-width:370px) {
+  .bridge-tools button { font-size:10px; padding:0 3px; }
+  .bridge-tools { gap:0; }
 }
 .visual:not([data-lens=bridge]) .bridge-tools,
-.visual:not([data-stress=on]) :is(#elements,#flex),
+.visual:not([data-stress=on]) :is(#elements,#flex,#motion-vectors),
 .visual:not([data-lens=bridge]) #stress, .visual:not([data-stress=on]) .stress-key,
 .visual[data-lens=bridge] #renderer { display: none; }
 .stress-key { position: absolute; inset: auto 12px 9px; pointer-events: none; margin: auto;
@@ -439,7 +466,7 @@ summary::marker { color: var(--gold); }
 .stress-key.rms i { background: linear-gradient(90deg,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
 .stress-key.rms .stress-scale span { font-size:0; }
 .stress-key.rms .stress-scale span::before { content:"0"; font-size:11px; }
-.stress-key.rms .stress-scale span:last-child::before { content:"50 kPa RMS"; }
+.stress-key.rms .stress-scale span:last-child::before { content:"1 MPa RMS"; }
 .stress-key.rms .motion-type { font-size:0; }
 .stress-key.rms .motion-type::before { content:"Max mean displacement"; font-size:12px; }
 .visual[data-lens=air] #instrument:not([data-ready=air]) ~ :is(.mics,.map-key),

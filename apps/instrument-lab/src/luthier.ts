@@ -5,6 +5,91 @@ const V = T.Vector3;
 const {sin, cos, exp, abs, PI} = Math;
 const {lerp, smoothstep} = T.MathUtils;
 
+// Light the fixed timber bays once. Planes remain in world space so
+// parallax, shadows on the floor and specular highlights track the camera.
+export function recitalStage(room:{size:[number,number,number];source:[number,number,number]}) {
+  const [width,length,height]=room.size,[x,z,y]=room.source;
+  const group=new T.Group();
+  const light=(c:CanvasRenderingContext2D,u:number,v:number,w:number,h:number,colour:string)=>{
+    c.save();c.translate(u,v);c.scale(w,h);
+    const falloff=c.createRadialGradient(0,0,0,0,0,1);
+    falloff.addColorStop(0,colour);falloff.addColorStop(1,colour.slice(0,7)+"00");
+    c.fillStyle=falloff;c.fillRect(-1,-1,2,2);c.restore();
+  };
+  function bake(deck:boolean){
+    const canvas=document.createElement("canvas"),c=canvas.getContext("2d")!;
+    canvas.width=2048;canvas.height=deck ? 2048 : 1024;
+    if(deck){
+      c.fillStyle="#170e0a";c.fillRect(0,0,2048,2048);
+      // Quarter-sawn boards with staggered end joints.
+      for(let j=0;j<80;j++){
+        const top=j*25.6;
+        for(let i=-1;i<5;i++){
+          const left=(i+(j*.618)%1)*470;
+          c.fillStyle="hsl(25 41% "+(31+4*sin(i*16+j*87))+"%)";c.fillRect(left,top,468,24);
+          for(let k=0;k<18;k++){
+            c.beginPath();
+            for(let a=0;a<=468;a+=12)c.lineTo(left+a,top+2+k*1.1+sin(.021*a+j+k*.27)*sin(k*5.5));
+            c.strokeStyle=k%4 ? "#30150730" : "#ffdba229";c.lineWidth=.7;c.stroke();
+          }
+        }
+      }
+      const u=2048*x/width,v=2048*z/length;
+      c.fillStyle="#060e1bbf";c.fillRect(0,0,2048,2048);
+      light(c,u,v,286,180,"#ffa55851");
+      for(let i=0;i<6;i++)light(c,(i+.5)*2048/6,0,29,320,"#eda75c23");
+      light(c,u,v-2048*.059/length,88,41,"#1b0a05c0");
+      light(c,u,v-2048*.059/length,10,6,"#060204ff");
+    }else{
+      c.fillStyle="#0b1019";c.fillRect(0,0,2048,1024);
+      for(let j=0;j<128;j++){
+        const a=16*j;
+        c.fillStyle="hsl(215 28% "+(9+1.8*sin(j*57))+"%)";c.fillRect(a,0,13,1024);
+        c.fillStyle="#8facc230";c.fillRect(a,0,2,1024);
+      }
+      // Indirect pools of light around the shaded brass sconces.
+      for(let i=0;i<6;i++){
+        const a=(i+.5)*2048/6;
+        c.fillStyle="#051022";c.fillRect(a-25,0,50,1024);
+        c.fillStyle="#604022";c.fillRect(a-22,0,2,1024);
+        light(c,a,858,120,204,"#ff9b4326");
+        light(c,a,630,102,295,"#ffb76642");
+        light(c,a,722,47,104,"#ffbc5f79");
+        c.fillStyle="#946338";c.fillRect(a-10,690,20,65);
+        c.fillStyle="#fff0bd";c.fillRect(a-7,694,14,55);
+      }
+      const shade=c.createLinearGradient(0,0,0,1024);
+      shade.addColorStop(0,"#080e19ed");shade.addColorStop(.7,"#08102470");
+      shade.addColorStop(1,"#040815b3");
+      c.fillStyle=shade;c.fillRect(0,0,2048,1024);
+      for(const top of [496,913,1001]){
+        c.fillStyle="#130d0a";c.fillRect(0,top,2048,16);
+        c.fillStyle="#483526";c.fillRect(0,top,2048,2);
+      }
+      // Defocus the distant walls once, leaving fine strings sharp.
+      c.filter="blur(4px)";c.drawImage(canvas,0,0);
+    }
+    const texture=new T.CanvasTexture(canvas);
+    texture.anisotropy=16;texture.colorSpace=T.SRGBColorSpace;
+    return texture;
+  }
+  const wall=new T.MeshBasicMaterial({map:bake(false)});
+  const floor=new T.MeshPhysicalMaterial({map:bake(true),roughness:.6,color:0xa8afbc,
+    specularIntensity:.24,envMapIntensity:.24});
+  const centreX=width/2-x,centreZ=length/2-z;
+  const stage=new T.Mesh(new T.PlaneGeometry(width,length),floor);
+  stage.rotation.x=-PI/2;stage.position.set(centreX,-y,centreZ);
+  stage.receiveShadow=true;group.add(stage);
+  for(let i=0;i<4;i++){
+    const piece=new T.Mesh(new T.PlaneGeometry(i%2 ? length : width,height),wall);
+    piece.rotation.y=PI*i/2;
+    piece.position.set(centreX-sin(piece.rotation.y)*width/2,height/2-y,
+      centreZ-cos(piece.rotation.y)*length/2);
+    group.add(piece);
+  }
+  return group;
+}
+
 // Optical finish only. The growth rings and the split maple figure share
 // book-matched coordinates across both halves, including on the recurve.
 export function varnish(maple=false) {

@@ -4,8 +4,8 @@ import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-
 import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
-import { radiation, fieldMap, modalSkin } from "./celloRadiation";
-import { bowModel, carvedBridge, plate, varnish } from "./luthier";
+import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
+import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   signal:ForceSample;
@@ -14,6 +14,7 @@ export type Inspection = {
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
+  room?:{size:[number,number,number];source:[number,number,number]};
   material?:string;
   bowDistance?:number;
   ribbon?:boolean;
@@ -286,6 +287,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const positions=bridgeMesh.geometry.getAttribute("position") as T.BufferAttribute;
   positions.setUsage(T.DynamicDrawUsage);
   const flex=document.getElementById("flex")!;
+  const vectors=document.getElementById("motion-vectors")!;
+  const movement=bridgeVectors(bridgeMesh,bridge.vertices,bridge.thickness);
   const tailAssembly=new T.Group();
   parent.add(tailAssembly);
   const deflection=document.getElementById("deflection")!;
@@ -295,8 +298,13 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const displacement=new Float64Array(bridge.vertices.length*2);
   const motion=new Float32Array(width*displacement.length);
   const elementView=document.getElementById("elements")!;
-  const signed=fieldMap(false), power=fieldMap(true);
-  const rawSigned=fieldMap(false,false), rawPower=fieldMap(true,false);
+  const signed=fieldMap(false,true,true), power=fieldMap(true,true,true);
+  const rawSigned=fieldMap(false,false,true), rawPower=fieldMap(true,false,true);
+  const thumbnail=document.querySelector<HTMLCanvasElement>("#bridge-preview canvas")!;
+  const ctx=thumbnail.getContext("2d")!;
+  const section=ctx.createImageData(thumbnail.width,thumbnail.height);
+  const sampleSection=bridgePixels(bridge.vertices,bridge.faces,thumbnail.width,thumbnail.height);
+  const miniature=document.getElementById("bridge-reading")!;
   const heat=new T.MeshBasicMaterial({side:T.DoubleSide,map:signed,toneMapped:false});
   const uv=bridgeMesh.geometry.getAttribute("uv") as T.BufferAttribute;
   uv.setUsage(T.DynamicDrawUsage);
@@ -337,12 +345,12 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   }
   const value=document.getElementById("stress-value")!;
   let lastProbe:Inspection|undefined;
-  function stressMap(active:boolean,probe:Inspection) {
+  function stressMap(active:boolean,probe:Inspection,preview:boolean) {
     tailAssembly.visible=!active;
     carving.visible=!active;
     bridgeMesh.visible=active;
     bridgeMesh.material=heat;
-    if (!active || lastProbe===probe) return;
+    if ((!active && !preview) || lastProbe===probe) return;
     lastProbe=probe;
     // Replay the same signed load case at every vertex, including the
     // two wall seams. Never displace a node using an unsigned RMS load.
@@ -354,8 +362,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       displacement[i]=d;
       if(i%2)maximum=Math.max(maximum,Math.hypot(displacement[i-1]!,d));
     }
-    const scale=flex.getAttribute("aria-pressed")==="true"
+    const scale=maximum>0 && flex.getAttribute("aria-pressed")==="true"
       ? Math.min(4000,Math.floor(.005/maximum)) : 0;
+    movement(active && vectors.getAttribute("aria-pressed")==="true",displacement,scale,maximum);
     for(let i=0;i<nodeIds.length;i++){
       const node=nodeIds[i]!,rest=bridge.vertices[node]!;
       positions.setX(i,rest.x+scale*displacement[2*node]!);
@@ -368,7 +377,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     const rms=!!probe.moment;
     const raw=elementView.getAttribute("aria-pressed")==="true";
     stressKey.classList.toggle("rms",rms);
-    heat.map=raw ? (rms?rawPower:rawSigned) : (rms?power:signed);
+    const palette=raw ? (rms?rawPower:rawSigned) : (rms?power:signed);
+    heat.map=palette;
     nodal.fill(0);
     for (let i=0;i<count;i++) {
       const pa=alongGrain(basis,width*i,probe.links,probe.moment);
@@ -382,13 +392,18 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
       const node=bridge.faces[3*i+j]!;
       const pa=raw ? stressPa[i]! : nodal[node]!/weights[node]!;
-      const u=rms ? pa/50000 : .5+pa/100000;
+      const u=rms ? pa/1e6 : .5+pa/2e6;
       uv.setXY(i*3+j,u,.5);
       uv.setXY((i+count)*3+2-j,u,.5);
     }
     for(let i=6*count;i<uv.count;i++)uv.setXY(i,rms?0:.5,.5);
     uv.needsUpdate=true;
     value.textContent="Peak "+(peak/1000).toFixed(1)+" kPa";
+    if(preview){
+      sampleSection(uv,palette,section.data);
+      ctx.putImageData(section,0,0);
+      miniature.textContent=(peak/1000).toFixed(1)+(rms?" kPa RMS":" kPa");
+    }
   }
   const shade = finish(0x1c0b08,0);
   shade.roughness=.83;
@@ -652,8 +667,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   rod(parent, v(0,-.547,-.059), v(0,-.581,-.059), .015,.01,black);
   rod(parent, v(0,-.56,-.059), v(0,-.563,-.059), .014,.014,brass);
   rod(parent, v(0,-.579,-.059), v(0,-.583,-.059), .009,.007,silver);
-  rod(parent, v(0,-.581,-.059), v(0,-.67,-.059), .003,.003,silver);
-  rod(parent, v(0,-.666,-.059), v(0,-.681,-.059), .007,.008,black);
+  const floorY=-(stroke.room?.source[2]??.681);
+  rod(parent, v(0,-.581,-.059), v(0,floorY+.011,-.059), .004,.004,silver);
+  rod(parent, v(0,floorY+.015,-.059), v(0,floorY,-.059), .007,.008,black);
 
   // Keep the playing bow, probe markers and false-colour stress mesh
   // independent of the instrument finish. Share finishes across parts.
@@ -842,7 +858,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const scene = new T.Scene(), cello = new T.Group();
   const studio=studioLights(false),polished=studioLights(true);
   scene.environment=stroke.material==="gold-14k-px0314" ? polished : studio;
-  scene.environmentIntensity=.32;
+  scene.environmentIntensity=.41;
+  const room=stroke.room ? recitalStage(stroke.room) : undefined;
+  if(room)scene.add(room);
   scene.add(cello, new T.HemisphereLight(0xe0edff, 0xb26135, .18));
   const light = (pos: T.Vector3, color: number, intensity: number) => {
     const l = new T.DirectionalLight(color, intensity);
@@ -850,17 +868,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     scene.add(l);
     return l;
   };
-  const key = light(v(-1.12,.48,.63),0xffe8c6,2.68);
+  const key = light(v(-1.12,1.52,.73),0xffe3bb,3.08);
   key.castShadow = true;
   key.shadow.mapSize.set(2048,2048);
-  Object.assign(key.shadow.camera,{left:-.72,right:.72,bottom:-.72,top:.72,near:.1,far:3});
+  Object.assign(key.shadow.camera,{left:-.86,right:.86,bottom:-.96,top:.96,near:.1,far:4.5});
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.normalBias = .00065;
   key.shadow.bias = -.00009;
   key.shadow.radius=4;
-  light(v(.34,.47,-.8),0xffac62,2.8);
-  light(v(.24,-.87,.42),0xb6cdff,1.08);
-  light(v(-.84,-.28,-.67),0x8dcaff,2.6);
+  light(v(.34,.47,-.8),0xffb66b,3.1);
+  light(v(.65,-.38,.52),0xc0dfff,.72);
+  light(v(-.84,-.28,-.67),0x8dcaff,1.8);
   const {material,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
@@ -876,7 +894,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // The focus plane passes through the selected landmark. Use a flat
   // projection only for the metric polar slice and receiver positions.
   const focus=1.65;
-  const lensCamera=new T.PerspectiveCamera(35,1,.08,6);
+  const lensCamera=new T.PerspectiveCamera(35,1,.08,23);
   const fieldCamera=new T.OrthographicCamera(-1,1,1,-1,.08,6);
   let camera:T.Camera=lensCamera;
   const target = new T.Vector3();
@@ -962,9 +980,10 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         settle=window.setTimeout(()=>draw(remaining-1),remaining===stillSamples ? 120 : 16);
     };
     pose();
+    if(room)room.visible=lens==="whole" && camera.position.y>-(stroke.room!.source[2])+.02;
     // Commit the readout and mesh from one probe, even when the audio
     // clock has delivered several samples during the last GPU frame.
-    if(inspection)stressMap(heat,inspection);
+    if(inspection)stressMap(heat,inspection,lens==="whole");
     if(inspection)plateField(inspection);
     if(heat)mark(lensCamera,canvas);
     const show=!layer.hidden && lens!=="air" && lens!=="modes" && !detail;
@@ -1010,15 +1029,18 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     const w = Math.max(1,canvas.clientWidth), h = Math.max(1,canvas.clientHeight);
     if(w!==lastWidth || h!==lastHeight){
       lastWidth=w;lastHeight=h;
-      renderer.setPixelRatio(Math.min(2.5,Math.sqrt(2850000/(w*h))));
+      // At 1× output resolve a complete 2×2 footprint per pixel. A
+      // fractional 2.5× scale gave alternating weights on fine wires.
+      renderer.setPixelRatio(Math.min(Math.max(2,Math.min(3,window.devicePixelRatio)),Math.sqrt(2850000/(w*h))));
       renderer.setSize(w,h,false);
     }
     const aspect = w / Math.max(h,1);
     const portrait=lens==="whole" && framing==="full";
     const body=lens==="whole" && framing==="body";
-    roll=portrait ? T.MathUtils.lerp(.23,.83,T.MathUtils.smoothstep(aspect,.75,1.4))
+    roll=room && lens==="whole" ? 0 : portrait ? T.MathUtils.lerp(.23,.83,T.MathUtils.smoothstep(aspect,.75,1.4))
       : body ? T.MathUtils.lerp(.18,.59,T.MathUtils.smoothstep(aspect,.7,1.38)) : 0;
-    height = lens==="air" ? Math.max(span,2.66/aspect)/zoom : portrait ?
+    height = lens==="air" ? Math.max(span,2.66/aspect)/zoom : portrait && room ?
+      Math.max(1.78,1.03/aspect)/zoom : portrait ?
       Math.max(1.42*Math.cos(roll)+.145, (1.4*Math.sin(roll)+.29)/aspect)/zoom :
       span*Math.max(1,.8/aspect)/zoom;
     if(lens==="air"){
@@ -1112,10 +1134,10 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     detail=framing==="neck";
     const body=framing==="body";
     for(const button of frames)button.setAttribute("aria-pressed",String(button.id===framing));
-    target.set(0,detail ? .365 : body ? -.206 : -.058,detail ? -.055 : body ? .049 : -.039);
+    target.set(0,detail ? .365 : body ? -.206 : room ? -.127 : -.058,detail ? -.055 : body ? .049 : -.039);
     span=detail ? .704 : body ? .789 : 1.46;
-    elevation=detail ? .045 : body ? -.39 : -.23;
-    azimuth=detail ? 1.12 : body ? .57 : .49;
+    elevation=detail ? .045 : body ? -.32 : room ? .12 : -.23;
+    azimuth=detail ? 1.12 : body ? .57 : room ? .326 : .49;
   }
   function distance(value:number, redraw=true) {
     zoom=T.MathUtils.clamp(value,.5,6);

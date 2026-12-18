@@ -145,6 +145,12 @@ async function start() {
     }finally{if(loadingModes===owner)loadingModes=undefined;}
   }
   let stress=true;
+  el("bridge-preview").onclick=()=>{
+    stress=true;
+    pressed(el("stress"),true);
+    document.querySelector<HTMLButtonElement>('[data-view="bridge"]')!.click();
+    el("instrument").focus({preventScroll:true});
+  };
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
   const scene = load(bridgePath(gold)).then(bytes=>celloStage(el("instrument"), take,bytes));
@@ -302,7 +308,7 @@ async function start() {
     changeLens("bridge");
     paint();
   };
-  for(const button of [el("elements"),el("flex")]){
+  for(const button of [el("elements"),el("flex"),el("motion-vectors")]){
     button.onclick=()=>{
       pressed(button,button.getAttribute("aria-pressed")!=="true");
       paint();
@@ -316,7 +322,7 @@ async function start() {
       : prelude && stringsVisible && quantity.value==="normal"
       ? "The bow presses into the string as it pulls across it. Green shows the bridge reaction perpendicular to the hair."
       : lens==="bridge" && stress
-      ? "Click a triangle to track its stress. Click again to follow the peak. Slow motion separates tension from compression. Flex magnifies the motion with the feet fixed."
+      ? "Click a triangle to track stress. Arrows show displacement relative to the largest movement. Pause or use Slow motion to separate tension from compression."
       : lessons[lens]!;
   }
   function changeLens(name:string) {
@@ -386,7 +392,7 @@ async function start() {
     }
     const index=air ? Math.min(air.count-1,Math.round((airTime ?? sample/take.rate)*air.rate)) : 0;
     if (lens==="spectrum") chart?.draw(index,listener,band);
-    const average=lens==="bridge" && stress && source;
+    const average=(lens==="whole" || (lens==="bridge" && stress)) && source;
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
        modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",

@@ -9,7 +9,8 @@ import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude, verifyRecording } from "../src/celloPrelude.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
-import { Group, Vector3 } from "three";
+import { Group, Vector3, Float32BufferAttribute } from "three";
+import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
 const bytes = readFileSync(new URL("../src/cello-stroke.bin", import.meta.url));
@@ -17,6 +18,39 @@ const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset 
 // Run a second native take with its matching air probes, without swapping Lab assets.
 const performanceDir=process.env.CELLO_PERFORMANCE_DIR ??
   fileURLToPath(new URL("../src/cello-performance/",import.meta.url));
+
+test("G1. Bridge section interpolates signed stresses before colouring and preserves apertures",()=>{
+  const points=[new Vector3(-1,0,0),new Vector3(1,0,0),new Vector3(0,0,2)];
+  const draw=bridgePixels(points,[0,1,2],9,9);
+  const uv=new Float32BufferAttribute([0,0,1,0,.5,0],2);
+  const texture=fieldMap(false,false,true);
+  const image=new Uint8ClampedArray(9*9*4);
+  draw(uv,texture,image);
+  assert.equal(image[3],0);
+  assert.equal(image[4*40+3],255);
+  const centre=texture.image.width/2*4;
+  assert.deepEqual([...image.slice(160,164)],[...texture.image.data.slice(centre,centre+4)]);
+  assert.ok(image[4*58+2]>image[4*58]);
+  assert.ok(image[4*60+2]<image[4*60]);
+});
+
+test("G3. Both bridge skins reverse their arrows on load reversal and go quiet at rest",()=>{
+  const parent=new Group(), draw=bridgeVectors(parent,[new Vector3()],.006);
+  const arrows=parent.children[0],p=arrows.geometry.getAttribute("position");
+  for(const sign of [1,-1]){
+    draw(true,new Float64Array([sign*2e-7,sign*1e-7]),0,Math.hypot(2e-7,1e-7));
+    for(const tip of [6,13]){
+      assert.ok(sign*p.getX(tip)>0 && sign*p.getZ(tip)<0);
+      assert.ok(Math.abs(Math.hypot(p.getX(tip),p.getZ(tip))-.009)<1e-8);
+    }
+    const normal=i=>new Vector3().subVectors(new Vector3().fromBufferAttribute(p,i+1),
+      new Vector3().fromBufferAttribute(p,i)).cross(new Vector3().subVectors(
+      new Vector3().fromBufferAttribute(p,i+2),new Vector3().fromBufferAttribute(p,i))).y;
+    assert.ok(normal(0)<0 && normal(7)>0);
+  }
+  draw(true,new Float64Array(2),0,0);
+  assert.equal(arrows.visible,false);
+});
 
 test("G3. Phase plots use only the last 24 ms on either probe clock", () => {
   for(const rate of [3000,48000]){
@@ -307,7 +341,12 @@ test("G3. The shell map follows the direct paths with independent aperture and w
   const music=decodePrelude(take.buffer.slice(take.byteOffset,take.byteOffset+take.byteLength));
   const air=await readAir(data,take,music.count/music.rate);
   const meta=JSON.parse(take.subarray(8,8+take.readUInt32LE(4)));
-  assert.ok(meta.room.order>1 && meta.room.coverage>0);
+  assert.ok(meta.room.order>1 && meta.room.humidity===.5);
+  const {sides,rear,ceiling,gapsMm}=meta.room;
+  assert.ok(0<sides && sides<ceiling && ceiling<rear && rear<=1);
+  assert.deepEqual(gapsMm,[8,24]);
+  const metal=readFileSync(join(performanceDir,"gold","cello-prelude.bin"));
+  assert.deepEqual(JSON.parse(metal.subarray(8,8+metal.readUInt32LE(4))).room,meta.room);
   assert.ok(air.positions.every((mic,i)=>mic.some((p,j)=>j%2===0 && Math.abs(p-air.rays[2*i+1][j/2])>.03)));
   const grid=pressureGrid(air,[1],[-Math.PI/4,0,Math.PI/4]);
   assert.equal(air.rays.length,7);

@@ -69,11 +69,45 @@ def lined_paths(cells, delta, floor, wall, panel, fraction):
     if not 0 <= fraction <= 1:
         raise ValueError("Invalid panel coverage")
     admittance = (1-fraction)*wall + fraction*panel
-    mu = abs(delta)/np.linalg.norm(delta, axis=1)[:, None]
+    return cavity_paths(cells, delta, [(admittance, admittance)]*2+[(floor, admittance)],
+                        np.zeros_like(panel))
+
+
+def air_propagation(rate, size, humidity):
+    """Complex excess propagation constant in 20 °C air at 101325 Pa.
+
+    Use fs-material/src/iso9613.rs iso9613_terms at reference T and p.
+    Each relaxation a*r*s/(s+r) has real part a*r*f²/(r²+f²) at s=i*f.
+    Keep its dispersion as well as loss, relative to the wavefront.
+    Approximate the classical f² limit by a fast passive pole at rate Hz.
+    """
+    if not (0 <= humidity <= 1 and rate > 0 and size > 0 and size%2 == 0):
+        raise ValueError("Invalid air propagation grid or relative humidity")
+    t = 293.15
+    h = 100*humidity*10**(4.6151-6.8346*(273.16/t)**1.261)
+    oxygen = 24+4.04e4*h*(.02+h)/(.391+h)
+    nitrogen = 9+280*h
+    # Bilinear derivative in cycles/s. Avoid a singularity at Nyquist.
+    z = np.exp(-2j*np.pi*np.fft.rfftfreq(size))
+    u, v = rate/np.pi*(1-z), 1+z
+    return sum(a*r*u/(u+r*v) for a, r in (
+        (.01275*np.exp(-2239.1/t), oxygen),
+        (.1068*np.exp(-3352/t), nitrogen),
+        (1.84e-11*rate, rate)))
+
+
+def cavity_paths(cells, delta, walls, air):
+    """Each low/high face has its own admittance. Exclude geometric delay."""
+    distance = np.linalg.norm(delta, axis=1)[:, None]
     hits = abs(cells)
-    bottom = (hits[:, 2]+(cells[:, 2] < 0))//2
-    hits[:, 2] -= bottom
-    transfer = (reflection(mu[:, 2], floor)**bottom)[:, None].astype(complex)
-    for cosine, count in zip(mu.T, hits.T):
-        transfer = transfer * reflection(cosine[:, None], admittance)**count[:, None]
+    low = (hits+(cells < 0))//2
+    transfer = np.exp(-distance*air).astype(complex, copy=False)
+    for axis, (left, right) in enumerate(walls):
+        cosine = abs(delta[:, axis:axis+1])/distance
+        if left is right:
+            transfer *= reflection(cosine, left)**hits[:, axis:axis+1]
+        else:
+            n = low[:, axis:axis+1]
+            transfer *= reflection(cosine, left)**n
+            transfer *= reflection(cosine, right)**(hits[:, axis:axis+1]-n)
     return np.fft.irfft(transfer, axis=1)

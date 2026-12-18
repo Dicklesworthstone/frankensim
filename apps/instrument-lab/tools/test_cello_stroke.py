@@ -256,6 +256,29 @@ class CelloStroke(unittest.TestCase):
         self.assertAlmostEqual(response[2, 0].real, reflection(1, .65*wall))
         self.assertLess(abs(response[2, 64]), abs(response[2, 3]))
 
+    def test_air_and_distinct_room_faces(self):
+        """G1/G3. ISO table band, passive travel and mirror/parity laws."""
+        import numpy as np
+        from room_boundary import air_propagation, cavity_paths, paths
+        air = air_propagation(48000, 4800, .50)
+        self.assertEqual(air[0], 0)
+        self.assertGreaterEqual(air.real.min(), 0)
+        self.assertTrue(4 < 8686*air[100].real < 6)
+        self.assertGreater(air[400].real, air[100].real)
+        with self.assertRaises(ValueError):
+            air_propagation(48000, 1024, 50)
+        cells = np.array([[0, 0, 0], [0, -3, 0], [0, 3, 0], [-2, -1, 4]])
+        delta = np.array([[0., -1., 0.], [0., -35., 0.], [0., 37., 0.], [-16., -9., 24.]])
+        walls = [(.02, .02), (.03, .21), (.04, .37)]
+        impulse = cavity_paths(cells, delta, walls, air)
+        gain = paths(cells, delta, walls)
+        np.testing.assert_allclose(impulse.sum(axis=1), gain)
+        self.assertGreater(gain[1], gain[2])
+        # Compare a 35 m flight to 35 identical 1 m flights in cascade.
+        h = np.fft.rfft(impulse)
+        np.testing.assert_allclose(h[1], gain[1]*h[0]**35, atol=1e-13)
+        self.assertLess(np.max(abs(impulse[:, -16:])), 1e-9)
+
     def test_prelude_propagation(self):
         """G1. Geometric floor echo."""
         import numpy as np
