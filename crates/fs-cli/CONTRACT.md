@@ -1,5 +1,41 @@
 # CONTRACT: fs-cli
 
+## Durable Design-Ledger & Format-9 Package Provenance for `cooling-cht` and `kitchen-run` (`3gc12.28.3`)
+
+Both `frankensim [--json] cooling-cht <scene.json> [--ledger <ledger.db>]` and
+`frankensim [--json] kitchen-run <request.json> <out_dir> [--ledger <ledger.db>]`
+record durable provenance in `fs-ledger` and seal a format-9 `EvidencePackage`
+verified by `fs-checker` whenever `--ledger <ledger.db>` is supplied (omitting
+`--ledger` preserves the existing stdout and schema surface byte for byte):
+
+- **Refusal atomicity:** inputs are admitted and solved/screened completely
+  before the ledger file is opened or created; any refused or invalid request
+  commits zero ops and zero partial artifacts.
+- **Content-addressed input lineage (`EdgeRole::In`):** `cooling-cht` records
+  the scene JSON (`cht-scene-source`) plus every referenced external material
+  pack (`cht-material-pack`), gas source triple (`cht-gas-source-pack`), and
+  STL mesh (`cht-stl-geometry`); `kitchen-run` records the request JSON
+  (`kitchen-request-source`) plus the embedded equipment table
+  (`kitchen-equipment-spec`). `frankensim lineage <result_artifact> <ledger.db>`
+  walks causally from outputs back to inputs.
+- **Replay-audit determinism:** wall-clock durations are recorded solely as the
+  non-semantic `driver.consumed_wall_s` ledger metric and stripped alongside
+  host-specific paths (`vtk`) and thread counts (`threads`) from sealed
+  artifacts, receipts, and Five Explicits so two executions of identical inputs
+  pass `frankensim replay-audit L1.db L2.db` cleanly regardless of host speed.
+- **Honest evidence colors and no-claims:** `cooling-cht` seals `Estimated`
+  single-resolution claims (`L4 Validated` status applies only within the
+  declared Pires-Fonseca 2024 laminar flat-strip-fin domain `Re in [820, 2000]`
+  verified by `scripts/e2e/level_c_validation.sh`, which records real ledgers
+  and package Merkle roots alongside `cooling-cht-e2e-receipt.json`);
+  `kitchen-run` seals `Estimated` claims carrying the non-waivable
+  `PreOperationalDesignScreen/NoRegulatoryCertification` authority boundary and
+  preserves `frankensim.kitchen_run.v1` schema compatibility.
+- **Solver-free verification & export:** `frankensim package <run-id> <ledger.db>`
+  and `frankensim report <run-id> <ledger.db>` verify the sealed receipt,
+  producing op, input/output lineage edges, and format-9 Merkle root via
+  `fs_checker::check` without invoking any solver.
+
 ## Precision and fidelity-ladder budgets (`3gc12.15.5`)
 
 Assembly runs lower through `lowering_registry_for(admitted.precision, policy)`

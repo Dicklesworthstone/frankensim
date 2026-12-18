@@ -275,9 +275,16 @@ pub(crate) fn package_path(
     if run_id.starts_with("system-") {
         return crate::system_ledger::export("package", run_id, ledger_path, mode);
     }
-    let export = match export_package("package", run_id, ledger_path, mode) {
-        Ok(export) => export,
-        Err(output) => return output,
+    let export = if crate::workflow_ledger::is_workflow_run_id(run_id) {
+        match crate::workflow_ledger::export_package("package", run_id, ledger_path, mode) {
+            Ok(export) => export,
+            Err(output) => return output,
+        }
+    } else {
+        match export_package("package", run_id, ledger_path, mode) {
+            Ok(export) => export,
+            Err(output) => return output,
+        }
     };
     let report = match coverage {
         Some(standard) => {

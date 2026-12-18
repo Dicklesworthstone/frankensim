@@ -3071,3 +3071,179 @@ fn emissive_block_in_a_vented_column_runs_cooler_and_closes_with_radiation() {
         "{radiated:?}"
     );
 }
+
+fn run_cli(args: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn cooling_cht_ledger_records_replay_audit_lineage_package_and_tamper_rejection() {
+    let dir = std::env::temp_dir().join(format!(
+        "fs-cooling-cht-ledger-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Build a real material pack to prove causal lineage back to scene + pack.
+    let pack_bytes = thermal_pack(200.0, 900.0);
+    let pack_hash = fs_blake3::hash_bytes(&pack_bytes).to_hex();
+    let pack_path = dir.join("al_fin.fsmcdpk");
+    std::fs::write(&pack_path, &pack_bytes).unwrap();
+
+    // Pires-Fonseca laminar flat-strip-fin geometry scaled to a fast coarse grid.
+    let scene_json = r#"{
+      "schema": "frankensim.cooling-cht.v1",
+      "grid": {
+        "x": [{"to_m": 0.090, "voxel_m": 0.015}],
+        "y": [
+          {"to_m": 0.00093, "voxel_m": 0.000465},
+          {"to_m": 0.00136, "voxel_m": 0.00043}
+        ],
+        "z": [{"to_m": 0.0113, "voxel_m": 0.002825}]
+      },
+      "fluid": {
+        "density_kg_m3": 1.204,
+        "specific_heat_j_kg_k": 1007.0,
+        "conductivity_w_m_k": 0.02514,
+        "kinematic_viscosity_m2_s": 1.516e-5
+      },
+      "materials": [{
+        "name": "aluminium",
+        "source": {
+          "mode": "frozen",
+          "pack": "al_fin.fsmcdpk",
+          "state": [{"name": "T", "value": "300 K", "kind": "legacy"}]
+        }
+      }],
+      "solids": [
+        {"material": "aluminium", "min_m": [0.0, 0.00093, 0.0], "max_m": [0.090, 0.00136, 0.0113]}
+      ],
+      "faces": {
+        "x-": {"type": "inlet", "velocity_m_s": [3.90, 0.0, 0.0], "temperature_k": 291.15},
+        "x+": {"type": "opening", "ambient_k": 291.15},
+        "y-": {"type": "symmetry"},
+        "y+": {"type": "symmetry"},
+        "z-": {"type": "wall", "temperature_k": 313.15},
+        "z+": {"type": "wall"}
+      },
+      "solver": {"tolerance": 1e-6, "energy_convection": "exponential", "momentum_convection": "minmod"}
+    }"#;
+    let scene_path = dir.join("pires_fin.json");
+    std::fs::write(&scene_path, scene_json).unwrap();
+    let scene_hash = fs_blake3::hash_bytes(scene_json.as_bytes()).to_hex();
+
+    let l1 = dir.join("L1.db");
+    let l2 = dir.join("L2.db");
+    let (c1, out1, err1) = run_cli(&[
+        "--json",
+        "cooling-cht",
+        scene_path.to_str().unwrap(),
+        "--ledger",
+        l1.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, 0, "L1 failed: {err1}");
+    let (c2, out2, err2) = run_cli(&[
+        "--json",
+        "cooling-cht",
+        "--ledger",
+        l2.to_str().unwrap(),
+        scene_path.to_str().unwrap(),
+    ]);
+    assert_eq!(c2, 0, "L2 failed: {err2}");
+
+    let d1 = J::parse(out1.trim()).unwrap();
+    let d2 = J::parse(out2.trim()).unwrap();
+    let run_id = d1.str_field("run").unwrap();
+    let pkg_root_hex = d1.str_field("package_root").unwrap();
+    let result_art = d1.str_field("result_artifact").unwrap();
+    assert!(run_id.starts_with("cht-"), "{run_id}");
+    assert_eq!(d2.str_field("run"), Some(run_id));
+    assert_eq!(d2.str_field("package_root"), Some(pkg_root_hex));
+    assert_eq!(d2.str_field("result_artifact"), Some(result_art));
+    assert_eq!(d1.str_field("source_artifact"), Some(scene_hash.as_str()));
+    assert_eq!(d1.str_field("checker"), Some("pass"));
+
+    // 2. replay-audit across L1.db and L2.db must be clean despite wall-clock diffs.
+    let (rc, rout, rerr) = run_cli(&[
+        "--json",
+        "replay-audit",
+        l1.to_str().unwrap(),
+        l2.to_str().unwrap(),
+    ]);
+    assert_eq!(rc, 0, "replay-audit failed: {rout} {rerr}");
+    let rdoc = J::parse(rout.trim()).unwrap();
+    assert_eq!(rdoc.str_field("status"), Some("clean"));
+    assert_eq!(rdoc.get("clean"), Some(&J::Bool(true)));
+    assert_eq!(rdoc.get("compared").and_then(J::as_f64), Some(1.0));
+
+    // 3. lineage on the output result artifact must walk back to scene AND material pack.
+    let (lc, lout, lerr) = run_cli(&["--json", "lineage", result_art, l1.to_str().unwrap()]);
+    assert_eq!(lc, 0, "lineage failed: {lout} {lerr}");
+    assert!(lout.contains(&scene_hash), "lineage missing scene hash: {lout}");
+    assert!(lout.contains(&pack_hash), "lineage missing material pack hash: {lout}");
+
+    // 4. package export + independent solver-free fs-checker + tamper negative controls.
+    let (pc, pout, perr) = run_cli(&["--json", "package", run_id, l1.to_str().unwrap()]);
+    assert_eq!(pc, 0, "package export failed: {pout} {perr}");
+    let pdoc = J::parse(pout.trim()).unwrap();
+    assert_eq!(pdoc.str_field("checker"), Some("pass"));
+    assert_eq!(pdoc.str_field("merkle_root"), Some(pkg_root_hex));
+    let pkg_path = pdoc.str_field("package").unwrap();
+    let pkg_text = std::fs::read_to_string(pkg_path).unwrap();
+    let expected_root = fs_blake3::ContentHash::from_hex(pkg_root_hex).unwrap();
+    let ok_report = fs_checker::check_json(&pkg_text, Some(expected_root), None);
+    assert!(ok_report.passed(), "independent fs-checker failed: {ok_report:?}");
+
+    // Tamper (a): mutate one numeric QoI digit without updating expected_root.
+    let mutated_qoi = pkg_text.replacen("cells=", "cells=9", 1);
+    assert_ne!(mutated_qoi, pkg_text);
+    let qoi_report = fs_checker::check_json(&mutated_qoi, Some(expected_root), None);
+    assert!(!qoi_report.passed(), "tampered QoI must fail fs-checker");
+    assert!(
+        qoi_report
+            .findings()
+            .iter()
+            .any(|f| f.kind == "content-address-mismatch" || f.kind == "parse-refused"),
+        "unexpected tamper findings: {:?}",
+        qoi_report.findings()
+    );
+
+    // Tamper (b): mutate evidence-color / no-claim text without updating expected_root.
+    let mutated_color = pkg_text.replacen("Estimated", "Validated", 1);
+    assert_ne!(mutated_color, pkg_text);
+    let color_report = fs_checker::check_json(&mutated_color, Some(expected_root), None);
+    assert!(!color_report.passed(), "tampered evidence color must fail fs-checker");
+    assert!(
+        color_report
+            .findings()
+            .iter()
+            .any(|f| f.kind == "content-address-mismatch" || f.kind == "parse-refused"),
+        "unexpected color tamper findings: {:?}",
+        color_report.findings()
+    );
+
+    // 5. Refusal atomicity: invalid scene with --ledger bad.db must leave zero DB created.
+    let bad_scene = dir.join("bad_scene.json");
+    std::fs::write(&bad_scene, r#"{"schema":"frankensim.cooling-cht.v1","size_m":[-1,1,1]}"#).unwrap();
+    let bad_db = dir.join("bad.db");
+    let (bc, _, _) = run_cli(&[
+        "--json",
+        "cooling-cht",
+        bad_scene.to_str().unwrap(),
+        "--ledger",
+        bad_db.to_str().unwrap(),
+    ]);
+    assert_ne!(bc, 0, "invalid scene must be refused");
+    assert!(!bad_db.exists(), "refused run must not create bad.db");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

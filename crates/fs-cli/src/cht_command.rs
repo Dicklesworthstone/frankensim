@@ -47,7 +47,7 @@ const MAX_STL_BYTES: u64 = 256 * 1024 * 1024;
 const SCHEMA: &str = "frankensim.cooling-cht.v1";
 const RESULT_SCHEMA: &str = "frankensim.cooling-cht.result.v1";
 const NO_CLAIM: &str = "constant-property incompressible flow (steady, or marched when declared) on a staircase voxel grid, uniform or graded, at one declared resolution (no mesh-convergence claim; a grid_convergence block measures one); Boussinesq buoyancy only when gravity is declared; turbulence through optional equilibrium LVEL or explicit transient Smagorinsky/WALE (exploration only; no resolved turbulent spectrum, transition or turbulent DNS qualification); temperature dependence through declared solid conductivity and volumetric heat-capacity tables and compact junction heat-capacity tables (fluid properties constant); ordinary solid storage integrates capacity over temperature at fixed reference voxel volume; compact models use one junction temperature and require an explicit total heat_capacity_j_k or bounded heat_capacity_table_j_k for energy marches; tabulated storage integrates the declared heat capacity without extrapolation or inferred latent heat (occupied compact cells add no separate volumetric storage); radiation only between gray diffuse exposed solid faces and to the surroundings seen through openings, inlets and fans (Monte Carlo exchange factors on face patches; walls and non-emitting solids reflect perfectly; transparent air); selected spatial convection schemes do not change temporal order or establish general multidimensional accuracy; Estimated numerical evidence, not validated hardware or a ledger-backed .fsim run";
-const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json>\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids reflect; radiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nResults are Estimated single-resolution numerical evidence.\n";
+const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json> [--ledger <ledger.db>]\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nPass --ledger <ledger.db> to record inputs, deterministic outputs, Five\nExplicits and a sealed format-9 EvidencePackage in fs-ledger (checkable by\nfs-checker, auditable via replay-audit and lineage, exportable via package).\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids reflect; radiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nResults are Estimated single-resolution numerical evidence.\n";
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -1837,6 +1837,7 @@ fn execute_unsteady(
     radiation: Option<&RadiationConfig>,
     gate: &CancelGate,
     json_mode: bool,
+    capture_json: Option<&mut String>,
 ) -> Result<String> {
     let ambient = scene.faces.iter().find_map(|rule| match rule {
         FaceRule::Inlet { temperature, .. } | FaceRule::Fan { temperature, .. } => {
@@ -2030,7 +2031,7 @@ fn execute_unsteady(
     } else {
         NO_CLAIM
     };
-    if json_mode {
+    if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"solver\":{},\"cells\":{},\"fluid_cells\":{},\"voxel_m\":{},\"graded\":{}",
             quote(RESULT_SCHEMA),
@@ -2123,51 +2124,60 @@ fn execute_unsteady(
             num(wall_s)?,
             quote(no_claim)
         );
-        Ok(out)
-    } else {
-        let mut out = format!(
-            "status=completed\nsolver={solver_name}\ncells={}\nfluid_cells={}\nsteps={}\nsweeps={sweeps}\nscheme={scheme}\nworst_step_closure_j={worst_closure:e}\npeak_solid_temperature_k={peak}\nfinal_max_solid_temperature_k={}\n",
-            domain.cell_count(),
-            domain.fluid_count(),
-            records.len(),
-            solids_max(&run.temperature)
-        );
-        scene.convection.append_text(&mut out);
-        if let Some(sgs) = &sgs {
-            sgs.text(&mut out);
+        if let Some(slot) = capture_json {
+            *slot = out.clone();
         }
-        if let Some(feedback) = &material_feedback {
-            let _ = writeln!(out, "material_feedback={feedback}");
+        if json_mode {
+            return Ok(out);
         }
-        if let Some(feedback) = &endpoint_feedback {
-            let _ = writeln!(out, "endpoint_coupling={feedback}");
-        }
-        for (name, power, last_max, mean_max) in &source_rows {
-            let _ = writeln!(
-                out,
-                "source={name} power_w={power} final_max_temperature_k={last_max:.4} mean_max_temperature_k={mean_max:.4}"
-            );
-        }
-        for (name, t, v, _) in &probes {
-            let _ = writeln!(
-                out,
-                "probe={name} temperature_k={t:.4} velocity_m_s=({:e},{:e},{:e})",
-                v[0], v[1], v[2]
-            );
-        }
-        if let Some(path) = &scene.vtk {
-            let _ = writeln!(out, "vtk={}", path.display());
-        }
+    }
+    let mut out = format!(
+        "status=completed\nsolver={solver_name}\ncells={}\nfluid_cells={}\nsteps={}\nsweeps={sweeps}\nscheme={scheme}\nworst_step_closure_j={worst_closure:e}\npeak_solid_temperature_k={peak}\nfinal_max_solid_temperature_k={}\n",
+        domain.cell_count(),
+        domain.fluid_count(),
+        records.len(),
+        solids_max(&run.temperature)
+    );
+    scene.convection.append_text(&mut out);
+    if let Some(sgs) = &sgs {
+        sgs.text(&mut out);
+    }
+    if let Some(feedback) = &material_feedback {
+        let _ = writeln!(out, "material_feedback={feedback}");
+    }
+    if let Some(feedback) = &endpoint_feedback {
+        let _ = writeln!(out, "endpoint_coupling={feedback}");
+    }
+    for (name, power, last_max, mean_max) in &source_rows {
         let _ = writeln!(
             out,
-            "wall_s={wall_s:.3}\nevidence=Estimated\nno_claim={no_claim}"
+            "source={name} power_w={power} final_max_temperature_k={last_max:.4} mean_max_temperature_k={mean_max:.4}"
         );
-        Ok(out)
     }
+    for (name, t, v, _) in &probes {
+        let _ = writeln!(
+            out,
+            "probe={name} temperature_k={t:.4} velocity_m_s=({:e},{:e},{:e})",
+            v[0], v[1], v[2]
+        );
+    }
+    if let Some(path) = &scene.vtk {
+        let _ = writeln!(out, "vtk={}", path.display());
+    }
+    let _ = writeln!(
+        out,
+        "wall_s={wall_s:.3}\nevidence=Estimated\nno_claim={no_claim}"
+    );
+    Ok(out)
 }
 
 #[allow(clippy::too_many_lines)]// build, solve, and one linear report
-fn execute(scene: &Scene, gate: &CancelGate, json_mode: bool) -> Result<String> {
+fn execute(
+    scene: &Scene,
+    gate: &CancelGate,
+    json_mode: bool,
+    capture_json: Option<&mut String>,
+) -> Result<String> {
     let tie = 1e-6 * scene.dx;
     let domain = scene
         .grid
@@ -2298,6 +2308,7 @@ fn execute(scene: &Scene, gate: &CancelGate, json_mode: bool) -> Result<String> 
             radiation.as_ref(),
             gate,
             json_mode,
+            capture_json,
         );
     }
     let mut radiated: Option<(f64, usize, usize)> = None;
@@ -2554,7 +2565,7 @@ fn execute(scene: &Scene, gate: &CancelGate, json_mode: bool) -> Result<String> 
     } else {
         NO_CLAIM
     };
-    if json_mode {
+    if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"solver\":{},\"cells\":{},\"fluid_cells\":{},\"voxel_m\":{},\"graded\":{}",
             quote(RESULT_SCHEMA),
@@ -2775,101 +2786,105 @@ fn execute(scene: &Scene, gate: &CancelGate, json_mode: bool) -> Result<String> 
             num(wall_s)?,
             quote(no_claim)
         );
-        Ok(out)
-    } else {
-        let mut out = format!(
-            "status=completed\nsolver={solver_name}\ncells={}\nfluid_cells={}\nflow_iterations={}\nmass_residual={:e}\nmomentum_residual={:e}\ninflow_m3_s={:e}\noutflow_m3_s={:e}\nmax_speed_m_s={max_speed}\nenergy_balance_relative_residual={:e}\n",
-            domain.cell_count(),
-            domain.fluid_count(),
-            r.iterations,
-            r.mass_residual,
-            r.momentum_residual,
-            r.inflow_m3_s,
-            r.outflow_m3_s,
-            balance_residual
-        );
-        scene.convection.append_text(&mut out);
-        if let Some(evidence) = &material_feedback {
-            let _ = writeln!(out, "material_feedback={evidence}");
+        if let Some(slot) = capture_json {
+            *slot = out.clone();
         }
-        if let Some((power, iterations, _)) = radiated {
-            let _ = writeln!(out, "radiated_w={power:e}\nradiation_iterations={iterations}");
+        if json_mode {
+            return Ok(out);
         }
-        if scene.turbulence != Turbulence::Laminar {
-            let _ = writeln!(
-                out,
-                "turbulence={turbulence_name}\nmax_eddy_viscosity_ratio={max_eddy_ratio}\nturbulent_prandtl={}",
-                flow.turbulent_prandtl
-            );
-        }
-        if let Some((q, dp, _)) = r.fan {
-            let _ = writeln!(out, "fan_flow_m3_s={q:e}\nfan_pressure_pa={dp}");
-        }
-        for ((name, _), (q, dp)) in scene.internal_fans.iter().zip(&r.internal_fans) {
-            let _ = writeln!(
-                out,
-                "internal_fan.{name}.flow_m3_s={q:e}\ninternal_fan.{name}.pressure_rise_pa={dp}"
-            );
-        }
-        if let Some(record) = march.as_ref().and_then(|m| m.records.last()) {
-            let _ = writeln!(
-                out,
-                "transient_steps={}\ntransient_final_time_s={}\ntransient_final_max_solid_temperature_k={:.4}",
-                march.as_ref().map_or(0, |m| m.records.len()),
-                record.time_s,
-                record.max_solid_temperature_k
-            );
-            let dt = frozen_transient.expect("accepted frozen march").time_step_s;
-            let _ = writeln!(
-                out,
-                "energy_storage_rate_w={:e}\nenergy_physical_outflow_w={:e}\nenergy_closure_w={:e}",
-                record.stored_energy_change_j / dt,
-                record.boundary_outflow_j / dt,
-                record.closure_j / dt
-            );
-            if radiation.is_some() {
-                let _ = writeln!(out, "radiated_w={:e}", record.radiated_w);
-            }
-        }
-        for (name, cells, max, mean) in &material_rows {
-            let _ = writeln!(
-                out,
-                "material={name} cells={cells} max_temperature_k={max:.4} mean_temperature_k={mean:.4}"
-            );
-        }
-        for (name, power, cells, max) in &source_rows {
-            let _ = writeln!(
-                out,
-                "source={name} power_w={power} cells={cells} max_temperature_k={max:.4}"
-            );
-        }
-        for ((name, part), junction) in scene.components.iter().zip(&energy.junctions) {
-            let _ = writeln!(
-                out,
-                "component={name} power_w={} junction_temperature_k={:.4} case_w={:.6} board_w={:.6}",
-                part.power_w * power_scale, junction.temperature_k, junction.case_w, junction.board_w
-            );
-        }
-        if let Some((t, at)) = hottest {
-            let _ = writeln!(
-                out,
-                "max_solid_temperature_k={t:.4} at_m=({:.6},{:.6},{:.6})",
-                at[0], at[1], at[2]
-            );
-        }
-        for (name, t, v, _) in &probes {
-            let _ = writeln!(
-                out,
-                "probe={name} temperature_k={t:.4} velocity_m_s=({:e},{:e},{:e})",
-                v[0], v[1], v[2]
-            );
-        }
+    }
+    let mut out = format!(
+        "status=completed\nsolver={solver_name}\ncells={}\nfluid_cells={}\nflow_iterations={}\nmass_residual={:e}\nmomentum_residual={:e}\ninflow_m3_s={:e}\noutflow_m3_s={:e}\nmax_speed_m_s={max_speed}\nenergy_balance_relative_residual={:e}\n",
+        domain.cell_count(),
+        domain.fluid_count(),
+        r.iterations,
+        r.mass_residual,
+        r.momentum_residual,
+        r.inflow_m3_s,
+        r.outflow_m3_s,
+        balance_residual
+    );
+    scene.convection.append_text(&mut out);
+    if let Some(evidence) = &material_feedback {
+        let _ = writeln!(out, "material_feedback={evidence}");
+    }
+    if let Some((power, iterations, _)) = radiated {
+        let _ = writeln!(out, "radiated_w={power:e}\nradiation_iterations={iterations}");
+    }
+    if scene.turbulence != Turbulence::Laminar {
         let _ = writeln!(
             out,
-            "wall_s={wall_s:.2}\nevidence=Estimated\nno_claim={no_claim}"
+            "turbulence={turbulence_name}\nmax_eddy_viscosity_ratio={max_eddy_ratio}\nturbulent_prandtl={}",
+            flow.turbulent_prandtl
         );
-        Ok(out)
     }
+    if let Some((q, dp, _)) = r.fan {
+        let _ = writeln!(out, "fan_flow_m3_s={q:e}\nfan_pressure_pa={dp}");
+    }
+    for ((name, _), (q, dp)) in scene.internal_fans.iter().zip(&r.internal_fans) {
+        let _ = writeln!(
+            out,
+            "internal_fan.{name}.flow_m3_s={q:e}\ninternal_fan.{name}.pressure_rise_pa={dp}"
+        );
+    }
+    if let Some(record) = march.as_ref().and_then(|m| m.records.last()) {
+        let _ = writeln!(
+            out,
+            "transient_steps={}\ntransient_final_time_s={}\ntransient_final_max_solid_temperature_k={:.4}",
+            march.as_ref().map_or(0, |m| m.records.len()),
+            record.time_s,
+            record.max_solid_temperature_k
+        );
+        let dt = frozen_transient.expect("accepted frozen march").time_step_s;
+        let _ = writeln!(
+            out,
+            "energy_storage_rate_w={:e}\nenergy_physical_outflow_w={:e}\nenergy_closure_w={:e}",
+            record.stored_energy_change_j / dt,
+            record.boundary_outflow_j / dt,
+            record.closure_j / dt
+        );
+        if radiation.is_some() {
+            let _ = writeln!(out, "radiated_w={:e}", record.radiated_w);
+        }
+    }
+    for (name, cells, max, mean) in &material_rows {
+        let _ = writeln!(
+            out,
+            "material={name} cells={cells} max_temperature_k={max:.4} mean_temperature_k={mean:.4}"
+        );
+    }
+    for (name, power, cells, max) in &source_rows {
+        let _ = writeln!(
+            out,
+            "source={name} power_w={power} cells={cells} max_temperature_k={max:.4}"
+        );
+    }
+    for ((name, part), junction) in scene.components.iter().zip(&energy.junctions) {
+        let _ = writeln!(
+            out,
+            "component={name} power_w={} junction_temperature_k={:.4} case_w={:.6} board_w={:.6}",
+            part.power_w * power_scale, junction.temperature_k, junction.case_w, junction.board_w
+        );
+    }
+    if let Some((t, at)) = hottest {
+        let _ = writeln!(
+            out,
+            "max_solid_temperature_k={t:.4} at_m=({:.6},{:.6},{:.6})",
+            at[0], at[1], at[2]
+        );
+    }
+    for (name, t, v, _) in &probes {
+        let _ = writeln!(
+            out,
+            "probe={name} temperature_k={t:.4} velocity_m_s=({:e},{:e},{:e})",
+            v[0], v[1], v[2]
+        );
+    }
+    let _ = writeln!(
+        out,
+        "wall_s={wall_s:.2}\nevidence=Estimated\nno_claim={no_claim}"
+    );
+    Ok(out)
 }
 
 fn diagnostic(code: u8, failure: &Failure, json_mode: bool) -> CommandOutput {
@@ -2893,6 +2908,14 @@ fn diagnostic(code: u8, failure: &Failure, json_mode: bool) -> CommandOutput {
 /// cancellation gate the solvers poll, so an exhausted budget publishes
 /// nothing.
 fn execute_within_budget(scene: &Scene, json_mode: bool) -> Result<String> {
+    execute_within_budget_capturing(scene, json_mode, None)
+}
+
+fn execute_within_budget_capturing(
+    scene: &Scene,
+    json_mode: bool,
+    capture_json: Option<&mut String>,
+) -> Result<String> {
     let gate = CancelGate::new();
     let duration = Duration::from_secs_f64(scene.wall_seconds);
     std::thread::scope(|scope| {
@@ -2906,12 +2929,310 @@ fn execute_within_budget(scene: &Scene, json_mode: bool) -> Result<String> {
                 gate_ref.request();
             }
         });
-        let result = execute(scene, &gate, json_mode);
+        let result = execute(scene, &gate, json_mode, capture_json);
         let _ = stop.send(());
         result
     })
 }
 
+fn parse_cli_args(args: &[OsString]) -> Result<(&std::path::Path, Option<&std::path::Path>)> {
+    let mut scene_path: Option<&std::path::Path> = None;
+    let mut ledger_path: Option<&std::path::Path> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--ledger" {
+            if ledger_path.is_some() {
+                return Err(bad("`--ledger` may be stated at most once"));
+            }
+            let Some(val) = args.get(i + 1) else {
+                return Err(bad("`--ledger` requires a ledger file path"));
+            };
+            if val.to_str().is_some_and(|s| s.starts_with('-')) {
+                return Err(bad("`--ledger` requires a ledger file path"));
+            }
+            ledger_path = Some(std::path::Path::new(val));
+            i += 2;
+        } else if args[i].to_str().is_some_and(|s| s.starts_with('-')) {
+            return Err(bad(HELP));
+        } else if scene_path.is_none() {
+            scene_path = Some(std::path::Path::new(&args[i]));
+            i += 1;
+        } else {
+            return Err(bad(HELP));
+        }
+    }
+    let Some(scene) = scene_path else {
+        return Err(bad(HELP));
+    };
+    Ok((scene, ledger_path))
+}
+
+fn read_bounded_external(path: &std::path::Path, cap: u64, label: &str) -> Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(cap.saturating_add(1)).read_to_end(&mut buf))
+        .map_err(|error| bad(format!("cannot read {label} `{}`: {error}", path.display())))?;
+    if buf.len() as u64 > cap {
+        return Err(bad(format!("{label} `{}` exceeds {cap} bytes", path.display())));
+    }
+    Ok(buf)
+}
+
+fn collect_external_inputs(
+    root: &J,
+    base: &std::path::Path,
+) -> Result<Vec<crate::workflow_ledger::ExtraInput>> {
+    use crate::workflow_ledger::ExtraInput;
+    let mut out = Vec::new();
+    if let Some(fluid) = root.get("fluid") {
+        if let Some(pack) = fluid.str_field("pack") {
+            let bytes = read_bounded_external(&base.join(pack), MAX_INPUT_BYTES, "fluid pack")?;
+            out.push(ExtraInput {
+                kind: "cht-material-pack",
+                bytes,
+            });
+        }
+        if let Some(sources) = fluid.get("sources").and_then(J::as_array) {
+            for src in sources {
+                for key in ["species", "nasa9", "transport"] {
+                    if let Some(rel) = src.str_field(key) {
+                        let bytes =
+                            read_bounded_external(&base.join(rel), MAX_INPUT_BYTES, "gas source")?;
+                        out.push(ExtraInput {
+                            kind: "cht-gas-source-pack",
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if let Some(materials) = root.get("materials").and_then(J::as_array) {
+        for mat in materials {
+            if let Some(pack) = mat.get("source").and_then(|s| s.str_field("pack")) {
+                let bytes =
+                    read_bounded_external(&base.join(pack), MAX_INPUT_BYTES, "material pack")?;
+                out.push(ExtraInput {
+                    kind: "cht-material-pack",
+                    bytes,
+                });
+            }
+        }
+    }
+    if let Some(solids) = root.get("solids").and_then(J::as_array) {
+        for solid in solids {
+            if let Some(stl) = solid.str_field("stl") {
+                let bytes = read_bounded_external(&base.join(stl), MAX_STL_BYTES, "STL mesh")?;
+                out.push(ExtraInput {
+                    kind: "cht-stl-geometry",
+                    bytes,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn write_deterministic_json(value: &J, out: &mut String) {
+    match value {
+        J::Null => out.push_str("null"),
+        J::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        J::Number { raw, .. } => out.push_str(raw),
+        J::Str(s) => out.push_str(&quote(s)),
+        J::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_deterministic_json(item, out);
+            }
+            out.push(']');
+        }
+        J::Object(entries) => {
+            out.push('{');
+            let mut first = true;
+            for (k, v) in entries {
+                if matches!(k.as_str(), "wall_s" | "vtk" | "threads") {
+                    continue;
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                out.push_str(&quote(k));
+                out.push(':');
+                write_deterministic_json(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)] // linear claim projection across CHT modes
+fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_package::Claim> {
+    use fs_package::Claim;
+    const L4_SCOPE_NOTE: &str = "Evidence color: Estimated for arbitrary single-resolution voxel CHT; L4 Validated status applies only within the declared Pires-Fonseca 2024 laminar flat-strip-fin domain (Re in [820, 2000]) verified by scripts/e2e/level_c_validation.sh.";
+
+    let count_str = |obj: &J, key: &str| -> String {
+        match obj.get(key) {
+            Some(J::Number { raw, .. }) => raw.clone(),
+            _ => "0".to_owned(),
+        }
+    };
+    let no_claim = parsed.str_field("no_claim").unwrap_or(NO_CLAIM);
+    let schema = parsed.str_field("schema").unwrap_or(RESULT_SCHEMA);
+    let mut claims = Vec::new();
+
+    if schema == RESULT_SCHEMA {
+        let solver = parsed.str_field("solver").unwrap_or("fv-simplec");
+        let cells = count_str(parsed, "cells");
+        let fluid_cells = count_str(parsed, "fluid_cells");
+        if let Some(energy) = parsed.get("energy") {
+            let bal_res = energy
+                .get("balance_relative_residual")
+                .and_then(J::as_f64)
+                .unwrap_or(f64::INFINITY);
+            let adv_w = energy
+                .get("advective_outflow_w")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            let src_w = energy
+                .get("source_w")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            let bnd_w = energy
+                .get("boundary_outflow_w")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            claims.push(Claim::estimated(
+                "cooling-cht.energy-balance",
+                format!(
+                    "Voxel CHT ({solver}, cells={cells}, fluid_cells={fluid_cells}, scene={}): source_w={src_w:.9e}, boundary_outflow_w={bnd_w:.9e}, advective_outflow_w={adv_w:.9e}, balance_relative_residual={bal_res:.3e}. {L4_SCOPE_NOTE} {no_claim}",
+                    scene_hash.to_hex()
+                ),
+                "cli.cooling-cht/energy-balance",
+                bal_res.abs(),
+            ));
+        } else if let Some(transient) = parsed.get("transient") {
+            let steps = count_str(transient, "steps");
+            let worst = transient
+                .get("worst_step_closure_j")
+                .and_then(J::as_f64)
+                .unwrap_or(f64::INFINITY);
+            claims.push(Claim::estimated(
+                "cooling-cht.transient-closure",
+                format!(
+                    "Unsteady voxel CHT ({solver}, cells={cells}, fluid_cells={fluid_cells}, steps={steps}, scene={}): worst_step_closure_j={worst:.3e}. {L4_SCOPE_NOTE} {no_claim}",
+                    scene_hash.to_hex()
+                ),
+                "cli.cooling-cht/transient-closure",
+                worst.abs(),
+            ));
+        }
+        if let Some(flow) = parsed.get("flow") {
+            let mass_res = flow
+                .get("mass_residual")
+                .or_else(|| flow.get("final_mass_residual"))
+                .and_then(J::as_f64)
+                .unwrap_or(f64::INFINITY);
+            let inflow = flow
+                .get("inflow_m3_s")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            let outflow = flow
+                .get("outflow_m3_s")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            let turb = flow.str_field("turbulence").unwrap_or("laminar");
+            claims.push(Claim::estimated(
+                "cooling-cht.flow-conservation",
+                format!(
+                    "Voxel CHT flow ({solver}, turbulence={turb}, scene={}): inflow_m3_s={inflow:.9e}, outflow_m3_s={outflow:.9e}, mass_residual={mass_res:.3e}. {L4_SCOPE_NOTE}",
+                    scene_hash.to_hex()
+                ),
+                "cli.cooling-cht/flow-conservation",
+                mass_res.abs(),
+            ));
+        }
+        if let Some(t_max) = parsed.get("max_solid_temperature_k").and_then(J::as_f64) {
+            claims.push(Claim::estimated(
+                "cooling-cht.max-solid-temperature",
+                format!(
+                    "Voxel CHT max solid temperature (scene={}): max_solid_temperature_k={t_max:.9e} K. {L4_SCOPE_NOTE}",
+                    scene_hash.to_hex()
+                ),
+                "cli.cooling-cht/max-solid-temperature",
+                f64::INFINITY,
+            ));
+        }
+    } else {
+        claims.push(Claim::estimated(
+            "cooling-cht.workflow-summary",
+            format!(
+                "Voxel CHT workflow ({schema}, scene={}): completed. {L4_SCOPE_NOTE} {no_claim}",
+                scene_hash.to_hex()
+            ),
+            "cli.cooling-cht/workflow",
+            f64::INFINITY,
+        ));
+    }
+
+    if claims.is_empty() {
+        claims.push(Claim::estimated(
+            "cooling-cht.run",
+            format!(
+                "Voxel CHT completed (scene={}). {L4_SCOPE_NOTE} {no_claim}",
+                scene_hash.to_hex()
+            ),
+            "cli.cooling-cht/run",
+            f64::INFINITY,
+        ));
+    }
+    claims
+}
+
+fn append_ledger_fields(
+    stdout: String,
+    json_mode: bool,
+    ledger_path: &std::path::Path,
+    sealed: &crate::workflow_ledger::SealedWorkflowRun,
+) -> String {
+    if json_mode {
+        let trimmed = stdout.trim_end();
+        if let Some(prefix) = trimmed.strip_suffix('}') {
+            let mut out = String::with_capacity(trimmed.len() + 384);
+            out.push_str(prefix);
+            let _ = writeln!(
+                out,
+                ",\"run\":{},\"ledger\":{},\"source_artifact\":{},\"result_artifact\":{},\"package\":{},\"package_root\":{},\"checker\":\"pass\"}}",
+                quote(&sealed.run_id),
+                quote(&ledger_path.to_string_lossy()),
+                quote(&sealed.source_hash.to_hex()),
+                quote(&sealed.result_hash.to_hex()),
+                quote(&sealed.package_path.to_string_lossy()),
+                quote(&sealed.package_root.to_hex()),
+            );
+            return out;
+        }
+        stdout
+    } else {
+        let mut out = stdout;
+        let _ = writeln!(
+            out,
+            "run={}\nledger={}\nsource_artifact={}\nresult_artifact={}\npackage={}\npackage_root={}\nchecker=pass",
+            sealed.run_id,
+            ledger_path.display(),
+            sealed.source_hash.to_hex(),
+            sealed.result_hash.to_hex(),
+            sealed.package_path.display(),
+            sealed.package_root.to_hex(),
+        );
+        out
+    }
+}
+
+#[allow(clippy::too_many_lines)] // top-level CLI entry with optional ledger sealing
 pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         let mut help = format!(
@@ -2934,11 +3255,12 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             stderr: String::new(),
         };
     }
-    if args.len() != 1 {
-        return diagnostic(exit::USAGE, &bad(HELP), json_mode);
-    }
+    let (scene_path, ledger_path) = match parse_cli_args(args) {
+        Ok(parsed) => parsed,
+        Err(failure) => return diagnostic(exit::USAGE, &failure, json_mode),
+    };
     let mut text = String::new();
-    let read = File::open(std::path::Path::new(&args[0]))
+    let read = File::open(scene_path)
         .and_then(|file| file.take(MAX_INPUT_BYTES + 1).read_to_string(&mut text));
     if let Err(error) = read {
         return diagnostic(exit::INPUT, &bad(error.to_string()), json_mode);
@@ -2946,7 +3268,7 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
     if text.len() as u64 > MAX_INPUT_BYTES {
         return diagnostic(exit::INPUT, &bad("scene exceeds 16 MiB"), json_mode);
     }
-    let base = std::path::Path::new(&args[0])
+    let base = scene_path
         .parent()
         .map_or_else(std::path::PathBuf::new, std::path::Path::to_path_buf);
     let root = match J::parse(&text) {
@@ -2959,17 +3281,50 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             );
         }
     };
+    let mut captured_json = String::new();
+    let mut ledger_seed = 0u64;
+    let mut ledger_budget = format!("{{\"max_cells\":{MAX_CELLS}}}");
     let result = if root.get("study").is_some() && root.get("grid_convergence").is_some() {
         Err(bad(
             "declare either a study or a grid_convergence block, not both",
         ))
     } else if root.get("study").is_some() {
-        study::run(&root, &base, json_mode)
+        if ledger_path.is_some() && !json_mode {
+            Err(bad(
+                "`--ledger` with a `study` block requires `--json` mode",
+            ))
+        } else {
+            study::run(&root, &base, json_mode).map(|out| {
+                if ledger_path.is_some() {
+                    captured_json.clone_from(&out);
+                }
+                out
+            })
+        }
     } else if root.get("grid_convergence").is_some() {
-        convergence::run(&root, &base, json_mode)
+        if ledger_path.is_some() && !json_mode {
+            Err(bad(
+                "`--ledger` with a `grid_convergence` block requires `--json` mode",
+            ))
+        } else {
+            convergence::run(&root, &base, json_mode).map(|out| {
+                if ledger_path.is_some() {
+                    captured_json.clone_from(&out);
+                }
+                out
+            })
+        }
     } else {
         match Scene::from_root(&root, &base) {
-            Ok(scene) => execute_within_budget(&scene, json_mode),
+            Ok(scene) => {
+                ledger_seed = scene.ray_seed;
+                ledger_budget = format!(
+                    "{{\"max_cells\":{MAX_CELLS},\"max_iterations\":{},\"tolerance\":{},\"wall_seconds\":{}}}",
+                    scene.max_iterations, scene.tolerance, scene.wall_seconds
+                );
+                let slot = ledger_path.map(|_| &mut captured_json);
+                execute_within_budget_capturing(&scene, json_mode, slot)
+            }
             Err(failure) => {
                 let class = if failure.code == "cooling-cht-budget" {
                     exit::BUDGET
@@ -2980,12 +3335,8 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             }
         }
     };
-    match result {
-        Ok(stdout) => CommandOutput {
-            exit_code: exit::SUCCESS,
-            stdout,
-            stderr: String::new(),
-        },
+    let stdout = match result {
+        Ok(stdout) => stdout,
         Err(failure) => {
             let class = match failure.code {
                 "cooling-cht-cancelled" => exit::BUDGET,
@@ -2993,7 +3344,71 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
                 "cooling-cht-not-steady" => exit::BUDGET,
                 _ => exit::REFUSED,
             };
-            diagnostic(class, &failure, json_mode)
+            return diagnostic(class, &failure, json_mode);
         }
+    };
+    let Some(ledger_path) = ledger_path else {
+        return CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout,
+            stderr: String::new(),
+        };
+    };
+    let parsed_result = match J::parse(captured_json.trim()) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            return diagnostic(
+                exit::REFUSED,
+                &Failure {
+                    code: "cooling-cht-ledger",
+                    message: format!("cannot parse solved result JSON for ledger sealing: {e}"),
+                },
+                json_mode,
+            );
+        }
+    };
+    let wall_s = parsed_result
+        .get("wall_s")
+        .and_then(J::as_f64)
+        .unwrap_or(0.0);
+    let mut deterministic_json = String::with_capacity(captured_json.len());
+    write_deterministic_json(&parsed_result, &mut deterministic_json);
+    let extra_inputs = match collect_external_inputs(&root, &base) {
+        Ok(inputs) => inputs,
+        Err(failure) => return diagnostic(exit::INPUT, &failure, json_mode),
+    };
+    let scene_hash = fs_blake3::hash_bytes(text.as_bytes());
+    let no_claim = parsed_result.str_field("no_claim").unwrap_or(NO_CLAIM);
+    let claims = build_cht_claims(&parsed_result, scene_hash);
+    let sealed = match crate::workflow_ledger::seal_run(crate::workflow_ledger::SealRequest {
+        kind: crate::workflow_ledger::WorkflowKind::CoolingCht,
+        ledger_path,
+        source_bytes: text.as_bytes(),
+        extra_inputs,
+        deterministic_result_json: deterministic_json.as_bytes(),
+        seed: ledger_seed,
+        budget_json: &ledger_budget,
+        authority: "Estimated",
+        evidence: "Estimated",
+        no_claim,
+        claims,
+        wall_s,
+    }) {
+        Ok(sealed) => sealed,
+        Err(err) => {
+            return diagnostic(
+                err.exit_code,
+                &Failure {
+                    code: err.code,
+                    message: err.message,
+                },
+                json_mode,
+            );
+        }
+    };
+    CommandOutput {
+        exit_code: exit::SUCCESS,
+        stdout: append_ledger_fields(stdout, json_mode, ledger_path, &sealed),
+        stderr: String::new(),
     }
 }

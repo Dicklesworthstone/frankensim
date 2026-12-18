@@ -86,12 +86,14 @@ pf_grids = [
 ]
 pf_ladder = []
 pf_finest_points = []
+pf_finest_ledger_runs = []
 for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
     max_rel_err = 0.0
     max_env_ratio = 0.0
     max_ebal = 0.0
     t_grid0 = time.perf_counter()
     pts = []
+    rung_ledger_runs = []
     for re_v, nu_exp, re_hw, nu_hw, env_rel in pf_rows:
         V = re_v * nu_a / Dh_pf
         scene = {
@@ -125,11 +127,48 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
             "solver": {"tolerance": 1e-6, "energy_convection": "exponential", "momentum_convection": "minmod"},
         }
         sp = art / "cht" / f"pires_r{r_idx}_re{int(re_v)}.json"
+        db = art / "ledgers" / f"pires_r{r_idx}_re{int(re_v)}.db"
         sp.write_text(json.dumps(scene, sort_keys=True))
-        res = subprocess.run([str(bin_p), "--json", "cooling-cht", str(sp)], cwd=root, text=True, capture_output=True)
+        res = subprocess.run(
+            [str(bin_p), "--json", "cooling-cht", str(sp), "--ledger", str(db)],
+            cwd=root,
+            text=True,
+            capture_output=True,
+        )
         if res.returncode != 0:
             raise RuntimeError(f"pires cooling-cht r{r_idx} Re={re_v} failed: {res.stderr.strip()[-300:]}")
         out = json.loads(res.stdout)
+        run_id = out.get("run", "")
+        pkg_root = out.get("package_root", "")
+        result_art = out.get("result_artifact", "")
+        require(run_id.startswith("cht-"), f"pires cooling-cht missing cht-* run id: {out}")
+        require(len(pkg_root) == 64 and len(result_art) == 64, f"pires cooling-cht missing 64-hex package_root/result_artifact: {out}")
+        require(out.get("checker") == "pass", f"pires cooling-cht checker did not pass: {out}")
+        if r_idx == len(pf_grids) - 1:
+            pkg_res = subprocess.run(
+                [str(bin_p), "--json", "package", run_id, str(db)],
+                cwd=root,
+                text=True,
+                capture_output=True,
+            )
+            require(pkg_res.returncode == 0, f"pires package export failed: {pkg_res.stderr.strip()[-300:]}")
+            pkg_obj = json.loads(pkg_res.stdout)
+            require(pkg_obj.get("checker") == "pass" and pkg_obj.get("merkle_root") == pkg_root, f"pires package root mismatch: {pkg_obj}")
+            lin_res = subprocess.run(
+                [str(bin_p), "--json", "lineage", result_art, str(db)],
+                cwd=root,
+                text=True,
+                capture_output=True,
+            )
+            require(lin_res.returncode == 0, f"pires lineage failed: {lin_res.stderr.strip()[-300:]}")
+            lin_obj = json.loads(lin_res.stdout)
+            require(lin_obj.get("status") == "ok" and lin_obj.get("producer_count", 0) >= 1, f"pires lineage incomplete: {lin_obj}")
+        rung_ledger_runs.append({
+            "re": int(re_v),
+            "run_id": run_id,
+            "result_artifact": result_art,
+            "package_root": pkg_root,
+        })
         q_conv = float(out["energy"]["advective_outflow_w"])
         ebal = float(out["energy"]["balance_relative_residual"])
         _, eta, nu_sim = solve_h_star_pf(q_conv)
@@ -138,7 +177,7 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
         require(rel_err <= env_rel, f"pires point exceeded derived allowance: grid={gtag} Re={re_v} nu_sim={nu_sim:.6f} nu_exp={nu_exp:.6f} rel_err={rel_err:.6f} > env_rel={env_rel:.6f}")
         print(
             f"  pires grid={gtag} Re={int(re_v)} nu_meas={nu_exp:.4f} nu_comp={nu_sim:.6f} "
-            f"rel_err={rel_err:.6f}/{env_rel:.6f} ebal={ebal:.3e}",
+            f"rel_err={rel_err:.6f}/{env_rel:.6f} ebal={ebal:.3e} pkg_root={pkg_root[:12]}",
             flush=True,
         )
         max_rel_err = max(max_rel_err, rel_err)
@@ -147,7 +186,7 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
         pts.append({
             "re": re_v, "nu_computed": round(nu_sim, 6), "nu_measured": nu_exp,
             "rel_err": round(rel_err, 6), "envelope_rel": round(env_rel, 6),
-            "fin_efficiency": round(eta, 6),
+            "fin_efficiency": round(eta, 6), "run_id": run_id, "package_root": pkg_root,
         })
     pf_ladder.append({
         "rung": r_idx,
@@ -161,6 +200,7 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
     })
     if r_idx == len(pf_grids) - 1:
         pf_finest_points = pts
+        pf_finest_ledger_runs = rung_ledger_runs
 
 # Require grid convergence between medium and finest rung (<= 0.5% relative change in mean Nu)
 grid_drift = abs(pf_ladder[-1]["mean_nu_computed"] - pf_ladder[-2]["mean_nu_computed"]) / pf_ladder[-1]["mean_nu_computed"]
@@ -192,6 +232,8 @@ pf_receipt = {
     "points": pf_finest_points,
     "grid_convergence_rel": round(grid_drift, 6),
     "plan_or_run_hash": pf_hash,
+    "ledger_runs": pf_finest_ledger_runs,
+    "package_root": pf_finest_ledger_runs[-1]["package_root"] if pf_finest_ledger_runs else "",
     "lane_script": "scripts/e2e/level_c_validation.sh",
     "machine_fingerprint": machine_fp,
 }
@@ -351,6 +393,8 @@ if retain_sp:
                 "status": "executed",
                 "dataset_id": "pires-fonseca-2024-flat-strip-fins",
                 "plan_or_run_hash": pf_hash,
+                "ledger_runs": pf_finest_ledger_runs,
+                "package_root": pf_finest_ledger_runs[-1]["package_root"] if pf_finest_ledger_runs else "",
             }
         ],
     }

@@ -573,3 +573,173 @@ fn adding_a_third_conveyor_oven_overloads_the_gas_header_and_lands_outside_the_h
         ["oven-conveyor-3"]
     );
 }
+
+#[test]
+fn kitchen_run_ledger_preserves_v1_schema_passes_replay_audit_lineage_package_and_tamper_checks() {
+    let dir = std::env::temp_dir().join(format!("fs-kitchen-run-ledger-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let assembly = exemplar("mall_qsr_400");
+    let request = o(&[
+        ("schema", s(KITCHEN_RUN_REQUEST_SCHEMA)),
+        ("assembly", assembly),
+    ]);
+    let request_text = write_canonical_json(&request).unwrap();
+    let request_path = dir.join("request.json");
+    fs::write(&request_path, &request_text).unwrap();
+    let request_hash = fs_blake3::hash_bytes(request_text.as_bytes()).to_hex();
+
+    let out_base = dir.join("out_base");
+    let out_k1 = dir.join("out_k1");
+    let out_k2 = dir.join("out_k2");
+    let k1_db = dir.join("K1.db");
+    let k2_db = dir.join("K2.db");
+
+    let run_bin = |args: &[&str]| -> (i32, String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+            .args(args)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    // Baseline without --ledger (FLDT compatibility reference).
+    let (cb, stdout_b, err_b) = run_bin(&[
+        "--json",
+        "kitchen-run",
+        request_path.to_str().unwrap(),
+        out_base.to_str().unwrap(),
+    ]);
+    assert_eq!(cb, 0, "baseline failed: {err_b}");
+    let doc_b = parse_canonical_json(stdout_b.trim()).unwrap();
+
+    // Two independent ledgered runs K1 and K2 (flags in both positions).
+    let (c1, stdout_1, err_1) = run_bin(&[
+        "--json",
+        "kitchen-run",
+        request_path.to_str().unwrap(),
+        out_k1.to_str().unwrap(),
+        "--ledger",
+        k1_db.to_str().unwrap(),
+    ]);
+    assert_eq!(c1, 0, "K1 failed: {err_1}");
+    let (c2, stdout_2, err_2) = run_bin(&[
+        "--json",
+        "kitchen-run",
+        "--ledger",
+        k2_db.to_str().unwrap(),
+        request_path.to_str().unwrap(),
+        out_k2.to_str().unwrap(),
+    ]);
+    assert_eq!(c2, 0, "K2 failed: {err_2}");
+
+    let doc_1 = parse_canonical_json(stdout_1.trim()).unwrap();
+    let doc_2 = parse_canonical_json(stdout_2.trim()).unwrap();
+
+    // 100% frankensim.kitchen_run.v1 schema & byte parity with baseline.
+    assert_eq!(at(&doc_1, &["schema"]), at(&doc_b, &["schema"]));
+    assert_eq!(at(&doc_1, &["command"]), &s("kitchen-run"));
+    assert_eq!(at(&doc_1, &["status"]), &s("ok"));
+    assert_eq!(
+        at(&doc_1, &["authority"]),
+        &s("PreOperationalDesignScreen/NoRegulatoryCertification")
+    );
+    assert_eq!(at(&doc_1, &["report_blake3"]), at(&doc_b, &["report_blake3"]));
+    assert_eq!(at(&doc_1, &["report"]), at(&doc_b, &["report"]));
+    assert_eq!(
+        at(&doc_1, &["report", "schema"]),
+        &s("frankensim.kitchen_run.v1")
+    );
+    assert_eq!(
+        fs::read(out_base.join("kitchen_run.json")).unwrap(),
+        fs::read(out_k1.join("kitchen_run.json")).unwrap()
+    );
+
+    let JsonValue::String(run_id) = at(&doc_1, &["run"]) else {
+        panic!("missing run id");
+    };
+    let JsonValue::String(pkg_root_hex) = at(&doc_1, &["package_root"]) else {
+        panic!("missing package_root");
+    };
+    let JsonValue::String(result_art) = at(&doc_1, &["result_artifact"]) else {
+        panic!("missing result_artifact");
+    };
+    assert!(run_id.starts_with("kitchen-"), "{run_id}");
+    assert_eq!(at(&doc_2, &["run"]), &s(run_id));
+    assert_eq!(at(&doc_2, &["package_root"]), &s(pkg_root_hex));
+    assert_eq!(at(&doc_1, &["checker"]), &s("pass"));
+
+    // replay-audit across K1.db and K2.db must be clean.
+    let (rc, rout, rerr) = run_bin(&[
+        "--json",
+        "replay-audit",
+        k1_db.to_str().unwrap(),
+        k2_db.to_str().unwrap(),
+    ]);
+    assert_eq!(rc, 0, "replay-audit failed: {rout} {rerr}");
+    let rdoc = parse_canonical_json(rout.trim()).unwrap();
+    assert_eq!(at(&rdoc, &["status"]), &s("clean"));
+    assert_eq!(at(&rdoc, &["clean"]), &JsonValue::Bool(true));
+
+    // lineage walks back to request source + equipment spec table.
+    let (lc, lout, lerr) = run_bin(&["--json", "lineage", result_art, k1_db.to_str().unwrap()]);
+    assert_eq!(lc, 0, "lineage failed: {lout} {lerr}");
+    assert!(lout.contains(&request_hash), "lineage missing request hash: {lout}");
+    assert!(
+        lout.contains("kitchen-equipment-spec"),
+        "lineage missing equipment spec input: {lout}"
+    );
+
+    // package export + independent fs-checker + tamper negative controls.
+    let (pc, pout, perr) = run_bin(&["--json", "package", run_id, k1_db.to_str().unwrap()]);
+    assert_eq!(pc, 0, "package export failed: {pout} {perr}");
+    let pdoc = parse_canonical_json(pout.trim()).unwrap();
+    assert_eq!(at(&pdoc, &["checker"]), &s("pass"));
+    assert_eq!(at(&pdoc, &["merkle_root"]), &s(pkg_root_hex));
+    let JsonValue::String(pkg_path) = at(&pdoc, &["package"]) else {
+        panic!("missing package path");
+    };
+    let pkg_text = fs::read_to_string(pkg_path).unwrap();
+    assert!(
+        pkg_text.contains("PreOperationalDesignScreen/NoRegulatoryCertification"),
+        "package missing non-waivable HACCP no-claim"
+    );
+    let expected_root = fs_blake3::ContentHash::from_hex(pkg_root_hex).unwrap();
+    let ok_report = fs_checker::check_json(&pkg_text, Some(expected_root), None);
+    assert!(ok_report.passed(), "independent fs-checker failed: {ok_report:?}");
+
+    // Tamper (a): mutate one numeric count digit without updating expected_root.
+    let mutated_num = pkg_text.replacen("metrics=", "metrics=9", 1);
+    assert_ne!(mutated_num, pkg_text);
+    let num_report = fs_checker::check_json(&mutated_num, Some(expected_root), None);
+    assert!(!num_report.passed(), "tampered metric count must fail fs-checker");
+
+    // Tamper (b): mutate no-claim/authority text without updating expected_root.
+    let mutated_auth = pkg_text.replacen("NoRegulatoryCertification", "CertifiedByVendor", 1);
+    assert_ne!(mutated_auth, pkg_text);
+    let auth_report = fs_checker::check_json(&mutated_auth, Some(expected_root), None);
+    assert!(!auth_report.passed(), "tampered authority/no-claim must fail fs-checker");
+
+    // Refusal atomicity: invalid request with --ledger bad.db must not create bad.db.
+    let bad_req = dir.join("bad_request.json");
+    fs::write(&bad_req, r#"{"schema":"frankensim.kitchen_run_request.v1","assembly":{}}"#).unwrap();
+    let bad_out = dir.join("bad_out");
+    let bad_db = dir.join("bad.db");
+    let (bc, _, _) = run_bin(&[
+        "--json",
+        "kitchen-run",
+        bad_req.to_str().unwrap(),
+        bad_out.to_str().unwrap(),
+        "--ledger",
+        bad_db.to_str().unwrap(),
+    ]);
+    assert_ne!(bc, 0, "invalid kitchen request must be refused");
+    assert!(!bad_db.exists(), "refused kitchen-run must not create bad.db");
+
+    let _ = fs::remove_dir_all(&dir);
+}

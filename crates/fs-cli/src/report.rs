@@ -641,6 +641,9 @@ pub fn report_path(run_id: &str, ledger_path: Option<&Path>, mode: OutputMode) -
     if run_id.starts_with("system-") {
         return crate::system_ledger::export("report", run_id, ledger_path, mode);
     }
+    if crate::workflow_ledger::is_workflow_run_id(run_id) {
+        return crate::workflow_ledger::export_report(run_id, ledger_path, mode);
+    }
     let export = match export_report("report", run_id, ledger_path, mode) {
         Ok(export) => export,
         Err(output) => return output,
