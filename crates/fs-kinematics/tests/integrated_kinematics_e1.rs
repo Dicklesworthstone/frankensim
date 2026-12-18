@@ -207,7 +207,9 @@ fn e1_integrated_kinematics_journey_gate() {
         length_unit: LengthUnit::Millimeters,
         ..KinematicsFrameSpec::default()
     };
-    let (graph_mm, closure_mm) = bennett_mm.build_graph(0.85, frame_mm).expect("Bennett mm");
+    let (graph_mm, closure_mm) = bennett_mm
+        .build_graph(0.85, frame_mm.clone())
+        .expect("Bennett mm");
     assert!(closure_mm < 1e-10);
     let conv_mm = SpectralHealthConvention::standard(1000.0).expect("conv mm");
     let rep_mm =
