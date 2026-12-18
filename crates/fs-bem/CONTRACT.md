@@ -11,6 +11,25 @@ follow the same native operator.
 
 ## Unified exterior-observer service (`exterior_observer`)
 
+- `ExteriorLoadRealization::from_exterior_modes` connects signed panel and
+  opening velocities on one quadrature to a common radiation load. Supply
+  positive exterior Dirichlet-to-Neumann eigenvalues λ [1/m] and real traces
+  whose area Gram differs from identity by at most 1e-6 per entry. The
+  port projection of each trace is g. Its impedance is
+  `ρ c g gᵀ s / (s + c λ)`. At low frequency this includes the mutual mass
+  `ρ g gᵀ / λ`. Exclude the corresponding outer end from the duct inertia.
+  For a baffled source use the radiating side's area once. Port signs
+  follow outward normal velocity. The caller owns trace geometry, spatial
+  convergence and the duct split.
+  In the shared pole basis `x' = u − c λ x`, the stored energy per trace is
+  `ρ c² λ (gᵀ x)² / 2` and the outgoing power is `ρ c (gᵀ x')²`.
+  The same KYP checks apply even when opposite velocities cancel exactly.
+  This dense path takes at most the lesser of the caller's state budget and
+  256 states (ports times traces). It is exact for spherical breathing.
+  For other shapes it is a first-order outgoing approximation. It supplies
+  no listener transfer or diffraction accuracy guarantee. G1 and G3 in
+  `fs-couple/tests/exterior_observer.rs` cover the breathing sphere,
+  cancellation and energy exchange in a two-port vented enclosure.
 - `exterior_observer::ExteriorObserverService::{prepare, prepare_cached}` provides
   one unified service mapping a radiating surface (`AnalyticSphere`, `PlanarBaffled`,
   or `ClosedBody`), acoustic `Medium`, strictly increasing angular frequency grid,

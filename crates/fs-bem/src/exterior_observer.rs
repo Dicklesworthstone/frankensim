@@ -472,6 +472,139 @@ pub struct ExteriorLoadRealization {
 }
 
 impl ExteriorLoadRealization {
+    /// A causal common exterior for signed surface velocities. Each supplied
+    /// pair is a positive exterior Dirichlet-to-Neumann eigenvalue [1/m] and
+    /// its real, area-orthonormal trace [1/m] in panel order. For a trace
+    /// `t`, let `g_j = integral(t * shape_j dS)`. The first-order outgoing
+    /// boundary condition contributes `rho c g g^T s/(s + c lambda)`.
+    /// This is exact for spherical breathing, approximate for general shapes.
+    ///
+    /// Include solid and opening velocities in the SAME rows. If a coordinate
+    /// is an opening's volume flow, its velocity shape is flow fraction / area.
+    /// Its mechanical mass must exclude the exterior end represented here.
+    /// This constructor does not estimate or remove a second end correction.
+    ///
+    /// # Errors
+    /// Refuses nonphysical inputs, inconsistent grids, an exceeded dense
+    /// state budget, cancellation or a failed storage/dissipation check.
+    /// The caller owns spatial convergence and the exterior eigenproblem.
+    pub fn from_exterior_modes(
+        traces: SurfaceModeTraces<'_>,
+        medium: Medium,
+        modes: &[(f64, Vec<f64>)],
+        max_states: usize,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, ExteriorObserverError> {
+        let invalid = || ExteriorObserverError::Invalid {
+            what: "invalid exterior modes, surface quadrature or state budget",
+        };
+        let (cells, p) = match traces {
+            SurfaceModeTraces::ClosedBody { surface, shapes } => {
+                let n = surface.areas().len();
+                if shapes.iter().any(|s| s.len() != n) {
+                    return Err(invalid());
+                }
+                (n, shapes.len())
+            }
+            SurfaceModeTraces::PlanarBaffled { samples } => {
+                let width = samples.first().ok_or_else(invalid)?.mode_shape.len();
+                if samples.iter().any(|s| s.mode_shape.len() != width) {
+                    return Err(invalid());
+                }
+                (samples.len(), width)
+            }
+        };
+        let n = p.checked_mul(modes.len()).ok_or_else(invalid)?;
+        let impedance = medium.density * medium.sound_speed;
+        if cells == 0
+            || n == 0
+            || n > max_states.min(256)
+            || !(impedance > 0.0 && impedance.is_finite() && medium.sound_speed > 0.0)
+        {
+            return Err(invalid());
+        }
+        let mut model = MimoModel {
+            ports: p,
+            poles: Vec::with_capacity(modes.len()),
+            residues: Vec::with_capacity(modes.len()),
+            d: vec![0.0; p * p],
+            e: vec![0.0; p * p],
+            reciprocal: true,
+        };
+        let mut storage = vec![0.0; n * n];
+        for (k, (lambda, trace)) in modes.iter().enumerate() {
+            let a = medium.sound_speed * lambda;
+            if trace.len() != cells || !(a > 0.0 && a.is_finite()) {
+                return Err(invalid());
+            }
+            let mut g = vec![crate::ComplexSum::default(); p];
+            // Check the actual area Gram, including mutual terms. Two
+            // copies of a normalized trace would charge the same air twice.
+            let mut gram = vec![crate::ComplexSum::default(); k + 1];
+            for (i, &t) in trace.iter().enumerate() {
+                if i % 256 == 0 && cancelled() {
+                    return Err(ExteriorObserverError::Cancelled);
+                }
+                let area = match traces {
+                    SurfaceModeTraces::ClosedBody { surface, .. } => surface.areas()[i],
+                    SurfaceModeTraces::PlanarBaffled { samples } => samples[i].area_m2,
+                };
+                if !(area > 0.0 && area.is_finite()) {
+                    return Err(invalid());
+                }
+                let weight = C64::from_re(area * t);
+                for (h, sum) in gram.iter_mut().enumerate() {
+                    sum.add_product(weight, C64::from_re(modes[h].1[i]));
+                }
+                for (j, sum) in g.iter_mut().enumerate() {
+                    let v = match traces {
+                        SurfaceModeTraces::ClosedBody { shapes, .. } => shapes[j][i],
+                        SurfaceModeTraces::PlanarBaffled { samples } => samples[i].mode_shape[j],
+                    };
+                    sum.add_product(weight, C64::from_re(v));
+                }
+            }
+            for (h, sum) in gram.into_iter().enumerate() {
+                let error = sum.finish().re - if k == h { 1.0 } else { 0.0 };
+                if !error.is_finite() || error.abs() > 1e-6 {
+                    return Err(invalid());
+                }
+            }
+            let g: Vec<_> = g.into_iter().map(|s| s.finish().re).collect();
+            let mut residue = vec![C64::from_re(0.0); p * p];
+            for i in 0..p {
+                for j in 0..p {
+                    let d = impedance * (g[i] * g[j]);
+                    model.d[i * p + j] += d;
+                    residue[i * p + j] = C64::from_re(-a * d);
+                    // In the shared-pole basis x' = u - a x. Each trace
+                    // stores a rho c (g.x)^2/2 and loses rho c (g.x')^2.
+                    storage[(k * p + i) * n + k * p + j] = a * d;
+                }
+            }
+            model.poles.push(PoleTerm::Real {
+                pole: -a,
+                residue: 0.0,
+            });
+            model.residues.push(residue);
+        }
+        if !storage.iter().chain(&model.d).all(|v| v.is_finite()) {
+            return Err(invalid());
+        }
+        if cancelled() {
+            return Err(ExteriorObserverError::Cancelled);
+        }
+        // Opposed panels can make D singular. Use the analytical storage
+        // instead of inverting D or adding an artificial resistance.
+        let state_space = model.state_space();
+        let kyp = certify_storage(&state_space, storage)?;
+        Ok(Self {
+            model,
+            state_space,
+            kyp,
+        })
+    }
+
     /// Build and certify an [`ExteriorLoadRealization`] from a passive proper [`MimoModel`].
     ///
     /// # Errors
@@ -1916,6 +2049,15 @@ fn synthesize_kyp_certificate(
         }
     }
 
+    certify_storage(ss, p_mat)
+}
+
+fn certify_storage(
+    ss: &MimoStateSpace,
+    mut p_mat: Vec<f64>,
+) -> Result<KypStorageCertificate, ExteriorObserverError> {
+    let n = ss.n;
+    let p = ss.ports;
     // Verify P >= 0 (symmetric positive semidefinite; shared-pole MIMO realizations
     // with orthogonal ports legitimately have zero storage on unobservable states).
     let (p_eigs, p_vecs) = jacobi_eigh(&p_mat, n);
@@ -1968,7 +2110,7 @@ fn synthesize_kyp_certificate(
     }
     for i in 0..p {
         for j in 0..p {
-            k_mat[(n + i) * np + (n + j)] = r0[i * p + j];
+            k_mat[(n + i) * np + (n + j)] = ss.d[i * p + j] + ss.d[j * p + i];
         }
     }
     let k_mat = symmetrize_copy(&k_mat, np);
