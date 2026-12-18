@@ -381,14 +381,41 @@ fn g0_g4_stack_geometry_support_and_work_refusals_do_not_change_inputs() {
     assert_eq!(calls, 3);
     assert_eq!(curves, original);
     assert!(stack.evaluate([400.0, 300.0], CONFIG, || Ok(())).is_ok());
+}
 
+/// Since 90c6711c78 and eb67023845 each layer is bounded by its own source
+/// curve, not by the whole 290..390 K span: a trial is valid when every layer's
+/// solved temperatures stay inside its own curve, the no-extrapolation rule.
+#[test]
+fn g1_g4_each_layer_needs_only_its_own_source_curve() {
     let partial = [
         ConductivityCurve::new(vec![[300.0, 0.2], [400.0, 0.3]]).unwrap(),
         ConductivityCurve::new(vec![[250.0, 0.4], [350.0, 0.5]]).unwrap(),
     ];
     let stack = LayerStackConduction::new(&partial, &[0.01; 2], &[0.0], 0.01).unwrap();
-    // Supporting each own endpoint is insufficient for a conservative full-span trial.
-    assert!(stack.evaluate([390.0, 290.0], CONFIG, || Ok(())).is_err());
+    let response = stack.evaluate([390.0, 290.0], CONFIG, || Ok(())).unwrap();
+    let layers = response.layer_temperatures_k();
+    assert_eq!(layers.len(), 2);
+    assert!(
+        layers[0].iter().all(|t| (300.0..=400.0).contains(t)),
+        "{layers:?}"
+    );
+    assert!(
+        layers[1].iter().all(|t| (250.0..=350.0).contains(t)),
+        "{layers:?}"
+    );
+    assert!(response.power_a_to_b_w > 0.0);
+    // With no contact jump to bridge them, curves that share no interface
+    // temperature still refuse instead of extrapolating either layer.
+    let disjoint = [
+        ConductivityCurve::new(vec![[300.0, 0.2], [400.0, 0.3]]).unwrap(),
+        ConductivityCurve::new(vec![[250.0, 0.4], [295.0, 0.5]]).unwrap(),
+    ];
+    assert!(
+        LayerStackConduction::new(&disjoint, &[0.01; 2], &[0.0], 0.01)
+            .and_then(|stack| stack.evaluate([390.0, 290.0], CONFIG, || Ok(())))
+            .is_err()
+    );
 }
 
 fn quantity(kind: QuantityKind) -> QuantitySpec {

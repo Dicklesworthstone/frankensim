@@ -145,6 +145,18 @@ fn timeline<'a>(
     laws: &[(MaterialId, &'a dyn ThermalLaw)],
     link: Option<ThermalLink>,
 ) -> DepositionSimulation<'a> {
+    try_timeline(cells, laws, link).unwrap()
+}
+/// Since 48a402dace the timeline validates every birth against its own law, so a
+/// cell whose mass does not match its reference volume never reaches a link.
+const WRONG_MASS: DepositionError = DepositionError::InvalidInput(
+    "cell mass and reference volume do not match its volumetric thermal law",
+);
+fn try_timeline<'a>(
+    cells: Vec<DepositedCell>,
+    laws: &[(MaterialId, &'a dyn ThermalLaw)],
+    link: Option<ThermalLink>,
+) -> Result<DepositionSimulation<'a>, DepositionError> {
     let mut schedule: Vec<_> = cells
         .into_iter()
         .map(|c| TimedEvent {
@@ -167,11 +179,9 @@ fn timeline<'a>(
             max_events: 8,
             max_substeps: 10000,
         },
-    )
-    .unwrap()
+    )?
     .advance_to(0.0, CONFIG, || Ok(()))
-    .unwrap()
-    .0
+    .map(|advanced| advanced.0)
 }
 
 #[test]
@@ -375,12 +385,12 @@ fn g1_g3_source_bound_k_and_volumetric_storage_share_one_implicit_heat_balance()
     assert!(changed_geometry.conductance_w_k(&initial).is_err());
     let mut wrong_cell = cell(&la, 1, 300.0, 0.001);
     wrong_cell.mass_kg *= 2.0;
-    let wrong_state = timeline(
+    let wrong_state = try_timeline(
         vec![wrong_cell, cell(&lb, 2, 330.0, 0.001)],
         &[(MaterialId(1), &la), (MaterialId(2), &lb)],
         Some(raw_link),
     );
-    assert!(link.conductance_w_k(&wrong_state).is_err());
+    assert_eq!(wrong_state.err(), Some(WRONG_MASS));
     assert!(
         FixedVolumeConductionLink::try_aligned(&raw_link, [&la, &lb], [0.0, 0.01], 0.0).is_err()
     );
@@ -940,15 +950,30 @@ fn g0_g4_integrated_layers_keep_source_binding_geometry_and_work_limits() {
     assert!(wrong.evaluate(&initial, LAYER_CONFIG, || Ok(())).is_err());
     let mut wrong_cell = cell(&law, 1, 300.0, 0.001);
     wrong_cell.mass_kg *= 1.1;
-    let wrong = timeline(
+    let wrong = try_timeline(
         vec![wrong_cell, cell(&law, 2, 330.0, 0.001)],
         &[(MaterialId(1), &law), (MaterialId(2), &law)],
         Some(raw),
     );
-    assert!(layers.evaluate(&wrong, LAYER_CONFIG, || Ok(())).is_err());
+    assert_eq!(wrong.err(), Some(WRONG_MASS));
+    assert_eq!(initial.energy_j(), energy);
+    assert_eq!(initial.time_s(), 0.0);
+}
 
-    // Both individual endpoint temperatures are supported, but neither prepared
-    // layer covers the WHOLE 300..330 K interval required by the shared kernel.
+/// Neither prepared layer covers the whole 300..330 K interval. Since 90c6711c78
+/// the shared two-layer kernel needs only each chart to cover its own leg, bulk
+/// endpoint to contact face, so this solve is valid when the face lies inside
+/// both 290..320 K and 310..340 K.
+#[test]
+fn g1_g4_integrated_layer_faces_need_only_each_legs_own_source_curve() {
+    let card = analytic_card(2e6, 20000.0, 0.2, 0.01);
+    let raw = ThermalLink {
+        id: 7,
+        a: CellId(1),
+        b: CellId(2),
+        area_m2: 0.01,
+        conductance_w_k: 0.0,
+    };
     let pa = path(&card, &point(290.0), &point(320.0));
     let pb = path(&card, &point(310.0), &point(340.0));
     let la = FixedVolumeThermalLaw::try_new(&pa, 1000.0, 300.0).unwrap();
@@ -960,15 +985,33 @@ fn g0_g4_integrated_layers_keep_source_binding_geometry_and_work_limits() {
     );
     let sampled = FixedVolumeConductionLink::try_aligned(&raw, [&la, &lb], [0.01; 2], 0.0).unwrap();
     assert!(sampled.conductance_w_k(&narrow).is_ok());
+    let response = sampled
+        .into_integrated_layers()
+        .unwrap()
+        .evaluate(&narrow, LAYER_CONFIG, || Ok(()))
+        .unwrap();
+    let [face_a, face_b] = response.interface_temperature_k;
+    assert!((290.0..=320.0).contains(&face_a), "{face_a}");
+    assert!((310.0..=340.0).contains(&face_b), "{face_b}");
     assert!(
-        sampled
-            .into_integrated_layers()
-            .unwrap()
-            .evaluate(&narrow, LAYER_CONFIG, || Ok(()))
-            .is_err()
+        response.power_a_to_b_w < 0.0,
+        "heat flows from the 330 K cell"
     );
-    assert_eq!(initial.energy_j(), energy);
-    assert_eq!(initial.time_s(), 0.0);
+    // With no contact jump, charts that share no face temperature still refuse
+    // instead of extrapolating either leg.
+    let pc = path(&card, &point(290.0), &point(305.0));
+    let lc = FixedVolumeThermalLaw::try_new(&pc, 1000.0, 300.0).unwrap();
+    let gap = timeline(
+        vec![cell(&lc, 1, 300.0, 0.001), cell(&lb, 2, 330.0, 0.001)],
+        &[(MaterialId(1), &lc), (MaterialId(2), &lb)],
+        Some(raw),
+    );
+    let disjoint = FixedVolumeConductionLink::try_aligned(&raw, [&lc, &lb], [0.01; 2], 0.0)
+        .unwrap()
+        .into_integrated_layers()
+        .unwrap()
+        .evaluate(&gap, LAYER_CONFIG, || Ok(()));
+    assert!(disjoint.is_err(), "{disjoint:?}");
 }
 
 #[test]

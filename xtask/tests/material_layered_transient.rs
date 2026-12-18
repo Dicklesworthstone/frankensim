@@ -192,6 +192,14 @@ fn timeline<'a>(
     events: Vec<TimedEvent>,
     materials: &[(MaterialId, &'a dyn ThermalLaw)],
 ) -> DepositionSimulation<'a> {
+    try_timeline(events, materials).unwrap()
+}
+const MASS_REFUSAL: DepositionError =
+    DepositionError::InvalidInput("cell mass differs from its heat-storage assembly");
+fn try_timeline<'a>(
+    events: Vec<TimedEvent>,
+    materials: &[(MaterialId, &'a dyn ThermalLaw)],
+) -> Result<DepositionSimulation<'a>, DepositionError> {
     DepositionSimulation::new(
         events,
         materials,
@@ -201,8 +209,7 @@ fn timeline<'a>(
             max_events: 1024,
             max_substeps: 1024,
         },
-    )
-    .unwrap()
+    )?
     .advance_to(
         0.0,
         StepConfig {
@@ -211,8 +218,7 @@ fn timeline<'a>(
         },
         || Ok(()),
     )
-    .unwrap()
-    .0
+    .map(|advanced| advanced.0)
 }
 
 #[test]
@@ -828,7 +834,14 @@ fn g0_g4_bad_sources_geometry_bindings_and_work_refuse_without_changing_timeline
                 link.area_m2 *= 0.5;
             }
         }
-        let bad = timeline(altered, &materials);
+        // Since 48a402dace a birth whose mass no longer matches its heat-storage
+        // assembly is refused by the timeline before any binding sees it.
+        let built = try_timeline(altered, &materials);
+        if matches!(fault, 0 | 3) {
+            assert_eq!(built.err(), Some(MASS_REFUSAL), "binding fault {fault}");
+            continue;
+        }
+        let bad = built.unwrap();
         assert!(
             bound.step_coefficients(&bad, CONFIG, || Ok(())).is_err(),
             "binding fault {fault}"

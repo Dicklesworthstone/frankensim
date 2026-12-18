@@ -522,8 +522,10 @@ impl<'l, 'p> FixedVolumeLayerConduction<'l, 'p> {
     ///
     /// A non-timeline consumer must enforce the endpoint/source/storage binding
     /// exposed by `binding`. No conductivity chart is copied or reconstructed
-    /// here. Both source curves must support the complete temperature interval;
-    /// the existing layer kernel owns its work, heat and cancellation checks.
+    /// here. Each source curve must support its own leg, from its endpoint to
+    /// the solved contact face, not the complete interval; the existing layer
+    /// kernel refuses an unsupported face and owns its work, heat and
+    /// cancellation checks.
     pub fn evaluate_at_temperatures(
         &self,
         temperatures: [f64; 2],
