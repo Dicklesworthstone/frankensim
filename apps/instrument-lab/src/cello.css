@@ -313,16 +313,49 @@ summary::marker { color: var(--gold); }
 }
 .visual nav button { flex: 1; padding-inline: 4px; min-height: 40px; }
 .visual nav [aria-pressed=true] { color: #ffcd90; background: #392c21; border-color: #745335; }
+#wide { flex:none; display:grid; place-items:center; width:42px; color:#a7bcce; }
+#wide[aria-pressed=true] path { display:none; }
+@media(max-width:790px) { #wide { display:none; } }
+@media(min-width:791px) {
+  .visual.wide, .visual.wide + .traces { grid-column:1/-1; }
+  .bench .visual.wide .stage { min-height:clamp(560px,72svh,850px); }
+  .embedded .bench .visual.wide .stage { min-height:clamp(530px,62vw,800px); }
+  .visual.wide + .traces { border:0; border-top:1px solid var(--line); padding:18px; }
+}
+@media(min-width:1100px) {
+  .visual.wide + .traces { grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:auto auto; column-gap:24px; }
+  .visual.wide + .traces .eyebrow { grid-column:1/-1; }
+  .visual.wide + .traces section { border:none; min-width:0; }
+}
 .visual .stage { flex: 1; min-height: clamp(480px,58vh,650px); overflow: hidden; }
 .embedded .visual .stage { min-height: clamp(465px,50vw,600px); }
 .visual #instrument { inset: 0; height: 100%; }
-.visual .stage::before { opacity: .38; }
-.visual #renderer { top: 12px; right: auto; left: 12px; bottom: auto; color: #c5c9ca; }
+.visual .stage {
+  background:
+    radial-gradient(ellipse at 34% 30%, #83593965, transparent 48%),
+    radial-gradient(ellipse at 62% 38%, #2d4356, #0e1a29 50%, #04080f 88%);
+}
+.visual .stage::before {
+  mask-image:none;
+  background:linear-gradient(125deg,#ffc27f10,transparent 40%),
+    radial-gradient(ellipse at 52% 49%,transparent 37%,#0209149c 98%);
+}
+.visual #renderer { top: 12px; right: auto; left: 12px; bottom: auto; color: #b5c6d3; font-size:10px; text-shadow:0 1px 3px #000; }
 .zoom { position: absolute; right: 12px; top: 12px; display: grid; gap: 5px; }
 .zoom button { padding: 0; width: 38px; font: 21px var(--mono); }
-#neck { position: absolute; bottom: 10px; right: 12px; padding: 0 11px; color: #e5dccd; background: #17202aed; font-size: 12px; }
-#neck[aria-pressed=true] { border-color: #ac7c49; color: var(--gold); background: #392c21; }
-.visual:not([data-lens=whole]) #neck, .visual[data-lens=whole] #scene-note { display: none; }
+.camera { position:absolute; bottom:12px; right:12px; display:flex; padding:3px; background:#08131ced;
+  border:1px solid #b3d3ea36; border-radius:12px; box-shadow:0 4px 16px #0006; }
+.camera button { padding: 0 11px; color:#dce5ed; background:transparent; border-color:transparent; font-size:12px; }
+.camera [aria-pressed=true] { color:#ffe0ac; background:#6f492f99; border-color:#ffc47869; }
+#preview { position:absolute; bottom:19px; left:14px; border-radius:6px; padding:6px 8px;
+  font:10px var(--mono); color:#ffe0ac; background:#08131ce3; pointer-events:none; }
+.visual:not([data-lens=whole]) #preview { display:none; }
+@media(max-width:490px) {
+  #preview { bottom:70px; left:7px; font-size:9px; }
+  .camera { bottom:8px; right:8px; }
+  .camera button { padding:0 9px; min-height:41px; }
+}
+.visual:not([data-lens=whole]) .camera, .visual[data-lens=whole] #scene-note { display: none; }
 .part { text-shadow: 0 1px 4px #000; }
 .lesson { background: #11171c; border-top: 1px solid var(--line); padding: 12px 17px; }
 #explain { font-size: 13px; color: #c3cdd5; line-height: 1.5; }
@@ -356,16 +389,17 @@ summary::marker { color: var(--gold); }
   border-radius: 6px; white-space: nowrap; font: 11px var(--mono); pointer-events: none;
 }
 .map-key i { width: clamp(65px,17vw,145px); height: 7px; border-radius: 2px;
-  background: linear-gradient(to right,#b0fcff,#2798f8,#2542b8,#0b192a,#9c3825,#ff8739,#ffef9e); }
-.map-key.rms i { background: linear-gradient(to right,#0b192a,#193880,#167aad,#2de3c7,#ffe18a); }
+  background: linear-gradient(to right,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e); }
+.map-key.rms i { background: linear-gradient(to right,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
+.visual:not([data-stress=on]) #elements,
 .visual:not([data-lens=bridge]) #stress, .visual:not([data-stress=on]) .stress-key,
 .visual[data-stress=on] #renderer { display: none; }
 .stress-key { position: absolute; inset: auto 12px 9px; pointer-events: none; margin: auto;
   max-width: 340px; padding: 6px 11px; background: #07111ee8; border-radius: 7px; }
 .stress-key div { display:flex; justify-content:space-between; align-items:center; font-size:12px; }
 .stress-key output { color: #ffdb94; font-size: 12px; }
-.stress-scale i { flex: 1; height: 6px; margin-inline: 10px; background: linear-gradient(90deg,#79ecff,#206ad9,#242e48,#bf5935,#ffe689); }
-.stress-key.rms i { background: linear-gradient(90deg,#131e36,#1a55a2,#42dad2,#ffda6d); }
+.stress-scale i { flex: 1; height: 6px; margin-inline: 10px; background: linear-gradient(90deg,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e); }
+.stress-key.rms i { background: linear-gradient(90deg,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
 .stress-key.rms .stress-scale span { font-size:0; }
 .stress-key.rms .stress-scale span::before { content:"0"; font-size:11px; }
 .stress-key.rms .stress-scale span:last-child::before { content:"50 kPa RMS"; }

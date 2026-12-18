@@ -70,6 +70,12 @@
         <button data-view="inside" aria-pressed="false">Cutaway</button>
         <button data-view="air" aria-pressed="false">Pressure</button>
         <button data-view="spectrum" aria-pressed="false">Spectrum</button>
+        <button id="wide" aria-label="Wide view" aria-pressed="false" title="Wide view" aria-controls="instrument">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="5" width="20" height="14" rx="2"/>
+            <path d="M15 5v14"/>
+          </svg>
+        </button>
       </nav>
       <div class="stage">
       <canvas id="instrument" aria-label="3D cello. Drag to rotate or use the arrow keys." tabindex="0"></canvas>
@@ -78,7 +84,12 @@
       <span class="part left" id="bar" hidden>Bass bar</span>
       <span class="part right" id="post" hidden>Soundpost</span>
       <div id="renderer"></div>
-      <button id="neck" aria-pressed="false" aria-controls="instrument">Neck detail</button>
+      <span id="preview" hidden>Preview · 0.20 s</span>
+      <div class="camera" role="group" aria-label="Frame the cello">
+        <button id="body" aria-pressed="true" aria-controls="instrument">Body</button>
+        <button id="full" aria-pressed="false" aria-controls="instrument">Full cello</button>
+        <button id="neck" aria-pressed="false" aria-controls="instrument">Neck</button>
+      </div>
       <div class="zoom" role="group" aria-label="Camera distance">
         <button id="closer" aria-label="Zoom in">+</button>
         <button id="farther" aria-label="Zoom out">−</button>
@@ -114,6 +125,7 @@
           <button id="show-forces" aria-pressed="true" aria-controls="forces">Forces</button>
           <button id="inspect" title="Pause the audio and advance the model at 1/400 speed">Slow motion</button>
           <button id="stress" aria-pressed="false">Stress map</button>
+          <button id="elements" aria-pressed="false">Raw elements</button>
           <button id="rocking" aria-pressed="false">Foot pair only</button>
           <button id="relief" aria-pressed="true">Relief</button>
           <output id="distance"></output>
@@ -165,11 +177,12 @@
     <div class="notes">
       <section><h3>Under the spruce</h3>
         <p>The bridge carving and bow fittings are illustrations. Stress map replaces the carving with the actual analysis mesh. The curved plates follow the shell nodes.</p>
+        <p>Two ribbons plot the last 24 ms. Follow amber from the contact toward the frog and mint from the bridge toward the nut. Time runs backward from each marker. Height shows signed force against the larger of the local peak and a quarter of that probe’s peak over the recording. The arrows show the instantaneous forces on the string and their physical directions.</p>
         <p>On wide screens the amber plot pairs bow pull with slip speed. <span data-ribbon>The mint plot pairs the selected string’s parallel and perpendicular reactions.</span> The white dot is the current probe. Each axis spans its own positive and negative peak over the preceding 24 ms. Brighter strings carry more RMS reaction on the selected force axis, saturating at 1.5 N.</p>
         <p>The Bridge view applies the forces at all four notches to 723 triangular elements using the selected material. <span data-ribbon>Forces parallel and perpendicular to the hair both contribute to stress along the bridge height.</span> During playback the colour shows 24 ms RMS stress. Pause for tension in gold and compression in blue. The scale saturates at 50 kPa and uses square-root shading to reveal weaker stresses.</p>
-        <p>This static estimate holds the feet fixed. It omits inertia, the initial compression from tuning the strings and changes in grain direction. It cannot predict damage.</p>
+        <p>Contours interpolate area-weighted averages of adjacent element stresses at each node. Raw elements shows each triangle separately. Peak always uses the original triangles. This static estimate holds the feet fixed. It omits inertia, the initial compression from tuning the strings and changes in grain direction. It cannot predict damage.</p>
         <p>The Cutaway removes the top. The strings rock the bridge about its feet. Their combined turning effect is the bridge moment. The two gold and blue arrows show the equal and opposite foot forces that would balance this moment on a rigid bridge. They omit the common load on both feet.</p>
-        <p>In Cutaway, the arc shows the sense of the turning moment. Foot arrows and the arc share a compressed scale. The bass bar runs along the top on the low-string side. The soundpost connects the top to the back on the high-string side.</p>
+        <p>In Cutaway, the arc shows the sense of the turning moment. Read the last 24 ms around the ring, starting at the treble foot and moving toward the strings. Amber ticks point out for positive torque and blue ticks point in for negative torque. Foot arrows and the arc share a compressed scale. The bass bar runs along the top on the low-string side. The soundpost connects the top to the back on the high-string side.</p>
       </section>
       <section><h3>From the body to the air</h3>
         <p>Pressure shows a slice of air in front of the bridge. The three markers lie one metre away. Select one to move the microphone. Brighter colours show greater pressure over 1 ms. Pause or use silent slow motion to see compression and rarefaction.</p>

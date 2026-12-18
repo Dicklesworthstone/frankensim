@@ -12,37 +12,44 @@ export function varnish(maple=false) {
   const dye=new Uint8Array(w*h*4), grain=new Uint8Array(dye.length), relief=new Uint8Array(dye.length);
   let state=9217;
   const random=()=>((state=Math.imul(state,1664525)+1013904223>>>0)/4294967296-.5);
-  const rings=Array.from({length:w},(_,i)=>{
-    const x=abs(i-w/2);
-    return x*.97+2.7*sin(x*.031)+1.1*sin(x*.081)+.12*sin(x*.43);
-  });
+  // Uneven latewood spacing, mirrored across the centre seam. Integrate
+  // the spacing so a narrow ring never pushes its neighbours backwards.
+  const rings=new Float32Array(w);
+  let phase=0;
+  for(let i=0;i<=w/2;i++){
+    phase+=.96+.31*sin(i*.034)+.19*cos(i*.096)+random()*.36;
+    rings[w/2-i]=phase;
+    if(i<w/2)rings[w/2+i]=phase;
+  }
   const pores=rings.map(()=>random());
   for(let j=0;j<h;j++){
     const drift=.82*sin(j*.013)+.27*cos(j*.049), ripple=sin(j*.021);
-    const fold=j*.39+1.14*sin(j*.107)+1.5*sin(j*.043);
+    const fold=j*.32+.93*sin(j*.107)+1.5*sin(j*.043);
     for(let i=0;i<w;i++){
       const x=abs(i-w/2), y=j-425, k=4*(j*w+i);
       const s=sin(.016*x+.012*j), t=sin(.009*x-.005*j);
       const ring=rings[i]!+drift+.45*s+.21*t+random()*.13;
-      const band=(.5+.5*cos(ring))**6;
-      const flame=sin(fold+.028*x+2*s+1.4*t+.37*sin(.093*x+.07*j));
-      const worn=.5+.14*sin(x*.016+.017*y+1.2*s)+.11*cos(.032*j-.018*x+2*t)+.08*ripple;
-      const amber=worn**2, pore=pores[i]!*.45+random();
-      const value=1+(maple ? .115*flame-.05*band : -.193*band+.012*flame)+.075*pore;
+      const band=(.5+.5*cos(ring))**5;
+      const flame=sin(fold+.022*x+2*s+1.4*t+.37*sin(.093*x+.07*j));
+      const worn=.56+.15*sin(x*.016+.017*y+1.2*s)+.09*cos(.032*j-.018*x+2*t)+.09*ripple;
+      const fibre=pores[Math.floor(i+drift+2)%w]!;
+      const amber=worn**2, pore=fibre*.89+random();
+      const value=1+(maple ? .19*flame-.046*band : -.26*band+.025*flame)
+        +.115*pore+.043*sin(.34*ring+.005*j);
       // Pigment is deeper on the ribs. Flecks of the amber ground show
       // through the darker red glaze where the finish is thinner.
-      dye[k]=Math.min(255,(maple?100:128)*value+78*amber);
-      dye[k+1]=(maple?29:38)*value+60*amber;
-      dye[k+2]=(maple?10:9)*value+14*amber;
+      dye[k]=Math.min(255,((maple?106:146)+87*amber)*value);
+      dye[k+1]=((maple?34:53)+86*amber)*value;
+      dye[k+2]=(9+28*amber)*value;
       dye[k+3]=255;
       grain[k]=255;
-      grain[k+1]=Math.round(116+45*worn+32*band+21*pore);
+      grain[k+1]=Math.round(84+60*worn+38*band+28*pore);
       grain[k+2]=0;
       grain[k+3]=255;
       // Faint corrugation of the softer earlywood beneath the finish.
       // Mirror the cross-grain derivative at the centre joint.
-      relief[k]=128+Math.sign(i-w/2)*(14*sin(ring)*band+2*s+3*pore);
-      relief[k+1]=128+(maple?10*flame:2*t)+2*pore;
+      relief[k]=128+Math.sign(i-w/2)*(24*sin(ring)*band+2*s+6*pore);
+      relief[k+1]=128+(maple?13*flame:2*t)+3*pore;
       relief[k+2]=255;
       relief[k+3]=255;
     }
@@ -57,8 +64,8 @@ export function varnish(maple=false) {
     texture.anisotropy=8;
     texture.needsUpdate=true;
   }
-  return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.58,.58),
-    roughness:.64,clearcoat:.47,clearcoatRoughness:.27,ior:1.46,side:T.DoubleSide});
+  return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.64,.64),
+    roughness:.72,clearcoat:.72,clearcoatRoughness:.16,ior:1.5,side:T.DoubleSide});
 }
 
 function model(group:T.Group,g:T.BufferGeometry,m:T.Material) {
@@ -153,12 +160,19 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
   g.setAttribute("uv",new T.Float32BufferAttribute(points.flatMap(p=>[p.x*2+.5,p.y+.6]),2));
   // Soft contact shading under the raised ebony fittings. Coloured only
   // on the wood, never multiplied into the stress or pressure palettes.
+  // Distance from the actual scalloped edge, rather than an oval
+  // painted over the waist. The darker glaze stops at the rolled lip.
+  const rim=loops.filter(loop=>loop.some(i=>points[i]!.y>0)).flat().map(i=>points[i]!);
   const tint=points.flatMap(({x,y})=>{
+    let distance2=.089**2;
+    for(const p of rim) distance2=Math.min(distance2,(x-p.x)**2+(y-p.y)**2);
+    const distance=Math.sqrt(distance2);
+    const glaze=(1-smoothstep(distance,.008,.088))*(.92+.08*sin(51*y+10*x));
     const board=smoothstep(y,-.15,-.08)*(1-smoothstep(abs(x),.018,.061));
     const tail=smoothstep(-y,.30,.36)*(1-smoothstep(abs(x),.01,.046));
     const feet=exp(-(((abs(x)-.035)/.013)**2+((y+.2135)/.011)**2));
-    const occlusion=top ? 1-.57*board-.68*tail-.76*feet : 1;
-    return [occlusion,occlusion,occlusion];
+    const occlusion=top ? 1-.69*board-.78*tail-.84*feet : 1;
+    return [occlusion*(1-.66*glaze),occlusion*(1-.88*glaze),occlusion*(1-.86*glaze)];
   });
   g.setAttribute("color",new T.Float32BufferAttribute(tint,3));
   const wood=finish.clone();
@@ -180,8 +194,8 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
        [.006,.00106],[.008,.00062],[.011,-.0008]] :
       [[.0002,.0004],[0,0],[.00025,-.0007],[.00025,-.0045],[.001,-.005]];
     const tones=outer ?
-      [0x713310,0x9d4517,0xc4772c,0xe0a457,0xe6a14e,0xba5b1f,0xaa5018,0x200d07,
-       0xf4c377,0x200d07,0x9d4218,0x8a3912] : [0x803710,0x4c200d,0x210e09,0x140905];
+      [0x401905,0x602405,0x9c4512,0xc37629,0xe5a452,0xbf6e2b,0x7b2f0a,0x170d08,
+       0xe9c589,0x170d08,0x742707,0x5c1a06] : [0x672408,0x30160b,0x130b06,0x080404];
     const pos:number[]=[],colors:number[]=[],ix:number[]=[];
     const stride=tones.length*2;
     rim.forEach((p,i)=>{
@@ -202,8 +216,43 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
     roll.setAttribute("color",new T.Float32BufferAttribute(colors,3));
     roll.setIndex(ix);
     roll.computeVertexNormals();
-    model(parent,roll,new T.MeshStandardMaterial({vertexColors:true,roughness:.34,side:T.DoubleSide}));
+    // Purfling needs hard colour boundaries but the rounded edge must
+    // reflect the studio lights continuously across those same seams.
+    const ns=roll.getAttribute("normal");
+    for(let i=1;i<ns.count-1;i+=2){
+      if((i+1)%stride===0)continue;
+      const n=new V().fromBufferAttribute(ns,i).add(new V().fromBufferAttribute(ns,i+1)).normalize();
+      for(const k of [i,i+1])ns.setXYZ(k,n.x,n.y,n.z);
+    }
+    model(parent,roll,new T.MeshPhysicalMaterial({vertexColors:true,roughness:.29,
+      clearcoat:.54,clearcoatRoughness:.2,side:T.DoubleSide}));
   }
+}
+
+// Quarter-cut, unfinished maple. Rays cross the narrow fibres on the
+// face of the cut. Project the same texture over the bevels and bores.
+function bridgeMap() {
+  const size=768, data=new Uint8Array(size*size*4);
+  let state=7331;
+  const random=()=>((state=Math.imul(state,1664525)+1013904223>>>0)/4294967296);
+  const fibres=Array.from({length:size},random);
+  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+    const x=i+1.7*sin(j*.018)+j*.021, y=j+.018*i+2*sin(i*.023);
+    const fleck=(.5+.5*sin(y*.63+sin(y*.27)+.5*sin(.04*x)))**4;
+    const ray=fleck*(.5+.5*sin(x*.098+2*sin(y*.21)))**3;
+    const tint=.94-.18*ray+.07*fibres[Math.floor(x+size)%size]!+.065*(random()-.5)
+      -.097*(.5+.5*sin(.48*x+sin(.056*x)))**5;
+    const k=4*(j*size+i);
+    data[k]=Math.min(255,248*tint);data[k+1]=193*tint;data[k+2]=117*tint;data[k+3]=255;
+  }
+  const map=new T.DataTexture(data,size,size);
+  map.colorSpace=T.SRGBColorSpace;
+  map.generateMipmaps=true;
+  map.minFilter=T.LinearMipmapLinearFilter;
+  map.magFilter=T.LinearFilter;
+  map.anisotropy=8;
+  map.needsUpdate=true;
+  return map;
 }
 
 // A display carving through the actual crown slots and foot seats. Keep
@@ -256,17 +305,26 @@ export function carvedBridge(parent:T.Group, notches:T.Vector3[], feet:T.Vector3
   heart.bezierCurveTo(2,90,9,92,11,87);
   heart.bezierCurveTo(13,82,2,75,0,69);
   outline.holes.push(heart);
-  const shape=new T.ExtrudeGeometry(outline,{depth:4.2,curveSegments:12,bevelSize:.34,bevelThickness:.32,bevelSegments:3});
-  const p=shape.getAttribute("position"), colors=[];
+  const shape=new T.ExtrudeGeometry(outline,{depth:4.2,curveSegments:22,bevelSize:.39,bevelThickness:.39,bevelSegments:5});
+  const p=shape.getAttribute("position"), uv=shape.getAttribute("uv");
+  const ns=shape.getAttribute("normal");
   for(let i=0;i<p.count;i++){
-    const x=p.getX(i),z=p.getY(i);
-    const t=.84+.09*sin(x*3+.24*sin(z*.35))+.09*cos(x*1.1)+.08*cos(.5*x+z*2.9);
-    colors.push(t,t,t);
-    p.setZ(i,(p.getZ(i)-2.1)*lerp(1.9,.48,smoothstep(z,22,113)));
+    const x=p.getX(i),z=p.getY(i),depth=p.getZ(i)-2.1;
+    const u=T.MathUtils.clamp((z-22)/91,0,1);
+    const taper=lerp(1.9,.48,smoothstep(u,0,1));
+    const belly=1-.13*(x/50)**2;
+    uv.setXY(i,.5+(x+.48*depth)/112,(z+.52*depth)/130);
+    // Inverse-transpose of the taper Jacobian preserves a smooth face
+    // through the heart, even where a long triangle crosses the waist.
+    const n=new V().fromBufferAttribute(ns,i);
+    n.z/=taper*belly;
+    n.x+=n.z*depth*taper*.26*x/2500;
+    n.y+=n.z*depth*belly*1.42*6*u*(1-u)/91;
+    n.normalize();
+    ns.setXYZ(i,n.x,n.y,n.z);
+    p.setZ(i,depth*taper*belly);
   }
-  shape.setAttribute("color",new T.Float32BufferAttribute(colors,3));
-  shape.computeVertexNormals();
-  const bridge=model(parent,shape,new T.MeshStandardMaterial({color:0xffce84,roughness:.59,vertexColors:true}));
+  const bridge=model(parent,shape,new T.MeshStandardMaterial({map:bridgeMap(),roughness:.62}));
   bridge.scale.setScalar(.001);
   bridge.rotation.x=PI/2;
   bridge.position.y=slots[0]!.y;

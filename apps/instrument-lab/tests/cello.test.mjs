@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude, verifyRecording } from "../src/celloPrelude.ts";
-import { phaseWindow } from "../src/forcePlate.ts";
+import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3 } from "three";
 import { readAir, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
@@ -24,6 +24,28 @@ test("G3. Phase plots use only the last 24 ms on either probe clock", () => {
     x[0]=9; x[1]=-2; y[n]=3; y[n+1]=11;
     assert.deepEqual(phaseWindow(x,y,n,rate),{start:1,spanX:2,spanY:3});
     assert.deepEqual(phaseWindow(x,y,0,rate),{start:0,spanX:9,spanY:0});
+  }
+});
+
+test("G3. Spatial traces use recorded signed samples after a seek, including a quiet release", () => {
+  for(const rate of [3000,48000]){
+    const group=new Group(), trace=forceRibbon(group,"#ffb333",rate);
+    const n=.024*rate, values=new Float32Array(n+2);
+    const write=i=>trace(values,i,new Vector3(2,1,0),new Vector3(3,0,0),new Vector3(0,1,0),.001,4);
+    const mesh=group.children[0], p=mesh.geometry.getAttribute("position");
+    values[0]=4; values[1]=.25; values[n]=-.125; values[n+1]=3;
+    write(n+1);
+    assert.equal(p.getY(1),2);
+    write(n);
+    assert.equal(p.getY(1),.875);
+    assert.equal(p.getY(4*n-3),1.25);
+    assert.equal(p.getX(4*n-3),5);
+    assert.ok(mesh.material.opacity<1);
+    write(1);
+    assert.equal(p.getY(5),2);
+    assert.equal(p.getX(4*n-3),p.getX(5));
+    values.fill(0);write(n);
+    assert.equal(mesh.visible,false);
   }
 });
 

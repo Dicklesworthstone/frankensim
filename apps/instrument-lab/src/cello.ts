@@ -105,6 +105,12 @@ async function start() {
   let listener = 2;
   const gains: GainNode[] = [];
   const visual=document.querySelector<HTMLElement>(".visual")!;
+  const wide=el("wide");
+  wide.onclick=()=>{
+    const expanded=visual.classList.toggle("wide");
+    pressed(wide,expanded);
+    wide.title=expanded ? "Restore side panel" : "Wide view";
+  };
   const fieldStatus=el("field-status"), slow=el("inspect"), pair=el("rocking");
   if (music) pair.textContent="F-holes only";
   const isolate=el("isolate"), tune=el<HTMLInputElement>("tune");
@@ -179,6 +185,7 @@ async function start() {
   };
   let pressurePeak = Math.max(...positions.map(peak));
   let string = 0, sample = 0, looping = false;
+  const preview=el("preview");
   // The air probes have four samples per Prelude force reading. Retain
   // their subframes while inspecting, including when motion is paused.
   let airTime:number|undefined;
@@ -192,7 +199,7 @@ async function start() {
     return listener===i ? prelude?.micGain ?? 1 : 0;
   }
   const lessons:Record<string,string>={
-    whole:music ? "Amber follows the bow. Mint shows the selected string’s reaction. Drag to rotate or try Slow motion to catch the instant the string slips."
+    whole:music ? "Amber follows the bow pull. Mint follows the selected string’s reaction. The ribbons trace 24 ms back from the arrows on separate scales. Drag to rotate."
       : "Amber shows the bow pulling the D string. Mint marks the selected string’s reaction. Drag to rotate or try Slow motion to catch a slip.",
     bridge:"Amber shows the pull of the bow. Green shows the bridge pushing back on the selected string. Try slow motion to catch a slip.",
     inside:"The top is lifted away. String forces rock the bridge, pressing one foot into the plate as the other lifts. The arrows show the estimated changes in load.",
@@ -254,6 +261,11 @@ async function start() {
     stress=!stress;
     pressed(el("stress"),stress);
     changeLens("bridge");
+    paint();
+  };
+  const elements=el("elements");
+  elements.onclick=()=>{
+    pressed(elements,elements.getAttribute("aria-pressed")!=="true");
     paint();
   };
   function explain() {
@@ -367,6 +379,7 @@ async function start() {
     centreSource=undefined;
   }
   slow.onclick=()=>{
+    preview.hidden=true;
     if (scanning) { pause(); paint(); return; }
     pause();
     // At the ends, start in the first sustained stroke rather than
@@ -483,7 +496,8 @@ async function start() {
         }
       }
       if (ticket !== request) { status.textContent = hint; return; }
-      if (sample === take.count-1) sample = 0;
+      if (!preview.hidden || sample === take.count-1) sample = 0;
+      preview.hidden=true;
       status.textContent = hint;
       run();
     } catch (error) {
@@ -558,6 +572,7 @@ async function start() {
     }
   };
   function go(i: number) {
+    preview.hidden=true;
     pause();
     airTime=undefined;
     sample = Math.min(take.count-1,Math.max(0,i));
@@ -626,10 +641,13 @@ async function start() {
   if (frame) new IntersectionObserver(entries => {
     if (!entries[0]?.isIntersecting) stop();
   }).observe(document.querySelector(".bench")!);
-  new ResizeObserver(paint).observe(el("wave"));
-  new ResizeObserver(paint).observe(graph);
+  const resizeCharts=new ResizeObserver(paint);
+  for(const chart of [el("wave"),el("pull"),graph])resizeCharts.observe(chart);
   changeLens(lens);
-  go(0);
+  // Preview the first sustained stroke at the same instant as Slow
+  // motion. Play still includes the lead-in unless the user has sought.
+  go(music ? Math.round(.2*take.rate) : 0);
+  preview.hidden=!music;
   play.disabled = seek.disabled = false;
   materialButton.disabled=!prelude?.material;
   status.textContent = hint;

@@ -20,11 +20,67 @@ export function phaseWindow(x:Float32Array,y:Float32Array,at:number,rate:number)
 
 const honey="#ffbd63", jade="#59f4d2", ice="#8fcfff";
 const tau=Math.PI*2;
+
+// A signed force/time graph embedded in the instrument frame. The
+// near end is the current force, the far end is one trace window old.
+// Use the recorded sample clock, including on seek and during slow motion.
+export function forceRibbon(parent:T.Group, color:string, rate:number) {
+  const count=Math.round(.024*rate);
+  const geometry=new T.BufferGeometry(), faces:number[]=[];
+  const position=new T.BufferAttribute(new Float32Array(count*4*3),3).setUsage(T.DynamicDrawUsage);
+  const colors=new T.BufferAttribute(new Float32Array(count*4*4),4);
+  const base=new T.Color(color);
+  for(let i=0;i<count;i++){
+    const k=4*i, fade=(1-i/count)**.64;
+    const light=base.clone().lerp(new T.Color(0xffffff),.55*fade);
+    colors.setXYZW(k,base.r,base.g,base.b,.055*fade);
+    colors.setXYZW(k+1,base.r,base.g,base.b,.65*fade);
+    for(let j=2;j<4;j++)colors.setXYZW(k+j,light.r,light.g,light.b,fade);
+    if(i)for(const a of [k,k+2])faces.push(a-4,a-3,a, a,a-3,a+1);
+  }
+  geometry.setAttribute("position",position);
+  geometry.setAttribute("color",colors);
+  geometry.setIndex(faces);
+  const film=new T.Mesh(geometry,new T.MeshBasicMaterial({
+    side:T.DoubleSide,transparent:true,depthWrite:false,depthTest:false,
+    vertexColors:true,toneMapped:false,forceSinglePass:true,
+  }));
+  film.frustumCulled=false;
+  film.renderOrder=3;
+  film.visible=false;
+  parent.add(film);
+  const point=new T.Vector3();
+  return (values:Float32Array|undefined,at:number,origin:T.Vector3,time:T.Vector3,
+    height:T.Vector3,pixel:number,fullScale=0)=>{
+    film.visible=!!values && at>0;
+    if(!film.visible || !values)return;
+    const n=Math.min(count,at+1);
+    let peak=0;
+    for(let i=0;i<n;i++)peak=Math.max(peak,Math.abs(values[at-i]!));
+    if(!peak){film.visible=false;return;}
+    // Limit local magnification to 4x so a decaying response dies
+    // away instead of filling the entire diagram until the last sample.
+    const scale=Math.max(peak,.25*fullScale);
+    film.material.opacity=Math.sqrt(peak/scale);
+    const unit=height.clone().normalize().multiplyScalar(pixel*1.15);
+    for(let i=0;i<count;i++){
+      const j=Math.min(i,n-1);
+      point.copy(origin).addScaledVector(time,j/(count-1));
+      position.setXYZ(4*i,point.x,point.y,point.z);
+      point.addScaledVector(height,values[at-j]!/scale);
+      position.setXYZ(4*i+1,point.x,point.y,point.z);
+      position.setXYZ(4*i+2,point.x-unit.x,point.y-unit.y,point.z-unit.z);
+      position.setXYZ(4*i+3,point.x+unit.x,point.y+unit.y,point.z+unit.z);
+    }
+    position.needsUpdate=true;
+  };
+}
+
 function signed(n:number) {
   return (Math.abs(n)<.0005?"":n<0?"−":"+")+Math.abs(n).toFixed(3);
 }
 
-export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera) {
+export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) {
   const ctx=layer.getContext("2d")!;
   let w=0,h=0;
   const project=(p:T.Vector3)=>{
@@ -39,14 +95,19 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera)
     // Local hair tangent in the rotated bow frame. The projection must
     // foreshorten, and reverse when looking through the back of the cello.
     const axis=new T.Vector3(Math.cos(angle),0,-Math.sin(angle));
-    const v=project(p.clone().addScaledVector(axis,camera.top*.49*scale)).sub(a);
+    const depth=-p.clone().applyMatrix4(camera.matrixWorldInverse).z;
+    const distance=depth*.52*scale/camera.projectionMatrix.elements[5]!;
+    const v=project(p.clone().addScaledVector(axis,distance)).sub(a);
     const length=v.length(),r=w<475?5:7;
-    const glow=ctx.createRadialGradient(a.x,a.y,0,a.x,a.y,4*r);
-    glow.addColorStop(0,color+"a6");glow.addColorStop(1,color+"00");
-    ctx.fillStyle=glow;ring(a,4*r);ctx.fill();
+    const glow=ctx.createRadialGradient(a.x,a.y,0,a.x,a.y,6*r);
+    glow.addColorStop(0,color+"d5");glow.addColorStop(.32,color+"4f");glow.addColorStop(1,color+"00");
+    ctx.fillStyle=glow;ring(a,6*r);ctx.fill();
     ctx.strokeStyle="#071119bc";ctx.lineWidth=4;ring(a,r);ctx.stroke();
     ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.stroke();
-    ctx.fillStyle=color;ring(a,2.3);ctx.fill();
+    ctx.fillStyle="white";ring(a,2.5);ctx.fill();
+    ctx.strokeStyle=color+"ad";ctx.lineWidth=1;
+    ctx.setLineDash([2,3]);ring(a,r+5);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle=color;
     if(length<r+2)return a;
     ctx.save();
     ctx.translate(a.x,a.y);ctx.rotate(Math.atan2(v.y,v.x));
@@ -79,7 +140,7 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera)
       ctx.globalAlpha=.14+.86*(band+1)/12;
       ctx.beginPath();ctx.moveTo(X(lo),Y(lo));
       for(let i=lo+1;i<=hi;i++)ctx.lineTo(X(i),Y(i));
-      ctx.strokeStyle=ink;ctx.lineWidth=1.35;ctx.stroke();
+      ctx.strokeStyle=ink;ctx.lineWidth=1.4;ctx.stroke();
     }
     ctx.globalAlpha=1;
     ctx.beginPath();ctx.arc(X(at),Y(at),3,0,tau);ctx.fillStyle="white";ctx.fill();
@@ -93,34 +154,37 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera)
     if(p.x<0 || p.y<0 || p.x>w || p.y>h)return;
     const range=w>=605 && trace && phaseWindow(trace.x,trace.y,trace.signal.at,trace.signal.rate);
     const large=range && range.start<trace.signal.at && (range.spanX>0 || range.spanY>0);
-    const width=large?154:109, height=large?163:52;
-    const x=left?14:w-width-14, y=left?Math.max(45,h*.15):h-height-63;
+    const width=large?153:109, height=large?155:52;
+    const x=left?14:w-width-14, y=left?Math.max(35,h*.07):h-height-66;
     const join=new T.Vector2(x+(left?width:0),y+(left?height-14:14));
     const end=join.clone().sub(p);
     ctx.save();
     if(end.length()>16){
-      const b=join.clone();b.x+=left?16:-16;
-      const a=p.clone().lerp(b,Math.min(1,9/p.distanceTo(b)));
+      const b=join.clone();b.x+=left?12:-12;
+      const a=p.clone().lerp(b,Math.min(1,14/p.distanceTo(b)));
       ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineTo(join.x,join.y);
-      ctx.strokeStyle="#03091299";ctx.lineWidth=2.7;ctx.stroke();
-      ctx.strokeStyle=color+"ad";ctx.lineWidth=1;ctx.stroke();
+      ctx.strokeStyle="#03091266";ctx.lineWidth=2;ctx.stroke();
+      ctx.strokeStyle=color+"ac";ctx.lineWidth=1;ctx.stroke();
     }
     ctx.translate(x,y);
-    ctx.fillStyle="#09121cee";ctx.beginPath();ctx.roundRect(0,0,width,height,8);ctx.fill();
-    ctx.strokeStyle=color+"50";ctx.lineWidth=1;ctx.stroke();
+    const backing=ctx.createLinearGradient(0,0,width,height);
+    backing.addColorStop(0,"#07111ff2");backing.addColorStop(1,"#040c17c7");
+    ctx.fillStyle=backing;ctx.beginPath();ctx.roundRect(0,0,width,height,10);ctx.fill();
+    ctx.strokeStyle="#c9e7ff26";ctx.lineWidth=1;ctx.stroke();
+    ctx.fillStyle=color;ctx.fillRect(0,12,2,26);
     ctx.fillStyle=color;ctx.font='600 11px "Inter Variable", sans-serif';
     ctx.fillText(title,11,18,width-18);
     ctx.fillStyle="white";ctx.font='15px "JetBrains Mono", monospace';
     ctx.fillText(value,10,39,width-16);
     if(large){
       ctx.fillStyle=color;ctx.font='10px "JetBrains Mono", monospace';
-      ctx.fillText(trace.label,11,62,width-18);
-      ctx.translate(11,68);portrait(trace.x,trace.y,trace.signal.at,color,trace.units,range);
+      ctx.fillText(trace.label,11,57,width-18);
+      ctx.translate(11,61);portrait(trace.x,trace.y,trace.signal.at,color,trace.units,range);
     }
     ctx.restore();
   }
   return (lens:string,probe:ForceSample|undefined,bow:T.Vector3,angle:number,
-    notches:T.Vector3[],axes:number[],feet:T.Vector3[],load:number,heat:boolean)=>{
+    notches:T.Vector3[],axes:number[],feet:T.Vector3[],load:number,heat:boolean,lever:number[])=>{
     w=layer.clientWidth;h=layer.clientHeight;
     if(!(w&&h))return;
     const dpr=Math.min(2,window.devicePixelRatio||1);
@@ -132,19 +196,49 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera)
     const {at,string,normal,traction,parallel,perpendicular,slip}=probe;
     if(lens==="inside"){
       const scale=Math.tanh(load/1.4);
-      const centre=project(feet[0]!.clone().lerp(feet[1]!,.5));
-      const x=project(feet[1]!).sub(centre).multiplyScalar(1.9);
-      const z=project(feet[1]!.clone().add(new T.Vector3(0,0,.067))).sub(project(feet[1]!));
-      const atAngle=(t:number)=>centre.clone().addScaledVector(x,Math.cos(t)).addScaledVector(z,Math.sin(t));
+      const centre=feet[0]!.clone().lerp(feet[1]!,.5);
+      const atAngle=(t:number,r=.125)=>project(new T.Vector3(
+        centre.x+r*Math.cos(t),centre.y,centre.z+r*Math.sin(t)));
+      // Project a 24 ms torque history into the rocking plane. The
+      // ticks outside the ring denote positive torque, inside negative.
+      const span=feet[1]!.x-feet[0]!.x;
+      const channels=perpendicular ? parallel.concat(perpendicular) : parallel;
+      const samples=Math.round(.024*probe.rate);
+      const tick=(a:T.Vector2,b:T.Vector2)=>{
+        ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();
+      };
+      ctx.save();
+      ctx.strokeStyle="#d9eeffaa";
+      for(let k=0;k<48;k++){
+        const t=k*tau/48;
+        tick(atAngle(t,.113),atAngle(t,k%4?.116:.122));
+      }
+      const segments=Math.min(144,samples);
+      for(let i=0;i<segments;i++){
+        const age=Math.floor(samples*i/segments);
+        if(age>at)break;
+        const torque=channels.reduce((s,channel,j)=>s-channel[at-age]!*lever[j]!,0);
+        const radius=.125+.061*Math.tanh(torque/(span*1.4));
+        const t=i*tau/segments;
+        ctx.globalAlpha=1-.73*i/segments;
+        ctx.strokeStyle=torque>=0?honey:ice;
+        ctx.lineWidth=2;
+        tick(atAngle(t),atAngle(t,radius));
+      }
+      ctx.restore();
       // Positive torque about Y carries the +X foot toward −Z.
       ctx.setLineDash([3,4]);ctx.strokeStyle="#e0efffb0";ctx.lineWidth=1;
       ctx.beginPath();
       for(let i=0;i<=64;i++){const p=atAngle(i*tau/64);ctx.lineTo(p.x,p.y)}
       ctx.stroke();ctx.setLineDash([]);
       if(Math.abs(scale)>.005) {
-        ctx.lineWidth=3;ctx.strokeStyle=scale>0?honey:ice;ctx.beginPath();
+        ctx.save();
+        ctx.lineWidth=4;ctx.strokeStyle=scale>0?honey:ice;ctx.beginPath();
+        ctx.shadowBlur=10;ctx.shadowColor=ctx.strokeStyle;
         for(let i=0;i<=32;i++){const p=atAngle(-i*scale*Math.PI/32);ctx.lineTo(p.x,p.y)}
         ctx.stroke();
+        ctx.fillStyle="white";ring(atAngle(-scale*Math.PI),3.5);ctx.fill();
+        ctx.restore();
       }
       arrow(feet[0]!,-Math.PI/2,scale,honey);
       arrow(feet[1]!,-Math.PI/2,-scale,ice);
