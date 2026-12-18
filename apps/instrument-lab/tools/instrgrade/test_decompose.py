@@ -1923,10 +1923,10 @@ class BandDeadZoneTests(unittest.TestCase):
     def test_the_gap_of_a_banded_pair_is_the_same_at_every_phase(self):
         base = dc.lowpass(tone(attack=0.01, lead=0.3, dur=2.6), self.BAND)
         other = dc.lowpass(tone(attack=0.01, lead=0.3, dur=2.6, tilt=1.4), self.BAND)  # a different spectral tilt: a real in-band gap
+        b = self.note(base, self.BAND)
         gaps = []
         for phase in range(0, 48, 6):
             a = self.note(np.concatenate([np.zeros(phase), other]), self.BAND)
-            b = self.note(base, self.BAND)
             gaps.append(dc.compare(a, b)["cepstral_env_db"][0])
         self.assertGreater(min(gaps), 0.5)  # the gap is real
         self.assertLess(max(gaps) - min(gaps), 0.05, f"{min(gaps):.3f}..{max(gaps):.3f}")

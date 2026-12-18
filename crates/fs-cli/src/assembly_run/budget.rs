@@ -35,6 +35,9 @@ use crate::solve::SolveRefusal;
 use crate::stage_driver::{RetainedSideArtifact, staged_refusal};
 use fs_exec::CancelGate;
 use fs_fsim::{AdmittedAssembly, AssemblyRequirement, GEOM_AXES, ProbeStat, TargetEnvelope};
+use fs_ivl::Interval;
+
+use super::certified_enclosure::{self, MAX_CERTIFIED_PARAM_DIM};
 
 pub(crate) const QOI_BUDGET_KIND: &str = "assembly-qoi-budget";
 pub(crate) const QOI_BUDGET_SCHEMA: &str = "frankensim.cli.assembly-qoi-budget.v1";
@@ -409,13 +412,40 @@ fn audit_cards(rec: &LoweringReceipt, cards: &CardStore) -> Result<Vec<UClaim>, 
         let ks: Vec<_> = unstated.into_iter().collect();
         return Err(format!("unstated card uncertainty on: {}", ks.join(", ")));
     }
-    if out.len() > 4 {
+    if out.len() > MAX_CERTIFIED_PARAM_DIM {
         return Err(format!(
-            "{} uncertain claims exceed 16-corner cap",
+            "{} uncertain claims exceed {MAX_CERTIFIED_PARAM_DIM}-parameter fs-ivl Taylor-model cap",
             out.len()
         ));
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+enum AxisPerturb {
+    CornerMask(usize),
+    SingleAxis { axis: usize, sign: f64 },
+}
+
+impl AxisPerturb {
+    fn sign_for(self, axis: usize) -> f64 {
+        match self {
+            Self::CornerMask(mask) => {
+                if (mask >> axis) & 1 == 0 {
+                    -1.0
+                } else {
+                    1.0
+                }
+            }
+            Self::SingleAxis { axis: target, sign } => {
+                if axis == target {
+                    sign
+                } else {
+                    0.0
+                }
+            }
+        }
+    }
 }
 
 fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<ClaimSet, String> {
@@ -504,15 +534,15 @@ fn relower_input(
 fn lower_corner(
     adm: &AdmittedAssembly,
     uc: &[UClaim],
-    mask: usize,
+    perturb: AxisPerturb,
     gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
     let mut edits: BTreeMap<(ContentHash, bool), BTreeMap<ClaimId, f64>> = BTreeMap::new();
     for (b, (h, iface, cid, _)) in uc.iter().enumerate() {
-        edits
-            .entry((*h, *iface))
-            .or_default()
-            .insert(*cid, if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 });
+        let s = perturb.sign_for(b);
+        if s != 0.0 {
+            edits.entry((*h, *iface)).or_default().insert(*cid, s);
+        }
     }
     let (mut remap, mut store, mut inp) = (
         BTreeMap::<(ContentHash, bool), ContentHash>::new(),
@@ -611,12 +641,15 @@ fn lower_corner(
 
 fn lower_geom_corner(
     adm: &AdmittedAssembly,
-    mask: usize,
+    perturb: AxisPerturb,
     gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
     let mut inp = adm.draft.input().clone();
     for (b, g) in adm.envelopes.geometry.iter().enumerate() {
-        let s = if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 };
+        let s = perturb.sign_for(b);
+        if s == 0.0 {
+            continue;
+        }
         let part = inp
             .parts
             .iter_mut()
@@ -640,12 +673,15 @@ fn lower_geom_corner(
 
 fn lower_bc_corner(
     adm: &AdmittedAssembly,
-    mask: usize,
+    perturb: AxisPerturb,
     gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
     let mut inp = adm.draft.input().clone();
     for (b, bc) in adm.envelopes.boundary_conditions.iter().enumerate() {
-        let s = if (mask >> b) & 1 == 0 { -1.0 } else { 1.0 };
+        let s = perturb.sign_for(b);
+        if s == 0.0 {
+            continue;
+        }
         let hw = bc.half_width.ok_or("bc envelope missing half-width")?.value;
         if bc.target == "environment.ambient-pressure" {
             inp.environment.base.ambient_pressure.value += s * hw;
@@ -679,35 +715,94 @@ fn sweep_corners<B, F>(
     run_case: &mut F,
 ) -> Result<(Vec<f64>, String), String>
 where
-    B: FnMut(usize) -> Result<LoweredSystem, String>,
+    B: FnMut(AxisPerturb) -> Result<LoweredSystem, String>,
     F: FnMut(&mut LoweredSystem, BudgetRun) -> Result<RunTrace, SolveRefusal>,
 {
     if labels.is_empty() {
         return Err(empty.into());
     }
-    if labels.len() > 4 {
-        return Err(format!("{} inputs exceed 16-corner cap", labels.len()));
+    if labels.len() > MAX_CERTIFIED_PARAM_DIM {
+        return Err(format!(
+            "{} inputs exceed {MAX_CERTIFIED_PARAM_DIM}-parameter fs-ivl Taylor-model cap",
+            labels.len()
+        ));
     }
-    let (corners, mut md) = (1usize << labels.len(), vec![0.0f64; noms.len()]);
-    for mask in 0..corners {
-        let lbl = format!("{kind}_{mask}");
-        let meta = (
-            kind,
-            lbl.as_str(),
-            acc.dt,
-            acc.rel,
-            acc.mono,
-            BudgetRun::Nominal,
-        );
-        let vs = run_extra(acc, meta, || build(mask), run_case)?;
-        for (slot, (&(_, _, nom), v)) in md.iter_mut().zip(noms.iter().zip(vs)) {
-            *slot = slot.max((v - nom).abs());
+    if labels.len() <= 4 {
+        let (corners, mut md) = (1usize << labels.len(), vec![0.0f64; noms.len()]);
+        for mask in 0..corners {
+            let lbl = format!("{kind}_{mask}");
+            let meta = (
+                kind,
+                lbl.as_str(),
+                acc.dt,
+                acc.rel,
+                acc.mono,
+                BudgetRun::Nominal,
+            );
+            let vs = run_extra(
+                acc,
+                meta,
+                || build(AxisPerturb::CornerMask(mask)),
+                run_case,
+            )?;
+            for (slot, (&(_, _, nom), v)) in md.iter_mut().zip(noms.iter().zip(vs)) {
+                *slot = slot.max((v - nom).abs());
+            }
+        }
+        return Ok((
+            md,
+            format!(
+                "max over {corners} corners ({}; omits O(eps^2) cross-category terms, Estimated)",
+                labels.join(", ")
+            ),
+        ));
+    }
+    // 5..=32 uncertain parameters: run 2*d central axis perturbations and
+    // aggregate via fs-ivl::multi_taylor::TaylorModel (order-2 diagonal
+    // curvature + conservative cross-interaction slack, Estimate authority).
+    let d = labels.len();
+    let mut minus_by_qoi = vec![vec![0.0f64; d]; noms.len()];
+    let mut plus_by_qoi = vec![vec![0.0f64; d]; noms.len()];
+    for axis in 0..d {
+        for (tag, sign, target) in [
+            ("m", -1.0, &mut minus_by_qoi),
+            ("p", 1.0, &mut plus_by_qoi),
+        ] {
+            let lbl = format!("{kind}_ax{axis}_{tag}");
+            let meta = (
+                kind,
+                lbl.as_str(),
+                acc.dt,
+                acc.rel,
+                acc.mono,
+                BudgetRun::Nominal,
+            );
+            let vs = run_extra(
+                acc,
+                meta,
+                || build(AxisPerturb::SingleAxis { axis, sign }),
+                run_case,
+            )?;
+            for (q, v) in vs.into_iter().enumerate() {
+                target[q][axis] = v;
+            }
         }
     }
+    let mut widths = Vec::with_capacity(noms.len());
+    for (q, &(_, _, nom)) in noms.iter().enumerate() {
+        let enc = certified_enclosure::aggregate_central_perturbations_via_taylor(
+            nom,
+            labels,
+            &minus_by_qoi[q],
+            &plus_by_qoi[q],
+        )?;
+        widths.push(enc.half_width);
+    }
     Ok((
-        md,
+        widths,
         format!(
-            "max over {corners} corners ({}; omits O(eps^2) cross-category terms, Estimated)",
+            "fs-ivl::multi_taylor order-2 enclosure over {} central perturbations ({}; Estimate)",
+            2 * d,
             labels.join(", ")
         ),
     ))
@@ -741,18 +836,23 @@ fn is_exact_one_d_conductance(
 }
 
 // For an isolated conductance Q = k A ΔT / L, the three sweeps give
-// absolute deviations P, G, B around |Q|. Expand their product and charge
-// each mixed term once: P + (1+p) G + (1+p)(1+g) B, p=P/|Q|, g=G/|Q|.
-// These are Estimated corner responses, not interval-certified solves.
+// absolute deviations P, G, B around |Q|. Expand their product with
+// outward-rounded `fs_ivl::Interval` arithmetic and charge each mixed term
+// once: P + (1+p) G + (1+p)(1+g) B, p=P/|Q|, g=G/|Q|.
 fn conductance_widths(q: f64, p: f64, g: f64, b: f64) -> Option<(f64, f64)> {
     let q = q.abs();
     if q == 0.0 || ![q, p, g, b].iter().all(|v| v.is_finite() && *v >= 0.0) {
         return None;
     }
-    let factor = |w: f64| (1.0 + (w / q).next_up()).next_up();
-    let scale = |w: f64, f: f64| if w == 0.0 { 0.0 } else { (w * f).next_up() };
-    let geometry = scale(g, factor(p));
-    let boundary = scale(b, (factor(p) * factor(g)).next_up());
+    let iq = Interval::point(q);
+    let ip = Interval::point(p);
+    let ig = Interval::point(g);
+    let ib = Interval::point(b);
+    let one = Interval::point(1.0);
+    let fp = one + (ip / iq);
+    let fg = one + (ig / iq);
+    let geometry = if g == 0.0 { 0.0 } else { (ig * fp).hi() };
+    let boundary = if b == 0.0 { 0.0 } else { (ib * (fp * fg)).hi() };
     (geometry.is_finite() && boundary.is_finite()).then_some((geometry, boundary))
 }
 
@@ -1571,14 +1671,17 @@ where
             && let (Ok((pv, _)), Ok((gv, _)), Ok((bv, _))) = (&param, &geom, &bc)
         {
             if let Some((gw, bw)) = conductance_widths(*nom, pv[i], gv[i], bv[i]) {
-                par.1 = par.1.replace("omits O(eps^2) cross-category terms", "interactions charged to geometry and face inputs");
+                par.1 = par.1.replace(
+                    "omits O(eps^2) cross-category terms",
+                    "fs-ivl outward-rounded conductance enclosure; interactions charged to geometry and face inputs",
+                );
                 g = (
                     TermValue::interval(0.0, gw).unwrap(),
-                    format!("geometry corners ({}) scaled by maximum relative conductivity including interaction (Estimated)", gl.join(", ")),
+                    format!("geometry corners ({}) enclosed via fs-ivl outward-rounded conductivity factor (Enclosure)", gl.join(", ")),
                 );
                 b = (
                     TermValue::interval(0.0, bw).unwrap(),
-                    format!("face input corners ({}) scaled by joint conductivity and geometry factors (Estimated)", bl.join(", ")),
+                    format!("face input corners ({}) enclosed via fs-ivl outward-rounded joint conductivity*geometry factor (Enclosure)", bl.join(", ")),
                 );
             } else {
                 b = nodata("joint conductance scale unavailable at zero or nonfinite response");

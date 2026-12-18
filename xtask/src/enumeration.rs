@@ -199,7 +199,9 @@ pub(crate) fn compare(all: &[(&str, Marks)], tracked: &str) -> Vec<String> {
                 Some(mark) if now > mark => problems.push(format!(
                     "{scope} {key} rose from {mark} to {now}: coupled work lands as a \
                      Component, a connection or a description (AGENTS.md operating rule 1); \
-                     the added lines are in `git diff` of the crate's src"
+                     compose via `fs_system::metriplectic::MetriplecticBuilder` and \
+                     `docs/WRITING_A_COMPONENT.md` instead (inspect added declarations via \
+                     `git diff` of the crate's src)"
                 )),
                 Some(mark) if now < mark => problems.push(format!(
                     "{scope} {key} fell from {mark} to {now}: lower the mark in the same commit \

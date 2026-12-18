@@ -51,6 +51,8 @@ pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
 pub mod journal;
 pub mod latch;
+#[cfg(feature = "machine-slices")]
+pub mod machine_slices;
 pub mod mbd;
 #[cfg(feature = "nuclear-slices")]
 pub mod nuclear;
@@ -206,6 +208,8 @@ pub fn try_register_owners(
     latch::register(registry)?;
     escapement::register(registry)?;
     facility::register_facility_components(registry)?;
+    #[cfg(feature = "machine-slices")]
+    machine_slices::register_machine_slice_components(registry)?;
     #[cfg(feature = "plate-slices")]
     plate::register(registry)?;
     #[cfg(feature = "nuclear-slices")]

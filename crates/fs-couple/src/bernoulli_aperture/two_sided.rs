@@ -34,7 +34,6 @@ use super::network::boundaries::{BoundaryApertures, BoundaryDrive, BoundaryNetwo
 use super::network::keyed as keyed_network;
 use super::fractional::{FractionalSection, FractionalTubePolicy};
 use super::paired::{BladePropagator, PairedAperture, PairedTrial};
-use super::valve_wall::ValveWall;
 use super::modal::{ModalAperture, ModalApertureFrame};
 use super::modal::pressure::MaterialPressureFrame;
 use super::radiation::environment::multiport::MimoEnvironment;
@@ -177,17 +176,18 @@ impl LoadedAperture {
     }
 }
 
-impl ValveWall for LoadedAperture {
-    type Trial = ValveTrial;
-
-    fn validate_wall_pressures(&self, pressures_pa: [f64; 2]) -> Result<(), AcousticRealizeError> {
+impl LoadedAperture {
+    pub(super) fn validate_wall_pressures(
+        &self,
+        pressures_pa: [f64; 2],
+    ) -> Result<(), AcousticRealizeError> {
         match self {
             Self::Single(a) => a.validate_wall_pressures(pressures_pa),
             Self::Paired(a) => a.validate_wall_pressures(pressures_pa),
             Self::Modal(a) => a.validate_wall_pressures(pressures_pa),
         }
     }
-    fn preview_wall(
+    pub(super) fn preview_wall(
         &self,
         drive: ApertureDrive,
         forces: &[f64],
@@ -206,7 +206,7 @@ impl ValveWall for LoadedAperture {
         }
     }
 
-    fn wall_frame(trial: &ValveTrial) -> ApertureFrame {
+    pub(super) fn wall_frame(trial: &ValveTrial) -> ApertureFrame {
         match trial {
             ValveTrial::Single(t) => DynamicAperture::wall_frame(t),
             ValveTrial::Paired(t) => PairedAperture::wall_frame(t),
@@ -214,7 +214,7 @@ impl ValveWall for LoadedAperture {
         }
     }
 
-    fn accept_wall(&mut self, trial: ValveTrial) {
+    pub(super) fn accept_wall(&mut self, trial: ValveTrial) {
         match (self, trial) {
             (Self::Single(a), ValveTrial::Single(t)) => a.accept_wall(t),
             (Self::Paired(a), ValveTrial::Paired(t)) => a.accept_wall(t),

@@ -62,12 +62,12 @@ impl OpeningPropagator<'_> {
         material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
         junction_pressure: impl Fn(f64, f64) -> Result<J, AcousticRealizeError>,
     ) -> Result<(f64, f64, f64), AcousticRealizeError> {
-        self.step_with_junction_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
+        self.step_junction_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
             flow_opening, material_force, junction_pressure).map(OpeningStep::endpoint)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn step_with_junction_account<J: Into<JunctionPressure>>(
+    pub(crate) fn step_junction_account<J: Into<JunctionPressure>>(
         self, reed: BeatingReed, rho: f64, zc: f64, p_minus: f64, p_m: f64,
         y: f64, v: f64, dt: f64, u_body: f64, lay: &Obstacle,
         flow_opening: impl Fn(f64) -> Result<f64, AcousticRealizeError>,
@@ -176,12 +176,12 @@ pub(crate) fn step_with_opening(
     material_force: Option<&dyn Fn(f64) -> Result<f64, AcousticRealizeError>>,
     propagator: OpeningPropagator<'_>,
 ) -> Result<(f64, f64, f64), AcousticRealizeError> {
-    step_with_opening_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
+    step_opening_account(reed, rho, zc, p_minus, p_m, y, v, dt, u_body, lay,
         flow_opening, material_force, propagator).map(OpeningStep::endpoint)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn step_with_opening_account(
+pub(crate) fn step_opening_account(
     reed: BeatingReed, rho: f64, zc: f64, p_minus: f64, p_m: f64,
     y: f64, v: f64, dt: f64, u_body: f64, lay: &Obstacle,
     flow_opening: impl Fn(f64) -> Result<f64, AcousticRealizeError>,

@@ -69,7 +69,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
     .unwrap();
 
     let retained = model
-        .prepare_exterior_with_multipoles(hz, &compact, galerkin, &gate)
+        .prepare_exterior_multipoles(hz, &compact, galerkin, &gate)
         .unwrap();
     assert_eq!(retained.source().rows[0].route, "compact-L3");
     assert_eq!(
@@ -79,7 +79,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
     assert!(retained.source().volume_gains[0].abs() < 1e-12 * WIDTH * WIDTH);
     let references = [gas.density * gas.sound_speed / (WIDTH * WIDTH); 2];
     let coupled = model
-        .prepare_with_exterior(&retained, &references, &gate)
+        .prepare_retained_exterior(&retained, &references, &gate)
         .unwrap();
     assert!(core::ptr::eq(coupled.source(), retained.source()));
     let original = model.prepare(hz, &references, &route(), &gate).unwrap();
@@ -136,7 +136,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
     )
     .unwrap();
     let damped_coupled = damped
-        .prepare_with_exterior(&retained, &references, &gate)
+        .prepare_retained_exterior(&retained, &references, &gate)
         .unwrap();
     assert!(core::ptr::eq(damped_coupled.source(), retained.source()));
     let damped_response = damped_coupled.response(&drive, &gate).unwrap();
@@ -152,7 +152,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
 
     let off_grid = hz + 1.0;
     let fallback = model
-        .prepare_exterior_with_multipoles(off_grid, &compact, galerkin, &gate)
+        .prepare_exterior_multipoles(off_grid, &compact, galerkin, &gate)
         .unwrap();
     let direct = model.prepare_exterior(off_grid, &route(), &gate).unwrap();
     assert_eq!(fallback.source().rows[0].route, "galerkin");
@@ -177,7 +177,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
     assert!(core::ptr::eq(replay[1].source(), witness.as_ref()));
     assert!(core::ptr::eq(replay[1].source_row(), &witness.rows[2]));
     let cached = model
-        .prepare_with_exterior(&replay[1], &references, &gate)
+        .prepare_retained_exterior(&replay[1], &references, &gate)
         .unwrap()
         .response(&drive, &gate)
         .unwrap();
@@ -224,7 +224,7 @@ fn qualified_compact_signed_load_closes_full_sparse_pressure() {
         Err(RadiationError::Cancelled)
     ));
     assert!(matches!(
-        model.prepare_exterior_with_multipoles(hz, &compact, galerkin, &gate),
+        model.prepare_exterior_multipoles(hz, &compact, galerkin, &gate),
         Err(RadiationError::Cancelled)
     ));
 }

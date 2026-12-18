@@ -73,9 +73,14 @@ pub mod diagnostics;
 pub mod elements;
 mod erased;
 pub mod ledger;
+#[cfg(feature = "loewner-mor")]
+pub mod loewner_mor;
 pub mod lowering;
+#[cfg(feature = "machine-slices")]
+pub mod machine_slices;
 #[cfg(feature = "mechanism-systems")]
 pub mod mechanisms;
+pub mod metriplectic;
 pub mod multi_basis_routing;
 #[cfg(feature = "phs")]
 pub mod phs;
@@ -85,6 +90,7 @@ pub mod safeguarded_newton;
 #[cfg(feature = "phs")]
 pub mod semiconductor;
 mod solve;
+pub mod sos_barrier;
 mod system;
 mod wiring;
 

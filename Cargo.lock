@@ -1204,6 +1204,7 @@ name = "fs-cli"
 version = "0.0.1"
 dependencies = [
  "fs-acnet",
+ "fs-ad",
  "fs-adjoint",
  "fs-airflow",
  "fs-alloc",
@@ -1249,6 +1250,7 @@ dependencies = [
  "fs-porous",
  "fs-ports",
  "fs-project",
+ "fs-psycho",
  "fs-qty",
  "fs-render",
  "fs-rep-mesh",
@@ -1258,6 +1260,7 @@ dependencies = [
  "fs-session",
  "fs-solid",
  "fs-solver",
+ "fs-sos",
  "fs-surrogate",
  "fs-system",
  "fs-thermal",
@@ -1265,6 +1268,7 @@ dependencies = [
  "fs-topols",
  "fs-topopt",
  "fs-tribo",
+ "fs-tropical",
  "fs-uq",
  "fs-viz",
  "fs-voi",
@@ -1687,6 +1691,7 @@ dependencies = [
  "asupersync 0.5.0",
  "fs-alloc",
  "fs-blake3",
+ "fs-detaudit",
  "fs-obs",
  "fs-propcheck",
  "fs-rand",
@@ -3123,8 +3128,10 @@ dependencies = [
  "fs-ga",
  "fs-gas",
  "fs-geom",
+ "fs-kinematics",
  "fs-la",
  "fs-lbm",
+ "fs-machine",
  "fs-matdb",
  "fs-material",
  "fs-math",
@@ -3146,6 +3153,7 @@ dependencies = [
  "fs-thermal",
  "fs-time",
  "fs-tribo",
+ "fs-vfit",
  "fs-wing",
 ]
 

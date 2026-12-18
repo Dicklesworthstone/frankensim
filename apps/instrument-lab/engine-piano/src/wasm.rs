@@ -19,6 +19,12 @@ pub fn install_panic_report() {
     std::panic::set_hook(Box::new(|info| console_error(&format!("fs-live-piano panic: {info}"))));
 }
 
+/// Compile-time cryptographic build attestation JSON for freshness verification.
+#[wasm_bindgen]
+pub fn build_attestation() -> String {
+    crate::build_attestation()
+}
+
 #[wasm_bindgen]
 pub struct PianoEngine {
     piano: Playback,

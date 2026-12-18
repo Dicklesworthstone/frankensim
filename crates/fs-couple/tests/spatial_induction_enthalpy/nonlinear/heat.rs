@@ -39,7 +39,12 @@ fn claim(name: &str, dims: Dims, value: PropertyValue, upper: f64) -> PropertyCl
             InterpolationPolicy::ConstantWithinValidity
         },
         value,
-        validity: ValidityDomain::unconstrained().with("T", 200.0, upper),
+        validity: ValidityDomain::unconstrained().with_quantity(
+            "T",
+            linear::harmonic::absolute_temperature(),
+            200.0,
+            upper,
+        ),
         uncertainty: UncertaintyModel::Unstated,
         observations: vec![],
         provenance: Provenance {
@@ -191,9 +196,10 @@ pub(crate) fn with_heat_material<R>(
         },
         500.0,
     );
+    let temperature = QuantitySpec::dimensional(Temperature::DIMS);
     interface_claim.validity = ValidityDomain::unconstrained()
-        .with("aT", 200.0, 500.0)
-        .with("bT", 200.0, 500.0);
+        .with_quantity("aT", temperature, 200.0, 500.0)
+        .with_quantity("bT", temperature, 200.0, 500.0);
     let mut interface_claims = ClaimSet::new();
     interface_claims.insert_claim(interface_claim).unwrap();
     let interface = InterfaceSystemCard::assemble(
@@ -216,9 +222,9 @@ pub(crate) fn with_heat_material<R>(
     )
     .unwrap();
     let interface_context = QueryPoint::new()
-        .with("aT", 300.0)
+        .with_quantity("aT", temperature, 300.0)
         .unwrap()
-        .with("bT", 340.0)
+        .with_quantity("bT", temperature, 340.0)
         .unwrap();
     let contacts = [MaterialContactLink {
         link: 17,
@@ -284,7 +290,8 @@ pub(crate) fn with_heat_material<R>(
                     start_m: [i as f64, 0.0, 0.0],
                     end_m: [i as f64 + 1.0, 0.0, 0.0],
                     volume_m3: 1.0,
-                    surface_area_m2: 1.0,
+                    // One square metre in contact plus one facing the enclosure.
+                    surface_area_m2: 2.0,
                 },
                 boundary: Boundary {
                     ambient_k: 300.0,

@@ -363,7 +363,7 @@ fn projected_transverse_modes_drive_the_full_pressure_and_radiation_solve() {
     assert!(row.reciprocity_defect < 1e-12 && row.passivity_margin >= -1e-12);
     let solve = |refs: &[f64]| {
         model
-            .prepare_with_exterior(&load, refs, &gate)
+            .prepare_retained_exterior(&load, refs, &gate)
             .unwrap()
             .response(&[C64::new(1e-6, -0.3e-6)], &gate)
             .unwrap()

@@ -933,8 +933,23 @@ fn multiple_field_branches_share_one_material_cell_without_duplicating_caloric_s
     let selection = MaterialPropertySelection::SingleClaimOnly;
     let first =
         ResolvedCapacitor::resolve(&card, &point(300.0), selection.clone(), 1.0, 1.0).unwrap();
-    let second = ResolvedCapacitor::resolve(&card, &point(300.0), selection, 1.0, 1.0).unwrap();
-    let law = ThermalFieldStorage::capacitor(&card, &first, "T", [250.0, 500.0]).unwrap();
+    // Both branches occupy the same 1 m³ dielectric at a common voltage.
+    // Keep A*d = 1 while scaling C = epsilon*A/d with initial charge.
+    let charges = [10.0, 6.0];
+    let area_m2 = fs_math::det::sqrt(charges[1] / charges[0]);
+    let second =
+        ResolvedCapacitor::resolve(&card, &point(300.0), selection, area_m2, area_m2.recip())
+            .unwrap();
+    near(
+        second.area_m2() * second.gap_m(),
+        first.area_m2() * first.gap_m(),
+    );
+    near(
+        charges[0] / first.capacitance_f(),
+        charges[1] / second.capacitance_f(),
+    );
+    let first_law = ThermalFieldStorage::capacitor(&card, &first, "T", [250.0, 500.0]).unwrap();
+    let second_law = ThermalFieldStorage::capacitor(&card, &second, "T", [250.0, 500.0]).unwrap();
     let circuit = MaterialCircuit::new_with_storage(
         CircuitGraph {
             node_count: 2,
@@ -951,12 +966,22 @@ fn multiple_field_branches_share_one_material_cell_without_duplicating_caloric_s
             MaterialStorage { branch: 1, element: MaterialStorageElement::Capacitor(second) },
         ],
         vec![],
-        vec![10.0, 6.0],
+        charges.to_vec(),
         &[],
     ).unwrap();
     let fields = [
-        FieldThermalBinding { branch: 0, cell: CELL, law: law.clone(), maximum_abs_coordinate: 10.0 },
-        FieldThermalBinding { branch: 1, cell: CELL, law, maximum_abs_coordinate: 6.0 },
+        FieldThermalBinding {
+            branch: 0,
+            cell: CELL,
+            law: first_law,
+            maximum_abs_coordinate: charges[0],
+        },
+        FieldThermalBinding {
+            branch: 1,
+            cell: CELL,
+            law: second_law,
+            maximum_abs_coordinate: charges[1],
+        },
     ];
     let bases = [(2, ElectricalPropertyBasis::Resistivity)];
     let next = field_storage::step_candidate(
@@ -973,18 +998,39 @@ fn multiple_field_branches_share_one_material_cell_without_duplicating_caloric_s
         thermal.energy_j() + next.report().coupled.source.field_internal_energy_j[0],
     );
     assert_ne!(next.circuit().charges_c(), circuit.charges_c());
+    // Both plates still see the same voltage and dielectric temperature.
+    let after = next.circuit().charges_c();
+    near(after[0] / charges[0], after[1] / charges[1]);
     near(
         next.report().coupled.source.reversible_heat_j,
         next.report().coupled.source.fields.iter().map(|field| field.reversible_heat_j).sum(),
     );
 
     // Branch identity remains unique even though cell ownership may be shared.
-    let duplicate_branch = [
-        FieldThermalBinding { branch: 0, cell: CELL, law: fields[0].law.clone(), maximum_abs_coordinate: 10.0 },
-        FieldThermalBinding { branch: 0, cell: CELL, law: fields[1].law.clone(), maximum_abs_coordinate: 6.0 },
-    ];
-    assert!(field_storage::step_candidate(
-        &material, &thermal, 0.2, &circuit, &[], &duplicate_branch, &bases,
-        controls(), &[0.0], || false,
-    ).is_err());
+    let duplicate_branch = [0, 0].map(|branch| FieldThermalBinding {
+        branch,
+        cell: CELL,
+        law: fields[branch].law.clone(),
+        maximum_abs_coordinate: charges[branch],
+    });
+    let duplicate = field_storage::step_candidate(
+        &material,
+        &thermal,
+        0.2,
+        &circuit,
+        &[],
+        &duplicate_branch,
+        &bases,
+        controls(),
+        &[0.0],
+        || false,
+    );
+    assert!(matches!(
+        duplicate,
+        Err(CircuitEnthalpyError::Source(
+            field_storage::FieldThermalError::Invalid(
+                "unique field branches with finite coordinate bounds required"
+            )
+        ))
+    ));
 }

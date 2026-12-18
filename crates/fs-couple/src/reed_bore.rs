@@ -20,7 +20,7 @@ use fs_scenario::BeatingReed;
 mod contact;
 pub(crate) use contact::{
     JunctionPressure, OpeningPropagator, step_with_opening as step_profiled_aperture,
-    step_with_opening_account,
+    step_opening_account,
 };
 pub(crate) mod loaded;
 

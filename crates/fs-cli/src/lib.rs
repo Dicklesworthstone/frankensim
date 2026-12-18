@@ -50,6 +50,7 @@ mod material_state_input;
 mod moist_air;
 mod network_command;
 mod package;
+pub mod preflight_budget;
 pub mod preflight_cli;
 mod report;
 mod rs205;
@@ -61,6 +62,7 @@ mod system_command;
 mod system_ledger;
 mod uq_command;
 pub mod version_info;
+pub(crate) mod workflow_fsim_lowering;
 mod workflow_ledger;
 
 use std::ffi::OsString;
@@ -290,78 +292,148 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         }
         Command::Version => version_info::run(mode == OutputMode::Json),
         Command::CoolingCht(arguments) => cht_command::run(&arguments, mode == OutputMode::Json),
-        Command::Acnet(arguments) => acnet_command::run(&arguments, mode == OutputMode::Json),
-        Command::ChillerMap(arguments) => chiller_map::run(&arguments, mode),
-        Command::FanMap(arguments) => fan_map::run(&arguments, mode),
-        Command::MoistAir(arguments) => moist_air::run(&arguments, mode),
-        Command::MachineBearing(arguments) => machine_bearing::run(&arguments, mode),
+        Command::Acnet(arguments) => {
+            workflow_ledger::drive_physics_verb("acnet", &arguments, mode, |fwd| {
+                acnet_command::run(fwd, mode == OutputMode::Json)
+            })
+        }
+        Command::ChillerMap(arguments) => {
+            workflow_ledger::drive_physics_verb("chiller-map", &arguments, mode, |fwd| {
+                chiller_map::run(fwd, mode)
+            })
+        }
+        Command::FanMap(arguments) => {
+            workflow_ledger::drive_physics_verb("fan-map", &arguments, mode, |fwd| {
+                fan_map::run(fwd, mode)
+            })
+        }
+        Command::MoistAir(arguments) => {
+            workflow_ledger::drive_physics_verb("moist-air", &arguments, mode, |fwd| {
+                moist_air::run(fwd, mode)
+            })
+        }
+        Command::MachineBearing(arguments) => {
+            workflow_ledger::drive_physics_verb("machine-bearing", &arguments, mode, |fwd| {
+                machine_bearing::run(fwd, mode)
+            })
+        }
         Command::Electrothermal(arguments) => {
-            electrothermal_command::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("electrothermal", &arguments, mode, |fwd| {
+                electrothermal_command::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::CoolingNetwork(arguments) => {
-            network_command::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("cooling-network", &arguments, mode, |fwd| {
+                network_command::run(fwd, mode == OutputMode::Json)
+            })
         }
-        Command::System(arguments) => system_command::run(&arguments, mode == OutputMode::Json),
+        Command::System(arguments) => {
+            workflow_ledger::drive_physics_verb("system", &arguments, mode, |fwd| {
+                system_command::run(fwd, mode == OutputMode::Json)
+            })
+        }
         Command::Assimilate(arguments) => {
-            assimilate_command::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("assimilate", &arguments, mode, |fwd| {
+                assimilate_command::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::FrustumParity(arguments) => {
-            frustum_parity::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("frustum-parity", &arguments, mode, |fwd| {
+                frustum_parity::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenCapex(arguments) => {
-            kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-capex", &arguments, mode, |fwd| {
+                kitchen_capex_demand::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenCheckup(arguments) => {
-            kitchen_checkup::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-checkup", &arguments, mode, |fwd| {
+                kitchen_checkup::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenDelivery(arguments) => {
-            kitchen_delivery::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-delivery", &arguments, mode, |fwd| {
+                kitchen_delivery::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenColdwatch(arguments) => {
-            kitchen_coldwatch::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-coldwatch", &arguments, mode, |fwd| {
+                kitchen_coldwatch::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenRun(arguments) => kitchen_run::run(&arguments, mode == OutputMode::Json),
         Command::KitchenRush(arguments) => {
-            kitchen_rush::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-rush", &arguments, mode, |fwd| {
+                kitchen_rush::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenWhatif(arguments) => {
-            kitchen_whatif::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-whatif", &arguments, mode, |fwd| {
+                kitchen_whatif::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenExemplars(arguments) => {
-            kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-exemplars", &arguments, mode, |fwd| {
+                kitchen_exemplar_runner::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenMotion(arguments) => {
-            kitchen_motion::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-motion", &arguments, mode, |fwd| {
+                kitchen_motion::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenOpt(arguments) => {
-            kitchen_opt_command::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-opt", &arguments, mode, |fwd| {
+                kitchen_opt_command::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenSpatial(arguments) => {
-            kitchen_spatial::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-spatial", &arguments, mode, |fwd| {
+                kitchen_spatial::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::KitchenWave4(arguments) => {
-            kitchen_wave4_portability::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("kitchen-wave4", &arguments, mode, |fwd| {
+                kitchen_wave4_portability::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::Surrogate(arguments) => {
-            surrogate_command::run(&arguments, mode == OutputMode::Json)
+            workflow_ledger::drive_physics_verb("surrogate", &arguments, mode, |fwd| {
+                surrogate_command::run(fwd, mode == OutputMode::Json)
+            })
         }
         Command::CoolingNetworkUq(arguments) => {
-            uq_command::run(&arguments, mode == OutputMode::Json, context.cooling_worker)
+            workflow_ledger::drive_physics_verb("cooling-network-uq", &arguments, mode, |fwd| {
+                uq_command::run(fwd, mode == OutputMode::Json, context.cooling_worker)
+            })
         }
-        Command::CoolingComponentDesign(arguments) => uq_command::component_design::run(
+        Command::CoolingComponentDesign(arguments) => workflow_ledger::drive_physics_verb(
+            "cooling-component-design",
             &arguments,
-            mode == OutputMode::Json,
-            context.cooling_worker,
+            mode,
+            |fwd| uq_command::component_design::run(fwd, mode == OutputMode::Json, context.cooling_worker),
         ),
-        Command::Cinematic(arguments) => cinematic::run(arguments, mode == OutputMode::Json),
+        Command::Cinematic(arguments) => {
+            let os_args: Vec<OsString> = arguments.into_iter().map(OsString::from).collect();
+            workflow_ledger::drive_physics_verb("cinematic", &os_args, mode, |fwd| {
+                let strs: Vec<String> = fwd
+                    .iter()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .collect();
+                cinematic::run(strs, mode == OutputMode::Json)
+            })
+        }
         Command::Validate(path) => validate_path(&path, mode),
         Command::PlanProgram(path) => frankenscript::plan_program_path(&path, mode),
         Command::Program { program, ledger, options } =>
             frankenscript::run_program_options(&program, &ledger, mode, &options),
         Command::Discover { request, packs } => {
-            let mut registry = fs_material::graph::LawRegistry::new();
-            fs_material::graph::register_standard_laws(&mut registry);
-            discover_paths(&request, &packs, mode == OutputMode::Json, &registry)
+            workflow_ledger::drive_discover_verb(&request, &packs, mode, || {
+                let mut registry = fs_material::graph::LawRegistry::new();
+                fs_material::graph::register_standard_laws(&mut registry);
+                discover_paths(&request, &packs, mode == OutputMode::Json, &registry)
+            })
         }
         Command::Import(command) => import_path(&command, mode),
         Command::SolveProject {

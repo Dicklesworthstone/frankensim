@@ -14,7 +14,6 @@ use super::network::boundaries::{BoundaryAperture, BoundaryApertures, BoundaryDr
 use super::network::keyed;
 use super::paired::{PairedAperture, PairedApertureFrame};
 use super::tube::TubeDrive;
-use super::valve_wall::ValveWall;
 use super::viscothermal::{ViscothermalSection, ViscothermalSectionSpec, with_regional_viscothermal_sections};
 use crate::acoustic_realize::AcousticRealizeError;
 use crate::pcm_wav::baffled::{BaffledPressure, CircularOutletReceiver, RayleighMedium};

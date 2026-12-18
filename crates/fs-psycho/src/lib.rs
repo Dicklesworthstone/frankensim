@@ -31,6 +31,7 @@
 //! implemented directly and validated against the published
 //! Fastl-Zwicker values).
 
+pub mod bark_wasserstein;
 pub mod dw_tables;
 pub mod filter_tables;
 pub mod fluctuation;

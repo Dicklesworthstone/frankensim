@@ -11,7 +11,7 @@
 //! Physical admission still requires the receiving owner to check its original
 //! trajectory, contact mode, work, momentum, and energy balances independently.
 
-use fs_material::cohesive::friction::project_tangent_disk_with_input_norm;
+use fs_material::cohesive::friction::{TangentDiskProjection, project_tangent_disk_norm};
 use fs_math::eft::fused_mul_add;
 use std::fmt;
 
@@ -148,7 +148,10 @@ pub fn linearize(
     if !normal_trial.is_finite() {
         return Err(ContactLawError::NonFinite("normal trial"));
     }
-    let (projected, length) = project_tangent_disk_with_input_norm(tangent_trial, capacity)
+    let TangentDiskProjection {
+        projected,
+        input_norm: length,
+    } = project_tangent_disk_norm(tangent_trial, capacity)
         .map_err(|_| ContactLawError::NonFinite("tangent disk projection"))?;
     let mut result = ContactLinearization {
         residual_n: [0.0; 3],

@@ -2178,6 +2178,25 @@ fn execute(
     json_mode: bool,
     capture_json: Option<&mut String>,
 ) -> Result<String> {
+    let [nx, ny, nz] = scene.grid.dims();
+    let preflight_steps = scene
+        .transient
+        .as_ref()
+        .map_or(scene.max_iterations.max(1), |t| t.steps.max(1));
+    let preflight_pipe =
+        crate::preflight_budget::pipeline_for_voxel_cht("cooling-cht", nx, ny, nz, preflight_steps, 1);
+    let preflight_cfg = crate::preflight_budget::PreflightConfig::default();
+    if let crate::preflight_budget::PreflightVerdict::Refused { refusal, .. } =
+        crate::preflight_budget::evaluate_preflight(&preflight_pipe, &preflight_cfg)
+    {
+        return Err(Failure {
+            code: "cooling-cht-budget",
+            message: format!(
+                "tropical pre-flight refused: {} ({}) — {}",
+                refusal.message, refusal.code, refusal.fix
+            ),
+        });
+    }
     let tie = 1e-6 * scene.dx;
     let domain = scene
         .grid

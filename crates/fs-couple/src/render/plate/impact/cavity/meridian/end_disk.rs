@@ -102,7 +102,7 @@ impl MeridianCavity {
     /// The row-major, dimensionless mass uses the same structural addresses as
     /// the overlaps. The result is for one moving disk; a joint static solve
     /// would also need the cross terms between disks.
-    pub fn end_disk_with_residual_mass(&self, film: &TensionedDisk, modes: &[ModePair],
+    pub fn end_disk_and_residual_mass(&self, film: &TensionedDisk, modes: &[ModePair],
         port: DiskPort, budget: InterfaceBudget, gate: &CancelGate)
         -> Result<(EndDiskInterface, Vec<f64>), ImpactError>
     {

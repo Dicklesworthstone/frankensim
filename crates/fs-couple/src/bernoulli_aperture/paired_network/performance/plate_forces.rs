@@ -2,10 +2,10 @@
 use super::{PairedAperturePerformance, ForceSchedule, GestureCompileError, invalid};
 use crate::bernoulli_aperture::dynamic::force::PlateForcePort;
 use crate::bernoulli_aperture::performance::force::{
-    ApertureForceEvent, ApertureForceProgram, ForceAttachmentHost, PlateForceAttachment, PlateForceHost,
+    ApertureForceEvent, ApertureForceProgram, PlateForceAttachment,
 };
 
-impl ForceAttachmentHost for PairedAperturePerformance {
+impl PairedAperturePerformance {
     fn prepare_plate_force_attachment(
         &mut self,
         blade: usize,
@@ -45,10 +45,11 @@ impl PairedAperturePerformance {
     /// Invalid blade/site/force/event, missing source plates, duplicate or late
     /// attachment, poisoned renderer, mixed force representations, or exhausted
     /// shared compilation/control capacity. No physical force is clipped.
-    pub fn with_plate_forces(self, blade: usize, program: ApertureForceProgram)
+    pub fn with_plate_forces(mut self, blade: usize, program: ApertureForceProgram)
         -> Result<Self, GestureCompileError>
     {
-        PlateForceHost::with_plate_forces(self, blade, program)
+        self.prepare_plate_force_attachment(blade)?.bind(program)?;
+        Ok(self)
     }
 
     fn plate_force_schedule(&self, blade: usize) -> Option<&ForceSchedule> {

@@ -393,7 +393,7 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDgPerformance<'a, 'c, L> {
         let drive = *self.controls.get(self.system.accepted_steps() as usize)
             .ok_or_else(|| sizing("resolved complete-field source history is exhausted"))?;
         let frame = match self.uniform_effort_bracket_pa {
-            Some(bracket) => self.system.step_with_uniform_effort(drive, bracket, &self.gate),
+            Some(bracket) => self.system.step_uniform_effort(drive, bracket, &self.gate),
             None => self.system.step_with_drive(drive, &self.gate),
         }.map_err(physical)?;
         self.last = Some(frame);

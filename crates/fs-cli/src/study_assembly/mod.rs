@@ -9,6 +9,7 @@
 //! and format-9 `EvidencePackage`s in the shared study ledger format.
 
 mod adjoint;
+pub(crate) mod dro_cvar;
 mod engine;
 mod eval;
 mod spec;
@@ -977,6 +978,32 @@ fn run_admitted(
             Some((h, w, ResumePayload::Uncertainty(u))) => (Some(h), w, None, Some(u)),
             None => (None, 0.0, None, None),
         };
+        let planned_evals = match admitted.spec.kind {
+            StudyKind::Design => admitted.spec.max_evals.max(1),
+            StudyKind::Uncertainty => admitted
+                .uq_planned_samples
+                .saturating_mul(admitted.uq_replicates.max(1))
+                .max(1),
+        };
+        let preflight_pipe = crate::preflight_budget::pipeline_for_study(
+            &admitted.spec.name,
+            &admitted.base_assembly,
+            admitted.spec.analysis,
+            planned_evals,
+            admitted.estimated_mem_bytes,
+        );
+        let preflight_cfg = crate::preflight_budget::PreflightConfig::default();
+        if let crate::preflight_budget::PreflightVerdict::Refused { refusal, .. } =
+            crate::preflight_budget::evaluate_preflight(&preflight_pipe, &preflight_cfg)
+        {
+            return Err(Failure::budget(
+                "cli-assembly-study-budget",
+                format!(
+                    "tropical pre-flight refused study `{}`: {} ({}) — {}",
+                    admitted.spec.name, refusal.message, refusal.code, refusal.fix
+                ),
+            ));
+        }
         let t0 = Instant::now();
         let elapsed = || admitted.setup_wall_s + t0.elapsed().as_secs_f64();
 

@@ -281,6 +281,34 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let preflight_pipe = crate::preflight_budget::pipeline_for_kitchen(
+        "kitchen-run",
+        (text.len() / 256).max(1),
+        1,
+        1,
+    );
+    let preflight_cfg = crate::preflight_budget::PreflightConfig::default();
+    if let crate::preflight_budget::PreflightVerdict::Refused {
+        refusal: pf_refusal,
+        ..
+    } = crate::preflight_budget::evaluate_preflight(&preflight_pipe, &preflight_cfg)
+    {
+        let diag = Diagnostic::new(
+            "kitchen-run",
+            "kitchen-run-budget",
+            format!(
+                "tropical pre-flight refused: {} ({})",
+                pf_refusal.message, pf_refusal.code
+            ),
+            pf_refusal.fix,
+        );
+        return refusal(
+            mode,
+            exit::BUDGET,
+            &diag,
+            Some(("kitchen-run", "budget_exceeded", "request", None, 1)),
+        );
+    }
     let started = std::time::Instant::now();
     let report = match screen_request_in(&text, request_dir) {
         Ok(report) => report,

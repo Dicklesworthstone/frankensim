@@ -313,7 +313,7 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDg<'a, 'c, L> {
     pub fn step_with_drive(&mut self, drive: NsfDgDrive, gate: &CancelGate)
         -> Result<NsfThermoviscousDgFrame, NsfDgError>
     {
-        self.step_with_interface(drive, ScalarInterface::Characteristic, gate)
+        self.step_scalar_interface(drive, ScalarInterface::Characteristic, gate)
     }
 
     /// Apply one uniform acoustic pressure offset at the resolved interface.
@@ -324,7 +324,7 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDg<'a, 'c, L> {
     /// the aperture and interval. The pressure bracket is in Pa and applies
     /// only to this scalar interface. Joint exterior or upstream loads require
     /// their own coupled pressure solve.
-    pub fn step_with_uniform_effort(&mut self, drive: NsfDgDrive, bracket_pa: [f64; 2],
+    pub fn step_uniform_effort(&mut self, drive: NsfDgDrive, bracket_pa: [f64; 2],
         gate: &CancelGate) -> Result<NsfThermoviscousDgFrame, NsfDgError>
     {
         poll(gate)?;
@@ -333,10 +333,10 @@ impl<'a, 'c, L: Lattice3<27>> NsfThermoviscousDg<'a, 'c, L> {
         {
             return Err(NsfDgError::Input("uniform field effort requires a finite ordered scalar pressure bracket"));
         }
-        self.step_with_interface(drive, ScalarInterface::UniformPressure { bracket_pa }, gate)
+        self.step_scalar_interface(drive, ScalarInterface::UniformPressure { bracket_pa }, gate)
     }
 
-    fn step_with_interface(&mut self, drive: NsfDgDrive, interface: ScalarInterface,
+    fn step_scalar_interface(&mut self, drive: NsfDgDrive, interface: ScalarInterface,
         gate: &CancelGate) -> Result<NsfThermoviscousDgFrame, NsfDgError>
     {
         poll(gate)?;

@@ -2788,7 +2788,8 @@ mod source_admission_tests {
         feature = "conduction-slices",
         feature = "cht-slices",
         feature = "nuclear-slices",
-        feature = "aero-slices"
+        feature = "aero-slices",
+        feature = "machine-slices"
     ))]
     #[test]
     fn assembly_reference_generated_tables_match_live_registry() {
@@ -2824,7 +2825,7 @@ mod source_admission_tests {
         assert_eq!(
             &doc[start..stop],
             generated,
-            "docs/ASSEMBLY_REFERENCE.md generated LoweringRegistry tables are out of sync with the live registry; regenerate with FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices assembly_reference_generated_tables_match_live_registry"
+            "docs/ASSEMBLY_REFERENCE.md generated LoweringRegistry tables are out of sync with the live registry; regenerate with FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices assembly_reference_generated_tables_match_live_registry"
         );
     }
 }

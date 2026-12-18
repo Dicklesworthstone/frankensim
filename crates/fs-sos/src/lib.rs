@@ -37,6 +37,7 @@
 //! - [`roa`]: SOS Lyapunov certificates of regions of attraction for
 //!   polynomial dynamics — "stable" as a proven set.
 
+pub mod barrier;
 mod dense;
 pub mod global;
 pub mod mpoly;
@@ -45,6 +46,11 @@ pub mod roa;
 pub mod sdp;
 pub mod verify;
 
+pub use barrier::{
+    BarrierCardSpec, BarrierCertifyOptions, BarrierCertificate, BarrierError, BarrierProblem,
+    build_putinar_barrier_program, certify_putinar_barrier, check_barrier_witnesses, eval_mpoly,
+    poly_1d, poly_2d, verify_barrier_decision_values,
+};
 pub use global::{GlobalBound, GlobalError, GlobalOptions, minimize};
 pub use mpoly::{IPoly, MPoly, Monomial, lie_derivative, monomials_in_degree_range};
 pub use program::{

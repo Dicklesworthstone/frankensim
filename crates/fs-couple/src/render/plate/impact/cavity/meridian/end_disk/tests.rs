@@ -96,7 +96,7 @@ fn neumann_residual_mass_matches_the_complete_omitted_modal_sum() {
         relative_tolerance: 1e-7,
     };
     let full = MeridianCavity::new(profile.clone(), medium, limits, &gate).unwrap();
-    let (complete, numerical_zero) = full.end_disk_with_residual_mass(
+    let (complete, numerical_zero) = full.end_disk_and_residual_mass(
         &film, &modes, port, budget(), &gate,
     ).unwrap();
     let frequencies = &complete.cavity.omegas;
@@ -108,7 +108,7 @@ fn neumann_residual_mass_matches_the_complete_omitted_modal_sum() {
         let truncated = MeridianCavity::new(profile.clone(), medium, Budget {
             maximum_frequency_hz: cutoff, ..limits
         }, &gate).unwrap();
-        let (with_tail, tail) = truncated.end_disk_with_residual_mass(
+        let (with_tail, tail) = truncated.end_disk_and_residual_mass(
             &film, &modes, port, budget(), &gate,
         ).unwrap();
         let original = truncated.end_disk_interface(&film, &modes, port, budget(), &gate).unwrap();
@@ -160,8 +160,8 @@ fn neumann_residual_mass_matches_the_complete_omitted_modal_sum() {
         ..budget()
     };
     assert!(low.end_disk_interface(&film, &modes, port, overlap_budget, &gate).is_ok());
-    assert!(low.end_disk_with_residual_mass(&film, &modes, port, overlap_budget, &gate).is_err());
+    assert!(low.end_disk_and_residual_mass(&film, &modes, port, overlap_budget, &gate).is_err());
     gate.request();
-    assert!(matches!(low.end_disk_with_residual_mass(&film, &modes, port, budget(), &gate),
+    assert!(matches!(low.end_disk_and_residual_mass(&film, &modes, port, budget(), &gate),
         Err(ImpactError::Cancelled)));
 }

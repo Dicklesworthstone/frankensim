@@ -9,7 +9,6 @@
 
 use super::dynamic::{ApertureDrive, ApertureFrame, ApertureProgress, ApertureTerminal, DynamicAperture};
 use super::tube::{TubeDrive, UniformTubeSpec};
-use super::valve_wall::ValveWall;
 use crate::acoustic_realize::AcousticRealizeError;
 use fs_exec::CancelGate;
 use fs_material::gas::GasState;

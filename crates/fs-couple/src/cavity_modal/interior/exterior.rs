@@ -539,7 +539,7 @@ impl BoundOpenings<'_> {
         gate: &CancelGate,
     ) -> Result<RadiationClosure, RadiationError> {
         let sample = self.native_sample(frequency_hz, route, gate)?;
-        self.prepare_with_sample(sample, reference_resistance, areas, scattering, gate)
+        self.prepare_sample(sample, reference_resistance, areas, scattering, gate)
     }
 
     fn native_sample(
@@ -571,7 +571,7 @@ impl BoundOpenings<'_> {
         checked_exterior_source(source, omegas)
     }
 
-    fn prepare_with_sample(
+    pub(super) fn prepare_sample(
         &self,
         sample: ExteriorSample,
         reference_resistance: &[f64],

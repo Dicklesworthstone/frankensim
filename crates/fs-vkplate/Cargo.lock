@@ -555,6 +555,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-detaudit"
+version = "0.0.1"
+
+[[package]]
 name = "fs-evidence"
 version = "0.0.1"
 dependencies = [
@@ -570,6 +574,7 @@ dependencies = [
  "asupersync",
  "fs-alloc",
  "fs-blake3",
+ "fs-detaudit",
  "fs-obs",
  "fs-substrate",
 ]

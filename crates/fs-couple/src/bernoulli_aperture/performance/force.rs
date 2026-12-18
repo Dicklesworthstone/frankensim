@@ -29,38 +29,8 @@ pub struct ApertureForceProgram {
     pub events: Vec<ApertureForceEvent>,
 }
 
-/// Attach specimen-bound physical force programs to a valve performance.
-///
-/// Blade slots follow the original mechanics owner. A single-coordinate source
-/// has only slot 0. The host retains its clock, physical footprint, shared
-/// control limits and refusal rules.
-pub trait PlateForceHost: attachment::ForceAttachmentHost {
-    /// Compile and install one physical force program before the first sample.
-    ///
-    /// # Errors
-    /// Refuses invalid or already-bound blades, missing source plates, late
-    /// attachment, or a program outside the host's admissible shape and budget.
-    fn with_plate_forces(
-        mut self,
-        blade: usize,
-        program: ApertureForceProgram,
-    ) -> Result<Self, GestureCompileError> {
-        self.prepare_plate_force_attachment(blade)?.bind(program)?;
-        Ok(self)
-    }
-}
-
-impl<T: attachment::ForceAttachmentHost> PlateForceHost for T {}
-
 mod attachment {
     use super::{ApertureForceProgram, ForceSchedule, GestureCompileError, PlateApertureReduction};
-
-    pub trait ForceAttachmentHost: Sized {
-        fn prepare_plate_force_attachment(
-            &mut self,
-            blade: usize,
-        ) -> Result<PlateForceAttachment<'_>, GestureCompileError>;
-    }
 
     pub struct PlateForceAttachment<'a> {
         plate: &'a PlateApertureReduction,
@@ -79,7 +49,10 @@ mod attachment {
             Self { plate, destination, samples, budgets }
         }
 
-        pub(super) fn bind(self, program: ApertureForceProgram) -> Result<(), GestureCompileError> {
+        pub(in crate::bernoulli_aperture) fn bind(
+            self,
+            program: ApertureForceProgram,
+        ) -> Result<(), GestureCompileError> {
             let (events, work) = self.budgets;
             let schedule = ForceSchedule::compile(self.plate, program, self.samples, events, work)?;
             *self.destination = Some(schedule);
@@ -87,7 +60,7 @@ mod attachment {
         }
     }
 }
-pub(in crate::bernoulli_aperture) use attachment::{ForceAttachmentHost, PlateForceAttachment};
+pub(in crate::bernoulli_aperture) use attachment::PlateForceAttachment;
 
 #[cfg(feature = "resolved-spatial")]
 pub(in crate::bernoulli_aperture) fn retained_force_plate(
@@ -103,7 +76,7 @@ pub(in crate::bernoulli_aperture) fn retained_force_plate(
     .ok_or_else(|| invalid("physical force footprints require this blade's retained source plate"))
 }
 
-impl ForceAttachmentHost for AperturePerformance {
+impl AperturePerformance {
     fn prepare_plate_force_attachment(
         &mut self,
         blade: usize,
@@ -117,6 +90,17 @@ impl ForceAttachmentHost for AperturePerformance {
         let plate = self.system.aperture().plate_reduction()
             .ok_or_else(|| invalid("physical force footprints require a retained plate specimen"))?;
         Ok(PlateForceAttachment::new(plate, &mut self.forces, self.config.samples, budgets))
+    }
+
+    /// Compile and install one physical force program on blade `blade` before playback.
+    /// Single-coordinate hosts expose only blade `0`.
+    pub fn with_blade_plate_forces(
+        mut self,
+        blade: usize,
+        program: ApertureForceProgram,
+    ) -> Result<Self, GestureCompileError> {
+        self.prepare_plate_force_attachment(blade)?.bind(program)?;
+        Ok(self)
     }
 }
 
@@ -237,7 +221,7 @@ impl AperturePerformance {
     pub fn with_plate_forces(self, program: ApertureForceProgram)
         -> Result<Self, GestureCompileError>
     {
-        PlateForceHost::with_plate_forces(self, 0, program)
+        self.with_blade_plate_forces(0, program)
     }
     /// Specimen-derived work-conjugate ports; empty for pressure-only playback.
     #[must_use]

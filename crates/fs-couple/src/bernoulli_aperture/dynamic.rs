@@ -608,7 +608,7 @@ impl DynamicAperture {
                 None
             };
         let step = if let Some(law) = self.viscous_slit {
-            propagator.step_with_junction_account(self.reed, self.spec.density_kg_m3,
+            propagator.step_junction_account(self.reed, self.spec.density_kg_m3,
                 self.load_impedance_pa_s_m3(), drive.incoming_pressure_pa, drive.upstream_pressure_pa,
                 old.opening_m, old.opening_velocity_m_s, dt, drive.body_flow_m3_s, &self.lay,
                 |opening| Ok(opening), material_force,
@@ -621,7 +621,7 @@ impl DynamicAperture {
                         drive.incoming_pressure_pa, drive.upstream_pressure_pa, moving),
                 })?
         } else {
-            crate::reed_bore::step_with_opening_account(self.reed,self.spec.density_kg_m3,
+            crate::reed_bore::step_opening_account(self.reed,self.spec.density_kg_m3,
                 self.load_impedance_pa_s_m3(),drive.incoming_pressure_pa,drive.upstream_pressure_pa,
                 old.opening_m,old.opening_velocity_m_s,dt,drive.body_flow_m3_s,&self.lay,
                 |opening| self.flow_opening(opening), material_force, propagator)?

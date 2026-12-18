@@ -1230,9 +1230,43 @@ class Refs:
 
 
 # ------------------------------------------------------------------------------------------- images
+_FALLBACK_LUTS = {
+    "magma": np.array(
+        [
+            (0.0, 0, 0, 4),
+            (0.25, 81, 18, 124),
+            (0.50, 183, 55, 121),
+            (0.75, 252, 137, 97),
+            (1.0, 252, 253, 191),
+        ],
+        dtype=np.float64,
+    ),
+    "RdBu_r": np.array(
+        [
+            (0.0, 5, 48, 97),
+            (0.25, 67, 147, 195),
+            (0.50, 247, 247, 247),
+            (0.75, 214, 96, 77),
+            (1.0, 103, 0, 31),
+        ],
+        dtype=np.float64,
+    ),
+}
+
+
 def _lut(name):
-    from matplotlib import colormaps
-    return (colormaps[name](np.linspace(0, 1, 256))[:, :3] * 255).astype(np.uint8)
+    try:
+        from matplotlib import colormaps
+
+        return (colormaps[name](np.linspace(0, 1, 256))[:, :3] * 255).astype(np.uint8)
+    except ModuleNotFoundError:
+        stops = _FALLBACK_LUTS.get(name)
+        if stops is None:
+            gray = np.arange(256, dtype=np.uint8)
+            return np.stack([gray, gray, gray], axis=1)
+        x = np.linspace(0.0, 1.0, 256)
+        rgb = np.column_stack([np.interp(x, stops[:, 0], stops[:, c]) for c in (1, 2, 3)])
+        return np.clip(np.round(rgb), 0, 255).astype(np.uint8)
 
 
 def log_rows(M, f, f_lo, f_hi, rows=360):
@@ -1246,7 +1280,7 @@ def log_rows(M, f, f_lo, f_hi, rows=360):
 def save_map(rgb, path, width):
     from PIL import Image
     im = Image.fromarray(rgb).resize((width, rgb.shape[0]), Image.BILINEAR)
-    im.save(path, "WEBP", quality=86, method=6)
+    im.save(path, "WEBP", quality=86, method=2)
 
 
 def map_images(kind, real: Note, ours: Note | None, off, out: Path, f_lo, f_hi, span_db=80.0, diff_db=30.0):

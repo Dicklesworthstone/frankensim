@@ -41,6 +41,20 @@ use fs_sparse::{Coo, Csr};
 // public entry point is re-exported at the crate root and re-surfaced through
 // the `#[wasm_bindgen]` layer at the bottom of this file.
 // ---------------------------------------------------------------------------
+/// Compile-time cryptographic build attestation for browser/Node schema and
+/// freshness verification (`frankensim.wasm-build-attestation.v1`, Artifact M6).
+#[must_use]
+pub fn build_attestation() -> String {
+    format!(
+        "{{\"schema\":\"frankensim.wasm-build-attestation.v1\",\"crate_name\":\"{}\",\"feature_set\":\"{}\",\"git_head\":\"{}\",\"cargo_lock_blake3\":\"{}\",\"matdb_pack_schema_version\":1,\"built_at_utc\":\"{}\"}}",
+        env!("CARGO_PKG_NAME"),
+        env!("FRANKENSIM_BUILD_FEATURE_SET"),
+        env!("FRANKENSIM_BUILD_GIT_HEAD"),
+        env!("FRANKENSIM_BUILD_LOCK_BLAKE3"),
+        env!("FRANKENSIM_BUILD_AT_UTC"),
+    )
+}
+
 pub mod aeroacoustic_device;
 pub mod brownian;
 pub mod diffusion1d;
@@ -1448,5 +1462,10 @@ mod wasm {
                 values: Vec::new(),
             },
         }
+    }
+
+    #[wasm_bindgen]
+    pub fn build_attestation() -> String {
+        super::build_attestation()
     }
 }

@@ -41,6 +41,7 @@ mod crew;
 mod cx;
 mod fault;
 pub mod freeze;
+pub mod hindsight;
 pub mod hybrid_pool;
 mod invocation;
 mod kernel;
@@ -60,6 +61,10 @@ pub use cx::{
     DrainWorker, ExecMode, RunId, StreamKey, TileFailure,
 };
 pub use fault::{FaultPlanError, TILE_FAULT_PLAN_VERSION, TileFaultPlan};
+pub use hindsight::{
+    CancelSchedule, CheckpointSweepPlan, HINDSIGHT_TAPE_SCHEMA, HindsightEvent,
+    HindsightReplayDriver, HindsightTape, locate_first_divergence,
+};
 pub use hybrid_pool::{
     DEFAULT_HYBRID_SPIN_US, HybridPoolDispatchGuard, HybridWorkPool, MAX_HYBRID_WORK_THREADS,
     enter_hybrid_work_pool_scope, in_hybrid_work_pool, parallel_for_steal, shared_hybrid_pool,

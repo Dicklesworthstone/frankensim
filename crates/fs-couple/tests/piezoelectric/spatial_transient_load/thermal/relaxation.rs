@@ -45,6 +45,12 @@ fn ceramic_with_mechanical_memory(
     let (reference, memory) =
         memory_fixture(mechanical, Some((POLE_INCREMENT_F_M, POLE_TIME_S)), FRAME);
     let mut claims = ClaimSet::new();
+    let temperature = ValidityDomain::unconstrained().with_quantity(
+        "T",
+        QuantitySpec::dimensional(Temperature::DIMS),
+        280.0,
+        400.0,
+    );
     // Declare one complete synthetic card; all coupled owners then select
     // their original roles from that SAME card and typed physical context.
     for property in reference
@@ -61,7 +67,7 @@ fn ceramic_with_mechanical_memory(
                 value: property.value_si(),
                 dims,
             },
-            validity: ValidityDomain::unconstrained().with("T", 280.0, 400.0),
+            validity: temperature.clone(),
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
             observations: vec![],
@@ -89,7 +95,7 @@ fn ceramic_with_mechanical_memory(
                 value: CERAMIC_CP_J_KG_K,
                 dims: SPECIFIC_HEAT_CAPACITY_DIMS,
             },
-            validity: ValidityDomain::unconstrained().with("T", 280.0, 400.0),
+            validity: temperature,
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
             observations: vec![],

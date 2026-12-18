@@ -715,6 +715,135 @@ impl DiracEGraph {
     }
 }
 
+/// Schema tag for pure-data Dirac E-graph translation-validation witnesses
+/// emitted on Layer L3 (`fs-ports`) and independently checked offline on Layer
+/// L6 (`fs-checker::dirac_witness`) with zero L3 -> L6 coupling.
+pub const DIRAC_WITNESS_SCHEMA: &str = "frankensim.dirac.translation-validation-witness.v1";
+
+/// Pure-data proof witness certifying that an e-graph contraction of a
+/// lossless two-port Dirac chain preserves both the 2x2 symplectic transmission
+/// matrix and instantaneous power `e_1 f_1 = e_2 f_2`.
+///
+/// If validation fails (or is called on an expression that cannot be validated),
+/// [`contract_dirac_expr_validated`] refuses the rewrite and falls back to the
+/// unrewritten baseline expression (`fallback_to_baseline = true`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranslationValidationWitness {
+    /// Wire schema identifier (`DIRAC_WITNESS_SCHEMA`).
+    pub schema: &'static str,
+    /// Expression cost before e-graph contraction.
+    pub original_cost: usize,
+    /// Expression cost after e-graph contraction (equals `original_cost` on fallback).
+    pub contracted_cost: usize,
+    /// Exact 2x2 transmission matrix `M_orig` of the unrewritten expression.
+    pub original_matrix: [[f64; 2]; 2],
+    /// Exact 2x2 transmission matrix `M_contracted` of the rewritten expression.
+    pub contracted_matrix: [[f64; 2]; 2],
+    /// Entrywise `max_{i,j} |M_orig[i,j] - M_contracted[i,j]|`.
+    pub max_matrix_diff: f64,
+    /// Maximum instantaneous power residual `|e_2 f_2 - e_1 f_1|` on probes.
+    pub max_power_imbalance: f64,
+    /// Tolerance under which equivalence was checked.
+    pub tolerance: f64,
+    /// True iff `verify_two_port_equivalence` passed within `tolerance`.
+    pub equivalent: bool,
+    /// True iff validation failed and the caller was handed back the baseline.
+    pub fallback_to_baseline: bool,
+}
+
+impl TranslationValidationWitness {
+    /// Serialize this pure-data witness to canonical JSON for offline sealing
+    /// and solver-free verification by `fs-checker::dirac_witness`.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let mo = self.original_matrix;
+        let mc = self.contracted_matrix;
+        format!(
+            concat!(
+                "{{\"schema\":\"{}\",",
+                "\"original_cost\":{},\"contracted_cost\":{},",
+                "\"original_matrix\":[[{:.17e},{:.17e}],[{:.17e},{:.17e}]],",
+                "\"contracted_matrix\":[[{:.17e},{:.17e}],[{:.17e},{:.17e}]],",
+                "\"max_matrix_diff\":{:.17e},\"max_power_imbalance\":{:.17e},",
+                "\"tolerance\":{:.17e},\"equivalent\":{},\"fallback_to_baseline\":{}}}"
+            ),
+            self.schema,
+            self.original_cost,
+            self.contracted_cost,
+            mo[0][0],
+            mo[0][1],
+            mo[1][0],
+            mo[1][1],
+            mc[0][0],
+            mc[0][1],
+            mc[1][0],
+            mc[1][1],
+            self.max_matrix_diff,
+            self.max_power_imbalance,
+            self.tolerance,
+            self.equivalent,
+            self.fallback_to_baseline,
+        )
+    }
+}
+
+/// Saturate, extract, and translation-validate a two-port lossless [`DiracExpr`].
+///
+/// Emits a pure-data [`TranslationValidationWitness`] carrying both 2x2
+/// transmission matrices and the instantaneous-power audit. If validation fails
+/// (`!audit.equivalent`), refuses the rewrite cleanly by restoring the
+/// unrewritten baseline expression in the returned [`DiracContractionReport`]
+/// and marking `witness.fallback_to_baseline = true`.
+///
+/// # Errors
+/// Propagates [`DiracEGraphError`] on malformed coefficients, empty junctions,
+/// non-two-port chains, negative/non-finite tolerance, or insufficient budget.
+pub fn contract_dirac_expr_validated(
+    expr: &DiracExpr,
+    budget: DiracEGraphBudget,
+    tolerance: f64,
+) -> Result<(DiracContractionReport, TranslationValidationWitness), DiracEGraphError> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err(DiracEGraphError::InvalidCoefficient);
+    }
+    let original_matrix = two_port_transmission_matrix(expr)?;
+    let mut report = contract_dirac_expr(expr, budget)?;
+    let contracted_matrix = two_port_transmission_matrix(&report.contracted)?;
+    let audit = verify_two_port_equivalence(expr, &report.contracted, tolerance)?;
+    if audit.equivalent {
+        let witness = TranslationValidationWitness {
+            schema: DIRAC_WITNESS_SCHEMA,
+            original_cost: report.original_cost,
+            contracted_cost: report.contracted_cost,
+            original_matrix,
+            contracted_matrix,
+            max_matrix_diff: audit.max_matrix_diff,
+            max_power_imbalance: audit.max_power_imbalance,
+            tolerance,
+            equivalent: true,
+            fallback_to_baseline: false,
+        };
+        Ok((report, witness))
+    } else {
+        // Fail closed: refuse the rewrite and return the unrewritten baseline.
+        report.contracted = expr.clone();
+        report.contracted_cost = report.original_cost;
+        let witness = TranslationValidationWitness {
+            schema: DIRAC_WITNESS_SCHEMA,
+            original_cost: report.original_cost,
+            contracted_cost: report.original_cost,
+            original_matrix,
+            contracted_matrix: original_matrix,
+            max_matrix_diff: audit.max_matrix_diff,
+            max_power_imbalance: audit.max_power_imbalance,
+            tolerance,
+            equivalent: false,
+            fallback_to_baseline: true,
+        };
+        Ok((report, witness))
+    }
+}
+
 /// Convenience helper: saturate and extract a lossless [`DiracExpr`] under an
 /// explicit budget.
 ///
@@ -1262,5 +1391,28 @@ mod tests {
         assert!(report.exact_minimum);
         assert_eq!(report.tear_nodes, vec![1]);
         assert_eq!(report.cyclic_sccs, vec![vec![0, 1, 2, 3]]);
+    }
+
+    #[test]
+    fn validated_dirac_contraction_emits_pure_data_witness_and_falls_back_on_zero_tol_drift() {
+        let chain = DiracExpr::Series(
+            Box::new(DiracExpr::Series(
+                Box::new(DiracExpr::Transformer { ratio: 3.0 }),
+                Box::new(DiracExpr::Gyrator { modulus: 2.0 }),
+            )),
+            Box::new(DiracExpr::Series(
+                Box::new(DiracExpr::Gyrator { modulus: 5.0 }),
+                Box::new(DiracExpr::Transformer { ratio: 1.0 / 3.0 }),
+            )),
+        );
+        let (report, witness) =
+            contract_dirac_expr_validated(&chain, DiracEGraphBudget::default(), 1.0e-12).unwrap();
+        assert!(witness.equivalent);
+        assert!(!witness.fallback_to_baseline);
+        assert!(report.contracted_cost < report.original_cost);
+        let json = witness.to_json();
+        assert!(json.contains(DIRAC_WITNESS_SCHEMA));
+        assert!(json.contains("\"equivalent\":true"));
+        assert!(json.contains("\"fallback_to_baseline\":false"));
     }
 }

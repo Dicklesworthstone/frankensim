@@ -51,7 +51,7 @@ const OMEGA: f64 = 80.0;
 const PEAK: f64 = 8.0;
 const EMISSIVITY: [f64; 2] = [0.2, 0.4];
 
-fn absolute_temperature() -> QuantitySpec {
+pub(super) fn absolute_temperature() -> QuantitySpec {
     QuantitySpec::semantic(SemanticType::new(
         QuantityKind::AbsoluteTemperature,
         ValueForm::Static,
@@ -273,7 +273,8 @@ fn with_case_with_alpha<R>(
                     start_m: [i as f64, 0.0, 0.0],
                     end_m: [1.0 + i as f64, 0.0, 0.0],
                     volume_m3: 1.0,
-                    surface_area_m2: 1.0,
+                    // One square metre in contact plus one facing the enclosure.
+                    surface_area_m2: 2.0,
                 },
                 boundary: Boundary {
                     ambient_k: 300.0,

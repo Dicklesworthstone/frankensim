@@ -274,7 +274,7 @@ fn sparse_planar_radiation_reuses_the_dense_port_and_wall_work() {
         .unwrap();
     let retained = sparse.prepare_exterior(FREQUENCY, &route(), &gate).unwrap();
     let reused = sparse
-        .prepare_with_exterior(&retained, &[reference; 5], &gate)
+        .prepare_retained_exterior(&retained, &[reference; 5], &gate)
         .unwrap();
     let sparse = sparse
         .prepare(FREQUENCY, &[reference; 5], &route(), &gate)
@@ -395,7 +395,7 @@ fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
         )
         .unwrap();
         assert!(matches!(
-            mismatch.prepare_with_exterior(&retained, &[reference; 5], &gate),
+            mismatch.prepare_retained_exterior(&retained, &[reference; 5], &gate),
             Err(RadiationError::Invalid(_))
         ));
     }
@@ -413,7 +413,7 @@ fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
     )
     .unwrap();
     let reused = changed_basis
-        .prepare_with_exterior(&retained, &[reference; 5], &gate)
+        .prepare_retained_exterior(&retained, &[reference; 5], &gate)
         .unwrap();
     let response = reused
         .response(&[C64::from_re(1e-6), C64::ZERO], &gate)
@@ -423,7 +423,7 @@ fn prepared_exterior_requires_the_original_surface_gas_and_ordered_apertures() {
     assert!(response.power_balance_residual_w.abs() < 1e-8 * response.source_power_w);
     gate.request();
     assert!(matches!(
-        changed_basis.prepare_with_exterior(&retained, &[reference; 5], &gate),
+        changed_basis.prepare_retained_exterior(&retained, &[reference; 5], &gate),
         Err(RadiationError::Cancelled)
     ));
 }
@@ -470,7 +470,7 @@ fn exterior_sweep_reuses_the_band_and_solves_each_signed_pressure_row_exactly() 
             .prepare(frequency, &references, &route, &gate)
             .unwrap();
         let sweep = model
-            .prepare_with_exterior(exterior, &references, &gate)
+            .prepare_retained_exterior(exterior, &references, &gate)
             .unwrap();
         assert!(core::ptr::eq(artifact, exterior.source()));
         assert!(core::ptr::eq(artifact, sweep.source()));

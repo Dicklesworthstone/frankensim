@@ -26,18 +26,27 @@ fn changing_only_contact_resistance_changes_both_temperatures_and_capacitor_disc
             length_m:1.0,area_m2:1.0});
         let links=[ConductionLink {link:7,distance_a_m:0.5,distance_b_m:0.5}];
         let network=MaterialNetwork {cells:&cells,resistors:&resistors,links:&links};
+        let temperature = QuantitySpec::dimensional(Temperature::DIMS);
         let mut claims=ClaimSet::new(); let pin=claims.insert_claim(PropertyClaim {
             key:PropertyKey::new(RP,RD),value:PropertyValue::Curve {abscissa:"aT".into(),abscissa_dims:Temperature::DIMS,
                 knots:vec![(200.0,0.8*resistance),(2000.0,4.4*resistance)],dims:RD},
-            validity:fs_evidence::ValidityDomain::unconstrained().with("aT",200.0,2000.0).with("bT",200.0,2000.0).with("pressure",200000.0,200000.0),
+            validity: fs_evidence::ValidityDomain::unconstrained()
+                .with_quantity("aT", temperature, 200.0, 2000.0)
+                .with_quantity("bT", temperature, 200.0, 2000.0)
+                .with("pressure", 200000.0, 200000.0),
             uncertainty:UncertaintyModel::Unstated,interpolation:InterpolationPolicy::LinearInside,observations:vec![],
             provenance:Provenance {source:"synthetic contact substitution".into(),license:"CC0-1.0".into(),artifact:None}}).unwrap();
         let source=InterfaceSystemCard::assemble(
             SurfaceSpec {material:cards[0].id().clone(),texture_frame:"side-a".into()},
             SurfaceSpec {material:cards[1].id().clone(),texture_frame:"side-b".into()},
             SystemContext {medium:"fixed contact".into(),third_body:None,environment:"fixed".into(),history:"initial".into()},claims,vec![]).unwrap();
-        let cp=QueryPoint::new().with_quantity("aT",QuantitySpec::dimensional(Temperature::DIMS),300.0).unwrap()
-            .with_quantity("bT",QuantitySpec::dimensional(Temperature::DIMS),300.0).unwrap().with("pressure",200000.0).unwrap();
+        let cp = QueryPoint::new()
+            .with_quantity("aT", temperature, 300.0)
+            .unwrap()
+            .with_quantity("bT", temperature, 300.0)
+            .unwrap()
+            .with("pressure", 200000.0)
+            .unwrap();
         let contacts=[MaterialContactLink {link:7,sides:[0,1].map(|i|ContactCell {cell:DESTINATIONS[i].cell,
             material_id:MaterialId(i as u64),curve:curves[i].curve()}),
             point:ThermalInterfacePoint {interface:&source,materials:[&cards[0],&cards[1]],context:&cp,

@@ -22,6 +22,20 @@ FORMANTS_A = ((600.0, 12.0, 0.5), (2500.0, 9.0, 0.4))  # (centre Hz, height dB, 
 FORMANTS_B = ((350.0, 10.0, 0.4), (1400.0, 12.0, 0.3), (4000.0, 6.0, 0.5))  # instrument B's
 
 
+_TRIG_BASIS_CACHE: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _trig_basis(n: int, k_cut: int, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    key = (n, k_cut)
+    cached = _TRIG_BASIS_CACHE.get(key)
+    if cached is None:
+        freqs = np.arange(1, k_cut + 1) * (SR / n)
+        ang = 2.0 * np.pi * np.outer(freqs, t)
+        cached = (np.cos(ang), np.sin(ang))
+        _TRIG_BASIS_CACHE[key] = cached
+    return cached
+
+
 def played(midi, dyn=0.0, seed=0, dur=2.4, jitter_cents=None, shimmer_db=1.0, noise_db=None, life=True, formants=FORMANTS_A):
     """One note of a synthetic instrument that lives: a fixed formant envelope (so its notes share an identity), a brighter tilt
     at louder dynamics (`dyn` -1..1), a 40 ms attack, f0 wandering as low-passed noise (`jitter_cents` rms, default 6 c, more at
@@ -35,10 +49,17 @@ def played(midi, dyn=0.0, seed=0, dur=2.4, jitter_cents=None, shimmer_db=1.0, no
     f0 = 440.0 * 2 ** ((midi - 69) / 12)
 
     def wander(rms, hz):
-        w = rng.standard_normal(n)
-        W = np.fft.rfft(w)
-        W[np.fft.rfftfreq(n, 1 / SR) > hz] = 0
-        w = np.fft.irfft(W, n)
+        # Exact band-limited Gaussian noise with brick-wall cutoff `hz`:
+        # for a real length-`n` standard normal sequence, rfft bins 1..=k_cut
+        # are i.i.d. complex Gaussian with variance n/2 per real/imag component
+        # (and bin 0 is real N(0, n)). Reusing the trig basis across all partials
+        # produces the exact same stationary Gaussian distribution ~50x faster.
+        k_cut = int(np.floor(hz * n / SR))
+        cos_b, sin_b = _trig_basis(n, k_cut, t)
+        a0 = rng.standard_normal()
+        re = rng.standard_normal(k_cut)
+        im = rng.standard_normal(k_cut)
+        w = a0 + np.sqrt(2.0) * (re @ cos_b - im @ sin_b)
         return rms * w / np.sqrt(np.mean(w * w))
 
     cents = wander(jitter_cents, 12.0) if life else np.zeros(n)

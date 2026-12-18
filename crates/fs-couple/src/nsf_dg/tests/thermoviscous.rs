@@ -302,12 +302,12 @@ fn uniform_effort_matches_original_face_work_and_replays() {
                 1.0 / f64::from(RATE), DgBoundary::Closed), 2, &gate).unwrap(),
             high, budget, &gate).unwrap();
         let before = snapshot!(&owner);
-        assert!(matches!(owner.step_with_uniform_effort(drive, [100.0, 101.0], &gate),
+        assert!(matches!(owner.step_uniform_effort(drive, [100.0, 101.0], &gate),
             Err(NsfDgError::NoBracket { .. })));
         assert_eq!(before, snapshot!(&owner));
         assert!(owner.load().system().last_frame().is_none());
 
-        let frame = owner.step_with_uniform_effort(drive, [-50.0, 50.0], &gate).unwrap();
+        let frame = owner.step_uniform_effort(drive, [-50.0, 50.0], &gate).unwrap();
         let NsfBoundaryDrive::PressureOffset(pressure) = frame.coupled_boundary_drive else {
             panic!("the frame must report the pressure applied to the original boundary");
         };
@@ -328,7 +328,7 @@ fn uniform_effort_matches_original_face_work_and_replays() {
         let before_cancel = snapshot!(&owner);
         let cancelled = CancelGate::new_clock_free();
         cancelled.request();
-        assert!(matches!(owner.step_with_uniform_effort(drive, [-50.0, 50.0], &cancelled),
+        assert!(matches!(owner.step_uniform_effort(drive, [-50.0, 50.0], &cancelled),
             Err(NsfDgError::Cancelled)));
         assert_eq!(before_cancel, snapshot!(&owner));
     }

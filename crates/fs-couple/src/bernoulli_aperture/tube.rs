@@ -11,7 +11,6 @@
 use super::dynamic::{
     ApertureDrive, ApertureFrame, ApertureProgress, ApertureTerminal, DynamicAperture,
 };
-use super::valve_wall::ValveWall;
 use crate::acoustic_realize::AcousticRealizeError;
 use fs_exec::CancelGate;
 use fs_vfit::waveguide::{PassiveWaveguide, WaveguideFrame, WaveguideSpec};

@@ -5,12 +5,14 @@
 //! change the norm. Unknown owner state refuses instead of disappearing from
 //! the error estimate. This is a local estimate, not a trajectory certificate.
 
+use fs_evidence::uncertainty::{ComplianceVerdict, EngineeringUncertaintyKind as Uk};
 use fs_exec::Cx;
 use fs_gas::component::ClosedGasParcel;
 use fs_scenario::assembly::draft::{ProbeDecl, ProbeKind, StepPolicy, TimePlan};
 use fs_system::elements::{ControllerState, GasContents, Motion, SignalClock, SourceAccount};
 use fs_system::{AdaptiveConfig, AdaptiveReport, Checkpoint, LoweredSystem, NodeId, System};
 
+use super::certified_enclosure::EnclosureAuthority;
 use super::{MAX_TRANSIENT_STEPS, SolveRefusal, staged_refusal};
 
 pub(super) fn sample_tolerance(time_s: f64, sample_s: f64, period_s: f64) -> f64 {
@@ -443,6 +445,465 @@ impl RelativeNorm {
     }
 }
 
+/// Candidate adaptive refinement actions driven by the 8-term
+/// `EngineeringUncertaintyBudget` (`FlippingUnknown`) in medium-timescale
+/// per-solve refinement (Artifact G4, bead `frankensim-rc-1109-root-3gc12.28.6`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefinementAction {
+    /// Halve the integration step `dt` (targets `Discretization`).
+    HalveDt,
+    /// Tighten Newton / monolithic solver tolerance (targets `SolverAlgebraic`).
+    TightenNewton,
+    /// Promote block arithmetic to double-double / EFT (targets `Roundoff`).
+    PromoteDdEft,
+    /// Step up the fidelity ladder to the next rung (targets `ModelForm`).
+    RaiseRung,
+    /// Subdivide Krawczyk / Interval-Newton parameter boxes (targets `Parameters`).
+    BisectKrawczyk,
+    /// Halt refinement and issue an `IrreducibleUnknownCertificate`.
+    EmitIrreducibleCertificate,
+}
+
+impl RefinementAction {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::HalveDt => "halve_dt",
+            Self::TightenNewton => "tighten_newton",
+            Self::PromoteDdEft => "promote_dd_eft",
+            Self::RaiseRung => "raise_rung",
+            Self::BisectKrawczyk => "bisect_krawczyk",
+            Self::EmitIrreducibleCertificate => "emit_irreducible_certificate",
+        }
+    }
+
+    pub(crate) const fn target_term(self) -> Option<Uk> {
+        match self {
+            Self::HalveDt => Some(Uk::Discretization),
+            Self::TightenNewton => Some(Uk::SolverAlgebraic),
+            Self::PromoteDdEft => Some(Uk::Roundoff),
+            Self::RaiseRung => Some(Uk::ModelForm),
+            Self::BisectKrawczyk => Some(Uk::Parameters),
+            Self::EmitIrreducibleCertificate => None,
+        }
+    }
+}
+
+/// Tri-state verdict tracked inside `budget_refine()`, directly convertible
+/// from `fs_evidence::uncertainty::ComplianceVerdict`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RefinementVerdict {
+    Compliant { margin: f64 },
+    NonCompliant { shortfall: f64 },
+    Indeterminate { flipping_unknowns: Vec<Uk>, deficit: f64 },
+}
+
+impl RefinementVerdict {
+    pub(crate) fn from_compliance(verdict: &ComplianceVerdict, deficit: f64) -> Self {
+        match verdict {
+            ComplianceVerdict::Compliant { margin, .. } => Self::Compliant { margin: *margin },
+            ComplianceVerdict::NonCompliant { shortfall, .. } => Self::NonCompliant {
+                shortfall: *shortfall,
+            },
+            ComplianceVerdict::Indeterminate {
+                flipping_unknowns, ..
+            } => Self::Indeterminate {
+                flipping_unknowns: flipping_unknowns.iter().map(|f| f.kind()).collect(),
+                deficit: deficit.max(0.0),
+            },
+        }
+    }
+
+    pub(crate) fn is_indeterminate(&self) -> bool {
+        matches!(self, Self::Indeterminate { .. })
+    }
+}
+
+/// Decision-theoretic loss weights balancing compute wall cost against
+/// leaving a requirement `Indeterminate` (Artifact G4).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RefinementLossMatrix {
+    /// Loss incurred if the verdict remains `Indeterminate`.
+    pub(crate) indeterminate_loss: f64,
+    /// Loss incurred per second of additional refinement compute.
+    pub(crate) compute_cost_per_s: f64,
+    /// Administrative cost of halting with an irreducible certificate
+    /// (strictly below `indeterminate_loss` so halting dominates futile work).
+    pub(crate) certificate_cost: f64,
+}
+
+impl Default for RefinementLossMatrix {
+    fn default() -> Self {
+        Self {
+            indeterminate_loss: 100.0,
+            compute_cost_per_s: 2.0,
+            certificate_cost: 95.0,
+        }
+    }
+}
+
+/// Estimated cost and fractional uncertainty reduction for one candidate action.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ActionCostModel {
+    pub(crate) action: RefinementAction,
+    /// Expected fraction of the targeted term's width eliminated (`0.0..=1.0`).
+    pub(crate) expected_reduction_fraction: f64,
+    /// Estimated wall-clock seconds for one refinement step.
+    pub(crate) estimated_wall_s: f64,
+    /// Whether this refinement lever is structurally available for the assembly.
+    pub(crate) available: bool,
+}
+
+/// Snapshot of an evaluated requirement's 8-term budget entering one step of
+/// `budget_refine()`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BudgetRefinementState {
+    /// Signed nominal margin `limit - nominal` (AtMost) or `nominal - limit` (AtLeast).
+    pub(crate) nominal_margin: f64,
+    /// Per-term measured upper half-width (`None` denotes `NO-DATA`, `Some(0.0)`
+    /// denotes negligible/zero). Ordered identically to `Uk::ALL`.
+    pub(crate) term_widths: [Option<f64>; 8],
+    /// Current compliance verdict (`Compliant`, `NonCompliant`, or `Indeterminate`).
+    pub(crate) verdict: RefinementVerdict,
+    /// Authority level of the current enclosure.
+    pub(crate) authority: EnclosureAuthority,
+}
+
+impl BudgetRefinementState {
+    /// Derive a consistent `RefinementVerdict` directly from `nominal_margin`
+    /// and `term_widths`.
+    pub(crate) fn from_terms(
+        nominal_margin: f64,
+        term_widths: [Option<f64>; 8],
+        authority: EnclosureAuthority,
+    ) -> Self {
+        let mut unmeasured = Vec::new();
+        let mut total_width = 0.0f64;
+        for (idx, w) in term_widths.iter().enumerate() {
+            match *w {
+                Some(v) if v.is_finite() && v >= 0.0 => total_width += v,
+                _ => unmeasured.push(Uk::ALL[idx]),
+            }
+        }
+        let verdict = if !unmeasured.is_empty() || !nominal_margin.is_finite() {
+            RefinementVerdict::Indeterminate {
+                flipping_unknowns: unmeasured,
+                deficit: (total_width - nominal_margin.abs()).max(0.0),
+            }
+        } else if nominal_margin > total_width {
+            RefinementVerdict::Compliant {
+                margin: nominal_margin - total_width,
+            }
+        } else if -nominal_margin > total_width {
+            RefinementVerdict::NonCompliant {
+                shortfall: -nominal_margin - total_width,
+            }
+        } else {
+            RefinementVerdict::Indeterminate {
+                flipping_unknowns: Vec::new(),
+                deficit: (total_width - nominal_margin.abs()).max(0.0),
+            }
+        };
+        Self {
+            nominal_margin,
+            term_widths,
+            verdict,
+            authority,
+        }
+    }
+
+    pub(crate) fn total_measured_width(&self) -> f64 {
+        self.term_widths
+            .iter()
+            .flatten()
+            .filter(|v| v.is_finite() && **v >= 0.0)
+            .sum()
+    }
+
+    pub(crate) fn unmeasured_terms(&self) -> Vec<Uk> {
+        Uk::ALL
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, k)| self.term_widths[i].is_none().then_some(k))
+            .collect()
+    }
+}
+
+/// Witness proving that no available numerical refinement action can flip an
+/// `Indeterminate` verdict because irreducible physical or unstated unknowns
+/// already exceed the nominal margin.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct IrreducibleUnknownCertificate {
+    /// Physical/unstated terms that block determinate certification.
+    pub(crate) blocking_terms: Vec<Uk>,
+    /// Sum of irreducible physical term widths (when all terms are measured).
+    pub(crate) irreducible_width: f64,
+    /// `|nominal_margin|` that the irreducible uncertainty already spans.
+    pub(crate) abs_nominal_margin: f64,
+    /// Human-readable diagnostic explanation.
+    pub(crate) reason: String,
+}
+
+/// One executed step in [`BudgetRefinementTrace`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BudgetRefinementStep {
+    pub(crate) iteration: usize,
+    pub(crate) action: RefinementAction,
+    pub(crate) expected_loss: f64,
+    pub(crate) deficit_before: f64,
+    pub(crate) deficit_after: f64,
+    pub(crate) wall_s: f64,
+}
+
+/// Complete audit trace of a bounded `budget_refine()` loop.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BudgetRefinementTrace {
+    pub(crate) steps: Vec<BudgetRefinementStep>,
+    pub(crate) final_state: BudgetRefinementState,
+    pub(crate) irreducible_certificate: Option<IrreducibleUnknownCertificate>,
+    pub(crate) total_wall_s: f64,
+    pub(crate) budget_exhausted_fallback: bool,
+}
+
+/// Bounded configuration for `budget_refine()` enforcing medium-timescale
+/// separation from sub-30ns SOS barriers and commit-level e-processes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BudgetRefineConfig {
+    pub(crate) max_iterations: usize,
+    pub(crate) wall_budget_s: f64,
+    pub(crate) loss_matrix: RefinementLossMatrix,
+}
+
+impl Default for BudgetRefineConfig {
+    fn default() -> Self {
+        Self {
+            max_iterations: 8,
+            wall_budget_s: 30.0,
+            loss_matrix: RefinementLossMatrix::default(),
+        }
+    }
+}
+
+fn is_physical_unimprovable_term(k: Uk, can_raise_rung: bool, can_bisect_krawczyk: bool) -> bool {
+    match k {
+        Uk::Geometry | Uk::BoundaryConditions | Uk::Measurement => true,
+        Uk::Parameters => !can_bisect_krawczyk,
+        Uk::ModelForm => !can_raise_rung,
+        Uk::Roundoff | Uk::SolverAlgebraic | Uk::Discretization => false,
+        _ => true,
+    }
+}
+
+/// Select `a* = argmin_a E[L(a, s)]` over available refinement actions given
+/// the current 8-term `BudgetRefinementState` and action cost models.
+pub(crate) fn select_min_expected_loss_action(
+    state: &BudgetRefinementState,
+    costs: &[ActionCostModel],
+    loss: RefinementLossMatrix,
+) -> (RefinementAction, f64, Option<IrreducibleUnknownCertificate>) {
+    let can_raise_rung = costs
+        .iter()
+        .any(|c| c.action == RefinementAction::RaiseRung && c.available);
+    let can_bisect_krawczyk = costs
+        .iter()
+        .any(|c| c.action == RefinementAction::BisectKrawczyk && c.available);
+
+    let abs_margin = state.nominal_margin.abs();
+    let unmeasured = state.unmeasured_terms();
+
+    let blocking_unmeasured: Vec<Uk> = unmeasured
+        .iter()
+        .copied()
+        .filter(|&k| is_physical_unimprovable_term(k, can_raise_rung, can_bisect_krawczyk))
+        .collect();
+    if !blocking_unmeasured.is_empty() {
+        let cert = IrreducibleUnknownCertificate {
+            blocking_terms: blocking_unmeasured.clone(),
+            irreducible_width: f64::INFINITY,
+            abs_nominal_margin: abs_margin,
+            reason: format!(
+                "unstated physical uncertainty terms ({}) cannot be eliminated by numerical refinement",
+                blocking_unmeasured
+                    .iter()
+                    .map(|k| k.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        return (
+            RefinementAction::EmitIrreducibleCertificate,
+            loss.certificate_cost,
+            Some(cert),
+        );
+    }
+
+    let mut irreducible_width = 0.0f64;
+    let mut irreducible_terms = Vec::new();
+    for (idx, &k) in Uk::ALL.iter().enumerate() {
+        if is_physical_unimprovable_term(k, can_raise_rung, can_bisect_krawczyk)
+            && let Some(w) = state.term_widths[idx]
+            && w > 0.0
+        {
+            irreducible_width += w;
+            irreducible_terms.push(k);
+        }
+    }
+    if unmeasured.is_empty() && irreducible_width >= abs_margin {
+        let cert = IrreducibleUnknownCertificate {
+            blocking_terms: irreducible_terms,
+            irreducible_width,
+            abs_nominal_margin: abs_margin,
+            reason: format!(
+                "irreducible physical uncertainty width ({irreducible_width:.4e}) >= |nominal_margin| ({abs_margin:.4e}); numerical refinement cannot flip verdict"
+            ),
+        };
+        return (
+            RefinementAction::EmitIrreducibleCertificate,
+            loss.certificate_cost,
+            Some(cert),
+        );
+    }
+
+    let total_width = state.total_measured_width();
+    let deficit = (total_width - abs_margin).max(1.0e-15);
+    let mut best_action = RefinementAction::EmitIrreducibleCertificate;
+    let mut best_loss = loss.certificate_cost;
+
+    for model in costs {
+        if !model.available
+            || model.action == RefinementAction::EmitIrreducibleCertificate
+            || !(model.estimated_wall_s.is_finite() && model.estimated_wall_s >= 0.0)
+            || !(model.expected_reduction_fraction.is_finite()
+                && model.expected_reduction_fraction > 0.0)
+        {
+            continue;
+        }
+        let Some(target) = model.action.target_term() else {
+            continue;
+        };
+        let idx = Uk::ALL.iter().position(|&k| k == target).unwrap();
+        let p_resolve = match state.term_widths[idx] {
+            None => 1.0 / (unmeasured.len().max(1) as f64),
+            Some(w) if w > 0.0 => {
+                let expected_gain = w * model.expected_reduction_fraction.clamp(0.0, 1.0);
+                (expected_gain / deficit).clamp(0.0, 1.0)
+            }
+            Some(_) => 0.0,
+        };
+        if p_resolve <= 0.0 {
+            continue;
+        }
+        let expected_loss = loss.compute_cost_per_s * model.estimated_wall_s
+            + (1.0 - p_resolve) * loss.indeterminate_loss;
+        if expected_loss < best_loss {
+            best_loss = expected_loss;
+            best_action = model.action;
+        }
+    }
+
+    let cert = if best_action == RefinementAction::EmitIrreducibleCertificate {
+        Some(IrreducibleUnknownCertificate {
+            blocking_terms: Uk::ALL
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, k)| state.term_widths[i].is_some_and(|w| w > 0.0).then_some(k))
+                .collect(),
+            irreducible_width: total_width,
+            abs_nominal_margin: abs_margin,
+            reason: "no refinement action offers expected loss below halting threshold".into(),
+        })
+    } else {
+        None
+    };
+
+    (best_action, best_loss, cert)
+}
+
+/// Run the bounded Expected-Loss `FlippingUnknown` adaptive budget refinement
+/// loop (`budget_refine()`).
+pub(crate) fn budget_refine<F>(
+    initial: BudgetRefinementState,
+    costs: &[ActionCostModel],
+    config: BudgetRefineConfig,
+    mut apply_action: F,
+) -> BudgetRefinementTrace
+where
+    F: FnMut(RefinementAction, &BudgetRefinementState) -> (BudgetRefinementState, f64),
+{
+    let mut state = initial;
+    let mut steps = Vec::new();
+    let mut total_wall_s = 0.0f64;
+
+    if !state.verdict.is_indeterminate() {
+        return BudgetRefinementTrace {
+            steps,
+            final_state: state,
+            irreducible_certificate: None,
+            total_wall_s,
+            budget_exhausted_fallback: false,
+        };
+    }
+
+    for iter in 0..config.max_iterations {
+        if total_wall_s >= config.wall_budget_s {
+            state.authority = EnclosureAuthority::Estimate;
+            return BudgetRefinementTrace {
+                steps,
+                final_state: state,
+                irreducible_certificate: None,
+                total_wall_s,
+                budget_exhausted_fallback: true,
+            };
+        }
+
+        let (action, expected_loss, cert) =
+            select_min_expected_loss_action(&state, costs, config.loss_matrix);
+        if action == RefinementAction::EmitIrreducibleCertificate {
+            return BudgetRefinementTrace {
+                steps,
+                final_state: state,
+                irreducible_certificate: cert,
+                total_wall_s,
+                budget_exhausted_fallback: false,
+            };
+        }
+
+        let deficit_before = (state.total_measured_width() - state.nominal_margin.abs()).max(0.0);
+        let (next_state, wall_s) = apply_action(action, &state);
+        let step_wall = wall_s.max(0.0);
+        total_wall_s += step_wall;
+        let deficit_after =
+            (next_state.total_measured_width() - next_state.nominal_margin.abs()).max(0.0);
+        steps.push(BudgetRefinementStep {
+            iteration: iter + 1,
+            action,
+            expected_loss,
+            deficit_before,
+            deficit_after,
+            wall_s: step_wall,
+        });
+        state = next_state;
+
+        if !state.verdict.is_indeterminate() {
+            return BudgetRefinementTrace {
+                steps,
+                final_state: state,
+                irreducible_certificate: None,
+                total_wall_s,
+                budget_exhausted_fallback: false,
+            };
+        }
+    }
+
+    state.authority = EnclosureAuthority::Estimate;
+    BudgetRefinementTrace {
+        steps,
+        final_state: state,
+        irreducible_certificate: None,
+        total_wall_s,
+        budget_exhausted_fallback: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,5 +935,201 @@ mod tests {
         assert!(bisected_grid(&[1.0, 1.0_f64.next_up()]).is_err());
         assert!(bisected_grid(&[0.0, f64::NAN]).is_err());
         assert!(bisected_grid(&[0.0, 0.0]).is_err());
+    }
+
+    fn standard_costs() -> Vec<ActionCostModel> {
+        vec![
+            ActionCostModel {
+                action: RefinementAction::HalveDt,
+                expected_reduction_fraction: 0.75,
+                estimated_wall_s: 0.8,
+                available: true,
+            },
+            ActionCostModel {
+                action: RefinementAction::TightenNewton,
+                expected_reduction_fraction: 0.9,
+                estimated_wall_s: 0.5,
+                available: true,
+            },
+            ActionCostModel {
+                action: RefinementAction::PromoteDdEft,
+                expected_reduction_fraction: 0.99,
+                estimated_wall_s: 1.2,
+                available: true,
+            },
+            ActionCostModel {
+                action: RefinementAction::RaiseRung,
+                expected_reduction_fraction: 0.8,
+                estimated_wall_s: 3.0,
+                available: false,
+            },
+            ActionCostModel {
+                action: RefinementAction::BisectKrawczyk,
+                expected_reduction_fraction: 0.5,
+                estimated_wall_s: 0.4,
+                available: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn expected_loss_budget_refine_prioritizes_dominant_solver_error_over_blind_halving() {
+        let initial = BudgetRefinementState::from_terms(
+            1.0,
+            [
+                Some(0.01),
+                Some(1.60),
+                Some(0.20),
+                Some(0.05),
+                Some(0.05),
+                Some(0.05),
+                Some(0.02),
+                Some(0.02),
+            ],
+            EnclosureAuthority::Enclosure,
+        );
+        assert!(initial.verdict.is_indeterminate());
+
+        let trace = budget_refine(
+            initial,
+            &standard_costs(),
+            BudgetRefineConfig::default(),
+            |action, st| {
+                let mut w = st.term_widths;
+                match action {
+                    RefinementAction::TightenNewton => {
+                        w[1] = w[1].map(|v| v * 0.1);
+                    }
+                    RefinementAction::HalveDt => {
+                        w[2] = w[2].map(|v| v * 0.25);
+                    }
+                    _ => {}
+                }
+                (
+                    BudgetRefinementState::from_terms(
+                        st.nominal_margin,
+                        w,
+                        EnclosureAuthority::Enclosure,
+                    ),
+                    0.5,
+                )
+            },
+        );
+
+        assert_eq!(trace.steps.len(), 1, "trace: {trace:?}");
+        assert_eq!(trace.steps[0].action, RefinementAction::TightenNewton);
+        assert!(
+            matches!(trace.final_state.verdict, RefinementVerdict::Compliant { margin } if margin > 0.4),
+            "expected Compliant, got {:?}",
+            trace.final_state.verdict
+        );
+        assert!(!trace.budget_exhausted_fallback);
+        assert!(trace.irreducible_certificate.is_none());
+    }
+
+    #[test]
+    fn budget_refine_emits_irreducible_certificate_without_wasting_numerical_steps() {
+        let initial = BudgetRefinementState::from_terms(
+            1.0,
+            [
+                Some(0.01),
+                Some(0.05),
+                Some(0.40),
+                Some(0.80),
+                Some(0.70),
+                Some(0.05),
+                Some(0.0),
+                Some(0.0),
+            ],
+            EnclosureAuthority::Enclosure,
+        );
+        let mut called = 0usize;
+        let trace = budget_refine(
+            initial,
+            &standard_costs(),
+            BudgetRefineConfig::default(),
+            |_, st| {
+                called += 1;
+                (st.clone(), 1.0)
+            },
+        );
+        assert_eq!(called, 0, "must not waste compute on futile numerical refinement");
+        assert!(trace.steps.is_empty());
+        let cert = trace
+            .irreducible_certificate
+            .expect("must emit IrreducibleUnknownCertificate");
+        assert!(cert.irreducible_width >= 1.5);
+        assert!(cert.blocking_terms.contains(&Uk::Geometry));
+        assert!(cert.blocking_terms.contains(&Uk::Parameters));
+    }
+
+    #[test]
+    fn budget_refine_handles_noncompliant_certification_and_wall_budget_fallback() {
+        let violating = BudgetRefinementState::from_terms(
+            -1.0,
+            [
+                Some(0.01),
+                Some(0.02),
+                Some(1.40),
+                Some(0.05),
+                Some(0.05),
+                Some(0.02),
+                Some(0.0),
+                Some(0.0),
+            ],
+            EnclosureAuthority::Enclosure,
+        );
+        let trace_nc = budget_refine(
+            violating,
+            &standard_costs(),
+            BudgetRefineConfig::default(),
+            |action, st| {
+                let mut w = st.term_widths;
+                if action == RefinementAction::HalveDt {
+                    w[2] = w[2].map(|v| v * 0.25);
+                }
+                (
+                    BudgetRefinementState::from_terms(
+                        st.nominal_margin,
+                        w,
+                        EnclosureAuthority::Enclosure,
+                    ),
+                    0.8,
+                )
+            },
+        );
+        assert_eq!(trace_nc.steps[0].action, RefinementAction::HalveDt);
+        assert!(matches!(
+            trace_nc.final_state.verdict,
+            RefinementVerdict::NonCompliant { shortfall } if shortfall > 0.4
+        ));
+
+        let stub = BudgetRefinementState::from_terms(
+            1.0,
+            [
+                Some(0.01),
+                Some(0.02),
+                Some(5.0),
+                Some(0.05),
+                Some(0.05),
+                Some(0.02),
+                Some(0.0),
+                Some(0.0),
+            ],
+            EnclosureAuthority::Enclosure,
+        );
+        let trace_fb = budget_refine(
+            stub,
+            &standard_costs(),
+            BudgetRefineConfig {
+                max_iterations: 2,
+                wall_budget_s: 10.0,
+                loss_matrix: RefinementLossMatrix::default(),
+            },
+            |_, st| (st.clone(), 0.5),
+        );
+        assert!(trace_fb.budget_exhausted_fallback);
+        assert_eq!(trace_fb.final_state.authority, EnclosureAuthority::Estimate);
+        assert_eq!(trace_fb.steps.len(), 2);
     }
 }

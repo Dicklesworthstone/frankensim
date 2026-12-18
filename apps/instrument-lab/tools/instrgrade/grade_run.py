@@ -39,10 +39,13 @@ from descriptors import GraderRefusalError
 from psycho import (compare_psycho_blocks, detect_candidate_calibration, evaluate_psycho_signal,
                     evaluate_psycho_wav, missing_binary_block, psycho_bin_sha256)
 
-import matplotlib
+try:
+    import matplotlib
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt  # noqa: E402
+except ModuleNotFoundError:
+    plt = None
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--chain", metavar="PAGE")
@@ -204,6 +207,8 @@ def psycho_controls(target, field, comparisons):
 
 
 def figure(cid, title, panels, desc_pairs, path):
+    if plt is None:
+        return False
     fig = plt.figure(figsize=(14, 8.6), dpi=110)
     gs = fig.add_gridspec(2, len(panels), height_ratios=[2.2, 1])
     vmax = None
@@ -249,6 +254,7 @@ def figure(cid, title, panels, desc_pairs, path):
     fig.tight_layout()
     fig.savefig(path)
     plt.close(fig)
+    return True
 
 
 results = []

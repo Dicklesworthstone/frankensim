@@ -2,7 +2,7 @@
 use super::{ForceSchedule, GestureCompileError, LoadedDgPerformance, PressureSchedule, invalid};
 use crate::bernoulli_aperture::dynamic::force::PlateForcePort;
 use crate::bernoulli_aperture::performance::force::{
-    ApertureForceEvent, ApertureForceProgram, ForceAttachmentHost, PlateForceAttachment, PlateForceHost,
+    ApertureForceEvent, ApertureForceProgram, PlateForceAttachment,
     retained_force_plate,
 };
 use crate::bernoulli_aperture::two_sided::LoadedAperture;
@@ -10,7 +10,7 @@ use crate::bernoulli_aperture::two_sided::observer::schedule::spatial_pressures:
 use crate::render::RenderError;
 use crate::render::schedule::reed::TongueContactInput;
 
-impl ForceAttachmentHost for LoadedDgPerformance {
+impl LoadedDgPerformance {
     fn prepare_plate_force_attachment(
         &mut self,
         blade: usize,
@@ -130,9 +130,10 @@ impl LoadedDgPerformance {
     /// source plate. Material-modal sources instead use their complete force port
     /// through with_material_plate_force_controls; no modal column is discarded.
     pub fn with_plate_forces(
-        self, blade: usize, program: ApertureForceProgram,
+        mut self, blade: usize, program: ApertureForceProgram,
     ) -> Result<Self, GestureCompileError> {
-        PlateForceHost::with_plate_forces(self, blade, program)
+        self.prepare_plate_force_attachment(blade)?.bind(program)?;
+        Ok(self)
     }
 
     /// Signed pressure amplitude [Pa] on one previously bound material pressure

@@ -41,6 +41,10 @@ solid-slices = ["slices", "dep:fs-solid"]
 nuclear-slices = ["slices", "dep:fs-nuclear"]
 # Owner slice for aerodynamics: 6-DOF flight bodies (RigidBody + LiftingSurfaceComponent) and axial rotors (RotorComponent).
 aero-slices = ["slices", "mbd-slices", "dep:fs-wing", "dep:fs-airscrew", "dep:fs-airfoil"]
+# Owner slice for L3 kinematic linkages/cams (fs-kinematics) and rotating-machinery diagnostics (fs-machine).
+machine-slices = ["dep:fs-kinematics", "dep:fs-machine"]
+# Passivity-checked Loewner MOR component adapter wrapping fs-vfit::loewner (L3 -> L3).
+loewner-mor = ["dep:fs-vfit"]
 
 [dependencies]
 fs-adjoint = { path = "../fs-adjoint" }
@@ -57,8 +61,10 @@ fs-exec = { path = "../fs-exec" }
 fs-ga = { path = "../fs-ga", optional = true }
 fs-gas = { path = "../fs-gas", optional = true }
 fs-geom = { path = "../fs-geom", optional = true }
+fs-kinematics = { path = "../fs-kinematics", optional = true }
 fs-la = { path = "../fs-la" }
 fs-lbm = { path = "../fs-lbm", features = ["component"], optional = true }
+fs-machine = { path = "../fs-machine", optional = true }
 fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material", features = ["component"], optional = true }
 fs-math = { path = "../fs-math" }
@@ -80,6 +86,7 @@ fs-solver = { path = "../fs-solver" }
 fs-thermal = { path = "../fs-thermal", optional = true }
 fs-time = { path = "../fs-time", optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"], optional = true }
+fs-vfit = { path = "../fs-vfit", optional = true }
 fs-wing = { path = "../fs-wing", features = ["component"], optional = true }
 
 [dev-dependencies]
@@ -209,6 +216,10 @@ required-features = ["aero-slices"]
 [[test]]
 name = "facility_elements"
 required-features = ["slices"]
+
+[[test]]
+name = "kinematics_machine_components"
+required-features = ["machine-slices"]
 
 [lints]
 workspace = true

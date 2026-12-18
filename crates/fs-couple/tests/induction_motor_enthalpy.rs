@@ -157,6 +157,11 @@ fn body<'a>(
     linked: bool,
     cooling: f64,
 ) -> DepositionSimulation<'a> {
+    // The reference prescribes total cooling in W/K. A contact covers one
+    // face, so only the remaining faces exchange heat with the ambient.
+    let surface_area_m2 = 6.0;
+    let contact_area_m2 = if linked { 1.0 } else { 0.0 };
+    let stator_htc = cooling / (surface_area_m2 - contact_area_m2);
     let mut events: Vec<_> = (0..2)
         .map(|i| TimedEvent {
             time_s: 0.0,
@@ -171,11 +176,11 @@ fn body<'a>(
                     start_m: [i as f64, 0.0, 0.0],
                     end_m: [i as f64 + 1.0, 0.0, 0.0],
                     volume_m3: 1.0,
-                    surface_area_m2: 6.0,
+                    surface_area_m2,
                 },
                 boundary: Boundary {
                     ambient_k: 300.0,
-                    htc_w_m2_k: if i == 0 { cooling / 6.0 } else { 0.0 },
+                    htc_w_m2_k: if i == 0 { stator_htc } else { 0.0 },
                     reservoir: None,
                     source_w: 0.0,
                 },
@@ -189,7 +194,7 @@ fn body<'a>(
                 id: 7,
                 a: STATOR,
                 b: ROTOR,
-                area_m2: 1.0,
+                area_m2: contact_area_m2,
                 conductance_w_k: 0.0,
             }),
         });

@@ -58,6 +58,7 @@
 mod app_lint;
 mod claim_integrity_gate;
 mod claims;
+mod cli_provenance;
 mod closures;
 mod compatibility;
 mod consolidation;
@@ -88,6 +89,7 @@ mod state_charters;
 mod suite_receipt;
 mod tropical_path;
 mod vv_scorecard;
+mod wasm_matrix;
 
 use constellation_cleanliness::{
     is_redirecting_entry, pinned_repository_worktree_status, repository_worktree_status,
@@ -8919,6 +8921,8 @@ fn main() -> ExitCode {
         "check-spine-ratchet" => (spine_ratchet::check(&root), vec![spine_ratchet::CHECK]),
         "check-enumeration" => (enumeration::check(&root), vec![enumeration::CHECK]),
         "check-apps" => (app_lint::check(&root), vec![app_lint::CHECK]),
+        "check-wasm-freshness" => (wasm_matrix::check(&root), vec![wasm_matrix::CHECK]),
+        "check-cli-provenance" => (cli_provenance::check(&root), vec![cli_provenance::CHECK]),
         "check-citable-producers" => (check_citable_producers(&root), vec![CITABLE_PRODUCER_CHECK]),
         "check-all" => {
             let mut v = check_layers(&manifests);
@@ -8978,6 +8982,7 @@ fn main() -> ExitCode {
             v.extend(spine_ratchet::check(&root));
             v.extend(enumeration::check(&root));
             v.extend(app_lint::check(&root));
+            v.extend(cli_provenance::check(&root));
             let spine_metrics_report = spine_metrics::check(&root);
             v.extend(spine_metrics_report.0);
             policy_notes.extend(spine_metrics_report.1);
@@ -9035,6 +9040,7 @@ fn main() -> ExitCode {
                     spine_ratchet::CHECK,
                     enumeration::CHECK,
                     app_lint::CHECK,
+                    cli_provenance::CHECK,
                     spine_metrics::CHECK,
                     tropical_path::CHECK,
                     suite_receipt::CHECK,
@@ -9047,7 +9053,7 @@ fn main() -> ExitCode {
                 "unknown command {other:?}; use check-layers|check-deps|check-standalone-locks|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
-                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|\
+                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
                  check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
             );

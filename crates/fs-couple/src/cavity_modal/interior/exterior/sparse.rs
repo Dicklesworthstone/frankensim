@@ -428,7 +428,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
     /// # Errors
     /// Returns exterior solver, passivity, or cancellation refusals from the
     /// same admission path as [`Self::prepare_exterior`].
-    pub fn prepare_exterior_with_multipoles(
+    pub fn prepare_exterior_multipoles(
         &self,
         frequency_hz: f64,
         multipoles: &QualifiedApertureMultipoles,
@@ -471,7 +471,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
     /// Reuse requires the same surface instance, exterior density, sound
     /// speed and ordered aperture projections. The interior basis, walls
     /// and wave references may vary.
-    pub fn prepare_with_exterior(
+    pub fn prepare_retained_exterior(
         &self,
         exterior: &PreparedExteriorRadiation<'_>,
         reference_resistance: &[f64],
@@ -503,7 +503,7 @@ impl<'f, 'c, 'surface> SparseRadiatingInterior<'f, 'c, 'surface> {
         let interior =
             self.interior
                 .prepare_scattering(frequency_hz, reference_resistance, &cancelled)?;
-        let coupling = self.openings.prepare_with_sample(
+        let coupling = self.openings.prepare_sample(
             sample()?,
             reference_resistance,
             self.interior.port_areas_m2(),
@@ -546,7 +546,7 @@ impl<'m, 'f, 'c, 'surface> PreparedSparseRadiatingInterior<'m, 'f, 'c, 'surface>
         driven_inward_flow_m3_s: &[C64],
         gate: &CancelGate,
     ) -> Result<RadiationResponse, RadiationError> {
-        self.response_with_tolerance(
+        self.response_bounded(
             driven_inward_flow_m3_s,
             DEFAULT_PORT_RELATIVE_TOLERANCE,
             gate,
@@ -554,7 +554,7 @@ impl<'m, 'f, 'c, 'surface> PreparedSparseRadiatingInterior<'m, 'f, 'c, 'surface>
     }
 
     /// Close the same load with an explicit physical port residual tolerance.
-    pub fn response_with_tolerance(
+    pub fn response_bounded(
         &self,
         driven_inward_flow_m3_s: &[C64],
         maximum_port_relative_residual: f64,

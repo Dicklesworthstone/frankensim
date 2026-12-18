@@ -570,7 +570,7 @@ impl RegionalDuct {
         if ports < 2 {
             return Ok(single.map(RegisterHoleShunt::Single));
         }
-        let kernels = self.realize_orifice_ports_with_load(
+        let kernels = self.realize_orifice_ports_terminated(
             sample_rate_hz, fft_samples, wall, ports, PassivityRule::Exact, termination,
         )?;
         let line = RegisterHoleOrificePorts::from_realized(&kernels, 1.0 / f64::from(sample_rate_hz))?;
@@ -600,10 +600,10 @@ impl RegionalDuct {
         ports: usize,
         rule: PassivityRule,
     ) -> Result<RealizedPorts, OutletError> {
-        self.realize_orifice_ports_with_load(sample_rate_hz, n, wall, ports, rule, Termination::FlangedOpen)
+        self.realize_orifice_ports_terminated(sample_rate_hz, n, wall, ports, rule, Termination::FlangedOpen)
     }
 
-    fn realize_orifice_ports_with_load(
+    fn realize_orifice_ports_terminated(
         &self,
         sample_rate_hz: u32,
         n: usize,

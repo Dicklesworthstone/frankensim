@@ -340,6 +340,10 @@ fn the_declared_graph_reproduces_the_solid_winding_and_its_heater() {
 /// assembly with `laws`, every conductor it reports held to `law` at its
 /// cell's end temperature, bit for bit.
 fn heat_module_run(parts: &Parts, law: &CellConductors, laws: &[MagneticThermalLaw]) -> Vec<State> {
+    // The graph comparison resolves sub-nJ heat across four cells. The
+    // ordinary 1e-9 J stopping target alone exceeds the whole ledger budget.
+    let mut solve = config();
+    solve.newton.absolute_tolerance = 1e-12;
     let bulk = MaterialNetwork {
         cells: parts.cells,
         resistors: &[],
@@ -373,7 +377,7 @@ fn heat_module_run(parts: &Parts, law: &CellConductors, laws: &[MagneticThermalL
                     &[],
                     1e-12,
                     Some((laws, linear::limits())),
-                    config(),
+                    solve,
                     field::controls(),
                     &[0.0; 4],
                 )

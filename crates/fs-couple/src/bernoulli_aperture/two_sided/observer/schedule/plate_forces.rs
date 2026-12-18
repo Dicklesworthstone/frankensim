@@ -2,12 +2,12 @@
 use super::{ForceSchedule, GestureCompileError, ScheduledTwoSidedPressure, invalid};
 use crate::bernoulli_aperture::dynamic::force::PlateForcePort;
 use crate::bernoulli_aperture::performance::force::{
-    ApertureForceEvent, ApertureForceProgram, ForceAttachmentHost, PlateForceAttachment, PlateForceHost,
+    ApertureForceEvent, ApertureForceProgram, PlateForceAttachment,
     retained_force_plate,
 };
 use crate::bernoulli_aperture::two_sided::LoadedAperture;
 
-impl ForceAttachmentHost for ScheduledTwoSidedPressure {
+impl ScheduledTwoSidedPressure {
     fn prepare_plate_force_attachment(
         &mut self,
         blade: usize,
@@ -93,10 +93,11 @@ impl ScheduledTwoSidedPressure {
     /// # Errors
     /// Missing source plate, invalid blade/site/force/event, late or duplicate
     /// attachment, conflicting held load, poisoned source, or combined budgets.
-    pub fn with_plate_forces(self, blade: usize, program: ApertureForceProgram)
+    pub fn with_plate_forces(mut self, blade: usize, program: ApertureForceProgram)
         -> Result<Self, GestureCompileError>
     {
-        PlateForceHost::with_plate_forces(self, blade, program)
+        self.prepare_plate_force_attachment(blade)?.bind(program)?;
+        Ok(self)
     }
 
     fn plate_force_schedule(&self, blade: usize) -> Option<&ForceSchedule> {

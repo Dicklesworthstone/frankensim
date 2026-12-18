@@ -6,6 +6,7 @@
 
 mod adaptive;
 pub(crate) mod budget;
+pub(crate) mod certified_enclosure;
 pub(crate) mod cli;
 pub(crate) mod report;
 
@@ -1914,6 +1915,7 @@ pub fn run_assembly(
     cancel_plan: AssemblyCancelPlan,
 ) -> Result<(SolveOutcome, Vec<String>), SolveRefusal> {
     let admitted = admit_assembly_source(source, packs)?;
+    let _preflight = crate::preflight_budget::check_assembly_preflight(&admitted, analysis)?;
     let run = assembly_run_id(&admitted, packs, analysis);
     let mut sess = open_session(ledger, clock, &admitted, packs, analysis, run)?;
     let state = SolveDriverState {
