@@ -3546,6 +3546,21 @@ fn casual_cfg_test_spans(
                             .ok_or_else(|| "unpaired cfg(test) item body".to_string())?;
                     }
                     ";" => break cursor,
+                    ")" | "]" | "}"
+                        if cursor > item_start
+                            && containers[index]
+                                .is_some_and(|open| pairs[open] == Some(cursor)) =>
+                    {
+                        // The last node of a delimited list (a final struct or
+                        // struct-expression field, enum variant, parameter, or
+                        // match arm) needs no trailing comma: it ends at its own
+                        // container's closing delimiter. Stopping there keeps the
+                        // span inside the container, so a test-only last node
+                        // neither aborts the scan nor absorbs whatever follows the
+                        // container, such as the body of a function whose final
+                        // parameter is cfg(test).
+                        break cursor - 1;
+                    }
                     "}" => {
                         return Err(format!(
                             "#[cfg(test)] at byte {} is not attached to a complete item",
@@ -10482,6 +10497,67 @@ mod tests {
             .into_iter()
             .collect();
         assert!(audit_casual_print_sources(&sources).is_empty());
+    }
+
+    #[test]
+    fn casual_print_cfg_test_last_list_node_ends_at_its_container_close() {
+        // A cfg(test) final node without a trailing comma: struct field,
+        // struct-expression field (fs-render polarization.rs on 2026-12-18),
+        // enum variant, and match arm. Each must resolve, and the production
+        // function after it must stay visible.
+        let last_nodes = [(
+            "crates/fs-new/src/lib.rs".to_string(),
+            concat!(
+                "pub struct S { a: u8, #[cfg(test)] b: u8 }\n",
+                "pub fn build() -> S { S { a: 1, #[cfg(test)] b: 2 } }\n",
+                "pub enum Mode { Production, #[cfg(test)] TestOnly }\n",
+                "pub fn pick(x: u8) -> u8 { match x { #[cfg(not(test))] _ => 1, #[cfg(test)] _ => 2 } }\n",
+                "pub fn leak() { println!(\"production\"); }\n",
+            )
+            .to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let last_node_violations = audit_casual_print_sources(&last_nodes);
+        assert_eq!(last_node_violations.len(), 1, "{last_node_violations:?}");
+        assert!(
+            last_node_violations[0]
+                .detail
+                .contains("println! in fn leak"),
+            "{last_node_violations:?}"
+        );
+
+        // A cfg(test) final parameter must not mark its function's body test-only.
+        let last_parameter = [(
+            "crates/fs-new/src/lib.rs".to_string(),
+            "pub fn leak(a: u8, #[cfg(test)] b: u8) { println!(\"production {a}\"); }\n"
+                .to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let parameter_violations = audit_casual_print_sources(&last_parameter);
+        assert_eq!(parameter_violations.len(), 1, "{parameter_violations:?}");
+        assert!(
+            parameter_violations[0]
+                .detail
+                .contains("println! in fn leak"),
+            "{parameter_violations:?}"
+        );
+
+        // An attribute with no node before the close still refuses.
+        let dangling = [(
+            "crates/fs-new/src/lib.rs".to_string(),
+            "pub struct S { a: u8, #[cfg(test)] }\n".to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let dangling_violations = audit_casual_print_sources(&dangling);
+        assert!(
+            dangling_violations.iter().any(|violation| violation
+                .detail
+                .contains("is not attached to a complete item")),
+            "{dangling_violations:?}"
+        );
     }
 
     #[test]

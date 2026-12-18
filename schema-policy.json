@@ -952,6 +952,12 @@
       "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
     },
     {
+      "constant": "HYBRID_CHECKPOINT_FORMAT_VERSION",
+      "location": "crates/fs-ledger/src/chunk_dedup.rs",
+      "reason_class": "internal-wire",
+      "reason": "hybrid topology checkpoint encoding (bead 0vyf4.15); written and read only by fs-ledger's own chunk_dedup encode/decode pair, with no outside consumer yet; breakable until one promises it"
+    },
+    {
       "constant": "COLOR_DEMOTION_ROW_SCHEMA_VERSION",
       "location": "crates/fs-ledger/src/colors.rs",
       "reason_class": "internal-row",
