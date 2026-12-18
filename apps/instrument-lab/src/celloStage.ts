@@ -13,6 +13,7 @@ export type Inspection = {
   moment?:Float64Array; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"> & {
+  material?:string;
   bowDistance?:number;
   ribbon?:boolean;
   nut?:[number,number,number][];
@@ -254,10 +255,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const components = parts();
   const bridge = components.find(p => p.name === "bridge")!;
   const bridgeMesh=mesh(parent,surface(bridge),maple);
-  const componentsXY=new Float32Array(stress,4);
   const count=bridge.faces.length/3;
-  if (new DataView(stress).getUint32(0)!==0x42524732 || count*8!==componentsXY.length)
-    throw new Error("Bridge stress data does not match the mesh");
   const width=stroke.ribbon ? 8 : 4;
   const basis=new Float32Array(width*count);
   const heat=new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true,toneMapped:false});
@@ -388,10 +386,11 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     const silk=finish([0x973416,0x214260,0x803427,0x344542][i]!);
     rod(parent,tail,tail.clone().lerp(b,.145),r*1.5,r*1.3,silk);
     if (stroke.weight?.string === i) {
-      // Annular brass sleeve. The point mass in the solver is at its centre.
+      // Equal-volume sleeve. The point mass in the solver is at its centre.
       const axis = tail.clone().sub(b).normalize();
       const half = .005;
-      const outer = Math.sqrt(r*r + stroke.weight.mass/(8500*Math.PI*2*half));
+      const density=stroke.material==="gold-14k-px0314" ? 13600 : 8500;
+      const outer = Math.sqrt(r*r + stroke.weight.mass/(density*Math.PI*2*half));
       const centre = b.clone().addScaledVector(axis,stroke.weight.distance);
       const at = (mm:number)=>centre.clone().addScaledVector(axis,mm*.001);
       rod(parent,at(-5),at(5),outer,outer,brass);
@@ -475,6 +474,27 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   rod(parent, v(0,-.581,-.059), v(0,-.67,-.059), .003,.003,silver);
   rod(parent, v(0,-.666,-.059), v(0,-.681,-.059), .007,.008,black);
 
+  // Keep the playing bow, probe markers and false-colour stress mesh
+  // independent of the instrument finish. Share finishes across parts.
+  const surfaces:{mesh:T.Mesh; original:T.MeshStandardMaterial; alloy:T.MeshStandardMaterial}[]=[];
+  const finishes=new Map<T.Material,T.MeshStandardMaterial>();
+  parent.traverse(obj=>{
+    if (!(obj instanceof T.Mesh) || obj===bridgeMesh || !(obj.material instanceof T.MeshStandardMaterial)) return;
+    const original=obj.material;
+    let alloy=finishes.get(original);
+    if(!alloy){
+      const brushed=original===ebony || original===black || original===shade;
+      alloy=new T.MeshStandardMaterial({
+        color:brushed ? 0xe6aa48 : 0xffd87a, metalness:.96, side:original.side,
+        roughness:original===shade ? .52 : brushed ? .34 : original===wood ? .24 : .2,
+        envMapIntensity:1.8,
+      });
+      alloy.emissive.copy(original.emissive);
+      alloy.emissiveIntensity=original.emissiveIntensity;
+      finishes.set(original,alloy);
+    }
+    surfaces.push({mesh:obj,original,alloy});
+  });
   const bow = new T.Group(), stick = new T.Group();
   parent.add(bow);
   bow.add(stick);
@@ -510,11 +530,18 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   // open D experiment drives the assembly's horizontal direction.
   const axes=[4,2,0,6].map(i=>stroke.bowDistance ? angles[i]! : 0);
   if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
-  for (let i=0;i<basis.length;i++) {
-    const a=axes[i%width]!;
-    const k=2*(4*Math.floor(i/width)+i%4);
-    basis[i]=componentsXY[k]!*Math.cos(a)+componentsXY[k+1]!*Math.sin(a);
+  function material(isGold:boolean,bytes:ArrayBuffer) {
+    const componentsXY=new Float32Array(bytes,4);
+    if (new DataView(bytes).getUint32(0)!==0x42524732 || count*8!==componentsXY.length)
+      throw new Error("Bridge stress data does not match the mesh");
+    for (let i=0;i<basis.length;i++) {
+      const a=axes[i%width]!;
+      const k=2*(4*Math.floor(i/width)+i%4);
+      basis[i]=componentsXY[k]!*Math.cos(a)+componentsXY[k+1]!*Math.sin(a);
+    }
+    for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
   }
+  material(stroke.material==="gold-14k-px0314",stress);
   // These indicators stay on the string when the hair lifts.
   const spots=points.map(point=>{
     const bead=new T.Mesh(new T.RingGeometry(.75,1,48),
@@ -562,15 +589,23 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       const scale=Math.max(1,.51*pixel/r);
       span.scale.x=span.scale.z=after.scale.x=after.scale.z=scale;
       metal.emissiveIntensity=levels ? 1.6*Math.min(1,levels[i]!/1.5) : 0;
+      const alloy=finishes.get(metal);
+      if(alloy) alloy.emissiveIntensity=metal.emissiveIntensity;
     });
   }
   function openBody(open:boolean){
     front.visible=!open;
     linings.visible=open;
     shade.color.set(open ? 0x905228 : 0x0e0503);
+    // The closed box screens its inner surface from the studio softboxes.
+    const interior=finishes.get(shade);
+    if(interior){
+      interior.color.set(open ? 0xdda040 : 0x231804);
+      interior.envMapIntensity=open ? 1.2 : .04;
+    }
   }
   openBody(false);
-  return { openBody, stick, contact, notches, perform, feet, stressMap, axes, temperature, strings, bowPlane:()=>bow.rotation.y,
+  return { material,openBody, stick, contact, notches, perform, feet, stressMap, axes, temperature, strings, bowPlane:()=>bow.rotation.y,
     bar: anchor("bass-bar","y",-.035), post: anchor("soundpost","z",-.082) };
 }
 
@@ -607,7 +642,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(.9,.42,-.68),0xffca85,2.05);
   light(v(.7,-.9,1),0xffdfcc,.74);
   light(v(-.9,-.25,-.49),0x93cfff,1.8);
-  const {openBody,stick,contact,notches,bar,post,perform,feet,stressMap,axes,temperature,strings,bowPlane}=makeCello(cello,stroke,stress);
+  const {material,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,axes,temperature,strings,bowPlane}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
@@ -679,16 +714,18 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // renderAsync drains the renderer's whole queue. In particular, never
   // enqueue each audio tick while the first frame of a new view compiles.
   // The latest camera, probe and lens win when the pending frame finishes.
-  let busy=false, queued=false, settle=0;
+  let busy=false, queued=false, settle=0, materialRevision=0;
   function draw(remaining=5) {
     window.clearTimeout(settle);
     if (lens==="spectrum") return;
     if (busy) { queued=true; return; }
-    const active=lens;
+    const active=lens, revision=materialRevision;
     const hasMap=!!map;
     const done=()=>{
-      if (active===lens && (active!=="air" || hasMap))
+      if (revision===materialRevision && active===lens && (active!=="air" || hasMap)) {
         canvas.dataset.ready=active;
+        canvas.removeAttribute("aria-busy");
+      }
       busy=false;
       if (queued) { queued=false; draw(); }
       // Give cinematic temporal AA a few samples after a jump or camera
@@ -794,7 +831,16 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     distance(1);
   };
   return {
+    material(isGold:boolean,bytes:ArrayBuffer) {
+      material(isGold,bytes);
+      // A pending frame may still contain the other body's finish and
+      // load vectors. Only a render submitted after this swap can reveal it.
+      materialRevision++;
+      delete canvas.dataset.ready;
+      canvas.setAttribute("aria-busy","true");
+    },
     attach(air:Air) {
+      if (map) { map.replace(air); return; }
       map=radiation(air,axis);
       map.root.visible=lens==="air";
       scene.add(map.root);

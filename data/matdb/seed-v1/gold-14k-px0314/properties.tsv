@@ -1,0 +1,22 @@
+frankensim.matdb-source.v1
+observation	px0314	Au585 Ag205 (Cu+Zn)210 by mass per thousand	PX Précinox 0314 physical properties and mechanical properties, cold-worked 75 percent	Room temperature assumed. Wire strength uses the cold-worked row, not the inconsistent hardened row.
+observation	elastic-proxy	Generic yellow 14 karat alloy	FabDigit 14K-Y property summary	Isotropic engineering proxy. Not measured on PX0314.
+observation	loss-scenario	Assembled alloy parts	Assumed linear internal friction, Q of 1000	Exploratory, unmeasured. Independent of pitch and listening data.
+scalar	density	px0314	density	13600	kg/m^3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	293.15	293.15	K
+scalar	proof	px0314	yield_strength_cold_worked	900000000	Pa	constant
+uncertainty	proof	unstated	-	-	-	-
+validity	proof	T	293.15	293.15	K
+scalar	tensile	px0314	tensile_strength_cold_worked	1000000000	Pa	constant
+uncertainty	tensile	unstated	-	-	-	-
+validity	tensile	T	293.15	293.15	K
+scalar	young	elastic-proxy	young_modulus	80000000000	Pa	constant
+uncertainty	young	unstated	-	-	-	-
+validity	young	T	293.15	293.15	K
+scalar	nu	elastic-proxy	poisson_ratio	0.35	1	constant
+uncertainty	nu	unstated	-	-	-	-
+validity	nu	T	293.15	293.15	K
+scalar	loss	loss-scenario	loss_factor	0.001	1	constant
+uncertainty	loss	unstated	-	-	-	-
+validity	loss	T	293.15	293.15	K

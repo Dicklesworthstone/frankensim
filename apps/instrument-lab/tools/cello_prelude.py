@@ -11,9 +11,13 @@ from scipy.io import wavfile
 from cello_receiver import LAB, RATE, C
 import cello_shell as shell
 from room_boundary import diffuse_wall, paths
+from cello_alloy import yellow_gold
 
 DATA = LAB.parents[1] / "data"
 OPEN = (36, 43, 50, 57)
+# A full-length solid Au585 A3 would exceed the wire tensile strength.
+# Tune it to E3 and finger every A-string note five semitones farther up.
+GOLD_OPEN = (36, 43, 50, 52)
 BOW = .059  # player choice, metres from the bridge
 AFTERLENGTH = .116  # m, open-D3.material-strings supported minus speaking spans
 VIEW = (2, 1, 0, 3)  # C G D A to scene's D G C A order and vice versa
@@ -38,21 +42,25 @@ def cylinder_impedance(radius, omega, rho, viscosity):
     return np.pi*viscosity*(z*z+4*z*special.kve(1,z)/special.kve(0,z))
 
 
-def fluid_loading(wires):
+def fluid_loading(wires, metal=None):
     omega = np.arange(1,512)*2*np.pi*RATE/1024
     table = np.zeros((4,512),dtype='<c16')
     for i, (_,tag,card) in enumerate(string_cards()):
         # The synthetic G uses the whole-string measured Q, including air.
-        if tag != "dominant":
+        if tag != "dominant" or metal is not None:
             radius = card["diameter_"+tag]/2
             table[i,1:] = cylinder_impedance(radius,omega,shell.RHO,shell.AIR_VISCOSITY)/(2*wires[i,2])
     return table.view('<f8')
 
 
-def strings():
+def strings(metal=None):
     wires = []
     slots, bridge = shell.setup()
     spans = np.linalg.norm(slots-bridge,axis=1)
+    if metal is not None:
+        return np.array([metal.wire(length, card["diameter_"+tag], note, BOW)
+                         for length, note, (_,tag,card) in
+                         zip(spans, GOLD_OPEN, string_cards(), strict=True)])
     for midi, tag, card in string_cards():
         g = tag == "dominant"
         length = spans[len(wires)]
@@ -229,7 +237,7 @@ def transfers(notes, strokes):
     return result
 
 
-def finger_release(notes, j, duration, wires):
+def finger_release(notes, j, duration, wires, tuning=OPEN):
     """First conflict for a held finger, measured along the fingerboard.
 
     Assume a hand spanning three semitones in half position. A new
@@ -237,21 +245,22 @@ def finger_release(notes, j, duration, wires):
     note first when another string needs the same finger.
     """
     _, end, i, pitch, _ = notes[j]
-    position = wires[i, 0]*(1-2**((OPEN[i]-pitch)/12))
+    position = wires[i, 0]*(1-2**((tuning[i]-pitch)/12))
     reach = wires[i, 0]*(2**(-1/12)-2**(-4/12))
     for start, _, k, other, _ in notes[j+1:]:
         # Allow 90 ms for release plus 65 ms for a fresh landing.
         if k == i:
             return max(end, start-155)
-        if other == OPEN[k]:
+        if other == tuning[k]:
             continue
-        stop = wires[k, 0]*(1-2**((OPEN[k]-other)/12))
-        if other-OPEN[k] == pitch-OPEN[i] or abs(position-stop) > reach:
+        stop = wires[k, 0]*(1-2**((tuning[k]-other)/12))
+        if other-tuning[k] == pitch-tuning[i] or abs(position-stop) > reach:
             return max(end, start-65)
     return duration-155
 
 
-def gestures(notes, strokes, duration, wires):
+def gestures(notes, strokes, duration, wires, tuning=OPEN):
+    finger_losses = strings()[:,4] if tuning == GOLD_OPEN else wires[:,4]
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     # Smooth changes of bow direction. Re-centre within the usable hair
@@ -280,7 +289,7 @@ def gestures(notes, strokes, duration, wires):
         # A longer acceleration on the bass gives the returning wave
         # time to capture the hair. Lift before the hand reverses.
         pitch, string = min((m, i) for a, _, i, m, _ in notes if a == start)
-        effort = resistance[string]*2**((OPEN[string]-pitch)/12)
+        effort = resistance[string]*2**((tuning[string]-pitch)/12)
         period = 1000 / (440*2**((pitch-69)/12))
         settle = 6
         ramp = min(.4*(end-start-settle), max(72., 11*period))
@@ -322,7 +331,7 @@ def gestures(notes, strokes, duration, wires):
         idle = a - last[i]
         legato = last[i] == a and a not in strokes
         last[i] = b
-        ratio = 2**((OPEN[i]-pitch)/12)
+        ratio = 2**((tuning[i]-pitch)/12)
         old = control[a-10, i, 0]
         if old == ratio and idle >= 100 and i < 2:
             # Quiet the sympathetic bass before crossing back to it. A
@@ -337,7 +346,9 @@ def gestures(notes, strokes, duration, wires):
                 control[a-10:a, i, 1] *= 1 - .45*ease(np.arange(10)/5)*ease(np.arange(10,0,-1)/5)
             else:
                 control[a-27:a, i, 1] *= 1 - .95*ease(np.arange(27)/12)*ease(np.arange(27, 0, -1)/5)
-        length, tension, density, _, eta, *_ = wires[i]
+        length, tension, density = wires[i,:3]
+        # Retain fingertip loss when replacing the wound strings by solid wire.
+        eta = finger_losses[i]
         next_use = next((n[0] for n in notes[j+1:] if n[2] == i), duration)
         # A lifted bow leaves open strings free. A held stop continues
         # to absorb energy even after the bow moves to another string.
@@ -351,7 +362,7 @@ def gestures(notes, strokes, duration, wires):
                 off = notes[-1][1]
                 control[off:, i, 1] *= 1-.96*ease(np.arange(duration+1-off)/340)
             elif next_use > b+225:
-                lift = max(b+55, finger_release(notes, j, duration, wires))
+                lift = max(b+55, finger_release(notes, j, duration, wires, tuning))
                 control[b:lift+60, i, 1] *= np.exp(-2*np.pi*eta)
                 control[lift:lift+90, i, 1] *= 1-.97*ease(np.arange(90)/48)*ease(np.arange(90,0,-1)/16)
                 control[lift+60:, i, 0] = 1
@@ -375,7 +386,7 @@ def gestures(notes, strokes, duration, wires):
     # on the fingerboard and changes the wave travel distance. Keep the
     # final 30 ms clear for the next finger's landing or shift.
     for a, b, i, pitch, _ in notes:
-        if pitch == OPEN[i] or b-a < 300:
+        if pitch == tuning[i] or b-a < 300:
             continue
         u = np.arange(b-a)
         travel = .0042*ease((u-30)/110)*ease((b-a-u-30)/65)
@@ -418,7 +429,7 @@ def images(angle, order):
     return delta*[1., -1., 1.], reflected*pickup, order
 
 
-def microphones(model, forces):
+def chamber_microphones(model, forces):
     """Exact paths to first reflections. Group distant images by departure angle."""
     rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
     rays = rays[np.any(rays, axis=1)]
@@ -447,6 +458,12 @@ def microphones(model, forces):
         yield shell.response(forces, result)
 
 
+def microphones(model, forces):
+    """Three one-metre direct paths. No image sources in the studio take."""
+    for angle in (-np.pi/4, 0., np.pi/4):
+        yield shell.microphone(model, forces, angle)
+
+
 def export(args, notes, strokes, bow, wires, weight, model):
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, 28)
     forces = -raw[:, 3:11].astype(float)
@@ -463,7 +480,7 @@ def export(args, notes, strokes, bow, wires, weight, model):
         error = np.linalg.norm(v-raw[:, i+11])/np.linalg.norm(v)
         if not error < 1e-5:
             raise ValueError(f"Velocity mismatch at notch {i}: {error}")
-    # The centre mic has its own reflected paths. Preserve one gain for
+    # The centre mic has its own direct path. Preserve one gain for
     # all three channels and exactly the same time origin in both files.
     left, centre, right = microphones(model, forces)
     scale = max(np.max(abs(x)) for x in (left, centre, right))/.85
@@ -496,6 +513,8 @@ def export(args, notes, strokes, bow, wires, weight, model):
     i, distance, mass = weight
     slots, _ = shell.setup()
     header = dict(count=len(codes), rate=3000, notes=notes, scales=scales.tolist(), spans=spans,
+                  tuning=GOLD_OPEN if args.gold else OPEN, modes=len(body),
+                  material="gold-14k-px0314" if args.gold else "wood",
                   nut=slots[list(VIEW)].tolist(),
                   transfers=[b for b,_,_ in transfers(notes, strokes)],
                   bowDistance=BOW, scalePa=scale,
@@ -508,21 +527,25 @@ def export(args, notes, strokes, bow, wires, weight, model):
 
 
 def run(args):
-    wires = strings()
-    model = shell.modes(args.basis, wires, args.elements)
+    metal = yellow_gold() if args.gold else None
+    wires = strings(metal)
+    model = shell.modes(args.basis, wires, args.elements, metal)
     bridge = model[0]
     notes, strokes, duration = score(args.bars)
-    control, bow = gestures(notes, strokes, duration, wires)
+    control, bow = gestures(notes, strokes, duration, wires, GOLD_OPEN if metal else OPEN)
     args.output.mkdir()
     def write_inputs(path):
         with path.open("xb") as f:
             rows = np.column_stack((bow, control.reshape(duration+1, 16)))
-            for row in ([duration, len(bridge)], hair(), [AFTERLENGTH], wires, bridge, rows, ribbon(), fluid_loading(wires)):
+            for row in ([duration, len(bridge)], hair(), [AFTERLENGTH], wires, bridge, rows, ribbon(), fluid_loading(wires, metal)):
                 np.asarray(row, dtype="<f8").tofile(f)
 
     # Rehearsal has no receiver. Its only output is a pressure choice
     # per stroke. Replay continuously from rest, including every release.
-    weight = wolf_weight(wires)
+    weight = wolf_weight(strings())
+    if metal:
+        # Same volume as the brass accessory, assuming 8500 kg/m³ brass.
+        weight = (*weight[:2], weight[2]*metal.density/8500.)
     draft = args.output / "gestures.f64"
     pressure = args.output / "hand.f64"
     write_inputs(draft)
@@ -546,5 +569,6 @@ if __name__ == "__main__":
     parser.add_argument("solver", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--elements", type=Path, required=True)
+    parser.add_argument("--gold", action="store_true")
     parser.add_argument("--bars", type=int, default=91, choices=range(1, 92))
     run(parser.parse_args())

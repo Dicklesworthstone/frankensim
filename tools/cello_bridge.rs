@@ -3,7 +3,7 @@
 edition = "2024"
 ---
 #![forbid(unsafe_code)]
-//! Static diagnostic for the studio cutaway. Solve the planar maple bridge
+//! Static diagnostic for the studio cutaway. Solve the planar bridge
 //! for both in-plane unit loads at each projected notch, with tied feet held fixed.
 //! This does not feed back into the shell or string solver.
 use std::{
@@ -21,10 +21,11 @@ const ASSEMBLY: &str = include_str!(
 const MAPLE: &str = include_str!(
     "../data/matdb/seed-v1/violin-maple-sycamore-sonderegger2013-shell/properties.tsv"
 );
+const GOLD: &str = include_str!("../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
 type Point = [f64; 2];
 
-fn scalar(key: &str) -> f64 {
-    let mut rows = MAPLE.lines().map(|s| s.split('\t').collect::<Vec<_>>());
+fn scalar(card: &str, key: &str) -> f64 {
+    let mut rows = card.lines().map(|s| s.split('\t').collect::<Vec<_>>());
     rows.find(|r| r[0] == "scalar" && r[3] == key).unwrap()[4]
         .parse()
         .unwrap()
@@ -32,17 +33,24 @@ fn scalar(key: &str) -> f64 {
 
 // The shell's first material axis is +Y (along the bridge), second
 // across the grain. Engineering shear, plane stress, SI units.
-fn modulus() -> [[f64; 3]; 3] {
-    let (ey, ex, nu) = (
-        scalar("young_modulus_1"),
-        scalar("young_modulus_2"),
-        scalar("poisson_ratio_12"),
-    );
+fn modulus(gold: bool) -> [[f64; 3]; 3] {
+    let (ey, ex, nu, shear) = if gold {
+        let e = scalar(GOLD, "young_modulus");
+        let nu = scalar(GOLD, "poisson_ratio");
+        (e, e, nu, e / (2. * (1. + nu)))
+    } else {
+        (
+            scalar(MAPLE, "young_modulus_1"),
+            scalar(MAPLE, "young_modulus_2"),
+            scalar(MAPLE, "poisson_ratio_12"),
+            scalar(MAPLE, "shear_modulus_12"),
+        )
+    };
     let d = 1. - nu * nu * ex / ey;
     [
         [ex / d, nu * ex / d, 0.],
         [nu * ex / d, ey / d, 0.],
-        [0., 0., scalar("shear_modulus_12")],
+        [0., 0., shear],
     ]
 }
 
@@ -62,7 +70,7 @@ fn triangle([[x, y], [u, v], [s, t]]: [Point; 3]) -> (f64, [[f64; 6]; 3]) {
     (det.abs() / 2., b)
 }
 
-fn solve() -> Vec<[f32; 8]> {
+fn solve(gold: bool) -> Vec<[f32; 8]> {
     let mut rows = SHELL
         .lines()
         .skip_while(|s| !s.starts_with("component\tbridge\t"));
@@ -114,7 +122,7 @@ fn solve() -> Vec<[f32; 8]> {
     assert_eq!(loads.len(), 4);
     let n = nodes.len() * 2;
     let mut k = vec![vec![0.; n]; n];
-    let d = modulus();
+    let d = modulus(gold);
     let mut stresses = vec![];
     for &face in &faces {
         let (area, b) = triangle(face.map(|i| nodes[i]));
@@ -194,7 +202,12 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn main() -> io::Result<()> {
-    let basis = solve();
+    let gold = match env::args().nth(2).as_deref() {
+        None => false,
+        Some("--gold") => true,
+        Some(_) => return Err(io::Error::other("expected --gold or no material flag")),
+    };
+    let basis = solve(gold);
     let mut out = File::create_new(env::args().nth(1).expect("stress file"))?;
     out.write_all(b"BRG2")?;
     for row in basis {
@@ -219,8 +232,13 @@ fn g1_affine_strain_and_rigid_rotation() {
 
 #[test]
 fn g0_balanced_bridge() {
-    let basis = solve();
+    let basis = solve(false);
+    let gold = solve(true);
+    assert_ne!(basis, gold);
+    assert_eq!(modulus(true)[0][0], modulus(true)[1][1]);
     for i in 0..8 {
+        assert!(gold.iter().any(|row| row[i] > 0.));
+        assert!(gold.iter().any(|row| row[i] < 0.));
         assert!(basis.iter().any(|row| row[i] > 0.));
         assert!(basis.iter().any(|row| row[i] < 0.));
     }

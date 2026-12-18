@@ -31,6 +31,11 @@ if (frame && new URLSearchParams(location.search).has("embed")) {
 }
 const params = new URLSearchParams(location.search);
 const music = !params.has("stroke");
+const materialButton=el<HTMLButtonElement>("material");
+let gold=music && params.has("gold");
+el("materials").hidden=!music;
+const takePath=(metal:boolean)=>"./cello-performance/"+(metal ? "gold/" : "");
+const bridgePath=(metal:boolean)=>metal ? takePath(true)+"cello-bridge.bin" : "./cello-bridge.bin";
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
   : "Loop the note and switch to Centre to hear the bridge motion cancel. Select a string to follow its reaction.";
@@ -61,6 +66,8 @@ async function start() {
   // Other Lab instruments can be built without these generated native traces.
   const assets = import.meta.glob<string>(["./cello-stroke.bin","./cello-rocking.bin","./cello-bridge.bin",
     "./cello-performance/cello-*.bin","./cello-performance/cello-prelude.mp3",
+    "./cello-performance/gold/cello-*.bin","./cello-performance/gold/cello-prelude.mp3",
+    "./cello-performance/gold/cello-centre.flac",
     "./cello-performance/cello-centre.flac"],{query:"?url", import:"default", eager:true});
   async function load(path: string) {
     const url = assets[path];
@@ -69,12 +76,20 @@ async function start() {
     if (!response.ok) throw new Error("Missing cello trace");
     return response.arrayBuffer();
   }
-  const [raw,field] = await Promise.all(music
-    ? [load("./cello-performance/cello-prelude.bin"),load("./cello-performance/cello-prelude.mp3")]
-    : [load("./cello-stroke.bin"),load("./cello-rocking.bin")]);
-  const take = music ? decodePrelude(raw) : decodeStroke(raw);
-  const prelude = "at" in take ? take : undefined;
-  const positions = "at" in take ? take.positions : await listeningPositions(raw,take,field);
+  const loadPerformance=(metal:boolean)=>Promise.all([
+    load(takePath(metal)+"cello-prelude.bin"),load(takePath(metal)+"cello-prelude.mp3")]);
+  let [raw,field] = await (music
+    ? loadPerformance(gold)
+    : Promise.all([load("./cello-stroke.bin"),load("./cello-rocking.bin")]));
+  let take = music ? decodePrelude(raw) : decodeStroke(raw);
+  let prelude = "at" in take ? take : undefined;
+  let positions = "at" in take ? take.positions : await listeningPositions(raw,take,field);
+  function verifyMaterial(next:ReturnType<typeof decodePrelude>,metal:boolean){
+    if(next.material!==(metal ? "gold-14k-px0314" : "wood") || !next.ribbon ||
+       !next.modes || next.count!==take.count || JSON.stringify(next.notes)!==JSON.stringify(prelude?.notes))
+      throw new Error("Mismatched material or performance clock");
+  }
+  if(prelude?.material || gold) verifyMaterial(prelude!,gold);
   const score = prelude && scoreStrip(prelude.notes, jump);
   el("score").hidden = el("follow").hidden = !music;
   let listener = 2;
@@ -89,7 +104,7 @@ async function start() {
   let stress=false;
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
-  const scene = load("./cello-bridge.bin").then(bytes=>celloStage(el("instrument"), take,bytes));
+  const scene = load(bridgePath(gold)).then(bytes=>celloStage(el("instrument"), take,bytes));
   scene.then(ready => {
     stage = ready;
     stage.view(lens,stress);
@@ -105,20 +120,35 @@ async function start() {
   const pull = scope(el("pull"),"#ffbf72",false,take.rate), link = scope(el("link"),"#6ddac1",false,take.rate);
   const thermal = scope(el("link"),"#ff9969",false,take.rate);
   const sound = scope(el("sound"),"#a7c6ff",false,take.rate), wave = scope(el("wave"),"#ffbf72",true);
-  const bowPeak = peak(take.traction), linkPeaks = take.links.map(peak);
+  let bowPeak = peak(take.traction), linkPeaks = take.links.map(peak);
   const quantity=el<HTMLSelectElement>("quantity");
   quantity.hidden=!prelude;
-  const ribbon=prelude?.ribbon ? prelude : undefined;
+  let ribbon=prelude?.ribbon ? prelude : undefined;
   for(const node of document.querySelectorAll<HTMLElement>("[data-ribbon]"))
     node.hidden=!ribbon;
   if(prelude && !ribbon) el("single-contact").hidden=false;
-  if(prelude) el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
+  function describeMaterial(){
+    if(!prelude) return;
+    el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
+    document.querySelector<HTMLElement>('[data-string="3"]')!.textContent=gold ? "E₃" : "A₃";
+    el("specimen").textContent=gold ? "14K yellow gold" : "Wood";
+    // The exporter uses 85% full scale for the peak across the three mics.
+    el("mode-count").textContent=prelude.modes
+      ? prelude.modes+" modes · Peak "+(.85*prelude.scalePa).toFixed(2)+" Pa" : "";
+    el("comparison").textContent=gold
+      ? "Au585 · Top string tuned to E₃ and stopped higher. Same mic gain as wood."
+      : "Experimental · Compare the same passage at the same microphone gain.";
+    el("material-action").textContent=gold ? "Return to the wooden cello" : "What if the entire cello were made out of gold?";
+    pressed(materialButton,gold);
+    document.documentElement.dataset.material=gold ? "gold" : "wood";
+  }
+  describeMaterial();
   el("reaction-heading").hidden=!!prelude;
-  const velocityPeaks=prelude?.velocities.map(peak);
-  const normalPeaks=ribbon?.normalLinks.map(peak);
-  const temperaturePeak=ribbon && Math.max(...ribbon.rise.map(peak),...ribbon.bridgeRise.map(peak));
+  let velocityPeaks=prelude?.velocities.map(peak);
+  let normalPeaks=ribbon?.normalLinks.map(peak);
+  let temperaturePeak=ribbon && Math.max(...ribbon.rise.map(peak),...ribbon.bridgeRise.map(peak));
   const thermalView=()=>quantity.value==="heat" || quantity.value==="near";
-  const reactions=prelude ? [...take.links,...prelude.normalLinks] : take.links;
+  let reactions=prelude ? [...take.links,...prelude.normalLinks] : take.links;
   quantity.onchange=()=>{
     const labels:Record<string,string>={
       velocity:"Notch velocity along the bow direction in millimetres per second",
@@ -132,7 +162,7 @@ async function start() {
     explain();
     paint();
   };
-  const pressurePeak = Math.max(...positions.map(peak));
+  let pressurePeak = Math.max(...positions.map(peak));
   let string = 0, sample = 0, looping = false;
   // The air probes have four samples per Prelude force reading. Retain
   // their subframes while inspecting, including when motion is paused.
@@ -145,13 +175,13 @@ async function start() {
   let follow = music;
   el("follow").onclick = () => { follow = true; paint(); };
   function level(i:number) {
-    return Number(listener === i);
+    return listener===i ? prelude?.micGain ?? 1 : 0;
   }
   const lessons:Record<string,string>={
     whole:music ? "Amber follows the bow. Mint shows the selected string’s reaction. Drag to rotate or try Slow motion to catch the instant the string slips."
       : "Amber shows the bow pulling the D string. Mint marks the selected string’s reaction. Drag to rotate or try Slow motion to catch a slip.",
     bridge:"Amber shows the pull of the bow. Green shows the bridge pushing back on the selected string. Try slow motion to catch a slip.",
-    inside:"The top is lifted away. String forces rock the bridge, pressing one foot into the wood as the other lifts. The arrows show the estimated changes in load.",
+    inside:"The top is lifted away. String forces rock the bridge, pressing one foot into the plate as the other lifts. The arrows show the estimated changes in load.",
     air:music
       ? "Gold shows compression and blue shows rarefaction in slow motion. Try F-holes only to see where the air inside the cello joins the wave."
       : "Sound takes 2.91 ms to reach the microphones. Use Slow motion to see compression in gold and rarefaction in blue. Try Foot pair only to find the quiet line.",
@@ -160,19 +190,23 @@ async function start() {
   async function acousticData() {
     if (pending || air) return;
     pending=true;
+    const owner=raw;
     fieldStatus.textContent="Loading acoustic probes…";
     fieldStatus.hidden=false;
     try {
-      const bytes=await load(music ? "./cello-performance/cello-air-prelude.bin" : "./cello-performance/cello-air-stroke.bin");
-      air=await readAir(bytes,raw,take.count/take.rate);
+      const bytes=await load(music ? takePath(gold)+"cello-air-prelude.bin" : "./cello-performance/cello-air-stroke.bin");
+      const next=await readAir(bytes,owner,take.count/take.rate);
+      if(owner!==raw) return;
+      air=next;
       chart=spectralView(graph,air);
       stage?.attach(air);
       fieldStatus.hidden=true;
       paint();
     } catch (error) {
+      if(owner!==raw) return;
       console.error(error);
       fieldStatus.textContent="Acoustic probes unavailable. Select this view again to retry.";
-    } finally { pending=false; }
+    } finally { if(owner===raw) pending=false; }
   }
   function mix() {
     pressed(isolate,solo);
@@ -216,7 +250,7 @@ async function start() {
       : prelude && stringsVisible && quantity.value==="normal"
       ? "The bow presses into the string as it pulls across it. Green shows the bridge reaction perpendicular to the hair."
       : lens==="bridge" && stress
-      ? "See where the maple carries load around the openings. Pause for signed stress or use slow motion. This estimate holds the feet fixed."
+      ? "See where the bridge carries load around the openings. Pause for signed stress or use slow motion. This estimate holds the feet fixed."
       : lessons[lens]!;
   }
   function changeLens(name:string) {
@@ -242,8 +276,8 @@ async function start() {
       for (const button of strings) pressed(button,Number(button.dataset.string) === string);
     }
     const bow = take.traction[sample]!;
-    const normal=!!ribbon && quantity.value==="normal";
-    const forces=normal ? ribbon.normalLinks : take.links;
+    const normal=quantity.value==="normal" ? ribbon : undefined;
+    const forces=normal ? normal.normalLinks : take.links;
     const force=forces[string]![sample]!;
     const maxForce=(normal ? normalPeaks! : linkPeaks)[string]!;
     seek.value = String(sample);
@@ -256,9 +290,9 @@ async function start() {
     const slip=quantity.value==="near" && ribbon?.bridgeSlip ? ribbon.bridgeSlip : take.slip;
     el("slip").textContent = signed(slip[sample]!,2) + " m/s";
     el("traction").textContent = signed(bow,3) + " N";
-    const velocity=prelude && quantity.value==="velocity";
-    const heat=ribbon && thermalView();
-    const rows=heat ? (quantity.value==="near" ? ribbon.bridgeRise : ribbon.rise) : velocity ? prelude.velocities : forces;
+    const velocity=quantity.value==="velocity" ? prelude : undefined;
+    const heat=thermalView() ? ribbon : undefined;
+    const rows=heat ? (quantity.value==="near" ? heat.bridgeRise : heat.rise) : velocity ? velocity.velocities : forces;
     el("reaction").textContent = heat ? signed(rows[string]![sample]!,1)+" °C" : velocity
       ? signed(rows[string]![sample]!*1000,2)+" mm/s" : signed(force,4) + " N";
     const signal = positions[listener]!;
@@ -286,7 +320,7 @@ async function start() {
     if (lens==="spectrum") chart?.draw(index,listener,band);
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
-       signal:{at:sample,string,normal,rate:take.rate,traction:take.traction,
+       signal:{at:sample,string,normal:!!normal,rate:take.rate,traction:take.traction,
          slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
          contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
        rise:heat ? rows.map(row=>row[sample]!) : undefined, bridgeSide:quantity.value==="near",
@@ -348,6 +382,11 @@ async function start() {
   function run() {
     if (!context || !buffer) return;
     airTime=undefined;
+    // A material switch can reuse the graph with a different Pa per code.
+    gains.forEach((gain,i)=>{
+      gain.gain.cancelScheduledValues(gain.context.currentTime);
+      gain.gain.value=level(i);
+    });
     const makeSource=(audio:AudioBuffer)=>{
       const node=context!.createBufferSource();
       node.buffer=audio;
@@ -360,7 +399,7 @@ async function start() {
     const split = context.createChannelSplitter(buffer.numberOfChannels);
     source.connect(split);
     if (centreBuffer) {
-      // Each mic has its own path through the room. Schedule both files
+      // Each mic has its own direct path. Schedule both files
       // on one audio clock so selection, seeking and speed stay coherent.
       centreSource=makeSource(centreBuffer);
       centreSource.connect(gains[1]!);
@@ -378,6 +417,15 @@ async function start() {
     centreSource?.start(started,origin/take.rate);
     tick();
   }
+  async function decodePair(ctx:AudioContext,stereo:ArrayBuffer,metal:boolean){
+    const [decoded,centre] = await Promise.all([ctx.decodeAudioData(stereo.slice(0)),
+      load(takePath(metal)+"cello-centre.flac").then(data=>ctx.decodeAudioData(data))]);
+    if (decoded.numberOfChannels !== 2 || centre.numberOfChannels !== 1 ||
+        Math.abs(decoded.duration-take.count/take.rate)*ctx.sampleRate>1 ||
+        Math.abs(centre.length-decoded.length)>1)
+      throw new Error("Mismatched Prelude clocks");
+    return [decoded,centre] as const;
+  }
   play.onclick = async () => {
     if (source) { pause(); paint(); return; }
     if (scanning) pause();
@@ -385,20 +433,13 @@ async function start() {
       const ticket = ++request;
       frame?.dispatchEvent(new Event("studio-play"));
       context ??= new AudioContext();
-      play.disabled = true;
+      play.disabled = materialButton.disabled = true;
       await context.resume();
       if (ticket !== request) return;
       if (!buffer) {
         if (music) {
           status.textContent = "Preparing the Prelude…";
-          const [decoded,centre] = await Promise.all([context.decodeAudioData(field.slice(0)),
-            load("./cello-performance/cello-centre.flac").then(data=>context!.decodeAudioData(data))]);
-          if (decoded.numberOfChannels !== 2 || centre.numberOfChannels !== 1 ||
-              Math.abs(decoded.duration-take.count/take.rate)*context.sampleRate>1 ||
-              Math.abs(centre.length-decoded.length)>1)
-            throw new Error("Mismatched Prelude clocks");
-          buffer = decoded;
-          centreBuffer = centre;
+          [buffer,centreBuffer] = await decodePair(context,field,gold);
         } else buffer = context.createBuffer(positions.length,take.count,take.rate);
         // A single gain for all three microphones preserves level differences.
         const scale = .8 / pressurePeak;
@@ -415,7 +456,6 @@ async function start() {
         for (let i=0; i<positions.length; i++) {
           if (!music) buffer.getChannelData(i).set(positions[i]!.map(p=>p*scale));
           const gain = context.createGain();
-          gain.gain.value = level(i);
           gain.connect(dry);
           gain.connect(filter);
           gains.push(gain);
@@ -429,7 +469,63 @@ async function start() {
       console.error(error);
       pause();
       status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
-    } finally { play.disabled = false; }
+    } finally { play.disabled = materialButton.disabled = false; }
+  };
+  materialButton.onclick=async()=>{
+    if(!prelude || materialButton.disabled) return;
+    const metal=!gold, playing=!!source;
+    pause();
+    const ticket=request;
+    const bench=document.querySelector<HTMLElement>(".bench")!;
+    bench.inert=materialButton.disabled=true;
+    materialButton.setAttribute("aria-busy","true");
+    el("comparison").textContent="Loading the "+(metal ? "gold" : "wooden")+" cello at "+clock(sample/take.rate)+"…";
+    try {
+      // Keep the current take intact until all requested views can switch together.
+      const [[bytes,stereo],bridge]=await Promise.all([loadPerformance(metal),load(bridgePath(metal)),scene.catch(()=>undefined)]);
+      const next=decodePrelude(bytes);
+      verifyMaterial(next,metal);
+      const [audio,probes]=await Promise.all([
+        buffer && context ? decodePair(context,stereo,metal) : undefined,
+        air || pending || lens==="air" || lens==="spectrum"
+          ? load(takePath(metal)+"cello-air-prelude.bin").then(data=>readAir(data,bytes,next.count/next.rate))
+          : undefined,
+      ]);
+      stage?.material(metal,bridge);
+      gold=metal;
+      raw=bytes;
+      field=stereo;
+      take=prelude=ribbon=next;
+      positions=next.positions;
+      if(audio) [buffer,centreBuffer]=audio;
+      air=probes;
+      pending=false;
+      if(air){
+        stage?.attach(air);
+        chart=spectralView(graph,air);
+      }
+      fieldStatus.hidden=true;
+      reactions=[...next.links,...next.normalLinks];
+      bowPeak=peak(next.traction);
+      linkPeaks=next.links.map(peak);
+      velocityPeaks=next.velocities.map(peak);
+      normalPeaks=next.normalLinks.map(peak);
+      temperaturePeak=Math.max(...next.rise.map(peak),...next.bridgeRise.map(peak));
+      pressurePeak=Math.max(...positions.map(peak));
+      describeMaterial();
+      if(metal) params.set("gold","1"); else params.delete("gold");
+      history.replaceState(null,"",location.pathname+"?"+params+location.hash);
+      status.textContent=hint;
+      paint();
+    } catch(error) {
+      console.error(error);
+      describeMaterial();
+      el("comparison").textContent="Could not load the comparison. Try again.";
+    } finally {
+      materialButton.removeAttribute("aria-busy");
+      bench.inert=materialButton.disabled=false;
+      if(playing && ticket===request) run(); else paint();
+    }
   };
   function go(i: number) {
     pause();
@@ -497,6 +593,7 @@ async function start() {
   changeLens(lens);
   go(0);
   play.disabled = seek.disabled = false;
+  materialButton.disabled=!prelude?.material;
   status.textContent = hint;
 }
 

@@ -47,6 +47,24 @@ sub { font-size: .7em; }
 .listener { grid-column: 1/-1; justify-content: space-between; padding: 9px 18px; border-bottom: 1px solid var(--line); }
 .listener span { font-size: 14px; color: var(--dim); }
 .listener strong { color: #fff; font-weight: 530; }
+#materials:not([hidden]) { display:flex; align-items:center; gap:12px 22px; flex-wrap:wrap; margin:0 0 16px; }
+#material { display:flex; align-items:center; gap:12px; padding:10px 15px; text-align:left;
+  border:1px solid #95723a; border-radius:12px; background:linear-gradient(110deg,#49351e,#251f19);
+  color:#ffe3a3; font-weight:600; line-height:1.4; }
+#material:hover { border-color:#f5cd78; }
+#material[aria-pressed=true] { color:#ffddb8; border-color:#99613e; background:linear-gradient(110deg,#512b1b,#291c18); }
+.metal-disc { width:25px; height:25px; border-radius:50%; flex:none; box-shadow:inset 0 0 0 1px #ffebae99,0 2px 5px #0007;
+  background:conic-gradient(from 50deg,#e0a036,#fff7bf,#bf731a,#ffd884,#fffde7,#b56b15,#e0a036); }
+#material[aria-pressed=true] .metal-disc { background:repeating-linear-gradient(75deg,#bf7240,#e79755 2px,#8e4323 4px); }
+#material svg { flex:none; margin-left:auto; }
+#materials strong { font-size:14px; font-weight:600; }
+#mode-count { font:11px var(--mono); margin-left:12px; color:var(--gold); }
+#comparison { color:var(--dim); font-size:12px; margin-top:2px; }
+@media(max-width:650px) {
+  #materials:not([hidden]) { gap:8px; }
+  #material { width:100%; }
+  #materials div { padding-inline:4px; }
+}
 .listener button[aria-pressed=true] { background: #27374d; border-color: #6487b0; color: #c2daff; }
 .embedded { background: #0b0d10; --line: #303640; --dim: #adb7c3; --gold: #ffbf72; }
 .embedded main { width: 100%; padding: 0 0 4px; display: flow-root; }
@@ -287,6 +305,11 @@ summary::marker { color: var(--gold); }
 .visual:is([data-lens=inside],[data-lens=bridge]) #scene-note,
 .visual[data-lens=inside] #renderer { display: none; }
 .visual[data-lens=spectrum] :is(#instrument,#forces) { visibility: hidden; }
+#instrument[aria-busy], #instrument[aria-busy] ~ :is(#forces,.part) { visibility:hidden; }
+.visual:not([data-lens=spectrum]) .stage:has(#instrument[aria-busy]):has(#scene-error:empty)::after {
+  content:"Drawing the new instrument…"; position:absolute; inset:48% 10% auto;
+  text-align:center; color:#ffe5aa; font-size:14px; pointer-events:none;
+}
 .visual[data-lens=air] .stage { background: radial-gradient(ellipse at 50% 15%,#283743,#08121c 73%); }
 .visual[data-lens=inside] .stage { background: radial-gradient(ellipse,#373b42,#111b23); }
 .bridge-load { position: absolute; left: 15px; top: 15px; pointer-events: none; }

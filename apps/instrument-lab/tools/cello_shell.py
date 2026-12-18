@@ -10,6 +10,7 @@ from scipy.spatial import cKDTree
 from cello_receiver import SHELL, C, RHO, RATE
 from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
 from radiating_surface import Exterior
+from cello_alloy import substitute
 
 TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
@@ -368,7 +369,7 @@ def timber(tag):
     return e, s["shear_modulus_12"], s["density"], eta
 
 
-def fittings(skins, rotation, spacing=.0125):
+def fittings(skins, rotation, spacing=.0125, metal=None):
     """Upper and lower blocks, laminated neck, overhanging fingerboard and scroll.
 
     Axes are those of the structural mesh (+Y inward, +Z toward the scroll).
@@ -378,6 +379,8 @@ def fittings(skins, rotation, spacing=.0125):
     maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
     spruce = timber("violin-spruce-norway-viala2020-shell")
     ebony = (14.1e9, maple[1], 1210., maple[3])
+    if metal is not None:
+        spruce = maple = ebony = (metal.young, metal.shear, metal.density, metal.loss)
     frame = Frame()
     for sign, end, width in BLOCKS:
         ends = []
@@ -442,14 +445,18 @@ def player_supports(xyz, flux):
         yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
 
 
-def project(path, distance, lengths, elements=None):
+def project(path, distance, lengths, elements=None, metal=None):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
     wet, vectors = basis(path)
     source = TABLE.read_bytes()
+    n = len(wet)-1
+    if metal is not None:
+        if elements is None:
+            raise ValueError("Material substitution requires the full frame")
+        wet = substitute(wet, vectors, geometry(source), source, metal)
     omega, solid, neck = wet[:, :3].T
     rotation = wet[:, 3:]
     xyz, flux, top, walls = [], [], [], []
-    n = len(wet)-1
     translation = np.zeros(n)
     skins = {(name,sign): [] for name in ("top","back") for sign in (1,-1)}
     offset = 0
@@ -521,7 +528,7 @@ def project(path, distance, lengths, elements=None):
     omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
     if elements:
         uniform = uniform_compression(omega,neck)
-        frame = fittings(skins,rotation[keep])
+        frame = fittings(skins,rotation[keep],metal=metal)
         omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
         ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
         wall_shape = np.vstack((np.ones(len(xyz)),shapes))
@@ -592,10 +599,10 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None):
     return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
-def modes(path, wires, elements=None):
-    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements)
+def modes(path, wires, elements=None, metal=None):
+    w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal)
     surface, skin = exterior(xyz)
-    # The plug already has a Rayleigh end correction. Use only the wood
+    # The plug already has a Rayleigh end correction. Use only the solid
     # for incremental inertia, but the full boundary for radiated power.
     wall = flux.copy()
     wall[skin:] = 0
@@ -626,8 +633,10 @@ def kernels(body, observation, acceleration=True):
     if np.any((a2 <= 0) | (a2 >= 1) | (a1*a1 >= 4*a2)):
         raise ValueError("Expected underdamped shell modes")
     count = np.ceil(2*np.log(1e-9)/np.log(a2)).astype(int)+len(observation)+3
-    if count.max() > 12*RATE:
-        raise ValueError("Receiver impulse exceeds 12 seconds")
+    # Metal frame modes can store energy for minutes. Keep their full
+    # decay. Eight float64 port kernels at the limit occupy 528 MiB.
+    if count.max() > 180*RATE:
+        raise ValueError("Receiver impulse exceeds 180 seconds")
     result = np.zeros((body.shape[1]-2, count.max()))
     for i, n in enumerate(count):
         src = np.zeros(n)

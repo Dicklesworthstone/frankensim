@@ -13,7 +13,7 @@ export function radiation(air:Air, origin:T.Vector3) {
   const channels=[23,60,97];
   channels.forEach((col,i)=>{angles[col]=(i-1)*Math.PI/4;});
   const radii=Array.from({length:121},(_,i)=>.12+i*.01);
-  const sample=pressureGrid(air,radii,angles);
+  let sample=pressureGrid(air,radii,angles);
   const xyz:number[]=[], triangles:number[]=[];
   const point=(r:number,t:number)=>new T.Vector3(r*Math.sin(t),0,r*Math.cos(t));
   for (let j=0;j<radii.length;j++) for (let i=0;i<angles.length;i++) {
@@ -64,6 +64,10 @@ export function radiation(air:Air, origin:T.Vector3) {
   let last=-1, lastRms=false, lastPair=false,lastRelief=false;
   return {
     root,
+    replace(next:Air) {
+      sample=pressureGrid(next,radii,angles);
+      last=-1;
+    },
     project(camera:T.Camera,canvas:HTMLCanvasElement) {
       for (const {button,at} of mics) {
         const pt=at.clone().project(camera);

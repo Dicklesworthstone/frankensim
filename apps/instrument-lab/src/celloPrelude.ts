@@ -2,6 +2,7 @@
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
 type Header = {
+  material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
   weight:{string:number; distance:number; mass:number};
   nut?:[number,number,number][];
@@ -22,6 +23,10 @@ export function decodePrelude(bytes:ArrayBuffer) {
   if (!ribbon && tag!==0x42575636) throw new Error("Invalid Prelude");
   const size = raw.getUint32(4,true);
   const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
+  const tuning=h.tuning ?? open;
+  if (tuning.length!==4 || !tuning.every(Number.isFinite) ||
+      (h.material && (!h.tuning || !ribbon || !Number.isFinite(h.scalePa) || h.scalePa<=0)))
+    throw new Error("Missing string tuning");
   const base = size+8, ms = h.count/3;
   const offset = base + ms*2;
   const width = ribbon ? 27 : 14;
@@ -89,11 +94,14 @@ export function decodePrelude(bytes:ArrayBuffer) {
     return {
       bar:current[4], string:order[current[2]]!, crossing,
       label:active.map(n=>name(n[3])).join("·") || (t < h.notes[0]![0] ? name(current[3]) : "—"),
-      stops:held.map(n=>({string:order[n[2]]!, ratio:2**((open[n[2]]!-n[3])/12)})),
+      stops:held.map(n=>({string:order[n[2]]!, ratio:2**((tuning[n[2]]!-n[3])/12)})),
     };
   }
   return {
     ...h, ribbon, nut:ribbon ? h.nut : undefined,
+    // Undo the independent file scales and use a single 4 Pa full-scale
+    // microphone for the material experiment. Preserve legacy playback.
+    micGain:h.material ? h.scalePa/4 : 1,
     positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, at,
     bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
     links:strings(3), traction:fields[0]!, load, slip,

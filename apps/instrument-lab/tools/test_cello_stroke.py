@@ -6,6 +6,44 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_alloy_shell(self):
+        """G1. Unit square, rigid motion, uniaxial strain and a hinge."""
+        import numpy as np
+        from cello_alloy import forms, yellow_gold
+        metal = yellow_gold()
+        x = np.array([[0.,0.,0.],[1.,0.,0.],[1.,1.,0.],[0.,1.,0.]])
+        faces = np.array([[0,1,2],[0,2,3]])
+        u = np.zeros((4,3,4))
+        u[:,0,0] = 1.
+        u[:,:,1] = np.cross([1.,2.,3.], x)
+        u[:,0,2] = x[:,0]
+        u[3,2,3] = 1.
+        t = np.full(2,.004)
+        k,m = forms(x,faces,t,u,metal)
+        np.testing.assert_allclose(k[:2],0.,atol=1e-7)
+        self.assertAlmostEqual(m[0,0],.004*metal.density)
+        self.assertAlmostEqual(m[2,2],m[0,0]/3)
+        self.assertAlmostEqual(k[2,2]*(1-metal.poisson**2)/metal.young,.004)
+        self.assertGreater(k[3,3],0.)
+        thick,_ = forms(x,faces,t*2,u,metal)
+        self.assertAlmostEqual(thick[3,3]/k[3,3],8.)
+
+    def test_solid_wires(self):
+        """G1. Bending-corrected tuning, strength and torsional wave speed."""
+        import numpy as np
+        import cello_prelude as p
+        metal = p.yellow_gold()
+        self.assertEqual(metal.density,13600.)
+        self.assertLess(metal.proof,metal.ultimate)
+        wires = p.strings(metal)
+        length,tension,mu,ei = wires.T[:4]
+        f = np.sqrt((tension+ei*(np.pi/length)**2)/mu)/(2*length)
+        np.testing.assert_allclose(f,[65.4064,97.9989,146.8324,164.8138],rtol=1e-6)
+        np.testing.assert_allclose(2*length*wires[:,7],np.sqrt(metal.shear/metal.density))
+        self.assertTrue(np.all(tension*metal.density/mu < metal.proof))
+        with self.assertRaisesRegex(ValueError,"MIDI 57"):
+            metal.wire(length[-1],.00068,57,p.BOW)
+
     def test_wall_heat_and_shear(self):
         """G1. Linear pressure on a tilted 2 by 3 m patch, integrated exactly."""
         import numpy as np

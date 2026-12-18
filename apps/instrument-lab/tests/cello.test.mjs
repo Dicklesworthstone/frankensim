@@ -128,7 +128,7 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
   assert.equal(music.at(3*(second+100)).string,3);
   assert.ok(music.links[2].slice(3*(second+60),3*(second+150)).some(x=>Math.abs(x)>.001));
   assert.ok(music.positions[1].some((p,i)=>Math.abs(p-(music.positions[0][i]+music.positions[2][i])/2)>.01),
-    "centre has an independent reflected path");
+    "centre has an independent radiation path");
   const end = music.notes.find(n=>n[4]===91)[0];
   assert.equal(music.at(3*(end+60)).crossing,.5);
   assert.equal(music.at(3*(end+220)).crossing,2.5);
@@ -168,7 +168,42 @@ function checkRibbon(music) {
   }
 }
 
-test("G3. The shell map follows the direct paths, separate from the cavity and hall", async () => {
+test("G3. Changing material preserves the score but changes fingering, forces and pressure", async () => {
+  const read=(...path)=>{
+    const b=readFileSync(join(performanceDir,...path));
+    return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+  };
+  const raw=read("cello-prelude.bin"), wood=decodePrelude(raw);
+  if (!wood.material) return; // archived takes predate the material comparison
+  const other=read("gold","cello-prelude.bin"), gold=decodePrelude(other);
+  assert.equal(wood.material,"wood");
+  assert.equal(gold.material,"gold-14k-px0314");
+  assert.deepEqual(gold.notes,wood.notes);
+  assert.deepEqual(gold.spans,wood.spans);
+  assert.equal(gold.count,wood.count);
+  // A pascal at the mic must give the same level after decoding either file.
+  assert.notEqual(gold.scalePa,wood.scalePa);
+  assert.equal(gold.micGain/gold.scalePa,wood.micGain/wood.scalePa);
+  assert.ok(Math.max(gold.micGain,wood.micGain)*.85<1);
+  assert.deepEqual(gold.tuning,[36,43,50,52]);
+  const second=3*(gold.notes[1][0]+100);
+  assert.equal(gold.at(second).label,"E♭₄");
+  assert.equal(gold.at(second).stops.find(x=>x.string===3).ratio,2**(-11/12));
+  assert.ok(Math.abs(gold.weight.mass/wood.weight.mass-13600/8500)<1e-10);
+  assert.ok(gold.modes>0 && wood.modes>0 && gold.modes!==wood.modes);
+  for (const key of ["links","normalLinks","velocities","positions"]) {
+    for (const [i,v] of gold[key].entries()) {
+      assert.ok(peak(v)>0 && v.some((x,j)=>Math.abs(x-wood[key][i][j])>.00001),key);
+    }
+  }
+  assert.notDeepEqual(read("gold","cello-bridge.bin"),readFileSync(
+    new URL("../src/cello-bridge.bin",import.meta.url)).buffer);
+  const data=read("gold","cello-air-prelude.bin");
+  assert.equal((await readAir(data,other,gold.count/gold.rate)).rays.length,7);
+  await assert.rejects(readAir(data,raw,wood.count/wood.rate),/another performance/);
+});
+
+test("G3. The shell map follows the direct paths with independent aperture and wideband probes", async () => {
   const take=readFileSync(join(performanceDir,"cello-prelude.bin"));
   const file=readFileSync(join(performanceDir,"cello-air-prelude.bin"));
   const data=file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength);

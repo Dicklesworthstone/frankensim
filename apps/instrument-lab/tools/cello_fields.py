@@ -15,7 +15,7 @@ from scipy.io import wavfile
 
 from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, spacing
 import cello_shell as shell
-from cello_prelude import microphones
+from cello_alloy import yellow_gold
 
 
 def header(data):
@@ -69,7 +69,8 @@ def prelude_field(basis, run, dest, elements):
     data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 28)
     forces = -data[:, 3:11].astype(float)
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
-    model = shell.modes(basis, wires, elements)
+    metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
+    model = shell.modes(basis, wires, elements, metal)
     body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if not np.array_equal(body.ravel(), controls):
@@ -97,10 +98,13 @@ def prelude_field(basis, run, dest, elements):
         angle = np.deg2rad(degrees)
         direct = shell.microphone(model, forces, angle)
         record(i, direct)
-    for i, predicted in enumerate(microphones(model, forces)):
-        pcm = (stereo[:, 0], centre, stereo[:, 1])[i]
-        assert np.max(abs(predicted*(32767/h["scalePa"])-pcm)) <= .5
-        record(8+i, predicted)
+        # Three rays coincide with the recorded microphones. Check the
+        # actual PCM before retaining the wider-band spectrum probes.
+        if i in (1, 3, 5):
+            j = i//2
+            pcm = (stereo[:, 0], centre, stereo[:, 1])[j]
+            assert np.max(abs(direct*(32767/h["scalePa"])-pcm)) <= .5
+            record(8+j, direct)
     strength = shell.response(forces, shell.kernels(body, neck[None, :]))*RHO/(4*np.pi)
     record(7, strength)
     top = [(v, t) for name, v, t, _ in shell.geometry(shell.TABLE.read_bytes()) if name.startswith("top-")]
