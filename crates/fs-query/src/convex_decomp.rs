@@ -625,15 +625,15 @@ impl Box3 {
     }
 }
 
-struct BudgetTracker<'a> {
+struct BudgetTracker<'cx, 'a> {
     budget: DecompBudget,
-    cx: &'a Cx<'a>,
+    cx: &'cx Cx<'a>,
     work_units: u64,
     peak_bytes: usize,
 }
 
-impl<'a> BudgetTracker<'a> {
-    fn new(budget: DecompBudget, cx: &'a Cx<'a>) -> Self {
+impl<'cx, 'a> BudgetTracker<'cx, 'a> {
+    fn new(budget: DecompBudget, cx: &'cx Cx<'a>) -> Self {
         Self {
             budget,
             cx,
@@ -1024,7 +1024,7 @@ fn triangles_self_intersect(
 fn check_mesh_self_intersections(
     canon_tris: &[[usize; 3]],
     unique_pos: &[[f64; 3]],
-    tracker: &mut BudgetTracker<'_>,
+    tracker: &mut BudgetTracker<'_, '_>,
 ) -> Result<(), DecompError> {
     let n = canon_tris.len();
     if n < 2 {
@@ -1121,7 +1121,7 @@ fn evaluate_ray_exit_depth_norm(
     planes: &[([f64; 3], f64)],
     mid: [f64; 3],
     size: f64,
-    tracker: &mut BudgetTracker<'_>,
+    tracker: &mut BudgetTracker<'_, '_>,
 ) -> Result<f64, DecompError> {
     let inv_size = 1.0 / size;
     let mut max_depth = 0.0_f64;
@@ -1215,7 +1215,7 @@ fn select_split_plane(
     tris: &[FaceTri],
     creases: &[Crease],
     node_box: Box3,
-    tracker: &mut BudgetTracker<'_>,
+    tracker: &mut BudgetTracker<'_, '_>,
 ) -> Result<([f64; 3], f64), DecompError> {
     let mid = node_box.midpoint();
     let span = node_box.max_extent();
@@ -1560,14 +1560,14 @@ fn split_triangles_and_creases(
 // Recursive binary concave decomposition driver
 // ---------------------------------------------------------------------------
 
-struct DecompRunState<'a> {
+struct DecompRunState<'s, 'cx, 'a> {
     component_id: usize,
     tol: f64,
-    parts: &'a mut Vec<DecomposedPart>,
-    achieved_max_err: &'a mut f64,
-    discarded_slivers: &'a mut usize,
-    retained_bytes: &'a mut usize,
-    tracker: &'a mut BudgetTracker<'a>,
+    parts: &'s mut Vec<DecomposedPart>,
+    achieved_max_err: &'s mut f64,
+    discarded_slivers: &'s mut usize,
+    retained_bytes: &'s mut usize,
+    tracker: &'s mut BudgetTracker<'cx, 'a>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1575,7 +1575,7 @@ fn decompose_node(
     tris: Vec<FaceTri>,
     creases: Vec<Crease>,
     depth: usize,
-    state: &mut DecompRunState<'_>,
+    state: &mut DecompRunState<'_, '_, '_>,
 ) -> Result<(), DecompError> {
     if tris.is_empty() {
         return Ok(());

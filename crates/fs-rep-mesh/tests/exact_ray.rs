@@ -258,7 +258,7 @@ fn g0_exact_i128_oracle_catastrophic_cancellation_beats_naive_f64() {
     //    bottom mantissa bits in naive f64, causing naive cross-dot to flip sign
     //    or vanish while `signed_volume_exact` agrees 100% with exact i128.
     let base: i128 = 1_i128 << 27; // 134_217_728 ~ 1.34e8
-    let mut rng = SplitMix64::new(0xCATA_5700_u64);
+    let mut rng = SplitMix64::new(0xCA7A_5700_u64);
     let mut naive_wrong_sign = 0usize;
     let mut naive_false_zero = 0usize;
 

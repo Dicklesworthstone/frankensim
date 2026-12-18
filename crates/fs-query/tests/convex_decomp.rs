@@ -38,7 +38,7 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
 
 fn with_cancelled_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new();
-    gate.cancel();
+    gate.request();
     let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
     pool.scope(|arena| {
         let cx = Cx::new(

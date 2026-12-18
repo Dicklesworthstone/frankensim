@@ -1139,7 +1139,7 @@ fn g4_precancelled_cx_aborts_cleanly_without_leaking_budget() {
         FlatVdbGrid::compile_from(&vdb, &mut ok_budget, cx).expect("live compile")
     });
 
-    gate.cancel();
+    gate.request();
     with_cx(&gate, |cx| {
         let mut budget = VdbBudgetTracker::unlimited();
         assert_eq!(budget.poll_cx(cx), Err(VdbBudgetError::Cancelled));
@@ -1161,9 +1161,13 @@ fn g4_precancelled_cx_aborts_cleanly_without_leaking_budget() {
         );
         assert_eq!(budget.used_bytes(), 0);
 
-        assert_eq!(
-            flat_live.decompile_to_vdb_budgeted(&mut budget, cx),
-            Err(FlatVdbError::Cancelled)
+        // VdbGrid has neither PartialEq nor Debug: match the exact error variant.
+        assert!(
+            matches!(
+                flat_live.decompile_to_vdb_budgeted(&mut budget, cx),
+                Err(FlatVdbError::Cancelled)
+            ),
+            "decompile under a requested cancel must return Err(Cancelled)"
         );
         assert_eq!(budget.used_bytes(), 0);
 
