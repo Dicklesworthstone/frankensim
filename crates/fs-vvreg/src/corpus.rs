@@ -1124,7 +1124,8 @@ static CORPUS: LazyLock<CorpusRegistry> = LazyLock::new(|| {
 /// synthetic Level-B CHT fixture, four external cross-code Level-B thermal
 /// references (fail-closed against their retained manifest; a corrupted
 /// manifest panics here rather than seeding a smaller registry), Martin-Moyce,
-/// and three published electronics-cooling Level-C records. Every query
+/// three published electronics-cooling Level-C records, the Atkins 1964
+/// contact-conductance runs and the Olson-Hazell 1977 panel modes. Every query
 /// remains non-certifying; source, metrology, and acceptance-authority gaps
 /// remain explicit.
 #[must_use]
