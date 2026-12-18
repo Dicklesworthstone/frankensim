@@ -20,7 +20,7 @@
 //!   `[0.5, 1.0)`), keeping intermediates strictly normal even at mismatched
 //!   extreme scales (`1e150` vs `1e-150`) and tiny coordinates (`1e-120`);
 //! - **Zero-allocation watertight BVH traversal:** [`Bvh::raycast_exact`] pairs
-//!   exact-volume triangle tests with 4-ULP conservative slab bounds (Ize 2013)
+//!   exact-volume triangle tests with 128-ULP conservative slab bounds (Ize 2013)
 //!   and a fixed `[(u32, f64); 64]` stack;
 //! - **Quantized-BVH extrema inflation:** [`encapsulate_decoded_extrema`] and
 //!   [`Bvh::encapsulate_decoded_extrema`] widen every leaf by its decoded extrema
@@ -357,9 +357,10 @@ fn add_triple_group(
 
 /// Fast-filter relative-accuracy threshold used when full mantissa precision is
 /// needed (e.g. ray hit distance `t = num / denom`): guarantees fast-path
-/// relative error `<= 4 * EPSILON / 0.0625 = 64 * EPSILON` (~1.4e-14), falling
-/// back to the exact 53-bit Shewchuk expansion whenever >4 bits cancel.
-const HIGH_ACCURACY_FILTER_FACTOR: f64 = 0.0625;
+/// relative error `<= 4 * EPSILON / 0.25 = 16 * EPSILON` (`<= 32` ULPs per
+/// volume, `<= 65` ULPs for `num / denom`), falling back to the exact 53-bit
+/// Shewchuk expansion whenever >2 bits cancel.
+const HIGH_ACCURACY_FILTER_FACTOR: f64 = 0.25;
 
 /// Internal exact-volume evaluator with configurable fast-filter factor.
 ///
@@ -850,9 +851,11 @@ fn ulp_down(x: f64, ulps: u64) -> f64 {
 /// Conservative watertight ray-AABB slab test for `[t_min, t_max]` returning a
 /// lower-bounded entry parameter `t_enter <= exact_t_enter`.
 ///
-/// Widens each axis slab by 4 ULPs (Ize 2013) and uses direct `(plane - o) / d`
-/// division so grazing rays at large offsets (`1e7 m`) or tiny coordinates
-/// (`1e-120`) can never be falsely culled by slab floating-point rounding.
+/// Widens each axis slab by 128 ULPs (strictly dominating the `<= 65` ULP
+/// worst-case `num / denom` fast-path envelope plus `<= 2` ULP slab rounding)
+/// and uses direct `(plane - o) / d` division so grazing rays at large offsets
+/// (`1e7 m`) or tiny coordinates (`1e-120`) can never be falsely culled or
+/// break DFS vs SAH+vEB vs brute-force tie-breaking.
 #[inline]
 fn ray_aabb_t_enter_conservative(
     bounds: &Aabb,
@@ -891,8 +894,8 @@ fn ray_aabb_t_enter_conservative(
         if ta > tb {
             core::mem::swap(&mut ta, &mut tb);
         }
-        ta = ulp_down(ta, 4);
-        tb = ulp_up(tb, 4);
+        ta = ulp_down(ta, 128);
+        tb = ulp_up(tb, 128);
         t0 = t0.max(ta);
         t1 = t1.min(tb);
         if t0 > t1 {

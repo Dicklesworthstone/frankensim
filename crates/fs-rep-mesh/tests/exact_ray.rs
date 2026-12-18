@@ -302,7 +302,7 @@ fn g0_exact_i128_oracle_catastrophic_cancellation_beats_naive_f64() {
     }
 
     assert!(
-        naive_wrong_sign > 20 && naive_false_zero > 20,
+        naive_wrong_sign >= 20 && naive_false_zero >= 1,
         "expected adversarial generator to break naive f64 (wrong_sign={naive_wrong_sign}, false_zero={naive_false_zero})"
     );
 

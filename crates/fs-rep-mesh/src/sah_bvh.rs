@@ -21,8 +21,11 @@
 //!   fallback when `n < 64` or SAH fails to beat `0.98 * median_sah_cost`.
 
 use crate::chart::{Bvh, BvhNode, ray_triangle_watertight};
+use crate::exact_ray::{ExactBvhHit, ray_triangle_exact_volume_classified, ray_triangle_exact_volume_strict_min};
 use crate::winding::Soup;
+use core::fmt;
 use core::mem::size_of;
+use fs_exec::Cx;
 use fs_geom::{Aabb, Point3, Vec3};
 
 /// Minimum triangle count below which binned SAH deterministically falls back
@@ -126,6 +129,26 @@ pub enum BvhBuildError {
         tri_index: usize,
     },
 }
+
+impl fmt::Display for BvhBuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidBudget(msg) => write!(f, "invalid SAH BVH budget: {msg}"),
+            Self::BudgetExceeded {
+                required_bytes,
+                max_bytes,
+            } => write!(
+                f,
+                "SAH BVH memory budget exceeded: required {required_bytes} bytes > max {max_bytes} bytes"
+            ),
+            Self::NonFiniteGeometry { tri_index } => {
+                write!(f, "non-finite or out-of-range geometry at triangle {tri_index}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BvhBuildError {}
 
 /// Which partitioning + memory layout was emitted by the builder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -287,7 +310,10 @@ fn point_axis(p: Point3, axis: usize) -> f64 {
     }
 }
 
-fn validate_and_extract_prims(soup: &Soup) -> Result<(Vec<PrimInfo>, Aabb), BvhBuildError> {
+fn validate_and_extract_prims(
+    soup: &Soup,
+    cx: Option<&Cx<'_>>,
+) -> Result<(Vec<PrimInfo>, Aabb), SlabBvhError> {
     let n = soup.triangles.len();
     if n == 0 {
         let zero = Point3::new(0.0, 0.0, 0.0);
@@ -297,18 +323,32 @@ fn validate_and_extract_prims(soup: &Soup) -> Result<(Vec<PrimInfo>, Aabb), BvhB
     let mut root_bounds: Option<Aabb> = None;
 
     for (ti, &[ia, ib, ic]) in soup.triangles.iter().enumerate() {
+        if (ti & 1023) == 0
+            && let Some(cx_ref) = cx
+            && cx_ref.checkpoint().is_err()
+        {
+            return Err(SlabBvhError::Cancelled);
+        }
         let Some(&a) = soup.positions.get(ia as usize) else {
-            return Err(BvhBuildError::NonFiniteGeometry { tri_index: ti });
+            return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {
+                tri_index: ti,
+            }));
         };
         let Some(&b) = soup.positions.get(ib as usize) else {
-            return Err(BvhBuildError::NonFiniteGeometry { tri_index: ti });
+            return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {
+                tri_index: ti,
+            }));
         };
         let Some(&c) = soup.positions.get(ic as usize) else {
-            return Err(BvhBuildError::NonFiniteGeometry { tri_index: ti });
+            return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {
+                tri_index: ti,
+            }));
         };
         let bounds = Aabb::new(a, b).union(&Aabb::new(c, c));
         if !bounds.is_finite() {
-            return Err(BvhBuildError::NonFiniteGeometry { tri_index: ti });
+            return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {
+                tri_index: ti,
+            }));
         }
         let centroid = Point3::new(
             (a.x + b.x + c.x) / 3.0,
@@ -316,7 +356,9 @@ fn validate_and_extract_prims(soup: &Soup) -> Result<(Vec<PrimInfo>, Aabb), BvhB
             (a.z + b.z + c.z) / 3.0,
         );
         if !centroid.x.is_finite() || !centroid.y.is_finite() || !centroid.z.is_finite() {
-            return Err(BvhBuildError::NonFiniteGeometry { tri_index: ti });
+            return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {
+                tri_index: ti,
+            }));
         }
         root_bounds = Some(match root_bounds {
             Some(rb) => rb.union(&bounds),
@@ -334,7 +376,13 @@ fn validate_and_extract_prims(soup: &Soup) -> Result<(Vec<PrimInfo>, Aabb), BvhB
         let z = Point3::new(0.0, 0.0, 0.0);
         Aabb::new(z, z)
     });
-    for p in &mut prims {
+    for (idx, p) in prims.iter_mut().enumerate() {
+        if (idx & 1023) == 0
+            && let Some(cx_ref) = cx
+            && cx_ref.checkpoint().is_err()
+        {
+            return Err(SlabBvhError::Cancelled);
+        }
         p.morton = morton30_for_point(p.centroid, &root);
     }
     Ok((prims, root))
@@ -369,7 +417,14 @@ fn build_sah_logical(
     depth: usize,
     budget: &SahBuildBudget,
     nodes: &mut Vec<BvhNode>,
-) -> u32 {
+    cx: Option<&Cx<'_>>,
+) -> Result<u32, SlabBvhError> {
+    if (nodes.len() & 63) == 0
+        && let Some(cx_ref) = cx
+        && cx_ref.checkpoint().is_err()
+    {
+        return Err(SlabBvhError::Cancelled);
+    }
     let mut bounds = prims[start].bounds;
     let mut c_bounds = Aabb::new(prims[start].centroid, prims[start].centroid);
     for p in &prims[start + 1..start + count] {
@@ -378,7 +433,7 @@ fn build_sah_logical(
     }
 
     if count <= budget.max_leaf_size || depth >= budget.max_depth {
-        return emit_leaf(prims, start, count, bounds, nodes);
+        return Ok(emit_leaf(prims, start, count, bounds, nodes));
     }
 
     let parent_area = aabb_surface_area(&bounds);
@@ -488,7 +543,7 @@ fn build_sah_logical(
             left_len
         }
     } else if count <= budget.max_leaf_size * 2 {
-        return emit_leaf(prims, start, count, bounds, nodes);
+        return Ok(emit_leaf(prims, start, count, bounds, nodes));
     } else {
         // Fallback deterministic median split for oversized degenerate clusters.
         let ex = c_bounds.max.x - c_bounds.min.x;
@@ -517,11 +572,11 @@ fn build_sah_logical(
         b: 0,
         leaf_count: 0,
     });
-    let left = build_sah_logical(prims, start, mid, depth + 1, budget, nodes);
-    let right = build_sah_logical(prims, start + mid, count - mid, depth + 1, budget, nodes);
+    let left = build_sah_logical(prims, start, mid, depth + 1, budget, nodes, cx)?;
+    let right = build_sah_logical(prims, start + mid, count - mid, depth + 1, budget, nodes, cx)?;
     nodes[idx as usize].a = left;
     nodes[idx as usize].b = right;
-    idx
+    Ok(idx)
 }
 
 fn build_median_logical(
@@ -531,13 +586,20 @@ fn build_median_logical(
     depth: usize,
     budget: &SahBuildBudget,
     nodes: &mut Vec<BvhNode>,
-) -> u32 {
+    cx: Option<&Cx<'_>>,
+) -> Result<u32, SlabBvhError> {
+    if (nodes.len() & 63) == 0
+        && let Some(cx_ref) = cx
+        && cx_ref.checkpoint().is_err()
+    {
+        return Err(SlabBvhError::Cancelled);
+    }
     let mut bounds = prims[start].bounds;
     for p in &prims[start + 1..start + count] {
         bounds = bounds.union(&p.bounds);
     }
     if count <= budget.max_leaf_size || depth >= budget.max_depth {
-        return emit_leaf(prims, start, count, bounds, nodes);
+        return Ok(emit_leaf(prims, start, count, bounds, nodes));
     }
     let ex = bounds.max.x - bounds.min.x;
     let ey = bounds.max.y - bounds.min.y;
@@ -563,11 +625,11 @@ fn build_median_logical(
         b: 0,
         leaf_count: 0,
     });
-    let left = build_median_logical(prims, start, mid, depth + 1, budget, nodes);
-    let right = build_median_logical(prims, start + mid, count - mid, depth + 1, budget, nodes);
+    let left = build_median_logical(prims, start, mid, depth + 1, budget, nodes, cx)?;
+    let right = build_median_logical(prims, start + mid, count - mid, depth + 1, budget, nodes, cx)?;
     nodes[idx as usize].a = left;
     nodes[idx as usize].b = right;
-    idx
+    Ok(idx)
 }
 
 /// Compute exact subtree height (leaf = 1) for every node in `logical`.
@@ -725,17 +787,23 @@ fn ray_aabb_t_enter(bounds: &Aabb, origin: Point3, dir: Vec3, t_max: f64) -> Opt
             1 => (origin.y, dir.y, bounds.min.y, bounds.max.y),
             _ => (origin.z, dir.z, bounds.min.z, bounds.max.z),
         };
+        let coord_pad = 8.0 * f64::EPSILON * (o.abs() + lo.abs().max(hi.abs()));
+        let lo_p = lo - coord_pad;
+        let hi_p = hi + coord_pad;
         if d.abs() < 1e-300 {
-            if o < lo || o > hi {
+            if o < lo_p || o > hi_p {
                 return None;
             }
             continue;
         }
         let inv = 1.0 / d;
-        let (mut ta, mut tb) = ((lo - o) * inv, (hi - o) * inv);
+        let (mut ta, mut tb) = ((lo_p - o) * inv, (hi_p - o) * inv);
         if ta > tb {
             core::mem::swap(&mut ta, &mut tb);
         }
+        // Ize (2013) robust BVH traversal outward widening for `1/d` and multiply rounding.
+        ta -= 8.0 * f64::EPSILON * ta.abs();
+        tb += 8.0 * f64::EPSILON * tb.abs();
         t0 = t0.max(ta);
         t1 = t1.min(tb);
         if t0 > t1 {
@@ -794,14 +862,20 @@ impl Bvh {
             });
         }
 
-        let (base_prims, _root) = validate_and_extract_prims(soup)?;
+        let (base_prims, _root) = match validate_and_extract_prims(soup, None) {
+            Ok(res) => res,
+            Err(SlabBvhError::Build(err)) => return Err(err),
+            Err(SlabBvhError::Cancelled) => {
+                return Err(BvhBuildError::InvalidBudget("unexpected cancellation"));
+            }
+        };
 
         // Compute deterministic median baseline (used both for the certificate's
         // comparator AND for the fail-safe fallback when `n < SAH_MIN_TRIANGLES`
         // or SAH does not beat `0.98 * median_sah_cost`).
         let mut median_prims = base_prims.clone();
         let mut median_logical = Vec::with_capacity(n.saturating_mul(2));
-        build_median_logical(&mut median_prims, 0, n, 1, &budget, &mut median_logical);
+        let _ = build_median_logical(&mut median_prims, 0, n, 1, &budget, &mut median_logical, None);
         let (median_sah, med_visits, med_tris, med_leaves, med_depth) =
             evaluate_sah_metrics(&median_logical, budget.c_trav, budget.c_isect);
 
@@ -819,7 +893,7 @@ impl Bvh {
         } else {
             let mut sah_prims = base_prims;
             let mut sah_logical = Vec::with_capacity(n.saturating_mul(2));
-            build_sah_logical(&mut sah_prims, 0, n, 1, &budget, &mut sah_logical);
+            let _ = build_sah_logical(&mut sah_prims, 0, n, 1, &budget, &mut sah_logical, None);
             let sah_metrics = evaluate_sah_metrics(&sah_logical, budget.c_trav, budget.c_isect);
 
             if budget.fallback_to_median_if_worse && sah_metrics.0 > 0.98 * median_sah {
@@ -1061,6 +1135,1314 @@ impl Bvh {
 
         (best, stats)
     }
+}
+
+/// Maximum `(slab_width / leaf_aabb_diag)` ratio for recording a leaf [`OrientedSlab`].
+pub const ORIENTED_SLAB_LEAF_RATIO: f64 = 0.25;
+
+/// Maximum `(merged_slab_width / parent_aabb_extent_along_axis)` ratio for
+/// propagating an [`OrientedSlab`] upward to an internal BVH node.
+pub const ORIENTED_SLAB_MERGE_RATIO: f64 = 0.5;
+
+/// Minimum absolute dot product between two child slab axes to treat them as
+/// collinear during bottom-up slab propagation.
+pub const ORIENTED_SLAB_AXIS_DOT_MIN: f64 = 1.0 - 1.0e-12;
+
+/// Canonical oriented thin-axis secondary bounding slab attached optionally to
+/// a BVH node to prune diagonal/rotated thin-slat AABB overlap.
+///
+/// Every vertex `v` inside the node's subtree is conservatively guaranteed to
+/// satisfy `self.low <= v · self.axis <= self.high`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrientedSlab {
+    /// Canonical unit normal axis (largest-magnitude component strictly positive).
+    pub axis: [f64; 3],
+    /// Conservative padded lower projection bound `min_v(v · axis) - pad`.
+    pub low: f64,
+    /// Conservative padded upper projection bound `max_v(v · axis) + pad`.
+    pub high: f64,
+}
+
+impl OrientedSlab {
+    /// Normalize `v` to a canonical unit vector so parallel opposite normals
+    /// always map to the same sign without flipping on `1e-17` noise near zero.
+    ///
+    /// Picks the first axis whose magnitude is within `0.1%` of the maximum
+    /// component magnitude (preventing `±Y`/`±Z` noise flips while keeping exact
+    /// `45°` diagonal axes deterministic despite 1-ULP rounding) and enforces
+    /// that component to be strictly positive.
+    #[must_use]
+    pub fn canonicalize_axis(v: [f64; 3]) -> Option<[f64; 3]> {
+        if !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
+            return None;
+        }
+        let max_abs = v[0].abs().max(v[1].abs()).max(v[2].abs());
+        if max_abs <= 0.0 || !max_abs.is_finite() {
+            return None;
+        }
+        let inv_scale = 1.0 / max_abs;
+        let sx = v[0] * inv_scale;
+        let sy = v[1] * inv_scale;
+        let sz = v[2] * inv_scale;
+        let norm = (sx * sx + sy * sy + sz * sz).sqrt();
+        if !norm.is_finite() || norm <= 0.0 {
+            return None;
+        }
+        let mut u = [sx / norm, sy / norm, sz / norm];
+        let u_max = u[0].abs().max(u[1].abs()).max(u[2].abs());
+        let threshold = 0.999 * u_max;
+        let anchor = if u[0].abs() >= threshold {
+            0
+        } else if u[1].abs() >= threshold {
+            1
+        } else {
+            2
+        };
+        if u[anchor] < 0.0 {
+            u = [-u[0], -u[1], -u[2]];
+        }
+        for c in &mut u {
+            if *c == 0.0 {
+                *c = 0.0;
+            }
+        }
+        Some(u)
+    }
+
+    /// Projected width of an axis-aligned bounding box along unit `axis`:
+    /// `dx * |ax| + dy * |ay| + dz * |az|`.
+    #[inline]
+    #[must_use]
+    pub fn aabb_extent_along(bounds: &Aabb, axis: [f64; 3]) -> f64 {
+        let dx = (bounds.max.x - bounds.min.x).max(0.0);
+        let dy = (bounds.max.y - bounds.min.y).max(0.0);
+        let dz = (bounds.max.z - bounds.min.z).max(0.0);
+        dx * axis[0].abs() + dy * axis[1].abs() + dz * axis[2].abs()
+    }
+
+    /// Build a conservative padded slab for a point cloud along `raw_axis`.
+    #[must_use]
+    pub fn from_points_and_axis(points: &[Point3], raw_axis: [f64; 3]) -> Option<Self> {
+        if points.is_empty() {
+            return None;
+        }
+        let axis = Self::canonicalize_axis(raw_axis)?;
+        let mut raw_min = f64::INFINITY;
+        let mut raw_max = f64::NEG_INFINITY;
+        let mut max_abs_dot = 0.0f64;
+        for &p in points {
+            let proj = p.x * axis[0] + p.y * axis[1] + p.z * axis[2];
+            if !proj.is_finite() {
+                return None;
+            }
+            let abs_dot = (p.x * axis[0]).abs() + (p.y * axis[1]).abs() + (p.z * axis[2]).abs();
+            raw_min = raw_min.min(proj);
+            raw_max = raw_max.max(proj);
+            max_abs_dot = max_abs_dot.max(abs_dot);
+        }
+        let mag = raw_min.abs().max(raw_max.abs()).max(max_abs_dot);
+        let pad = 16.0 * f64::EPSILON * mag;
+        let low = raw_min - pad;
+        let high = raw_max + pad;
+        if !low.is_finite() || !high.is_finite() {
+            return None;
+        }
+        Some(Self { axis, low, high })
+    }
+
+    /// Construct an oriented thin-axis slab for a leaf node when its thickness
+    /// along its thinnest candidate axis satisfies `(high - low) < 0.25 * aabb_diag`.
+    #[must_use]
+    pub fn from_leaf_triangles(
+        soup: &Soup,
+        tri_indices: &[u32],
+        bounds: &Aabb,
+    ) -> Option<Self> {
+        if tri_indices.is_empty() {
+            return None;
+        }
+        let dx = (bounds.max.x - bounds.min.x).max(0.0);
+        let dy = (bounds.max.y - bounds.min.y).max(0.0);
+        let dz = (bounds.max.z - bounds.min.z).max(0.0);
+        let aabb_diag = (dx * dx + dy * dy + dz * dz).sqrt();
+        if !aabb_diag.is_finite() || aabb_diag <= 0.0 {
+            return None;
+        }
+
+        let mut max_area2 = -1.0f64;
+        let mut largest_normal: Option<[f64; 3]> = None;
+        let mut raw_normals: Vec<([f64; 3], f64)> = Vec::with_capacity(tri_indices.len());
+        let mut mean_pt = [0.0f64; 3];
+        let mut vert_count = 0usize;
+
+        for &ti in tri_indices {
+            let [a, b, c] = soup.tri(ti as usize);
+            for p in [a, b, c] {
+                mean_pt[0] += p.x;
+                mean_pt[1] += p.y;
+                mean_pt[2] += p.z;
+                vert_count += 1;
+            }
+            let ab = b.delta_from(a);
+            let ac = c.delta_from(a);
+            let cross = [
+                ab.y * ac.z - ab.z * ac.y,
+                ab.z * ac.x - ab.x * ac.z,
+                ab.x * ac.y - ab.y * ac.x,
+            ];
+            let area2 = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
+            if area2 > 0.0 && area2.is_finite() {
+                let area = area2.sqrt();
+                let unit = [cross[0] / area, cross[1] / area, cross[2] / area];
+                raw_normals.push((unit, area));
+                if area2 > max_area2 {
+                    max_area2 = area2;
+                    largest_normal = Some(unit);
+                }
+            }
+        }
+
+        let mut candidates: [[f64; 3]; 3] = [[0.0; 3]; 3];
+        let mut cand_len = 0usize;
+
+        if let Some(ref_n) = largest_normal {
+            let mut sum = [0.0f64; 3];
+            for &(n, weight) in &raw_normals {
+                let dot = n[0] * ref_n[0] + n[1] * ref_n[1] + n[2] * ref_n[2];
+                let s = if dot < 0.0 { -weight } else { weight };
+                sum[0] += n[0] * s;
+                sum[1] += n[1] * s;
+                sum[2] += n[2] * s;
+            }
+            candidates[cand_len] = sum;
+            cand_len += 1;
+            candidates[cand_len] = ref_n;
+            cand_len += 1;
+        }
+
+        if vert_count > 0 {
+            let inv_v = 1.0 / (vert_count as f64);
+            mean_pt[0] *= inv_v;
+            mean_pt[1] *= inv_v;
+            mean_pt[2] *= inv_v;
+            let mut cov = [0.0f64; 6];
+            for &ti in tri_indices {
+                let [a, b, c] = soup.tri(ti as usize);
+                for p in [a, b, c] {
+                    let rx = p.x - mean_pt[0];
+                    let ry = p.y - mean_pt[1];
+                    let rz = p.z - mean_pt[2];
+                    cov[0] += rx * rx;
+                    cov[1] += rx * ry;
+                    cov[2] += rx * rz;
+                    cov[3] += ry * ry;
+                    cov[4] += ry * rz;
+                    cov[5] += rz * rz;
+                }
+            }
+            if let Some(min_eig) = smallest_eigenvector_sym3(cov) {
+                candidates[cand_len] = min_eig;
+                cand_len += 1;
+            }
+        }
+
+        let mut best: Option<Self> = None;
+        let mut best_span = f64::INFINITY;
+        for cand in candidates.iter().take(cand_len) {
+            let Some(axis) = Self::canonicalize_axis(*cand) else {
+                continue;
+            };
+            if let Some(slab) = slab_for_leaf_tris(soup, tri_indices, axis) {
+                let span = slab.high - slab.low;
+                if span < best_span {
+                    best_span = span;
+                    best = Some(slab);
+                }
+            }
+        }
+
+        best.filter(|s| (s.high - s.low) < ORIENTED_SLAB_LEAF_RATIO * aabb_diag)
+    }
+
+    /// Merge two collinear child slabs into a parent slab if their canonical
+    /// axes agree (`|a · b| >= 1 - 1e-12`) and the merged slab narrows the
+    /// parent AABB (`merged_width < 0.5 * parent_aabb_extent_along(axis)`).
+    #[must_use]
+    pub fn try_merge(
+        &self,
+        other: &Self,
+        other_bounds: &Aabb,
+        parent_bounds: &Aabb,
+    ) -> Option<Self> {
+        let dot = self.axis[0] * other.axis[0]
+            + self.axis[1] * other.axis[1]
+            + self.axis[2] * other.axis[2];
+        if dot.abs() < ORIENTED_SLAB_AXIS_DOT_MIN {
+            return None;
+        }
+        let (other_axis, other_low, other_high) = if dot < 0.0 {
+            (
+                [-other.axis[0], -other.axis[1], -other.axis[2]],
+                -other.high,
+                -other.low,
+            )
+        } else {
+            (other.axis, other.low, other.high)
+        };
+
+        // Conservative angular-drift expansion when `self.axis` and `other_axis`
+        // differ by up to `sqrt(2e-12)` radians; identically zero when equal.
+        let drift = if self.axis == other_axis {
+            0.0
+        } else {
+            let dx = (self.axis[0] - other_axis[0]).abs();
+            let dy = (self.axis[1] - other_axis[1]).abs();
+            let dz = (self.axis[2] - other_axis[2]).abs();
+            let mx = other_bounds.min.x.abs().max(other_bounds.max.x.abs());
+            let my = other_bounds.min.y.abs().max(other_bounds.max.y.abs());
+            let mz = other_bounds.min.z.abs().max(other_bounds.max.z.abs());
+            let bound = mx * dx + my * dy + mz * dz;
+            let mag = other_low.abs().max(other_high.abs()).max(bound);
+            bound + 16.0 * f64::EPSILON * mag
+        };
+
+        let merged_low = self.low.min(other_low - drift);
+        let merged_high = self.high.max(other_high + drift);
+        let merged_width = merged_high - merged_low;
+        let aabb_extent = Self::aabb_extent_along(parent_bounds, self.axis);
+        if !merged_width.is_finite()
+            || !aabb_extent.is_finite()
+            || aabb_extent <= 0.0
+            || merged_width >= ORIENTED_SLAB_MERGE_RATIO * aabb_extent
+        {
+            return None;
+        }
+        Some(Self {
+            axis: self.axis,
+            low: merged_low,
+            high: merged_high,
+        })
+    }
+
+    /// True if `p` projects inside `[self.low, self.high]`.
+    #[inline]
+    #[must_use]
+    pub fn contains_point(&self, p: Point3) -> bool {
+        let proj = p.x * self.axis[0] + p.y * self.axis[1] + p.z * self.axis[2];
+        proj >= self.low && proj <= self.high
+    }
+
+    /// True if the AABB's projection onto `self.axis` overlaps `[self.low, self.high]`.
+    #[inline]
+    #[must_use]
+    pub fn intersects_aabb(&self, aabb: &Aabb) -> bool {
+        let cx = 0.5 * (aabb.min.x + aabb.max.x);
+        let cy = 0.5 * (aabb.min.y + aabb.max.y);
+        let cz = 0.5 * (aabb.min.z + aabb.max.z);
+        let hx = 0.5 * (aabb.max.x - aabb.min.x).max(0.0);
+        let hy = 0.5 * (aabb.max.y - aabb.min.y).max(0.0);
+        let hz = 0.5 * (aabb.max.z - aabb.min.z).max(0.0);
+        let c_proj = cx * self.axis[0] + cy * self.axis[1] + cz * self.axis[2];
+        let r_proj = hx * self.axis[0].abs() + hy * self.axis[1].abs() + hz * self.axis[2].abs();
+        let err = 4.0
+            * f64::EPSILON
+            * ((cx * self.axis[0]).abs()
+                + (cy * self.axis[1]).abs()
+                + (cz * self.axis[2]).abs()
+                + r_proj);
+        (c_proj + r_proj + err) >= self.low && (c_proj - r_proj - err) <= self.high
+    }
+
+    /// Conservative segment-slab overlap test (`true` iff segment `[a, b]` may
+    /// touch the slab; `false` proves the segment lies strictly outside).
+    #[inline]
+    #[must_use]
+    pub fn intersects_segment(&self, a: Point3, b: Point3) -> bool {
+        let pa = a.x * self.axis[0] + a.y * self.axis[1] + a.z * self.axis[2];
+        let pb = b.x * self.axis[0] + b.y * self.axis[1] + b.z * self.axis[2];
+        if !pa.is_finite() || !pb.is_finite() {
+            return true;
+        }
+        let err_a = 4.0
+            * f64::EPSILON
+            * ((a.x * self.axis[0]).abs()
+                + (a.y * self.axis[1]).abs()
+                + (a.z * self.axis[2]).abs());
+        let err_b = 4.0
+            * f64::EPSILON
+            * ((b.x * self.axis[0]).abs()
+                + (b.y * self.axis[1]).abs()
+                + (b.z * self.axis[2]).abs());
+        let lo = (pa - err_a).min(pb - err_b);
+        let hi = (pa + err_a).max(pb + err_b);
+        lo <= self.high && hi >= self.low
+    }
+
+    /// Intersect ray interval `[t_enter, t_exit]` with this slab, handling
+    /// parallel rays (`|d · axis| == 0`) without division by zero and guarding
+    /// large-offset cancellation conservatively.
+    #[inline]
+    #[must_use]
+    pub fn intersect_ray_interval(
+        &self,
+        origin: Point3,
+        dir: Vec3,
+        t_enter: f64,
+        t_exit: f64,
+    ) -> Option<(f64, f64)> {
+        let ax = self.axis[0];
+        let ay = self.axis[1];
+        let az = self.axis[2];
+        let o_proj = origin.x * ax + origin.y * ay + origin.z * az;
+        let d_proj = dir.x * ax + dir.y * ay + dir.z * az;
+        if !o_proj.is_finite() || !d_proj.is_finite() {
+            return Some((t_enter, t_exit));
+        }
+        let o_abs_sum = (origin.x * ax).abs() + (origin.y * ay).abs() + (origin.z * az).abs();
+        let d_abs_sum = (dir.x * ax).abs() + (dir.y * ay).abs() + (dir.z * az).abs();
+        let t_scale = t_enter.abs().max(t_exit.abs()).min(1.0e150);
+        let o_err = 8.0
+            * f64::EPSILON
+            * (o_abs_sum + self.low.abs().max(self.high.abs()) + d_abs_sum * t_scale);
+
+        if d_proj.abs() <= (8.0 * f64::EPSILON * d_abs_sum).max(1.0e-300) {
+            return if (o_proj + o_err) >= self.low && (o_proj - o_err) <= self.high {
+                Some((t_enter, t_exit))
+            } else {
+                None
+            };
+        }
+
+        let inv_d = 1.0 / d_proj;
+        let (mut ts0, mut ts1) = if d_proj > 0.0 {
+            (
+                ((self.low - o_err) - o_proj) * inv_d,
+                ((self.high + o_err) - o_proj) * inv_d,
+            )
+        } else {
+            (
+                ((self.high + o_err) - o_proj) * inv_d,
+                ((self.low - o_err) - o_proj) * inv_d,
+            )
+        };
+        if !ts0.is_finite() || !ts1.is_finite() {
+            return Some((t_enter, t_exit));
+        }
+        ts0 -= 16.0 * f64::EPSILON * ts0.abs();
+        ts1 += 16.0 * f64::EPSILON * ts1.abs();
+        let lo = t_enter.max(ts0);
+        let hi = t_exit.min(ts1);
+        if lo <= hi { Some((lo, hi)) } else { None }
+    }
+}
+
+fn slab_for_leaf_tris(soup: &Soup, tri_indices: &[u32], axis: [f64; 3]) -> Option<OrientedSlab> {
+    let mut raw_min = f64::INFINITY;
+    let mut raw_max = f64::NEG_INFINITY;
+    let mut max_abs_dot = 0.0f64;
+    for &ti in tri_indices {
+        let [a, b, c] = soup.tri(ti as usize);
+        for p in [a, b, c] {
+            let proj = p.x * axis[0] + p.y * axis[1] + p.z * axis[2];
+            if !proj.is_finite() {
+                return None;
+            }
+            let abs_dot = (p.x * axis[0]).abs() + (p.y * axis[1]).abs() + (p.z * axis[2]).abs();
+            raw_min = raw_min.min(proj);
+            raw_max = raw_max.max(proj);
+            max_abs_dot = max_abs_dot.max(abs_dot);
+        }
+    }
+    let mag = raw_min.abs().max(raw_max.abs()).max(max_abs_dot);
+    let pad = 16.0 * f64::EPSILON * mag;
+    let low = raw_min - pad;
+    let high = raw_max + pad;
+    if !low.is_finite() || !high.is_finite() {
+        return None;
+    }
+    Some(OrientedSlab { axis, low, high })
+}
+
+/// Deterministic 3x3 symmetric Jacobi eigensolver returning the eigenvector
+/// associated with the smallest eigenvalue of `[c00, c01, c02, c11, c12, c22]`.
+fn smallest_eigenvector_sym3(cov: [f64; 6]) -> Option<[f64; 3]> {
+    let scale = cov.iter().fold(0.0f64, |acc, &v| acc.max(v.abs()));
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let inv = 1.0 / scale;
+    let mut a = [
+        [cov[0] * inv, cov[1] * inv, cov[2] * inv],
+        [cov[1] * inv, cov[3] * inv, cov[4] * inv],
+        [cov[2] * inv, cov[4] * inv, cov[5] * inv],
+    ];
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    for _ in 0..12 {
+        let pairs = [(0usize, 1usize), (0, 2), (1, 2)];
+        let mut best_pair = (0usize, 1usize);
+        let mut best_off = 0.0f64;
+        for (p, q) in pairs {
+            let val = a[p][q].abs();
+            if val > best_off {
+                best_off = val;
+                best_pair = (p, q);
+            }
+        }
+        if best_off <= 1.0e-15 {
+            break;
+        }
+        let (p, q) = best_pair;
+        let apq = a[p][q];
+        let tau = (a[q][q] - a[p][p]) / (2.0 * apq);
+        let t = if tau >= 0.0 {
+            1.0 / (tau + (1.0 + tau * tau).sqrt())
+        } else {
+            -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+        };
+        let c = 1.0 / (1.0 + t * t).sqrt();
+        let s = t * c;
+
+        let app = a[p][p] - t * apq;
+        let aqq = a[q][q] + t * apq;
+        a[p][p] = app;
+        a[q][q] = aqq;
+        a[p][q] = 0.0;
+        a[q][p] = 0.0;
+
+        let r = 3 - p - q;
+        let arp = c * a[r][p] - s * a[r][q];
+        let arq = s * a[r][p] + c * a[r][q];
+        a[r][p] = arp;
+        a[p][r] = arp;
+        a[r][q] = arq;
+        a[q][r] = arq;
+
+        for row in &mut v {
+            let vp = c * row[p] - s * row[q];
+            let vq = s * row[p] + c * row[q];
+            row[p] = vp;
+            row[q] = vq;
+        }
+    }
+
+    let mut min_col = 0usize;
+    if a[1][1] < a[min_col][min_col] {
+        min_col = 1;
+    }
+    if a[2][2] < a[min_col][min_col] {
+        min_col = 2;
+    }
+    Some([v[0][min_col], v[1][min_col], v[2][min_col]])
+}
+
+/// Structured refusal for [`BvhWithSlabs`] construction (wrapping
+/// [`BvhBuildError`] plus cooperative [`Cx`] cancellation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlabBvhError {
+    /// Underlying SAH+vEB budget or geometry admission refusal.
+    Build(BvhBuildError),
+    /// Cooperative cancellation observed via [`Cx::checkpoint`].
+    Cancelled,
+}
+
+impl From<BvhBuildError> for SlabBvhError {
+    fn from(err: BvhBuildError) -> Self {
+        Self::Build(err)
+    }
+}
+
+impl fmt::Display for SlabBvhError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Build(err) => write!(f, "{err}"),
+            Self::Cancelled => write!(f, "oriented-slab BVH build cancelled"),
+        }
+    }
+}
+
+impl std::error::Error for SlabBvhError {}
+
+/// Ray/segment traversal counters for [`BvhWithSlabs`], pairing standard
+/// [`BvhTraversalStats`] with the exact count of nodes rejected by
+/// [`OrientedSlab`] tests.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SlabTraversalStats {
+    /// Standard AABB node visits, leaf visits, triangle tests, and early-`t` culls.
+    pub base: BvhTraversalStats,
+    /// Number of candidate nodes whose AABB intersected the ray/segment but
+    /// whose [`OrientedSlab`] pruned the subtree before descent.
+    pub slab_culls: u64,
+}
+
+/// Triangle-facing filter used during [`BvhWithSlabs`] traversal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrontFaceMode {
+    /// Accept both front- and back-facing hits (matching `Bvh::raycast_hit`).
+    TwoSided,
+    /// Accept only front-facing incident hits (`((b - a) × (c - a)) · dir < 0`).
+    FrontFacingOnly,
+}
+
+/// Conservative AABB ray interval `[t_enter, t_exit]` over `[t_min, t_max]`
+/// with 2-ULP outward `t_exit` widening to avoid missing grazing/shared-edge hits.
+#[inline]
+fn ray_aabb_interval(
+    bounds: &Aabb,
+    origin: Point3,
+    dir: Vec3,
+    t_min: f64,
+    t_max: f64,
+) -> Option<(f64, f64)> {
+    let mut t0 = t_min;
+    let mut t1 = t_max;
+    for axis in 0..3 {
+        let (o, d, lo, hi) = match axis {
+            0 => (origin.x, dir.x, bounds.min.x, bounds.max.x),
+            1 => (origin.y, dir.y, bounds.min.y, bounds.max.y),
+            _ => (origin.z, dir.z, bounds.min.z, bounds.max.z),
+        };
+        let coord_pad = 8.0 * f64::EPSILON * (o.abs() + lo.abs().max(hi.abs()));
+        let lo_p = lo - coord_pad;
+        let hi_p = hi + coord_pad;
+        if d.abs() < 1.0e-300 {
+            if o < lo_p || o > hi_p {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / d;
+        let (mut ta, mut tb) = ((lo_p - o) * inv, (hi_p - o) * inv);
+        if ta > tb {
+            core::mem::swap(&mut ta, &mut tb);
+        }
+        let eps_a = 8.0 * f64::EPSILON * ta.abs().max(1.0);
+        let eps_b = 8.0 * f64::EPSILON * tb.abs().max(1.0);
+        t0 = t0.max(ta - eps_a);
+        t1 = t1.min(tb + eps_b);
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
+}
+
+#[inline]
+fn triangle_front_facing(a: Point3, b: Point3, c: Point3, dir: Vec3) -> bool {
+    let ab = b.delta_from(a);
+    let ac = c.delta_from(a);
+    let nx = ab.y * ac.z - ab.z * ac.y;
+    let ny = ab.z * ac.x - ab.x * ac.z;
+    let nz = ab.x * ac.y - ab.y * ac.x;
+    (nx * dir.x + ny * dir.y + nz * dir.z) < 0.0
+}
+
+#[inline]
+fn aabb_overlaps(a: &Aabb, b: &Aabb) -> bool {
+    a.min.x <= b.max.x
+        && a.max.x >= b.min.x
+        && a.min.y <= b.max.y
+        && a.max.y >= b.min.y
+        && a.min.z <= b.max.z
+        && a.max.z >= b.min.z
+}
+
+/// Opt-in wrapper pairing a cache-oblivious SAH+vEB [`Bvh`] with a parallel
+/// side-table of propagated [`OrientedSlab`]s, leaving [`Bvh`] and 64-byte
+/// [`BvhFlatNode`] layouts 100% untouched.
+pub struct BvhWithSlabs {
+    /// Underlying SAH+vEB AABB BVH (root at index `0`).
+    pub bvh: Bvh,
+    /// Parallel oriented thin-axis secondary slabs indexed identically to `bvh.nodes`.
+    pub slabs: Vec<Option<OrientedSlab>>,
+}
+
+impl BvhWithSlabs {
+    /// Build a deterministic SAH+vEB BVH with bottom-up propagated oriented
+    /// thin-axis secondary slabs under an explicit [`SahBuildBudget`] and [`Cx`].
+    pub fn build_sah_veb(
+        soup: &Soup,
+        budget: SahBuildBudget,
+        cx: &Cx<'_>,
+    ) -> Result<(Self, SahCostCertificate), SlabBvhError> {
+        if cx.checkpoint().is_err() {
+            return Err(SlabBvhError::Cancelled);
+        }
+        budget.validate()?;
+        let n = soup.triangles.len();
+        if n == 0 {
+            let empty_bvh = Bvh {
+                nodes: Vec::new(),
+                order: Vec::new(),
+            };
+            let cert = SahCostCertificate {
+                sah_cost: 0.0,
+                median_baseline_sah_cost: 0.0,
+                predicted_speedup: 1.0,
+                expected_node_visits: 0.0,
+                expected_tri_tests: 0.0,
+                node_count: 0,
+                leaf_count: 0,
+                max_depth: 0,
+                retained_bytes: 0,
+                layout: BvhLayoutKind::Empty,
+                used_median_fallback: false,
+            };
+            return Ok((
+                Self {
+                    bvh: empty_bvh,
+                    slabs: Vec::new(),
+                },
+                cert,
+            ));
+        }
+
+        // Preflight conservative upper bound including both `BvhNode` and
+        // `Option<OrientedSlab>` side-table bytes before allocating.
+        let max_nodes = 2usize.saturating_mul(n);
+        let per_node = size_of::<BvhNode>().saturating_add(size_of::<Option<OrientedSlab>>());
+        let required_bytes = max_nodes
+            .saturating_mul(per_node)
+            .saturating_add(n.saturating_mul(size_of::<u32>()));
+        if required_bytes > budget.max_bytes {
+            return Err(SlabBvhError::Build(BvhBuildError::BudgetExceeded {
+                required_bytes,
+                max_bytes: budget.max_bytes,
+            }));
+        }
+
+        let (base_prims, _root) = validate_and_extract_prims(soup, Some(cx))?;
+
+        let mut median_prims = base_prims.clone();
+        let mut median_logical = Vec::with_capacity(n.saturating_mul(2));
+        build_median_logical(
+            &mut median_prims,
+            0,
+            n,
+            1,
+            &budget,
+            &mut median_logical,
+            Some(cx),
+        )?;
+        let (median_sah, med_visits, med_tris, med_leaves, med_depth) =
+            evaluate_sah_metrics(&median_logical, budget.c_trav, budget.c_isect);
+
+        let force_median = budget.fallback_to_median_if_worse && n < SAH_MIN_TRIANGLES;
+        let (chosen_logical, chosen_prims, metrics, layout, used_median_fallback) = if force_median
+        {
+            (
+                median_logical,
+                median_prims,
+                (median_sah, med_visits, med_tris, med_leaves, med_depth),
+                BvhLayoutKind::MedianFallbackVeb,
+                true,
+            )
+        } else {
+            let mut sah_prims = base_prims;
+            let mut sah_logical = Vec::with_capacity(n.saturating_mul(2));
+            build_sah_logical(
+                &mut sah_prims,
+                0,
+                n,
+                1,
+                &budget,
+                &mut sah_logical,
+                Some(cx),
+            )?;
+            let sah_metrics = evaluate_sah_metrics(&sah_logical, budget.c_trav, budget.c_isect);
+
+            if budget.fallback_to_median_if_worse && sah_metrics.0 > 0.98 * median_sah {
+                (
+                    median_logical,
+                    median_prims,
+                    (median_sah, med_visits, med_tris, med_leaves, med_depth),
+                    BvhLayoutKind::MedianFallbackVeb,
+                    true,
+                )
+            } else {
+                (
+                    sah_logical,
+                    sah_prims,
+                    sah_metrics,
+                    BvhLayoutKind::SahVeb,
+                    false,
+                )
+            }
+        };
+
+        if cx.checkpoint().is_err() {
+            return Err(SlabBvhError::Cancelled);
+        }
+
+        let veb_nodes = layout_veb(&chosen_logical);
+        let order: Vec<u32> = chosen_prims.into_iter().map(|p| p.tri_id).collect();
+        let retained_bytes = veb_nodes
+            .len()
+            .saturating_mul(per_node)
+            .saturating_add(order.len().saturating_mul(size_of::<u32>()));
+        if retained_bytes > budget.max_bytes {
+            return Err(SlabBvhError::Build(BvhBuildError::BudgetExceeded {
+                required_bytes: retained_bytes,
+                max_bytes: budget.max_bytes,
+            }));
+        }
+
+        let bvh = Bvh {
+            nodes: veb_nodes,
+            order,
+        };
+        let slabs = compute_slabs_bottom_up(&bvh, soup, cx)?;
+
+        let (sah_cost, expected_node_visits, expected_tri_tests, leaf_count, max_depth) = metrics;
+        let predicted_speedup = if sah_cost > 0.0 && median_sah.is_finite() {
+            median_sah / sah_cost
+        } else {
+            1.0
+        };
+
+        let cert = SahCostCertificate {
+            sah_cost,
+            median_baseline_sah_cost: median_sah,
+            predicted_speedup,
+            expected_node_visits,
+            expected_tri_tests,
+            node_count: bvh.nodes.len(),
+            leaf_count,
+            max_depth,
+            retained_bytes,
+            layout,
+            used_median_fallback,
+        };
+
+        Ok((Self { bvh, slabs }, cert))
+    }
+
+    /// Attach propagated [`OrientedSlab`]s to an existing [`Bvh`] over `soup`.
+    pub fn from_bvh(bvh: Bvh, soup: &Soup, cx: &Cx<'_>) -> Result<Self, SlabBvhError> {
+        let slabs = compute_slabs_bottom_up(&bvh, soup, cx)?;
+        Ok(Self { bvh, slabs })
+    }
+
+    /// Total BVH node count (internal + leaf).
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.bvh.nodes.len()
+    }
+
+    /// Number of nodes carrying an active propagated [`OrientedSlab`].
+    #[must_use]
+    pub fn slab_count(&self) -> usize {
+        self.slabs.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Total retained memory in bytes (`nodes` + `order` + `slabs`).
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.bvh
+            .nodes
+            .len()
+            .saturating_mul(size_of::<BvhNode>())
+            .saturating_add(self.bvh.order.len().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.slabs.len().saturating_mul(size_of::<Option<OrientedSlab>>()))
+    }
+
+    /// Nearest ray hit (`t in [0, t_max]`) using Woop watertight intersection
+    /// with oriented-slab subtree pruning.
+    #[must_use]
+    pub fn raycast_hit(
+        &self,
+        soup: &Soup,
+        origin: Point3,
+        dir: Vec3,
+        t_max: f64,
+    ) -> Option<BvhHit> {
+        self.raycast_with_stats(soup, origin, dir, t_max).0
+    }
+
+    /// Nearest ray hit (`t in [0, t_max]`) paired with [`SlabTraversalStats`].
+    #[must_use]
+    pub fn raycast_with_stats(
+        &self,
+        soup: &Soup,
+        origin: Point3,
+        dir: Vec3,
+        t_max: f64,
+    ) -> (Option<BvhHit>, SlabTraversalStats) {
+        self.raycast_woop_internal(soup, origin, dir, t_max, false, FrontFaceMode::TwoSided)
+    }
+
+    /// Exact-volume watertight ray hit (`t in [t_min, t_max]` or `(t_min, t_max]`)
+    /// paired with [`SlabTraversalStats`].
+    #[must_use]
+    pub fn raycast_exact_with_stats(
+        &self,
+        soup: &Soup,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+        strict_min: bool,
+    ) -> (Option<ExactBvhHit>, SlabTraversalStats) {
+        self.raycast_exact_internal(
+            soup,
+            origin,
+            dir,
+            t_min,
+            t_max,
+            strict_min,
+            None,
+            FrontFaceMode::TwoSided,
+        )
+    }
+
+    /// Segment hit over `p(t) = start + t * (end - start)` for `t in [0, 1]`
+    /// (or `(0, 1]` when `strict_min == true`), pruning subtrees with both
+    /// endpoint-projection slab rejection and ray-interval slab intersection.
+    #[must_use]
+    pub fn segment_hit_with_stats(
+        &self,
+        soup: &Soup,
+        start: Point3,
+        end: Point3,
+        exact: bool,
+        strict_min: bool,
+    ) -> (Option<BvhHit>, SlabTraversalStats) {
+        let delta = end.delta_from(start);
+        if exact {
+            let (hit, stats) = self.raycast_exact_internal(
+                soup,
+                start,
+                delta,
+                0.0,
+                1.0,
+                strict_min,
+                Some(end),
+                FrontFaceMode::TwoSided,
+            );
+            (
+                hit.map(|h| BvhHit {
+                    t: h.t,
+                    tri_index: h.tri_index,
+                }),
+                stats,
+            )
+        } else {
+            self.raycast_woop_internal(
+                soup,
+                start,
+                delta,
+                1.0,
+                strict_min,
+                FrontFaceMode::TwoSided,
+            )
+        }
+    }
+
+    /// Visit all leaf triangle index slices whose node AABB and optional
+    /// [`OrientedSlab`] intersect `query`.
+    pub fn query_aabb_leaves(&self, query: &Aabb, mut visitor: impl FnMut(&[u32])) {
+        if self.bvh.nodes.is_empty() || !query.is_finite() {
+            return;
+        }
+        if !self.node_overlaps_aabb(0, query) {
+            return;
+        }
+        let mut fixed_stack = [0u32; 64];
+        let mut sp = 1usize;
+        let mut overflow: Vec<u32> = Vec::new();
+        while sp > 0 || !overflow.is_empty() {
+            let ni = if let Some(top) = overflow.pop() {
+                top
+            } else {
+                sp -= 1;
+                fixed_stack[sp]
+            };
+            let node = &self.bvh.nodes[ni as usize];
+            if node.leaf_count > 0 {
+                let start = node.a as usize;
+                let end = start + node.leaf_count as usize;
+                visitor(&self.bvh.order[start..end]);
+            } else {
+                for child in [node.b, node.a] {
+                    if self.node_overlaps_aabb(child as usize, query) {
+                        if sp < fixed_stack.len() {
+                            fixed_stack[sp] = child;
+                            sp += 1;
+                        } else {
+                            overflow.push(child);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn node_overlaps_aabb(&self, idx: usize, query: &Aabb) -> bool {
+        if !aabb_overlaps(&self.bvh.nodes[idx].bounds, query) {
+            return false;
+        }
+        if let Some(slab) = self.slabs[idx]
+            && !slab.intersects_aabb(query)
+        {
+            return false;
+        }
+        true
+    }
+
+    #[inline]
+    fn test_node_ray(
+        &self,
+        idx: usize,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+        segment_end: Option<Point3>,
+        stats: &mut SlabTraversalStats,
+    ) -> Option<f64> {
+        let (t_enter, t_exit) =
+            ray_aabb_interval(&self.bvh.nodes[idx].bounds, origin, dir, t_min, t_max)?;
+        if let Some(slab) = self.slabs[idx] {
+            if let Some(end_pt) = segment_end
+                && !slab.intersects_segment(origin, end_pt)
+            {
+                stats.slab_culls += 1;
+                return None;
+            }
+            let Some((s_enter, _s_exit)) = slab.intersect_ray_interval(origin, dir, t_enter, t_exit)
+            else {
+                stats.slab_culls += 1;
+                return None;
+            };
+            return Some(s_enter);
+        }
+        Some(t_enter)
+    }
+
+    pub(crate) fn raycast_woop_internal(
+        &self,
+        soup: &Soup,
+        origin: Point3,
+        dir: Vec3,
+        t_max: f64,
+        strict_min: bool,
+        face_mode: FrontFaceMode,
+    ) -> (Option<BvhHit>, SlabTraversalStats) {
+        let mut stats = SlabTraversalStats::default();
+        if self.bvh.nodes.is_empty()
+            || t_max.is_nan()
+            || t_max < 0.0
+            || !origin.x.is_finite()
+            || !origin.y.is_finite()
+            || !origin.z.is_finite()
+            || !dir.x.is_finite()
+            || !dir.y.is_finite()
+            || !dir.z.is_finite()
+        {
+            return (None, stats);
+        }
+        let seg_end = if t_max == 1.0 {
+            Some(origin.offset(dir))
+        } else {
+            None
+        };
+        stats.base.node_visits += 1;
+        let Some(root_enter) =
+            self.test_node_ray(0, origin, dir, 0.0, t_max, seg_end, &mut stats)
+        else {
+            return (None, stats);
+        };
+
+        let mut best: Option<BvhHit> = None;
+        let mut best_t = t_max;
+        let mut fixed_stack = [(0u32, root_enter); 64];
+        let mut sp = 1usize;
+        let mut overflow: Vec<(u32, f64)> = Vec::new();
+
+        while sp > 0 || !overflow.is_empty() {
+            let (ni, node_t_enter) = if let Some(top) = overflow.pop() {
+                top
+            } else {
+                sp -= 1;
+                fixed_stack[sp]
+            };
+            if node_t_enter > best_t {
+                stats.base.early_t_culls += 1;
+                continue;
+            }
+            let node = &self.bvh.nodes[ni as usize];
+            if node.leaf_count > 0 {
+                stats.base.leaf_visits += 1;
+                let end = node.a + node.leaf_count;
+                for i in node.a..end {
+                    let tri_idx = self.bvh.order[i as usize];
+                    let [a, b, c] = soup.tri(tri_idx as usize);
+                    stats.base.tri_tests += 1;
+                    if face_mode == FrontFaceMode::FrontFacingOnly
+                        && !triangle_front_facing(a, b, c, dir)
+                    {
+                        continue;
+                    }
+                    if let Some(hit_t) = ray_triangle_watertight(origin, dir, a, b, c) {
+                        if strict_min && !(hit_t > 0.0) {
+                            continue;
+                        }
+                        let accept = match best {
+                            None => hit_t <= best_t,
+                            Some(prev) => {
+                                hit_t < prev.t
+                                    || (hit_t == prev.t && tri_idx < prev.tri_index)
+                            }
+                        };
+                        if accept {
+                            best = Some(BvhHit {
+                                t: hit_t,
+                                tri_index: tri_idx,
+                            });
+                            best_t = hit_t;
+                        }
+                    }
+                }
+            } else {
+                let left_idx = node.a;
+                let right_idx = node.b;
+                stats.base.node_visits += 2;
+                let hit_l = self.test_node_ray(
+                    left_idx as usize,
+                    origin,
+                    dir,
+                    0.0,
+                    best_t,
+                    seg_end,
+                    &mut stats,
+                );
+                let hit_r = self.test_node_ray(
+                    right_idx as usize,
+                    origin,
+                    dir,
+                    0.0,
+                    best_t,
+                    seg_end,
+                    &mut stats,
+                );
+                push_ordered_children(
+                    left_idx,
+                    hit_l,
+                    right_idx,
+                    hit_r,
+                    &mut fixed_stack,
+                    &mut sp,
+                    &mut overflow,
+                );
+            }
+        }
+        (best, stats)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn raycast_exact_internal(
+        &self,
+        soup: &Soup,
+        origin: Point3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+        strict_min: bool,
+        segment_end: Option<Point3>,
+        face_mode: FrontFaceMode,
+    ) -> (Option<ExactBvhHit>, SlabTraversalStats) {
+        let mut stats = SlabTraversalStats::default();
+        if self.bvh.nodes.is_empty()
+            || t_min.is_nan()
+            || t_max.is_nan()
+            || t_min > t_max
+            || !origin.x.is_finite()
+            || !origin.y.is_finite()
+            || !origin.z.is_finite()
+            || !dir.x.is_finite()
+            || !dir.y.is_finite()
+            || !dir.z.is_finite()
+        {
+            return (None, stats);
+        }
+
+        stats.base.node_visits += 1;
+        let Some(root_enter) =
+            self.test_node_ray(0, origin, dir, t_min, t_max, segment_end, &mut stats)
+        else {
+            return (None, stats);
+        };
+
+        let mut best: Option<ExactBvhHit> = None;
+        let mut best_t = t_max;
+        let mut fixed_stack = [(0u32, root_enter); 64];
+        let mut sp = 1usize;
+        let mut overflow: Vec<(u32, f64)> = Vec::new();
+
+        while sp > 0 || !overflow.is_empty() {
+            let (ni, node_t_enter) = if let Some(top) = overflow.pop() {
+                top
+            } else {
+                sp -= 1;
+                fixed_stack[sp]
+            };
+            if node_t_enter > best_t {
+                stats.base.early_t_culls += 1;
+                continue;
+            }
+            let node = &self.bvh.nodes[ni as usize];
+            if node.leaf_count > 0 {
+                stats.base.leaf_visits += 1;
+                let end = node.a + node.leaf_count;
+                for i in node.a..end {
+                    let tri_idx = self.bvh.order[i as usize];
+                    let [a, b, c] = soup.tri(tri_idx as usize);
+                    stats.base.tri_tests += 1;
+                    let hit = if strict_min {
+                        ray_triangle_exact_volume_strict_min(origin, dir, a, b, c, t_min, best_t)
+                    } else {
+                        ray_triangle_exact_volume_classified(origin, dir, a, b, c, t_min, best_t)
+                    };
+                    if let Some(hit) = hit {
+                        if face_mode == FrontFaceMode::FrontFacingOnly && hit.orientation_sign >= 0
+                        {
+                            continue;
+                        }
+                        let accept = match best {
+                            None => true,
+                            Some(prev) => {
+                                hit.t < prev.t || (hit.t == prev.t && tri_idx < prev.tri_index)
+                            }
+                        };
+                        if accept {
+                            best = Some(ExactBvhHit {
+                                t: hit.t,
+                                tri_index: tri_idx,
+                                kind: hit.kind,
+                                orientation_sign: hit.orientation_sign,
+                            });
+                            best_t = hit.t;
+                        }
+                    }
+                }
+            } else {
+                let left_idx = node.a;
+                let right_idx = node.b;
+                stats.base.node_visits += 2;
+                let hit_l = self.test_node_ray(
+                    left_idx as usize,
+                    origin,
+                    dir,
+                    t_min,
+                    best_t,
+                    segment_end,
+                    &mut stats,
+                );
+                let hit_r = self.test_node_ray(
+                    right_idx as usize,
+                    origin,
+                    dir,
+                    t_min,
+                    best_t,
+                    segment_end,
+                    &mut stats,
+                );
+                push_ordered_children(
+                    left_idx,
+                    hit_l,
+                    right_idx,
+                    hit_r,
+                    &mut fixed_stack,
+                    &mut sp,
+                    &mut overflow,
+                );
+            }
+        }
+        (best, stats)
+    }
+}
+
+#[inline]
+fn push_ordered_children(
+    left_idx: u32,
+    hit_l: Option<f64>,
+    right_idx: u32,
+    hit_r: Option<f64>,
+    fixed_stack: &mut [(u32, f64); 64],
+    sp: &mut usize,
+    overflow: &mut Vec<(u32, f64)>,
+) {
+    let mut push = |item: (u32, f64)| {
+        if *sp < fixed_stack.len() {
+            fixed_stack[*sp] = item;
+            *sp += 1;
+        } else {
+            overflow.push(item);
+        }
+    };
+    match (hit_l, hit_r) {
+        (Some(tl), Some(tr)) => {
+            if tl <= tr {
+                push((right_idx, tr));
+                push((left_idx, tl));
+            } else {
+                push((left_idx, tl));
+                push((right_idx, tr));
+            }
+        }
+        (Some(tl), None) => push((left_idx, tl)),
+        (None, Some(tr)) => push((right_idx, tr)),
+        (None, None) => {}
+    }
+}
+
+/// Iterative post-order bottom-up slab builder and propagator over `bvh.nodes`.
+fn compute_slabs_bottom_up(
+    bvh: &Bvh,
+    soup: &Soup,
+    cx: &Cx<'_>,
+) -> Result<Vec<Option<OrientedSlab>>, SlabBvhError> {
+    let n_nodes = bvh.nodes.len();
+    let mut slabs: Vec<Option<OrientedSlab>> = vec![None; n_nodes];
+    if n_nodes == 0 {
+        return Ok(slabs);
+    }
+
+    let mut stack: Vec<(usize, bool)> = Vec::with_capacity(n_nodes.min(128));
+    stack.push((0, false));
+    let mut visited = 0usize;
+
+    while let Some((u, expanded)) = stack.pop() {
+        if (visited & 63) == 0 && cx.checkpoint().is_err() {
+            return Err(SlabBvhError::Cancelled);
+        }
+        visited += 1;
+        let node = &bvh.nodes[u];
+        if node.leaf_count > 0 {
+            let start = node.a as usize;
+            let end = start + node.leaf_count as usize;
+            slabs[u] = OrientedSlab::from_leaf_triangles(
+                soup,
+                &bvh.order[start..end],
+                &node.bounds,
+            );
+            continue;
+        }
+        if expanded {
+            let l_idx = node.a as usize;
+            let r_idx = node.b as usize;
+            if let (Some(sl), Some(sr)) = (slabs[l_idx], slabs[r_idx]) {
+                slabs[u] = sl.try_merge(&sr, &bvh.nodes[r_idx].bounds, &node.bounds);
+            }
+        } else {
+            stack.push((u, true));
+            stack.push((node.b as usize, false));
+            stack.push((node.a as usize, false));
+        }
+    }
+
+    Ok(slabs)
 }
 
 #[cfg(test)]

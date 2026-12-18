@@ -29,6 +29,9 @@ mod chart;
 mod complex;
 mod contour;
 mod convert;
+/// Separate front/back-winding SAH+vEB+slab BVHs for two-sided thin sheets
+/// preserving manifold edge valence `<= 2` (`frankensim-physika-uplift-root-0vyf4.2`).
+pub mod dual_winding;
 /// EFT expansion-fallback exact-volume watertight ray-triangle intersector and
 /// quantized-BVH monotone decoded-extrema AABB inflation.
 pub mod exact_ray;
@@ -40,6 +43,10 @@ pub mod shapes;
 /// Bounded diffuse enclosure geometry with opaque visibility and explicit
 /// sampling/projection diagnostics; estimates, not topology certificates.
 pub mod view_factors;
+/// KD-tree pruned anisotropic Voronoi pre-fracture, hierarchical padded-window
+/// subdivision, exact half-space mesh clipping/subtraction, shared-area bonds,
+/// and cross-cell `Corners` vertex sharing.
+pub mod voronoi_cut;
 mod winding;
 
 pub use certified_winding::{
@@ -59,6 +66,10 @@ pub use contour::{
     dual_contour_clipped,
 };
 pub use convert::{IncrementalMeshSdf, MeshQuality, MeshSdfError, assess_quality, mesh_to_sdf};
+pub use dual_winding::{
+    DegeneratePolicy, DualWindingError, DualWindingHit, DualWindingMeshBvh, EdgeValenceReport,
+    Side, SideFilter,
+};
 pub use exact_ray::{
     ExactBvhHit, ExactHitKind, ExactTriangleHit, ScaledSignedVolume, encapsulate_decoded_extrema,
     encapsulate_decoded_extrema_per_leaf, ray_triangle_exact_volume,
@@ -69,9 +80,19 @@ pub use halfedge::{HalfEdge, HalfEdgeMesh, MeshBuildError, NO_FACE};
 pub use polygon::{MAX_POLYGON_VERTICES, MAX_POLYGON_WORK, PolygonError, triangulate_polygon};
 pub use repair::{RepairOutcome, RepairReceipt, repair};
 pub use sah_bvh::{
-    BvhBuildError, BvhFlatNode, BvhHit, BvhLayoutKind, BvhTraversalStats, DEFAULT_SAH_MAX_DEPTH,
-    HARD_SAH_MAX_DEPTH, MAX_SAH_BINS, MIN_SAH_BINS, SAH_MIN_TRIANGLES, SahBuildBudget,
-    SahCostCertificate, aabb_surface_area, morton30_for_point,
+    BvhBuildError, BvhFlatNode, BvhHit, BvhLayoutKind, BvhTraversalStats, BvhWithSlabs,
+    DEFAULT_SAH_MAX_DEPTH, HARD_SAH_MAX_DEPTH, MAX_SAH_BINS, MIN_SAH_BINS,
+    ORIENTED_SLAB_AXIS_DOT_MIN, ORIENTED_SLAB_LEAF_RATIO, ORIENTED_SLAB_MERGE_RATIO, OrientedSlab,
+    SAH_MIN_TRIANGLES, SahBuildBudget, SahCostCertificate, SlabBvhError, SlabTraversalStats,
+    aabb_surface_area, morton30_for_point,
+};
+pub use voronoi_cut::{
+    ActiveCutPlane, Axis, ConvexCell, Corners, CutPlane, DEFAULT_AXIAL_METRIC_SCALE,
+    DEFAULT_RADIAL_EXPONENT, DisconnectedPiecePolicy, FracturePattern, MAX_VORONOI_SITES,
+    MIN_VORONOI_SITES, TaggedMesh, VOLUME_CONSERVATION_REL_TOL, VoronoiBond, VoronoiCutBudget,
+    VoronoiCutConfig, VoronoiCutError, VoronoiCutReceipt, VoronoiCutResult, VoronoiPiece,
+    VoronoiSites, build_voronoi_cell, clip_mesh_by_plane, split_mesh_by_plane,
+    subtract_convex_polyhedron, voronoi_cut, voronoi_cut_tagged,
 };
 pub use winding::{Soup, WindingOctree, triangle_winding, winding_exact};
 
