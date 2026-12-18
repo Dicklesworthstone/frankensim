@@ -37,6 +37,14 @@ use fs_sparse::{Coo, Csr, DirectOrdering, LdltError, LdltOptions, SymbolicLdlt};
 
 use crate::shell::ShellAssembly;
 
+/// Free-mode MacNeal/Rubin residual port flexibility measurement, surface-motion
+/// completion, condensed port feedback, and passive PHS realization (`frankensim-tsul5`).
+pub mod free_residual;
+pub use free_residual::{
+    CondensedModalState, FreeModeCutoff, FreeModeResidualPortModel, PortComplianceAudit,
+    ResidualPortStepReceipt,
+};
+
 const SYM_TOL: f64 = 1.0e-10;
 const RUBIN_ORTH_TOL: f64 = 1.0e-10;
 

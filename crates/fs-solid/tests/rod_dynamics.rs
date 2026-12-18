@@ -751,12 +751,12 @@ fn measure_frequency_rad_s(
     let gate = CancelGate::new_clock_free();
     let mut state = init_state.clone();
     let x_qtr_0 = state.rod.positions[qtr][0];
-    let mut prev_y = state.rod.positions[mid][1];
+    let mut samples = vec![state.rod.positions[mid][1]];
     let mut crossings = Vec::new();
     let mut max_ux_qtr = 0.0f64;
 
     with_cx(&gate, |cx| {
-        for step in 1..=n_steps {
+        for _ in 0..n_steps {
             let (next, _) = dyn_rod
                 .step_energy_momentum(&state, &no_loads, &opts, cx)
                 .unwrap();
@@ -765,15 +765,31 @@ fn measure_frequency_rad_s(
             if ux > max_ux_qtr {
                 max_ux_qtr = ux;
             }
-            if prev_y > 0.0 && y <= 0.0 {
-                let frac = prev_y / (prev_y - y);
-                crossings.push(((step - 1) as f64 + frac) * dt_s);
-            }
-            prev_y = y;
+            samples.push(y);
             state = next;
         }
     });
 
+    // Linear crossing times alone exceed the warp budget even for a sampled
+    // sinusoid at ten points per period. Bracket the root of the local cubic
+    // using the two samples on each side, independent of the expected mode.
+    for (i, &[a, b, c, d]) in samples.array_windows::<4>().enumerate() {
+        if b > 0.0 && c <= 0.0 {
+            let second = (c - 2.0 * b + a) / 2.0;
+            let third = (d - 3.0 * c + 3.0 * b - a) / 6.0;
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..48 {
+                let t = 0.5 * (lo + hi);
+                let y = b + t * (c - b + (t - 1.0) * (second + (t + 1.0) * third));
+                if y > 0.0 {
+                    lo = t;
+                } else {
+                    hi = t;
+                }
+            }
+            crossings.push((i as f64 + 1.0 + hi) * dt_s);
+        }
+    }
     assert!(
         crossings.len() >= 4,
         "need at least 4 downward crossings to measure frequency, got {}",
@@ -1042,7 +1058,7 @@ fn g2_whirling_onset_trend() {
 
     for &f0 in &drives {
         let mut state = eq_state.clone();
-        // Tiny out-of-plane symmetry-breaking seed (1e-5 m/s at midspan).
+        // Tiny out-of-plane symmetry-breaking seed (1e-4 m/s at midspan).
         state.velocity_m_s[mid][2] = 1e-4;
         let mut max_z = 0.0f64;
         with_cx(&gate, |cx| {
@@ -1060,7 +1076,7 @@ fn g2_whirling_onset_trend() {
                 };
                 let (next, _) = dyn_rod
                     .step_energy_momentum(&state, &loads, &opts, cx)
-                    .unwrap();
+                    .unwrap_or_else(|err| panic!("drive {f0} N, step {step}: {err:?}"));
                 max_z = max_z.max(next.rod.positions[mid][2].abs());
                 state = next;
             }
@@ -1346,5 +1362,21 @@ fn material_rod_curved_reference_dynamics_and_cancellation() {
     })
     .unwrap();
     assert!(next.rod.positions[8][2] > 0.0);
+    assert!(rec.residual <= opts.newton.residual_tol, "{rec:?}");
     assert!(((rec.energy_j - 0.0) - rec.work_in_j).abs() <= 1e-10 * rec.energy_j.abs().max(1.0));
+
+    // The arc lies in the xy plane. A common z offset leaves every initial
+    // chord exact, even when tip corrections fall below one ulp of the offset.
+    let mut shifted = state.clone();
+    for position in &mut shifted.rod.positions {
+        position[2] += 256.0;
+    }
+    let (translated, shifted_rec) = with_cx(&ok_gate, |cx| {
+        mat_rod.step_energy_momentum(&shifted, &loads, &opts, cx)
+    })
+    .unwrap();
+    assert_eq!(translated.velocity_m_s, next.velocity_m_s);
+    assert_eq!(translated.body_angular_velocity, next.body_angular_velocity);
+    assert_eq!(shifted_rec.residual, rec.residual);
+    assert!((shifted_rec.energy_j - shifted_rec.work_in_j).abs() <= opts.newton.energy_tol_rel);
 }

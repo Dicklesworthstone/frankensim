@@ -14531,8 +14531,19 @@ complete CSR structure and value bits and all assembly diagnostics across worker
   `fs_math::det` transcendentals, cooperative `fs_exec::Cx` cancellation, explicit `omega_max * dt`
   admission refusal, canonical hemisphere quaternion validation, and atomic non-mutation on
   `SolidError::NewtonStalled`.
-- Verified by `crates/fs-solid/tests/rod_dynamics.rs` (analytic tangent vs FD oracle, `SE(3)`
-  objectivity, Simo & Vu-Quoc 1986 2pi circle rollup, Bathe & Bolourchi 1979 / Simo & Vu-Quoc 1986
-  45-degree curved bend, 10^4-step free-flight flying rod, Δt warping ladder, Kirchhoff–Carrier
-  amplitude glide, Miles/Hanson whirling onset trend, G5 bitwise checkpoint replay, and refusals).
+- The dynamic step accumulates changes of chord and frame in material coordinates.
+  The quadratic energy change uses midpoint resultants and strain increments.
+  Both the Newton trial and the returned state must close the energy budget.
+- The full `rod_dynamics` target checks the analytic tangent, objectivity, curved material
+  step under translation, 10,000-step free flight, frequency warping, amplitude glide,
+  checkpoint replay and refusals. Run `cargo test --locked -p fs-solid --test rod_dynamics`
+  without a name filter. The filter `rod` selects only the curved material case.
+  Three benchmarks remain unqualified due to Newton stalls on Linux x86-64 in the dev
+  profile (`pexfp.40`), namely the static circle rollup, the static 45-degree bend and
+  the driven whirling onset test.
   Cross-crate `fs-string` small-amplitude comparison remains pending `fs-string` creation (`pexfp.34`/`pexfp.39`).
+
+## On-the-Fly Energy-Budgeted Dynamic Impact Fracture (`brittle::impact_split`, `frankensim-physika-uplift-root-0vyf4.10`)
+
+- **Scope:** `brittle::impact_split` (`#![deny(unsafe_code)]`, strictly decoupled from `fs-mbd`) provides card-backed impact admissibility (`ImpactMaterialCard` composing read-only `fs_material::brittle::BrittleCrackBandParameters` + cited `fs-matdb` density via `from_matdb_card`), canonical `(target, striker)` contact-impulse aggregation (`AggregatedImpact`), dual-mechanism crater sizing (`r_skin` vs. `r_bulk` via `fs_math::det::{sqrt, pow}`), `SO(3)`-equivariant icosahedron half-space peeling via `fs_rep_mesh::voronoi_cut::subtract_convex_polyhedron`, cut-surface-only Philox Voronoi seeding with `shell_winding_det` material verification (zero void seeds on hollow thin-walled shells), adaptive sliver-absorbing neighbor merge preserving seed 0, scale-normalized `ConvexHull` colliders for excavated shards, concavity-preserving `DecomposedSolid` colliders (`fs_query::convex_decomp`) for open crater remainders, exact linear/angular momentum projection, First-Law energy closure (`W_inelastic == G_c * A_new + W_crush + E_kin_sep + Q_thermal` to `< 1e-10`), multi-generation `source_face` provenance, and deterministic parallel batch execution (`split_impacts_batch`).
+- **Evidence & no-claim boundary:** Crater radius and brittle fragment distributions carry explicit `Color::Estimated` authority; discrete volume (`< 1e-5` rel), mass, linear/angular momentum (`< 1e-10` rel), and First-Law energy balance (`< 1e-10` rel) carry `NumericalKind::Exact` discrete-conservation audits enforced fail-closed before publication. No claim of dynamic crack-tip stress-intensity propagation or mesh-objective continuum fracture toughness validation beyond the declared crater-energy model.

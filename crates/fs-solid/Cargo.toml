@@ -38,6 +38,7 @@ fs-exec = { path = "../fs-exec" }
 fs-feec = { path = "../fs-feec" }
 fs-fft = { path = "../fs-fft" }
 fs-ga = { path = "../fs-ga" }
+fs-geom = { path = "../fs-geom" }
 fs-la = { path = "../fs-la" }
 fs-ladder = { path = "../fs-ladder" }
 fs-modal = { path = "../fs-modal" }
@@ -50,6 +51,8 @@ fs-plate = { path = "../fs-plate" }
 fs-ports = { path = "../fs-ports", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query" }
+fs-rand = { path = "../fs-rand" }
+fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-scenario = { path = "../fs-scenario" }
 fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
@@ -58,7 +61,6 @@ fs-time = { path = "../fs-time" }
 
 [dev-dependencies]
 fs-thermochem = { path = "../fs-thermochem" }
-fs-rand = { path = "../fs-rand" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ivl = { path = "../fs-ivl" }
 fs-mms = { path = "../fs-mms" }
@@ -102,6 +104,10 @@ path = "tests/hyperelastic_2d/main.rs"
 [[test]]
 name = "hyperelastic_3d"
 path = "tests/hyperelastic_3d/main.rs"
+
+[[test]]
+name = "impact_split_battery"
+path = "tests/impact_split_battery.rs"
 
 [[test]]
 name = "koiter"

@@ -1229,10 +1229,31 @@ impl DynamicRod {
                 * self.valid.segment_lengths_m[seg]
                 * self.sections[seg].twice_energy_per_length(dg0, dk0);
             v_start_total += v0;
-            seg_start.push((dg0, dk0, v0));
+            let relative = state.rod.frames[seg]
+                .inverse()
+                .compose(state.rod.frames[seg + 1])
+                .map_err(group_error)?;
+            let half = So3::exp(relative.log().scale(0.5)).map_err(group_error)?;
+            seg_start.push(SegmentStart {
+                dg0,
+                dk0,
+                relative,
+                half,
+            });
         }
         let ke_start = self.kinetic_energy(state)?;
         let energy_start = ke_start + v_start_total;
+        if !energy_start.is_finite() {
+            return Err(SolidError::InvalidInput {
+                what: "initial rod energy is not finite".into(),
+            });
+        }
+        let energy_closes = |end: f64, work: f64| {
+            let scale = energy_start.abs().max(end.abs()).max(work.abs()).max(1.0);
+            end.is_finite()
+                && work.is_finite()
+                && ((end - energy_start) - work).abs() <= opts.newton.energy_tol_rel * scale
+        };
 
         if n_free == 0 {
             let receipt = RodStepReceipt {
@@ -1296,24 +1317,10 @@ impl DynamicRod {
             if !rn.is_finite() {
                 return Err(SolidError::NewtonStalled { history });
             }
-            if rn <= opts.newton.residual_tol {
-                // Verify energy closure budget before accepting the iterate.
-                let energy_end = eval.kinetic_energy_j + eval.potential_energy_j;
-                let energy_defect = ((energy_end - energy_start) - eval.work_in_j).abs();
-                let energy_scale = energy_start
-                    .abs()
-                    .max(energy_end.abs())
-                    .max(eval.work_in_j.abs())
-                    .max(1.0);
-                if energy_defect <= opts.newton.energy_tol_rel * energy_scale
-                    || iter + 1 == opts.newton.max_iters
-                {
-                    if energy_defect > opts.newton.energy_tol_rel * energy_scale {
-                        return Err(SolidError::NewtonStalled { history });
-                    }
-                    converged = true;
-                    break;
-                }
+            let energy_end = eval.kinetic_energy_j + eval.potential_energy_j;
+            if rn <= opts.newton.residual_tol && energy_closes(energy_end, eval.work_in_j) {
+                converged = true;
+                break;
             }
 
             // Reassemble banded Jacobian on iter 0 or whenever modified-Newton
@@ -1460,6 +1467,11 @@ impl DynamicRod {
         next_state.validate(nodes)?;
         let ke_end = self.kinetic_energy(&next_state)?;
         let pe_end = self.potential_energy(&next_state)?;
+        // Publishing rounds the increments back into world positions. The
+        // caller's stored state must close the same budget as the Newton trial.
+        if !energy_closes(ke_end + pe_end, final_eval.work_in_j) {
+            return Err(SolidError::NewtonStalled { history });
+        }
         let final_res_vec: Vec<f64> = free
             .iter()
             .map(|&dof| final_eval.residual[dof / 6][dof % 6])
@@ -1481,7 +1493,7 @@ impl DynamicRod {
     fn evaluate_em_residual(
         &self,
         state: &RodState,
-        seg_start: &[([f64; 3], [f64; 3], f64)],
+        seg_start: &[SegmentStart],
         loads: &RodLoads,
         dr: &[[f64; 3]],
         theta: &[[f64; 3]],
@@ -1531,7 +1543,6 @@ impl DynamicRod {
         // 2. Exact Noether-balanced Gonzalez discrete-gradient segment forces & torques.
         let mut pe_end = 0.0;
         for seg in 0..self.segment_count() {
-            let (dg0, dk0, v0) = seg_start[seg];
             let (seg_r, v1) = segment_em_residual(
                 self.valid.segment_lengths_m[seg],
                 self.valid.ref_kinematics[seg],
@@ -1540,9 +1551,7 @@ impl DynamicRod {
                 state.rod.frames[seg],
                 state.rod.positions[seg + 1],
                 state.rod.frames[seg + 1],
-                dg0,
-                dk0,
-                v0,
+                &seg_start[seg],
                 dr[seg],
                 theta[seg],
                 dr[seg + 1],
@@ -1615,7 +1624,7 @@ impl DynamicRod {
     fn assemble_em_jacobian(
         &self,
         state: &RodState,
-        seg_start: &[([f64; 3], [f64; 3], f64)],
+        seg_start: &[SegmentStart],
         loads: &RodLoads,
         dr: &[[f64; 3]],
         theta: &[[f64; 3]],
@@ -1678,7 +1687,6 @@ impl DynamicRod {
             let l0 = self.valid.segment_lengths_m[seg];
             let ref_k = self.valid.ref_kinematics[seg];
             let sec = self.sections[seg];
-            let (dg0, dk0, v0) = seg_start[seg];
             let pair = [seg, seg + 1];
             let mut local_k = [[0.0; 12]; 12];
             for col in 0..12 {
@@ -1724,9 +1732,7 @@ impl DynamicRod {
                     state.rod.frames[seg],
                     state.rod.positions[seg + 1],
                     state.rod.frames[seg + 1],
-                    dg0,
-                    dk0,
-                    v0,
+                    &seg_start[seg],
                     dra_p,
                     tha_p,
                     drb_p,
@@ -1740,9 +1746,7 @@ impl DynamicRod {
                     state.rod.frames[seg],
                     state.rod.positions[seg + 1],
                     state.rod.frames[seg + 1],
-                    dg0,
-                    dk0,
-                    v0,
+                    &seg_start[seg],
                     dra_m,
                     tha_m,
                     drb_m,
@@ -1801,6 +1805,13 @@ impl DynamicRod {
     }
 }
 
+struct SegmentStart {
+    dg0: [f64; 3],
+    dk0: [f64; 3],
+    relative: So3,
+    half: So3,
+}
+
 struct EmResidualEval {
     residual: Vec<[f64; 6]>,
     kinetic_energy_j: f64,
@@ -1821,29 +1832,33 @@ fn segment_em_residual(
     rot_a0: So3,
     r_b0: [f64; 3],
     rot_b0: So3,
-    dg_0: [f64; 3],
-    dk_0: [f64; 3],
-    v_seg_0: f64,
+    start: &SegmentStart,
     dr_a: [f64; 3],
     theta_a: [f64; 3],
     dr_b: [f64; 3],
     theta_b: [f64; 3],
 ) -> Result<([[f64; 6]; 2], f64), SolidError> {
     let (s_ref, phi_ref) = ref_kinematics;
-    let r_a1 = [r_a0[0] + dr_a[0], r_a0[1] + dr_a[1], r_a0[2] + dr_a[2]];
-    let r_b1 = [r_b0[0] + dr_b[0], r_b0[1] + dr_b[1], r_b0[2] + dr_b[2]];
-    let rot_a1 = rot_a0
-        .body_plus(So3Tangent::new(vector(theta_a)))
-        .map_err(group_error)?;
-    let rot_b1 = rot_b0
-        .body_plus(So3Tangent::new(vector(theta_b)))
+    let (dg_0, dk_0) = (start.dg0, start.dk0);
+    let advance_a = So3::exp(So3Tangent::new(vector(theta_a))).map_err(group_error)?;
+    let advance_b = So3::exp(So3Tangent::new(vector(theta_b))).map_err(group_error)?;
+    let rot_a1 = rot_a0.compose(advance_a).map_err(group_error)?;
+    // Update AᵀB in the body frame. Forming both world rotations first
+    // needlessly couples a small relative turn to the global orientation.
+    let relative = advance_a
+        .inverse()
+        .compose(start.relative)
+        .and_then(|r| r.compose(advance_b))
         .map_err(group_error)?;
 
-    // End-of-step strains and elastic energy via the single geodesic-midpoint owner.
-    let kin_1 = Kinematics::from_nodes(&[r_a1, r_b1], &[rot_a1, rot_b1], l0, 0)?;
-    let (g1_raw, k1_raw) = kin_1.strains();
-    let s1 = [g1_raw[0] + 1.0, g1_raw[1], g1_raw[2]];
-    let dg_1 = [s1[0] - s_ref[0], s1[1] - s_ref[1], s1[2] - s_ref[2]];
+    // Accumulate both rotation and translation in strain coordinates. Adding
+    // dr to world positions first can erase Newton corrections in stiff rods.
+    let dr_ba = vsub(vector(dr_b), vector(dr_a));
+    let kin_1 = Kinematics::from_chord(dr_ba, l0, rot_a1, relative.log())?;
+    let s0 = vadd(vector(s_ref), vector(dg_0));
+    let ds = kin_1.local_chord_increment(s0, start.half, advance_a)?;
+    let dg_1 = array(vadd(vector(dg_0), ds));
+    let (_, k1_raw) = kin_1.strains();
     let dk_1 = [
         k1_raw[0] - phi_ref[0] / l0,
         k1_raw[1] - phi_ref[1] / l0,
@@ -1852,11 +1867,7 @@ fn segment_em_residual(
     let v_seg_1 = 0.5 * l0 * sec.twice_energy_per_length(dg_1, dk_1);
 
     // Midpoint configuration for Noether-exact spatial angular momentum balance.
-    let r_bam = Vec3::new(
-        (r_b0[0] - r_a0[0]) + 0.5 * (dr_b[0] - dr_a[0]),
-        (r_b0[1] - r_a0[1]) + 0.5 * (dr_b[1] - dr_a[1]),
-        (r_b0[2] - r_a0[2]) + 0.5 * (dr_b[2] - dr_a[2]),
-    );
+    let r_bam = vadd(vsub(vector(r_b0), vector(r_a0)), dr_ba.scale(0.5));
     let rot_am = rot_a0
         .body_plus(So3Tangent::new(vector(theta_a).scale(0.5)))
         .map_err(group_error)?;
@@ -1926,15 +1937,20 @@ fn segment_em_residual(
         alpha_a.transpose().apply(w_a_sp),
         alpha_b.transpose().apply(w_b_sp),
     );
-    let d1 = vsub(vsub(vector(dr_b), vector(dr_a)), w_mid.cross(r_bam));
+    let d1 = vsub(dr_ba, w_mid.cross(r_bam));
     let d2 = vsub(w_b_sp, w_a_sp);
 
     // Exact Gonzalez objective discrete-gradient projection preserving both
     // linear & angular momentum identically while matching V(n+1) - V(n).
     let eta1 = d1.scale(1.0 / l0);
     let eta2 = d2;
+    // For the quadratic section law ΔV is exactly midpoint stress times
+    // strain increment. Subtracting two prestressed energies before dividing
+    // by the small projection denominator amplifies their rounding errors.
+    let dk = vsub(vector(dk_1), vector(dk_0));
+    let energy_change = l0 * (n_mat.dot(ds) + m_mat.dot(dk));
+    let delta_v = energy_change - (n0.dot(d1) + m0.dot(d2));
     let denom = eta1.dot(eta1) + eta2.dot(eta2);
-    let delta_v = (v_seg_1 - v_seg_0) - (n0.dot(d1) + m0.dot(d2));
     let (n_alg, m_alg) = if denom > 1e-30 {
         let coeff = delta_v / denom;
         (

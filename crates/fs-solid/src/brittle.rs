@@ -24,6 +24,11 @@ use fs_material::brittle::BrittleCrackBandSettings;
 /// Explicit conforming seams with conservative transfer to separated traces.
 pub mod topology;
 
+/// Energy-budgeted on-the-fly dynamic impact crater fracture with concave
+/// remainders and momentum/energy-conserving separation recoil
+/// (`frankensim-physika-uplift-root-0vyf4.10`).
+pub mod impact_split;
+
 /// A bounded refusal while deriving a crack band from admitted reference geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TetCrackBandGeometryError {

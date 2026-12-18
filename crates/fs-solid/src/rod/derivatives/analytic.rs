@@ -52,9 +52,19 @@ impl Kinematics {
             return Err(invalid("rod kinematics require matching nodes/frames, a valid segment and positive finite reference length"));
         }
         let relative = frames[segment+1].body_minus(frames[segment]).map_err(group_error)?;
-        let half = So3::exp(relative.scale(0.5)).map_err(group_error)?;
-        let midpoint = frames[segment].compose(half).map_err(group_error)?;
         let delta = vsub(vector(positions[segment+1]),vector(positions[segment]));
+        Self::from_chord(delta, length, frames[segment], relative)
+    }
+
+    /// Evaluate a chord in its geodesic midpoint frame for a validated length.
+    pub(in crate::rod) fn from_chord(
+        delta: Vec3,
+        length: f64,
+        frame: So3,
+        relative: So3Tangent,
+    ) -> Result<Self, SolidError> {
+        let half = So3::exp(relative.scale(0.5)).map_err(group_error)?;
+        let midpoint = frame.compose(half).map_err(group_error)?;
         let d = Vec3::new(delta.x/length,delta.y/length,delta.z/length);
         let local = midpoint.inverse().rotate(d).map_err(group_error)?;
         if array(local).iter().chain(&array(relative.angular)).any(|v| !v.is_finite()) {
@@ -65,6 +75,27 @@ impl Kinematics {
 
     pub(in crate::rod) fn strains(&self) -> ([f64;3],[f64;3]) {
         ([self.local.x-1.0,self.local.y,self.local.z], [self.relative.angular.x/self.length,self.relative.angular.y/self.length,self.relative.angular.z/self.length])
+    }
+
+    /// For an incremental chord, include the change of the original chord's frame.
+    /// With M = A H, the initial orientation A cancels from M₁ᵀ M₀.
+    pub(in crate::rod) fn local_chord_increment(
+        &self,
+        start_chord: Vec3,
+        start_half: So3,
+        advance_a: So3,
+    ) -> Result<Vec3, SolidError> {
+        let change = advance_a
+            .compose(self.half)
+            .and_then(|end| end.inverse().compose(start_half))
+            .map_err(group_error)?;
+        // Use only the correction in Quat::rotate. Adding it to a nearly
+        // unit chord and then subtracting the reference loses axial strain.
+        let q = change.as_quat();
+        let v = Vec3::new(q.x, q.y, q.z);
+        let t = vadd(start_chord.scale(q.w), v.cross(start_chord));
+        let turned = v.cross(t).scale(2.0 / (q.w * q.w + v.dot(v)));
+        Ok(vadd(turned, self.local))
     }
 
     /// n and m are current section resultants; the two diagonal arrays are

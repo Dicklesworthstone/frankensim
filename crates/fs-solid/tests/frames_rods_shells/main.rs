@@ -84,6 +84,8 @@ mod membrane;
 mod membrane_tabulated;
 #[path = "../membrane_viscosity.rs"]
 mod membrane_viscosity;
+#[path = "../residual_port_flexibility.rs"]
+mod residual_port_flexibility;
 #[path = "../rod_analytic_thermal.rs"]
 mod rod_analytic_thermal;
 #[path = "../rod_fatigue.rs"]
