@@ -543,6 +543,140 @@ pub(super) fn lower_acoustic_string_family(
     })
 }
 
+#[allow(clippy::too_many_lines)]
+fn enumerate_kirchhoff_plate_modes(
+    mode_count: usize,
+    aspect: f64,
+    dy_over_dx: f64,
+    h_over_dx: f64,
+) -> Vec<(f64, usize, usize)> {
+    let aspect2 = aspect * aspect;
+    if (dy_over_dx - 1.0).abs() == 0.0 && (h_over_dx - 1.0).abs() == 0.0 {
+        let norm = 1.0 + aspect2;
+        let n_f = mode_count as f64;
+        let mut lo = 0.0_f64;
+        let mut hi = (n_f * n_f + aspect2).min(1.0 + aspect2 * n_f * n_f);
+        let count_le = |r: f64| -> usize {
+            let mut total = 0_usize;
+            let p_max = (r - aspect2).max(0.0).sqrt().floor() as usize;
+            for p in 1..=p_max.max(1) {
+                let pf = p as f64;
+                let rem = r - pf * pf;
+                if rem < aspect2 {
+                    break;
+                }
+                let q_max = (rem / aspect2).sqrt().floor() as usize;
+                total = total.saturating_add(q_max);
+                if total >= mode_count {
+                    return total;
+                }
+            }
+            total
+        };
+        for _ in 0..48 {
+            let mid = 0.5 * (lo + hi);
+            if count_le(mid) >= mode_count {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let cut = hi * (1.0 + 1.0e-9) + 1.0e-9;
+        let p_max = (cut - aspect2).max(0.0).sqrt().floor() as usize;
+        let mut pairs = Vec::with_capacity(mode_count.saturating_mul(2));
+        for p in 1..=p_max.max(1) {
+            let pf = p as f64;
+            let rem = cut - pf * pf;
+            if rem < aspect2 {
+                break;
+            }
+            let q_max = (rem / aspect2).sqrt().floor() as usize;
+            for q in 1..=q_max {
+                let qf = q as f64;
+                pairs.push(((pf * pf + aspect2 * qf * qf) / norm, p, q));
+            }
+        }
+        pairs.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        pairs.truncate(mode_count);
+        return pairs;
+    }
+
+    let aspect4 = aspect2 * aspect2;
+    let c2 = dy_over_dx * aspect4;
+    let r_val = |pf: f64, qf: f64| -> f64 {
+        let p2 = pf * pf;
+        let q2 = qf * qf;
+        p2 * p2 + 2.0 * h_over_dx * aspect2 * p2 * q2 + c2 * q2 * q2
+    };
+    let r11 = r_val(1.0, 1.0);
+    let n_f = mode_count as f64;
+    let mut lo = 0.0_f64;
+    let mut hi = r_val(n_f, 1.0).min(r_val(1.0, n_f));
+    let max_q_for_p = |pf: f64, r: f64| -> usize {
+        let p2 = pf * pf;
+        let p4 = p2 * p2;
+        if r < p4 {
+            return 0;
+        }
+        let c1 = 2.0 * h_over_dx * aspect2 * p2;
+        let disc = (c1 * c1 + 4.0 * c2 * (r - p4)).max(0.0);
+        let q2 = (-c1 + disc.sqrt()) / (2.0 * c2);
+        if q2 < 1.0 {
+            0
+        } else {
+            q2.sqrt().floor() as usize
+        }
+    };
+    let count_le = |r: f64| -> usize {
+        let mut total = 0_usize;
+        let p_max = r.max(0.0).sqrt().sqrt().floor() as usize;
+        for p in 1..=p_max.max(1) {
+            let q_max = max_q_for_p(p as f64, r);
+            if q_max == 0 {
+                break;
+            }
+            total = total.saturating_add(q_max);
+            if total >= mode_count {
+                return total;
+            }
+        }
+        total
+    };
+    for _ in 0..56 {
+        let mid = 0.5 * (lo + hi);
+        if count_le(mid) >= mode_count {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let cut = hi * (1.0 + 1.0e-9) + 1.0e-9;
+    let p_max = cut.max(0.0).sqrt().sqrt().floor() as usize;
+    let mut pairs = Vec::with_capacity(mode_count.saturating_mul(2));
+    for p in 1..=p_max.max(1) {
+        let pf = p as f64;
+        let q_max = max_q_for_p(pf, cut);
+        if q_max == 0 {
+            break;
+        }
+        for q in 1..=q_max {
+            let qf = q as f64;
+            pairs.push(((r_val(pf, qf) / r11).sqrt(), p, q));
+        }
+    }
+    pairs.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    pairs.truncate(mode_count);
+    pairs
+}
+
 pub(super) fn lower_acoustic_plate_family(
     ctx: &AcousticFamilyContext<'_>,
     graph: &mut LoweringGraph,
@@ -614,25 +748,52 @@ pub(super) fn lower_acoustic_plate_family(
         } else {
             None
         };
-        // Enumerate candidate (p, q) pairs in ascending Kirchhoff frequency order
-        // f_{p,q} = f_1 * (p^2 + aspect^2 * q^2) / (1 + aspect^2).
-        let aspect2 = aspect * aspect;
-        let norm = 1.0 + aspect2;
-        let max_idx = ((mode_count as f64).sqrt().ceil() as usize + 4).max(8);
-        let mut pairs: Vec<(f64, usize, usize)> = Vec::with_capacity(max_idx * max_idx);
-        for p in 1..=max_idx {
-            let pf = p as f64;
-            for q in 1..=max_idx {
-                let qf = q as f64;
-                pairs.push(((pf * pf + aspect2 * qf * qf) / norm, p, q));
+        let dy_over_dx = match ctx.member.parameters.get("orthotropic_dy_dx_ratio") {
+            Some(&(val, dims)) => {
+                if !(val.is_finite() && val > 0.0) {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!(
+                            "orthotropic_dy_dx_ratio must be positive finite, got {val}"
+                        ),
+                    });
+                }
+                recorder.record_declared_field(
+                    "orthotropic_dy_dx_ratio",
+                    val,
+                    dims,
+                    &scope,
+                    "orthotropic_dy_dx_ratio",
+                );
+                val
             }
-        }
-        pairs.sort_by(|a, b| {
-            a.0.total_cmp(&b.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        pairs.truncate(mode_count);
+            None => 1.0,
+        };
+        let h_over_dx = match ctx.member.parameters.get("orthotropic_h_dx_ratio") {
+            Some(&(val, dims)) => {
+                if !(val.is_finite() && val >= 0.0) {
+                    return Err(LoweringError::Invalid {
+                        item: scope,
+                        detail: format!(
+                            "orthotropic_h_dx_ratio must be non-negative finite, got {val}"
+                        ),
+                    });
+                }
+                recorder.record_declared_field(
+                    "orthotropic_h_dx_ratio",
+                    val,
+                    dims,
+                    &scope,
+                    "orthotropic_h_dx_ratio",
+                );
+                val
+            }
+            None => 1.0,
+        };
+        // Enumerate the `mode_count` lowest-frequency simply-supported rectangular
+        // Kirchhoff plate modes (Navier exact closed form for isotropic and
+        // unrotated orthotropic bending rigidities D_x, H, D_y).
+        let pairs = enumerate_kirchhoff_plate_modes(mode_count, aspect, dy_over_dx, h_over_dx);
 
         let stiffness_damping_s = acoustic_optional_nonnegative(
             ctx.member,
@@ -1463,7 +1624,7 @@ impl AcousticAssemblySpec {
             )?);
         }
 
-        // 2. Simply-supported isotropic Kirchhoff ThinPlate.
+        // 2. Simply-supported isotropic or unrotated orthotropic Kirchhoff ThinPlate.
         if let Some(plate) = assembly.plate {
             if plate.clamped {
                 return Err(LoweringError::Invalid {
@@ -1486,7 +1647,7 @@ impl AcousticAssemblySpec {
             if plate.material_angle_rad != 0.0 {
                 return Err(LoweringError::Invalid {
                     item: scope,
-                    detail: "rotated orthotropic ThinPlate (material_angle_rad != 0) is not lowered by the isotropic Kirchhoff plate family".to_owned(),
+                    detail: "rotated orthotropic ThinPlate (material_angle_rad != 0) is not lowered by the closed-form Navier Kirchhoff plate family".to_owned(),
                 });
             }
             if plate.thermoelastic.is_some() || plate.kelvin_voigt_bending.is_some() {
@@ -1508,8 +1669,6 @@ impl AcousticAssemblySpec {
                 && plate.e2_pa.is_finite()
                 && plate.e2_pa > 0.0
                 && plate.nu12.is_finite()
-                && plate.nu12 > -1.0
-                && plate.nu12 < 0.5
                 && plate.g12_pa.is_finite()
                 && plate.g12_pa > 0.0
                 && plate.damping_ratio.is_finite()
@@ -1520,17 +1679,14 @@ impl AcousticAssemblySpec {
                     detail: "ThinPlate contains invalid or non-finite geometric/material parameters".to_owned(),
                 });
             }
-            if (plate.e1_pa - plate.e2_pa).abs() > 1.0e-12 * plate.e1_pa {
+            let nu21 = plate.nu12 * (plate.e2_pa / plate.e1_pa);
+            if !(plate.nu12 > -1.0 && nu21 > -1.0 && plate.nu12 * nu21 < 1.0) {
                 return Err(LoweringError::Invalid {
                     item: scope,
-                    detail: "orthotropic ThinPlate (e1_pa != e2_pa) is not lowered by the isotropic Kirchhoff plate family".to_owned(),
-                });
-            }
-            let expected_g = plate.e1_pa / (2.0 * (1.0 + plate.nu12));
-            if (plate.g12_pa - expected_g).abs() > 1.0e-6 * expected_g {
-                return Err(LoweringError::Invalid {
-                    item: scope,
-                    detail: "non-isotropic shear modulus g12_pa on ThinPlate is not lowered by the isotropic Kirchhoff plate family".to_owned(),
+                    detail: format!(
+                        "ThinPlate Poisson ratios violate positive-definite orthotropic compliance (nu12={}, nu21={nu21})",
+                        plate.nu12
+                    ),
                 });
             }
             if !(1..=512).contains(&plate.n_modes) {
@@ -1540,12 +1696,40 @@ impl AcousticAssemblySpec {
                 });
             }
             let h = plate.thickness_m;
-            let rigidity = plate.e1_pa * h * h * h / (12.0 * (1.0 - plate.nu12 * plate.nu12));
+            let h3 = h * h * h;
+            let denom = 12.0 * (1.0 - plate.nu12 * nu21);
+            let d_x = plate.e1_pa * h3 / denom;
+            let d_y = plate.e2_pa * h3 / denom;
+            let d_xy = plate.g12_pa * h3 / 12.0;
+            let h_eff = nu21 * d_x + 2.0 * d_xy;
+            if !(d_x.is_finite()
+                && d_x > 0.0
+                && d_y.is_finite()
+                && d_y > 0.0
+                && h_eff.is_finite()
+                && h_eff >= 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "ThinPlate orthotropic bending rigidities (D_x, D_y, H) must be finite and non-negative".to_owned(),
+                });
+            }
             let areal_mass = plate.density_kg_m3 * h;
             let m_modal = 0.25 * areal_mass * plate.length_m * plate.width_m;
             let inv_a2 = 1.0 / (plate.length_m * plate.length_m);
             let inv_b2 = 1.0 / (plate.width_m * plate.width_m);
-            let f11 = 0.5 * PI * (rigidity / areal_mass).sqrt() * (inv_a2 + inv_b2);
+            let is_isotropic = (d_y - d_x).abs() <= 1.0e-12 * d_x
+                && (h_eff - d_x).abs() <= 1.0e-6 * d_x;
+            let f11 = if is_isotropic {
+                0.5 * PI * (d_x / areal_mass).sqrt() * (inv_a2 + inv_b2)
+            } else {
+                0.5 * PI
+                    * ((d_x * inv_a2 * inv_a2
+                        + 2.0 * h_eff * inv_a2 * inv_b2
+                        + d_y * inv_b2 * inv_b2)
+                        / areal_mass)
+                        .sqrt()
+            };
             let aspect = plate.length_m / plate.width_m;
 
             let mut params = BTreeMap::from([
@@ -1560,6 +1744,16 @@ impl AcousticAssemblySpec {
                 );
                 params.insert("mode_count".to_owned(), (plate.n_modes as f64, Dims::NONE));
                 params.insert("aspect_ratio".to_owned(), (aspect, Dims::NONE));
+                if !is_isotropic {
+                    params.insert(
+                        "orthotropic_dy_dx_ratio".to_owned(),
+                        (d_y / d_x, Dims::NONE),
+                    );
+                    params.insert(
+                        "orthotropic_h_dx_ratio".to_owned(),
+                        (h_eff / d_x, Dims::NONE),
+                    );
+                }
             } else {
                 let c1 = 2.0 * plate.damping_ratio * m_modal * (2.0 * PI * f11);
                 params.insert("modal_damping_n_s_m".to_owned(), (c1, DAMPING_DIMS));
@@ -1709,9 +1903,11 @@ impl AcousticAssemblySpec {
                         detail: format!("pluck.height_m must be finite, got {}", pluck.height_m),
                     });
                 }
-                if s.n_modes >= 2 {
-                    params.insert("pluck_fraction".to_owned(), (pluck.station_frac, Dims::NONE));
-                }
+                params.insert("pluck_fraction".to_owned(), (pluck.station_frac, Dims::NONE));
+                params.insert(
+                    "pluck_displacement_m".to_owned(),
+                    (pluck.height_m, LENGTH_DIMS),
+                );
             }
             if s.n_modes >= 2 {
                 params.insert("mode_count".to_owned(), (s.n_modes as f64, Dims::NONE));

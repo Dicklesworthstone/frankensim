@@ -8144,6 +8144,9 @@ fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
     assert_eq!(spec.members[3].name, "cavity_neck");
     assert_eq!(spec.members[3].coupled_to.as_deref(), Some("cavity"));
 
+    assert_eq!(spec.members[1].parameters["pluck_fraction"].0, 0.2);
+    assert_eq!(spec.members[1].parameters["pluck_displacement_m"].0, 0.002);
+
     // Verify exact Helmholtz resonance frequency from lowered compliance & neck inertance.
     let c_air = (1.4 * 287.058 * 288.15_f64).sqrt();
     let a = 0.045_f64;
@@ -8167,6 +8170,30 @@ fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
     assert!(lowered.node_map.contains_key("cavity.compliance"));
     assert!(lowered.node_map.contains_key("cavity_neck.inertance"));
 
+    // Non-input emergence check: the plucked string carries the exact Fourier
+    // sine projection of the triangular pluck, transfers energy into the
+    // coupled Kirchhoff plate across the bridge spring during stepping,
+    // dissipates positive heat to the ambient sink, and closes the energy
+    // ledger to machine precision.
+    let string_node = lowered.node_map["string.modal_bank"];
+    let plate_node = lowered.node_map["plate.modal_bank"];
+    let p_frac = 0.2_f64;
+    let h_pluck = 0.002_f64;
+    let init_string = lowered
+        .system
+        .state::<fs_system::elements::ModalBankState>(string_node)
+        .expect("string.modal_bank exposes ModalBankState");
+    for n in 1..=8_usize {
+        let nf = n as f64;
+        let expected_q = (2.0 * h_pluck
+            / (std::f64::consts::PI * std::f64::consts::PI * nf * nf * p_frac * (1.0 - p_frac)))
+            * (nf * std::f64::consts::PI * p_frac).sin();
+        assert!(
+            (init_string.displacement[n - 1] - expected_q).abs() <= 1.0e-14,
+            "mode {n} pluck projection mismatch: got={} expected={expected_q}",
+            init_string.displacement[n - 1]
+        );
+    }
     let gate = CancelGate::new_clock_free();
     let dt = 1.0 / 48_000.0;
     with_cx(&gate, |cx| {
@@ -8174,7 +8201,23 @@ fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
             let _ = lowered.system.step(dt, cx).unwrap();
         }
     });
+    let after_plate = lowered
+        .system
+        .state::<fs_system::elements::ModalBankState>(plate_node)
+        .expect("plate.modal_bank exposes ModalBankState");
+    assert!(
+        after_plate.displacement.iter().any(|&q| q.abs() > 0.0),
+        "bridge-coupled Kirchhoff plate must be excited by the plucked string"
+    );
     assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert!(
+        lowered.system.ledger().sink_heat_j() > 0.0,
+        "damped plucked guitar must dissipate positive heat to ambient sink"
+    );
+    assert!(
+        lowered.system.ledger().stored_change_j() < 0.0,
+        "damped plucked guitar must draw down its initial elastic stored energy"
+    );
 
     // 2. Closed-open cylindrical clarinet bore with explicit multi-mode duct count + Rayleigh string.
     let clarinet = AcousticAssembly {
@@ -8243,6 +8286,83 @@ fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
     assert!(lowered_rayleigh.node_map.contains_key("soundboard.modal_mass"));
     assert!(lowered_rayleigh.node_map.contains_key("string.bridge_spring"));
 
+    // 3b. Unrotated orthotropic Sitka-spruce Kirchhoff ThinPlate lowers cleanly
+    //     and matches exact Navier orthotropic eigenfrequencies (and single-mode
+    //     plucked string preserves both pluck_fraction and pluck_displacement_m).
+    let mut spruce_guitar = guitar.clone();
+    {
+        let p = spruce_guitar.plate.as_mut().unwrap();
+        p.e1_pa = 11.0e9;
+        p.e2_pa = 0.85e9;
+        p.nu12 = 0.37;
+        p.g12_pa = 0.75e9;
+        p.n_modes = 8;
+    }
+    let spruce_spec = AcousticAssemblySpec::from_acoustic_assembly("spruce_guitar", &spruce_guitar)
+        .expect("unrotated orthotropic Sitka-spruce plate translates cleanly");
+    let p_params = &spruce_spec.members[0].parameters;
+    let nu21 = 0.37 * (0.85e9 / 11.0e9);
+    let h = 0.003_f64;
+    let denom = 12.0 * (1.0 - 0.37 * nu21);
+    let d_x = 11.0e9 * h * h * h / denom;
+    let d_y = 0.85e9 * h * h * h / denom;
+    let d_xy = 0.75e9 * h * h * h / 12.0;
+    let h_eff = nu21 * d_x + 2.0 * d_xy;
+    let areal = 450.0 * h;
+    let a2 = 0.48_f64 * 0.48_f64;
+    let b2 = 0.36_f64 * 0.36_f64;
+    let f11_exact = 0.5
+        * std::f64::consts::PI
+        * ((d_x / (a2 * a2) + 2.0 * h_eff / (a2 * b2) + d_y / (b2 * b2)) / areal).sqrt();
+    assert!((p_params["modal_frequency_hz"].0 - f11_exact).abs() <= 1.0e-12 * f11_exact);
+    assert!((p_params["orthotropic_dy_dx_ratio"].0 - d_y / d_x).abs() <= 1.0e-12);
+    assert!((p_params["orthotropic_h_dx_ratio"].0 - h_eff / d_x).abs() <= 1.0e-12);
+    let mut lowered_spruce = registry
+        .lower_acoustic_assembly("spruce_guitar", &spruce_guitar, None, &cards)
+        .expect("unrotated orthotropic Sitka-spruce guitar lowers into kernel System");
+    with_cx(&gate, |cx| {
+        for _ in 0..10 {
+            let _ = lowered_spruce.system.step(dt, cx).unwrap();
+        }
+    });
+    assert!(lowered_spruce.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert!(lowered_spruce.system.ledger().sink_heat_j() > 0.0);
+
+    // Single-mode plucked string keeps both pluck_fraction and pluck_displacement_m.
+    let mut mono_string = rayleigh_guitar.clone();
+    mono_string.soundboard = None;
+    {
+        let s = mono_string.string.as_mut().unwrap();
+        s.n_modes = 1;
+        s.bending_stiffness_n_m2 = 0.0;
+    }
+    let mono_spec = AcousticAssemblySpec::from_acoustic_assembly("mono_string", &mono_string)
+        .expect("single-mode plucked string translates");
+    assert_eq!(mono_spec.members[0].parameters["pluck_fraction"].0, 0.2);
+    assert_eq!(
+        mono_spec.members[0].parameters["pluck_displacement_m"].0,
+        0.002
+    );
+    let mut lowered_mono = registry
+        .lower_acoustic_assembly("mono_string", &mono_string, None, &cards)
+        .expect("single-mode plucked string lowers with nonzero pluck energy");
+    let mono_mass = lowered_mono.node_map["string.mass"];
+    let expected_q1 = (2.0 * h_pluck
+        / (std::f64::consts::PI * std::f64::consts::PI * p_frac * (1.0 - p_frac)))
+        * (std::f64::consts::PI * p_frac).sin();
+    let mono_init = lowered_mono
+        .system
+        .state::<Motion>(mono_mass)
+        .expect("string.mass exposes Motion");
+    assert!((mono_init.position_m - expected_q1).abs() <= 1.0e-14);
+    with_cx(&gate, |cx| {
+        for _ in 0..10 {
+            let _ = lowered_mono.system.step(dt, cx).unwrap();
+        }
+    });
+    assert!(lowered_mono.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    assert!(lowered_mono.system.ledger().sink_heat_j() > 0.0);
+
     // 4. Fail-closed refusals: never silently drop unsupported physics or fields.
     let mut humid = guitar.clone();
     humid.ambient.relative_humidity = 0.5;
@@ -8256,9 +8376,9 @@ fn typed_acoustic_assembly_lowers_through_registry_with_oracles_and_refusals() {
     clamped_plate.plate.as_mut().unwrap().clamped = true;
     assert!(AcousticAssemblySpec::from_acoustic_assembly("clamped", &clamped_plate).is_err());
 
-    let mut ortho_plate = guitar.clone();
-    ortho_plate.plate.as_mut().unwrap().e2_pa = 1.0e9;
-    assert!(AcousticAssemblySpec::from_acoustic_assembly("ortho", &ortho_plate).is_err());
+    let mut rotated_ortho_plate = spruce_guitar.clone();
+    rotated_ortho_plate.plate.as_mut().unwrap().material_angle_rad = 0.35;
+    assert!(AcousticAssemblySpec::from_acoustic_assembly("rot_ortho", &rotated_ortho_plate).is_err());
 
     let mut with_bow = guitar.clone();
     with_bow.bow = Some(BowStroke {

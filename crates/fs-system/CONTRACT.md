@@ -44,6 +44,20 @@ These are initial conditions for the existing midpoint components; they do
 not establish legacy AcousticAssembly backend parity or radiated audio.
 Focused G0/G1 cases live in `tests/lowering_registry/acoustic_initial_state.rs`.
 
+## Typed `AcousticAssembly` pluck forwarding and orthotropic Kirchhoff plates (`3gc12.11.14`)
+
+`AcousticAssemblySpec::from_acoustic_assembly_with_duct_modes` forwards both
+`pluck.station_frac` (`pluck_fraction`) and `pluck.height_m`
+(`pluck_displacement_m`) for single-mode and multi-mode strings rather than
+dropping the pluck height. The built-in `plate` family also accepts optional
+dimensionless `orthotropic_dy_dx_ratio` (`D_y / D_x > 0`) and
+`orthotropic_h_dx_ratio` (`H / D_x >= 0`) to lower unrotated simply-supported
+orthotropic Kirchhoff `ThinPlate` declarations (`material_angle_rad == 0`) with
+exact Navier eigenfrequencies while continuing to refuse rotated orthotropic,
+clamped, prestressed, nonlinear, and thermoelastic/Kelvin-Voigt bending plates.
+Legacy `fs-couple` nonlinear `AcousticAssembly` backend parity remains outside
+this contract.
+
 ## Explicit free-root articulated assemblies
 
 With `slices`, `owners.mbd.articulated-tree` lowers an explicit `free` joint
