@@ -82,7 +82,7 @@ fn material(
                         200.0,
                         upper,
                     )
-                    .with("lot", 7.0, 7.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 7.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],
@@ -112,7 +112,7 @@ fn material(
                         310.0,
                         800.0,
                     )
-                    .with("lot", 7.0, 7.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 7.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::ConstantWithinValidity,
                 observations: vec![],

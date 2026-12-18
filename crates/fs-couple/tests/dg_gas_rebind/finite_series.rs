@@ -242,10 +242,9 @@ fn g3_shared_inventory_admits_actual_summed_volume_and_one_complete_source() {
             gas.model().clone(),
             core::f64::consts::PI * RADIUS * RADIUS * LENGTH + GAP_VOLUME,
         ),
-        (
-            gas.model().with_composition(composition(0.5)).unwrap(),
-            volume(),
-        ),
+        // The wrong inventory is a 50/50 A/B mixture. The active parcel
+        // contains only A, so it cannot supply the missing B source.
+        (binary_source(), volume()),
     ] {
         let mut wrong =
             ClosedGasParcel::new(model_source, gas.point().clone(), inventory_volume).unwrap();

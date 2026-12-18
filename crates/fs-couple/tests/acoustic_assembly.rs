@@ -137,6 +137,21 @@ fn peak_abs(x: &[f64]) -> f64 {
     x.iter().fold(0.0_f64, |m, &v| m.max(v.abs()))
 }
 
+// The analytic pressure includes string damping and geometric spreading.
+// The receiver's causal absorption filter acts even on a two-sample record.
+fn string_pressure_before_absorption(
+    assembly: &AcousticAssembly,
+) -> fs_couple::acoustic_realize::RealizedAssembly {
+    use fs_couple::air_path::GasAbsorptionModel;
+    let options = RealizeOptions {
+        observer_absorption: Some(GasAbsorptionModel::Lossless),
+        ..RealizeOptions::default()
+    };
+    let output = realize_assembly_with_options(assembly, &options).unwrap();
+    assert_eq!(output.observer_absorption.law, GasAbsorptionModel::Lossless);
+    output
+}
+
 #[test]
 fn g1_string_observer_matches_damped_acceleration_in_pascals() {
     let mut assembly = plucked(20.0, 0.006, 0.003);
@@ -147,10 +162,9 @@ fn g1_string_observer_matches_damped_acceleration_in_pascals() {
         beta_s: 0.0,
     });
     assembly.duration_s = 2.0 / f64::from(assembly.sample_rate_hz);
-    // Two samples bypass the unrelated block atmospheric absorption operator.
     let string = assembly.string.as_ref().unwrap();
     let pluck = assembly.pluck.unwrap();
-    let output = realize_assembly(&assembly).unwrap();
+    let output = string_pressure_before_absorption(&assembly);
     let omega = core::f64::consts::PI / string.length_m
         * (string.tension_n / string.lin_density_kg_m).sqrt();
     let decay: f64 = 60.0;
@@ -186,16 +200,15 @@ fn g1_authored_string_loss_matches_higher_mode_pressure_without_inferred_spectru
         for bending in [0.0, 0.03] {
             let mut assembly = plucked(20.0, 0.006, 0.003);
             assembly.sample_rate_hz = 16_000;
-            // Two samples bypass the unrelated block absorption operator.
             assembly.duration_s = 2.0 / f64::from(assembly.sample_rate_hz);
             let string = assembly.string.as_mut().unwrap();
             string.width_m = 0.001;
             string.n_modes = 2;
             string.damping_ratio = authored;
             string.bending_stiffness_n_m2 = bending;
-            let first_two = realize_assembly(&assembly).unwrap();
+            let first_two = string_pressure_before_absorption(&assembly);
             assembly.string.as_mut().unwrap().n_modes = 3;
-            let first_three = realize_assembly(&assembly).unwrap();
+            let first_three = string_pressure_before_absorption(&assembly);
             let string = assembly.string.as_ref().unwrap();
             let pluck = assembly.pluck.unwrap();
             let k = 3.0 * pi / string.length_m;
@@ -296,9 +309,9 @@ fn g1_string_observer_even_mode_has_signed_jerk_and_refines() {
         });
         assembly.sample_rate_hz = rate;
         assembly.duration_s = 2.0 / f64::from(rate);
-        let odd = realize_assembly(&assembly).unwrap();
+        let odd = string_pressure_before_absorption(&assembly);
         assembly.string.as_mut().unwrap().n_modes = 2;
-        let both = realize_assembly(&assembly).unwrap();
+        let both = string_pressure_before_absorption(&assembly);
         let string = assembly.string.as_ref().unwrap();
         let pluck = assembly.pluck.unwrap();
         let k = core::f64::consts::TAU / string.length_m;
@@ -311,8 +324,8 @@ fn g1_string_observer_even_mode_has_signed_jerk_and_refines() {
         let dt = 1.0 / f64::from(rate);
         for i in 0..2 {
             let t = (i + 1) as f64 * dt;
-            let expected =
-                factor * q0 * omega.powi(2) * ((omega * (t - dt)).cos() - (omega * t).cos()) / dt;
+            // Linear held modes report instantaneous jerk at the endpoint.
+            let expected = factor * q0 * omega.powi(3) * (omega * t).sin();
             let actual = both.pressure_pa[i] - odd.pressure_pa[i];
             assert!(
                 actual < 0.0,
@@ -323,10 +336,10 @@ fn g1_string_observer_even_mode_has_signed_jerk_and_refines() {
                 "even pressure {actual} vs {expected} Pa at {rate} Hz"
             );
         }
-        // Compare the first backward difference to continuous jerk at its
-        // midpoint, where the difference has second-order truncation error.
-        let continuous = factor * q0 * omega.powi(3) * (omega * dt / 2.0).sin();
-        errors.push(((both.pressure_pa[0] - odd.pressure_pa[0]) / continuous - 1.0).abs());
+        // An independent centered acceleration difference at t = dt must
+        // approach the observed jerk with second-order truncation error.
+        let centered = factor * q0 * omega.powi(2) * (1.0 - (2.0 * omega * dt).cos()) / (2.0 * dt);
+        errors.push((centered / (both.pressure_pa[0] - odd.pressure_pa[0]) - 1.0).abs());
     }
     assert!(
         errors[0] > 3.9 * errors[1] && errors[1] > 3.9 * errors[2],
@@ -348,7 +361,7 @@ fn g1_string_observer_nonlinear_pressure_includes_stretching_force() {
         });
         assembly.sample_rate_hz = rate;
         assembly.duration_s = 2.0 / f64::from(rate);
-        let output = realize_assembly(&assembly).unwrap();
+        let output = string_pressure_before_absorption(&assembly);
         let string = assembly.string.as_ref().unwrap();
         let pluck = assembly.pluck.unwrap();
         let pi = core::f64::consts::PI;

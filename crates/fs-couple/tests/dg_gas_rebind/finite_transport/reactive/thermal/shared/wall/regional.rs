@@ -32,7 +32,9 @@ fn source_card(viscosity_upper: f64) -> (MaterialCard, PropertyKey, ResolvedHeat
     let mut claims = ClaimSet::new();
     for (_, claim) in base.claims().claims_ordered() {
         let mut claim = claim.clone();
-        claim.validity = claim.validity.with("lot", 7.0, 8.0);
+        claim.validity = claim
+            .validity
+            .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 8.0);
         claims.insert_claim(claim).unwrap();
     }
     for (name, dims, values, upper) in [
@@ -44,7 +46,7 @@ fn source_card(viscosity_upper: f64) -> (MaterialCard, PropertyKey, ResolvedHeat
         ),
         ("arm_time", Dims([0, 0, 1, 0, 0, 0]), [4e-5; 3], 800.0),
         (
-            "young_viscosity",
+            YOUNG_VISCOSITY_PROPERTY,
             DynViscosity::DIMS,
             [70.0, 100.0, 250.0],
             viscosity_upper,
@@ -69,7 +71,7 @@ fn source_card(viscosity_upper: f64) -> (MaterialCard, PropertyKey, ResolvedHeat
                         200.0,
                         upper,
                     )
-                    .with("lot", 7.0, 8.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 8.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],
@@ -113,7 +115,7 @@ fn source_card(viscosity_upper: f64) -> (MaterialCard, PropertyKey, ResolvedHeat
 fn local_wall(
     card: &MaterialCard,
     temperature: f64,
-    lot: f64,
+    binder_kg_m3: f64,
     thickness: f64,
     loss: Loss,
 ) -> LocalMaterialWall {
@@ -124,7 +126,7 @@ fn local_wall(
     ];
     match loss {
         Loss::Elastic => {}
-        Loss::Kelvin => properties.push(("young_viscosity", DynViscosity::DIMS)),
+        Loss::Kelvin => properties.push((YOUNG_VISCOSITY_PROPERTY, DynViscosity::DIMS)),
         Loss::Maxwell => properties.extend([
             ("arm_modulus", Pressure::DIMS),
             ("arm_time", Dims([0, 0, 1, 0, 0, 0])),
@@ -143,7 +145,9 @@ fn local_wall(
         .collect::<Vec<_>>();
     let material = resolve_material_state_point(
         card,
-        &body_point(temperature).with("lot", lot).unwrap(),
+        &body_point(temperature)
+            .with_quantity(BINDER, BINDER_QUANTITY, binder_kg_m3)
+            .unwrap(),
         &requirements,
         MaterialPropertySelection::SingleClaimOnly,
     )
@@ -388,7 +392,8 @@ fn g1_one_body_preserves_distinct_regional_material_heat_and_maxwell_history() {
     assert!((report.wall_parameter_work_j - work_per_k * (t - 300.0)).abs() < 1e-13);
     for (i, receipt) in receipts.iter().enumerate() {
         assert_eq!(receipt, regions(candidate.nodes())[i].material());
-        assert_eq!(receipt.query().axes()["lot"], 7.0 + i as f64);
+        assert_eq!(receipt.query().axes()[BINDER], 7.0 + i as f64);
+        assert_eq!(receipt.query().axis_quantities()[BINDER], BINDER_QUANTITY);
         assert_eq!(receipt.query().axes()["T"], t);
         for name in ["density", "young_modulus", "poisson_ratio"] {
             assert_eq!(

@@ -40,7 +40,7 @@ fn body_point(t: f64) -> QueryPoint {
             t,
         )
         .unwrap()
-        .with("lot", 7.0)
+        .with_quantity(BINDER, BINDER_QUANTITY, 7.0)
         .unwrap()
 }
 
@@ -88,7 +88,7 @@ fn body_material(
                         200.0,
                         800.0,
                     )
-                    .with("lot", 7.0, 7.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 7.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],

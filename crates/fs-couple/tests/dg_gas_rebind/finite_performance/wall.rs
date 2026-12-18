@@ -35,7 +35,7 @@ const THICKNESS: f64 = 2e-5;
 const MODULUS: f64 = 1e8;
 const SLOPE: f64 = -0.001;
 
-fn point(t: f64, lot: f64) -> QueryPoint {
+fn point(t: f64, binder_kg_m3: f64) -> QueryPoint {
     QueryPoint::new()
         .with_quantity(
             "T",
@@ -46,7 +46,7 @@ fn point(t: f64, lot: f64) -> QueryPoint {
             t,
         )
         .unwrap()
-        .with("lot", lot)
+        .with_quantity(BINDER, BINDER_QUANTITY, binder_kg_m3)
         .unwrap()
 }
 
@@ -83,7 +83,7 @@ fn material(density_slope: f64, elastic_upper: f64) -> (MaterialCard, ResolvedHe
             800.0,
         ),
         (
-            "young_viscosity",
+            YOUNG_VISCOSITY_PROPERTY,
             DynViscosity::DIMS,
             [70.0, 100.0, 250.0],
             800.0,
@@ -108,7 +108,7 @@ fn material(density_slope: f64, elastic_upper: f64) -> (MaterialCard, ResolvedHe
                         200.0,
                         upper,
                     )
-                    .with("lot", 7.0, 8.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 8.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],
@@ -139,7 +139,7 @@ fn material(density_slope: f64, elastic_upper: f64) -> (MaterialCard, ResolvedHe
                     310.0,
                     800.0,
                 )
-                .with("lot", 7.0, 8.0),
+                .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 8.0),
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
             observations: vec![],
@@ -179,14 +179,14 @@ fn material(density_slope: f64, elastic_upper: f64) -> (MaterialCard, ResolvedHe
     (card, curve)
 }
 
-fn wall(card: &MaterialCard, lot: f64, thickness: f64, kelvin: bool) -> LocalMaterialWall {
+fn wall(card: &MaterialCard, binder_kg_m3: f64, thickness: f64, kelvin: bool) -> LocalMaterialWall {
     let mut properties = vec![
         ("density", Density::DIMS),
         ("young_modulus", Pressure::DIMS),
         ("poisson_ratio", Dims::NONE),
     ];
     if kelvin {
-        properties.push(("young_viscosity", DynViscosity::DIMS));
+        properties.push((YOUNG_VISCOSITY_PROPERTY, DynViscosity::DIMS));
     }
     let requirements = properties
         .into_iter()
@@ -201,7 +201,7 @@ fn wall(card: &MaterialCard, lot: f64, thickness: f64, kelvin: bool) -> LocalMat
         .collect::<Vec<_>>();
     let source = resolve_material_state_point(
         card,
-        &point(300.0, lot),
+        &point(300.0, binder_kg_m3),
         &requirements,
         MaterialPropertySelection::SingleClaimOnly,
     )
@@ -418,8 +418,8 @@ fn warm_uniform_and_regional_loads_retain_original_sources_motion_and_terminal_m
             assert_eq!(a.material().card_identity(), card.content_hash());
             assert_eq!(a.material().query().axes()["T"], 320.0);
             assert_eq!(
-                a.material().query().axes()["lot"],
-                b.material().query().axes()["lot"]
+                a.material().query().axes()[BINDER],
+                b.material().query().axes()[BINDER]
             );
             for property in ["density", "young_modulus", "poisson_ratio"] {
                 assert_eq!(

@@ -70,7 +70,7 @@ fn network() -> (Parcels, Nodes, Inputs) {
     }
     let first = gas(&cold);
     let reservoir = ClosedGasParcel::new(
-        first.model().with_composition(composition(0.1)).unwrap(),
+        cold.model().with_composition(composition(0.1)).unwrap(),
         point(300.0, 180_000.0),
         6.0 * first.volume_m3(),
     )
@@ -132,7 +132,23 @@ fn nozzles() -> [SnapshotNozzleLink; 2] {
 // Independent ideal-mixture masses and NASA integrals for the declared fixture:
 // species A/B have molar masses 0.028/0.044 and Cp/R = 3.5/4.5 + 0.001*T.
 fn species_masses(gas: &ClosedGasParcel) -> [f64; 2] {
-    let fractions = gas.model().thermodynamics().mole_composition().fractions();
+    // Zero species are absent from an active parcel. Recover the inventory
+    // by identity before comparing the initially pure A to the mixed state.
+    let model = gas.model().thermodynamics();
+    let mut fractions = [0.0; 2];
+    for (component, &x) in model
+        .components()
+        .iter()
+        .zip(model.mole_composition().fractions())
+    {
+        let name = component.species().as_str();
+        if name == "A" {
+            fractions[0] = x;
+        } else {
+            assert_eq!(name, "B", "unexpected species in binary fixture");
+            fractions[1] = x;
+        }
+    }
     let mean_mass = fractions[0] * 0.028 + fractions[1] * 0.044;
     [
         gas.mass_kg() * fractions[0] * 0.028 / mean_mass,

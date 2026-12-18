@@ -173,7 +173,11 @@ fn g1_joint_exchange_uses_energy_midpoints_and_pays_both_native_material_works()
         assert!((actual.interface.conductance_w_k - g).abs() < 1e-13);
         assert!((q - DT * g * (tbm - tgm)).abs() <= joint_controls().exchange.source_tolerance_j);
         assert_eq!(actual.interface.source.card_identity(), card.content_hash());
-        assert_eq!(actual.interface.source.query().axes()["lot"], 7.0);
+        assert_eq!(actual.interface.source.query().axes()[BINDER], 7.0);
+        assert_eq!(
+            actual.interface.source.query().axis_quantities()[BINDER],
+            BINDER_QUANTITY
+        );
         assert_eq!(actual.interface.source.query().axes()["T"], tbm);
 
         let motion = frozen

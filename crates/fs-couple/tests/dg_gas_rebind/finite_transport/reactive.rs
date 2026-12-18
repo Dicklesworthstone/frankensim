@@ -45,9 +45,13 @@ fn mixture(fractions: [f64; 3]) -> Composition {
 }
 
 fn reaction(scale: f64) -> GasReaction {
+    reaction_for_inert(scale, 0.004, 2.5)
+}
+
+fn reaction_for_inert(scale: f64, inert_mass: f64, inert_cp_r: f64) -> GasReaction {
     let a = gas_support::packs("A", 0.028, 3.5, 200.0);
     let b = gas_support::packs("B", 0.028, 3.5, 200.0);
-    let inert = gas_support::packs("I", 0.004, 2.5, 200.0);
+    let inert = gas_support::packs("I", inert_mass, inert_cp_r, 200.0);
     let transport = from_packs(
         &[a.binding(), b.binding(), inert.binding()],
         mixture([0.7, 0.05, 0.25]),
@@ -59,7 +63,7 @@ fn reaction(scale: f64) -> GasReaction {
     let species = [
         ("A", 0.028, 3.5, 0.0),
         ("B", 0.028, 3.5, -RELEASE),
-        ("I", 0.004, 2.5, 0.0),
+        ("I", inert_mass, inert_cp_r, 0.0),
     ]
     .map(|(name, mass, cp_r, formation)| {
         let mut coefficients = [0.0; 9];
@@ -319,6 +323,9 @@ fn equal_nodes(actual: &MixedNodes, expected: &MixedNodes) {
 }
 // Independent molar inventory and formation-inclusive constant-Cp NASA integral.
 fn moles(gas: &ClosedGasParcel) -> [f64; 3] {
+    species_moles(gas, 0.004)
+}
+fn species_moles(gas: &ClosedGasParcel, inert_mass: f64) -> [f64; 3] {
     let model = gas.model().thermodynamics();
     let mut fractions = [0.0; 3];
     for (index, name) in ["A", "B", "I"].into_iter().enumerate() {
@@ -330,7 +337,7 @@ fn moles(gas: &ClosedGasParcel) -> [f64; 3] {
             fractions[index] = model.mole_composition().fractions()[position];
         }
     }
-    let mean_mass = 0.028 * (fractions[0] + fractions[1]) + 0.004 * fractions[2];
+    let mean_mass = 0.028 * (fractions[0] + fractions[1]) + inert_mass * fractions[2];
     fractions.map(|x| gas.mass_kg() * x / mean_mass)
 }
 fn energy(gas: &ClosedGasParcel) -> f64 {

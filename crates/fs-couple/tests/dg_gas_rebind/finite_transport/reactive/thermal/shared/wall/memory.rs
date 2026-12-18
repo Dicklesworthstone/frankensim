@@ -75,7 +75,7 @@ fn source(
             temperatures.map(|t| TAU * (1.0 + TAU_SLOPE * (t - 300.0))),
         ),
         (
-            "young_viscosity",
+            YOUNG_VISCOSITY_PROPERTY,
             DynViscosity::DIMS,
             temperatures.map(|t| 100.0 * (1.0 + 0.003 * (t - 300.0))),
         ),
@@ -99,7 +99,7 @@ fn source(
                         200.0,
                         800.0,
                     )
-                    .with("lot", 7.0, 7.0),
+                    .with_quantity(BINDER, BINDER_QUANTITY, 7.0, 7.0),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],
@@ -483,7 +483,7 @@ fn g3_kelvin_heat_elastic_zero_and_tau_only_refresh_keep_separate_accounts() {
             assert!(
                 wall_source(deposited.nodes())
                     .material()
-                    .property("young_viscosity")
+                    .property(YOUNG_VISCOSITY_PROPERTY)
                     .unwrap()
                     .value_si()
                     > 100.0

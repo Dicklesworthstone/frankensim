@@ -4,6 +4,7 @@ use fs_couple::bernoulli_aperture::wall::material::{
     AxialConstraint, FiniteGasDgBinding, FiniteGasDgLoss, FiniteGasDgNode, LocalMaterialWall,
     WallMaterialLoss,
 };
+use fs_couple::dg_port::finite_gas::transport::assembly::reactive::thermal::FiniteGasAcousticThermalError;
 use fs_duct::dg::PortInput;
 use fs_material::relaxation::{
     InternalReservoir, RelaxationAbsorption, RelaxationProcess, RelaxationRateLaw,
@@ -24,7 +25,31 @@ fn heat_budget() -> DenseExponentialBudget {
     }
 }
 
-fn molecular_wall(law: &GasReaction, active: bool) -> (FiniteGasDgNode, ClosedGasParcel) {
+// The inert molecular tracer shares the two isomers' mass and caloric law.
+// Its Cv includes one R above translation, also in the inactive control.
+const INERT_MOLAR_MASS: f64 = 0.028;
+const INERT_CP_R: f64 = 3.5;
+
+fn molecular_energy(gas: &ClosedGasParcel) -> f64 {
+    let n = species_moles(gas, INERT_MOLAR_MASS);
+    // All three authored species have constant Cv/R = 2.5 in this fixture.
+    2.5 * R * (n[0] + n[1] + n[2]) * gas.state().state().temperature - RELEASE * n[1]
+}
+
+fn molecular_solve() -> SharedFiniteGasAcousticThermalSolve {
+    let mut solve = shared_solve();
+    // Each body trial repeats the complete network, including a separate
+    // contact solve inside each molecular acoustic work trial. Budget one
+    // network allowance per body trial (two endpoints plus iterations).
+    solve.maximum_endpoint_evaluations *= solve.body_exchange.maximum_iterations + 2;
+    solve
+}
+
+fn molecular_wall(
+    law: &GasReaction,
+    active: bool,
+    offset_pa: f64,
+) -> (FiniteGasDgNode, ClosedGasParcel) {
     let mut claims = ClaimSet::new();
     let mut requirements = Vec::new();
     for (name, dims, value) in [
@@ -87,7 +112,7 @@ fn molecular_wall(law: &GasReaction, active: bool) -> (FiniteGasDgNode, ClosedGa
         vec![
             PrimitiveGasState {
                 temperature_k: 300.0,
-                composition: mixture([0.0, 0.0, 1.0]),
+                composition: model.thermodynamics().mole_composition().clone(),
             };
             2
         ],
@@ -150,7 +175,7 @@ fn molecular_wall(law: &GasReaction, active: bool) -> (FiniteGasDgNode, ClosedGa
     let propagator = wall.duct().propagator(DT, 1e-11).unwrap();
     let mut state = wall
         .duct()
-        .project_initial_state(|x| 1000.0 + 3000.0 * (1.0 - 2.0 * x / LENGTH), |_| 1e-9);
+        .project_initial_state(|x| offset_pa + 3000.0 * (1.0 - 2.0 * x / LENGTH), |_| 1e-9);
     for _ in 0..24 {
         propagator.step(&mut state, &wall_ports()).unwrap();
     }
@@ -182,8 +207,18 @@ fn wall_ports() -> Vec<PortInput> {
 }
 
 fn molecular_fixture(law: &GasReaction, active: bool) -> (Parcels, MixedNodes, MixedInputs) {
+    // The parcel already holds the mean pressure. Initialize only the
+    // zero-mean compression wave, in both the active and empty controls.
+    molecular_inventory(law, active, 0.0)
+}
+
+fn molecular_inventory(
+    law: &GasReaction,
+    active: bool,
+    offset_pa: f64,
+) -> (Parcels, MixedNodes, MixedInputs) {
     let (mut parcels, mut nodes, mut inputs) = fixture(law);
-    let (wall, gas) = molecular_wall(law, active);
+    let (wall, gas) = molecular_wall(law, active, offset_pa);
     parcels.insert(30, gas);
     nodes.insert(30, FiniteGasAcousticNode::Wall(wall));
     inputs.insert(
@@ -374,7 +409,7 @@ fn work_and_total_loss<S>(
 
 #[test]
 fn g1_original_molecular_heat_enters_transported_chemical_boundary_once() {
-    let law = reaction(50_000.0);
+    let law = reaction_for_inert(50_000.0, INERT_MOLAR_MASS, INERT_CP_R);
     let (mut parcels, mut nodes, inputs) = molecular_fixture(&law, true);
     let reactions = reactions(&law);
     let (before_gas, before_nodes) = (parcels.clone(), nodes.clone());
@@ -445,7 +480,7 @@ fn g1_original_molecular_heat_enters_transported_chemical_boundary_once() {
         .sum();
     let gas_change: f64 = parcels
         .iter()
-        .map(|(id, gas)| energy(gas) - energy(&before_gas[id]))
+        .map(|(id, gas)| molecular_energy(gas) - molecular_energy(&before_gas[id]))
         .sum();
     let native_change: f64 = nodes
         .iter()
@@ -464,7 +499,7 @@ fn g1_original_molecular_heat_enters_transported_chemical_boundary_once() {
 
 #[test]
 fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path() {
-    let law = reaction(50_000.0);
+    let law = reaction_for_inert(50_000.0, INERT_MOLAR_MASS, INERT_CP_R);
     let reactions = reactions(&law);
     let (mut parcels, mut nodes, inputs) = molecular_fixture(&law, true);
     let (mut old_gas, mut old_nodes) = (parcels.clone(), nodes.clone());
@@ -483,7 +518,7 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
     for port in ports.values_mut() {
         port.exchange.source_tolerance_j = 1e-14;
     }
-    let mut solve = shared_solve();
+    let mut solve = molecular_solve();
     solve.body_exchange.source_tolerance_j = 1e-14;
     let links = links();
     let paths = GasTransportPaths {
@@ -532,7 +567,7 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
     // beta*M/(C_body + alpha_30 + alpha_20). The small conductivity and reaction
     // changes here do not justify exact linear equality, but the effect must be
     // resolved well above the declared root allowance, not merely differ by an ulp.
-    let gas_capacity = 1.5 * R * parcels[&30].mass_kg() / 0.004;
+    let gas_capacity = 2.5 * R * parcels[&30].mass_kg() / INERT_MOLAR_MASS;
     let body_capacity = body.mass_kg * BODY_CP;
     let a = DT * (AREA / 2.0) / (GAS_DISTANCE / 0.026 + BODY_DISTANCE / 0.2);
     let expected_scale = (a / (gas_capacity + a)) * heat / (body_capacity + 2.0 * a);
@@ -543,7 +578,7 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
     assert!(report.reaction(20).unwrap().reaction.extent_mol > 1e-9);
     let gas_change: f64 = parcels
         .iter()
-        .map(|(id, gas)| energy(gas) - energy(&before_gas[id]))
+        .map(|(id, gas)| molecular_energy(gas) - molecular_energy(&before_gas[id]))
         .sum();
     let native_change: f64 = nodes
         .iter()
@@ -587,6 +622,45 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
     let (mut plain_gas, mut plain_nodes) = (zero_gas.clone(), zero_nodes.clone());
     let (mut zero_body, mut plain_body) = (initial, initial);
     body.initial = initial;
+    let plain_input = export_only(&zero_input);
+    // Without relaxation the same inflow makes parcel 30 do uncompensated
+    // work. Both ways of omitting the heat must refuse it atomically.
+    for input in [&zero_input, &plain_input] {
+        let refused = advance_shared_thermal_reacting_finite_gas_acoustic_transport_with_paths(
+            &mut zero_gas,
+            &mut zero_nodes,
+            &mut zero_body,
+            body,
+            input,
+            &reactions,
+            &ports,
+            paths,
+            DT,
+            solve,
+            &mut || false,
+        );
+        assert!(matches!(
+            refused,
+            Err(ThermalReactiveFiniteGasAcousticTransportError::Native(
+                FiniteGasDgTransportError::Gas {
+                    parcel: 30,
+                    error: FiniteGasAcousticThermalError::Reaction(
+                        GasReactionError::EntropyDecrease { .. }
+                    ),
+                }
+            ))
+        ));
+        assert_eq!(zero_gas, plain_gas);
+        assert_eq!(zero_body, plain_body);
+        all_equal(&zero_nodes, &plain_nodes);
+    }
+    // Isolate the accepted zero-source comparison from that work. Keep
+    // both other gas inlets and both thermal contacts in the network.
+    let inlets = nozzles();
+    let paths = GasTransportPaths {
+        nozzles: &inlets,
+        ..Default::default()
+    };
     let zero = advance_shared_thermal_reacting_finite_gas_acoustic_transport_with_paths(
         &mut zero_gas,
         &mut zero_nodes,
@@ -606,7 +680,7 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
         &mut plain_nodes,
         &mut plain_body,
         body,
-        &export_only(&zero_input),
+        &plain_input,
         &reactions,
         &ports,
         paths,
@@ -629,7 +703,36 @@ fn g3_molecular_heat_changes_shared_body_and_zero_source_retains_exact_old_path(
 
 #[test]
 fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
-    let law = reaction(50_000.0);
+    // G4: superimposing a static 1 kPa compression leaves the actual
+    // fixed-volume chemical endpoint outside its entropy allowance.
+    let law = reaction_for_inert(50_000.0, INERT_MOLAR_MASS, INERT_CP_R);
+    let (mut gases, mut loads, drives) = molecular_inventory(&law, true, 1000.0);
+    let (old_gases, old_loads) = (gases.clone(), loads.clone());
+    let refusal = advance_reacting_finite_gas_acoustic_transport_with_paths(
+        &mut gases,
+        &mut loads,
+        &drives,
+        &reactions(&law),
+        GasTransportPaths {
+            nozzles: &links(),
+            ..Default::default()
+        },
+        DT,
+        reactive_solve(),
+        &mut || false,
+    );
+    assert!(matches!(
+        refusal,
+        Err(ReactiveFiniteGasAcousticTransportError::Native(
+            FiniteGasDgTransportError::Gas {
+                parcel: 30,
+                error: GasReactionError::EntropyDecrease { .. },
+            }
+        ))
+    ));
+    assert_eq!(gases, old_gases);
+    all_equal(&loads, &old_loads);
+
     let reactions = reactions(&law);
     let (mut parcels, mut nodes, inputs) = molecular_fixture(&law, true);
     let (card, key, caloric) = body_material(true);
@@ -648,6 +751,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
     let (before_gas, before_nodes, before_body) = (parcels.clone(), nodes.clone(), state);
     let (mut accepted_gas, mut accepted_nodes, mut accepted_body) =
         (parcels.clone(), nodes.clone(), state);
+    let solve = molecular_solve();
     let mut polls = 0;
     let accepted = advance_shared_thermal_reacting_finite_gas_acoustic_transport_with_paths(
         &mut accepted_gas,
@@ -659,7 +763,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
         &ports,
         paths,
         DT,
-        shared_solve(),
+        solve,
         &mut || {
             polls += 1;
             false
@@ -677,7 +781,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
         &ports,
         paths,
         DT,
-        shared_solve(),
+        solve,
         &mut || {
             visited += 1;
             visited == polls
@@ -729,7 +833,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
                 &ports,
                 paths,
                 DT,
-                shared_solve(),
+                solve,
                 &mut || false,
             )
             .is_err()
@@ -762,7 +866,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
             &ports,
             paths,
             DT,
-            shared_solve(),
+            solve,
             &mut || false,
         )
         .is_err()
@@ -780,7 +884,7 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
         &ports,
         paths,
         DT,
-        shared_solve(),
+        solve,
         &mut || false,
     )
     .unwrap();
@@ -795,5 +899,6 @@ fn g4_molecular_source_refusals_and_final_cancellation_preserve_all_owners() {
         retry.combined_energy_residual_j,
         accepted.combined_energy_residual_j
     );
+    assert!(accepted.endpoint_evaluations <= solve.maximum_endpoint_evaluations);
     assert_eq!(retry.endpoint_evaluations, accepted.endpoint_evaluations);
 }

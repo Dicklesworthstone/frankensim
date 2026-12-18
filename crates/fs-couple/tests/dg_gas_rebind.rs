@@ -10,6 +10,7 @@ use fs_couple::bernoulli_aperture::paired::{
 use fs_couple::bernoulli_aperture::tube::TubeDrive;
 use fs_couple::bernoulli_aperture::two_sided::LoadedAperture;
 use fs_couple::bernoulli_aperture::viscous::ViscousSlit;
+use fs_couple::bernoulli_aperture::wall::material::YOUNG_VISCOSITY_PROPERTY;
 use fs_couple::dg_port::{DgGasRefresh, DgPortLoad, DgTerminalChannelInput, DgTerminalChannelKind};
 use fs_dcontact::Obstacle;
 use fs_duct::dg::{DgBoundary, DgDuct, DgMesh, DgState, MAX_DG_PROPAGATOR_DOFS, PortId};
@@ -49,6 +50,16 @@ const LENGTH: f64 = 0.05;
 const WIDTH: f64 = 0.001;
 const SLIT_LENGTH: f64 = 0.001;
 
+// The two synthetic wall regions hold different binder concentrations
+// (7 and 8 kg/m³) fixed as the temperature evolves. Use the same physical
+// coordinate on the material claims, query and returned state receipts.
+const BINDER: &str = "binder_concentration";
+const BINDER_QUANTITY: fs_qty::QuantitySpec =
+    fs_qty::QuantitySpec::semantic(fs_qty::semantic::SemanticType::new(
+        fs_qty::semantic::QuantityKind::MassConcentration,
+        fs_qty::semantic::ValueForm::Static,
+    ));
+
 fn composition(fraction: f64) -> Composition {
     Composition::new(
         CompositionBasis::MoleFraction,
@@ -57,10 +68,14 @@ fn composition(fraction: f64) -> Composition {
     .unwrap()
 }
 
-fn field(temperature: f64, fraction: f64, pressure: f64, length: f64) -> AxialGasField {
+fn binary_source() -> fs_material::thermochemical_gas::ThermochemicalGasModel {
     let a = gas_support::packs("A", 0.028, 3.5, 200.0);
     let b = gas_support::packs("B", 0.044, 4.5, 200.0);
-    let model = from_packs(&[a.binding(), b.binding()], composition(0.5), None).unwrap();
+    from_packs(&[a.binding(), b.binding()], composition(0.5), None).unwrap()
+}
+
+fn field(temperature: f64, fraction: f64, pressure: f64, length: f64) -> AxialGasField {
+    let model = binary_source();
     let primitive = PrimitiveGasState {
         temperature_k: temperature,
         composition: composition(fraction),
