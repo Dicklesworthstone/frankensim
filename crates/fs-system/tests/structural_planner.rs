@@ -827,13 +827,31 @@ fn execution_plan_and_system_wire_max_plus_schedule_bounds_and_karp_eigenvalue()
 
     // 1) Acyclic two-branch parallel thermal network: two independent sources feeding
     //    two heat capacities (asymmetric costs -> unique bottleneck; symmetric costs -> tied).
+    let at_rest = Motion {
+        position_m: 0.0,
+        velocity_m_s: 0.0,
+    };
     let mut b = SystemBuilder::new();
-    let h_a = b.add("heater_a", Force::new(Waveform::Constant(1.0)), ()).unwrap();
-    let m_a = b.add("mass_a", Mass::new(1.0), Motion::at_rest()).unwrap();
-    let h_b = b.add("heater_b", Force::new(Waveform::Constant(1.0)), ()).unwrap();
-    let m_b = b.add("mass_b", Mass::new(1.0), Motion::at_rest()).unwrap();
-    b.bond(m_a, "p", h_a, "p").unwrap();
-    b.bond(m_b, "p", h_b, "p").unwrap();
+    let h_a = b
+        .add(
+            "heater_a",
+            Force::new(Waveform::constant(1.0).unwrap()),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let m_a = b.add("mass_a", Mass::new(1.0).unwrap(), at_rest).unwrap();
+    let h_b = b
+        .add(
+            "heater_b",
+            Force::new(Waveform::constant(1.0).unwrap()),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let m_b = b.add("mass_b", Mass::new(1.0).unwrap(), at_rest).unwrap();
+    b.bond(b.port(m_a, "p").unwrap(), b.port(h_a, "p").unwrap())
+        .unwrap();
+    b.bond(b.port(m_b, "p").unwrap(), b.port(h_b, "p").unwrap())
+        .unwrap();
     let sys_par = b.seal().unwrap();
     let plan_par = sys_par.execution_plan();
     assert_eq!(plan_par.block_count, 2);
@@ -872,10 +890,31 @@ fn execution_plan_and_system_wire_max_plus_schedule_bounds_and_karp_eigenvalue()
     // 2) Coupled mass-spring-damper algebraic feedback loop -> component_schedule_bounds
     //    auto-tears the bidirectional coupling edges and computes Karp's cyclic eigenvalue!
     let mut b_loop = SystemBuilder::new();
-    let m = b_loop.add("mass", Mass::new(1.0), Motion::at_rest()).unwrap();
-    let k = b_loop.add("spring", Spring::new(100.0), 0.1).unwrap();
-    let d = b_loop.add("damper", Damper::new(2.0), ()).unwrap();
-    b_loop.common_flow(&[(m, "p"), (k, "p"), (d, "p")]).unwrap();
+    let m = b_loop
+        .add("mass", Mass::new(1.0).unwrap(), at_rest)
+        .unwrap();
+    let k = b_loop
+        .add("spring", Spring::new(100.0, 0.0).unwrap(), 0.1)
+        .unwrap();
+    let d = b_loop.add("damper", Damper::new(2.0).unwrap(), ()).unwrap();
+    // The two-port spring and damper are grounded at their far ends, and the
+    // damper's dissipated heat leaves at a fixed 300 K, so the loop keeps
+    // exactly the three components the schedule timings below describe.
+    for far_end in [b_loop.port(k, "b").unwrap(), b_loop.port(d, "b").unwrap()] {
+        b_loop
+            .boundary(far_end, Box::new(|_, _, v| v[0] = 0.0))
+            .unwrap();
+    }
+    let heat = b_loop.port(d, "heat").unwrap();
+    b_loop
+        .boundary(heat, Box::new(|_, _, v| v[0] = 300.0))
+        .unwrap();
+    b_loop
+        .common_flow(
+            b_loop.port(m, "p").unwrap(),
+            &[b_loop.port(k, "a").unwrap(), b_loop.port(d, "a").unwrap()],
+        )
+        .unwrap();
     let sys_loop = b_loop.seal().unwrap();
     let comp_cert = sys_loop
         .component_schedule_bounds(&[12.0, 8.0, 5.0], 1.5, 3, 1.0)
