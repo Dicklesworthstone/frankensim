@@ -11,9 +11,13 @@ description = "Value-of-information and active validation (fs-voi): the strategi
 layer = "L4"
 
 [dependencies]
+fs-ad = { path = "../fs-ad" }
 fs-blake3 = { path = "../fs-blake3" }
+fs-convection = { path = "../fs-convection" }
 fs-evidence = { path = "../fs-evidence" }
+fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
+fs-qty = { path = "../fs-qty" }
 
 [dev-dependencies]
 

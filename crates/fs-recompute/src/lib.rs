@@ -38,7 +38,10 @@ pub use semantic_determinism::{
     ComputationKey, DeterminismClass, DeterminismDisposition, ExecutionPolicy, OperationFamily,
     OutputObservation, SemanticKeyError, ToleranceRole,
 };
-pub use semiring::{EvidenceRank, SemiringError, SemiringSkipDecision, SlackProvenance};
+pub use semiring::{
+    EvidenceRank, MAX_WHY_DEGREE, MAX_WHY_WITNESSES, ProvenanceSemiringElement, SemiringError,
+    SemiringSkipDecision, SlackProvenance, WhyProvenancePolynomial,
+};
 
 use fs_ledger::{ContentHash, hash_bytes};
 use std::collections::BTreeMap;

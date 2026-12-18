@@ -186,10 +186,274 @@ impl SlackProvenance {
     }
 }
 
+/// Hard cap on the number of minimal contributing witness sets retained in one
+/// [`WhyProvenancePolynomial`] (bounded-degree Graveyard 8.9 provenance semiring).
+pub const MAX_WHY_WITNESSES: usize = 64;
+
+/// Hard cap on monomial cardinality (witness-set size) retained in one
+/// [`WhyProvenancePolynomial`].
+pub const MAX_WHY_DEGREE: usize = 8;
+
+/// Bounded-degree monotone Boolean Why-Provenance semiring polynomial
+/// (`PosBool[X]`, Green–Karvounarakis–Tannen PODS '07 / Artifact G3, bead
+/// `frankensim-rc-1109-root-3gc12.28.30`).
+///
+/// Represented canonically as a minimal-set-absorbed disjunction of conjunctions
+/// (`BTreeSet<BTreeSet<String>>`):
+/// - `zero()` = `∅` (empty disjunction — additive identity, multiplicative annihilator)
+/// - `one()` = `{∅}` (empty conjunction — multiplicative identity)
+/// - `atom(x)` = `{{x}}` (single card, equation, or assumption contributor)
+/// - `oplus` (`+`): alternative derivation paths (`A ∨ B`), absorbing supersets
+/// - `otimes` (`×`): joint dependency (`A ∧ B`), absorbing supersets
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhyProvenancePolynomial {
+    /// Minimal contributing witness sets (antichain under subset inclusion).
+    pub witnesses: BTreeSet<BTreeSet<String>>,
+    /// True if truncation occurred because witness count or degree exceeded bounds.
+    pub truncated: bool,
+}
+
+impl WhyProvenancePolynomial {
+    /// Additive identity `0` (no derivation path).
+    #[must_use]
+    pub fn zero() -> Self {
+        Self {
+            witnesses: BTreeSet::new(),
+            truncated: false,
+        }
+    }
+
+    /// Multiplicative identity `1` (empty contributor set).
+    #[must_use]
+    pub fn one() -> Self {
+        let mut witnesses = BTreeSet::new();
+        witnesses.insert(BTreeSet::new());
+        Self {
+            witnesses,
+            truncated: false,
+        }
+    }
+
+    /// Single atomic contributor (`{{label}}`).
+    #[must_use]
+    pub fn atom(label: impl Into<String>) -> Self {
+        let mut mono = BTreeSet::new();
+        mono.insert(label.into());
+        let mut witnesses = BTreeSet::new();
+        witnesses.insert(mono);
+        Self {
+            witnesses,
+            truncated: false,
+        }
+    }
+
+    /// Insert one monomial while maintaining the minimal-set antichain property
+    /// (`A ∨ (A ∧ B) = A`) and bounded degree/count caps.
+    fn insert_minimal(&mut self, candidate: BTreeSet<String>) {
+        if candidate.len() > MAX_WHY_DEGREE {
+            self.truncated = true;
+            return;
+        }
+        // If an existing witness is already a subset of `candidate`, `candidate` is absorbed.
+        if self.witnesses.iter().any(|w| w.is_subset(&candidate)) {
+            return;
+        }
+        // Remove any existing witness that is a strict superset of `candidate`.
+        self.witnesses.retain(|w| !candidate.is_subset(w));
+        if self.witnesses.len() >= MAX_WHY_WITNESSES {
+            self.truncated = true;
+            return;
+        }
+        self.witnesses.insert(candidate);
+    }
+
+    /// Semiring addition (`A ⊕ B`): alternative derivations with minimal-set absorption.
+    #[must_use]
+    pub fn oplus(&self, other: &Self) -> Self {
+        let mut out = Self {
+            witnesses: BTreeSet::new(),
+            truncated: self.truncated || other.truncated,
+        };
+        for w in &self.witnesses {
+            out.insert_minimal(w.clone());
+        }
+        for w in &other.witnesses {
+            out.insert_minimal(w.clone());
+        }
+        out
+    }
+
+    /// Semiring multiplication (`A ⊗ B`): joint dependencies (Cartesian union
+    /// of witness sets with minimal-set absorption).
+    #[must_use]
+    pub fn otimes(&self, other: &Self) -> Self {
+        if self.witnesses.is_empty() || other.witnesses.is_empty() {
+            return Self::zero();
+        }
+        let mut out = Self {
+            witnesses: BTreeSet::new(),
+            truncated: self.truncated || other.truncated,
+        };
+        for a in &self.witnesses {
+            for b in &other.witnesses {
+                let mut combined = a.clone();
+                combined.extend(b.iter().cloned());
+                out.insert_minimal(combined);
+            }
+        }
+        out
+    }
+
+    /// Flattened deterministic list of minimal witness sets for LDFI / L2 cards.
+    #[must_use]
+    pub fn minimal_witness_sets(&self) -> Vec<Vec<String>> {
+        self.witnesses
+            .iter()
+            .map(|w| w.iter().cloned().collect())
+            .collect()
+    }
+
+    /// Canonical JSON representation for ledger receipts and Galaxy-Brain L2 cards.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        let mut out = String::from("{\"witnesses\":[");
+        for (wi, w) in self.witnesses.iter().enumerate() {
+            if wi > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            for (ci, c) in w.iter().enumerate() {
+                if ci > 0 {
+                    out.push(',');
+                }
+                out.push('"');
+                for ch in c.chars() {
+                    if ch == '"' || ch == '\\' {
+                        out.push('\\');
+                    }
+                    out.push(ch);
+                }
+                out.push('"');
+            }
+            out.push(']');
+        }
+        out.push_str("],\"truncated\":");
+        out.push_str(if self.truncated { "true" } else { "false" });
+        out.push('}');
+        out
+    }
+}
+
+/// Product Provenance Semiring pairing [`SlackProvenance`] (tropical/meet
+/// authority + error slack) with [`WhyProvenancePolynomial`] (minimal
+/// contributing cards, equations, and assumptions).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProvenanceSemiringElement {
+    /// Error-slack and monotone evidence-rank component.
+    pub slack: SlackProvenance,
+    /// Minimal Boolean why-provenance polynomial.
+    pub why: WhyProvenancePolynomial,
+}
+
+impl ProvenanceSemiringElement {
+    /// Construct a validated leaf provenance element with one named contributor.
+    pub fn leaf(
+        node: ContentHash,
+        contributor: impl Into<String>,
+        error_bound: f64,
+        rank: EvidenceRank,
+    ) -> Result<Self, SemiringError> {
+        Ok(Self {
+            slack: SlackProvenance::leaf(node, error_bound, rank)?,
+            why: WhyProvenancePolynomial::atom(contributor),
+        })
+    }
+
+    /// Additive composition (alternative paths: error adds conservatively,
+    /// authority takes meet `min`, why-provenance takes `⊕`).
+    #[must_use]
+    pub fn oplus(&self, other: &Self) -> Self {
+        Self {
+            slack: self.slack.oplus(&other.slack),
+            why: self.why.oplus(&other.why),
+        }
+    }
+
+    /// Joint composition (both derivations required: error adds, authority takes
+    /// tropical meet `min`, why-provenance takes `⊗`).
+    #[must_use]
+    pub fn otimes(&self, other: &Self) -> Self {
+        Self {
+            slack: self.slack.oplus(&other.slack),
+            why: self.why.otimes(&other.why),
+        }
+    }
+
+    /// Tropical/Meet-semilattice authority bound (`min(rank_a, rank_b)`).
+    #[must_use]
+    pub const fn authority_rank(&self) -> EvidenceRank {
+        self.slack.rank
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fs_ledger::hash_bytes;
+
+    #[test]
+    fn why_provenance_polynomial_obeys_semiring_axioms_and_absorption() {
+        let a = WhyProvenancePolynomial::atom("card:steel316");
+        let b = WhyProvenancePolynomial::atom("eq:fourier-conduction");
+        let c = WhyProvenancePolynomial::atom("bc:robin-htc");
+        let z = WhyProvenancePolynomial::zero();
+        let u = WhyProvenancePolynomial::one();
+
+        // Additive identity & commutativity & associativity.
+        assert_eq!(a.oplus(&z), a);
+        assert_eq!(a.oplus(&b), b.oplus(&a));
+        assert_eq!(a.oplus(&b).oplus(&c), a.oplus(&b.oplus(&c)));
+
+        // Multiplicative identity, annihilator, commutativity, associativity.
+        assert_eq!(a.otimes(&u), a);
+        assert_eq!(u.otimes(&a), a);
+        assert_eq!(a.otimes(&z), z);
+        assert_eq!(z.otimes(&a), z);
+        assert_eq!(a.otimes(&b), b.otimes(&a));
+        assert_eq!(a.otimes(&b).otimes(&c), a.otimes(&b.otimes(&c)));
+
+        // Distributivity: a ⊗ (b ⊕ c) == (a ⊗ b) ⊕ (a ⊗ c).
+        let lhs = a.otimes(&b.oplus(&c));
+        let rhs = a.otimes(&b).oplus(&a.otimes(&c));
+        assert_eq!(lhs, rhs);
+        assert_eq!(lhs.minimal_witness_sets().len(), 2);
+
+        // Minimal-set absorption: a ⊕ (a ⊗ b) == a.
+        assert_eq!(a.oplus(&a.otimes(&b)), a);
+
+        // Product provenance element combines tropical authority meet with why-polynomial.
+        let p1 = ProvenanceSemiringElement::leaf(
+            hash_bytes(b"card-1"),
+            "card:steel316",
+            1.0e-4,
+            EvidenceRank::CertifiedInterval,
+        )
+        .unwrap();
+        let p2 = ProvenanceSemiringElement::leaf(
+            hash_bytes(b"bc-1"),
+            "bc:robin-htc",
+            2.0e-4,
+            EvidenceRank::Estimate,
+        )
+        .unwrap();
+        let joint = p1.otimes(&p2);
+        assert_eq!(joint.authority_rank(), EvidenceRank::Estimate);
+        assert_eq!(
+            joint.why.minimal_witness_sets(),
+            vec![vec!["bc:robin-htc".to_string(), "card:steel316".to_string()]]
+        );
+        assert!(joint.why.to_json().contains("card:steel316"));
+    }
 
     #[test]
     fn provenance_semiring_laws_and_anti_laundering_skip_gate() {

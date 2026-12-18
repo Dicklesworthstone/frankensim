@@ -551,3 +551,215 @@ fn normalized_field_identity_binds_parameters_and_certificate_semantics() {
     assert_eq!(fs_math::STRICT_CORE_SEMANTICS_VERSION, 1);
     assert_eq!(fs_math::STRICT_CORE_GOLDEN_HASH, 0xeb79_cab7_a016_43e5);
 }
+
+fn eval_mlp_generic<T: fs_ad::Real>(
+    weights: &[Vec<Vec<T>>],
+    biases: &[Vec<T>],
+    x: &[T],
+) -> T {
+    let mut a = x.to_vec();
+    let last = weights.len() - 1;
+    for li in 0..weights.len() {
+        let mut z = Vec::with_capacity(biases[li].len());
+        for (j, row) in weights[li].iter().enumerate() {
+            let mut acc = biases[li][j];
+            for (wij, ai) in row.iter().zip(&a) {
+                acc = acc + *wij * *ai;
+            }
+            if li < last {
+                acc = acc.tanh();
+            }
+            z.push(acc);
+        }
+        a = z;
+    }
+    a[0]
+}
+
+fn deterministic_mlp(dims: &[usize], bound: f64, seed: u64) -> MlpSdf {
+    let mut state = seed;
+    let mut next_f64 = || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 32) as f64 / f64::from(1u32 << 31)) - 1.0
+    };
+    let mut layers = Vec::with_capacity(dims.len() - 1);
+    for pair in dims.windows(2) {
+        let (n_in, n_out) = (pair[0], pair[1]);
+        let weights = (0..n_out)
+            .map(|_| (0..n_in).map(|_| 0.8 * next_f64()).collect())
+            .collect();
+        let bias = (0..n_out).map(|_| 0.35 * next_f64()).collect();
+        layers.push(Layer::new(weights, bias));
+    }
+    MlpSdf::new(layers, bound)
+}
+
+#[test]
+fn analytic_reverse_mode_ad_matches_fs_ad_dual_for_inputs_and_parameters_to_1e_10() {
+    use fs_ad::{Dual64, Real};
+
+    let net = deterministic_mlp(&[6, 10, 8, 5, 1], 1.15, 0xA11C_E501);
+    let lipschitz = net.lipschitz();
+
+    for (case_idx, x) in [
+        [0.25, -0.4, 0.72, -0.13, 0.55, -0.88],
+        [-0.91, 0.64, -0.22, 0.31, -0.47, 0.19],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let pass = net
+            .try_eval_reverse_ad(x)
+            .expect("reverse-mode AD admits matching input dim");
+        let (val_fast, grad_fast) = net
+            .try_eval_value_and_grad(x)
+            .expect("value+grad AD admits matching input dim");
+        assert_eq!(pass.value.to_bits(), net.eval(x).to_bits());
+        assert_eq!(val_fast.to_bits(), pass.value.to_bits());
+        assert_eq!(
+            grad_fast.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            pass.input_grad
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
+
+        // True analytic Euclidean gradient norm satisfies ||∇f(x)||_2 <= L.
+        let grad_l2 = pass
+            .input_grad
+            .iter()
+            .map(|g| g * g)
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            grad_l2 <= lipschitz + 1e-12,
+            "case {case_idx}: ||grad||_2 = {grad_l2:.16e} > L = {lipschitz:.16e}"
+        );
+
+        // Prepare lifted constant Dual64<1> copies of weights, biases, and inputs.
+        type D1 = Dual64<1>;
+        let base_w: Vec<Vec<Vec<D1>>> = net
+            .layers()
+            .iter()
+            .map(|l| {
+                l.weights
+                    .iter()
+                    .map(|row| row.iter().map(|&w| D1::from_f64(w)).collect())
+                    .collect()
+            })
+            .collect();
+        let base_b: Vec<Vec<D1>> = net
+            .layers()
+            .iter()
+            .map(|l| l.bias.iter().map(|&b| D1::from_f64(b)).collect())
+            .collect();
+        let base_x: Vec<D1> = x.iter().map(|&xi| D1::from_f64(xi)).collect();
+
+        // 1. Verify EVERY spatial derivative ∂f/∂x_i against forward-mode Dual64<1>.
+        let mut max_input_err = 0.0_f64;
+        for i in 0..x.len() {
+            let mut dx = base_x.clone();
+            dx[i] = D1::variable(x[i], 0);
+            let out = eval_mlp_generic(&base_w, &base_b, &dx);
+            assert!(
+                (out.re - pass.value).abs() < 1e-13,
+                "primal mismatch: dual={} vs ad={}",
+                out.re,
+                pass.value
+            );
+            let err = (pass.input_grad[i] - out.eps[0]).abs();
+            max_input_err = max_input_err.max(err);
+        }
+        assert!(
+            max_input_err < 1e-10,
+            "case {case_idx}: spatial reverse AD vs fs-ad::Dual64 error {max_input_err:.3e} >= 1e-10"
+        );
+
+        // 2. Verify EVERY weight ∂f/∂W_l[j][i] and bias ∂f/∂b_l[j] against forward-mode Dual64<1>.
+        let mut max_param_err = 0.0_f64;
+        for (li, layer) in net.layers().iter().enumerate() {
+            for j in 0..layer.weights.len() {
+                let mut db = base_b.clone();
+                db[li][j] = D1::variable(layer.bias[j], 0);
+                let out_b = eval_mlp_generic(&base_w, &db, &base_x);
+                let err_b = (pass.param_grads.layers[li].bias[j] - out_b.eps[0]).abs();
+                max_param_err = max_param_err.max(err_b);
+
+                for i in 0..layer.weights[j].len() {
+                    let mut dw = base_w.clone();
+                    dw[li][j][i] = D1::variable(layer.weights[j][i], 0);
+                    let out_w = eval_mlp_generic(&dw, &base_b, &base_x);
+                    let err_w = (pass.param_grads.layers[li].weights[j][i] - out_w.eps[0]).abs();
+                    max_param_err = max_param_err.max(err_w);
+                }
+            }
+        }
+        assert!(
+            max_param_err < 1e-10,
+            "case {case_idx}: parameter reverse AD vs fs-ad::Dual64 error {max_param_err:.3e} >= 1e-10"
+        );
+    }
+}
+
+#[test]
+fn analytic_reverse_mode_ad_is_bit_deterministic_and_at_least_10x_faster_than_finite_differences() {
+    let net = deterministic_mlp(&[32, 32, 16, 1], 1.1, 0xD00D_F00D);
+    let x: Vec<f64> = (0..32)
+        .map(|i| -0.75 + 1.5 * (i as f64) / 31.0)
+        .collect();
+
+    // Bit-exact determinism across repeated reverse-mode passes.
+    let baseline = net.eval_reverse_ad(&x);
+    for _ in 0..16 {
+        let replay = net.eval_reverse_ad(&x);
+        assert_eq!(replay.value.to_bits(), baseline.value.to_bits());
+        assert_eq!(
+            replay.input_grad.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            baseline.input_grad.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+
+    // Analytic AD agrees closely with central finite differences while running >= 10x faster.
+    let fd = net
+        .try_eval_grad_finite_difference(&x, 1e-6)
+        .expect("fd gradient");
+    let max_fd_diff = baseline
+        .input_grad
+        .iter()
+        .zip(&fd)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f64, f64::max);
+    assert!(
+        max_fd_diff < 1e-8,
+        "analytic AD vs central FD diverged: {max_fd_diff:.3e}"
+    );
+
+    let iters = 150usize;
+    let t_ad_start = std::time::Instant::now();
+    let mut ad_acc = 0.0_f64;
+    for _ in 0..iters {
+        let g = net.eval_grad(&x);
+        ad_acc += g[0];
+    }
+    let ad_elapsed = t_ad_start.elapsed();
+
+    let t_fd_start = std::time::Instant::now();
+    let mut fd_acc = 0.0_f64;
+    for _ in 0..iters {
+        let g = net
+            .try_eval_grad_finite_difference(&x, 1e-6)
+            .expect("fd gradient");
+        fd_acc += g[0];
+    }
+    let fd_elapsed = t_fd_start.elapsed();
+
+    assert!((ad_acc - fd_acc).abs() < 1e-5);
+    let speedup = fd_elapsed.as_secs_f64() / ad_elapsed.as_secs_f64().max(1e-12);
+    assert!(
+        speedup >= 10.0,
+        "reverse-mode AD speedup over central FD was {speedup:.2}x (ad={ad_elapsed:?}, fd={fd_elapsed:?}); expected >= 10x"
+    );
+}

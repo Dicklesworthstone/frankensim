@@ -426,4 +426,570 @@ impl SafeguardedNewtonWork {
             last_domain_error,
         })
     }
+
+    /// Evaluate and validate an advisory warm-start proposal (`u_pred`) from a
+    /// [`WarmStartPredictor`] with ZERO heap allocation before admitting it as
+    /// the starting iterate for safeguarded Newton (Artifact G9).
+    ///
+    /// # Safety & Authority Invariants
+    /// - **Zero heap allocation:** reuses `self.trial_inputs` to snapshot the
+    ///   exact baseline `u_0`, `self.step_direction` as the proposal buffer,
+    ///   and `self.trial_residual` for `F(u_pred)`.
+    /// - **Domain guard before evaluation:** rejects any non-finite coordinate
+    ///   or non-positive temperature (`T <= 0 K`) before `evaluate` is invoked.
+    /// - **Strict Armijo merit check:** admits `u_pred` only when
+    ///   `phi(u_pred) <= (1 - 2 * ARMIJO_C1) * phi(u_0)` (and strictly less
+    ///   than `base_merit`) or when `within_weights(&F(u_pred))` is true.
+    /// - **Bit-exact fallback:** on ANY refusal (predictor decline, domain
+    ///   refusal, merit rejection, shorten request, or error), `system_inputs`
+    ///   is restored bit-for-bit to `u_0` so the classical solver runs the
+    ///   exact same bit sequence as if no warm-start existed.
+    ///
+    /// # Errors
+    /// Propagates any error returned by `evaluate` (after restoring `u_0`).
+    pub fn try_warm_start<P, E, F>(
+        &mut self,
+        predictor: &P,
+        context: &WarmStartContext<'_>,
+        unknowns: &[usize],
+        input_is_temperature: &[bool],
+        system_inputs: &mut [f64],
+        base_merit: f64,
+        mut evaluate: F,
+    ) -> Result<WarmStartOutcome, E>
+    where
+        P: WarmStartPredictor + ?Sized,
+        F: FnMut(&[f64], &mut [f64]) -> Result<Option<f64>, E>,
+    {
+        if !self.save_current_inputs(unknowns, system_inputs) {
+            return Ok(WarmStartOutcome::PredictorDeclined(
+                WarmStartRefusal::DimensionMismatch,
+            ));
+        }
+        if let Err(refusal) = predictor.propose_warm_start(
+            context,
+            &self.trial_inputs,
+            &mut self.step_direction,
+        ) {
+            return Ok(WarmStartOutcome::PredictorDeclined(refusal));
+        }
+
+        // Pass 1: validate every proposed coordinate before touching system_inputs.
+        for (row, &index) in unknowns.iter().enumerate() {
+            let candidate = self.step_direction[row];
+            if index >= system_inputs.len() || index >= input_is_temperature.len() {
+                return Ok(WarmStartOutcome::RejectedDomain(
+                    TrialDomainError::NonFinite {
+                        row,
+                        input_index: index,
+                        value: f64::NAN,
+                    },
+                ));
+            }
+            if !candidate.is_finite() {
+                return Ok(WarmStartOutcome::RejectedDomain(
+                    TrialDomainError::NonFinite {
+                        row,
+                        input_index: index,
+                        value: candidate,
+                    },
+                ));
+            }
+            if input_is_temperature[index] && candidate <= 0.0 {
+                return Ok(WarmStartOutcome::RejectedDomain(
+                    TrialDomainError::NonPositiveTemperature {
+                        row,
+                        input_index: index,
+                        temperature_k: candidate,
+                    },
+                ));
+            }
+        }
+
+        // Pass 2: write proposed iterate atomically into system_inputs.
+        for (row, &index) in unknowns.iter().enumerate() {
+            system_inputs[index] = self.step_direction[row];
+        }
+
+        // Pass 3: evaluate residual at u_pred and verify O(m) Armijo merit reduction.
+        match evaluate(system_inputs, &mut self.trial_residual) {
+            Ok(Some(shorter)) => {
+                let _ = self.restore_current_inputs(unknowns, system_inputs);
+                return Ok(WarmStartOutcome::ShortenRequested { dt_s: shorter });
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = self.restore_current_inputs(unknowns, system_inputs);
+                return Err(err);
+            }
+        }
+
+        let proposal_merit = self.weighted_merit(&self.trial_residual);
+        let within = self.within_weights(&self.trial_residual);
+        let strictly_better = within
+            || (!base_merit.is_finite() && proposal_merit.is_finite())
+            || (proposal_merit < base_merit
+                && Self::armijo_accepts(base_merit, proposal_merit, 1.0, false));
+        if strictly_better {
+            let merit_ratio = if base_merit.is_finite() && base_merit > 0.0 {
+                proposal_merit / base_merit
+            } else {
+                0.0
+            };
+            Ok(WarmStartOutcome::Accepted {
+                base_merit,
+                proposal_merit,
+                merit_ratio,
+            })
+        } else {
+            let _ = self.restore_current_inputs(unknowns, system_inputs);
+            Ok(WarmStartOutcome::RejectedMerit {
+                base_merit,
+                proposal_merit,
+            })
+        }
+    }
+
+    /// Run a safeguarded damped-backtracking Newton solve with an optional
+    /// [`WarmStartPredictor`], converging the exact residual `||F(u)||_inf`
+    /// below `residual_tol` (full physics-verified convergence regardless of
+    /// whether a warm-start was admitted or rejected).
+    ///
+    /// - `evaluate(inputs, residual_out)` fills `F(u)` in-place.
+    /// - `compute_step(inputs, residual, step_out)` solves `J(u) dx = -F(u)`
+    ///   in-place into `step_out` (returning `Ok(true)` on a usable step or
+    ///   `Ok(false)` on singular Jacobian).
+    ///
+    /// # Errors
+    /// Propagates any error returned by `evaluate` or `compute_step`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_optional_warm_start<P, E, Feval, Fstep>(
+        &mut self,
+        predictor: Option<&P>,
+        context: &WarmStartContext<'_>,
+        unknowns: &[usize],
+        input_is_temperature: &[bool],
+        system_inputs: &mut [f64],
+        max_iterations: u32,
+        residual_tol: f64,
+        mut evaluate: Feval,
+        mut compute_step: Fstep,
+    ) -> Result<WarmStartSolveReport, E>
+    where
+        P: WarmStartPredictor + ?Sized,
+        Feval: FnMut(&[f64], &mut [f64]) -> Result<Option<f64>, E>,
+        Fstep: FnMut(&[f64], &[f64], &mut [f64]) -> Result<bool, E>,
+    {
+        let m = unknowns.len();
+        let mut residual = vec![0.0_f64; m];
+        let mut step = vec![0.0_f64; m];
+
+        // Evaluate baseline residual F(u_0).
+        if let Some(shorter) = evaluate(system_inputs, &mut residual)? {
+            return Ok(WarmStartSolveReport {
+                converged: false,
+                iterations: 0,
+                final_residual_inf: f64::INFINITY,
+                warm_start: WarmStartOutcome::ShortenRequested { dt_s: shorter },
+                shortened_dt_s: Some(shorter),
+            });
+        }
+        let mut merit = self.weighted_merit(&residual);
+        let mut warm_start = WarmStartOutcome::Skipped;
+
+        if let Some(pred) = predictor {
+            warm_start = self.try_warm_start(
+                pred,
+                context,
+                unknowns,
+                input_is_temperature,
+                system_inputs,
+                merit,
+                &mut evaluate,
+            )?;
+            if matches!(warm_start, WarmStartOutcome::Accepted { .. }) {
+                residual.copy_from_slice(&self.trial_residual);
+                merit = self.weighted_merit(&residual);
+            } else if let WarmStartOutcome::ShortenRequested { dt_s } = warm_start {
+                return Ok(WarmStartSolveReport {
+                    converged: false,
+                    iterations: 0,
+                    final_residual_inf: max_abs_residual(&residual),
+                    warm_start,
+                    shortened_dt_s: Some(dt_s),
+                });
+            }
+        }
+
+        let mut res_inf = max_abs_residual(&residual);
+        if res_inf <= residual_tol {
+            return Ok(WarmStartSolveReport {
+                converged: true,
+                iterations: 0,
+                final_residual_inf: res_inf,
+                warm_start,
+                shortened_dt_s: None,
+            });
+        }
+
+        let mut iterations = 0_u32;
+        while iterations < max_iterations {
+            if !compute_step(system_inputs, &residual, &mut step)? {
+                return Ok(WarmStartSolveReport {
+                    converged: false,
+                    iterations,
+                    final_residual_inf: res_inf,
+                    warm_start,
+                    shortened_dt_s: Self::shorten_dt_on_stall(context.dt_s),
+                });
+            }
+            let _ = self.save_current_inputs(unknowns, system_inputs);
+            let _ = self.load_step_direction(&step);
+            match self.search(
+                unknowns,
+                input_is_temperature,
+                system_inputs,
+                merit,
+                context.dt_s,
+                &mut evaluate,
+            )? {
+                LineSearchOutcome::Accepted {
+                    merit: next_merit, ..
+                } => {
+                    iterations += 1;
+                    residual.copy_from_slice(&self.trial_residual);
+                    merit = next_merit;
+                    res_inf = max_abs_residual(&residual);
+                    if res_inf <= residual_tol {
+                        return Ok(WarmStartSolveReport {
+                            converged: true,
+                            iterations,
+                            final_residual_inf: res_inf,
+                            warm_start,
+                            shortened_dt_s: None,
+                        });
+                    }
+                }
+                LineSearchOutcome::ShortenRequested { dt_s } => {
+                    return Ok(WarmStartSolveReport {
+                        converged: false,
+                        iterations,
+                        final_residual_inf: res_inf,
+                        warm_start,
+                        shortened_dt_s: Some(dt_s),
+                    });
+                }
+                LineSearchOutcome::Stalled { suggested_dt_s, .. } => {
+                    return Ok(WarmStartSolveReport {
+                        converged: false,
+                        iterations,
+                        final_residual_inf: res_inf,
+                        warm_start,
+                        shortened_dt_s: suggested_dt_s,
+                    });
+                }
+            }
+        }
+
+        Ok(WarmStartSolveReport {
+            converged: res_inf <= residual_tol,
+            iterations,
+            final_residual_inf: res_inf,
+            warm_start,
+            shortened_dt_s: Self::shorten_dt_on_stall(context.dt_s),
+        })
+    }
+}
+
+fn max_abs_residual(residual: &[f64]) -> f64 {
+    let mut best = 0.0_f64;
+    for &r in residual {
+        if !r.is_finite() {
+            return f64::INFINITY;
+        }
+        let a = r.abs();
+        if a > best {
+            best = a;
+        }
+    }
+    best
+}
+
+/// Read-only context supplied to a [`WarmStartPredictor`] when requesting an
+/// advisory initial iterate for a safeguarded Newton block solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WarmStartContext<'a> {
+    /// Active step size `[s]`.
+    pub dt_s: f64,
+    /// Active simulation time `[s]`.
+    pub time_s: f64,
+    /// Operating parameters (e.g. Biot/Peclet/load coordinates) for the solve.
+    pub parameters: &'a [f64],
+    /// Looped block identifier inside the system.
+    pub block_id: usize,
+}
+
+/// Zero-allocation refusal reason emitted when a [`WarmStartPredictor`]
+/// declines to propose an iterate (fail-closed to classical `u_0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmStartRefusal {
+    /// Operating parameters lie outside the predictor's `fs-regime` validity hull.
+    OutOfRegimeHull,
+    /// Hybrid event trace lies outside the trained Rough-Path signature hull or
+    /// violates event-order invariants.
+    SignatureOutOfHull,
+    /// Requested unknown vector dimension disagrees with predictor output length.
+    DimensionMismatch,
+    /// Predictor has not been calibrated or its drift guard is escalated.
+    Uncalibrated,
+    /// Predictor evaluation failed (e.g. non-finite intermediate value).
+    ModelError,
+}
+
+/// Zero-dependency L3 trait for learning-augmented or reduced-order warm-start
+/// proposals entering safeguarded Newton solves (Artifact G9).
+///
+/// Higher layers (L4 `fs-surrogate`, L6 `fs-cli`) implement this trait so L3
+/// `fs-system` NEVER depends on L4. Every proposal is purely advisory
+/// (`Estimate` authority): [`SafeguardedNewtonWork::try_warm_start`] validates
+/// finiteness, temperature positivity (`T > 0 K`), and Armijo merit decrease
+/// before accepting it, restoring `u_0` bit-for-bit on any refusal.
+pub trait WarmStartPredictor {
+    /// Fill `proposal_out` (same length as `baseline`) with a candidate iterate
+    /// without allocating. Return `Err(WarmStartRefusal)` to decline safely.
+    ///
+    /// # Errors
+    /// Returns [`WarmStartRefusal`] when the query lies outside the predictor's
+    /// valid domain, fails calibration guards, or mismatches dimensions.
+    fn propose_warm_start(
+        &self,
+        context: &WarmStartContext<'_>,
+        baseline: &[f64],
+        proposal_out: &mut [f64],
+    ) -> Result<(), WarmStartRefusal>;
+}
+
+/// Outcome of the O(m) zero-allocation warm-start admission check.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WarmStartOutcome {
+    /// No warm-start predictor was provided.
+    Skipped,
+    /// Proposal passed finiteness, `T > 0 K`, and Armijo merit reduction.
+    Accepted {
+        /// Scaled merit at baseline `u_0`.
+        base_merit: f64,
+        /// Scaled merit at admitted proposal `u_pred`.
+        proposal_merit: f64,
+        /// Ratio `proposal_merit / base_merit` (`< 1`).
+        merit_ratio: f64,
+    },
+    /// Predictor declined before any residual evaluation; `u_0` untouched.
+    PredictorDeclined(WarmStartRefusal),
+    /// Proposal violated finiteness or `T > 0 K` before `evaluate`; `u_0` untouched.
+    RejectedDomain(TrialDomainError),
+    /// Proposal failed Armijo merit decrease; `u_0` restored bit-for-bit.
+    RejectedMerit {
+        /// Scaled merit at baseline `u_0`.
+        base_merit: f64,
+        /// Scaled merit at rejected proposal `u_pred`.
+        proposal_merit: f64,
+    },
+    /// Component requested step shortening during proposal evaluation; `u_0` restored.
+    ShortenRequested {
+        /// Requested shorter step `[s]`.
+        dt_s: f64,
+    },
+}
+
+/// Diagnostic summary returned by
+/// [`SafeguardedNewtonWork::solve_with_optional_warm_start`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WarmStartSolveReport {
+    /// Whether `||F(u)||_inf <= residual_tol` was achieved.
+    pub converged: bool,
+    /// Number of Newton iterations executed after warm-start admission.
+    pub iterations: u32,
+    /// Final exact physics residual `||F(u)||_inf`.
+    pub final_residual_inf: f64,
+    /// Warm-start admission or rejection record.
+    pub warm_start: WarmStartOutcome,
+    /// Suggested shortened step if the solve stalled or requested shortening.
+    pub shortened_dt_s: Option<f64>,
+}
+
+#[cfg(test)]
+mod warm_start_tests {
+    use super::*;
+
+    struct ClosurePredictor<F>(F);
+
+    impl<F> WarmStartPredictor for ClosurePredictor<F>
+    where
+        F: Fn(&WarmStartContext<'_>, &[f64], &mut [f64]) -> Result<(), WarmStartRefusal>,
+    {
+        fn propose_warm_start(
+            &self,
+            context: &WarmStartContext<'_>,
+            baseline: &[f64],
+            proposal_out: &mut [f64],
+        ) -> Result<(), WarmStartRefusal> {
+            (self.0)(context, baseline, proposal_out)
+        }
+    }
+
+    // Nonlinear Stefan-Boltzmann radiative-equilibrium residual:
+    // F_i(T) = T_i^4 - T_eq_i^4 = 0, strictly requiring T_i > 0 K.
+    const SIGMA_SB: f64 = 5.670_374_419e-8;
+
+    fn eval_radiative(inputs: &[f64], residual: &mut [f64], targets: &[f64]) {
+        for ((r, &t), &t_eq) in residual.iter_mut().zip(inputs).zip(targets) {
+            *r = SIGMA_SB * (t.powi(4) - t_eq.powi(4));
+        }
+    }
+
+    fn step_radiative(inputs: &[f64], residual: &[f64], step: &mut [f64]) -> bool {
+        for ((dx, &t), &r) in step.iter_mut().zip(inputs).zip(residual) {
+            let jac = 4.0 * SIGMA_SB * t.powi(3);
+            if !jac.is_finite() || jac.abs() < 1e-30 {
+                return false;
+            }
+            *dx = -r / jac;
+        }
+        true
+    }
+
+    #[test]
+    fn warm_start_rejects_poisoned_proposals_with_bit_exact_classical_fallback() {
+        let targets = [1200.0_f64, 1150.0, 1100.0, 1050.0];
+        let unknowns = [0usize, 1, 2, 3];
+        let is_temp = [true; 4];
+        let ctx = WarmStartContext {
+            dt_s: 1.0,
+            time_s: 0.0,
+            parameters: &[1200.0],
+            block_id: 0,
+        };
+
+        let mut work_base = SafeguardedNewtonWork::new(4);
+        work_base.set_merit_weights(&[1.0e12; 4], &[1.0e-12; 4], 1.0e-12);
+        let mut x_base = [300.0_f64; 4];
+        let rep_base = work_base
+            .solve_with_optional_warm_start::<ClosurePredictor<fn(&WarmStartContext<'_>, &[f64], &mut [f64]) -> Result<(), WarmStartRefusal>>, (), _, _>(
+                None,
+                &ctx,
+                &unknowns,
+                &is_temp,
+                &mut x_base,
+                32,
+                1e-9,
+                |u, r| {
+                    eval_radiative(u, r, &targets);
+                    Ok(None)
+                },
+                |u, r, s| Ok(step_radiative(u, r, s)),
+            )
+            .expect("classical solve");
+        assert!(rep_base.converged);
+        assert!(rep_base.iterations >= 5, "expected >= 5 classical Newton iterations, got {}", rep_base.iterations);
+
+        // Poison 1: NaN coordinate
+        let poison_nan = ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+            out.copy_from_slice(&[1200.0, f64::NAN, 1100.0, 1050.0]);
+            Ok(())
+        });
+        // Poison 2: Non-positive temperature (<= 0 K)
+        let poison_neg_temp =
+            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+                out.copy_from_slice(&[1200.0, -45.0, 1100.0, 1050.0]);
+                Ok(())
+            });
+        // Poison 3: High-merit adversarial spike
+        let poison_high_merit =
+            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+                out.copy_from_slice(&[5000.0, 5000.0, 5000.0, 5000.0]);
+                Ok(())
+            });
+        // Poison 4: Out-of-regime refusal
+        let poison_refusal =
+            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], _: &mut [f64]| {
+                Err(WarmStartRefusal::OutOfRegimeHull)
+            });
+
+        for (label, pred) in [
+            ("nan", &poison_nan as &dyn WarmStartPredictor),
+            ("neg_temp", &poison_neg_temp as &dyn WarmStartPredictor),
+            ("high_merit", &poison_high_merit as &dyn WarmStartPredictor),
+            ("refusal", &poison_refusal as &dyn WarmStartPredictor),
+        ] {
+            let mut work = SafeguardedNewtonWork::new(4);
+            work.set_merit_weights(&[1.0e12; 4], &[1.0e-12; 4], 1.0e-12);
+            let mut x = [300.0_f64; 4];
+            let rep = work
+                .solve_with_optional_warm_start(
+                    Some(pred),
+                    &ctx,
+                    &unknowns,
+                    &is_temp,
+                    &mut x,
+                    32,
+                    1e-9,
+                    |u, r| {
+                        eval_radiative(u, r, &targets);
+                        Ok::<Option<f64>, ()>(None)
+                    },
+                    |u, r, s| Ok(step_radiative(u, r, s)),
+                )
+                .expect("poisoned solve falls back cleanly");
+            assert!(rep.converged, "{label}: did not converge");
+            assert!(
+                !matches!(rep.warm_start, WarmStartOutcome::Accepted { .. }),
+                "{label}: poisoned warm-start must be rejected, got {:?}",
+                rep.warm_start
+            );
+            assert_eq!(rep.iterations, rep_base.iterations, "{label}: iteration drift");
+            for i in 0..4 {
+                assert_eq!(
+                    x[i].to_bits(),
+                    x_base[i].to_bits(),
+                    "{label}: node {i} bit pattern drifted from unaccelerated classical solve"
+                );
+            }
+        }
+
+        // Good in-distribution warm-start (within ~1e-6 K, matching spectral-operator accuracy):
+        // reduces Newton iterations by >= 5x while converging to exact physical residual <= 1e-9 W/m^2.
+        let good_pred =
+            ClosurePredictor(|_: &WarmStartContext<'_>, _: &[f64], out: &mut [f64]| {
+                out.copy_from_slice(&[1199.999_999, 1150.000_001, 1099.999_999, 1050.000_001]);
+                Ok(())
+            });
+        let mut work_fast = SafeguardedNewtonWork::new(4);
+        work_fast.set_merit_weights(&[1.0e12; 4], &[1.0e-12; 4], 1.0e-12);
+        let mut x_fast = [300.0_f64; 4];
+        let rep_fast = work_fast
+            .solve_with_optional_warm_start(
+                Some(&good_pred),
+                &ctx,
+                &unknowns,
+                &is_temp,
+                &mut x_fast,
+                32,
+                1e-9,
+                |u, r| {
+                    eval_radiative(u, r, &targets);
+                    Ok::<Option<f64>, ()>(None)
+                },
+                |u, r, s| Ok(step_radiative(u, r, s)),
+            )
+            .expect("warm-started solve");
+        assert!(rep_fast.converged);
+        assert!(matches!(rep_fast.warm_start, WarmStartOutcome::Accepted { .. }));
+        assert!(
+            rep_fast.iterations <= rep_base.iterations / 5,
+            "expected >= 5x iteration reduction: fast={} vs base={}",
+            rep_fast.iterations,
+            rep_base.iterations
+        );
+        assert!(rep_fast.final_residual_inf <= 1e-9);
+    }
 }

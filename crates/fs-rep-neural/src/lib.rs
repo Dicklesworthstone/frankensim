@@ -122,7 +122,7 @@ impl SafeStepDerivation {
 pub enum EvaluationInput {
     /// Point-value evaluation.
     Point,
-    /// Finite-difference gradient evaluation.
+    /// Analytic reverse-mode gradient evaluation.
     Gradient,
     /// Lower endpoint of an interval box.
     IntervalLower,
@@ -340,6 +340,34 @@ pub enum TopologyHint {
     Unknown,
 }
 
+/// Exact analytic sensitivities for a single dense layer (`∂f/∂W` and `∂f/∂b`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerGradient {
+    /// Weight sensitivities `∂f/∂W[j][i]` matching [`Layer::weights`] shape.
+    pub weights: Vec<Vec<f64>>,
+    /// Bias sensitivities `∂f/∂b[j]` matching [`Layer::bias`] length.
+    pub bias: Vec<f64>,
+}
+
+/// Exact analytic parameter sensitivities across all normalized MLP layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParameterGradients {
+    /// Layer-wise weight and bias gradients in forward layer order.
+    pub layers: Vec<LayerGradient>,
+}
+
+/// Output of a single deterministic reverse-mode automatic differentiation
+/// pass over [`MlpSdf`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReverseModePass {
+    /// Scalar network output `f(x)`.
+    pub value: f64,
+    /// Exact spatial gradient `∇_x f(x)` (length `input_dim()`).
+    pub input_grad: Vec<f64>,
+    /// Exact parameter sensitivities `(∂f/∂W_l, ∂f/∂b_l)` for every layer.
+    pub param_grads: ParameterGradients,
+}
+
 /// A neural implicit chart: a coordinate MLP with a certified Lipschitz constant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MlpSdf {
@@ -402,6 +430,12 @@ impl MlpSdf {
     #[must_use]
     pub fn input_dim(&self) -> usize {
         self.layers[0].in_dim()
+    }
+
+    /// The spectrally normalized dense layers in forward order.
+    #[must_use]
+    pub fn layers(&self) -> &[Layer] {
+        &self.layers
     }
 
     /// Content identity of the normalized field and the arithmetic semantics
@@ -494,14 +528,14 @@ impl MlpSdf {
         a[0]
     }
 
-    /// A deterministic central-finite-difference gradient diagnostic.
+    /// Exact deterministic reverse-mode automatic differentiation spatial
+    /// gradient `∇_x f(x)`.
     ///
-    /// The analytic gradient of the continuous real MLP has norm at most the
-    /// certified Lipschitz constant `L`. This rounded diagnostic is not that
-    /// analytic gradient: its coordinates use distinct line segments, and its
-    /// evaluations carry floating-point error. It therefore conveys no
-    /// certificate authority. Use AD or interval-derivative evidence when a
-    /// gradient bound is load-bearing.
+    /// Uses a single forward + reverse pass through the exact governed
+    /// `det::tanh` chain rule (`d/dz tanh(z) = 1 - tanh(z)^2`) with fixed-order
+    /// accumulation for cross-run bit determinism. Unlike finite differences,
+    /// its cost is `O(|parameters|)` independent of input dimension `d` and it
+    /// incurs zero truncation step-size error.
     ///
     /// # Panics
     ///
@@ -513,20 +547,144 @@ impl MlpSdf {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// Fallible finite-difference diagnostic with exact input-dimension
-    /// admission and the same no-certificate boundary as [`Self::eval_grad`].
+    /// Fallible exact deterministic reverse-mode spatial gradient `∇_x f(x)`
+    /// with exact input-dimension admission.
     pub fn try_eval_grad(&self, x: &[f64]) -> Result<Vec<f64>, InputDimensionError> {
+        self.try_eval_value_and_grad(x).map(|(_, grad)| grad)
+    }
+
+    /// Evaluate `(f(x), ∇_x f(x))` in one deterministic reverse-mode AD pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `x.len() != self.input_dim()`. Use
+    /// [`Self::try_eval_value_and_grad`] for a structured refusal.
+    #[must_use]
+    pub fn eval_value_and_grad(&self, x: &[f64]) -> (f64, Vec<f64>) {
+        self.try_eval_value_and_grad(x)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible evaluation of `(f(x), ∇_x f(x))` via one deterministic
+    /// reverse-mode AD pass (zero parameter-gradient allocations).
+    pub fn try_eval_value_and_grad(
+        &self,
+        x: &[f64],
+    ) -> Result<(f64, Vec<f64>), InputDimensionError> {
         self.validate_input_dim(EvaluationInput::Gradient, x.len())?;
-        let h = 1e-6;
+        let activations = self.forward_activations(x);
+        let value = activations[self.layers.len()][0];
+        let mut delta = vec![1.0_f64];
+        for li in (0..self.layers.len()).rev() {
+            let layer = &self.layers[li];
+            let a_in = &activations[li];
+            let mut grad_in = matvec_t(&layer.weights, &delta);
+            if li > 0 {
+                for (g, &a) in grad_in.iter_mut().zip(a_in) {
+                    // Exact derivative of governed tanh: sech^2(z) = 1 - tanh(z)^2.
+                    *g *= 1.0 - a * a;
+                }
+            }
+            delta = grad_in;
+        }
+        Ok((value, delta))
+    }
+
+    /// Evaluate `f(x)`, exact spatial gradient `∇_x f(x)`, and exact parameter
+    /// sensitivities `(∂f/∂W_l, ∂f/∂b_l)` across every normalized layer in a
+    /// single deterministic reverse-mode AD pass.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `x.len() != self.input_dim()`. Use
+    /// [`Self::try_eval_reverse_ad`] for a structured refusal.
+    #[must_use]
+    pub fn eval_reverse_ad(&self, x: &[f64]) -> ReverseModePass {
+        self.try_eval_reverse_ad(x)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible full reverse-mode AD pass returning value, spatial gradient,
+    /// and all layer weight/bias gradients.
+    pub fn try_eval_reverse_ad(&self, x: &[f64]) -> Result<ReverseModePass, InputDimensionError> {
+        self.validate_input_dim(EvaluationInput::Gradient, x.len())?;
+        let activations = self.forward_activations(x);
+        let value = activations[self.layers.len()][0];
+        let num_layers = self.layers.len();
+        let mut layer_grads: Vec<Option<LayerGradient>> = vec![None; num_layers];
+        let mut delta = vec![1.0_f64];
+        for li in (0..num_layers).rev() {
+            let layer = &self.layers[li];
+            let a_in = &activations[li];
+            let mut d_weights = Vec::with_capacity(layer.weights.len());
+            for &dj in &delta {
+                let row = a_in.iter().map(|&ai| dj * ai).collect();
+                d_weights.push(row);
+            }
+            let d_bias = delta.clone();
+            layer_grads[li] = Some(LayerGradient {
+                weights: d_weights,
+                bias: d_bias,
+            });
+
+            let mut grad_in = matvec_t(&layer.weights, &delta);
+            if li > 0 {
+                for (g, &a) in grad_in.iter_mut().zip(a_in) {
+                    *g *= 1.0 - a * a;
+                }
+            }
+            delta = grad_in;
+        }
+        let layers = layer_grads
+            .into_iter()
+            .map(|g| g.expect("reverse pass populates every layer gradient"))
+            .collect();
+        Ok(ReverseModePass {
+            value,
+            input_grad: delta,
+            param_grads: ParameterGradients { layers },
+        })
+    }
+
+    /// Reference central finite-difference gradient diagnostic (`h > 0`),
+    /// retained explicitly for differential cross-checking and benchmarking
+    /// against exact reverse-mode AD ([`Self::try_eval_grad`]).
+    pub fn try_eval_grad_finite_difference(
+        &self,
+        x: &[f64],
+        h: f64,
+    ) -> Result<Vec<f64>, InputDimensionError> {
+        self.validate_input_dim(EvaluationInput::Gradient, x.len())?;
+        let step = if h.is_finite() && h > 0.0 { h } else { 1e-6 };
         Ok((0..x.len())
             .map(|i| {
                 let mut xp = x.to_vec();
                 let mut xm = x.to_vec();
-                xp[i] += h;
-                xm[i] -= h;
-                (self.eval_admitted(&xp) - self.eval_admitted(&xm)) / (2.0 * h)
+                xp[i] += step;
+                xm[i] -= step;
+                (self.eval_admitted(&xp) - self.eval_admitted(&xm)) / (2.0 * step)
             })
             .collect())
+    }
+
+    fn forward_activations(&self, x: &[f64]) -> Vec<Vec<f64>> {
+        let last = self.layers.len() - 1;
+        let mut activations = Vec::with_capacity(self.layers.len() + 1);
+        activations.push(x.to_vec());
+        for (li, layer) in self.layers.iter().enumerate() {
+            let a_in = activations.last().expect("previous activation present");
+            let mut z = layer.bias.clone();
+            for (j, row) in layer.weights.iter().enumerate() {
+                z[j] += dot(row, a_in);
+            }
+            if li < last {
+                for zi in &mut z {
+                    *zi = det::tanh(*zi);
+                }
+            }
+            activations.push(z);
+        }
+        activations
     }
 
     /// A GUARANTEED output enclosure of `f` over the input box `[lo, hi]`, by

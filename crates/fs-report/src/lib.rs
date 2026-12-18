@@ -47,11 +47,17 @@ use fs_project::ProjectDecisionAuthority;
 use fs_regime::{OutputClaimReceipt, ProductOutputAudit};
 use fs_session::DecisionAssessment;
 
+pub mod decision_card;
 pub mod engineering_report;
 /// The convergence-study types the engineering report renders (owned by
 /// `fs-ladder`); re-exported so a producer can attach a study without
 /// depending on that crate directly.
 pub use fs_ladder::{ConvergenceResult, ConvergenceStatus, MeshRung};
+
+pub use decision_card::{
+    DecisionCard, DecisionCardWitness, ExplainLevel, MAX_LEVEL0_BYTES, MAX_LEVEL3_BYTES,
+    ProjectedVerdict,
+};
 
 pub use engineering_report::{
     BudgetTermItem, EngineeringReport, LineageItem, MaterialReportItem, NoClaimItem, QoiReportItem,

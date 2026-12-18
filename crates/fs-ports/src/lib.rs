@@ -14,6 +14,8 @@ pub mod component;
 pub mod dirac_egraph;
 /// Compositional max-plus multi-rate co-simulation latency and critical-circuit bounds.
 pub mod schedule_bounds;
+/// Multi-physics port-seam cellular sheaf H1 obstruction verifier.
+pub mod sheaf_seam;
 /// Conservative material streams through stationary or moving control surfaces.
 pub mod surface;
 pub use adoption::{

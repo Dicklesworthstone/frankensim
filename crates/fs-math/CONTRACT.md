@@ -172,6 +172,18 @@ floating-point POLICY: FMA contraction, subnormals, NaN, ULP budgets
   (bitwise-testable identities; `quick_two_sum` requires |a| ≥ |b|,
   debug-asserted). Relocated here from fs-la's mixed-precision scope so
   fs-ivl and fs-la share one implementation (beads 6ys.8/6ys.12).
+- `eft::{CompensatedPair, sum2, sum2_pair, dot2, dot2_pair,
+  merge_compensated_tree, compensated_tree_sum, compensated_tree_sum_pair,
+  compensated_tree_dot, compensated_tree_dot_pair}` — canonical index-ordered
+  Ogita–Rump–Oishi (`Sum2`/`Dot2`) compensated reductions and zero-allocation
+  left-complete binary tree merge (`mid = len.next_power_of_two() / 2`).
+  Built solely from IEEE `+, -, *` and `two_prod_tail`, so parallel tile
+  executions across arbitrary worker counts and scheduling orders match
+  single-threaded `compensated_tree_sum`/`compensated_tree_dot` bit-for-bit
+  and cross-ISA on all finite non-overflowing operands (bead 3gc12.28.1).
+  Non-finite operands fall back to plain IEEE addition so `±inf + finite` stays
+  `±inf` rather than producing `NaN`. No correctly-rounded or overflow-free
+  universal bound is claimed beyond finite IEEE binary64 range.
 - `dd::Dd` — double-double (~106-bit significand) via std operator traits
   (+, −, ×, ÷) plus `abs/sqrt/lt`. Documented error bounds: add/sub/mul
   ≤ 2⁻¹⁰⁴ relative, div/sqrt ≤ 2⁻¹⁰³, finite non-over/underflowing

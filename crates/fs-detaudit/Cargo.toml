@@ -15,6 +15,7 @@ layer = "UTIL"
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
 fs-exec = { path = "../fs-exec" }
+fs-math = { path = "../fs-math" }
 fs-oed-e2e = { path = "../fs-oed-e2e" }
 fs-rand = { path = "../fs-rand" }
 fs-substrate = { path = "../fs-substrate" }

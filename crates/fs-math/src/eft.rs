@@ -321,6 +321,298 @@ fn nearest_norm(x: f64, y: f64) -> Option<f64> {
     }
 }
 
+/// An unevaluated compensated floating-point pair `sum + err` produced by
+/// Ogita-Rump-Oishi (`Sum2` / `Dot2`) error-free transformations.
+///
+/// The pair preserves ~106 bits of working precision across partial reductions
+/// and can be merged deterministically in a canonical index-ordered binary
+/// reduction tree via [`merge_compensated_tree`] without losing worker-count
+/// or cross-ISA bit-identity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompensatedPair {
+    /// Leading binary64 accumulator.
+    pub sum: f64,
+    /// Trailing rounding-error accumulator.
+    pub err: f64,
+}
+
+impl CompensatedPair {
+    /// Additive identity `(0.0, 0.0)`.
+    pub const ZERO: Self = Self { sum: 0.0, err: 0.0 };
+
+    /// Lift a single scalar with zero rounding residual.
+    #[inline]
+    #[must_use]
+    pub const fn from_scalar(value: f64) -> Self {
+        Self {
+            sum: value,
+            err: 0.0,
+        }
+    }
+
+    /// Accumulate one scalar via Knuth's [`two_sum`] (Ogita-Rump-Oishi `Sum2`
+    /// step).
+    ///
+    /// Non-finite inputs fall back to plain IEEE addition so `inf + finite`
+    /// stays `inf` instead of producing `NaN` from `inf - inf` inside
+    /// `two_sum`.
+    #[inline]
+    #[must_use]
+    pub fn add_scalar(self, value: f64) -> Self {
+        if !(self.sum.is_finite() && self.err.is_finite() && value.is_finite()) {
+            return Self {
+                sum: (self.sum + self.err) + value,
+                err: 0.0,
+            };
+        }
+        let (s, q) = two_sum(self.sum, value);
+        if !s.is_finite() {
+            return Self { sum: s, err: 0.0 };
+        }
+        Self {
+            sum: s,
+            err: self.err + q,
+        }
+    }
+
+    /// Merge two compensated pairs using error-free transformations,
+    /// preserving double-double residual precision across binary tree levels.
+    ///
+    /// Built exclusively from IEEE `+, -` via [`two_sum`], so identical tree
+    /// topologies produce bit-identical results across x86-64, aarch64, and
+    /// wasm32.
+    #[inline]
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        if !(self.sum.is_finite()
+            && self.err.is_finite()
+            && other.sum.is_finite()
+            && other.err.is_finite())
+        {
+            return Self {
+                sum: (self.sum + self.err) + (other.sum + other.err),
+                err: 0.0,
+            };
+        }
+        let (s_hi, s_lo) = two_sum(self.sum, other.sum);
+        if !s_hi.is_finite() {
+            return Self {
+                sum: s_hi,
+                err: 0.0,
+            };
+        }
+        let (e_hi, e_lo) = two_sum(self.err, other.err);
+        let (c, d) = two_sum(s_hi, s_lo + e_hi);
+        let (hi, lo) = two_sum(c, d + e_lo);
+        if !hi.is_finite() {
+            return Self { sum: hi, err: 0.0 };
+        }
+        Self { sum: hi, err: lo }
+    }
+
+    /// Collapse the unevaluated pair `sum + err` into a single `f64`.
+    #[inline]
+    #[must_use]
+    pub fn finalize(self) -> f64 {
+        self.sum + self.err
+    }
+}
+
+/// Ogita-Rump-Oishi (2005, Algorithm 4.3 `Sum2`) compensated summation
+/// returning the unevaluated [`CompensatedPair`].
+#[must_use]
+pub fn sum2_pair(values: &[f64]) -> CompensatedPair {
+    let Some((&first, rest)) = values.split_first() else {
+        return CompensatedPair::ZERO;
+    };
+    let mut acc = CompensatedPair::from_scalar(first);
+    for &x in rest {
+        acc = acc.add_scalar(x);
+    }
+    acc
+}
+
+/// Ogita-Rump-Oishi (2005, Algorithm 4.3 `Sum2`) compensated summation
+/// finalized to `f64`.
+#[inline]
+#[must_use]
+pub fn sum2(values: &[f64]) -> f64 {
+    sum2_pair(values).finalize()
+}
+
+/// Ogita-Rump-Oishi (2005, Algorithm 5.3 `Dot2`) compensated inner product
+/// returning the unevaluated [`CompensatedPair`].
+///
+/// Uses [`two_prod`] (hardware FMA on native targets, exact Dekker-Veltkamp
+/// split on wasm32) and [`two_sum`], so results are cross-ISA bit-identical
+/// across all finite non-overflowing inputs.
+///
+/// # Panics
+/// Panics if `a.len() != b.len()`.
+#[must_use]
+pub fn dot2_pair(a: &[f64], b: &[f64]) -> CompensatedPair {
+    assert_eq!(a.len(), b.len(), "dot2_pair slice length mismatch");
+    let Some(((&a0, a_rest), (&b0, b_rest))) = a.split_first().zip(b.split_first()) else {
+        return CompensatedPair::ZERO;
+    };
+    let mut p = a0 * b0;
+    let mut s = if a0.is_finite() && b0.is_finite() && p.is_finite() {
+        two_prod_tail(a0, b0, p)
+    } else {
+        0.0
+    };
+    for (&x, &y) in a_rest.iter().zip(b_rest) {
+        let h = x * y;
+        if !(p.is_finite() && s.is_finite() && x.is_finite() && y.is_finite() && h.is_finite()) {
+            p = (p + s) + h;
+            s = 0.0;
+            continue;
+        }
+        let r = two_prod_tail(x, y, h);
+        let (p_next, q) = two_sum(p, h);
+        if !p_next.is_finite() {
+            p = p_next;
+            s = 0.0;
+            continue;
+        }
+        p = p_next;
+        s += q + r;
+    }
+    CompensatedPair { sum: p, err: s }
+}
+
+/// Ogita-Rump-Oishi (2005, Algorithm 5.3 `Dot2`) compensated inner product
+/// finalized to `f64`.
+///
+/// # Panics
+/// Panics if `a.len() != b.len()`.
+#[inline]
+#[must_use]
+pub fn dot2(a: &[f64], b: &[f64]) -> f64 {
+    dot2_pair(a, b).finalize()
+}
+
+/// Deterministically merge index-ordered partial [`CompensatedPair`] outputs
+/// using a canonical left-complete binary tree.
+///
+/// The tree split point is `partials.len().next_power_of_two() / 2` — a pure
+/// function of the logical tile count, completely independent of thread count,
+/// scheduling order, or dynamic work-stealing. Zero heap allocation; recursion
+/// depth is `ceil(log2(partials.len()))`.
+#[must_use]
+pub fn merge_compensated_tree(partials: &[CompensatedPair]) -> CompensatedPair {
+    match partials {
+        [] => CompensatedPair::ZERO,
+        [only] => *only,
+        [left, right] => left.merge(*right),
+        _ => {
+            let mid = partials.len().next_power_of_two() / 2;
+            let (lo, hi) = partials.split_at(mid);
+            merge_compensated_tree(lo).merge(merge_compensated_tree(hi))
+        }
+    }
+}
+
+fn reduce_tiles_tree<F>(tile_count: usize, tile_offset: usize, eval_tile: &F) -> CompensatedPair
+where
+    F: Fn(usize) -> CompensatedPair,
+{
+    match tile_count {
+        0 => CompensatedPair::ZERO,
+        1 => eval_tile(tile_offset),
+        2 => eval_tile(tile_offset).merge(eval_tile(tile_offset + 1)),
+        _ => {
+            let mid = tile_count.next_power_of_two() / 2;
+            reduce_tiles_tree(mid, tile_offset, eval_tile).merge(reduce_tiles_tree(
+                tile_count - mid,
+                tile_offset + mid,
+                eval_tile,
+            ))
+        }
+    }
+}
+
+/// Canonical index-ordered Ogita-Rump-Oishi compensated tree reduction over
+/// `values` partitioned into fixed `leaf_size` tiles, returning the unevaluated
+/// [`CompensatedPair`].
+///
+/// Matches a parallel execution that evaluates [`sum2_pair`] on each
+/// `leaf_size` tile in arbitrary worker order and combines the index-ordered
+/// tile outputs with [`merge_compensated_tree`] **bit-for-bit**.
+///
+/// # Panics
+/// Panics if `leaf_size == 0`.
+#[must_use]
+pub fn compensated_tree_sum_pair(values: &[f64], leaf_size: usize) -> CompensatedPair {
+    assert!(
+        leaf_size > 0,
+        "compensated_tree_sum_pair requires leaf_size > 0"
+    );
+    if values.is_empty() {
+        return CompensatedPair::ZERO;
+    }
+    let tile_count = values.len().div_ceil(leaf_size);
+    reduce_tiles_tree(tile_count, 0, &|tile| {
+        let start = tile * leaf_size;
+        let end = (start + leaf_size).min(values.len());
+        sum2_pair(&values[start..end])
+    })
+}
+
+/// Canonical index-ordered Ogita-Rump-Oishi compensated tree sum finalized to
+/// `f64`.
+///
+/// # Panics
+/// Panics if `leaf_size == 0`.
+#[inline]
+#[must_use]
+pub fn compensated_tree_sum(values: &[f64], leaf_size: usize) -> f64 {
+    compensated_tree_sum_pair(values, leaf_size).finalize()
+}
+
+/// Canonical index-ordered Ogita-Rump-Oishi compensated tree inner product over
+/// `(a, b)` partitioned into fixed `leaf_size` tiles, returning the unevaluated
+/// [`CompensatedPair`].
+///
+/// Matches a parallel execution that evaluates [`dot2_pair`] on each
+/// `leaf_size` tile in arbitrary worker order and combines the index-ordered
+/// tile outputs with [`merge_compensated_tree`] **bit-for-bit**.
+///
+/// # Panics
+/// Panics if `a.len() != b.len()` or `leaf_size == 0`.
+#[must_use]
+pub fn compensated_tree_dot_pair(a: &[f64], b: &[f64], leaf_size: usize) -> CompensatedPair {
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "compensated_tree_dot_pair length mismatch"
+    );
+    assert!(
+        leaf_size > 0,
+        "compensated_tree_dot_pair requires leaf_size > 0"
+    );
+    if a.is_empty() {
+        return CompensatedPair::ZERO;
+    }
+    let tile_count = a.len().div_ceil(leaf_size);
+    reduce_tiles_tree(tile_count, 0, &|tile| {
+        let start = tile * leaf_size;
+        let end = (start + leaf_size).min(a.len());
+        dot2_pair(&a[start..end], &b[start..end])
+    })
+}
+
+/// Canonical index-ordered Ogita-Rump-Oishi compensated tree inner product
+/// finalized to `f64`.
+///
+/// # Panics
+/// Panics if `a.len() != b.len()` or `leaf_size == 0`.
+#[inline]
+#[must_use]
+pub fn compensated_tree_dot(a: &[f64], b: &[f64], leaf_size: usize) -> f64 {
+    compensated_tree_dot_pair(a, b, leaf_size).finalize()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +920,127 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sum2_recovers_catastrophic_cancellation() {
+        // 1e16 absorbs 1.0 completely in naive f64 summation, returning 0.0
+        // after cancelling with -1e16. Sum2 must recover the exact count.
+        let mut values = Vec::with_capacity(202);
+        values.push(1.0e16);
+        for _ in 0..200 {
+            values.push(1.0);
+        }
+        values.push(-1.0e16);
+        let naive: f64 = values.iter().sum();
+        assert_eq!(naive, 0.0, "naive sum loses the small terms");
+        assert_eq!(sum2(&values).to_bits(), 200.0_f64.to_bits());
+        for leaf in [1, 3, 7, 16, 64, 256] {
+            assert_eq!(
+                compensated_tree_sum(&values, leaf).to_bits(),
+                200.0_f64.to_bits(),
+                "compensated_tree_sum must recover 200.0 for leaf_size={leaf}"
+            );
+        }
+    }
+
+    #[test]
+    fn dot2_recovers_ill_conditioned_inner_product() {
+        // Classic Ogita-Rump-Oishi ill-conditioned dot product:
+        // (1e8 * 1e8) + sum_{k=1..=100}(1.0 * 0.25) + (-1e8 * 1e8) = 25.0.
+        let mut a = Vec::with_capacity(102);
+        let mut b = Vec::with_capacity(102);
+        a.push(1.0e8);
+        b.push(1.0e8);
+        for _ in 0..100 {
+            a.push(1.0);
+            b.push(0.25);
+        }
+        a.push(-1.0e8);
+        b.push(1.0e8);
+        let naive: f64 = a.iter().zip(&b).map(|(&x, &y)| x * y).sum();
+        assert_eq!(naive, 0.0, "naive dot loses the 25.0 residual");
+        assert_eq!(dot2(&a, &b).to_bits(), 25.0_f64.to_bits());
+        for leaf in [1, 5, 16, 32, 128] {
+            assert_eq!(
+                compensated_tree_dot(&a, &b, leaf).to_bits(),
+                25.0_f64.to_bits(),
+                "compensated_tree_dot must recover 25.0 for leaf_size={leaf}"
+            );
+        }
+    }
+
+    #[test]
+    fn merge_compensated_tree_matches_canonical_tree_sum_and_dot_bitwise() {
+        let mut seed = 0x0617_4020_05_u64;
+        for &n in &[0usize, 1, 2, 3, 4, 5, 7, 16, 63, 64, 65, 257, 1000] {
+            let a: Vec<f64> = (0..n)
+                .map(|i| {
+                    let s = if i % 13 == 0 { 1.0e8 } else { 1.0 };
+                    lcg(&mut seed) * s
+                })
+                .collect();
+            let b: Vec<f64> = (0..n).map(|_| lcg(&mut seed) * 1.0e2).collect();
+            for &leaf in &[1usize, 4, 17, 64] {
+                let sum_direct = compensated_tree_sum_pair(&a, leaf);
+                let sum_tiles: Vec<CompensatedPair> = a.chunks(leaf).map(sum2_pair).collect();
+                let sum_merged = merge_compensated_tree(&sum_tiles);
+                assert_eq!(
+                    sum_direct.sum.to_bits(),
+                    sum_merged.sum.to_bits(),
+                    "tree sum hi mismatch for n={n}, leaf={leaf}"
+                );
+                assert_eq!(
+                    sum_direct.err.to_bits(),
+                    sum_merged.err.to_bits(),
+                    "tree sum lo mismatch for n={n}, leaf={leaf}"
+                );
+
+                let dot_direct = compensated_tree_dot_pair(&a, &b, leaf);
+                let dot_tiles: Vec<CompensatedPair> = a
+                    .chunks(leaf)
+                    .zip(b.chunks(leaf))
+                    .map(|(ca, cb)| dot2_pair(ca, cb))
+                    .collect();
+                let dot_merged = merge_compensated_tree(&dot_tiles);
+                assert_eq!(
+                    dot_direct.sum.to_bits(),
+                    dot_merged.sum.to_bits(),
+                    "tree dot hi mismatch for n={n}, leaf={leaf}"
+                );
+                assert_eq!(
+                    dot_direct.err.to_bits(),
+                    dot_merged.err.to_bits(),
+                    "tree dot lo mismatch for n={n}, leaf={leaf}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compensated_reductions_preserve_non_finite_and_empty_edges() {
+        assert_eq!(sum2(&[]).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(dot2(&[], &[]).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(compensated_tree_sum(&[], 8).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            compensated_tree_dot(&[], &[], 8).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            merge_compensated_tree(&[]).finalize().to_bits(),
+            0.0_f64.to_bits()
+        );
+
+        // Infinity + finite must remain infinity (not NaN from inf - inf in two_sum).
+        assert_eq!(sum2(&[f64::INFINITY, 1.0, 2.0]), f64::INFINITY);
+        assert_eq!(sum2(&[1.0, f64::NEG_INFINITY, 2.0]), f64::NEG_INFINITY);
+        assert_eq!(
+            compensated_tree_sum(&[1.0, f64::INFINITY, 2.0, 3.0], 2),
+            f64::INFINITY
+        );
+        assert!(sum2(&[f64::INFINITY, f64::NEG_INFINITY]).is_nan());
+        assert!(sum2(&[1.0, f64::NAN, 2.0]).is_nan());
+        assert_eq!(dot2(&[f64::INFINITY, 1.0], &[1.0, 2.0]), f64::INFINITY);
+        assert!(dot2(&[f64::NAN, 1.0], &[1.0, 2.0]).is_nan());
     }
 }

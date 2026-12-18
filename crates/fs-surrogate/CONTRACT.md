@@ -287,8 +287,19 @@ and prediction-versus-actual calibration identity.
 ## No-claim boundaries
 
 - The classical ROM core is POD, exact DMD, polynomial EDMD, and
-  POD-Galerkin+DEIM with the conformal / certify-or-escalate guardrail. NEURAL
-  OPERATORS (Fourier neural operators, DeepONets via FrankenTorch) are staged;
+  POD-Galerkin+DEIM with the conformal / certify-or-escalate guardrail, plus
+  pure-Rust Chebyshev/Fourier spectral operator surrogates
+  (`ChebSpectralOperator1d`, `ChebSpectralOperator2d`,
+  `FourierSpectralOperator1d`, atop L1 `fs-cheb` + `fs-fft`), depth-2/3
+  truncated Rough-Path signatures (`RoughPathSignature`, `SignatureHull`)
+  paired with L3 `fs-regime` validity hulls and `AdaptiveSurrogateGuard`
+  drift detection, and the L4 `SpectralWarmStartPredictor` implementing L3
+  `fs_system::safeguarded_newton::WarmStartPredictor`. Every spectral
+  operator prediction carries strict `NumericalKind::Estimate` (or
+  `NumericalKind::NoClaim` under conservative extrapolation refusal) feeding
+  `EngineeringUncertaintyKind::ModelForm`, and never mints `Enclosure` or
+  `Exact` authority. Optional `frankentorch` neural-operator acceleration
+  remains gated pending owner ratification (bead `.28.8` / `r55qa`);
   BALANCED TRUNCATION for LTI subsystems lives in fs-wing's ROM scheduler, not
   here.
 - DMD/EDMD spectra describe the FITTED operator. Monomial dictionaries are not

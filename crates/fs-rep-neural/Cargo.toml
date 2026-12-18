@@ -16,6 +16,7 @@ fs-ivl = { path = "../fs-ivl" }
 fs-math = { path = "../fs-math" }
 
 [dev-dependencies]
+fs-ad = { path = "../fs-ad" }
 
 [lints]
 workspace = true

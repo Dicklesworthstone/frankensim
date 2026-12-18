@@ -31,6 +31,7 @@ pub mod adaptive_guard;
 pub mod deim;
 pub mod koopman;
 mod linalg;
+pub mod spectral_operator;
 
 pub use adaptive_guard::{
     AdaptiveGuardConfig, AdaptiveGuardError, AdaptiveSurrogateGuard, EscalationReason,
@@ -38,6 +39,11 @@ pub use adaptive_guard::{
 };
 pub use deim::{Deim, GalerkinDeimRom, deim};
 pub use koopman::{Dmd, DmdRank, Edmd, ForecastBands, Forecaster, dmd, edmd, forecast_bands};
+pub use spectral_operator::{
+    ChebSpectralOperator1d, ChebSpectralOperator2d, ExtrapolationPolicy,
+    FourierSpectralOperator1d, OutOfRegimeRefusal, RoughPathSignature, SignatureHull,
+    SpectralOperatorPrediction, SpectralSurrogateError, SpectralWarmStartPredictor,
+};
 
 #[cfg(feature = "abstraction-ladder")]
 pub mod ladder;
