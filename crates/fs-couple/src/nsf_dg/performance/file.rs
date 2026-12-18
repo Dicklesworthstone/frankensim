@@ -794,32 +794,14 @@ impl ResolvedDgFilePerformance {
             system = system.with_upstream_load(load, &gate).map_err(ResolvedDgInputError::Coupling)?;
             Some(wall)
         } else { None };
-        if let Some(solve) = reservoir_feedback_solve {
-            system = system.with_reservoir_radiations(reservoir_feedback, solve, &gate)
-                .map_err(ResolvedDgInputError::Coupling)?;
-        } else if let Some((aperture, input)) = reservoir_feedback.pop() {
-            system = system.with_reservoir_radiation_at(aperture, input, &gate)
-                .map_err(ResolvedDgInputError::Coupling)?;
-        }
-        if let Some((aperture, volume_m3, limits)) = finite_reservoir {
-            system = system.with_finite_reservoir(aperture, volume_m3, limits, &gate)
-                .map_err(ResolvedDgInputError::Coupling)?;
-        }
-        let mut renderer = NsfDgPerformance::new_resampled_with_drives(system, observation, sample_rate_hz,
+        let system = attach_reservoirs(
+            system, reservoir_feedback, reservoir_feedback_solve, finite_reservoir, &gate,
+        ).map_err(ResolvedDgInputError::Coupling)?;
+        let renderer = NsfDgPerformance::new_resampled_with_drives(system, observation, sample_rate_hz,
             boundary, samples as u64, maximum_block, Arc::clone(&gate)).map_err(ResolvedDgInputError::Render)?;
-        for (aperture, input) in reservoir_observations {
-            renderer = renderer.with_reservoir_observation_at(aperture, input)
-                .map_err(ResolvedDgInputError::Render)?;
-        }
-        if let Some(propagation) = observer_gas {
-            renderer = renderer.with_observer_gas(&propagation).map_err(ResolvedDgInputError::Render)?;
-        }
-        // The one shared filter sees the final pressure/terminal/tile channel
-        // layout. Physical drives and the original interval count stay intact.
-        if let Some(policy) = observation_filter {
-            renderer = renderer.with_bandlimited_observation(policy)
-                .map_err(ResolvedDgInputError::Render)?;
-        }
+        let renderer = attach_observers(
+            renderer, reservoir_observations, observer_gas, observation_filter,
+        ).map_err(ResolvedDgInputError::Render)?;
         poll(&gate)?;
         Ok(Self {
             info: ResolvedDgPerformanceInfo {
@@ -845,6 +827,48 @@ impl ResolvedDgFilePerformance {
     {
         self.renderer.into_cold_parts()
     }
+}
+
+// Each cold builder moves the whole physical owner. Keep the two sequences of
+// by-value temporaries off the parser's stack while it reads the embedded duct
+// and out of each other's frames on default-stack debug threads (rbewe).
+#[inline(never)]
+fn attach_reservoirs(
+    mut system: NsfDg<D3q27>,
+    mut feedback: Vec<(usize, NsfDgReservoirRadiation)>,
+    solve: Option<NsfDgRadiationSolve>,
+    inventory: Option<(usize, f64, NsfFiniteReservoirLimits)>,
+    gate: &CancelGate,
+) -> Result<NsfDg<D3q27>, NsfDgError> {
+    if let Some(solve) = solve {
+        system = system.with_reservoir_radiations(feedback, solve, gate)?;
+    } else if let Some((aperture, input)) = feedback.pop() {
+        system = system.with_reservoir_radiation_at(aperture, input, gate)?;
+    }
+    if let Some((aperture, volume_m3, limits)) = inventory {
+        system = system.with_finite_reservoir(aperture, volume_m3, limits, gate)?;
+    }
+    Ok(system)
+}
+
+#[inline(never)]
+fn attach_observers(
+    mut renderer: NsfDgPerformance<D3q27>,
+    observations: Vec<(usize, ReservoirObservation)>,
+    observer_gas: Option<GasPropagation>,
+    filter: Option<BandlimitedObservationPolicy>,
+) -> Result<NsfDgPerformance<D3q27>, RenderError> {
+    for (aperture, input) in observations {
+        renderer = renderer.with_reservoir_observation_at(aperture, input)?;
+    }
+    if let Some(propagation) = observer_gas {
+        renderer = renderer.with_observer_gas(&propagation)?;
+    }
+    // The shared filter needs the final pressure, terminal and tile channels.
+    if let Some(policy) = filter {
+        renderer = renderer.with_bandlimited_observation(policy)?;
+    }
+    Ok(renderer)
 }
 
 // A segment lives on the declared observation clock; its value is held across

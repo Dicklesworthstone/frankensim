@@ -25,6 +25,10 @@ use fs_math::det;
 mod polarization;
 pub(super) use polarization::point_residual;
 pub(super) mod coupled_bridge;
+#[cfg(feature = "kernel")]
+mod guide;
+#[cfg(feature = "kernel")]
+pub use guide::pinned_guide;
 
 /// Exact static deflection [m/N] at span fraction `x` under a unit transverse
 /// force at `y`: EI w'''' - T w'' = delta(y), pinned at both ends of the span.
