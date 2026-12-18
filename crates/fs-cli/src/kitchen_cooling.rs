@@ -68,13 +68,20 @@ const TRIPLE_K: f64 = 273.16;
 const INCH_M: f64 = 0.0254;
 /// Smallest lid gap between the food and a lid [m].
 const MIN_LID_GAP_M: f64 = 0.002;
+/// Quarter-pan lateral columns along the pan's short (`x in [0, W/2]`) and long (`y in [0, L/2]`)
+/// half-axes: `4 x 6` vertical `FoodBody` columns coupled by conservative implicit lateral
+/// conduction to the four vertical stainless side walls (mirror symmetry on `x = 0` and `y = 0`).
+const PAN_NX: usize = 4;
+const PAN_NY: usize = 6;
+const PAN_COLS: usize = PAN_NX * PAN_NY;
 
 /// What every cooling and holding result takes as given.
 pub const ASSUMPTIONS: [&str; 10] = [
-    "The food in a pan is its centre column: a one-sided F1 slab through the food's depth, floor \
-     to top. The pan's side walls are not modelled: in the hours the rule allows, their cooling \
-     reaches a few centimetres into the food, short of the centre of a hotel pan, so the centre's \
-     times stand while the pan's heat release near its walls is understated.",
+    "The food in a pan is modelled in 3-D on one symmetric quarter-pan grid (4 x 6 vertical F1 \
+     porous food columns spanning half-width by half-length, mirror-symmetric at the centre \
+     planes), coupled at every depth cell by conservative implicit lateral conduction to the \
+     pan's four vertical stainless side walls. The core probe reads mid-depth in the centre \
+     column, and the worst point is the warmest (or, in holding, coldest) cell in the 3-D pan.",
     "The food cools by conduction and moisture transport; stirring and natural convection inside \
      thin liquids (stock, thin soup) are not modelled, so those cool faster than shown.",
     "The pan's metal adds no resistance or heat capacity: a hotel pan's wall conducts at under \
@@ -843,15 +850,15 @@ fn plate_cards(unstable: bool) -> &'static [CorrelationId] {
     }
 }
 
-/// Convective plus linearized radiative coefficient [W/(m^2 K)] between `face` at `surface_k`
-/// and air at `air_k` moving along it at `speed_m_s`.
-pub(crate) fn air_h(
+/// Convective and linearized radiative coefficients `(h_conv, h_rad)` [W/(m^2 K)] between
+/// `face` at `surface_k` and air at `air_k` moving along it at `speed_m_s`.
+fn air_h_parts(
     face: Face,
     surface_k: f64,
     air_k: f64,
     speed_m_s: f64,
     p_pa: f64,
-) -> Result<f64, String> {
+) -> Result<(f64, f64), String> {
     let (k, pr, nu, buoyancy) = air_props(0.5 * (surface_k + air_k), p_pa)?;
     let dt = surface_k - air_k;
     let (cards, l) = match face.wall_height_m {
@@ -875,9 +882,23 @@ pub(crate) fn air_h(
     } else {
         0.0
     };
+    let h_c = (h_f.powi(3) + h_n.powi(3)).cbrt();
     let h_r =
         face.emissivity * SIGMA_W_M2_K4 * (surface_k.powi(2) + air_k.powi(2)) * (surface_k + air_k);
-    Ok((h_f.powi(3) + h_n.powi(3)).cbrt() + h_r)
+    Ok((h_c, h_r))
+}
+
+/// Convective plus linearized radiative coefficient [W/(m^2 K)] between `face` at `surface_k`
+/// and air at `air_k` moving along it at `speed_m_s`.
+pub(crate) fn air_h(
+    face: Face,
+    surface_k: f64,
+    air_k: f64,
+    speed_m_s: f64,
+    p_pa: f64,
+) -> Result<f64, String> {
+    let (h_c, h_r) = air_h_parts(face, surface_k, air_k, speed_m_s, p_pa)?;
+    Ok(h_c + h_r)
 }
 
 /// Natural-convection coefficient [W/(m^2 K)] of a pan floor `face` at `floor_k` in still water
@@ -971,8 +992,11 @@ fn lid_h(
     Ok(1.0 / (1.0 / (conv + rad) + 1.0 / out))
 }
 
-/// The faces of `pans` pans of food in container `c` for one step in `env`: the floor through
-/// the pan to the air or water, the top to the air, a lid's gap, or `enclosure`.
+/// The faces of one quarter-pan column (representing `pans * 4` symmetric columns, i.e.,
+/// `1 / PAN_COLS` of the load's footprint) in container `c` for one step in `env`: the floor
+/// through the pan to the air or water, the top to the air (separating convective film from
+/// linearized radiation so Chilton-Colburn mass transfer uses convection only), a lid's gap, or
+/// `enclosure`.
 fn boundary(
     c: &Container,
     pans: usize,
@@ -981,6 +1005,7 @@ fn boundary(
     food_emissivity: f64,
     p_pa: f64,
     enclosure: Option<Enclosure>,
+    col_share: f64,
 ) -> Result<Boundary, String> {
     // A one-sided slab's first cell is its floor.
     let (floor_k, top_k) = (body.core_k(), body.surface_k());
@@ -1000,10 +1025,10 @@ fn boundary(
             )?,
         },
     };
-    let top = |e: f64| air_h(c.face(true, e), top_k, env.air_k, env.speed_m_s, p_pa);
+    let top_parts = |e: f64| air_h_parts(c.face(true, e), top_k, env.air_k, env.speed_m_s, p_pa);
     let outer = if let Some(ach) = c.lid_exchanges_per_h {
         Surface::Headspace {
-            volume_m3: pans as f64 * c.area_m2() * (c.pan_depth_m - c.food_depth_m),
+            volume_m3: pans as f64 * c.area_m2() * col_share * (c.pan_depth_m - c.food_depth_m),
             t_k: env.air_k,
             h_w_m2_k: lid_h(c, top_k, env, food_emissivity, p_pa)?,
             exchanges_per_h: ach,
@@ -1011,19 +1036,22 @@ fn boundary(
             outside_rh: env.rh,
         }
     } else if let Some(e) = enclosure {
+        let (h_c, h_r) = top_parts(food_emissivity)?;
         Surface::Headspace {
-            volume_m3: e.volume_m3,
+            volume_m3: e.volume_m3 * col_share,
             t_k: env.air_k,
-            h_w_m2_k: top(food_emissivity)?,
+            h_w_m2_k: h_c + h_r,
             exchanges_per_h: e.exchanges_per_h,
             outside_t_k: e.outside_k,
             outside_rh: e.outside_rh,
         }
     } else {
-        Surface::Air {
+        let (h_c, h_r) = top_parts(food_emissivity)?;
+        Surface::AirWithRadiation {
             t_k: env.air_k,
             rh: env.rh,
-            h_w_m2_k: top(food_emissivity)?,
+            h_conv_w_m2_k: h_c,
+            h_rad_w_m2_k: h_r,
         }
     };
     Ok(Boundary { inner, outer, p_pa })
@@ -1220,18 +1248,273 @@ impl Medium<'_> {
     }
 }
 
-/// One load in a device: its food body and its trace `[s, core K, worst K]`.
+/// Solve an `N`-point strictly diagonally dominant tridiagonal system in-place.
+fn solve_tridiag<const N: usize>(
+    a: &[f64; N],
+    b: &[f64; N],
+    c: &[f64; N],
+    d: &[f64; N],
+) -> [f64; N] {
+    let mut cp = [0.0; N];
+    let mut dp = [0.0; N];
+    cp[0] = c[0] / b[0];
+    dp[0] = d[0] / b[0];
+    for i in 1..N {
+        let denom = b[i] - a[i] * cp[i - 1];
+        cp[i] = c[i] / denom;
+        dp[i] = (d[i] - a[i] * dp[i - 1]) / denom;
+    }
+    let mut x = [0.0; N];
+    x[N - 1] = dp[N - 1];
+    for i in (0..N - 1).rev() {
+        x[i] = dp[i] - cp[i] * x[i + 1];
+    }
+    x
+}
+
+/// Net energy and moisture transferred across all six faces of a 3-D hotel pan in one step.
+#[derive(Clone, Copy, Debug, Default)]
+struct PanStep3d {
+    floor_j: f64,
+    top_j: f64,
+    side_j: f64,
+    vapour_kg: f64,
+    condensed_kg: f64,
+}
+
+/// One load in a device: a `PAN_NX x PAN_NY` symmetric quarter-pan grid of vertical porous
+/// columns coupled by conservative implicit lateral conduction to the pan's four vertical
+/// stainless side walls, and its trace `[s, core K, extreme K]`.
 struct PanRun {
     load: Load,
     food_kg: f64,
-    body: FoodBody,
+    cols: Vec<FoodBody>,
     trace: Vec<[f64; 3]>,
     /// The food body's largest relative enthalpy and mass defects over the steps.
     max_enthalpy_defect: f64,
     max_mass_defect: f64,
 }
 
-/// A load's food body spec and its mass [kg].
+impl PanRun {
+    fn center_k(&self) -> f64 {
+        self.cols[0].slab_temperature_at_k(0.5)
+    }
+
+    fn warmest_k(&self) -> f64 {
+        self.cols
+            .iter()
+            .map(FoodBody::warmest_k)
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    fn coldest_k(&self) -> f64 {
+        self.cols
+            .iter()
+            .map(FoodBody::coldest_k)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Advance all `PAN_NX x PAN_NY` vertical columns by `dt_s`, coupling neighboring columns and
+    /// the four vertical stainless side walls via conservative implicit X and Y tridiagonal sweeps.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn step_3d(
+        &mut self,
+        c: &Container,
+        product_id: &str,
+        env: Env,
+        food_emissivity: f64,
+        p_pa: f64,
+        enclosure: Option<Enclosure>,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<PanStep3d, String> {
+        let [w, l] = c.footprint_m;
+        let dx = (0.5 * w) / PAN_NX as f64;
+        let dy = (0.5 * l) / PAN_NY as f64;
+        let a_col = dx * dy;
+        let nz = self.cols[0].state().cells.len();
+
+        // Area-weighted mean wall-adjacent food temperatures for the long (x = W/2) and short
+        // (y = L/2) vertical stainless steel walls.
+        let (mut twx_num, mut twx_den) = (0.0, 0.0);
+        for j in 0..PAN_NY {
+            let col = &self.cols[(PAN_NX - 1) * PAN_NY + j];
+            for cell in &col.state().cells {
+                let dz = cell.volume_m3 / a_col;
+                let area = dy * dz;
+                twx_num += cell.temperature_k * area;
+                twx_den += area;
+            }
+        }
+        let twx = twx_num / twx_den.max(1.0e-15);
+
+        let (mut twy_num, mut twy_den) = (0.0, 0.0);
+        for i in 0..PAN_NX {
+            let col = &self.cols[i * PAN_NY + (PAN_NY - 1)];
+            for cell in &col.state().cells {
+                let dz = cell.volume_m3 / a_col;
+                let area = dx * dz;
+                twy_num += cell.temperature_k * area;
+                twy_den += area;
+            }
+        }
+        let twy = twy_num / twy_den.max(1.0e-15);
+
+        let wall_h = c.food_depth_m;
+        let wall_x_face = Face {
+            area_m2: l * wall_h,
+            perimeter_m: 2.0 * (l + wall_h),
+            flow_length_m: l,
+            up: false,
+            emissivity: c.emissivity,
+            wall_height_m: Some(wall_h),
+        };
+        let wall_y_face = Face {
+            area_m2: w * wall_h,
+            perimeter_m: 2.0 * (w + wall_h),
+            flow_length_m: w,
+            up: false,
+            emissivity: c.emissivity,
+            wall_height_m: Some(wall_h),
+        };
+        let h_wall_x = air_h(wall_x_face, twx, env.air_k, env.speed_m_s, p_pa)?;
+        let h_wall_y = air_h(wall_y_face, twy, env.air_k, env.speed_m_s, p_pa)?;
+
+        // Compute exact conservative lateral heat loads `q_piece[col][k]` [W per representative
+        // quarter-pan column] via implicit-BE X and Y tridiagonal sweeps at each vertical layer `k`.
+        let mut q_piece = vec![vec![0.0_f64; nz]; PAN_COLS];
+        let mut side_j = 0.0;
+        let col_scale = self.cols[0].scale();
+
+        for k in 0..nz {
+            let mut t_grid = [[0.0_f64; PAN_NY]; PAN_NX];
+            let mut k_grid = [[0.0_f64; PAN_NY]; PAN_NX];
+            let mut c_grid = [[0.0_f64; PAN_NY]; PAN_NX];
+            let mut dz_grid = [[0.0_f64; PAN_NY]; PAN_NX];
+            for i in 0..PAN_NX {
+                for j in 0..PAN_NY {
+                    let col = &self.cols[i * PAN_NY + j];
+                    let cell = &col.state().cells[k];
+                    let tk = cell.temperature_k;
+                    t_grid[i][j] = tk;
+                    k_grid[i][j] = col.solver().cell_thermal_conductivity_w_m_k(cell, tk);
+                    c_grid[i][j] = col.solver().cell_heat_capacity_j_k(cell, tk).max(1.0e-12);
+                    dz_grid[i][j] = cell.volume_m3 / a_col;
+                }
+            }
+
+            // 1. Implicit X sweep (along short half-axis `[0, W/2]`).
+            let mut tx_grid = [[0.0_f64; PAN_NY]; PAN_NX];
+            for j in 0..PAN_NY {
+                let mut gx = [0.0_f64; PAN_NX - 1];
+                for i in 0..PAN_NX - 1 {
+                    let k_harm =
+                        2.0 * k_grid[i][j] * k_grid[i + 1][j] / (k_grid[i][j] + k_grid[i + 1][j]);
+                    let dz_face = 0.5 * (dz_grid[i][j] + dz_grid[i + 1][j]);
+                    gx[i] = k_harm * (dy * dz_face) / dx;
+                }
+                let u_wx = 1.0 / (0.5 * dx / k_grid[PAN_NX - 1][j] + 1.0 / h_wall_x);
+                let g_wx = u_wx * (dy * dz_grid[PAN_NX - 1][j]);
+
+                let mut a = [0.0_f64; PAN_NX];
+                let mut b = [0.0_f64; PAN_NX];
+                let mut cu = [0.0_f64; PAN_NX];
+                let mut rhs = [0.0_f64; PAN_NX];
+                for i in 0..PAN_NX {
+                    let cap_dt = c_grid[i][j] / dt_s;
+                    let left = if i > 0 { gx[i - 1] } else { 0.0 };
+                    let right = if i + 1 < PAN_NX { gx[i] } else { 0.0 };
+                    a[i] = -left;
+                    cu[i] = -right;
+                    b[i] = cap_dt + left + right;
+                    rhs[i] = cap_dt * t_grid[i][j];
+                }
+                b[PAN_NX - 1] += g_wx;
+                rhs[PAN_NX - 1] += g_wx * env.air_k;
+                let tx = solve_tridiag(&a, &b, &cu, &rhs);
+                for i in 0..PAN_NX {
+                    tx_grid[i][j] = tx[i];
+                }
+                for i in 0..PAN_NX - 1 {
+                    let f = gx[i] * (tx[i + 1] - tx[i]);
+                    q_piece[i * PAN_NY + j][k] += f;
+                    q_piece[(i + 1) * PAN_NY + j][k] -= f;
+                }
+                let f_wx = g_wx * (env.air_k - tx[PAN_NX - 1]);
+                q_piece[(PAN_NX - 1) * PAN_NY + j][k] += f_wx;
+                side_j += col_scale * f_wx * dt_s;
+            }
+
+            // 2. Implicit Y sweep (along long half-axis `[0, L/2]`).
+            for i in 0..PAN_NX {
+                let mut gy = [0.0_f64; PAN_NY - 1];
+                for j in 0..PAN_NY - 1 {
+                    let k_harm =
+                        2.0 * k_grid[i][j] * k_grid[i][j + 1] / (k_grid[i][j] + k_grid[i][j + 1]);
+                    let dz_face = 0.5 * (dz_grid[i][j] + dz_grid[i][j + 1]);
+                    gy[j] = k_harm * (dx * dz_face) / dy;
+                }
+                let u_wy = 1.0 / (0.5 * dy / k_grid[i][PAN_NY - 1] + 1.0 / h_wall_y);
+                let g_wy = u_wy * (dx * dz_grid[i][PAN_NY - 1]);
+
+                let mut a = [0.0_f64; PAN_NY];
+                let mut b = [0.0_f64; PAN_NY];
+                let mut cu = [0.0_f64; PAN_NY];
+                let mut rhs = [0.0_f64; PAN_NY];
+                for j in 0..PAN_NY {
+                    let cap_dt = c_grid[i][j] / dt_s;
+                    let left = if j > 0 { gy[j - 1] } else { 0.0 };
+                    let right = if j + 1 < PAN_NY { gy[j] } else { 0.0 };
+                    a[j] = -left;
+                    cu[j] = -right;
+                    b[j] = cap_dt + left + right;
+                    rhs[j] = cap_dt * tx_grid[i][j];
+                }
+                b[PAN_NY - 1] += g_wy;
+                rhs[PAN_NY - 1] += g_wy * env.air_k;
+                let ty = solve_tridiag(&a, &b, &cu, &rhs);
+                for j in 0..PAN_NY - 1 {
+                    let f = gy[j] * (ty[j + 1] - ty[j]);
+                    q_piece[i * PAN_NY + j][k] += f;
+                    q_piece[i * PAN_NY + (j + 1)][k] -= f;
+                }
+                let f_wy = g_wy * (env.air_k - ty[PAN_NY - 1]);
+                q_piece[i * PAN_NY + (PAN_NY - 1)][k] += f_wy;
+                side_j += col_scale * f_wy * dt_s;
+            }
+        }
+
+        let col_share = 1.0 / PAN_COLS as f64;
+        let mut out = PanStep3d {
+            side_j,
+            ..PanStep3d::default()
+        };
+        for (idx, col) in self.cols.iter_mut().enumerate() {
+            let b = boundary(
+                c,
+                self.load.pans,
+                env,
+                col,
+                food_emissivity,
+                p_pa,
+                enclosure,
+                col_share,
+            )?;
+            let s = col
+                .step_with_volumetric_heat(dt_s, b, Some(&q_piece[idx]), cx)
+                .map_err(|e| format!("product {product_id}: {e}"))?;
+            out.floor_j += s.inner_heat_in_j;
+            out.top_j += s.outer_heat_in_j;
+            out.vapour_kg += s.water_out_kg;
+            out.condensed_kg += s.condensed_kg;
+            self.max_enthalpy_defect = self.max_enthalpy_defect.max(s.enthalpy_defect.abs());
+            self.max_mass_defect = self.max_mass_defect.max(s.mass_defect.abs());
+        }
+        Ok(out)
+    }
+}
+
+/// A load's representative full-pan food body spec (used for bulk specific heat) and its mass [kg].
 fn pan_spec(r: &Request, load: Load) -> (FoodSpec, f64) {
     let (p, c) = (&r.products[load.product], &r.containers[load.container]);
     let spec = FoodSpec {
@@ -1250,20 +1533,35 @@ fn pan_spec(r: &Request, load: Load) -> (FoodSpec, f64) {
     )
 }
 
-fn pan_run(r: &Request, load: Load, worst: fn(&FoodBody) -> f64) -> Result<PanRun, String> {
-    let p = &r.products[load.product];
-    let (spec, food_kg) = pan_spec(r, load);
-    let body =
-        FoodBody::new(&spec, p.t0_k, food_kg).map_err(|e| format!("product {}: {e}", p.id))?;
-    let first = [0.0, body.slab_temperature_at_k(0.5), worst(&body)];
-    Ok(PanRun {
+fn pan_run(r: &Request, load: Load, worst: fn(&PanRun) -> f64) -> Result<PanRun, String> {
+    let (p, c) = (&r.products[load.product], &r.containers[load.container]);
+    let (_, food_kg) = pan_spec(r, load);
+    let col_area_m2 = c.area_m2() / (4.0 * PAN_COLS as f64);
+    let col_mass_kg = food_kg / PAN_COLS as f64;
+    let col_spec = FoodSpec {
+        card: p.card.clone(),
+        family: p.family,
+        geometry: FoodGeometry::Slab {
+            thickness_m: c.food_depth_m,
+            area_m2: col_area_m2,
+            both_faces: false,
+        },
+        n_cells: p.n_cells,
+    };
+    let template = FoodBody::new(&col_spec, p.t0_k, col_mass_kg)
+        .map_err(|e| format!("product {}: {e}", p.id))?;
+    let cols = vec![template; PAN_COLS];
+    let mut pan = PanRun {
         load,
         food_kg,
-        body,
-        trace: vec![first],
+        cols,
+        trace: Vec::new(),
         max_enthalpy_defect: 0.0,
         max_mass_defect: 0.0,
-    })
+    };
+    let first = [0.0, pan.center_k(), worst(&pan)];
+    pan.trace.push(first);
+    Ok(pan)
 }
 
 /// What a device did with its loads.
@@ -1288,7 +1586,7 @@ fn run_device(
 ) -> Result<DeviceRun, String> {
     let mut pans = loads
         .iter()
-        .map(|&l| pan_run(r, l, FoodBody::warmest_k))
+        .map(|&l| pan_run(r, l, PanRun::warmest_k))
         .collect::<Result<Vec<_>, String>>()?;
     let start_k = medium.t_k();
     let mut peak_k = start_k;
@@ -1297,41 +1595,24 @@ fn run_device(
         let t0 = n as f64 * r.step_s;
         let dt = r.step_s.min(r.horizon_s - t0);
         let env = medium.env(speed_m_s);
-        let (mut floor_j, mut top_j, mut vapour_kg) = (0.0, 0.0, 0.0);
+        let (mut floor_j, mut air_j, mut vapour_kg) = (0.0, 0.0, 0.0);
         for pan in &mut pans {
             let c = &r.containers[pan.load.container];
-            let b = boundary(
-                c,
-                pan.load.pans,
-                env,
-                &pan.body,
-                r.food_emissivity,
-                site.p_pa,
-                None,
-            )?;
-            let s = pan
-                .body
-                .step(dt, b, cx)
-                .map_err(|e| format!("product {}: {e}", r.products[pan.load.product].id))?;
-            floor_j += s.inner_heat_in_j;
-            top_j += s.outer_heat_in_j;
-            vapour_kg += s.water_out_kg;
-            pan.max_enthalpy_defect = pan.max_enthalpy_defect.max(s.enthalpy_defect.abs());
-            pan.max_mass_defect = pan.max_mass_defect.max(s.mass_defect.abs());
-            pan.trace.push([
-                t0 + dt,
-                pan.body.slab_temperature_at_k(0.5),
-                pan.body.warmest_k(),
-            ]);
+            let pid = &r.products[pan.load.product].id;
+            let s = pan.step_3d(c, pid, env, r.food_emissivity, site.p_pa, None, dt, cx)?;
+            floor_j += s.floor_j;
+            air_j += s.top_j + s.side_j;
+            vapour_kg += s.vapour_kg;
+            pan.trace.push([t0 + dt, pan.center_k(), pan.warmest_k()]);
         }
         if matches!(medium, Medium::Bath { .. }) {
-            // The top's heat and vapour go to the kitchen, not the bath.
+            // The top and vertical walls sit in the surrounding room air, not the bath water.
             medium.step(site, t0, floor_j, 0.0, 0.0, dt)?;
         } else {
-            medium.step(site, t0, floor_j, top_j, vapour_kg, dt)?;
+            medium.step(site, t0, floor_j, air_j, vapour_kg, dt)?;
         }
         peak_k = peak_k.max(medium.t_k());
-        if stop_at_end && pans.iter().all(|p| p.body.warmest_k() <= r.rule.end_k) {
+        if stop_at_end && pans.iter().all(|p| p.warmest_k() <= r.rule.end_k) {
             break;
         }
     }
@@ -1550,12 +1831,13 @@ fn hold_run(
 ) -> Result<HoldOutcome, String> {
     let holder = &h.holders[case.holder];
     let c = &r.containers[case.load.container];
-    let mut pan = pan_run(r, case.load, FoodBody::coldest_k)?;
+    let pid = &r.products[case.load.product].id;
+    let mut pan = pan_run(r, case.load, PanRun::coldest_k)?;
     let mut low = f64::INFINITY;
     // A cabinet's mean element draw over the hold [W]; a passive carrier draws none.
     let mut draw_w = None;
     let push = |pan: &mut PanRun, t: f64| {
-        let row = [t, pan.body.slab_temperature_at_k(0.5), pan.body.coldest_k()];
+        let row = [t, pan.center_k(), pan.coldest_k()];
         pan.trace.push(row);
     };
     match &holder.kind {
@@ -1597,8 +1879,8 @@ fn hold_run(
                         speed_m_s: holder.air_speed_m_s,
                         water_k: None,
                     };
-                    let b = boundary(c, 1, env, &pan.body, r.food_emissivity, site.p_pa, None)?;
-                    pan.body.step(t - prev.max(load_s), b, cx)?;
+                    let dt = t - prev.max(load_s);
+                    pan.step_3d(c, pid, env, r.food_emissivity, site.p_pa, None, dt, cx)?;
                     push(&mut pan, t - load_s);
                     low = low.min(run.inside_k[i]);
                 }
@@ -1645,17 +1927,18 @@ fn hold_run(
                     speed_m_s: holder.air_speed_m_s,
                     water_k: None,
                 };
-                let b = boundary(
+                let s = pan.step_3d(
                     c,
-                    1,
+                    pid,
                     env,
-                    &pan.body,
                     r.food_emissivity,
                     site.p_pa,
                     Some(enclosure),
+                    dt,
+                    cx,
                 )?;
-                let s = pan.body.step(dt, b, cx)?;
-                let q = s.condensed_kg * vapour_latent_j_kg(t_box, site)? - s.heat_in_j;
+                let heat_in_j = s.floor_j + s.top_j + s.side_j;
+                let q = s.condensed_kg * vapour_latent_j_kg(t_box, site)? - heat_in_j;
                 t_box = (c_j_k * t_box + q + g * dt * site.kitchen_k) / (c_j_k + g * dt);
                 push(&mut pan, t0 + dt);
                 low = low.min(t_box);
@@ -2306,8 +2589,8 @@ mod tests {
     #[test]
     fn the_probe_reads_mid_depth() {
         let r = request(vec![pan("two", 2.0, 2.5, false)], vec![chiller()]);
-        let p = pan_run(&r, one(0, 1), FoodBody::warmest_k).expect("pan");
-        assert!((p.body.slab_temperature_at_k(0.5) - 347.04).abs() < 1.0e-9);
+        let p = pan_run(&r, one(0, 1), PanRun::warmest_k).expect("pan");
+        assert!((p.center_k() - 347.04).abs() < 1.0e-9);
         assert_eq!(p.trace.len(), 1);
     }
 }

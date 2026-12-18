@@ -552,6 +552,19 @@ pub enum Surface {
         /// Convective plus linearized radiative coefficient [W/(m^2 K)].
         h_w_m2_k: f64,
     },
+    /// Air at `t_k` and relative humidity `rh` with convective (`h_conv_w_m2_k`) and linearized
+    /// radiative (`h_rad_w_m2_k`) heat transfer separated so Chilton-Colburn vapour mass transfer
+    /// uses the convective film only while sensible heat transfer uses their sum.
+    AirWithRadiation {
+        /// Air temperature [K].
+        t_k: f64,
+        /// Relative humidity in [0, 1].
+        rh: f64,
+        /// Convective film coefficient [W/(m^2 K)] driving both heat and vapour transfer.
+        h_conv_w_m2_k: f64,
+        /// Linearized radiative coefficient [W/(m^2 K)] driving heat transfer only.
+        h_rad_w_m2_k: f64,
+    },
     /// Saturated steam-air at `t_k` (relative humidity 1, vapour pressure capped at the total
     /// pressure): condensation onto a colder surface.
     Steam {
@@ -954,6 +967,12 @@ impl FoodBody {
         &self.solver
     }
 
+    /// Number of symmetric representative pieces composing this load.
+    #[must_use]
+    pub const fn scale(&self) -> f64 {
+        self.scale
+    }
+
     /// Load enthalpy [J] on the solver's formation datum.
     #[must_use]
     pub fn enthalpy_j(&self) -> f64 {
@@ -1161,6 +1180,26 @@ impl FoodBody {
                     luikov_mass_transfer: None,
                 }
             }
+            Surface::AirWithRadiation {
+                t_k,
+                rh,
+                h_conv_w_m2_k,
+                h_rad_w_m2_k,
+            } => {
+                if !(0.0..=1.0).contains(&rh) {
+                    return Err(format!("relative humidity {rh} is not in [0, 1]"));
+                }
+                FaceFluxMode::Convective {
+                    h_conv_w_m2_k: h_conv_w_m2_k + h_rad_w_m2_k,
+                    t_ambient_k: t_k,
+                    h_mass_m_s: chilton_colburn_h_m(h_conv_w_m2_k, t_k, p_pa)?,
+                    p_vapor_ambient_pa: rh * saturation_vapor_pressure_water_pa(t_k),
+                    p_ambient_pa: p_pa,
+                    surface_oil_film: false,
+                    oil_transfer_conductance_m_per_pa_s: 0.0,
+                    luikov_mass_transfer: None,
+                }
+            }
             Surface::Drain { t_k, rh, h_w_m2_k } => {
                 if !(0.0..=1.0).contains(&rh) {
                     return Err(format!("relative humidity {rh} is not in [0, 1]"));
@@ -1275,6 +1314,22 @@ impl FoodBody {
     /// The solver refuses the step, a surface is out of range, or a symmetric body is given a
     /// non-insulated inner face.
     pub fn step(&mut self, dt_s: f64, boundary: Boundary, cx: &Cx<'_>) -> FoodResult<FoodStep> {
+        self.step_with_volumetric_heat(dt_s, boundary, None, cx)
+    }
+
+    /// Advance the load by `dt_s` in `boundary` with optional per-cell integrated volumetric heat
+    /// loads `piece_volumetric_heat_w` [W] on the representative piece (positive into the cell).
+    ///
+    /// # Errors
+    /// The solver refuses the step, a surface is out of range, or a symmetric body is given a
+    /// non-insulated inner face.
+    pub(crate) fn step_with_volumetric_heat(
+        &mut self,
+        dt_s: f64,
+        boundary: Boundary,
+        piece_volumetric_heat_w: Option<&[f64]>,
+        cx: &Cx<'_>,
+    ) -> FoodResult<FoodStep> {
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(format!("food step must be positive, got {dt_s} s"));
         }
@@ -1341,7 +1396,7 @@ impl FoodBody {
                 &self.state,
                 dt_s,
                 BoundaryCondition1d { inner, outer },
-                None,
+                piece_volumetric_heat_w,
                 cx,
             )
             .map_err(|e| format!("food step: {e:?}"))?;
