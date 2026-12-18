@@ -127,8 +127,17 @@ fn full_band_is_not_permission_for_incompatible_clocks_or_coarse_physical_geomet
     assert!(BaffledPressure::circular_openings_multirate_differentiating(
         &disk, OUTPUT * 4, OUTPUT, cfg, medium()).is_err());
     cfg = receiver(); cfg.radial_rings = 1; cfg.angular_points = 8;
-    assert!(BaffledPressure::circular_openings_multirate_differentiating(
-        &disk, OUTPUT * 4, OUTPUT, cfg, medium()).is_err());
+    // G0. The direct disk uses the declared grid. The array can refine it
+    // per opening, but must still resolve the same pi/4 cell phase bound.
+    assert!(BaffledPressure::circular_outlet_multirate_differentiating(
+        disk[0].radius_m, OUTPUT * 4, OUTPUT, cfg, medium()).is_err());
+    BaffledPressure::circular_openings_multirate_differentiating(
+        &disk, OUTPUT * 4, OUTPUT, cfg, medium()).expect("6 mm disk admits refinement");
+    // At 20 mm even 128 rings and 512 angles span 2.01 mm > c/(8 f) = 1.85 mm.
+    let wide = [CircularOpening { center_m: [0.0, 0.0], radius_m: 0.020 }];
+    assert!(matches!(BaffledPressure::circular_openings_multirate_differentiating(
+        &wide, OUTPUT * 4, OUTPUT, cfg, medium()),
+        Err(reason) if reason.contains("quadrature underresolves")));
     // The old image retains its original temporal admission, not relaxed by
     // extracting the common physical surface quadrature.
     assert!(BaffledPressure::circular_openings(&disk, OUTPUT, receiver(), medium()).is_err());

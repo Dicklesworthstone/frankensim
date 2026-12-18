@@ -658,6 +658,15 @@ impl DynamicAperture {
         };
         let swept = -reed_pressure_face(self.reed) * vm;
         let wave = (outgoing - drive.incoming_pressure_pa) / self.load_impedance_pa_s_m3();
+        // With a separate body port the characteristic carries both flows.
+        // Subtracting the body flow after rounding the wave pressures can
+        // invent work even at a motionless, sealed slit. Use the local flux
+        // for both pressure ports and keep the independent wave residual.
+        let aperture_flow = if drive.body_flow_m3_s == 0.0 {
+            wave
+        } else {
+            jet + swept
+        };
         let contact = ApertureContactStep::new(&self.lay, old.opening_m)
             .and_then(|law| law.response(opening, vm))
             .map_err(|e| AcousticRealizeError::Nonlinear(e.to_string()))?;
@@ -705,7 +714,7 @@ impl DynamicAperture {
             stored_energy_j: energy,
             storage_change_j: energy - self.stored_energy_j(),
             dissipated_energy_j: step.stop.map_or(dissipation, |stop| dissipation + stop.loss_j),
-            pressure_work_j: dt * dp * (wave - drive.body_flow_m3_s),
+            pressure_work_j: dt * dp * aperture_flow,
             mechanical_work_j: if force_n == 0.0 { 0.0 } else { dt * force_n * vm },
             relaxation_energy_j, relaxation_loss_j,
         };
@@ -716,7 +725,7 @@ impl DynamicAperture {
         {
             return Err(AcousticRealizeError::Reed { what: "dynamic aperture observation left the finite set" });
         }
-        let volume = dt * (wave - drive.body_flow_m3_s);
+        let volume = dt * aperture_flow;
         let transfers = [
             crate::port_adoption::PortTransfer::work(drive.upstream_pressure_pa * volume, true),
             crate::port_adoption::PortTransfer::work(-bore * volume, true),

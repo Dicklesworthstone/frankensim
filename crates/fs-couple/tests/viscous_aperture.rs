@@ -205,7 +205,7 @@ fn g1_forced_viscous_contact_cycle_preserves_flow_and_work_in_both_propagators()
         aperture.set_viscous_slit(law).unwrap();
         let mut transitions = [false; 4];
         for sample in 0..512 {
-            let was_open = aperture.state().opening_m >= 0.0;
+            let was_open = aperture.state().opening_m > 0.0;
             let drive = ApertureDrive {
                 upstream_pressure_pa: if sample < 256 { 20000.0 } else { -2000.0 },
                 incoming_pressure_pa: 75.0,
@@ -213,8 +213,17 @@ fn g1_forced_viscous_contact_cycle_preserves_flow_and_work_in_both_propagators()
             };
             let force_n = if sample % 64 < 32 { 0.001 } else { -0.001 };
             let frame = aperture.step_with_force(drive, force_n).unwrap();
-            let is_open = frame.state.opening_m >= 0.0;
+            assert!(frame.state.opening_m >= 0.0);
+            let is_open = frame.state.opening_m > 0.0;
             transitions[usize::from(was_open) * 2 + usize::from(is_open)] = true;
+            if !was_open && !is_open {
+                // At the rigid stop the moving body still feeds the bore,
+                // but neither transport nor blade motion does pressure work.
+                assert_ne!(frame.bore_flow_m3_s, 0.0);
+                assert_eq!(frame.jet_flow_m3_s, 0.0);
+                assert_eq!(frame.swept_flow_m3_s, 0.0);
+                assert_eq!(frame.pressure_work_j, 0.0);
+            }
             let dp = drive.upstream_pressure_pa - frame.bore_pressure_pa;
             let flow = law.evaluate(0.013, frame.midpoint_opening_m, 1.2, dp).unwrap();
             assert_eq!(frame.jet_flow_m3_s, flow.flow_m3_s);
@@ -223,7 +232,10 @@ fn g1_forced_viscous_contact_cycle_preserves_flow_and_work_in_both_propagators()
             assert!(frame.flow_residual_m3_s.abs() <= 2e-10 * flow_scale.max(1e-15));
             let work_scale = frame.storage_change_j.abs() + frame.dissipated_energy_j.abs()
                 + frame.pressure_work_j.abs() + frame.mechanical_work_j.abs();
-            assert!(frame.balance_residual_j().abs() <= 2e-9 * work_scale.max(1e-15));
+            assert!(
+                frame.balance_residual_j().abs() <= 2e-9 * work_scale.max(1e-15),
+                "{propagator:?}, sample {sample}: {frame:?}"
+            );
             assert!(frame.dissipated_energy_j >= 0.0);
         }
         assert!(transitions.iter().all(|seen| *seen), "{propagator:?}: {transitions:?}");
