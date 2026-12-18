@@ -48,7 +48,7 @@ use fs_em::{
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_feec::weighted::WeightedAssemblyLimits;
-use fs_matdb::{MaterialCard, PropertyKey, SelectionPolicy};
+use fs_matdb::{ClaimSet, MaterialCard, PropertyKey, SelectionPolicy};
 use fs_material::{
     conductor::{ElectricalPropertyBasis, ResolvedConductorState},
     phase::{HeatCapacitySourceQuery, ResolvedHeatCapacityCurve, SolidLiquidPhase},
@@ -56,7 +56,10 @@ use fs_material::{
     thermal::source::ThermalMaterialPoint,
 };
 use fs_phs::circuit::{Branch, CircuitGraph};
-use fs_qty::Density;
+use fs_qty::{
+    Density, QuantitySpec,
+    semantic::{QuantityKind, SemanticType, ValueForm},
+};
 use fs_solver::{CheckedCgConfig, NewtonKrylovConfig};
 use fs_thermal::enthalpy::*;
 
@@ -70,6 +73,33 @@ const ROUTES: [ResistorCell; 1] = [ResistorCell {
     branch: 1,
     cell: CELL,
 }];
+
+/// The card of the module's fixed-field cases: permeability 2.0 as a constant.
+/// fs-material's `admit_fixed_magnetic_refresh` (e6c0f5dfc6, 2026-10-23) refuses
+/// a temperature refresh of a permeability whose source law runs over T, even a
+/// flat curve, because fixed-field storage cannot pay parameter work. The cases
+/// came later (84c45002d2, 5e998a0a4f, 2026-10-31) on a flat curve over T and
+/// were refused at their first step (frankensim-cj38p). `source::card` authors
+/// the permeability as a scalar claim, which has no source axis; the claims keep
+/// the absolute-temperature domain of `source::absolute_affine_magnetic_card`.
+fn fixed_field_card(rho: f64, alpha: f64) -> MaterialCard {
+    let original = source::card(rho, alpha, 2.0, BASIS);
+    let mut claims = ClaimSet::new();
+    for (_, claim) in original.claims().claims_ordered() {
+        let mut claim = claim.clone();
+        claim.validity = claim.validity.with_quantity(
+            "T",
+            QuantitySpec::semantic(SemanticType::new(
+                QuantityKind::AbsoluteTemperature,
+                ValueForm::Static,
+            )),
+            200.0,
+            2000.0,
+        );
+        claims.insert_claim(claim).unwrap();
+    }
+    MaterialCard::assemble(original.id().clone(), claims, vec![]).unwrap()
+}
 
 fn near(a: f64, b: f64, tolerance: f64) {
     assert!((a - b).abs() <= tolerance, "{a:.16e} != {b:.16e}");
@@ -395,7 +425,7 @@ fn regions() -> Vec<SpatialMagneticRegion> {
 #[test]
 fn native_voltage_current_eddy_and_strand_heat_follow_original_temperature_over_two_steps() {
     let run = |alpha| {
-        let card = source::absolute_affine_magnetic_card(0.2, alpha, 2.0, 0.0, BASIS);
+        let card = fixed_field_card(0.2, alpha);
         let caloric = curve(&card);
         let mut heat = thermal(&caloric, 0.0);
         let p = problem(&card);
@@ -599,7 +629,7 @@ fn complete_heat_assembly_closes_magnetic_entropy_native_circuit_and_cooling() {
 
 #[test]
 fn finite_receivers_budget_source_and_late_cancellation_preserve_all_histories() {
-    let card = source::absolute_affine_magnetic_card(0.2, 0.005, 2.0, 0.0, BASIS);
+    let card = fixed_field_card(0.2, 0.005);
     let caloric = curve(&card);
     let heat = thermal(&caloric, 0.0);
     let p = problem(&card);
@@ -644,7 +674,7 @@ fn finite_receivers_budget_source_and_late_cancellation_preserve_all_histories()
             )
             .is_err()
     );
-    let foreign = source::absolute_affine_magnetic_card(0.3, 0.005, 2.0, 0.0, BASIS);
+    let foreign = fixed_field_card(0.3, 0.005);
     let changed_cells = [MaterialCell {
         cell: CELL,
         material_id: MAT,
@@ -762,8 +792,8 @@ fn separate_material_graph_body_changes_current_and_retains_its_source_in_comple
     const RES_CELL: CellId = CellId(8);
     const RES_MAT: MaterialId = MaterialId(10);
     let run = |alpha| {
-        let coil_card = source::absolute_affine_magnetic_card(0.2, 0.0, 2.0, 0.0, BASIS);
-        let resistor_card = source::absolute_affine_magnetic_card(GRAPH_R, alpha, 2.0, 0.0, BASIS);
+        let coil_card = fixed_field_card(0.2, 0.0);
+        let resistor_card = fixed_field_card(GRAPH_R, alpha);
         let coil_curve = curve(&coil_card);
         let resistor_curve = curve(&resistor_card);
         let heat = DepositionSimulation::new(
