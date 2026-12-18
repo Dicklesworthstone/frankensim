@@ -56,6 +56,11 @@ frozen-unreached = ["frozen-process-plants", "frozen-material-references", "froz
 workspace = true
 
 [[test]]
+name = "card_damper_component"
+path = "tests/card_damper_component.rs"
+required-features = ["component"]
+
+[[test]]
 name = "component_owners"
 path = "tests/component_owners/main.rs"
 required-features = ["component"]
@@ -92,6 +97,10 @@ path = "tests/laminate_sections/main.rs"
 [[test]]
 name = "plasticity"
 path = "tests/plasticity/main.rs"
+
+[[test]]
+name = "standard_law_registry"
+path = "tests/standard_law_registry.rs"
 
 [[test]]
 name = "surfaces_interfaces_governance"

@@ -419,4 +419,5 @@ fn g4_shared_wall_refusal_and_cancellation_preserve_all_original_histories() {
     });
 }
 
+#[path = "bodies/window.rs"]
 mod window;

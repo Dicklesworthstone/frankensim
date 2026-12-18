@@ -1,4 +1,5 @@
 //! Prescribed thermal reference changes retain source datum and viscous memory.
+#[path = "visco/plane.rs"]
 mod plane;
 
 use super::*;

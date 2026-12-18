@@ -1,4 +1,5 @@
 //! Source-bound thin thermal events keep quadrature memory and accept atomically.
+#[path = "plane/dynamics.rs"]
 mod dynamics;
 
 use super::*;

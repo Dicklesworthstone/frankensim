@@ -201,6 +201,10 @@ name = "structural_frames_solids"
 path = "tests/structural_frames_solids/main.rs"
 
 [[test]]
+name = "valve_pattern"
+path = "tests/valve_pattern.rs"
+
+[[test]]
 name = "legacy_regression"
 path = "tests/legacy_regression/main.rs"
 required-features = ["frozen-unreached"]

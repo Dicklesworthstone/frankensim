@@ -1,6 +1,7 @@
 //! Original caloric identities, local-temperature receipts and atomic source gates.
 //! Every property and interaction below is synthetic numerical test data.
 
+#[path = "nonisothermal/phase_field.rs"]
 mod phase_field;
 
 use super::*;
