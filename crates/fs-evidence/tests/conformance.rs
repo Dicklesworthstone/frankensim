@@ -1866,3 +1866,1003 @@ fn evd_016_g0_color_composition_rank_never_launders() {
         SEED,
     );
 }
+
+#[test]
+fn evd_017_replay_identity_matches_frozen_json_artifact_and_ts_contract() {
+    use fs_evidence::replay_identity::{
+        CHECKPOINT_ID_DOMAIN_V1, CHECKPOINT_STATE_V1_ALGORITHMIC_HISTORY_COUNT,
+        CHECKPOINT_STATE_V1_BASE_FIELD_COUNT, CHECKPOINT_STATE_V1_FIELD_COUNT,
+        CHECKPOINT_STATE_V1_FIELD_NAMES, REPLAY_IDENTITY_JSON_SCHEMA_ID_V1, RUN_ID_DOMAIN_V1,
+        RUN_IDENTITY_BASIS_V1_FIELD_NAMES, RUN_INTENT_DOMAIN_V1,
+    };
+
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("crates/fs-evidence sits two levels below repo root");
+
+    let schema_path = repo_root.join("data/wright-flyer/replay-identity-schema-v1.json");
+    let json = std::fs::read_to_string(&schema_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", schema_path.display()));
+
+    assert!(
+        json.contains(&format!("\"schema\": \"{REPLAY_IDENTITY_JSON_SCHEMA_ID_V1}\"")),
+        "frozen JSON schema id mismatch"
+    );
+    assert!(
+        json.contains("\"status\": \"FROZEN\""),
+        "replay-identity-schema-v1.json must remain FROZEN"
+    );
+    assert!(
+        json.contains(&format!("\"RunIntentId\": \"{RUN_INTENT_DOMAIN_V1}\"")),
+        "RunIntentId domain mismatch against frozen JSON"
+    );
+    assert!(
+        json.contains(&format!("\"RunId\": \"{RUN_ID_DOMAIN_V1}\"")),
+        "RunId domain mismatch against frozen JSON"
+    );
+    assert!(
+        json.contains(&format!("\"CheckpointId\": \"{CHECKPOINT_ID_DOMAIN_V1}\"")),
+        "CheckpointId domain mismatch against frozen JSON"
+    );
+
+    // Every basis field appears in the exact frozen order inside run_identity_basis_v1.
+    let basis_start = json
+        .find("\"run_identity_basis_v1\"")
+        .expect("run_identity_basis_v1 block");
+    let mut prev_pos = basis_start;
+    for field in RUN_IDENTITY_BASIS_V1_FIELD_NAMES {
+        let needle = format!("\"{field}\"");
+        let pos = json[prev_pos..]
+            .find(&needle)
+            .map(|rel| prev_pos + rel)
+            .unwrap_or_else(|| panic!("missing basis field {field} in frozen JSON"));
+        assert!(pos >= prev_pos, "basis field {field} out of order");
+        prev_pos = pos + needle.len();
+    }
+
+    // All 22 checkpoint fields (14 base + 8 algorithmic_history:*) appear in exact order.
+    let ckpt_start = json
+        .find("\"checkpoint_state_v1_fields\"")
+        .expect("checkpoint_state_v1_fields block");
+    let mut prev_ckpt = ckpt_start;
+    let mut hist_count = 0usize;
+    for field in CHECKPOINT_STATE_V1_FIELD_NAMES {
+        if field.starts_with("algorithmic_history:") {
+            hist_count += 1;
+        }
+        let needle = format!("\"{field}\"");
+        let pos = json[prev_ckpt..]
+            .find(&needle)
+            .map(|rel| prev_ckpt + rel)
+            .unwrap_or_else(|| panic!("missing checkpoint field {field} in frozen JSON"));
+        assert!(pos >= prev_ckpt, "checkpoint field {field} out of order");
+        prev_ckpt = pos + needle.len();
+    }
+    assert_eq!(hist_count, CHECKPOINT_STATE_V1_ALGORITHMIC_HISTORY_COUNT);
+    assert_eq!(
+        CHECKPOINT_STATE_V1_FIELD_NAMES.len(),
+        CHECKPOINT_STATE_V1_BASE_FIELD_COUNT + CHECKPOINT_STATE_V1_ALGORITHMIC_HISTORY_COUNT
+    );
+    assert_eq!(
+        CHECKPOINT_STATE_V1_FIELD_NAMES.len(),
+        CHECKPOINT_STATE_V1_FIELD_COUNT
+    );
+
+    // Cross-check TS test targets the exact same frozen JSON file.
+    let ts_path = repo_root.join("apps/wright-flyer/test/identitySchema.test.ts");
+    let ts_src = std::fs::read_to_string(&ts_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", ts_path.display()));
+    assert!(
+        ts_src.contains("data/wright-flyer/replay-identity-schema-v1.json"),
+        "TS schema battery must target the same frozen JSON artifact"
+    );
+
+    verdict(
+        "evd-017",
+        true,
+        "Rust replay_identity constants match data/wright-flyer/replay-identity-schema-v1.json (domains, 7 basis fields, 14+8 checkpoint fields) and TS schema test",
+        FIXED_INPUT_SEED,
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn evd_018_replay_identity_lifecycle_goldens_and_two_input_run_id() {
+    use fs_evidence::replay_identity::{
+        ARTIFACT_ID_DOMAIN_V1, ArtifactClosureManifestV1, CHECKPOINT_ID_DOMAIN_V1,
+        CheckpointStateV1, HexId64, INPUT_TRACE_DOMAIN_V1, INPUT_TRACE_SCHEMA_ID_V1, InputTraceV1,
+        RUN_ID_DOMAIN_V1, RUN_INTENT_DOMAIN_V1, ResolvedAppliedEventV1, RunAnchorV1,
+        RunIdentityBasisV1, mint_run_id_v1, mint_run_id_v1_ids,
+    };
+
+    let mk_id = |tag: u8| HexId64::from_raw([tag; 32]);
+    let basis = RunIdentityBasisV1 {
+        physical_scenario_id: mk_id(0x11),
+        model_id: mk_id(0x22),
+        artifact_id: mk_id(0x33),
+        physical_uncertainty_realization_id: mk_id(0x44),
+        model_uncertainty_realization_id: mk_id(0x55),
+        accepted_tick0_state_digest: mk_id(0x66),
+        input_trace_schema_id: mk_id(0x77),
+    };
+    let policy_id = mk_id(0x88);
+
+    // 1. Canonical round-trip & RunIntentId independent oracle check.
+    let basis_bytes = basis.canonical_bytes_v1();
+    let parsed_basis =
+        RunIdentityBasisV1::parse_canonical_v1(&basis_bytes).expect("canonical basis parses");
+    assert_eq!(parsed_basis, basis);
+    let intent_id = basis.run_intent_id_v1();
+    assert_eq!(
+        intent_id,
+        fs_blake3::hash_domain(RUN_INTENT_DOMAIN_V1, &basis_bytes),
+        "RunIntentId must equal H(RUN_INTENT_DOMAIN_V1, canonical(basis))"
+    );
+
+    // 2. RunSpecId excludes accepted_tick0_state_digest, while RunIntentId binds it.
+    let mut basis_alt_tick0 = basis;
+    basis_alt_tick0.accepted_tick0_state_digest = mk_id(0x67);
+    assert_eq!(
+        basis.run_spec_id_v1(&policy_id),
+        basis_alt_tick0.run_spec_id_v1(&policy_id),
+        "RunSpecId must be invariant to accepted_tick0_state_digest"
+    );
+    assert_ne!(
+        intent_id,
+        basis_alt_tick0.run_intent_id_v1(),
+        "RunIntentId must bind accepted_tick0_state_digest"
+    );
+
+    // 3. Per-field sensitivity: mutating each of the 7 basis fields individually alters RunIntentId.
+    let mutated_bases = [
+        RunIdentityBasisV1 {
+            physical_scenario_id: mk_id(0x91),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            model_id: mk_id(0x92),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            artifact_id: mk_id(0x93),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            physical_uncertainty_realization_id: mk_id(0x94),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            model_uncertainty_realization_id: mk_id(0x95),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            accepted_tick0_state_digest: mk_id(0x96),
+            ..basis
+        },
+        RunIdentityBasisV1 {
+            input_trace_schema_id: mk_id(0x97),
+            ..basis
+        },
+    ];
+    for (idx, mutated) in mutated_bases.iter().enumerate() {
+        assert_ne!(
+            mutated.run_intent_id_v1(),
+            intent_id,
+            "mutating basis field {idx} must alter RunIntentId"
+        );
+    }
+
+    // 4. InputTraceV1 extent is part of the hash domain & matches fs-mbd::state_replay byte-for-byte.
+    let empty_10 = InputTraceV1::new(10, Vec::new());
+    let empty_11 = InputTraceV1::new(11, Vec::new());
+    assert_ne!(
+        empty_10.trace_id_v1().expect("empty_10"),
+        empty_11.trace_id_v1().expect("empty_11"),
+        "trace extent must be inside the InputTraceId domain"
+    );
+    let trace = InputTraceV1::new(
+        100,
+        vec![
+            ResolvedAppliedEventV1 {
+                channel: 0,
+                applied_tick: 5,
+                ordinal_within_tick: 0,
+                quantized_value: 0.25,
+            },
+            ResolvedAppliedEventV1 {
+                channel: 1,
+                applied_tick: 5,
+                ordinal_within_tick: 1,
+                quantized_value: -0.5,
+            },
+            ResolvedAppliedEventV1 {
+                channel: 0,
+                applied_tick: 42,
+                ordinal_within_tick: 0,
+                quantized_value: 0.0,
+            },
+        ],
+    );
+    let trace_bytes = trace.canonical_bytes_v1().expect("trace canonical");
+    assert_eq!(
+        InputTraceV1::parse_canonical_v1(&trace_bytes).expect("trace parse"),
+        trace
+    );
+    let trace_id = trace.trace_id_v1().expect("trace_id");
+    // Independent preimage check matching fs-mbd/src/state_replay.rs::InputTrace::trace_id.
+    let mut raw_trace_preimage = Vec::new();
+    raw_trace_preimage.extend_from_slice(INPUT_TRACE_SCHEMA_ID_V1.as_bytes());
+    raw_trace_preimage.extend_from_slice(&100u32.to_le_bytes());
+    for e in &trace.events {
+        raw_trace_preimage.extend_from_slice(&e.channel.to_le_bytes());
+        raw_trace_preimage.extend_from_slice(&e.applied_tick.to_le_bytes());
+        raw_trace_preimage.extend_from_slice(&e.ordinal_within_tick.to_le_bytes());
+        raw_trace_preimage.extend_from_slice(&e.quantized_value.to_bits().to_le_bytes());
+    }
+    assert_eq!(
+        trace_id,
+        fs_blake3::hash_domain(INPUT_TRACE_DOMAIN_V1, &raw_trace_preimage),
+        "InputTraceId must match fs-mbd::state_replay exact preimage"
+    );
+
+    // 5. Two-input final RunId = H("fs-flyer/run/v1", raw32(RunIntentId) || raw32(InputTraceId)).
+    let run_id_hex = mint_run_id_v1(&intent_id.to_hex(), &trace_id.to_hex()).expect("mint_run_id");
+    let run_id_typed = mint_run_id_v1_ids(
+        &HexId64::from_content_hash(intent_id),
+        &HexId64::from_content_hash(trace_id),
+    );
+    assert_eq!(run_id_hex, run_id_typed);
+    let mut raw_run_preimage = [0u8; 64];
+    raw_run_preimage[..32].copy_from_slice(intent_id.as_bytes());
+    raw_run_preimage[32..].copy_from_slice(trace_id.as_bytes());
+    assert_eq!(
+        run_id_hex,
+        fs_blake3::hash_domain(RUN_ID_DOMAIN_V1, &raw_run_preimage)
+    );
+    assert_ne!(
+        run_id_hex,
+        mint_run_id_v1(
+            &basis_alt_tick0.run_intent_id_v1().to_hex(),
+            &trace_id.to_hex()
+        )
+        .expect("alt intent")
+    );
+    assert_ne!(
+        run_id_hex,
+        mint_run_id_v1(&intent_id.to_hex(), &empty_10.trace_id_v1().expect("e10").to_hex())
+            .expect("alt trace")
+    );
+
+    // 6. RunAnchorV1 separates Intent vs Final even on identical 32-byte digest.
+    let shared_hex = HexId64::from_content_hash(intent_id);
+    let anchor_intent = RunAnchorV1::Intent(shared_hex);
+    let anchor_final = RunAnchorV1::Final(shared_hex);
+    assert_ne!(anchor_intent.anchor_bytes(), anchor_final.anchor_bytes());
+    assert_eq!(
+        RunAnchorV1::parse_anchor_bytes(&anchor_intent.anchor_bytes()).expect("intent parse"),
+        anchor_intent
+    );
+    assert_eq!(
+        RunAnchorV1::parse_anchor_bytes(&anchor_final.anchor_bytes()).expect("final parse"),
+        anchor_final
+    );
+
+    // 7. Complete 22-field CheckpointStateV1 round-trip & CheckpointId sensitivity.
+    let ckpt = CheckpointStateV1 {
+        rigid_body: b"rb-v1".to_vec(),
+        rail_contact: b"rail-v1".to_vec(),
+        canard_mechanical: b"canard-v1".to_vec(),
+        warp_rudder_mechanical: b"warp-v1".to_vec(),
+        aero_memory: b"aero-v1".to_vec(),
+        separation_state: b"sep-v1".to_vec(),
+        bound_circulation: b"circ-v1".to_vec(),
+        physical_wake_and_core_state: b"wake-v1".to_vec(),
+        rotor_engine_drivetrain: b"rotor-v1".to_vec(),
+        pilot_perception_controller: b"pilot-v1".to_vec(),
+        atmosphere_modal_ou_state: b"atmo-v1".to_vec(),
+        rng_stream_counter_manifest: b"rng-v1".to_vec(),
+        work_ledgers: b"work-v1".to_vec(),
+        subsystem_digests: b"sub-v1".to_vec(),
+        algorithmic_history_nonlinear_continuation_branch_and_last_accepted_iterate: b"h1".to_vec(),
+        algorithmic_history_reduced_wake_scheduling_state: b"h2".to_vec(),
+        algorithmic_history_prop_coupling_predictor_and_relaxation_history: b"h3".to_vec(),
+        algorithmic_history_wake_feedback_predictor: b"h4".to_vec(),
+        algorithmic_history_pruning_audit_schedule_status: b"h5".to_vec(),
+        algorithmic_history_tangent_plane_filter_and_hysteresis_state: b"h6".to_vec(),
+        algorithmic_history_integer_ratio_schedule_phases: b"h7".to_vec(),
+        algorithmic_history_admission_certificate_states: b"h8".to_vec(),
+    };
+    let ckpt_bytes = ckpt.canonical_bytes_v1().expect("ckpt canonical");
+    assert_eq!(
+        CheckpointStateV1::parse_canonical_v1(&ckpt_bytes).expect("ckpt parse"),
+        ckpt
+    );
+    let ckpt_schema_id = mk_id(0xaa);
+    let ckpt_id_intent = ckpt
+        .checkpoint_id_v1(&anchor_intent, 240, &ckpt_schema_id)
+        .expect("ckpt_id intent");
+    let ckpt_id_final = ckpt
+        .checkpoint_id_v1(&anchor_final, 240, &ckpt_schema_id)
+        .expect("ckpt_id final");
+    assert_ne!(
+        ckpt_id_intent, ckpt_id_final,
+        "Intent vs Final anchor must mint distinct CheckpointIds"
+    );
+    let mut raw_ckpt_preimage = Vec::new();
+    raw_ckpt_preimage.extend_from_slice(&anchor_intent.anchor_bytes());
+    raw_ckpt_preimage.extend_from_slice(&240u64.to_le_bytes());
+    raw_ckpt_preimage.extend_from_slice(&ckpt_schema_id.as_bytes());
+    raw_ckpt_preimage.extend_from_slice(&ckpt_bytes);
+    assert_eq!(
+        ckpt_id_intent,
+        fs_blake3::hash_domain(CHECKPOINT_ID_DOMAIN_V1, &raw_ckpt_preimage)
+    );
+    // Changing an algorithmic-history item changes CheckpointId.
+    let mut ckpt_alt_hist = ckpt.clone();
+    ckpt_alt_hist.algorithmic_history_admission_certificate_states = b"h8-alt".to_vec();
+    assert_ne!(
+        ckpt_alt_hist
+            .checkpoint_id_v1(&anchor_intent, 240, &ckpt_schema_id)
+            .expect("alt hist"),
+        ckpt_id_intent
+    );
+
+    // 8. ArtifactClosureManifestV1 round-trip & ArtifactId check.
+    let closure = ArtifactClosureManifestV1 {
+        physics_binary_digest: mk_id(0x01),
+        physics_js_glue_digest: mk_id(0x02),
+        host_import_impl_digest: mk_id(0x03),
+        host_abi_memory_layout_digest: mk_id(0x04),
+        schema_adapters_digest: mk_id(0x05),
+        det_math_tables_digest: mk_id(0x06),
+        physics_data_manifest_digest: mk_id(0x07),
+        toolchain_build_lock_digest: mk_id(0x08),
+    };
+    let closure_bytes = closure.canonical_bytes_v1();
+    assert_eq!(
+        ArtifactClosureManifestV1::parse_canonical_v1(&closure_bytes).expect("closure parse"),
+        closure
+    );
+    let artifact_id = closure.artifact_id_v1();
+    assert_eq!(
+        artifact_id,
+        fs_blake3::hash_domain(ARTIFACT_ID_DOMAIN_V1, &closure_bytes)
+    );
+
+    // Pinned deterministic v1 golden digests (captured under E0.9a freeze on trj,
+    // job j-30155592936988679; any silent domain/framing/ordering drift fails loudly).
+    assert_eq!(
+        intent_id.to_hex(),
+        "7d8d09642cc0504b4e0dcc1b681c12540f85f4356e25d81c0d8c3ff417c1ceb6"
+    );
+    assert_eq!(
+        trace_id.to_hex(),
+        "d8c216c4033d511f637aa580c5ba52b2b91561c412af0ded981f1536601ce217"
+    );
+    assert_eq!(
+        run_id_hex.to_hex(),
+        "e8e99ace0cac002ae1c96483638d1980896170664d3900fef4f91362b299a366"
+    );
+    assert_eq!(
+        ckpt_id_intent.to_hex(),
+        "7d1ea8fbe07cfebb821e210b31769563697e883ffaab53914bf8c7166bafc48a"
+    );
+    assert_eq!(
+        artifact_id.to_hex(),
+        "38cece54d9c10ee82249a95720568d6204b30cafbe7086c41efb28cf37232497"
+    );
+
+    let detail = format!(
+        "run_intent={} input_trace={} run_id={} ckpt_intent={} artifact={}",
+        intent_id.to_hex(),
+        trace_id.to_hex(),
+        run_id_hex.to_hex(),
+        ckpt_id_intent.to_hex(),
+        artifact_id.to_hex()
+    );
+    verdict("evd-018", true, &detail, FIXED_INPUT_SEED);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn evd_019_replay_identity_hostile_twins_cap_and_cap_plus_one() {
+    use fs_evidence::replay_identity::{
+        ARTIFACT_CLOSURE_CANONICAL_BYTES_V1, ArtifactClosureManifestV1, BASIS_CANONICAL_BYTES_V1,
+        CheckpointStateV1, HexId64, InputTraceV1, MAX_CHECKPOINT_FIELD_BYTES_V1,
+        MAX_CHECKPOINT_STATE_BYTES_V1, MAX_INPUT_TRACE_EVENTS_V1, MAX_INPUT_TRACE_FRAME_BYTES_V1,
+        RUN_ANCHOR_BYTES_V1, ResolvedAppliedEventV1, RunAnchorV1, RunIdentityBasisV1,
+        mint_run_id_v1,
+    };
+
+    let mk_id = |tag: u8| HexId64::from_raw([tag; 32]);
+
+    // --- HexId64 cap (64) and cap+1 (65) + case/non-hex ---
+    let valid_64 = "a".repeat(64);
+    assert!(HexId64::new(&valid_64).is_ok());
+    assert_eq!(
+        HexId64::new(&"a".repeat(65)).expect_err("cap+1").code,
+        "hexid-over-cap"
+    );
+    assert_eq!(
+        HexId64::new(&"a".repeat(63)).expect_err("cap-1").code,
+        "hexid-under-cap"
+    );
+    let mut upper = valid_64.clone();
+    upper.replace_range(0..1, "A");
+    assert_eq!(HexId64::new(&upper).expect_err("upper").code, "hexid-case");
+    let mut non_hex = valid_64;
+    non_hex.replace_range(10..11, "g");
+    assert_eq!(
+        HexId64::new(&non_hex).expect_err("non-hex").code,
+        "hexid-not-literal"
+    );
+    assert_eq!(
+        mint_run_id_v1("bad", &"0".repeat(64))
+            .expect_err("bad intent")
+            .code,
+        "run-id-intent-required"
+    );
+    assert_eq!(
+        mint_run_id_v1(&"0".repeat(64), "bad")
+            .expect_err("bad trace")
+            .code,
+        "run-id-trace-required"
+    );
+
+    // --- RunIdentityBasisV1 hostile twins (cap, cap+1, truncated, bit-flip, reordered, bad version/magic) ---
+    let basis = RunIdentityBasisV1 {
+        physical_scenario_id: mk_id(0x10),
+        model_id: mk_id(0x20),
+        artifact_id: mk_id(0x30),
+        physical_uncertainty_realization_id: mk_id(0x40),
+        model_uncertainty_realization_id: mk_id(0x50),
+        accepted_tick0_state_digest: mk_id(0x60),
+        input_trace_schema_id: mk_id(0x70),
+    };
+    let basis_bytes = basis.canonical_bytes_v1();
+    assert_eq!(basis_bytes.len(), BASIS_CANONICAL_BYTES_V1);
+    assert!(RunIdentityBasisV1::parse_canonical_v1(&basis_bytes).is_ok());
+    let mut basis_cap_plus_1 = basis_bytes.clone();
+    basis_cap_plus_1.push(0x00);
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_cap_plus_1)
+            .expect_err("basis cap+1")
+            .code,
+        "basis-input-over-cap"
+    );
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_bytes[..basis_bytes.len() - 1])
+            .expect_err("basis truncated")
+            .code,
+        "basis-byte-length-mismatch"
+    );
+    let mut basis_bad_magic = basis_bytes.clone();
+    basis_bad_magic[0] ^= 0x01;
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_bad_magic)
+            .expect_err("basis bad magic")
+            .code,
+        "basis-magic-mismatch"
+    );
+    let mut basis_bad_ver = basis_bytes.clone();
+    basis_bad_ver[31] = 2; // version LE byte 0 right after 31-byte magic
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_bad_ver)
+            .expect_err("basis bad version")
+            .code,
+        "basis-version-mismatch"
+    );
+    // Bit-flip one hex char inside field 0 from '1' (0x31) to '0' (0x30): still valid hex, caught by integrity trailer!
+    let mut basis_bitflip = basis_bytes.clone();
+    let f0_hex_offset = 31 + 4 + 4 + "physical_scenario_id".len();
+    basis_bitflip[f0_hex_offset] ^= 0x01;
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_bitflip)
+            .expect_err("basis bitflip")
+            .code,
+        "basis-integrity-mismatch"
+    );
+    // Reorder fields 0 and 1 (even if we re-sign the integrity trailer!).
+    let f0_start = 31 + 4;
+    let f0_len = 4 + "physical_scenario_id".len() + 64;
+    let f1_start = f0_start + f0_len;
+    let f1_len = 4 + "model_id".len() + 64;
+    let mut basis_reordered = Vec::with_capacity(basis_bytes.len());
+    basis_reordered.extend_from_slice(&basis_bytes[..f0_start]);
+    basis_reordered.extend_from_slice(&basis_bytes[f1_start..f1_start + f1_len]);
+    basis_reordered.extend_from_slice(&basis_bytes[f0_start..f0_start + f0_len]);
+    basis_reordered.extend_from_slice(&basis_bytes[f1_start + f1_len..basis_bytes.len() - 32]);
+    let forged_digest =
+        fs_blake3::hash_domain("fs-flyer/run-identity-basis-frame/v1", &basis_reordered);
+    basis_reordered.extend_from_slice(forged_digest.as_bytes());
+    assert_eq!(
+        RunIdentityBasisV1::parse_canonical_v1(&basis_reordered)
+            .expect_err("basis reordered")
+            .code,
+        "basis-field-order-mismatch"
+    );
+
+    // --- RunAnchorV1 cap (33), cap+1 (34), bad tags ---
+    let anchor_bytes = RunAnchorV1::Intent(mk_id(0xab)).anchor_bytes();
+    assert_eq!(anchor_bytes.len(), RUN_ANCHOR_BYTES_V1);
+    let mut anchor_plus_1 = anchor_bytes.to_vec();
+    anchor_plus_1.push(0);
+    assert_eq!(
+        RunAnchorV1::parse_anchor_bytes(&anchor_plus_1)
+            .expect_err("anchor cap+1")
+            .code,
+        "anchor-input-over-cap"
+    );
+    assert_eq!(
+        RunAnchorV1::parse_anchor_bytes(&anchor_bytes[..32])
+            .expect_err("anchor cap-1")
+            .code,
+        "anchor-byte-length-mismatch"
+    );
+    for bad_tag in [0x00u8, 0x03u8] {
+        let mut bad = anchor_bytes;
+        bad[0] = bad_tag;
+        assert_eq!(
+            RunAnchorV1::parse_anchor_bytes(&bad)
+                .expect_err("bad anchor tag")
+                .code,
+            "anchor-tag-invalid"
+        );
+    }
+
+    // --- InputTraceV1 cap (65_536) and cap+1 (65_537) + ordering/extent/bitflip ---
+    let events_at_cap: Vec<ResolvedAppliedEventV1> = (0..MAX_INPUT_TRACE_EVENTS_V1 as u32)
+        .map(|tick| ResolvedAppliedEventV1 {
+            channel: 0,
+            applied_tick: tick,
+            ordinal_within_tick: 0,
+            quantized_value: 0.0,
+        })
+        .collect();
+    let trace_at_cap = InputTraceV1::new(MAX_INPUT_TRACE_EVENTS_V1 as u32, events_at_cap);
+    let bytes_at_cap = trace_at_cap
+        .canonical_bytes_v1()
+        .expect("trace at exact event cap succeeds");
+    assert_eq!(bytes_at_cap.len(), MAX_INPUT_TRACE_FRAME_BYTES_V1);
+    assert!(InputTraceV1::parse_canonical_v1(&bytes_at_cap).is_ok());
+
+    let mut frame_cap_plus_1 = bytes_at_cap.clone();
+    frame_cap_plus_1.push(0x00);
+    assert_eq!(
+        InputTraceV1::parse_canonical_v1(&frame_cap_plus_1)
+            .expect_err("trace frame cap+1")
+            .code,
+        "trace-input-over-cap"
+    );
+    let mut trace_over_cap = trace_at_cap;
+    trace_over_cap.end_tick_exclusive += 1;
+    trace_over_cap.events.push(ResolvedAppliedEventV1 {
+        channel: 0,
+        applied_tick: MAX_INPUT_TRACE_EVENTS_V1 as u32,
+        ordinal_within_tick: 0,
+        quantized_value: 0.0,
+    });
+    assert_eq!(
+        trace_over_cap.admit().expect_err("trace events cap+1").code,
+        "trace-events-over-cap"
+    );
+
+    let out_of_extent = InputTraceV1::new(
+        5,
+        vec![ResolvedAppliedEventV1 {
+            channel: 0,
+            applied_tick: 5,
+            ordinal_within_tick: 0,
+            quantized_value: 1.0,
+        }],
+    );
+    assert_eq!(
+        out_of_extent.admit().expect_err("out of extent").code,
+        "trace-extent-invalid"
+    );
+    let bad_ord = InputTraceV1::new(
+        10,
+        vec![
+            ResolvedAppliedEventV1 {
+                channel: 0,
+                applied_tick: 1,
+                ordinal_within_tick: 0,
+                quantized_value: 1.0,
+            },
+            ResolvedAppliedEventV1 {
+                channel: 0,
+                applied_tick: 2,
+                ordinal_within_tick: 1, // new tick must restart at ordinal 0
+                quantized_value: 1.0,
+            },
+        ],
+    );
+    assert_eq!(
+        bad_ord.admit().expect_err("bad ord at new tick").code,
+        "trace-order-invalid"
+    );
+    let neg_zero = InputTraceV1::new(
+        10,
+        vec![ResolvedAppliedEventV1 {
+            channel: 0,
+            applied_tick: 0,
+            ordinal_within_tick: 0,
+            quantized_value: -0.0,
+        }],
+    );
+    assert_eq!(
+        neg_zero.admit().expect_err("-0.0").code,
+        "trace-value-noncanonical"
+    );
+    let small_trace = InputTraceV1::new(
+        10,
+        vec![ResolvedAppliedEventV1 {
+            channel: 0,
+            applied_tick: 3,
+            ordinal_within_tick: 0,
+            quantized_value: 0.5,
+        }],
+    );
+    let small_bytes = small_trace.canonical_bytes_v1().expect("small trace");
+    let mut small_flip = small_bytes.clone();
+    let payload_mid = small_bytes.len() - 40;
+    small_flip[payload_mid] ^= 0x01;
+    assert_eq!(
+        InputTraceV1::parse_canonical_v1(&small_flip)
+            .expect_err("trace bitflip")
+            .code,
+        "trace-integrity-mismatch"
+    );
+    assert_eq!(
+        InputTraceV1::parse_canonical_v1(&small_bytes[..small_bytes.len() - 1])
+            .expect_err("trace truncated")
+            .code,
+        "trace-truncated"
+    );
+    let mut small_trailing = small_bytes;
+    small_trailing.push(0xff);
+    assert_eq!(
+        InputTraceV1::parse_canonical_v1(&small_trailing)
+            .expect_err("trace trailing")
+            .code,
+        "trace-trailing-bytes"
+    );
+
+    // --- CheckpointStateV1 hostile twins (missing history, cap/cap+1 field & total, reordered, bit-flip) ---
+    let base_ckpt = CheckpointStateV1 {
+        rigid_body: vec![1],
+        rail_contact: vec![2],
+        canard_mechanical: vec![3],
+        warp_rudder_mechanical: vec![4],
+        aero_memory: vec![5],
+        separation_state: vec![6],
+        bound_circulation: vec![7],
+        physical_wake_and_core_state: vec![8],
+        rotor_engine_drivetrain: vec![9],
+        pilot_perception_controller: vec![10],
+        atmosphere_modal_ou_state: vec![11],
+        rng_stream_counter_manifest: vec![12],
+        work_ledgers: vec![13],
+        subsystem_digests: vec![14],
+        algorithmic_history_nonlinear_continuation_branch_and_last_accepted_iterate: vec![15],
+        algorithmic_history_reduced_wake_scheduling_state: vec![16],
+        algorithmic_history_prop_coupling_predictor_and_relaxation_history: vec![17],
+        algorithmic_history_wake_feedback_predictor: vec![18],
+        algorithmic_history_pruning_audit_schedule_status: vec![19],
+        algorithmic_history_tangent_plane_filter_and_hysteresis_state: vec![20],
+        algorithmic_history_integer_ratio_schedule_phases: vec![21],
+        algorithmic_history_admission_certificate_states: vec![22],
+    };
+    let ckpt_bytes = base_ckpt.canonical_bytes_v1().expect("base ckpt");
+    // Missing algorithmic history field refuses fail-closed.
+    let mut missing_hist = base_ckpt.clone();
+    missing_hist.algorithmic_history_wake_feedback_predictor.clear();
+    assert_eq!(
+        missing_hist.admit().expect_err("missing hist").code,
+        "checkpoint-field-missing"
+    );
+    // Field cap (65_536) passes; cap+1 (65_537) refuses.
+    let mut field_at_cap = base_ckpt.clone();
+    field_at_cap.rigid_body = vec![0x5a; MAX_CHECKPOINT_FIELD_BYTES_V1];
+    assert!(field_at_cap.canonical_bytes_v1().is_ok());
+    field_at_cap.rigid_body.push(0x5a);
+    assert_eq!(
+        field_at_cap.admit().expect_err("field cap+1").code,
+        "checkpoint-field-over-cap"
+    );
+    // Total frame cap (1 MiB) passes; cap+1 (1 MiB + 1) refuses on both admit and parse.
+    let overhead = ckpt_bytes.len() - 22;
+    let total_payload_cap = MAX_CHECKPOINT_STATE_BYTES_V1 - overhead;
+    let full_fields = total_payload_cap / MAX_CHECKPOINT_FIELD_BYTES_V1;
+    let remainder = total_payload_cap % MAX_CHECKPOINT_FIELD_BYTES_V1;
+    // Distribute exact total_payload_cap bytes across the 22 fields (each >= 1 and <= 65_536).
+    assert!(full_fields <= 16);
+    let mut exact_total = base_ckpt.clone();
+    let tail_reserve = 22 - full_fields - 1;
+    let rem_slot = remainder.saturating_sub(tail_reserve);
+    let full_count = if remainder > tail_reserve {
+        full_fields
+    } else {
+        full_fields - 1
+    };
+    let rem_bytes = if remainder > tail_reserve {
+        rem_slot
+    } else {
+        MAX_CHECKPOINT_FIELD_BYTES_V1 + remainder - tail_reserve
+    };
+    let field_refs: [&mut Vec<u8>; 22] = [
+        &mut exact_total.rigid_body,
+        &mut exact_total.rail_contact,
+        &mut exact_total.canard_mechanical,
+        &mut exact_total.warp_rudder_mechanical,
+        &mut exact_total.aero_memory,
+        &mut exact_total.separation_state,
+        &mut exact_total.bound_circulation,
+        &mut exact_total.physical_wake_and_core_state,
+        &mut exact_total.rotor_engine_drivetrain,
+        &mut exact_total.pilot_perception_controller,
+        &mut exact_total.atmosphere_modal_ou_state,
+        &mut exact_total.rng_stream_counter_manifest,
+        &mut exact_total.work_ledgers,
+        &mut exact_total.subsystem_digests,
+        &mut exact_total.algorithmic_history_nonlinear_continuation_branch_and_last_accepted_iterate,
+        &mut exact_total.algorithmic_history_reduced_wake_scheduling_state,
+        &mut exact_total.algorithmic_history_prop_coupling_predictor_and_relaxation_history,
+        &mut exact_total.algorithmic_history_wake_feedback_predictor,
+        &mut exact_total.algorithmic_history_pruning_audit_schedule_status,
+        &mut exact_total.algorithmic_history_tangent_plane_filter_and_hysteresis_state,
+        &mut exact_total.algorithmic_history_integer_ratio_schedule_phases,
+        &mut exact_total.algorithmic_history_admission_certificate_states,
+    ];
+    for (idx, slot) in field_refs.into_iter().enumerate() {
+        if idx < full_count {
+            *slot = vec![0x33; MAX_CHECKPOINT_FIELD_BYTES_V1];
+        } else if idx == full_count {
+            *slot = vec![0x44; rem_bytes];
+        } else {
+            *slot = vec![0x55];
+        }
+    }
+    let exact_total_bytes = exact_total
+        .canonical_bytes_v1()
+        .expect("checkpoint at exact 1 MiB cap succeeds");
+    assert_eq!(exact_total_bytes.len(), MAX_CHECKPOINT_STATE_BYTES_V1);
+    assert!(CheckpointStateV1::parse_canonical_v1(&exact_total_bytes).is_ok());
+    let mut total_plus_1_bytes = exact_total_bytes;
+    total_plus_1_bytes.push(0x00);
+    assert_eq!(
+        CheckpointStateV1::parse_canonical_v1(&total_plus_1_bytes)
+            .expect_err("checkpoint total cap+1 bytes")
+            .code,
+        "checkpoint-input-over-cap"
+    );
+    exact_total.algorithmic_history_admission_certificate_states.push(0x55);
+    assert_eq!(
+        exact_total.admit().expect_err("checkpoint total cap+1 admit").code,
+        "checkpoint-input-over-cap"
+    );
+
+    // Partial field_count (14 instead of 22) refuses.
+    let mut partial_count = ckpt_bytes.clone();
+    partial_count[29 + 4..29 + 8].copy_from_slice(&14u32.to_le_bytes());
+    assert_eq!(
+        CheckpointStateV1::parse_canonical_v1(&partial_count)
+            .expect_err("partial field_count")
+            .code,
+        "checkpoint-field-count-mismatch"
+    );
+    // Bit-flip in payload refuses integrity check.
+    let mut ckpt_flip = ckpt_bytes.clone();
+    let first_payload_byte = 29 + 4 + 4 + 4 + "rigid_body".len() + 4;
+    ckpt_flip[first_payload_byte] ^= 0xff;
+    assert_eq!(
+        CheckpointStateV1::parse_canonical_v1(&ckpt_flip)
+            .expect_err("ckpt bitflip")
+            .code,
+        "checkpoint-integrity-mismatch"
+    );
+    // Reordered fields (swap rigid_body and rail_contact) refuse even with recomputed trailer.
+    let r0_start = 29 + 8;
+    let r0_len = 4 + "rigid_body".len() + 4 + 1;
+    let r1_start = r0_start + r0_len;
+    let r1_len = 4 + "rail_contact".len() + 4 + 1;
+    let mut ckpt_reordered = Vec::with_capacity(ckpt_bytes.len());
+    ckpt_reordered.extend_from_slice(&ckpt_bytes[..r0_start]);
+    ckpt_reordered.extend_from_slice(&ckpt_bytes[r1_start..r1_start + r1_len]);
+    ckpt_reordered.extend_from_slice(&ckpt_bytes[r0_start..r0_start + r0_len]);
+    ckpt_reordered.extend_from_slice(&ckpt_bytes[r1_start + r1_len..ckpt_bytes.len() - 32]);
+    let forged_ckpt_digest =
+        fs_blake3::hash_domain("fs-flyer/checkpoint-state-frame/v1", &ckpt_reordered);
+    ckpt_reordered.extend_from_slice(forged_ckpt_digest.as_bytes());
+    assert_eq!(
+        CheckpointStateV1::parse_canonical_v1(&ckpt_reordered)
+            .expect_err("ckpt reordered")
+            .code,
+        "checkpoint-field-order-mismatch"
+    );
+
+    // --- ArtifactClosureManifestV1 cap / cap+1 / bitflip ---
+    let closure = ArtifactClosureManifestV1 {
+        physics_binary_digest: mk_id(0x01),
+        physics_js_glue_digest: mk_id(0x02),
+        host_import_impl_digest: mk_id(0x03),
+        host_abi_memory_layout_digest: mk_id(0x04),
+        schema_adapters_digest: mk_id(0x05),
+        det_math_tables_digest: mk_id(0x06),
+        physics_data_manifest_digest: mk_id(0x07),
+        toolchain_build_lock_digest: mk_id(0x08),
+    };
+    let closure_bytes = closure.canonical_bytes_v1();
+    assert_eq!(closure_bytes.len(), ARTIFACT_CLOSURE_CANONICAL_BYTES_V1);
+    let mut closure_plus_1 = closure_bytes.clone();
+    closure_plus_1.push(0);
+    assert_eq!(
+        ArtifactClosureManifestV1::parse_canonical_v1(&closure_plus_1)
+            .expect_err("closure cap+1")
+            .code,
+        "closure-input-over-cap"
+    );
+    let mut closure_flip = closure_bytes.clone();
+    let c0_hex = 29 + 4 + 4 + "physics_binary_digest".len();
+    closure_flip[c0_hex] ^= 0x01;
+    assert_eq!(
+        ArtifactClosureManifestV1::parse_canonical_v1(&closure_flip)
+            .expect_err("closure bitflip")
+            .code,
+        "closure-integrity-mismatch"
+    );
+
+    verdict(
+        "evd-019",
+        true,
+        "hostile twins (cap/cap+1, bit-flip, truncation, trailing bytes, reordered fields, missing history, bad magic/version) refused with typed codes across all v1 schemas",
+        FIXED_INPUT_SEED,
+    );
+}
+
+#[test]
+fn evd_020_replay_identity_archive_retention_paths_and_mirror_divergence() {
+    use fs_evidence::replay_identity::{
+        ARCHIVE_OBJECT_CANONICAL_BYTES_V1, ArchiveObjectHeaderV1, HexId64,
+        MAX_ARCHIVE_OBJECT_BYTES_V1, RetentionClassV1, verify_archive_copy_bytes,
+        verify_mirror_agreement,
+    };
+
+    // Retention tagging: permanent vs ephemeral classes.
+    assert!(RetentionClassV1::Permanent.is_permanent());
+    assert!(!RetentionClassV1::Permanent.is_ephemeral());
+    assert_eq!(RetentionClassV1::Permanent.ephemeral_days(), None);
+    for (cls, days) in [
+        (RetentionClassV1::ReleaseCandidate180d, 180u16),
+        (RetentionClassV1::CiCandidate90d, 90),
+        (RetentionClassV1::CorruptQuarantine14d, 14),
+    ] {
+        assert!(cls.is_ephemeral());
+        assert_eq!(cls.ephemeral_days(), Some(days));
+        assert_eq!(RetentionClassV1::from_tag(cls.tag()).expect("tag"), cls);
+    }
+    assert_eq!(
+        RetentionClassV1::from_tag(0).expect_err("tag 0").code,
+        "retention-tag-invalid"
+    );
+    assert_eq!(
+        RetentionClassV1::from_tag(5).expect_err("tag 5").code,
+        "retention-tag-invalid"
+    );
+
+    // ArchiveObjectHeaderV1 cap / cap+1 / local path safety.
+    let payload = b"wright-flyer-v1-archived-object-bytes";
+    let obj_id = HexId64::from_content_hash(fs_blake3::hash_bytes(payload));
+    let abi_id = HexId64::from_raw([0xc4; 32]);
+    let header_at_cap = ArchiveObjectHeaderV1 {
+        object_id: obj_id,
+        host_abi_manifest_digest: abi_id,
+        byte_len: MAX_ARCHIVE_OBJECT_BYTES_V1,
+        retention: RetentionClassV1::Permanent,
+    };
+    let h_bytes = header_at_cap
+        .canonical_bytes_v1()
+        .expect("header at 64 MiB cap");
+    assert_eq!(h_bytes.len(), ARCHIVE_OBJECT_CANONICAL_BYTES_V1);
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_canonical_v1(&h_bytes).expect("header parse"),
+        header_at_cap
+    );
+    let mut h_plus_1 = h_bytes.clone();
+    h_plus_1.push(0);
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_canonical_v1(&h_plus_1)
+            .expect_err("header frame cap+1")
+            .code,
+        "archive-header-over-cap"
+    );
+    let mut h_flip = h_bytes;
+    h_flip[40] ^= 0x01;
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_canonical_v1(&h_flip)
+            .expect_err("header bitflip")
+            .code,
+        "archive-header-integrity-mismatch"
+    );
+    let header_over_cap = ArchiveObjectHeaderV1 {
+        byte_len: MAX_ARCHIVE_OBJECT_BYTES_V1 + 1,
+        ..header_at_cap
+    };
+    assert_eq!(
+        header_over_cap.admit().expect_err("object cap+1").code,
+        "archive-object-over-cap"
+    );
+    let header_empty = ArchiveObjectHeaderV1 {
+        byte_len: 0,
+        ..header_at_cap
+    };
+    assert_eq!(
+        header_empty.admit().expect_err("object empty").code,
+        "archive-object-empty"
+    );
+
+    // Local content-addressed archive path round-trip and traversal/shard refusal.
+    let rel = header_at_cap.local_relative_path();
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_local_relative_path(&rel).expect("valid rel path"),
+        obj_id
+    );
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_local_relative_path("../objects/00/a.bin")
+            .expect_err("traversal")
+            .code,
+        "archive-path-invalid"
+    );
+    let wrong_shard = format!(
+        "objects/{}/{}.bin",
+        if &obj_id.as_str()[..2] == "00" {
+            "ff"
+        } else {
+            "00"
+        },
+        obj_id.as_str()
+    );
+    assert_eq!(
+        ArchiveObjectHeaderV1::parse_local_relative_path(&wrong_shard)
+            .expect_err("wrong shard")
+            .code,
+        "archive-path-shard-mismatch"
+    );
+
+    // Mirror-divergence refusal pair (matching, divergent mirror, both wrong vs logical id).
+    let receipt = verify_archive_copy_bytes(&obj_id, payload, payload).expect("mirror match");
+    assert_eq!(receipt.logical_object_id, obj_id);
+    assert_eq!(receipt.primary_digest, obj_id);
+    assert_eq!(receipt.mirror_digest, obj_id);
+
+    let mut tampered_mirror = payload.to_vec();
+    tampered_mirror[7] ^= 0x01;
+    assert_eq!(
+        verify_archive_copy_bytes(&obj_id, payload, &tampered_mirror)
+            .expect_err("mirror divergence")
+            .code,
+        "mirror-digest-divergence"
+    );
+    let wrong_logical = HexId64::from_raw([0xff; 32]);
+    assert_eq!(
+        verify_mirror_agreement(&wrong_logical, &obj_id, &obj_id)
+            .expect_err("logical mismatch")
+            .code,
+        "mirror-logical-digest-mismatch"
+    );
+    assert_eq!(
+        verify_archive_copy_bytes(&obj_id, b"", payload)
+            .expect_err("empty primary")
+            .code,
+        "archive-object-empty"
+    );
+
+    verdict(
+        "evd-020",
+        true,
+        "permanent/ephemeral retention tags, host-ABI archive header cap/cap+1, local path shard safety, and mirror-divergence refusal pair verified",
+        FIXED_INPUT_SEED,
+    );
+}

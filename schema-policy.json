@@ -649,6 +649,113 @@
       "migration_obligation": "no-predecessor",
       "migration_evidence": [],
       "deprecation_horizon": "not yet applicable: the registry schema has never been bumped"
+    },
+    {
+      "id": "flyer.replay-identity-basis",
+      "title": "Wright Flyer v1 replay identity basis frame",
+      "owner": "fs-evidence",
+      "version_kind": "integer-const",
+      "version_constant": "RUN_IDENTITY_BASIS_SCHEMA_VERSION_V1",
+      "version_location": "crates/fs-evidence/src/replay_identity.rs",
+      "current_version": "1",
+      "lockstep": [],
+      "surface": [
+        "the seven closed Round-4 RunIdentityBasisV1 fields in frozen canonical order",
+        "the self-framing canonical encoding, BLAKE3 integrity trailer, and RunIntentId / RunSpecId / two-input RunId formulas",
+        "fail-closed refusal of cap+1, truncated, reordered, unknown, malformed-hex, or bit-flipped frames"
+      ],
+      "minor_bump": "not available: any field change alters canonical bytes and RunIntentId and requires minting a v2 schema beside v1",
+      "major_bump": "mint a v2 basis schema alongside v1; never silently reinterpret v1 bytes",
+      "migration_obligation": "no-predecessor",
+      "migration_evidence": [],
+      "deprecation_horizon": "none: version 1 is the initial freeze (bead frankensim-wf-root-guzez.1.9.4)"
+    },
+    {
+      "id": "flyer.input-trace",
+      "title": "Wright Flyer v1 extent-bearing applied input trace frame",
+      "owner": "fs-evidence",
+      "version_kind": "integer-const",
+      "version_constant": "INPUT_TRACE_SCHEMA_VERSION_V1",
+      "version_location": "crates/fs-evidence/src/replay_identity.rs",
+      "current_version": "1",
+      "lockstep": [
+        {
+          "constant": "INPUT_TRACE_DOMAIN_V1",
+          "location": "crates/fs-evidence/src/replay_identity.rs",
+          "value": "fs-flyer/applied-input-trace/v1"
+        },
+        {
+          "constant": "INPUT_TRACE_SCHEMA_ID_V1",
+          "location": "crates/fs-evidence/src/replay_identity.rs",
+          "value": "org.frankensim.wright-flyer.input-trace.v1"
+        },
+        {
+          "constant": "INPUT_TRACE_DOMAIN",
+          "location": "crates/fs-mbd/src/state_replay.rs",
+          "value": "fs-flyer/applied-input-trace/v1"
+        },
+        {
+          "constant": "INPUT_TRACE_SCHEMA_ID",
+          "location": "crates/fs-mbd/src/state_replay.rs",
+          "value": "org.frankensim.wright-flyer.input-trace.v1"
+        }
+      ],
+      "surface": [
+        "the canonical extent-bearing InputTraceV1 frame with ordered ResolvedAppliedEventV1 records",
+        "the InputTraceId domain-separated BLAKE3 preimage shared byte-for-byte with fs-mbd::state_replay",
+        "fail-closed cap/cap+1, ordering, extent, canonical-zero, and integrity verification"
+      ],
+      "minor_bump": "not available: any trace layout change alters InputTraceId and requires a v2 schema",
+      "major_bump": "mint a v2 trace schema alongside v1; never silently reinterpret v1 traces",
+      "migration_obligation": "no-predecessor",
+      "migration_evidence": [],
+      "deprecation_horizon": "none: version 1 is the initial freeze (bead frankensim-wf-root-guzez.1.9.4)"
+    },
+    {
+      "id": "flyer.checkpoint-state-frame",
+      "title": "Wright Flyer v1 complete checkpoint state frame (14 base + 8 S-05 algorithmic history)",
+      "owner": "fs-evidence",
+      "version_kind": "integer-const",
+      "version_constant": "CHECKPOINT_STATE_FRAME_SCHEMA_VERSION_V1",
+      "version_location": "crates/fs-evidence/src/replay_identity.rs",
+      "current_version": "1",
+      "lockstep": [],
+      "surface": [
+        "all 14 base state groups plus all 8 Round-3 S-05 algorithmic-history fields in exact frozen order",
+        "fail-closed refusal of missing, empty, duplicate, unknown, reordered, over-cap, truncated, or bit-flipped fields",
+        "the CheckpointId domain-separated BLAKE3 formula binding RunAnchorV1, tick, checkpoint_schema_id, and canonical frame bytes"
+      ],
+      "minor_bump": "not available: omitting or adding any state/history field changes CheckpointId and requires a v2 frame",
+      "major_bump": "mint a v2 checkpoint frame alongside v1; never silently load partial v1 frames",
+      "migration_obligation": "no-predecessor",
+      "migration_evidence": [],
+      "deprecation_horizon": "none: version 1 is the initial freeze (bead frankensim-wf-root-guzez.1.9.4)"
+    },
+    {
+      "id": "flyer.artifact-execution-closure",
+      "title": "Wright Flyer v1 physics execution-closure manifest and archive object header",
+      "owner": "fs-evidence",
+      "version_kind": "integer-const",
+      "version_constant": "ARTIFACT_CLOSURE_MANIFEST_SCHEMA_VERSION_V1",
+      "version_location": "crates/fs-evidence/src/replay_identity.rs",
+      "current_version": "1",
+      "lockstep": [
+        {
+          "constant": "ARCHIVE_OBJECT_HEADER_SCHEMA_VERSION_V1",
+          "location": "crates/fs-evidence/src/replay_identity.rs",
+          "value": "1"
+        }
+      ],
+      "surface": [
+        "the 8-ingredient §4.4 ArtifactClosureManifestV1 canonical frame and ArtifactId formula",
+        "the ArchiveObjectHeaderV1 host-ABI binding, permanent/ephemeral RetentionClassV1 tags, and local content-addressed path syntax",
+        "fail-closed mirror-divergence and cap/cap+1 corruption checks"
+      ],
+      "minor_bump": "not available: any ingredient or header change alters ArtifactId and requires a v2 schema",
+      "major_bump": "mint a v2 closure manifest alongside v1; preserve v1 objects untouched",
+      "migration_obligation": "no-predecessor",
+      "migration_evidence": [],
+      "deprecation_horizon": "none: version 1 is the initial freeze (bead frankensim-wf-root-guzez.1.9.4)"
     }
   ],
   "not_promised": [

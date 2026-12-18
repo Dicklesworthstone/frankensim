@@ -57,6 +57,9 @@ pub mod prediction_bundle;
 pub mod refusal;
 /// Content-hash conformance audit for frozen evidence registries.
 pub mod registry_audit;
+/// Frozen Wright Flyer replay identity, input-trace, checkpoint-frame, and
+/// archive-closure schemas (bead `frankensim-wf-root-guzez.1.9.4`, E0.9a).
+pub mod replay_identity;
 pub mod uncertainty;
 pub mod useful_bound;
 pub mod vv;
