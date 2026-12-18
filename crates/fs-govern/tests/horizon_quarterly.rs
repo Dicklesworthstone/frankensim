@@ -39,7 +39,7 @@ fn h(label: &str) -> ContentHash {
 }
 
 fn zero_hash() -> ContentHash {
-    ContentHash::from_bytes([0u8; 32])
+    ContentHash([0u8; 32])
 }
 
 fn agent_all_activate_snapshot() -> QuarterlySnapshot {

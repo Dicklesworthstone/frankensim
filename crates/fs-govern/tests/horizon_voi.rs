@@ -18,7 +18,7 @@ fn h(label: &str) -> ContentHash {
 }
 
 fn zero_hash() -> ContentHash {
-    ContentHash::from_bytes([0u8; 32])
+    ContentHash([0u8; 32])
 }
 
 fn live_inventory(id: &str, valid_until: u64) -> UncertaintyInventoryEntry {
