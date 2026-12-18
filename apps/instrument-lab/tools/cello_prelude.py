@@ -581,8 +581,12 @@ def microphones(model, forces):
         yield shell.response(forces, recital_kernel(model, angle))
 
 
+def compand(traces, scales):
+    return np.rint(np.sign(traces)*np.sqrt(abs(traces)/scales)*127).astype("i1")
+
+
 def probe_codes(traces, scales):
-    codes = np.rint(np.sign(traces)*np.sqrt(abs(traces)/scales)*127).astype("i1")
+    codes = compand(traces, scales)
     # Zero carries state for load and both ribbon slips. Reserve it for
     # actual lift or stick, even for motion below half a code step.
     for j in (1, 2, 26):
@@ -600,6 +604,8 @@ def probe_codes(traces, scales):
 def export(args, notes, strokes, bow, wires, weight, model):
     width = 28 if args.experimental_physics else 27
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
+    if len(raw) != (len(bow)-1)*(RATE//1000):
+        raise ValueError("Probe duration differs from the played bow motion")
     forces = -raw[:, 3:11].astype(float)
     work = np.einsum("ij,ij->", forces, raw[:, 11:19])/RATE
     print("Bridge work (J)", work)

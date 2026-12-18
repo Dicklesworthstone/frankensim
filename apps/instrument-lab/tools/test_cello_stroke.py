@@ -21,6 +21,30 @@ class CelloStroke(unittest.TestCase):
         np.testing.assert_array_equal(probe_codes(rows,np.ones(28))[:,27],
                                       [0,1,32,126,127])
 
+    def test_prelude_forces(self):
+        """G3. Same length and instrument do not imply the same performance."""
+        import json
+        import numpy as np
+        from scipy import signal
+        from cello_fields import prelude_probes
+        for tag, width in ((b"BWV8", 27), (b"BWV9", 28)):
+            raw = np.zeros((48, width+1), dtype=np.float32)
+            raw[16, 3:11] = [1,-1,1,-1,-1,1,-1,1]
+            scale = float(signal.resample_poly(raw[:,3], 1, 16)[1])
+            codes = np.zeros((3, width), dtype="i1")
+            codes[1, 3:7] = [127,-127,127,-127]
+            codes[1, 14:18] = -codes[1, 3:7]
+            meta = json.dumps(dict(count=3, rate=3000, scales=[scale]*width)).encode()
+            take = tag+struct.pack("<I",len(meta))+meta+bytes(2)+codes.tobytes()
+            prelude_probes(take, raw)
+            with self.assertRaisesRegex(ValueError, "clocks"):
+                prelude_probes(take, raw[:-1])
+            for j, change in ((3, -1), (10, 2)):
+                other = raw.copy()
+                other[:, j] *= change
+                with self.assertRaisesRegex(ValueError, "Bridge reaction"):
+                    prelude_probes(take, other)
+
     def test_alloy_shell(self):
         """G1. Unit square, rigid motion, uniaxial strain and a hinge."""
         import numpy as np
@@ -191,10 +215,11 @@ class CelloStroke(unittest.TestCase):
         points = np.array(np.meshgrid(x,x,x)).reshape(3,-1).T*extent/2
         weights = np.prod(np.meshgrid(w,w,w),axis=0).ravel()*extent.prod()/8
         ends = np.array([[0.,0.,-.36],[0.,0.,.36]])
-        omega, shapes = s.standing_waves(points, weights, ends, matched=True)
-        self.assertAlmostEqual(omega[0]/(2*np.pi),s.C/(2*.72),places=5)
-        np.testing.assert_allclose(shapes[0,0], -shapes[0,1], atol=1e-6)
-        self.assertAlmostEqual(abs(shapes[0,0]),np.sqrt(2),places=5)
+        for matched in (False, True):
+            omega, shapes = s.standing_waves(points, weights, ends, matched=matched)
+            self.assertAlmostEqual(omega[0]/(2*np.pi),s.C/(2*.72),places=5)
+            np.testing.assert_allclose(shapes[0,0], -shapes[0,1], atol=1e-6)
+            self.assertAlmostEqual(abs(shapes[0,0]),np.sqrt(2),places=5)
 
     def test_acoustic_coupling(self):
         """G1. Nonuniform waves split frequencies but relax at zero frequency."""
@@ -222,6 +247,8 @@ class CelloStroke(unittest.TestCase):
             mass = half_space_inertance(xy,np.array([.5,sign*.5]),s.RHO,k)
             self.assertAlmostEqual(mass,unit*(1+sign*mutual)/2)
         self.assertAlmostEqual(half_space_inertance(xy*0,np.array([1.,-1.]),s.RHO,k),0.)
+        with self.assertRaises(ValueError):
+            half_space_inertance([[0.,0.],[np.nan,0.]], [1.,-1.], s.RHO, k)
         # One unit-mass spring, with 1/4 of its inertia already
         # represented in the resolved region. The spring stays fixed.
         def mode(end):
@@ -491,7 +518,8 @@ class CelloStroke(unittest.TestCase):
         # Legato regression. The separate bow on the high E-flat must
         # arrive on the beat. A long exercise ramp left the low string
         # at 9% of peak speed and the high one at 34% at these offsets.
-        speed = abs(control[:,i,2])
+        # Measure the hair itself, independently of the string being crossed.
+        speed = abs(np.diff(x))*1000
         self.assertGreater(speed[b-80], .65*speed[a:b].max())
         self.assertGreater(speed[b+95], .75*speed[b:notes[1][1]].max())
         for start,stop in zip(strokes[1:10:4],strokes[2:11:4],strict=True):

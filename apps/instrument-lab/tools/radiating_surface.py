@@ -26,7 +26,10 @@ def half_space_inertance(points, shares, density, wavenumber):
     The diagonal has the finite limit rho K/pi². Shares are signed
     volume flow per unit generalized flow, including mutual terms.
     """
-    if not (density > 0 and wavenumber >= 0 and points.shape == (len(shares), 2)):
+    points, shares = np.asarray(points), np.asarray(shares)
+    if not (np.isfinite(density) and density > 0 and np.isfinite(wavenumber) and wavenumber >= 0
+            and shares.ndim == 1 and shares.size and points.shape == (shares.size, 2)
+            and np.isfinite(points).all() and np.isfinite(shares).all()):
         raise ValueError("Invalid aperture geometry or fluid")
     r = cdist(points, points)
     integral = np.divide(special.sici(r*wavenumber)[0], r,

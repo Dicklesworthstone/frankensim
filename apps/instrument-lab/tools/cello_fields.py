@@ -16,6 +16,7 @@ from scipy.io import wavfile
 from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, spacing
 import cello_shell as shell
 from cello_alloy import yellow_gold
+from cello_prelude import compand
 
 
 def header(data):
@@ -113,24 +114,51 @@ def plate_motion(dest, take, forces, model):
         codes.tofile(out)
 
 
-def prelude_field(basis, run, dest, elements):
-    take = (run/"cello-prelude.bin").read_bytes()
+def prelude_probes(take, data):
+    """Check the actual loads driving both views against the compact take."""
     base, h = header(take)
-    width = 28 if take[:4] == b"BWV9" else 27
-    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
-    forces = -data[:, 3:11].astype(float)
+    width = {b"BWV8": 27, b"BWV9": 28}.get(take[:4])
+    matched = h.get("matchedAir", False)
+    if not width or not isinstance(matched, bool) or (matched and width != 28):
+        raise ValueError("Unsupported Prelude reduction")
+    n = h["count"]
+    start = base+2*(n//3)
+    if (h["rate"] != RATE//16 or n <= 0 or n%3 or len(h["scales"]) != width or
+            len(take) != start+n*width or data.size != n*16*(width+1)):
+        raise ValueError("Prelude and raw probes have inconsistent clocks or widths")
+    codes = np.frombuffer(take, "i1", offset=start).reshape(n, width)
+    raw = data.reshape(-1, width+1)
+    # Four tangential reactions followed by four normal ones. Check
+    # both scale and sign, before negating the loads for the shell.
+    for src, dst in enumerate((3,4,5,6,14,15,16,17), start=3):
+        trace = signal.resample_poly(raw[:, src], 1, 16)
+        scale = np.max(abs(trace))
+        if (not 0 < scale < np.inf or float(scale) != h["scales"][dst] or
+                not np.array_equal(compand(trace, scale), codes[:, dst])):
+            raise ValueError(f"Bridge reaction {src-3} does not match the performance")
+    return h, codes, raw
+
+
+def prelude_field(basis, run, dest, elements):
+    for name in ("cello-modes.bin", "cello-air-prelude.bin"):
+        if (dest/name).exists():
+            raise FileExistsError(dest/name)
+    take = (run/"cello-prelude.bin").read_bytes()
+    h, codes3, data = prelude_probes(take, np.memmap(run/"probes.f32", "<f4", mode="r"))
+    rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
+    centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)
+    if (rate != RATE or centre_rate != RATE or stereo.shape != (len(data), 2) or
+            centre.shape != (len(data),) or stereo.dtype != np.int16 or centre.dtype != np.int16):
+        raise ValueError("Expected matching 48 kHz stereo and centre PCM16 recordings")
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
     metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
     model = shell.modes(basis, wires, elements, metal,
                         lined=take[:4] == b"BWV9", matched=h.get("matchedAir", False))
     body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
-    if not np.array_equal(body.ravel(), controls):
+    if len(body) != h["modes"] or not np.array_equal(body.ravel(), controls):
         raise ValueError("The shell reduction differs from the played instrument")
-    plate_motion(dest, take, forces, model)
-    rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
-    centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)
-    assert rate == centre_rate == RATE and len(data) == len(stereo) == len(centre) == h["count"]*16
+    forces = -data[:, 3:11].astype(float)
     angles = [-75, -45, -22.5, 0, 22.5, 45, 75]
     # Seven one-metre direct paths + volume acceleration of the aperture
     # at 6 kHz. Interleave two 12 kHz microphone frames for the spectrum.
@@ -162,8 +190,6 @@ def prelude_field(basis, run, dest, elements):
                 # a companded step plus the decimator's PCM rounding error.
                 field = pcm*(h["scalePa"]/32767)
                 x = signal.resample_poly(field, 1, 16)
-                start = base+2*(h["count"]//3)
-                codes3 = np.frombuffer(take, "i1", offset=start).reshape(-1, width)
                 q = codes3[:, 7+j].astype(float)
                 unit = h["scales"][7+j]/127**2
                 error = abs(x-unit*q*abs(q))
@@ -171,7 +197,8 @@ def prelude_field(basis, run, dest, elements):
                     raise ValueError("Room microphone does not match the performance")
                 record(8+j, field)
             else:
-                assert np.max(abs(direct*(32767/h["scalePa"])-pcm)) <= .5
+                if not np.max(abs(direct*(32767/h["scalePa"])-pcm)) <= .5:
+                    raise ValueError("Direct microphone does not match the performance")
                 record(8+j, direct)
     strength = shell.response(forces, shell.kernels(body, neck[None, :]))*RHO/(4*np.pi)
     record(7, strength)
@@ -185,6 +212,7 @@ def prelude_field(basis, run, dest, elements):
     info = dict(rate=RATE//4, count=len(data)//4, speed=C, scales=scales.tolist(), angles=angles, openings=openings,
                 take=hashlib.sha256(take).hexdigest())
     meta = json.dumps(info).encode()
+    plate_motion(dest, take, forces, model)
     with (dest/"cello-air-prelude.bin").open("xb") as out:
         out.write(b"ACF3"+struct.pack("<I", len(meta))+meta)
         codes.tofile(out)
