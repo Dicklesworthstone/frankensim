@@ -6755,3 +6755,7 @@ audits (`audit_rbf_transfer_fallback`). Every receipt explicitly records
 No claim: general multi-physics global Lyapunov stability proofs beyond audited
 window contraction and discrete energy balance.
 
+## Coupled Dynamic Impact Fracture Composition (`lowering::owners::impact_fracture`, `frankensim-physika-uplift-root-0vyf4.10`)
+
+- **Scope (`fracture-slices` feature):** Composes `fs_solid::brittle::impact_split` with `fs_mbd::assembly::{RigidAssembly, ejection::release_relative_twists}` cleanly inside `fs-system` without adding any dependency edge between `fs-solid` and `fs-mbd`. Exposes `ImpactFractureBody`, `WorldImpactContact`, `execute_impact_fracture_event`, and `ImpactFractureWorld` for world-frame rigid-body impact splitting, multi-generation re-impact with COM-centered child meshes and preserved `source_face` provenance, atomic rollback on `Cx` cancellation, and coupled First-Law closure verifying `W_inelastic + deficit == W_surf + W_crush + mbd_supplied_work_j + Q_thermal` to `< 1e-10`.
+

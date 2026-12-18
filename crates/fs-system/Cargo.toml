@@ -37,6 +37,8 @@ conduction-slices = ["slices", "dep:fs-alloc", "dep:fs-conduction"]
 cht-slices = ["slices", "dep:fs-alloc", "dep:fs-lbm"]
 # Owner slice for thermo-elasto-plastic solids (fs-solid::thermoelastic_bar::ThermoelasticPlasticBar).
 solid-slices = ["slices", "dep:fs-solid"]
+# Owner slice for on-the-fly dynamic impact fracture composing fs-solid::brittle::impact_split with fs-mbd::assembly.
+fracture-slices = ["slices", "solid-slices", "dep:fs-ga", "dep:fs-geom", "dep:fs-query", "dep:fs-rep-mesh"]
 # Owner slice for lumped nuclear point-reactor fuel (fs-nuclear::component::PointReactor + HeatCapacity).
 nuclear-slices = ["slices", "dep:fs-nuclear"]
 # Owner slice for aerodynamics: 6-DOF flight bodies (RigidBody + LiftingSurfaceComponent) and axial rotors (RotorComponent).
@@ -79,6 +81,7 @@ fs-orbit = { path = "../fs-orbit" }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
 fs-query = { path = "../fs-query", optional = true }
+fs-rep-mesh = { path = "../fs-rep-mesh", optional = true }
 fs-scene = { path = "../fs-scene", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-solid = { path = "../fs-solid", features = ["component"], optional = true }
@@ -220,6 +223,10 @@ required-features = ["slices"]
 [[test]]
 name = "kinematics_machine_components"
 required-features = ["machine-slices"]
+
+[[test]]
+name = "impact_fracture_battery"
+required-features = ["fracture-slices"]
 
 [lints]
 workspace = true

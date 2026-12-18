@@ -49,6 +49,8 @@ pub mod eddy_brake;
 pub mod escapement;
 pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
+#[cfg(feature = "fracture-slices")]
+pub mod impact_fracture;
 pub mod induction;
 pub mod journal;
 pub mod latch;
