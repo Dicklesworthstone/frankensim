@@ -5,7 +5,7 @@ type Shell = {
   rays:Float32Array[]; angles:number[]; plug:Float32Array; openings:number[][];
 };
 type Stroke = {gap:number; direct:Float32Array; disc:Float32Array};
-type Probes = {rate:number; count:number; speed:number; positions:Float32Array[]};
+type Probes = {rate:number; count:number; speed:number; positions:Float32Array[]; first?:number};
 export type Air = Probes & (Stroke | Shell);
 
 // PWR1 stores the mean watts over each 48-sample interval. One watt
@@ -113,16 +113,23 @@ export function plateVelocity(m:PlateModes,time:number,rms:boolean,solo:number,o
   }
 }
 
-export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:number):Promise<Air> {
+const fingerprints=new WeakMap<ArrayBuffer,Promise<ArrayBuffer>>();
+export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:number, first=0):Promise<Air> {
   const view = new DataView(buffer);
   const size = view.getUint32(4,true);
   const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,size)));
   const {rate,count,gap,speed,scales} = meta;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",take));
+  let hash=fingerprints.get(take);
+  if(!hash){
+    hash=crypto.subtle.digest("SHA-256",take);
+    fingerprints.set(take,hash);
+  }
+  const digest = new Uint8Array(await hash);
   if (Array.from(digest, v=>v.toString(16).padStart(2,"0")).join("") !== meta.take)
     throw new Error("The air field belongs to another performance");
   const shell = view.getUint32(0)===0x41434633;
   if ((!shell && view.getUint32(0)!==0x41434632) || rate !== 12000 || count!==Math.round(seconds*rate) ||
+      (meta.first ?? 0)!==first ||
       !(speed>300 && speed<360) || scales.length!==(shell ? 11 : 5) ||
       !scales.every((s:number)=>s>0 && Number.isFinite(s)) || buffer.byteLength!==8+size+count*(shell ? 7 : 5))
     throw new Error("Inconsistent acoustic probes");
@@ -143,7 +150,7 @@ export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:numb
         openings?.length!==2 || !openings.every((p:number[])=>p.length===4 && p.every(Number.isFinite) &&
           Math.abs(p[1]!)<.1 && p[3]!>0 && p[3]!<1))
       throw new Error("Inconsistent shell field");
-    return {rate,count,speed,angles,openings,rays:[0,1,2,3,4,5,6].map(unpack),
+    return {rate,count,speed,angles,openings,first,rays:[0,1,2,3,4,5,6].map(unpack),
       plug:unpack(7),positions:[8,9,10].map(unpack)};
   }
   if (!(gap>0 && gap<.1)) throw new Error("Inconsistent bridge spacing");
@@ -157,19 +164,24 @@ export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:numb
 function shellGrid(air:Probes & Shell, radii:number[], angles:number[]) {
   const rate=air.rate/2;
   const output=new Float32Array(radii.length*angles.length);
+  // Geometry and travel times persist across time slices. Keep channels
+  // by index so the grid never pins a previous page of measured pressure.
   const taps=radii.flatMap(r=>angles.map(t=>{
     const degrees=Math.max(air.angles[0]!,Math.min(air.angles[6]!,t*180/Math.PI));
     const j=Math.max(1,air.angles.findIndex(a=>a>=degrees));
     const u=(degrees-air.angles[j-1]!)/(air.angles[j]!-air.angles[j-1]!);
-    const direct=[{signal:air.rays[j-1]!,delay:(r-1)*rate/air.speed,gain:(1-u)/r},
-      {signal:air.rays[j]!,delay:(r-1)*rate/air.speed,gain:u/r}];
+    const direct=[{channel:j-1,delay:(r-1)*rate/air.speed,gain:(1-u)/r},
+      {channel:j,delay:(r-1)*rate/air.speed,gain:u/r}];
     const holes=air.openings.map(p=>{
       const distance=Math.hypot(r*Math.sin(t)-p[0]!,r*Math.cos(t)+p[1]!,p[2]!);
-      return {signal:air.plug,delay:distance*rate/air.speed,gain:p[3]!/distance};
+      return {channel:7,delay:distance*rate/air.speed,gain:p[3]!/distance};
     });
     return {direct,holes};
   }));
-  return (index:number,rms:boolean,isolated:boolean)=>{
+  const geometry=(a:Probes & Shell)=>JSON.stringify([a.rate,a.speed,a.angles,a.openings]);
+  const key=geometry(air);
+  let channels=[...air.rays,air.plug];
+  function sample(index:number,rms:boolean,isolated:boolean){
     for (let i=0;i<output.length;i++) {
       const paths=isolated ? taps[i]!.holes : taps[i]!.direct;
       let result=0;
@@ -177,14 +189,20 @@ function shellGrid(air:Probes & Shell, radii:number[], angles:number[]) {
         let p=0;
         for (const path of paths) {
           const at=index/2-j-path.delay, k=Math.floor(at), f=at-k;
-          p+=path.gain*((1-f)*(path.signal[k] ?? 0)+f*(path.signal[k+1] ?? 0));
+          const signal=channels[path.channel]!;
+          p+=path.gain*((1-f)*(signal[k] ?? 0)+f*(signal[k+1] ?? 0));
         }
         result+=rms ? p*p : p;
       }
       output[i]=rms ? Math.sqrt(result/6) : result;
     }
     return output;
-  };
+  }
+  return Object.assign(sample,{rebind(next:Air){
+    if(!("rays" in next) || geometry(next)!==key)return false;
+    channels=[...next.rays,next.plug];
+    return true;
+  }});
 }
 
 // One path from the compact source and six equal-weight area samples
@@ -212,7 +230,10 @@ export function paths(air:Probes & Stroke, radius:number, angle:number) {
 // Cache two fractional-delay weights for every path through a polar grid.
 // A signed snapshot uses one time sample. While listening use 1 ms RMS
 // to keep rapid sign reversals from flashing across the screen.
-export function pressureGrid(air:Air, radii:number[], angles:number[]) {
+type PressureGrid = ((index:number,rms:boolean,isolated:boolean)=>Float32Array) & {
+  rebind?:(next:Air)=>boolean;
+};
+export function pressureGrid(air:Air, radii:number[], angles:number[]):PressureGrid {
   if ("rays" in air) return shellGrid(air,radii,angles);
   const n=radii.length*angles.length;
   const stride=13;

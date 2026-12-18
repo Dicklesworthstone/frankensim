@@ -1,4 +1,5 @@
 import * as T from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bem.tsv?raw";
 import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly?raw";
 import type { Stroke } from "./celloTrace";
@@ -9,7 +10,7 @@ import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier"
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   signal:ForceSample;
-  links:number[]; index:number; live:boolean; pair:boolean;
+  links:number[]; index:number; time:number; live:boolean; pair:boolean;
   modes?:PlateModes; solo?:number; glyphs?:boolean;
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
 };
@@ -266,6 +267,31 @@ function fingerboard(parent:T.Group, station:number, ebony:T.Material, varnish:T
   }),ebony);
 }
 
+// Keep the exact triangles, split normals and UVs, but give the native
+// renderer one material graph per rigid batch instead of one per fitting.
+// Only direct children with a shared, explicitly static finish participate.
+function fittings(parent:T.Group,materials:T.Material[]) {
+  const groups=new Map<string,T.Mesh[]>();
+  for(const piece of parent.children){
+    if(!(piece instanceof T.Mesh) || !materials.includes(piece.material) ||
+       piece.children.length || !piece.visible || !piece.castShadow || !piece.receiveShadow)continue;
+    const g=piece.geometry;
+    const key=[piece.material.id,!!g.index,...Object.keys(g.attributes).sort()].join("/");
+    const group=groups.get(key) ?? [];
+    group.push(piece);
+    groups.set(key,group);
+  }
+  for(const group of groups.values()){
+    if(group.length<2)continue;
+    const joined=mergeGeometries(group.map(part=>{
+      part.updateMatrix();
+      return part.geometry.clone().applyMatrix4(part.matrix);
+    }));
+    mesh(parent,joined,group[0]!.material as T.Material);
+    parent.remove(...group);
+  }
+}
+
 function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const wood = varnish();
   const figured = varnish(true);
@@ -424,8 +450,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       return;
     }
     fields??=plates.map(modalSkin);
-    const time=probe.signal.at/probe.signal.rate;
-    plateVelocity(modes,time,probe.live,probe.solo??-1,speeds);
+    // Force samples are window-relative. Plate modes use the score clock.
+    plateVelocity(modes,probe.time,probe.live,probe.solo??-1,speeds);
     let peak=0;
     for(const x of speeds)peak=Math.max(peak,Math.abs(x));
     const limit=Math.max(peak,1e-10);
@@ -670,6 +696,10 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const floorY=-(stroke.room?.source[2]??.681);
   rod(parent, v(0,-.581,-.059), v(0,floorY+.011,-.059), .004,.004,silver);
   rod(parent, v(0,floorY+.015,-.059), v(0,floorY,-.059), .007,.008,black);
+  // The strings have independent, emissive metal clones. The tailpiece
+  // and playing bow each keep their own visibility and motion transform.
+  fittings(parent,[ebony,brass,silver,black,shade,figured,wood]);
+  fittings(tailAssembly,[ebony,brass,silver,black]);
 
   // Keep the playing bow, probe markers and false-colour stress mesh
   // independent of the instrument finish. Share finishes across parts.
@@ -703,6 +733,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   bow.rotation.y = .145;
   const ribbonWidth=stroke.ribbon ? .013 : .010;
   bowModel(stick,ribbonWidth,ebony,silver);
+  fittings(stick,[ebony,silver]);
   const anchor = (name: string, axis:"y"|"z", value: number) => components.find(p => p.name === name)!.vertices
     .reduce((a,b) => Math.abs(b[axis]-value) < Math.abs(a[axis]-value) ? b : a);
   if (stroke.bowDistance) stick.scale.x = .61/.65;
@@ -734,6 +765,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   // open D experiment drives the assembly's horizontal direction.
   const axes=[4,2,0,6].map(i=>stroke.bowDistance ? angles[i]! : 0);
   if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
+  function applyFinish(isGold:boolean) {
+    for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
+  }
   function material(isGold:boolean,bytes:ArrayBuffer) {
     const data=new DataView(bytes);
     const split=4+count*8*4;
@@ -751,7 +785,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     }
     project(basis,4);
     project(motion,split+4);
-    for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
+    applyFinish(isGold);
   }
   material(stroke.material==="gold-14k-px0314",stress);
   // These indicators stay on the string when the hair lifts.
@@ -834,7 +868,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       axis.multiplyScalar(.060),pixel,signal?.linkPeak,signal?.resultant && signal.perpendicular
         ? {values:signal.perpendicular[i]!,axis:plane(axes[i+4]!).multiplyScalar(.060)} : undefined);
   }
-  return { material,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
+  return { material,finish:applyFinish,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
     bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
 }
 
@@ -843,11 +877,13 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
 type Renderer = Pick<T.WebGLRenderer, "render" | "setSize" | "setPixelRatio" | "shadowMap" | "dispose">;
 type Cinematic = Renderer & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
+  compileAsync(s:T.Scene,c:T.Camera):Promise<void>;
   setRenderScale(scale:number):number; getRenderScale():number;
 };
 type F3D = {
   createWebGPURendererClass(three: typeof import("three/webgpu"), options:{
     visualPreset:"cinematic"; visualStaging:"none"; autoIbl:"none"; agxLook:"punchy";
+    maxDraws:number;
     idleRefine:boolean; idleMaxSamples:number;
     dof:{focusDistance:number; fStop:number; focalLengthMm:number; maxCocPx:number};
   }): new (opts: T.WebGLRendererParameters) => Cinematic;
@@ -879,14 +915,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(.34,.47,-.8),0xffb66b,3.1);
   light(v(.65,-.38,.52),0xc0dfff,.72);
   light(v(-.84,-.28,-.67),0x8dcaff,1.8);
-  const {material,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
+  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
     const pt=notches[i%4]!;
     return (pt.z-axis.z)*Math.cos(a)+(pt.x-axis.x)*Math.sin(a);
   });
-  let map:ReturnType<typeof radiation>|undefined, lens="whole", zoom=1, heat=false;
+  const map=radiation(axis);
+  map.root.traverse(part=>part.layers.set(1));
+  scene.add(map.root);
+  let mapped=false, lens="whole", zoom=1, heat=false;
   const relief=document.getElementById("relief")!;
   const labels = [bar,post].map((point,i) => ({
     point, label: document.getElementById(i ? "post" : "bar")!,
@@ -927,6 +966,10 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       // Own the studio reflection cards and backdrop. Automatic ground
       // or sky would obscure the air slice and the open cavity.
       const GPU = createWebGPURendererClass(three,{
+        // Each pipeline reserves uniform storage for its full draw capacity.
+        // Bound this by the actual scene, including the hidden pressure grid,
+        // instead of the 16,384 draws per pipeline of an arbitrary import.
+        maxDraws:1024,
         visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
         agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:focus,fStop:13,focalLengthMm:55,maxCocPx:2},
@@ -960,13 +1003,39 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // enqueue each audio tick while the first frame of a new view compiles.
   // The latest camera, probe and lens win when the pending frame finishes.
   let busy=false, queued=false, settle=0, revision=0, lateFrames=0;
+  // The native node builder specializes each (object, material) for the
+  // projection. Giving the orthographic lens a distinct material identity
+  // keeps switching cameras from rebuilding every perspective shader.
+  // Geometry, textures and the live finish remain shared.
+  const polar=new WeakMap<T.Material,T.Material>();
+  function polarPass(submit:()=>Promise<void>) {
+    const restore=new Map<T.Mesh,T.Material>();
+    const updated=new Set<T.Material>();
+    try {
+      cello.traverseVisible(part=>{
+        if(!(part instanceof T.Mesh) || Array.isArray(part.material))return;
+        const original:T.Material=part.material;
+        let copy=polar.get(original);
+        if(!copy){
+          copy=original.clone();
+          polar.set(original,copy);
+        }else if(!updated.has(original))copy.copy(original);
+        updated.add(original);
+        restore.set(part,original);
+        part.material=copy;
+      });
+      return submit();
+    } finally {
+      for(const [part,original] of restore)part.material=original;
+    }
+  }
   const stillSamples=16;
   function draw(remaining=stillSamples) {
     window.clearTimeout(settle);
     if (lens==="spectrum") return;
     if (busy) { queued=true; return; }
     const active=lens, submitted=revision;
-    const hasMap=!!map;
+    const hasMap=mapped;
     const done=()=>{
       if (submitted===revision && active===lens && (active!=="air" || hasMap)) {
         canvas.dataset.ready=active;
@@ -1004,7 +1073,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       const scale=lateFrames>=6 ? .8 : 1;
       if(gpu.getRenderScale()!==scale)gpu.setRenderScale(scale);
       const started=performance.now();
-      gpu.renderAsync(scene,camera).then(()=>{
+      const submit=()=>gpu.renderAsync(scene,camera);
+      (camera===fieldCamera ? polarPass(submit) : submit()).then(()=>{
         const elapsed=performance.now()-started;
         if(live && lateFrames<6)lateFrames=queued && elapsed>40 ? lateFrames+1 : 0;
         if(elapsed>100)remaining=Math.min(remaining,1);
@@ -1015,7 +1085,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         document.getElementById("scene-error")!.textContent="The renderer stopped. Reload the studio to retry.";
       });
     } else { renderer.render(scene,camera); done(); }
-    if (lens==="air") map?.project(camera,canvas);
+    if (lens==="air") map.project(camera,canvas);
     for (const {point,label} of labels) {
       label.hidden = lens!=="inside";
       if (label.hidden) continue;
@@ -1170,9 +1240,43 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     distance(1);
   };
   return {
+    async prepareComparison() {
+      if(!("renderAsync" in renderer) || lens!=="whole" || inspection?.live)return;
+      const gpu=renderer as Cinematic;
+      // Include the whole fan and both ends of the instrument in the
+      // compilation frustum, even before the first time slice arrives.
+      const preview=new T.OrthographicCamera(-2,2,2,-2,.08,6);
+      preview.position.set(0,1.5,1.5);
+      preview.lookAt(axis);
+      preview.layers.enable(1);
+      preview.updateMatrixWorld();
+      // compileAsync captures material selection before yielding. No frame
+      // is drawn or presented by compilation. Restore the live selection
+      // before another event or animation tick can observe the other finish.
+      const previous=scene.environment;
+      await polarPass(()=>gpu.compileAsync(scene,preview));
+      for(const orthographic of [false,true]){
+        // Give foreground input a turn between the two projections.
+        await new Promise(resolve=>window.setTimeout(resolve,100));
+        if(lens!=="whole" || inspection?.live || scene.environment!==previous)return;
+        let task;
+        try {
+          finish(previous===studio);
+          scene.environment=previous===studio ? polished : studio;
+          task=orthographic ? polarPass(()=>gpu.compileAsync(scene,preview))
+            : gpu.compileAsync(scene,lensCamera);
+        } finally {
+          finish(previous===polished);
+          scene.environment=previous;
+        }
+        await task;
+      }
+    },
     material(isGold:boolean,bytes:ArrayBuffer) {
       material(isGold,bytes);
       scene.environment=isGold ? polished : studio;
+      mapped=false;
+      fieldCamera.layers.disable(1);
       // A pending frame may still contain the other body's finish and
       // load vectors. Only a render submitted after this swap can reveal it.
       revision++;
@@ -1180,10 +1284,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       canvas.setAttribute("aria-busy","true");
     },
     attach(air:Air) {
-      if (map) { map.replace(air); return; }
-      map=radiation(air,axis);
-      map.root.visible=lens==="air";
-      scene.add(map.root);
+      map.replace(air);
+      mapped=true;
+      fieldCamera.layers.enable(1);
     },
     view(name: string, showStress:boolean) {
       revision++;
@@ -1192,7 +1295,6 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       detail=false;
       delete canvas.dataset.ready;
       heat=name==="bridge" && showStress;
-      if (map) map.root.visible=name==="air";
       openBody(name==="inside");
       for (const {label} of labels) label.hidden=name!=="inside";
       // update() will submit the first frame after changing materials.
@@ -1205,7 +1307,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       stick.position.x = position;
       stick.position.z = released ? (frame ? .004 : .025) : 0;
       const outside=lens==="air";
-      if (outside) map?.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
+      if (outside && mapped) map.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
       inspection=probe;
       // Link probes are forces on strings. Negate for the bridge and
       // take moments about the line through the two tied foot centres.

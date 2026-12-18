@@ -3,7 +3,8 @@
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { accessSync, copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { accessSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 const root = fileURLToPath(new URL("../",import.meta.url));
 const outDir = resolve(process.argv[2]);
 const sibling = resolve(root,"../../..","franken_threed");
@@ -13,8 +14,33 @@ for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac",
   accessSync(resolve(root,"src/cello-performance",name));
 for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-bridge.bin","cello-modes.bin","cello-power.bin"])
   accessSync(resolve(root,"src/cello-performance/gold",name));
+// Keep the original signed samples and scales. Include the extra second
+// on either side used by Spectrum, plus the centred FFT and travel delays.
+const pages=[];
+const pageIndex=["","gold/"].map(folder=>{
+  const source=readFileSync(resolve(root,"src/cello-performance",folder,"cello-air-prelude.bin"));
+  const base=8+source.readUInt32LE(4);
+  const meta=JSON.parse(source.toString("utf8",8,base));
+  if(source.toString("ascii",0,4)!=="ACF3" || meta.rate!==12000 ||
+     meta.count%2 || source.length!==base+7*meta.count)throw new Error("Invalid ACF3 export");
+  const step=4*meta.rate, pad=13200, urls=[];
+  mkdirSync(resolve(outDir,"assets"),{recursive:true});
+  for(let at=0;at<meta.count;at+=step){
+    const first=Math.max(0,at-pad), end=Math.min(meta.count,at+step+pad);
+    const header=Buffer.from(JSON.stringify({...meta,first,count:end-first}));
+    const bytes=Buffer.concat([source.subarray(0,8),header,source.subarray(base+first*7,base+end*7)]);
+    bytes.writeUInt32LE(header.length,4);
+    const hash=createHash("sha256").update(bytes).digest("hex").slice(0,20);
+    const name="assets/pressure-"+hash+".bin";
+    writeFileSync(resolve(outDir,name),bytes);
+    pages.push(name);
+    urls.push("./"+name);
+  }
+  return {step,urls};
+});
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",
+  define:{__CELLO_PAGES__:JSON.stringify(pageIndex)},
   build: {
     outDir, emptyOutDir: false, write: false,
     rollupOptions: {input: resolve(root,"cello.html")},
@@ -34,4 +60,4 @@ const files = output.map(item => {
 });
 copyFileSync(resolve(sibling,"LICENSE"),resolve(outDir,"franken_threed-LICENSE.txt"));
 copyFileSync(resolve(root,"public/favicon.svg"),resolve(outDir,"favicon.svg"));
-console.log(JSON.stringify([...files,"franken_threed-LICENSE.txt","favicon.svg"]));
+console.log(JSON.stringify([...files,...pages,"franken_threed-LICENSE.txt","favicon.svg"]));

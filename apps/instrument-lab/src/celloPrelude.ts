@@ -28,7 +28,7 @@ export async function verifyRecording(h:Header, file:Recording, bytes:ArrayBuffe
     throw new Error(file+" belongs to another performance");
 }
 
-export function decodePrelude(bytes:ArrayBuffer) {
+export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   const raw = new DataView(bytes);
   // BWV6 exports tangential reactions and velocities. BWV8 adds the
   // other polarization and independent probes across the bow ribbon.
@@ -54,15 +54,49 @@ export function decodePrelude(bytes:ArrayBuffer) {
       !(h.weight?.mass > 0 && h.weight.distance > 0 && h.weight.distance < .116 &&
         h.weight.string === order[1]))
     throw new Error("Incomplete Prelude");
-  const fields = h.scales.map((scale,j) => {
-    const data = new Float32Array(h.count);
-    for (let i=0; i<h.count; i++) {
-      const code = raw.getInt8(offset+width*i+j)/127;
-      if (j===27 && (code<0 || scale!==1)) throw new Error("Invalid ribbon load fraction");
-      data[i] = j===27 ? code : code*Math.abs(code)*scale;
+  // Only the microphone overview needs the entire performance. Keep the
+  // mechanical probes in their original signed bytes and expand a moving
+  // window, with room for both the trailing and centred 24 ms histories.
+  const codes=new Int8Array(bytes,offset);
+  const span=windowed ? Math.min(3072,h.count) : h.count;
+  const values=h.scales.map((scale,j)=>Float32Array.from({length:256},(_,k)=>{
+    const x=(k-128)/127;
+    return j===27 ? x : x*Math.abs(x)*scale;
+  }));
+  const fields=h.scales.map((_,j)=>new Float32Array(j>=7 && j<10 ? h.count : span));
+  const peaks=new Map<Float32Array,number>();
+  const combined=[0,0,0,0];
+  if(split && h.scales[27]!==1)throw new Error("Invalid ribbon load fraction");
+  for(let j=0;j<width;j++){
+    const data=fields[j]!, table=values[j]!;
+    let max=0;
+    for(let i=0,k=j;i<h.count;i++,k+=width){
+      const code=codes[k]!;
+      if(j===27 && code<0)throw new Error("Invalid ribbon load fraction");
+      if(i<data.length)data[i]=table[128+code]!;
+      max=Math.max(max,Math.abs(code));
     }
-    return data;
-  });
+    peaks.set(data,Math.abs(table[128-max]!) || 1);
+  }
+  if(ribbon)for(let j=0;j<4;j++){
+    let max=0;
+    const x=values[3+j]!,y=values[14+j]!;
+    for(let k=3+j;k<codes.length;k+=width)
+      max=Math.max(max,x[codes[k]!+128]!**2+y[codes[k+11]!+128]!**2);
+    combined[j]=Math.sqrt(max);
+  }
+  let first=0;
+  function inspect(sample:number){
+    if((sample<first+72 && first>0) || (sample>=first+span-72 && first+span<h.count)){
+      first=Math.max(0,Math.min(h.count-span,sample-(span>>1)));
+      for(let j=0;j<width;j++){
+        if(j>=7 && j<10)continue;
+        const data=fields[j]!,table=values[j]!;
+        for(let i=0,k=first*width+j;i<span;i++,k+=width)data[i]=table[128+codes[k]!]!;
+      }
+    }
+    return sample-first;
+  }
   const positions = fields.slice(7,10);
   const strings=(base:number)=>order.map(i=>fields[base+i]!);
   const velocities = strings(10);
@@ -121,14 +155,19 @@ export function decodePrelude(bytes:ArrayBuffer) {
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
-    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, at,
+    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, at, inspect,
+    peak:(data:Float32Array)=>peaks.get(data)!,
+    resultant:order.map(i=>combined[i]!),
     bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
     links:strings(3), traction:fields[0]!, load, slip,
     position:(sample:number)=>raw.getUint16(base+2*Math.floor(sample/3),true)/100000,
-    contact:(sample:number)=>!load[sample] ? "Released" :
-      bridgeShare && (bridgeShare[sample]===0 || bridgeShare[sample]===1) ? "One edge" :
-      bridgeSlip && Boolean(slip[sample])!==Boolean(bridgeSlip[sample]) ? "Partial" :
-      slip[sample] ? "Sliding" : "Sticking",
+    contact:(sample:number)=>{
+      const i=sample*width;
+      return !codes[i+1] ? "Released" :
+        split && (codes[i+27]===0 || codes[i+27]===127) ? "One edge" :
+        ribbon && Boolean(codes[i+2])!==Boolean(codes[i+26]) ? "Partial" :
+        codes[i+2] ? "Sliding" : "Sticking";
+    },
   };
 }
 export type PerformanceFrame = ReturnType<ReturnType<typeof decodePrelude>["at"]>;

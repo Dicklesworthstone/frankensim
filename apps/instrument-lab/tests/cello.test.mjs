@@ -300,6 +300,30 @@ function checkRibbon(music) {
   }
 }
 
+test("G3. Seeking through compact probes preserves both force histories and absolute microphone time",()=>{
+  for(const folder of ["","gold"]){
+    const bytes=readFileSync(join(performanceDir,folder,"cello-prelude.bin"));
+    const raw=bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+    const full=decodePrelude(raw), compact=decodePrelude(raw,true);
+    const rows=t=>[t.traction,t.load,t.slip,...t.links,...t.normalLinks,...t.velocities,
+      ...t.rise,...t.bridgeRise,t.bridgeSlip,t.bridgeShare].filter(Boolean);
+    const all=rows(full), local=rows(compact);
+    assert.ok(compact.load.length<full.count);
+    assert.deepEqual(compact.resultant,full.resultant);
+    assert.deepEqual(compact.positions,full.positions);
+    local.forEach((row,i)=>assert.equal(compact.peak(row),peak(all[i])));
+    for(const sample of [0,72,2999,3000,3071,3072,440012,full.count-1,full.count-72,11999,11]){
+      const at=compact.inspect(sample);
+      const before=Math.min(sample,71),after=Math.min(full.count-sample,36);
+      local.forEach((row,i)=>assert.deepEqual(row.subarray(at-before,at+after),
+        all[i].subarray(sample-before,sample+after)));
+      assert.equal(compact.contact(sample),full.contact(sample));
+      assert.equal(compact.position(sample),full.position(sample));
+    }
+    if(!full.material)break;
+  }
+});
+
 test("G3. Changing material preserves the score but changes fingering, forces and pressure", async t => {
   const read=(...path)=>{
     const b=readFileSync(join(performanceDir,...path));
@@ -390,6 +414,25 @@ test("G3. The shell map follows the direct paths with independent aperture and w
     }
   }
   assert.ok(open && distinct);
+  // The second 4 s page overlaps the first. At its boundary the signed
+  // field, 1 ms history and centred spectrum must match the unpaged take.
+  const first=48000-13200, count=48000+2*13200;
+  const base=8+file.readUInt32LE(4);
+  const header=Buffer.from(JSON.stringify({...JSON.parse(file.subarray(8,base)),first,count}));
+  const page=Buffer.concat([file.subarray(0,8),header,file.subarray(base+7*first,base+7*(first+count))]);
+  page.writeUInt32LE(header.length,4);
+  const slice=page.buffer.slice(page.byteOffset,page.byteOffset+page.byteLength);
+  await assert.rejects(readAir(slice,take,count/12000,0),/Inconsistent/);
+  const section=await readAir(slice,take,count/12000,first);
+  const local=pressureGrid(air,[1],[-Math.PI/4,0,Math.PI/4]);
+  assert.equal(local.rebind({...section,speed:section.speed+1}),false);
+  assert.equal(local.rebind(section),true);
+  for(const i of [48000,48001,95999]){
+    for(const rms of [false,true])for(const isolated of [false,true])
+      assert.deepEqual(local(i-first,rms,isolated),grid(i,rms,isolated));
+    for(const offset of [-12000,0,12000])
+      assert.deepEqual(spectrum(section,i-first+offset,1),spectrum(air,i+offset,1));
+  }
   await assert.rejects(readAir(data.slice(0,-1),take,music.count/music.rate),/Inconsistent/);
 });
 

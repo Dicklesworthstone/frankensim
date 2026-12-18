@@ -196,7 +196,7 @@ export function modalSkin(plate:ReturnType<typeof import("./luthier").plate>){
 
 // A radial slice of the front half-space at bridge height. Vertices are
 // in metres, including the one-metre contour and the three microphones.
-export function radiation(air:Air, origin:T.Vector3) {
+export function radiation(origin:T.Vector3) {
   const root=new T.Group();
   root.position.copy(origin);
   const span=Math.PI*.41;
@@ -206,7 +206,9 @@ export function radiation(air:Air, origin:T.Vector3) {
   const channels=[23,60,97];
   channels.forEach((col,i)=>{angles[col]=(i-1)*Math.PI/4;});
   const radii=Array.from({length:121},(_,i)=>.12+i*.01);
-  let sample=pressureGrid(air,radii,angles);
+  // Bind the grid with the instrument on the first render. The acoustic
+  // time slice can arrive later without changing the GPU scene graph.
+  let sample:ReturnType<typeof pressureGrid>|undefined;
   const xyz:number[]=[], triangles:number[]=[];
   const point=(r:number,t:number)=>new T.Vector3(r*Math.sin(t),0,r*Math.cos(t));
   for (let j=0;j<radii.length;j++) for (let i=0;i<angles.length;i++) {
@@ -246,15 +248,13 @@ export function radiation(air:Air, origin:T.Vector3) {
   const skirt=new T.Mesh(wall,new T.MeshBasicMaterial({map:signedEdge,side:T.DoubleSide,
     transparent:true,vertexColors:true,toneMapped:false,forceSinglePass:true,depthWrite:false}));
   root.add(skirt);
-  const guides:{attribute:T.BufferAttribute;indices:number[]}[]=[];
+  // Index the moving surface itself. Each opacity needs just one line
+  // draw, and there is no second, potentially stale copy of its heights.
+  const guides=new Map<number,number[]>();
   function guide(indices:number[],opacity:number) {
-    const attribute=new T.BufferAttribute(new Float32Array(indices.length*3),3).setUsage(T.DynamicDrawUsage);
-    guides.push({attribute,indices});
-    const line=new T.Line(new T.BufferGeometry().setAttribute("position",attribute),new T.LineBasicMaterial({
-      color:0xc1eeff, transparent:true, opacity, depthWrite:false,
-    }));
-    line.position.y=.002;
-    root.add(line);
+    const pairs=guides.get(opacity) ?? [];
+    for(let i=1;i<indices.length;i++)pairs.push(indices[i-1]!,indices[i]!);
+    guides.set(opacity,pairs);
   }
   for(let j=0;j<radii.length;j+=1){
     const cm=12+j;
@@ -264,6 +264,14 @@ export function radiation(air:Air, origin:T.Vector3) {
   for(let i=0;i<angles.length;i+=5)if(!channels.includes(i))
     guide(radii.map((_,j)=>j*angles.length+i),.13);
   for(const col of channels)guide(radii.map((_,j)=>j*angles.length+col),.62);
+  for(const [opacity,pairs] of guides){
+    const grid=new T.BufferGeometry().setAttribute("position",positions).setIndex(pairs);
+    const line=new T.LineSegments(grid,new T.LineBasicMaterial({
+      color:0xc1eeff, transparent:true, opacity, depthWrite:false,
+    }));
+    line.position.y=.002;
+    root.add(line);
+  }
   const mics=Array.from(document.querySelectorAll<HTMLElement>(".mics button")).map((button,i)=>{
     const t=(i-1)*Math.PI/4;
     // A fixed reference marker for the microphone in the sampling plane.
@@ -275,7 +283,7 @@ export function radiation(air:Air, origin:T.Vector3) {
   return {
     root,
     replace(next:Air) {
-      sample=pressureGrid(next,radii,angles);
+      if(!sample?.rebind?.(next))sample=pressureGrid(next,radii,angles);
       last=-1;
     },
     project(camera:T.Camera,canvas:HTMLCanvasElement) {
@@ -286,6 +294,7 @@ export function radiation(air:Air, origin:T.Vector3) {
       }
     },
     update(index:number,rms:boolean,pair:boolean,relief:boolean) {
+      if(!sample)return;
       if (index===last && rms===lastRms && lastPair===pair && lastRelief===relief) return;
       last=index; lastRms=rms; lastPair=pair; lastRelief=relief;
       // Fixed endpoints per source so an actual release fades into silence.
@@ -301,10 +310,6 @@ export function radiation(air:Air, origin:T.Vector3) {
         // Exaggerated ordinate on the pressure graph, never air displacement.
         positions.setY(i,relief ? Math.sign(p)*magnitude*.18 : 0);
         uv.setXY(i,rms ? p/limit : .5+.5*p/limit,.5);
-      }
-      for(const {attribute,indices} of guides){
-        indices.forEach((k,i)=>attribute.copyAt(i,positions,k));
-        attribute.needsUpdate=true;
       }
       skirt.visible=relief;
       if(relief){
