@@ -37,6 +37,7 @@ fn fixture_root() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let root = std::env::temp_dir().join(format!("matdb-range-cli-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     root
@@ -287,4 +288,12 @@ fn g3_real_nickel_transport_range_keeps_both_claims_and_common_temperature_cover
         &[base.as_slice(), conditions.as_slice(), outside.as_slice()].concat(),
     ));
     assert!(error.contains("thermal-conductivity"));
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

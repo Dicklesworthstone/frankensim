@@ -23,6 +23,7 @@ fn compile(slug: &str, count: usize) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let time = format!("{time}-{}", next_temp_seq());
     let dir = std::env::temp_dir().join(format!(
         "frankensim-building-products-{}-{time}-{slug}",
         std::process::id()
@@ -598,4 +599,12 @@ fn g0_g3_superwool_density_grades_keep_mean_temperature_and_local_models_separat
         );
         refuses(&pack, "specific-heat-capacity", CP, &model);
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

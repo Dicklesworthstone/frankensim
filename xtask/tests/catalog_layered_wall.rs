@@ -24,6 +24,7 @@ fn scratch() -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let time = format!("{time}-{}", next_temp_seq());
     let path = std::env::temp_dir().join(format!(
         "frankensim-catalog-wall-{}-{time}",
         std::process::id()
@@ -259,4 +260,12 @@ fn g1_g3_catalog_wall_survives_store_discovery_and_material_substitution() {
         solved.heat_rate_w,
         database.display()
     );
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

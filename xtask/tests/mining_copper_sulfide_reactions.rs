@@ -85,6 +85,7 @@ fn sources() -> &'static Sources {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let nonce = format!("{nonce}-{}", next_temp_seq());
         let directory = std::env::temp_dir().join(format!(
             "frankensim-copper-sulfide-reactions-{}-{nonce}",
             std::process::id(),
@@ -427,4 +428,12 @@ fn g1_g3_leach_then_regeneration_closes_copper_iron_acid_oxygen_and_source_energ
             }
         }
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

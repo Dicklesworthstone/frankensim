@@ -126,6 +126,7 @@ fn sources() -> &'static [Source] {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let nonce = format!("{nonce}-{}", next_temp_seq());
         let out =
             std::env::temp_dir().join(format!("frankensim-sulfite-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&out).unwrap();
@@ -586,4 +587,12 @@ fn source_sulfite_family_partitions_at_one_charge_balanced_ph() {
     assert!(answer.charge_balance_residual.value().abs() < 1e-9);
     // Only the named HSO3-/SO3(2-) family is admitted, not low-pH SO2 speciation.
     assert_eq!(answer.families[0].forms.len(), 2);
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

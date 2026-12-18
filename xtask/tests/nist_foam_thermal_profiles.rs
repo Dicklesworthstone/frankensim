@@ -158,6 +158,7 @@ fn compile(foam: &Foam) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-foam-{}-{nonce}-{}.fsmatpk",
         std::process::id(),
@@ -425,4 +426,12 @@ fn g1_g3_real_foam_curves_change_shared_insulation_conduction() {
     close(ta - tb, solution.power_a_to_b_w * 0.12 / 0.2, 1e-11, 1e-10);
     assert!(ta > tb);
     assert!(solution.layer_heat_residual_w.abs() < 1e-9);
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

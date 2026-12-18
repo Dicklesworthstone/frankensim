@@ -164,6 +164,7 @@ fn compile(reference: &Reference) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-composite-{}-{nonce}-{}.fsmatpk",
         std::process::id(),
@@ -578,4 +579,12 @@ fn g1_g3_distinct_fiber_composite_and_wood_transport_and_grease_mass_heating() {
         .unwrap();
     assert!(final_temperature > 100.0 && final_temperature < 150.0);
     assert_ne!(storage.identity(), doubled.identity());
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

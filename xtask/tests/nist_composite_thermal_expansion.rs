@@ -262,6 +262,7 @@ fn pack(index: usize) -> &'static NormalizedPack {
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_nanos();
+                let stamp = format!("{stamp}-{}", next_temp_seq());
                 let output = std::env::temp_dir().join(format!(
                     "nist-composites-{}-{stamp}-{}.fsmatpk",
                     std::process::id(),
@@ -636,4 +637,12 @@ fn explicit_missing_axis_models_drive_bounded_principal_expansion_and_g10_transp
             );
         }
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

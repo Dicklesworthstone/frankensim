@@ -88,6 +88,7 @@ fn compile(f: &Foam) -> NormalizedMaterialCardPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let path = std::env::temp_dir().join(format!(
         "fsri-foam-{}-{nonce}-{}.fsmatpk",
         std::process::id(),
@@ -410,4 +411,12 @@ fn g0_g3_foam_state_direction_temperature_and_local_model_boundaries_refuse() {
             .unwrap();
         refuses(card, "volumetric-heat-capacity", C, &changed);
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

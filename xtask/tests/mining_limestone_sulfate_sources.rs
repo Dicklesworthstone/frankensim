@@ -39,6 +39,7 @@ fn compiled() -> &'static Path {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
+            let nonce = format!("{nonce}-{}", next_temp_seq());
             let out = std::env::temp_dir().join(format!(
                 "frankensim-limestone-sulfate-{}-{nonce}",
                 std::process::id()
@@ -332,4 +333,12 @@ fn finite_acid_addition_dissolves_calcite_and_forms_gypsum_without_reusing_calci
             - before.dissolved_cation.value(),
         1e-13,
     );
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

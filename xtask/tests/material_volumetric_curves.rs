@@ -407,6 +407,7 @@ fn compiled(id: &str) -> NormalizedMaterialCardPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "volumetric-curves-{}-{nonce}-{id}.fsmatpk",
         std::process::id()
@@ -569,4 +570,12 @@ fn g1_g3_four_real_foam_cards_drive_fixed_volume_heating_and_cooling() {
         assert!(prepare(card, &lo, &at(hi.clone(), 318.15), [POLICY; 2]).is_err());
     }
     assert!(warm[2] < warm[0] && warm[0] < warm[1] && warm[1] < warm[3]);
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

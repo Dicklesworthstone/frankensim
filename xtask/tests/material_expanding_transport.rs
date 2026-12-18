@@ -427,6 +427,7 @@ fn g1_g3_compiled_nist_sources_supply_transport_with_an_explicit_reference_densi
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-expanding-transport-{}-{nonce}.fsmatpk",
         std::process::id()
@@ -531,4 +532,12 @@ fn g1_g3_compiled_nist_sources_supply_transport_with_an_explicit_reference_densi
     for t in [76.0, 301.0] {
         assert!(prepared.at_temperature(t).is_err());
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

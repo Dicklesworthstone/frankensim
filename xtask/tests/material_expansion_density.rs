@@ -538,6 +538,7 @@ fn g1_g3_compiled_nist_relative_length_uses_an_explicitly_assumed_reference_dens
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-expansion-density-{}-{nonce}.fsmatpk",
         std::process::id()
@@ -937,6 +938,7 @@ fn g1_g3_compiled_nist_geometry_changes_dimensions_without_a_density_assumption(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-free-geometry-{}-{nonce}.fsmatpk",
         std::process::id()
@@ -1029,4 +1031,12 @@ fn g1_g3_compiled_nist_geometry_changes_dimensions_without_a_density_assumption(
     );
     assert!(geometry.at_temperature(76.0).is_err());
     assert_eq!(card.claims(), pack.claims());
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

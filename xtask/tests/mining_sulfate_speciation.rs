@@ -107,6 +107,7 @@ fn compile(name: &str) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let out =
         std::env::temp_dir().join(format!("frankensim-sulfate-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&out).unwrap();
@@ -421,4 +422,12 @@ fn g3_reference_mixing_missing_sources_and_out_of_reference_temperature_refuse()
     sources[2].at = &both_flags;
     // A caller NBS query flag cannot relabel a source-owned USGS evaluation.
     assert!(reaction.standard_gibbs_change(&sources).is_err());
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

@@ -106,6 +106,7 @@ fn materials() -> &'static Materials {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let nonce = format!("{nonce}-{}", next_temp_seq());
         let out = std::env::temp_dir().join(format!(
             "frankensim-speciation-{}-{nonce}",
             std::process::id()
@@ -384,4 +385,12 @@ fn g3_counterion_acid_base_changes_and_solvent_scaling_preserve_coupled_balances
     relative(member(&halfway, "HCN(aq)"), 0.05);
     relative(member(&halfway, "CN[-](aq)"), 0.05);
     check_closure(&halfway, 0.1);
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

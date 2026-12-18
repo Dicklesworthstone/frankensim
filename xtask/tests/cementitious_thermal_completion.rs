@@ -92,6 +92,7 @@ fn compile(slug: &str) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let dir = std::env::temp_dir().join(format!(
         "frankensim-cementitious-thermal-{}-{nonce}-{slug}",
         std::process::id()
@@ -317,4 +318,12 @@ fn g0_g3_connected_porosity_keeps_its_vacuum_saturation_protocol() {
         refuses(&pack, "density", RHO, &reference(0.5));
         refuses(&pack, "total-porosity", Dims::NONE, &reference(2.0));
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

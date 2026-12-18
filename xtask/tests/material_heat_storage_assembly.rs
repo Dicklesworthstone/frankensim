@@ -454,6 +454,7 @@ fn compiled(slug: &str) -> MaterialCard {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "heat-storage-{slug}-{}-{nonce}.fsmatpk",
         std::process::id()
@@ -775,4 +776,12 @@ fn g0_authored_capacity_queries_refuse_extrapolation_and_nonfinite_inputs() {
     assert!(storage.temperature_after_energy_change(400.0, 1.0).is_err());
     assert!(storage.temperature_after_energy_change(300.0, 301.0).is_err());
     assert!(storage.temperature_after_energy_change(400.0, -301.0).is_err());
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

@@ -119,6 +119,7 @@ fn sources() -> &'static [Source] {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let nonce = format!("{nonce}-{}", next_temp_seq());
         let out = std::env::temp_dir().join(format!(
             "frankensim-sulfur-cyanide-{}-{nonce}",
             std::process::id()
@@ -583,4 +584,12 @@ fn shared_reagents_and_new_thiosulfate_cannot_fund_unadmitted_withdrawals() {
         network.advance_inventory(&exhausted.final_inventory, &requests(0.0, 0.0, 0.0, 1.0)),
         Err(ReactionNetworkError::InsufficientInventory { species, .. }) if species.as_str() == "CN[-](aq)"
     ));
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

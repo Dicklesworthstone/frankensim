@@ -16,6 +16,7 @@ fn compile(slug: &str, count: usize) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let stamp = format!("{stamp}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "frankensim-structural-{}-{stamp}-{slug}.fsmatpk",
         std::process::id()
@@ -444,4 +445,12 @@ fn reinforcing_bar_groups_keep_manufacturer_size_and_distinct_elongations() {
             &quantity(base, "source-us-bar-number", Dims::NONE, 6.0),
         );
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

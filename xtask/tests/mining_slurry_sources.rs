@@ -20,6 +20,7 @@ fn compile(folder: &str) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "frankensim-mining-slurry-{}-{nonce}-{folder}.fsmatpk",
         std::process::id()
@@ -285,4 +286,12 @@ fn g3_range_endpoints_and_liquid_conditions_never_become_silent_defaults() {
         SlurryStream::mix(&[&alternatives[0], &warm_stream]),
         Err(SlurryError::SourceMismatch { component }) if component == "process-water"
     ));
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

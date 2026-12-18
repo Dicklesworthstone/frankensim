@@ -121,6 +121,7 @@ fn compile(foam: &Foam) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "nist-foam-capacity-{}-{nonce}-{}.fsmatpk",
         std::process::id(),
@@ -425,4 +426,12 @@ fn g1_g3_foam_mass_heating_and_common_temperature_storage_need_no_density_or_k()
     let mut volume_query = query(0, 1.0);
     volume_query.amount = HeatStorageAmount::ReferenceVolumeM3(1.0);
     assert!(PreparedHeatStorage::try_new(&[volume_query]).is_err());
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

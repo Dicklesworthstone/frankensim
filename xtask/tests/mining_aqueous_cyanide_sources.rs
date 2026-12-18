@@ -183,6 +183,7 @@ fn sources() -> &'static [Source] {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let nonce = format!("{nonce}-{}", next_temp_seq());
         let out = std::env::temp_dir().join(format!(
             "frankensim-aqueous-cyanide-{}-{nonce}",
             std::process::id()
@@ -549,4 +550,12 @@ fn g1_dissolved_oxygen_changes_gold_thermodynamics_and_bounds_available_gold() {
             Err(ReactionBalanceError::ExtentExceedsInventory { .. })
         ));
     }
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

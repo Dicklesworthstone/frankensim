@@ -31,6 +31,7 @@ fn compile(slug: &str, expected_claims: usize) -> NormalizedPack {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
+    let nonce = format!("{nonce}-{}", next_temp_seq());
     let output = std::env::temp_dir().join(format!(
         "polymer-thermal-completion-{}-{nonce}-{slug}.fsmatpk",
         std::process::id()
@@ -431,4 +432,12 @@ fn volumetric_source_requires_its_actual_experiment_and_does_not_invent_mass_pro
         Dims([0, 0, 0, -1, 0, 0]),
         &p,
     );
+}
+
+/// A per-process sequence number for temporary names. `SystemTime` has only
+/// microsecond resolution on macOS, so two tests that compiled the same input
+/// in the same microsecond built the same path and one of them failed.
+fn next_temp_seq() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
