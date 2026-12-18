@@ -874,8 +874,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
 
 // The Explorer build requires the sibling renderer. An isolated Lab checkout
 // and devices without WebGPU can still use the same scene through WebGL2.
-type Renderer = Pick<T.WebGLRenderer, "render" | "setSize" | "setPixelRatio" | "shadowMap" | "dispose">;
+type Renderer = Pick<T.WebGLRenderer, "render" | "setDrawingBufferSize" | "shadowMap" | "dispose">;
 type Cinematic = Renderer & {
+  onDeviceLost:(info:{message:string})=>void;
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
   compileAsync(s:T.Scene,c:T.Camera):Promise<void>;
   setRenderScale(scale:number):number; getRenderScale():number;
@@ -883,7 +884,7 @@ type Cinematic = Renderer & {
 type F3D = {
   createWebGPURendererClass(three: typeof import("three/webgpu"), options:{
     visualPreset:"cinematic"; visualStaging:"none"; autoIbl:"none"; agxLook:"punchy";
-    maxDraws:number;
+    maxDraws:number; firstAdapter:{gpu:unknown;adapter:unknown};
     idleRefine:boolean; idleMaxSamples:number;
     dof:{focusDistance:number; fStop:number; focalLengthMm:number; maxCocPx:number};
   }): new (opts: T.WebGLRendererParameters) => Cinematic;
@@ -891,6 +892,10 @@ type F3D = {
 const [loadRenderer] = Object.values(import.meta.glob<F3D>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
 export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, stress:ArrayBuffer) {
+  // WebKit can expose navigator.gpu without a usable adapter. Ask while
+  // constructing the model and pass that very adapter to FrankenThreeD.
+  const webGPU=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const adapter=loadRenderer && webGPU?.requestAdapter?.().catch(()=>null);
   const scene = new T.Scene(), cello = new T.Group();
   const studio=studioLights(false),polished=studioLights(true);
   scene.environment=stroke.material==="gold-14k-px0314" ? polished : studio;
@@ -945,6 +950,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const moment=document.getElementById("torque")!, pair=document.getElementById("feet")!;
   let azimuth = .32, elevation = .08, span = 1.62, height = span;
   let renderer: Renderer;
+  let contextLost=false;
   let lastWidth=0,lastHeight=0;
   function configure() {
     lastWidth=lastHeight=0;
@@ -957,10 +963,24 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     fallback.toneMapping=T.AgXToneMapping;
     fallback.toneMappingExposure=1.1;
     renderer=fallback;
+    canvas.addEventListener("webglcontextlost",event=>{
+      event.preventDefault();
+      contextLost=true;
+      delete canvas.dataset.ready;
+      document.getElementById("scene-error")!.textContent="Restoring the 3D view…";
+    });
+    // Three restores its GL resources first. Resubmit the current probes
+    // even if playback is paused and no new frame would otherwise arrive.
+    canvas.addEventListener("webglcontextrestored",()=>{
+      contextLost=false;
+      document.getElementById("scene-error")!.textContent="";
+      resize();
+    });
     configure();
     canvas.dataset.renderer = "WebGL 2";
   }
-  if (loadRenderer && "gpu" in navigator) {
+  const first=await adapter;
+  if (loadRenderer && first) {
     try {
       const [{ createWebGPURendererClass }, three] = await Promise.all([loadRenderer(), import("three/webgpu")]);
       // Own the studio reflection cards and backdrop. Automatic ground
@@ -969,7 +989,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         // Each pipeline reserves uniform storage for its full draw capacity.
         // Bound this by the actual scene, including the hidden pressure grid,
         // instead of the 16,384 draws per pipeline of an arbitrary import.
-        maxDraws:1024,
+        firstAdapter:{gpu:webGPU,adapter:first},
+        maxDraws:512,
         visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
         agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:focus,fStop:13,focalLengthMm:55,maxCocPx:2},
@@ -981,6 +1002,36 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       pose();
       await gpu.renderAsync(scene,camera);
       canvas.dataset.renderer = "FrankenThreeD · WebGPU · Cinematic";
+      // After an OS graphics reset the old renderer can no longer submit.
+      // Keep the scene, camera and playhead. Recreate only the device and
+      // targets, using the same preset and the original canvas.
+      const observe=(active:Cinematic)=>{
+        active.onDeviceLost=async info=>{
+          if(renderer!==active || contextLost)return;
+          contextLost=true;
+          busy=queued=false;
+          revision++;
+          delete canvas.dataset.ready;
+          const message=document.getElementById("scene-error")!;
+          message.textContent="Restoring the 3D view…";
+          console.warn("Lost the cello graphics device",info.message);
+          try {
+            active.dispose();
+            const next=new GPU({canvas,alpha:true,antialias:true});
+            renderer=next;
+            await next.init();
+            configure();
+            observe(next);
+            contextLost=false;
+            message.textContent="";
+            draw();
+          } catch(error) {
+            console.error(error);
+            message.textContent="Could not restore the 3D view. Reload the studio to retry.";
+          }
+        };
+      };
+      observe(gpu);
     } catch (error) {
       console.warn("FrankenThreeD could not initialize the cello",error);
       renderer!?.dispose();
@@ -1032,7 +1083,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const stillSamples=16;
   function draw(remaining=stillSamples) {
     window.clearTimeout(settle);
-    if (lens==="spectrum") return;
+    if (lens==="spectrum" || contextLost) return;
     if (busy) { queued=true; return; }
     const active=lens, submitted=revision;
     const hasMap=mapped;
@@ -1075,11 +1126,13 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       const started=performance.now();
       const submit=()=>gpu.renderAsync(scene,camera);
       (camera===fieldCamera ? polarPass(submit) : submit()).then(()=>{
+        if(renderer!==gpu || contextLost)return;
         const elapsed=performance.now()-started;
         if(live && lateFrames<6)lateFrames=queued && elapsed>40 ? lateFrames+1 : 0;
         if(elapsed>100)remaining=Math.min(remaining,1);
         done();
       },error=>{
+        if(renderer!==gpu || contextLost)return;
         busy=false; queued=false;
         console.error(error);
         document.getElementById("scene-error")!.textContent="The renderer stopped. Reload the studio to retry.";
@@ -1101,8 +1154,10 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       lastWidth=w;lastHeight=h;
       // At 1× output resolve a complete 2×2 footprint per pixel. A
       // fractional 2.5× scale gave alternating weights on fine wires.
-      renderer.setPixelRatio(Math.min(Math.max(2,Math.min(3,window.devicePixelRatio)),Math.sqrt(2850000/(w*h))));
-      renderer.setSize(w,h,false);
+      // Apply the new size and pixel ratio atomically. Otherwise the old
+      // viewport also gets a full set of targets at the new pixel ratio.
+      const ratio=Math.min(Math.max(2,Math.min(3,window.devicePixelRatio)),Math.sqrt(2850000/(w*h)));
+      renderer.setDrawingBufferSize(w,h,ratio);
     }
     const aspect = w / Math.max(h,1);
     const portrait=lens==="whole" && framing==="full";
@@ -1241,7 +1296,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   };
   return {
     async prepareComparison() {
-      if(!("renderAsync" in renderer) || lens!=="whole" || inspection?.live)return;
+      if(contextLost || !("renderAsync" in renderer) || lens!=="whole" || inspection?.live)return;
       const gpu=renderer as Cinematic;
       // Include the whole fan and both ends of the instrument in the
       // compilation frustum, even before the first time slice arrives.
@@ -1258,7 +1313,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       for(const orthographic of [false,true]){
         // Give foreground input a turn between the two projections.
         await new Promise(resolve=>window.setTimeout(resolve,100));
-        if(lens!=="whole" || inspection?.live || scene.environment!==previous)return;
+        if(contextLost || renderer!==gpu || lens!=="whole" || inspection?.live || scene.environment!==previous)return;
         let task;
         try {
           finish(previous===studio);

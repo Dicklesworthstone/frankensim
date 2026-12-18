@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { accessSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("../",import.meta.url));
 const outDir = resolve(process.argv[2]);
 const sibling = resolve(root,"../../..","franken_threed");
@@ -17,6 +18,14 @@ for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac",
 // Keep the original signed samples and scales. Include the extra second
 // on either side used by Spectrum, plus the centred FFT and travel delays.
 const pages=[];
+function emit(name,bytes){
+  const hash=createHash("sha256").update(bytes).digest("hex").slice(0,20);
+  const file="assets/"+name+"-"+hash+".bin";
+  writeFileSync(resolve(outDir,file),bytes);
+  pages.push(file);
+  return "./"+file;
+}
+mkdirSync(resolve(outDir,"assets"),{recursive:true});
 const pageIndex=["","gold/"].map(folder=>{
   const source=readFileSync(resolve(root,"src/cello-performance",folder,"cello-air-prelude.bin"));
   const base=8+source.readUInt32LE(4);
@@ -24,19 +33,20 @@ const pageIndex=["","gold/"].map(folder=>{
   if(source.toString("ascii",0,4)!=="ACF3" || meta.rate!==12000 ||
      meta.count%2 || source.length!==base+7*meta.count)throw new Error("Invalid ACF3 export");
   const step=4*meta.rate, pad=13200, urls=[];
-  mkdirSync(resolve(outDir,"assets"),{recursive:true});
+  const take=readFileSync(resolve(root,"src/cello-performance",folder,"cello-prelude.bin"));
+  if(createHash("sha256").update(take).digest("hex")!==meta.take)
+    throw new Error("Pressure grid does not match the performance");
+  // The CDN serves octet-stream without compression. Preserve the original
+  // byte order and hash, including for older browsers using the raw asset.
+  const compressed=emit("probes",gzipSync(take));
   for(let at=0;at<meta.count;at+=step){
     const first=Math.max(0,at-pad), end=Math.min(meta.count,at+step+pad);
     const header=Buffer.from(JSON.stringify({...meta,first,count:end-first}));
     const bytes=Buffer.concat([source.subarray(0,8),header,source.subarray(base+first*7,base+end*7)]);
     bytes.writeUInt32LE(header.length,4);
-    const hash=createHash("sha256").update(bytes).digest("hex").slice(0,20);
-    const name="assets/pressure-"+hash+".bin";
-    writeFileSync(resolve(outDir,name),bytes);
-    pages.push(name);
-    urls.push("./"+name);
+    urls.push(emit("pressure",bytes));
   }
-  return {step,urls};
+  return {step,urls,compressed,byteLength:take.byteLength};
 });
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",

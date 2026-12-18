@@ -538,8 +538,9 @@ details + details { margin-top: 16px; }
   #neck { bottom: 6px; right: 6px; min-height: 44px; padding: 0 8px; }
   .visual nav button, .zoom button, #experiment button, .mics button { min-height: 44px; }
   .zoom button,.mics button { width: 44px; }
+  /* Keep the full handset canvas across lens changes. Resizing for the
+     pressure fan briefly kept two sets of HDR attachments alive. */
   .visual .stage,.embedded .visual .stage { min-height: clamp(348px,106vw,460px); }
-  .visual[data-lens=air] .stage { min-height: clamp(296px,84vw,435px); }
   .visual nav { padding: 4px; }
   .visual nav button { font-size: clamp(10px,3.2vw,13px); padding: 0 2px; }
   .lesson { padding: 10px 12px; }

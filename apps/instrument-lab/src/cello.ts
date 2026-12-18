@@ -43,7 +43,7 @@ const takePath=(metal:boolean)=>"./cello-performance/"+(metal ? "gold/" : "");
 const bridgePath=(metal:boolean)=>metal ? takePath(true)+"cello-bridge.bin" : "./cello-bridge.bin";
 // The standalone Explorer build publishes time-local sections. Development
 // and older Lab builds can still open the original single-file exports.
-declare const __CELLO_PAGES__: {step:number;urls:string[]}[];
+declare const __CELLO_PAGES__: {step:number;urls:string[];compressed:string;byteLength:number}[];
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
@@ -85,18 +85,38 @@ async function start() {
     if (!response.ok) throw new Error("Missing cello trace");
     return response.arrayBuffer();
   }
+  async function performanceBytes(metal:boolean) {
+    const entry=pages?.[Number(metal)];
+    if(!entry || typeof DecompressionStream==="undefined")
+      return load(takePath(metal)+"cello-prelude.bin");
+    const response=await fetch(entry.compressed,{priority:metal===gold ? "high" : "low"});
+    if(!response.ok || !response.body)throw new Error("Missing performance");
+    // Inflate straight into the immutable probe store. Avoid retaining both
+    // a complete compressed response and the expanded 23 MB take on mobile.
+    const reader=response.body.pipeThrough(new DecompressionStream("gzip")).getReader();
+    const out=new Uint8Array(entry.byteLength);
+    let offset=0;
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      if(offset+value.length>out.length){
+        await reader.cancel();
+        throw new Error("Oversize performance");
+      }
+      out.set(value,offset);
+      offset+=value.length;
+    }
+    if(offset!==out.length)throw new Error("Incomplete performance");
+    return out.buffer;
+  }
   async function prepare(metal:boolean) {
-    const path=takePath(metal);
-    const [bytes,stereo,centre]=await Promise.all([
-      load(path+"cello-prelude.bin"),load(path+"cello-prelude.mp3"),load(path+"cello-centre.flac")]);
+    const bytes=await performanceBytes(metal);
     const next=decodePrelude(bytes,true);
     if (next.material || metal) {
       if (next.material!==(metal ? "gold-14k-px0314" : "wood") || !next.modes)
         throw new Error("Mismatched material");
-      await Promise.all([verifyRecording(next,"cello-prelude.mp3",stereo),
-        verifyRecording(next,"cello-centre.flac",centre)]);
     }
-    return [bytes,stereo,centre,next] as const;
+    return [bytes,next] as const;
   }
   // Share one in-flight request per instrument. Retain compressed media
   // and compact probes only. Failed or interrupted fetches remain retryable.
@@ -110,6 +130,25 @@ async function start() {
     }
     return task;
   }
+  // A paused comparison needs the mechanics immediately, but neither
+  // recording. Hold the verified blobs once, including across mic changes.
+  const recordings=new Map<boolean,{stereo:Blob;centre:Blob}>();
+  const loading=new Map<boolean,Promise<void>>();
+  function loadRecordings(metal:boolean) {
+    if(recordings.has(metal))return Promise.resolve();
+    const running=loading.get(metal);
+    if(running)return running;
+    const path=takePath(metal);
+    const task=Promise.all([loadPerformance(metal),load(path+"cello-prelude.mp3"),
+      load(path+"cello-centre.flac")]).then(async ([[,owner],stereo,centre])=>{
+      await Promise.all([verifyRecording(owner,"cello-prelude.mp3",stereo),
+        verifyRecording(owner,"cello-centre.flac",centre)]);
+      recordings.set(metal,{stereo:new Blob([stereo],{type:"audio/mpeg"}),
+        centre:new Blob([centre],{type:"audio/flac"})});
+    }).finally(()=>loading.delete(metal));
+    loading.set(metal,task);
+    return task;
+  }
   const bridges=new Map<boolean,Promise<ArrayBuffer>>();
   function bridgeFor(metal:boolean){
     let task=bridges.get(metal);
@@ -120,11 +159,10 @@ async function start() {
     }
     return task;
   }
-  let [raw,field,centreField,prelude] = await (music
-    ? loadPerformance(gold)
-    : Promise.all([load("./cello-stroke.bin"),load("./cello-rocking.bin")]));
+  let [raw,prelude] = await (music ? loadPerformance(gold) : [await load("./cello-stroke.bin"),undefined] as const);
   let take = prelude ?? decodeStroke(raw);
-  let positions = "at" in take ? take.positions : await listeningPositions(raw,take,field);
+  let positions = "at" in take ? take.positions :
+    await listeningPositions(raw,take,await load("./cello-rocking.bin"));
   el("materials").hidden=!prelude?.material;
   const score = prelude && scoreStrip(prelude.notes, jump);
   el("score").hidden = el("follow").hidden = !music;
@@ -527,7 +565,8 @@ async function start() {
     pressed(slow,scanning);
     el("distance").textContent=scanning ? "Silent · 1/400×" : lens==="air"
       ? (source ? "1 ms RMS · direct" : "Instant · direct") : take.contact(sample);
-    buttonLabel(play,source ? "Pause" : sample === take.count-1 ? "Replay" : "Play");
+    buttonLabel(play,source ? "Pause" : music && loading.has(gold) ? "Loading" :
+      sample === take.count-1 ? "Replay" : "Play");
     const playing = String(Boolean(source));
     if (play.dataset.playing !== playing) play.dataset.playing = playing;
   }
@@ -614,8 +653,8 @@ async function start() {
       const key=String(gold)+"/"+String(mono);
       if(player.dataset.track!==key){
         const old=player.src;
-        player.src=URL.createObjectURL(new Blob([mono ? centreField! : field],
-          {type:mono ? "audio/flac" : "audio/mpeg"}));
+        const tracks=recordings.get(gold)!;
+        player.src=URL.createObjectURL(mono ? tracks.centre : tracks.stereo);
         if(old)URL.revokeObjectURL(old);
         player.dataset.track=key;
         stream!.disconnect();
@@ -654,8 +693,22 @@ async function start() {
     }
     tick();
   }
+  function readyAudio(metal:boolean) {
+    if(!music || recordings.has(metal))return;
+    play.disabled=true;
+    buttonLabel(play,"Loading");
+    void loadRecordings(metal).catch(()=>{
+      if(metal===gold)status.textContent="Could not load audio. Press Play to retry.";
+    }).finally(()=>{
+      if(metal===gold){
+        play.disabled=false;
+        buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
+      }
+    });
+  }
   play.onclick = async () => {
     if (source) { pause(); paint(); return; }
+    if(music && !recordings.has(gold)){readyAudio(gold);return;}
     if (scanning) pause();
     try {
       const ticket = ++request;
@@ -690,6 +743,7 @@ async function start() {
       preview.hidden=true;
       status.textContent = hint;
       run();
+      if(preload && prelude?.material)void loadRecordings(!gold).catch(()=>{});
       await resumeAudio;
     } catch (error) {
       console.error(error);
@@ -708,8 +762,9 @@ async function start() {
     el("comparison").textContent="Loading the "+(metal ? "gold" : "wooden")+" cello at "+clock(sample/take.rate)+"…";
     try {
       // Keep the current take intact until all requested views can switch together.
-      const [[bytes,stereo,mono,next],bridge]=await Promise.all([
-        loadPerformance(metal),bridgeFor(metal),scene.catch(()=>undefined)]);
+      const [[bytes,next],bridge]=await Promise.all([
+        loadPerformance(metal),bridgeFor(metal),scene.catch(()=>undefined),
+        playing ? loadRecordings(metal) : undefined]);
       // The score strip and 3D geometry survive a switch. Refuse a take
       // that would put their stops or probe positions on the wrong wire.
       if (!next.material || next.count!==take.count || next.bowDistance!==prelude.bowDistance ||
@@ -723,9 +778,9 @@ async function start() {
       stage?.material(metal,bridge);
       gold=metal;
       raw=bytes;
-      field=stereo;
-      centreField=mono;
       take=prelude=ribbon=next;
+      play.disabled=false;
+      readyAudio(metal);
       power=undefined;
       if(lens==="power")void powerData();
       modes=undefined;
@@ -837,18 +892,27 @@ async function start() {
   play.disabled = seek.disabled = false;
   materialButton.disabled=!prelude?.material;
   status.textContent = hint;
+  readyAudio(gold);
   if(prelude?.material){
     const other=!gold;
     const warm=()=>{void Promise.all([loadPerformance(other),bridgeFor(other)]).catch(()=>{});};
     materialButton.addEventListener("pointerenter",warm,{once:true});
     materialButton.addEventListener("focus",warm,{once:true});
     if(pages && !network?.saveData){
-      void probesFor(raw,section(gold,airFrame()));
+      // After playback or a seek, the opening section may no longer
+      // cover the playhead. Fetch on intent without streaming the entire
+      // pressure field for listeners who stay in the instrument view.
+      const pressure=document.querySelector<HTMLButtonElement>('[data-view="air"]')!;
+      const warmPressure=()=>{void probesFor(raw,section(gold,airFrame()));};
+      pressure.addEventListener("pointerenter",warmPressure);
+      pressure.addEventListener("focus",warmPressure);
+      warmPressure();
     }
-    void scene.then(ready=>window.setTimeout(()=>{
-      if(preload){warm();preloadComparison();}
+    if(preload){warm();preloadComparison();}
+    // Let the initial frame paint, then start warming the Pressure shaders.
+    void scene.then(ready=>requestAnimationFrame(()=>window.setTimeout(()=>{
       void ready.prepareComparison().catch(error=>console.warn("Precompilation skipped",error));
-    },250)).catch(()=>{});
+    },0))).catch(()=>{});
   }
 }
 
