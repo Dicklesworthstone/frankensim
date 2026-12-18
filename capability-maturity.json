@@ -634,7 +634,7 @@
           "ref": "apps/wright-flyer/README.md"
         }
       ],
-      "notes": "L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the lateral, low-speed and assist terms are disclosed scripted closures in the app README's origin table). No attract mode: nothing moves before the first step. The sourced 17 December launch ends at the rail 160 N short of flight; ground effect and gusts are not modelled. Live at frankensim.org/wright-flyer. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
+      "notes": "L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the lateral, low-speed and assist terms are disclosed scripted closures in the app README's origin table). No attract mode: nothing moves before the first step. Ground effect (exact `fs-wing` vortex images, on by default) and opt-in seeded `fs-atmo` Ornstein-Uhlenbeck gusts (an estimated preset) are modelled: in the kernel test `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` (1/30 s step, declared pitch damper), the sourced 17 December launch leaves the rail at 3.37 s with ground effect and at 9.65 s in free air. Live at frankensim.org/wright-flyer. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
     },
     {
       "id": "demos.observatory",
@@ -728,7 +728,7 @@
           "ref": "apps/kitchen-lab/README.md"
         }
       ],
-      "notes": "L1 (origin class: compiled clock-free Rust/WASM 21-crate kernel `fs-kitchen-engine` plus `fs-kitchen-run` browser bundle compiling fs-cli kitchen modules, alongside disclosed in-app parity engines tracked in app-lint-allowlist.json under frankensim-2scha). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification."
+      "notes": "L1 (origin class: compiled clock-free Rust/WASM 21-crate kernel (package fs-kitchen-engine, `apps/kitchen-lab/engine-kitchen`) plus the fs-kitchen-run-wasm browser bundle (`apps/kitchen-lab/engine-run`) compiling fs-cli kitchen modules, alongside disclosed in-app parity engines tracked in app-lint-allowlist.json under frankensim-2scha). Pre-operational design screen only, not regulatory HACCP/NSF/UL certification."
     },
     {
       "id": "demos.kitchen-studio",
