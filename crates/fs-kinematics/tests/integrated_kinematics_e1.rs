@@ -13,8 +13,8 @@
 //! 3. G3 Global rigid-frame `SE(3)` conjugation invariance + `m <-> mm` unit
 //!    rescaling invariance of whitened normal-operator spectra (`N_V`, `N_C`),
 //!    mobility, self-stress, and singularity margins.
-//! 4. Non-commutative `SE(3)` spherical-triangle holonomy (`2*pi/3` vs zero
-//!    additive cocycle) + `Spin(3)` PGA motor double-cover monodromy (`2pi -> -1`,
+//! 4. Ordered quarter turns at the cut locus, octant holonomy and the
+//!    `SE(3)` commutator (`2*pi/3` vs zero additive sum), plus `Spin(3)` monodromy (`2pi -> -1`,
 //!    `4pi -> +1`).
 //! 5. G5 bitwise deterministic replay + 4/4 hostile refusals.
 
@@ -217,33 +217,51 @@ fn e1_integrated_kinematics_journey_gate() {
     assert_eq!(rep_mm.mobility_disposition, rep_grounded.mobility_disposition);
     assert_eq!(rep_mm.self_stress_disposition, rep_grounded.self_stress_disposition);
 
-    // 4. Non-commutative SE(3) spherical-triangle holonomy + Spin(3) double-cover monodromy.
-    let tri_edges = vec![
-        PrescribedLoopEdge {
-            edge_id: "e1".into(),
-            from_body: "a".into(),
-            to_body: "b".into(),
-            relative_pose: so3_axis_angle([1.0, 0.0, 0.0], FRAC_PI_2).expect("Rx(pi/2)"),
-        },
-        PrescribedLoopEdge {
-            edge_id: "e2".into(),
-            from_body: "b".into(),
-            to_body: "c".into(),
-            relative_pose: so3_axis_angle([0.0, 1.0, 0.0], FRAC_PI_2).expect("Ry(pi/2)"),
-        },
-        PrescribedLoopEdge {
-            edge_id: "e3".into(),
-            from_body: "c".into(),
-            to_body: "a".into(),
-            relative_pose: so3_axis_angle([0.0, 0.0, 1.0], FRAC_PI_2).expect("Rz(pi/2)"),
-        },
-    ];
-    let hol = compute_loop_holonomy(&tri_edges, 0.1).expect("spherical triangle holonomy");
-    assert!(
-        (hol.rotation_angle_rad - 2.0 * PI / 3.0).abs() < 1e-12,
-        "spherical triangle holonomy angle={}",
-        hol.rotation_angle_rad
-    );
+    // 4. The ordered product acts on vectors from right to left.
+    let quarter_turns = |axes: &[[f64; 3]]| {
+        let edges: Vec<_> = axes
+            .iter()
+            .enumerate()
+            .map(|(i, &axis)| PrescribedLoopEdge {
+                edge_id: format!("e{i}"),
+                from_body: format!("b{i}"),
+                to_body: format!("b{}", (i + 1) % axes.len()),
+                relative_pose: so3_axis_angle(axis, FRAC_PI_2).unwrap(),
+            })
+            .collect();
+        compute_loop_holonomy(&edges, 0.1).unwrap()
+    };
+    let x = [1.0, 0.0, 0.0];
+    let y = [0.0, 1.0, 0.0];
+    let z = [0.0, 0.0, 1.0];
+    let ex = Vec3::new(1.0, 0.0, 0.0);
+    let ey = Vec3::new(0.0, 1.0, 0.0);
+    let ez = Vec3::new(0.0, 0.0, 1.0);
+
+    // Rx Ry Rz exchanges X and Z and negates Y. Trace -1 puts the
+    // half-turn outside the principal logarithm chart.
+    let cut = quarter_turns(&[x, y, z]);
+    let r = cut.holonomy_pose.rotation().matrix();
+    assert!((r.apply(ex) - ez).norm() < 1e-12);
+    assert!((r.apply(ey) + ey).norm() < 1e-12);
+    assert!((cut.rotation_angle_rad - PI).abs() < 1e-12);
+    assert!(!cut.within_log_chart_reach && cut.motor_log_bivector_norm.is_none());
+
+    // Transport X -> Y -> Z -> X along the octant's great circles. The
+    // oriented spherical excess is 3*pi/2 - pi and the tangent Y becomes Z.
+    let octant = quarter_turns(&[y, x, z]);
+    let r = octant.holonomy_pose.rotation().matrix();
+    assert!((r.apply(ex) - ex).norm() < 1e-12);
+    assert!((r.apply(ey) - ez).norm() < 1e-12);
+    assert!((octant.rotation_angle_rad - FRAC_PI_2).abs() < 1e-12);
+
+    // Rx Ry Rx^-1 Ry^-1 = Rz Ry^-1 has trace zero. Its four tangent
+    // vectors cancel, so the additive gap equals the full rotation angle.
+    let hol = quarter_turns(&[x, y, x.map(|v| -v), y.map(|v| -v)]);
+    let expected = 2.0 * PI / 3.0;
+    assert!((hol.rotation_angle_rad - expected).abs() < 1e-12);
+    assert!((hol.noncommutative_vs_additive_angle_gap_rad - expected).abs() < 1e-12);
+    assert!(hol.within_log_chart_reach && hol.motor_log_bivector_norm.is_some());
     let mono = audit_covering_monodromy(2, 64, &mut || false).expect("Spin(3) covering monodromy");
     assert!(mono.nontrivial_monodromy);
     assert!((mono.spin3_one_turn_motor_dot + 1.0).abs() < 1e-12);

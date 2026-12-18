@@ -9,7 +9,7 @@
 //!    powerlessness, and certified sheaf-restriction axiom enforcement.
 //! 2. Nonlinear `ConfigurationConstraintGraph` with permutation-invariant BLAKE3 identity,
 //!    unit/frame mismatch refusal, hard bounds (`MAX_BODIES`, `MAX_JOINTS`), exact non-commutative
-//!    `SE(3)` spherical-triangle holonomy vs failed additive cocycle, `motor_log` chart reach guard,
+//!    `SE(3)` commutator holonomy vs failed additive cocycle, `motor_log` chart reach guard,
 //!    and singular/dependent constraint detection with explicit `global_mobility_certified = false`.
 //! 3. Planar `SE(2)` four-bar closed-form & Newton-Raphson loop-closure branch continuation
 //!    (`Plus` & `Minus` branches) plus singularity-free `k:1` covering & `Spin(3)` PGA motor
@@ -265,10 +265,7 @@ fn g0_all_11_joints_jacobian_triple_agreement_nullities_cam_and_sheaf() {
 
 #[test]
 fn g1_noncommutative_holonomy_four_bar_branches_monodromy_and_nonholonomic() {
-    // 1. Non-commutative SE(3) spherical triangle holonomy:
-    //    R_x(pi/2) * R_y(pi/2) * R_x(-pi/2) = R_z(pi/2) != I (angle = pi/2),
-    //    while naive additive sum of tangent vectors is [0, pi/2, 0] and for R_x(pi/2)*R_y(pi/2)*R_x(-pi/2)*R_y(-pi/2)
-    //    the additive sum is IDENTICALLY ZERO while true non-commutative holonomy is a 90-deg rotation!
+    // 1. The four quarter turns have a zero additive tangent sum.
     let loop_commutator = vec![
         PrescribedLoopEdge {
             edge_id: "e1".into(),
@@ -296,9 +293,8 @@ fn g1_noncommutative_holonomy_four_bar_branches_monodromy_and_nonholonomic() {
         },
     ];
     let hol = compute_loop_holonomy(&loop_commutator, 0.05).unwrap();
-    // Exact commutator angle for [R_x(pi/2), R_y(pi/2)]: trace = 1 + 2 cos(theta) = 0 -> theta = 2*pi/3?
-    // Check: R_x(pi/2) R_y(pi/2) R_x(-pi/2) = R_z(pi/2), then * R_y(-pi/2): tr = 1 -> theta = pi/2!
-    // Wait: R_z(pi/2) * R_y(-pi/2) has trace = 0 -> cos(theta) = -1/2 -> theta = 2*pi/3 (~2.094 rad)!
+    // Conjugating Ry by Rx gives Rz. The product Rz Ry^-1 has trace zero,
+    // so 1 + 2 cos(theta) = 0 and the principal angle is 2*pi/3.
     assert!(
         (hol.rotation_angle_rad - (2.0 * PI / 3.0)).abs() < 1.0e-12,
         "commutator holonomy angle should be 2*pi/3, got {}",
