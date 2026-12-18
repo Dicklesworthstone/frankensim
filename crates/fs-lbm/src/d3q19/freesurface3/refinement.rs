@@ -341,6 +341,7 @@ impl FreeSurface3 {
             local_force: self.local_force.as_ref().map(|_| BTreeMap::new()),
             body_acceleration,
             material_gravity: self.material_gravity.map(|v| vector(v, 0.5)).transpose()?,
+            split_material_gravity: self.split_material_gravity,
         };
         let factor = fine_tau / (2.0 * tau);
         let old_stress_factor = (tau - 0.5) / tau;

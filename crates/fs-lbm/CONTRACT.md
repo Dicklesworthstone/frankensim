@@ -4820,6 +4820,17 @@ and scoped diff checks passed; these tests were not compiled or executed here.
 
 ## Native conversion roundoff in extensive thermal transport
 
+At a full interface the tracked mass and the streamed population sum can
+round differently. In the conservative D2Q9 and D3Q19 modes, an excess
+`0 < mass - rho <= 2 Q ε rho` (Q populations, binary64 machine epsilon)
+leaves the interface and its gas links in place. The stored mass becomes
+`rho`. The conversion account records the removed mass, its momentum
+defect and the signed kinetic energy change at the physical velocity.
+The D3Q19 thermal trace charges that cell for the discrepancy without
+creating a transfer. Larger excesses and all negative masses still enter
+the conversion cascade. This rule does not apply to historical mass-only
+replay.
+
 The mass-route trace carries the measured residual of each conservative VOF
 conversion only after the original donor-density-scaled admission succeeds.
 The absolute amount is attached to its converting source node and accumulated
@@ -4829,10 +4840,12 @@ roundoff scale of the finite donor inventories used to repay its conversion
 debt. No global mass allowance, unit floor, fictitious route or mass repair is
 introduced.
 
-Native mass transfers, momentum transport, source laws, matrix coefficients
-and solver arithmetic are unchanged. The shifted enthalpy equation retains
-its explicit `(supplied - removed) * reference` contribution, so admitting an
-existing mass residual does not silently remove its energy consequence.
+The shifted enthalpy equation retains `(supplied - removed) * reference`.
+A constant field in each connected component can skip iteration only if
+its actual centered residual fits the absolute transport allowance. The
+same stored-value audit applies after restoring the reference. If rounding
+the absolute enthalpies violates the budget, the step refuses and preserves
+the previously accepted state, including any prior mass exchange.
 Unaccounted defects and wrong-node allowances continue to refuse.
 
 Focused original-source execution passes the existing four-tick partially

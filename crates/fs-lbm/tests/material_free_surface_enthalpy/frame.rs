@@ -318,8 +318,11 @@ fn g3_source_density_uses_effective_gravity_and_free_fall_creates_no_molecular_h
                 assert!(sample.velocity_m_s.iter().all(|u| u.abs() < 2e-14));
                 let departure =
                     (liquid.material_at(CELL).unwrap().density_kg_m3() - 1000.0) / 1000.0;
-                let original_force =
-                    gravity.map(|g| g * DT / (DX / DT) + departure * g * DT / (DX / DT));
+                let rho = liquid.flow().lattice().sample_at(3, 3, 3).unwrap().density;
+                let original_force = gravity.map(|g| {
+                    let held = rho * (g * DT / (DX / DT));
+                    held + departure * held
+                });
                 assert_eq!(
                     liquid.flow().lattice().force_density_at(3, 3, 3),
                     Some(original_force)

@@ -15,7 +15,7 @@ fn outflow(datum: f64) -> FreeSurfaceMassOutflow {
 
 #[test]
 fn g1_powered_outflow_drains_actual_liquid_and_recoils_without_inventing_heat() {
-    for datum in [0.0, 1e9] {
+    for datum in [0.0, 1e6, 1e9] {
         with_liquid(datum, |liquid, gate| {
             let input = outflow(datum);
             let before = liquid.flow().sample_at_si(3, 3, 3).unwrap().unwrap();
@@ -66,9 +66,39 @@ fn g1_powered_outflow_drains_actual_liquid_and_recoils_without_inventing_heat() 
                     < controls().momentum_tolerance_kg_m_s
             );
             assert_eq!(liquid.physical_time_s(), 0.0);
-            // The resulting volume, velocity and original h advance through
-            // the actual native thermal/flow owner on its retained timeline.
+            // The exchange is representable at all three datums. The next
+            // donor solve also carries the native mass roundoff times h.
+            // At 1e9 the spacing is 1.19e-7 J/kg and rounding the solution
+            // leaves a 3.76e-8 J/kg residual, above the 1e-8 storage budget.
+            // Refuse that step atomically, keeping the committed ejection.
+            if datum == 1e9 {
+                let bits = liquid.flow().lattice().grid().state_bits();
+                let inventory = liquid.flow().ledger_mass_kg().unwrap();
+                let stored = liquid.total_enthalpy_j().unwrap();
+                let material = liquid.material_at(INTERFACE).unwrap().clone();
+                let refusal = liquid.step(gate).unwrap_err();
+                assert!(matches!(
+                    refusal,
+                    FreeSurfaceEnthalpyError::Solve(fs_lbm::conjugate::ChtError::SolverNotConverged {
+                        system: "free-surface represented enthalpy",
+                        relative_residual,
+                        tolerance,
+                        ..
+                    }) if relative_residual.is_finite() && relative_residual > tolerance && tolerance > 0.0
+                ));
+                assert_eq!(liquid.flow().lattice().grid().state_bits(), bits);
+                assert_eq!(liquid.flow().ledger_mass_kg().unwrap(), inventory);
+                assert_eq!(liquid.flow().sample_at_si(3, 3, 3).unwrap().unwrap(), after);
+                assert_eq!(liquid.total_enthalpy_j().unwrap(), stored);
+                assert_eq!(liquid.specific_enthalpy_at(INTERFACE).unwrap(), h);
+                assert_eq!(liquid.material_at(INTERFACE).unwrap(), &material);
+                assert_eq!(liquid.accepted_steps(), 0);
+                assert_eq!(liquid.physical_time_s(), 0.0);
+                return;
+            }
             let advanced = liquid.step(gate).unwrap();
+            assert!(advanced.absolute_transport_residual_j_kg <= 1e-8);
+            assert_eq!(liquid.accepted_steps(), 1);
             near(
                 advanced.enthalpy_before_j,
                 energy + report.exchange.enthalpy_change_j,

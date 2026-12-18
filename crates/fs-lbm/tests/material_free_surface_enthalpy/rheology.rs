@@ -384,7 +384,7 @@ pub(super) fn stress_numerators(
     let lane = cell[0] % 4 + 4 * (cell[1] % 4 + 4 * (cell[2] % 4));
     let state = lattice.sample_at(cell[0], cell[1], cell[2]).unwrap();
     let equilibrium = equilibrium3(state.density, state.velocity);
-    let force = gravity.map(|g| g * 0.001);
+    let force = gravity.map(|g| state.density * (g * 0.001));
     let mut tensor = [[0.0; 3]; 3];
     for q in 0..Q3 {
         let e = [f64::from(E3[q].0), f64::from(E3[q].1), f64::from(E3[q].2)];
@@ -437,12 +437,8 @@ fn g1_native_stress_closes_the_constitutive_root_and_same_molecular_heat() {
                 let material = liquid.material_at(CELL).unwrap();
                 let sample = *liquid.rheology_at(CELL).unwrap();
                 let temperature = coordinate(material, "T");
-                let expected_rate = independent_rate(
-                    stress_numerator(liquid, CELL, gravity),
-                    temperature,
-                    0.0002,
-                    0.003,
-                );
+                let [shear, trace] = stress_numerators(liquid, CELL, gravity);
+                let expected_rate = independent_rate(shear, temperature, 0.0002, 0.003);
                 near(sample.shear_rate_per_s, expected_rate, 2e-10);
                 near(coordinate(material, "rate"), expected_rate, 2e-10);
                 near(
@@ -460,9 +456,14 @@ fn g1_native_stress_closes_the_constitutive_root_and_same_molecular_heat() {
                     .unwrap();
                 near(applied.material.dynamic_viscosity_pa_s(), mu, 2e-12);
                 near(applied.shear_rate_per_s, expected_rate, 2e-10);
+                // The constitutive root uses deviatoric shear alone. BGK
+                // relaxes the trace at the same tau and dissipates both.
+                let dilation = trace / ((0.5 + 3.0 * mu) * 0.001);
                 near(
                     applied.heat_j,
-                    mu * expected_rate.powi(2) * applied.liquid_volume_m3 * 0.001,
+                    mu * (expected_rate.powi(2) + dilation.powi(2))
+                        * applied.liquid_volume_m3
+                        * 0.001,
                     4e-10,
                 );
                 assert!(report.flow.viscous_heat_j > 0.0);

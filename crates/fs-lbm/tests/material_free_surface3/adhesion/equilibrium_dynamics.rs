@@ -460,16 +460,20 @@ fn g1_pure_equilibrium_admits_pressure_driven_flat_fill_without_velocity_closure
     );
     let before = dynamic.flow().lattice().clone();
     let samples = dynamic.samples().clone();
-    assert!(matches!(
-        dynamic.step_with_gas_pressure_and_momentum(&gate, 0.05, |_| 100_000.125),
-        Err(
-            fs_lbm::material::free_surface::MaterialFreeSurfaceMomentumError2::Wetting(
-                FreeSurfaceWettingError::Invalid(
-                    "moving contact geometry has no resolved tangential gradient"
+    let result = dynamic.step_with_gas_pressure_and_momentum(&gate, 0.05, |_| 100_000.125);
+    assert!(
+        matches!(
+            result,
+            Err(
+                fs_lbm::material::free_surface::MaterialFreeSurfaceMomentumError2::Wetting(
+                    FreeSurfaceWettingError::Invalid(
+                        "moving contact geometry has no resolved tangential gradient"
+                    )
                 )
-            )
+            ),
         ),
-    ));
+        "{result:?}"
+    );
     same_dense(dynamic.flow().lattice(), &before);
     assert_eq!(dynamic.samples(), &samples);
 }

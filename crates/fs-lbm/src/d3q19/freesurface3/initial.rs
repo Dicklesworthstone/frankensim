@@ -362,6 +362,7 @@ impl FreeSurface3 {
             local_force: None,
             body_acceleration: None,
             material_gravity: None,
+            split_material_gravity: false,
         };
         let mut interfaces = Vec::new();
         for (&key, tile) in &result.tiles {

@@ -169,19 +169,33 @@ pub(super) fn advect(
     if b.iter().any(|x| !x.is_finite()) {
         return Err(Error::Invalid("scaled enthalpy transport overflows"));
     }
-    let outcome = bicgstab_ilu0(
-        "free-surface enthalpy",
-        &a,
-        &b,
-        &mut h,
-        controls.relative_tolerance,
-        controls.max_iterations,
-        gate,
-    )?;
+    // A constant specific enthalpy is already the donor solution in each
+    // connected liquid. Avoid driving an exact phase endpoint off its chart
+    // by summation noise. The mass-defect term remains in b and the stored
+    // values still have to pass the full residual audit below.
+    let iterations = if h.iter().all(|&v| v == 0.0)
+        && residual_norms(&a, &b, &h).0 <= controls.absolute_transport_tolerance_j_kg
+    {
+        0
+    } else {
+        let outcome = bicgstab_ilu0(
+            "free-surface enthalpy",
+            &a,
+            &b,
+            &mut h,
+            controls.relative_tolerance,
+            controls.max_iterations,
+            gate,
+        )?;
+        if !outcome.relative_residual.is_finite() {
+            return Err(Error::Invalid("nonfinite accepted enthalpy transport"));
+        }
+        outcome.iterations
+    };
     for i in 0..n {
         h[i] += references[components[i]].expect("reachable old storage");
     }
-    if h.iter().any(|value| !value.is_finite()) || !outcome.relative_residual.is_finite() {
+    if h.iter().any(|value| !value.is_finite()) {
         return Err(Error::Invalid("nonfinite accepted enthalpy transport"));
     }
     // Restoring a large datum can erase a correctly solved physical change.
@@ -211,7 +225,7 @@ pub(super) fn advect(
     {
         return Err(crate::conjugate::ChtError::SolverNotConverged {
             system: "free-surface represented enthalpy",
-            iterations: outcome.iterations,
+            iterations,
             relative_residual,
             tolerance: if rhs_norm > 0.0 {
                 allowance / rhs_norm
@@ -225,7 +239,7 @@ pub(super) fn advect(
     Ok((
         result,
         TransportOutcome {
-            iterations: outcome.iterations,
+            iterations,
             relative_residual,
             absolute_residual_j_kg,
         },

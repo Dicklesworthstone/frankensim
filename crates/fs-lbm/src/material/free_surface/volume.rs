@@ -137,6 +137,7 @@ impl MaterialFreeSurface3<'_> {
             gate,
             None,
             None,
+            None,
         )
     }
 
@@ -157,6 +158,7 @@ impl MaterialFreeSurface3<'_> {
         gate: &CancelGate,
         domain: VoxelDomain,
         predictor: Option<FlowField>,
+        specific_increment_j_kg: f64,
     ) -> Result<MaterialFreeSurfaceVolumeProjection3, Error> {
         self.project_enthalpy_volume_demand_impl(
             law,
@@ -167,6 +169,7 @@ impl MaterialFreeSurface3<'_> {
             gate,
             Some(domain),
             predictor,
+            Some(specific_increment_j_kg),
         )
     }
 
@@ -181,6 +184,7 @@ impl MaterialFreeSurface3<'_> {
         gate: &CancelGate,
         supplied_domain: Option<VoxelDomain>,
         supplied_predictor: Option<FlowField>,
+        uniform_specific_increment_j_kg: Option<f64>,
     ) -> Result<MaterialFreeSurfaceVolumeProjection3, Error> {
         poll(gate)?;
         for value in [
@@ -387,11 +391,15 @@ impl MaterialFreeSurface3<'_> {
                 entry.net_enthalpy_increment_j,
                 "nonfinite enthalpy volume increment",
             )?;
+            // A uniform slab already knows its specific increment. Dividing
+            // rounded joules by a rounded cut-cell mass can push an exact
+            // phase endpoint one ulp outside its chart. The extensive audit
+            // below still checks the actual represented joules per cell.
             let dh = finite(
-                requested / mass,
+                uniform_specific_increment_j_kg.unwrap_or_else(|| requested / mass),
                 "specific enthalpy increment is unrepresentable",
             )?;
-            if requested != 0.0 && dh == 0.0 {
+            if (requested != 0.0) != (dh != 0.0) {
                 return Err(Error::Invalid(
                     "specific enthalpy volume increment underflows",
                 ));

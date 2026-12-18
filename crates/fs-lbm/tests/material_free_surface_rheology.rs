@@ -212,7 +212,13 @@ fn numerator(
     gravity: [f64; 3],
     coordinates: [usize; 3],
 ) -> f64 {
-    numerator_with_force(flow, gravity.map(|g| g * DT * DT / DX), coordinates)
+    let [x, y, z] = coordinates;
+    let rho = flow.lattice().sample_at(x, y, z).unwrap().density;
+    numerator_with_force(
+        flow,
+        gravity.map(|g| rho * (g * DT / (DX / DT))),
+        coordinates,
+    )
 }
 
 fn numerator_with_force(

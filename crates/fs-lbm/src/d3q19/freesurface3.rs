@@ -411,6 +411,8 @@ pub struct FreeSurface3 {
     /// Material-owned uniform gravity, retained when a complete coupled force
     /// temporarily owns the Guo frame. Independent acceleration clears it.
     material_gravity: Option<[f64; 3]>,
+    /// Only the non-gravitational part of the material field is held.
+    split_material_gravity: bool,
 }
 
 impl core::fmt::Debug for FreeSurface3 {
@@ -425,6 +427,7 @@ impl core::fmt::Debug for FreeSurface3 {
             .field("geometry_epoch", &self.geometry_epoch)
             .field("body_acceleration", &self.body_acceleration)
             .field("material_gravity", &self.material_gravity)
+            .field("split_material_gravity", &self.split_material_gravity)
             .field("carry", &self.carry)
             .field("conversions", &self.conversions)
             .field("worst_step_violation", &self.worst_step_violation)
@@ -638,6 +641,7 @@ impl FreeSurface3 {
             local_force: None,
             body_acceleration: None,
             material_gravity: None,
+            split_material_gravity: false,
         };
 
         // Interface insertion: any fluid cell with a gas neighbor.
@@ -1279,7 +1283,10 @@ impl FreeSurface3 {
     /// receipt. Explicit historical mass-only policies retain their older
     /// post-publication conversion semantics.
     pub fn step_with_gate(&mut self, gate: &CancelGate) -> Result<(), FreeSurfaceError3> {
-        if self.redistribution.preserves_momentum() || self.body_acceleration.is_some() {
+        if self.redistribution.preserves_momentum()
+            || self.body_acceleration.is_some()
+            || self.split_material_gravity
+        {
             check_cancel(gate)?;
             let mut candidate = self.clone();
             candidate.step_inner(gate, None, None, None)?;
@@ -1462,26 +1469,32 @@ impl FreeSurface3 {
                 let perturbation = core::array::from_fn(|d| local_force[d] - base_force[d]);
                 let physical_velocity =
                     core::array::from_fn(|d| u_pre[d] + 0.5 * local_force[d] / rho_pre);
-                let endpoint_acceleration = self.acceleration_at_lane(key, lane)?;
-                let (pressure_force, correct_pressure_source) =
-                    if self.redistribution == ConversionRedistribution3::LegacyGlobal {
-                        if self.local_force.is_some() {
-                            for axis in 0..3 {
-                                u_pre[axis] += 0.5 * perturbation[axis] / rho_pre;
-                            }
+                let endpoint_acceleration = self.stream_acceleration(key, lane)?;
+                let (pressure_force, correct_pressure_source) = if self.split_material_gravity {
+                    u_pre = physical_velocity;
+                    let held = self.held_material_force(rho_pre, local_force)?;
+                    (held, held != [0.0; 3])
+                } else if self.redistribution == ConversionRedistribution3::LegacyGlobal {
+                    if self.local_force.is_some() {
+                        for axis in 0..3 {
+                            u_pre[axis] += 0.5 * perturbation[axis] / rho_pre;
                         }
-                        (perturbation, self.local_force.is_some())
-                    } else {
-                        // Pressure is a physical even moment. Stored Guo
-                        // populations carry -S/2, so their reconstructed pair
-                        // must sum to feq_i(rho_b,u) + feq_opp(rho_b,u)
-                        // - (S_i(u,F) + S_opp(u,F))/2. Using raw momentum/rho
-                        // in feq instead adds a force-squared pressure/stress;
-                        // correcting only a local perturbation makes the
-                        // result depend on the arbitrary reference-force split.
-                        u_pre = physical_velocity;
-                        (local_force, local_force.iter().any(|&value| value != 0.0))
-                    };
+                    }
+                    (perturbation, self.local_force.is_some())
+                } else {
+                    // Pressure is a physical even moment. Stored Guo
+                    // populations carry -S/2, so their reconstructed pair
+                    // must sum to feq_i(rho_b,u) + feq_opp(rho_b,u)
+                    // - (S_i(u,F) + S_opp(u,F))/2. Using raw momentum/rho
+                    // in feq instead adds a force-squared pressure/stress;
+                    // correcting only a local perturbation makes the
+                    // result depend on the arbitrary reference-force split.
+                    u_pre = physical_velocity;
+                    (
+                        local_force,
+                        endpoint_acceleration.is_none() && local_force != [0.0; 3],
+                    )
+                };
                 let mut new_f = [0.0f64; Q3];
                 // Density-aware pressure uses the endpoint force rho_next*a.
                 // Its even source is linear in that unknown density; retain
@@ -1533,23 +1546,16 @@ impl FreeSurface3 {
                                         },
                                     )?;
                                     let value = eq[q] + eq[OPP3[q]] - post[&key][lane][OPP3[q]];
+                                    let even_source = |force| {
+                                        0.5 * (forcing::source(q, physical_velocity, force)
+                                            + forcing::source(OPP3[q], physical_velocity, force))
+                                    };
                                     if let Some(acceleration) = endpoint_acceleration {
                                         body_pressure_source.get_or_insert([0.0; Q3])[q] =
-                                            0.5 * (forcing::source(q, physical_velocity, acceleration)
-                                                + forcing::source(OPP3[q], physical_velocity, acceleration));
-                                        value
-                                    } else if correct_pressure_source {
-                                        value
-                                            - 0.5
-                                                * (forcing::source(
-                                                    q,
-                                                    physical_velocity,
-                                                    pressure_force,
-                                                ) + forcing::source(
-                                                    OPP3[q],
-                                                    physical_velocity,
-                                                    pressure_force,
-                                                ))
+                                            even_source(acceleration);
+                                    }
+                                    if correct_pressure_source {
+                                        value - even_source(pressure_force)
                                     } else {
                                         value
                                     }
@@ -1576,7 +1582,7 @@ impl FreeSurface3 {
         check_cancel(gate)?;
         for (key, lane, f) in new_populations {
             let slot = self.grid.slot_of(key).expect("active");
-            if let Some(acceleration) = self.acceleration_at_lane(key, lane)? {
+            if let Some(acceleration) = self.stream_acceleration(key, lane)? {
                 if f.iter().any(|value| !value.is_finite() || *value <= 0.0) {
                     return Err(FreeSurfaceError3::Transport(
                         "body acceleration needs positive finite endpoint populations",
@@ -1585,9 +1591,23 @@ impl FreeSurface3 {
                 // Natural density evolution changes the endpoint source. Do
                 // NOT reframe f here: j_phys = sum(f e) + F_next/2 must retain
                 // the physical half impulse from F_next-F_previous.
-                let force = forcing::body_force(f.iter().sum(), acceleration)?;
-                *self.local_force.as_mut().expect("acceleration force history")
-                    .get_mut(&(key, lane)).expect("accepted wet force") = force;
+                let mut force = forcing::body_force(f.iter().sum(), acceleration)?;
+                if self.split_material_gravity {
+                    let rho_pre = self.grid.populations(slot, lane).iter().sum();
+                    let held = self.held_material_force(rho_pre, self.force_at_lane(key, lane))?;
+                    for d in 0..3 {
+                        force[d] += held[d];
+                    }
+                    if !force.iter().all(|f| f.is_finite()) {
+                        return Err(FreeSurfaceError3::Transport("material force overflow"));
+                    }
+                }
+                *self
+                    .local_force
+                    .as_mut()
+                    .expect("acceleration force history")
+                    .get_mut(&(key, lane))
+                    .expect("accepted wet force") = force;
             }
             self.grid.set_populations(slot, lane, f);
         }
@@ -1643,7 +1663,20 @@ impl FreeSurface3 {
                 }
                 let rho: f64 = self.grid.populations(slot, lane).iter().sum();
                 let mass = self.tiles[&key].mass[lane];
-                if mass > (1.0 + tolerance) * rho {
+                if let Some(momentum) = &mut momentum
+                    && crate::freesurface::full_cell_roundoff::<Q3>(mass, rho)
+                {
+                    // Keep the interface and all its gas links. Account for
+                    // the measured remainder at this source, with no route.
+                    momentum.record_full_cell_roundoff(
+                        self,
+                        key,
+                        lane,
+                        mass - rho,
+                        transport.as_deref_mut(),
+                    )?;
+                    self.tiles.get_mut(&key).expect("active").mass[lane] = rho;
+                } else if mass > (1.0 + tolerance) * rho {
                     to_fluid.push((key, lane));
                 } else if mass < -tolerance * rho {
                     to_gas.push((key, lane));

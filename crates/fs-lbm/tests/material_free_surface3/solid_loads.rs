@@ -47,6 +47,10 @@ fn hydrostatic<'a>(
         }
     }
     let density = setup.material().density_kg_m3();
+    // Put the reference density at the displaced volume's centroid.
+    // The linear pressure head then gives opposite density departures
+    // on paired faces, so their rho*g half-force corrections cancel.
+    let center = 1.5 * TILE as f64 * setup.cell_size_m();
     let gate = CancelGate::new_clock_free();
     fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
@@ -66,7 +70,7 @@ fn hydrostatic<'a>(
                 input,
                 &initial,
                 0.1,
-                |p| reference + density * (0..3).map(|a| gravity[a] * p[a]).sum::<f64>(),
+                |p| reference + density * (0..3).map(|a| gravity[a] * (p[a] - center)).sum::<f64>(),
                 &cx,
             )
             .unwrap()
@@ -166,12 +170,11 @@ fn closed_loads_are_pressure_datum_independent_and_si_refusals_publish_nothing()
         reference = Some(state);
     }
 
-    // Binary ingress has physical u=g*dt/2. The first native candidate stays
-    // well inside the lattice Mach range but exceeds this source's 0.1 m/s
-    // scenario speed, so the material owner must reject AFTER native stepping.
+    // The physical rest frame gains g*dt in the interior. At dt=0.2 ms
+    // this is 0.12 m/s, above the 0.1 m/s scenario speed but low Mach.
     let input = MaterialFreeSurfaceDomain3 {
         solid_tiles: &solids,
-        gravity_m_s2: [500.0, 0.0, 0.0],
+        gravity_m_s2: [600.0, 0.0, 0.0],
         ..domain()
     };
     let mut flow = plan(&source)

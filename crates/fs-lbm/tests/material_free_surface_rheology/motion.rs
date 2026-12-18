@@ -170,7 +170,9 @@ fn wall_generated_pressure_and_shear_resolve_one_law_and_change_actual_work() {
     let mut results = Vec::new();
     with_cx(&gate, |cx| {
         for rate_slope in [-0.00005, 0.0, 0.001] {
-            let source = pressure::pressure_card(pressure_slope, rate_slope, 5.0);
+            // Cover the acoustic head at the prescribed wall speeds. Even
+            // at -20 Pa and 1000/s the thinning law stays strictly positive.
+            let source = pressure::pressure_card(pressure_slope, rate_slope, 20.0);
             let binding = pressure::binding(&source, 100_000.0);
             let mut liquid = flow(&binding, &cells, gravity, cx, &gate);
             let initial_mass = liquid.ledger_mass_kg().unwrap();

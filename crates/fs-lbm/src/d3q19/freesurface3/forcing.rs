@@ -664,7 +664,7 @@ impl FreeSurface3 {
         &self,
         gate: &CancelGate,
     ) -> Result<(), FreeSurfaceError3> {
-        if self.body_acceleration.is_none() {
+        if self.body_acceleration.is_none() && !self.split_material_gravity {
             return Ok(());
         }
         for (&key, tile) in &self.tiles {
@@ -896,13 +896,39 @@ impl FreeSurface3 {
         }
         // Original admission checks complete wet-cell coverage and reframes
         // atomically. Pure gravity keeps the required full endpoint history.
-        self.rebind_force_field_inner(forces, gravity_only, || check_cancel(gate))?;
+        let split = !gravity_only && gravity != [0.0; 3];
+        self.rebind_force_field_inner(forces, gravity_only || split, || check_cancel(gate))?;
+        self.split_material_gravity = split;
         self.body_acceleration = gravity_only.then_some(BodyAccelerationField3::Uniform(gravity));
         Ok(())
     }
 
+    // On a material trajectory F = rho*g + F_extra. Preserve the same
+    // density-dependent gravity in both the pressure and momentum equations
+    // even for arbitrarily small extra loads. A rigid frame replaces F.
+    pub(super) fn stream_acceleration(
+        &self,
+        key: u64,
+        lane: usize,
+    ) -> Result<Option<[f64; 3]>, FreeSurfaceError3> {
+        if self.split_material_gravity {
+            Ok(self.material_gravity)
+        } else {
+            self.acceleration_at_lane(key, lane)
+        }
+    }
+
+    pub(super) fn held_material_force(
+        &self,
+        rho: f64,
+        local: [f64; 3],
+    ) -> Result<[f64; 3], FreeSurfaceError3> {
+        let body = body_force(rho, self.material_gravity.expect("material force split"))?;
+        Ok(core::array::from_fn(|d| local[d] - body[d]))
+    }
+
     pub(super) fn admit_body_acceleration_mode(&self) -> Result<(), FreeSurfaceError3> {
-        if self.body_acceleration.is_some()
+        if (self.body_acceleration.is_some() || self.split_material_gravity)
             && self.redistribution == ConversionRedistribution3::LegacyGlobal
         {
             return Err(FreeSurfaceError3::Transport(
@@ -1026,6 +1052,7 @@ impl FreeSurface3 {
             } else {
                 Some(forces)
             };
+        self.split_material_gravity = false;
         Ok(())
     }
 }

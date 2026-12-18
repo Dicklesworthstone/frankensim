@@ -174,9 +174,11 @@ loads that disappear in conversion refuse. The current numerical density sets
 gravity, while sourced reference density still owns the SI mass/pressure units.
 The native owner retains a private material-gravity descriptor. Existing thermal,
 Marangoni and Lorentz owners explicitly bind their complete force field with
-current-density gravity. Nonzero extra forces retain the original first-order
-held-force split and endpoint Guo reframe; zero extra force keeps or restores
-native density-aware gravity, including its endpoint pressure closure. Source
+current-density gravity. For nonzero extra forces, the stream holds
+`F_extra = F_old - rho_old*g` fixed. Both gas-link pressure reconstruction
+and the final Guo half impulse use `rho_new*g + F_extra`. The subsequent
+material rebind can refresh the extra force without adding an impulse.
+Zero extra force restores the native acceleration path. Source
 Boussinesq acceleration is `rho(T)/rho0*g` at any numerical pressure density,
 while additional Lorentz and surface loads remain force densities. Complete
 rigid-frame forcing takes over material gravity once, using current density

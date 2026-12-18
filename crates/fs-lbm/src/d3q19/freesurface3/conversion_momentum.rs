@@ -262,6 +262,33 @@ impl ConversionMomentum3 {
                 "conservative conversion mass defect exceeds local roundoff; refine",
             ));
         }
+        self.record_remainder(key, lane, remaining, velocity, transport)
+    }
+
+    // A local rounding discrepancy has no mass route. In particular it
+    // must not induce a velocity correction in an isolated angular node.
+    pub(super) fn record_full_cell_roundoff(
+        &mut self,
+        surface: &FreeSurface3,
+        key: u64,
+        lane: usize,
+        excess: f64,
+        transport: Option<&mut MassTransport3>,
+    ) -> Result<(), FreeSurfaceError3> {
+        let (_, velocity) = state(surface, key, lane)?;
+        self.report.kinetic_energy_change -=
+            0.5 * excess * velocity.iter().map(|u| u * u).sum::<f64>();
+        self.record_remainder(key, lane, excess, velocity, transport)
+    }
+
+    fn record_remainder(
+        &mut self,
+        key: u64,
+        lane: usize,
+        remaining: f64,
+        velocity: [f64; 3],
+        transport: Option<&mut MassTransport3>,
+    ) -> Result<(), FreeSurfaceError3> {
         if let Some(trace) = transport {
             trace.record_conversion_roundoff(MassLocation3::Cell(key, lane), remaining)?;
         }
@@ -392,6 +419,41 @@ mod tests {
         let tile = surface.tiles.get_mut(&key).unwrap();
         assert_eq!(tile.cells[lane], Cell3::Interface);
         tile.mass[lane] = mass;
+    }
+
+    #[test]
+    fn full_interface_roundoff_is_traced_without_advancing_the_front() {
+        for policy in [
+            ConversionRedistribution3::ConservativeLocal,
+            ConversionRedistribution3::ConservativeLocalAngular,
+        ] {
+            let p = [3, 3, 3];
+            let mut sim = surface(&[cell(p, 1.0, [0.01, -0.02, 0.0])], [0.0; 3])
+                .with_conversion_redistribution(policy);
+            let (slot, lane) = sim.grid.resolve_source(3, 3, 3).unwrap();
+            let key = sim.grid.active_keys()[slot];
+            let (rho, velocity) = state(&sim, key, lane).unwrap();
+            set_mass(&mut sim, p, rho.next_up());
+            let excess = rho.next_up() - rho;
+            let mut trace = MassTransport3::new(sim.mass_snapshot(), 0);
+            let before = sim.grid.state_bits();
+            sim.apply_conversions(Some(&mut trace)).unwrap();
+            assert_eq!(sim.grid.state_bits(), before);
+            assert_eq!(sim.tiles[&key].cells[lane], Cell3::Interface);
+            assert_eq!(sim.tiles[&key].mass[lane], rho);
+            assert!(trace.routes.is_empty());
+            assert_eq!(
+                trace.conversion_roundoff_at(MassLocation3::Cell(key, lane)),
+                excess
+            );
+            let report = sim.conversion_momentum_report().unwrap();
+            assert_eq!(report.routes, 0);
+            assert_eq!(report.absolute_mass_defect, excess);
+            assert_eq!(
+                report.absolute_momentum_defect,
+                velocity.map(|u| (excess * u).abs())
+            );
+        }
     }
 
     // Independently reduce actual signed tracked mass and public physical

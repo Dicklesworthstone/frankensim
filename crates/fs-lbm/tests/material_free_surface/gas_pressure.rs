@@ -49,9 +49,12 @@ fn g1_initial_hydrostatic_pressure_balances_interior_gravity_in_all_directions()
                     ..domain()
                 };
                 let surface = if sign > 0.0 { 0.004 } else { 0.008 };
-                // Independent hydrostatics: grad(p) = rho_source * g.
-                let pressure =
-                    |x: [f64; 3]| 100_000.0 + 1_000.0 * gravity[axis] * (x[axis] - surface);
+                // Integrate dp/dx = rho*g with the carrier law
+                // rho = rho0 + (p - p0)/cs². Here dx/dt = 1 m/s.
+                let pressure = |x: [f64; 3]| {
+                    let head = gravity[axis] * (x[axis] - surface);
+                    100_000.0 + 1_000.0 * CS2 * (head / CS2).exp_m1()
+                };
                 let mut balanced = plan(&source)
                     .with_pressure_reference(100_000.0)
                     .unwrap()

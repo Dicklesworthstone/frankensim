@@ -41,11 +41,12 @@ fn signed_inflow_batch_retains_comoving_withdrawal_and_zero_mass_heat() {
                     2e-14,
                 );
             }
-            near(
-                report.exchange.enthalpy_change_j,
-                sample.mass_change_kg * h0 + heat,
-                controls().energy_tolerance_j,
-            );
+            // Withdrawal and heating cancel at 400 K. Check the error in
+            // joules and against the rounding scale of the two operands.
+            let carried = sample.mass_change_kg * h0;
+            let defect = (report.exchange.enthalpy_change_j - (carried + heat)).abs();
+            assert!(defect <= controls().energy_tolerance_j);
+            assert!(defect <= 4.0 * f64::EPSILON * (carried.abs() + heat));
             assert!(report.absolute_total_energy_defect_j <= controls().energy_tolerance_j);
             assert_eq!(liquid.physical_time_s(), 0.0);
         });
@@ -312,9 +313,13 @@ fn g1_opposing_inflows_share_native_mass_projection_and_retain_all_mixing_heat()
         near(after.fill_fraction, 0.5, 2e-14);
         near(report.carried_kinetic_energy_j, incoming_kinetic, 1e-16);
         near(report.exchange.carried_enthalpy_j, incoming_enthalpy, 1e-15);
+        // Equal opposing streams have zero mean. Their entire kinetic
+        // energy thermalizes, plus the reduced-mass loss of the resident.
+        let relative_speed_sq = before.velocity_m_s.iter().map(|u| u * u).sum::<f64>();
+        let resident_loss = 0.5 * (mass * dm / remaining) * relative_speed_sq;
         near(
             report.mixing_heat_j,
-            incoming_kinetic + old_kinetic - new_kinetic,
+            incoming_kinetic + resident_loss,
             1e-16,
         );
         assert!(report.mixing_heat_j >= 0.99 * incoming_kinetic);

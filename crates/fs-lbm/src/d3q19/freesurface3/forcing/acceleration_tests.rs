@@ -41,6 +41,7 @@ fn cell(coordinates: [usize; 3], density: f64, velocity: [f64; 3]) -> FreeSurfac
 fn unchanged(before: &FreeSurface3, after: &FreeSurface3) {
     assert_eq!(before.body_acceleration, after.body_acceleration);
     assert_eq!(before.material_gravity, after.material_gravity);
+    assert_eq!(before.split_material_gravity, after.split_material_gravity);
     same_physical_state(before, after);
 }
 
@@ -560,19 +561,35 @@ fn g1_new_interfaces_use_their_own_density_acceleration_frame() {
 
 #[test]
 fn g1_gas_pressure_pairs_close_in_the_actual_endpoint_force_frame() {
-    assert_gas_pressure_endpoint(None);
+    assert_gas_pressure_endpoint(None, None);
 }
 
 #[test]
 fn g1_acceleration_endpoint_and_pressure_close_in_the_same_force_frame() {
-    assert_gas_pressure_endpoint(Some([-0.003, 0.001, 0.004]));
+    assert_gas_pressure_endpoint(Some([-0.003, 0.001, 0.004]), None);
 }
 
-fn assert_gas_pressure_endpoint(next_acceleration: Option<[f64; 3]>) {
+#[test]
+fn g1_material_pressure_holds_extra_force_and_refreshes_gravity_at_endpoint_density() {
+    assert_gas_pressure_endpoint(None, Some([0.0003, -0.0006, 0.0005]));
+}
+
+fn assert_gas_pressure_endpoint(next_acceleration: Option<[f64; 3]>, extra: Option<[f64; 3]>) {
     let mut flow = surface(&[cell([3, 3, 3], 0.75, [0.02, -0.01, 0.015])], [0.0; 3]);
     let acceleration = [0.002, -0.003, 0.001];
     let gate = CancelGate::new_clock_free();
-    flow.rebind_body_acceleration(acceleration, &gate).unwrap();
+    if let Some(extra) = extra {
+        flow.rebind_material_gravity(acceleration, &gate).unwrap();
+        let mut forces = flow.material_gravity_forces(&gate).unwrap();
+        for force in forces.values_mut() {
+            for d in 0..3 {
+                force[d] += extra[d];
+            }
+        }
+        flow.rebind_material_force_field(forces, &gate).unwrap();
+    } else {
+        flow.rebind_body_acceleration(acceleration, &gate).unwrap();
+    }
     let before = flow.sample_at(3, 3, 3).unwrap();
     let (slot, lane) = flow.grid.resolve_source(3, 3, 3).unwrap();
     let force = flow.force_density_at(3, 3, 3).unwrap();
@@ -596,8 +613,16 @@ fn assert_gas_pressure_endpoint(next_acceleration: Option<[f64; 3]>) {
     assert!((after.density - before.density).abs() > 0.1);
     let force = flow.force_density_at(3, 3, 3).unwrap();
     let endpoint = next_acceleration.unwrap_or(acceleration);
-    assert_eq!(flow.body_acceleration(), Some(endpoint));
-    assert_eq!(force, endpoint.map(|a| after.density * a));
+    if let Some(extra) = extra {
+        assert_eq!(flow.body_acceleration(), None);
+        for d in 0..3 {
+            let expected = after.density * endpoint[d] + extra[d];
+            assert!((force[d] - expected).abs() < 4.0 * f64::EPSILON * expected.abs());
+        }
+    } else {
+        assert_eq!(flow.body_acceleration(), Some(endpoint));
+        assert_eq!(force, endpoint.map(|a| after.density * a));
+    }
     let f = flow.grid.populations(slot, lane);
     let uu: f64 = before.velocity.iter().map(|u| u * u).sum();
     let uf: f64 = before

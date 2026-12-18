@@ -311,17 +311,24 @@ impl<'s, 'm> MaterialFreeSurfaceWetting2<'s, 'm> {
         checkpoint(gate)?;
         let geometry =
             lattice.planar_wall_fill(self.wall, self.physics.controls.maximum_wall_cells, gate)?;
-        let mut samples = BTreeMap::new();
+        // Resolve the wall kinematics before evaluating any rate law. A
+        // calibrated sample at a corner cannot supply a missing velocity
+        // on the flat part of the same contact line.
+        let mut speeds = Vec::with_capacity(geometry.len());
         for (&p, current) in &geometry {
             checkpoint(gate)?;
             let previous = self.geometry.get(&p).ok_or(Error::Invalid(
                 "dense contact-line history topology changed",
             ))?;
-            let speed = self.physics.contact_speed(
+            speeds.push(self.physics.contact_speed(
                 current.fill - previous.fill,
                 current.tangent_gradient,
                 &self.flow.scaling,
-            )?;
+            )?);
+        }
+        let mut samples = BTreeMap::new();
+        for ((&p, current), speed) in geometry.iter().zip(speeds) {
+            checkpoint(gate)?;
             samples.insert(
                 p,
                 self.physics

@@ -361,6 +361,14 @@ pub struct ConversionStats {
 
 const EPS: f64 = 1e-3;
 
+// At a full interface the signed link balance and the streamed population
+// sum represent the same inventory at rest, but round independently. Budget
+// one rounding per term in each sum, in units of the local carrier density.
+// This is only for the upper endpoint. A dry cell has no such inventory.
+pub(crate) fn full_cell_roundoff<const N: usize>(mass: f64, rho: f64) -> bool {
+    mass > rho && mass - rho <= (2 * N) as f64 * f64::EPSILON * rho
+}
+
 impl FreeSurface {
     /// Build from a grid whose flags are already set (Fluid regions,
     /// Gas elsewhere, Wall boundaries). Interface cells are inserted
@@ -858,10 +866,11 @@ impl FreeSurface {
 
     fn conversion_cascade(
         &mut self,
-        conservative: bool,
+        mut report: Option<&mut ConversionMomentumReport2>,
         mut capture_source: impl FnMut(&Self, usize),
     ) -> Result<Vec<(usize, f64)>, FreeSurfaceMomentumError2> {
         let (nx, ny) = (self.grid.nx, self.grid.ny);
+        let conservative = report.is_some();
         let tolerance = if conservative { 0.0 } else { EPS };
         // Fluid mass is Σf; interface mass tracked. Conversions:
         let mut excess = Vec::new();
@@ -872,7 +881,12 @@ impl FreeSurface {
                 continue;
             }
             let rho: f64 = self.grid.f[i].iter().sum();
-            if self.mass[i] > (1.0 + tolerance) * rho {
+            if let Some(report) = report.as_deref_mut()
+                && full_cell_roundoff::<Q>(self.mass[i], rho)
+            {
+                report.record_full_cell_roundoff(self.mass[i] - rho, self.grid.moments(i).u)?;
+                self.mass[i] = rho;
+            } else if self.mass[i] > (1.0 + tolerance) * rho {
                 to_fluid.push(i);
             } else if self.mass[i] < -tolerance * rho {
                 to_gas.push(i);
@@ -972,7 +986,7 @@ impl FreeSurface {
     #[cfg(test)]
     fn apply_conversions(&mut self) {
         let excess = self
-            .conversion_cascade(false, |_, _| {})
+            .conversion_cascade(None, |_, _| {})
             .expect("legacy conversion has no momentum admission");
         let nx = self.grid.nx;
 // Redistribute after the flag cascade, only beside each converted

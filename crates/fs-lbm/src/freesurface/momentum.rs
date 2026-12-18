@@ -41,6 +41,22 @@ pub struct ConversionMomentumReport2 {
     pub routes: usize,
 }
 
+impl ConversionMomentumReport2 {
+    pub(super) fn record_full_cell_roundoff(
+        &mut self,
+        excess: f64,
+        velocity: [f64; 2],
+    ) -> Result<(), FreeSurfaceMomentumError2> {
+        admit_velocity(velocity)?;
+        self.absolute_mass_defect += excess;
+        for (defect, u) in self.absolute_momentum_defect.iter_mut().zip(velocity) {
+            *defect += (excess * u).abs();
+        }
+        self.kinetic_energy_change -= 0.5 * excess * norm2(velocity);
+        Ok(())
+    }
+}
+
 /// A conservative proposal failed; the accepted surface remains unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FreeSurfaceMomentumError2 {
@@ -372,7 +388,8 @@ impl FreeSurface {
         let mut angular = (self.redistribution
             == ConversionRedistribution2::ConservativeLocalAngular)
             .then(angular::AngularConversion2::default);
-        let excess = self.conversion_cascade(true, |surface, cell| {
+        let mut report = ConversionMomentumReport2::default();
+        let excess = self.conversion_cascade(Some(&mut report), |surface, cell| {
             if let Some(angular) = &mut angular {
                 // Capture before class/mass changes, including a source which
                 // survives the cascade and later receives or repays mass.
@@ -380,7 +397,6 @@ impl FreeSurface {
             }
         })?;
         let mut recipients = BTreeMap::<usize, Recipient>::new();
-        let mut report = ConversionMomentumReport2::default();
         for (source, amount) in excess {
             poll(gate)?;
             if amount == 0.0 {

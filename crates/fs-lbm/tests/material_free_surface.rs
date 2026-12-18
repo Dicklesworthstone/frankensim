@@ -243,15 +243,22 @@ fn changing_viscosity_or_surface_data_changes_actual_evolution() {
 #[test]
 fn physical_samples_use_guo_velocity_and_hide_gas_populations() {
     let source = liquid(1_000.0, 0.1, None);
-    let free = plan(&source).free_surface3(domain(), drop).unwrap();
+    let mut free = plan(&source).free_surface3(domain(), drop).unwrap();
     assert_eq!(free.scaling().surface_tension_lattice(), 0.0);
     let sample = free.sample_at_si(8, 8, 8).unwrap().unwrap();
     near(sample.density_kg_m3, 1_000.0, 1e-14);
-    near(sample.velocity_m_s[2], 0.5 * domain().gravity_m_s2[2] * 0.001, 1e-14);
+    // The initial raw momentum already contains -F/2. The Guo probe
+    // cancels it at rest, then measures one full impulse in the interior.
+    assert!(sample.velocity_m_s.iter().all(|u| u.abs() < 1e-14));
     assert!(sample.pressure_perturbation_pa.abs() < 1e-10);
     assert!(free.sample_at_si(0, 0, 0).unwrap().is_none());
     assert!(free.sample_at_si(16, 8, 8).unwrap().is_none());
     assert!(free.lattice().sample_at(usize::MAX, 0, 0).is_none());
+    free.step().unwrap();
+    let after = free.sample_at_si(8, 8, 8).unwrap().unwrap();
+    for (velocity, g) in after.velocity_m_s.into_iter().zip(domain().gravity_m_s2) {
+        assert!((velocity - g * free.scaling().timestep_s()).abs() < 1e-14);
+    }
 }
 
 #[test]
@@ -419,12 +426,12 @@ fn g0_pressure_rarefaction_refuses_unresolved_capillary_waves_before_publication
 
     let gate = fs_exec::CancelGate::new_clock_free();
     let sigma = 0.075;
-    let gas_pressure = -0.5 * CS2;
+    let gas_pressure = -0.375 * CS2;
     // The incoming planar gas-link weights sum to 1/6 in both lattices.
-    // Anti-population reconstruction at rho_boundary=1/2 therefore gives
-    // rho_next = 1 + 2*(1/6)*(1/2 - 1) = 5/6. Its capillary waves are too
-    // fast even though the initial density and prescribed pressure are valid.
-    let endpoint_density = 5.0 / 6.0;
+    // At rho_boundary=5/8 every reflected population is positive (w/4).
+    // rho_next = 1 + 2*(1/6)*(5/8 - 1) = 7/8, still capillary-unstable.
+    // A boundary density of 1/2 would already fail population positivity.
+    let endpoint_density = 7.0 / 8.0;
     assert!(2.0 * (core::f64::consts::PI * sigma).sqrt() < 1.0);
     assert!(2.0 * (core::f64::consts::PI * sigma / endpoint_density).sqrt() > 1.0);
 

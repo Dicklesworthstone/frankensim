@@ -478,6 +478,7 @@ impl<'s, 'm> MaterialFreeSurfaceEnthalpy3<'s, 'm> {
             gate,
             domain,
             Some(predictor.clone()),
+            net_specific_enthalpy_increment_j_kg,
         )?;
         let rate = ((m0 - m1) / m1) / dt;
         let mut flux_defect = 0.0_f64;

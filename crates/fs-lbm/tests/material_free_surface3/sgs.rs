@@ -2,7 +2,8 @@
 
 use super::*;
 use fs_lbm::d3q19::freesurface3::{
-    FreeSurfaceKinematicsWorkspace3, PlanarWallFieldControls3, PlanarWallVelocityField3,
+    FreeSurfaceKinematicsError3, FreeSurfaceKinematicsWorkspace3, PlanarWallFieldControls3,
+    PlanarWallVelocityField3,
 };
 use fs_lbm::d3q19::freesurface3::sgs::{FreeSurfaceSgsError3, FreeSurfaceSgsWorkspace3};
 use fs_lbm::material::free_surface::{
@@ -287,11 +288,24 @@ fn g4_wall_sgs_stencil_viscosity_storage_and_cancel_refusals_are_atomic() {
         motion, controls(), &cancelled, config, &mut kinematics, &mut sgs,
     ), Err(MaterialFreeSurfaceSgsError3::Material(MaterialLbmError::FreeSurface(FreeSurfaceError3::Cancelled)))));
     same(flow.lattice(), before.lattice());
-    let mut thin = plan(&source).free_surface3(domain(), |_, _, z| z < 2).unwrap();
+    // Two layers and a prescribed wall now resolve a quadratic stencil.
+    // A single layer still lacks the required inward liquid sample.
+    let mut thin = plan(&source)
+        .free_surface3(domain(), |_, _, z| z == 0)
+        .unwrap();
     let thin_before = thin.clone();
-    assert!(matches!(thin.step_with_planar_wall_velocity_field_and_gradient_sgs_si(
+    let result = thin.step_with_planar_wall_velocity_field_and_gradient_sgs_si(
         motion, controls(), &gate, config, &mut kinematics, &mut sgs,
-    ), Err(MaterialFreeSurfaceSgsError3::Sgs(FreeSurfaceSgsError3::Cell { .. }))));
+    );
+    assert!(matches!(
+        result,
+        Err(MaterialFreeSurfaceSgsError3::Sgs(
+            FreeSurfaceSgsError3::Kinematics(FreeSurfaceKinematicsError3::MissingDerivative {
+                axis: 2,
+                ..
+            })
+        ))
+    ));
     same(thin.lattice(), thin_before.lattice());
     flow.step_with_planar_wall_velocity_field_and_gradient_sgs_si(
         motion, controls(), &gate, config, &mut kinematics, &mut sgs,

@@ -71,6 +71,31 @@ fn assert_balance(
 }
 
 #[test]
+fn full_interface_roundoff_is_local_and_keeps_the_gas_face() {
+    for scale in [0.125, 1.0, 4.0] {
+        let mut sim = surface(&[([3, 3], scale, [0.01, -0.02])], [0.0; 2]);
+        let i = sim.grid.idx(3, 3);
+        let state = sim.grid.moments(i);
+        let rho = state.rho;
+        sim.mass[i] = rho.next_up();
+        let excess = sim.mass[i] - rho;
+        let before = sim.grid.f.clone();
+        let report = sim.convert_momentum(&CancelGate::new_clock_free()).unwrap();
+        assert_eq!(sim.grid.f, before);
+        assert_eq!(sim.grid.flags[i], Cell::Interface);
+        assert_eq!(sim.mass[i], rho);
+        assert_eq!(report.absolute_mass_defect, excess);
+        assert_eq!(
+            report.absolute_momentum_defect,
+            state.u.map(|u| (excess * u).abs())
+        );
+        assert_eq!(report.kinetic_energy_change, -0.5 * excess * norm2(state.u));
+        assert_eq!(report.routes, 0);
+        assert!(!full_cell_roundoff::<Q>(rho + 1e-12 * rho, rho));
+    }
+}
+
+#[test]
 fn g1_advancing_front_carries_density_weighted_momentum_under_boost_and_force() {
     let gate = CancelGate::new_clock_free();
     for scale in [0.4, 1.0, 2.5] {
