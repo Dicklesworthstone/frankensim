@@ -57,7 +57,7 @@ use fs_qty::{Dims, QtyAny, QuantitySpec};
 use fs_scenario::assembly::MaterialRef;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
-    FidelityRung, PhysicsDomain, PrimitiveShape, SourceTarget,
+    FidelityRung, PhysicsDomain, PrimitiveShape, ProbeKind, SourceTarget,
 };
 use fs_scenario::entity::{EntityId, EntityKind};
 use fs_solver::NewtonKrylovConfig;
@@ -882,6 +882,98 @@ fn observe_body(
     graph.observers.insert(entity, Box::new(read));
 }
 
+fn trilinear_stencil(
+    cells: [usize; 3],
+    extent: [f64; 3],
+    local_pos: [f64; 3],
+) -> Option<[(usize, f64); 8]> {
+    let [_nx, ny, nz] = cells;
+    let (py, pz) = (ny + 1, nz + 1);
+    let mut i0 = [0usize; 3];
+    let mut i1 = [0usize; 3];
+    let mut t = [0.0f64; 3];
+    for axis in 0..3 {
+        let s = local_pos[axis] / extent[axis];
+        if !(s.is_finite() && (-1.0e-12..=1.0 + 1.0e-12).contains(&s)) {
+            return None;
+        }
+        let u = s.clamp(0.0, 1.0) * (cells[axis] as f64);
+        let lo = (u.floor() as usize).min(cells[axis]);
+        let hi = (lo + 1).min(cells[axis]);
+        i0[axis] = lo;
+        i1[axis] = hi;
+        t[axis] = (u - lo as f64).clamp(0.0, 1.0);
+    }
+    let idx = |ix: usize, iy: usize, iz: usize| ix * py * pz + iy * pz + iz;
+    let (wx0, wx1) = (1.0 - t[0], t[0]);
+    let (wy0, wy1) = (1.0 - t[1], t[1]);
+    let (wz0, wz1) = (1.0 - t[2], t[2]);
+    Some([
+        (idx(i0[0], i0[1], i0[2]), wx0 * wy0 * wz0),
+        (idx(i0[0], i0[1], i1[2]), wx0 * wy0 * wz1),
+        (idx(i0[0], i1[1], i0[2]), wx0 * wy1 * wz0),
+        (idx(i0[0], i1[1], i1[2]), wx0 * wy1 * wz1),
+        (idx(i1[0], i0[1], i0[2]), wx1 * wy0 * wz0),
+        (idx(i1[0], i0[1], i1[2]), wx1 * wy0 * wz1),
+        (idx(i1[0], i1[1], i0[2]), wx1 * wy1 * wz0),
+        (idx(i1[0], i1[1], i1[2]), wx1 * wy1 * wz1),
+    ])
+}
+
+fn observe_positioned_probes(
+    graph: &mut LoweringGraph,
+    input: &fs_scenario::assembly::draft::DraftAssemblyInput,
+    spec: &BoxSpec,
+    node: NodeId,
+    enthalpy_curve: Option<Arc<EquilibriumEnthalpyPhaseCurve>>,
+) -> Result<(), LoweringError> {
+    for probe in &input.probes {
+        let ProbeKind::Thermocouple {
+            location, position, ..
+        } = &probe.kind
+        else {
+            continue;
+        };
+        if *location != spec.entity {
+            continue;
+        }
+        let pos = [position[0].value, position[1].value, position[2].value];
+        if pos == [0.0, 0.0, 0.0] {
+            continue;
+        }
+        let stencil = trilinear_stencil(spec.cells, spec.extent, pos).ok_or_else(|| {
+            LoweringError::Invalid {
+                item: format!("probe:{}", probe.name),
+                detail: format!(
+                    "thermocouple :position ({}, {}, {}) m lies outside box extent ({}, {}, {}) m",
+                    pos[0], pos[1], pos[2], spec.extent[0], spec.extent[1], spec.extent[2]
+                ),
+            }
+        })?;
+        let curve = enthalpy_curve.clone();
+        let read = move |system: &System| {
+            let field = system.state::<Vec<f64>>(node)?;
+            let mut value = 0.0;
+            for (v_idx, weight) in stencil {
+                if weight == 0.0 {
+                    continue;
+                }
+                let raw = *field.get(v_idx)?;
+                let temp = match &curve {
+                    Some(c) => c.values_at_specific_enthalpy(raw).ok()?.temperature_k,
+                    None => raw,
+                };
+                value += weight * temp;
+            }
+            value.is_finite().then_some(Observed::Cell(value))
+        };
+        graph
+            .probe_observers
+            .insert(probe.name.clone(), Box::new(read));
+    }
+    Ok(())
+}
+
 fn observe_enthalpy_body(
     graph: &mut LoweringGraph,
     node: NodeId,
@@ -1004,6 +1096,7 @@ fn lower(
                     start,
                 )?;
                 observe_body(graph, node, spec.entity, weights, total_c);
+                observe_positioned_probes(graph, input, spec, node, None)?;
                 node
             }
             (
@@ -1023,6 +1116,7 @@ fn lower(
                     start,
                 )?;
                 observe_enthalpy_body(graph, node, spec.entity, masses, Arc::clone(curve));
+                observe_positioned_probes(graph, input, spec, node, Some(Arc::clone(curve)))?;
                 node
             }
             _ => return Err(scope.invalid("prepared thermal owner does not match its storage")),

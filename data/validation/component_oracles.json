@@ -56,6 +56,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::eddy_current_brake_feec_order_live_card_and_lowering"
     },
     {
+      "component": "fs_em::induction_component::InductionCoilComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.001556,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/owner_component_oracles.rs::induction_coil_skin_depth_cutout_and_lowering"
+    },
+    {
       "component": "fs_gas::component::GasCavity",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,

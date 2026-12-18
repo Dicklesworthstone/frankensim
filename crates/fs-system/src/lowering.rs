@@ -1333,6 +1333,7 @@ struct SealedLoweringGraph {
     entity_nodes: BTreeMap<EntityId, Vec<NodeId>>,
     entity_ports: BTreeMap<(EntityId, String), PortRef>,
     observers: BTreeMap<EntityId, Observer>,
+    probe_observers: BTreeMap<String, Observer>,
     #[cfg(feature = "plate-slices")]
     radiating_surfaces: BTreeMap<EntityId, crate::acoustic::RadiatingModalSurface>,
 }
@@ -1360,6 +1361,7 @@ pub struct LoweringGraph {
     initial_guesses: BTreeMap<PortRef, Vec<f64>>,
     deferred_signals: Vec<(EntityId, &'static str, EntityId, &'static str, String)>,
     observers: BTreeMap<EntityId, Observer>,
+    probe_observers: BTreeMap<String, Observer>,
     #[cfg(feature = "plate-slices")]
     radiating_surfaces: BTreeMap<EntityId, crate::acoustic::RadiatingModalSurface>,
     consumed_sources: BTreeMap<usize, SourceLoweringReceipt>,
@@ -1395,6 +1397,7 @@ impl LoweringGraph {
             initial_guesses: BTreeMap::new(),
             deferred_signals: Vec::new(),
             observers: BTreeMap::new(),
+            probe_observers: BTreeMap::new(),
             #[cfg(feature = "plate-slices")]
             radiating_surfaces: BTreeMap::new(),
             consumed_sources: BTreeMap::new(),
@@ -1872,6 +1875,7 @@ impl LoweringGraph {
             entity_nodes: self.entity_nodes,
             entity_ports: self.entity_ports,
             observers: self.observers,
+            probe_observers: self.probe_observers,
             #[cfg(feature = "plate-slices")]
             radiating_surfaces: self.radiating_surfaces,
         })
@@ -2650,6 +2654,10 @@ pub struct LoweredSystem {
     /// timeline, or a gas parcel), registered by the owner constructors:
     /// `observers.get(&part).and_then(|read| read(system))`.
     pub observers: BTreeMap<EntityId, Observer>,
+    /// Optional per-probe readers keyed by declared probe name (for example,
+    /// positioned thermocouples sampling a 3-D finite-element field at an
+    /// interior coordinate rather than the part's volume mean).
+    pub probe_observers: BTreeMap<String, Observer>,
     /// Lowered radiating modal head metadata keyed by part [`EntityId`], for
     /// baffled-pressure microphone observers.
     #[cfg(feature = "plate-slices")]

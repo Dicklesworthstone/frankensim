@@ -1,5 +1,29 @@
 # CONTRACT: fs-system
 
+## Induction cooktop lowering and positioned 3-D FE thermocouple probes (`3gc12.28.5`)
+
+`owners::induction` registers `PartLoweringKey(Solid, {Thermal, Electromagnetics}, OneDField)`
+lowering `Cylinder { radius, height }` cookware/load geometry onto
+`fs_em::induction_component::InductionCoilComponent` (`with_mesh_rings(config, cells)` for
+`cells in 1..=32`) coupled to `fs_system::elements::HeatCapacity` on a shared scalar `"thermal"`
+common-effort hub. Declarative sources configure `power-command` (required, `[W]`), optional
+`supply-voltage`, `frequency-hz`, `pan-gap`, `pan-preset` (`1`=tri-ply, `2`=cast-iron,
+`3`=pure-aluminum) or card electrical conductivity/resistivity, `pan-diameter`,
+`vessel-heat-capacity`, and hardware coil/inverter parameters. First-law energy closure and
+second-law non-negative entropy generation are audited by `System::ledger()`. No-claim: this
+scalar-hub lowering aggregates the 2-D planar eddy heating across `cells` radial bands onto one
+lumped cookware thermal hub; spatially resolved 2-D radial cookware thermal gradients require a
+multi-ring cookware thermal body.
+
+`LoweredSystem::probe_observers` (`BTreeMap<String, Observer>`) exposes named per-probe spatial
+observers alongside entity-level `observers`. Under `conduction-slices`, `owners::conduction`
+populates `probe_observers` for every `ProbeKind::Thermocouple` with a non-zero local `:position`
+inside a 3-D `ConductionBody` or `EnthalpyBody` box via exact trilinear nodal interpolation (and
+refuses out-of-box coordinates at lowering time); thermocouples at `(0, 0, 0)` continue reading the
+part's volume-mean observer unchanged. Focused G0/G1 coverage lives in
+`tests/owner_component_oracles.rs::induction_coil_skin_depth_cutout_and_lowering` and
+`conduction_3d_box_positioned_thermocouple_reads_interior_center_not_mean`.
+
 ## Acoustic source attachment before sealing (`3gc12.11.14`)
 
 `LoweringRegistry::lower_acoustic_spec_with_sources` lowers the existing

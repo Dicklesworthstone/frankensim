@@ -1,0 +1,64 @@
+;; FPT-2013 3-inch deep stainless hotel pan (12 x 20 x 3 in = 0.305 x 0.508 x 0.076 m)
+;; cooling in a commercial walk-in refrigerator (3.9 C = 277.05 K) from 57.2 C (330.35 K).
+;;
+;; Lowers declaratively onto 3-D P1 finite-element `fs_conduction::ConductionBody`
+;; resolving Biot > 0.1 interior gradients in all three dimensions, coupled on all 6 pan
+;; faces (`z_max`, `z_min`, `x_min`, `x_max`, `y_min`, `y_max`) to ambient walk-in air via
+;; card-bound `thermal-contact-resistance` interfaces (`cold-hot.fsintpk`, R'' = 0.1 m^2*K/W
+;; => h = 10 W/(m^2*K) handbook cold-room film), with a positioned interior center
+;; thermocouple at `(0.1525 m, 0.254 m, 0.038 m)` matching FPT-2013 thermistor placement.
+;;
+;; Standalone pack uses IAPWS SR6-08 liquid water (`water-liquid-iapws-sr6-08.fsmcdpk`,
+;; certified span [283.15 K, 353.15 K], ~89% of marinara sauce mass), so the standalone
+;; 3-D FE run covers the in-domain initial Phase-1 cooling window (3000 s, before 3-D
+;; outer corners cross the 283.15 K liquid-water pack floor); the full evaporative
+;; Choi-Okos porous sauce grade down to 5 C runs in `crates/fs-cli/src/kitchen_cooling.rs`.
+;; Reference: Food Protection Trends 33(1):27-31 (2013), Table 2.
+;; No cooling time, rate, or final temperature is prescribed in this description.
+(assembly "fpt2013_tomato_sauce_3in_walkin_refrigerator"
+  (version 1) (units "SI") (seed 0xF2013C)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 277.05K :ambient-pressure 101325Pa)
+  (time-plan :horizon 3000s :dt 200s :sample-rate 0.005Hz :scheme backward-euler)
+
+  (part "pan" :kind solid :geometry (box 0.305m 0.508m 0.076m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 300K pressure 100000Pa phase-liquid 1)
+    :physics (thermal)
+    :fidelity (finite-element :order 1 :h-target 0.038m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 330.35K))
+
+  (part "ambient" :kind driven-body :geometry (box 0.01m 0.01m 0.01m)
+    :source "Stationary walk-in refrigerator ambient air boundary frame (3.9 C)"
+    :physics (mechanics) :fidelity lumped)
+
+  (interface "top_air" :kind thermal-contact :a "pan" :face-a "z_max" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.15494m^2 :normal-pressure 1000000Pa)
+  (interface "bottom_air" :kind thermal-contact :a "pan" :face-a "z_min" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.15494m^2 :normal-pressure 1000000Pa)
+  (interface "side_x_min" :kind thermal-contact :a "pan" :face-a "x_min" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.038608m^2 :normal-pressure 1000000Pa)
+  (interface "side_x_max" :kind thermal-contact :a "pan" :face-a "x_max" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.038608m^2 :normal-pressure 1000000Pa)
+  (interface "side_y_min" :kind thermal-contact :a "pan" :face-a "y_min" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.02318m^2 :normal-pressure 1000000Pa)
+  (interface "side_y_max" :kind thermal-contact :a "pan" :face-a "y_max" :b "ambient"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.02318m^2 :normal-pressure 1000000Pa)
+
+  (probe "core_tc" :kind thermocouple :target "pan"
+    :position (0.1525m 0.254m 0.038m) :sample-rate 0.005Hz)
+  ;; Non-input physical emergence checks: interior center cools below start and stays above room air.
+  (requirement "core_cooled_significantly" :probe "core_tc" :stat final :relation at-most :limit 329K)
+  (requirement "core_above_fridge_air" :probe "core_tc" :stat min :relation at-least :limit 277.05K)
+)

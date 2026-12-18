@@ -49,6 +49,7 @@ pub mod eddy_brake;
 pub mod escapement;
 pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
+pub mod induction;
 pub mod journal;
 pub mod latch;
 #[cfg(feature = "machine-slices")]
@@ -129,6 +130,7 @@ pub fn try_register_owners(
         "fs_material::piezoelectric::component::PiezoTransducer",
         "fs_material::visco::slab_ted::component::ZenerThermoelasticBeam",
         "fs_em::conduction::eddy_brake_component::EddyCurrentBrake",
+        "fs_em::induction_component::InductionCoilComponent",
         "fs_porous::component::PorousBody1d",
         "fs_porous::adsorption_bed::AdsorptionBed",
         "fs_tribo::journal::component::JournalBearing",
@@ -199,6 +201,7 @@ pub fn try_register_owners(
     ohmic::register(registry)?;
     piezo::register(registry)?;
     eddy_brake::register(registry)?;
+    induction::register(registry)?;
     journal::register(registry)?;
     porous::register(registry)?;
     adsorption::register(registry)?;

@@ -1115,6 +1115,7 @@ impl LoweringRegistry {
             entity_nodes,
             entity_ports: part_ports,
             observers,
+            probe_observers,
             #[cfg(feature = "plate-slices")]
             radiating_surfaces,
         } = graph.finalize_and_seal(ambient_temp_k)?;
@@ -1174,6 +1175,7 @@ impl LoweringRegistry {
             entity_nodes,
             part_ports,
             observers,
+            probe_observers,
             #[cfg(feature = "plate-slices")]
             radiating_surfaces,
         })
@@ -1299,6 +1301,7 @@ impl LoweringRegistry {
             entity_nodes,
             entity_ports: part_ports,
             observers,
+            probe_observers,
             #[cfg(feature = "plate-slices")]
             radiating_surfaces,
         } = graph.finalize_and_seal(spec.ambient_temperature_k)?;
@@ -1343,6 +1346,7 @@ impl LoweringRegistry {
             entity_nodes,
             part_ports,
             observers,
+            probe_observers,
             #[cfg(feature = "plate-slices")]
             radiating_surfaces,
         })

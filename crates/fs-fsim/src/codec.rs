@@ -1332,7 +1332,7 @@ fn parse_probe(
     let kind = match kind_sym {
         "thermocouple" => ProbeKind::Thermocouple {
             location: target()?,
-            position: zero,
+            position: pos,
             time_constant: kw
                 .get("time-constant")
                 .map(|n| as_qty_d(n, TIME, "time-constant"))
@@ -2709,6 +2709,8 @@ pub(crate) fn admit_canonical_ast(
                         "pallet-lift-angle",
                         "draw-angle",
                         "gear-ratio",
+                        "face-a",
+                        "face-b",
                         "source",
                     ],
                     &scope,
@@ -2722,12 +2724,42 @@ pub(crate) fn admit_canonical_ast(
                 let eb = *by_name
                     .get(as_str(req(&kw, "b", &scope)?, "b")?)
                     .ok_or_else(|| err(format!("{scope} unknown part b")))?;
-                let sa = catalog
-                    .declare(EntityDeclaration::surface(ea, &format!("{iname}_a")))
-                    .map_err(|e| err(format!("{scope}: {e}")))?;
-                let sb = catalog
-                    .declare(EntityDeclaration::surface(eb, &format!("{iname}_b")))
-                    .map_err(|e| err(format!("{scope}: {e}")))?;
+                let face_a = kw
+                    .get("face-a")
+                    .map(|n| as_str(n, "face-a"))
+                    .transpose()?;
+                let face_b = kw
+                    .get("face-b")
+                    .map(|n| as_str(n, "face-b"))
+                    .transpose()?;
+                let sa_name = face_a
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{iname}_a"));
+                let sb_name = face_b
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{iname}_b"));
+                let sa = if let Some(existing) = catalog.entities().iter().find(|e| {
+                    e.kind() == fs_scenario::entity::EntityKind::Surface
+                        && e.parent() == Some(ea)
+                        && e.declared_name() == sa_name
+                }) {
+                    existing.id()
+                } else {
+                    catalog
+                        .declare(EntityDeclaration::surface(ea, &sa_name))
+                        .map_err(|e| err(format!("{scope}: {e}")))?
+                };
+                let sb = if let Some(existing) = catalog.entities().iter().find(|e| {
+                    e.kind() == fs_scenario::entity::EntityKind::Surface
+                        && e.parent() == Some(eb)
+                        && e.declared_name() == sb_name
+                }) {
+                    existing.id()
+                } else {
+                    catalog
+                        .declare(EntityDeclaration::surface(eb, &sb_name))
+                        .map_err(|e| err(format!("{scope}: {e}")))?
+                };
                 let entity = catalog
                     .declare(EntityDeclaration::interface(
                         root,
@@ -5608,5 +5640,57 @@ mod tests {
             &format!("(part \"p-bed\" :class \"base\" :material \"{m0}\" :materials (\"{m1}\"))"),
         );
         assert!(admit_assembly_source(bad.as_bytes(), &packs).is_err());
+    }
+
+    #[test]
+    fn thermocouple_position_and_shared_interface_face_names_admit() {
+        let eps_bytes: &[u8] =
+            include_bytes!("../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let iface_bytes: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[eps_bytes, iface_bytes]).unwrap();
+        let card_name = packs.interfaces()[0].card.to_hex();
+        let src = format!(
+            "(assembly \"pos-and-face\" (version 1) (units \"SI\") (seed 0x4) \
+             (versions (constellation \"2026-07\") (workspace \"m1\")) \
+             (budget (wall 10s) (mem 32MiB)) \
+             (capability :cores 1cores :mem 32MiB :wall 10s :ops (assembly.*)) \
+             (reference-state unloaded) \
+             (environment earth-lab-air) \
+             (time-plan :horizon 1.0s :dt 0.1s :sample-rate 10Hz) \
+             (part \"pan\" :kind solid :geometry (box 0.305m 0.508m 0.076m) \
+               :material \"eps-nist-srm1453-2013\" :query-temp 300K \
+               :physics (thermal) :fidelity (finite-element :order 1 :h-target 0.038m)) \
+             (part \"ambient\" :kind driven-body :geometry (box 0.01m 0.01m 0.01m) \
+               :source \"Stationary ambient air reference frame\" \
+               :physics (mechanics) :fidelity lumped) \
+             (interface \"top_conv\" :kind thermal-contact :a \"pan\" :face-a \"z_max\" :b \"ambient\" \
+               :card \"{card_name}\" :family \"thermal-conductance\") \
+             (interface \"top_rad\" :kind thermal-contact :a \"pan\" :face-a \"z_max\" :b \"ambient\" \
+               :card \"{card_name}\" :family \"thermal-conductance\") \
+             (probe \"core_tc\" :kind thermocouple :target \"pan\" \
+               :position (0.1525m 0.254m 0.038m) :sample-rate 10Hz))"
+        );
+        let admitted = admit_assembly_source(src.as_bytes(), &packs)
+            .expect("positioned thermocouple and shared :face-a must admit");
+        let input = admitted.draft.input();
+        assert_eq!(input.interfaces.len(), 2);
+        assert_eq!(
+            input.interfaces[0].feature_a, input.interfaces[1].feature_a,
+            "interfaces sharing :face-a must reuse the same named Surface entity"
+        );
+        let surf = input
+            .catalog
+            .get(input.interfaces[0].feature_a)
+            .expect("surface entity");
+        assert_eq!(surf.declared_name(), "z_max");
+
+        let ProbeKind::Thermocouple { position, .. } = &input.probes[0].kind else {
+            panic!("expected thermocouple probe");
+        };
+        assert!((position[0].value - 0.1525).abs() < 1e-12);
+        assert!((position[1].value - 0.254).abs() < 1e-12);
+        assert!((position[2].value - 0.038).abs() < 1e-12);
     }
 }

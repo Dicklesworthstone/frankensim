@@ -71,6 +71,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(solid, {thermal, fluid}, one_d_field)` | `solid` | `thermal, fluid` | `one_d_field` | `fs_porous::component::PorousBody1d` |
 | `part:(solid, {thermal, fluid}, lattice_boltzmann)` | `solid` | `thermal, fluid` | `lattice_boltzmann` | `fs_lbm::conjugate::component::VoxelChtDomain` |
 | `part:(solid, {thermal, electromagnetics}, lumped)` | `solid` | `thermal, electromagnetics` | `lumped` | `fs_material::conductor::component::OhmicResistor`, `fs_system::elements::HeatCapacity` |
+| `part:(solid, {thermal, electromagnetics}, one_d_field)` | `solid` | `thermal, electromagnetics` | `one_d_field` | `fs_em::induction_component::InductionCoilComponent`, `fs_system::elements::HeatCapacity` |
 | `part:(solid, {thermal, nuclear}, lumped)` | `solid` | `thermal, nuclear` | `lumped` | `fs_nuclear::component::PointReactor`, `fs_system::elements::HeatCapacity` |
 | `part:(solid, {thermal, nuclear}, finite_element)` | `solid` | `thermal, nuclear` | `finite_element` | `fs_nuclear::component::PointReactor`, `fs_conduction::component::ConductionBody` |
 | `part:(cavity, {mechanics, fluid}, lattice_boltzmann)` | `cavity` | `mechanics, fluid` | `lattice_boltzmann` | `fs_lbm::core2::component::ChannelFsi2d`, `fs_system::elements::Mass`, `fs_system::elements::Spring`, `fs_system::elements::Damper` |

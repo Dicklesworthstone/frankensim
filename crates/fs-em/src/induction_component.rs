@@ -55,7 +55,9 @@ use fs_material::{
     },
 };
 use fs_math::{c64::C64, det};
-use fs_ports::component::{Class, Component, EndOfStep, PortRole, PortSpec, Proposal, Receipt};
+use fs_ports::component::{
+    Class, Component, EndOfStep, PortRole, PortSpec, PortTangent, Proposal, Receipt,
+};
 use fs_ports::{PortKind, StableId};
 use fs_qty::{Density, QuantitySpec, Temperature};
 use fs_rep_mesh::{Metric2, TriComplex2};
@@ -975,6 +977,7 @@ fn build_resolved_material(
 #[allow(clippy::too_many_lines)]
 fn solve_planar_eddy_map(
     config: &InductionCoilConfig,
+    mesh_rings: usize,
     frequency_hz: f64,
     gap_m: f64,
     pan_sigma_s_m: f64,
@@ -987,7 +990,8 @@ fn solve_planar_eddy_map(
     let r_coil_in = 0.5 * config.coil_inner_diameter_m;
     let r_coil_out = 0.5 * config.coil_outer_diameter_m;
     let r_max = r_pan.max(r_coil_out) * 1.45;
-    let n_rings = config.radial_rings;
+    let n_rings = mesh_rings;
+    let out_rings = config.radial_rings;
 
     // Structured radial grid: n_rings equal bands across [0, r_pan], plus 2 outer air bands.
     let mut xs = Vec::with_capacity(n_rings + 3);
@@ -1249,15 +1253,20 @@ fn solve_planar_eddy_map(
         let r_mid = 0.5 * (xs[ring] + xs[ring + 1]);
         weighted_rings[ring] = raw_heat * r_mid;
     }
-    let total_weighted: f64 = weighted_rings.iter().sum();
+    let mut out_weighted = vec![0.0_f64; out_rings];
+    for (ring, &w) in weighted_rings.iter().enumerate() {
+        let bucket = (ring * out_rings) / n_rings;
+        out_weighted[bucket] += w;
+    }
+    let total_weighted: f64 = out_weighted.iter().sum();
     let ring_weights = if total_weighted > 0.0 && total_weighted.is_finite() {
-        weighted_rings
+        out_weighted
             .into_iter()
             .map(|w| w / total_weighted)
             .collect()
     } else {
         // Uniform fallback only if numerically zero drive.
-        vec![1.0 / (n_rings as f64); n_rings]
+        vec![1.0 / (out_rings as f64); out_rings]
     };
 
     // Extract actual magnetic flux density at the pan bottom from the solved field,
@@ -1332,6 +1341,7 @@ fn solve_planar_eddy_map(
 #[derive(Debug)]
 pub struct InductionCoilComponent {
     config: InductionCoilConfig,
+    eddy_mesh_rings: usize,
     ports: [PortSpec; 7],
     cache: Mutex<EddyMapCache>,
 }
@@ -1342,7 +1352,29 @@ impl InductionCoilComponent {
     /// # Errors
     /// [`InductionCoilError::InvalidConfig`] on invalid geometry, material, or ports.
     pub fn new(config: InductionCoilConfig) -> Result<Self, InductionCoilError> {
+        let mesh_rings = config.radial_rings;
+        Self::with_mesh_rings(config, mesh_rings)
+    }
+
+    /// Construct and validate an induction coil component whose internal 2-D
+    /// planar eddy-current FEM grid resolves `mesh_rings` radial bands across
+    /// `[0, r_pan]` and aggregates them onto `config.radial_rings` output heat
+    /// rings (supporting scalar `radial_rings = 1` system bonding alongside a
+    /// `mesh_rings` refinement ladder).
+    ///
+    /// # Errors
+    /// [`InductionCoilError::InvalidConfig`] on invalid geometry, material,
+    /// mesh resolution (`mesh_rings < config.radial_rings` or `> 32`), or ports.
+    pub fn with_mesh_rings(
+        config: InductionCoilConfig,
+        mesh_rings: usize,
+    ) -> Result<Self, InductionCoilError> {
         config.validate()?;
+        if mesh_rings < config.radial_rings || mesh_rings > 32 {
+            return Err(InductionCoilError::InvalidConfig(
+                "eddy_mesh_rings must be in config.radial_rings..=32",
+            ));
+        }
         let ring_width = NonZeroUsize::new(config.radial_rings).ok_or(
             InductionCoilError::InvalidConfig("radial_rings must be non-zero"),
         )?;
@@ -1369,9 +1401,17 @@ impl InductionCoilComponent {
         ];
         Ok(Self {
             config,
+            eddy_mesh_rings: mesh_rings,
             ports,
             cache: Mutex::new(EddyMapCache::default()),
         })
+    }
+
+    /// Number of radial bands used by the internal 2-D planar eddy-current FEM
+    /// solver.
+    #[must_use]
+    pub const fn eddy_mesh_rings(&self) -> usize {
+        self.eddy_mesh_rings
     }
 
     /// Immutable hardware configuration.
@@ -1435,7 +1475,7 @@ impl InductionCoilComponent {
             canonical_f64_bits(self.config.cookware.diameter_m),
             canonical_f64_bits(self.config.coil_outer_diameter_m),
             canonical_f64_bits(self.config.coil_inner_diameter_m),
-            self.config.radial_rings as u64,
+            ((self.config.radial_rings as u64) << 32) | (self.eddy_mesh_rings as u64),
         ];
         let digest = content_hash_u64(&hash_words);
 
@@ -1463,8 +1503,15 @@ impl InductionCoilComponent {
         // the map is strictly pure and bitwise-independent of query order!
         let sigma_rep = det::exp((sigma_bucket as f64 + 0.5) * tol);
         let mu_rep = det::exp((mu_bucket as f64 + 0.5) * tol).max(1.0);
-        let (ring_weights, fem_flux_coupling) =
-            solve_planar_eddy_map(&self.config, frequency_hz, gap_m, sigma_rep, mu_rep, cx)?;
+        let (ring_weights, fem_flux_coupling) = solve_planar_eddy_map(
+            &self.config,
+            self.eddy_mesh_rings,
+            frequency_hz,
+            gap_m,
+            sigma_rep,
+            mu_rep,
+            cx,
+        )?;
 
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.misses = cache.misses.saturating_add(1);
@@ -1626,6 +1673,9 @@ impl Component for InductionCoilComponent {
             c.cookware.diameter_m.to_bits(),
             c.cookware.layers.len() as u64,
         ]);
+        if self.eddy_mesh_rings != c.radial_rings {
+            words.push(self.eddy_mesh_rings as u64);
+        }
         for layer in &c.cookware.layers {
             words.extend_from_slice(&[
                 layer.thickness_m.to_bits(),
@@ -1955,5 +2005,156 @@ impl Component for InductionCoilComponent {
             residual: 0.0,
             tolerance: 0.0,
         }))
+    }
+}
+
+impl InductionCoilComponent {
+    fn jacobian_column(
+        &self,
+        old: &InductionCoilState,
+        dt_s: f64,
+        inputs: &[f64],
+        base_out: &[f64],
+        col: usize,
+        col_out: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), InductionCoilError> {
+        let n = self.config.radial_rings;
+        let x = inputs[col];
+        let mut h = 1.0e-6 * x.abs().max(1.0);
+        let (lo_ok, hi_ok) = match col {
+            0 => (x - h > 0.0, true),
+            1 => (x - h >= 0.0, true),
+            2 => {
+                let (f_min, f_max) = self.config.frequency_band_hz;
+                if f_max - f_min > 0.0 {
+                    h = h.min(0.25 * (f_max - f_min));
+                }
+                (x - h >= f_min, x + h <= f_max)
+            }
+            3 => (x - h >= 0.0, true),
+            idx if idx < 4 + n => (x - h > 0.0, true),
+            _ => (x - h > 0.0, true),
+        };
+
+        let mut scratch_in = inputs.to_vec();
+        let mut scratch_state = old.clone();
+        let out_len = base_out.len();
+
+        if lo_ok && hi_ok {
+            let mut out_p = vec![0.0; out_len];
+            let mut out_m = vec![0.0; out_len];
+            scratch_in[col] = x + h;
+            self.propose(old, dt_s, &scratch_in, &mut scratch_state, &mut out_p, cx)?;
+            scratch_in[col] = x - h;
+            self.propose(old, dt_s, &scratch_in, &mut scratch_state, &mut out_m, cx)?;
+            let inv = 0.5 / h;
+            for i in 0..out_len {
+                col_out[i] = (out_p[i] - out_m[i]) * inv;
+            }
+        } else if hi_ok {
+            let mut out_p = vec![0.0; out_len];
+            scratch_in[col] = x + h;
+            self.propose(old, dt_s, &scratch_in, &mut scratch_state, &mut out_p, cx)?;
+            let inv = 1.0 / h;
+            for i in 0..out_len {
+                col_out[i] = (out_p[i] - base_out[i]) * inv;
+            }
+        } else if lo_ok {
+            let mut out_m = vec![0.0; out_len];
+            scratch_in[col] = x - h;
+            self.propose(old, dt_s, &scratch_in, &mut scratch_state, &mut out_m, cx)?;
+            let inv = 1.0 / h;
+            for i in 0..out_len {
+                col_out[i] = (base_out[i] - out_m[i]) * inv;
+            }
+        } else {
+            col_out.fill(0.0);
+        }
+        // Output `n + 2` is the discrete diagnostic status code; its smooth tangent is zero.
+        if let Some(last) = col_out.last_mut() {
+            *last = 0.0;
+        }
+        Ok(())
+    }
+}
+
+impl PortTangent for InductionCoilComponent {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        cx.checkpoint().map_err(|_| InductionCoilError::Cancelled)?;
+        let n = self.config.radial_rings;
+        if d_inputs.len() != n + 5 || d_outputs.len() != n + 3 {
+            return Err(InductionCoilError::InvalidInput {
+                quantity: "induction tangent length",
+                value: d_inputs.len() as f64,
+            });
+        }
+        if !d_inputs.iter().all(|v| v.is_finite()) {
+            return Err(InductionCoilError::InvalidInput {
+                quantity: "induction d_inputs",
+                value: f64::NAN,
+            });
+        }
+        let mut base_state = old.clone();
+        let mut base_out = vec![0.0; n + 3];
+        self.propose(old, dt_s, inputs, &mut base_state, &mut base_out, cx)?;
+        d_outputs.fill(0.0);
+        let mut col_out = vec![0.0; n + 3];
+        for (j, &dx) in d_inputs.iter().enumerate() {
+            if dx == 0.0 {
+                continue;
+            }
+            self.jacobian_column(old, dt_s, inputs, &base_out, j, &mut col_out, cx)?;
+            for i in 0..d_outputs.len() {
+                d_outputs[i] += col_out[i] * dx;
+            }
+        }
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        cx.checkpoint().map_err(|_| InductionCoilError::Cancelled)?;
+        let n = self.config.radial_rings;
+        if bar_inputs.len() != n + 5 || bar_outputs.len() != n + 3 {
+            return Err(InductionCoilError::InvalidInput {
+                quantity: "induction adjoint length",
+                value: bar_outputs.len() as f64,
+            });
+        }
+        if !bar_outputs.iter().all(|v| v.is_finite()) {
+            return Err(InductionCoilError::InvalidInput {
+                quantity: "induction bar_outputs",
+                value: f64::NAN,
+            });
+        }
+        let mut base_state = old.clone();
+        let mut base_out = vec![0.0; n + 3];
+        self.propose(old, dt_s, inputs, &mut base_state, &mut base_out, cx)?;
+        let mut col_out = vec![0.0; n + 3];
+        for (j, slot) in bar_inputs.iter_mut().enumerate() {
+            self.jacobian_column(old, dt_s, inputs, &base_out, j, &mut col_out, cx)?;
+            let mut acc = 0.0;
+            for i in 0..bar_outputs.len() {
+                acc += bar_outputs[i] * col_out[i];
+            }
+            *slot = acc;
+        }
+        Ok(())
     }
 }

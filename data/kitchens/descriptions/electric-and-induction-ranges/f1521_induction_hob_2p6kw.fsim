@@ -1,0 +1,44 @@
+;; ASTM F1521-22 2.6 kW countertop induction hob water heat-up assembly (20 lb water
+;; in a 12.63 in x 7.5 in 20-qt tri-ply stainless pot, measured input 2.71 kW at 240 V).
+;;
+;; Lowers declaratively onto `fs_em::induction_component::InductionCoilComponent`
+;; (2-D planar eddy-current FEM solver with multilayer skin-depth surface impedance and
+;; temperature-dependent conductivity/permeability across 8 radial bands) coupled to
+;; `fs_system::elements::HeatCapacity` (IAPWS SR6-08 liquid water + stainless vessel) on
+;; a conservation-enforced `fs-system` graph.
+;;
+;; Reference: FSTC Report 501325013.12-R0 (`data/kitchens/references/astm-f1521/f1521-induction-hob-2p6kw.json`).
+;; No heat-up time, efficiency, or final temperature is prescribed in this description.
+(assembly "f1521_induction_hob_2p6kw"
+  (version 1) (units "SI") (seed 0xF1521)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 298.08K :ambient-pressure 100046Pa)
+  (time-plan :horizon 1220s :dt 10s :sample-rate 0.1Hz)
+
+  ;; 20.0 lb (9.07185 kg) liquid water column inside a 12.63 in (0.320802 m) ID pot:
+  ;; r = 0.160401 m, h_wet = 0.11247 m; 8.46 lb (3.837 kg) stainless vessel adds 1767.3 W*s/K.
+  (part "pot" :kind solid :geometry (cylinder 0.160401m 0.11247m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 294.47K pressure 100000Pa phase-liquid 1)
+    :physics (thermal electromagnetics)
+    :fidelity (one-d-field 8)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 294.47K))
+
+  (source "hob_power" :part "pot" :port "power-command" :history (constant 2710W))
+  (source "hob_voltage" :part "pot" :port "supply-voltage" :history (constant 240V))
+  (source "hob_freq" :part "pot" :port "frequency-hz" :history (constant 25000Hz))
+  (source "pan_gap" :part "pot" :port "pan-gap" :history (constant 0.004m))
+  ;; 1 = tri-ply induction stainless (0.6 mm ferritic 430 / 1.8 mm Al / 0.5 mm 304 SS)
+  (source "pan_preset" :part "pot" :port "pan-preset" :history (constant 1))
+  (source "vessel_cap" :part "pot" :port "vessel-heat-capacity" :history (constant 1767.3J/K))
+
+  (probe "water_temp" :kind thermocouple :target "pot" :sample-rate 0.1Hz)
+  ;; Emergent adiabatic heat-up bound over the 1220 s F1521 test window (below boiling, > 360 K).
+  (requirement "water_heated_above_360k" :probe "water_temp" :stat final :relation at-least :limit 360K)
+  (requirement "water_below_boiling" :probe "water_temp" :stat max :relation at-most :limit 373.15K)
+)

@@ -1844,6 +1844,7 @@ fn sommerfeld_journal_bearing_conformance_order_live_card_and_lowering() {
     let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
     let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
 
     let al_ref = MaterialRef {
         card: al_hash,
@@ -2437,6 +2438,7 @@ fn eddy_current_brake_feec_order_live_card_and_lowering() {
     let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
     let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
     let b_dims = Dims([0, 1, -2, 0, -1, 0]);
     let mut env = DraftEnvironment::earth_lab_air();
     env.base.ambient_temperature = QtyAny::new(t0, temp_dims);
@@ -2832,6 +2834,7 @@ fn luikov_porous_body_order2_and_lowering() {
     let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
     let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
     let diff_dims = Dims([2, 0, -1, 0, 0, 0]);
     let inv_t_dims = Dims([0, 0, 0, -1, 0, 0]);
     let power_dims = Dims([2, 1, -3, 0, 0, 0]);
@@ -3066,6 +3069,7 @@ fn neumann_stefan_melting_front_order2_and_lowering() {
     let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
     let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
     let spec_e_dims = Dims([2, 0, -2, 0, 0, 0]);
     let spec_cp_dims = Dims([2, 0, -2, -1, 0, 0]);
     let k_dims = Dims([1, 1, -3, -1, 0, 0]);
@@ -3709,6 +3713,7 @@ fn zener_thermoelastic_beam_loss_peak_order2_and_lowering() {
     let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
     let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
     let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
 
     let mut env = DraftEnvironment::earth_lab_air();
     env.base.ambient_temperature = QtyAny::new(t0, temp_dims);
@@ -4959,5 +4964,536 @@ fn turek_hron_fsi_poiseuille_and_two_way_coupling_oracle() {
         "TUREK_HRON_FSI peak_asym_y={peak_asym_y:.6e} m peak_sym_y={peak_sym_y:.3e} m energy_res={:.3e} J entropy={:.3e} J/K",
         asym_lowered.system.ledger().energy_residual_j(),
         asym_lowered.system.ledger().entropy_generated_j_per_k(),
+    );
+}
+
+// ============================================================================
+// 26. fs_em::induction_component::InductionCoilComponent (2-D planar eddy
+//     skin-depth + implicit-midpoint temporal order 2 + declarative lowering)
+// ============================================================================
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn induction_coil_skin_depth_cutout_and_lowering() {
+    use std::collections::BTreeSet;
+
+    use fs_em::induction_component::{
+        CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
+        MU_0_H_PER_M, finite_slab_surface_impedance_ohm, skin_depth_m,
+    };
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
+        TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::lowering::CardStore;
+
+    let name = canonical_component_name::<InductionCoilComponent>();
+    assert_eq!(name, "fs_em::induction_component::InductionCoilComponent");
+
+    // 1. Closed-form skin-depth and thick-slab surface impedance oracle.
+    let freq_hz = 25_000.0;
+    let mu_r = 120.0;
+    let sigma = 1.1e6;
+    let omega = 2.0 * PI * freq_hz;
+    let expected_delta = (2.0 / (omega * MU_0_H_PER_M * mu_r * sigma)).sqrt();
+    let expected_rs = 1.0 / (sigma * expected_delta);
+    assert!((skin_depth_m(freq_hz, mu_r, sigma).unwrap() / expected_delta - 1.0).abs() < 1.0e-12);
+    let z_thick =
+        finite_slab_surface_impedance_ohm(freq_hz, mu_r, sigma, 12.0 * expected_delta).unwrap();
+    assert!((z_thick.re / expected_rs - 1.0).abs() < 1.0e-4);
+    assert!((z_thick.im / expected_rs - 1.0).abs() < 1.0e-4);
+
+    // 2. Closed-form implicit-midpoint temporal convergence order (order 2.0)
+    //    for coil winding thermal relaxation C dT/dt = -G (T - T_amb).
+    let cfg = InductionCoilConfig::commercial_3500w(CookwareBaseSpec::tri_ply_stainless(0.24), 1);
+    let c_coil = cfg.coil_heat_capacity_j_per_k;
+    let g_amb = cfg.coil_ambient_conductance_w_per_k;
+    let comp = InductionCoilComponent::with_mesh_rings(cfg, 4).expect("4-ring induction coil");
+    let t0_coil = 360.0;
+    let t_amb = 298.15;
+    let init = InductionCoilState::new(t0_coil);
+    let horizon = 30.0;
+    let report = with_cx(2601, |cx| {
+        check_temporal_order(
+            &comp,
+            "induction-coil-midpoint-cooling",
+            &init,
+            horizon,
+            &[8, 16, 32, 64],
+            2.0,
+            |_, _, inputs| {
+                inputs[0] = 240.0;
+                inputs[1] = 0.0;
+                inputs[2] = 25_000.0;
+                inputs[3] = 0.004;
+                inputs[4] = 300.0;
+                inputs[5] = t_amb;
+            },
+            |st, t| {
+                let exact = t_amb + (t0_coil - t_amb) * (-(g_amb / c_coil) * t).exp();
+                (st.coil_temp_k - exact).abs()
+            },
+            cx,
+        )
+    })
+    .expect("induction coil implicit midpoint must converge at 2nd order");
+    log_verdict(&name, "induction-coil-midpoint-cooling", &report.verdict);
+
+    let neg = with_cx(2602, |cx| {
+        check_temporal_order(
+            &comp,
+            "induction-coil-midpoint-neg-order3",
+            &init,
+            horizon,
+            &[8, 16, 32, 64],
+            3.0,
+            |_, _, inputs| {
+                inputs[0] = 240.0;
+                inputs[1] = 0.0;
+                inputs[2] = 25_000.0;
+                inputs[3] = 0.004;
+                inputs[4] = 300.0;
+                inputs[5] = t_amb;
+            },
+            |st, t| {
+                let exact = t_amb + (t0_coil - t_amb) * (-(g_amb / c_coil) * t).exp();
+                (st.coil_temp_k - exact).abs()
+            },
+            cx,
+        )
+    });
+    assert!(
+        neg.is_err(),
+        "3rd-order gate must refuse 2nd-order midpoint"
+    );
+
+    // 3. Declarative lowering on (Solid, {Thermal, Electromagnetics}, OneDField):
+    //    3-rung radial eddy-mesh refinement + First/Second Law ledger + pure-Al cutout.
+    let water_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let water_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&water_path).expect("read IAPWS water pack"),
+    )
+    .expect("decode IAPWS water pack");
+    let water_hash = water_pack.card().content_hash();
+    let mut cards = CardStore::new();
+    cards.insert_material(water_pack.card().clone());
+
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults");
+
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
+    let volt_dims = Dims([2, 1, -3, 0, -1, 0]);
+    let freq_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let cap_dims = Dims([2, 1, -2, -1, 0, 0]);
+
+    let build_draft = |cells: u32, pan_preset: f64| -> DraftAssembly {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("induction_lowering_oracle"))
+            .expect("declare root");
+        let pot_id = catalog
+            .declare(EntityDeclaration::part(root, "pot"))
+            .expect("declare pot");
+        let env = DraftEnvironment::earth_lab_air();
+        let scenario = Scenario::new("induction_lowering_oracle", 2603, env.base.clone());
+        DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: format!("induction_r{cells}_p{}", pan_preset as u32),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(10.0, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(1.0, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(1.0, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::Explicit,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: pot_id,
+                    name: "pot".into(),
+                    kind: DraftPartKind::Solid,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Cylinder {
+                        radius: QtyAny::new(0.16, len_dims),
+                        height: QtyAny::new(0.1128, len_dims),
+                    }),
+                    materials: vec![MaterialRef {
+                        card: water_hash,
+                        query_point: vec![
+                            (
+                                ParameterKey::new("temperature", temp_dims),
+                                QtyAny::new(293.15, temp_dims),
+                            ),
+                            (
+                                ParameterKey::new("pressure", press_dims),
+                                QtyAny::new(100_000.0, press_dims),
+                            ),
+                            (
+                                ParameterKey::new("phase-liquid", Dims::NONE),
+                                QtyAny::dimensionless(1.0),
+                            ),
+                        ],
+                        frame: FrameId(0),
+                        layer: None,
+                        unknown: vec![],
+                    }],
+                    physics: BTreeSet::from([
+                        PhysicsDomain::Thermal,
+                        PhysicsDomain::Electromagnetics,
+                    ]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::OneDField { cells }],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-5,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: Some(DraftInitialState {
+                        position: [QtyAny::new(0.0, len_dims); 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                        linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                        angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                        temperature: Some(QtyAny::new(294.26, temp_dims)),
+                        fission_power: None,
+                    }),
+                    nuclear_data: None,
+                    gravcomp: None,
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![
+                    SourceDecl {
+                        name: "hob_power".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "power-command".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(2_600.0, power_dims)),
+                    },
+                    SourceDecl {
+                        name: "hob_voltage".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "supply-voltage".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(240.0, volt_dims)),
+                    },
+                    SourceDecl {
+                        name: "hob_freq".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "frequency-hz".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(25_000.0, freq_dims)),
+                    },
+                    SourceDecl {
+                        name: "pan_gap".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "pan-gap".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(0.004, len_dims)),
+                    },
+                    SourceDecl {
+                        name: "pan_preset".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "pan-preset".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::dimensionless(pan_preset)),
+                    },
+                    SourceDecl {
+                        name: "vessel_cap".into(),
+                        target: SourceTarget::Port {
+                            entity: pot_id,
+                            port: "vessel-heat-capacity".into(),
+                        },
+                        history: TimeHistory::Constant(QtyAny::new(900.0, cap_dims)),
+                    },
+                ],
+                probes: Vec::new(),
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit induction draft")
+    };
+
+    // 3-rung radial FEM refinement ladder: cells = 4, 8, 16 on tri-ply stainless cookware.
+    let mut final_temps = Vec::new();
+    for cells in [4_u32, 8, 16] {
+        let draft = build_draft(cells, 1.0);
+        let mut lowered = reg.lower(&draft, &cards).expect("lower induction cooktop");
+        lowered
+            .receipt
+            .verify_completeness()
+            .expect("induction receipt complete");
+        let therm_node = lowered.node_map["pot.thermal"];
+        with_cx(2610 + u64::from(cells), |cx| {
+            for _ in 0..10 {
+                lowered
+                    .system
+                    .step(1.0, cx)
+                    .expect("induction coupled step");
+            }
+        });
+        let t_final = *lowered.system.state::<f64>(therm_node).unwrap();
+        assert!(
+            t_final > 294.75 && t_final < 295.05,
+            "tri-ply 2.6 kW heating for 10 s must raise ~9 kg water by ~0.55-0.62 K, got T={t_final:.4} K"
+        );
+        assert!(
+            lowered.system.ledger().energy_residual_j().abs() <= 1.0e-9,
+            "induction ledger energy residual {} J",
+            lowered.system.ledger().energy_residual_j()
+        );
+        assert!(
+            lowered.system.ledger().entropy_generated_j_per_k() > 0.0,
+            "induction heating must generate strictly positive entropy"
+        );
+        final_temps.push(t_final);
+    }
+    let coarse_diff = (final_temps[1] - final_temps[0]).abs();
+    let fine_diff = (final_temps[2] - final_temps[1]).abs();
+    assert!(
+        fine_diff <= coarse_diff + 1.0e-5,
+        "radial eddy mesh refinement must stabilize temperature: temps={final_temps:?}"
+    );
+
+    // Pure non-magnetic aluminum (pan-preset = 3): safety cutout drops pan heating to 0 W.
+    let al_draft = build_draft(8, 3.0);
+    let mut al_lowered = reg.lower(&al_draft, &cards).expect("lower pure-Al cooktop");
+    let al_node = al_lowered.node_map["pot.thermal"];
+    with_cx(2620, |cx| {
+        for _ in 0..10 {
+            al_lowered
+                .system
+                .step(1.0, cx)
+                .expect("pure-Al cutout step");
+        }
+    });
+    let t_al = *al_lowered.system.state::<f64>(al_node).unwrap();
+    assert!(
+        (t_al - 294.26).abs() < 1.0e-9,
+        "pure aluminum must trip CutoutLowImpedance with 0 W pan heat, got T={t_al:.6} K"
+    );
+
+    // Invalid cells > 32 must refuse at lowering.
+    let bad_draft = build_draft(33, 1.0);
+    assert!(
+        reg.lower(&bad_draft, &cards).is_err(),
+        "cells > 32 must refuse induction lowering"
+    );
+}
+
+#[cfg(feature = "conduction-slices")]
+#[test]
+fn conduction_3d_box_positioned_thermocouple_reads_interior_center_not_mean() {
+    use std::collections::BTreeSet;
+
+    use fs_qty::{Dims, QtyAny};
+    use fs_scenario::assembly::draft::{
+        DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
+        DraftInitialState, DraftPartDecl, DraftPartKind, FidelityErrorBudget, FidelityPolicy,
+        FidelityRung, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind, SourceDecl,
+        SourceTarget, StepPolicy, TimeHistory, TimePlan, TimeScheme,
+    };
+    use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+    use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, Scenario};
+    use fs_system::lowering::{CardStore, Observed};
+
+    let water_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk");
+    let water_pack = NormalizedMaterialCardPack::from_bytes(
+        &std::fs::read(&water_path).expect("read IAPWS water pack"),
+    )
+    .expect("decode IAPWS water pack");
+    let water_hash = water_pack.card().content_hash();
+    let mut cards = CardStore::new();
+    cards.insert_material(water_pack.card().clone());
+
+    let mut reg = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut reg).expect("register owner defaults");
+
+    let len_dims = Dims([1, 0, 0, 0, 0, 0]);
+    let temp_dims = Dims([0, 0, 0, 1, 0, 0]);
+    let press_dims = Dims([-1, 1, -2, 0, 0, 0]);
+    let vel_dims = Dims([1, 0, -1, 0, 0, 0]);
+    let ang_vel_dims = Dims([0, 0, -1, 0, 0, 0]);
+    let power_dims = Dims([2, 1, -3, 0, 0, 0]);
+
+    let build_box = |pos: [f64; 3]| -> DraftAssembly {
+        let mut catalog = EntityCatalog::new();
+        let root = catalog
+            .declare(EntityDeclaration::assembly("positioned_tc_3d"))
+            .expect("declare root");
+        let pan_id = catalog
+            .declare(EntityDeclaration::part(root, "pan"))
+            .expect("declare pan");
+        let env = DraftEnvironment::earth_lab_air();
+        let scenario = Scenario::new("positioned_tc_3d", 2630, env.base.clone());
+        DraftAssembly::admit(
+            DraftAssemblyInput {
+                name: "positioned_tc_3d".into(),
+                root,
+                catalog,
+                reference_state: Some(ReferenceState::Assembled),
+                environment: env,
+                time_plan: TimePlan {
+                    horizon: QtyAny::new(600.0, Dims([0, 0, 1, 0, 0, 0])),
+                    step_policy: StepPolicy::Fixed {
+                        dt: QtyAny::new(60.0, Dims([0, 0, 1, 0, 0, 0])),
+                    },
+                    default_sample_rate: QtyAny::new(1.0 / 60.0, Dims([0, 0, -1, 0, 0, 0])),
+                    scheme: TimeScheme::BackwardEuler,
+                },
+                parts: vec![DraftPartDecl {
+                    entity: pan_id,
+                    name: "pan".into(),
+                    kind: DraftPartKind::Solid,
+                    geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                        lx: QtyAny::new(0.30, len_dims),
+                        ly: QtyAny::new(0.50, len_dims),
+                        lz: QtyAny::new(0.08, len_dims),
+                    }),
+                    materials: vec![MaterialRef {
+                        card: water_hash,
+                        query_point: vec![
+                            (
+                                ParameterKey::new("temperature", temp_dims),
+                                QtyAny::new(300.0, temp_dims),
+                            ),
+                            (
+                                ParameterKey::new("pressure", press_dims),
+                                QtyAny::new(100_000.0, press_dims),
+                            ),
+                            (
+                                ParameterKey::new("phase-liquid", Dims::NONE),
+                                QtyAny::dimensionless(1.0),
+                            ),
+                        ],
+                        frame: FrameId(0),
+                        layer: None,
+                        unknown: vec![],
+                    }],
+                    physics: BTreeSet::from([PhysicsDomain::Thermal]),
+                    fidelity: FidelityPolicy {
+                        rungs: vec![FidelityRung::FiniteElement {
+                            order: 1,
+                            h_target: QtyAny::new(0.04, len_dims),
+                        }],
+                        error_budget: FidelityErrorBudget {
+                            relative_tol: 1.0e-5,
+                            absolute_tol: QtyAny::dimensionless(1.0e-12),
+                            max_work_units: Some(128),
+                        },
+                    },
+                    uncertainty: vec![],
+                    initial: Some(DraftInitialState {
+                        position: [QtyAny::new(0.0, len_dims); 3],
+                        orientation: [1.0, 0.0, 0.0, 0.0],
+                        linear_velocity: [QtyAny::new(0.0, vel_dims); 3],
+                        angular_velocity: [QtyAny::new(0.0, ang_vel_dims); 3],
+                        temperature: Some(QtyAny::new(300.0, temp_dims)),
+                        fission_power: None,
+                    }),
+                    nuclear_data: None,
+                    gravcomp: None,
+                }],
+                joints: Vec::new(),
+                gear_meshes: Vec::new(),
+                interfaces: Vec::new(),
+                sources: vec![SourceDecl {
+                    name: "top_heating".into(),
+                    target: SourceTarget::Port {
+                        entity: pan_id,
+                        port: "z_max".into(),
+                    },
+                    history: TimeHistory::Constant(QtyAny::new(400.0, power_dims)),
+                }],
+                probes: vec![ProbeDecl {
+                    name: "core_tc".into(),
+                    frame: FrameId(0),
+                    sample_rate: QtyAny::new(0.1, Dims([0, 0, -1, 0, 0, 0])),
+                    kind: ProbeKind::Thermocouple {
+                        location: pan_id,
+                        position: [
+                            QtyAny::new(pos[0], len_dims),
+                            QtyAny::new(pos[1], len_dims),
+                            QtyAny::new(pos[2], len_dims),
+                        ],
+                        time_constant: None,
+                    },
+                }],
+                controllers: Vec::new(),
+            },
+            &scenario,
+        )
+        .expect("admit 3D box")
+    };
+
+    // Out-of-box thermocouple position must refuse at lowering time.
+    assert!(
+        reg.lower(&build_box([0.50, 0.25, 0.04]), &cards).is_err(),
+        "out-of-box thermocouple position must refuse"
+    );
+
+    // Valid interior center registers a dedicated `probe_observers["core_tc"]`,
+    // reads 300.0 K at t = 0, and stays strictly cooler than the part volume mean
+    // after 600 s of top-face heating (+400 W on z_max).
+    let draft = build_box([0.15, 0.25, 0.04]);
+    let pan_entity = draft.input().parts[0].entity;
+    let mut lowered = reg
+        .lower(&draft, &cards)
+        .expect("lower positioned 3D thermocouple");
+    let read_core_t0 =
+        lowered
+            .probe_observers
+            .get("core_tc")
+            .expect("positioned thermocouple must register probe observer")(&lowered.system);
+    match read_core_t0 {
+        Some(Observed::Cell(t)) => assert!((t - 300.0).abs() < 1.0e-12, "got {t}"),
+        other => panic!("expected Observed::Cell(300.0), got {other:?}"),
+    }
+    with_cx(2631, |cx| {
+        for _ in 0..10 {
+            lowered
+                .system
+                .step(60.0, cx)
+                .expect("3D conduction heating step");
+        }
+    });
+    let t_core = match lowered.probe_observers["core_tc"](&lowered.system) {
+        Some(Observed::Cell(t)) => t,
+        other => panic!("expected Observed::Cell from core_tc, got {other:?}"),
+    };
+    let t_mean = match lowered.observers[&pan_entity](&lowered.system) {
+        Some(Observed::Cell(t)) => t,
+        other => panic!("expected Observed::Cell from volume mean, got {other:?}"),
+    };
+    assert!(
+        t_mean > 302.0 && t_core > 300.0 && t_core < t_mean - 0.5,
+        "interior center thermocouple must lag strictly cooler than volume mean during top heating: core={t_core:.4} K, mean={t_mean:.4} K"
+    );
+    assert!(
+        lowered.system.ledger().energy_residual_j().abs() <= 1.0e-6,
+        "3D conduction energy residual {} J",
+        lowered.system.ledger().energy_residual_j()
     );
 }
