@@ -12,6 +12,7 @@ mod adjoint;
 pub(crate) mod dro_cvar;
 mod engine;
 mod eval;
+pub(crate) mod galois_symmetry;
 mod spec;
 
 use std::fmt::Write as _;

@@ -597,14 +597,36 @@ pub(crate) fn evaluate_probes(
                     time_constant,
                     ..
                 } => {
-                    let raw = entity_series(
-                        trace,
-                        names,
-                        *location,
-                        &p.name,
-                        |s| s.temperature_k,
-                        "temperature_k",
-                    )?;
+                    let probe_key = format!("probe::{}", p.name);
+                    let raw = if let Some(samples) = trace.entities.get(&probe_key) {
+                        let vals: Vec<f64> = samples
+                            .iter()
+                            .map(|s| {
+                                s.temperature_k.ok_or_else(|| {
+                                    probe_refusal(
+                                        &p.name,
+                                        format!("`{probe_key}` has no lowered `temperature_k`"),
+                                    )
+                                })
+                            })
+                            .collect::<Result<_, _>>()?;
+                        if vals.is_empty() {
+                            return Err(probe_refusal(
+                                &p.name,
+                                format!("empty trace for `{probe_key}`"),
+                            ));
+                        }
+                        vals
+                    } else {
+                        entity_series(
+                            trace,
+                            names,
+                            *location,
+                            &p.name,
+                            |s| s.temperature_k,
+                            "temperature_k",
+                        )?
+                    };
                     let vals = if let Some(tau) = time_constant {
                         let mut out = vec![raw[0]];
                         for (i, &sample) in raw.iter().enumerate().skip(1) {

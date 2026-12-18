@@ -24,6 +24,7 @@ fs-ascent = { path = "../fs-ascent", optional = true }
 fs-airflow = { path = "../fs-airflow", features = ["component"] }
 fs-archive = { path = "../fs-archive" }
 fs-assimilate = { path = "../fs-assimilate" }
+fs-bisect = { path = "../fs-bisect" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-checker = { path = "../fs-checker" }
 fs-conduction = { path = "../fs-conduction", features = ["component"] }
@@ -45,6 +46,7 @@ fs-geom = { path = "../fs-geom" }
 fs-io = { path = "../fs-io" }
 fs-ir = { path = "../fs-ir" }
 fs-ivl = { path = "../fs-ivl" }
+fs-ladder = { path = "../fs-ladder" }
 fs-lbm = { path = "../fs-lbm" }
 fs-ledger = { path = "../fs-ledger" }
 fs-machine = { path = "../fs-machine" }
@@ -60,10 +62,12 @@ fs-multiphase = { path = "../fs-multiphase" }
 fs-nlmodal = { path = "../fs-nlmodal" }
 fs-opt = { path = "../fs-opt" }
 fs-package = { path = "../fs-package" }
+fs-plan = { path = "../fs-plan" }
 fs-porous = { path = "../fs-porous" }
 fs-ports = { path = "../fs-ports" }
 fs-project = { path = "../fs-project" }
 fs-qty = { path = "../fs-qty" }
+fs-race = { path = "../fs-race" }
 fs-render = { path = "../fs-render" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-report = { path = "../fs-report" }
@@ -72,6 +76,7 @@ fs-scenario = { path = "../fs-scenario" }
 fs-session = { path = "../fs-session" }
 fs-solver = { path = "../fs-solver" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
+fs-symmetry = { path = "../fs-symmetry" }
 fs-system = { path = "../fs-system", features = ["aero-slices", "cht-slices", "conduction-slices", "constitutive", "machine-slices", "nuclear-slices", "phs", "plate-slices"] }
 fs-thermal = { path = "../fs-thermal" }
 # IAPWS-IF97 water and Choi-Okos food properties for the kitchen appliance engine.
@@ -83,6 +88,7 @@ fs-tropical = { path = "../fs-tropical" }
 fs-uq = { path = "../fs-uq" }
 fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
+fs-vvreg = { path = "../fs-vvreg" }
 
 [dev-dependencies]
 fs-lbm = { path = "../fs-lbm", features = ["flow-test-hooks"] }

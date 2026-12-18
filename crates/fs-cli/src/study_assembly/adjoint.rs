@@ -1104,3 +1104,101 @@ pub(super) fn objective_verification_directions_with_scales(
     }
     (dirs, scales)
 }
+
+/// Artifact M4 hybrid adjoint physics diagnostics re-exported into L6 `fs-cli`,
+/// paired with [`LedgerSnapshotStore`] implementing L1
+/// `fs_ad::revolve::SnapshotStore<Vec<f64>>` directly atop `fs_ledger::Ledger`
+/// for byte-exact Revolve checkpoint spilling across long commercial-kitchen
+/// ASTM cycles.
+#[allow(unused_imports)]
+pub(crate) use fs_voi::hybrid_diagnostics::{
+    AdjointPhysicsDiagnostics, CandidateMechanism, CanonicalByteSnapshotStore, FimDiagnosticReport,
+    HybridDiagnosticError, HybridSwitchAdjointReport, HybridThermostatParams,
+    IftThermalEquilibriumReport, RankedMechanism, RevolveCycleAdjointReport, ThermalCycleParams,
+    evaluate_hybrid_thermostat_primal, run_hybrid_thermostat_saltation_adjoint,
+    run_ift_convective_radiative_adjoint, run_revolve_thermal_cycle_adjoint,
+};
+
+/// L6 implementation of L1 [`fs_ad::revolve::SnapshotStore`] that spills
+/// Revolve adjoint checkpoints byte-identically into an [`fs_ledger::Ledger`]
+/// content-addressed artifact store.
+#[allow(dead_code)]
+pub(crate) struct LedgerSnapshotStore<'a> {
+    ledger: &'a mut fs_ledger::Ledger,
+    keys: BTreeMap<u64, fs_blake3::ContentHash>,
+    /// Total canonical bytes spilled into `fs-ledger`.
+    pub bytes_spilled: u64,
+    /// Total canonical bytes restored from `fs-ledger`.
+    pub bytes_restored: u64,
+}
+
+#[allow(dead_code)]
+impl<'a> LedgerSnapshotStore<'a> {
+    /// Wrap an open `fs-ledger` instance as a byte-exact Revolve snapshot spill store.
+    pub(crate) fn new(ledger: &'a mut fs_ledger::Ledger) -> Self {
+        Self {
+            ledger,
+            keys: BTreeMap::new(),
+            bytes_spilled: 0,
+            bytes_restored: 0,
+        }
+    }
+}
+
+impl fs_ad::revolve::SnapshotStore<Vec<f64>> for LedgerSnapshotStore<'_> {
+    fn write(&mut self, key: u64, state: &Vec<f64>) {
+        let bytes = CanonicalByteSnapshotStore::encode_state(state);
+        self.bytes_spilled += bytes.len() as u64;
+        let receipt = self
+            .ledger
+            .put_artifact("revolve-snapshot-v1", &bytes, None)
+            .expect("ledger spill put_artifact succeeded");
+        self.keys.insert(key, receipt.hash);
+    }
+
+    fn read(&mut self, key: u64) -> Vec<f64> {
+        let hash = self
+            .keys
+            .get(&key)
+            .expect("ledger snapshot key present");
+        let bytes = self
+            .ledger
+            .get_artifact(hash)
+            .expect("ledger spill get_artifact succeeded")
+            .expect("ledger snapshot artifact present");
+        self.bytes_restored += bytes.len() as u64;
+        CanonicalByteSnapshotStore::decode_state(&bytes)
+    }
+
+    fn evict(&mut self, key: u64) {
+        self.keys.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod hybrid_m4_ledger_spill_tests {
+    use super::*;
+
+    #[test]
+    fn revolve_3600s_ledger_spill_matches_in_ram_binomial_adjoint() {
+        let mut ledger = fs_ledger::Ledger::open(":memory:").expect("in-memory ledger");
+        let mut spill = LedgerSnapshotStore::new(&mut ledger);
+        let params = ThermalCycleParams {
+            t_init_k: 295.0,
+            t_amb_k: 295.0,
+            heat_capacity_j_k: 52_000.0,
+            heater_power_w: 16_500.0,
+            loss_conductance_w_k: 14.5,
+            rad_coeff_w_k4: 1.8e-8,
+            dt_s: 1.0,
+            steps: 3_600,
+        };
+        let rep = run_revolve_thermal_cycle_adjoint(&params, 12, Some((&mut spill, 4)))
+            .expect("ledger-spilled 3600s revolve adjoint");
+        let stats = rep.spill_stats.expect("spill stats");
+        assert!(stats.spills > 0 && stats.restores > 0);
+        assert!(spill.bytes_spilled > 0 && spill.bytes_restored > 0);
+        assert!(rep.first_law_energy_defect_rel <= 1e-12);
+        assert!(rep.second_law_entropy_gen_j_k > 0.0);
+    }
+}

@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::{CommandOutput, OutputMode};
 
 #[path = "study_assembly/mod.rs"]
-mod assembly;
+pub(crate) mod assembly;
 #[path = "study_elasticity.rs"]
 mod elasticity;
 #[path = "study_thermal.rs"]

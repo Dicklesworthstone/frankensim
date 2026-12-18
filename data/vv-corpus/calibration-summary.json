@@ -1,0 +1,41 @@
+{
+  "schema": "frankensim.vv-calibration-summary.v1",
+  "conformal": {
+    "alpha": 0.1,
+    "empirical_coverage": 1.0,
+    "recalibrating": false,
+    "calibration_window_id": "d8eafb96cbf8c0a667edf0b799e365738fcc6b01e25cde501906b5a9993eb75a",
+    "crc_false_accept_loss": 100.0,
+    "crc_indeterminate_loss": 1.0,
+    "crc_risk_bound": 1.0,
+    "crc_empirical_risk": 0.42857142857142855,
+    "winkler_interval_score": 1.8189894035458565e-11,
+    "mean_crps": 8.818655682239926e-13,
+    "strata": [
+      {"stratum": "high-biot-conduction", "sample_count": 12, "min_bucket_floor": 10, "status": "calibrated", "empirical_coverage": 1.0, "conformal_quantile": 0.009094947017729282, "winkler_score": 1.8189894035458565e-11, "mean_crps": 8.818655682239926e-13},
+      {"stratum": "laminar-cht", "sample_count": 7, "min_bucket_floor": 10, "status": "below-floor-no-data", "empirical_coverage": null, "conformal_quantile": null, "winkler_score": null, "mean_crps": null},
+      {"stratum": "lumped-transient", "sample_count": 1, "min_bucket_floor": 10, "status": "below-floor-no-data", "empirical_coverage": null, "conformal_quantile": null, "winkler_score": null, "mean_crps": null},
+      {"stratum": "radiation", "sample_count": 1, "min_bucket_floor": 10, "status": "below-floor-no-data", "empirical_coverage": null, "conformal_quantile": null, "winkler_score": null, "mean_crps": null}
+    ]
+  },
+  "e_process": {
+    "alpha": 0.05,
+    "max_log_e_value": 0.0,
+    "any_rejected": false,
+    "changepoint_flagged": false,
+    "ebh_tested_count": 4,
+    "ebh_rejected_count": 0,
+    "alpha_wealth_remaining": 0.04072531249999999,
+    "per_stratum": [
+      {"stratum": "high-biot-conduction", "observations": 12, "log_e_value": 0.0, "rejected": false},
+      {"stratum": "laminar-cht", "observations": 7, "log_e_value": 0.0, "rejected": false},
+      {"stratum": "lumped-transient", "observations": 1, "log_e_value": 0.0, "rejected": false},
+      {"stratum": "radiation", "observations": 1, "log_e_value": 0.0, "rejected": false}
+    ]
+  },
+  "next_experiments": [
+    {"rank": 1, "candidate_id": "rig-fan-stall-pressure-sweep", "regime": "fan-stall-negative-slope", "marginal_log_det_gain": 3.662722832885701, "cumulative_log_det_gain": 3.662722832885701, "certified_optimality_ratio": 0.9735357151194387, "theoretical_floor_ratio": 0.6321205588285577, "rationale": "Resolves hardware-absent fan-stall hysteresis (frankensim-extreal-program-f85xj.4.5) and coupled duct impedance."},
+    {"rank": 2, "candidate_id": "rig-blockable-vent-leakage-sweep", "regime": "sealed-to-leaky-enclosure-transition", "marginal_log_det_gain": 3.417488727765632, "cumulative_log_det_gain": 7.080211560651333, "certified_optimality_ratio": 0.9735357151194387, "theoretical_floor_ratio": 0.6321205588285577, "rationale": "Identifies as-built vent leakage area and enclosure bypass flow (frankensim-extreal-program-f85xj.4.5)."},
+    {"rank": 3, "candidate_id": "crosscode-buoyant-cavity-reversal", "regime": "buoyancy-dominated-enclosure-cavity", "marginal_log_det_gain": 3.269399098630637, "cumulative_log_det_gain": 10.34961065928197, "certified_optimality_ratio": 0.9735357151194387, "theoretical_floor_ratio": 0.6321205588285577, "rationale": "Populates missing cross-code buoyancy-reversal reference (frankensim-extreal-program-f85xj.4.3)."}
+  ]
+}

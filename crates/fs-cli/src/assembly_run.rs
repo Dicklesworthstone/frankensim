@@ -8,6 +8,7 @@ mod adaptive;
 pub(crate) mod budget;
 pub(crate) mod certified_enclosure;
 pub(crate) mod cli;
+pub(crate) mod ldfi_hdd;
 pub(crate) mod report;
 
 use adaptive::AdaptiveRun;
@@ -547,6 +548,12 @@ impl AssemblyPipeline<'_> {
             .iter()
             .map(|p| (p.name.clone(), Vec::with_capacity(steps + 1)))
             .collect();
+        for probe_name in lowered.probe_observers.keys() {
+            entities.insert(
+                format!("probe::{probe_name}"),
+                Vec::with_capacity(steps + 1),
+            );
+        }
         let sample = |sys: &System, ents: &mut BTreeMap<String, Vec<EntitySample>>| {
             for part in &self.admitted.draft.input().parts {
                 let mut s = EntitySample::default();
@@ -608,6 +615,48 @@ impl AssemblyPipeline<'_> {
                     }
                 }
                 if let Some(vec) = ents.get_mut(&part.name) {
+                    vec.push(s);
+                }
+            }
+            for (probe_name, read) in &lowered.probe_observers {
+                let mut s = EntitySample::default();
+                match read(sys) {
+                    Some(Observed::Body {
+                        velocity_m_s: [vx, vy, vz],
+                        angular_velocity_rad_s: [wx, wy, wz],
+                    }) => s.motion = Some([vx, vy, vz, wx, wy, wz]),
+                    Some(Observed::Cell(t)) => s.temperature_k = Some(t),
+                    Some(Observed::Gas {
+                        temperature_k,
+                        pressure_pa,
+                        volume_m3,
+                        internal_energy_j,
+                    }) => {
+                        s.temperature_k = Some(temperature_k);
+                        s.pressure_pa = Some(pressure_pa);
+                        s.volume_m3 = Some(volume_m3);
+                        s.internal_energy_j = Some(internal_energy_j);
+                    }
+                    Some(Observed::HeatRate(q)) => s.heat_rate_w = Some(q),
+                    Some(Observed::VoxelCht {
+                        peak_temperature_k,
+                        base_heat_w,
+                    }) => {
+                        s.temperature_k = Some(peak_temperature_k);
+                        s.heat_rate_w = Some(base_heat_w);
+                    }
+                    Some(Observed::RotorLoads {
+                        thrust_n,
+                        torque_nm,
+                        induced_velocity_m_s,
+                    }) => {
+                        s.thrust_n = Some(thrust_n);
+                        s.torque_nm = Some(torque_nm);
+                        s.induced_velocity_m_s = Some(induced_velocity_m_s);
+                    }
+                    None => {}
+                }
+                if let Some(vec) = ents.get_mut(&format!("probe::{probe_name}")) {
                     vec.push(s);
                 }
             }

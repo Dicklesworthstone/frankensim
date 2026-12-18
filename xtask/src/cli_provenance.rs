@@ -13,8 +13,9 @@
 //! Non-solver read/help/meta/export/audit commands (`Help`, `HelpSchema`,
 //! `Version`, `Validate`, `PlanProgram`, `Report`, `Package`, `Lineage`,
 //! `ReplayAudit`, `MeshExport`, `TableExport`, `Explain`, `Compare`,
-//! `VvHarvest`) are explicitly closed-listed. Any new or unledgered physics
-//! CLI verb added to `fn dispatch` fails `check-cli-provenance` immediately.
+//! `VvHarvest`, `VvScorecard`) are explicitly closed-listed. Any new or
+//! unledgered physics CLI verb added to `fn dispatch` fails
+//! `check-cli-provenance` immediately.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,6 +53,8 @@ const NON_SOLVER_META_VARIANTS: &[&str] = &[
     "Validate",
     "Version",
     "VvHarvest",
+    // Read-only G12 scorecard renderer (`explain_card::run_vv_scorecard_command`).
+    "VvScorecard",
 ];
 
 /// Extract every `Command::<Variant>` match arm body inside `fn dispatch(...)`.

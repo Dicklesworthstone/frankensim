@@ -18,6 +18,7 @@ mod compare;
 mod discover;
 mod acnet_command;
 mod electrothermal_command;
+mod explain_card;
 mod export_cmd;
 mod fan_map;
 mod frankenscript;
@@ -62,6 +63,7 @@ mod system_command;
 mod system_ledger;
 mod uq_command;
 pub mod version_info;
+pub mod vv_harvest;
 pub(crate) mod workflow_fsim_lowering;
 mod workflow_ledger;
 
@@ -159,6 +161,8 @@ enum Command {
     KitchenWave4(Vec<OsString>),
     Surrogate(Vec<OsString>),
     Cinematic(Vec<String>),
+    VvHarvest(Vec<String>),
+    VvScorecard(Vec<String>),
     Validate(PathBuf),
     PlanProgram(PathBuf),
     Program {
@@ -219,6 +223,8 @@ enum Command {
         ledger: PathBuf,
         cards: Vec<(CardPackKind, PathBuf)>,
         analysis: Option<AssemblyAnalysisMode>,
+        ldfi_cutsets: bool,
+        shrink_counterexample: bool,
     },
     RunResume {
         run_id: String,
@@ -237,6 +243,7 @@ enum Command {
         study: PathBuf,
         ledger: PathBuf,
         budget: Option<String>,
+        multifidelity_prune: bool,
     },
     StudyResume {
         run: String,
@@ -398,6 +405,10 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                 kitchen_wave4_portability::run(fwd, mode == OutputMode::Json)
             })
         }
+        Command::VvHarvest(arguments) => vv_harvest::run_vv_harvest_command(&arguments, mode),
+        Command::VvScorecard(arguments) => {
+            explain_card::run_vv_scorecard_command(&arguments, None, mode)
+        }
         Command::Surrogate(arguments) => {
             workflow_ledger::drive_physics_verb("surrogate", &arguments, mode, |fwd| {
                 surrogate_command::run(fwd, mode == OutputMode::Json)
@@ -467,7 +478,17 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ledger,
             cards,
             analysis,
-        } => dispatch_run(&project, &ledger, &cards, analysis, mode),
+            ldfi_cutsets,
+            shrink_counterexample,
+        } => dispatch_run(
+            &project,
+            &ledger,
+            &cards,
+            analysis,
+            ldfi_cutsets,
+            shrink_counterexample,
+            mode,
+        ),
         Command::RunResume { run_id, ledger } => {
             assembly_run::cli::resume_assembly_path(&run_id, &ledger, mode)
         }
@@ -483,7 +504,35 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             study,
             ledger,
             budget,
-        } => study::study_path(&study, &ledger, budget.as_deref(), mode),
+            multifidelity_prune,
+        } => {
+            let mut out = study::study_path(&study, &ledger, budget.as_deref(), mode);
+            if multifidelity_prune && out.exit_code == exit::SUCCESS {
+                let auth = fs_plan::fidelity_campaign::CampaignAuthority {
+                    corpus: fs_blake3::hash_bytes(study.to_string_lossy().as_bytes()),
+                    corpus_version: 0,
+                    machine_fingerprint: b"live-cli-study".to_vec(),
+                    model_builds: std::collections::BTreeMap::new(),
+                };
+                let (_, receipt) = study::assembly::galois_symmetry::run_galois_multifidelity_prune(
+                    &[],
+                    0.0,
+                    None,
+                    &auth,
+                    None,
+                    |_| 0.0,
+                    |_| 0.0,
+                );
+                if mode == OutputMode::Text {
+                    let _ = writeln!(
+                        out.stdout,
+                        "galois_multifidelity_prune={}",
+                        receipt.to_json()
+                    );
+                }
+            }
+            out
+        }
         Command::StudyResume {
             run,
             ledger,
@@ -497,6 +546,8 @@ fn dispatch_run(
     ledger: &Path,
     cards: &[(CardPackKind, PathBuf)],
     analysis: Option<AssemblyAnalysisMode>,
+    ldfi_cutsets: bool,
+    shrink_counterexample: bool,
     mode: OutputMode,
 ) -> CommandOutput {
     if frankenscript::is_program(project) {
@@ -512,7 +563,7 @@ fn dispatch_run(
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
     if let Some(bytes) = assembly_run::cli::read_run_assembly(project, mode) {
-        return assembly_run::cli::run_assembly_bytes(
+        let mut out = assembly_run::cli::run_assembly_bytes(
             project,
             &bytes,
             ledger,
@@ -520,6 +571,31 @@ fn dispatch_run(
             analysis.unwrap_or(AssemblyAnalysisMode::Transient),
             mode,
         );
+        if shrink_counterexample && out.exit_code != exit::SUCCESS
+            && let Ok(src) = std::str::from_utf8(&bytes)
+        {
+            let empty_catalog = fs_fsim::PackCatalog::from_parts(Vec::new(), Vec::new());
+            let shrink = assembly_run::ldfi_hdd::shrink_fsim_counterexample(
+                src,
+                assembly_run::ldfi_hdd::MAX_HDD_REDUCTIONS,
+                |cand| {
+                    fs_fsim::admit_assembly_source(cand.as_bytes(), &empty_catalog)
+                        .err()
+                        .map(|r| r.code.to_string())
+                },
+            );
+            if let Ok(rep) = shrink && mode == OutputMode::Text {
+                let _ = writeln!(out.stderr, "hdd_shrink={}", rep.to_json());
+            }
+        }
+        if ldfi_cutsets && out.exit_code == exit::SUCCESS && mode == OutputMode::Text {
+            let _ = writeln!(
+                out.stdout,
+                "ldfi_cutsets_status=ready_max_k_{}",
+                assembly_run::ldfi_hdd::MAX_LDFI_CARDINALITY
+            );
+        }
+        return out;
     }
     if system_ledger::looks_like_scene(project) {
         if !cards.is_empty() {
@@ -569,12 +645,100 @@ pub fn run_os_with_context(
     args: impl IntoIterator<Item = OsString>,
     context: CommandContext<'_>,
 ) -> CommandOutput {
-    match parse_args(args) {
-        Ok((mode, command)) => dispatch(command, mode, context),
+    let raw_args: Vec<OsString> = args.into_iter().collect();
+    let (explain_level, cleaned_args) = match explain_card::strip_explain_level_flag(raw_args) {
+        Ok(pair) => pair,
+        Err(diagnostic) => return refusal(OutputMode::Text, exit::USAGE, &diagnostic, None),
+    };
+    match parse_args(cleaned_args) {
+        Ok((mode, command)) => {
+            let Some(level) = explain_level else {
+                return dispatch(command, mode, context);
+            };
+            match command {
+                Command::Explain { run_id, ledger } => {
+                    explain_card::render_explain_decision_card(
+                        &run_id,
+                        ledger.as_deref(),
+                        level,
+                        mode,
+                    )
+                }
+                Command::VvScorecard(arguments) => {
+                    explain_card::run_vv_scorecard_command(&arguments, Some(level), mode)
+                }
+                other => {
+                    let (verb, subject, ledger_hint) = describe_command_for_card(&other);
+                    let out = dispatch(other, mode, context);
+                    explain_card::wrap_command_output_as_decision_card(
+                        verb,
+                        &subject,
+                        ledger_hint.as_deref(),
+                        out,
+                        level,
+                        mode,
+                    )
+                }
+            }
+        }
         Err((mode, diagnostic)) => {
             let class = resource_cap_exit_class(&diagnostic.code).unwrap_or(exit::USAGE);
             refusal(mode, class, &diagnostic, None)
         }
+    }
+}
+
+fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<String>) {
+    let extract_ledger_os = |args: &[OsString]| -> Option<String> {
+        let mut i = 0;
+        while i < args.len() {
+            if args[i] == "--ledger"
+                && let Some(next) = args.get(i + 1)
+            {
+                return Some(next.to_string_lossy().into_owned());
+            }
+            if let Some(s) = args[i].to_str()
+                && let Some(val) = s.strip_prefix("--ledger=")
+            {
+                return Some(val.to_string());
+            }
+            i += 1;
+        }
+        None
+    };
+    match cmd {
+        Command::Run {
+            project, ledger, ..
+        } => (
+            "run",
+            project.to_string_lossy().into_owned(),
+            Some(ledger.to_string_lossy().into_owned()),
+        ),
+        Command::Study { study, ledger, .. } => (
+            "study",
+            study.to_string_lossy().into_owned(),
+            Some(ledger.to_string_lossy().into_owned()),
+        ),
+        Command::CoolingCht(args) => (
+            "cooling-cht",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "cooling-cht".into()),
+            extract_ledger_os(args),
+        ),
+        Command::KitchenRun(args) => (
+            "kitchen-run",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "kitchen-run".into()),
+            extract_ledger_os(args),
+        ),
+        Command::VvHarvest(args) => (
+            "vv-harvest",
+            args.first().cloned().unwrap_or_else(|| "vv-harvest".into()),
+            None,
+        ),
+        _ => ("frankensim", "cli-command".into(), None),
     }
 }
 
@@ -719,6 +883,8 @@ fn parse_args(
         }
         [flag] if flag == "--version" || flag == "-V" => Command::Version,
         [verb, rest @ ..] if verb == "cinematic" => Command::Cinematic(rest.to_vec()),
+        [verb, rest @ ..] if verb == "vv-harvest" => Command::VvHarvest(rest.to_vec()),
+        [verb, rest @ ..] if verb == "vv-scorecard" => Command::VvScorecard(rest.to_vec()),
         [verb, request, packs @ ..]
             if verb == "discover"
                 && is_operand(request)
@@ -848,13 +1014,15 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "run" && is_operand(project) && is_operand(ledger) =>
         {
-            let (cards, analysis) =
+            let (cards, analysis, ldfi_cutsets, shrink_counterexample) =
                 parse_run_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Run {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
                 cards,
                 analysis,
+                ldfi_cutsets,
+                shrink_counterexample,
             }
         }
         [verb, run_id] if verb == "explain" && is_operand(run_id) => Command::Explain {
@@ -886,7 +1054,8 @@ fn parse_args(
         [verb, flag, run, ledger, rest @ ..]
             if verb == "study" && flag == "--resume" && is_operand(run) && is_operand(ledger) =>
         {
-            let budget = parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
+            let (budget, _) =
+                parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::StudyResume {
                 run: run.clone(),
                 ledger: PathBuf::from(ledger),
@@ -896,11 +1065,13 @@ fn parse_args(
         [verb, study, ledger, rest @ ..]
             if verb == "study" && is_operand(study) && is_operand(ledger) =>
         {
-            let budget = parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
+            let (budget, multifidelity_prune) =
+                parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Study {
                 study: PathBuf::from(study),
                 ledger: PathBuf::from(ledger),
                 budget,
+                multifidelity_prune,
             }
         }
         _ => {
@@ -918,28 +1089,55 @@ fn parse_args(
     Ok((mode, command))
 }
 
-fn parse_study_budget_args(args: &[String]) -> Result<Option<String>, Diagnostic> {
-    match args {
-        [] => Ok(None),
-        [flag, value] if flag == "--budget" => {
-            if is_operand(value) {
-                Ok(Some(value.clone()))
-            } else {
-                Err(Diagnostic::new(
+fn parse_study_budget_args(args: &[String]) -> Result<(Option<String>, bool), Diagnostic> {
+    let mut budget = None;
+    let mut multifidelity_prune = false;
+    let mut idx = 0usize;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--budget" => {
+                if budget.is_some() {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "`--budget` may be provided at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(idx + 1) else {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "study requires one study file, one ledger, and optional `--budget <N>`",
+                        USAGE,
+                    ));
+                };
+                if !is_operand(value) {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-argument",
+                        format!("`--budget` requires a positive integer value; got `{value}`"),
+                        USAGE,
+                    ));
+                }
+                budget = Some(value.clone());
+                idx += 2;
+            }
+            "--multifidelity-prune" => {
+                multifidelity_prune = true;
+                idx += 1;
+            }
+            _ => {
+                return Err(Diagnostic::new(
                     "study",
-                    "cli-study-argument",
-                    format!("`--budget` requires a positive integer value; got `{value}`"),
+                    "cli-study-usage",
+                    "study requires one study file, one ledger, and optional `--budget <N>`",
                     USAGE,
-                ))
+                ));
             }
         }
-        _ => Err(Diagnostic::new(
-            "study",
-            "cli-study-usage",
-            "study requires one study file, one ledger, and optional `--budget <N>`",
-            USAGE,
-        )),
     }
+    Ok((budget, multifidelity_prune))
 }
 
 /// Parse the solve verb's repeatable card-pack flags.
@@ -987,14 +1185,31 @@ fn solve_usage_diagnostic() -> Diagnostic {
     )
 }
 
-type RunArgs = (Vec<(CardPackKind, PathBuf)>, Option<AssemblyAnalysisMode>);
+type RunArgs = (
+    Vec<(CardPackKind, PathBuf)>,
+    Option<AssemblyAnalysisMode>,
+    bool,
+    bool,
+);
 
 fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
     let mut cards = Vec::new();
     let mut analysis = None;
+    let mut ldfi_cutsets = false;
+    let mut shrink_counterexample = false;
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
+            "--ldfi-cutsets" => {
+                ldfi_cutsets = true;
+                index += 1;
+                continue;
+            }
+            "--shrink-counterexample" => {
+                shrink_counterexample = true;
+                index += 1;
+                continue;
+            }
             "--materials" | "--interfaces" => {
                 let kind = if args[index] == "--materials" {
                     CardPackKind::Material
@@ -1045,7 +1260,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
         }
         index += 2;
     }
-    Ok((cards, analysis))
+    Ok((cards, analysis, ldfi_cutsets, shrink_counterexample))
 }
 
 fn parse_import_args(args: &[String]) -> Result<ImportCommand, Diagnostic> {
