@@ -65,6 +65,9 @@ pub mod sdf;
 pub mod speculative;
 /// Analytic continuous contact timing for linearly moving sphere centres.
 pub mod swept_sphere;
+/// Continuous-time swept moving-solid BVH and analytic exponential-drag
+/// Lagrangian particle-solid transport (`frankensim-physika-uplift-root-0vyf4.12`).
+pub mod swept_solids;
 
 /// Frictionless single-contact impulse laws with explicit admissibility and work.
 pub mod impact;

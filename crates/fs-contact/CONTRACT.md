@@ -4917,3 +4917,13 @@ finds none.
 - **Bearing-scale determinacy short-circuit:** For `<= 6` bearings, linear independence is checked on bearing-aggregated normal wrench columns (so a 3-leg tripod with 4-point foot patches short-circuits in `0` iterations with `SupportBalanceStatus::StaticallyDeterminate`).
 - **Determinism & zero-alloc warm path:** Canonical lexicographical contact sorting + fixed sequential reduction make output bitwise-invariant to input permutation; caller-owned `SupportBalanceWorkspace` performs `0` heap allocations on warm calls; `Cx::checkpoint()` is polled every 16 iterations.
 - **No-claim boundary (`NumericalKind::Estimate`):** Redistribution selects a minimum-bending feasible rigid-support distribution and reports `max_cone_violation_ns` directly on post-`C_2`-projection impulses; it does not model true deformable foundation compliance.
+
+## Continuous-time swept moving-solid BVH & exponential-drag tracer transport (`swept_solids`, `frankensim-physika-uplift-root-0vyf4.12`)
+
+- `fs_contact::swept_solids` (`#![deny(unsafe_code)]`, deterministic `fs_math::det` + `fs_math::decay::decayed_fraction` + `fs_math::{next_up, next_down}`) provides:
+  - `subdivide_rotation_chords`: adaptive `<= 15°` SLERP rotation-chord subdivision (`cos_min < 0.99144486` => `ceil(24 * acos(cos_min) / pi)` uniform chords) with exact arc-sag AABB inflation and **sphere-spin elision** stripping rotation from spherical leaves so fast-spinning spheres never generate false curved-chord hits.
+  - `SweptSolidScene`: flat preorder escape-index BVH over arc-sag-expanded swept body AABBs + propagated `OrientedSlab3` thin-axis secondary slabs + watertight exact-volume Plücker triangle mesh raycast (`SweptTriMesh`) + `birth_substep..retire_substep` mid-frame shard life windows.
+  - Multi-contact local-frame departure tracking (`MAX_TRACER_CONTACTS = 4`), static-wall pinch guard, embedded-start outward reverse-cast recovery, typed `TracerOutcome::Trapped` on pinch overflow, and ULP-safe surface separation `separated(point, normal, skin)` valid up to `|point| = 1e9 m`.
+  - Unconditionally stable `integrate_stokes_drag_exact` matching the analytical exponential relaxation ODE to `< 1e-13` across `dt / tau in [1e-9, 1e6]`, continuous two-branch `unwrap_euler_xyz`, zero-alloc `compact_active_tracers`, and mass-conserving `QuarticDensityGrid3` splatting.
+- **Explicit coupling no-claim boundary (`Color::Estimated`):** Particle-solid transport is explicitly one-way coupled (solids deflect tracers; tracers exert zero back-reaction force on solids unless coupled externally). Ambient fluid velocities come exclusively from a caller-supplied `VelocityField`.
+
