@@ -484,3 +484,29 @@ of an unprovided constitutive law. The SI vessel adapter owns that original-law
 binding. Focused tests recover the Newtonian spectrum, nonlinear flux-wave speed,
 an independent uneliminated-surface generalized-QZ reference, and the nonzero
 surface differential-viscosity gradient term.
+
+## Certified real & complex roots, set-valued multiplicity, and completeness (`complex_roots`, bead `frankensim-sj31i.47`)
+
+- `complex_roots::{ComplexInterval, RootDomain, MultiplicityAuthority, ComplexRootCluster,
+  RootCompleteness, ComplexRootConfig, ComplexRootReport, clenshaw_complex_interval,
+  krawczyk_complex_step, certify_winding_multiplicity, certified_complex_roots,
+  verify_complex_root_report}`:
+  - classifies stored coefficients before search (`IdenticallyZero` -> `WholeDomainRoots`,
+    `NonzeroConstant` -> `NoRoots`, `Nonconstant { degree }`);
+  - evaluates both `p(Z)` and `p'(Z)` in outward-rounded `ComplexInterval` arithmetic and applies
+    the 2-D complex Krawczyk contraction test for certified exclusion (`K(Z) ∩ Z = ∅`) and simple
+    existence/uniqueness (`K(Z) ⊂ int(Z)`, `ExactSimpleKrawczyk`);
+  - proves exact total algebraic multiplicity `N(B)` on repeated or tightly clustered roots via
+    `certify_winding_multiplicity`, subdividing `∂B` until every oriented boundary segment maps
+    strictly inside an open half-plane avoiding `0` so the integer quarter-turn sum `∑ ΔH = 4 N(B)`
+    is topologically exact in `ℤ`;
+  - keeps unresolved boxes, boundary-straddling roots, and exhausted budgets explicitly as
+    `UnresolvedRange` / `RootCompleteness::Partial` (never laundered into `Complete`), verifies
+    conjugate-pairing consistency on conjugate-symmetric regions, and exposes independent
+    certifier-of-certifier verification (`verify_complex_root_report`).
+- `tests/complex_roots_battery.rs` covers G0 polynomial classifications & refusals, G1 simple real
+  and complex-conjugate Krawczyk isolation, G2 repeated roots `(x-r)^2`, `(x-r)^3`, and tight
+  Wilkinson clusters via Argument-Principle winding counts, G3 affine physical-domain invariance and
+  extreme-domain overflow safety, G4 cancellation and budget-exhaustion `Partial` honesty, and G5
+  bitwise replay determinism.
+

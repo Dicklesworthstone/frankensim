@@ -19,6 +19,9 @@
 pub mod budget;
 pub mod cheb2;
 pub mod colleague;
+/// Certified real/complex root isolation, set-valued multiplicity via the
+/// open-half-plane Argument Principle, and explicit completeness (`sj31i.47`).
+pub mod complex_roots;
 pub(crate) mod fma;
 pub mod fourier;
 pub mod orr_sommerfeld;
