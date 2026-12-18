@@ -1,0 +1,66 @@
+(assembly "planar_four_bar_linkage"
+  (version 1) (units "SI") (seed 0x4b)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.2s :dt 0.002s :sample-rate 500Hz)
+  ; Grashof crank-rocker four-bar transmission (l1=0.24 m, l2=0.08 m, l3=0.20 m,
+  ; l4=0.18 m; s+l=0.32 m < p+q=0.38 m) lowered onto fs_kinematics
+  ; PlanarFourBarTransmission + fail-closed fs_machine RotatingMachineMonitor
+  ; observing shaft speed and aluminum housing temperature.
+  ; Bead frankensim-rc-1109-root-3gc12.28.7 / .28.15.
+  (part "crank" :kind rigid-body
+    :geometry (box 0.08m 0.08m 0.02m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 12rad/s)))
+  (part "rocker" :kind rigid-body
+    :geometry (box 0.08m 0.08m 0.02m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0.24m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s)
+              :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (part "housing" :kind solid
+    :geometry (box 0.10m 0.08m 0.04m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (thermal) :fidelity lumped)
+  (joint "crank_pivot" :kind revolute :parent root :child "crank"
+    :axis (0 0 1))
+  (joint "rocker_pivot" :kind revolute :parent root :child "rocker"
+    :axis (0 0 1) :damping 0.005N*m*s/rad)
+  (interface "four_bar" :kind mechanical-contact :a "crank" :b "rocker"
+    :card "steel pinion"
+    :family "planar-four-bar"
+    :query-at (l1_ground 0.24m l2_crank 0.08m l3_coupler 0.20m l4_rocker 0.18m
+               initial_crank_angle 0.6 branch_sign 1 min_transmission_sin 0.001
+               coupler_stiffness 2000N*m/rad))
+  (interface "spindle_monitor" :kind mechanical-contact :a "crank" :b "housing"
+    :card "100Cr6 chrome bearing steel"
+    :family "rotating-machine-monitor"
+    :query-at (temp_k_min 253.15K temp_k_max 393.15K
+               speed_min 0rad/s speed_max 628.3185307179587rad/s
+               load_n_min 10N load_n_max 25000N
+               primary_limit_n 19500N
+               nominal_radial_load_n 1200N nominal_axial_load_n 0N
+               ambient_temp_k 293.15K
+               pinion_teeth 20 gear_teeth 40 module_m 0.002m face_width_m 0.015m
+               pressure_angle_rad 0.3490658503988659
+               bearing_elements 9 bearing_pitch_diameter_m 0.0385m
+               bearing_element_diameter_m 0.007938m
+               bearing_contact_angle_rad 0
+               bearing_diametral_clearance_m 0.00001m
+               bearing_contact_stiffness_n_per_m3_2 7500000000
+               bearing_dynamic_load_rating_n 14000N))
+  (probe "crank_angle" :kind field-quantity :target "crank"
+    :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 500Hz)
+  (probe "crank_spin" :kind field-quantity :target "crank"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 500Hz)
+  (probe "rocker_spin" :kind field-quantity :target "rocker"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 500Hz)
+  (requirement "rocker_spin_bounded" :probe "rocker_spin" :stat max :relation at-most :limit 10rad/s)
+)

@@ -1720,7 +1720,7 @@ members = [
             "docs/WRITING_A_COMPONENT.md",
             "docs/EMERGENCE_CHECKLIST.md",
             "scripts/e2e/assemblies.sh",
-            "crates/fs-system/src/lowering.rs",
+            "crates/fs-system/src/lowering/builtins.rs",
             "crates/fs-system/src/lowering/owners.rs",
         ] {
             copy_rel(rel);
@@ -1747,10 +1747,11 @@ members = [
         }
         let ref_path = base.join("docs/ASSEMBLY_REFERENCE.md");
         let original = std::fs::read_to_string(&ref_path).unwrap();
-        let drifted = original.replace(
-            "| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring` |\n",
-            "",
-        );
+        let drifted: String = original
+            .lines()
+            .filter(|line| !line.starts_with("| `gear_mesh:involute-gear-mesh`"))
+            .map(|line| format!("{line}\n"))
+            .collect();
         assert_ne!(original, drifted);
         std::fs::write(&ref_path, drifted).unwrap();
         let (drifted_violations, _) = check_authoring_guides(&base, &readme);

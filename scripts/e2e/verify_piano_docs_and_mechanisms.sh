@@ -87,8 +87,41 @@ fi
 
 # 2. Verify fs-kinematics & fs-machine Component v1 conformance + lowering + docs lockstep.
 run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --features slices,machine-slices --test kinematics_machine_components
-run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,machine-slices machine_slices_lowering_registers_four_bar_and_cam_follower
+run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,machine-slices machine_slices_lowering_registers_four_bar_cam_and_monitor
 run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices assembly_reference_generated_tables_match_live_registry
+
+# 2b. Live frankensim run E2E on involute_gear_pair.fsim and planar_four_bar_linkage.fsim
+#     (exercising PlanarFourBarTransmission + RotatingMachineMonitor + bit-exact replay).
+run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --bin frankensim
+FS_BIN="$ROOT/target/debug/frankensim"
+E2E_TMP="$(mktemp -d "${TMPDIR:-/tmp}/fsim-mech-e2e.XXXXXX")"
+run_with_timeout 120 "$FS_BIN" --json run "$ROOT/examples/assemblies/involute_gear_pair.fsim" "$E2E_TMP/gear.db" \
+    --materials "$ROOT/examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk" \
+    --interfaces "$ROOT/examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk" > "$E2E_TMP/gear.json"
+grep -q '"status":"completed"' "$E2E_TMP/gear.json"
+grep -q '"stages_completed":6' "$E2E_TMP/gear.json"
+
+for rep in 1 2; do
+    run_with_timeout 120 "$FS_BIN" --json run "$ROOT/examples/assemblies/planar_four_bar_linkage.fsim" "$E2E_TMP/fourbar_${rep}.db" \
+        --materials "$ROOT/examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk" \
+        --materials "$ROOT/examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk" \
+        --interfaces "$ROOT/examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk" \
+        --interfaces "$ROOT/examples/assemblies/packs/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil.fsintpk" > "$E2E_TMP/fourbar_${rep}.json"
+    grep -q '"status":"completed"' "$E2E_TMP/fourbar_${rep}.json"
+    grep -q '"stages_completed":6' "$E2E_TMP/fourbar_${rep}.json"
+done
+run_with_timeout 60 "$FS_BIN" --json replay-audit "$E2E_TMP/fourbar_1.db" "$E2E_TMP/fourbar_2.db" > "$E2E_TMP/fourbar_replay.json"
+grep -q '"status":"clean"' "$E2E_TMP/fourbar_replay.json"
+grep -q '"clean":true' "$E2E_TMP/fourbar_replay.json"
+python3 -c '
+import json, sys
+r1 = json.load(open(sys.argv[1]))
+r2 = json.load(open(sys.argv[2]))
+h1, h2 = r1["run"], r2["run"]
+assert h1 == h2, f"four-bar replay run hash drifted: {h1} != {h2}"
+assert r1["checker"] == "pass", f"four-bar checker failed: {r1}"
+print("four_bar_replay_verified", h1)
+' "$E2E_TMP/fourbar_1.json" "$E2E_TMP/fourbar_2.json"
 
 # 3. Verify xtask truth-surface, layer, dependency, lock, and state-charter gates.
 run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" -p xtask
@@ -115,7 +148,7 @@ if printf '%s\n' "$LOCKS_OUT" | grep -q 'engine-piano/Cargo.lock'; then
     exit 1
 fi
 
-SUMMARY_JSON="$(printf '{"schema":"frankensim.e2e.verify-piano-docs-and-mechanisms.v1","status":"pass","piano_wasm_sha256":"%s","piano_wasm_bytes":%s,"full_node_suite":%s,"checks":["piano_wasm","kinematics_machine_components","machine_slices_lowering","assembly_reference_lockstep","check-layers","check-deps","check-docs","check-maturity","check-standalone-locks","check-state-charters"]}' \
+SUMMARY_JSON="$(printf '{"schema":"frankensim.e2e.verify-piano-docs-and-mechanisms.v1","status":"pass","piano_wasm_sha256":"%s","piano_wasm_bytes":%s,"full_node_suite":%s,"checks":["piano_wasm","kinematics_machine_components","machine_slices_lowering_including_rotating_machine_monitor","involute_gear_pair_fsim_e2e","planar_four_bar_linkage_fsim_e2e_replay","assembly_reference_lockstep","check-layers","check-deps","check-docs","check-maturity","check-standalone-locks","check-state-charters"]}' \
     "$PIANO_WASM_SHA256" "$PIANO_WASM_BYTES" "$([[ "$RUN_FULL_NODE" -eq 1 ]] && echo true || echo false)")"
 
 printf '%s\n' "$SUMMARY_JSON"

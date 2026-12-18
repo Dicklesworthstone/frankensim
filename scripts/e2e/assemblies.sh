@@ -101,7 +101,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/turek_hron_fsi.fsim"
   "$ASM_DIR/double_pendulum.fsim"
   "$ASM_DIR/articulated_arm_7dof.fsim"
-  "$ASM_DIR/fuel_pin_fe_centreline.fsim")
+  "$ASM_DIR/fuel_pin_fe_centreline.fsim"
+  "$ASM_DIR/planar_four_bar_linkage.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -231,6 +232,7 @@ run_case turek_fsi "$ASM_DIR/turek_hron_fsi.fsim" --materials "$WATER_PACK"
 run_case double_pend "$ASM_DIR/double_pendulum.fsim" --materials "$STEEL_PACK"
 run_case arm_7dof "$ASM_DIR/articulated_arm_7dof.fsim" --materials "$STEEL_PACK"
 run_case fuel_pin_fe "$ASM_DIR/fuel_pin_fe_centreline.fsim" --materials "$UO2_PACK" --materials "$SPERT3_PACK" --interfaces "$PWR_COOL_PACK"
+run_case planar_four_bar "$ASM_DIR/planar_four_bar_linkage.fsim" --materials "$STEEL_PACK" --materials "$ALUM_PACK" --interfaces "$GEAR_ISO_PACK" --interfaces "$BOUGOFFA_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -1031,6 +1033,18 @@ fpe_peak = max(pfpe); fpe_rel_res = wres(e_fpe) / wlfpe["dissipated_j"]
 assert len(pfpe) == 81 and pfpe[0] == 650.0 and pfpe[0] < pfpe[-1] < fpe_peak < 1200.0 and fpe_rel_res < 1e-5
 bv_fpe = check_req_budgets(e_fpe, ["pin_mean_temp_domain"])
 
+# Grashof crank-rocker four-bar transmission + RotatingMachineMonitor (.28.7 / .28.15)
+e_fb = ld("planar_four_bar.explain.json"); pfb = probes(e_fb); wlfb = e_fb["window_ledger"]["totals"]
+fb_ifaces = [n for i in e_fb["lowering_receipt"]["body"]["interfaces"] for n in i["created_nodes"]]
+assert "machine_four_bar:four_bar" in fb_ifaces and "machine_four_bar_coupler:four_bar" in fb_ifaces
+assert "machine_monitor:spindle_monitor" in fb_ifaces
+fb_bal = abs(wlfb["stored_change_j"] + wlfb["dissipated_j"] + wlfb["numerical_loss_j"])
+assert len(pfb["crank_spin"]) == 101 and abs(pfb["crank_spin"][0] - 12.0) < 1e-12
+assert 0.0 < pfb["crank_spin"][-1] < 12.0 and max(pfb["rocker_spin"]) > 4.0
+assert wlfb["dissipated_j"] > 0.0 and wlfb["entropy_generated_j_per_k"] > 0.0
+assert fb_bal < 1e-12 and wres(e_fb) < 1e-14
+bv_fb = check_req_budgets(e_fb, ["rocker_spin_bounded"], roundoff_measured=False)
+
 # Every tracked gallery assembly and explain artifact is exercised with an eight-term verdict table (bead .11.8 Accept).
 tracked_fsim = {str(p) for p in pathlib.Path("examples/assemblies").glob("*.fsim")}
 covered_fsim = {p for p in inputs if p.endswith(".fsim")}
@@ -1164,6 +1178,10 @@ receipt = {
     "fuel_pin_fe_centreline": {"run": ld("fuel_pin_fe.run.json")["run"], "verdict": bv_fpe,
       "peak_temp_k": fpe_peak, "final_temp_k": pfpe[-1],
       "errors": {"energy_residual_j": wres(e_fpe), "energy_residual_rel": fpe_rel_res}},
+    "planar_four_bar_linkage": {"run": ld("planar_four_bar.run.json")["run"], "verdict": bv_fb,
+      "final_crank_spin_rad_s": pfb["crank_spin"][-1], "peak_rocker_spin_rad_s": max(pfb["rocker_spin"]),
+      "dissipated_j": wlfb["dissipated_j"],
+      "errors": {"ledger_sum_j": fb_bal, "energy_residual_j": wres(e_fb)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n", "pf_supercritical_re", "fp_ood_temp", "rb_low_re"]},
 }
