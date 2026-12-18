@@ -2,6 +2,7 @@
   "schema": "frankensim-doc-facts-inventory-v1",
   "manifests": [
     "crates/fs-acnet/Cargo.toml",
+    "crates/fs-acoustics/Cargo.toml",
     "crates/fs-ad/Cargo.toml",
     "crates/fs-adjoint/Cargo.toml",
     "crates/fs-aeroac/Cargo.toml",
@@ -173,6 +174,7 @@
   ],
   "contracts": [
     "crates/fs-acnet/CONTRACT.md",
+    "crates/fs-acoustics/CONTRACT.md",
     "crates/fs-ad/CONTRACT.md",
     "crates/fs-adjoint/CONTRACT.md",
     "crates/fs-aeroac/CONTRACT.md",
@@ -358,6 +360,7 @@
     "crates/fs-acnet/tests/prepare.rs",
     "crates/fs-acnet/tests/sequence.rs",
     "crates/fs-acnet/tests/xr.rs",
+    "crates/fs-acoustics/tests/acoustics_ladder.rs",
     "crates/fs-ad/tests/conformance.rs",
     "crates/fs-ad/tests/la_dual_bridge_casebook.rs",
     "crates/fs-ad/tests/saltation.rs",

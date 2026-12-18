@@ -1,0 +1,22 @@
+[package]
+name = "fs-acoustics"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "NVH and acoustics formulation ladder (bead frankensim-ext-acoustics-core-0ja4): semantic logarithmic QoIs (SPL/SWL/IEC-61672), 1-D characteristic duct networks and mufflers, interior Helmholtz FEM and symplectic time-domain cavities, power-reciprocal structural-acoustic coupling, Burton-Miller exterior BEM radiation, uniform-flow convected propagation, and identity-preserving NVH sources."
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[dependencies]
+fs-bem = { path = "../fs-bem" }
+fs-blake3 = { path = "../fs-blake3" }
+fs-evidence = { path = "../fs-evidence" }
+fs-exec = { path = "../fs-exec" }
+fs-la = { path = "../fs-la" }
+fs-math = { path = "../fs-math" }
+
+[lints]
+workspace = true
