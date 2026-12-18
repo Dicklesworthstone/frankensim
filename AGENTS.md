@@ -1076,15 +1076,23 @@ Do not use broad scripted rewrites where a hand patch is safer.
 
 ## Current Repository State
 
-As of 2026-11-09 (replace the dated facts when they change):
+As of 2026-12-18 (replace the dated facts when they change):
 
 - The workspace is described in "Workspace Map" above.
-- The workspace has not compiled as a whole with default features since
-  2026-10-23 (bead `frankensim-g7u99`). Single crates do compile; check the
-  ones you touch.
+- `cargo check --workspace --lib --bins --tests` (default features) passed
+  on 2026-12-18 on main 4dc50c83be plus additive changes (fs-cli's
+  machine-bearing verb, then unlanded, and the fs-system facility
+  registration that landed as aa55d29649). It type-checks every target; it
+  does not link or run them. Still compile and test the crates you touch.
+- Known red on main: `fs-runtime` `robotics_referee`
+  `e2e_d2_determinism_replay_and_snapshot_resume` (bead `frankensim-j2tq8`).
 - `suite-receipt.json` is from 2026-08-01 and is not green. No retained
   receipt describes the current tree. Do not cite it as current evidence.
-- `README.md` was last revised on 2026-10-16 and is behind the code.
+- `README.md` was revised through 2026-12-18. Its count badges and capability
+  matrix are derived; `cargo run -p xtask -- check-docs` checks them.
+- The shared checkout's `.git/index.lock` has frozen its index since
+  2026-12-17 23:55Z, so `git status` there shows committed files as staged
+  changes (`MM`). Compare files with `git diff HEAD`, not with the index.
 
 ---
 
