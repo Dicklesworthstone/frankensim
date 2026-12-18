@@ -2,7 +2,7 @@
   "schema": "frankensim-source-manifest-v1",
   "identity_domain": "org.frankensim.xtask.source-manifest.v1",
   "identity_version": 1,
-  "manifest_identity": "2588cbfd6cc650605e73ea4410480e34517e283d4397cb0f5aac52bba80c2193",
+  "manifest_identity": "1b1f1c3615b015a9a10c6c123908f8840e32e8efb7740ff1776f341db7119775",
   "bead_id": "frankensim-extreal-program-f85xj.13.2",
   "authority": "canonical structural inventory over exact Git-index non-tracker bytes; release observations are intentionally unbound here",
   "release_binding": {
@@ -15,7 +15,7 @@
     "repository": "https://github.com/Dicklesworthstone/frankensim",
     "workspace_version": "0.0.1",
     "source_root_domain": "org.frankensim.xtask.source-root.v1",
-    "source_root": "1496634b536d8d8a9fc503dfdff8c40f0e08307fe66e0b05d3d02c2c4486fce2",
+    "source_root": "5cd8338dc8dec03264f69505ad7a8341ad081368b162da9eb22a83c516635e6c",
     "tracked_file_count": 29312,
     "excluded_paths": [".beads/**", "frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json"],
     "files": [
@@ -18180,7 +18180,7 @@
       {"path": "crates/fs-mbd/tests/contact_nonsmooth_e2.rs", "git_mode": "100644", "bytes": 19090, "content_blake3": "8fec21106b10010fcee6e3674f5e219854c3959b9279929b0c8e6c864b0d2951"},
       {"path": "crates/fs-mbd/tests/conveyor_surfacevel.rs", "git_mode": "100644", "bytes": 31357, "content_blake3": "e4298286650814c93468f30039e140e601d76a776364c2285dfa95527bb54e12"},
       {"path": "crates/fs-mbd/tests/derivatives.rs", "git_mode": "100644", "bytes": 113190, "content_blake3": "48a88eb070a1b1e5adaa605518c6593ba4f53081f14e0ff53ea3df7fc088dfd5"},
-      {"path": "crates/fs-mbd/tests/discrete_metric.rs", "git_mode": "100644", "bytes": 109855, "content_blake3": "88d652206464e776fcfb3f755e167f38b86afa73c17efd249a0e64148bb2bec9"},
+      {"path": "crates/fs-mbd/tests/discrete_metric.rs", "git_mode": "100644", "bytes": 111978, "content_blake3": "e6318d619c7bee71788126f93f277b2fa994d58d8624f5654c627a2e14f4c2e4"},
       {"path": "crates/fs-mbd/tests/driven_work.rs", "git_mode": "100644", "bytes": 22411, "content_blake3": "1cf768fec110a1ac5a29bc8a4f0920511e375dabc211bcc203454fcd2f19fa3c"},
       {"path": "crates/fs-mbd/tests/energy.rs", "git_mode": "100644", "bytes": 17830, "content_blake3": "b5573921699bc680fdcd62a40456b968ec159300651ae30e80747e8ef2ffbbb4"},
       {"path": "crates/fs-mbd/tests/frictional_contact_step.rs", "git_mode": "100644", "bytes": 19616, "content_blake3": "b31aa3480a5aacb0c122800a83fe50617bc5ccc5d1cebab5c1c8f1b0be875626"},

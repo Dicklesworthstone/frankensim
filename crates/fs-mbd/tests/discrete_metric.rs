@@ -2354,6 +2354,22 @@ fn box_qp_projected_newton_warmstart_report_and_zero_warm_alloc() {
     let qn_cold = qn.clone();
     let vn_cold = vn.clone();
 
+    // Rejected checkpoint inputs must not
+    // turn the following solve into a cold start or discard its diagnostics.
+    let forces = ws.constraint_warmstart().to_vec();
+    assert_eq!(forces.len(), constraints.len());
+    assert!(forces.iter().any(|&f| f != 0.0));
+    assert!(matches!(
+        ws.restore_constraint_warmstart(&[1.0, f64::NAN]),
+        Err(DiscreteMetricError::NonFinite { index: 1, .. })
+    ));
+    assert!(matches!(
+        ws.restore_constraint_warmstart(&[0.0; 9]),
+        Err(DiscreteMetricError::CapacityExceeded { required: 9, .. })
+    ));
+    assert_eq!(ws.constraint_warmstart(), forces);
+    assert_eq!(ws.last_box_qp_report(), Some(rep_cold));
+
     // Warm step on identical state starts at the exact optimal iterate -> converges in <= 1 iter.
     let rec_warm =
         step_discrete_metric_into(&model, &q0, &v0, &inputs, &mut art_ws, &mut ws, &mut qn, &mut vn)
@@ -2379,6 +2395,40 @@ fn box_qp_projected_newton_warmstart_report_and_zero_warm_alloc() {
         assert!((qn[i] - qn_cold[i]).abs() <= 1.0e-11);
     }
 
+    let mut restored = DiscreteMetricWorkspace::new(&model, 8).expect("fresh workspace");
+    let fresh = restored.allocation_snapshot();
+    restored.restore_constraint_warmstart(&forces).unwrap();
+    assert!(restored.last_box_qp_report().is_none());
+    let mut qr = vec![0.0; nq];
+    let mut vr = vec![0.0; nv];
+    let resumed = step_discrete_metric_into(
+        &model,
+        &q0,
+        &v0,
+        &inputs,
+        &mut ArticulatedWorkspace::new(&model),
+        &mut restored,
+        &mut qr,
+        &mut vr,
+    )
+    .expect("restored box_qp step");
+    assert_eq!(resumed, rec_warm);
+    assert_eq!(restored.last_box_qp_report(), Some(rep_warm));
+    for (a, b) in qr.iter().chain(&vr).zip(qn.iter().chain(&vn)) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    // Inactive rows are part of the iterate even at either signed zero.
+    let sparse = [-0.0, 0.25, 0.0];
+    restored.restore_constraint_warmstart(&sparse).unwrap();
+    assert_eq!(restored.constraint_warmstart().len(), sparse.len());
+    for (saved, loaded) in sparse.iter().zip(restored.constraint_warmstart()) {
+        assert_eq!(saved.to_bits(), loaded.to_bits());
+    }
+    restored.restore_constraint_warmstart(&[]).unwrap();
+    assert!(restored.constraint_warmstart().is_empty());
+    assert!(restored.last_box_qp_report().is_none());
+    assert_eq!(restored.allocation_snapshot(), fresh);
+
     // Unconstrained step clears last_box_qp_report cleanly.
     let unconstrained = DiscreteMetricInputs {
         constraints: &[],
@@ -2396,6 +2446,7 @@ fn box_qp_projected_newton_warmstart_report_and_zero_warm_alloc() {
     )
     .expect("unconstrained step");
     assert!(ws.last_box_qp_report().is_none());
+    assert!(ws.constraint_warmstart().is_empty());
 
     // Zero heap allocations across cold + warm + unconstrained steps (including BoxQpWorkspace).
     assert_eq!(ws.allocation_snapshot(), snap_before);
