@@ -42,14 +42,14 @@
     "core_temp_k": {
       "label": "model probe temperature, mid-depth in the pan's centre",
       "timestamps_s": [0.0, 9180.0, 52620.0],
-      "values": [330.34999999999997, 294.23015426448825, 277.6809799271064],
+      "values": [330.34999999999997, 294.3984550267948, 277.52617460398295],
       "unit": "K"
     },
     "scalars": {}
   },
   "conservation": {
-    "energy_residual_rel": 6.260117049377467e-16,
-    "mass_residual_rel": 6.744954278433854e-16,
+    "energy_residual_rel": 6.983513067604082e-16,
+    "mass_residual_rel": 8.015949235900275e-17,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
   },
@@ -59,11 +59,11 @@
       "loose_bound": 1.7704812340196496
     }
   },
-  "render_git_sha": "19bad6764c895f16731d3dc27ff820c34146fbf7",
+  "render_git_sha": "6eb125207733716a89a657dac237455bca2ca677",
   "model": {
     "component": "fs-cli kitchen_cooling: one pan alone in its medium, the sauce an F1 one-sided slab through its depth (16 cells) with evaporation from its top, its floor in the room's air or the bath's water, 60 s steps",
     "assumptions": [
-      "The food in a pan is its centre column: a one-sided F1 slab through the food's depth, floor to top. The pan's side walls are not modelled: in the hours the rule allows, their cooling reaches a few centimetres into the food, short of the centre of a hotel pan, so the centre's times stand while the pan's heat release near its walls is understated.",
+      "The food in a pan is modelled in 3-D on one symmetric quarter-pan grid (4 x 6 vertical F1 porous food columns spanning half-width by half-length, mirror-symmetric at the centre planes), coupled at every depth cell by conservative implicit lateral conduction to the pan's four vertical stainless side walls. The core probe reads mid-depth in the centre column, and the worst point is the warmest (or, in holding, coldest) cell in the 3-D pan.",
       "The food cools by conduction and moisture transport; stirring and natural convection inside thin liquids (stock, thin soup) are not modelled, so those cool faster than shown.",
       "The pan's metal adds no resistance or heat capacity: a hotel pan's wall conducts at under 1e-4 m^2 K/W and holds a few per cent of the food's heat.",
       "Air faces: forced flow along the pan's long side (flat plate, laminar below Re 5e5) and horizontal-plate natural convection combined as a cube sum (Churchill 1977), plus grey radiation to surroundings at the air's temperature; a face below every natural-convection card's range conducts with Nu = 1.",
@@ -74,26 +74,26 @@
       "An ice bath holds the pan's floor in still water at the ice point until its ice is gone, then the water warms; the bath gains from the air around it (the kitchen's unless the request names another, such as a walk-in's) through its insert pan's floor and four walls at the bath's temperature, each by natural convection (a horizontal plate below, Churchill-Chu on the walls) combined with forced flow at the device's air speed, plus radiation; the food's top is in that air. The water touches the floor only. The floor's coefficient is horizontal-plate natural convection in IF97 water (IAPWS industrial viscosity and conductivity), stable or unstable by the sign of the density difference across the film.",
       "Holding: a cabinet is the ASTM F2140 model run from cold to its set point and then loaded, the food reading its air without heating it; a carrier's air and liner are one node losing through its walls and air changes, and the food's top sees its closed air.",
       "The sauce goes into its pan uniform at 85 C (the paper does not give it) and the clock starts when the model's probe, mid-depth in the pan's centre, crosses 57.2 C, as the study's did.",
-      "The freezer and refrigerator hold their air at the paper's mean room temperatures (doors shut, at most four pans in a room 80% full) at 0.8 relative humidity. The air speed past the pans: in the refrigerator room, whose air also surrounds the bath, 1.095 m/s, the room's own speed fitted on its bare 2 in pan and its 2 in ice bath; in the freezer 2.988 m/s, the speed fitted on all three 2 in cases. The refrigerator room's own speed was adopted because it lowered that room's 2 in RMS probe error from 2.158 K to 1.661 K, under a rule (at most 0.8 of the shared speed's, inside the search bracket, books closed) fixed before the 3 in cases were regraded with it.",
+      "The freezer and refrigerator hold their air at the paper's mean room temperatures (doors shut, at most four pans in a room 80% full) at 0.8 relative humidity. The air speed past the pans: in the refrigerator room, whose air also surrounds the bath, 1.341 m/s, the room's own speed fitted on its bare 2 in pan and its 2 in ice bath; in the freezer 2.563 m/s, the speed fitted on all three 2 in cases. The refrigerator room's own speed was adopted because it lowered that room's 2 in RMS probe error from 2.223 K to 1.773 K, under a rule (at most 0.8 of the shared speed's, inside the search bracket, books closed) fixed before the 3 in cases were regraded with it.",
       "The bath is the paper's 7.6 L of cubed ice at 0.55 kg/L and 3.8 L of water at the ice point, in the paper's insert pan under the sauce pan's floor, in the refrigerator's air.",
       "Pans and inserts are polished stainless (emissivity 0.17); the sauce's top radiates at 0.95; the sauce pan is the counter pan that holds the depth and nests in the insert (2.5 in, 4 in); standard sea-level pressure."
     ],
     "computed": {
-      "calibrated_air_speed_m_s": 1.095,
+      "calibrated_air_speed_m_s": 1.341,
       "kettle_temp_k": 358.15,
-      "model_time_to_start_s": 3574.2373429222407,
+      "model_time_to_start_s": 3637.22789720578,
       "measured_stage1_s": 9180.0,
       "measured_total_s": 52620.0,
       "food_kg": 12.204654788,
       "food_cp_j_kg_k": 3831.52747421684,
       "medium_start_k": 273.15,
-      "medium_peak_k": 283.895459690336,
+      "medium_peak_k": 281.9872602513794,
       "stage1_rate_k_s": 0.0021191354569129787,
       "total_rate_k_s": 6.96261308567365e-5,
-      "max_food_enthalpy_defect": 6.260117049377467e-16,
-      "max_food_mass_defect": 6.744954278433854e-16,
-      "predicted_stage1_s": 9168.267047214125,
-      "predicted_total_s": 46831.5079534929,
+      "max_food_enthalpy_defect": 6.983513067604082e-16,
+      "max_food_mass_defect": 8.015949235900275e-17,
+      "predicted_stage1_s": 9265.172964023237,
+      "predicted_total_s": 43846.447272320926,
       "ice_left_kg": 0.0
     }
   },

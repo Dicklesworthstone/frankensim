@@ -180,7 +180,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-ice-bath",
         verdict: "verified-inside",
-        error: 2.710_311_679e-1,
+        error: 3.702_238_151e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -188,15 +188,15 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-walkin-freezer",
         verdict: "failed-null-baseline",
-        error: 1.078_319_236,
+        error: 8.237_101_153e-1,
         error_unit: "K",
     },
     GradedMetric {
         family: "cold-chain-walkins-blast-chillers-and-ice-machines",
         metric: "fpt-2013-pan-cooling",
         reference: "fpt2013-tomato-sauce-3in-walkin-refrigerator",
-        verdict: "failed-null-baseline",
-        error: 5.465_922_642e-1,
+        verdict: "verified-inside",
+        error: 2.565_334_232e-1,
         error_unit: "K",
     },
     GradedMetric {
@@ -7638,6 +7638,9 @@ mod tests {
     /// - FPT 3 in walk-in refrigerator, outside to failed-null-baseline (per-room air speed,
     ///   frankensim-jm0o9.2.12): its error fell from 1.75 K to 0.55 K, inside the strict ruler,
     ///   and the lumped constant-h null, at 0.39 K, still beats it.
+    /// - FPT 3 in walk-in refrigerator, failed-null-baseline to verified-inside (3-D quarter-pan
+    ///   lateral conduction + split convective/radiative air face, 3gc12.28.5): its error fell
+    ///   from 0.547 K to 0.257 K, beating the 0.393 K lumped constant-h null by 35%.
     #[test]
     fn graded_table_tallies_its_verdicts() {
         let mut tally = std::collections::BTreeMap::new();
@@ -7649,9 +7652,9 @@ mod tests {
         assert_eq!(
             tally.into_iter().collect::<Vec<_>>(),
             [
-                ("failed-null-baseline", 3),
+                ("failed-null-baseline", 2),
                 ("outside", 13),
-                ("verified-inside", 1),
+                ("verified-inside", 2),
                 ("verified-loose-only", 2),
             ]
         );
@@ -7985,7 +7988,7 @@ mod tests {
     fn alternative_envelopes_union_and_carry_their_own_verdicts() {
         let family = "cold-chain-walkins-blast-chillers-and-ice-machines";
         // The committed verdicts these references carry.
-        let fridge = "fpt2013-tomato-sauce-3in-walkin-refrigerator"; // failed-null-baseline
+        let freezer = "fpt2013-tomato-sauce-3in-walkin-freezer"; // failed-null-baseline
         let bath = "fpt2013-tomato-sauce-3in-ice-bath"; // verified-inside
         let at = |x: f64| {
             EnvelopePoint::default()
@@ -7997,7 +8000,7 @@ mod tests {
             envelope_label(family, &refs, &[at(x)])
         };
 
-        let disjoint = [envelope(fridge, 0.0, 1.0), envelope(bath, 2.0, 3.0)];
+        let disjoint = [envelope(freezer, 0.0, 1.0), envelope(bath, 2.0, 3.0)];
         let first = label(&disjoint, 0.5);
         let second = label(&disjoint, 2.5);
         let neither = label(&disjoint, 1.5);
@@ -8007,7 +8010,7 @@ mod tests {
         assert_eq!(first, "graded (fpt-2013-pan-cooling: failed-null-baseline)");
         assert_eq!(second, "graded (fpt-2013-pan-cooling: verified-inside)");
         assert!(neither.starts_with("ungraded (outside every graded envelope: "));
-        assert!(neither.contains(&format!("{fridge}: x 1.500 not in [0.000, 1.000]")));
+        assert!(neither.contains(&format!("{freezer}: x 1.500 not in [0.000, 1.000]")));
         assert!(neither.contains(&format!("{bath}: x 1.500 not in [2.000, 3.000]")));
         // An output whose pair no grade measured.
         assert_eq!(
@@ -8019,7 +8022,7 @@ mod tests {
         assert!(envelope_label(family, &refs, &[at(0.5), at(2.5)]).starts_with("ungraded"));
         assert!(envelope_label(family, &refs, &[]).starts_with("ungraded"));
 
-        let overlap = [envelope(fridge, 0.0, 2.0), envelope(bath, 1.0, 3.0)];
+        let overlap = [envelope(freezer, 0.0, 2.0), envelope(bath, 1.0, 3.0)];
         let both = label(&overlap, 1.5);
         let reversed = label(&[overlap[1].clone(), overlap[0].clone()], 1.5);
         println!("case=grade-envelope-overlap both={both}");

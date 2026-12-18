@@ -664,7 +664,7 @@ fn catering_day_pans_chillers_and_holders() {
             && st(at(r, &["device"])) == "walk-in"
             && matches!(st(at(r, &["container"])), "open-2in" | "open-3in");
         if inside {
-            assert_eq!(label, "graded (fpt-2013-pan-cooling: failed-null-baseline)");
+            assert_eq!(label, "graded (fpt-2013-pan-cooling: verified-inside)");
         } else {
             assert!(
                 label.starts_with("ungraded (outside every graded envelope: "),

@@ -327,7 +327,7 @@
         "vvreg:kitchen-ashrae-ch9-water-latent-fusion",
         "vvreg:kitchen-absent-live-commissary-telemetry"
       ],
-      "notes": "Measured kitchengrade-1 receipt refused: fpt2013-tomato-sauce-3in-ice-bath=verified-inside (0.271 K), but walkin-freezer=failed-null-baseline (1.078 K) and walkin-refrigerator=failed-null-baseline (0.547 K). Active first-principles repair target under 3gc12.28.5. PreOperationalDesignScreen / NoRegulatoryCertification."
+      "notes": "Measured kitchengrade-1 receipt refused: fpt2013-tomato-sauce-3in-ice-bath=verified-inside (0.370 K) and fpt2013-tomato-sauce-3in-walkin-refrigerator=verified-inside (0.257 K, lifted from failed-null-baseline 0.547 K via 3-D quarter-pan lateral conduction + convective/radiative air split under 3gc12.28.5, beating the 0.393 K lumped_const_h null by 35%), while fpt2013-tomato-sauce-3in-walkin-freezer=failed-null-baseline (0.824 K, improved 24% from 1.078 K, still above 0.612 K lumped_const_h null). PreOperationalDesignScreen / NoRegulatoryCertification."
     },
     {
       "subsystem": "exhaust-hoods-makeup-air-and-hvac",
