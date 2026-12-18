@@ -54,7 +54,7 @@ use crate::kitchen_appliance::{
     DayTrace, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec, HobBurner,
     OperatingDay, OvenSpec, PanBase, PanMaterial, PotSpec, SteamGenerator, THERM_J, basis_at,
     basis_for, calibrate_cabinet, calibrate_convection_oven, calibrate_griddle,
-    calibrate_steam_leak, k_to_f, run_day, with_cx,
+    calibrate_steam_leak, k_to_f, load_cooking_oil_card, run_day, with_cx,
 };
 use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
@@ -109,6 +109,12 @@ impl Model {
     #[must_use]
     pub fn grade_family(&self) -> &'static str {
         match &self.appliance {
+            DayAppliance::Fryer(spec)
+                if spec.oil != OilCardV1::canola_refined()
+                    && spec.oil != OilCardV1::peanut_refined() =>
+            {
+                ""
+            }
             DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
             DayAppliance::InductionHob { pan, .. } if !pan.is_reference() => "",
             _ => self.family(),
@@ -513,11 +519,7 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
             let oil = match str_in(m, "oil", p)? {
                 "canola-refined" => OilCardV1::canola_refined(),
                 "peanut-refined" => OilCardV1::peanut_refined(),
-                other => {
-                    return Err(format!(
-                        "{p}.oil {other:?} is not canola-refined or peanut-refined"
-                    ));
-                }
+                other => load_cooking_oil_card(other).map_err(|e| format!("{p}.oil: {e}"))?,
             };
             let spec = FryerSpec {
                 rated_w: num_in(m, "rated_w", p, 1.0, 1.0e6)?,
@@ -5041,5 +5043,35 @@ mod tests {
             )
         };
         assert!(monthly(setback) <= monthly(gain) && monthly(off) <= monthly(gain));
+    }
+
+    /// frankensim-jm0o9.3.7: `parse_appliance` accepts all 8 embedded cooking-oil cards (including
+    /// `"soybean-refined"`), marks non-reference oils ungraded (`grade_family() == ""`), and keeps
+    /// `"canola-refined"` on `"commercial-deep-fryers"`.
+    #[test]
+    fn fryer_model_accepts_soybean_oil_card_and_marks_non_reference_oils_ungraded() {
+        let mk = |oil: &str| {
+            fs_scenario::kitchen::parse_canonical_json(&format!(
+                r#"{{"kind":"fryer","oil":"{oil}","rated_w":17000,"element_rated_v":208,"supply_v":208,"active_oil_kg":17.9,"coldzone_oil_kg":4.78,"vat_width_m":0.3556,"vat_depth_m":0.4572,"vat_height_m":0.1905,"setpoint_k":449.817,"frypot_sheet_m":0.00198,"thermostat_differential_k":2.222,"sensor_tau_s":20.0}}"#
+            ))
+            .expect("json")
+        };
+        let canola = Model {
+            appliance: parse_appliance("m", &mk("canola-refined")).expect("canola"),
+            units: 1.0,
+        };
+        assert_eq!(canola.grade_family(), "commercial-deep-fryers");
+
+        let soy = Model {
+            appliance: parse_appliance("m", &mk("soybean-refined")).expect("soybean"),
+            units: 1.0,
+        };
+        assert_eq!(soy.grade_family(), "");
+        if let DayAppliance::Fryer(spec) = &soy.appliance {
+            assert!((spec.oil.t_smoke_fresh_k - 500.15).abs() < 1.0e-12);
+        } else {
+            panic!("expected fryer");
+        }
+        assert!(parse_appliance("m", &mk("motor-oil-10w30")).is_err());
     }
 }

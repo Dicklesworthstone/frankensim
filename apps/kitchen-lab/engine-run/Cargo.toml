@@ -34,6 +34,7 @@ fs-em = { path = "../../../crates/fs-em", features = ["component"] }
 fs-evidence = { path = "../../../crates/fs-evidence" }
 fs-exec = { path = "../../../crates/fs-exec" }
 fs-gas = { path = "../../../crates/fs-gas", features = ["component"] }
+fs-matdb = { path = "../../../crates/fs-matdb" }
 fs-material = { path = "../../../crates/fs-material", features = ["component"] }
 fs-math = { path = "../../../crates/fs-math" }
 fs-multiphase = { path = "../../../crates/fs-multiphase" }

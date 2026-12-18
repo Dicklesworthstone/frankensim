@@ -66,17 +66,24 @@ use fs_gas::burner::{
 };
 /// The burner heads and fuels a [`HobBurner`] names.
 pub use fs_gas::burner::{BurnerFuel, BurnerStyle};
+use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
 use fs_material::gas::{GasSpec, GasState};
 use fs_multiphase::{
-    LIQUID_STREAM_WIDTH, MOLAR_MASS_H2O_KG_MOL, MultiphaseVesselComponent, MultiphaseVesselConfig,
-    MultiphaseVesselState, OilCardV1, OpenVentSpecV1, VAPOR_STREAM_WIDTH, VesselInitialStateV1,
+    BoilingCurveV1, BoilingEvaluationV1, BoilingFluidKindV1, BoilingRegimeV1, BoilingSurfaceCardV1,
+    COOKING_OIL_LAW_ID_V1, LIENHARD_DHIR_FLAT_PLATE_C_CHF_V1, LIQUID_STREAM_WIDTH,
+    MOLAR_MASS_H2O_KG_MOL, MultiphaseVesselComponent, MultiphaseVesselConfig,
+    MultiphaseVesselState, OilCardV1, OpenVentSpecV1, ROHSENOW_SURFACE_LAW_ID_V1,
+    VAPOR_STREAM_WIDTH, VesselInitialStateV1, VesselSafetyFlagsV1,
 };
 use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_ports::component::{
     Component, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE,
     audit_carried_reactions, audit_carried_step_with_production, audit_mass_step, audit_step,
 };
-use fs_qty::{Pressure, Temperature};
+use fs_qty::{Dims, Pressure, Temperature};
+use fs_thermal::facility::{
+    DryBoilCutoff, DryBoilState, HighLimitState, HighLimitThermostat, UL197_FRYER_HIGH_LIMIT_K,
+};
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
 
@@ -1476,6 +1483,581 @@ pub fn water_liquid(p_pa: f64, t_k: f64) -> ApplianceResult<If97State> {
         If97Region::Region1,
     )
     .map_err(|e| format!("IF97 liquid water at {t_k} K, {p_pa} Pa: {e:?}"))
+}
+
+/// `(id, card text)` for each cooking-oil/fat card compiled into the build (`frankensim-jm0o9.3.7`).
+macro_rules! oil_cards {
+    ($($id:literal),* $(,)?) => {
+        &[$((
+            $id,
+            include_str!(concat!(
+                "../../../data/matdb/kitchen-v1/oils/",
+                $id,
+                "/constitutive.tsv"
+            )),
+        )),*]
+    };
+}
+
+/// All 8 cooking-oil and fat cards under `data/matdb/kitchen-v1/oils/`, compiled in so native and
+/// browser builds load the same bytes via [`OilCardV1::from_cooking_oil_card`].
+pub const EMBEDDED_OIL_CARDS: &[(&str, &str)] = oil_cards![
+    "butter-salted",
+    "butter-unsalted",
+    "clarified-butter-ghee",
+    "fat-pork-lard-tallow",
+    "oil-canola-refined",
+    "oil-olive-extra-virgin",
+    "oil-peanut-refined",
+    "oil-soybean-refined",
+];
+
+/// `(id, card text)` for each cookware boiling-surface card compiled into the build.
+macro_rules! cookware_surface_cards {
+    ($($id:literal),* $(,)?) => {
+        &[$((
+            $id,
+            include_str!(concat!(
+                "../../../data/matdb/kitchen-v1/surfaces/",
+                $id,
+                "/constitutive.tsv"
+            )),
+        )),*]
+    };
+}
+
+/// All 7 cookware surface cards under `data/matdb/kitchen-v1/surfaces/` (`kitchen-cookware-surface-v1`).
+pub const EMBEDDED_COOKWARE_SURFACE_CARDS: &[(&str, &str)] = cookware_surface_cards![
+    "cookware-aluminum-anodized",
+    "cookware-carbon-steel",
+    "cookware-cast-iron-bare",
+    "cookware-cast-iron-seasoned",
+    "cookware-copper",
+    "cookware-ptfe-nonstick",
+    "cookware-ss304",
+];
+
+fn parse_card_dims(unit: &str) -> ApplianceResult<Dims> {
+    match unit {
+        "1" | "deg" => Ok(Dims::NONE),
+        "m" => Ok(Dims([1, 0, 0, 0, 0, 0])),
+        "K" => Ok(Dims([0, 0, 0, 1, 0, 0])),
+        "s^-1" => Ok(Dims([0, 0, -1, 0, 0, 0])),
+        "Pa" => Ok(Dims([-1, 1, -2, 0, 0, 0])),
+        "Pa*s" => Ok(Dims([-1, 1, -1, 0, 0, 0])),
+        "kg/m^3" => Ok(Dims([-3, 1, 0, 0, 0, 0])),
+        "kg/m^3/K" => Ok(Dims([-3, 1, 0, -1, 0, 0])),
+        "J/kg/K" => Ok(Dims([2, 0, -2, -1, 0, 0])),
+        "J/kg/K^2" => Ok(Dims([2, 0, -2, -2, 0, 0])),
+        "W/m/K" => Ok(Dims([1, 1, -3, -1, 0, 0])),
+        "W/m/K^2" => Ok(Dims([1, 1, -3, -2, 0, 0])),
+        "W/m^2/K" => Ok(Dims([0, 1, -3, -1, 0, 0])),
+        "m^2*K/W" => Ok(Dims([0, -1, 3, 1, 0, 0])),
+        "J/mol" => Ok(Dims([2, 1, -2, 0, 0, -1])),
+        "N/m" | "J/m^2" => Ok(Dims([0, 1, -2, 0, 0, 0])),
+        "N/m/K" => Ok(Dims([0, 1, -2, -1, 0, 0])),
+        other => Err(format!("unsupported constitutive card unit {other:?}")),
+    }
+}
+
+fn parse_constitutive_tsv_card(
+    card_id: &str,
+    text: &str,
+    model_key: &str,
+) -> ApplianceResult<ConstitutiveModelCard> {
+    let mut lines = text.lines();
+    if lines.next() != Some("frankensim.constitutive-source.v1") {
+        return Err(format!(
+            "card {card_id}: not a frankensim.constitutive-source.v1 file"
+        ));
+    }
+    let mut law_id: Option<String> = None;
+    let mut law_version = 1_u32;
+    let mut state_schema_version = 0_u32;
+    let mut initial_state = InitialStatePolicy::ZeroInternalState;
+    let mut parameters = BTreeMap::new();
+    let mut validity = ValidityDomain::unconstrained();
+    for (idx, line) in lines.enumerate() {
+        let ln = idx + 2;
+        if line.is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.first().copied() {
+            Some("model") if f.len() == 7 && f[1] == model_key => {
+                law_id = Some(f[2].to_owned());
+                law_version = f[3]
+                    .parse::<u32>()
+                    .map_err(|e| format!("card {card_id}:{ln} law_version: {e}"))?;
+                state_schema_version = f[4]
+                    .parse::<u32>()
+                    .map_err(|e| format!("card {card_id}:{ln} state_schema_version: {e}"))?;
+                initial_state = match f[5] {
+                    "zero" => InitialStatePolicy::ZeroInternalState,
+                    "declared" => InitialStatePolicy::RequiresDeclaredState,
+                    other => {
+                        return Err(format!(
+                            "card {card_id}:{ln}: unknown initial state policy {other:?}"
+                        ));
+                    }
+                };
+            }
+            Some("parameter") if f.len() == 5 && f[1] == model_key => {
+                let value = f[3]
+                    .parse::<f64>()
+                    .map_err(|e| format!("card {card_id}:{ln} param {}: {e}", f[2]))?;
+                let dims = parse_card_dims(f[4])?;
+                parameters.insert(f[2].to_owned(), LawParameter { value, dims });
+            }
+            Some("validity") if f.len() == 6 && f[1] == model_key => {
+                let lo = f[3]
+                    .parse::<f64>()
+                    .map_err(|e| format!("card {card_id}:{ln} validity lo: {e}"))?;
+                let hi = f[4]
+                    .parse::<f64>()
+                    .map_err(|e| format!("card {card_id}:{ln} validity hi: {e}"))?;
+                let _ = parse_card_dims(f[5])?;
+                validity = validity.with(f[2], lo, hi);
+            }
+            _ => {}
+        }
+    }
+    let law = law_id.ok_or_else(|| format!("card {card_id}: missing model `{model_key}`"))?;
+    let card = ConstitutiveModelCard {
+        law: LawId(law),
+        law_version,
+        parameters,
+        state_schema_version,
+        initial_state,
+        validity,
+        sources: Vec::new(),
+        provenance: Provenance {
+            source: format!("data/matdb/kitchen-v1/{card_id}"),
+            license: "CC0-1.0".to_owned(),
+            artifact: None,
+        },
+    };
+    card.validate()
+        .map_err(|e| format!("card {card_id} failed validation: {e:?}"))?;
+    Ok(card)
+}
+
+/// Resolve a cooking-oil or fat name (either its `data/matdb/kitchen-v1/oils/<id>` pack name or
+/// a short alias such as `"soybean-refined"`) and construct an [`OilCardV1`] through
+/// [`OilCardV1::from_cooking_oil_card`] (`frankensim-jm0o9.3.7`).
+///
+/// # Errors
+/// The name is not one of the 8 embedded oil/fat cards, or the card fails validation.
+pub fn load_cooking_oil_card(id: &str) -> ApplianceResult<OilCardV1> {
+    let canonical = match id {
+        "canola-refined" => "oil-canola-refined",
+        "peanut-refined" => "oil-peanut-refined",
+        "soybean-refined" => "oil-soybean-refined",
+        "olive-extra-virgin" => "oil-olive-extra-virgin",
+        other => other,
+    };
+    let text = EMBEDDED_OIL_CARDS
+        .binary_search_by(|(k, _)| (*k).cmp(canonical))
+        .ok()
+        .map(|i| EMBEDDED_OIL_CARDS[i].1)
+        .ok_or_else(|| {
+            format!(
+                "unknown cooking oil card {id:?}; supported cards are {}",
+                EMBEDDED_OIL_CARDS
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+    let card = parse_constitutive_tsv_card(canonical, text, "oil_thermophysics")?;
+    if card.law.0 != COOKING_OIL_LAW_ID_V1 {
+        return Err(format!(
+            "oil card {canonical}: unexpected law {:?}",
+            card.law.0
+        ));
+    }
+    OilCardV1::from_cooking_oil_card(&card).map_err(|e| format!("oil card {canonical}: {e:?}"))
+}
+
+/// Adapt a `kitchen-cookware-surface-v1` card (`data/matdb/kitchen-v1/surfaces/cookware-*`) to
+/// `fs-multiphase`'s `rohsenow-boiling-surface` law and construct a validated
+/// [`BoilingSurfaceCardV1`] via [`BoilingSurfaceCardV1::from_card`] (`frankensim-jm0o9.3.7`).
+///
+/// # Errors
+/// The cookware card is unknown, lacks required boiling parameters, or fails validation.
+pub fn adapt_cookware_surface_for_boiling(
+    card_id: &str,
+    seasoned: bool,
+    characteristic_length_m: f64,
+    wall_k_w_m_k: f64,
+    wall_rho_kg_m3: f64,
+    wall_cp_j_kg_k: f64,
+) -> ApplianceResult<BoilingSurfaceCardV1> {
+    let text = EMBEDDED_COOKWARE_SURFACE_CARDS
+        .binary_search_by(|(k, _)| (*k).cmp(card_id))
+        .ok()
+        .map(|i| EMBEDDED_COOKWARE_SURFACE_CARDS[i].1)
+        .ok_or_else(|| {
+            format!(
+                "unknown cookware surface card {card_id:?}; supported cards are {}",
+                EMBEDDED_COOKWARE_SURFACE_CARDS
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+    let src = parse_constitutive_tsv_card(card_id, text, "surface")?;
+    if src.law.0 != "kitchen-cookware-surface-v1" {
+        return Err(format!(
+            "cookware card {card_id}: expected law `kitchen-cookware-surface-v1`, got {:?}",
+            src.law.0
+        ));
+    }
+    let get = |name: &str| -> ApplianceResult<f64> {
+        src.parameters
+            .get(name)
+            .map(|p| p.value)
+            .ok_or_else(|| format!("cookware card {card_id}: missing parameter `{name}`"))
+    };
+    let c_sf = get("rohsenow_csf_water")?;
+    let prandtl_n = get("rohsenow_n_water")?;
+    let contact_angle_rad = get("contact_angle_water")? * (PI / 180.0);
+    let emissivity = if seasoned {
+        get("emissivity_seasoned_oxidized")?
+    } else {
+        get("emissivity_clean")?
+    };
+
+    let mut params = BTreeMap::new();
+    let mut ins = |k: &str, value: f64, dims: Dims| {
+        params.insert(k.to_owned(), LawParameter { value, dims });
+    };
+    ins("c_sf", c_sf, Dims::NONE);
+    ins("prandtl_n", prandtl_n, Dims::NONE);
+    ins("c_chf", LIENHARD_DHIR_FLAT_PLATE_C_CHF_V1, Dims::NONE);
+    ins("contact_angle_rad", contact_angle_rad, Dims::NONE);
+    ins("emissivity", emissivity, Dims::NONE);
+    ins(
+        "characteristic_length_m",
+        characteristic_length_m,
+        Dims([1, 0, 0, 0, 0, 0]),
+    );
+    ins("wall_k", wall_k_w_m_k, Dims([1, 1, -3, -1, 0, 0]));
+    ins("wall_rho", wall_rho_kg_m3, Dims([-3, 1, 0, 0, 0, 0]));
+    ins("wall_cp", wall_cp_j_kg_k, Dims([2, 0, -2, -1, 0, 0]));
+
+    let adapted = ConstitutiveModelCard {
+        law: LawId(ROHSENOW_SURFACE_LAW_ID_V1.to_owned()),
+        law_version: 1,
+        parameters: params,
+        state_schema_version: 0,
+        initial_state: InitialStatePolicy::ZeroInternalState,
+        validity: src.validity,
+        sources: Vec::new(),
+        provenance: Provenance {
+            source: format!("adapted:{card_id}->rohsenow-boiling-surface"),
+            license: "CC0-1.0".to_owned(),
+            artifact: None,
+        },
+    };
+    BoilingSurfaceCardV1::from_card(&adapted)
+        .map_err(|e| format!("cookware boiling card {card_id}: {e:?}"))
+}
+
+/// Representative bulk metal thermophysical properties `(k [W/(m K)], rho [kg/m^3], cp [J/(kg K)])`
+/// for the 7 embedded cookware substrate cards (used for Henry 1974 Leidenfrost wall effusivity).
+fn cookware_wall_properties(card_id: &str) -> ApplianceResult<(f64, f64, f64)> {
+    match card_id {
+        "cookware-ss304" => Ok((16.2, RHO_SS304_KG_M3, CP_SS304_400K_J_KG_K)),
+        "cookware-carbon-steel" => Ok((51.9, 7_850.0, 486.0)),
+        "cookware-cast-iron-bare" | "cookware-cast-iron-seasoned" => Ok((52.0, 7_200.0, 460.0)),
+        "cookware-copper" => Ok((398.0, 8_960.0, 385.0)),
+        "cookware-aluminum-anodized" | "cookware-ptfe-nonstick" => Ok((205.0, 2_700.0, 900.0)),
+        other => Err(format!("no wall properties for cookware card {other:?}")),
+    }
+}
+
+/// Build a five-regime Nukiyama [`BoilingCurveV1`] for `fluid` on one of the 7 embedded cookware
+/// surface cards at `pressure_pa` (`frankensim-jm0o9.3.7`).
+///
+/// # Errors
+/// Pure triglyceride oil is refused (`NonBoilingLipidPhase`), or the cookware card / pressure is invalid.
+pub fn cookware_boiling_curve(
+    card_id: &str,
+    seasoned: bool,
+    characteristic_length_m: f64,
+    fluid: BoilingFluidKindV1,
+    pressure_pa: f64,
+) -> ApplianceResult<BoilingCurveV1> {
+    let (wall_k, wall_rho, wall_cp) = cookware_wall_properties(card_id)?;
+    let surface = adapt_cookware_surface_for_boiling(
+        card_id,
+        seasoned,
+        characteristic_length_m,
+        wall_k,
+        wall_rho,
+        wall_cp,
+    )?;
+    BoilingCurveV1::prepare(fluid, surface, Pressure::new(pressure_pa))
+        .map_err(|e| format!("boiling curve for {card_id}: {e:?}"))
+}
+
+/// Standard `fs-multiphase` commercial cooking vessel geometry preset (`frankensim-jm0o9.3.7`).
+/// Kept separate from F1521's lumped [`PotLoad`] so existing graded range receipts stay unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VesselPreset {
+    /// Commercial pasta/stockpot (`MultiphaseVesselConfig::stockpot_default()`, D=26 cm, H=22 cm).
+    Stockpot,
+    /// Commercial saucepan (`MultiphaseVesselConfig::saucepan_default()`, D=20 cm, H=12 cm).
+    Saucepan,
+}
+
+impl VesselPreset {
+    /// Construct the underlying [`MultiphaseVesselConfig`].
+    #[must_use]
+    pub const fn config(self) -> MultiphaseVesselConfig {
+        match self {
+            Self::Stockpot => MultiphaseVesselConfig::stockpot_default(),
+            Self::Saucepan => MultiphaseVesselConfig::saucepan_default(),
+        }
+    }
+
+    /// Characteristic base diameter [m] (`sqrt(4 A / pi)`).
+    #[must_use]
+    pub fn diameter_m(self) -> f64 {
+        (4.0 * self.config().base_area_m2 / PI).sqrt()
+    }
+}
+
+/// One committed step of [`BoilingVesselRun`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoilingVesselStep {
+    /// Committed step duration [s].
+    pub dt_s: f64,
+    /// Evaluated wall temperature [K].
+    pub wall_temp_k: f64,
+    /// Active five-regime Nukiyama boiling regime.
+    pub boiling_regime: BoilingRegimeV1,
+    /// Boiling-curve evaluation at `wall_temp_k`.
+    pub boiling: BoilingEvaluationV1,
+    /// Net wall heat rate delivered into the vessel after the [`DryBoilCutoff`] interlock [W].
+    pub wall_heat_w: f64,
+    /// Active liquid mass after the step [kg].
+    pub liquid_mass_kg: f64,
+    /// Active liquid temperature after the step [K].
+    pub t_liq_k: f64,
+    /// Bikerman foam height after the step [m].
+    pub foam_height_m: f64,
+    /// Structured safety, boil-over, and scorching flags.
+    pub safety_flags: VesselSafetyFlagsV1,
+    /// Whether [`DryBoilCutoff`] is tripped (power cut to zero).
+    pub dry_boil_tripped: bool,
+    /// [`DryBoilCutoff`] diagnostic bitmask (`0=healthy`, `1=low_mass`, `2=over_temp`, `3=both`).
+    pub dry_boil_diagnostic_code: u64,
+    /// First-law energy balance defect over the step [J].
+    pub balance_defect_j: f64,
+}
+
+/// Multiphase boiling vessel driver (`stockpot_default` / `saucepan_default`) coupling
+/// [`BoilingCurveV1`] (via the cookware surface adapter), Bikerman foam-stability boil-over, and
+/// [`DryBoilCutoff`] safety interlock (`frankensim-jm0o9.3.7`).
+///
+/// Ungraded capability (`basis: ungraded`): F1521's lumped [`PotLoad`] stays unchanged on the
+/// graded range path.
+pub struct BoilingVesselRun {
+    vessel: MultiphaseVesselComponent,
+    /// Current multiphase vessel state.
+    pub state: MultiphaseVesselState,
+    boiling: BoilingCurveV1,
+    dry_boil: DryBoilCutoff,
+    /// Current [`DryBoilCutoff`] interlock state.
+    pub dry_boil_state: DryBoilState,
+    outputs: Vec<f64>,
+}
+
+impl BoilingVesselRun {
+    /// Construct a multiphase boiling vessel with a cookware surface card and latching
+    /// [`DryBoilCutoff`] interlock.
+    ///
+    /// # Errors
+    /// Invalid vessel configuration, initial state, cookware card, boiling curve, or interlock limits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        preset: VesselPreset,
+        cookware_card_id: &str,
+        seasoned: bool,
+        fluid: BoilingFluidKindV1,
+        initial: VesselInitialStateV1,
+        p_pa: f64,
+        min_mass_kg: f64,
+        max_vessel_temp_k: f64,
+    ) -> ApplianceResult<Self> {
+        let cfg = preset.config();
+        let diameter_m = preset.diameter_m();
+        let boiling = cookware_boiling_curve(cookware_card_id, seasoned, diameter_m, fluid, p_pa)?;
+        let vessel =
+            MultiphaseVesselComponent::new(cfg).map_err(|e| format!("boiling vessel: {e:?}"))?;
+        let state = vessel
+            .initial_state(initial)
+            .map_err(|e| format!("boiling vessel initial state: {e:?}"))?;
+        let dry_boil = DryBoilCutoff::new(
+            min_mass_kg,
+            min_mass_kg,
+            max_vessel_temp_k,
+            max_vessel_temp_k,
+            true,
+        )
+        .map_err(|e| format!("dry-boil cutoff: {e:?}"))?;
+        let dry_boil_state = DryBoilState::healthy(state.active_liquid_mass_kg(), state.t_liq_k)
+            .map_err(|e| format!("dry-boil state: {e:?}"))?;
+        let outputs = vec![0.0; vessel.layout().output_len()];
+        Ok(Self {
+            vessel,
+            state,
+            boiling,
+            dry_boil,
+            dry_boil_state,
+            outputs,
+        })
+    }
+
+    /// Borrow the underlying five-regime Nukiyama boiling curve.
+    #[must_use]
+    pub const fn boiling_curve(&self) -> &BoilingCurveV1 {
+        &self.boiling
+    }
+
+    /// Borrow the underlying [`MultiphaseVesselComponent`].
+    #[must_use]
+    pub const fn vessel(&self) -> &MultiphaseVesselComponent {
+        &self.vessel
+    }
+
+    /// Advance the vessel by up to `dt_s` at heated base temperature `wall_temp_k`, enforcing the
+    /// [`DryBoilCutoff`] interlock and Bikerman open-pot boil-over venting.
+    ///
+    /// # Errors
+    /// Invalid step duration, wall temperature, interlock evaluation, or vessel solver refusal.
+    pub fn step(
+        &mut self,
+        dt_s: f64,
+        wall_temp_k: f64,
+        stir_rpm: f64,
+        p_pa: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<BoilingVesselStep> {
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(format!("boiling vessel dt_s must be positive, got {dt_s}"));
+        }
+        let mut next_db = self.dry_boil_state.clone();
+        let mut db_out = [0.0; 2];
+        let _ = self
+            .dry_boil
+            .propose(
+                &self.dry_boil_state,
+                dt_s,
+                &[self.state.active_liquid_mass_kg(), wall_temp_k],
+                &mut next_db,
+                &mut db_out,
+                cx,
+            )
+            .map_err(|e| format!("dry-boil propose: {e:?}"))?;
+        self.dry_boil_state = next_db;
+        let enable = if self.dry_boil_state.tripped || db_out[0] <= 0.0 {
+            0.0
+        } else {
+            1.0
+        };
+
+        let eval = self
+            .boiling
+            .evaluate(Temperature::new(wall_temp_k))
+            .map_err(|e| format!("boiling curve evaluate: {e:?}"))?;
+        let base_area = self.vessel.config().base_area_m2;
+        let raw_wall_w = match eval.regime {
+            BoilingRegimeV1::BelowSaturation => {
+                let h_wall = self.vessel.config().natural_wall_htc_w_m2_k;
+                h_wall * base_area * (wall_temp_k - self.state.t_liq_k).max(0.0)
+            }
+            _ => eval.heat_flux_w_m2 * base_area,
+        };
+        let wall_heat_w = enable * raw_wall_w;
+
+        let mut try_dt = dt_s;
+        for _ in 0..8 {
+            let inputs = self
+                .vessel
+                .open_vent_inputs(
+                    &self.state,
+                    try_dt,
+                    wall_heat_w,
+                    &[0.0],
+                    [0.0; LIQUID_STREAM_WIDTH],
+                    [0.0; VAPOR_STREAM_WIDTH],
+                    stir_rpm,
+                    p_pa,
+                    OpenVentSpecV1::open_pot(),
+                )
+                .map_err(|e| format!("boiling vessel inputs: {e:?}"))?;
+            let mut next = self.state.clone();
+            match self
+                .vessel
+                .propose(
+                    &self.state,
+                    try_dt,
+                    &inputs,
+                    &mut next,
+                    &mut self.outputs,
+                    cx,
+                )
+                .map_err(|e| format!("boiling vessel propose: {e:?}"))?
+            {
+                Proposal::Step(receipt) => {
+                    let (e_old, e_new) = (
+                        self.vessel
+                            .stored_energy_j(&self.state)
+                            .map_err(|e| format!("boiling vessel stored energy: {e:?}"))?,
+                        self.vessel
+                            .stored_energy_j(&next)
+                            .map_err(|e| format!("boiling vessel stored energy: {e:?}"))?,
+                    );
+                    let audit = audit_step(
+                        self.vessel.ports(),
+                        self.vessel.layout(),
+                        try_dt,
+                        &inputs,
+                        &self.outputs,
+                        &receipt,
+                        e_old,
+                        e_new,
+                    )
+                    .map_err(|e| format!("boiling vessel energy audit: {e:?}"))?;
+                    let safety_flags = self.vessel.safety_flags(&next, wall_heat_w, stir_rpm);
+                    self.state = next;
+                    return Ok(BoilingVesselStep {
+                        dt_s: try_dt,
+                        wall_temp_k,
+                        boiling_regime: eval.regime,
+                        boiling: eval,
+                        wall_heat_w,
+                        liquid_mass_kg: self.state.active_liquid_mass_kg(),
+                        t_liq_k: self.state.t_liq_k,
+                        foam_height_m: self.state.foam_height_m,
+                        safety_flags,
+                        dry_boil_tripped: self.dry_boil_state.tripped,
+                        dry_boil_diagnostic_code: self.dry_boil_state.diagnostic_code,
+                        balance_defect_j: audit.balance_defect_j,
+                    });
+                }
+                Proposal::Shorten { dt_s: short_dt } => {
+                    try_dt = short_dt.min(0.5 * try_dt);
+                }
+            }
+        }
+        Err("boiling vessel did not accept a step after 8 shortenings".to_owned())
+    }
 }
 
 /// Water and pot at one temperature (F1521's lumped pot). Enthalpy is measured from the start.
@@ -5839,6 +6421,9 @@ pub struct FryerRun {
     on: bool,
     sensor_k: f64,
     heater_on: bool,
+    /// UL 197 450 F latching high-limit safety thermostat (`frankensim-jm0o9.3.7`).
+    high_limit: HighLimitThermostat,
+    high_limit_state: HighLimitState,
     recovery: Option<Recovery>,
     in_oil: Vec<InOil>,
     /// The food's in-oil steam over the last step [kg/s]: the bubbling the next step's oil-side
@@ -5882,6 +6467,10 @@ impl FryerRun {
         let vat = FryerVat::new(spec, t0_k)?;
         let (e_start, m_start) = (vat_stored_energy_j(&vat)?, vat_stored_mass_kg(&vat)?);
         let ffa_start_pct = 100.0 * vat.state.ffa_fraction();
+        let high_limit = HighLimitThermostat::ul197_fryer_latching()
+            .map_err(|e| format!("UL 197 high-limit thermostat: {e:?}"))?;
+        let high_limit_state =
+            HighLimitState::healthy(t0_k).map_err(|e| format!("UL 197 high-limit state: {e:?}"))?;
         Ok(Self {
             spec: spec.clone(),
             vat,
@@ -5895,6 +6484,8 @@ impl FryerRun {
             on: false,
             sensor_k: t0_k,
             heater_on: false,
+            high_limit,
+            high_limit_state,
             recovery: None,
             in_oil: Vec::new(),
             lagged_steam_kg_s: 0.0,
@@ -5961,6 +6552,29 @@ impl FryerRun {
     #[must_use]
     pub const fn vat(&self) -> &FryerVat {
         &self.vat
+    }
+
+    /// Whether the UL 197 latching high-limit thermostat (`450 F / 505.37 K`) has tripped.
+    #[must_use]
+    pub const fn high_limit_tripped(&self) -> bool {
+        self.high_limit_state.tripped
+    }
+
+    /// Manually reset the UL 197 latching high-limit thermostat once oil has cooled below the trip
+    /// temperature.
+    ///
+    /// # Errors
+    /// Oil is still at or above the UL 197 trip limit (`450 F`).
+    pub fn reset_high_limit(&mut self) -> ApplianceResult<()> {
+        if self.vat.state.t_liq_k >= UL197_FRYER_HIGH_LIMIT_K {
+            return Err(format!(
+                "cannot reset UL 197 high limit while oil is {:.1} F (>= 450.0 F)",
+                k_to_f(self.vat.state.t_liq_k)
+            ));
+        }
+        self.high_limit_state = HighLimitState::healthy(self.vat.state.t_liq_k)
+            .map_err(|e| format!("UL 197 reset: {e:?}"))?;
+        Ok(())
     }
 
     /// What the food streams have put through the vat so far: water in [kg], the enthalpy it
@@ -6079,8 +6693,24 @@ impl FryerRun {
             self.checked_setpoint_k = setpoint_k;
         }
         let full_w = self.spec.full_input_w();
+        let mut next_hl = self.high_limit_state.clone();
+        let mut hl_out = [0.0; 2];
+        let _ = self
+            .high_limit
+            .propose(
+                &self.high_limit_state,
+                dt,
+                &[self.vat.state.t_liq_k],
+                &mut next_hl,
+                &mut hl_out,
+                cx,
+            )
+            .map_err(|e| format!("UL 197 high-limit propose: {e:?}"))?;
+        self.high_limit_state = next_hl;
+        let hl_cut = self.high_limit_state.tripped || hl_out[0] <= 0.0;
+
         let half_diff = 0.5 * self.spec.thermostat_differential_k;
-        if !self.on {
+        if !self.on || hl_cut {
             self.heater_on = false;
         } else if self.sensor_k <= setpoint_k - half_diff {
             if !self.heater_on {
@@ -10238,5 +10868,188 @@ mod tests {
             "case=oven-preheat ready_s={time:.2} closed_form_s={exact:.2} residual={residual:.2e}"
         );
         assert!((time - exact).abs() < 0.2 && residual < 1.0e-12);
+    }
+
+    /// frankensim-jm0o9.3.7: all 8 cooking-oil/fat cards under `data/matdb/kitchen-v1/oils/`
+    /// load through `OilCardV1::from_cooking_oil_card`, including soybean oil and short aliases.
+    #[test]
+    fn all_eight_embedded_oil_cards_load_via_from_cooking_oil_card() {
+        assert_eq!(EMBEDDED_OIL_CARDS.len(), 8);
+        for &(id, _) in EMBEDDED_OIL_CARDS {
+            let oil = load_cooking_oil_card(id).unwrap_or_else(|e| panic!("oil {id}: {e}"));
+            assert!(
+                oil.t_smoke_fresh_k < oil.t_flash_k && oil.t_flash_k < oil.t_autoignition_k,
+                "oil {id}: smoke/flash/autoignition ordering failed"
+            );
+            assert!(oil.rho_ref_kg_m3 > 800.0 && oil.cp_ref_j_kg_k > 1_500.0);
+        }
+        let soy = load_cooking_oil_card("soybean-refined").expect("soybean alias");
+        let soy_full = load_cooking_oil_card("oil-soybean-refined").expect("soybean pack");
+        assert_eq!(soy, soy_full);
+        assert!((soy.t_smoke_fresh_k - 500.15).abs() < 1.0e-12);
+        assert!(load_cooking_oil_card("unknown-motor-oil").is_err());
+    }
+
+    /// frankensim-jm0o9.3.7: all 7 `kitchen-cookware-surface-v1` cards adapt cleanly to
+    /// `rohsenow-boiling-surface`, traverse all five Nukiyama boiling regimes on water, and
+    /// refuse pure triglyceride oils fail-closed.
+    #[test]
+    fn cookware_surface_adapter_drives_five_regime_boiling_curve_for_all_seven_cards() {
+        assert_eq!(EMBEDDED_COOKWARE_SURFACE_CARDS.len(), 7);
+        for &(id, _) in EMBEDDED_COOKWARE_SURFACE_CARDS {
+            let curve = cookware_boiling_curve(
+                id,
+                false,
+                0.24,
+                BoilingFluidKindV1::PureWater,
+                SEA_LEVEL_PRESSURE_PA,
+            )
+            .unwrap_or_else(|e| panic!("cookware {id}: {e}"));
+            let b = curve.regime_boundaries();
+            let r_sub = curve
+                .evaluate(Temperature::new(b.t_sat_k - 5.0))
+                .expect("sub")
+                .regime;
+            let r_nc = curve
+                .evaluate(Temperature::new(0.5 * (b.t_sat_k + b.t_onb_k)))
+                .expect("nc")
+                .regime;
+            let r_nuc = curve
+                .evaluate(Temperature::new(0.5 * (b.t_onb_k + b.t_chf_k)))
+                .expect("nuc")
+                .regime;
+            let r_tr = curve
+                .evaluate(Temperature::new(0.5 * (b.t_chf_k + b.t_leidenfrost_k)))
+                .expect("tr")
+                .regime;
+            let r_film = curve
+                .evaluate(Temperature::new(b.t_leidenfrost_k + 40.0))
+                .expect("film")
+                .regime;
+            assert_eq!(r_sub, BoilingRegimeV1::BelowSaturation, "{id}");
+            assert_eq!(r_nc, BoilingRegimeV1::NaturalConvection, "{id}");
+            assert_eq!(r_nuc, BoilingRegimeV1::NucleateBoiling, "{id}");
+            assert_eq!(r_tr, BoilingRegimeV1::TransitionBoiling, "{id}");
+            assert_eq!(r_film, BoilingRegimeV1::FilmBoiling, "{id}");
+        }
+        let soy = load_cooking_oil_card("soybean-refined").expect("soybean");
+        assert!(
+            cookware_boiling_curve(
+                "cookware-ss304",
+                false,
+                0.24,
+                BoilingFluidKindV1::TriglycerideOil {
+                    name: "soybean",
+                    smoke_point_k: soy.t_smoke_fresh_k,
+                    flash_point_k: soy.t_flash_k,
+                },
+                SEA_LEVEL_PRESSURE_PA,
+            )
+            .is_err()
+        );
+    }
+
+    /// frankensim-jm0o9.3.7: `BoilingVesselRun` on `stockpot_default` triggers Bikerman
+    /// foam-stability boil-over on starchy water with First-Law closure, and `saucepan_default`
+    /// trips & latches `DryBoilCutoff` on low liquid mass.
+    #[test]
+    fn boiling_vessel_run_triggers_boilover_and_dry_boil_cutoff() {
+        with_cx(9_307, |cx| {
+            // 1. Stockpot starchy pasta boil-over: fill to 92% height at saturation + starch.
+            let mut init_pasta = VesselInitialStateV1::water(10.5, 373.12);
+            init_pasta.m_starch_kg = 0.08;
+            let mut pot = BoilingVesselRun::new(
+                VesselPreset::Stockpot,
+                "cookware-ss304",
+                false,
+                BoilingFluidKindV1::PureWater,
+                init_pasta,
+                SEA_LEVEL_PRESSURE_PA,
+                0.25,
+                520.0,
+            )
+            .expect("stockpot");
+            let mut saw_boilover = false;
+            for _ in 0..10 {
+                let st = pot
+                    .step(1.0, 383.5, 0.0, SEA_LEVEL_PRESSURE_PA, cx)
+                    .expect("stockpot step");
+                assert_eq!(st.boiling_regime, BoilingRegimeV1::NucleateBoiling);
+                assert!(
+                    st.balance_defect_j.abs() < 1.0e-5,
+                    "defect {}",
+                    st.balance_defect_j
+                );
+                assert!(!st.dry_boil_tripped);
+                if st.safety_flags.boil_over {
+                    saw_boilover = true;
+                    break;
+                }
+            }
+            assert!(
+                saw_boilover,
+                "starchy stockpot must trigger Bikerman boil-over"
+            );
+
+            // 2. Saucepan dry-boil safety cutoff: low mass trips and latches wall_heat_w == 0.
+            let init_low = VesselInitialStateV1::water(0.10, 370.0);
+            let mut pan = BoilingVesselRun::new(
+                VesselPreset::Saucepan,
+                "cookware-copper",
+                false,
+                BoilingFluidKindV1::PureWater,
+                init_low,
+                SEA_LEVEL_PRESSURE_PA,
+                0.20,
+                500.0,
+            )
+            .expect("saucepan");
+            let tripped = pan
+                .step(1.0, 385.0, 0.0, SEA_LEVEL_PRESSURE_PA, cx)
+                .expect("dry-boil trip");
+            assert!(tripped.dry_boil_tripped);
+            assert_eq!(tripped.wall_heat_w, 0.0);
+            assert_ne!(tripped.dry_boil_diagnostic_code & 1, 0);
+        });
+    }
+
+    /// frankensim-jm0o9.3.7: UL 197 latching high-limit thermostat stays silent during normal
+    /// 350 F fryer operation and trips & latches heater power to zero above 450 F.
+    #[test]
+    fn fryer_run_ul197_high_limit_trips_and_latches_without_affecting_normal_350f_operation() {
+        let spec = FryerSpec {
+            rated_w: 17_000.0,
+            element_rated_v: 208.0,
+            supply_v: 208.0,
+            active_oil_kg: 17.9,
+            coldzone_oil_kg: 4.78,
+            vat_width_m: 14.0 * INCH_M,
+            vat_depth_m: 18.0 * INCH_M,
+            vat_height_m: 7.5 * INCH_M,
+            setpoint_k: f_to_k(350.0),
+            frypot_sheet_m: 0.0781 * INCH_M,
+            thermostat_differential_k: 4.0 * 5.0 / 9.0,
+            sensor_tau_s: 20.0,
+            oil: load_cooking_oil_card("soybean-refined").expect("soybean"),
+        };
+        with_cx(9_308, |cx| {
+            // Normal 350 F operation: UL 197 never trips.
+            let mut normal =
+                FryerRun::new_at(&spec, f_to_k(75.0), f_to_k(340.0), SEA_LEVEL_PRESSURE_PA)
+                    .expect("normal fryer");
+            normal.switch(true);
+            normal.step(10.0, spec.setpoint_k, cx).expect("normal step");
+            assert!(!normal.high_limit_tripped());
+            assert!(normal.trace().totals.electric_kwh > 0.0);
+
+            // Over-temperature fault at 455 F (> 450 F UL 197 limit): trips and cuts heater to 0.
+            let mut fault =
+                FryerRun::new_at(&spec, f_to_k(75.0), f_to_k(455.0), SEA_LEVEL_PRESSURE_PA)
+                    .expect("over-temp fryer");
+            fault.switch(true);
+            fault.step(10.0, f_to_k(460.0), cx).expect("over-temp step");
+            assert!(fault.high_limit_tripped());
+            assert_eq!(fault.trace().totals.electric_kwh, 0.0);
+        });
     }
 }
