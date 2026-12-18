@@ -456,7 +456,10 @@ fn discharge_and_regeneration_route_both_losses_once_to_an_explicit_common_recei
 
 #[test]
 fn unsupported_sources_exhaustion_events_and_cancellation_publish_neither_history() {
-    let (cards, curves) = materials([0.02, 0.03], 0.004, 301.0);
+    // Cell 30 heats at about 122 K/s from 300 K (measured with 0.1 ms to
+    // 5 ms steps): the accepted 0.01 s step ends near 301.12 K, and the
+    // 0.2 s step would pass 320 K. The 302 K resistance support sits between.
+    let (cards, curves) = materials([0.02, 0.03], 0.004, 302.0);
     let context = point(300.0);
     let thermal_key = PropertyKey::new("thermal_conductivity", THERMAL_CONDUCTIVITY_DIMS);
     let cells = bindings(&cards, &curves, &context, &thermal_key);
@@ -472,7 +475,7 @@ fn unsupported_sources_exhaustion_events_and_cancellation_publish_neither_histor
     let before = native.state(0.8, 0.3, 3.0).unwrap();
     let battery = network.bind(&body, &native, before, || false).unwrap();
     let initial_heat = body.energy_j();
-    // The physical heating solution exceeds the selected 301 K resistance
+    // The physical heating solution exceeds the selected 302 K resistance
     // support, although the original caloric owner remains valid to 2000 K.
     assert!(
         network
