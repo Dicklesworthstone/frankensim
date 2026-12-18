@@ -32,6 +32,12 @@ pub mod swirl;
 /// Generic coupled rotor/propeller–lifting-surface slipstream solver.
 /// Lifting-surface circulation driven by moving articulated rigid-body link geometry.
 pub mod articulated_aero;
+/// Generic open-loop twin-propeller multi-surface force build-up and trim continuation.
+pub mod open_loop;
+/// Coupled geared/passive/dynamic/unsteady/swirl/wake/drive propeller-airframe propulsion.
+pub mod propulsion;
+/// Generic attached thin-airfoil to separated flat-plate section blend.
+pub mod section_blend;
 /// Swept critical-feature (rotor blade/hub/skid) terrain-strike event localization.
 pub mod swept_events;
 pub mod wing_coupling;

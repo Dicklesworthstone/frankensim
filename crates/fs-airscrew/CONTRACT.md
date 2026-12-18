@@ -691,3 +691,23 @@ flow domain is claimed. Tests in `wake_load.rs` exercise the native force/work
 balance and analytic loaded-disk solutions; component cases exercise signed
 receiver loads, midpoint power, unchanged zero-load outputs, conformance,
 cancellation through the native owner, and warm zero allocations.
+
+
+## Universal Open-Loop Force Build-Up & Coupled Geared/Passive Propulsion (`section_blend`, `open_loop`, `propulsion`)
+
+- `section_blend` hosts the generic attached thin-airfoil to separated
+  flat-plate section closure (`section_lift`, `section_profile_drag`,
+  `section_quarter_chord_moment`) shared across lifting-surface and
+  propeller-airframe coupling.
+- `open_loop` hosts the generic multi-surface twin-propeller `OpenLoopDesign`
+  force build-up (`ForceBuildup`, `PlaneCirculatoryLoads`) and damped-Newton
+  fixed-control trim continuation (`TrimResult`), consuming caller-supplied
+  geometry, `ShaftDrive`, `DragLedger`, and `GasState` with zero aircraft-preset
+  constants. `distributed_lateral_loads` assembles roll and yaw moments from an
+  already accepted build-up, without a second aerodynamic solve.
+- `propulsion` (with submodules `drive`, `dynamic`, `dynamic::{blade_wash,
+  first_harmonic, unsteady}`, `passive`, `passive::{dynamic, wake}`,
+  `surfaces`, `swirl`, `swirl::wake`, `unsteady`, `unsteady::gust`) couples
+  two-way wing/BEMT aerodynamic loads onto `fs-mbd::rigid_spine::rotors` geared
+  and passive six-DOF assemblies without silent clamping on stopped/reversed
+  rotors or reversed axial inflow.
