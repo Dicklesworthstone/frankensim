@@ -28,6 +28,7 @@ pub mod representation;
 pub mod selection;
 pub mod skin;
 pub mod step;
+pub mod step_brep;
 pub mod step_faceted;
 pub mod step_faceted_export;
 pub mod step_import;
@@ -98,6 +99,20 @@ pub use step::{
     ParsedStep, STEP_SYNTAX_VERSION, StepDocument, StepEntity, StepHeader, StepInstance,
     StepLimits, StepProfileHint, StepStructureReceipt, StepValue, parse_step,
     parse_step_with_limits, write_step, write_step_with_limits,
+};
+pub use step_brep::{
+    DecodedStepBrep, DraftUndercutReceipt, DrainabilityReceipt, ExportedStepBrep,
+    ManufacturingCheckConfig, ManufacturingPredicateReceipt, MinThicknessReceipt,
+    STEP_BREP_DECODER_VERSION, STEP_BREP_EXPORT_VERSION, STEP_BREP_MATERIALIZER_NAME,
+    STEP_MANUFACTURING_RECEIPT_VERSION, STEP_NURBS_REFIT_VERSION, SdfRefitStrategy,
+    SdfToStepExportConfig, SdfToStepExportOutcome, StepBSplineCurve, StepBSplineSurface,
+    StepBrepCurve, StepBrepDecodeReceipt, StepBrepEdge, StepBrepExportConfig,
+    StepBrepExportReceipt, StepBrepFace, StepBrepImportOutcome, StepBrepLimits, StepBrepLoop,
+    StepBrepOrientedEdge, StepBrepProfile, StepBrepRefusal, StepBrepSolid, StepBrepSurface,
+    StepBrepTessellation, StepBrepTessellationReceipt, StepBrepVertex, StepExportDeviationReceipt,
+    StepLengthUnit, StepRoundTripReceipt, decode_step_brep, evaluate_manufacturing_predicates,
+    export_step_brep, import_step_brep_to_sdf, refit_sdf_to_step_brep, soup_to_planar_step_brep,
+    step_brep_import_converter_spec, step_nurbs_refit_export_converter_spec, tessellate_step_brep,
 };
 pub use step_faceted::{
     DecodedFacetedBrep, STEP_FACETED_DECODER_VERSION, STEP_FACETED_MATERIALIZER_NAME,

@@ -4909,3 +4909,11 @@ finds none.
   - No initial-interpenetration repair claim (`g0 <= 0` fails closed with `IpcAlError::InitialInterpenetration`).
   - Default length/frequency/slip constants (`1 mm`, `3 mm`, `5e7 s^-2`, `1e-3 m/s`) are metre-scale defaults for mm-thick flexes at 1–2 ms timesteps; no automatic scale-invariance claim without rescaling `IpcAlConfig`.
   - Active-set overflow fails closed with `IpcAlError::ActiveSetBudgetExceeded` (never silently truncates).
+
+
+## Multi-bearing indeterminate support redistribution (`support_balance`, `frankensim-physika-uplift-root-0vyf4.6`)
+
+- `fs_contact::support_balance` (`#![deny(unsafe_code)]`, deterministic `fs_math::det::sqrt`) implements Davis--Yin 3-operator splitting minimizing residual bearing bending energy `0.5 * sum_b ||M_b(f)||^2` about each bearing's joint-stiffness centroid subject to exact 3D Coulomb friction cones `K_{mu_j}(n_j)` (`C_1`, closed-form Euclidean projection guarding `s == 0`) and exact 6-DOF rigid-body resultant force and torque conservation (`C_2`, twice-orthogonalized modified Gram--Schmidt nullspace projection).
+- **Bearing-scale determinacy short-circuit:** For `<= 6` bearings, linear independence is checked on bearing-aggregated normal wrench columns (so a 3-leg tripod with 4-point foot patches short-circuits in `0` iterations with `SupportBalanceStatus::StaticallyDeterminate`).
+- **Determinism & zero-alloc warm path:** Canonical lexicographical contact sorting + fixed sequential reduction make output bitwise-invariant to input permutation; caller-owned `SupportBalanceWorkspace` performs `0` heap allocations on warm calls; `Cx::checkpoint()` is polled every 16 iterations.
+- **No-claim boundary (`NumericalKind::Estimate`):** Redistribution selects a minimum-bending feasible rigid-support distribution and reports `max_cone_violation_ns` directly on post-`C_2`-projection impulses; it does not model true deformable foundation compliance.

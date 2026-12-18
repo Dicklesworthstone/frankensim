@@ -11029,3 +11029,25 @@ zero-allocation `fs_ports::Component` v1 elements:
   period-map Floquet monodromy multipliers with explicit non-certified-enclosure boundaries.
 - Canonical E3 release gate: `crates/fs-mbd/tests/rotordynamics_e3.rs` registered via
   `tests/e2e/new_domains/contributions/lfwd/e3.toml`.
+
+
+## Virtual 6-DOF bond-graph equilibrium & combined-stress rupture (`assembly::bond_equilibrium`, `frankensim-physika-uplift-root-0vyf4.7`)
+
+- `fs_mbd::assembly::bond_equilibrium` (`#![deny(unsafe_code)]`, deterministic `BTreeMap`/`BinaryHeap` ordering, `fs_math::det::sqrt`) computes internal 6-DOF bond impulses `(F_e, M_e)` and combined-stress utilizations over intact rigid clusters with zero pre-fracture sag:
+  - $O(V + E)$ XOR-linked degree-1 leaf-peeling static condensation with canonical orientation signs (`sign = +1` on `bond.a`, `-1` on `bond.b`), eliminating matrix cancellation on trees and long slender cantilevers.
+  - Stiffness-centroid moment shifting (`p_ref_i = sum k_e p_anchor / sum k_e`) and cached minimum-degree $6\times 6$ block $LDL^T$ factorization (`CachedClusterEquilibrium`) with explicit zero-angular-row projection at coincident pins and `BondEquilibriumError::IllConditionedNetwork` refusals for disconnected or singular networks.
+  - Exact D'Alembert + Euler gyroscopic + centrifugal inertial relief on free clusters (canceling uniform free fall identically to zero, handling collinear singular group inertia via 3x3 spectral pseudoinverse) and optional Davis--Yin multi-bearing support redistribution via `fs_contact::support_balance`.
+  - Inertia-inferred rectangular bending tension offset by axial compression `max(0, 6 ||m_hat x n|| / h(u) - c)` combined with transverse shear and circular-section torsion `2 tau_twist^2 / r_{g,polar}^2` scaled by material-card `shear_to_tensile_ratio`.
+- **Zero-alloc warm path & budgets:** Caller-owned `BondEquilibriumWorkspace` allocates `0` bytes on warm substeps; `max_nodes`, `max_bonds`, and `max_fill_links` enforce bounded memory (`RULE 1.1`); `Cx::checkpoint()` is polled every 16 elimination steps.
+- **No-claim boundary (`NumericalKind::Estimate`):** Small-displacement brittle linear-elastic bond-graph equilibrium; does not model visible pre-fracture compliance/sag, plastic hinges, or cyclic fatigue.
+
+
+## Zero-sag clustered rigid-assembly brittle fracture Component v1 (`assembly::clustered_fracture`, `frankensim-physika-uplift-root-0vyf4.8`)
+
+- `fs_mbd::assembly::clustered_fracture::ClusteredFracture` (`#![forbid(unsafe_code)]`) implements the frozen `fs_ports::component::Component` v1 contract (`Class::NonSmooth`, literal `StateIdentityCharterV2`, `stored_energy_j`, `stored_mass_kg`, `encode_state`/`decode_state`, `identity_words`) composing `CachedClusterEquilibrium` (`.7`), Davis--Yin multi-bearing support redistribution (`.6`), `RigidAssembly`, and `AssemblyPartition`:
+  - **Zero pre-impact sag:** intact connected components integrate as single rigid bodies (or remain strictly static when anchored by any live ground bond), requiring zero internal constraint solver iterations while bonded.
+  - **Exact rigid velocity-field inheritance on rupture:** dirty clusters split via `AssemblyPartition::release` with zero fictitious separation work, inheriting $\mathbf{v}_{\text{child}} = \mathbf{v}_p + \boldsymbol{\omega}_p \times \mathbf{r}_{\text{child}}$ and $\boldsymbol{\omega}_{\text{child}} = \boldsymbol{\omega}_p$, immediately releasing intra-cluster collision-suppression pairs, and recording `(step_seq, failed_bond_ids, dirty_roots)` in `split_log`.
+  - **First-Law & Second-Law closure:** `stored_energy_j` sums cluster mechanical energy (kinetic + gravitational potential, continuous across unpinning) plus intact bond fracture-surface energy $\sum G_c A_e$; ruptured surface energy exits through `Carrier::Heat` port `fracture_heat` with non-negative `dissipated_j` and `entropy_generated_j_per_k`. Nonzero `G_c` refuses construction if `include_heat_port == false`.
+  - **Energy- & momentum-budgeted pinned-release entrainment (`compute_pinned_release_entrainment`):** merges dynamic-dynamic striker contact exchanges via Union-Find and clamps entrainment impulses so detached fragments never exceed the kinetic energy or momentum surrendered by dynamic striker clusters; prescribed kinematic striker work is explicitly booked.
+  - **Zero warm-step allocations & checkpoint identity:** pre-allocated `ClusteredFractureState` transient scratch (excluded from `PartialEq` and snapshots) caches `CachedClusterEquilibrium` per topology epoch for `0` heap allocations on warm `propose` calls; `identity_words` binds piece masses/inertias, rest poses, BLAKE3 hashes of cited material card IDs, gravity, and bond strength/area/surface-energy cards.
+- **No-claim boundary:** Rigid-cluster brittle fracture rung (`FidelityRungKind::Lumped`); elastic compliance, ductility, and continuum crack propagation escalate to `fs-solid::cohesive`.

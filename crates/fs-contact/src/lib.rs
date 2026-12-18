@@ -84,6 +84,9 @@ pub mod multicontact;
 pub mod interface_binding;
 /// Sustained contact force laws against original mechanical displacement paths.
 pub mod sustained;
+/// Davis--Yin 3-operator splitting for statically indeterminate multi-bearing
+/// support redistribution (`frankensim-physika-uplift-root-0vyf4.6`).
+pub mod support_balance;
 /// Solver-facing tangential contact adapters.
 pub mod tangential;
 /// Opt-in `[M]` Moonshot barrier-free Augmented Lagrangian IPC for flexible

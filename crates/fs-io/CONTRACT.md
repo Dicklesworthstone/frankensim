@@ -962,3 +962,41 @@ release gate over `parse_step`, `decode_faceted_brep_with_limits`,
 Smooth NURBS re-fit export and Betti-number topology-optimization fixtures
 remain explicitly outside this `FACETED_BREP` round-trip gate.
 
+### Native Pure-Rust STEP AP203/AP214/AP242 `ADVANCED_BREP` Interchange & Supplier Export (`step_brep`, `frankensim-ext-cad-step-interchange-8uxb`)
+
+`crates/fs-io/src/step_brep.rs` and `crates/fs-io/tests/step_brep.rs` provide the
+pure-Rust (`#![forbid(unsafe_code)]`, zero OpenCASCADE/FFI) CAD B-rep import,
+NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane:
+
+- **Native STEP `ADVANCED_BREP` decode & crack-free tessellation (`decode_step_brep`,
+  `tessellate_step_brep`, `import_step_brep_to_sdf`):** decodes `MANIFOLD_SOLID_BREP` ->
+  `CLOSED_SHELL` -> `ADVANCED_FACE` (`PLANE`, `CYLINDRICAL_SURFACE`, `CONICAL_SURFACE`,
+  `SPHERICAL_SURFACE`, `TOROIDAL_SURFACE`, `B_SPLINE_SURFACE_WITH_KNOTS`, complex
+  `RATIONAL_B_SPLINE_SURFACE`) and `EDGE_CURVE` (`LINE`, `CIRCLE`, `ELLIPSE`,
+  `B_SPLINE_CURVE_WITH_KNOTS`, complex `RATIONAL_B_SPLINE_CURVE`, unwrapping
+  `SURFACE_CURVE`/`SEAM_CURVE`) with automatic `LENGTH_UNIT` (`SI_UNIT` mm/cm/m/um and
+  `CONVERSION_BASED_UNIT` inch/foot) scaling to SI metres. Shared edge discretization
+  ensures zero seam cracks across adjacent faces, routes directly through
+  `import_step_tessellation` (preserving quarantine, localized leak refusal, and
+  `NumericalKind::Estimate` honesty), and validates against the stock OpenCASCADE 7.8
+  `holed_block.step` fixture (matching `2077.8053 mm^3` and Betti numbers `[1, 2, 1]`).
+- **Pure-Rust STEP AP203/AP214/AP242 B-rep export & SDF refit (`export_step_brep`,
+  `refit_sdf_to_step_brep`):** emits full ISO 10303-21 product/unit/context/B-rep
+  structures (analytic and rational/polynomial NURBS), fits G⁰-watertight 6-patch
+  bicubic `B_SPLINE_SURFACE_WITH_KNOTS` shells for smooth star-shaped genus-0 SDFs
+  or topology-preserving `ADVANCED_BREP` shells via QEF dual contouring + Newton
+  zero-set projection for arbitrary-genus topology-optimized parts (preserving exact
+  Betti numbers `[b0, b1, b2]`), measures surface-to-SDF deviation (`NumericalKind::Estimate`),
+  registers Rep Router `ConverterSpec` edges (`step_brep_import_converter_spec`,
+  `step_nurbs_refit_export_converter_spec`), and verifies built-in export -> re-import
+  round-trip agreement.
+- **Supplier manufacturing predicate receipts (`evaluate_manufacturing_predicates`):**
+  computes BVH-accelerated watertight-ray minimum wall thickness, two-part mold draft
+  angle & undercut shadowing, gravity drainability / trapped-pocket detection, and
+  bounding-envelope clearance.
+- **Honesty / no-claim boundary:** tessellation deviation bounds, NURBS refit
+  Hausdorff residuals, and manufacturing predicates carry `Estimate` authority;
+  certified analytic B-rep error enclosures and full EXPRESS AP global-rule proof
+  remain explicitly uncertified.
+
+

@@ -24,6 +24,15 @@ pub mod release;
 /// Prepared separation into retained rigid subassemblies.
 pub mod partition;
 
+/// Virtual 6-DOF bond-graph equilibrium, XOR leaf peeling, cached block LDL^T,
+/// D'Alembert inertial relief, and combined-stress rupture (`frankensim-physika-uplift-root-0vyf4.7`).
+pub mod bond_equilibrium;
+
+/// Zero-sag clustered rigid-assembly brittle-fracture Component v1 with
+/// energy-budgeted pinned release and deterministic `split_log` checkpoints
+/// (`frankensim-physika-uplift-root-0vyf4.8`).
+pub mod clustered_fracture;
+
 /// Finite-component separation at prescribed final relative linear/spin rates.
 pub mod ejection;
 
