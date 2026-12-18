@@ -653,6 +653,36 @@
   ],
   "not_promised": [
     {
+      "constant": "AUDIO_ARTIFACT_SCHEMA_VERSION",
+      "location": "crates/fs-aeroac/src/audio_artifact.rs",
+      "reason_class": "internal-wire",
+      "reason": "cinematic audio-stem artifact framing for the euler campaign's own renderer/consumer pair; run evidence, not a document a third party writes"
+    },
+    {
+      "constant": "EULER_WAV_CODEC_VERSION",
+      "location": "crates/fs-aeroac/src/audio_artifact.rs",
+      "reason_class": "internal-wire",
+      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
+    },
+    {
+      "constant": "EULER_MODAL_PARAMETER_SET_VERSION",
+      "location": "crates/fs-aeroac/src/modal_synthesis.rs",
+      "reason_class": "internal-wire",
+      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
+    },
+    {
+      "constant": "MODAL_SYNTHESIS_ALGORITHM_VERSION",
+      "location": "crates/fs-aeroac/src/modal_synthesis.rs",
+      "reason_class": "internal-wire",
+      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
+    },
+    {
+      "constant": "SPATIAL_AUDIO_ALGORITHM_VERSION",
+      "location": "crates/fs-aeroac/src/spatial_audio.rs",
+      "reason_class": "internal-wire",
+      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
+    },
+    {
       "constant": "INITIAL_SEMANTIC_SCHEMA_VERSION",
       "location": "crates/fs-checker/src/semantic.rs",
       "reason_class": "internal-wire",
@@ -695,18 +725,6 @@
       "reason": "versions the standards-vocabulary mapping text, not a serialized artifact another tool parses"
     },
     {
-      "constant": "AUDIO_ARTIFACT_SCHEMA_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/audio_artifact.rs",
-      "reason_class": "internal-wire",
-      "reason": "cinematic audio-stem artifact framing for the euler campaign's own renderer/consumer pair; run evidence, not a document a third party writes"
-    },
-    {
-      "constant": "EULER_WAV_CODEC_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/audio_artifact.rs",
-      "reason_class": "internal-wire",
-      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
-    },
-    {
       "constant": "AUDIO_EXCITATION_ALGORITHM_VERSION",
       "location": "crates/fs-euler-disc-e2e/src/audio_excitation.rs",
       "reason_class": "internal-wire",
@@ -745,24 +763,6 @@
     {
       "constant": "EULER_CONTROL_STREAM_SCHEMA_VERSION",
       "location": "crates/fs-euler-disc-e2e/src/control_stream.rs",
-      "reason_class": "internal-wire",
-      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
-    },
-    {
-      "constant": "EULER_MODAL_PARAMETER_SET_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/modal_synthesis.rs",
-      "reason_class": "internal-wire",
-      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
-    },
-    {
-      "constant": "MODAL_SYNTHESIS_ALGORITHM_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/modal_synthesis.rs",
-      "reason_class": "internal-wire",
-      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
-    },
-    {
-      "constant": "EULER_COMPOSITION_PORT_SCHEMA_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/ports.rs",
       "reason_class": "internal-wire",
       "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
     },
@@ -825,12 +825,6 @@
       "location": "crates/fs-euler-disc-e2e/src/scientific_overlay.rs",
       "reason_class": "internal-wire",
       "reason": "experimental scientific-overlay sidecar on the euler lane (h7xu5); no external producer invited yet - reclassify to frozen only when the euler schemas table adopts it"
-    },
-    {
-      "constant": "SPATIAL_AUDIO_ALGORITHM_VERSION",
-      "location": "crates/fs-euler-disc-e2e/src/spatial_audio.rs",
-      "reason_class": "internal-wire",
-      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
     },
     {
       "constant": "STRUCTURAL_MODAL_BASIS_SCHEMA_VERSION",
@@ -1073,6 +1067,12 @@
       "reason": "content-hash domain separator for a usage receipt that retains typed validity coordinates"
     },
     {
+      "constant": "EULER_COMPOSITION_PORT_SCHEMA_VERSION",
+      "location": "crates/fs-mbd/src/channel_ports.rs",
+      "reason_class": "internal-wire",
+      "reason": "euler cinematic-campaign internal algorithm/codec/bridge identity; run evidence between the campaign's own producer and consumer, not a document a third party writes"
+    },
+    {
       "constant": "COVERAGE_DECISION_IDENTITY_VERSION",
       "location": "crates/fs-package/src/coverage.rs",
       "reason_class": "identity-domain",
@@ -1221,6 +1221,12 @@
       "location": "crates/fs-scenario/src/sensor/robotics.rs",
       "reason_class": "internal-wire",
       "reason": "robotics sensor identity-digest schema landed under frankensim-mujoco-robotics-k6d9k; internal until a public wire-format promise is frozen"
+    },
+    {
+      "constant": "SPATIAL_BC_WIRE_VERSION",
+      "location": "crates/fs-scenario/src/spatial_bc.rs",
+      "reason_class": "internal-wire",
+      "reason": "canonical encoding of one spatial boundary-condition field; fs-scenario hashes it for the field content hash and round-trips it in its own tests, and no other crate or third party writes it"
     }
   ]
 }
