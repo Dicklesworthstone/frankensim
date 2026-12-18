@@ -118,9 +118,12 @@ fn refuses(pack: &NormalizedPack, name: &str, dims: Dims, p: &QueryPoint) {
 
 #[test]
 fn g0_g3_pa66_pomh_pei_keep_thermal_values_rates_and_discrete_compression() {
-    for (grade, rho, cp, k, tensile, flexural, compression, stress) in [
+    // bad07ee277 added sourced expansion intervals to PA66 (2) and PEI (3);
+    // material_catalog_expansion.rs checks their values.
+    for (grade, claims, rho, cp, k, tensile, flexural, compression, stress) in [
         (
             "tecamid-66",
+            10,
             1150.0,
             1500.0,
             0.36,
@@ -131,6 +134,7 @@ fn g0_g3_pa66_pomh_pei_keep_thermal_values_rates_and_discrete_compression() {
         ),
         (
             "tecaform-ad",
+            8,
             1430.0,
             1300.0,
             0.43,
@@ -140,17 +144,22 @@ fn g0_g3_pa66_pomh_pei_keep_thermal_values_rates_and_discrete_compression() {
             69e6,
         ),
         (
-            "tecapei", 1280.0, 1200.0, 0.21, 3200e6, 3300e6, 2800e6, 92e6,
+            "tecapei", 11, 1280.0, 1200.0, 0.21, 3200e6, 3300e6, 2800e6, 92e6,
         ),
     ] {
-        let pack = compile(&format!("ensinger-{grade}-natural"), 8);
+        let pack = compile(&format!("ensinger-{grade}-natural"), claims);
         let condition = format!("source-grade-{grade}-natural");
-        let p = flags(&[
+        let mut p = flags(&[
             (&condition, 1.0),
             ("source-temperature-known", 0.0),
             ("source-moisture-condition-known", 0.0),
             ("source-pressure-known", 0.0),
         ]);
+        // bad07ee277 restored the PA66 machining-state condition on every claim;
+        // material_catalog_expansion.rs checks that omitting it refuses.
+        if grade == "tecamid-66" {
+            p = axis_value(p, "immediately-after-machining", Dims::NONE, 1.0);
+        }
         sample(&pack, "density", RHO, &p, rho);
         sample(&pack, "specific-heat-capacity", CP, &p, cp);
         sample(&pack, "thermal-conductivity", K, &p, k);

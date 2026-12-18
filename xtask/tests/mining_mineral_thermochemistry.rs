@@ -29,6 +29,9 @@ struct Mineral {
     entropy_j_per_mol_k: f64,
     // Independently transcribed primary table Cp at 298.15, 300, 400, 500 K.
     cp_molar: Option<[f64; 4]>,
+    // 81ec7c7d55 gave calcite a separate formation Gibbs claim; its value is
+    // checked in mining_aqueous_redox_sources.rs.
+    gibbs_claim: bool,
     source_heat_300_400_j_per_mol: f64,
     heating_relative_tolerance: f64,
 }
@@ -42,6 +45,7 @@ const MINERALS: &[Mineral] = &[
         formation_j_per_mol: -1207400.0,
         entropy_j_per_mol_k: 91.71,
         cp_molar: Some([83.47, 83.82, 97.00, 104.55]),
+        gibbs_claim: true,
         // USGS B2131 p268 prints (H(T)-H(298.15))/T in J/mol/K:
         // https://digital.library.unt.edu/ark:/67531/metadc1114954/m1/274/
         source_heat_300_400_j_per_mol: 400.0 * 23.18 - 300.0 * 0.52,
@@ -56,6 +60,7 @@ const MINERALS: &[Mineral] = &[
         formation_j_per_mol: -171544.0,
         entropy_j_per_mol_k: 52.916,
         cp_molar: Some([62.124, 62.289, 68.848, 72.040]),
+        gibbs_claim: false,
         // https://janaf.nist.gov/tables/Fe-028.html prints H-H(298.15) in kJ/mol.
         source_heat_300_400_j_per_mol: 1000.0 * (6.705 - 0.115),
         heating_relative_tolerance: 0.006,
@@ -70,6 +75,7 @@ const MINERALS: &[Mineral] = &[
         entropy_j_per_mol_k: 41.463,
         // The existing quartz-alpha-nist-shomate-caloric pack already has Cp.
         cp_molar: None,
+        gibbs_claim: false,
         source_heat_300_400_j_per_mol: 0.0,
         heating_relative_tolerance: 0.0,
     },
@@ -119,7 +125,7 @@ fn compile(mineral: &Mineral) -> NormalizedPack {
     assert_eq!(pack.pack_id(), mineral.pack);
     assert_eq!(
         pack.claims().claims_ordered().count(),
-        if mineral.cp_molar.is_some() { 4 } else { 3 }
+        3 + usize::from(mineral.cp_molar.is_some()) + usize::from(mineral.gibbs_claim)
     );
     pack
 }

@@ -59,7 +59,11 @@ const DRY_TERM_SENSITIVITY_DB: f64 = 0.008;
 const REED_LAW_BAND_DB: f64 = 0.02;
 /// Stated listener distance of the reed amount test [m].
 const REED_RANGE_M: f64 = 30.0;
-const D3: &str = "data/instruments/descriptions/clarinet/performances/BbClar.mf.D3.performance";
+/// The D3 card these tests were written against on 10-23 (blob a78b7f9c7a47).
+/// From 27a5a1c6e6 (10-24) the live card became the clarinet page card, with
+/// breath gas, a gas field and a softer attack, which are not the inputs these
+/// bands were declared for.
+const D3: &str = "tests/fixtures/clarinet_d3_2026_10_23/BbClar.mf.D3.performance";
 
 const T_K: f64 = 293.15;
 const P_PA: f64 = 101_325.0;

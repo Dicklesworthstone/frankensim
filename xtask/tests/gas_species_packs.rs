@@ -563,7 +563,11 @@ fn neon_transport_pack_is_the_kestin_correlation_sampled() {
     });
 }
 
-const D3: &str = "data/instruments/descriptions/clarinet/performances/BbClar.mf.D3.performance";
+/// The D3 card these tests were written against on 10-23 (blob a78b7f9c7a47).
+/// From 27a5a1c6e6 (10-24) the live card became the clarinet page card, with
+/// breath gas, a gas field and a softer attack, which are not the inputs these
+/// bands were declared for.
+const D3: &str = "tests/fixtures/clarinet_d3_2026_10_23/BbClar.mf.D3.performance";
 const AIR: &str = "ambient thermochemical 293.15 101325 mole 3 N2 0.7812 O2 0.2095 Ar 0.0093";
 const HELIOX: &str = "ambient thermochemical 293.15 101325 mole 2 He 0.8 O2 0.2";
 

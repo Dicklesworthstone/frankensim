@@ -9094,7 +9094,9 @@ mod tests {
         assert!(inputs.starts_with("{\"format\":\"frankensim-material-source-inputs-v1\""));
         assert!(inputs.contains("\"path\":\"source.tsv\""));
         assert!(inputs.contains("µ"));
-        assert!(inputs.contains("\\r\\n"));
+        // json_escape writes every control character below 0x20 except \n and
+        // \t as \u00XX, so the retained CR of each CRLF reads \u000d.
+        assert!(inputs.contains("\\u000d\\n"));
         assert!(!inputs.contains(&directory.display().to_string()));
         let state = MaterialStateId { chemistry: "authored-composite".into(),
             phase: "solid".into(), process: "original-specimen".into(), revision: 0 };
