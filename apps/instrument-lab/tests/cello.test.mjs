@@ -2,13 +2,46 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude } from "../src/celloPrelude.ts";
+import { phaseWindow } from "../src/forcePlate.ts";
+import { carvedBridge } from "../src/luthier.ts";
+import { Group, Vector3 } from "three";
 import { readAir, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
 const bytes = readFileSync(new URL("../src/cello-stroke.bin", import.meta.url));
 const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+// Run a second native take with its matching air probes, without swapping Lab assets.
+const performanceDir=process.env.CELLO_PERFORMANCE_DIR ??
+  fileURLToPath(new URL("../src/cello-performance/",import.meta.url));
+
+test("G3. Phase plots use only the last 24 ms on either probe clock", () => {
+  for(const rate of [3000,48000]){
+    const n=rate*.024,x=new Float32Array(n+2),y=new Float32Array(n+2);
+    x[0]=9; x[1]=-2; y[n]=3; y[n+1]=11;
+    assert.deepEqual(phaseWindow(x,y,n,rate),{start:1,spanX:2,spanY:3});
+    assert.deepEqual(phaseWindow(x,y,0,rate),{start:0,spanX:9,spanY:0});
+  }
+});
+
+test("G0. The carved crown passes through each notch, independent of string order", () => {
+  const slots=[[8.375,111.745],[-9,112.745],[-25.5,111.495],[24.25,107.495]]
+    .map(([x,z])=>new Vector3(x/1000,-.21353,z/1000));
+  const feet=[-.035,.035].map(x=>new Vector3(x,-.21353,.022));
+  const bridge=carvedBridge(new Group(),slots,feet);
+  const pos=bridge.geometry.getAttribute("position"), normal=bridge.geometry.getAttribute("normal");
+  const distance=slots.map(()=>Infinity);
+  bridge.updateMatrixWorld();
+  for(let i=0;i<pos.count;i++){
+    const point=new Vector3().fromBufferAttribute(pos,i).applyMatrix4(bridge.matrixWorld);
+    assert.ok(new Vector3().fromBufferAttribute(normal,i).length()>.99);
+    slots.forEach(({x,z},j)=>{distance[j]=Math.min(distance[j],Math.hypot(point.x-x,point.z-z));});
+  }
+  assert.ok(distance.every(d=>d<1e-7));
+});
 
 test("G1. The pressure front travels at the model sound speed and spreads as 1/r", () => {
   const direct = new Float32Array(64);
@@ -59,17 +92,28 @@ test("G3. Stress includes cancellation between strings over the entire RMS inter
   assert.equal(alongGrain(basis,0,[],moment),0);
   assert.equal(alongGrain(basis,4,[2,-2,0,0]),-2);
   assert.equal(alongGrain(basis,4,[],moment),Math.sqrt(2.5));
+  const both=[...links,...links];
+  const diagonal=new Float32Array([1,0,0,0,-1,0,0,0]);
+  assert.equal(alongGrain(diagonal,0,[],secondMoment(both,1,2)),0);
+  assert.equal(alongGrain(diagonal,0,[1,0,0,0,3,0,0,0]),2);
 });
 
 test("G3. The Prelude follows the score, keeps the bass ringing and rolls the last chord", () => {
-  const packed = readFileSync(new URL("../src/cello-performance/cello-prelude.bin",import.meta.url));
+  const packed = readFileSync(join(performanceDir,"cello-prelude.bin"));
   const data = packed.buffer.slice(packed.byteOffset,packed.byteOffset+packed.byteLength);
   const music = decodePrelude(data);
   assert.deepEqual(Array.from(new Set(music.notes.map(n=>n[4]))),Array.from({length:91},(_,i)=>i+1));
   assert.equal(music.notes.length,826+2*8);
   assert.equal(music.weight.string,1);
   assert.equal(music.weight.distance,.045);
-  assert.ok(Math.abs(music.weight.mass-.00261)<.00001);
+  assert.equal(music.ribbon,packed.toString("ascii",0,4)==="BWV8");
+  if (music.ribbon) checkRibbon(music);
+  else {
+    assert.ok(Math.abs(music.weight.mass-.00261)<.00001);
+    assert.deepEqual(music.normalLinks,[]);
+    assert.deepEqual(music.rise,[]);
+    assert.equal(music.bridgeSlip,undefined);
+  }
   assert.equal(music.velocities.length,4);
   for (const [i,v] of music.velocities.entries()) {
     assert.ok(peak(v)>0 && v.some(x=>x!==0));
@@ -94,9 +138,39 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
   assert.throws(()=>decodePrelude(data.slice(0,-1)),/Incomplete/);
 });
 
+function checkRibbon(music) {
+  assert.ok(Math.abs(music.weight.mass-.002527)<.000001);
+  const bar=n=>music.notes.filter(row=>row[4]===n).map(row=>row[3]);
+  assert.deepEqual(bar(29),[46,64,60,55,60,52,55,48]);
+  assert.deepEqual(bar(32),[53,60,56,52,53,44,48,41]);
+  assert.deepEqual(bar(35),[41,58,56,52,53,44,48,41]);
+  assert.equal(new Set(music.nut.map(p=>p[2])).size,1);
+  assert.ok(music.nut.every((p,i)=>Math.abs(p[0])<=.011 && p[1]>0 &&
+    Math.abs(music.spans[i][0]*music.spans[i][2]-.690)<.001));
+  const second=music.notes[1][0];
+  const bass=music.rise[2], treble=music.rise[3];
+  assert.ok(bass.subarray(0,240).every(x=>x===0));
+  assert.ok(treble.subarray(0,3*second).every(x=>x===0));
+  const warm=Math.max(...bass.subarray(240,3*second));
+  assert.ok(warm>0 && bass[3*(second+100)]>0 && bass[3*(second+100)]<warm);
+  assert.ok(music.normalLinks[2].subarray(240,3*second).some(x=>Math.abs(x)>.1));
+  for (const rise of [...music.rise,...music.bridgeRise]) assert.ok(rise.every(x=>x>=0 && Number.isFinite(x)));
+  const partial = music.load.findIndex((load,i)=>load>0 && Boolean(music.slip[i])!==Boolean(music.bridgeSlip[i]));
+  assert.ok(partial>=0);
+  assert.equal(music.contact(partial),"Partial");
+  assert.ok(bass.subarray(240,3*second).some((x,i)=>Math.abs(x-music.bridgeRise[2][240+i])>.5));
+  assert.ok(music.transfers.length>0);
+  for (const t of music.transfers) {
+    const a=music.at(3*(t-24)), mid=music.at(3*(t-6)), b=music.at(3*(t+12));
+    assert.equal(mid.stops.length,2);
+    assert.equal(Math.abs(a.crossing-b.crossing),1);
+    assert.ok(Math.abs(mid.crossing-(a.crossing+b.crossing)/2)<1e-8);
+  }
+}
+
 test("G3. The shell map follows the direct paths, separate from the cavity and hall", async () => {
-  const take=readFileSync(new URL("../src/cello-performance/cello-prelude.bin",import.meta.url));
-  const file=readFileSync(new URL("../src/cello-performance/cello-air-prelude.bin",import.meta.url));
+  const take=readFileSync(join(performanceDir,"cello-prelude.bin"));
+  const file=readFileSync(join(performanceDir,"cello-air-prelude.bin"));
   const data=file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength);
   const music=decodePrelude(take.buffer.slice(take.byteOffset,take.byteOffset+take.byteLength));
   const air=await readAir(data,take,music.count/music.rate);

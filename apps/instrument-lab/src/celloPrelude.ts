@@ -2,8 +2,9 @@
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
 type Header = {
-  count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number;
+  count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
   weight:{string:number; distance:number; mass:number};
+  nut?:[number,number,number][];
   spans:[number,number,number][];
 };
 const order = [2,1,0,3];
@@ -15,27 +16,40 @@ function name(m: number) {
 
 export function decodePrelude(bytes:ArrayBuffer) {
   const raw = new DataView(bytes);
-  if (raw.getUint32(0) !== 0x42575636) throw new Error("Invalid Prelude");
+  // BWV6 exports tangential reactions and velocities. BWV8 adds the
+  // other polarization and independent probes across the bow ribbon.
+  const tag=raw.getUint32(0), ribbon=tag===0x42575638;
+  if (!ribbon && tag!==0x42575636) throw new Error("Invalid Prelude");
   const size = raw.getUint32(4,true);
   const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
   const base = size+8, ms = h.count/3;
   const offset = base + ms*2;
-  if (h.rate !== 3000 || !Number.isSafeInteger(ms) || offset+h.count*14 !== bytes.byteLength ||
-      h.scales.length !== 14 || h.spans.length !== 4 || h.notes.at(-1)?.[4] !== 91 ||
+  const width = ribbon ? 27 : 14;
+  if (h.rate !== 3000 || !Number.isSafeInteger(ms) || offset+h.count*width !== bytes.byteLength ||
+      h.scales.length !== width || !h.scales.every(s=>Number.isFinite(s) && s>0) ||
+      h.spans.length !== 4 || h.notes.at(-1)?.[4] !== 91 ||
+      (ribbon && (h.nut?.length !== 4 || !Array.isArray(h.transfers) ||
+        !h.nut.every(row=>row.length===3 && row.every(Number.isFinite)))) ||
       !(h.weight?.mass > 0 && h.weight.distance > 0 && h.weight.distance < .116 &&
         h.weight.string === order[1]))
     throw new Error("Incomplete Prelude");
   const fields = h.scales.map((scale,j) => {
     const data = new Float32Array(h.count);
     for (let i=0; i<h.count; i++) {
-      const code = raw.getInt8(offset+14*i+j)/127;
+      const code = raw.getInt8(offset+width*i+j)/127;
       data[i] = code*Math.abs(code)*scale;
     }
     return data;
   });
   const positions = fields.slice(7,10);
-  const velocities = order.map(i=>fields[10+i]!);
+  const strings=(base:number)=>order.map(i=>fields[base+i]!);
+  const velocities = strings(10);
+  const normalLinks = ribbon ? strings(14) : [];
+  const rise = ribbon ? strings(18) : [];
+  const bridgeRise = ribbon ? strings(22) : [];
+  const bridgeSlip = fields[26];
   const load = fields[1]!, slip = fields[2]!;
+  const transfers = new Set(ribbon ? h.transfers : []);
   const groups:Note[][] = [];
   for (const note of h.notes) {
     const last = groups.at(-1);
@@ -58,21 +72,35 @@ export function decodePrelude(bytes:ArrayBuffer) {
     // through both contact points. Carry the bow across during release.
     const plane = (row:Note[]) => row.reduce((total,n)=>total+n[2],0)/row.length;
     let crossing = plane(active.length ? active : notes);
-    if (next) {
+    // A single-stroke transfer starts before the notated change and
+    // ends after it. Keep both fingers in view while sharing the load.
+    let held=active;
+    const step=transfers.has(notes[0]![0]) && t<notes[0]![0]+12 ? lo :
+      next && transfers.has(next[0]![0]) && t>=next[0]![0]-24 ? lo+1 : 0;
+    if (step) {
+      const from=groups[step-1]![0]!, to=groups[step]![0]!;
+      const u=(t-to[0]+24)/36;
+      crossing=from[2]+(to[2]-from[2])*(.5-.5*Math.cos(Math.PI*u));
+      held=[from,to];
+    } else if (next && !transfers.has(next[0]![0])) {
       const u = Math.min(1,(next[0]![0]-t)/18);
       crossing += (plane(next)-crossing)*(.5+.5*Math.cos(Math.PI*u));
     }
     return {
       bar:current[4], string:order[current[2]]!, crossing,
       label:active.map(n=>name(n[3])).join("·") || (t < h.notes[0]![0] ? name(current[3]) : "—"),
-      stops:active.map(n=>({string:order[n[2]]!, ratio:2**((open[n[2]]!-n[3])/12)})),
+      stops:held.map(n=>({string:order[n[2]]!, ratio:2**((open[n[2]]!-n[3])/12)})),
     };
   }
   return {
-    ...h, positions, velocities, at, bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
-    links:order.map(i=>fields[3+i]!), traction:fields[0]!, load, slip,
+    ...h, ribbon, nut:ribbon ? h.nut : undefined,
+    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, at,
+    bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
+    links:strings(3), traction:fields[0]!, load, slip,
     position:(sample:number)=>raw.getUint16(base+2*Math.floor(sample/3),true)/100000,
-    contact:(sample:number)=>!load[sample] ? "Released" : slip[sample] ? "Sliding" : "Sticking",
+    contact:(sample:number)=>!load[sample] ? "Released" :
+      bridgeSlip && Boolean(slip[sample])!==Boolean(bridgeSlip[sample]) ? "Partial" :
+      slip[sample] ? "Sliding" : "Sticking",
   };
 }
 export type PerformanceFrame = ReturnType<ReturnType<typeof decodePrelude>["at"]>;

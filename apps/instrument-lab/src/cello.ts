@@ -86,7 +86,7 @@ async function start() {
   const graph=el<HTMLCanvasElement>("spectrum");
   let air:Air|undefined, chart:ReturnType<typeof spectralView>|undefined, pending=false;
   let lens="whole", rocking=false, scanning=false, solo=false, band=440;
-  let stress=true;
+  let stress=false;
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
   const scene = load("./cello-bridge.bin").then(bytes=>celloStage(el("instrument"), take,bytes));
@@ -103,15 +103,33 @@ async function start() {
       b.disabled=true;
   });
   const pull = scope(el("pull"),"#ffbf72",false,take.rate), link = scope(el("link"),"#6ddac1",false,take.rate);
+  const thermal = scope(el("link"),"#ff9969",false,take.rate);
   const sound = scope(el("sound"),"#a7c6ff",false,take.rate), wave = scope(el("wave"),"#ffbf72",true);
   const bowPeak = peak(take.traction), linkPeaks = take.links.map(peak);
   const quantity=el<HTMLSelectElement>("quantity");
   quantity.hidden=!prelude;
+  const ribbon=prelude?.ribbon ? prelude : undefined;
+  for(const node of document.querySelectorAll<HTMLElement>("[data-ribbon]"))
+    node.hidden=!ribbon;
+  if(prelude && !ribbon) el("single-contact").hidden=false;
+  if(prelude) el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
   el("reaction-heading").hidden=!!prelude;
   const velocityPeaks=prelude?.velocities.map(peak);
+  const normalPeaks=ribbon?.normalLinks.map(peak);
+  const temperaturePeak=ribbon && Math.max(...ribbon.rise.map(peak),...ribbon.bridgeRise.map(peak));
+  const thermalView=()=>quantity.value==="heat" || quantity.value==="near";
+  const reactions=prelude ? [...take.links,...prelude.normalLinks] : take.links;
   quantity.onchange=()=>{
-    el("link").setAttribute("aria-label",quantity.value==="velocity"
-      ? "Notch velocity along the bow direction in millimetres per second" : "Signed bridge reaction in newtons");
+    const labels:Record<string,string>={
+      velocity:"Notch velocity along the bow direction in millimetres per second",
+      force:"Signed bridge reaction parallel to the hair in newtons",
+      normal:"Signed bridge reaction perpendicular to the hair in newtons",
+      heat:"Fingerboard side of the ribbon, rosin temperature above ambient in degrees Celsius",
+      near:"Bridge side of the ribbon, rosin temperature above ambient in degrees Celsius",
+    };
+    el("link").setAttribute("aria-label",labels[quantity.value]!);
+    quantity.closest(".bridge")!.classList.toggle("warm",thermalView());
+    explain();
     paint();
   };
   const pressurePeak = Math.max(...positions.map(peak));
@@ -130,7 +148,8 @@ async function start() {
     return Number(listener === i);
   }
   const lessons:Record<string,string>={
-    whole:"Follow the bow across the four strings. Drag to rotate, or zoom in for a closer look.",
+    whole:music ? "Amber follows the bow. Mint shows the selected string’s reaction. Drag to rotate or try Slow motion to catch the instant the string slips."
+      : "Amber shows the bow pulling the D string. Mint marks the selected string’s reaction. Drag to rotate or try Slow motion to catch a slip.",
     bridge:"Amber shows the pull of the bow. Green shows the bridge pushing back on the selected string. Try slow motion to catch a slip.",
     inside:"The top is lifted away. String forces rock the bridge, pressing one foot into the wood as the other lifts. The arrows show the estimated changes in load.",
     air:music
@@ -181,21 +200,32 @@ async function start() {
   graph.onpointerdown=e=>{graph.setPointerCapture(e.pointerId);pick(e);};
   graph.onpointermove=e=>{if (graph.hasPointerCapture(e.pointerId)) pick(e);};
   pair.onclick=()=>{ rocking=!rocking; pressed(pair,rocking); paint(); };
+  const relief=el("relief");
+  relief.onclick=()=>{pressed(relief,relief.getAttribute("aria-pressed")!=="true");paint();};
   el("stress").onclick=()=>{
     stress=!stress;
     pressed(el("stress"),stress);
     changeLens("bridge");
     paint();
   };
+  function explain() {
+    const stringsVisible=lens!=="air" && lens!=="spectrum";
+    el("explain").textContent=prelude && stringsVisible && thermalView()
+      ? (quantity.value==="heat" ? "The bow leans on this side of the ribbon. " : "This side carries less pressure. ") +
+        "Orange shows warm rosin. Partial means one side grips while the other slips."
+      : prelude && stringsVisible && quantity.value==="normal"
+      ? "The bow presses into the string as it pulls across it. Green shows the bridge reaction perpendicular to the hair."
+      : lens==="bridge" && stress
+      ? "See where the maple carries load around the openings. Pause for signed stress or use slow motion. This estimate holds the feet fixed."
+      : lessons[lens]!;
+  }
   function changeLens(name:string) {
     lens=name;
     visual.dataset.lens=lens;
-    const heat=lens==="bridge" && stress;
-    visual.dataset.stress=heat ? "on" : "off";
-    el("explain").textContent=heat ?
-      "See where the maple carries load around the openings. Pause for signed stress or use slow motion. This estimate holds the feet fixed." : lessons[name]!;
+    visual.dataset.stress=lens==="bridge" && stress ? "on" : "off";
+    explain();
     if (lens!=="spectrum" && solo) { solo=false; mix(); }
-    if (scanning && (lens==="spectrum" || lens==="whole")) pause();
+    if (scanning && lens==="spectrum") pause();
     fieldStatus.hidden=true;
     stage?.view(name,stress);
     if (name==="air" || name==="spectrum") {
@@ -211,7 +241,11 @@ async function start() {
       pressed(el("follow"),follow);
       for (const button of strings) pressed(button,Number(button.dataset.string) === string);
     }
-    const bow = take.traction[sample]!, force = take.links[string]![sample]!;
+    const bow = take.traction[sample]!;
+    const normal=!!ribbon && quantity.value==="normal";
+    const forces=normal ? ribbon.normalLinks : take.links;
+    const force=forces[string]![sample]!;
+    const maxForce=(normal ? normalPeaks! : linkPeaks)[string]!;
     seek.value = String(sample);
     el("time").textContent = music ? clock(sample/take.rate)+" / "+clock(take.count/take.rate)
       : ((sample+1)/take.rate).toFixed(3) + " s";
@@ -219,35 +253,44 @@ async function start() {
     el("sample").textContent = (sample+1).toLocaleString("en-US");
     buttonLabel(el("contact"),take.contact(sample));
     el("normal").textContent = take.load[sample]!.toFixed(2) + " N";
-    el("slip").textContent = signed(take.slip[sample]!,2) + " m/s";
+    const slip=quantity.value==="near" && ribbon?.bridgeSlip ? ribbon.bridgeSlip : take.slip;
+    el("slip").textContent = signed(slip[sample]!,2) + " m/s";
     el("traction").textContent = signed(bow,3) + " N";
     const velocity=prelude && quantity.value==="velocity";
-    const rows=velocity ? prelude.velocities : take.links;
-    el("reaction").textContent = velocity
+    const heat=ribbon && thermalView();
+    const rows=heat ? (quantity.value==="near" ? ribbon.bridgeRise : ribbon.rise) : velocity ? prelude.velocities : forces;
+    el("reaction").textContent = heat ? signed(rows[string]![sample]!,1)+" °C" : velocity
       ? signed(rows[string]![sample]!*1000,2)+" mm/s" : signed(force,4) + " N";
     const signal = positions[listener]!;
     el("pressure").textContent = signed(signal[sample]! * 1000,2) + " mPa";
     pull(take.traction,bowPeak,sample);
-    link(rows[string]!,velocity ? velocityPeaks![string]! : linkPeaks[string]!,sample);
+    if (heat) thermal(rows[string]!,temperaturePeak!,sample,true);
+    else link(rows[string]!,velocity ? velocityPeaks![string]! : maxForce,sample);
     sound(signal,pressurePeak,sample);
     wave(signal,pressurePeak,sample);
     const {start,n} = visibleRange(take.count,sample,take.rate);
-    const levels = rows.map(data => {
+    const rmsWindow = (data:Float32Array) => {
       let sum = 0;
       for (let i=start; i<start+n; i++) sum += data[i]!**2;
       return Math.sqrt(sum/n);
-    });
-    const loudest = Math.max(...levels) || 1;
+    };
+    const levels=rows.map(rmsWindow);
+    const loudest = heat ? temperaturePeak! : Math.max(...levels) || 1;
     for (const button of strings) {
       const rms = levels[Number(button.dataset.string)]!;
       button.style.setProperty("--level", (100*rms/loudest)+"%");
-      button.title = (1000*rms).toFixed(2)+(velocity ? " mm/s" : " mN")+" RMS over 24 ms";
+      button.title = (heat ? rms.toFixed(1)+" °C above ambient" :
+        (1000*rms).toFixed(2)+(velocity ? " mm/s" : " mN"))+" RMS over 24 ms";
     }
     const index=air ? Math.min(air.count-1,Math.round((airTime ?? sample/take.rate)*air.rate)) : 0;
     if (lens==="spectrum") chart?.draw(index,listener,band);
-    stage?.update(take.position(sample),string,bow/bowPeak,force/linkPeaks[string]!,!take.load[sample],
-      {links:take.links.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
-       moment:lens==="bridge" && stress && source ? secondMoment(take.links,start,n) : undefined},note);
+    stage?.update(take.position(sample),!take.load[sample],
+      {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
+       signal:{at:sample,string,normal,rate:take.rate,traction:take.traction,
+         slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
+         contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
+       rise:heat ? rows.map(row=>row[sample]!) : undefined, bridgeSide:quantity.value==="near",
+       moment:lens==="bridge" && stress && source ? secondMoment(reactions,start,n) : undefined},note);
     buttonLabel(slow,scanning ? "Pause motion" : "Slow motion");
     pressed(slow,scanning);
     el("distance").textContent=scanning ? "Silent · 1/400×" : lens==="air"

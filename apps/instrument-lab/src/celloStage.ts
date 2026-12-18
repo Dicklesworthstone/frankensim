@@ -5,12 +5,17 @@ import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
 import { alongGrain, type Air } from "./celloAcoustics";
 import { radiation } from "./celloRadiation";
+import { bowModel, carvedBridge, plate, varnish } from "./luthier";
+import { forcePlate, type ForceSample } from "./forcePlate";
 export type Inspection = {
+  signal:ForceSample;
   links:number[]; index:number; live:boolean; pair:boolean;
-  moment?:Float64Array;
+  moment?:Float64Array; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"> & {
   bowDistance?:number;
+  ribbon?:boolean;
+  nut?:[number,number,number][];
   weight?:{string:number; distance:number; mass:number};
 };
 
@@ -82,52 +87,6 @@ function flat(g: T.BufferGeometry) {
   return triangles;
 }
 
-function varnish(maple=false) {
-  const width = 1024, height = 1024;
-  const data = new Uint8Array(width * height * 4);
-  const finish = new Uint8Array(data.length);
-  const sin=Math.sin, cos=Math.cos;
-  const lines=Array.from({length:width},(_,i)=>Math.abs(i-width/2));
-  const curl=lines.map(x=>1.8*sin(.022*x)+.69*sin(.074*x));
-  const chroma=lines.map(x=>.026*cos(.043*x)+.027*sin(.132*x)+.034*sin(.79*x));
-  let seed=173;
-  for (let y = 0; y < height; y++) {
-    const drift=1.1*sin(y*.012)+.8*sin(y*.043);
-    const band=y*.56+1.4*sin(y*.08)+.7*sin(y*.22);
-    for (let x = 0; x < width; x++) {
-      const a=lines[x]!, u=a+drift+.4*sin(y*.029+curl[x]!);
-      seed=(1664525*seed+1013904223)>>>0;
-      const speck=seed/4294967296-.5;
-      const grain=.5+.5*sin(1.53*u+curl[x]!+speck*.38);
-      const latewood=grain**7;
-      const flame=sin(band+.022*a+curl[x]!+drift*.74+.9*cos(.035*y+.05*a));
-      // Book-matched figure on maple, longitudinal growth rings on spruce.
-      const figure=maple ? .105*flame-.08*latewood : .012*flame-.19*latewood;
-      const edge=Math.min(1,(a/480)**2+((y-428)/480)**4);
-      const wear=.5+.5*sin(.026*y+.011*x+2*sin(.043*x))*cos(y*.023);
-      const dye=.88+figure+chroma[x]!+.092*speck-.37*edge+.13*wear;
-      const k=(y*width+x)*4;
-      data[k]=Math.min(250,196*dye);
-      data[k+1]=Math.min(220,80*dye**1.7+21*wear);
-      data[k+2]=Math.min(170,28*dye**2+6*wear);
-      data[k+3]=255;
-      finish[k+1]=140+65*wear+38*latewood;
-      finish[k+3]=255;
-    }
-  }
-  const map = new T.DataTexture(data, width, height);
-  const gloss = new T.DataTexture(finish, width, height);
-  map.colorSpace = T.SRGBColorSpace;
-  for (const tex of [map,gloss]) {
-    tex.generateMipmaps = true;
-    tex.minFilter = T.LinearMipmapLinearFilter;
-    tex.magFilter = T.LinearFilter;
-    tex.needsUpdate = true;
-  }
-  return new T.MeshPhysicalMaterial({ map, roughnessMap:gloss, clearcoat: maple ? .34 : .46,
-    clearcoatRoughness: maple ? .38 : .32, roughness: .65, side: T.DoubleSide });
-}
-
 // A small linear HDR studio panorama. Broad reflectors give the
 // curved varnish moving highlights without a photographic backdrop.
 function studioLights() {
@@ -137,9 +96,9 @@ function studioLights() {
     const phi=(x/width-.5)*Math.PI*2, lat=(y/height-.5)*Math.PI;
     const box=(u:number,v:number,w:number,h:number)=>
       Math.exp(-(((phi-u)/w)**8+((lat-v)/h)**8));
-    const warm=6*box(2.68,.38,.19,.7)+3*box(1.55,1.05,.48,.18);
-    const cool=4*box(.27,.16,.11,.94)+2*box(-.65,.52,.3,.52);
-    const fill=.035+.044*(1+Math.sin(lat));
+    const warm=6*box(2.56,.29,.09,.85)+3*box(1.55,1.05,.52,.17);
+    const cool=3*box(.23,.16,.08,1.1)+2*box(-.65,.52,.3,.52);
+    const fill=.012+.025*(1+Math.sin(lat));
     const k=4*(y*width+x);
     data[k]=T.DataUtils.toHalfFloat(fill+warm+.72*cool);
     data[k+1]=T.DataUtils.toHalfFloat(fill+.9*warm+.86*cool);
@@ -168,52 +127,115 @@ function rod(parent: T.Object3D, a: T.Vector3, b: T.Vector3, r1: number, r2: num
   return m;
 }
 
-// Keep the true f-hole perimeters. Interior zone boundaries share edges
-// geometrically even when the shell table gives them separate local IDs.
-function rim(parent: T.Group, components: Part[], mat: T.Material) {
-  const boundary = new Map<string,[T.Vector3,T.Vector3]>();
-  for (const part of components.filter(p => p.name.startsWith("top-"))) {
-    for (let k=0; k<part.faces.length; k+=3) {
-      for (let i=0; i<3; i++) {
-        const a = part.vertices[part.faces[k+i]!]!, b = part.vertices[part.faces[k+(i+1)%3]!]!;
-        const key = [a.toArray().join(),b.toArray().join()].sort().join("/");
-        if (boundary.has(key)) boundary.delete(key);
-        else boundary.set(key,[a,b]);
-      }
-    }
-  }
-  const edge = new T.InstancedMesh(new T.CylinderGeometry(.00145,.00145,1,8),mat,boundary.size);
-  const pose = new T.Object3D();
-  let index=0;
-  for (const [a,b] of boundary.values()) {
-    pose.position.copy(a).lerp(b,.5);
-    pose.quaternion.setFromUnitVectors(v(0,1,0),b.clone().sub(a).normalize());
-    pose.scale.y=a.distanceTo(b)+.0006;
-    pose.updateMatrix();
-    edge.setMatrixAt(index++,pose.matrix);
-  }
-  parent.add(edge);
-  // Inlaid border follows the actual outside seam. F-hole edges belong
-  // to the interior zones and never receive an inlay.
-  const ring=components.find(p=>p.name==="top-ring1")!;
-  const outer=new Set(ring.vertices);
-  const outline=Array.from(boundary.values()).filter(([a,b])=>outer.has(a)&&outer.has(b));
-  const strip=new T.InstancedMesh(new T.CylinderGeometry(.00088,.00088,1,6),mat,outline.length);
-  const roll=new T.InstancedMesh(new T.CylinderGeometry(.00235,.00235,1,10),
-    new T.MeshStandardMaterial({color:0xb86020,roughness:.34}),outline.length);
-  const inset=(p:T.Vector3)=>v(p.x*.974,(p.y+.18)*.984-.18,p.z+.002);
-  outline.forEach(([a,b],i)=>{
-    for (const m of [roll,strip]) {
-      const u=m===roll ? a : inset(a), w=m===roll ? b : inset(b);
-      pose.position.copy(u).lerp(w,.5);
-      pose.quaternion.setFromUnitVectors(v(0,1,0),w.clone().sub(u).normalize());
-      pose.scale.y=u.distanceTo(w)+.0008;
-      pose.updateMatrix();
-      m.setMatrixAt(i,pose.matrix);
-    }
+// Join closed cross sections in the order of the grain. Separate cap
+// vertices keep the cut ends sharp without facets on the curved sides.
+function loft(parent:T.Group, sections:T.Vector3[][], mat:T.Material) {
+  const g=new T.BufferGeometry(), pos:number[]=[], uv:number[]=[], faces:number[]=[];
+  const n=sections[0]!.length;
+  const put=(p:T.Vector3)=>{
+    pos.push(p.x,p.y,p.z);
+    uv.push(.5+p.x*3+p.z*.7,.5+p.y*.68);
+  };
+  sections.forEach((row,i)=>{
+    row.forEach((p,j)=>{
+      put(p);
+      if (!i) return;
+      const a=i*n+j,b=i*n+(j+1)%n;
+      faces.push(a-n,b-n,a,a,b-n,b);
+    });
   });
-  parent.add(strip,roll);
-  return roll;
+  for (const end of [0,sections.length-1]) {
+    const row=sections[end]!, base=pos.length/3;
+    row.forEach(put);
+    const contour=row.map(p=>new T.Vector2(p.x,p.z));
+    for (const [a,b,c] of T.ShapeUtils.triangulateShape(contour,[]))
+      faces.push(base+a!,base+(end ? c! : b!),base+(end ? b! : c!));
+  }
+  g.setAttribute("position",new T.Float32BufferAttribute(pos,3));
+  g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
+  g.setIndex(faces);
+  g.computeVertexNormals();
+  return mesh(parent,g,mat);
+}
+
+// The side profile and back button follow the Castelbarco photographs
+// (Library of Congress, images 3 and 10). The glue line is also the
+// reference line of the laminated beams in cello_shell.fittings.
+function fingerboard(parent:T.Group, station:number, ebony:T.Material, varnish:T.Material) {
+  const heel=.190398, run=station-heel, slope=.0495/run;
+  const glue=(y:number)=>.019-slope*(y-heel);
+  const length=.580/Math.hypot(1,slope);
+  const half=(y:number)=>.0155+.016*(station-y)/length;
+  const sample=(n:number,f:(u:number)=>T.Vector3)=>Array.from({length:n+1},(_,i)=>f(i/n));
+  const crown=(x:number)=>.062-Math.sqrt(.062**2-x*x);
+  const board=Array.from({length:49},(_,j)=>{
+    const u=j/48,y=station-u*length,w=half(y);
+    // Compound longitudinal scoop under the bass and treble sides.
+    // Relieve the underside only beyond the unsupported end of the neck.
+    const at=(x:number)=>glue(y)+.0115+.004*u-crown(x)
+      -4*u*(1-u)*(.0012-.0003*x/w);
+    const relief=T.MathUtils.smoothstep(heel-y,0,.05);
+    return [...sample(32,t=>{
+      const x=w*(2*t-1);
+      return v(x,y,at(x));
+    }),...sample(24,t=>{
+      const x=w*(1-2*t);
+      return v(x,y,glue(y)+relief*.006*(1-(x/w)**2));
+    })];
+  });
+  loft(parent,board,ebony);
+  const bare=new T.MeshStandardMaterial({color:0xe8b77b,roughness:.46,side:T.DoubleSide});
+  // Rounded D section. The thumb recess curls continuously into the
+  // much deeper, tapered heel that fits the upper block mortise.
+  const profile=[
+    [.181,-.125],[.191,-.125],[.202,-.125],[.206,-.099],[.210,-.066],
+    [.214,-.040],[.217,-.025],[.220,-.017],[.224,-.012],[.230,-.0095],
+    [.238,-.009],[.250,-.0105],[.320,-.022],[.409,-.038],[.432,-.0425],
+    [.443,-.046],[.451,-.052],[.458,-.056],[station+.008,-.057],
+  ] as const;
+  const neck=profile.map(([y,back])=>{
+    const w=half(y), top=glue(y)+.0001;
+    const extent=T.MathUtils.smoothstep(y,.206,.234);
+    return sample(40,t=>{
+      const a=Math.PI*t;
+      const z=top+(back-top)*Math.sin(a);
+      const taper=T.MathUtils.smoothstep(top-z,0,.14);
+      const x=T.MathUtils.lerp(Math.sign(Math.cos(a))*Math.abs(Math.cos(a))**.48,Math.cos(a),extent);
+      return v(x*(w-.006*taper),y,z);
+    });
+  });
+  // A single surface keeps the heel and shaft tangent across the colour change.
+  const shaft=loft(parent,neck,bare);
+  const g=shaft.geometry, pos=g.getAttribute("position");
+  const colors=new T.BufferAttribute(new Float32Array(pos.count*3),3);
+  const color=new T.Color(), maple=new T.Color(0xffedce);
+  for (let i=0;i<pos.count;i++) {
+    const y=pos.getY(i),z=pos.getZ(i);
+    const exposed=T.MathUtils.smoothstep(y,.210,.250)*(1-T.MathUtils.smoothstep(y,.441,.465));
+    color.set(0x9d5429).lerp(maple,exposed);
+    color.multiplyScalar(.94+.045*Math.sin(820*y+8*Math.sin(42*z))+.01*Math.sin(2900*y));
+    colors.setXYZ(i,color.r,color.g,color.b);
+  }
+  g.setAttribute("color",colors);
+  bare.vertexColors=true;
+  const button=new T.Shape();
+  button.moveTo(-.018,.186);
+  button.lineTo(-.018,.194);
+  button.bezierCurveTo(-.017,.208,.017,.208,.018,.194);
+  button.lineTo(.018,.186);
+  button.closePath();
+  const cap=new T.ExtrudeGeometry(button,{depth:.005,bevelThickness:.0006,bevelSize:.0006,bevelSegments:3});
+  const points=cap.getAttribute("position"),uv=cap.getAttribute("uv");
+  for (let i=0;i<points.count;i++)
+    uv.setXY(i,.5+points.getX(i)*2,.6+points.getY(i)+points.getZ(i));
+  mesh(parent,cap,varnish,v(0,0,-.129));
+  loft(parent,[0,.002,.0095].map(u=>{
+    const y=station+u;
+    return [...sample(24,t=>{
+      const x=.0155*(2*t-1);
+      return v(x,y,-.0184-crown(x)-u*u*30);
+    }),v(.0155,y,-.0325),v(-.0155,y,-.0325)];
+  }),ebony);
 }
 
 function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
@@ -222,8 +244,11 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const finish = (color: number, metalness = .06) => new T.MeshStandardMaterial({
     color, roughness: .4, metalness, side: T.DoubleSide,
   });
-  const maple = finish(0xf1c990), ebony = finish(0x211b19), silver = finish(0xe4e0d6, .5);
-  const brass = finish(0xf5be6a, .42), black = finish(0x100f10);
+  const maple = finish(0xe2b776), ebony = finish(0x191315), silver = finish(0xebe4d5, .76);
+  const brass = finish(0xf5be6a, .65), black = finish(0x100e12);
+  ebony.roughness=.25;
+  black.roughness=.29;
+  silver.roughness=.21;
   const front = new T.Group();
   parent.add(front);
   const components = parts();
@@ -233,7 +258,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const count=bridge.faces.length/3;
   if (new DataView(stress).getUint32(0)!==0x42524732 || count*8!==componentsXY.length)
     throw new Error("Bridge stress data does not match the mesh");
-  const basis=new Float32Array(4*count);
+  const width=stroke.ribbon ? 8 : 4;
+  const basis=new Float32Array(width*count);
   const heat=new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true,toneMapped:false});
   const colors=new T.BufferAttribute(new Float32Array(bridgeMesh.geometry.getAttribute("position").count*3),3);
   colors.setUsage(T.DynamicDrawUsage);
@@ -243,13 +269,15 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const value=document.getElementById("stress-value")!;
   const ink=new T.Color();
   function stressMap(active:boolean,probe:Inspection) {
-    bridgeMesh.material=active ? heat : maple;
+    carving.visible=!active;
+    bridgeMesh.visible=active;
+    bridgeMesh.material=heat;
     if (!active) return;
     let peak=0;
     const rms=!!probe.moment;
     stressKey.classList.toggle("rms",rms);
     for (let i=0;i<count;i++) {
-      const pa=alongGrain(basis,4*i,probe.links,probe.moment);
+      const pa=alongGrain(basis,width*i,probe.links,probe.moment);
       peak=Math.max(peak,Math.abs(pa));
       const s=Math.min(1,Math.sqrt(Math.abs(pa)/50000));
       const cool=pa<0;
@@ -270,15 +298,17 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   }
   const blue=new T.Color(0x206ad9), teal=new T.Color(0x42dad2), red=new T.Color(0xbf5935);
   const ice=new T.Color(0x79ecff), gold=new T.Color(0xffe689);
-  const shade = finish(0x291410);
-  const roll=rim(front,components,finish(0x381809));
-  parent.add(roll);
+  const shade = finish(0x1c0b08,0);
+  shade.roughness=.91;
+  plate(front,components,true,wood);
+  plate(parent,components,false,figured);
+  const linings=new T.Group();
+  parent.add(linings);
   for (const p of components) {
-    if (p===bridge) continue;
-    const top = p.name.startsWith("top-");
+    if (p===bridge || p.name.startsWith("top-")) continue;
     const inside = ["bass-bar", "soundpost"].includes(p.name);
     const geometry = surface(p);
-    mesh(top ? front : parent, geometry, inside ? maple : top ? wood : figured);
+    if (!p.name.startsWith("back-")) mesh(parent,geometry,inside ? maple : figured);
     if (p.name.startsWith("back-") || p.name === "rib") {
       const lining = geometry.clone();
       const pts = lining.getAttribute("position");
@@ -287,6 +317,16 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
         pts.setXYZ(i,q.x,q.y,q.z);
       });
       mesh(parent,lining,shade);
+      if(p.name==="rib"){
+        // The r24 rib has 25 vertices per station, from table to back.
+        // Roll a pale lining just inside both ends of the open rib.
+        for(const end of [0,24]){
+          const curve=p.vertices.flatMap((pt,i)=>i%25===end ?
+            [pt.clone().addScaledVector(p.normals[i]!,-.0024).setZ(pt.z+(end ? .005 : -.005))]:[]);
+          const path=new T.CatmullRomCurve3(curve,true);
+          mesh(linings,new T.TubeGeometry(path,curve.length*2,.0028,10,true),maple);
+        }
+      }
     }
   }
   const rows=shell.split("\n");
@@ -303,19 +343,50 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     return bridge.vertices.reduce((best, pt) => d(pt) < d(best) ? pt : best);
   });
 
-  // Display fittings are outside the reduced shell. String centre lines
-  // respect the actual speaking and afterlength spans, including the long G.
+  const carving=carvedBridge(parent,notches,feet);
+  bridgeMesh.visible=false;
+  // Draw the two block footprints up to the measured rib outline.
+  if (stroke.bowDistance) {
+    const ring = components.find(p=>p.name==="rib")!.vertices;
+    for (const [sign,end,width] of [[1,.185,.090],[-1,.551,.085]] as const) {
+      const arc=ring.filter((p,i)=>i%25===0 && Math.abs(p.x)<width/2 && sign*p.y>end-.03)
+        .sort((a,b)=>a.x-b.x);
+      // The rib mesh is a midsurface. Seat the outer edge of the
+      // block just inside the lining, clear of the rib's two faces.
+      const edge=(pt:T.Vector3)=>pt.y-sign*.0018;
+      const outline=new T.Shape();
+      outline.moveTo(-width/2,sign*(end-.03));
+      outline.lineTo(-width/2,edge(arc[0]!));
+      for (const pt of arc) outline.lineTo(pt.x,edge(pt));
+      outline.lineTo(width/2,edge(arc.at(-1)!));
+      outline.lineTo(width/2,sign*(end-.03));
+      outline.closePath();
+      mesh(parent,new T.ExtrudeGeometry(outline,{depth:.122,bevelEnabled:false}),maple,v(0,0,-.123));
+    }
+  }
+  // The Prelude exports the four slots in shell coordinates. The
+  // separate open-D experiment keeps its original unequal lengths.
   const nuts: T.Vector3[] = [];
-  notches.forEach((b,i) => {
+  const tails: T.Vector3[] = [];
+  const wires=notches.map((b,i) => {
     const [length,radius,station] = stroke.spans[i]!;
     const stop = (x: number, z: number, span: number, sign: number) =>
       v(x, b.y + sign * Math.sqrt(span**2 - (x-b.x)**2 - (z-b.z)**2), z);
-    const nut = stop(b.x * .52, .042, length * station, 1);
-    const tail = stop(b.x * .72, .068, length * (1-station), -1);
+    const slot=stroke.nut?.[i];
+    const x=[1,-1,-3,3][i]!*.011/3;
+    const nut=slot ? v(slot[0],slot[2],-slot[1]) :
+      stop(x,Math.sqrt(.062**2-x*x)-.080,length*station,1);
+    const tail = stop(b.x*.68, .073-6*(b.x*.68)**2, length*(1-station), -1);
     nuts.push(nut);
-    const r = Math.max(radius, .00062);
-    rod(parent, nut, b, r, r, i === 0 ? brass : silver);
-    rod(parent, b, tail, r, r, silver);
+    tails.push(tail);
+    const r = Math.max(radius, .00054);
+    const metal=(i===0 ? brass : silver).clone();
+    metal.emissive.set(0x72ffe1);
+    metal.emissiveIntensity=0;
+    const span=rod(parent,nut,b,r,r,metal);
+    const after=rod(parent,b,tail,r,r,metal);
+    const silk=finish([0x973416,0x214260,0x803427,0x344542][i]!);
+    rod(parent,tail,tail.clone().lerp(b,.145),r*1.5,r*1.3,silk);
     if (stroke.weight?.string === i) {
       // Annular brass sleeve. The point mass in the solver is at its centre.
       const axis = tail.clone().sub(b).normalize();
@@ -331,36 +402,76 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     rod(parent,adjuster,adjuster.clone().add(v(0,0,.009)),.002,.002,brass);
     mesh(parent,new T.CylinderGeometry(.004,.004,.004,16),silver,
       adjuster.clone().add(v(0,0,.009))).rotation.x=Math.PI/2;
-    rod(parent, nut, nut.clone().add(v(0,-.002,-.009)), .002, .003, black);
+    return {span,after,metal,r};
   });
-  // Tapered fingerboard, neck heel, pegbox, scroll, tailpiece and spike.
-  rod(parent, v(0,.138,-.035), v(0,.222,.004), .036,.024,wood);
-  rod(parent, v(0,.19,-.003), v(0,.49,.018), .026,.019,maple);
-  const board = rod(parent, v(0,-.102,.084), v(0,.478,.033), .031,.017,black);
-  board.scale.z = .34;
-  rod(parent, v(0,.473,.021), v(0,.61,-.025), .021,.017,wood);
+  const station=nuts[0]!.y;
+  fingerboard(parent,station,black,figured);
+  // Hollow, recurved pegbox. Wind each string on the shaft on its own
+  // side of the channel. The two cheeks grow into the volute.
+  const cheeks=[
+    [0,16,-29,-56],[10,17,-23,-58],[17,17.5,-24,-58],
+    [35,17.5,-26,-59],[58,17,-32,-64],[86,16,-44,-77],
+    [109,15,-55,-88],[124,14,-60,-92],[140,13,-57,-93],
+    [154,12,-50,-90],[171,11,-43,-84],
+  ] as const;
+  loft(parent,cheeks.map(([s,w,z,b])=>{
+    const at=(x:number,d:number)=>v(.001*x,station+.001*s,.001*d);
+    return [at(-w,b+3),at(-w,z),at(-w+5,z),at(-w+5,b+7),
+            at(w-5,b+7),at(w-5,z),at(w,z),at(w,b+3),
+            at(w-2,b),at(0,b-1),at(2-w,b)];
+  }),figured);
+  const pegs=[[.025,-.041],[.052,-.046],[.089,-.061],[.116,-.073]] as const;
   for (let i=0; i<4; i++) {
     const side = i%2 ? -1 : 1;
-    const y = .491 + i*.031, z = .013 - i*.01;
-    rod(parent, v(-side*.024,y,z), v(side*.052,y,z), .005,.005,ebony);
-    rod(parent, v(side*.035,y,z), v(side*.038,y,z), .008,.008,brass);
-    const nut=nuts[[2,3,1,0][i]!]!;
-    rod(parent,nut,v(side*.009,y,z+.006),.00065,.00065,silver);
-    mesh(parent, new T.SphereGeometry(.014, 16, 12), ebony, v(side*.052,y,z)).scale.set(.73,1,.55);
+    const [dy,z]=pegs[i]!,y=station+dy;
+    const at=(x:number)=>v(side*x,y,z);
+    rod(parent,at(-.020),at(.044),.0044,.0057,ebony);
+    rod(parent,at(.031),at(.035),.007,.007,ebony);
+    rod(parent,at(.032),at(.033),.0072,.0072,brass);
+    const nut=nuts[[3,2,0,1][i]!]!;
+    const end=at(side*.009);
+    end.z+=.005;
+    rod(parent,nut,end,.00056,.00056,silver);
+    const grip=mesh(parent,new T.SphereGeometry(.014,24,16),ebony,at(.051));
+    grip.scale.set(.93,1,.41);
+    grip.rotation.x=.45*(i-1);
+    rod(parent,at(.063),at(.066),.003,.002,brass);
   }
+  // Carved spiral cheeks, with a raised edge running inward to the eye.
+  const eye=v(0,station+.164,-.060);
+  const core=rod(parent,eye.clone().setX(-.012),eye.clone().setX(.012),.029,.029,figured);
+  core.scale.z=.92;
   for (const side of [-1,1]) {
-    const spiral = Array.from({length:70}, (_,i) => {
-      const t = .19*i, r = .036 - .00048*i;
-      return v(side*(.012 + i*.00024), .631-r*Math.cos(t), -.016+r*Math.sin(t));
+    const spiral=(t:number,r:number,x:number)=>
+      v(side*x,eye.y-r*Math.cos(t),eye.z+r*Math.sin(t));
+    const lip:T.Vector3[]=[];
+    const turns=Array.from({length:129},(_,i)=>{
+      const u=i/128,t=4*Math.PI*u-.45,r=.032-.027*u,x=.011+.017*u;
+      lip.push(spiral(t,r,x));
+      return [spiral(t,r,x),spiral(t,r-.003,x-.002),spiral(t,r*.52,x-.003),
+              spiral(t,r*.52,.009),spiral(t,r,.009)];
     });
-    mesh(parent, new T.TubeGeometry(new T.CatmullRomCurve3(spiral), 84, .006, 8), wood);
+    loft(parent,turns,figured);
+    mesh(parent,new T.TubeGeometry(new T.CatmullRomCurve3(lip),144,.0012,8),wood);
+    rod(parent,eye.clone().setX(side*.012),eye.clone().setX(side*.031),.009,.006,figured);
   }
-  rod(parent, v(-.016,.63,-.016), v(.016,.63,-.016), .031,.031,wood);
-  const tailpiece = rod(parent, v(0,-.327,.058), v(0,-.517,.015), .031,.012,ebony);
-  tailpiece.scale.z = .42;
+  const tip=Math.max(...tails.map(p=>p.y))+.001;
+  const saddle=new T.CatmullRomCurve3(Array.from({length:25},(_,i)=>{
+    const x=(i-12)*.0025;
+    return v(x,tip-.004,.073-6*x*x);
+  }));
+  mesh(parent,new T.TubeGeometry(saddle,32,.0014,10),brass);
+  loft(parent,[[tip,.032,.073],[tip-.019,.031,.070],[-.383,.022,.058],
+    [-.421,.015,.046],[-.469,.012,.031],[-.510,.014,.022],[-.528,.012,.017]]
+    .map(([y,w,z])=>Array.from({length:32},(_,i)=>{
+      const t=2*Math.PI*i/32,x=w!*Math.cos(t);
+      return v(x,y!,z!-.005+.005*Math.sin(t)-6*x*x);
+    })),ebony);
   for (const side of [-1,1])
     rod(parent,v(side*.009,-.5,.015),v(side*.007,-.555,-.038),.002,.002,black);
   rod(parent, v(0,-.547,-.059), v(0,-.581,-.059), .015,.01,black);
+  rod(parent, v(0,-.56,-.059), v(0,-.563,-.059), .014,.014,brass);
+  rod(parent, v(0,-.579,-.059), v(0,-.583,-.059), .009,.007,silver);
   rod(parent, v(0,-.581,-.059), v(0,-.67,-.059), .003,.003,silver);
   rod(parent, v(0,-.666,-.059), v(0,-.681,-.059), .007,.008,black);
 
@@ -370,14 +481,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const contact = nuts[0]!.clone().lerp(notches[0]!, stroke.bowStation / stroke.spans[0]![2]);
   bow.position.copy(contact);
   bow.rotation.y = .145;
-  const hair = finish(0xffe4ba);
-  mesh(stick, new T.BoxGeometry(.65,.010,.0011), hair, v(-.325,0,.001));
-  const arc = [v(-.65,0,.018),v(-.46,0,.011),v(-.19,0,.012),v(.054,0,.024)];
-  mesh(stick, new T.TubeGeometry(new T.CatmullRomCurve3(arc), 56,.0038,10), finish(0x863e20));
-  rod(stick, v(-.65,0,.001), v(-.65,0,.018), .003,.006,maple);
-  mesh(stick, new T.BoxGeometry(.047,.011,.021), ebony, v(.021,0,.012));
-  mesh(stick, new T.BoxGeometry(.009,.012,.01), silver, v(.002,0,.005));
-  rod(stick, v(.044,0,.024), v(.066,0,.024), .005,.005,silver);
+  const ribbonWidth=stroke.ribbon ? .013 : .010;
+  bowModel(stick,ribbonWidth,ebony,silver);
   const anchor = (name: string, axis:"y"|"z", value: number) => components.find(p => p.name === name)!.vertices
     .reduce((a,b) => Math.abs(b[axis]-value) < Math.abs(a[axis]-value) ? b : a);
   if (stroke.bowDistance) stick.scale.x = .61/.65;
@@ -401,12 +506,42 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     (slopes[0]!+slopes[1]!)/2, slopes[1]!, (slopes[1]!+slopes[2]!)/2,
     slopes[2]!, slopes[2]!+(slopes[2]!-slopes[1]!)/2];
   // The shell and the stress solves use D G C A here. For the Prelude
-  // each string vibrates in its single-stop bow plane. The separate
+  // each string also vibrates perpendicular to the hair. The separate
   // open D experiment drives the assembly's horizontal direction.
   const axes=[4,2,0,6].map(i=>stroke.bowDistance ? angles[i]! : 0);
+  if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
   for (let i=0;i<basis.length;i++) {
-    const a=axes[i%4]!;
-    basis[i]=componentsXY[2*i]!*Math.cos(a)+componentsXY[2*i+1]!*Math.sin(a);
+    const a=axes[i%width]!;
+    const k=2*(4*Math.floor(i/width)+i%4);
+    basis[i]=componentsXY[k]!*Math.cos(a)+componentsXY[k+1]!*Math.sin(a);
+  }
+  // These indicators stay on the string when the hair lifts.
+  const spots=points.map(point=>{
+    const bead=new T.Mesh(new T.RingGeometry(.75,1,48),
+      new T.MeshBasicMaterial({color:0xff762f,toneMapped:false,transparent:true,depthWrite:false,depthTest:false}));
+    bead.renderOrder=5;
+    bead.position.copy(point);
+    bead.visible=false;
+    parent.add(bead);
+    return bead;
+  });
+  const directions=points.map((_,i)=>{
+    const j=[2,1,0,3][i]!;
+    return nuts[j]!.clone().sub(notches[j]!).normalize();
+  });
+  function temperature(camera:T.Camera,pixel:number,rise?:number[],bridgeSide=false) {
+    for (const [i,bead] of spots.entries()) {
+      const string=[2,1,0,3][i]!;
+      const delta=rise?.[string] ?? 0;
+      bead.visible=delta>0;
+      if (bead.visible) {
+        bead.position.copy(points[i]!).addScaledVector(directions[i]!,
+          (bridgeSide ? -1 : 1)*ribbonWidth/(2*Math.sqrt(3)));
+        bead.quaternion.copy(camera.quaternion);
+        bead.scale.setScalar(8*pixel);
+        bead.material.opacity=Math.min(1,delta/40);
+      }
+    }
   }
   function perform(frame:PerformanceFrame) {
     const i = Math.min(2,Math.floor(frame.crossing)), j = Math.min(5,Math.floor(frame.crossing*2));
@@ -420,7 +555,22 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       tip.position.lerpVectors(notches[string]!,nuts[string]!,ratio);
     }
   }
-  return { front, stick, contact, notches, shade, perform, feet, stressMap, axes, bowPlane:()=>bow.rotation.y,
+  function strings(pixel:number,levels?:number[]) {
+    wires.forEach(({span,after,metal,r},i)=>{
+      // Keep a subpixel string from breaking up, then return to the
+      // physical radius as the camera approaches the bridge.
+      const scale=Math.max(1,.51*pixel/r);
+      span.scale.x=span.scale.z=after.scale.x=after.scale.z=scale;
+      metal.emissiveIntensity=levels ? 1.6*Math.min(1,levels[i]!/1.5) : 0;
+    });
+  }
+  function openBody(open:boolean){
+    front.visible=!open;
+    linings.visible=open;
+    shade.color.set(open ? 0x905228 : 0x0e0503);
+  }
+  openBody(false);
+  return { openBody, stick, contact, notches, perform, feet, stressMap, axes, temperature, strings, bowPlane:()=>bow.rotation.y,
     bar: anchor("bass-bar","y",-.035), post: anchor("soundpost","z",-.082) };
 }
 
@@ -428,7 +578,10 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
 // and devices without WebGPU can still use the same scene through WebGL2.
 type Renderer = Pick<T.WebGLRenderer, "render" | "setSize" | "setPixelRatio" | "shadowMap" | "dispose">;
 type F3D = {
-  createWebGPURendererClass(three: typeof import("three/webgpu")): new (opts: T.WebGLRendererParameters) =>
+  createWebGPURendererClass(three: typeof import("three/webgpu"), options:{
+    visualPreset:"cinematic"; visualStaging:"none"; autoIbl:"none"; agxLook:"punchy";
+    idleRefine:"auto"; idleMaxSamples:number;
+  }): new (opts: T.WebGLRendererParameters) =>
     Renderer & { init(): Promise<void>; renderAsync(s: T.Scene,c: T.Camera): Promise<void> };
 };
 const [loadRenderer] = Object.values(import.meta.glob<F3D>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
@@ -436,64 +589,43 @@ const [loadRenderer] = Object.values(import.meta.glob<F3D>("../../../../franken_
 export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, stress:ArrayBuffer) {
   const scene = new T.Scene(), cello = new T.Group();
   scene.environment=studioLights();
-  scene.environmentIntensity=.8;
-  scene.add(cello, new T.HemisphereLight(0xfff5e6, 0xa1b3cb, .46));
+  scene.environmentIntensity=.49;
+  scene.add(cello, new T.HemisphereLight(0xffecde, 0x8fa6bc, .22));
   const light = (pos: T.Vector3, color: number, intensity: number) => {
     const l = new T.DirectionalLight(color, intensity);
     l.position.copy(pos);
     scene.add(l);
     return l;
   };
-  const key = light(v(-.61,.75,.9),0xffead5,2.6);
+  const key = light(v(-.91,.78,.68),0xffedd8,2.28);
   key.castShadow = true;
-  key.shadow.mapSize.set(1024,1024);
+  key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-.72,right:.72,bottom:-.72,top:.72,near:.1,far:3});
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.normalBias = .0015;
   key.shadow.bias = -.0002;
-  light(v(.9,.42,-.5),0xffcf95,2.2);
-  light(v(.7,-.5,1),0xd8eaff,.55);
-  light(v(-.9,-.25,-.27),0x93cfff,1.7);
-  const {front, stick, contact, notches, shade, bar, post, perform, feet, stressMap, axes, bowPlane} = makeCello(cello, stroke,stress);
+  light(v(.9,.42,-.68),0xffca85,2.05);
+  light(v(.7,-.9,1),0xffdfcc,.74);
+  light(v(-.9,-.25,-.49),0x93cfff,1.8);
+  const {openBody,stick,contact,notches,bar,post,perform,feet,stressMap,axes,temperature,strings,bowPlane}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
-  const lever=notches.map((pt,i)=>(pt.z-axis.z)*Math.cos(axes[i]!)+(pt.x-axis.x)*Math.sin(axes[i]!));
+  const lever=axes.map((a,i)=>{
+    const pt=notches[i%4]!;
+    return (pt.z-axis.z)*Math.cos(a)+(pt.x-axis.x)*Math.sin(a);
+  });
   let map:ReturnType<typeof radiation>|undefined, lens="whole", zoom=1, heat=false;
+  const relief=document.getElementById("relief")!;
   const labels = [bar,post].map((point,i) => ({
     point, label: document.getElementById(i ? "post" : "bar")!,
   }));
   const camera = new T.OrthographicCamera(-1,1,1,-1,.01,6);
   const target = new T.Vector3();
-  const arrow = (color: number) => {
-    // Mesh shafts stay legible on high density displays and in front of
-    // the bow hair. Length and direction remain in the force's local axis.
-    const a = new T.Group();
-    const ink = new T.MeshBasicMaterial({color,depthTest:false,depthWrite:false});
-    const shaft = new T.Mesh(new T.CylinderGeometry(1,1,1,8),ink);
-    const head = new T.Mesh(new T.ConeGeometry(1,1,12),ink);
-    const dot = new T.Mesh(new T.SphereGeometry(1,12,8),ink);
-    for (const part of [shaft,head,dot]) {
-      a.add(part);
-      part.renderOrder = 3;
-    }
-    scene.add(a);
-    return (origin:T.Vector3, fraction:number, vertical=false, angle=0) => {
-      const pixel = height / Math.max(canvas.clientHeight,1);
-      const length = height*.24*Math.abs(fraction);
-      const tip = Math.min(length*.6,pixel*11);
-      a.position.copy(origin);
-      a.rotation.set(vertical ? Math.sign(fraction)*Math.PI/2 : 0,angle,
-        vertical ? 0 : -Math.sign(fraction)*Math.PI/2);
-      a.visible = fraction !== 0;
-      shaft.scale.set(pixel*1.65,length-tip,pixel*1.65);
-      shaft.position.y = (length-tip)*.5;
-      head.scale.set(tip*.55,tip,tip*.55);
-      head.position.y = length - tip*.5;
-      dot.scale.setScalar(3*pixel);
-    };
-  };
-  const pull = arrow(0xffbf72), reaction = arrow(0x6ddac1);
-  const lowFoot=arrow(0xffbd64), highFoot=arrow(0x7ad6ff);
+  const layer=document.querySelector<HTMLCanvasElement>("#forces")!;
+  const vectors=forcePlate(layer,camera);
+  const toggle=document.querySelector<HTMLButtonElement>("#show-forces")!;
+  let inspection:Inspection|undefined, load=0;
+  let detail=false, roll=0;
   const moment=document.getElementById("torque")!, pair=document.getElementById("feet")!;
   let azimuth = .32, elevation = .08, span = 1.62, height = span;
   let renderer: Renderer;
@@ -503,21 +635,29 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     layout();
   }
   function webgl() {
-    renderer = new T.WebGLRenderer({canvas, alpha: true, antialias: true});
+    const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
+    fallback.toneMapping=T.AgXToneMapping;
+    fallback.toneMappingExposure=1.25;
+    renderer=fallback;
     configure();
     canvas.dataset.renderer = "WebGL 2";
   }
   if (loadRenderer && "gpu" in navigator) {
     try {
       const [{ createWebGPURendererClass }, three] = await Promise.all([loadRenderer(), import("three/webgpu")]);
-      const GPU = createWebGPURendererClass(three);
+      // Own the studio reflection cards and backdrop. Automatic ground
+      // or sky would obscure the air slice and the open cavity.
+      const GPU = createWebGPURendererClass(three,{
+        visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
+        agxLook:"punchy",idleRefine:"auto",idleMaxSamples:8,
+      });
       const gpu = new GPU({canvas, alpha: true, antialias: true});
       renderer = gpu;
       await gpu.init();
       configure();
       pose();
       await gpu.renderAsync(scene,camera);
-      canvas.dataset.renderer = "FrankenThreeD · WebGPU";
+      canvas.dataset.renderer = "FrankenThreeD · WebGPU · Cinematic";
     } catch (error) {
       console.warn("FrankenThreeD could not initialize the cello",error);
       renderer!?.dispose();
@@ -533,12 +673,15 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     camera.position.copy(target).add(v(2*Math.sin(azimuth)*Math.cos(elevation),
       2*Math.sin(elevation), 2*Math.cos(azimuth)*Math.cos(elevation)));
     camera.lookAt(target);
+    camera.rotateZ(roll);
+    camera.updateMatrixWorld();
   }
   // renderAsync drains the renderer's whole queue. In particular, never
   // enqueue each audio tick while the first frame of a new view compiles.
   // The latest camera, probe and lens win when the pending frame finishes.
-  let busy=false, queued=false;
-  function draw() {
+  let busy=false, queued=false, settle=0;
+  function draw(remaining=5) {
+    window.clearTimeout(settle);
     if (lens==="spectrum") return;
     if (busy) { queued=true; return; }
     const active=lens;
@@ -548,8 +691,18 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         canvas.dataset.ready=active;
       busy=false;
       if (queued) { queued=false; draw(); }
+      // Give cinematic temporal AA a few samples after a jump or camera
+      // cut. New input cancels the tail. Never poll a stationary scene.
+      else if (remaining && active===lens && !inspection?.live && "renderAsync" in renderer)
+        settle=window.setTimeout(()=>draw(remaining-1),remaining===5 ? 100 : 16);
     };
     pose();
+    const show=!layer.hidden && lens!=="air" && !detail;
+    const pixel=height/Math.max(canvas.clientHeight,1);
+    const signal=show ? inspection?.signal : undefined;
+    temperature(camera,pixel,show ? inspection?.rise : undefined,inspection?.bridgeSide);
+    strings(pixel,heat ? undefined : signal?.levels);
+    vectors(lens,signal,contact,stroke.bowDistance ? bowPlane() : 0,notches,axes,feet,load,heat);
     if ("renderAsync" in renderer) {
       busy=true;
       const gpu=renderer as Renderer & {renderAsync(s:T.Scene,c:T.Camera):Promise<void>};
@@ -571,10 +724,14 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   }
   function layout() {
     const w = Math.max(1,canvas.clientWidth), h = Math.max(1,canvas.clientHeight);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(2,Math.sqrt(1650000/(w*h))));
     renderer.setSize(w,h,false);
     const aspect = w / Math.max(h,1);
-    height = lens==="air" ? Math.max(span,2.66/aspect) : span * Math.max(1,.8/aspect)/zoom;
+    const portrait=lens==="whole" && !detail;
+    roll=portrait ? T.MathUtils.lerp(.23,.83,T.MathUtils.smoothstep(aspect,.75,1.4)) : 0;
+    height = lens==="air" ? Math.max(span,2.66/aspect) : portrait ?
+      Math.max(1.45*Math.cos(roll)+.11, (1.4*Math.sin(roll)+.23)/aspect)/zoom :
+      span*Math.max(1,.8/aspect)/zoom;
     camera.top = height/2; camera.bottom = -height/2;
     camera.left = -height*aspect/2; camera.right = -camera.left;
     camera.updateProjectionMatrix();
@@ -605,8 +762,26 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   };
   const closer=document.querySelector<HTMLButtonElement>("#closer")!;
   const farther=document.querySelector<HTMLButtonElement>("#farther")!;
+  const neck=document.querySelector<HTMLButtonElement>("#neck")!;
+  toggle.onclick=()=>{
+    layer.hidden=!layer.hidden;
+    toggle.setAttribute("aria-pressed",String(!layer.hidden));
+    draw();
+  };
+  function frameCello(close:boolean) {
+    detail=close;
+    neck.setAttribute("aria-pressed",String(detail));
+    neck.textContent=detail ? "Full cello" : "Neck detail";
+    target.set(0,detail ? .365 : -.025,detail ? -.055 : -.039);
+    span=detail ? .72 : 1.46;
+    elevation=detail ? .045 : -.24;
+    azimuth=detail ? 1.29 : .46;
+  }
   function distance(value:number, redraw=true) {
     zoom=T.MathUtils.clamp(value,.7,2.8);
+    // At higher magnification keep the heel under the viewer's eye.
+    if (lens==="whole" && neck.getAttribute("aria-pressed")==="true")
+      target.y=T.MathUtils.lerp(.365,.206,T.MathUtils.smoothstep(zoom,1,2.8));
     closer.disabled=zoom>=2.8;
     farther.disabled=zoom<=.7;
     layout();
@@ -614,6 +789,10 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   }
   closer.onclick=()=>distance(zoom*1.24);
   farther.onclick=()=>distance(zoom/1.24);
+  neck.onclick=()=>{
+    frameCello(neck.getAttribute("aria-pressed")!=="true");
+    distance(1);
+  };
   return {
     attach(air:Air) {
       map=radiation(air,axis);
@@ -622,38 +801,34 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     },
     view(name: string, showStress:boolean) {
       lens=name;
+      detail=false;
       delete canvas.dataset.ready;
       heat=name==="bridge" && showStress;
       if (map) map.root.visible=name==="air";
-      front.visible = name !== "inside";
-      shade.color.set(front.visible ? 0x291410 : 0x995d34);
+      openBody(name==="inside");
       for (const {label} of labels) label.hidden=name!=="inside";
-      if (heat) { target.set(0,-.214,.060); span=.164; elevation=-1.04; azimuth=-.17; }
-      else if (name === "bridge") { target.set(0,-.18,.075); span=.36; elevation=-.72; azimuth=-.29; }
-      else if (name === "inside") { target.set(0,-.18,-.04); span=.85; elevation=-.61; azimuth=-.41; }
-      else if (name === "air") { target.copy(axis).add(v(0,0,.46)); span=1.98; elevation=1.04; azimuth=0; }
-      else { target.set(0,0,0); span=1.49; elevation=.08; azimuth=.32; }
+      if (heat) { target.set(0,-.214,.060); span=.177; elevation=-1.09; azimuth=-.15; }
+      else if (name === "bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
+      else if (name === "inside") { target.set(0,-.18,-.04); span=.92; elevation=-.54; azimuth=-.56; }
+      else if (name === "air") { target.copy(axis).add(v(0,0,.46)); span=1.87; elevation=.83; azimuth=0; }
+      else frameCello(false);
       // update() will submit the first frame after changing materials.
       distance(1,false);
     },
-    update(position: number, string: number, bow: number, link: number, released: boolean,
-           probe:Inspection, frame?:PerformanceFrame) {
+    update(position:number,released:boolean,probe:Inspection,frame?:PerformanceFrame) {
       if (lens==="spectrum") return;
       if (frame) perform(frame);
       stressMap(heat,probe);
       stick.position.x = position;
       stick.position.z = released ? (frame ? .004 : .025) : 0;
       const outside=lens==="air";
-      if (outside) map?.update(probe.index,probe.live,probe.pair);
-      pull(contact, outside ? 0 : bow,false,frame ? bowPlane() : 0);
-      reaction(notches[string]!, outside ? 0 : link,false,axes[string]!);
+      if (outside) map?.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
+      inspection=probe;
       // Link probes are forces on strings. Negate for the bridge and
       // take moments about the line through the two tied foot centres.
       const torque=probe.links.reduce((sum,f,i)=>sum-lever[i]!*f,0);
       const force=torque/separation;
-      const shaft=lens==="inside" ? Math.tanh(force/1.4) : 0;
-      lowFoot(feet[0]!,shaft,true);
-      highFoot(feet[1]!,-shaft,true);
+      load=force;
       if (lens==="inside") {
         moment.textContent=(torque*1000).toFixed(1)+" mN·m";
         pair.textContent="±"+Math.abs(force).toFixed(2)+" N";

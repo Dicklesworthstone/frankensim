@@ -11,22 +11,24 @@ export type Air = Probes & (Stroke | Shell);
 // RMS of linear stress b·F is sqrt(bᵀ E[FFᵀ] b). Retain cross terms:
 // equal and opposite forces can cancel even when both strings are loud.
 export function secondMoment(links:Float32Array[], start:number, n:number) {
-  const result=new Float64Array(16);
-  for (let i=0;i<4;i++) for (let j=0;j<=i;j++) {
+  const size=links.length;
+  const result=new Float64Array(size*size);
+  for (let i=0;i<size;i++) for (let j=0;j<=i;j++) {
     const a=links[i]!, b=links[j]!;
     let sum=0;
     for (let k=start;k<start+n;k++) sum+=a[k]!*b[k]!;
-    result[4*i+j]=result[4*j+i]=sum/n;
+    result[size*i+j]=result[size*j+i]=sum/n;
   }
   return result;
 }
 
 export function alongGrain(basis:Float32Array, offset:number, links:number[], moment?:Float64Array) {
   let total=0;
-  for (let i=0;i<4;i++) {
+  const size=moment ? Math.sqrt(moment.length) : links.length;
+  for (let i=0;i<size;i++) {
     const a=basis[offset+i]!;
     if (moment) {
-      for (let j=0;j<4;j++) total+=a*basis[offset+j]!*moment[4*i+j]!;
+      for (let j=0;j<size;j++) total+=a*basis[offset+j]!*moment[size*i+j]!;
     } else total-=a*links[i]!; // reaction on string -> force on bridge
   }
   return moment ? Math.sqrt(Math.max(0,total)) : total;

@@ -84,7 +84,7 @@ export function scope(canvas: HTMLCanvasElement, color: string, overview = false
   const ctx = canvas.getContext("2d")!;
   let last:Float32Array|undefined;
   let bins:Float32Array = new Float32Array(0);
-  return (data: Float32Array, scale: number, sample: number) => {
+  return (data: Float32Array, scale: number, sample: number, positive=false) => {
     const dpr = Math.min(devicePixelRatio,2);
     const w = Math.round(canvas.clientWidth*dpr), h = Math.round(canvas.clientHeight*dpr);
     if (!w || !h) return;
@@ -101,9 +101,9 @@ export function scope(canvas: HTMLCanvasElement, color: string, overview = false
       last = data;
     }
     const cursor = ((sample-start)/(n-1)) * (w-1);
-    const y = (z: number) => h*(.5-.46*z/scale);
+    const y = (z: number) => h*(positive ? .96-.92*z/scale : .5-.46*z/scale);
     ctx.fillStyle = "#ffffff1f";
-    ctx.fillRect(0,h/2,w,1);
+    ctx.fillRect(0,y(0),w,1);
     if (!overview) for (let x=0; x<w; x+=w/8) ctx.fillRect(x,0,1,h);
     ctx.lineWidth = 1.25*dpr;
     ctx.strokeStyle = color;
@@ -129,6 +129,15 @@ export function scope(canvas: HTMLCanvasElement, color: string, overview = false
       }
     }
     ctx.stroke();
+    if (positive) {
+      const warmth=ctx.createLinearGradient(0,0,0,h);
+      warmth.addColorStop(0,"#ff814d80");
+      warmth.addColorStop(1,"#ff814d08");
+      ctx.lineTo(w,y(0));
+      ctx.lineTo(0,y(0));
+      ctx.fillStyle=warmth;
+      ctx.fill();
+    }
     ctx.fillStyle = "#fff9e9";
     ctx.fillRect(cursor,0,dpr,h);
     if (!overview) {
