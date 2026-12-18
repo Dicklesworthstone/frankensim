@@ -183,7 +183,11 @@ pub struct AtmosphericLoads {
     pub loads: ForceBuildup,
 }
 
-impl OpenLoopDesign {
+/// Open-loop loads evaluated in this crate's material atmosphere.
+///
+/// [`OpenLoopDesign`] belongs to `fs-airscrew`, which does not know the flight
+/// state or material-air sample types used here.
+pub trait AtmosphericForceBuildup {
     /// Evaluate original wing, drag, propeller and engine loads using the same
     /// profile transport and locally sampled relative wind. Sampling is at the
     /// CG and transport is frozen across the aircraft for this load solve.
@@ -193,62 +197,88 @@ impl OpenLoopDesign {
     /// No compressible-flow or high-altitude validation is implied.
     /// The returned load frame and level-flight gravity convention are those
     /// of `force_buildup`; this method does not itself integrate flight motion.
-    pub fn force_buildup_in_atmosphere(
+    ///
+    /// # Errors
+    /// Refuses a sample outside the profile or a state outside the load domain.
+    fn force_buildup_in_atmosphere(
+        &self,
+        profile: &MaterialAirProfile,
+        wind: &Atmosphere,
+        state: AtmosphericFlightState,
+        tick: u64,
+    ) -> Result<AtmosphericLoads, Refusal>;
+
+    /// Evaluate the same load path at the evolving atmosphere's accepted clock.
+    /// The atmosphere is only borrowed; this call cannot advance its turbulence.
+    ///
+    /// # Errors
+    /// Refuses a sample outside the profile or a state outside the load domain.
+    fn force_buildup_in_evolving_atmosphere(
+        &self,
+        profile: &MaterialAirProfile,
+        wind: &EvolvingAtmosphere,
+        state: AtmosphericFlightState,
+    ) -> Result<AtmosphericLoads, Refusal>;
+}
+
+impl AtmosphericForceBuildup for OpenLoopDesign {
+    fn force_buildup_in_atmosphere(
         &self,
         profile: &MaterialAirProfile,
         wind: &Atmosphere,
         state: AtmosphericFlightState,
         tick: u64,
     ) -> Result<AtmosphericLoads, Refusal> {
-        self.material_air_loads(profile.sample(wind, state.position_m, tick)?, state)
+        material_air_loads(self, profile.sample(wind, state.position_m, tick)?, state)
     }
 
-    /// Evaluate the same load path at the evolving atmosphere's accepted clock.
-    /// The atmosphere is only borrowed; this call cannot advance its turbulence.
-    pub fn force_buildup_in_evolving_atmosphere(
+    fn force_buildup_in_evolving_atmosphere(
         &self,
         profile: &MaterialAirProfile,
         wind: &EvolvingAtmosphere,
         state: AtmosphericFlightState,
     ) -> Result<AtmosphericLoads, Refusal> {
-        self.material_air_loads(profile.sample_evolving(wind, state.position_m)?, state)
+        material_air_loads(
+            self,
+            profile.sample_evolving(wind, state.position_m)?,
+            state,
+        )
     }
+}
 
-    fn material_air_loads(
-        &self,
-        air: MaterialAirSample,
-        state: AtmosphericFlightState,
-    ) -> Result<AtmosphericLoads, Refusal> {
-        if !state.ground_velocity_mps.iter().all(|v| v.is_finite()) || !state.pitch_rad.is_finite()
-        {
-            return Err(invalid(
-                "atmospheric loads need finite ground velocity and pitch",
-            ));
-        }
-        let [u, w] = crate::simloop::motion::body_air_velocity(
-            state.ground_velocity_mps,
-            state.pitch_rad,
-            [air.wind.u[0], air.wind.u[2]],
-        );
-        let speed = det::sqrt(u * u + w * w);
-        let alpha = det::atan2(w, u);
-        let loads = self.force_buildup_with_material_air(
-            speed,
-            alpha,
-            state.canard_rad,
-            state.propeller_rad_s,
-            state.pitch_rate_rad_s,
-            &air.gas,
-            None,
-            None,
-        )?;
-        Ok(AtmosphericLoads {
-            air,
-            airspeed_mps: speed,
-            angle_of_attack_rad: alpha,
-            loads,
-        })
+fn material_air_loads(
+    design: &OpenLoopDesign,
+    air: MaterialAirSample,
+    state: AtmosphericFlightState,
+) -> Result<AtmosphericLoads, Refusal> {
+    if !state.ground_velocity_mps.iter().all(|v| v.is_finite()) || !state.pitch_rad.is_finite() {
+        return Err(invalid(
+            "atmospheric loads need finite ground velocity and pitch",
+        ));
     }
+    let [u, w] = crate::simloop::motion::body_air_velocity(
+        state.ground_velocity_mps,
+        state.pitch_rad,
+        [air.wind.u[0], air.wind.u[2]],
+    );
+    let speed = det::sqrt(u * u + w * w);
+    let alpha = det::atan2(w, u);
+    let loads = design.force_buildup_with_material_air(
+        speed,
+        alpha,
+        state.canard_rad,
+        state.propeller_rad_s,
+        state.pitch_rate_rad_s,
+        &air.gas,
+        None,
+        None,
+    )?;
+    Ok(AtmosphericLoads {
+        air,
+        airspeed_mps: speed,
+        angle_of_attack_rad: alpha,
+        loads,
+    })
 }
 
 #[cfg(test)]
