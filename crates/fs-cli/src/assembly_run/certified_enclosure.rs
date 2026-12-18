@@ -561,7 +561,8 @@ mod tests {
             let t2 = t * t;
             let t4 = t2 * t2;
             let ta = Interval::point(300.0);
-            let ta4 = Interval::point(300.0_f64.powi(4));
+            // 300^4 = 8.1e9 exactly (an integer below 2^53).
+            let ta4 = Interval::point(8.1e9);
             Interval::point(1.5) * (t - ta) + Interval::point(5.0e-8) * (t4 - ta4)
                 - Interval::point(450.0)
         };
