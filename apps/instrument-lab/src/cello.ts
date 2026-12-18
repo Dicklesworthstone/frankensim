@@ -1,7 +1,7 @@
 import "./cello.css";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { celloStage } from "./celloStage";
-import { decodePrelude, scoreStrip } from "./celloPrelude";
+import { decodePrelude, scoreStrip, verifyRecording } from "./celloPrelude";
 import { readAir, secondMoment, type Air } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
 
@@ -30,10 +30,15 @@ if (frame && new URLSearchParams(location.search).has("embed")) {
   }).observe(main);
 }
 const params = new URLSearchParams(location.search);
+if (location.pathname.startsWith("/instrument-tests/cello/")) {
+  const back=document.querySelector<HTMLAnchorElement>("header a")!;
+  back.href="../#/f/cello";
+  back.textContent="← Instruments";
+  back.setAttribute("aria-label","Back to Instrument Explorer");
+}
 const music = !params.has("stroke");
 const materialButton=el<HTMLButtonElement>("material");
 let gold=music && params.has("gold");
-el("materials").hidden=!music;
 const takePath=(metal:boolean)=>"./cello-performance/"+(metal ? "gold/" : "");
 const bridgePath=(metal:boolean)=>metal ? takePath(true)+"cello-bridge.bin" : "./cello-bridge.bin";
 const hint = music
@@ -76,20 +81,25 @@ async function start() {
     if (!response.ok) throw new Error("Missing cello trace");
     return response.arrayBuffer();
   }
-  const loadPerformance=(metal:boolean)=>Promise.all([
-    load(takePath(metal)+"cello-prelude.bin"),load(takePath(metal)+"cello-prelude.mp3")]);
-  let [raw,field] = await (music
+  async function loadPerformance(metal:boolean) {
+    const path=takePath(metal);
+    const [bytes,stereo,centre]=await Promise.all([
+      load(path+"cello-prelude.bin"),load(path+"cello-prelude.mp3"),load(path+"cello-centre.flac")]);
+    const next=decodePrelude(bytes);
+    if (next.material || metal) {
+      if (next.material!==(metal ? "gold-14k-px0314" : "wood") || !next.modes)
+        throw new Error("Mismatched material");
+      await Promise.all([verifyRecording(next,"cello-prelude.mp3",stereo),
+        verifyRecording(next,"cello-centre.flac",centre)]);
+    }
+    return [bytes,stereo,centre,next] as const;
+  }
+  let [raw,field,centreField,prelude] = await (music
     ? loadPerformance(gold)
     : Promise.all([load("./cello-stroke.bin"),load("./cello-rocking.bin")]));
-  let take = music ? decodePrelude(raw) : decodeStroke(raw);
-  let prelude = "at" in take ? take : undefined;
+  let take = prelude ?? decodeStroke(raw);
   let positions = "at" in take ? take.positions : await listeningPositions(raw,take,field);
-  function verifyMaterial(next:ReturnType<typeof decodePrelude>,metal:boolean){
-    if(next.material!==(metal ? "gold-14k-px0314" : "wood") || !next.ribbon ||
-       !next.modes || next.count!==take.count || JSON.stringify(next.notes)!==JSON.stringify(prelude?.notes))
-      throw new Error("Mismatched material or performance clock");
-  }
-  if(prelude?.material || gold) verifyMaterial(prelude!,gold);
+  el("materials").hidden=!prelude?.material;
   const score = prelude && scoreStrip(prelude.notes, jump);
   el("score").hidden = el("follow").hidden = !music;
   let listener = 2;
@@ -127,10 +137,15 @@ async function start() {
   for(const node of document.querySelectorAll<HTMLElement>("[data-ribbon]"))
     node.hidden=!ribbon;
   if(prelude && !ribbon) el("single-contact").hidden=false;
+  const strings = document.querySelectorAll<HTMLButtonElement>("[data-string]");
+  const strokeStringNames=["D₃","G₂","C₂","A₃"];
   function describeMaterial(){
     if(!prelude) return;
     el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
-    document.querySelector<HTMLElement>('[data-string="3"]')!.textContent=gold ? "E₃" : "A₃";
+    for (const button of strings) {
+      const i=Number(button.dataset.string);
+      button.textContent=prelude.stringNames[i]!;
+    }
     el("specimen").textContent=gold ? "14K yellow gold" : "Wood";
     // The exporter uses 85% full scale for the peak across the three mics.
     el("mode-count").textContent=prelude.modes
@@ -171,7 +186,6 @@ async function start() {
   let centreBuffer:AudioBuffer|undefined, centreSource:AudioBufferSourceNode|undefined;
   let source: AudioBufferSourceNode | undefined, origin = 0, started = 0, speed = 1;
   let animation = 0;
-  const strings = document.querySelectorAll<HTMLButtonElement>("[data-string]");
   let follow = music;
   el("follow").onclick = () => { follow = true; paint(); };
   function level(i:number) {
@@ -320,7 +334,8 @@ async function start() {
     if (lens==="spectrum") chart?.draw(index,listener,band);
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
-       signal:{at:sample,string,normal:!!normal,rate:take.rate,traction:take.traction,
+       signal:{at:sample,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
+         normal:!!normal,rate:take.rate,traction:take.traction,
          slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
          contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
        rise:heat ? rows.map(row=>row[sample]!) : undefined, bridgeSide:quantity.value==="near",
@@ -340,6 +355,8 @@ async function start() {
     scanning=false;
     cancelAnimationFrame(animation);
     if (source) {
+      // A slow or suspended animation frame can trail the audio clock.
+      sample=playbackSample();
       source.onended = null;
       source.stop();
       source.disconnect();
@@ -370,12 +387,16 @@ async function start() {
     }
     advance(start);
   };
-  function tick() {
-    if (!context || !source) return;
+  function playbackSample() {
+    if (!context) return sample;
     const now = context.getOutputTimestamp?.().contextTime || context.currentTime;
     const elapsed = Math.max(0,now-started);
     const i = origin + Math.floor(elapsed * speed * take.rate);
-    sample = looping ? i % take.count : Math.min(i,take.count-1);
+    return looping ? i % take.count : Math.min(i,take.count-1);
+  }
+  function tick() {
+    if (!source) return;
+    sample=playbackSample();
     paint();
     animation = requestAnimationFrame(tick);
   }
@@ -417,9 +438,9 @@ async function start() {
     centreSource?.start(started,origin/take.rate);
     tick();
   }
-  async function decodePair(ctx:AudioContext,stereo:ArrayBuffer,metal:boolean){
+  async function decodePair(ctx:AudioContext,stereo:ArrayBuffer,mono:ArrayBuffer){
     const [decoded,centre] = await Promise.all([ctx.decodeAudioData(stereo.slice(0)),
-      load(takePath(metal)+"cello-centre.flac").then(data=>ctx.decodeAudioData(data))]);
+      ctx.decodeAudioData(mono.slice(0))]);
     if (decoded.numberOfChannels !== 2 || centre.numberOfChannels !== 1 ||
         Math.abs(decoded.duration-take.count/take.rate)*ctx.sampleRate>1 ||
         Math.abs(centre.length-decoded.length)>1)
@@ -439,7 +460,7 @@ async function start() {
       if (!buffer) {
         if (music) {
           status.textContent = "Preparing the Prelude…";
-          [buffer,centreBuffer] = await decodePair(context,field,gold);
+          [buffer,centreBuffer] = await decodePair(context,field,centreField!);
         } else buffer = context.createBuffer(positions.length,take.count,take.rate);
         // A single gain for all three microphones preserves level differences.
         const scale = .8 / pressurePeak;
@@ -469,11 +490,11 @@ async function start() {
       console.error(error);
       pause();
       status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
-    } finally { play.disabled = materialButton.disabled = false; }
+    } finally { play.disabled=false; materialButton.disabled=!prelude?.material; }
   };
   materialButton.onclick=async()=>{
     if(!prelude || materialButton.disabled) return;
-    const metal=!gold, playing=!!source;
+    const metal=!gold, playing=!!source, focused=document.activeElement===materialButton;
     pause();
     const ticket=request;
     const bench=document.querySelector<HTMLElement>(".bench")!;
@@ -482,11 +503,18 @@ async function start() {
     el("comparison").textContent="Loading the "+(metal ? "gold" : "wooden")+" cello at "+clock(sample/take.rate)+"…";
     try {
       // Keep the current take intact until all requested views can switch together.
-      const [[bytes,stereo],bridge]=await Promise.all([loadPerformance(metal),load(bridgePath(metal)),scene.catch(()=>undefined)]);
-      const next=decodePrelude(bytes);
-      verifyMaterial(next,metal);
+      const [[bytes,stereo,mono,next],bridge]=await Promise.all([
+        loadPerformance(metal),load(bridgePath(metal)),scene.catch(()=>undefined)]);
+      // The score strip and 3D geometry survive a switch. Refuse a take
+      // that would put their stops or probe positions on the wrong wire.
+      if (!next.material || next.count!==take.count || next.bowDistance!==prelude.bowDistance ||
+          next.weight.distance!==prelude.weight.distance ||
+          JSON.stringify(next.spans)!==JSON.stringify(prelude.spans) ||
+          JSON.stringify(next.nut)!==JSON.stringify(prelude.nut) ||
+          JSON.stringify(next.notes)!==JSON.stringify(prelude.notes))
+        throw new Error("Mismatched Prelude geometry or score");
       const [audio,probes]=await Promise.all([
-        buffer && context ? decodePair(context,stereo,metal) : undefined,
+        buffer && context ? decodePair(context,stereo,mono) : undefined,
         air || pending || lens==="air" || lens==="spectrum"
           ? load(takePath(metal)+"cello-air-prelude.bin").then(data=>readAir(data,bytes,next.count/next.rate))
           : undefined,
@@ -495,6 +523,7 @@ async function start() {
       gold=metal;
       raw=bytes;
       field=stereo;
+      centreField=mono;
       take=prelude=ribbon=next;
       positions=next.positions;
       if(audio) [buffer,centreBuffer]=audio;
@@ -524,6 +553,7 @@ async function start() {
     } finally {
       materialButton.removeAttribute("aria-busy");
       bench.inert=materialButton.disabled=false;
+      if(focused && document.activeElement===document.body) materialButton.focus({preventScroll:true});
       if(playing && ticket===request) run(); else paint();
     }
   };
@@ -557,15 +587,23 @@ async function start() {
     go(i === take.count ? 0 : i);
   };
   loop.onclick = () => {
+    // Rebase the clock when leaving a loop after one or more wraps.
+    // The audio source already keeps its position within the loop.
+    if (source && context && looping && context.currentTime>=started) {
+      origin=playbackSample();
+      started=context.getOutputTimestamp?.().contextTime || context.currentTime;
+    }
     looping = !looping;
     pressed(loop,looping);
     if (source) source.loop = looping;
     if (centreSource) centreSource.loop = looping;
   };
   rate.onchange = () => {
+    const playing=!!source;
+    if (playing) pause();
     speed = Number(rate.value);
     mix();
-    if (source) { pause(); run(); }
+    if (playing) run();
   };
   for (const group of ["view","string","listener"]) {
     const choices = document.querySelectorAll<HTMLButtonElement>("[data-"+group+"]");

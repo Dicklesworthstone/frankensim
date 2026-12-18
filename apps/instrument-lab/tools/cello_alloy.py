@@ -14,6 +14,8 @@ class Alloy:
     loss: float
     proof: float
     ultimate: float
+    conductivity: float
+    heat_capacity: float
 
     @property
     def shear(self):
@@ -25,7 +27,7 @@ class Alloy:
         ei = self.young*area*diameter**2/16
         f = 440.*2**((midi-69)/12)
         tension = mu*(2*length*f)**2-ei*(np.pi/length)**2
-        if not 0 < tension < area*self.proof:
+        if not 0 < tension < area*min(self.proof,self.ultimate):
             raise ValueError(f"Wire at MIDI {midi} needs {tension/area/1e6:.1f} MPa")
         twist = np.sqrt(self.shear/self.density)
         # Dilution of flexural loss by the conservative preload is
@@ -34,8 +36,8 @@ class Alloy:
                 twist/(2*length), .5*mu*twist, 1/self.loss]
 
 
-def yellow_gold():
-    path = LAB.parents[1]/"data/matdb/seed-v1/gold-14k-px0314/properties.tsv"
+def properties(pack):
+    path = LAB.parents[1]/"data/matdb/seed-v1"/pack/"properties.tsv"
     rows = [line.split("\t") for line in path.read_text().splitlines()]
     values = {r[3]: (float(r[4]), r[5]) for r in rows if r[0] == "scalar"}
     def get(key, unit):
@@ -43,9 +45,25 @@ def yellow_gold():
         if actual != unit or not np.isfinite(value):
             raise ValueError(f"Invalid {key} in {path}")
         return value
+    return get
+
+
+def yellow_gold():
+    get = properties("gold-14k-px0314")
     return Alloy(get("density","kg/m^3"), get("young_modulus","Pa"),
                  get("poisson_ratio","1"), get("loss_factor","1"),
-                 get("yield_strength_cold_worked","Pa"), get("tensile_strength_cold_worked","Pa"))
+                 get("yield_strength_cold_worked","Pa"), get("tensile_strength_cold_worked","Pa"),
+                 get("thermal_conductivity","W/m/K"), get("specific_heat_capacity","J/kg/K"))
+
+
+def shielded_effusivity(metal):
+    """String side of the contact, W s^0.5/(m² K). See Woodhouse (2003), §2.1."""
+    get = properties("rosin-smith-woodhouse-jmps2000")
+    rosin = get("density","kg/m^3")*get("thermal_conductivity","W/m/K")*get("specific_heat_capacity","J/kg/K")
+    wire = metal.density*metal.conductivity*metal.heat_capacity
+    # The transferred rosin shields the metal. Use the geometric mean
+    # of their effusivities, each sqrt(k rho c), as a contact estimate.
+    return (rosin*wire)**.25
 
 
 def forms(xyz, faces, thickness, displacement, metal):

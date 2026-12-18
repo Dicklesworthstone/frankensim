@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
-import { decodePrelude } from "../src/celloPrelude.ts";
+import { decodePrelude, verifyRecording } from "../src/celloPrelude.ts";
 import { phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3 } from "three";
@@ -168,24 +168,37 @@ function checkRibbon(music) {
   }
 }
 
-test("G3. Changing material preserves the score but changes fingering, forces and pressure", async () => {
+test("G3. Changing material preserves the score but changes fingering, forces and pressure", async t => {
   const read=(...path)=>{
     const b=readFileSync(join(performanceDir,...path));
     return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
   };
   const raw=read("cello-prelude.bin"), wood=decodePrelude(raw);
-  if (!wood.material) return; // archived takes predate the material comparison
+  if (!wood.material && process.env.CELLO_PERFORMANCE_DIR)
+    return t.skip("Archived take predates the material comparison");
   const other=read("gold","cello-prelude.bin"), gold=decodePrelude(other);
   assert.equal(wood.material,"wood");
   assert.equal(gold.material,"gold-14k-px0314");
   assert.deepEqual(gold.notes,wood.notes);
   assert.deepEqual(gold.spans,wood.spans);
+  assert.deepEqual(gold.nut,wood.nut);
+  assert.equal(gold.weight.distance,wood.weight.distance);
+  assert.equal(gold.bowDistance,wood.bowDistance);
   assert.equal(gold.count,wood.count);
   // A pascal at the mic must give the same level after decoding either file.
   assert.notEqual(gold.scalePa,wood.scalePa);
   assert.equal(gold.micGain/gold.scalePa,wood.micGain/wood.scalePa);
   assert.ok(Math.max(gold.micGain,wood.micGain)*.85<1);
   assert.deepEqual(gold.tuning,[36,43,50,52]);
+  assert.deepEqual(wood.stringNames,["D₃","G₂","C₂","A₃"]);
+  assert.deepEqual(gold.stringNames,["D₃","G₂","C₂","E₃"]);
+  for (const file of ["cello-prelude.mp3","cello-centre.flac"]) {
+    const timber=read(file), metal=read("gold",file);
+    await verifyRecording(wood,file,timber);
+    await verifyRecording(gold,file,metal);
+    await assert.rejects(verifyRecording(gold,file,timber),/another performance/);
+    await assert.rejects(verifyRecording(wood,file,metal),/another performance/);
+  }
   const second=3*(gold.notes[1][0]+100);
   assert.equal(gold.at(second).label,"E♭₄");
   assert.equal(gold.at(second).stops.find(x=>x.string===3).ratio,2**(-11/12));
@@ -196,8 +209,12 @@ test("G3. Changing material preserves the score but changes fingering, forces an
       assert.ok(peak(v)>0 && v.some((x,j)=>Math.abs(x-wood[key][i][j])>.00001),key);
     }
   }
-  assert.notDeepEqual(read("gold","cello-bridge.bin"),readFileSync(
-    new URL("../src/cello-bridge.bin",import.meta.url)).buffer);
+  const alloy=Buffer.from(read("gold","cello-bridge.bin"));
+  const maple=readFileSync(new URL("../src/cello-bridge.bin",import.meta.url));
+  assert.equal(alloy.toString("ascii",0,4),"BRGA");
+  assert.equal(maple.toString("ascii",0,4),"BRG2");
+  assert.equal(alloy.length,maple.length);
+  assert.notDeepEqual(alloy.subarray(4),maple.subarray(4));
   const data=read("gold","cello-air-prelude.bin");
   assert.equal((await readAir(data,other,gold.count/gold.rate)).rays.length,7);
   await assert.rejects(readAir(data,raw,wood.count/wood.rate),/another performance/);

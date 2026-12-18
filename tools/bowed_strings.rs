@@ -970,16 +970,17 @@ fn main() -> io::Result<()> {
     let count = read() as usize;
     let n = read() as usize;
     assert!((1..=300_000).contains(&count) && (1..=1025).contains(&n));
-    assert_eq!(
-        bytes.len(),
-        8 * (6 + 40 + (2 + PORTS) * n + (count + 1) * 17 + 2 + 4 * HISTORY)
-    );
+    let extra_start = 8 * (6 + 40 + (2 + PORTS) * n + (count + 1) * 17);
+    let standard = extra_start + 8 * (2 + 4 * HISTORY);
+    // After fluid loading, solid wires can supply four shielded surface
+    // effusivities in C G D treble order. Original strings use Table I.
+    assert!(bytes.len() == standard || bytes.len() == standard + 4 * 8);
     let hair = [read(), read(), read()];
     assert!(hair.iter().all(|&v| v > 0.));
     let afterlength = read();
     assert!(afterlength > 0.);
     let rows: [[f64; 10]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| read()));
-    let mut extra = bytes[bytes.len() - (4 * HISTORY + 2) * 8..]
+    let mut extra = bytes[extra_start..]
         .chunks_exact(8)
         .map(|b| f64::from_le_bytes(b.try_into().unwrap()));
     let ribbon = [extra.next().unwrap(), extra.next().unwrap()];
@@ -1010,6 +1011,12 @@ fn main() -> io::Result<()> {
         }));
         strings[i].immerse(fluid.clone());
         strings[i + 4].immerse(fluid);
+    }
+    for (wire, e) in strings[..4].iter_mut().zip(extra) {
+        assert!(e.is_finite() && e > 0.);
+        for film in &mut wire.rosin {
+            film.string = e;
+        }
     }
     let controls: Vec<Gesture> = (0..=count)
         .map(|_| {
@@ -1245,6 +1252,20 @@ mod tests {
             }
         }
         assert!(partial && r[0].rise != r[1].rise);
+    }
+
+    #[test]
+    fn g3_higher_effusivity_cools_both_during_and_after_sliding() {
+        let mut a = Rosin::new();
+        let mut b = a.clone();
+        b.string *= 2.;
+        for n in 0..480 {
+            let load = if n < 240 { 1. } else { 0. };
+            for film in [&mut a, &mut b] {
+                film.heat(load, 0.2 * load, 0.1);
+            }
+            assert!(b.rise > 0. && b.rise < a.rise);
+        }
     }
 
     #[test]

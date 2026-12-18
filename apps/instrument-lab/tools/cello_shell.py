@@ -376,11 +376,12 @@ def fittings(skins, rotation, spacing=.0125, metal=None):
     Dimensions follow Jóhannsson's full-size table, with the section and loss
     assumptions documented in data/instruments/phrases/bwv1010.md.
     """
-    maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
-    spruce = timber("violin-spruce-norway-viala2020-shell")
-    ebony = (14.1e9, maple[1], 1210., maple[3])
     if metal is not None:
         spruce = maple = ebony = (metal.young, metal.shear, metal.density, metal.loss)
+    else:
+        maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
+        spruce = timber("violin-spruce-norway-viala2020-shell")
+        ebony = (14.1e9, maple[1], 1210., maple[3])
     frame = Frame()
     for sign, end, width in BLOCKS:
         ends = []

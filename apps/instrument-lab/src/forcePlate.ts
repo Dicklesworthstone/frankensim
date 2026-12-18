@@ -3,7 +3,7 @@ import * as T from "three";
 // Read the history directly, including when stepping backwards. No render
 // frame history enters the plot or the arrows.
 export type ForceSample = {
-  at:number; string:number; normal:boolean; traction:Float32Array; slip:Float32Array;
+  at:number; string:number; stringName:string; normal:boolean; traction:Float32Array; slip:Float32Array;
   parallel:Float32Array[]; perpendicular?:Float32Array[]; rate:number;
   bowPeak:number; linkPeak:number; contact:string; levels:number[];
 };
@@ -19,7 +19,6 @@ export function phaseWindow(x:Float32Array,y:Float32Array,at:number,rate:number)
 }
 
 const honey="#ffbd63", jade="#59f4d2", ice="#8fcfff";
-const names=["D₃","G₂","C₂","A₃"];
 const tau=Math.PI*2;
 function signed(n:number) {
   return (Math.abs(n)<.0005?"":n<0?"−":"+")+Math.abs(n).toFixed(3);
@@ -158,7 +157,7 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.OrthographicCamera)
     if(heat || (w<470 && lens!=="whole"))return;
     leader(a,true,"Bow · "+probe.contact,signed(pull)+" N",honey,lens==="whole"?
       {x:traction,y:slip,signal:probe,units:"m/s",label:"Pull × slip · 24 ms"}:undefined);
-    leader(b,false,names[string]+" · "+(normal?"Normal":"Reaction"),signed(reaction)+" N",jade,
+    leader(b,false,probe.stringName+" · "+(normal?"Normal":"Reaction"),signed(reaction)+" N",jade,
       lens==="whole" && perpendicular ? {x:parallel[string]!,y:perpendicular[string]!,signal:probe,
         units:"N",label:"Along × normal · 24 ms"} : undefined);
   };

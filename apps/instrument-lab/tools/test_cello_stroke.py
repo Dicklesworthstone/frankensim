@@ -6,6 +6,17 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_probe_contact_states(self):
+        """G0. Companding must not invent lift or stick on either edge."""
+        import numpy as np
+        from cello_prelude import probe_codes
+        rows = np.zeros((3, 27), dtype=np.float32)
+        rows[1, [0,1,2,26]] = [1e-8, 1e-8, -1e-8, 1e-8]
+        rows[2] = 1
+        codes = probe_codes(rows, rows.max(axis=0))
+        np.testing.assert_array_equal(codes[:, [0,1,2,26]],
+                                      [[0,0,0,0], [0,1,-1,1], [127]*4])
+
     def test_alloy_shell(self):
         """G1. Unit square, rigid motion, uniaxial strain and a hinge."""
         import numpy as np
@@ -34,6 +45,8 @@ class CelloStroke(unittest.TestCase):
         import cello_prelude as p
         metal = p.yellow_gold()
         self.assertEqual(metal.density,13600.)
+        self.assertAlmostEqual(p.shielded_effusivity(metal),
+                               (13600*75*295 * 1010*.113*250)**.25)
         self.assertLess(metal.proof,metal.ultimate)
         wires = p.strings(metal)
         length,tension,mu,ei = wires.T[:4]

@@ -367,7 +367,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const nuts: T.Vector3[] = [];
   const tails: T.Vector3[] = [];
   const wires=notches.map((b,i) => {
-    const [length,radius,station] = stroke.spans[i]!;
+    const [length,r,station] = stroke.spans[i]!;
     const stop = (x: number, z: number, span: number, sign: number) =>
       v(x, b.y + sign * Math.sqrt(span**2 - (x-b.x)**2 - (z-b.z)**2), z);
     const slot=stroke.nut?.[i];
@@ -377,7 +377,6 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     const tail = stop(b.x*.68, .073-6*(b.x*.68)**2, length*(1-station), -1);
     nuts.push(nut);
     tails.push(tail);
-    const r = Math.max(radius, .00054);
     const metal=(i===0 ? brass : silver).clone();
     metal.emissive.set(0x72ffe1);
     metal.emissiveIntensity=0;
@@ -484,9 +483,13 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     let alloy=finishes.get(original);
     if(!alloy){
       const brushed=original===ebony || original===black || original===shade;
+      // The plates clone the varnish. Retain their neutral contact shadows
+      // without carrying the painted neck or binding colours onto the metal.
+      const plateFinish=original.map===wood.map || original.map===figured.map;
       alloy=new T.MeshStandardMaterial({
         color:brushed ? 0xe6aa48 : 0xffd87a, metalness:.96, side:original.side,
-        roughness:original===shade ? .52 : brushed ? .34 : original===wood ? .24 : .2,
+        roughness:original===shade ? .52 : brushed ? .34 : plateFinish ? .24 : .2,
+        vertexColors:plateFinish && original.vertexColors,
         envMapIntensity:1.8,
       });
       alloy.emissive.copy(original.emissive);
@@ -532,7 +535,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
   function material(isGold:boolean,bytes:ArrayBuffer) {
     const componentsXY=new Float32Array(bytes,4);
-    if (new DataView(bytes).getUint32(0)!==0x42524732 || count*8!==componentsXY.length)
+    const tag=isGold ? 0x42524741 : 0x42524732; // BRGA or BRG2
+    if (new DataView(bytes).getUint32(0)!==tag || count*8!==componentsXY.length)
       throw new Error("Bridge stress data does not match the mesh");
     for (let i=0;i<basis.length;i++) {
       const a=axes[i%width]!;

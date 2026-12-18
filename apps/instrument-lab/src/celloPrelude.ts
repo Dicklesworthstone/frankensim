@@ -1,8 +1,10 @@
 // Read the compact performance export from tools/cello_prelude.py.
 // The audio stays at 48 kHz. Each probe spans 16 audio frames.
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
+type Recording = "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
+  audio?:Record<Recording,string>;
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
   weight:{string:number; distance:number; mass:number};
   nut?:[number,number,number][];
@@ -10,9 +12,19 @@ type Header = {
 };
 const order = [2,1,0,3];
 const open = [36,43,50,57];
+const goldOpen = [36,43,50,52];
 const names = ["C","D♭","D","E♭","E","F","G♭","G","A♭","A","B♭","B"];
 function name(m: number) {
   return names[m%12]! + "₀₁₂₃₄₅₆₇₈₉"[Math.floor(m/12)-1];
+}
+
+// Both instruments have exactly the same clock, even if just one of
+// the microphones was accidentally copied from the other performance.
+export async function verifyRecording(h:Header, file:Recording, bytes:ArrayBuffer) {
+  if (!h.material) return; // archived single-instrument takes
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  if (Array.from(digest,x=>x.toString(16).padStart(2,"0")).join("")!==h.audio?.[file])
+    throw new Error(file+" belongs to another performance");
 }
 
 export function decodePrelude(bytes:ArrayBuffer) {
@@ -24,15 +36,17 @@ export function decodePrelude(bytes:ArrayBuffer) {
   const size = raw.getUint32(4,true);
   const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
   const tuning=h.tuning ?? open;
-  if (tuning.length!==4 || !tuning.every(Number.isFinite) ||
+  const expected=h.material==="gold-14k-px0314" ? goldOpen : open;
+  if (tuning.length!==4 || !tuning.every((pitch,i)=>pitch===expected[i]) ||
       (h.material && (!h.tuning || !ribbon || !Number.isFinite(h.scalePa) || h.scalePa<=0)))
-    throw new Error("Missing string tuning");
+    throw new Error("Inconsistent Prelude tuning or pressure scale");
   const base = size+8, ms = h.count/3;
   const offset = base + ms*2;
   const width = ribbon ? 27 : 14;
   if (h.rate !== 3000 || !Number.isSafeInteger(ms) || offset+h.count*width !== bytes.byteLength ||
       h.scales.length !== width || !h.scales.every(s=>Number.isFinite(s) && s>0) ||
-      h.spans.length !== 4 || h.notes.at(-1)?.[4] !== 91 ||
+      h.spans.length !== 4 || !h.spans.every(([length,r,station])=>
+        length>0 && r>0 && station>0 && station<1) || h.notes.at(-1)?.[4] !== 91 ||
       (ribbon && (h.nut?.length !== 4 || !Array.isArray(h.transfers) ||
         !h.nut.every(row=>row.length===3 && row.every(Number.isFinite)))) ||
       !(h.weight?.mass > 0 && h.weight.distance > 0 && h.weight.distance < .116 &&
@@ -99,6 +113,7 @@ export function decodePrelude(bytes:ArrayBuffer) {
   }
   return {
     ...h, ribbon, nut:ribbon ? h.nut : undefined,
+    stringNames:order.map(i=>name(tuning[i]!)),
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,

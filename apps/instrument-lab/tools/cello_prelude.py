@@ -1,5 +1,6 @@
 """Offline player and receiver for BWV 1010. See data/instruments/phrases/bwv1010.md."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ from scipy.io import wavfile
 from cello_receiver import LAB, RATE, C
 import cello_shell as shell
 from room_boundary import diffuse_wall, paths
-from cello_alloy import yellow_gold
+from cello_alloy import shielded_effusivity, yellow_gold
 
 DATA = LAB.parents[1] / "data"
 OPEN = (36, 43, 50, 57)
@@ -434,7 +435,11 @@ def chamber_microphones(model, forces):
     rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
     rays = rays[np.any(rays, axis=1)]
     rays = rays/np.linalg.norm(rays, axis=1)[:, None]
-    kernels = [shell.receiver(model, ray, far=True) for ray in rays]
+    # The 26 far-field kernels alone would retain 12.7 GiB on the alloy
+    # model. Cache short responses only and stream longer ones per mic.
+    kernels = [shell.receiver(model, rays[0], far=True)]
+    if len(rays)*kernels[0].nbytes <= 1 << 30:
+        kernels.extend(shell.receiver(model, ray, far=True) for ray in rays[1:])
     for angle in (-np.pi/4, 0., np.pi/4):
         points, gain, order = images(angle, 60)
         late = order >= 2
@@ -446,7 +451,8 @@ def chamber_microphones(model, forces):
         for point, wall in zip(points[~late], gain[~late]):
             path = shell.receiver(model, point)
             result[:, :path.shape[1]] += wall*path
-        for i, kernel in enumerate(kernels):
+        for i, ray in enumerate(rays):
+            kernel = kernels[i] if i < len(kernels) else shell.receiver(model, ray, far=True)
             subset = nearest == i
             t = delay[subset]
             k = t.astype(int)
@@ -454,6 +460,8 @@ def chamber_microphones(model, forces):
             np.add.at(train, k, strength[subset]*(1-(t-k)))
             np.add.at(train, k+1, strength[subset]*(t-k))
             path = signal.fftconvolve(kernel, train[None, :], axes=1)
+            if path.shape[1] > result.shape[1]:
+                result = np.pad(result, ((0, 0), (0, path.shape[1]-result.shape[1])))
             result[:, :path.shape[1]] += path
         yield shell.response(forces, result)
 
@@ -462,6 +470,16 @@ def microphones(model, forces):
     """Three one-metre direct paths. No image sources in the studio take."""
     for angle in (-np.pi/4, 0., np.pi/4):
         yield shell.microphone(model, forces, angle)
+
+
+def probe_codes(traces, scales):
+    codes = np.rint(np.sign(traces)*np.sqrt(abs(traces)/scales)*127).astype("i1")
+    # Zero carries state for load and both ribbon slips. Reserve it for
+    # actual lift or stick, even for motion below half a code step.
+    for j in (1, 2, 26):
+        tiny = (codes[:, j] == 0) & (traces[:, j] != 0)
+        codes[tiny, j] = np.sign(traces[tiny, j])
+    return codes
 
 
 def export(args, notes, strokes, bow, wires, weight, model):
@@ -505,16 +523,19 @@ def export(args, notes, strokes, bow, wires, weight, model):
         traces[:, j] = x[::16] if j in (1, 2) or j >= 18 else signal.resample_poly(x, 1, 16)
     scales = abs(traces).max(axis=0)
     assert (scales > 0).all()
-    codes = np.rint(np.sign(traces)*np.sqrt(abs(traces)/scales)*127).astype("i1")
+    codes = probe_codes(traces, scales)
+    radii = [card["diameter_"+tag]/2 for _,tag,card in string_cards()]
     spans = []
     for i in VIEW:
         length = wires[i, 0]
-        spans.append([length+AFTERLENGTH, (.0007, .000575, .0004, .00034)[i], length/(length+AFTERLENGTH)])
+        spans.append([length+AFTERLENGTH, radii[i], length/(length+AFTERLENGTH)])
     i, distance, mass = weight
     slots, _ = shell.setup()
     header = dict(count=len(codes), rate=3000, notes=notes, scales=scales.tolist(), spans=spans,
                   tuning=GOLD_OPEN if args.gold else OPEN, modes=len(body),
                   material="gold-14k-px0314" if args.gold else "wood",
+                  audio={name: hashlib.sha256((args.output/name).read_bytes()).hexdigest()
+                         for name in ("cello-prelude.mp3","cello-centre.flac")},
                   nut=slots[list(VIEW)].tolist(),
                   transfers=[b for b,_,_ in transfers(notes, strokes)],
                   bowDistance=BOW, scalePa=scale,
@@ -539,6 +560,8 @@ def run(args):
             rows = np.column_stack((bow, control.reshape(duration+1, 16)))
             for row in ([duration, len(bridge)], hair(), [AFTERLENGTH], wires, bridge, rows, ribbon(), fluid_loading(wires, metal)):
                 np.asarray(row, dtype="<f8").tofile(f)
+            if metal is not None:
+                np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
 
     # Rehearsal has no receiver. Its only output is a pressure choice
     # per stroke. Replay continuously from rest, including every release.

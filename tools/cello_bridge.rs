@@ -202,14 +202,16 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 }
 
 fn main() -> io::Result<()> {
-    let gold = match env::args().nth(2).as_deref() {
-        None => false,
-        Some("--gold") => true,
-        Some(_) => return Err(io::Error::other("expected --gold or no material flag")),
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let (path, gold) = match args.as_slice() {
+        [path] if path != "--gold" => (path, false),
+        [path, flag] if path != "--gold" && flag == "--gold" => (path, true),
+        _ => return Err(io::Error::other("usage: cello_bridge OUTPUT [--gold]")),
     };
     let basis = solve(gold);
-    let mut out = File::create_new(env::args().nth(1).expect("stress file"))?;
-    out.write_all(b"BRG2")?;
+    let mut out = File::create_new(path)?;
+    // Identical meshes, different constitutive laws and stress bases.
+    out.write_all(if gold { b"BRGA" } else { b"BRG2" })?;
     for row in basis {
         for x in row {
             out.write_all(&x.to_le_bytes())?;
