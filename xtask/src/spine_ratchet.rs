@@ -516,15 +516,19 @@ impl SolveStage {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = std::fs::read_to_string(root.join(SOLVE_SOURCE)).expect("live source");
         let stages = derive_stages(&source).expect("the live stage table must remain derivable");
-        assert_eq!(stages.len(), 6, "solve declares six stages today");
+        // f47411c7fe added Report after the six stages this test was written for.
+        assert_eq!(stages.len(), 7, "solve declares seven stages today");
         let prefix = executing_prefix(&stages);
         assert!(
             !prefix.is_empty(),
             "at least the import-verify prefix executes"
         );
-        assert!(
-            prefix.len() < stages.len(),
-            "if this fires the spine is complete; update the ratchet and celebrate"
+        // The spine is complete: spine-ratchet.json has recorded all seven
+        // stages executing, with no first gap, since 1733d07e77.
+        assert_eq!(
+            prefix.len(),
+            stages.len(),
+            "every declared solve stage executes"
         );
     }
 }

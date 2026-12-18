@@ -20222,7 +20222,11 @@ const STATIC_COLLISION: u32 = 1;
 mod static_collision { pub static STATIC_COLLISION: u32 = 2; }
 
 const ALIAS_COLLISION: u32 = 1;
-mod alias_collision { use crate::ALIAS_COLLISION as ALIAS_COLLISION; }
+use self::alias_source::VALUE as ALIAS_COLLISION;
+mod alias_source { pub const VALUE: u32 = 2; }
+
+const NESTED_ALIAS: u32 = 1;
+mod nested_alias { use super::NESTED_ALIAS as NESTED_ALIAS; }
 
 mod left { pub const DUPLICATE: u32 = 1; }
 mod right { pub const DUPLICATE: u32 = 2; }
@@ -20246,6 +20250,13 @@ mod right { pub const DUPLICATE: u32 = 2; }
             runtime_source_const_declarations_with_index(source, "ALIAS_COLLISION", &index)
                 .is_empty(),
             "an explicit same-named use alias makes a bare file-level const reference ambiguous"
+        );
+        // Since dbb84dba12 only a file-root import poisons the root spelling; an
+        // alias bound inside a nested module keys as "<module>::NAME".
+        assert_eq!(
+            runtime_source_const_declarations_with_index(source, "NESTED_ALIAS", &index).len(),
+            1,
+            "a same-named alias inside a nested module does not shadow the root const"
         );
         assert_eq!(
             runtime_source_const_declarations_with_index(source, "DUPLICATE", &index).len(),
