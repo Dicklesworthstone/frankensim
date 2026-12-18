@@ -150,8 +150,10 @@ fn live_repository_kitchen_claims_registry_and_manifest_are_clean() {
         "missing kitchen-claims check verdict:\n{stdout}"
     );
     assert!(
-        stdout.contains("rows=19 ungated=19 green=0 refused=0 live_defaults=0 unimplemented=19"),
-        "expected honest Wave-0 19-family unimplemented summary:\n{stdout}"
+        stdout.contains(
+            "rows=19 ungated=11 green=0 refused=8 live_defaults=0 unimplemented=0 partial=0 implemented=19"
+        ),
+        "expected reconciled 19-family honest summary (0 unimplemented, 8 measured refused, 11 ungated):\n{stdout}"
     );
     assert!(
         stdout.contains("\"checks\":\"kitchen-claims\"") && stdout.contains("\"violations\":0"),
@@ -419,4 +421,108 @@ fn negative_determinism_ceiling_unresolved_vvreg_missing_evidence_and_manifest_p
     let (ok, stdout) = run_check(&repo.dir);
     assert!(!ok, "manifest with <25% holdout must fail:\n{stdout}");
     assert!(stdout.contains("< 25%"), "{stdout}");
+}
+
+#[test]
+fn negative_monotonicity_receipt_regression_and_stripped_receipt_link() {
+    let repo = ScratchRepo::new("monotonicity");
+    let receipt_path = "data/kitchens/grades/gas-ranges/receipt.jsonl";
+    let receipt_ev = format!(r#"[{{"kind":"receipt","ref":"{receipt_path}"}}]"#);
+
+    write_file(
+        &repo.dir,
+        receipt_path,
+        "{\"scenario_id\":\"s-a\",\"verdict\":\"verified-inside\"}\n\
+         {\"scenario_id\":\"s-b\",\"verdict\":\"outside\"}\n",
+    );
+    write_file(
+        &repo.dir,
+        "kitchen-claims.json",
+        &registry(&row(
+            "gas-ranges",
+            "implemented",
+            "refused",
+            "no",
+            "one-host",
+            &receipt_ev,
+            "null",
+            r#"["vvreg:kitchen-astm-f1521-gas-open-top-eff"]"#,
+            "s-b is outside",
+        )),
+    );
+    repo.commit("baseline measured receipt");
+
+    let (ok, stdout) = run_check(&repo.dir);
+    assert!(ok, "baseline measured receipt should pass:\n{stdout}");
+
+    // Planted negative #9: regressing verified-inside -> outside and outside -> failed-null-baseline fails.
+    write_file(
+        &repo.dir,
+        receipt_path,
+        "{\"scenario_id\":\"s-a\",\"verdict\":\"outside\"}\n\
+         {\"scenario_id\":\"s-b\",\"verdict\":\"failed-null-baseline\"}\n",
+    );
+    let (ok, stdout) = run_check(&repo.dir);
+    assert!(!ok, "receipt verdict regression must be rejected:\n{stdout}");
+    assert!(
+        stdout.contains("non-regression monotonicity gate")
+            && stdout.contains("regressed from \\\"verified-inside\\\" to \\\"outside\\\"")
+            && stdout.contains("regressed from \\\"outside\\\" to \\\"failed-null-baseline\\\""),
+        "{stdout}"
+    );
+
+    // Restore baseline receipt, then strip receipt link from kitchen-claims.json -> refused.
+    write_file(
+        &repo.dir,
+        receipt_path,
+        "{\"scenario_id\":\"s-a\",\"verdict\":\"verified-inside\"}\n\
+         {\"scenario_id\":\"s-b\",\"verdict\":\"outside\"}\n",
+    );
+    write_file(
+        &repo.dir,
+        "kitchen-claims.json",
+        &registry(&row(
+            "gas-ranges",
+            "implemented",
+            "ungated",
+            "no",
+            "one-host",
+            r#"[{"kind":"test","ref":"crates/fs-scratch/Cargo.toml"}]"#,
+            "null",
+            r#"["vvreg:kitchen-astm-f1521-gas-open-top-eff"]"#,
+            "dropped receipt link",
+        )),
+    );
+    let (ok, stdout) = run_check(&repo.dir);
+    assert!(!ok, "stripping measured receipt link must fail:\n{stdout}");
+    assert!(
+        stdout.contains("stripped from evidence") || stdout.contains("not cited in evidence"),
+        "{stdout}"
+    );
+
+    // Positive transition: improving s-b outside -> verified-inside and promoting gate=green passes.
+    write_file(
+        &repo.dir,
+        receipt_path,
+        "{\"scenario_id\":\"s-a\",\"verdict\":\"verified-inside\"}\n\
+         {\"scenario_id\":\"s-b\",\"verdict\":\"verified-inside\"}\n",
+    );
+    write_file(
+        &repo.dir,
+        "kitchen-claims.json",
+        &registry(&row(
+            "gas-ranges",
+            "implemented",
+            "green",
+            "no",
+            "one-host",
+            &receipt_ev,
+            "null",
+            r#"["vvreg:kitchen-astm-f1521-gas-open-top-eff"]"#,
+            "all scenarios verified-inside",
+        )),
+    );
+    let (ok, stdout) = run_check(&repo.dir);
+    assert!(ok, "genuine verdict improvement must pass:\n{stdout}");
+    assert!(stdout.contains("outside -> verified-inside"), "{stdout}");
 }

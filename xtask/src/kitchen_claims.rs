@@ -173,8 +173,115 @@ struct BudgetRow {
     wall_time_s: f64,
 }
 
+const KITCHEN_GRADES_DIR: &str = "data/kitchens/grades";
+
+fn impl_status_rank(status: &str) -> Option<u8> {
+    match status {
+        "unimplemented" => Some(0),
+        "partial" => Some(1),
+        "implemented" => Some(2),
+        _ => None,
+    }
+}
+
+/// Quality rank for `kitchengrade-1` verdicts (higher is strictly better).
+/// Enforces the non-regression monotonicity gate (bead `frankensim-rc-1109-root-3gc12.28.5`):
+/// `verified-inside (4) > verified-loose-only (3) > outside (2) > failed-null-baseline (1) > refused (0)`.
+fn receipt_verdict_rank(verdict: &str) -> Option<u8> {
+    match verdict {
+        "refused" => Some(0),
+        "failed-null-baseline" => Some(1),
+        "outside" => Some(2),
+        "verified-loose-only" => Some(3),
+        "verified-inside" => Some(4),
+        _ => None,
+    }
+}
+
+fn parse_receipt_verdicts(
+    path: &str,
+    content: &str,
+    violations: &mut Vec<Violation>,
+) -> BTreeMap<String, String> {
+    let mut verdicts = BTreeMap::new();
+    let mut parsed_rows = 0usize;
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let line_entity = format!("{path}:L{}", idx + 1);
+        let parsed = match JsonParser::new(line).finish() {
+            Ok(v) => v,
+            Err(err) => {
+                violations.push(violation(
+                    &line_entity,
+                    format!("malformed JSONL in measured receipt {path:?}: {err}"),
+                ));
+                continue;
+            }
+        };
+        let Some(map) = obj(&parsed) else {
+            violations.push(violation(
+                &line_entity,
+                format!("measured receipt line in {path:?} is not a JSON object"),
+            ));
+            continue;
+        };
+        let Some(scenario_id) = map
+            .get("scenario_id")
+            .and_then(text)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            violations.push(violation(
+                &line_entity,
+                format!("measured receipt line in {path:?} lacks non-empty \"scenario_id\""),
+            ));
+            continue;
+        };
+        let Some(verdict) = map
+            .get("verdict")
+            .and_then(text)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            violations.push(violation(
+                &line_entity,
+                format!("measured receipt scenario {scenario_id:?} lacks non-empty \"verdict\""),
+            ));
+            continue;
+        };
+        if receipt_verdict_rank(verdict).is_none() {
+            violations.push(violation(
+                &line_entity,
+                format!(
+                    "measured receipt scenario {scenario_id:?} has unrecognized verdict {verdict:?}"
+                ),
+            ));
+            continue;
+        }
+        parsed_rows += 1;
+        if verdicts
+            .insert(scenario_id.to_string(), verdict.to_string())
+            .is_some()
+        {
+            violations.push(violation(
+                &line_entity,
+                format!("duplicate scenario_id {scenario_id:?} in measured receipt {path:?}"),
+            ));
+        }
+    }
+    if parsed_rows == 0 {
+        violations.push(violation(
+            path,
+            format!("measured receipt {path:?} contains zero valid JSONL verdict rows"),
+        ));
+    }
+    verdicts
+}
+
 #[derive(Debug, Clone)]
 struct Row {
+    subsystem: String,
     key: String,
     owner_crates: Vec<String>,
     implementation_status: String,
@@ -742,6 +849,7 @@ fn parse_registry(source: &str, violations: &mut Vec<Violation>) -> Vec<Row> {
             continue;
         }
         out.push(Row {
+            subsystem,
             key,
             owner_crates,
             implementation_status,
@@ -758,14 +866,33 @@ fn parse_registry(source: &str, violations: &mut Vec<Violation>) -> Vec<Row> {
     out
 }
 
-fn keyed_states(source: &str) -> BTreeMap<String, (String, String, String)> {
+#[derive(Debug, Clone)]
+struct PreviousRowState {
+    gate: String,
+    live_default: String,
+    implementation_status: String,
+    receipt_refs: BTreeSet<String>,
+}
+
+fn keyed_states(source: &str) -> BTreeMap<String, PreviousRowState> {
     let mut ignored = Vec::new();
     parse_registry(source, &mut ignored)
         .into_iter()
         .map(|row| {
+            let receipt_refs = row
+                .evidence
+                .into_iter()
+                .filter(|(kind, _)| kind == "receipt")
+                .map(|(_, reference)| reference)
+                .collect();
             (
                 row.key,
-                (row.gate, row.live_default, row.implementation_status),
+                PreviousRowState {
+                    gate: row.gate,
+                    live_default: row.live_default,
+                    implementation_status: row.implementation_status,
+                    receipt_refs,
+                },
             )
         })
         .collect()
@@ -819,8 +946,7 @@ fn validate_budget_rule_1_1(
     }
 }
 
-/// Pure core validation entry point: testable without filesystem or git side effects.
-#[allow(clippy::too_many_lines)]
+/// Pure core validation entry point (no grade receipts): kept for existing unit tests.
 fn check_registry_sources(
     current: &str,
     committed: Option<&str>,
@@ -828,6 +954,33 @@ fn check_registry_sources(
     path_exists: &dyn Fn(&str) -> bool,
     owner_exists: &dyn Fn(&str) -> bool,
     ceiling_for: &dyn Fn(&str) -> &'static str,
+) -> KitchenClaimsReport {
+    check_registry_sources_with_receipts(
+        current,
+        committed,
+        manifest_source,
+        path_exists,
+        owner_exists,
+        ceiling_for,
+        &[],
+        &|_| None,
+        &|_| None,
+    )
+}
+
+/// Full pure validation entry point including measured-receipt lockstep and
+/// non-regression monotonicity checks (bead `frankensim-rc-1109-root-3gc12.28.5`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn check_registry_sources_with_receipts(
+    current: &str,
+    committed: Option<&str>,
+    manifest_source: Option<&str>,
+    path_exists: &dyn Fn(&str) -> bool,
+    owner_exists: &dyn Fn(&str) -> bool,
+    ceiling_for: &dyn Fn(&str) -> &'static str,
+    discovered_grade_receipts: &[(String, String)],
+    read_current_receipt: &dyn Fn(&str) -> Option<String>,
+    read_head_receipt: &dyn Fn(&str) -> Option<String>,
 ) -> KitchenClaimsReport {
     let mut violations = Vec::new();
     let mut decisions = Vec::new();
@@ -1053,45 +1206,203 @@ fn check_registry_sources(
         }
     }
 
-    // D21 Monotonic Non-Deletion relative to committed predecessor.
+    // Measured-receipt lockstep & non-regression monotonicity gate (3gc12.28.5).
+    // 1. Every committed `data/kitchens/grades/<subsystem>/receipt.jsonl` must be cited by its
+    //    matching subsystem row in `kitchen-claims.json` (measured lab grades may never be hidden).
+    for (subsystem, receipt_path) in discovered_grade_receipts {
+        let matching: Vec<&Row> = rows.iter().filter(|r| &r.subsystem == subsystem).collect();
+        if matching.is_empty() {
+            violations.push(violation(
+                receipt_path,
+                format!(
+                    "measured grade receipt {receipt_path:?} has no matching subsystem {subsystem:?} \
+                     row in {REGISTRY_FILE}"
+                ),
+            ));
+            continue;
+        }
+        let cited = matching.iter().any(|row| {
+            row.evidence
+                .iter()
+                .any(|(kind, reference)| kind == "receipt" && reference == receipt_path)
+        });
+        if !cited {
+            violations.push(violation(
+                subsystem,
+                format!(
+                    "measured grade receipt {receipt_path:?} exists in tree but is not cited in \
+                     evidence; measured ASTM/FPT grades may not be omitted or stripped"
+                ),
+            ));
+        }
+    }
+
+    // 2. Parse every cited receipt JSONL, enforce honest gate vs failing verdicts, and reject
+    //    any scenario verdict regression relative to committed HEAD receipts.
+    let mut receipt_scenarios = 0usize;
+    let mut receipt_verdict_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut audited_receipt_paths: BTreeSet<String> = BTreeSet::new();
+    for row in &rows {
+        for (kind, reference) in &row.evidence {
+            if kind != "receipt" {
+                continue;
+            }
+            let path_part = reference.split("::").next().unwrap_or_default().trim();
+            if !is_safe_relative_path(path_part) || !path_exists(path_part) {
+                continue;
+            }
+            let Some(receipt_body) = read_current_receipt(path_part) else {
+                violations.push(violation(
+                    &row.key,
+                    format!(
+                        "evidence receipt:{reference:?} exists in tree but could not be read for \
+                         monotonicity verification"
+                    ),
+                ));
+                continue;
+            };
+            let current_verdicts = parse_receipt_verdicts(path_part, &receipt_body, &mut violations);
+            let mut failing_scenarios = Vec::new();
+            let first_visit = audited_receipt_paths.insert(path_part.to_string());
+            for (scenario_id, verdict) in &current_verdicts {
+                if first_visit {
+                    receipt_scenarios += 1;
+                    *receipt_verdict_counts.entry(verdict.clone()).or_insert(0) += 1;
+                }
+                if receipt_verdict_rank(verdict).unwrap_or(0) <= 2 {
+                    failing_scenarios.push(format!("{scenario_id}={verdict}"));
+                }
+            }
+            if !failing_scenarios.is_empty() {
+                if row.gate == "green" {
+                    violations.push(violation(
+                        &row.key,
+                        format!(
+                            "gate=green refused while measured receipt {path_part:?} records \
+                             failing verdicts ({})",
+                            failing_scenarios.join(", ")
+                        ),
+                    ));
+                } else if row.gate == "ungated" {
+                    violations.push(violation(
+                        &row.key,
+                        format!(
+                            "gate=ungated refused while measured receipt {path_part:?} records \
+                             failing verdicts ({}); families with failing measured grades must \
+                             carry gate=\"refused\"",
+                            failing_scenarios.join(", ")
+                        ),
+                    ));
+                }
+            }
+            if first_visit && let Some(head_body) = read_head_receipt(path_part) {
+                let mut head_ignored = Vec::new();
+                let head_verdicts = parse_receipt_verdicts(path_part, &head_body, &mut head_ignored);
+                for (scenario_id, old_verdict) in &head_verdicts {
+                    match current_verdicts.get(scenario_id) {
+                        None => violations.push(violation(
+                            &row.key,
+                            format!(
+                                "non-regression monotonicity gate: graded scenario {scenario_id:?} \
+                                 (was {old_verdict:?}) removed from {path_part:?}"
+                            ),
+                        )),
+                        Some(new_verdict) => {
+                            let old_rank = receipt_verdict_rank(old_verdict).unwrap_or(0);
+                            let new_rank = receipt_verdict_rank(new_verdict).unwrap_or(0);
+                            if new_rank < old_rank {
+                                violations.push(violation(
+                                    &row.key,
+                                    format!(
+                                        "non-regression monotonicity gate: scenario {scenario_id:?} \
+                                         in {path_part:?} regressed from {old_verdict:?} to \
+                                         {new_verdict:?}"
+                                    ),
+                                ));
+                            } else if new_rank > old_rank {
+                                decisions.push(note(
+                                    &row.key,
+                                    "transition",
+                                    format!(
+                                        "receipt {scenario_id}: {old_verdict} -> {new_verdict}"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // D21 Monotonic Non-Deletion & Non-Regression relative to committed predecessor.
     if let Some(committed_src) = committed {
         let previous = keyed_states(committed_src);
         let current_keys: BTreeSet<&str> = rows.iter().map(|row| row.key.as_str()).collect();
-        for (key, (old_gate, old_live, old_impl)) in &previous {
+        for (key, prev) in &previous {
             if !current_keys.contains(key.as_str()) {
                 violations.push(violation(
                     key,
                     format!(
-                        "row deleted (was gate={old_gate:?}); D21 monotonic non-deletion: a row \
-                         may transition to gate=refused, never vanish"
+                        "row deleted (was gate={:?}); D21 monotonic non-deletion: a row \
+                         may transition to gate=refused, never vanish",
+                        prev.gate
                     ),
                 ));
                 continue;
             }
             if let Some(row) = rows.iter().find(|row| &row.key == key) {
-                if &row.gate != old_gate {
+                if row.gate != prev.gate {
                     decisions.push(note(
                         key,
                         "transition",
-                        format!("gate {old_gate} -> {}", row.gate),
+                        format!("gate {} -> {}", prev.gate, row.gate),
                     ));
                 }
-                if &row.live_default != old_live {
+                if row.live_default != prev.live_default {
                     decisions.push(note(
                         key,
                         "transition",
-                        format!("live_default {old_live} -> {}", row.live_default),
+                        format!("live_default {} -> {}", prev.live_default, row.live_default),
                     ));
                 }
-                if &row.implementation_status != old_impl {
-                    decisions.push(note(
-                        key,
-                        "transition",
-                        format!(
-                            "implementation_status {old_impl} -> {}",
-                            row.implementation_status
-                        ),
-                    ));
+                if row.implementation_status != prev.implementation_status {
+                    let old_rank = impl_status_rank(&prev.implementation_status).unwrap_or(0);
+                    let new_rank = impl_status_rank(&row.implementation_status).unwrap_or(0);
+                    if new_rank < old_rank {
+                        violations.push(violation(
+                            key,
+                            format!(
+                                "non-regression monotonicity gate: implementation_status regressed \
+                                 from {:?} to {:?}",
+                                prev.implementation_status, row.implementation_status
+                            ),
+                        ));
+                    } else {
+                        decisions.push(note(
+                            key,
+                            "transition",
+                            format!(
+                                "implementation_status {} -> {}",
+                                prev.implementation_status, row.implementation_status
+                            ),
+                        ));
+                    }
+                }
+                for old_receipt in &prev.receipt_refs {
+                    let still_cited = row
+                        .evidence
+                        .iter()
+                        .any(|(kind, reference)| kind == "receipt" && reference == old_receipt);
+                    if !still_cited {
+                        violations.push(violation(
+                            key,
+                            format!(
+                                "non-regression monotonicity gate: measured receipt link \
+                                 {old_receipt:?} was stripped from evidence"
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -1110,7 +1421,8 @@ fn check_registry_sources(
         format!(
             "rows={} ungated={} green={} refused={} live_defaults={} unimplemented={} \
              partial={} implemented={} manifest_value_rows={} manifest_holdout={} \
-             manifest_absences={}",
+             manifest_absences={} receipt_scenarios={} verified_inside={} \
+             verified_loose_only={} outside={} failed_null_baseline={}",
             rows.len(),
             gate_counts.get("ungated").copied().unwrap_or(0),
             gate_counts.get("green").copied().unwrap_or(0),
@@ -1122,6 +1434,20 @@ fn check_registry_sources(
             m_cases,
             m_holdout,
             m_absences,
+            receipt_scenarios,
+            receipt_verdict_counts
+                .get("verified-inside")
+                .copied()
+                .unwrap_or(0),
+            receipt_verdict_counts
+                .get("verified-loose-only")
+                .copied()
+                .unwrap_or(0),
+            receipt_verdict_counts.get("outside").copied().unwrap_or(0),
+            receipt_verdict_counts
+                .get("failed-null-baseline")
+                .copied()
+                .unwrap_or(0),
         ),
     ));
 
@@ -1129,6 +1455,31 @@ fn check_registry_sources(
         violations,
         decisions,
     }
+}
+
+fn discover_grade_receipts(root: &Path) -> Vec<(String, String)> {
+    let grades_dir = root.join(KITCHEN_GRADES_DIR);
+    let Ok(entries) = std::fs::read_dir(&grades_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(subsystem) = entry.file_name().to_str().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if path.join("receipt.jsonl").is_file() {
+            found.push((
+                subsystem.clone(),
+                format!("{KITCHEN_GRADES_DIR}/{subsystem}/receipt.jsonl"),
+            ));
+        }
+    }
+    found.sort();
+    found
 }
 
 /// Filesystem and git entry point invoked by `xtask check-kitchen-claims` and `xtask check-all`.
@@ -1162,14 +1513,28 @@ pub fn check(root: &Path) -> KitchenClaimsReport {
         joined.is_file() || joined.is_dir()
     };
     let owner_exists = |name: &str| root.join("crates").join(name).is_dir();
+    let discovered_grade_receipts = discover_grade_receipts(root);
+    let read_current_receipt = |path: &str| std::fs::read_to_string(root.join(path)).ok();
+    let read_head_receipt = |path: &str| {
+        std::process::Command::new("git")
+            .args(["show", &format!("HEAD:{path}")])
+            .current_dir(root)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+    };
 
-    check_registry_sources(
+    check_registry_sources_with_receipts(
         &current,
         committed.as_deref(),
         manifest_source.as_deref(),
         &path_exists,
         &owner_exists,
         &default_determinism_ceiling,
+        &discovered_grade_receipts,
+        &read_current_receipt,
+        &read_head_receipt,
     )
 }
 
@@ -1491,5 +1856,131 @@ schema_version\tcase_id\tfamily\tlevel\tmetric\treference_value_si\tacceptance\t
             &default_determinism_ceiling,
         );
         assert!(details(&report).contains("< 25%"), "{}", details(&report));
+    }
+
+    #[test]
+    fn monotonicity_gate_refuses_receipt_verdict_regression_and_stripped_receipt_links() {
+        let receipt_path = "data/kitchens/grades/gas-ranges/receipt.jsonl";
+        let head_receipt = "{\"scenario_id\":\"s-inside\",\"verdict\":\"verified-inside\"}\n\
+                            {\"scenario_id\":\"s-outside\",\"verdict\":\"outside\"}\n";
+        let regressed_receipt = "{\"scenario_id\":\"s-inside\",\"verdict\":\"outside\"}\n\
+                                 {\"scenario_id\":\"s-outside\",\"verdict\":\"failed-null-baseline\"}\n";
+        let improved_receipt = "{\"scenario_id\":\"s-inside\",\"verdict\":\"verified-inside\"}\n\
+                                {\"scenario_id\":\"s-outside\",\"verdict\":\"verified-inside\"}\n";
+        let head_claims = registry(&[row_with(&[
+            ("implementation_status", r#""implemented""#),
+            ("gate", r#""refused""#),
+            (
+                "evidence",
+                &format!(r#"[{{"kind":"receipt","ref":"{receipt_path}"}}]"#),
+            ),
+            ("notes", r#""s-outside=outside""#),
+        ])]);
+
+        // 1. Regression verified-inside -> outside and outside -> failed-null-baseline refused.
+        let regressed = check_registry_sources_with_receipts(
+            &head_claims,
+            Some(&head_claims),
+            Some(VALID_MANIFEST),
+            &ALL_PATHS,
+            &ALL_OWNERS,
+            &default_determinism_ceiling,
+            &[("gas-ranges".to_string(), receipt_path.to_string())],
+            &|_| Some(regressed_receipt.to_string()),
+            &|_| Some(head_receipt.to_string()),
+        );
+        let msg = details(&regressed);
+        assert!(
+            msg.contains("s-inside") && msg.contains("regressed from \"verified-inside\" to \"outside\""),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("s-outside")
+                && msg.contains("regressed from \"outside\" to \"failed-null-baseline\""),
+            "{msg}"
+        );
+
+        // 2. Stripping the receipt link from evidence refused (both discovered & HEAD checks).
+        let stripped_claims = registry(&[row_with(&[
+            ("implementation_status", r#""implemented""#),
+            ("gate", r#""ungated""#),
+            ("evidence", r#"[{"kind":"test","ref":"crates/fs-gas/src/lib.rs"}]"#),
+            ("notes", r#""stripped receipt""#),
+        ])]);
+        let stripped = check_registry_sources_with_receipts(
+            &stripped_claims,
+            Some(&head_claims),
+            Some(VALID_MANIFEST),
+            &ALL_PATHS,
+            &ALL_OWNERS,
+            &default_determinism_ceiling,
+            &[("gas-ranges".to_string(), receipt_path.to_string())],
+            &|_| Some(head_receipt.to_string()),
+            &|_| Some(head_receipt.to_string()),
+        );
+        let stripped_msg = details(&stripped);
+        assert!(
+            stripped_msg.contains("was stripped from evidence"),
+            "{stripped_msg}"
+        );
+        assert!(
+            stripped_msg.contains("exists in tree but is not cited in evidence"),
+            "{stripped_msg}"
+        );
+
+        // 3. Marking gate=green while receipt still has an outside verdict refused.
+        let fake_green = registry(&[row_with(&[
+            ("implementation_status", r#""implemented""#),
+            ("gate", r#""green""#),
+            (
+                "evidence",
+                &format!(r#"[{{"kind":"receipt","ref":"{receipt_path}"}}]"#),
+            ),
+        ])]);
+        let fake_green_report = check_registry_sources_with_receipts(
+            &fake_green,
+            Some(&head_claims),
+            Some(VALID_MANIFEST),
+            &ALL_PATHS,
+            &ALL_OWNERS,
+            &default_determinism_ceiling,
+            &[("gas-ranges".to_string(), receipt_path.to_string())],
+            &|_| Some(head_receipt.to_string()),
+            &|_| Some(head_receipt.to_string()),
+        );
+        assert!(
+            details(&fake_green_report).contains("gate=green refused while measured receipt"),
+            "{}",
+            details(&fake_green_report)
+        );
+
+        // 4. Genuine improvement outside -> verified-inside passes with transition note.
+        let improved_claims = registry(&[row_with(&[
+            ("implementation_status", r#""implemented""#),
+            ("gate", r#""green""#),
+            (
+                "evidence",
+                &format!(r#"[{{"kind":"receipt","ref":"{receipt_path}"}}]"#),
+            ),
+            ("notes", r#""all scenarios verified-inside""#),
+        ])]);
+        let improved = check_registry_sources_with_receipts(
+            &improved_claims,
+            Some(&head_claims),
+            Some(VALID_MANIFEST),
+            &ALL_PATHS,
+            &ALL_OWNERS,
+            &default_determinism_ceiling,
+            &[("gas-ranges".to_string(), receipt_path.to_string())],
+            &|_| Some(improved_receipt.to_string()),
+            &|_| Some(head_receipt.to_string()),
+        );
+        assert!(improved.violations.is_empty(), "{}", details(&improved));
+        assert!(
+            improved
+                .decisions
+                .iter()
+                .any(|n| n.verdict == "transition" && n.detail.contains("outside -> verified-inside"))
+        );
     }
 }
