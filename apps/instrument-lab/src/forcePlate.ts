@@ -155,7 +155,7 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) 
     const range=w>=605 && trace && phaseWindow(trace.x,trace.y,trace.signal.at,trace.signal.rate);
     const large=range && range.start<trace.signal.at && (range.spanX>0 || range.spanY>0);
     const width=large?153:109, height=large?155:52;
-    const x=left?14:w-width-14, y=left?Math.max(35,h*.07):h-height-66;
+    const x=left?14:w-width-14, y=left?Math.max(trace ? 35 : 70,h*.07):h-height-66;
     const join=new T.Vector2(x+(left?width:0),y+(left?height-14:14));
     const end=join.clone().sub(p);
     ctx.save();

@@ -65,7 +65,7 @@ def stroke_field(hits, dest):
 
 def prelude_field(basis, run, dest, elements):
     take = (run/"cello-prelude.bin").read_bytes()
-    _, h = header(take)
+    base, h = header(take)
     data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 28)
     forces = -data[:, 3:11].astype(float)
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
@@ -98,13 +98,28 @@ def prelude_field(basis, run, dest, elements):
         angle = np.deg2rad(degrees)
         direct = shell.microphone(model, forces, angle)
         record(i, direct)
-        # Three rays coincide with the recorded microphones. Check the
-        # actual PCM before retaining the wider-band spectrum probes.
+        # Keep the direct wavefront separate from the room microphones.
         if i in (1, 3, 5):
             j = i//2
             pcm = (stereo[:, 0], centre, stereo[:, 1])[j]
-            assert np.max(abs(direct*(32767/h["scalePa"])-pcm)) <= .5
-            record(8+j, direct)
+            if "room" in h:
+                # Recover the receiver pressure from the uncompressed
+                # export. Check the channel, gain and clock at every 3 kHz
+                # probe before packing the 12 kHz spectrum. Allow ± half
+                # a companded step plus the decimator's PCM rounding error.
+                field = pcm*(h["scalePa"]/32767)
+                x = signal.resample_poly(field, 1, 16)
+                start = base+2*(h["count"]//3)
+                codes3 = np.frombuffer(take, "i1", offset=start).reshape(-1, 27)
+                q = codes3[:, 7+j].astype(float)
+                unit = h["scales"][7+j]/127**2
+                error = abs(x-unit*q*abs(q))
+                if not np.all(error <= unit*(abs(q)+.25)+2*h["scalePa"]/32767):
+                    raise ValueError("Room microphone does not match the performance")
+                record(8+j, field)
+            else:
+                assert np.max(abs(direct*(32767/h["scalePa"])-pcm)) <= .5
+                record(8+j, direct)
     strength = shell.response(forces, shell.kernels(body, neck[None, :]))*RHO/(4*np.pi)
     record(7, strength)
     top = [(v, t) for name, v, t, _ in shell.geometry(shell.TABLE.read_bytes()) if name.startswith("top-")]

@@ -236,6 +236,17 @@ test("G3. Changing material preserves the score but changes fingering, forces an
   assert.equal(alloy.toString("ascii",0,4),"BRGA");
   assert.equal(maple.toString("ascii",0,4),"BRG2");
   assert.equal(alloy.length,maple.length);
+  const split=4+723*8*4;
+  for(const data of [alloy,maple]){
+    assert.equal(data.toString("ascii",split,split+4),"DSP1");
+    assert.equal(data.length,split+4+463*2*8*4);
+    const nodes=new Float32Array(data.buffer,data.byteOffset+split+4,463*2*8);
+    assert.ok(nodes.every(Number.isFinite));
+    let fixed=0;
+    for(let i=0;i<nodes.length;i+=16)if(nodes.subarray(i,i+16).every(x=>x===0))fixed++;
+    assert.equal(fixed,8);
+  }
+  assert.notDeepEqual(alloy.subarray(split+4),maple.subarray(split+4));
   assert.notDeepEqual(alloy.subarray(4),maple.subarray(4));
   const data=read("gold","cello-air-prelude.bin");
   assert.equal((await readAir(data,other,gold.count/gold.rate)).rays.length,7);
@@ -248,6 +259,9 @@ test("G3. The shell map follows the direct paths with independent aperture and w
   const data=file.buffer.slice(file.byteOffset,file.byteOffset+file.byteLength);
   const music=decodePrelude(take.buffer.slice(take.byteOffset,take.byteOffset+take.byteLength));
   const air=await readAir(data,take,music.count/music.rate);
+  const meta=JSON.parse(take.subarray(8,8+take.readUInt32LE(4)));
+  assert.ok(meta.room.order>1 && meta.room.coverage>0);
+  assert.ok(air.positions.every((mic,i)=>mic.some((p,j)=>j%2===0 && Math.abs(p-air.rays[2*i+1][j/2])>.03)));
   const grid=pressureGrid(air,[1],[-Math.PI/4,0,Math.PI/4]);
   assert.equal(air.rays.length,7);
   let distinct=false,open=false;

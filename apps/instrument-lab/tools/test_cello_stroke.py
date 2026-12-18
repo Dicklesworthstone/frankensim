@@ -234,6 +234,28 @@ class CelloStroke(unittest.TestCase):
         result = paths(cells, np.tile([1., 0., 0.], (3, 1)), [(.5, .25)]*3)
         np.testing.assert_allclose(result, [.6/9, .6**2/3, 1.])
 
+    def test_lined_room(self):
+        """G1. The vented face is passive, sealed at DC and leaves the floor alone."""
+        import numpy as np
+        from room_boundary import diffuse_wall, lined_paths, paths, reflection, vented_panel
+        panel = vented_panel(48000, 1024, 1.2, 343.)
+        self.assertGreaterEqual(panel.real.min(), -1e-15)
+        self.assertEqual(panel[0], 0)
+        floor, wall = diffuse_wall(.10), diffuse_wall(.15)
+        cells = np.array([[0, 0, 0], [0, 0, -1], [0, 0, 1], [-3, 1, -5]])
+        delta = np.array([[0., -1., 0.], [0., 0., -1.], [0., 0., 1.], [-4., 2., -5.]])
+        hard = lined_paths(cells, delta, floor, wall, panel, 0)
+        gains = paths(cells, delta, [(wall, wall), (wall, wall), (floor, wall)])
+        np.testing.assert_allclose(hard[:, 0], gains)
+        np.testing.assert_allclose(hard[:, 1:], 0, atol=1e-15)
+        impulse = lined_paths(cells, delta, floor, wall, panel, .35)
+        np.testing.assert_allclose(impulse[:2], hard[:2])
+        self.assertLess(np.max(abs(impulse[:, -16:])), 1e-9)
+        response = np.fft.rfft(impulse)
+        self.assertLessEqual(np.max(abs(response)), 1+1e-14)
+        self.assertAlmostEqual(response[2, 0].real, reflection(1, .65*wall))
+        self.assertLess(abs(response[2, 64]), abs(response[2, 3]))
+
     def test_prelude_propagation(self):
         """G1. Geometric floor echo."""
         import numpy as np

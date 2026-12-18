@@ -7,11 +7,11 @@ import subprocess
 import struct
 
 import numpy as np
-from scipy import signal, special
+from scipy import fft, signal, special
 from scipy.io import wavfile
-from cello_receiver import LAB, RATE, C
+from cello_receiver import LAB, RATE, C, RHO
 import cello_shell as shell
-from room_boundary import diffuse_wall, paths
+from room_boundary import diffuse_wall, paths, lined_paths, vented_panel
 from cello_alloy import shielded_effusivity, yellow_gold
 
 DATA = LAB.parents[1] / "data"
@@ -436,26 +436,28 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
     return control, .27 + np.r_[0, np.cumsum(speed[:-1]+speed[1:])/2000]
 
 
-def images(angle, order):
+def room_paths(angle, order, length, origin):
     """Unfold the listener through specular walls, in shell coordinates."""
     index = np.arange(-order, order+1)
     cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
     cells = cells[np.abs(cells).sum(axis=1) <= order]
-    length = np.array([11.6, 16.7, 7.8])
-    origin = np.array([5.2, 5.1, .88])
     mic = origin+[np.sin(angle), np.cos(angle), 0.]
     delta = cells*length + np.where(cells%2 == 0, mic, length-mic) - origin
-    # Assumed recital space. Wood floor and plasterboard over air on
-    # the other five faces. Midband data from Practical Acoustic Treatment III.
-    floor, wall = diffuse_wall(.10), diffuse_wall(.15)
-    order = abs(cells).sum(axis=1)
-    reflected = paths(cells, delta, [(wall, wall), (wall, wall), (floor, wall)])
     # Aim each cardioid at the instrument. A mirror reverses the
     # corresponding component of the final leg at every bounce.
     arriving = delta*np.where(cells%2 == 0,1.,-1.)
     cosine = (arriving @ (mic-origin))/np.linalg.norm(delta,axis=1)
     pickup = (1+np.clip(cosine,-1,1))/2
-    return delta*[1., -1., 1.], reflected*pickup, order
+    return cells, delta*[1., -1., 1.], pickup
+
+
+def images(angle, order):
+    """Legacy constant-admittance hall retained for comparisons."""
+    cells, delta, pickup = room_paths(angle, order, np.array([11.6, 16.7, 7.8]),
+                                      np.array([5.2, 5.1, .88]))
+    floor, wall = diffuse_wall(.10), diffuse_wall(.15)
+    reflected = paths(cells, delta, [(wall, wall), (wall, wall), (floor, wall)])
+    return delta, reflected*pickup, abs(cells).sum(axis=1)
 
 
 def chamber_microphones(model, forces):
@@ -494,10 +496,75 @@ def chamber_microphones(model, forces):
         yield shell.response(forces, result)
 
 
+RECITAL = dict(size=[7.4, 10.1, 4.8], source=[3.1, 3.75, .88], order=54,
+               coverage=.35, panel="vented-14mm-v1")
+
+
+def recital_paths(model, angle, rays):
+    """Accumulate each wall encounter before applying any bridge loads."""
+    cells, points, pickup = room_paths(angle, RECITAL["order"], np.array(RECITAL["size"]),
+                                       np.array(RECITAL["source"]))
+    late = abs(cells).sum(axis=1) >= 2
+    floor, wall = diffuse_wall(.10), diffuse_wall(.15)
+    coverage = RECITAL["coverage"]
+    size = 1024
+    panel = vented_panel(RATE, size, RHO, C)
+    first = lined_paths(cells[~late], points[~late], floor, wall, panel, coverage)
+    for point, weight, h in zip(points[~late], pickup[~late], first):
+        if weight:
+            yield shell.propagation(model, point), weight*h
+
+    # All later images retain their own distance, wall history and
+    # incidence. Only the far-field source directivity is quantized.
+    distance = np.linalg.norm(points[late], axis=1)
+    nearest = np.argmax(points[late] @ rays.T, axis=1)
+    delay = (distance-1)*RATE/C
+    gain = pickup[late]/distance
+    cells, points = cells[late], points[late]
+    for i, ray in enumerate(rays):
+        indices = np.flatnonzero(nearest == i)
+        if not len(indices):
+            continue
+        train = np.zeros(int(delay[indices].max())+size+1)
+        for start in range(0, len(indices), 1024):
+            ix = indices[start:start+1024]
+            impulses = lined_paths(cells[ix], points[ix], floor, wall, panel, coverage)
+            if np.max(abs(impulses[:, -16:])) > 1e-9:
+                raise ValueError("Wall memory exceeds the transform window")
+            t = delay[ix]
+            k = t.astype(int)
+            bins = k[:, None]+np.arange(impulses.shape[1])
+            pressure = impulses*gain[ix, None]
+            np.add.at(train, bins, pressure*(1-(t-k))[:, None])
+            np.add.at(train, bins+1, pressure*(t-k)[:, None])
+        yield shell.propagation(model, ray, far=True), train
+
+
+def recital_kernel(model, angle):
+    # Sum delayed observations BEFORE integrating the modal impulse.
+    # A weakly damped metal mode then needs just one long recurrence.
+    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
+    rays = rays[np.any(rays, axis=1)]
+    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
+    paths = list(recital_paths(model, angle, rays))
+    length = max(len(h)+len(w)-1 for h, w in paths)
+    total = np.zeros((length, len(model[0])))
+    size = fft.next_fast_len(length, real=True)
+    # Bound temporary storage independently of modal count.
+    for start in range(0, total.shape[1], 32):
+        span = slice(start, start+32)
+        spectrum = 0.
+        for h, w in paths:
+            spectrum += fft.rfft(h[:, span].T, size)*fft.rfft(w, size)
+        total[:, span] = fft.irfft(spectrum, size)[:, :length].T
+    return shell.kernels(model[0], total)
+
+
 def microphones(model, forces):
-    """Three one-metre direct paths. No image sources in the studio take."""
+    """Three one-metre cardioids. Drive the entire field from notch forces."""
     for angle in (-np.pi/4, 0., np.pi/4):
-        yield shell.microphone(model, forces, angle)
+        print("Recital receiver", np.rad2deg(angle), "degrees", flush=True)
+        yield shell.response(forces, recital_kernel(model, angle))
 
 
 def probe_codes(traces, scales):
@@ -526,7 +593,7 @@ def export(args, notes, strokes, bow, wires, weight, model):
         error = np.linalg.norm(v-raw[:, i+11])/np.linalg.norm(v)
         if not error < 1e-5:
             raise ValueError(f"Velocity mismatch at notch {i}: {error}")
-    # The centre mic has its own direct path. Preserve one gain for
+    # The centre mic has its own acoustic path. Preserve one gain for
     # all three channels and exactly the same time origin in both files.
     left, centre, right = microphones(model, forces)
     scale = max(np.max(abs(x)) for x in (left, centre, right))/.85
@@ -560,7 +627,7 @@ def export(args, notes, strokes, bow, wires, weight, model):
     i, distance, mass = weight
     slots, _ = shell.setup()
     header = dict(count=len(codes), rate=3000, notes=notes, scales=scales.tolist(), spans=spans,
-                  tuning=GOLD_OPEN if args.gold else OPEN, modes=len(body),
+                  tuning=GOLD_OPEN if args.gold else OPEN, modes=len(body), room=RECITAL,
                   material="gold-14k-px0314" if args.gold else "wood",
                   audio={name: hashlib.sha256((args.output/name).read_bytes()).hexdigest()
                          for name in ("cello-prelude.mp3","cello-centre.flac")},

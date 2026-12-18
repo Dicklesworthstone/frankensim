@@ -38,8 +38,8 @@ export function varnish(maple=false) {
         +.115*pore+.043*sin(.34*ring+.005*j);
       // Pigment is deeper on the ribs. Flecks of the amber ground show
       // through the darker red glaze where the finish is thinner.
-      dye[k]=Math.min(255,((maple?106:146)+87*amber)*value);
-      dye[k+1]=((maple?34:53)+86*amber)*value;
+      dye[k]=Math.min(255,((maple?106:136)+87*amber)*value);
+      dye[k+1]=((maple?34:43)+86*amber)*value;
       dye[k+2]=(9+28*amber)*value;
       dye[k+3]=255;
       grain[k]=255;
@@ -64,8 +64,8 @@ export function varnish(maple=false) {
     texture.anisotropy=8;
     texture.needsUpdate=true;
   }
-  return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.64,.64),
-    roughness:.72,clearcoat:.72,clearcoatRoughness:.16,ior:1.5,side:T.DoubleSide});
+  return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.52,.52),
+    roughness:.68,clearcoat:.84,clearcoatRoughness:.12,ior:1.5,side:T.DoubleSide});
 }
 
 function model(group:T.Group,g:T.BufferGeometry,m:T.Material) {
@@ -163,15 +163,24 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
   // Distance from the actual scalloped edge, rather than an oval
   // painted over the waist. The darker glaze stops at the rolled lip.
   const rim=loops.filter(loop=>loop.some(i=>points[i]!.y>0)).flat().map(i=>points[i]!);
-  const tint=points.flatMap(({x,y})=>{
+  // Cosine-weighted solid angle of a parallel strip from the table.
+  // Approximate finite ends by the transverse strip in the other axis.
+  const strip=(a:number,b:number,h:number)=>.5*(b/Math.hypot(b,h)-a/Math.hypot(a,h));
+  const tint=points.flatMap(({x,y,z})=>{
     let distance2=.089**2;
     for(const p of rim) distance2=Math.min(distance2,(x-p.x)**2+(y-p.y)**2);
     const distance=Math.sqrt(distance2);
     const glaze=(1-smoothstep(distance,.008,.088))*(.92+.08*sin(51*y+10*x));
-    const board=smoothstep(y,-.15,-.08)*(1-smoothstep(abs(x),.018,.061));
-    const tail=smoothstep(-y,.30,.36)*(1-smoothstep(abs(x),.01,.046));
+    const h=Math.max(.008,.025+.16*(.19-y)-z);
+    const board=strip(-.03-x,.03-x,h)*strip(-.127-y,.21-y,h);
+    const w=lerp(.015,.032,smoothstep(y,-.48,-.32));
+    const gap=Math.max(.006,.012+.26*(y+.53)-z);
+    const tail=strip(-w-x,w-x,gap)*strip(-.53-y,-.32-y,gap);
+    // An upright strip blocks a different fraction of the hemisphere.
+    const d=abs(y+.2135);
+    const bridge=.5*(1-d/Math.hypot(d,.087))*strip(-.047-x,.047-x,d+.009);
     const feet=exp(-(((abs(x)-.035)/.013)**2+((y+.2135)/.011)**2));
-    const occlusion=top ? 1-.69*board-.78*tail-.84*feet : 1;
+    const occlusion=top ? (1-.88*board)*(1-.91*tail)*(1-.72*bridge)*(1-.84*feet) : 1;
     return [occlusion*(1-.66*glaze),occlusion*(1-.88*glaze),occlusion*(1-.86*glaze)];
   });
   g.setAttribute("color",new T.Float32BufferAttribute(tint,3));

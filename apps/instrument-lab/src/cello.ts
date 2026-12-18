@@ -117,7 +117,7 @@ async function start() {
   const graph=el<HTMLCanvasElement>("spectrum");
   let air:Air|undefined, chart:ReturnType<typeof spectralView>|undefined, pending=false;
   let lens="whole", rocking=false, scanning=false, solo=false, band=440;
-  let stress=false;
+  let stress=true;
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
   const scene = load(bridgePath(gold)).then(bytes=>celloStage(el("instrument"), take,bytes));
@@ -263,11 +263,12 @@ async function start() {
     changeLens("bridge");
     paint();
   };
-  const elements=el("elements");
-  elements.onclick=()=>{
-    pressed(elements,elements.getAttribute("aria-pressed")!=="true");
-    paint();
-  };
+  for(const button of [el("elements"),el("flex")]){
+    button.onclick=()=>{
+      pressed(button,button.getAttribute("aria-pressed")!=="true");
+      paint();
+    };
+  }
   function explain() {
     const stringsVisible=lens!=="air" && lens!=="spectrum";
     el("explain").textContent=prelude && stringsVisible && thermalView()
@@ -276,7 +277,7 @@ async function start() {
       : prelude && stringsVisible && quantity.value==="normal"
       ? "The bow presses into the string as it pulls across it. Green shows the bridge reaction perpendicular to the hair."
       : lens==="bridge" && stress
-      ? "See where the bridge carries load around the openings. Pause for signed stress or use slow motion. This estimate holds the feet fixed."
+      ? "Click a triangle to track its stress. Click again to follow the peak. Slow motion separates tension from compression. Flex magnifies the motion with the feet fixed."
       : lessons[lens]!;
   }
   function changeLens(name:string) {
@@ -344,6 +345,7 @@ async function start() {
     }
     const index=air ? Math.min(air.count-1,Math.round((airTime ?? sample/take.rate)*air.rate)) : 0;
     if (lens==="spectrum") chart?.draw(index,listener,band);
+    const average=lens==="bridge" && stress && source;
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
        signal:{at:sample,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
@@ -351,7 +353,8 @@ async function start() {
          slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
          contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
        rise:heat ? rows.map(row=>row[sample]!) : undefined, bridgeSide:quantity.value==="near",
-       moment:lens==="bridge" && stress && source ? secondMoment(reactions,start,n) : undefined},note);
+       mean:average ? reactions.map(row=>row.subarray(start,start+n).reduce((sum,x)=>sum+x,0)/n) : undefined,
+       moment:average ? secondMoment(reactions,start,n) : undefined},note);
     buttonLabel(slow,scanning ? "Pause motion" : "Slow motion");
     pressed(slow,scanning);
     el("distance").textContent=scanning ? "Silent · 1/400×" : lens==="air"
@@ -433,7 +436,7 @@ async function start() {
     const split = context.createChannelSplitter(buffer.numberOfChannels);
     source.connect(split);
     if (centreBuffer) {
-      // Each mic has its own direct path. Schedule both files
+      // Each mic has its own room paths. Schedule both files
       // on one audio clock so selection, seeking and speed stay coherent.
       centreSource=makeSource(centreBuffer);
       centreSource.connect(gains[1]!);

@@ -78,8 +78,9 @@
         </button>
       </nav>
       <div class="stage">
-      <canvas id="instrument" aria-label="3D cello. Drag to rotate or use the arrow keys." tabindex="0"></canvas>
+      <canvas id="instrument" aria-label="3D cello. Drag or use arrows to rotate. Right-drag or Shift and arrows to pan. Wheel to zoom. Home to reset." tabindex="0"></canvas>
       <canvas id="forces" aria-hidden="true"></canvas>
+      <svg class="element-marker" aria-hidden="true"><polygon id="triangle"/></svg>
       <div id="scene-note">Drag to rotate</div>
       <span class="part left" id="bar" hidden>Bass bar</span>
       <span class="part right" id="post" hidden>Soundpost</span>
@@ -93,6 +94,12 @@
       <div class="zoom" role="group" aria-label="Camera distance">
         <button id="closer" aria-label="Zoom in">+</button>
         <button id="farther" aria-label="Zoom out">−</button>
+        <button id="reset-view" aria-label="Reset camera" title="Reset camera (Home)">⟲</button>
+      </div>
+      <div class="bridge-tools" role="group" aria-label="Bridge inspection">
+        <button id="stress" aria-pressed="true">Stress map</button>
+        <button id="flex" aria-pressed="true">Flex</button>
+        <button id="elements" aria-pressed="false">Raw elements</button>
       </div>
       <div class="bridge-load">
         <div><span>Bridge moment</span><output id="torque">—</output></div>
@@ -104,6 +111,8 @@
       <div class="stress-key">
         <div>Along the grain <output id="stress-value"></output></div>
         <div class="stress-scale"><span>Compression</span><i></i><span>Tension</span></div>
+        <div><span class="motion-type">Max displacement</span><output id="deflection"></output></div>
+        <div><span id="probe-kind">Peak element</span><output id="local-stress"></output></div>
       </div>
       <div class="mics" aria-label="Choose microphone on the map">
         <button data-listener="0" aria-label="Left microphone" aria-pressed="false">L</button>
@@ -124,13 +133,12 @@
         <div id="experiment">
           <button id="show-forces" aria-pressed="true" aria-controls="forces">Forces</button>
           <button id="inspect" title="Pause the audio and advance the model at 1/400 speed">Slow motion</button>
-          <button id="stress" aria-pressed="false">Stress map</button>
-          <button id="elements" aria-pressed="false">Raw elements</button>
           <button id="rocking" aria-pressed="false">Foot pair only</button>
           <button id="relief" aria-pressed="true">Relief</button>
           <output id="distance"></output>
         </div>
         <p id="explain">Select a view to follow energy from the bow to the air. Drag to rotate, or use the arrow keys.</p>
+        <p class="controls-help">Drag to rotate · Wheel to zoom · Right-drag to pan · Home to reset</p>
       </div>
     </section>
     <section class="traces" aria-label="Mechanical and acoustic traces">
@@ -180,7 +188,8 @@
         <p>Two ribbons plot the last 24 ms. Follow amber from the contact toward the frog and mint from the bridge toward the nut. Time runs backward from each marker. Height shows signed force against the larger of the local peak and a quarter of that probe’s peak over the recording. The arrows show the instantaneous forces on the string and their physical directions.</p>
         <p>On wide screens the amber plot pairs bow pull with slip speed. <span data-ribbon>The mint plot pairs the selected string’s parallel and perpendicular reactions.</span> The white dot is the current probe. Each axis spans its own positive and negative peak over the preceding 24 ms. Brighter strings carry more RMS reaction on the selected force axis, saturating at 1.5 N.</p>
         <p>The Bridge view applies the forces at all four notches to 723 triangular elements using the selected material. <span data-ribbon>Forces parallel and perpendicular to the hair both contribute to stress along the bridge height.</span> During playback the colour shows 24 ms RMS stress. Pause for tension in gold and compression in blue. The scale saturates at 50 kPa and uses square-root shading to reveal weaker stresses.</p>
-        <p>Contours interpolate area-weighted averages of adjacent element stresses at each node. Raw elements shows each triangle separately. Peak always uses the original triangles. This static estimate holds the feet fixed. It omits inertia, the initial compression from tuning the strings and changes in grain direction. It cannot predict damage.</p>
+        <p>Contours interpolate area-weighted averages of adjacent element stresses at each node. Raw elements shows each triangle separately. The outlined triangle follows the peak absolute stress. Click a triangle to follow that element through the score. Click outside it to return to the peak. The readout uses the original element stress in both views. Turn off Stress map to restore the carved bridge, tailpiece and string afterlengths.</p>
+        <p>Flex magnifies the bridge alone. The key gives the largest displacement across 463 nodes in nanometres and the display magnification. During playback it shows the mean deflection over 24 ms. Pause or use slow motion for instantaneous motion. The static solve holds the feet fixed and omits inertia, tuning preload and changes in grain direction. It cannot predict damage.</p>
         <p>The Cutaway removes the top. The strings rock the bridge about its feet. Their combined turning effect is the bridge moment. The two gold and blue arrows show the equal and opposite foot forces that would balance this moment on a rigid bridge. They omit the common load on both feet.</p>
         <p>In Cutaway, the arc shows the sense of the turning moment. Read the last 24 ms around the ring, starting at the treble foot and moving toward the strings. Amber ticks point out for positive torque and blue ticks point in for negative torque. Foot arrows and the arc share a compressed scale. The bass bar runs along the top on the low-string side. The soundpost connects the top to the back on the high-string side.</p>
       </section>
@@ -202,7 +211,7 @@
       <p>The shell, bridge, bass bar, soundpost, neck, blocks, fingerboard, scroll, four solid wires and sleeve use 14-karat yellow gold. The bow, hair, rosin, air and player stay the same. Pegs and tailpiece remain ideal supports. The finish is illustrative.</p>
       <p>At full length a solid A₃ wire would require about 1,252 MPa, above the alloy’s 1,000 MPa tensile strength. The highest string is tuned to E₃ instead. The player stops it farther up the fingerboard to play the same notes. The performance assumes a rigid support for the heavier instrument.</p>
       <p>The material card uses <a href="https://pxgroup.com/sites/default/files/0314.pdf">PX 0314</a> density and cold-worked strength. Elastic and thermal properties are estimates. The gold wires change how quickly heat leaves the rosin. Internal friction is assumed. The shell uses a reduced set of shapes that may miss some gold resonances. The model omits sag and failure under load.</p>
-      <p>Both takes use the same score, timing, direct microphone positions and playback gain per pascal. The gold cello is quieter. Peak shows the largest absolute pressure across all three microphones over the entire Prelude. The meter tracks the selected microphone.</p>
+      <p>Both takes use the same score, timing, room, microphone positions and playback gain per pascal. The gold cello is quieter. Peak shows the largest absolute pressure across all three microphones over the entire Prelude. The meter tracks the selected microphone.</p>
     </details>
     <div class="notes">
       <section><h3>Reading the score</h3>
@@ -223,7 +232,8 @@
       <section><h3>Hearing the model</h3>
         <p>Look just below the bridge on the G string. A <span id="sleeve-mass"></span> g sleeve changes how the short section rings and how waves return to the bridge.</p>
         <p>The shell solver joins the arched plates, ribs, bridge, bass bar and soundpost. The air inside acts as a spring. As the plates flex, air moves through the f-holes. Each microphone sums waves arriving from the surface and the openings. Motion in opposite directions can cancel at one microphone and reinforce at another.</p>
-        <p>Air moving with the body adds inertia. Pressure on the curved body also redirects sound. Try switching microphones while the low E♭ rings. The microphones capture direct sound without room reflections.</p>
+        <p>Air moving with the body adds inertia. Pressure on the curved body also redirects sound. Try switching microphones while the low E♭ rings.</p>
+        <p>The three microphones and Spectrum include reflections in a model recital room, 7.4 × 10.1 × 4.8 m. Tiny holes in panels over air pockets dissipate energy through friction. They cover 35% of the walls and ceiling. Both cellos play in the same room. The Pressure map isolates the direct wave.</p>
         <p>Choose Neck detail and rotate the instrument. The curved heel meets the top block under the fingerboard. The four strings share one nut. Follow a string to see how its length depends on where it crosses the bridge.</p>
         <p data-ribbon>The neck and fingerboard bend, and the end blocks transfer force and torque between the plates. Three soft supports approximate contact with the player. The assembly includes 13 standing waves inside the body. The model retains structural modes up to 5 kHz. The display shows 3,000 readings per second.</p>
         <p>The simulation runs offline at 48 kHz. Playback drives the 3D scene and the reduced traces in real time. The strip shows the written notes in each bar. The bow path between strings is illustrative. Slow playback also lowers pitch. The separate open D₃ study exposes every solver sample.</p>

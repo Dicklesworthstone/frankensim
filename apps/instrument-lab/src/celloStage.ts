@@ -10,7 +10,7 @@ import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   signal:ForceSample;
   links:number[]; index:number; live:boolean; pair:boolean;
-  moment?:Float64Array; rise?:number[]; bridgeSide?:boolean;
+  moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
 };
 type Instrument = Pick<Stroke,"spans"|"bowStation"|"rate"> & {
   material?:string;
@@ -41,7 +41,7 @@ function parts(): Part[] {
   return result;
 }
 
-function surface(p: Part) {
+function surface(p: Part, nodeIds?:number[]) {
   const geometry = new T.BufferGeometry();
   const positions: number[] = [], uv: number[] = [];
   const vertex = (pt: T.Vector3) => {
@@ -77,6 +77,7 @@ function surface(p: Part) {
   geometry.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
   geometry.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   geometry.setIndex(faces);
+  if(nodeIds) for(const i of faces)nodeIds.push(i%p.vertices.length);
   if (p.name === "bridge" || p.name === "bass-bar") return flat(geometry);
   geometry.setAttribute("normal", new T.Float32BufferAttribute(p.normals.flatMap(n => n.toArray()), 3));
   return geometry;
@@ -88,27 +89,39 @@ function flat(g: T.BufferGeometry) {
   return triangles;
 }
 
-// A small linear HDR studio panorama. Broad reflectors give the
-// curved varnish moving highlights without a photographic backdrop.
+// Linear radiance seen by the varnish and metal. Construct the two
+// banks of clerestory windows on planes so the bars remain straight
+// in reflection. Bake the low-frequency floor bounce into the probe.
 function studioLights(metal:boolean) {
-  const width=512, height=256;
+  const width=1024, height=512;
   const data=new Uint16Array(width*height*4);
+  function panes(u:number,v:number) {
+    if(Math.abs(u)>=1 || Math.abs(v)>=1)return 0;
+    const mullion=Math.min(Math.abs(u),Math.abs(Math.abs(u)-.5));
+    const transom=Math.abs(Math.abs(v)-.47);
+    const frame=T.MathUtils.smoothstep(mullion,.018,.037)*T.MathUtils.smoothstep(transom,.013,.03);
+    return frame*(1+.48*v)*(.9+.1*Math.cos(6*u));
+  }
   for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
-    const phi=(x/width-.5)*Math.PI*2, lat=(y/height-.5)*Math.PI;
+    const phi=((x+.5)/width-.5)*Math.PI*2, lat=((y+.5)/height-.5)*Math.PI;
     const box=(u:number,v:number,w:number,h:number)=>
       Math.exp(-(((phi-u)/w)**8+((lat-v)/h)**8));
-    // Two tall strip lights, black flags, a low bounce and a narrow
-    // overhead skylight. High contrast keeps the arch visible in gold.
-    const warm=10*box(2.88,.22,.055,.9)+3*box(2.68,.22,.031,.81)
-      +8*box(1.55,1.12,1.2,.105)+1.4*box(1.8,-.71,.84,.12)
-      +(metal ? 7 : 1.8)*box(2.29,.22,metal ? .056 : .024,.72);
-    const cool=7*box(.14,.05,.055,1.05)+6*box(-.68,.65,.25,.45)
-      +2.1*box(.88,.27,.042,.82)+(metal?1.55:0)*box(1.81,-.06,.103,.69);
-    const fill=.008+.018*(1+Math.sin(lat));
+    const window=(centre:number,w:number,h:number)=>{
+      const d=phi-centre, distance=Math.cos(d);
+      return distance>0 ? panes(Math.tan(d)/w,(Math.tan(lat)/distance-.37)/h) : 0;
+    };
+    const floor=Math.max(0,-Math.sin(lat));
+    const bounce=floor*(.14+.43*(.5+.5*Math.cos(phi-2.6))**4);
+    const warm=bounce+6.2*window(2.84,.32,1.04)
+      +1.8*box(1.55,1.12,1.2,.092)+1.1*box(1.8,-.71,.84,.12)
+      +(metal ? 4.8 : 8)*window(2.39,.107,.51);
+    const cool=4.1*window(.19,.29,1.3)+3.8*window(-.69,.33,.48)
+      +1.8*box(.88,.27,.042,.82)+(metal ? .66 : 2.1)*box(1.77,-.06,.052,.69);
+    const fill=.005+.025*Math.max(0,Math.sin(lat));
     const k=4*(y*width+x);
     data[k]=T.DataUtils.toHalfFloat(fill+warm+.42*cool);
-    data[k+1]=T.DataUtils.toHalfFloat(fill+.81*warm+.72*cool);
-    data[k+2]=T.DataUtils.toHalfFloat(fill+.54*warm+cool);
+    data[k+1]=T.DataUtils.toHalfFloat(fill+.8*warm+.76*cool-.23*bounce);
+    data[k+2]=T.DataUtils.toHalfFloat(fill+.53*warm+cool-.32*bounce);
     data[k+3]=T.DataUtils.toHalfFloat(1);
   }
   const env=new T.DataTexture(data,width,height,T.RGBAFormat,T.HalfFloatType);
@@ -267,10 +280,19 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   parent.add(front);
   const components = parts();
   const bridge = components.find(p => p.name === "bridge")!;
-  const bridgeMesh=mesh(parent,surface(bridge),maple);
+  const nodeIds:number[]=[];
+  const bridgeMesh=mesh(parent,surface(bridge,nodeIds),maple);
+  const positions=bridgeMesh.geometry.getAttribute("position") as T.BufferAttribute;
+  positions.setUsage(T.DynamicDrawUsage);
+  const flex=document.getElementById("flex")!;
+  const tailAssembly=new T.Group();
+  parent.add(tailAssembly);
+  const deflection=document.getElementById("deflection")!;
   const count=bridge.faces.length/3;
   const width=stroke.ribbon ? 8 : 4;
   const basis=new Float32Array(width*count);
+  const displacement=new Float64Array(bridge.vertices.length*2);
+  const motion=new Float32Array(width*displacement.length);
   const elementView=document.getElementById("elements")!;
   const signed=fieldMap(false), power=fieldMap(true);
   const rawSigned=fieldMap(false,false), rawPower=fieldMap(true,false);
@@ -287,12 +309,60 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     for(let j=0;j<3;j++)weights[bridge.faces[3*i+j]!]!+=areas[i]!;
   }
   const stressKey=document.querySelector(".stress-key")!;
+  const triangle=document.getElementById("triangle")!;
+  const localStress=document.getElementById("local-stress")!;
+  const probeKind=document.getElementById("probe-kind")!;
+  let pinned:number|undefined,peakIndex=0;
+  function pick(camera:T.PerspectiveCamera,point:T.Vector2){
+    // The two skins have opposite winding but the same element order.
+    // Side walls carry no separate plane-stress estimate.
+    const ray=new T.Raycaster();
+    ray.setFromCamera(point,camera);
+    const face=ray.intersectObject(bridgeMesh,false)[0]?.faceIndex;
+    const next=face!=null && face<2*count ? face%count : undefined;
+    pinned=next===pinned ? undefined : next;
+  }
+  function mark(camera:T.PerspectiveCamera,canvas:HTMLCanvasElement){
+    const i=pinned ?? peakIndex;
+    const side=camera.position.y<bridge.vertices[0]!.y ? count : 0;
+    const corners=[];
+    for(let k=0;k<3;k++){
+      const p=new T.Vector3().fromBufferAttribute(positions,3*(i+side)+k).project(camera);
+      corners.push([(1+p.x)*canvas.clientWidth/2,(1-p.y)*canvas.clientHeight/2].join(","));
+    }
+    triangle.setAttribute("points",corners.join(" "));
+    probeKind.textContent=(pinned===undefined ? "Peak" : "Pinned")+" · element "+(i+1);
+    localStress.textContent=(stressPa[i]!/1000).toFixed(2)+" kPa";
+  }
   const value=document.getElementById("stress-value")!;
+  let lastProbe:Inspection|undefined;
   function stressMap(active:boolean,probe:Inspection) {
+    tailAssembly.visible=!active;
     carving.visible=!active;
     bridgeMesh.visible=active;
     bridgeMesh.material=heat;
-    if (!active) return;
+    if (!active || lastProbe===probe) return;
+    lastProbe=probe;
+    // Replay the same signed load case at every vertex, including the
+    // two wall seams. Never displace a node using an unsigned RMS load.
+    const forces=probe.mean ?? probe.links;
+    let maximum=0;
+    for(let i=0;i<displacement.length;i++){
+      let d=0;
+      for(let j=0;j<width;j++) d-=motion[i*width+j]!*forces[j]!;
+      displacement[i]=d;
+      if(i%2)maximum=Math.max(maximum,Math.hypot(displacement[i-1]!,d));
+    }
+    const scale=flex.getAttribute("aria-pressed")==="true"
+      ? Math.min(4000,Math.floor(.005/maximum)) : 0;
+    for(let i=0;i<nodeIds.length;i++){
+      const node=nodeIds[i]!,rest=bridge.vertices[node]!;
+      positions.setX(i,rest.x+scale*displacement[2*node]!);
+      positions.setZ(i,rest.z-scale*displacement[2*node+1]!);
+    }
+    positions.needsUpdate=true;
+    bridgeMesh.geometry.computeBoundingSphere();
+    deflection.textContent=(maximum*1e9).toFixed(1)+" nm"+(scale ? " · ×"+scale : "");
     let peak=0;
     const rms=!!probe.moment;
     const raw=elementView.getAttribute("aria-pressed")==="true";
@@ -301,7 +371,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     nodal.fill(0);
     for (let i=0;i<count;i++) {
       const pa=alongGrain(basis,width*i,probe.links,probe.moment);
-      peak=Math.max(peak,Math.abs(pa));
+      if(i===0 || Math.abs(pa)>peak){peak=Math.abs(pa);peakIndex=i;}
       stressPa[i]=pa;
       for(let j=0;j<3;j++)nodal[bridge.faces[3*i+j]!]!+=pa*areas[i]!;
     }
@@ -406,9 +476,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     metal.emissive.set(0x72ffe1);
     metal.emissiveIntensity=0;
     const span=rod(parent,nut,b,r,r,metal);
-    const after=rod(parent,b,tail,r,r,metal);
+    const after=rod(tailAssembly,b,tail,r,r,metal);
     const silk=finish([0x973416,0x214260,0x803427,0x344542][i]!);
-    rod(parent,tail,tail.clone().lerp(b,.145),r*1.5,r*1.3,silk);
+    rod(tailAssembly,tail,tail.clone().lerp(b,.145),r*1.5,r*1.3,silk);
     if (stroke.weight?.string === i) {
       // Equal-volume sleeve. The point mass in the solver is at its centre.
       const axis = tail.clone().sub(b).normalize();
@@ -417,18 +487,18 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       const outer = Math.sqrt(r*r + stroke.weight.mass/(density*Math.PI*2*half));
       const centre = b.clone().addScaledVector(axis,stroke.weight.distance);
       const at = (mm:number)=>centre.clone().addScaledVector(axis,mm*.001);
-      rod(parent,at(-5),at(5),outer,outer,brass);
-      for (const edge of [-4,4]) rod(parent,at(edge-.35),at(edge+.35),outer+.0001,outer+.0001,black);
+      rod(tailAssembly,at(-5),at(5),outer,outer,brass);
+      for (const edge of [-4,4]) rod(tailAssembly,at(edge-.35),at(edge+.35),outer+.0001,outer+.0001,black);
     }
     // Individual fine tuners. The string ends in a hook above an
     // inset lever, with a turned, fluted thumb screw behind the saddle.
     const pivot=tail.clone().add(v(0,-.016,-.003));
-    rod(parent,tail,pivot,.0017,.0023,brass);
-    rod(parent,tail.clone().add(v(-.003,0,0)),tail.clone().add(v(.003,0,0)),.002,.002,silver);
+    rod(tailAssembly,tail,pivot,.0017,.0023,brass);
+    rod(tailAssembly,tail.clone().add(v(-.003,0,0)),tail.clone().add(v(.003,0,0)),.002,.002,silver);
     const hub=(z:number)=>pivot.clone().add(v(0,0,z));
-    rod(parent,hub(-.003),hub(.003),.0048,.0035,black);
-    rod(parent,hub(.003),hub(.01),.0017,.0017,silver);
-    rod(parent,hub(.007),hub(.008),.0036,.0036,brass);
+    rod(tailAssembly,hub(-.003),hub(.003),.0048,.0035,black);
+    rod(tailAssembly,hub(.003),hub(.01),.0017,.0017,silver);
+    rod(tailAssembly,hub(.007),hub(.008),.0036,.0036,brass);
     const knob=new T.CylinderGeometry(.004,.004,.0036,48);
     const pos=knob.getAttribute("position");
     for(let j=0;j<pos.count;j++){
@@ -437,8 +507,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       pos.setXYZ(j,radius*pos.getX(j),pos.getY(j),radius*pos.getZ(j));
     }
     knob.computeVertexNormals();
-    mesh(parent,knob,ebony,hub(.0098)).rotation.x=Math.PI/2;
-    rod(parent,hub(.0116),hub(.012),.0021,.0018,brass);
+    mesh(tailAssembly,knob,ebony,hub(.0098)).rotation.x=Math.PI/2;
+    rod(tailAssembly,hub(.0116),hub(.012),.0021,.0018,brass);
     return {span,after,metal,r};
   });
   const station=nuts[0]!.y;
@@ -509,21 +579,21 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     const x=(i-12)*.0025;
     return v(x,tip-.004,.073-6*x*x);
   }));
-  mesh(parent,new T.TubeGeometry(saddle,32,.0014,10),brass);
+  mesh(tailAssembly,new T.TubeGeometry(saddle,32,.0014,10),brass);
   const tailProfile=new T.CatmullRomCurve3([v(.032,tip,.073),v(.031,tip-.019,.070),
     v(.022,-.383,.058),v(.015,-.421,.046),v(.012,-.469,.031),
     v(.014,-.510,.022),v(.012,-.528,.017)]);
   const tailSections=tailProfile.getPoints(56);
-  loft(parent,tailSections.map(({x:w,y,z})=>Array.from({length:48},(_,i)=>{
+  loft(tailAssembly,tailSections.map(({x:w,y,z})=>Array.from({length:48},(_,i)=>{
     const t=2*Math.PI*i/48,x=w*Math.cos(t);
     return v(x,y,z-.006+.006*Math.sin(t)-6*x*x+.002*(1-Math.abs(x/w)));
   })),ebony);
   for(const side of [-1,1]){
     const line=tailSections.map(({x:w,y,z})=>v(side*w*.86,y,z-.00275-6*(.86*w)**2));
-    mesh(parent,new T.TubeGeometry(new T.CatmullRomCurve3(line),72,.00043,8),brass);
+    mesh(tailAssembly,new T.TubeGeometry(new T.CatmullRomCurve3(line),72,.00043,8),brass);
   }
   for (const side of [-1,1])
-    rod(parent,v(side*.009,-.5,.015),v(side*.007,-.555,-.038),.002,.002,black);
+    rod(tailAssembly,v(side*.009,-.5,.015),v(side*.007,-.555,-.038),.002,.002,black);
   rod(parent, v(0,-.547,-.059), v(0,-.581,-.059), .015,.01,black);
   rod(parent, v(0,-.56,-.059), v(0,-.563,-.059), .014,.014,brass);
   rod(parent, v(0,-.579,-.059), v(0,-.583,-.059), .009,.007,silver);
@@ -594,15 +664,22 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const axes=[4,2,0,6].map(i=>stroke.bowDistance ? angles[i]! : 0);
   if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
   function material(isGold:boolean,bytes:ArrayBuffer) {
-    const componentsXY=new Float32Array(bytes,4);
+    const data=new DataView(bytes);
+    const split=4+count*8*4;
     const tag=isGold ? 0x42524741 : 0x42524732; // BRGA or BRG2
-    if (new DataView(bytes).getUint32(0)!==tag || count*8!==componentsXY.length)
+    if (bytes.byteLength!==split+4+8*4*displacement.length ||
+        data.getUint32(0)!==tag || data.getUint32(split)!==0x44535031) // DSP1
       throw new Error("Bridge stress data does not match the mesh");
-    for (let i=0;i<basis.length;i++) {
-      const a=axes[i%width]!;
-      const k=2*(4*Math.floor(i/width)+i%4);
-      basis[i]=componentsXY[k]!*Math.cos(a)+componentsXY[k+1]!*Math.sin(a);
+    function project(result:Float32Array,offset:number){
+      const componentsXY=new Float32Array(bytes,offset);
+      for (let i=0;i<result.length;i++) {
+        const a=axes[i%width]!;
+        const k=2*(4*Math.floor(i/width)+i%4);
+        result[i]=componentsXY[k]!*Math.cos(a)+componentsXY[k+1]!*Math.sin(a);
+      }
     }
+    project(basis,4);
+    project(motion,split+4);
     for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
   }
   material(stroke.material==="gold-14k-px0314",stress);
@@ -672,7 +749,11 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   openBody(false);
   const pull=forceRibbon(parent,"#ffb333",stroke.rate);
   const reaction=forceRibbon(parent,"#18ffd8",stroke.rate);
+  let lastSignal:ForceSample|undefined,lastPixel=0;
   function history(signal:ForceSample|undefined,pixel:number) {
+    // Reusing an unchanged buffer lets idle accumulation converge.
+    if(signal===lastSignal && pixel===lastPixel)return;
+    lastSignal=signal;lastPixel=pixel;
     const i=signal?.string ?? 0, at=signal?.at ?? 0;
     const plane=(a:number)=>v(Math.cos(a),0,-Math.sin(a));
     const axis=plane(axes[i]!);
@@ -681,7 +762,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     reaction(force?.[i],at,notches[i]!,nuts[i]!.clone().sub(notches[i]!).setLength(.39),
       axis.multiplyScalar(.071),pixel,signal?.linkPeak);
   }
-  return { material,openBody, stick, contact, notches, perform, feet, stressMap, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
+  return { material,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
     bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
 }
 
@@ -695,7 +776,7 @@ type Cinematic = Renderer & {
 type F3D = {
   createWebGPURendererClass(three: typeof import("three/webgpu"), options:{
     visualPreset:"cinematic"; visualStaging:"none"; autoIbl:"none"; agxLook:"punchy";
-    idleRefine:"auto"; idleMaxSamples:number;
+    idleRefine:boolean; idleMaxSamples:number;
     dof:{focusDistance:number; fStop:number; focalLengthMm:number; maxCocPx:number};
   }): new (opts: T.WebGLRendererParameters) => Cinematic;
 };
@@ -705,26 +786,26 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const scene = new T.Scene(), cello = new T.Group();
   const studio=studioLights(false),polished=studioLights(true);
   scene.environment=stroke.material==="gold-14k-px0314" ? polished : studio;
-  scene.environmentIntensity=.36;
-  scene.add(cello, new T.HemisphereLight(0xdee8ff, 0x9b6649, .16));
+  scene.environmentIntensity=.32;
+  scene.add(cello, new T.HemisphereLight(0xe0edff, 0xb26135, .18));
   const light = (pos: T.Vector3, color: number, intensity: number) => {
     const l = new T.DirectionalLight(color, intensity);
     l.position.copy(pos);
     scene.add(l);
     return l;
   };
-  const key = light(v(-.97,-.38,.77),0xffeedb,2.1);
+  const key = light(v(-.91,-.61,.86),0xffebcf,2.2);
   key.castShadow = true;
   key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-.72,right:.72,bottom:-.72,top:.72,near:.1,far:3});
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.normalBias = .00065;
   key.shadow.bias = -.00009;
-  key.shadow.radius=3;
-  light(v(.46,.4,-.8),0xffb15b,3.55);
-  light(v(.82,-.53,.46),0xb7d4ff,.68);
-  light(v(-.84,-.28,-.67),0x8dcaff,3);
-  const {material,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
+  key.shadow.radius=4;
+  light(v(.63,.47,-.8),0xffbf80,2.7);
+  light(v(.82,.22,.42),0xa4ccff,.92);
+  light(v(-.84,-.28,-.67),0x8dcaff,2.45);
+  const {material,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
@@ -751,7 +832,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const moment=document.getElementById("torque")!, pair=document.getElementById("feet")!;
   let azimuth = .32, elevation = .08, span = 1.62, height = span;
   let renderer: Renderer;
+  let lastWidth=0,lastHeight=0;
   function configure() {
+    lastWidth=lastHeight=0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = T.PCFShadowMap;
     layout();
@@ -771,7 +854,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       // or sky would obscure the air slice and the open cavity.
       const GPU = createWebGPURendererClass(three,{
         visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
-        agxLook:"punchy",idleRefine:"auto",idleMaxSamples:16,
+        agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
         dof:{focusDistance:focus,fStop:8,focalLengthMm:65,maxCocPx:4},
       });
       const gpu = new GPU({canvas, alpha: true, antialias: true});
@@ -803,7 +886,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   // enqueue each audio tick while the first frame of a new view compiles.
   // The latest camera, probe and lens win when the pending frame finishes.
   let busy=false, queued=false, settle=0, revision=0, lateFrames=0;
-  function draw(remaining=5) {
+  const stillSamples=16;
+  function draw(remaining=stillSamples) {
     window.clearTimeout(settle);
     if (lens==="spectrum") return;
     if (busy) { queued=true; return; }
@@ -819,9 +903,13 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       // Give cinematic temporal AA a few samples after a jump or camera
       // cut. New input cancels the tail. Never poll a stationary scene.
       else if (remaining && active===lens && !inspection?.live && "renderAsync" in renderer)
-        settle=window.setTimeout(()=>draw(remaining-1),remaining===5 ? 100 : 16);
+        settle=window.setTimeout(()=>draw(remaining-1),remaining===stillSamples ? 120 : 16);
     };
     pose();
+    // Commit the readout and mesh from one probe, even when the audio
+    // clock has delivered several samples during the last GPU frame.
+    if(inspection)stressMap(heat,inspection);
+    if(heat)mark(lensCamera,canvas);
     const show=!layer.hidden && lens!=="air" && !detail;
     const pixel=height/Math.max(canvas.clientHeight,1);
     const signal=show ? inspection?.signal : undefined;
@@ -841,7 +929,9 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       if(gpu.getRenderScale()!==scale)gpu.setRenderScale(scale);
       const started=performance.now();
       gpu.renderAsync(scene,camera).then(()=>{
-        if(live && lateFrames<6)lateFrames=queued && performance.now()-started>40 ? lateFrames+1 : 0;
+        const elapsed=performance.now()-started;
+        if(live && lateFrames<6)lateFrames=queued && elapsed>40 ? lateFrames+1 : 0;
+        if(elapsed>100)remaining=Math.min(remaining,1);
         done();
       },error=>{
         busy=false; queued=false;
@@ -861,14 +951,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   }
   function layout() {
     const w = Math.max(1,canvas.clientWidth), h = Math.max(1,canvas.clientHeight);
-    renderer.setPixelRatio(Math.min(2,Math.sqrt(1650000/(w*h))));
-    renderer.setSize(w,h,false);
+    if(w!==lastWidth || h!==lastHeight){
+      lastWidth=w;lastHeight=h;
+      renderer.setPixelRatio(Math.min(2.5,Math.sqrt(2850000/(w*h))));
+      renderer.setSize(w,h,false);
+    }
     const aspect = w / Math.max(h,1);
     const portrait=lens==="whole" && framing==="full";
     const body=lens==="whole" && framing==="body";
     roll=portrait ? T.MathUtils.lerp(.23,.83,T.MathUtils.smoothstep(aspect,.75,1.4))
       : body ? T.MathUtils.lerp(.28,.71,T.MathUtils.smoothstep(aspect,.7,1.38)) : 0;
-    height = lens==="air" ? Math.max(span,2.66/aspect) : portrait ?
+    height = lens==="air" ? Math.max(span,2.66/aspect)/zoom : portrait ?
       Math.max(1.48*Math.cos(roll)+.17, (1.4*Math.sin(roll)+.29)/aspect)/zoom :
       span*Math.max(1,.8/aspect)/zoom;
     if(lens==="air"){
@@ -889,22 +982,65 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   }
   const observer = new ResizeObserver(resize);
   observer.observe(canvas);
-  let drag: [number,number] | undefined;
-  canvas.onpointerdown = e => { canvas.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY]; };
-  canvas.onlostpointercapture = () => { drag = undefined; };
+  let drag: {id:number;x:number;y:number;pan:boolean;moved:boolean} | undefined;
+  canvas.oncontextmenu=e=>e.preventDefault();
+  canvas.onpointerdown=e=>{
+    if(drag || !e.isPrimary || (e.button!==0 && e.button!==2))return;
+    canvas.setPointerCapture(e.pointerId);
+    drag={id:e.pointerId,x:e.clientX,y:e.clientY,pan:e.button===2 || e.shiftKey,moved:false};
+    canvas.style.cursor=drag.pan ? "move" : "grabbing";
+  };
+  canvas.onlostpointercapture=e=>{
+    if(e.pointerId===drag?.id){drag=undefined;canvas.style.cursor="";}
+  };
+  canvas.onpointerup=e=>{
+    if(heat && drag?.id===e.pointerId && !drag.pan && !drag.moved){
+      const rect=canvas.getBoundingClientRect();
+      pick(lensCamera,new T.Vector2(2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height));
+      draw();
+    }
+  };
+  // Camera-plane coordinates in metres. Use the actual view basis,
+  // including the portrait roll, for both pan and cursor-centred zoom.
+  function translate(x:number,y:number) {
+    pose();
+    const axis=new T.Vector3();
+    target.addScaledVector(axis.setFromMatrixColumn(camera.matrixWorld,0),x);
+    target.addScaledVector(axis.setFromMatrixColumn(camera.matrixWorld,1),y);
+  }
   function orbit(dx: number, dy: number) {
-    if (lens==="air") return;
-    azimuth -= dx*.009;
-    elevation = T.MathUtils.clamp(elevation+dy*.009,-1.35,1.35);
+    azimuth -= (dx*Math.cos(roll)+dy*Math.sin(roll))*.009;
+    elevation = T.MathUtils.clamp(elevation+(dy*Math.cos(roll)-dx*Math.sin(roll))*.009,-1.52,1.52);
+    draw();
+  }
+  function pan(dx:number,dy:number) {
+    const scale=height/Math.max(canvas.clientHeight,1);
+    translate(-dx*scale,dy*scale);
     draw();
   }
   canvas.onpointermove = e => {
-    if (drag) { orbit(e.clientX-drag[0],e.clientY-drag[1]); drag = [e.clientX,e.clientY]; }
+    if(!drag || e.pointerId!==drag.id)return;
+    if(!drag.moved && Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<3)return;
+    drag.moved=true;
+    (drag.pan ? pan : orbit)(e.clientX-drag.x,e.clientY-drag.y);
+    drag.x=e.clientX;drag.y=e.clientY;
   };
+  canvas.addEventListener("wheel",e=>{
+    if(e.ctrlKey || e.metaKey || !e.deltaY)return;
+    e.preventDefault();
+    const rect=canvas.getBoundingClientRect();
+    const dy=e.deltaY*(e.deltaMode===1 ? 16 : e.deltaMode===2 ? rect.height : 1);
+    const before=height;
+    distance(zoom*Math.exp(-T.MathUtils.clamp(dy*.0018,-.45,.45)),false);
+    const delta=(before-height)/rect.height;
+    translate((e.clientX-rect.left-rect.width/2)*delta,(rect.top+rect.height/2-e.clientY)*delta);
+    draw();
+  },{passive:false});
   canvas.onkeydown = e => {
+    if(e.key==="Home"){e.preventDefault();reset();return;}
     if (!e.key.startsWith("Arrow")) return;
     e.preventDefault();
-    orbit(e.key === "ArrowLeft" ? -12 : e.key === "ArrowRight" ? 12 : 0,
+    (e.shiftKey ? pan : orbit)(e.key === "ArrowLeft" ? -12 : e.key === "ArrowRight" ? 12 : 0,
           e.key === "ArrowUp" ? 12 : e.key === "ArrowDown" ? -12 : 0);
   };
   const closer=document.querySelector<HTMLButtonElement>("#closer")!;
@@ -925,17 +1061,24 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     azimuth=detail ? .99 : body ? .51 : .46;
   }
   function distance(value:number, redraw=true) {
-    zoom=T.MathUtils.clamp(value,.7,2.8);
-    // At higher magnification keep the heel under the viewer's eye.
-    if (lens==="whole" && detail)
-      target.y=T.MathUtils.lerp(.365,.206,T.MathUtils.smoothstep(zoom,1,2.8));
-    closer.disabled=zoom>=2.8;
-    farther.disabled=zoom<=.7;
+    zoom=T.MathUtils.clamp(value,.5,6);
+    closer.disabled=zoom>=6;
+    farther.disabled=zoom<=.5;
     layout();
     if (redraw) draw();
   }
   closer.onclick=()=>distance(zoom*1.24);
   farther.onclick=()=>distance(zoom/1.24);
+  function reset(redraw=true) {
+    detail=false;
+    if (heat) { target.set(0,-.214,.064); span=.164; elevation=-1.14; azimuth=-.12; }
+    else if (lens==="bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
+    else if (lens==="inside") { target.set(0,-.18,-.04); span=.77; elevation=-.72; azimuth=-.56; }
+    else if (lens==="air") { target.copy(axis).add(v(0,0,.46)); span=1.87; elevation=.83; azimuth=0; }
+    else frameCello();
+    distance(1,redraw);
+  }
+  document.getElementById("reset-view")!.onclick=()=>reset();
   for(const button of frames)button.onclick=()=>{
     framing=button.id;
     frameCello();
@@ -966,18 +1109,12 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       if (map) map.root.visible=name==="air";
       openBody(name==="inside");
       for (const {label} of labels) label.hidden=name!=="inside";
-      if (heat) { target.set(0,-.214,.060); span=.165; elevation=-1.22; azimuth=-.19; }
-      else if (name === "bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
-      else if (name === "inside") { target.set(0,-.18,-.04); span=.77; elevation=-.72; azimuth=-.56; }
-      else if (name === "air") { target.copy(axis).add(v(0,0,.46)); span=1.87; elevation=.83; azimuth=0; }
-      else frameCello();
       // update() will submit the first frame after changing materials.
-      distance(1,false);
+      reset(false);
     },
     update(position:number,released:boolean,probe:Inspection,frame?:PerformanceFrame) {
       if (lens==="spectrum") return;
       if (frame) perform(frame);
-      stressMap(heat,probe);
       stick.position.x = position;
       stick.position.z = released ? (frame ? .004 : .025) : 0;
       const outside=lens==="air";

@@ -655,8 +655,9 @@ def response(forces, kernel):
     return result
 
 
-def receiver(model, point, far=False):
-    body, xyz, flux, _, *surface = model
+def propagation(model, point, far=False):
+    """Retarded surface and aperture terms, one column per shell mode."""
+    _, xyz, flux, _, *surface = model
     # A distant ray is referenced to a one-metre plane perpendicular
     # to the direction. The image carries its own 1/R factor.
     distance = 1-xyz @ point if far else np.linalg.norm(xyz-point, axis=1)
@@ -671,7 +672,11 @@ def receiver(model, point, far=False):
                                       flux, delays, RATE)
         combined[:len(h)] += h
         h = combined
-    return kernels(body, h)
+    return h
+
+
+def receiver(model, point, far=False):
+    return kernels(model[0], propagation(model, point, far))
 
 
 def microphone(model, forces, angle):

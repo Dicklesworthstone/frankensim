@@ -25,7 +25,11 @@ export function fieldMap(rms:boolean, contours=true) {
   }
   const texture=new T.DataTexture(pixels,n,1);
   texture.colorSpace=T.SRGBColorSpace;
-  texture.minFilter=texture.magFilter=T.LinearFilter;
+  // A highly stressed element can cross several isolines within a
+  // single screen pixel. Integrate the colour ramp over that footprint.
+  texture.generateMipmaps=true;
+  texture.minFilter=T.LinearMipmapLinearFilter;
+  texture.magFilter=T.LinearFilter;
   texture.needsUpdate=true;
   return texture;
 }

@@ -367,7 +367,8 @@ summary::marker { color: var(--gold); }
 .visual[data-lens=whole] .stage:has(#neck[aria-pressed=true]) + .lesson #show-forces,
 .visual:not([data-lens=air]) :is(.mics,.map-key,#rocking,#relief),
 .visual:not([data-lens=spectrum]) .analysis, .visual:not([data-lens=inside]) .bridge-load,
-.visual:is([data-lens=air],[data-lens=spectrum]) :is(.zoom,#renderer,#scene-note),
+.visual[data-lens=spectrum] :is(.zoom,.controls-help),
+.visual:is([data-lens=air],[data-lens=spectrum]) :is(#renderer,#scene-note),
 .visual:is([data-lens=inside],[data-lens=bridge]) #scene-note,
 .visual[data-lens=inside] #renderer { display: none; }
 .visual[data-lens=spectrum] :is(#instrument,#forces) { visibility: hidden; }
@@ -391,19 +392,34 @@ summary::marker { color: var(--gold); }
 .map-key i { width: clamp(65px,17vw,145px); height: 7px; border-radius: 2px;
   background: linear-gradient(to right,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e); }
 .map-key.rms i { background: linear-gradient(to right,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
-.visual:not([data-stress=on]) #elements,
+.controls-help { margin: 6px 0 0; font-size:12px; color:#a2b6c8; }
+.bridge-tools { position:absolute; top:12px; left:12px; right:61px; display:flex;
+  width:fit-content; max-width:calc(100% - 76px); flex-wrap:wrap; padding:3px; gap:2px;
+  border-radius:12px; border:1px solid #b3d3ea36; background:#08131ced; }
+.bridge-tools button { padding:0 9px; background:transparent; font-size:12px; border-color:transparent; }
+.bridge-tools [aria-pressed=true] { color:#adfff0; border-color:#65dcc093; background:#184644; }
+@media(max-width:480px) {
+  .bridge-tools button { font-size:11px; padding:0 5px; min-height:39px; }
+}
+.visual:not([data-lens=bridge]) .bridge-tools,
+.visual:not([data-stress=on]) :is(#elements,#flex),
 .visual:not([data-lens=bridge]) #stress, .visual:not([data-stress=on]) .stress-key,
-.visual[data-stress=on] #renderer { display: none; }
+.visual[data-lens=bridge] #renderer { display: none; }
 .stress-key { position: absolute; inset: auto 12px 9px; pointer-events: none; margin: auto;
   max-width: 340px; padding: 6px 11px; background: #07111ee8; border-radius: 7px; }
 .stress-key div { display:flex; justify-content:space-between; align-items:center; font-size:12px; }
 .stress-key output { color: #ffdb94; font-size: 12px; }
+.element-marker { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.element-marker polygon { stroke:#fff; fill:#ffffff28; stroke-width:1.6; stroke-linejoin:round;
+  filter:drop-shadow(0 1px 1px #000); }
+.visual:not([data-stress=on]) .element-marker, #instrument:not([data-ready=bridge]) ~ .element-marker { display:none; }
 .stress-scale i { flex: 1; height: 6px; margin-inline: 10px; background: linear-gradient(90deg,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e); }
 .stress-key.rms i { background: linear-gradient(90deg,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
 .stress-key.rms .stress-scale span { font-size:0; }
 .stress-key.rms .stress-scale span::before { content:"0"; font-size:11px; }
 .stress-key.rms .stress-scale span:last-child::before { content:"50 kPa RMS"; }
-.visual[data-lens=air] #instrument { cursor:default; }
+.stress-key.rms .motion-type { font-size:0; }
+.stress-key.rms .motion-type::before { content:"Max mean displacement"; font-size:12px; }
 .visual[data-lens=air] #instrument:not([data-ready=air]) ~ :is(.mics,.map-key),
 .visual[data-lens=bridge] #instrument:not([data-ready=bridge]) ~ .stress-key,
 .visual:is([data-lens=whole],[data-lens=inside],[data-lens=bridge]) #field-status:not([hidden]),

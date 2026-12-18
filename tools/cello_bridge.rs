@@ -70,7 +70,12 @@ fn triangle([[x, y], [u, v], [s, t]]: [Point; 3]) -> (f64, [[f64; 6]; 3]) {
     (det.abs() / 2., b)
 }
 
-fn solve(gold: bool) -> Vec<[f32; 8]> {
+struct Solution {
+    stress: Vec<[f32; 8]>,
+    displacement: Vec<[f32; 8]>,
+}
+
+fn solve(gold: bool) -> Solution {
     let mut rows = SHELL
         .lines()
         .skip_while(|s| !s.starts_with("component\tbridge\t"));
@@ -159,6 +164,7 @@ fn solve(gold: bool) -> Vec<[f32; 8]> {
         }
     }
     let mut basis = vec![[0.; 8]; faces.len()];
+    let mut displacement = vec![[0.; 8]; n];
     for col in 0..8 {
         let node = loads[col / 2];
         let axis = col % 2;
@@ -190,11 +196,18 @@ fn solve(gold: bool) -> Vec<[f32; 8]> {
             }
         }
         assert!(fx.abs() + fy.abs() + moment.abs() < 1e-8);
+        assert!(u[dof_index] > 0.);
+        for (i, value) in u.iter().enumerate() {
+            displacement[i][col] = *value as f32;
+        }
         for (i, (dof, row)) in stresses.iter().enumerate() {
             basis[i][col] = dot(row, &dof.map(|j| u[j])) as f32;
         }
     }
-    basis
+    Solution {
+        stress: basis,
+        displacement,
+    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -212,9 +225,17 @@ fn main() -> io::Result<()> {
     let mut out = File::create_new(path)?;
     // Identical meshes, different constitutive laws and stress bases.
     out.write_all(if gold { b"BRGA" } else { b"BRG2" })?;
-    for row in basis {
-        for x in row {
-            out.write_all(&x.to_le_bytes())?;
+    for (tag, rows) in [
+        (b"".as_slice(), basis.stress),
+        (b"DSP1", basis.displacement),
+    ] {
+        // Append X,Y compliances (metres per newton) in solver node order.
+        // Keep the original stress block byte-identical.
+        out.write_all(tag)?;
+        for row in rows {
+            for x in row {
+                out.write_all(&x.to_le_bytes())?;
+            }
         }
     }
     Ok(())
@@ -236,12 +257,24 @@ fn g1_affine_strain_and_rigid_rotation() {
 fn g0_balanced_bridge() {
     let basis = solve(false);
     let gold = solve(true);
-    assert_ne!(basis, gold);
+    assert_ne!(basis.stress, gold.stress);
+    assert_ne!(basis.displacement, gold.displacement);
+    for solution in [&basis, &gold] {
+        assert_eq!(solution.displacement.len(), 2 * 463);
+        assert_eq!(
+            solution
+                .displacement
+                .chunks_exact(2)
+                .filter(|node| node.iter().flatten().all(|x| *x == 0.))
+                .count(),
+            8
+        );
+    }
     assert_eq!(modulus(true)[0][0], modulus(true)[1][1]);
     for i in 0..8 {
-        assert!(gold.iter().any(|row| row[i] > 0.));
-        assert!(gold.iter().any(|row| row[i] < 0.));
-        assert!(basis.iter().any(|row| row[i] > 0.));
-        assert!(basis.iter().any(|row| row[i] < 0.));
+        assert!(gold.stress.iter().any(|row| row[i] > 0.));
+        assert!(gold.stress.iter().any(|row| row[i] < 0.));
+        assert!(basis.stress.iter().any(|row| row[i] > 0.));
+        assert!(basis.stress.iter().any(|row| row[i] < 0.));
     }
 }
