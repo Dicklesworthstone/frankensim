@@ -172,12 +172,17 @@ fn inventory_containment_violation(
             head.len()
         ));
     }
+    let head_set: BTreeSet<&str> = head.iter().map(String::as_str).collect();
     let index_set: BTreeSet<&str> = index.iter().map(String::as_str).collect();
-    if let Some(phantom) = recorded.iter().find(|p| !index_set.contains(p.as_str())) {
+    if let Some(phantom) = recorded
+        .iter()
+        .find(|p| !head_set.contains(p.as_str()) && !index_set.contains(p.as_str()))
+    {
         return Some(format!(
             "{DOC_INVENTORY_FILE} {group} records {phantom:?}, which is neither committed nor \
-             staged; remove the phantom row (recorded={}, index={})",
+             staged; remove the phantom row (recorded={}, HEAD={}, index={})",
             recorded.len(),
+            head.len(),
             index.len()
         ));
     }
