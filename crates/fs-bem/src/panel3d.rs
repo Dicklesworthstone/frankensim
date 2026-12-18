@@ -1527,11 +1527,39 @@ mod tests {
 
     #[test]
     fn exterior_hmatrix_compresses_3d_laplace_bem_and_refines_onset_flows() {
+        let sphere = SpherePanels::icosphere(1.0, 1).expect("80-panel icosphere");
+        // G1: on one small sphere even admissible patches can cost less
+        // stored dense than factored. Retain the single-body flow check.
+        check_refined_onsets(&sphere);
+
+        // G3: two closed bodies give the spatial bisection two entire
+        // 80-panel clusters separated by a gap of at least 14 radii.
+        // Both directions of the nonsymmetric interaction must compress.
+        let faces = sphere.triangles().expect("oriented sphere triangles");
+        let mut pair = Vec::with_capacity(2 * faces.len());
+        for offset in [-8.0, 8.0] {
+            for &face in faces {
+                pair.push(face.map(|[x, y, z]| [x + offset, y, z]));
+            }
+        }
+        let panels = SpherePanels::from_triangles(pair).expect("two disjoint spheres");
+        let cert = check_refined_onsets(&panels);
+        eprintln!("two-sphere exterior inverse: {cert:?}");
+        assert!(
+            cert.low_rank_blocks >= 2 && cert.max_block_rank > 0,
+            "expected compressed far-field blocks: {cert:?}"
+        );
+        assert!(
+            cert.compression_ratio < 1.0,
+            "no net storage saving: {cert:?}"
+        );
+    }
+
+    fn check_refined_onsets(panels: &SpherePanels) -> fs_solver::hmatrix::HMatrixCertificate {
         use super::{ExteriorHMatrix, PreparedExteriorFmm};
         use fs_solver::hmatrix::HMatrixBuildBudget;
 
-        let panels = SpherePanels::icosphere(1.0, 1).expect("80-panel icosphere");
-        let prepared = PreparedExteriorFmm::try_new(&panels, 4).expect("prepared FMM");
+        let prepared = PreparedExteriorFmm::try_new(panels, 4).expect("prepared FMM");
         let budget = HMatrixBuildBudget {
             leaf_size: 16,
             eta: 1.5,
@@ -1544,7 +1572,6 @@ mod tests {
         };
         let (ehmat, cert) =
             ExteriorHMatrix::build(&prepared, 1e-11, budget).expect("ExteriorHMatrix build");
-        assert!(cert.low_rank_blocks > 0, "expected compressed far-field blocks: {cert:?}");
         assert!(cert.total_bytes > 0 && cert.total_bytes <= budget.max_bytes);
 
         let mut ws = ehmat.new_workspace();
@@ -1573,5 +1600,6 @@ mod tests {
                 err_norm / ref_norm
             );
         }
+        cert
     }
 }
