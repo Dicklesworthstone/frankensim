@@ -16,6 +16,10 @@ class CelloStroke(unittest.TestCase):
         codes = probe_codes(rows, rows.max(axis=0))
         np.testing.assert_array_equal(codes[:, [0,1,2,26]],
                                       [[0,0,0,0], [0,1,-1,1], [127]*4])
+        rows = np.zeros((5, 28))
+        rows[:,27] = [0., 1e-7, .25, 1.-1e-7, 1.]
+        np.testing.assert_array_equal(probe_codes(rows,np.ones(28))[:,27],
+                                      [0,1,32,126,127])
 
     def test_alloy_shell(self):
         """G1. Unit square, rigid motion, uniaxial strain and a hinge."""
@@ -124,6 +128,31 @@ class CelloStroke(unittest.TestCase):
         gas = p.fluid_loading(p.strings()).view('<c16')
         self.assertFalse(gas[1].any())
         self.assertTrue(np.all(gas[[0,2,3],1:].real > 0))
+
+    def test_bonded_strip(self):
+        """G1. An eccentric strip follows rigid rotation and carries axial strain."""
+        import os
+        import numpy as np
+        from elastic_attachment import Frame, arm
+        if not os.getenv("BEAM_ELEMENTS"):
+            self.skipTest("set BEAM_ELEMENTS to the compiled tools/beam_elements.rs")
+        centres = np.array([[0.,.02,0.],[.1,.02,0.],[.3,.02,0.]])
+        def surface(x):
+            pts = np.array([[x-.01,0.,0.],[x+.01,0.,0.],[x,0.,.01],[x,0.,-.01]])
+            # Six rigid fields plus unit axial strain on the host.
+            field = np.stack([np.column_stack((arm(p)[:3], [p[0],0.,0.])) for p in pts])
+            return pts, np.ones(4), field
+        frame = Frame()
+        volume = frame.bonded_strip(centres, np.tile([0.,1.,0.],(3,1)),
+                                    map(surface, centres[:,0]), .004,.015,(1e10,1e9,460.,.01))
+        self.assertAlmostEqual(volume,.3*.004*.015)
+        k,m,_ = frame.matrices(os.environ["BEAM_ELEMENTS"])
+        motion = np.vstack(list(frame.ties.values()))
+        np.testing.assert_allclose(motion[:,:6],np.vstack([arm(p) for p in centres]),atol=1e-12)
+        reduced = motion.T @ k @ motion
+        np.testing.assert_allclose(reduced[:6],0.,atol=1e-8)
+        self.assertAlmostEqual(reduced[6,6]/volume/1e10,1.)
+        self.assertAlmostEqual((motion.T @ m @ motion)[0,0],volume*460)
 
     def test_native_frame(self):
         """G1. A displaced cantilever under an eccentric axial force."""
@@ -424,6 +453,11 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual(control[a+6,i,2], 0.)
         self.assertGreater(control[a+6,i,3], 0.)
         self.assertGreater(control[a+18,i,3], control[a+6,i,3])
+        # G3. A sustained draw uses the whole stroke to accelerate and
+        # brake. Check travel divided by peak speed and duration against
+        # the central 80% of long draws in the open-string capture.
+        speed = abs(control[a:b,i,2])
+        self.assertTrue(.57 < speed.mean()/speed.max() < .74)
         # G3. Separate bow for the leap, same stroke through the next
         # finger change and the adjoining A-to-D crossing.
         self.assertEqual(strokes[:4], [notes[j][0] for j in (0,1,4,6)])

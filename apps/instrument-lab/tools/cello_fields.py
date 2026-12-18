@@ -116,7 +116,8 @@ def plate_motion(dest, take, forces, model):
 def prelude_field(basis, run, dest, elements):
     take = (run/"cello-prelude.bin").read_bytes()
     base, h = header(take)
-    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, 28)
+    width = 28 if take[:4] == b"BWV9" else 27
+    data = np.memmap(run/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
     forces = -data[:, 3:11].astype(float)
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
     metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
@@ -161,7 +162,7 @@ def prelude_field(basis, run, dest, elements):
                 field = pcm*(h["scalePa"]/32767)
                 x = signal.resample_poly(field, 1, 16)
                 start = base+2*(h["count"]//3)
-                codes3 = np.frombuffer(take, "i1", offset=start).reshape(-1, 27)
+                codes3 = np.frombuffer(take, "i1", offset=start).reshape(-1, width)
                 q = codes3[:, 7+j].astype(float)
                 unit = h["scales"][7+j]/127**2
                 error = abs(x-unit*q*abs(q))

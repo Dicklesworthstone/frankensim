@@ -73,6 +73,28 @@ class Frame:
                young, shear, density, *section)
         self.members.append((row, [i,j], arm(offset), eta))
 
+    def bonded_strip(self, centres, normals, patches, width, depth, material):
+        """Bond a continuous stiffener to a sequence of host surface patches.
+
+        Each patch supplies points, areas and [point, xyz, mode] translations.
+        Fit the twist *at the centroid*, so the material offset enters inertia
+        and strain identically. Normals specify the local width direction.
+        Return displaced volume. The ends are free of additional end loads.
+        """
+        volume = 0.
+        previous = None
+        section = rectangle(width, depth)
+        for centre, normal, (points, area, motion) in zip(centres, normals, patches, strict=True):
+            fit = patch_frame(points, area, centre)
+            node = self.node(centre, fit @ motion.reshape(3*len(points), -1))
+            if previous is not None:
+                tangent = centre - self.nodes[previous]
+                axis = np.cross(tangent, normal + last_normal)
+                self.member(previous, node, axis/np.linalg.norm(axis), section, material)
+                volume += section[0]*np.linalg.norm(tangent)
+            previous, last_normal = node, normal
+        return volume
+
     def matrices(self, executable):
         """Use the native fs-plate kinetic and strain energy integrals."""
         rows = "".join(" ".join(map(str, r))+"\n" for r,*_ in self.members)

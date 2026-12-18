@@ -432,6 +432,38 @@ def fittings(skins, rotation, spacing=.0125, metal=None):
     return frame
 
 
+def linings(frame, rib, rotation, metal):
+    """Two strips on each inside rim, interrupted by the end blocks."""
+    points, normal, area, displacement = rib
+    material = (timber("violin-spruce-norway-viala2020-shell") if metal is None
+                else (metal.young, metal.shear, metal.density, metal.loss))
+    width, depth = .0025, .016
+    volume = 0.
+    # The r24 mesh stores successive generators from top to back.
+    grid = np.arange(len(points)).reshape(-1,25)
+    for edge in (grid, grid[:,::-1]):
+        p = points[edge[:,0]]
+        into = points[edge[:,3]] - p
+        outward = normal[edge[:,0]]
+        centre = (p + .5*depth*into/np.linalg.norm(into,axis=1)[:,None]
+                  - (.0017+width)*.5*outward)
+        for side in (-1,1):
+            ids = np.flatnonzero(side*centre[:,0] > 0.)
+            for sign, end, span in BLOCKS:
+                ids = ids[(abs(centre[ids,0]) >= span/2) | (sign*centre[ids,2] < end-.030)]
+            # Start immediately after the wraparound gap in the contour.
+            ids = np.roll(ids, -np.argmax((ids-np.roll(ids,1)) % len(edge)))
+            def trace(i):
+                at = edge.take([i-1,i,i+1], axis=0, mode="wrap")[:,:4].ravel()
+                return points[at], area[at], displacement[:,at].transpose(1,2,0)
+            first = len(frame.nodes)
+            volume += frame.bonded_strip(centre[ids], outward[ids], map(trace,ids),
+                                         width, depth, material)
+            for i in range(first,len(frame.nodes)):
+                frame.ties[i] = frame.ties[i] @ rotation.T
+    return volume
+
+
 def player_supports(xyz, flux):
     # Assumed seating and clothing contact. Take a circular patch on
     # each lower rib and the upper back. Its integrated normal motion
@@ -475,6 +507,8 @@ def project(path, distance, lengths, elements=None, metal=None):
             normal = np.einsum("mij,ij->im", dry, normals)
             flux.append(normal @ rotation.T)
             plate = name.split("-")[0]
+            if elements and name == "rib":
+                rib = nodes[:,:3], nodes[:,3:], np.linalg.norm(normals,axis=1), dry
             if elements and plate in ("top","back"):
                 for sign,bound,width in BLOCKS:
                     mask = ((abs(nodes[:,0]) < width/2) & (sign*nodes[:,2] <= bound)
@@ -530,6 +564,7 @@ def project(path, distance, lengths, elements=None, metal=None):
     if elements:
         uniform = uniform_compression(omega,neck)
         frame = fittings(skins,rotation[keep],metal=metal)
+        volume -= linings(frame,rib,rotation[keep],metal)
         omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
         ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
         wall_shape = np.vstack((np.ones(len(xyz)),shapes))

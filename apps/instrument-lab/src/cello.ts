@@ -317,8 +317,7 @@ async function start() {
   function explain() {
     const stringsVisible=lens!=="air" && lens!=="spectrum" && lens!=="modes";
     el("explain").textContent=prelude && stringsVisible && thermalView()
-      ? (quantity.value==="heat" ? "The bow leans on this side of the ribbon. " : "This side carries less pressure. ") +
-        "Orange shows warm rosin. Partial means one side grips while the other slips."
+      ? "Orange shows warm rosin. Partial means one side grips while the other slips. One edge means only one side touches the string."
       : prelude && stringsVisible && quantity.value==="normal"
       ? "The bow presses into the string as it pulls across it. Green shows the bridge reaction perpendicular to the hair."
       : lens==="bridge" && stress
@@ -361,6 +360,15 @@ async function start() {
     el("sample").textContent = (sample+1).toLocaleString("en-US");
     buttonLabel(el("contact"),take.contact(sample));
     el("normal").textContent = take.load[sample]!.toFixed(2) + " N";
+    const bearing=el("bearing");
+    bearing.hidden=!ribbon?.bridgeShare;
+    if (ribbon?.bridgeShare) {
+      const loaded=take.load[sample]!>0;
+      const share=Math.round(100*ribbon.bridgeShare[sample]!);
+      bearing.classList.toggle("loaded",loaded);
+      bearing.style.setProperty("--share",share+"%");
+      el("balance").textContent=loaded ? share+"% / "+(100-share)+"%" : "—";
+    }
     const slip=quantity.value==="near" && ribbon?.bridgeSlip ? ribbon.bridgeSlip : take.slip;
     el("slip").textContent = signed(slip[sample]!,2) + " m/s";
     el("traction").textContent = signed(bow,3) + " N";

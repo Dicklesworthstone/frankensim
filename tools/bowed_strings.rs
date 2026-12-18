@@ -412,19 +412,34 @@ fn ribbon_load(normal: f64) -> [f64; 2] {
 // Sub-step transmission couples even two sticking contacts.
 fn tractions(
     free: [f64; 2],
-    normal: f64,
+    loads: [f64; 2],
     mobility: f64,
     cross: f64,
     film: &mut [Rosin; 2],
 ) -> io::Result<([f64; 2], [f64; 2])> {
-    if normal == 0. {
+    if loads == [0.; 2] {
         for r in film {
             r.sliding = false;
             r.heat(0., 0., 0.);
         }
         return Ok(([0.; 2], free));
     }
-    let loads = ribbon_load(normal);
+    // At a lifted edge the force vanishes exactly. The remaining point
+    // sees its own mobility, without a second sticking constraint.
+    for i in 0..2 {
+        if loads[i] == 0. {
+            let j = 1 - i;
+            let mut force = [0.; 2];
+            let mut slip = free;
+            let limit = loads[j] * film[j].strength();
+            (force[j], slip[j]) = contact(free[j], limit, 0.5 / mobility, &mut film[j].sliding);
+            slip[i] -= cross * force[j];
+            film[i].sliding = false;
+            film[i].heat(0., 0., 0.);
+            film[j].heat(loads[j], force[j], slip[j]);
+            return Ok((force, slip));
+        }
+    }
     let bound = [loads[0] * film[0].strength(), loads[1] * film[1].strength()];
     let mut force = [0.; 2];
     let mut slip = [0.; 2];
@@ -582,6 +597,7 @@ impl Follower {
 struct Wire {
     follower: Follower,
     flexure: Option<MovingSpan>,
+    independent: Option<[MovingSpan; 2]>,
     axial: Option<[MovingSpan; 2]>,
     strips: [Strip; 2],
     last_speed: f64,
@@ -647,6 +663,7 @@ impl Wire {
         Self {
             follower: Follower::default(),
             flexure: None,
+            independent: None,
             axial: None,
             strips: Default::default(),
             last_speed: 0.,
@@ -737,9 +754,11 @@ impl Wire {
 
     fn bow(
         &mut self,
-        [ratio, reflection, speed, normal]: [f64; 4],
+        [ratio, reflection, speed, _]: [f64; 4],
         position: f64,
+        loads: [f64; 2],
     ) -> io::Result<[f64; 4]> {
+        let normal = loads[0] + loads[1];
         assert!((0.0..=1.).contains(&reflection) && (0.0..=20.).contains(&normal));
         let waves = self.outside(ratio, reflection);
         let inner = self.inner.incoming(waves);
@@ -781,7 +800,7 @@ impl Wire {
             diagonal += 0.5 / t.z;
             cross += t.inner.direct() * 0.5 / t.z;
         }
-        let (force, slip) = tractions(free, normal, diagonal, cross, &mut self.rosin)?;
+        let (force, slip) = tractions(free, loads, diagonal, cross, &mut self.rosin)?;
         if let Some(t) = &mut self.twist {
             let [r, l] = t.inner.scatter(twist, force.map(|f| f / (2. * t.z)));
             t.bridge.push(r);
@@ -798,11 +817,27 @@ impl Wire {
         Ok([force[0] + force[1], slip[1], normal, slip[0]])
     }
 
-    // Like fs-couple's BowContactLoad, a single normal reaction drives
-    // both the string and friction. Pull back the two normal velocities
-    // with exactly the same weights used to distribute the force.
-    fn press(&mut self, [ratio, reflection, _, drive]: [f64; 4], position: f64) -> f64 {
+    // Like fs-couple's BowContactLoad, use the same local reactions for
+    // transverse scattering, friction cones and sliding heat production.
+    fn press(&mut self, [ratio, reflection, _, drive]: [f64; 4], position: f64) -> [f64; 2] {
         let waves = self.outside(ratio, reflection);
+        if let Some(spans) = &mut self.independent {
+            // Between these stations the normal wave takes at least one
+            // full step. All mutual motion is in the incoming histories.
+            // Only the prescribed hand drive follows the tilt weights.
+            let inner = self.inner.incoming(waves);
+            let hand = ribbon_load(drive);
+            let loads = std::array::from_fn(|i| {
+                spans[i].press(
+                    position / self.hair_length,
+                    hand[i],
+                    waves[i] + inner[i],
+                    0.5 / self.z,
+                )
+            });
+            self.scatter(waves, loads);
+            return loads;
+        }
         let normal = if drive == 0. && self.flexure.is_none() {
             // Prescribed lift. The player takes up the moving ribbon
             // and seats it at rest at the start of the next stroke.
@@ -817,11 +852,13 @@ impl Wire {
                 span.press(position / self.hair_length, drive, free, mobility)
             } else {
                 let mass = 2. * self.hair_density * self.hair_length / 3.;
-                self.follower.advance(1. / RATE, mass, drive, free, mobility)
+                self.follower
+                    .advance(1. / RATE, mass, drive, free, mobility)
             }
         };
-        self.scatter(waves, ribbon_load(normal));
-        normal
+        let loads = ribbon_load(normal);
+        self.scatter(waves, loads);
+        loads
     }
 
     fn scatter(&mut self, waves: [f64; 2], force: [f64; 2]) {
@@ -1033,10 +1070,11 @@ fn main() -> io::Result<()> {
         strings[i].immerse(fluid.clone());
         strings[i + 4].immerse(fluid);
     }
-    // Optional blocks: four effusivities, then six mechanical parameters.
+    // Optional blocks: four effusivities, then six mechanical parameters
+    // with an optional transverse strip count (absent means one).
     // Old controls (no mechanical block) retain both original laws for A/B.
-    assert!(matches!(extra.len(), 0 | 4 | 6 | 10));
-    if matches!(extra.len(), 4 | 10) {
+    assert!(matches!(extra.len(), 0 | 4 | 6 | 7 | 10 | 11));
+    if matches!(extra.len(), 4 | 10 | 11) {
         for wire in &mut strings[..4] {
             let e = extra.next().unwrap();
             assert!(e.is_finite() && e > 0.);
@@ -1045,15 +1083,30 @@ fn main() -> io::Result<()> {
             }
         }
     }
-    if extra.len() == 6 {
+    if extra.len() >= 6 {
         let [mass, tension, ei, qt, n, qa] = std::array::from_fn(|_| extra.next().unwrap());
+        let count = extra.next().unwrap_or(1.);
+        assert!(count == 1. || count == 2.);
         assert!(tension > 0. && (1.0..=256.).contains(&n) && n.fract() == 0.);
-        // Only surface fibres stretch under friction. The transverse
-        // reaction moves the entire tensioned bundle.
-        let normal = MovingSpan::new(RATE, hair[2], mass, tension, ei, qt, n as usize);
+        // Unbonded fibres share mass, tension and bending rigidity in
+        // proportion to the number of hairs. No parallel-axis term.
+        let normal = MovingSpan::new(
+            RATE,
+            hair[2],
+            mass / count,
+            tension / count,
+            ei / count,
+            qt,
+            n as usize,
+        );
         let axial = MovingSpan::new(RATE, hair[2], ribbon[1] / 2., hair[0] / 2., 0., qa, 8);
         for wire in &mut strings[4..] {
-            wire.flexure = Some(normal.clone());
+            if count == 2. {
+                assert_eq!(wire.inner.direct(), 0., "unresolved normal transit");
+                wire.independent = Some([normal.clone(), normal.clone()]);
+            } else {
+                wire.flexure = Some(normal.clone());
+            }
         }
         for wire in &mut strings[..4] {
             wire.axial = Some([axial.clone(), axial.clone()]);
@@ -1136,6 +1189,7 @@ fn play(
     body: &mut Body,
     mut out: Option<&mut BufWriter<File>>,
 ) -> io::Result<(f64, f64)> {
+    let split = strings[4].independent.is_some();
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
     let mut adjusted = controls.iter().map(|&(x, mut row)| {
@@ -1149,7 +1203,7 @@ fn play(
     for (next, end) in adjusted {
         for step in 0..BLOCK {
             let t = step as f64 / BLOCK as f64;
-            let mut row = [0.0_f64; 3 + 2 * PORTS + 4 + 4 + 1];
+            let mut row = [0.0_f64; 3 + 2 * PORTS + 4 + 4 + 2];
             let incoming: Ports =
                 std::array::from_fn(|i| strings[i].to_bridge.read(strings[i].short));
             let tail: Ports = std::array::from_fn(|i| {
@@ -1160,24 +1214,23 @@ fn play(
             let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
-            let mut reactions = [0.; 4];
+            let mut reactions = [[0.; 2]; 4];
             // Condense the four normal ports before evaluating slip.
             for index in 0..PORTS {
                 let i = (index + 4) % PORTS;
                 let s = &mut strings[i];
                 let k = i % 4;
-                let mut control =
-                    std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]));
+                let control = std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]));
                 if i < 4 {
-                    control[3] = reactions[k];
-                    let [force, slip, load, near_slip] = s.bow(control, x + t * (next - x))?;
+                    let [force, slip, load, near_slip] =
+                        s.bow(control, x + t * (next - x), reactions[k])?;
                     if out.is_none() {
                         if start[k][3] > 0. || end[k][3] > 0. {
-                            let [near, far] = ribbon_load(1.);
+                            let [near, far] = reactions[k];
                             let travel = near * near_slip.abs() + far * slip.abs();
                             grips[k].observe(
                                 2. * s.full * control[0],
-                                if load > 0. { travel } else { 0. },
+                                if load > 0. { travel / load } else { 0. },
                             );
                         } else if grips[k].phase != 0. || grips[k].previous.is_some() {
                             lock = lock.min(grips[k].weakest.unwrap_or(1.));
@@ -1189,6 +1242,14 @@ fn play(
                     if load > largest {
                         row[2] = slip;
                         row[27] = near_slip;
+                        // The most loaded string supplies both slip probes.
+                        // Reserve endpoints for exact lift even after f32 packing.
+                        let [near, far] = reactions[k];
+                        row[28] = if near == 0. || far == 0. {
+                            near / load
+                        } else {
+                            (near / load).clamp(f32::EPSILON as f64, 1. - f32::EPSILON as f64)
+                        };
                         largest = load;
                     }
                     row[3 + 2 * PORTS + i] = s.rosin[1].rise;
@@ -1202,7 +1263,7 @@ fn play(
                 s.send(bridge[i] - tail[i]);
             }
             if let Some(writer) = out.as_mut() {
-                for x in row {
+                for &x in &row[..28 + usize::from(split)] {
                     assert!(x.is_finite() && x.abs() < 1000.);
                     writer.write_all(&(x as f32).to_le_bytes())?;
                 }
@@ -1279,13 +1340,28 @@ mod tests {
     }
 
     #[test]
+    fn g0_detached_edge_carries_neither_friction_nor_heat_input() {
+        for i in 0..2 {
+            let mut film = [Rosin::new(), Rosin::new()];
+            let mut loads = [0.8; 2];
+            loads[i] = 0.;
+            let (f, u) = tractions([2., -2.], loads, 1.58, 0.26, &mut film).unwrap();
+            assert_eq!((f[i], film[i].rise), (0., 0.));
+            assert!(f[1 - i] * u[1 - i] > 0. && film[1 - i].rise > 0.);
+            for j in 0..2 {
+                assert!(([2., -2.][j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
+            }
+        }
+    }
+
+    #[test]
     fn g0_coupled_slip_uses_the_other_contact_velocity() {
         let mut r = [Rosin::new(), Rosin::new()];
         let mut partial = false;
         for i in 0..1024 {
             let t = i as f64 * 0.012;
             let v = [t.sin(), (1.8 * t).sin()];
-            let (f, u) = tractions(v, 1.5, 1.58, 0.26, &mut r).unwrap();
+            let (f, u) = tractions(v, ribbon_load(1.5), 1.58, 0.26, &mut r).unwrap();
             partial |= (u[0] == 0.) != (u[1] == 0.);
             for j in 0..2 {
                 assert!(f[j] * u[j] >= 0.);
@@ -1353,6 +1429,31 @@ mod tests {
                 }
                 assert!(re.hypot(im) < 0.002);
             }
+        }
+    }
+
+    #[test]
+    fn g1_two_unbonded_halves_recover_full_span_under_symmetric_loading() {
+        let span = |share: f64| {
+            MovingSpan::new(
+                RATE,
+                0.61,
+                0.0062 * share,
+                70. * share,
+                1e-5 * share,
+                20.,
+                64,
+            )
+        };
+        let mut whole = span(1.);
+        let mut half = span(0.5);
+        for i in 0..1024 {
+            let x = 0.3 + i as f64 / RATE;
+            let free = 0.15 * (i as f64 / 37.).sin();
+            // Two identical local impedances in parallel halve mobility.
+            let a = whole.press(x, 1., free, 0.25);
+            let b = half.press(x, 0.5, free, 0.5);
+            assert!((a - 2. * b).abs() < 1e-10);
         }
     }
 

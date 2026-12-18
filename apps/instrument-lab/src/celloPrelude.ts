@@ -32,7 +32,8 @@ export function decodePrelude(bytes:ArrayBuffer) {
   const raw = new DataView(bytes);
   // BWV6 exports tangential reactions and velocities. BWV8 adds the
   // other polarization and independent probes across the bow ribbon.
-  const tag=raw.getUint32(0), ribbon=tag===0x42575638;
+  // BWV9 also measures how much load the bridge-side strip carries.
+  const tag=raw.getUint32(0), split=tag===0x42575639, ribbon=split || tag===0x42575638;
   if (!ribbon && tag!==0x42575636) throw new Error("Invalid Prelude");
   const size = raw.getUint32(4,true);
   const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
@@ -43,7 +44,7 @@ export function decodePrelude(bytes:ArrayBuffer) {
     throw new Error("Inconsistent Prelude tuning or pressure scale");
   const base = size+8, ms = h.count/3;
   const offset = base + ms*2;
-  const width = ribbon ? 27 : 14;
+  const width = split ? 28 : ribbon ? 27 : 14;
   if (h.rate !== 3000 || !Number.isSafeInteger(ms) || offset+h.count*width !== bytes.byteLength ||
       h.scales.length !== width || !h.scales.every(s=>Number.isFinite(s) && s>0) ||
       h.spans.length !== 4 || !h.spans.every(([length,r,station])=>
@@ -57,7 +58,8 @@ export function decodePrelude(bytes:ArrayBuffer) {
     const data = new Float32Array(h.count);
     for (let i=0; i<h.count; i++) {
       const code = raw.getInt8(offset+width*i+j)/127;
-      data[i] = code*Math.abs(code)*scale;
+      if (j===27 && (code<0 || scale!==1)) throw new Error("Invalid ribbon load fraction");
+      data[i] = j===27 ? code : code*Math.abs(code)*scale;
     }
     return data;
   });
@@ -68,6 +70,7 @@ export function decodePrelude(bytes:ArrayBuffer) {
   const rise = ribbon ? strings(18) : [];
   const bridgeRise = ribbon ? strings(22) : [];
   const bridgeSlip = fields[26];
+  const bridgeShare = fields[27];
   const load = fields[1]!, slip = fields[2]!;
   const transfers = new Set(ribbon ? h.transfers : []);
   const groups:Note[][] = [];
@@ -118,11 +121,12 @@ export function decodePrelude(bytes:ArrayBuffer) {
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
-    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, at,
+    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, at,
     bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
     links:strings(3), traction:fields[0]!, load, slip,
     position:(sample:number)=>raw.getUint16(base+2*Math.floor(sample/3),true)/100000,
     contact:(sample:number)=>!load[sample] ? "Released" :
+      bridgeShare && (bridgeShare[sample]===0 || bridgeShare[sample]===1) ? "One edge" :
       bridgeSlip && Boolean(slip[sample])!==Boolean(bridgeSlip[sample]) ? "Partial" :
       slip[sample] ? "Sliding" : "Sticking",
   };

@@ -209,7 +209,8 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
   assert.equal(music.notes.length,826+2*8);
   assert.equal(music.weight.string,1);
   assert.equal(music.weight.distance,.045);
-  assert.equal(music.ribbon,packed.toString("ascii",0,4)==="BWV8");
+  assert.equal(music.ribbon,["BWV8","BWV9"].includes(packed.toString("ascii",0,4)));
+  assert.equal(!!music.bridgeShare,packed.toString("ascii",0,4)==="BWV9");
   if (music.ribbon) checkRibbon(music);
   else {
     assert.ok(Math.abs(music.weight.mass-.00261)<.00001);
@@ -258,7 +259,17 @@ function checkRibbon(music) {
   assert.ok(warm>0 && bass[3*(second+100)]>0 && bass[3*(second+100)]<warm);
   assert.ok(music.normalLinks[2].subarray(240,3*second).some(x=>Math.abs(x)>.1));
   for (const rise of [...music.rise,...music.bridgeRise]) assert.ok(rise.every(x=>x>=0 && Number.isFinite(x)));
-  const partial = music.load.findIndex((load,i)=>load>0 && Boolean(music.slip[i])!==Boolean(music.bridgeSlip[i]));
+  const share=music.bridgeShare;
+  if (share) {
+    assert.ok(share.every(x=>x>=0 && x<=1));
+    for (const end of [0,1]) {
+      const lifted=share.findIndex((x,i)=>x===end && music.load[i]>0);
+      assert.ok(lifted>=0);
+      assert.equal(music.contact(lifted),"One edge");
+    }
+  }
+  const partial = music.load.findIndex((load,i)=>load>0 && (!share || share[i]>0 && share[i]<1)
+    && Boolean(music.slip[i])!==Boolean(music.bridgeSlip[i]));
   assert.ok(partial>=0);
   assert.equal(music.contact(partial),"Partial");
   assert.ok(bass.subarray(240,3*second).some((x,i)=>Math.abs(x-music.bridgeRise[2][240+i])>.5));
