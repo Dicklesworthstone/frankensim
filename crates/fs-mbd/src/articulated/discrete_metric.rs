@@ -1394,6 +1394,38 @@ impl DiscreteMetricWorkspace {
         self.last_box_qp_report = None;
     }
 
+    /// Active box-QP multipliers for a checkpoint after a successful step.
+    /// The slice length matters: the next solve reuses the multipliers only
+    /// when its constraint count matches. An empty slice means a cold start.
+    #[must_use]
+    pub fn constraint_warmstart(&self) -> &[f64] {
+        &self.dual_force[..self.last_dual_nc]
+    }
+
+    /// Restore [`Self::constraint_warmstart`] between steps of the same model
+    /// with the same row ordering. The next solve applies its own force bounds.
+    /// This restores the iterate, without fabricating a solve report.
+    ///
+    /// # Errors
+    /// Oversized or non-finite input leaves the previous iterate and report intact.
+    pub fn restore_constraint_warmstart(
+        &mut self,
+        forces: &[f64],
+    ) -> Result<(), DiscreteMetricError> {
+        if forces.len() > self.max_constraints {
+            return Err(DiscreteMetricError::CapacityExceeded {
+                field: "constraint_warmstart",
+                required: forces.len(),
+                capacity: self.max_constraints,
+            });
+        }
+        check_slice_finite("constraint_warmstart", forces)?;
+        self.reset_constraint_warmstart();
+        self.dual_force[..forces.len()].copy_from_slice(forces);
+        self.last_dual_nc = forces.len();
+        Ok(())
+    }
+
     /// Diagnostic report from the most recent `fs_solver::box_qp::solve_box_qp`
     /// compliant constraint solve (`None` if the last step was unconstrained,
     /// used the coupled primal lane, or had its warmstart reset).
@@ -1435,8 +1467,7 @@ impl DiscreteMetricWorkspace {
     /// box-QP constraint solve into `out`, canonicalizing `-0.0` to `0.0`.
     pub(crate) fn export_constraint_warmstart_to_slice(&self, out: &mut [f64]) {
         out.fill(0.0);
-        let n = self.last_dual_nc.min(out.len()).min(self.dual_force.len());
-        for (dst, &src) in out[..n].iter_mut().zip(&self.dual_force[..n]) {
+        for (dst, &src) in out.iter_mut().zip(self.constraint_warmstart()) {
             *dst = if src == 0.0 { 0.0 } else { src };
         }
     }

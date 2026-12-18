@@ -1330,9 +1330,14 @@ fn run_quadruped_workload(
     let mut ctrl_cmd = rig.q_nom_act;
     let mut imu_history: HistoryBuffer;
     let start_step: usize;
+    let max_constraint_rows = 3 * CONTACT_CAP + 24;
+    let mut metric_ws =
+        DiscreteMetricWorkspace::new(&rig.model_free, max_constraint_rows).expect("metric ws");
 
     if let Some(snap) = resume_from {
-        assert_eq!(snap.state_layout, state_layout);
+        let rows = snap.state_layout.nuserdata;
+        assert!(rows <= max_constraint_rows);
+        assert_eq!(snap.state_layout, state_layout.with_userdata(rows));
         let mut data = ArticulatedData::with_layout(
             Arc::clone(&rig.model_scalar_view),
             snap.state_layout,
@@ -1341,6 +1346,9 @@ fn run_quadruped_workload(
         .expect("fresh ArticulatedData");
         data.set_state(StateMask::INTEGRATION, &snap.raw_state)
             .expect("restore StateMask::INTEGRATION");
+        metric_ws
+            .restore_constraint_warmstart(&data.userdata)
+            .expect("restore compliant contact multipliers");
         qpos.copy_from_slice(&data.qpos);
         qvel.copy_from_slice(&data.qvel);
         ctrl_cmd.copy_from_slice(&data.ctrl);
@@ -1400,10 +1408,7 @@ fn run_quadruped_workload(
     }
 
     // Pre-allocate all workspaces once outside the loop (zero warm growth).
-    let max_constraint_rows = 3 * CONTACT_CAP + 24;
     let mut art_ws = ArticulatedWorkspace::new(&rig.model_free);
-    let mut metric_ws =
-        DiscreteMetricWorkspace::new(&rig.model_free, max_constraint_rows).expect("metric ws");
     let mut inv_ws = InverseDiscreteWorkspace::for_model(&rig.model_free, max_constraint_rows);
     let mut mass_factor = TreeSparseFactor::new(metric_ws.pattern());
     let mut hf_ws = HeightFieldWorkspace::with_capacity(256, MAX_PER_FOOT);
@@ -1931,12 +1936,18 @@ fn run_quadruped_workload(
         // Optional mid-run StateMask::INTEGRATION snapshot capture.
         let completed = step + 1;
         if capture_snapshot_at == Some(completed) {
+            // The integrator's WARMSTART segment stores accelerations per DoF.
+            // The compliant solve also carries one multiplier per constraint,
+            // including zero forces. Retain their exact count in USERDATA.
+            let forces = metric_ws.constraint_warmstart();
+            let state_layout = state_layout.with_userdata(forces.len());
             let mut data = ArticulatedData::with_layout(
                 Arc::clone(&rig.model_scalar_view),
                 state_layout,
                 true,
             )
             .expect("snapshot ArticulatedData");
+            data.userdata.copy_from_slice(forces);
             data.time = (completed as f64) * DT_S;
             data.qpos.copy_from_slice(&qpos);
             data.qvel.copy_from_slice(&qvel);

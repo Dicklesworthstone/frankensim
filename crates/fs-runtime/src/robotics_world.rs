@@ -1760,6 +1760,7 @@ pub struct RoboticsWorldCheckpoint {
     qpos: Vec<f64>,
     qvel: Vec<f64>,
     qacc_last: Vec<f64>,
+    dual_warmstart: Vec<f64>,
     has_committed_step: bool,
     joint_plastic: JointPlasticState,
     last_joint_plastic_return: Option<PlasticReturnReceipt>,
@@ -2141,6 +2142,9 @@ pub struct RoboticsWorld {
     art_ws: ArticulatedWorkspace,
     com_ws: ComFrameWorkspace,
     metric_ws: DiscreteMetricWorkspace,
+    // The workspace doubles as scratch for previews and inverse queries.
+    // Only a successful finish_substep publishes the next box-QP iterate.
+    dual_warmstart: Vec<f64>,
     imp_mass: TreeSparseMatrix,
     imp_factor: TreeSparseFactor,
     invweight0: InvWeight0,
@@ -2426,6 +2430,7 @@ impl RoboticsWorld {
             art_ws,
             com_ws,
             metric_ws,
+            dual_warmstart: Vec::new(),
             imp_mass,
             imp_factor,
             invweight0,
@@ -2862,6 +2867,7 @@ impl RoboticsWorld {
         self.art_ws = ArticulatedWorkspace::new(&new_model);
         self.com_ws = ComFrameWorkspace::new(&new_model);
         self.metric_ws = next_metric_ws;
+        self.dual_warmstart.clear();
         self.imp_mass = next_imp_mass;
         self.imp_factor = next_imp_factor;
         self.sensor_cache = SensorEvalCache::new(&new_model);
@@ -3571,6 +3577,7 @@ impl RoboticsWorld {
         self.qpos_next.copy_from_slice(&q_norm);
         self.qvel_next.copy_from_slice(qvel);
         self.qacc_last.fill(0.0);
+        self.dual_warmstart.clear();
         self.has_committed_step = false;
         self.metric_ws.reset_constraint_warmstart();
         self.prepared = None;
@@ -3700,7 +3707,7 @@ impl RoboticsWorld {
 
     /// Capture a reusable [`RoboticsWorldCheckpoint`] of the complete dynamic state
     /// (`time_s`, `qpos`, `qvel`, `qacc_last`, plasticity, sleep/dormancy, grasps,
-    /// equality active flags, and committed sensor/contact readbacks).
+    /// dual multipliers, equality active flags, and committed sensor/contact readbacks).
     #[must_use]
     pub fn checkpoint(&self) -> RoboticsWorldCheckpoint {
         RoboticsWorldCheckpoint {
@@ -3716,6 +3723,7 @@ impl RoboticsWorld {
             qpos: self.qpos.clone(),
             qvel: self.qvel.clone(),
             qacc_last: self.qacc_last.clone(),
+            dual_warmstart: self.dual_warmstart.clone(),
             has_committed_step: self.has_committed_step,
             joint_plastic: self.joint_plastic.clone(),
             last_joint_plastic_return: self.last_joint_plastic_return,
@@ -3807,6 +3815,10 @@ impl RoboticsWorld {
         if cp.topology_hash != self.topology_hash()
             || cp.nq != self.qpos.len()
             || cp.nv != self.qvel.len()
+            || cp.dual_warmstart.len() > self.config.max_constraint_rows
+            || cp.dual_warmstart.iter().any(|x| !x.is_finite())
+            || (!cp.dual_warmstart.is_empty()
+                && !matches!(self.config.solver_lane, RoboticsSolverLane::DualScalarBox))
             || cp.nlink != self.model.link_count()
             || cp.ntree != self.tree_awake.len()
             || cp.ntendon != self.tendons.len()
@@ -3860,6 +3872,7 @@ impl RoboticsWorld {
         self.qpos_next.copy_from_slice(&cp.qpos);
         self.qvel_next.copy_from_slice(&cp.qvel);
         self.qacc_last.copy_from_slice(&cp.qacc_last);
+        self.dual_warmstart.clone_from(&cp.dual_warmstart);
         self.has_committed_step = cp.has_committed_step;
         self.joint_plastic = cp.joint_plastic.clone();
         self.last_joint_plastic_return = cp.last_joint_plastic_return;
@@ -7004,6 +7017,11 @@ impl RoboticsWorld {
             self.tree_sleep_cycle.fill(-1);
         }
         self.tree_awake = awake_after;
+        if matches!(self.config.solver_lane, RoboticsSolverLane::DualScalarBox) {
+            self.dual_warmstart.clear();
+            self.dual_warmstart
+                .extend_from_slice(self.metric_ws.constraint_warmstart());
+        }
         Ok(rep)
     }
 
@@ -14866,15 +14884,18 @@ impl RoboticsWorld {
                     }));
                 }
 
-                let run_dual_pass = |rows: &[OwnedRow],
-                                     art_ws: &mut ArticulatedWorkspace,
-                                     metric_ws: &mut DiscreteMetricWorkspace,
-                                     qn_out: &mut [f64],
-                                     vn_out: &mut [f64]|
-                 -> Result<DiscreteStepReceipt, RoboticsWorldError> {
+                let mut run_dual_pass = |rows: &[OwnedRow], seed: &[f64]| {
+                    let metric_ws = &mut self.metric_ws;
                     metric_ws
                         .ensure_constraint_capacity(rows.len(), self.config.max_constraint_rows)
                         .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    if !seed.is_empty() && seed.len() == rows.len() {
+                        metric_ws
+                            .restore_constraint_warmstart(seed)
+                            .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    } else {
+                        metric_ws.reset_constraint_warmstart();
+                    }
                     let borrowed: Vec<CompliantConstraintRow<'_>> = rows
                         .iter()
                         .map(|row| CompliantConstraintRow {
@@ -14915,27 +14936,25 @@ impl RoboticsWorld {
                         refsafe_enabled: self.config.refsafe_enabled,
                         constraint_tolerance: self.config.constraint_tolerance,
                     };
-                    step_discrete_metric_into(
+                    let receipt = step_discrete_metric_into(
                         &self.model,
                         &self.qpos,
                         &self.qvel,
                         &inputs,
-                        art_ws,
+                        &mut self.art_ws,
                         metric_ws,
-                        qn_out,
-                        vn_out,
+                        &mut qn,
+                        &mut vn,
                     )
-                    .map_err(RoboticsWorldError::DiscreteMetric)
+                    .map_err(RoboticsWorldError::DiscreteMetric)?;
+                    Ok::<_, RoboticsWorldError>((
+                        receipt,
+                        metric_ws.constraint_forces(rows.len()).to_vec(),
+                    ))
                 };
 
-                let mut rec = run_dual_pass(
-                    &owned_rows,
-                    &mut self.art_ws,
-                    &mut self.metric_ws,
-                    &mut qn,
-                    &mut vn,
-                )?;
-                let pass1_forces = self.metric_ws.constraint_forces(owned_rows.len()).to_vec();
+                let (first_receipt, pass1_forces) =
+                    run_dual_pass(&owned_rows, &self.dual_warmstart)?;
 
                 // Pass 2: append bilateral Coulomb box-friction rows bounded by `[-mu_j * f_n, +mu_j * f_n]`
                 // whenever any frictional contact carried positive normal reaction in Pass 1.
@@ -14992,18 +15011,10 @@ impl RoboticsWorld {
                     }
                 }
 
-                let final_forces = if added_friction_rows {
-                    self.metric_ws.reset_constraint_warmstart();
-                    rec = run_dual_pass(
-                        &owned_rows,
-                        &mut self.art_ws,
-                        &mut self.metric_ws,
-                        &mut qn,
-                        &mut vn,
-                    )?;
-                    self.metric_ws.constraint_forces(owned_rows.len()).to_vec()
+                let (rec, final_forces) = if added_friction_rows {
+                    run_dual_pass(&owned_rows, &[])?
                 } else {
-                    pass1_forces
+                    (first_receipt, pass1_forces)
                 };
 
                 let mut outcomes = Vec::with_capacity(prepared_contacts.len());
@@ -18666,6 +18677,31 @@ mod tests {
             assert!((out[8] - 4.0e-5).abs() < 1.0e-12);
             // Force sensor must be finite and reflect equality load cleanly.
             assert!(out[9].is_finite() && out[10].is_finite() && out[11].is_finite());
+
+            if matches!(lane, RoboticsSolverLane::DualScalarBox) {
+                // The two limits and equality share one warm-started solve.
+                // An intervening preview or restore must reproduce its work too.
+                let cp = w.checkpoint();
+                let reference = w.step(0.002, &cmd).unwrap().metric_receipt;
+                let bits = |q: &[f64]| q.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                let q = bits(w.qpos());
+                let v = bits(w.qvel());
+                for preview in [false, true] {
+                    w.restore(&cp).unwrap();
+                    w.prepare_substep(0.002, &cmd).unwrap();
+                    if preview {
+                        let (qp, vp, report) = w.preview_substep(&[]).unwrap();
+                        assert_eq!(bits(&qp), q);
+                        assert_eq!(bits(&vp), v);
+                        assert_eq!(report.metric_receipt, reference);
+                    }
+                    let replay = w.finish_substep(&[]).unwrap();
+                    assert_eq!(bits(w.qpos()), q);
+                    assert_eq!(bits(w.qvel()), v);
+                    assert_eq!(replay.metric_receipt, reference);
+                }
+                w.restore(&cp).unwrap();
+            }
 
             // Toggling equality off between steps must NOT trigger stale multiplier length error.
             w.set_equality_active(eq_idx, false).expect("deactivate");
