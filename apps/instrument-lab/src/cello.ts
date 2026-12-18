@@ -2,7 +2,7 @@ import "./cello.css";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { celloStage } from "./celloStage";
 import { decodePrelude, scoreStrip, verifyRecording } from "./celloPrelude";
-import { readAir, secondMoment, type Air } from "./celloAcoustics";
+import { readAir, readModes, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
 
 const el = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
@@ -71,7 +71,7 @@ async function start() {
   // Other Lab instruments can be built without these generated native traces.
   const assets = import.meta.glob<string>(["./cello-stroke.bin","./cello-rocking.bin","./cello-bridge.bin",
     "./cello-performance/cello-*.bin","./cello-performance/cello-prelude.mp3",
-    "./cello-performance/gold/cello-*.bin","./cello-performance/gold/cello-prelude.mp3",
+    "./cello-performance/cello-modes.bin","./cello-performance/gold/cello-*.bin","./cello-performance/gold/cello-prelude.mp3",
     "./cello-performance/gold/cello-centre.flac",
     "./cello-performance/cello-centre.flac"],{query:"?url", import:"default", eager:true});
   async function load(path: string) {
@@ -117,6 +117,33 @@ async function start() {
   const graph=el<HTMLCanvasElement>("spectrum");
   let air:Air|undefined, chart:ReturnType<typeof spectralView>|undefined, pending=false;
   let lens="whole", rocking=false, scanning=false, solo=false, band=440;
+  const mode=el<HTMLSelectElement>("mode"),glyphs=el("glyphs");
+  el("modes-view").hidden=!music;
+  mode.onchange=()=>paint();
+  glyphs.onclick=()=>{pressed(glyphs,glyphs.getAttribute("aria-pressed")!=="true");paint();};
+  let modes:PlateModes|undefined,loadingModes:ArrayBuffer|undefined;
+  async function motionData(){
+    if(!music || modes || loadingModes===raw)return;
+    const owner=loadingModes=raw;
+    const duration=take.count/take.rate;
+    mode.disabled=true;
+    el("mode-status").textContent="Loading shell velocities…";
+    try{
+      const field=await readModes(await load(takePath(gold)+"cello-modes.bin"),owner,duration);
+      if(owner!==raw)return;
+      const pick=mode.value;
+      mode.replaceChildren(new Option("All 16 modes","-1"),
+        ...field.hz.map((f,i)=>new Option((i+1)+" · "+f.toFixed(1)+" Hz",String(i))));
+      mode.value=pick;
+      modes=field;
+      mode.disabled=false;
+      el("mode-status").textContent="";
+      if(lens==="modes")paint();
+    }catch(error){
+      if(owner===raw)el("mode-status").textContent="Plate data unavailable. Select Modes to retry.";
+      console.error(error);
+    }finally{if(loadingModes===owner)loadingModes=undefined;}
+  }
   let stress=true;
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
@@ -137,9 +164,19 @@ async function start() {
   const thermal = scope(el("link"),"#ff9969",false,take.rate);
   const sound = scope(el("sound"),"#a7c6ff",false,take.rate), wave = scope(el("wave"),"#ffbf72",true);
   let bowPeak = peak(take.traction), linkPeaks = take.links.map(peak);
+  const resultant=el("resultant"),phase=el("phase");
+  for(const b of [resultant,phase])b.onclick=()=>{pressed(b,b.getAttribute("aria-pressed")!=="true");paint();};
+  const totalPeaks=()=>take.links.map((row,i)=>{
+    const other=ribbon?.normalLinks[i];
+    if(!other)return peak(row);
+    let max=0;
+    for(let k=0;k<row.length;k++)max=Math.max(max,row[k]!**2+other[k]!**2);
+    return Math.sqrt(max);
+  });
   const quantity=el<HTMLSelectElement>("quantity");
   quantity.hidden=!prelude;
   let ribbon=prelude?.ribbon ? prelude : undefined;
+  let both=totalPeaks();
   for(const node of document.querySelectorAll<HTMLElement>("[data-ribbon]"))
     node.hidden=!ribbon;
   if(prelude && !ribbon) el("single-contact").hidden=false;
@@ -171,6 +208,7 @@ async function start() {
   const thermalView=()=>quantity.value==="heat" || quantity.value==="near";
   let reactions=prelude ? [...take.links,...prelude.normalLinks] : take.links;
   quantity.onchange=()=>{
+    resultant.hidden=!ribbon || quantity.value==="normal";
     const labels:Record<string,string>={
       velocity:"Notch velocity along the bow direction in millimetres per second",
       force:"Signed bridge reaction parallel to the hair in newtons",
@@ -199,7 +237,8 @@ async function start() {
     return listener===i ? prelude?.micGain ?? 1 : 0;
   }
   const lessons:Record<string,string>={
-    whole:music ? "Amber follows the bow pull. Mint follows the selected string’s reaction. The ribbons trace 24 ms back from the arrows on separate scales. Drag to rotate."
+    modes:"The lowest 16 modes drive this view. Select one to see its nodes. Rotate for the back plate. Playback shows 24 ms RMS speed. Slow motion reveals direction. Colours and arrows scale to the current peak across both plates.",
+    whole:music ? "Amber shows bow pull. Mint follows the selected string’s bridge reaction. Resultant combines the two axes. The ribbons trace 24 ms of force. Try Modes to see the plates vibrate."
       : "Amber shows the bow pulling the D string. Mint marks the selected string’s reaction. Drag to rotate or try Slow motion to catch a slip.",
     bridge:"Amber shows the pull of the bow. Green shows the bridge pushing back on the selected string. Try slow motion to catch a slip.",
     inside:"The top is lifted away. String forces rock the bridge, pressing one foot into the plate as the other lifts. The arrows show the estimated changes in load.",
@@ -270,7 +309,7 @@ async function start() {
     };
   }
   function explain() {
-    const stringsVisible=lens!=="air" && lens!=="spectrum";
+    const stringsVisible=lens!=="air" && lens!=="spectrum" && lens!=="modes";
     el("explain").textContent=prelude && stringsVisible && thermalView()
       ? (quantity.value==="heat" ? "The bow leans on this side of the ribbon. " : "This side carries less pressure. ") +
         "Orange shows warm rosin. Partial means one side grips while the other slips."
@@ -289,6 +328,7 @@ async function start() {
     if (scanning && lens==="spectrum") pause();
     fieldStatus.hidden=true;
     stage?.view(name,stress);
+    if(name==="modes")void motionData();
     if (name==="air" || name==="spectrum") {
       if (pending) fieldStatus.hidden=false;
       else void acousticData();
@@ -306,7 +346,8 @@ async function start() {
     const normal=quantity.value==="normal" ? ribbon : undefined;
     const forces=normal ? normal.normalLinks : take.links;
     const force=forces[string]![sample]!;
-    const maxForce=(normal ? normalPeaks! : linkPeaks)[string]!;
+    const combined=!!ribbon && lens==="whole" && !normal && resultant.getAttribute("aria-pressed")==="true";
+    const maxForce=(combined ? both : normal ? normalPeaks! : linkPeaks)[string]!;
     seek.value = String(sample);
     el("time").textContent = music ? clock(sample/take.rate)+" / "+clock(take.count/take.rate)
       : ((sample+1)/take.rate).toFixed(3) + " s";
@@ -348,8 +389,9 @@ async function start() {
     const average=lens==="bridge" && stress && source;
     stage?.update(take.position(sample),!take.load[sample],
       {links:reactions.map(row=>row[sample]!),index,live:Boolean(source),pair:rocking,
+       modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
        signal:{at:sample,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
-         normal:!!normal,rate:take.rate,traction:take.traction,
+         normal:!!normal,resultant:combined,phase:phase.getAttribute("aria-pressed")==="true",rate:take.rate,traction:take.traction,
          slip,parallel:take.links,perpendicular:ribbon?.normalLinks,
          contact:take.contact(sample),bowPeak,linkPeak:maxForce,levels:rows===forces ? levels : forces.map(rmsWindow)},
        rise:heat ? rows.map(row=>row[sample]!) : undefined, bridgeSide:quantity.value==="near",
@@ -542,6 +584,8 @@ async function start() {
       field=stereo;
       centreField=mono;
       take=prelude=ribbon=next;
+      modes=undefined;
+      if(lens==="modes")void motionData();
       positions=next.positions;
       if(audio) [buffer,centreBuffer]=audio;
       air=probes;
@@ -554,6 +598,7 @@ async function start() {
       reactions=[...next.links,...next.normalLinks];
       bowPeak=peak(next.traction);
       linkPeaks=next.links.map(peak);
+      both=totalPeaks();
       velocityPeaks=next.velocities.map(peak);
       normalPeaks=next.normalLinks.map(peak);
       temperaturePeak=Math.max(...next.rise.map(peak),...next.bridgeRise.map(peak));

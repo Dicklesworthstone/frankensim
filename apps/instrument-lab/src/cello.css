@@ -312,6 +312,25 @@ summary::marker { color: var(--gold); }
   background: #10151b; border-bottom: 1px solid var(--line);
 }
 .visual nav button { flex: 1; padding-inline: 4px; min-height: 40px; }
+.visual:not([data-lens=modes]) :is(.mode-tools,.mode-scale),
+.visual[data-lens=modes] :is(#scene-note,#renderer,#show-forces,#forces),
+.stage:has(#mode-status:not(:empty)) .mode-scale { display:none; }
+.mode-tools { position:absolute; left:12px; top:12px; display:flex; flex-wrap:wrap; gap:5px;
+  max-width:calc(100% - 78px); font-size:12px; }
+.mode-tools select,.mode-tools button { background:#091625ed; font-size:12px; min-height:38px; padding:0 10px; }
+.mode-tools button[aria-pressed=true] { color:#a5ffea; background:#10453e; border-color:#44cdb0; }
+#mode-status:not(:empty) { padding:8px; background:#071220eb; border-radius:8px; }
+.mode-scale { position:absolute; bottom:10px; left:50%; transform:translateX(-50%);
+  display:flex; gap:8px; align-items:center; width:min(380px,94%); pointer-events:none;
+  padding:10px 13px; background:#060f1eef; color:#eef6ff; font:11px var(--mono); border-radius:8px; }
+.mode-scale i { flex:1; height:6px; background:linear-gradient(90deg,#b0fcff,#17bfff,#2043bb,#091529,#bb3426,#ff8932,#ffef9e); }
+.mode-scale.rms i { background:linear-gradient(90deg,#061122,#173988,#1486a6,#20debe,#ffdb6e); }
+.mode-scale output { color:#ffdfa4; }
+@media(max-width:440px) {
+  .mode-tools { left:7px; top:9px; gap:3px; }
+  .mode-tools select,.mode-tools button { font-size:11px; padding-inline:6px; }
+  .mode-scale { bottom:6px; font-size:10px; }
+}
 .visual nav [aria-pressed=true] { color: #ffcd90; background: #392c21; border-color: #745335; }
 #wide { flex:none; display:grid; place-items:center; width:42px; color:#a7bcce; }
 #wide[aria-pressed=true] path { display:none; }
@@ -332,13 +351,13 @@ summary::marker { color: var(--gold); }
 .visual #instrument { inset: 0; height: 100%; }
 .visual .stage {
   background:
-    radial-gradient(ellipse at 34% 30%, #83593965, transparent 48%),
-    radial-gradient(ellipse at 62% 38%, #2d4356, #0e1a29 50%, #04080f 88%);
+    radial-gradient(ellipse at 27% 27%, #99684352, transparent 47%),
+    radial-gradient(ellipse at 61% 43%, #355461, #10212c 47%, #030710 83%);
 }
 .visual .stage::before {
   mask-image:none;
-  background:linear-gradient(125deg,#ffc27f10,transparent 40%),
-    radial-gradient(ellipse at 52% 49%,transparent 37%,#0209149c 98%);
+  background:linear-gradient(121deg,transparent 9%,#ffc6840c 17%,transparent 26%,#ffce930b 29%,transparent 43%),
+    radial-gradient(ellipse at 56% 42%,transparent 32%,#020813a6 96%);
 }
 .visual #renderer { top: 12px; right: auto; left: 12px; bottom: auto; color: #b5c6d3; font-size:10px; text-shadow:0 1px 3px #000; }
 .zoom { position: absolute; right: 12px; top: 12px; display: grid; gap: 5px; }
@@ -356,6 +375,9 @@ summary::marker { color: var(--gold); }
   .camera button { padding:0 9px; min-height:41px; }
 }
 .visual:not([data-lens=whole]) .camera, .visual[data-lens=whole] #scene-note { display: none; }
+.visual:not([data-lens=whole]) :is(#resultant,#phase),
+.visual:has(#neck[aria-pressed=true],#show-forces[aria-pressed=false]) :is(#resultant,#phase) { display:none; }
+@media(max-width:790px){#phase{display:none;}}
 .part { text-shadow: 0 1px 4px #000; }
 .lesson { background: #11171c; border-top: 1px solid var(--line); padding: 12px 17px; }
 #explain { font-size: 13px; color: #c3cdd5; line-height: 1.5; }
@@ -477,7 +499,8 @@ details + details { margin-top: 16px; }
   #tune { min-height: 28px; }
 }
 @media(max-width: 370px) {
-  .visual nav button { flex: auto; }
+  .visual nav button { flex: auto; padding-inline:1px; font-size:10px; }
+  .visual nav { gap:0; }
   #experiment button { padding-inline: 6px; }
   .visual #renderer { max-width: 95px; }
 }

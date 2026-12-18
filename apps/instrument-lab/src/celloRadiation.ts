@@ -34,6 +34,85 @@ export function fieldMap(rms:boolean, contours=true) {
   return texture;
 }
 
+// The plate is still the specimen mesh. At subdivision points interpolate
+// the scalar field and at original nodes project glyphs along the normal.
+export function modalSkin(plate:ReturnType<typeof import("./luthier").plate>){
+  const {piece,n,points,smooth,edges}=plate;
+  const g=piece.geometry.clone();
+  const uv=g.getAttribute("uv") as T.BufferAttribute;
+  uv.setUsage(T.DynamicDrawUsage);
+  const signed=fieldMap(false), power=fieldMap(true);
+  const enamel=new T.MeshStandardMaterial({map:signed,emissive:0xffffff,emissiveMap:signed,
+    emissiveIntensity:.31,roughness:.56,side:T.DoubleSide});
+  const field=new T.Mesh(g,enamel);
+  field.receiveShadow=field.castShadow=true;
+  const marked=new Set<string>(), selected:number[]=[];
+  for(let i=0;i<n;i++){
+    const p=points[i]!;
+    const key=Math.round(p.x/.041)+","+Math.round(p.y/.041);
+    if(marked.has(key))continue;
+    marked.add(key);
+    selected.push(i);
+  }
+  // One batched draw per plate, with a fine shaft and a flared tip.
+  const arrows=new T.BufferGeometry(),ix:number[]=[];
+  const sides=6, stride=sides*4;
+  const shaft=new T.BufferAttribute(new Float32Array(selected.length*stride*3),3);
+  const tint=new T.BufferAttribute(new Float32Array(shaft.array.length),3);
+  const tangents=selected.map((i,j)=>{
+    const normal=smooth[i]!,x=new T.Vector3(0,1,0).cross(normal).normalize();
+    const y=normal.clone().cross(x);
+    return Array.from({length:sides},(_,k)=>{
+      for(let ring=0;ring<3;ring++){
+        const a=j*stride+ring*sides+k,b=a-k+(k+1)%sides;
+        ix.push(a,b,a+sides,a+sides,b,b+sides);
+      }
+      const t=k*2*Math.PI/sides;
+      return x.clone().multiplyScalar(Math.cos(t)).addScaledVector(y,Math.sin(t));
+    });
+  });
+  arrows.setAttribute("position",shaft.setUsage(T.DynamicDrawUsage));
+  arrows.setAttribute("color",tint.setUsage(T.DynamicDrawUsage));
+  arrows.setIndex(ix);
+  const vectors=new T.Mesh(arrows,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false}));
+  vectors.frustumCulled=false;
+  field.add(vectors);
+  piece.parent!.add(field);
+  field.visible=false;
+  const p=new T.Vector3(),gold=new T.Color(0xffed97),blue=new T.Color(0x35d9ff);
+  return {
+    n,
+    visible(on:boolean){piece.visible=!on;field.visible=on;},
+    show(speed:Float32Array,start:number,limit:number,rms:boolean,glyphs:boolean){
+      enamel.map=enamel.emissiveMap=rms?power:signed;
+      for(let i=0;i<n;i++)uv.setXY(i,(rms?0:.5)+speed[start+i]!/(limit*(rms?1:2)),.5);
+      for(const [a,b,k] of edges)uv.setXY(k,(uv.getX(a)+uv.getX(b))/2,.5);
+      uv.needsUpdate=true;
+      vectors.visible=glyphs;
+      if(!glyphs)return;
+      selected.forEach((node,j)=>{
+        const value=speed[start+node]!/limit, size=Math.abs(value);
+        const length=.082*size, width=Math.min(1,size*4);
+        const color=value<0?blue:gold;
+        const origin=points[node]!, normal=smooth[node]!;
+        const radii=[.00138,.00138,.005,0];
+        for(let ring=0;ring<4;ring++){
+          const u=ring===0?0:ring===3?1:.74;
+          const z=.003+(value<0 ? 1-u : u)*length;
+          for(let k=0;k<sides;k++){
+            const index=j*stride+ring*sides+k;
+            p.copy(origin).addScaledVector(normal,z).addScaledVector(tangents[j]![k]!,width*radii[ring]!);
+            shaft.setXYZ(index,p.x,p.y,p.z);
+            const light=.025+.975*u*u;
+            tint.setXYZ(index,color.r*light,color.g*light,color.b*light);
+          }
+        }
+      });
+      shaft.needsUpdate=tint.needsUpdate=true;
+    },
+  };
+}
+
 // A radial slice of the front half-space at bridge height. Vertices are
 // in metres, including the one-metre contour and the three microphones.
 export function radiation(air:Air, origin:T.Vector3) {

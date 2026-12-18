@@ -10,7 +10,7 @@ import { decodePrelude, verifyRecording } from "../src/celloPrelude.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3 } from "three";
-import { readAir, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
+import { readAir, readModes, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
 const bytes = readFileSync(new URL("../src/cello-stroke.bin", import.meta.url));
 const take = decodeStroke(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
@@ -63,6 +63,53 @@ test("G0. The carved crown passes through each notch, independent of string orde
     slots.forEach(({x,z},j)=>{distance[j]=Math.min(distance[j],Math.hypot(point.x-x,point.z-z));});
   }
   assert.ok(distance.every(d=>d<1e-7));
+});
+
+test("G3. The reaction history traces both signed components in one frame",()=>{
+  const parent=new Group(),draw=forceRibbon(parent,"#ffffff",3000);
+  const x=new Float32Array([0,3]), y=new Float32Array([0,-4]);
+  draw(x,1,new Vector3(),new Vector3(0,1,0),new Vector3(1,0,0),.001,5,
+    {values:y,axis:new Vector3(0,0,-1)});
+  const p=parent.children[0].geometry.getAttribute("position");
+  assert.ok(Math.abs(p.getX(1)-.6)<1e-6 && Math.abs(p.getZ(1)-.8)<1e-6);
+});
+
+test("G3. Signed plate velocities cancel before RMS and solo uses the same clock",()=>{
+  const m={count:2,rate:1500,hz:[80,120],shapes:new Float32Array([1,1,1,-1]),
+    codes:new Int8Array([2,-2,-3,3])};
+  const out=new Float32Array(2);
+  plateVelocity(m,0,false,-1,out);
+  assert.deepEqual([...out],[0,8]);
+  plateVelocity(m,1/1500,false,0,out);
+  assert.deepEqual([...out],[-9,-9]);
+  plateVelocity(m,0,true,-1,out);
+  assert.equal(out[0],0);
+  assert.ok(Math.abs(out[1]-Math.sqrt((8**2+18**2)/2))<1e-6);
+});
+
+test("G3. Both plates share the playing clock and use the selected material's modes",async()=>{
+  const file=(folder,name)=>{
+    const b=readFileSync(join(performanceDir,folder,name+".bin"));
+    return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+  };
+  const raw=file("","cello-prelude"),duration=decodePrelude(raw).count/3000;
+  const gold=file("gold","cello-modes");
+  await assert.rejects(readModes(gold,raw,duration),/another performance/);
+  const wood=await readModes(file("","cello-modes"),raw,duration);
+  const metal=await readModes(gold,file("gold","cello-prelude"),duration);
+  assert.notDeepEqual(wood.hz,metal.hz);
+  for(const m of [wood,metal]){
+    assert.equal(m.hz.length,16);
+    assert.deepEqual(m.sizes,[3143,3112]);
+    const out=new Float32Array(6255);
+    plateVelocity(m,.2,false,-1,out);
+    const expected=out.slice();
+    for(const side of [out.slice(0,3143),out.slice(3143)])assert.ok(peak(side)>0);
+    plateVelocity(m,duration,true,-1,out);
+    assert.ok(out.every(x=>Number.isFinite(x)&&x>=0));
+    plateVelocity(m,.2,false,-1,out);
+    assert.deepEqual(out,expected);
+  }
 });
 
 test("G1. The pressure front travels at the model sound speed and spreads as 1/r", () => {

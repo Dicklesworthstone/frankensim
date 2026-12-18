@@ -63,6 +63,56 @@ def stroke_field(hits, dest):
     pack(dest/"cello-air-stroke.bin", raw, direct, force,
          (common-delta, common, common+delta), acc, lead)
 
+def plate_motion(dest, take, forces, model):
+    """Low-order normal velocities from the same shell modes and eight loads."""
+    body, _, flux, *_ = model
+    ids = np.argsort(body[:, 0])[:16]
+    # Sum area vectors and volume flux at shared material seams before
+    # dividing. Keep the first occurrence order used by plate() in the viewer.
+    offset = 0
+    pieces = {"top": [], "back": []}
+    for name, nodes, tri, outside in shell.geometry(shell.TABLE.read_bytes()):
+        if not outside:
+            continue
+        plate = name.split("-")[0]
+        if plate in pieces:
+            pieces[plate].append(np.column_stack((nodes[:, :3], shell.patches(nodes, tri),
+                                                  flux[offset:offset+len(nodes)][:, ids])))
+        offset += len(nodes)
+    shapes = []
+    for rows in pieces.values():
+        data = np.vstack(rows)
+        _, first, index = np.unique(data[:, :3], axis=0, return_index=True, return_inverse=True)
+        totals = np.zeros((len(first), 3+len(ids)))
+        np.add.at(totals, index.ravel(), data[:, 3:])
+        area = np.linalg.norm(totals[:, :3], axis=1)
+        if np.any(area <= 0):
+            raise ValueError("Degenerate plate patch")
+        shapes.append((totals[:, 3:]/area[:, None])[np.argsort(first)])
+
+    # Project the recorded reactions at full rate before the velocity
+    # recurrence. Low-pass for display only, independently of the audio.
+    stride = 32
+    velocity = np.empty(((len(forces)+stride-1)//stride, len(ids)), dtype=float)
+    for j, i in enumerate(ids):
+        mode = body[i]
+        impulse = shell.kernels(np.array([[*mode[:2], 1.]]), np.ones((1, 1)), acceleration=False)
+        response = signal.oaconvolve(forces @ mode[2:], impulse[0])[:len(forces)]
+        velocity[:, j] = signal.resample_poly(response, 1, stride)
+    scale = np.max(abs(velocity), axis=0)
+    if not np.all((scale > 0) & np.isfinite(scale)):
+        raise ValueError("Invalid modal velocity")
+    codes = np.rint(127*np.sign(velocity)*np.sqrt(abs(velocity)/scale)).astype("i1")
+    info = dict(rate=RATE//stride, count=len(codes), sizes=list(map(len, shapes)),
+                hz=(body[ids, 0]/(2*np.pi)).tolist(), take=hashlib.sha256(take).hexdigest())
+    meta = json.dumps(info).encode()
+    meta += b" "*(-len(meta)%4)
+    with (dest/"cello-modes.bin").open("xb") as out:
+        out.write(b"PLV1"+struct.pack("<I", len(meta))+meta)
+        (np.vstack(shapes)*scale/127**2).astype("<f4").tofile(out)
+        codes.tofile(out)
+
+
 def prelude_field(basis, run, dest, elements):
     take = (run/"cello-prelude.bin").read_bytes()
     base, h = header(take)
@@ -75,6 +125,7 @@ def prelude_field(basis, run, dest, elements):
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if not np.array_equal(body.ravel(), controls):
         raise ValueError("The shell reduction differs from the played instrument")
+    plate_motion(dest, take, forces, model)
     rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
     centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)
     assert rate == centre_rate == RATE and len(data) == len(stereo) == len(centre) == h["count"]*16

@@ -31,24 +31,28 @@ export function varnish(maple=false) {
       const ring=rings[i]!+drift+.45*s+.21*t+random()*.13;
       const band=(.5+.5*cos(ring))**5;
       const flame=sin(fold+.022*x+2*s+1.4*t+.37*sin(.093*x+.07*j));
-      const worn=.56+.15*sin(x*.016+.017*y+1.2*s)+.09*cos(.032*j-.018*x+2*t)+.09*ripple;
+      // Long broken islands of amber ground beneath a red-brown glaze.
+      // The growth rings match across the joint. Wear and polish do not.
+      const stain=.50+.23*sin(i*.016+.017*y+1.8*s)+.12*cos(.032*j-.018*i+2*t)
+        +.09*sin(.067*i+.038*j+2.6*s)+.04*cos(.24*i+.052*j)+.035*ripple;
+      const worn=smoothstep(stain,.08,1);
       const fibre=pores[Math.floor(i+drift+2)%w]!;
-      const amber=worn**2, pore=fibre*.89+random();
-      const value=1+(maple ? .19*flame-.046*band : -.26*band+.025*flame)
-        +.115*pore+.043*sin(.34*ring+.005*j);
+      const amber=worn**1.7, pore=fibre*.89+random();
+      const value=1+(maple ? .23*flame-.046*band : -.28*band+.027*flame)
+        +.10*pore+.047*sin(.34*ring+.005*j);
       // Pigment is deeper on the ribs. Flecks of the amber ground show
       // through the darker red glaze where the finish is thinner.
-      dye[k]=Math.min(255,((maple?106:136)+87*amber)*value);
-      dye[k+1]=((maple?34:43)+86*amber)*value;
-      dye[k+2]=(9+28*amber)*value;
+      dye[k]=Math.min(255,((maple?99:109)+98*amber)*value);
+      dye[k+1]=((maple?30:32)+86*amber)*value;
+      dye[k+2]=(7+29*amber)*value;
       dye[k+3]=255;
       grain[k]=255;
-      grain[k+1]=Math.round(84+60*worn+38*band+28*pore);
+      grain[k+1]=Math.round(101+75*worn+29*band+25*pore);
       grain[k+2]=0;
       grain[k+3]=255;
       // Faint corrugation of the softer earlywood beneath the finish.
       // Mirror the cross-grain derivative at the centre joint.
-      relief[k]=128+Math.sign(i-w/2)*(24*sin(ring)*band+2*s+6*pore);
+      relief[k]=128+Math.sign(i-w/2)*(16*sin(ring)*band+1.5*s+5*pore);
       relief[k+1]=128+(maple?13*flame:2*t)+3*pore;
       relief[k+2]=255;
       relief[k+3]=255;
@@ -61,11 +65,12 @@ export function varnish(maple=false) {
     texture.generateMipmaps=true;
     texture.minFilter=T.LinearMipmapLinearFilter;
     texture.magFilter=T.LinearFilter;
-    texture.anisotropy=8;
+    texture.anisotropy=16;
     texture.needsUpdate=true;
   }
   return new T.MeshPhysicalMaterial({map,roughnessMap,normalMap,normalScale:new T.Vector2(.52,.52),
-    roughness:.68,clearcoat:.84,clearcoatRoughness:.12,ior:1.5,side:T.DoubleSide});
+    roughness:.68,clearcoat:.89,clearcoatRoughness:.34,clearcoatRoughnessMap:roughnessMap,
+    clearcoatNormalMap:normalMap,clearcoatNormalScale:new T.Vector2(.11,.11),ior:1.5,side:T.DoubleSide});
 }
 
 function model(group:T.Group,g:T.BufferGeometry,m:T.Material) {
@@ -78,7 +83,8 @@ function model(group:T.Group,g:T.BufferGeometry,m:T.Material) {
 // One continuous plate per side. The solver splits the table by material
 // region, duplicating the nodes along seams. Weld only coincident positions.
 // Interpolate the measured tangent planes at quarter triangles, leaving
-// every original node in place and the acoustic surface entirely untouched.
+// the acoustic mesh untouched. Cut the shallow fluting inside the
+// purfling on the visual skin only.
 export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshPhysicalMaterial) {
   const points:T.Vector3[]=[], normals:T.Vector3[]=[], faces:number[]=[];
   const index=new Map<string,number>(), boundary=new Map<string,[number,number]>();
@@ -166,11 +172,28 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
   // Cosine-weighted solid angle of a parallel strip from the table.
   // Approximate finite ends by the transverse strip in the other axis.
   const strip=(a:number,b:number,h:number)=>.5*(b/Math.hypot(b,h)-a/Math.hypot(a,h));
-  const tint=points.flatMap(({x,y,z})=>{
+  const sign=top?1:-1;
+  const holes=loops.filter(loop=>loop.every(i=>points[i]!.y<0)).flat().map(i=>points[i]!);
+  const tint=points.flatMap(({x,y,z},i)=>{
     let distance2=.089**2;
-    for(const p of rim) distance2=Math.min(distance2,(x-p.x)**2+(y-p.y)**2);
+    let nearest: T.Vector3|undefined;
+    for(const p of rim){
+      const d=(x-p.x)**2+(y-p.y)**2;
+      if(d<distance2){distance2=d;nearest=p;}
+    }
     const distance=Math.sqrt(distance2);
-    const glaze=(1-smoothstep(distance,.008,.088))*(.92+.08*sin(51*y+10*x));
+    // Recurve into the edge channel with its analytic tangent. Do not
+    // move the outer boundary, apertures or bridge seats.
+    if(nearest && distance>.005 && distance<.032){
+      const u=(distance-.005)/.027;
+      const depth=.0015*sin(PI*u)**2,slope=.0015*PI/.027*sin(2*PI*u);
+      g.getAttribute("position").setZ(i,z-sign*depth);
+      const n=smooth[i]!.clone().addScaledVector(new V(x-nearest.x,y-nearest.y,0),slope/distance).normalize();
+      g.getAttribute("normal").setXYZ(i,n.x,n.y,n.z);
+    }
+    let edge=.015**2;
+    if(top && y<-.11 && y>-.315)for(const p of holes)edge=Math.min(edge,(p.x-x)**2+(p.y-y)**2);
+    const glaze=(1-smoothstep(distance,.004,.069))*(.80+.18*sin(51*y+10*x));
     const h=Math.max(.008,.025+.16*(.19-y)-z);
     const board=strip(-.03-x,.03-x,h)*strip(-.127-y,.21-y,h);
     const w=lerp(.015,.032,smoothstep(y,-.48,-.32));
@@ -180,14 +203,14 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
     const d=abs(y+.2135);
     const bridge=.5*(1-d/Math.hypot(d,.087))*strip(-.047-x,.047-x,d+.009);
     const feet=exp(-(((abs(x)-.035)/.013)**2+((y+.2135)/.011)**2));
-    const occlusion=top ? (1-.88*board)*(1-.91*tail)*(1-.72*bridge)*(1-.84*feet) : 1;
+    const occlusion=top ? (1-.88*board)*(1-.91*tail)*(1-.72*bridge)*(1-.84*feet)
+      *(.42+.58*smoothstep(Math.sqrt(edge),0,.009)) : 1;
     return [occlusion*(1-.66*glaze),occlusion*(1-.88*glaze),occlusion*(1-.86*glaze)];
   });
   g.setAttribute("color",new T.Float32BufferAttribute(tint,3));
   const wood=finish.clone();
   wood.vertexColors=true;
-  model(parent,g,wood);
-  const sign=top?1:-1;
+  const piece=model(parent,g,wood);
   for(const loop of loops){
     const rim=loop.flatMap((a,i)=>[points[a]!,points[half(a,loop[(i+1)%loop.length]!)]!]);
     const outer=rim.some(p=>p.y>0);
@@ -200,11 +223,11 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
     const profile=outer ?
       [[.007,-.0027],[.001,-.0027],[-.0009,-.0018],[-.00145,0],[-.001,.0016],
        [.0004,.00245],[.0024,.002],[.0037,.00145],[.00435,.00132],[.0053,.00118],
-       [.006,.00106],[.008,.00062],[.011,-.0008]] :
-      [[.0002,.0004],[0,0],[.00025,-.0007],[.00025,-.0045],[.001,-.005]];
+       [.006,.00106],[.007,.00049],[.008,-.0002]] :
+      [[-.0017,-.0005],[-.001,.00024],[-.00038,.00031],[0,0],[0,-.0007],[-.00018,-.0044],[-.0012,-.005]];
     const tones=outer ?
       [0x401905,0x602405,0x9c4512,0xc37629,0xe5a452,0xbf6e2b,0x7b2f0a,0x170d08,
-       0xe9c589,0x170d08,0x742707,0x5c1a06] : [0x672408,0x30160b,0x130b06,0x080404];
+       0xe9c589,0x170d08,0x742707,0x5c1a06] : [0x531900,0xaa4d13,0x361609,0x140804,0x0a0503,0x060303];
     const pos:number[]=[],colors:number[]=[],ix:number[]=[];
     const stride=tones.length*2;
     rim.forEach((p,i)=>{
@@ -233,9 +256,12 @@ export function plate(parent:T.Group, parts:Shell[], top:boolean, finish:T.MeshP
       const n=new V().fromBufferAttribute(ns,i).add(new V().fromBufferAttribute(ns,i+1)).normalize();
       for(const k of [i,i+1])ns.setXYZ(k,n.x,n.y,n.z);
     }
-    model(parent,roll,new T.MeshPhysicalMaterial({vertexColors:true,roughness:.29,
-      clearcoat:.54,clearcoatRoughness:.2,side:T.DoubleSide}));
+    model(parent,roll,new T.MeshPhysicalMaterial({vertexColors:true,roughness:outer ? .32 : .76,
+      clearcoat:outer ? .54 : .05,clearcoatRoughness:.2,side:T.DoubleSide}));
   }
+  // Keep the welded solver nodes and their display subdivision explicit.
+  return {piece,n,points,smooth,edges:Array.from(mid,([key,i])=>
+    [Math.floor(key/n),key%n,i] as const)};
 }
 
 // Quarter-cut, unfinished maple. Rays cross the narrow fibres on the
@@ -285,11 +311,11 @@ export function carvedBridge(parent:T.Group, notches:T.Vector3[], feet:T.Vector3
   const wing=(side:number,foot:T.Vector3)=>{
     const x=side*foot.x*1000,z=foot.z*1000;
     const path=[
-      [46,95,44,76,39,65],[34,70],[36,75,33,79,30,78],
-      [21,76,17,63,22,57],[27,51,33,56,32,63],[45,52],
-      [45,52,39,53,36,51],[30,47,x-7,z+10,x-3,z+6],
-      [x+1,z+2,x+8,z+6,x+9,z+4],[x+9,z-1],
-      [x-10,z+1],[x-10,z+6],[x-6,z+7],[x-9,z+15,20,46,0,46],
+      [46,95,44,76,40,66],[38,64,34,69,35,71],[38,79,33,82,29,80],
+      [19,77,16,61,22,56],[27,52,34,55,32,63],[37,60,42,52,44,50],
+      [41,51,36,52,33,50],[27,44,x-7,z+11,x-3,z+6],
+      [x+1,z+3,x+7,z+6,x+9,z+4],[x+9,z-1],
+      [x-10,z+1],[x-10,z+5],[x-7,z+6],[x-8,z+16,21,47,0,47],
     ];
     return path.map(row=>row.map((v,i)=>i%2?v:side*v));
   };
@@ -308,11 +334,11 @@ export function carvedBridge(parent:T.Group, notches:T.Vector3[], feet:T.Vector3
     else outline.bezierCurveTo(x2!,z2!,x1!,z1!,x!,z!);
   }
   const heart=new T.Path();
-  heart.moveTo(0,69);
-  heart.bezierCurveTo(-2,75,-13,82,-11,87);
-  heart.bezierCurveTo(-9,92,-2,90,0,84);
-  heart.bezierCurveTo(2,90,9,92,11,87);
-  heart.bezierCurveTo(13,82,2,75,0,69);
+  heart.moveTo(0,65);
+  heart.bezierCurveTo(-2,74,-16,80,-13,87);
+  heart.bezierCurveTo(-10,94,-2,91,0,84);
+  heart.bezierCurveTo(2,91,10,94,13,87);
+  heart.bezierCurveTo(16,80,2,74,0,65);
   outline.holes.push(heart);
   const shape=new T.ExtrudeGeometry(outline,{depth:4.2,curveSegments:22,bevelSize:.39,bevelThickness:.39,bevelSegments:5});
   const p=shape.getAttribute("position"), uv=shape.getAttribute("uv");
@@ -346,16 +372,30 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
   const cane=new T.MeshPhysicalMaterial({color:0x782810,roughness:.32,clearcoat:.52,clearcoatRoughness:.21});
   const ivory=new T.MeshStandardMaterial({color:0xf7deb0,roughness:.52});
   const pearl=new T.MeshPhysicalMaterial({color:0xb6d3ca,roughness:.24,iridescence:.6});
-  const ribbon=new T.BoxGeometry(.65,width,.00088,1,48,1);
-  const colors=[], p=ribbon.getAttribute("position");
-  for(let i=0;i<p.count;i++){
-    const u=p.getY(i)/width;
-    const strand=.88+.08*sin(231*u)+.04*cos(53*u)-.29*Math.abs(2*u)**6;
-    colors.push(strand,strand,strand*.94);
-  }
-  ribbon.setAttribute("color",new T.Float32BufferAttribute(colors,3));
+  // Flattened hair bundles, all spanning the same frog and tip. Rounded
+  // cross sections catch the light individually at close range.
   const hair=ivory.clone();hair.vertexColors=true;
-  model(group,ribbon,hair).position.set(-.325,0,.001);
+  const ribbon=new T.BufferGeometry(), strands=48;
+  const pos:number[]=[],colors:number[]=[],indices:number[]=[];
+  for(let i=0;i<strands;i++){
+    const u=(i+.5)/strands-.5;
+    const base=.89+.06*sin(231*u)+.035*cos(53*u)-.24*abs(2*u)**6;
+    const radius=width/(2*strands);
+    for(let j=0;j<8;j++){
+      const t=PI*j/4;
+      for(const x of [-.65,0]){
+        pos.push(x,width*u+radius*cos(t),.00075+.00021*sin(t)+.00006*sin(173*u));
+        colors.push(base,base,base*.91);
+      }
+      const a=16*i+2*j,b=16*i+2*((j+1)%8);
+      indices.push(a,b,a+1,b,b+1,a+1);
+    }
+  }
+  ribbon.setAttribute("position",new T.Float32BufferAttribute(pos,3));
+  ribbon.setAttribute("color",new T.Float32BufferAttribute(colors,3));
+  ribbon.setIndex(indices);
+  ribbon.computeVertexNormals();
+  model(group,ribbon,hair);
   const camber=new T.CatmullRomCurve3([new V(-.65,0,.018),new V(-.46,0,.011),
     new V(-.19,0,.012),new V(-.05,0,.020),new V(.051,0,.024)]);
   const shaft=new T.TubeGeometry(camber,96,.0043,12);
@@ -400,6 +440,12 @@ export function bowModel(group:T.Group,width:number,ebony:T.Material,silver:T.Ma
   };
   wrap(-.014,.0222,.0052,.031,ebony,.071);
   wrap(-.048,.0203,.0046,.037,silver,.084);
+  // Silver lapping follows the cane's local slope under the thumb pad.
+  const wire=Array.from({length:1161},(_,k)=>{
+    const u=k/1160,t=2*PI*58*u;
+    return new V(-.066+.036*u,.00468*cos(t),.01878+.00302*u+.00468*sin(t));
+  });
+  model(group,new T.TubeGeometry(new T.CatmullRomCurve3(wire),1160,.00028,6),silver);
   wrap(.055,.024,.005,.016,silver);
   wrap(.055,.024,.0052,.007,ebony);
   for(const x of [.048,.062]) wrap(x,.024,.0054,.0018,silver);

@@ -6,6 +6,7 @@ export type ForceSample = {
   at:number; string:number; stringName:string; normal:boolean; traction:Float32Array; slip:Float32Array;
   parallel:Float32Array[]; perpendicular?:Float32Array[]; rate:number;
   bowPeak:number; linkPeak:number; contact:string; levels:number[];
+  resultant?:boolean; phase?:boolean;
 };
 
 export function phaseWindow(x:Float32Array,y:Float32Array,at:number,rate:number) {
@@ -33,8 +34,8 @@ export function forceRibbon(parent:T.Group, color:string, rate:number) {
   for(let i=0;i<count;i++){
     const k=4*i, fade=(1-i/count)**.64;
     const light=base.clone().lerp(new T.Color(0xffffff),.55*fade);
-    colors.setXYZW(k,base.r,base.g,base.b,.055*fade);
-    colors.setXYZW(k+1,base.r,base.g,base.b,.65*fade);
+    colors.setXYZW(k,base.r,base.g,base.b,.015*fade);
+    colors.setXYZW(k+1,base.r,base.g,base.b,.32*fade);
     for(let j=2;j<4;j++)colors.setXYZW(k+j,light.r,light.g,light.b,fade);
     if(i)for(const a of [k,k+2])faces.push(a-4,a-3,a, a,a-3,a+1);
   }
@@ -51,12 +52,12 @@ export function forceRibbon(parent:T.Group, color:string, rate:number) {
   parent.add(film);
   const point=new T.Vector3();
   return (values:Float32Array|undefined,at:number,origin:T.Vector3,time:T.Vector3,
-    height:T.Vector3,pixel:number,fullScale=0)=>{
+    height:T.Vector3,pixel:number,fullScale=0,cross?:{values:Float32Array;axis:T.Vector3})=>{
     film.visible=!!values && at>0;
     if(!film.visible || !values)return;
     const n=Math.min(count,at+1);
     let peak=0;
-    for(let i=0;i<n;i++)peak=Math.max(peak,Math.abs(values[at-i]!));
+    for(let i=0;i<n;i++)peak=Math.max(peak,Math.hypot(values[at-i]!,cross?.values[at-i]??0));
     if(!peak){film.visible=false;return;}
     // Limit local magnification to 4x so a decaying response dies
     // away instead of filling the entire diagram until the last sample.
@@ -68,6 +69,7 @@ export function forceRibbon(parent:T.Group, color:string, rate:number) {
       point.copy(origin).addScaledVector(time,j/(count-1));
       position.setXYZ(4*i,point.x,point.y,point.z);
       point.addScaledVector(height,values[at-j]!/scale);
+      if(cross)point.addScaledVector(cross.axis,cross.values[at-j]!/scale);
       position.setXYZ(4*i+1,point.x,point.y,point.z);
       position.setXYZ(4*i+2,point.x-unit.x,point.y-unit.y,point.z-unit.z);
       position.setXYZ(4*i+3,point.x+unit.x,point.y+unit.y,point.z+unit.z);
@@ -152,7 +154,7 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) 
   function leader(p:T.Vector2, left:boolean, title:string, value:string, color:string, trace?:
     {x:Float32Array;y:Float32Array;signal:ForceSample;units:string;label:string}){
     if(p.x<0 || p.y<0 || p.x>w || p.y>h)return;
-    const range=w>=605 && trace && phaseWindow(trace.x,trace.y,trace.signal.at,trace.signal.rate);
+    const range=w>=605 && trace?.signal.phase && phaseWindow(trace.x,trace.y,trace.signal.at,trace.signal.rate);
     const large=range && range.start<trace.signal.at && (range.spanX>0 || range.spanY>0);
     const width=large?153:109, height=large?155:52;
     const x=left?14:w-width-14, y=left?Math.max(trace ? 35 : 70,h*.07):h-height-66;
@@ -246,12 +248,32 @@ export function forcePlate(layer:HTMLCanvasElement, camera:T.PerspectiveCamera) 
     }
     const selected=normal && perpendicular?perpendicular:parallel;
     const pull=traction[at]!, reaction=selected[string]![at]!;
+    const combined=probe.resultant && perpendicular && !heat;
+    const tangent=parallel[string]![at]!, radial=perpendicular?.[string]?.[at]??0;
+    const total=Math.hypot(tangent,radial);
+    const slot=notches[string]!,theta=axes[string]!;
+    if(combined && total>0){
+      // Project the true force parallelogram. Its two sides add in the
+      // local string plane before perspective foreshortening.
+      const depth=-slot.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      const scale=depth*.52/(camera.projectionMatrix.elements[5]!*probe.linkPeak);
+      const u=new T.Vector3(Math.cos(theta),0,-Math.sin(theta)).multiplyScalar(tangent*scale);
+      const v=new T.Vector3(-Math.sin(theta),0,-Math.cos(theta)).multiplyScalar(radial*scale);
+      const points=[slot,slot.clone().add(u),slot.clone().add(u).add(v),slot.clone().add(v)].map(project);
+      ctx.save();ctx.beginPath();
+      for(const p of points)ctx.lineTo(p.x,p.y);
+      ctx.closePath();ctx.fillStyle="#40f9d926";ctx.fill();
+      ctx.strokeStyle="#bcfff4cd";ctx.lineWidth=1;ctx.setLineDash([3,3]);ctx.stroke();
+      ctx.restore();
+    }
     const a=arrow(bow,angle,pull/probe.bowPeak,honey);
-    const b=arrow(notches[string]!,axes[string+(normal?4:0)]!,reaction/probe.linkPeak,jade);
+    const b=combined ? arrow(slot,theta+Math.atan2(radial,tangent),total/probe.linkPeak,jade)
+      :arrow(slot,axes[string+(normal?4:0)]!,reaction/probe.linkPeak,jade);
     if(heat || (w<470 && lens!=="whole"))return;
     leader(a,true,"Bow · "+probe.contact,signed(pull)+" N",honey,lens==="whole"?
       {x:traction,y:slip,signal:probe,units:"m/s",label:"Pull × slip · 24 ms"}:undefined);
-    leader(b,false,probe.stringName+" · "+(normal?"Normal":"Reaction"),signed(reaction)+" N",jade,
+    leader(b,false,probe.stringName+" · "+(combined?"Resultant":normal?"Normal":"Reaction"),
+      (combined?total.toFixed(3):signed(reaction))+" N",jade,
       lens==="whole" && perpendicular ? {x:parallel[string]!,y:perpendicular[string]!,signal:probe,
         units:"N",label:"Along × normal · 24 ms"} : undefined);
   };

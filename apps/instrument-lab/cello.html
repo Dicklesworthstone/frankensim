@@ -66,6 +66,7 @@
     <section class="visual" aria-label="Explore the cello" data-lens="whole">
       <nav aria-label="Explore the physics">
         <button data-view="whole" aria-pressed="true">Cello</button>
+        <button data-view="modes" id="modes-view" aria-pressed="false">Modes</button>
         <button data-view="bridge" aria-pressed="false">Bridge</button>
         <button data-view="inside" aria-pressed="false">Cutaway</button>
         <button data-view="air" aria-pressed="false">Pressure</button>
@@ -87,8 +88,8 @@
       <div id="renderer"></div>
       <span id="preview" hidden>Preview · 0.20 s</span>
       <div class="camera" role="group" aria-label="Frame the cello">
-        <button id="body" aria-pressed="true" aria-controls="instrument">Body</button>
-        <button id="full" aria-pressed="false" aria-controls="instrument">Full cello</button>
+        <button id="body" aria-pressed="false" aria-controls="instrument">Body</button>
+        <button id="full" aria-pressed="true" aria-controls="instrument">Full cello</button>
         <button id="neck" aria-pressed="false" aria-controls="instrument">Neck</button>
       </div>
       <div class="zoom" role="group" aria-label="Camera distance">
@@ -105,6 +106,13 @@
         <div><span>Bridge moment</span><output id="torque">—</output></div>
         <div><span>Foot pair · est.</span><output id="feet">—</output></div>
       </div>
+      <div class="mode-tools">
+        <select id="mode" aria-label="Plate modes"><option value="-1">All 16 modes</option></select>
+        <button id="glyphs" aria-pressed="true">Vectors</button>
+        <button id="turn-plate" title="Turn the cello to see the opposite plate">Flip</button>
+        <span id="mode-status" role="status"></span>
+      </div>
+      <div class="mode-scale"><span id="speed-low">Inward</span><i></i><output id="speed-max"></output></div>
       <div class="map-key">
         <span id="scale-low"></span><i></i><span id="scale-high"></span>
       </div>
@@ -132,6 +140,8 @@
       <div class="lesson">
         <div id="experiment">
           <button id="show-forces" aria-pressed="true" aria-controls="forces">Forces</button>
+          <button id="resultant" aria-pressed="true" data-ribbon>Resultant</button>
+          <button id="phase" aria-pressed="false">Phase plots</button>
           <button id="inspect" title="Pause the audio and advance the model at 1/400 speed">Slow motion</button>
           <button id="rocking" aria-pressed="false">Foot pair only</button>
           <button id="relief" aria-pressed="true">Relief</button>
@@ -186,7 +196,8 @@
       <section><h3>Under the spruce</h3>
         <p>The bridge carving and bow fittings are illustrations. Stress map replaces the carving with the actual analysis mesh. The curved plates follow the shell nodes.</p>
         <p>Two ribbons plot the last 24 ms. Follow amber from the contact toward the frog and mint from the bridge toward the nut. Time runs backward from each marker. Height shows signed force against the larger of the local peak and a quarter of that probe’s peak over the recording. The arrows show the instantaneous forces on the string and their physical directions.</p>
-        <p>On wide screens the amber plot pairs bow pull with slip speed. <span data-ribbon>The mint plot pairs the selected string’s parallel and perpendicular reactions.</span> The white dot is the current probe. Each axis spans its own positive and negative peak over the preceding 24 ms. Brighter strings carry more RMS reaction on the selected force axis, saturating at 1.5 N.</p>
+        <p data-ribbon>Resultant shows the bridge reaction on the selected string. The dashed sides are the components parallel and perpendicular to the bow. The solid arrow is their vector sum, and the green reading is its magnitude. Turn Resultant off for the signed parallel component. Selecting Normal reaction shows the perpendicular component alone.</p>
+        <p>On wide screens, turn on Phase plots to pair bow pull with slip speed. <span data-ribbon>The mint plot pairs the selected string’s parallel and perpendicular reactions.</span> The white dot is the current probe. Each axis spans its own positive and negative peak over the preceding 24 ms. Brighter strings carry more RMS reaction on the selected force axis, saturating at 1.5 N.</p>
         <p>The Bridge view applies the forces at all four notches to 723 triangular elements using the selected material. <span data-ribbon>Forces parallel and perpendicular to the hair both contribute to stress along the bridge height.</span> During playback the colour shows 24 ms RMS stress. Pause for tension in gold and compression in blue. The scale saturates at 50 kPa and uses square-root shading to reveal weaker stresses.</p>
         <p>Contours interpolate area-weighted averages of adjacent element stresses at each node. Raw elements shows each triangle separately. The outlined triangle follows the peak absolute stress. Click a triangle to follow that element through the score. Click outside it to return to the peak. The readout uses the original element stress in both views. Turn off Stress map to restore the carved bridge, tailpiece and string afterlengths.</p>
         <p>Flex magnifies the bridge alone. The key gives the largest displacement across 463 nodes in nanometres and the display magnification. During playback it shows the mean deflection over 24 ms. Pause or use slow motion for instantaneous motion. The static solve holds the feet fixed and omits inertia, tuning preload and changes in grain direction. It cannot predict damage.</p>
@@ -194,6 +205,7 @@
         <p>In Cutaway, the arc shows the sense of the turning moment. Read the last 24 ms around the ring, starting at the treble foot and moving toward the strings. Amber ticks point out for positive torque and blue ticks point in for negative torque. Foot arrows and the arc share a compressed scale. The bass bar runs along the top on the low-string side. The soundpost connects the top to the back on the high-string side.</p>
       </section>
       <section><h3>From the body to the air</h3>
+        <p data-ribbon>Modes shows the table and back vibrating under all eight recorded bridge loads. Pick a resonance to follow its contribution to the normal velocity. Dark bands trace quiet regions. In slow motion, amber moves out and blue moves in. The arrows point along the local normal. In playback, arrow length gives RMS speed without direction. Both views share one scale across the plates, updated each frame. The bow is hidden here. The sound still uses the complete model.</p>
         <p>Pressure shows a slice of air in front of the bridge. The three markers lie one metre away. Select one to move the microphone. Brighter colours show greater pressure over 1 ms. Pause or use silent slow motion to see compression and rarefaction.</p>
         <p>For Bach, the map interpolates seven direct pressure readings along the one-metre arc. It estimates other distances using travel time and spreading. The picture is least accurate near the body. F-holes only shows the air flowing through both openings, each drawn as a point source. The open D₃ study instead lets you isolate the opposing foot patches.</p>
         <p>Height and colour show pressure on a square-root scale. Height is exaggerated for visibility. The microphone buttons stay at one metre in the flat sampling plane. Turn off Relief for a flat map. This view excludes reflections. Isolating a source changes only the picture.</p>

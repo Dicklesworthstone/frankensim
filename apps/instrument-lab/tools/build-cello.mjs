@@ -9,9 +9,9 @@ const outDir = resolve(process.argv[2]);
 const sibling = resolve(root,"../../..","franken_threed");
 for (const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin"])
   accessSync(resolve(root,"src",name));
-for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-stroke.bin","cello-air-prelude.bin"])
+for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-stroke.bin","cello-air-prelude.bin","cello-modes.bin"])
   accessSync(resolve(root,"src/cello-performance",name));
-for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-bridge.bin"])
+for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-bridge.bin","cello-modes.bin"])
   accessSync(resolve(root,"src/cello-performance/gold",name));
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",

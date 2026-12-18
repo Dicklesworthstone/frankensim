@@ -34,6 +34,51 @@ export function alongGrain(basis:Float32Array, offset:number, links:number[], mo
   return moment ? Math.sqrt(Math.max(0,total)) : total;
 }
 
+export type PlateModes = {
+  sizes:number[]; hz:number[]; rate:number; count:number; shapes:Float32Array; codes:Int8Array;
+};
+
+export async function readModes(buffer:ArrayBuffer,take:ArrayBuffer,seconds:number):Promise<PlateModes>{
+  const view=new DataView(buffer);
+  const start=8+view.getUint32(4,true);
+  const meta=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,8,start-8)));
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
+  if(Array.from(digest,v=>v.toString(16).padStart(2,"0")).join("")!==meta.take)
+    throw new Error("The plates belong to another performance");
+  const {sizes,hz,rate,count}=meta;
+  const nodes=sizes[0]+sizes[1];
+  if(view.getUint32(0)!==0x504c5631 || start%4 || sizes.length!==2 ||
+    sizes[0]!==3143 || sizes[1]!==3112 || hz.length!==16 ||
+    !hz.every((f:number)=>f>0 && f<rate/2) || rate!==1500 || count!==Math.ceil(seconds*rate-1e-6) ||
+    buffer.byteLength!==start+hz.length*(count+nodes*4))throw new Error("Invalid plate motion");
+  const shapes=new Float32Array(buffer,start,nodes*hz.length);
+  if(!shapes.every(Number.isFinite))throw new Error("Invalid shell projection");
+  return {sizes,hz,rate,count,shapes,codes:new Int8Array(buffer,start+shapes.byteLength)};
+}
+
+// G3. Sum modal velocities before squaring. Opposite phase can cancel
+// even where either mode by itself has a large antinode.
+export function plateVelocity(m:PlateModes,time:number,rms:boolean,solo:number,out:Float32Array){
+  const n=m.hz.length;
+  const frames=rms ? Math.min(m.count,Math.round(m.rate*.024)) : 1;
+  const start=Math.max(0,Math.min(m.count-frames,Math.round(time*m.rate)-Math.floor(frames/2)));
+  const q=new Float64Array(frames*n);
+  for(let i=0;i<q.length;i++){
+    const code=m.codes[start*n+i]!;
+    q[i]=code*Math.abs(code);
+  }
+  const first=solo<0?0:solo,end=solo<0?n:solo+1;
+  for(let k=0;k<out.length;k++){
+    let total=0;
+    for(let i=0;i<frames;i++){
+      let v=0;
+      for(let j=first;j<end;j++)v+=m.shapes[k*n+j]!*q[i*n+j]!;
+      total+=rms ? v*v : v;
+    }
+    out[k]=rms ? Math.sqrt(total/frames) : total;
+  }
+}
+
 export async function readAir(buffer:ArrayBuffer, take:ArrayBuffer, seconds:number):Promise<Air> {
   const view = new DataView(buffer);
   const size = view.getUint32(4,true);
