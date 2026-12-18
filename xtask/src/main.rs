@@ -80,8 +80,10 @@ mod maturity;
 mod moonshot_policy;
 mod oracle_determinism;
 mod portfolio_candidate;
+mod producer_merkle;
 mod program_metrics;
 mod schemas;
+mod sheaf_coherence;
 mod source_manifest;
 mod spine_metrics;
 mod spine_ratchet;
@@ -2761,15 +2763,15 @@ fn check_citable_producers(root: &Path) -> Vec<Violation> {
 // ---------------------------------------------------------------------------
 
 const CASUAL_PRINT_CHECK: &str = "casual-print";
-const CASUAL_MAX_SOURCE_FILES: usize = 8_192;
-const CASUAL_MAX_SOURCE_BYTES: usize = 256 * 1024 * 1024;
+const CASUAL_MAX_SOURCE_FILES: usize = 65_536;
+const CASUAL_MAX_SOURCE_BYTES: usize = 1024 * 1024 * 1024;
 const CASUAL_MAX_MANIFEST_BYTES: usize = 1024 * 1024;
-const CASUAL_MAX_INVENTORY_DIRECTORIES: usize = 32_768;
-const CASUAL_MAX_INVENTORY_ENTRIES: usize = 131_072;
+const CASUAL_MAX_INVENTORY_DIRECTORIES: usize = 65_536;
+const CASUAL_MAX_INVENTORY_ENTRIES: usize = 524_288;
 const CASUAL_MAX_PACKAGE_ENTRIES: usize = 16_384;
 const CASUAL_MAX_TOKENS_PER_SOURCE: usize = 2_000_000;
-const CASUAL_MAX_TOTAL_TOKENS: usize = 32_000_000;
-const CASUAL_MAX_REACHABLE_SOURCES: usize = 16_384;
+const CASUAL_MAX_TOTAL_TOKENS: usize = 128_000_000;
+const CASUAL_MAX_REACHABLE_SOURCES: usize = 65_536;
 const CASUAL_MAX_MODULE_EDGES: usize = 65_536;
 const CASUAL_MAX_MODULE_DEPTH: usize = 1_024;
 const CASUAL_MAX_PORTABLE_PATH_BYTES: usize = 16 * 1_024;
@@ -8416,6 +8418,177 @@ fn cmd_bootstrap(root: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    children.sort();
+    for path in children {
+        if path.is_dir() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(name, "target" | ".git" | "node_modules" | "dist") {
+                continue;
+            }
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn resolve_rustfmt() -> PathBuf {
+    if let Ok(output) = std::process::Command::new("rustup")
+        .args(["which", "rustfmt"])
+        .output()
+        && output.status.success()
+    {
+        let resolved = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !resolved.is_empty() {
+            return PathBuf::from(resolved);
+        }
+    }
+    PathBuf::from("rustfmt")
+}
+
+/// Batched rustfmt checker (`xtask check-fmt [crate-or-path ...]`) that avoids
+/// macOS `ARG_MAX` (`os error 7`) encountered by `cargo fmt --all --check` on
+/// 22,000+ tracked `.rs` files while using the pinned `rust-toolchain.toml`
+/// `rustfmt` binary.
+fn cmd_check_fmt(root: &Path, filters: &[String]) -> ExitCode {
+    let rustfmt = resolve_rustfmt();
+    let version = std::process::Command::new(&rustfmt)
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let Some(version) = version else {
+        eprintln!(
+            "error: pinned rustfmt unavailable at {}; install the rustfmt component for rust-toolchain.toml",
+            rustfmt.display()
+        );
+        return ExitCode::FAILURE;
+    };
+
+    let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
+    if filters.is_empty() {
+        let manifests = match load_workspace(root) {
+            Ok(m) => m,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        for m in manifests {
+            let mut files = Vec::new();
+            collect_rs_files(&m.dir, &mut files);
+            if !files.is_empty() {
+                targets.push((m.name, files));
+            }
+        }
+        let xtask_dir = root.join("xtask");
+        let mut xtask_files = Vec::new();
+        collect_rs_files(&xtask_dir, &mut xtask_files);
+        if !xtask_files.is_empty() {
+            targets.push(("xtask".to_string(), xtask_files));
+        }
+    } else {
+        for filter in filters {
+            let candidate_path = root.join(filter);
+            let crate_dir = root.join("crates").join(filter);
+            let resolved = if candidate_path.exists() {
+                candidate_path
+            } else if crate_dir.is_dir() {
+                crate_dir
+            } else {
+                eprintln!("error: unknown crate or path for check-fmt: {filter}");
+                return ExitCode::FAILURE;
+            };
+            let mut files = Vec::new();
+            if resolved.is_file() {
+                files.push(resolved);
+            } else {
+                collect_rs_files(&resolved, &mut files);
+            }
+            targets.push((filter.clone(), files));
+        }
+    }
+    targets.sort_by(|a, b| a.0.cmp(&b.0));
+
+    const BATCH_SIZE: usize = 128;
+    let mut files_checked = 0usize;
+    let mut unformatted_files = 0usize;
+    let mut unformatted_crates = 0usize;
+    let mut tool_errors = 0usize;
+
+    for (label, files) in &targets {
+        let mut crate_diffs = Vec::new();
+        for batch in files.chunks(BATCH_SIZE) {
+            files_checked += batch.len();
+            let output = match std::process::Command::new(&rustfmt)
+                .arg("--edition")
+                .arg("2024")
+                .arg("--check")
+                .arg("--files-with-diff")
+                .args(batch)
+                .current_dir(root)
+                .output()
+            {
+                Ok(output) => output,
+                Err(error) => {
+                    eprintln!("error: failed to spawn {}: {error}", rustfmt.display());
+                    tool_errors += 1;
+                    continue;
+                }
+            };
+            if !output.status.success() {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let mut found_paths = 0usize;
+                for line in stdout.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        crate_diffs.push(trimmed.to_string());
+                        found_paths += 1;
+                    }
+                }
+                if found_paths == 0 {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    eprintln!("rustfmt error on {label}: {}", stderr.trim());
+                    tool_errors += 1;
+                }
+            }
+        }
+        if !crate_diffs.is_empty() {
+            unformatted_crates += 1;
+            unformatted_files += crate_diffs.len();
+            println!(
+                "{{\"check\":\"rustfmt\",\"crate\":\"{}\",\"verdict\":\"violation\",\"unformatted_files\":{}}}",
+                json_escape(label),
+                crate_diffs.len()
+            );
+        }
+    }
+
+    println!(
+        "{{\"check\":\"rustfmt\",\"verdict\":\"summary\",\"rustfmt\":\"{}\",\"crates_checked\":{},\"files_checked\":{},\"unformatted_crates\":{},\"unformatted_files\":{},\"tool_errors\":{}}}",
+        json_escape(&version),
+        targets.len(),
+        files_checked,
+        unformatted_crates,
+        unformatted_files,
+        tool_errors
+    );
+    if unformatted_files == 0 && tool_errors == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     let cmd = std::env::args()
         .nth(1)
@@ -8637,6 +8810,37 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
+        }
+        "check-sheaf-coherence" => {
+            let (violations, policy_notes) = sheaf_coherence::check(&root);
+            let lane = LaneFilter::from_args();
+            let (violations, policy_notes, checks) =
+                lane.apply(violations, policy_notes, vec![sheaf_coherence::CHECK]);
+            return emit(&violations, &[], &policy_notes, &checks, 0);
+        }
+        "producer-merkle" => {
+            let target = std::env::args().nth(2);
+            return match maturity::print_producer_merkle(&root, target.as_deref()) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        "check-fmt" => {
+            let filters: Vec<String> = std::env::args().skip(2).collect();
+            return cmd_check_fmt(&root, &filters);
+        }
+        "check-known-red" => {
+            let (violations, policy_notes) = suite_receipt::check_known_red(&root);
+            let lane = LaneFilter::from_args();
+            let (violations, policy_notes, checks) =
+                lane.apply(violations, policy_notes, vec!["known-red"]);
+            return emit(&violations, &[], &policy_notes, &checks, 0);
         }
         _ => {}
     }
@@ -8923,6 +9127,11 @@ fn main() -> ExitCode {
         "check-apps" => (app_lint::check(&root), vec![app_lint::CHECK]),
         "check-wasm-freshness" => (wasm_matrix::check(&root), vec![wasm_matrix::CHECK]),
         "check-cli-provenance" => (cli_provenance::check(&root), vec![cli_provenance::CHECK]),
+        "check-sheaf-coherence" => {
+            let (violations, notes) = sheaf_coherence::check(&root);
+            policy_notes = notes;
+            (violations, vec![sheaf_coherence::CHECK])
+        }
         "check-citable-producers" => (check_citable_producers(&root), vec![CITABLE_PRODUCER_CHECK]),
         "check-all" => {
             let mut v = check_layers(&manifests);
@@ -8983,6 +9192,9 @@ fn main() -> ExitCode {
             v.extend(enumeration::check(&root));
             v.extend(app_lint::check(&root));
             v.extend(cli_provenance::check(&root));
+            let sheaf_report = sheaf_coherence::check(&root);
+            v.extend(sheaf_report.0);
+            policy_notes.extend(sheaf_report.1);
             let spine_metrics_report = spine_metrics::check(&root);
             v.extend(spine_metrics_report.0);
             policy_notes.extend(spine_metrics_report.1);
@@ -9041,6 +9253,7 @@ fn main() -> ExitCode {
                     enumeration::CHECK,
                     app_lint::CHECK,
                     cli_provenance::CHECK,
+                    sheaf_coherence::CHECK,
                     spine_metrics::CHECK,
                     tropical_path::CHECK,
                     suite_receipt::CHECK,
@@ -9053,9 +9266,9 @@ fn main() -> ExitCode {
                 "unknown command {other:?}; use check-layers|check-deps|check-standalone-locks|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
-                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|\
+                 check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|check-sheaf-coherence|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
-                 check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
+                 check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|check-fmt|producer-merkle|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
             );
             return ExitCode::FAILURE;
         }

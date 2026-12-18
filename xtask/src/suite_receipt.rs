@@ -203,8 +203,12 @@ fn load_registry(root: &Path) -> Result<Vec<KnownRedEntry>, String> {
                     return Err(format!("{REGISTRY_PATH} has a non-object entry"));
                 };
                 let get = |key: &str| {
-                    json_string(row, key)
-                        .ok_or_else(|| format!("{REGISTRY_PATH} entry is missing `{key}`"))
+                    let val = json_string(row, key)
+                        .ok_or_else(|| format!("{REGISTRY_PATH} entry is missing `{key}`"))?;
+                    if val.trim().is_empty() {
+                        return Err(format!("{REGISTRY_PATH} entry has empty `{key}`"));
+                    }
+                    Ok(val)
                 };
                 let disposition = get("disposition")?;
                 if disposition != "blocked-upstream" && disposition != "repaired" {
@@ -228,11 +232,13 @@ fn load_registry(root: &Path) -> Result<Vec<KnownRedEntry>, String> {
     Ok(entries)
 }
 
-/// Which bead ids are closed in the tracker (for owner-liveness checks).
-fn closed_bead_ids(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+/// Map every bead id in `.beads/issues.jsonl` to its status (`open`,
+/// `in_progress`, `closed`, etc.) so known-red entries can be verified for
+/// both existence and owner liveness.
+fn bead_statuses(root: &Path) -> Result<BTreeMap<String, String>, String> {
     let text = std::fs::read_to_string(root.join(ISSUES_PATH))
         .map_err(|error| format!("{ISSUES_PATH} unreadable: {error}"))?;
-    let mut closed = std::collections::BTreeSet::new();
+    let mut statuses = BTreeMap::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() {
@@ -243,13 +249,82 @@ fn closed_bead_ids(root: &Path) -> Result<std::collections::BTreeSet<String>, St
         else {
             continue;
         };
-        if let (Some(id), Some(status)) = (json_string(&map, "id"), json_string(&map, "status"))
-            && status == "closed"
-        {
-            closed.insert(id);
+        if let (Some(id), Some(status)) = (json_string(&map, "id"), json_string(&map, "status")) {
+            statuses.insert(id, status);
         }
     }
-    Ok(closed)
+    Ok(statuses)
+}
+
+/// Standalone gate for `suite-known-red.json`: verifies schema, non-empty
+/// required fields, valid disposition, and that every `owner_bead` exists in
+/// `.beads/issues.jsonl` and is not closed while still `blocked-upstream`.
+pub(crate) fn check_known_red(root: &Path) -> (Vec<Violation>, Vec<PolicyNote>) {
+    let mut violations = Vec::new();
+    let mut notes = Vec::new();
+    let registry = match load_registry(root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            violations.push(Violation {
+                check: "known-red",
+                crate_name: REGISTRY_PATH.to_string(),
+                detail: error,
+            });
+            return (violations, notes);
+        }
+    };
+    let statuses = match bead_statuses(root) {
+        Ok(map) => map,
+        Err(error) => {
+            violations.push(Violation {
+                check: "known-red",
+                crate_name: REGISTRY_PATH.to_string(),
+                detail: error,
+            });
+            return (violations, notes);
+        }
+    };
+    for entry in &registry {
+        match statuses.get(&entry.owner_bead).map(String::as_str) {
+            None => violations.push(Violation {
+                check: "known-red",
+                crate_name: REGISTRY_PATH.to_string(),
+                detail: format!(
+                    "known-red entry {}::{} references unknown owner_bead `{}` not present in {ISSUES_PATH}",
+                    entry.krate, entry.test, entry.owner_bead
+                ),
+            }),
+            Some("closed") if entry.disposition != "repaired" => violations.push(Violation {
+                check: "known-red",
+                crate_name: REGISTRY_PATH.to_string(),
+                detail: format!(
+                    "known-red entry {}::{} has disposition `{}` but owner_bead `{}` is CLOSED",
+                    entry.krate, entry.test, entry.disposition, entry.owner_bead
+                ),
+            }),
+            Some(status) => notes.push(PolicyNote {
+                check: "known-red",
+                crate_name: entry.krate.clone(),
+                verdict: "tracked",
+                detail: format!(
+                    "{}::{} ({}) owner={} status={} disposition={}",
+                    entry.krate,
+                    entry.test,
+                    entry.workspace,
+                    entry.owner_bead,
+                    status,
+                    entry.disposition
+                ),
+            }),
+        }
+    }
+    notes.push(PolicyNote {
+        check: "known-red",
+        crate_name: REGISTRY_PATH.to_string(),
+        verdict: "summary",
+        detail: format!("{} known-red entries validated against {ISSUES_PATH}", registry.len()),
+    });
+    (violations, notes)
 }
 
 fn run_command(command: &str, args: &[&str], cwd: &Path) -> Result<(bool, String, String), String> {
@@ -1168,11 +1243,20 @@ pub(crate) fn check(root: &Path) -> (Vec<Violation>, Vec<PolicyNote>) {
                     )));
                 }
             }
-            // An owner bead that closed while its test still fails is a
-            // contradiction: closure says resolved, the suite says red.
-            if let Ok(closed) = closed_bead_ids(root) {
+            // Every owner bead must exist in `.beads/issues.jsonl`, and an owner
+            // bead that closed while its test still fails is a contradiction.
+            if let Ok(statuses) = bead_statuses(root) {
+                for entry in &registry {
+                    if !statuses.contains_key(&entry.owner_bead) {
+                        violations.push(violation(format!(
+                            "known-red registry entry {}::{} references unknown owner_bead `{}` \
+                             not present in {ISSUES_PATH}",
+                            entry.krate, entry.test, entry.owner_bead
+                        )));
+                    }
+                }
                 for (entry, observed) in &receipt.known_red {
-                    if *observed && closed.contains(&entry.owner_bead) {
+                    if *observed && statuses.get(&entry.owner_bead).map(String::as_str) == Some("closed") {
                         violations.push(violation(format!(
                             "known-red test {}::{} still fails but its owner bead {} is \
                              CLOSED; a closed owner with a red test repeats the es6pt error",

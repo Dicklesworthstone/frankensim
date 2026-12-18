@@ -4,6 +4,7 @@
     "binary_sha256": "3fdda0782eb0e3c157764a1d1bf48dfa9783495265880b441239fb630b8d8b83",
     "head_sha": "eaf9d139020ae40396cde3677563c2322c85558b",
     "host": "Darwin-arm64",
+    "producer_merkle_root": "7f52c53b5bbea5847e5b54ddabbdf760faabf0542f307128826ed85e8d8eab54",
     "recorded_utc": "2026-12-12T02:13:28Z",
     "script": "scripts/e2e/level_c_validation.sh"
   },

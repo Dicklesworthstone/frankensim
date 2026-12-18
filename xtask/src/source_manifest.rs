@@ -31,9 +31,9 @@ const SPDX_NAMESPACE_PREFIX: &str =
     "https://github.com/Dicklesworthstone/frankensim/spdx/source-manifest-";
 const BEAD_ID: &str = "frankensim-extreal-program-f85xj.13.2";
 const REPOSITORY: &str = "https://github.com/Dicklesworthstone/frankensim";
-const MAX_TRACKED_FILES: usize = 10_000;
+const MAX_TRACKED_FILES: usize = 100_000;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const EXCLUDED_TRACKED_PREFIXES: &[&str] = &[".beads/"];
 const REQUIRED_NEW_SOURCE: &str = "xtask/src/source_manifest.rs";
 const FIRST_GENERATION_OBJECT: &str = "untracked-during-first-generation";
@@ -806,22 +806,137 @@ fn dirty_paths(root: &Path) -> BTreeSet<String> {
     dirty
 }
 
-/// The `HEAD` content of one tracked path.
-fn head_blob(root: &Path, path: &str) -> Result<Vec<u8>, String> {
-    let spec = format!("HEAD:{path}");
-    let output = super::constellation_cleanliness::sanitized_git_command(
-        root,
-        &["show", "--textconv", spec.as_str()],
-    )
-    .output()
-    .map_err(|error| format!("cannot read HEAD content for {path}: {error}"))?;
-    if !output.status.success() {
+/// Read `HEAD` content for all dirty non-scoped paths in a single batched
+/// `git cat-file --batch` subprocess (eliminates O(dirty_files) `git show`
+/// fork/exec overhead while returning byte-identical HEAD blob bytes).
+fn head_blobs_batch(
+    root: &Path,
+    paths: &[&str],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    if paths.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut queries = Vec::with_capacity(paths.len() * 64);
+    for path in paths {
+        queries.extend_from_slice(b"HEAD:");
+        queries.extend_from_slice(path.as_bytes());
+        queries.push(b'\n');
+    }
+    let mut child =
+        super::constellation_cleanliness::sanitized_git_command(root, &["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("cannot start git cat-file --batch for HEAD blobs: {error}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "git cat-file stdin was not piped".to_string())?;
+    let writer = std::thread::spawn(move || {
+        stdin
+            .write_all(&queries)
+            .map_err(|error| format!("cannot write HEAD blob queries: {error}"))
+    });
+    let mut reader = BufReader::new(
+        child
+            .stdout
+            .take()
+            .ok_or_else(|| "git cat-file stdout was not piped".to_string())?,
+    );
+    let captured = (|| {
+        let mut blobs = BTreeMap::new();
+        for &path in paths {
+            let mut header = String::new();
+            reader
+                .read_line(&mut header)
+                .map_err(|error| format!("cannot read git cat-file header for HEAD:{path}: {error}"))?;
+            if header.len() > 256 {
+                return Err(format!(
+                    "git cat-file returned an oversized header for HEAD:{path}"
+                ));
+            }
+            let mut fields = header.split_whitespace();
+            let _object = fields
+                .next()
+                .ok_or_else(|| format!("git cat-file returned no object for HEAD:{path}"))?;
+            let kind = fields
+                .next()
+                .ok_or_else(|| format!("git cat-file returned no kind for HEAD:{path}"))?;
+            let bytes = fields
+                .next()
+                .ok_or_else(|| format!("git cat-file returned no size for HEAD:{path}"))?
+                .parse::<u64>()
+                .map_err(|error| {
+                    format!(
+                        "git cat-file returned a malformed size for HEAD:{path}: {error}"
+                    )
+                })?;
+            if fields.next().is_some() || kind != "blob" {
+                return Err(format!(
+                    "git cat-file returned unexpected header for HEAD:{path}: {:?}",
+                    header.trim_end()
+                ));
+            }
+            if bytes > MAX_FILE_BYTES {
+                return Err(format!(
+                    "HEAD source {path} exceeds the {MAX_FILE_BYTES}-byte per-file bound"
+                ));
+            }
+            let length = usize::try_from(bytes)
+                .map_err(|_| format!("HEAD source size does not fit usize for {path}"))?;
+            let mut content = vec![0_u8; length];
+            reader
+                .read_exact(&mut content)
+                .map_err(|error| format!("cannot read {bytes} HEAD bytes for {path}: {error}"))?;
+            let mut delimiter = [0_u8; 1];
+            reader
+                .read_exact(&mut delimiter)
+                .map_err(|error| format!("cannot read delimiter for HEAD:{path}: {error}"))?;
+            if delimiter != *b"\n" {
+                return Err(format!(
+                    "git cat-file returned a malformed blob delimiter for HEAD:{path}"
+                ));
+            }
+            blobs.insert(path.to_string(), content);
+        }
+        Ok(blobs)
+    })();
+    if let Err(error) = captured {
+        let _ = child.kill();
+        drop(reader);
+        let _ = writer.join();
+        let _ = child.wait();
+        return Err(error);
+    }
+    match writer.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("HEAD blob query writer panicked".to_string());
+        }
+    }
+    drop(reader);
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot wait for git cat-file --batch: {error}"))?;
+    if !status.success() {
+        let mut stderr = String::new();
+        if let Some(mut stream) = child.stderr.take() {
+            let _ = stream.read_to_string(&mut stderr);
+        }
         return Err(format!(
-            "git show failed for HEAD:{path}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
+            "git cat-file --batch failed reading HEAD blobs: {}",
+            stderr.trim()
         ));
     }
-    Ok(output.stdout)
+    captured
 }
 
 fn capture_source_files_once(root: &Path) -> Result<Vec<SourceFile>, String> {
@@ -834,7 +949,7 @@ fn capture_source_files_once(root: &Path) -> Result<Vec<SourceFile>, String> {
 /// those are the changes about to be committed. Every other path is read from
 /// `HEAD`, so another lane's uncommitted edit to a shared tracked file cannot
 /// leak into this manifest. Only paths that actually differ from `HEAD` pay the
-/// extra read; the rest are already byte-identical.
+/// batched `git cat-file --batch` read; the rest are already byte-identical.
 fn capture_source_files_scoped(
     root: &Path,
     scope: &BTreeSet<String>,
@@ -845,21 +960,73 @@ fn capture_source_files_scoped(
     } else {
         BTreeSet::new()
     };
+    let head_needed: Vec<&str> = indexed
+        .iter()
+        .filter(|row| row.git_mode != "160000" && dirty.contains(&row.path) && !scope.contains(&row.path))
+        .map(|row| row.path.as_str())
+        .collect();
+    let head_blobs = head_blobs_batch(root, &head_needed)?;
+
+    // Bounded 4-worker parallel hashing (obeys AGENTS.md RULE 1.1 <= 8 cores)
+    // preserving exact canonical index order.
+    let workers = 4usize.min(indexed.len().max(1));
+    let chunk_size = indexed.len().div_ceil(workers);
+    let chunks_out: Vec<Result<Vec<SourceFile>, String>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in indexed.chunks(chunk_size) {
+            let head_blobs_ref = &head_blobs;
+            handles.push(s.spawn(move || -> Result<Vec<SourceFile>, String> {
+                let mut local = Vec::with_capacity(chunk.len());
+                for row in chunk {
+                    if let Some(bytes) = head_blobs_ref.get(&row.path) {
+                        let byte_count = u64::try_from(bytes.len())
+                            .map_err(|_| format!("byte count does not fit u64 for {}", row.path))?;
+                        local.push(SourceFile {
+                            path: row.path.clone(),
+                            git_mode: row.git_mode.clone(),
+                            bytes: byte_count,
+                            content_blake3: blake3(bytes),
+                            content_sha1: sha1(bytes)?,
+                        });
+                    } else if row.git_mode == "160000" {
+                        local.push(SourceFile {
+                            path: row.path.clone(),
+                            git_mode: row.git_mode.clone(),
+                            bytes: u64::try_from(row.git_object.len()).map_err(|_| {
+                                format!("gitlink object size does not fit u64 for {}", row.path)
+                            })?,
+                            content_blake3: blake3(row.git_object.as_bytes()),
+                            content_sha1: sha1(row.git_object.as_bytes())?,
+                        });
+                    } else {
+                        local.push(capture_worktree_file(root, row)?);
+                    }
+                }
+                Ok(local)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .map_err(|_| "source-manifest worker thread panicked".to_string())?
+            })
+            .collect()
+    });
+
     let mut files = Vec::with_capacity(indexed.len());
-    for row in &indexed {
-        if dirty.contains(&row.path) && !scope.contains(&row.path) {
-            let bytes = head_blob(root, &row.path)?;
-            let byte_count = u64::try_from(bytes.len())
-                .map_err(|_| format!("byte count does not fit u64 for {}", row.path))?;
-            files.push(SourceFile {
-                path: row.path.clone(),
-                git_mode: row.git_mode.clone(),
-                bytes: byte_count,
-                content_blake3: blake3(&bytes),
-                content_sha1: sha1(&bytes)?,
-            });
-        } else {
-            files.push(capture_worktree_file(root, row)?);
+    let mut total = 0_u64;
+    for chunk_res in chunks_out {
+        for sf in chunk_res? {
+            total = total
+                .checked_add(sf.bytes)
+                .ok_or_else(|| "source-manifest byte count overflow".to_string())?;
+            if total > MAX_TOTAL_BYTES {
+                return Err(format!(
+                    "source manifest exceeds the {MAX_TOTAL_BYTES}-byte total bound"
+                ));
+            }
+            files.push(sf);
         }
     }
     Ok(files)

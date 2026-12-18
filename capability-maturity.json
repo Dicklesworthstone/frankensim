@@ -34,6 +34,30 @@
       "date": "2026-12-03",
       "bead": "frankensim-rc-1109-root-3gc12.14.3",
       "reason": "First L4 capability backed by both an executed e2e lane receipt (scripts/e2e/level_c_validation.sh -> data/vv-corpus/level-c/cooling-cht-e2e-receipt.json refreshed at HEAD be7a096734 after 7133c36426) and a retained passing Level-C corpus validation receipt (pires-fonseca-2024-flat-strip-fins in data/vv-corpus/level-c/receipts-v1.jsonl): 3-rung mesh ladder on laminar flat-strip aluminum fins (Re=820..2000), zero fitted parameters, max relative error 9.81% inside the 10.2%-14.5% combined experimental and digitization envelope, grid drift 0.025%, energy residual <= 8.2e-13."
+    },
+    {
+      "capability": "thermal.conduction-solve",
+      "from": "L2",
+      "to": "L3",
+      "date": "2026-12-18",
+      "bead": "frankensim-rc-1109-root-3gc12.28.19",
+      "reason": "Re-promoted to L3 after live Journey A execution (scripts/e2e/cooling_01.sh -> scripts/ci/solve_stage_producers_e2e.sh: 66/66 checks, 7/7 stages executed, deterministic run id baae09717c8dfe3fc1badef1097d5a984f7b06b92deca79fa4b298c40bfc32cd) and M5 non-test producer-AST Merkle root pinning in spine-e2e-summary.json."
+    },
+    {
+      "capability": "ledger.design-ledger",
+      "from": "L1",
+      "to": "L3",
+      "date": "2026-12-18",
+      "bead": "frankensim-rc-1109-root-3gc12.28.19",
+      "reason": "Promoted to L3 after FrankenSQLite FK cascade ordering bead f2jag closed, cooling-cht and kitchen-run ledger/replay-audit/lineage/package/tamper lane verified (scripts/e2e/verify_cooling_kitchen_ledger_p0.sh), Hindsight cancellation atomicity verified (.28.31), ProvenanceSemiring why-provenance verified (.28.30), and M5 non-test producer-AST Merkle root pinned in data/validation/ledger-e2e-receipt.json."
+    },
+    {
+      "capability": "coupled.declarative-assembly",
+      "from": "L1",
+      "to": "L3",
+      "date": "2026-12-18",
+      "bead": "frankensim-rc-1109-root-3gc12.28.19",
+      "reason": "Registered declarative .fsim assembly and study workflow at L3 backed by live 35-assembly gallery execution (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root pinned in data/validation/assembly-e2e-receipt.json while legacy fs-couple families remain honestly at L1 under coupled.multiphysics."
     }
   ],
   "capabilities": [
@@ -332,10 +356,18 @@
     {
       "id": "thermal.conduction-solve",
       "title": "Steady conduction FEM solve on solids",
-      "level": "L2",
+      "level": "L3",
       "owner": "jemanuel",
-      "last_review": "2026-11-26",
+      "last_review": "2026-12-18",
       "crates": ["fs-conduction", "fs-feec", "fs-solid"],
+      "producer_closure": [
+        "crates/fs-conduction/src",
+        "crates/fs-feec/src",
+        "crates/fs-cli/src/solve.rs",
+        "scripts/ci/solve_stage_producers_e2e.sh",
+        "scripts/e2e/cooling_01.sh",
+        "data/reference-project/cooling-reference.fsim"
+      ],
       "evidence": [
         {
           "kind": "contract",
@@ -352,8 +384,7 @@
         {
           "kind": "receipt",
           "ref": "spine-e2e-summary.json",
-          "stage": "conduction",
-          "stale": true
+          "stage": "conduction"
         },
         {
           "kind": "test",
@@ -376,22 +407,41 @@
           "ref": "crates/fs-conduction/tests/adjoint.rs::ift_gradient_matches_central_differences"
         }
       ],
-      "notes": "Demoted from L3 to L2 on 2026-11-24 (bead frankensim-rc-1109-root-3gc12.3.3): the historical L3 receipt (spine-e2e-summary.json at HEAD b98d4c1ff, 2026-09-24) is flagged stale because it predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and subsequent solve-path changes. L2 remains backed by independent MMS, analytic slab, and IFT adjoint tests. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD; no L4 corpus validation exists. Since 285a8fefcf (bead frankensim-k0org) the default binary also computes an explicitly requested `temperature-volume-mean-bound` report: a Verified interval for the temperature-max region's volume mean under the nominal linear conduction PDE, shown end to end on the tracked examples/verified-mean project. It bounds the mean, not the maximum that the requirement checks."
+      "notes": "Re-promoted to L3 on 2026-12-18 (bead frankensim-rc-1109-root-3gc12.28.19): backed by live Journey A execution (scripts/e2e/cooling_01.sh -> scripts/ci/solve_stage_producers_e2e.sh, 66/66 checks, 7/7 solve stages executed, deterministic run id baae09717c8dfe3f), independent MMS/analytic/IFT-adjoint tests, and M5 transitive non-test producer-AST Merkle root in spine-e2e-summary.json. The default binary also computes an explicitly requested `temperature-volume-mean-bound` Verified interval for the temperature-max region's volume mean under nominal linear conduction (bounding the mean, not the maximum). Level-C vacuum contact validation (atkins-1964) is retained in data/vv-corpus/level-c/receipts-v1.jsonl; full L4 promotion across non-vacuum regimes remains future work."
     },
     {
       "id": "ledger.design-ledger",
       "title": "Design ledger: artifacts, operations, lineage, time travel",
-      "level": "L1",
+      "level": "L3",
       "owner": "jemanuel",
-      "last_review": "2026-07-22",
+      "last_review": "2026-12-18",
       "crates": ["fs-ledger"],
+      "producer_closure": [
+        "crates/fs-ledger/src",
+        "crates/fs-cli/src/ledger_audit.rs",
+        "crates/fs-cli/src/workflow_ledger.rs",
+        "scripts/e2e/verify_cooling_kitchen_ledger_p0.sh"
+      ],
       "evidence": [
         {
           "kind": "contract",
           "ref": "crates/fs-ledger/CONTRACT.md"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-ledger/src/travel.rs::explain_why_provenance_extracts_minimal_contributing_input_sets"
+        },
+        {
+          "kind": "lane",
+          "ref": "scripts/e2e/verify_cooling_kitchen_ledger_p0.sh"
+        },
+        {
+          "kind": "receipt",
+          "ref": "data/validation/ledger-e2e-receipt.json",
+          "stage": "ledger-e2e"
         }
       ],
-      "notes": "Partially repaired: b4ece64b froze semantically bound evidence bodies (a confirmed claim-integrity defect) and 60b3041b adapted the FrankenSQLite rowid-migration probes. FOUR GC tests remain red on one upstream root cause -- FrankenSQLite runs ON DELETE CASCADE actions before deleting the parent row (bead frankensim-fsqlite-fk-cascade-ordering-f2jag). No test evidence is cited and the level stays L1 rather than inferring closure from two targeted repairs."
+      "notes": "Promoted to L3 on 2026-12-18 (bead frankensim-rc-1109-root-3gc12.28.19): upstream FrankenSQLite ON DELETE CASCADE ordering defect (f2jag) is closed; content-addressed artifacts, replay-audit, lineage, format-9 fs-package tamper rejection, refusal atomicity, Hindsight cancellation replay (.28.31), and ProvenanceSemiring why-provenance (.28.30) are verified end to end via scripts/e2e/verify_cooling_kitchen_ledger_p0.sh and pinned by M5 non-test producer-AST Merkle root in data/validation/ledger-e2e-receipt.json. Not L4: infrastructure substrate has no physical experimental corpus."
     },
     {
       "id": "wasm.browser-flagships",
@@ -407,6 +457,53 @@
         }
       ],
       "notes": "Deployed to frankensim.org on 2026-11-26 from source c45e5a3723, which made the ornithoid and frame flagships run in the browser again (bead frankensim-rc-root-q61wp.33); the build receipt with both artifact sha256s is https://frankensim.org/fs-wasm/BUILD.json. The browser payload carries an interval-derived certified sign margin at schema v3 (bead f85xj.2.39) and the typed surface-localization record (bead frankensim-o33vo). Still L1: on that source the native lib tests give 56 passed, 3 failed (campaigns grammarforge_defaults, sensorforge_defaults and trusspath_defaults; bead frankensim-vxnd3) and 1 ignored, so no test evidence is cited."
+    },
+    {
+      "id": "coupled.declarative-assembly",
+      "title": "Declarative .fsim assembly and study workflow (frankensim run / study)",
+      "level": "L3",
+      "owner": "jemanuel",
+      "last_review": "2026-12-18",
+      "crates": ["fs-fsim", "fs-system", "fs-ports", "fs-cli"],
+      "producer_closure": [
+        "crates/fs-fsim/src",
+        "crates/fs-system/src",
+        "crates/fs-cli/src/assembly_run.rs",
+        "crates/fs-cli/src/assembly_run",
+        "scripts/e2e/assemblies.sh"
+      ],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-system/CONTRACT.md"
+        },
+        {
+          "kind": "contract",
+          "ref": "crates/fs-cli/CONTRACT.md"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/src/assembly_run/ldfi_hdd.rs::ldfi_discovers_verified_2_factor_cutset_missed_by_single_factor_analysis"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/src/study_assembly/galois_symmetry.rs::galois_500_design_sweep_achieves_3x_speedup_with_zero_false_prunes"
+        },
+        {
+          "kind": "lane",
+          "ref": "scripts/e2e/assemblies.sh"
+        },
+        {
+          "kind": "receipt",
+          "ref": "data/validation/assembly-e2e-receipt.json",
+          "stage": "assembly-gallery"
+        },
+        {
+          "kind": "doc",
+          "ref": "examples/assemblies/summary-receipt.json"
+        }
+      ],
+      "notes": "L3 integrated workflow on the shared Component v1 composition kernel (`frankensim run`, `frankensim study`, `frankensim explain --explain-level 0..3`): verified end to end across all 35 `.fsim` gallery assemblies (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root in data/validation/assembly-e2e-receipt.json. Keeps Estimate-only authority whenever model-form/boundary-condition terms remain unmeasured; legacy fs-couple pairings remain tracked separately at L1 under coupled.multiphysics."
     },
     {
       "id": "coupled.multiphysics",
@@ -536,8 +633,16 @@
       "title": "Conjugate heat transfer CLI verb (frankensim cooling-cht)",
       "level": "L4",
       "owner": "jemanuel",
-      "last_review": "2026-12-03",
+      "last_review": "2026-12-18",
       "crates": ["fs-cli", "fs-lbm", "fs-conduction", "fs-matdb"],
+      "producer_closure": [
+        "crates/fs-lbm/src/conjugate",
+        "crates/fs-conduction/src",
+        "crates/fs-cli/src/cht_command.rs",
+        "scripts/e2e/level_c_validation.sh",
+        "scripts/e2e/level_c_validation.py",
+        "data/vv-corpus/level-c/pires-fonseca-2024/digitized.tsv"
+      ],
       "evidence": [
         {
           "kind": "contract",

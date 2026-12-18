@@ -238,6 +238,7 @@ struct Entry {
     lanes: Vec<String>,
     receipts: Vec<ReceiptEvidence>,
     corpora: Vec<String>,
+    producer_closure: Vec<String>,
 }
 
 /// The receipt evidence an L3+ entry must carry. `stage` is deliberate: a
@@ -365,6 +366,20 @@ fn parse_registry(source: &str, entity: &str, violations: &mut Vec<Violation>) -
                 ),
             )),
         }
+        let mut producer_closure = Vec::new();
+        if let Some(items) = field(map, "producer_closure").and_then(arr) {
+            for (ci, item) in items.iter().enumerate() {
+                match text(item).filter(|s| !s.trim().is_empty()) {
+                    Some(p) => producer_closure.push(p.to_string()),
+                    None => violations.push(violation(
+                        id,
+                        format!(
+                            "capability {id:?} producer_closure #{ci} is not a non-empty string"
+                        ),
+                    )),
+                }
+            }
+        }
         let (kinds, lanes, receipts, corpora) = collect_evidence(map, id, violations);
         entries.push(Entry {
             id: id.to_string(),
@@ -382,6 +397,7 @@ fn parse_registry(source: &str, entity: &str, violations: &mut Vec<Violation>) -
             lanes,
             receipts,
             corpora,
+            producer_closure,
         });
     }
     entries
@@ -777,6 +793,7 @@ struct ReceiptRun {
     binary_sha256: Option<String>,
     dataset_id: Option<String>,
     plan_or_run_hash: Option<String>,
+    producer_merkle_root: Option<String>,
 }
 
 fn validate_optional_binary_provenance(
@@ -849,6 +866,21 @@ fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<Rece
             Some(s.to_string())
         }
     };
+    let producer_merkle_root = match field(run, "producer_merkle_root")
+        .or_else(|| field(root, "producer_merkle_root"))
+    {
+        None => None,
+        Some(v) => {
+            let s = text(v)
+                .ok_or_else(|| "receipt producer_merkle_root must be a string".to_string())?;
+            if !is_hex64(s) {
+                return Err(format!(
+                    "receipt producer_merkle_root {s:?} is not 64 lowercase hex chars"
+                ));
+            }
+            Some(s.to_string())
+        }
+    };
     let stages = field(root, "stages")
         .and_then(arr)
         .ok_or_else(|| "receipt has no stages array".to_string())?;
@@ -897,6 +929,7 @@ fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<Rece
                 binary_sha256,
                 dataset_id,
                 plan_or_run_hash,
+                producer_merkle_root,
             })
         }
         [] => Err(format!(
@@ -916,6 +949,7 @@ fn receipt_head_covers_lanes(
     receipt_head: &str,
     receipt_script: &str,
     lanes: &[String],
+    verified_merkle_files: Option<&BTreeMap<String, String>>,
 ) -> Result<(), String> {
     let scripts_to_check: Vec<&str> = if lanes.is_empty() {
         vec![receipt_script]
@@ -927,6 +961,21 @@ fn receipt_head_covers_lanes(
         }
         lanes.iter().map(String::as_str).collect()
     };
+    // Git-less DSR release archive invariance: when `.git` is absent and every
+    // cited lane script is cryptographically hashed inside a verified live
+    // `producer_merkle_root`, the Merkle digest directly attests lane freshness.
+    let has_git = root.join(".git").exists();
+    if !has_git {
+        if let Some(files) = verified_merkle_files
+            && scripts_to_check.iter().all(|lane| files.contains_key(*lane))
+        {
+            return Ok(());
+        }
+        return Err(
+            "git metadata absent and producer_merkle_root does not cover every cited lane script"
+                .to_string(),
+        );
+    }
     for lane in scripts_to_check {
         let output = std::process::Command::new("git")
             .args(["log", "-1", "--format=%H", "--", lane])
@@ -937,6 +986,12 @@ fn receipt_head_covers_lanes(
             .map_err(|_| format!("git returned non-UTF-8 for cited lane {lane:?}"))?;
         let lane_head = lane_head.trim();
         if lane_head.is_empty() {
+            // A newly authored lane file not yet committed is admitted ONLY when
+            // its exact content is cryptographically pinned inside a verified
+            // live `producer_merkle_root`.
+            if verified_merkle_files.is_some_and(|files| files.contains_key(lane)) {
+                continue;
+            }
             return Err(format!("cited lane {lane:?} has no committed history"));
         }
         let covered = std::process::Command::new("git")
@@ -1812,6 +1867,43 @@ fn check_level_bars(
                 ),
             ));
         }
+        // M5 transitive non-test producer-AST Merkle freshness closure (L3+).
+        let live_merkle = if index >= 2 {
+            if entry.producer_closure.is_empty() {
+                violations.push(violation(
+                    &entry.id,
+                    format!(
+                        "capability {:?} claims {} without a non-empty \"producer_closure\" \
+                         declaration (M5 transitive producer-AST freshness gate)",
+                        entry.id, entry.level
+                    ),
+                ));
+                None
+            } else {
+                match crate::producer_merkle::compute_producer_merkle_root(
+                    root,
+                    &entry.producer_closure,
+                ) {
+                    Ok(report) => Some(report),
+                    Err(err) => {
+                        violations.push(violation(
+                            &entry.id,
+                            format!(
+                                "capability {:?} {} producer_closure failed to hash: {err}",
+                                entry.id, entry.level
+                            ),
+                        ));
+                        None
+                    }
+                }
+            }
+        } else if !entry.producer_closure.is_empty() {
+            crate::producer_merkle::compute_producer_merkle_root(root, &entry.producer_closure)
+                .ok()
+        } else {
+            None
+        };
+
         // Check EVERY cited receipt at EVERY level: no capability may cite a
         // receipt older than its lane's last change without an explicit
         // `"stale": true` flag, and a stale receipt cannot uphold L3+.
@@ -1858,11 +1950,53 @@ fn check_level_bars(
                 .map_err(|error| format!("cannot read receipt {:?}: {error}", receipt.path))
                 .and_then(|source| receipt_stage_run(&source, &entry.id, &receipt.stage))
                 .and_then(|run| {
-                    receipt_head_covers_lanes(root, &run.head, &run.script, &entry.lanes)?;
+                    let mut verified_files: Option<&BTreeMap<String, String>> = None;
+                    if index >= 2 {
+                        let Some(expected) = live_merkle.as_ref() else {
+                            return Err("producer_closure could not be hashed for M5 freshness verification".to_string());
+                        };
+                        let Some(recorded) = run.producer_merkle_root.as_deref() else {
+                            return Err(format!(
+                                "receipt lacks required 64-hex \"producer_merkle_root\" (live={}, files={}); \
+                                 re-run the lane and stamp producer_merkle_root via `xtask producer-merkle {}`",
+                                expected.root_hex, expected.file_count, entry.id
+                            ));
+                        };
+                        if recorded != expected.root_hex {
+                            return Err(format!(
+                                "stale producer_merkle_root: receipt recorded {recorded}, live non-test AST closure is {} ({} files in {:?}); \
+                                 re-run cited lane {:?} and refresh receipt",
+                                expected.root_hex, expected.file_count, entry.producer_closure, run.script
+                            ));
+                        }
+                        verified_files = Some(&expected.file_hashes);
+                    }
+                    receipt_head_covers_lanes(
+                        root,
+                        &run.head,
+                        &run.script,
+                        &entry.lanes,
+                        verified_files,
+                    )?;
                     Ok(run)
                 });
             match verdict {
                 Ok(run) => {
+                    if let Some(m) = live_merkle.as_ref()
+                        && run.producer_merkle_root.as_deref() == Some(m.root_hex.as_str())
+                    {
+                        decisions.push(note(
+                            &entry.id,
+                            "producer-merkle-fresh",
+                            format!(
+                                "{} receipt={} producer_merkle_root={} files={}",
+                                entry.level,
+                                receipt.path,
+                                &m.root_hex[..16],
+                                m.file_count
+                            ),
+                        ));
+                    }
                     decisions.push(note(
                         &entry.id,
                         "executed-receipt",
@@ -1981,6 +2115,53 @@ fn check_transitions(root: &Path, current: &[Entry], decisions: &mut Vec<PolicyN
             ));
         }
     }
+}
+
+/// Compute and print canonical non-test producer-AST Merkle roots for
+/// capability entries declaring `producer_closure` (used by `xtask producer-merkle`).
+pub fn print_producer_merkle(root: &Path, target_id: Option<&str>) -> Result<String, String> {
+    let source = std::fs::read_to_string(root.join(REGISTRY_FILE))
+        .map_err(|e| format!("cannot read {REGISTRY_FILE}: {e}"))?;
+    let mut violations = Vec::new();
+    let entries = parse_registry(&source, REGISTRY_FILE, &mut violations);
+    if !violations.is_empty() {
+        return Err(format!("registry has {} structural violation(s)", violations.len()));
+    }
+    let mut out = String::new();
+    let mut matched = 0usize;
+    for entry in &entries {
+        if let Some(t) = target_id
+            && entry.id != t
+        {
+            continue;
+        }
+        if entry.producer_closure.is_empty() {
+            if target_id.is_some() {
+                return Err(format!(
+                    "capability {:?} has no producer_closure declaration",
+                    entry.id
+                ));
+            }
+            continue;
+        }
+        let report = crate::producer_merkle::compute_producer_merkle_root(
+            root,
+            &entry.producer_closure,
+        )?;
+        let _ = writeln!(
+            out,
+            "{{\"capability\":\"{}\",\"level\":\"{}\",\"producer_merkle_root\":\"{}\",\"file_count\":{}}}",
+            entry.id, entry.level, report.root_hex, report.file_count
+        );
+        matched += 1;
+    }
+    if matched == 0 {
+        return Err(match target_id {
+            Some(t) => format!("capability {t:?} not found in {REGISTRY_FILE}"),
+            None => "no capabilities declare producer_closure".to_string(),
+        });
+    }
+    Ok(out)
 }
 
 /// Registry check: see the module docs for the five rules.
@@ -2149,6 +2330,7 @@ mod tests {
                 lanes: Vec::new(),
                 receipts: Vec::new(),
                 corpora: Vec::new(),
+                producer_closure: Vec::new(),
             }];
             let mut v = Vec::new();
             let mut decisions = Vec::new();
@@ -2217,11 +2399,18 @@ mod tests {
         );
         let mut entries = entries;
         entries[0].receipts[0].path = "receipt.json".to_string();
+        entries[0].producer_closure = vec!["scripts/e2e/cooling_01.sh".to_string()];
+        let merkle = crate::producer_merkle::compute_producer_merkle_root(
+            &root,
+            &entries[0].producer_closure,
+        )
+        .unwrap()
+        .root_hex;
 
         let missing_stage = format!(
             r#"{{
             "schema":"frankensim-spine-e2e-receipt-v1",
-            "run":{{"head_sha":"{lane_head}","script":"scripts/e2e/cooling_01.sh"}},
+            "run":{{"head_sha":"{lane_head}","script":"scripts/e2e/cooling_01.sh","producer_merkle_root":"{merkle}"}},
             "stages":[{{"capability":"a.b","stage":"flow","status":"executed"}}]
         }}"#
         );
@@ -2239,7 +2428,7 @@ mod tests {
         let executed = format!(
             r#"{{
             "schema":"frankensim-spine-e2e-receipt-v1",
-            "run":{{"head_sha":"{lane_head}","script":"scripts/e2e/cooling_01.sh"}},
+            "run":{{"head_sha":"{lane_head}","script":"scripts/e2e/cooling_01.sh","producer_merkle_root":"{merkle}"}},
             "stages":[{{"capability":"a.b","stage":"conduction","status":"executed"}}]
         }}"#
         );
@@ -2420,8 +2609,14 @@ mod tests {
         let lane_head = git(&["rev-parse", "HEAD"]);
 
         let h = "a".repeat(64);
+        let merkle = crate::producer_merkle::compute_producer_merkle_root(
+            &root,
+            &["scripts/e2e/level_c.sh".to_string()],
+        )
+        .unwrap()
+        .root_hex;
         let spine = format!(
-            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{lane_head}","script":"scripts/e2e/level_c.sh","binary_sha256":"{h}"}},"stages":[{{"capability":"a.b","stage":"val","status":"executed","dataset_id":"ds-exp-1","plan_or_run_hash":"{h}"}}]}}"#
+            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"head_sha":"{lane_head}","script":"scripts/e2e/level_c.sh","binary_sha256":"{h}","producer_merkle_root":"{merkle}"}},"stages":[{{"capability":"a.b","stage":"val","status":"executed","dataset_id":"ds-exp-1","plan_or_run_hash":"{h}"}}]}}"#
         );
         std::fs::write(root.join("spine.json"), spine).unwrap();
 
@@ -2440,6 +2635,7 @@ mod tests {
             &mut parse_v,
         );
         assert!(parse_v.is_empty(), "{parse_v:?}");
+        entries[0].producer_closure = vec!["scripts/e2e/level_c.sh".to_string()];
 
         // 1. Valid passing Level-C receipt admits L4.
         let mut v = Vec::new();
@@ -2594,6 +2790,7 @@ mod tests {
                 lanes: Vec::new(),
                 receipts: Vec::new(),
                 corpora: Vec::new(),
+                producer_closure: Vec::new(),
             },
             Entry {
                 id: "a.first".to_string(),
@@ -2605,6 +2802,7 @@ mod tests {
                 lanes: Vec::new(),
                 receipts: Vec::new(),
                 corpora: Vec::new(),
+                producer_closure: Vec::new(),
             },
         ];
         let generated = render_readme_matrix(&entries);
@@ -2638,6 +2836,7 @@ mod tests {
                 lanes: Vec::new(),
                 receipts: Vec::new(),
                 corpora: Vec::new(),
+                producer_closure: Vec::new(),
             },
             Entry {
                 id: "b".to_string(),
@@ -2649,6 +2848,7 @@ mod tests {
                 lanes: Vec::new(),
                 receipts: Vec::new(),
                 corpora: Vec::new(),
+                producer_closure: Vec::new(),
             },
         ];
         let summary = concat!(
@@ -2780,6 +2980,96 @@ mod tests {
     }
 
     #[test]
+    fn m5_producer_merkle_gate_enforces_nontest_ast_freshness_and_gitless_dsr_invariance() {
+        let base = std::env::temp_dir().join(format!("fsim-m5-gitless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("crates/fs-demo/src")).unwrap();
+        std::fs::create_dir_all(base.join("scripts/e2e")).unwrap();
+        std::fs::write(
+            base.join("crates/fs-demo/src/lib.rs"),
+            "pub fn solve(x: f64) -> f64 { x * 3.0 }\n#[cfg(test)]\nmod tests { fn t1() { assert_eq!(solve(2.0), 6.0); } }\n",
+        )
+        .unwrap();
+        std::fs::write(base.join("scripts/e2e/demo.sh"), "#!/bin/sh\necho ok\n").unwrap();
+
+        let closure = vec![
+            "crates/fs-demo/src".to_string(),
+            "scripts/e2e/demo.sh".to_string(),
+        ];
+        let merkle = crate::producer_merkle::compute_producer_merkle_root(&base, &closure)
+            .unwrap()
+            .root_hex;
+
+        let mut parse_v = Vec::new();
+        let mut entries = parse_registry(
+            &registry(
+                "L3",
+                r#"{"kind":"test","ref":"crates/fs-demo/src/lib.rs::t1"},{"kind":"lane","ref":"scripts/e2e/demo.sh"},{"kind":"receipt","ref":"receipt.json","stage":"solve"}"#,
+            ),
+            "synthetic",
+            &mut parse_v,
+        );
+        assert!(parse_v.is_empty());
+        entries[0].producer_closure = closure;
+
+        // 1. Receipt WITHOUT producer_merkle_root MUST fail closed!
+        std::fs::write(
+            base.join("receipt.json"),
+            r#"{"schema":"frankensim-spine-e2e-receipt-v1","run":{"head_sha":"0123456789abcdef0123456789abcdef01234567","script":"scripts/e2e/demo.sh"},"stages":[{"capability":"a.b","stage":"solve","status":"executed"}]}"#,
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&base, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("lacks required 64-hex \"producer_merkle_root\"")),
+            "missing producer_merkle_root must fail closed: {v:?}"
+        );
+
+        // 2. Receipt WITH exact producer_merkle_root PASSES even in a git-less DSR tarball (NO .git)!
+        assert!(!base.join(".git").exists());
+        std::fs::write(
+            base.join("receipt.json"),
+            format!(
+                r#"{{"schema":"frankensim-spine-e2e-receipt-v1","run":{{"head_sha":"0123456789abcdef0123456789abcdef01234567","script":"scripts/e2e/demo.sh","producer_merkle_root":"{merkle}"}},"stages":[{{"capability":"a.b","stage":"solve","status":"executed"}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&base, &entries, &mut v, &mut d);
+        assert!(v.is_empty(), "git-less DSR archive with valid producer_merkle_root must pass: {v:?}");
+        assert!(d.iter().any(|n| n.verdict == "producer-merkle-fresh"));
+
+        // 3. Editing ONLY comments & #[cfg(test)] MUST NOT cause false staleness!
+        std::fs::write(
+            base.join("crates/fs-demo/src/lib.rs"),
+            "// new doc comment\npub fn solve(x: f64) -> f64 { x * 3.0 }\n#[cfg(test)]\nmod tests { fn t1() { assert_eq!(solve(3.0), 9.0); } fn t2() {} }\n",
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&base, &entries, &mut v, &mut d);
+        assert!(v.is_empty(), "comment + #[cfg(test)] edit must NOT trigger false staleness: {v:?}");
+
+        // 4. Mutating a SINGLE non-test arithmetic statement MUST fail closed immediately!
+        std::fs::write(
+            base.join("crates/fs-demo/src/lib.rs"),
+            "pub fn solve(x: f64) -> f64 { x * 3.0001 }\n#[cfg(test)]\nmod tests { fn t1() {} }\n",
+        )
+        .unwrap();
+        let mut v = Vec::new();
+        let mut d = Vec::new();
+        check_level_bars(&base, &entries, &mut v, &mut d);
+        assert!(
+            v.iter().any(|x| x.detail.contains("stale producer_merkle_root")),
+            "non-test arithmetic edit MUST fail check-maturity immediately: {v:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn the_live_registry_is_clean() {
         // The repo's own registry must satisfy every rule; this is the check
         // that keeps the shipped file honest as capabilities move.
@@ -2793,24 +3083,31 @@ mod tests {
             report.violations
         );
         // Live inventory reflects the committed capability-maturity.json registry
-        // (34 capabilities: L1=16 L2=17 L3=0 L4=1 L5=0); cli.cooling-cht holds the
-        // L4 executed Level-C receipt while thermal.conduction-solve remains L2.
+        // (35 capabilities: L1=15 L2=16 L3=3 L4=1 L5=0); thermal.conduction-solve,
+        // ledger.design-ledger, and coupled.declarative-assembly sit at L3 and
+        // cli.cooling-cht holds L4, each pinned by an M5 producer_merkle_root.
         assert!(
             report.decisions.iter().any(|note| {
-                note.verdict == "inventory" && note.detail.contains("L1=16 L2=17 L3=0 L4=1")
+                note.verdict == "inventory" && note.detail.contains("L1=15 L2=16 L3=3 L4=1")
             }),
-            "the live registry must report the L1=16 L2=17 L3=0 L4=1 inventory: {:?}",
+            "the live registry must report the L1=15 L2=16 L3=3 L4=1 inventory: {:?}",
             report.decisions
         );
-        assert!(
-            report.decisions.iter().any(|note| {
-                note.verdict == "stale-receipt"
-                    && note.crate_name == "thermal.conduction-solve"
-                    && note.detail.contains("stage=conduction flagged stale")
-            }),
-            "thermal.conduction-solve must record its historical receipt as stale: {:?}",
-            report.decisions
-        );
+        for cap in [
+            "thermal.conduction-solve",
+            "ledger.design-ledger",
+            "coupled.declarative-assembly",
+            "cli.cooling-cht",
+        ] {
+            assert!(
+                report
+                    .decisions
+                    .iter()
+                    .any(|note| note.verdict == "producer-merkle-fresh" && note.crate_name == cap),
+                "{cap} must report producer-merkle-fresh: {:?}",
+                report.decisions
+            );
+        }
         assert!(
             report.decisions.iter().any(|note| {
                 note.verdict == "executed-receipt"
@@ -2891,12 +3188,21 @@ mod tests {
             .and_then(text)
             .expect("plan_or_run_hash")
             .to_string();
+        let pf_merkle = crate::producer_merkle::compute_producer_merkle_root(
+            &base,
+            &[
+                "scripts/e2e/level_c_validation.sh".to_string(),
+                PIRES_FONSECA_DIGITIZED_TSV.to_string(),
+            ],
+        )
+        .unwrap()
+        .root_hex;
         let good_spine = format!(
-            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"binary_sha256":"{bin_sha}","head_sha":"{head}","script":"scripts/e2e/level_c_validation.sh"}},"stages":[{{"capability":"cli.cooling-cht","dataset_id":"{PIRES_FONSECA_DATASET_ID}","plan_or_run_hash":"{pf_hash}","stage":"cooling-cht-level-c","status":"executed"}}]}}"#
+            r#"{{"schema":"{SPINE_E2E_RECEIPT_SCHEMA}","run":{{"binary_sha256":"{bin_sha}","head_sha":"{head}","producer_merkle_root":"{pf_merkle}","script":"scripts/e2e/level_c_validation.sh"}},"stages":[{{"capability":"cli.cooling-cht","dataset_id":"{PIRES_FONSECA_DATASET_ID}","plan_or_run_hash":"{pf_hash}","stage":"cooling-cht-level-c","status":"executed"}}]}}"#
         );
 
         let reg_src = format!(
-            r#"{{"schema":"{REGISTRY_SCHEMA}","capabilities":[{{"id":"cli.cooling-cht","title":"CHT","level":"L4","owner":"t","last_review":"2026-12-03","crates":["fs-cli"],"evidence":[{{"kind":"test","ref":"xtask/src/maturity.rs::the_live_registry_is_clean"}},{{"kind":"lane","ref":"scripts/e2e/level_c_validation.sh"}},{{"kind":"receipt","ref":"data/vv-corpus/level-c/cooling-cht-e2e-receipt.json","stage":"cooling-cht-level-c"}},{{"kind":"corpus","ref":"{PIRES_FONSECA_DATASET_ID}"}}]}}]}}"#
+            r#"{{"schema":"{REGISTRY_SCHEMA}","capabilities":[{{"id":"cli.cooling-cht","title":"CHT","level":"L4","owner":"t","last_review":"2026-12-03","crates":["fs-cli"],"producer_closure":["scripts/e2e/level_c_validation.sh","{PIRES_FONSECA_DIGITIZED_TSV}"],"evidence":[{{"kind":"test","ref":"xtask/src/maturity.rs::the_live_registry_is_clean"}},{{"kind":"lane","ref":"scripts/e2e/level_c_validation.sh"}},{{"kind":"receipt","ref":"data/vv-corpus/level-c/cooling-cht-e2e-receipt.json","stage":"cooling-cht-level-c"}},{{"kind":"corpus","ref":"{PIRES_FONSECA_DATASET_ID}"}}]}}]}}"#
         );
         let mut parse_v = Vec::new();
         let entries = parse_registry(&reg_src, "pf-neg", &mut parse_v);

@@ -947,6 +947,7 @@ fn validate_budget_rule_1_1(
 }
 
 /// Pure core validation entry point (no grade receipts): kept for existing unit tests.
+#[cfg(test)]
 fn check_registry_sources(
     current: &str,
     committed: Option<&str>,

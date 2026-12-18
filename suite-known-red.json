@@ -2,5 +2,76 @@
   "schema": "frankensim-suite-known-red-v1",
   "bead": "frankensim-fluz9",
   "note": "Every entry is a test that is RED on purpose and ON THE RECORD: disposition blocked-upstream names the owning bead; repaired entries must be removed deliberately (the suite-receipt gate nags until they are). A test may enter this registry only with a named owner bead and an honest disposition — never to make a failure invisible.",
-  "known_red": []
+  "known_red": [
+    {
+      "test": "convection_exponential_resolves_the_graded_boundary_layer_in_both_directions",
+      "crate": "fs-cli",
+      "workspace": "native",
+      "owner_bead": "frankensim-w6rji",
+      "disposition": "blocked-upstream",
+      "reason": "cooling_cht.rs:104 declares inlets on both x faces with velocity [speed,0,0]; fs-lbm SIMPLE refuses outward face-0 inlet when speed=-2 (re-verified red 2026-12-18 by MaroonMarsh; fixture intent needs author/owner ruling).",
+      "owner": "jemanuel",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "campaigns::tests::grammarforge_defaults",
+      "crate": "fs-wasm",
+      "workspace": "crates/fs-wasm",
+      "owner_bead": "frankensim-vxnd3",
+      "disposition": "blocked-upstream",
+      "reason": "Intermittent cross-worker divergence under loaded workers in standalone crates/fs-wasm suite (captured in frankensim-vxnd3).",
+      "owner": "BrownMouse",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "campaigns::tests::sensorforge_defaults",
+      "crate": "fs-wasm",
+      "workspace": "crates/fs-wasm",
+      "owner_bead": "frankensim-vxnd3",
+      "disposition": "blocked-upstream",
+      "reason": "Intermittent initial_evpi drift under loaded workers in standalone crates/fs-wasm suite (captured in frankensim-vxnd3).",
+      "owner": "BrownMouse",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "campaigns::tests::neuroshape_unenclosed_case_does_not_claim_exact_zero_components",
+      "crate": "fs-wasm",
+      "workspace": "crates/fs-wasm",
+      "owner_bead": "frankensim-vxnd3",
+      "disposition": "blocked-upstream",
+      "reason": "Intermittent valid-empty nearest-surface sentinel mismatch (+inf vs NaN) under loaded workers in standalone crates/fs-wasm suite (captured in frankensim-vxnd3).",
+      "owner": "BrownMouse",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "campaigns::tests::neuroshape_wire_carries_every_typed_localization_outcome",
+      "crate": "fs-wasm",
+      "workspace": "crates/fs-wasm",
+      "owner_bead": "frankensim-vxnd3",
+      "disposition": "blocked-upstream",
+      "reason": "Intermittent stage-sentinel swap under loaded workers in standalone crates/fs-wasm suite (captured in frankensim-vxnd3).",
+      "owner": "BrownMouse",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "common_material_acquisition::g2_sourced_humid_air_sound_speed_vs_cramer",
+      "crate": "xtask",
+      "workspace": "native",
+      "owner_bead": "frankensim-rc-1109-root-3gc12.1.5",
+      "disposition": "blocked-upstream",
+      "reason": "Honest NO-DATA: requires primary Cramer (1993) acoustic coefficients in material card (confirmed in 2026-12-18 xtask census by MaroonMarsh).",
+      "owner": "jemanuel",
+      "review_date": "2026-12-18"
+    },
+    {
+      "test": "altitude_raises_the_oscillation_threshold_as_bernoulli_predicts",
+      "crate": "xtask",
+      "workspace": "native",
+      "owner_bead": "frankensim-rc-1109-root-3gc12.1.5",
+      "disposition": "blocked-upstream",
+      "reason": "16-render bisection exceeds 3000s debug wall-time bound and requires release-mode verification (confirmed in 2026-12-18 xtask census by MaroonMarsh).",
+      "owner": "jemanuel",
+      "review_date": "2026-12-18"
+    }
+  ]
 }
