@@ -2,7 +2,7 @@
   "schema": "frankensim-source-manifest-v1",
   "identity_domain": "org.frankensim.xtask.source-manifest.v1",
   "identity_version": 1,
-  "manifest_identity": "a896625a853d2813aa06387c035e3c76eb4c932dc90025506cb2ea1b7bc41323",
+  "manifest_identity": "cbda219ecc658444974c292565e377e9a5e8bbb2cd4ffe7680277c3192cd9b66",
   "bead_id": "frankensim-extreal-program-f85xj.13.2",
   "authority": "canonical structural inventory over exact Git-index non-tracker bytes; release observations are intentionally unbound here",
   "release_binding": {
@@ -15,7 +15,7 @@
     "repository": "https://github.com/Dicklesworthstone/frankensim",
     "workspace_version": "0.0.1",
     "source_root_domain": "org.frankensim.xtask.source-root.v1",
-    "source_root": "8aa5eb7da2a505e584ea5a82f4334d684664dfaa63ca9625fc14e0ab986b6d23",
+    "source_root": "415a7e781e687093bd2989e386fdecc948f93f4551795ae9b3935f1d5289f7f4",
     "tracked_file_count": 29302,
     "excluded_paths": [".beads/**", "frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json"],
     "files": [
@@ -24036,7 +24036,7 @@
       {"path": "crates/fs-uq/tests/product_shapley_mixed.rs", "git_mode": "100644", "bytes": 8768, "content_blake3": "f5fede5b92883c1e2371d76d76e18433516f6461a2cec9b4a298f610f8e0c40c"},
       {"path": "crates/fs-uq/tests/product_sobol_batch.rs", "git_mode": "100644", "bytes": 9288, "content_blake3": "bcd2943743cd4a045b18bea9b98d343e8df2072cf6dcde0f5a39c2d5d93a826e"},
       {"path": "crates/fs-uq/tests/recorded_seismic.rs", "git_mode": "100644", "bytes": 23534, "content_blake3": "e7ad2bc3043cfbc65f44a65327ebde7713ced983c4022a9a2b8de2115a29ad82"},
-      {"path": "crates/fs-uq/tests/reliability_battery.rs", "git_mode": "100644", "bytes": 23121, "content_blake3": "bf5270a75e61b4ba7fe86313450c6d3682ee15b236016b796d353a0caec42257"},
+      {"path": "crates/fs-uq/tests/reliability_battery.rs", "git_mode": "100644", "bytes": 23323, "content_blake3": "f76031b4c9a486df2602d16ce9d32371071022a07ff6ab52322f691f8474fca5"},
       {"path": "crates/fs-uq/tests/slice2.rs", "git_mode": "100644", "bytes": 13941, "content_blake3": "3e47c800a51d05cbb6b19b5e219aa42f75c6a745ed43a9e218384ee2058f651f"},
       {"path": "crates/fs-uq/tests/uq_battery.rs", "git_mode": "100644", "bytes": 13872, "content_blake3": "9275bb83c6de976c15a3636546a176801dc1679b80b58e7e0c9469d5c87a33fc"},
       {"path": "crates/fs-uq/tests/uq_reliability_e7.rs", "git_mode": "100644", "bytes": 22087, "content_blake3": "85adfa95a599ca07e7b228a16fe6c26a55e949dd6a1c92281c242a2da48b0b30"},

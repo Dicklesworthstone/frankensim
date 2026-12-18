@@ -96,6 +96,12 @@ fn g0_g1_form_exact_linear_and_correlated_lognormal_oracles() {
     );
     assert!((rep_indep.beta_hl - exact_beta_indep).abs() < 1.0e-8);
     assert!(
+        (rep_indep.pf_form - exact_pf_indep).abs() / exact_pf_indep < 1.0e-7,
+        "independent FORM Pf {:.6e} != exact {:.6e}",
+        rep_indep.pf_form,
+        exact_pf_indep
+    );
+    assert!(
         rep_indep.pf_form > 10.0 * rep_corr.pf_form,
         "ignoring positive correlation rho=0.6 must mispredict Pf by >10x (indep={:.3e} vs corr={:.3e})",
         rep_indep.pf_form,
