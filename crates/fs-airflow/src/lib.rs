@@ -19,6 +19,9 @@ pub mod stratified;
 /// Gosney–Olama (1975) bi-directional doorway and walk-in infiltration kernel.
 pub mod opening;
 
+/// Passive reversing flow-separation pressure port at finite openings (`frankensim-0vpnf`).
+pub mod reversing_opening;
+
 /// Envelope and duct leakage inferred from signed blower-door measurements.
 pub mod leakage;
 

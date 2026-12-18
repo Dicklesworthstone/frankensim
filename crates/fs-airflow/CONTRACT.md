@@ -7035,3 +7035,35 @@ Liljegren indoor WBGT) behind the shared `fs_ports::Component` contract on
 - Represents an `[S]` reduced-order Heskestad/ASHRAE-154 capture-and-containment
   law; 3D buoyant canopy/cross-draft benchmark comparison lives behind
   `fs-lbm` `feature = "hood-lbm"` (`fs_lbm::hood_plume`).
+
+
+## Passive Reversing Flow-Separation Pressure Port (`reversing_opening`)
+
+Added for bead `frankensim-0vpnf` (`crates/fs-airflow/src/reversing_opening.rs`,
+`tests/reversing_opening_port.rs`).
+
+### Physics & Passivity Contract
+- Models unsteady reversing flow separation at finite openings (`ReversingOpeningPort`)
+  with measured edge geometry (`area_m2`, `hydraulic_diameter_m`, `neck_length_m`,
+  `edge_radius_ratio`, directional `cd_outflow`/`cd_inflow`), explicit
+  `EndCorrectionOwnership` (`LocalOnly`, `ExternalInnerProvided`,
+  `ExternalOuterProvided`, `ExternalBothProvided`) preventing end-inertance double
+  counting, linear viscous resistance `R_visc`, and smooth excursion-gated separation
+  `sigma(|xi|/D_h) = 1 - exp(-(|xi|/(l_sep D_h))^2)`.
+- Implicit midpoint integration admits a unique closed-form quadratic root for
+  `Q_mid`, proving exact passivity (`D_visc >= 0`, `D_sep >= 0`) and exact discrete
+  First-Law closure (`Delta E + D == W` to machine precision) across:
+  1. Standalone pressure-driven reversing openings (`ReversingOpeningPort`),
+  2. Driven piston + compressible control volume + vent (`PistonCavityVentSystem`),
+  3. Bidirectionally coupled compliant structural wall + cavity + vent
+     (`FlexibleBoundaryVentSystem`).
+- Recovers the exact linear aperture impedance `Z(omega) = R_visc + i*omega*M_port`
+  and Helmholtz resonance `1/(2*pi*sqrt(M*C))` in the vanishing-amplitude limit and
+  the exact steady Bernoulli/DG orifice law `Delta P = R_visc Q + (rho/(2 C_d^2 A^2))|Q|Q`
+  in the large-excursion steady limit.
+
+### Explicit No-Claim Boundaries
+- Lumped 1-D incompressible slug inertance and excursion-gated separation loss;
+  does not resolve 3-D vortex-ring acoustics, aeroacoustic whistling, or compressible
+  choking (`Ma >= 0.3`). All edge geometry, discharge coefficients, and end-correction
+  ownership are caller-declared inputs.
