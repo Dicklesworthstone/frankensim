@@ -1,0 +1,16 @@
+schema: frankensim.demo-manifest.v1
+demo_id: steam-turbine
+title: "Laval Steam Turbine Rotor-Thermal-Governor Showcase"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-runtime-wasm
+  - fs-system
+  - fs-thermochem
+  - fs-machine
+wasm_module_id: fs-runtime-wasm-steam-turbine
+claim_id: claim:demo:steam-turbine-v1
+evidence_id: evidence:wasm-matrix-fs-runtime-wasm-steam-turbine
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-steam-turbine-build-attestation
+verify_cmd: "cargo run -p xtask -- check-wasm-freshness && cargo run -p xtask -- check-apps"
+no_claim: "Estimated lumped steam-turbine dynamics and Putinar SOS overspeed envelope; not ASME certification"

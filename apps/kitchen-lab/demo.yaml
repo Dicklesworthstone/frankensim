@@ -1,0 +1,15 @@
+schema: frankensim.demo-manifest.v1
+demo_id: kitchen-lab
+title: "Commercial Kitchen Physics & Equipment Calibration Lab"
+physics_kind: native-cli-physics
+owner_crates:
+  - fs-cli
+  - fs-thermal
+  - fs-thermochem
+  - fs-airflow
+claim_id: claim:demo:kitchen-lab-v1
+evidence_id: evidence:data-kitchens-grades-receipts
+policy_id: policy:PreOperationalDesignScreen/NoRegulatoryCertification
+trace_id: trace:apps-kitchen-lab-cli
+verify_cmd: "bash scripts/e2e/verify_cooling_kitchen_ledger_p0.sh && cargo run -p xtask -- check-kitchen-claims"
+no_claim: "PreOperationalDesignScreen / NoRegulatoryCertification only"

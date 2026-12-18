@@ -321,7 +321,7 @@ impl SceneBroadPhase {
         stats: &mut SceneBroadPhaseStats,
     ) -> Result<Option<SceneIntersection>, TracerError> {
         cx.checkpoint()?;
-        let linear = || {
+        let mut linear = || {
             stats.primitive_tests += primitives.len() as u64;
             intersect_primitives(primitives, cx, ray, ray_time, distance_limit)
         };

@@ -1,0 +1,14 @@
+schema: frankensim.demo-manifest.v1
+demo_id: kitchen-explorer
+title: "Commercial Kitchen Specimen & Parameter Explorer"
+physics_kind: interactive-explorer
+owner_crates:
+  - fs-scenario
+  - fs-thermal
+  - fs-cli
+claim_id: claim:demo:kitchen-explorer-v1
+evidence_id: evidence:kitchen-claims-json
+policy_id: policy:PreOperationalDesignScreen/NoRegulatoryCertification
+trace_id: trace:apps-kitchen-explorer-cli
+verify_cmd: "cargo run -p xtask -- check-apps && cargo run -p xtask -- check-sheaf-coherence"
+no_claim: "PreOperationalDesignScreen / NoRegulatoryCertification only"

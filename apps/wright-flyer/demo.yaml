@@ -1,0 +1,17 @@
+schema: frankensim.demo-manifest.v1
+demo_id: wright-flyer
+title: "1903 Wright Flyer Flight & Aerodynamics Showcase"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-flyer
+  - fs-flyer-wasm
+  - fs-wing
+  - fs-airscrew
+  - fs-system
+wasm_module_id: fs-flyer-wasm
+claim_id: claim:demo:wright-flyer-v1
+evidence_id: evidence:wasm-matrix-fs-flyer-wasm
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-wright-flyer-build-attestation
+verify_cmd: "cargo run -p xtask -- check-wasm-freshness && cargo run -p xtask -- check-apps"
+no_claim: "Estimated interactive flight dynamics simulation; not flight-certification authority"

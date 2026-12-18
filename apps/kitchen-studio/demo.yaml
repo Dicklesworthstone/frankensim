@@ -1,0 +1,15 @@
+schema: frankensim.demo-manifest.v1
+demo_id: kitchen-studio
+title: "Commercial Kitchen Interactive Layout & Thermal Studio"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-wasm
+  - fs-scenario
+  - fs-thermal
+wasm_module_id: fs-wasm
+claim_id: claim:demo:kitchen-studio-v1
+evidence_id: evidence:wasm-matrix-fs-wasm-kitchen-studio
+policy_id: policy:PreOperationalDesignScreen/NoRegulatoryCertification
+trace_id: trace:apps-kitchen-studio-build-attestation
+verify_cmd: "bash scripts/e2e/verify_wasm_matrix_and_shipped_m6.sh"
+no_claim: "PreOperationalDesignScreen / NoRegulatoryCertification only"

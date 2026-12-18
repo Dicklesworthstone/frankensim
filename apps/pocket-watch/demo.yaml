@@ -1,0 +1,16 @@
+schema: frankensim.demo-manifest.v1
+demo_id: pocket-watch
+title: "Swiss Lever Escapement & Mechanical Pocket Watch"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-runtime-wasm
+  - fs-system
+  - fs-mbd
+  - fs-contact
+wasm_module_id: fs-runtime-wasm-pocket-watch
+claim_id: claim:demo:pocket-watch-v1
+evidence_id: evidence:examples-assemblies-pocket-watch-escapement
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-pocket-watch-build-attestation
+verify_cmd: "bash scripts/e2e/assemblies.sh && cargo run -p xtask -- check-wasm-freshness"
+no_claim: "Estimated escapement impulse and balance-wheel chronometry; not horological certification"

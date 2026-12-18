@@ -1,0 +1,13 @@
+schema: frankensim.demo-manifest.v1
+demo_id: instrument-explorer
+title: "Musical Instrument Specimen & Acoustic Explorer"
+physics_kind: interactive-explorer
+owner_crates:
+  - fs-instruments
+  - fs-psycho
+claim_id: claim:demo:instrument-explorer-v1
+evidence_id: evidence:instrument-claims-json
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-instrument-explorer
+verify_cmd: "cargo run -p xtask -- check-apps && cargo run -p xtask -- check-sheaf-coherence"
+no_claim: "Estimated specimen explorer over retained acoustic renders"

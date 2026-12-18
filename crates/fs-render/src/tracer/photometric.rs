@@ -375,6 +375,7 @@ impl<'scene, 'field> FixtureTransport<'scene, 'field> {
                 next_depth: 0,
                 active_lane: None,
                 remaining_smooth_dielectric_splits: SMOOTH_DIELECTRIC_SPLIT_BUDGET,
+                rr_branch_tag: 0,
             })
         } else {
             None
@@ -531,6 +532,7 @@ impl<'scene, 'field> FixtureTransport<'scene, 'field> {
             next_depth: 0,
             active_lane: None,
             remaining_smooth_dielectric_splits: SMOOTH_DIELECTRIC_SPLIT_BUDGET,
+            rr_branch_tag: 0,
         };
         let render_cx = cx.with_stream_seed(self.settings.seed);
         let area_xyz = if self.fixtures.areas.has_emission() {

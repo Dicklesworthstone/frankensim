@@ -1,0 +1,16 @@
+schema: frankensim.demo-manifest.v1
+demo_id: observatory
+title: "FrankenSim 35-Assembly Declarative Physics Observatory"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-runtime-wasm
+  - fs-system
+  - fs-fsim
+  - fs-cli
+wasm_module_id: fs-runtime-wasm-observatory
+claim_id: claim:demo:observatory-v1
+evidence_id: evidence:examples-assemblies-summary-receipt
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-observatory-117-cases
+verify_cmd: "bash scripts/e2e/verify_wasm_matrix_and_shipped_m6.sh && bash scripts/e2e/assemblies.sh"
+no_claim: "Estimated multi-domain assembly showcase governed by each assembly's explicit compliance and no-claim receipt"
