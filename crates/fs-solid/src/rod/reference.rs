@@ -66,7 +66,7 @@ pub fn admit_canonical_frame(quat_wxyz: [f64; 4]) -> Result<So3, SolidError> {
             what: "rod frame quaternion violates canonical hemisphere sign (w < 0)".into(),
         });
     }
-    So3::try_from_quat(Quat::new(w, x, y, z)).map_err(group_error)
+    So3::try_from_quat(Quat { w, x, y, z }).map_err(group_error)
 }
 
 /// Validate that an existing [`So3`] frame retains finite, unit-norm, canonical
@@ -530,5 +530,5 @@ fn rotation_columns_to_canonical_so3(
         let s = 2.0 * det::sqrt(1.0 + r22 - r00 - r11);
         ((r10 - r01) / s, (r02 + r20) / s, (r12 + r21) / s, 0.25 * s)
     };
-    So3::try_from_quat(Quat::new(w, x, y, z)).map_err(group_error)
+    So3::try_from_quat(Quat { w, x, y, z }).map_err(group_error)
 }
