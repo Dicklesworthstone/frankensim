@@ -47,16 +47,24 @@ pub fn register_facility_oracles(registry: &mut LoweringRegistry) -> Result<(), 
 /// Returns [`LoweringError`] if oracle validation or slot registration fails.
 pub fn register_facility_components(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
     register_facility_oracles(registry)?;
-    for family in [
-        MODULATED_CONDUCTANCE_FAMILY,
-        KITCHEN_MODULATED_CONDUCTANCE_FAMILY,
-    ] {
-        registry.register_interface_verified(
-            InterfaceLoweringKey::new(InterfaceKindTag::ThermalContact, family),
-            &[MODULATED_CONDUCTANCE_COMPONENT],
-            lower_modulated_conductance_interface,
-        )?;
-    }
+    // One call per family (not a loop) so the static registration inventory that
+    // `xtask check-docs` counts matches the live registry row for row.
+    registry.register_interface_verified(
+        InterfaceLoweringKey::new(
+            InterfaceKindTag::ThermalContact,
+            MODULATED_CONDUCTANCE_FAMILY,
+        ),
+        &[MODULATED_CONDUCTANCE_COMPONENT],
+        lower_modulated_conductance_interface,
+    )?;
+    registry.register_interface_verified(
+        InterfaceLoweringKey::new(
+            InterfaceKindTag::ThermalContact,
+            KITCHEN_MODULATED_CONDUCTANCE_FAMILY,
+        ),
+        &[MODULATED_CONDUCTANCE_COMPONENT],
+        lower_modulated_conductance_interface,
+    )?;
     Ok(())
 }
 

@@ -98,7 +98,9 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `interface:(mechanical_contact, family="shear-film")` | `mechanical_contact` | `shear-film` | `fs_system::elements::Damper` |
 | `interface:(mechanical_contact, family="viscous-damper")` | `mechanical_contact` | `viscous-damper` | `fs_system::elements::Damper` |
 | `interface:(glue, family="elastic-glue")` | `glue` | `elastic-glue` | `fs_system::elements::Spring` |
+| `interface:(thermal_contact, family="kitchen-modulated-conductance")` | `thermal_contact` | `kitchen-modulated-conductance` | `fs_thermal::facility::dynamic::ModulatedConductance` |
 | `interface:(thermal_contact, family="membrane-separator")` | `thermal_contact` | `membrane-separator` | `fs_gas::process_components::MembraneSeparator` |
+| `interface:(thermal_contact, family="modulated-conductance")` | `thermal_contact` | `modulated-conductance` | `fs_thermal::facility::dynamic::ModulatedConductance` |
 | `interface:(thermal_contact, family="stream-restriction")` | `thermal_contact` | `stream-restriction` | `fs_system::elements::stream::Restriction` |
 | `interface:(thermal_contact, family="thermal-conductance")` | `thermal_contact` | `thermal-conductance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `interface:(thermal_contact, family="thermal-contact-resistance")` | `thermal_contact` | `thermal-contact-resistance` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |

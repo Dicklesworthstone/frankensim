@@ -205,6 +205,7 @@ pub fn try_register_owners(
     rope::register(registry)?;
     latch::register(registry)?;
     escapement::register(registry)?;
+    facility::register_facility_components(registry)?;
     #[cfg(feature = "plate-slices")]
     plate::register(registry)?;
     #[cfg(feature = "nuclear-slices")]

@@ -1052,3 +1052,33 @@ fn external_lowering_plugin_registers_kitchen_interface_outside_fs_system() {
         "external kitchen component oracle row must be validated"
     );
 }
+
+#[test]
+fn product_registry_lowers_both_modulated_conductance_families_by_default() {
+    use fs_system::lowering::owners::facility::{
+        KITCHEN_MODULATED_CONDUCTANCE_FAMILY, MODULATED_CONDUCTANCE_COMPONENT,
+        MODULATED_CONDUCTANCE_FAMILY,
+    };
+    use fs_system::lowering::owners::try_register_owner_defaults;
+    use fs_system::lowering::{InterfaceKindTag, InterfaceLoweringKey, LoweringRegistry};
+
+    // The registry fs-cli and fs-runtime build: kernel defaults plus owners.
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    try_register_owner_defaults(&mut registry)
+        .expect("owner defaults, facility included, must register cleanly");
+    for family in [
+        MODULATED_CONDUCTANCE_FAMILY,
+        KITCHEN_MODULATED_CONDUCTANCE_FAMILY,
+    ] {
+        let key = InterfaceLoweringKey::new(InterfaceKindTag::ThermalContact, family);
+        assert!(
+            registry.registered_interface_keys().contains(&&key),
+            "the product registry must lower {family} without an external plugin"
+        );
+        let comps = registry
+            .declared_components()
+            .get(&format!("interface:{key}"))
+            .expect("declared component entry for the facility interface");
+        assert_eq!(comps, &[MODULATED_CONDUCTANCE_COMPONENT.to_owned()]);
+    }
+}
