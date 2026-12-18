@@ -965,6 +965,7 @@
     "crates/fs-cli/tests/kitchen_wave4_portability.rs",
     "crates/fs-cli/tests/kitchen_whatif.rs",
     "crates/fs-cli/tests/ledger_package_cli.rs",
+    "crates/fs-cli/tests/machine_bearing.rs",
     "crates/fs-cli/tests/material_electrothermal.rs",
     "crates/fs-cli/tests/modal_drum_engine_equiv.rs",
     "crates/fs-cli/tests/modal_microphone_oracle.rs",

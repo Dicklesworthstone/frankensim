@@ -1233,6 +1233,7 @@ dependencies = [
  "fs-ivl",
  "fs-lbm",
  "fs-ledger",
+ "fs-machine",
  "fs-marquee",
  "fs-matdb",
  "fs-matdb-store",

@@ -45,6 +45,7 @@ pub mod kitchen_vent;
 pub mod kitchen_wave4_portability;
 pub mod kitchen_whatif;
 mod ledger_audit;
+mod machine_bearing;
 mod material_state_input;
 mod moist_air;
 mod network_command;
@@ -134,6 +135,7 @@ enum Command {
     ChillerMap(Vec<OsString>),
     FanMap(Vec<OsString>),
     MoistAir(Vec<OsString>),
+    MachineBearing(Vec<OsString>),
     Electrothermal(Vec<OsString>),
     CoolingNetwork(Vec<OsString>),
     CoolingNetworkUq(Vec<OsString>),
@@ -292,6 +294,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::ChillerMap(arguments) => chiller_map::run(&arguments, mode),
         Command::FanMap(arguments) => fan_map::run(&arguments, mode),
         Command::MoistAir(arguments) => moist_air::run(&arguments, mode),
+        Command::MachineBearing(arguments) => machine_bearing::run(&arguments, mode),
         Command::Electrothermal(arguments) => {
             electrothermal_command::run(&arguments, mode == OutputMode::Json)
         }
@@ -575,6 +578,9 @@ fn parse_args(
         [verb, rest @ ..] if verb == "chiller-map" => Some(Command::ChillerMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
+        [verb, rest @ ..] if verb == "machine-bearing" => {
+            Some(Command::MachineBearing(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "electrothermal" => {
             Some(Command::Electrothermal(rest.to_vec()))
         }
@@ -1062,10 +1068,11 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
         chiller_map::USAGE,
         fan_map::USAGE,
-        moist_air::USAGE
+        moist_air::USAGE,
+        machine_bearing::USAGE
     );
     let stdout = match mode {
         OutputMode::Text => usage,
