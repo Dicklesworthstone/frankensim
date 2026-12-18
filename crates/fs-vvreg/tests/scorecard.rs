@@ -17,8 +17,10 @@ use fs_vvreg::corpus::{
     RedistributionPolicy, RetentionClass, RetentionPolicy, SensorPlacement, SensorRecord, corpus,
 };
 use fs_vvreg::scorecard::{
-    FalseAcceptanceCell, MAX_SCORECARD_RUN_RECORDS, ReferenceUncertainty, ScorecardError,
-    ScorecardRunRecord, build_scorecard,
+    ConformalCoverageCertificate, EProcessSummary, FalseAcceptanceCell, MAX_SCORECARD_RUN_RECORDS,
+    MondrianStratumReport, NextExperimentSummary, ReferenceUncertainty,
+    ScorecardCalibrationSummary, ScorecardError, ScorecardRunRecord, StratumEProcessRow,
+    StratumStatus, build_scorecard, build_scorecard_with_calibration,
 };
 
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
@@ -532,5 +534,169 @@ fn foreign_and_duplicate_assessments_are_refused() {
         Err(ScorecardError::ForeignAssessment {
             case_id: "biot-extremes-lumped-breakdown".to_string(),
         })
+    );
+}
+
+fn sample_calibration() -> ScorecardCalibrationSummary {
+    ScorecardCalibrationSummary {
+        conformal: ConformalCoverageCertificate {
+            alpha: 0.1,
+            empirical_coverage: Some(0.92),
+            recalibrating: false,
+            calibration_window_id: hash(42),
+            crc_false_accept_loss: 100.0,
+            crc_indeterminate_loss: 1.0,
+            crc_risk_bound: 1.0,
+            crc_empirical_risk: 0.25,
+            winkler_interval_score: Some(0.42),
+            mean_crps: Some(0.11),
+            strata: vec![
+                MondrianStratumReport {
+                    stratum: "radiation".to_string(),
+                    sample_count: 4,
+                    min_bucket_floor: 10,
+                    empirical_coverage: None,
+                    conformal_quantile: None,
+                    winkler_score: None,
+                    mean_crps: None,
+                    status: StratumStatus::BelowFloorNoData,
+                },
+                MondrianStratumReport {
+                    stratum: "high-biot-conduction".to_string(),
+                    sample_count: 14,
+                    min_bucket_floor: 10,
+                    empirical_coverage: Some(0.92),
+                    conformal_quantile: Some(0.05),
+                    winkler_score: Some(0.42),
+                    mean_crps: Some(0.11),
+                    status: StratumStatus::Calibrated,
+                },
+            ],
+        },
+        e_process: EProcessSummary {
+            alpha: 0.05,
+            max_log_e_value: 0.35,
+            any_rejected: false,
+            changepoint_flagged: false,
+            ebh_tested_count: 2,
+            ebh_rejected_count: 0,
+            alpha_wealth_remaining: 0.045,
+            per_stratum: vec![
+                StratumEProcessRow {
+                    stratum: "radiation".to_string(),
+                    observations: 4,
+                    log_e_value: 0.10,
+                    rejected: false,
+                },
+                StratumEProcessRow {
+                    stratum: "high-biot-conduction".to_string(),
+                    observations: 14,
+                    log_e_value: 0.35,
+                    rejected: false,
+                },
+            ],
+        },
+        next_experiments: vec![NextExperimentSummary {
+            rank: 1,
+            candidate_id: "exp-radiation-view-factor-low-re".to_string(),
+            regime: "radiation".to_string(),
+            marginal_log_det_gain: 1.42,
+            cumulative_log_det_gain: 1.42,
+            certified_optimality_ratio: 0.98,
+            theoretical_floor_ratio: 0.632_120_558_828_557_7,
+            rationale: "Radiation stratum is below n=10 floor; maximizes Fisher log-det.".to_string(),
+        }],
+    }
+}
+
+#[test]
+fn calibrated_scorecard_renders_deterministically_and_enforces_honesty_invariants() {
+    let registry = synthetic_registry();
+    let cal = sample_calibration();
+    let card_a =
+        build_scorecard_with_calibration(&registry, adversarial_registry(), &[], &[], Some(&cal))
+            .expect("valid calibration builds");
+    let card_b =
+        build_scorecard_with_calibration(&registry, adversarial_registry(), &[], &[], Some(&cal))
+            .expect("second build matches");
+    assert_eq!(card_a.identity(), card_b.identity());
+    assert_eq!(card_a.render_markdown(), card_b.render_markdown());
+    assert_eq!(card_a.render_json(), card_b.render_json());
+
+    // Canonical sorting places high-biot-conduction before radiation.
+    let stored = card_a.calibration().expect("calibration retained");
+    assert_eq!(stored.conformal.strata[0].stratum, "high-biot-conduction");
+    assert_eq!(stored.conformal.strata[1].stratum, "radiation");
+
+    let md = card_a.render_markdown();
+    assert!(md.contains("interval_coverage: 0.92 (Mondrian alpha=0.1"));
+    assert!(md.contains("## Mondrian conformal & e-process calibration"));
+    assert!(md.contains("## Next recommended experiments (submodular D-optimal)"));
+    assert!(md.contains("| radiation | 4 | 10 | below-floor-no-data | NO-DATA |"));
+
+    let json = card_a.render_json();
+    assert!(json.contains("\"interval_coverage\":{\"status\":\"calibrated\""));
+    assert!(json.contains("\"calibration\":{\"conformal\":"));
+    assert!(json.contains("\"next_experiments\":[{\"rank\":1"));
+
+    // 1. Small-n bucket floor refusal: claiming Calibrated when sample_count < ceil(1/alpha) fails.
+    let mut bad_floor = cal.clone();
+    bad_floor.conformal.strata[0].status = StratumStatus::Calibrated;
+    bad_floor.conformal.strata[0].empirical_coverage = Some(0.95);
+    assert!(matches!(
+        build_scorecard_with_calibration(
+            &registry,
+            adversarial_registry(),
+            &[],
+            &[],
+            Some(&bad_floor)
+        ),
+        Err(ScorecardError::InvalidCalibration {
+            field: "conformal.strata.sample_count",
+            ..
+        })
+    ));
+
+    // 2. Conformal x Changepoint tension reconciliation: changepoint without recalibrating fails.
+    let mut leaked = cal.clone();
+    leaked.e_process.changepoint_flagged = true;
+    assert!(matches!(
+        build_scorecard_with_calibration(
+            &registry,
+            adversarial_registry(),
+            &[],
+            &[],
+            Some(&leaked)
+        ),
+        Err(ScorecardError::InvalidCalibration {
+            field: "conformal.recalibrating",
+            ..
+        })
+    ));
+
+    // 3. Proper changepoint reset: recalibrating=true + NO-DATA coverage + RecalibratingAbstain passes.
+    let mut reset = cal;
+    reset.e_process.changepoint_flagged = true;
+    reset.conformal.recalibrating = true;
+    reset.conformal.empirical_coverage = None;
+    for s in &mut reset.conformal.strata {
+        s.status = StratumStatus::RecalibratingAbstain;
+        s.empirical_coverage = None;
+        s.conformal_quantile = None;
+        s.winkler_score = None;
+        s.mean_crps = None;
+    }
+    let reset_card =
+        build_scorecard_with_calibration(&registry, adversarial_registry(), &[], &[], Some(&reset))
+            .expect("proper changepoint abstain builds");
+    assert!(
+        reset_card
+            .render_markdown()
+            .contains("interval_coverage: NO-DATA (recalibrating after changepoint;")
+    );
+    assert!(
+        reset_card
+            .render_json()
+            .contains("\"interval_coverage\":{\"status\":\"recalibrating\"")
     );
 }
