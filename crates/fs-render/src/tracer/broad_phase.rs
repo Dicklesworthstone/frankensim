@@ -1344,6 +1344,19 @@ mod tests {
                 origin: Point3::new(0.0, 0.0, 1.0),
                 dir: Vec3::new(0.0, 0.0, -1.0),
             });
+            // Targeted rays through every (ix, iy) column of the 4x4x3 grid so
+            // static meshes, static instances, and animated instances are all
+            // directly hit and bit-compared against linear traversal.
+            for ix in 0..4 {
+                for iy in 0..4 {
+                    let cx_pos = -3.0 + 2.0 * (ix as f64);
+                    let cy_pos = -3.0 + 2.0 * (iy as f64);
+                    rays.push(Ray {
+                        origin: Point3::new(cx_pos, cy_pos, 1.0),
+                        dir: Vec3::new(0.0, 0.0, -1.0),
+                    });
+                }
+            }
             // Deterministic fan of 120 rays across the 4x4x3 grid.
             for k in 0..120u32 {
                 let u = ((k % 12) as f64 - 5.5) * 0.65;
@@ -1384,7 +1397,11 @@ mod tests {
                             e.instance_hit.as_ref().map(|h| h.object_id)
                         );
                     }
-                    (e, a) => panic!("mismatch on ray {ray:?}: expected={e:?}, actual={a:?}"),
+                    (e, a) => panic!(
+                        "mismatch on ray {ray:?}: expected={:?}, actual={:?}",
+                        e.map(|h| (h.primitive_index, h.hit.t)),
+                        a.map(|h| (h.primitive_index, h.hit.t)),
+                    ),
                 }
             }
 
@@ -1465,7 +1482,7 @@ mod tests {
                 height: 8,
                 spp: 4,
                 max_depth: 3,
-                sampler: Sampler::Philox,
+                sampler: Sampler::Iid,
                 strategy: DirectStrategy::Mis,
                 seed: 2026,
             };
