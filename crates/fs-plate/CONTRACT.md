@@ -2979,3 +2979,28 @@ execution remains pending in the unavailable complete dependency workspace.
   thin SSSS `t/a = 0.005` (`1.22%` rel err), thick SSSS `t/a = 0.10` (`0.99%` rel err, `+4.14%`
   transverse shear flexibility over Kirchhoff), and thin clamped CCCC (`1.98%` rel err).
 - Pointwise G2 coarse-CI bands only; curved shell obstacle course remains tracked separately.
+
+## Finite-Thickness Compliant Adhesive Bond Between Shell and Curved Reinforcement (`frankensim-gok0x`)
+
+`crates/fs-plate/src/shell/bonded_stiffener.rs` (`#![deny(unsafe_code)]`) generalizes rigid
+beam-on-shell elimination (`shell::junction::tie_beams_to_shells`) to finite-thickness compliant
+adhesive joints for panel stringers, bonded composite repairs, and laminated curved stiffeners:
+
+- **Explicit adhesive material card (`AdhesiveBondCard`):** Declares finite bond thickness $t_g > 0$,
+  width $w_g > 0$, longitudinal/transverse shear moduli $G_g, G_{g,2} > 0$, peel modulus $E_g > 0$,
+  optional Kelvin--Voigt viscosities $\eta \ge 0$, and an explicit non-empty `source_citation`.
+  Glue parameters are never inferred or fitted from a target acoustic or modal response.
+- **Exact finite-thickness face kinematics & zero rigid-rotation work:** Reuses `shell::junction`'s
+  Puso-consistent 1-D dual-mortar trace (`assemble_polyline_dual_mortar`), shell nodal normals, and
+  `shell::stiffened::timoshenko`'s consistent Timoshenko beam chains, retaining independent 6-DOF
+  stiffener coordinates. Evaluates relative shear/peel displacement at the adhesive mid-plane
+  $\mathbf{x}_{\text{mid}}$ so common 3-D rigid translations and rotations produce identically zero
+  bond strain, zero energy, zero work, and zero viscous dissipation even on discretely faceted
+  curved shells.
+- **Equal-and-opposite adhesive-face wrenches & nonnegative dissipation:** Assembles symmetric
+  positive-semidefinite $K_{\text{bond}} \succeq 0$ and $C_{\text{bond}} \succeq 0$ via paired
+  transpose $B^T D B$; `bond_kinematics_and_wrenches` reports exact relative shear/peel strains and
+  equal-and-opposite face forces/moments satisfying $\mathbf{F}_{f,b} + \mathbf{F}_{f,s} = \mathbf{0}$
+  and $\mathbf{M}_{f,b} + \mathbf{M}_{f,s} + \mathbf{d}_g \times \mathbf{F}_{f,b} = \mathbf{0}$.
+- **Scope & limits:** Linear small-strain Kelvin--Voigt viscoelastic adhesive layer under moderate
+  rotations; cohesive debonding, nonlinear plasticity, and hygrothermal aging remain outside scope.

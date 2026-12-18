@@ -77,6 +77,10 @@ pub mod arching;
 /// Work-conjugate dual-mortar ties and eccentric junctions between shell components.
 pub mod junction;
 
+/// Finite-thickness compliant-adhesive shear transfer between shells and curved
+/// eccentric Timoshenko reinforcements (`frankensim-gok0x`).
+pub mod bonded_stiffener;
+
 /// Acoustic fluid-boundary ownership audit and cavity skin closure.
 pub mod ownership;
 

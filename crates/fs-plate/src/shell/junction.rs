@@ -1243,7 +1243,7 @@ fn enforce_linear_coordinate_reproduction(
 }
 
 /// Area-weighted nodal unit normals for a component mesh.
-fn compute_component_normals(mesh: &ShellMesh) -> Result<Vec<[f64; 3]>, PlateError> {
+pub(super) fn compute_component_normals(mesh: &ShellMesh) -> Result<Vec<[f64; 3]>, PlateError> {
     let mut normals = vec![[0.0; 3]; mesh.nodes.len()];
     for (e, tri) in mesh.tris.iter().enumerate() {
         let g = mesh.facet(e)?;
