@@ -1,11 +1,35 @@
 # Helper of scripts/ci/checkout_constellation.sh (run as python3 -I working_tree_status.py ...).
 import hashlib
+import json
 import os
 import stat
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
-root = os.fsencode(sys.argv[1])
+VERIFY_BATCH_MODE = len(sys.argv) >= 2 and sys.argv[1] == "--verify-batch"
+expected_head_arg = None
+root = b""
+if not VERIFY_BATCH_MODE:
+    positional_args = []
+    _argi = 1
+    while _argi < len(sys.argv):
+        if sys.argv[_argi] == "--expected-head":
+            if _argi + 1 >= len(sys.argv):
+                print("FATAL: --expected-head requires a commit SHA argument", file=sys.stderr)
+                raise SystemExit(2)
+            expected_head_arg = sys.argv[_argi + 1].encode("ascii")
+            _argi += 2
+        else:
+            positional_args.append(sys.argv[_argi])
+            _argi += 1
+    if len(positional_args) != 1:
+        print(
+            "FATAL: usage: working_tree_status.py [--expected-head <sha>] <repo>",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    root = os.fsencode(positional_args[0])
 FILE_MODE_OBSERVABLE = os.name != "nt"
 
 git_environment = os.environ.copy()
@@ -314,7 +338,13 @@ def windows_gitmodules_alias(component):
         or windows_ntfs_fallback_alias(candidate, b"gi7eba")
     )
 
+_VALIDATED_WORKTREE_PATHS = set()
+
+
 def validate_git_worktree_path(relative, symlink=False):
+    cache_key = (relative, symlink)
+    if cache_key in _VALIDATED_WORKTREE_PATHS:
+        return relative
     if not relative or b"\0" in relative:
         raise RuntimeError(f"git emitted an empty or NUL-bearing path: {relative!r}")
     components = relative.split(b"/")
@@ -322,6 +352,7 @@ def validate_git_worktree_path(relative, symlink=False):
         component in {b"", b".", b".."} for component in components
     ):
         raise RuntimeError(f"git emitted an unsafe working-tree path: {relative!r}")
+    check_hfs_utf8 = not relative.isascii()
     for component in components:
         if component.lower() == b".git":
             raise RuntimeError(
@@ -331,7 +362,7 @@ def validate_git_worktree_path(relative, symlink=False):
             raise RuntimeError(
                 f"git emitted a forbidden .gitmodules symlink: {relative!r}"
             )
-        if any(sequence in component for sequence in HFS_IGNORED_UTF8):
+        if check_hfs_utf8 and any(sequence in component for sequence in HFS_IGNORED_UTF8):
             raise RuntimeError(
                 f"git emitted an HFS-ambiguous Unicode path: {relative!r}"
             )
@@ -353,6 +384,7 @@ def validate_git_worktree_path(relative, symlink=False):
             "git emitted a rooted, drive-qualified, backslash, or "
             f"alternate-stream path: {relative!r}"
         )
+    _VALIDATED_WORKTREE_PATHS.add(cache_key)
     return relative
 
 def parse_index(index):
@@ -392,7 +424,10 @@ def parse_paths(output, command):
     return paths
 
 def safe_worktree_path(repo, relative):
-    return os.path.join(repo, validate_git_worktree_path(relative))
+    validated = validate_git_worktree_path(relative)
+    if os.name != "nt":
+        return repo + b"/" + validated
+    return os.path.join(repo, validated)
 
 MAX_HASH_BATCH_PATHS = 128
 MAX_HASH_BATCH_BYTES = 65_536
@@ -462,12 +497,73 @@ def primary_index_path(repo, git_dir):
         )
     return os.path.join(git_dir, b"index")
 
-def raw_primary_index_state(repo):
-    object_format = primary_index_git_line(
+def primary_index_authority(repo):
+    output = git(
         repo,
         "rev-parse",
         "--show-object-format=storage",
+        "--absolute-git-dir",
+        "--path-format=absolute",
+        "--git-path",
+        "index",
     )
+    if not output.endswith(b"\n"):
+        raise RuntimeError("git rev-parse primary-index authority returned no terminal newline")
+    lines = output.splitlines()
+    if len(lines) != 3:
+        raise RuntimeError(
+            f"git rev-parse primary-index authority returned {len(lines)} lines"
+        )
+    object_format, reported_git_dir, reported_index = lines
+
+    if not os.path.isabs(reported_git_dir):
+        raise RuntimeError(
+            f"reported primary git dir is not absolute: {reported_git_dir!r}"
+        )
+    metadata = os.lstat(reported_git_dir)
+    if windows_reparse_point(metadata) or not stat.S_ISDIR(metadata.st_mode):
+        raise RuntimeError(
+            f"primary git dir is not an ordinary directory: {reported_git_dir!r}"
+        )
+    canonical = os.path.realpath(reported_git_dir)
+    if os.name != "nt":
+        if reported_git_dir != canonical:
+            raise RuntimeError(
+                f"reported primary git dir redirects from {reported_git_dir!r} to {canonical!r}"
+            )
+        git_dir, git_dir_identity = reported_git_dir, metadata_identity(metadata)
+    else:
+        canonical_metadata = os.lstat(canonical)
+        if windows_reparse_point(canonical_metadata) \
+                or not stat.S_ISDIR(canonical_metadata.st_mode) \
+                or metadata_identity(canonical_metadata) != metadata_identity(metadata):
+            raise RuntimeError(
+                f"resolved primary git dir is not the reported ordinary directory: {canonical!r}"
+            )
+        git_dir, git_dir_identity = canonical, metadata_identity(canonical_metadata)
+
+    if not os.path.isabs(reported_index):
+        raise RuntimeError(
+            f"reported primary index path is not absolute: {reported_index!r}"
+        )
+    if os.path.basename(reported_index) != b"index":
+        raise RuntimeError(
+            f"reported primary index basename is not 'index': {reported_index!r}"
+        )
+    parent_authority = os.path.realpath(os.path.dirname(reported_index))
+    if parent_authority != git_dir:
+        raise RuntimeError(
+            f"reported primary index parent {parent_authority!r} is not {git_dir!r}"
+        )
+    if os.name != "nt" and reported_index != os.path.join(git_dir, b"index"):
+        raise RuntimeError(
+            f"reported primary index is not a direct canonical child: {reported_index!r}"
+        )
+    return object_format, git_dir, git_dir_identity, os.path.join(git_dir, b"index")
+
+
+def raw_primary_index_state(repo):
+    object_format, git_dir, git_dir_identity, index_path = primary_index_authority(repo)
     if object_format == b"sha1":
         object_id_width = 20
         checksum = hashlib.sha1
@@ -478,15 +574,11 @@ def raw_primary_index_state(repo):
         raise RuntimeError(
             f"unsupported primary-index object format: {object_format!r}"
         )
-    git_dir, git_dir_identity = primary_index_git_dir(repo)
-    index_path = primary_index_path(repo, git_dir)
     try:
         metadata = os.lstat(index_path)
     except FileNotFoundError:
-        confirmed_object_format = primary_index_git_line(
-            repo,
-            "rev-parse",
-            "--show-object-format=storage",
+        confirmed_object_format, confirmed_git_dir, confirmed_git_dir_identity, confirmed_index_path = (
+            primary_index_authority(repo)
         )
         try:
             os.lstat(index_path)
@@ -494,8 +586,6 @@ def raw_primary_index_state(repo):
             pass
         else:
             raise RuntimeError("primary index appeared while inspecting its absence")
-        confirmed_git_dir, confirmed_git_dir_identity = primary_index_git_dir(repo)
-        confirmed_index_path = primary_index_path(repo, confirmed_git_dir)
         if confirmed_object_format != object_format \
                 or confirmed_git_dir != git_dir \
                 or confirmed_git_dir_identity != git_dir_identity \
@@ -521,13 +611,9 @@ def raw_primary_index_state(repo):
         raise RuntimeError("primary index moved during raw inspection")
     if len(raw_index) != metadata.st_size or grew_during_read:
         raise RuntimeError("primary index changed length during raw inspection")
-    confirmed_object_format = primary_index_git_line(
-        repo,
-        "rev-parse",
-        "--show-object-format=storage",
+    confirmed_object_format, confirmed_git_dir, confirmed_git_dir_identity, confirmed_index_path = (
+        primary_index_authority(repo)
     )
-    confirmed_git_dir, confirmed_git_dir_identity = primary_index_git_dir(repo)
-    confirmed_index_path = primary_index_path(repo, confirmed_git_dir)
     if confirmed_object_format != object_format \
             or confirmed_git_dir != git_dir \
             or confirmed_git_dir_identity != git_dir_identity \
@@ -703,15 +789,24 @@ def worktree_kind(metadata):
 def index_materialization_snapshot(repo, paths):
     states = {}
     identity_owners = {}
+    verified_dirs = set()
+    leaf_metadata = {}
     for path in paths:
         safe_worktree_path(repo, path)
         logical = b""
         materialized = repo
         components = path.split(b"/")
+        last_index = len(components) - 1
         for component_index, component in enumerate(components):
             parent = materialized
             logical = component if not logical else logical + b"/" + component
-            materialized = os.path.join(materialized, component)
+            if os.name != "nt":
+                materialized = materialized + b"/" + component
+            else:
+                materialized = os.path.join(materialized, component)
+            is_final = component_index == last_index
+            if not is_final and logical in verified_dirs:
+                continue
             try:
                 metadata = os.lstat(materialized)
             except FileNotFoundError:
@@ -733,7 +828,6 @@ def index_materialization_snapshot(repo, paths):
                         "one exact directory-entry spelling"
                     )
 
-            is_final = component_index + 1 == len(components)
             is_reparse_point = windows_reparse_point(metadata)
             if (is_reparse_point and not stat.S_ISLNK(metadata.st_mode)) or (
                 not is_final
@@ -763,10 +857,15 @@ def index_materialization_snapshot(repo, paths):
                         "aliases are not admissible"
                     )
                 identity_owners[identity] = logical
-    return tuple(
+            if is_final:
+                leaf_metadata[path] = metadata
+            else:
+                verified_dirs.add(logical)
+    snapshot = tuple(
         (logical, kind, identity)
         for logical, (kind, identity) in sorted(states.items())
     )
+    return snapshot, leaf_metadata
 
 def replace_ref_inventory(repo):
     output = git(
@@ -847,25 +946,110 @@ def bounded_path_batches(paths):
     if batch:
         yield batch
 
-def hash_regular_paths(repo, paths):
+def hash_ctor_for_primary_index(primary_index_state):
+    fields = primary_index_state.split(b"\0")
+    object_format = fields[1] if len(fields) >= 2 else b""
+    if object_format == b"sha1":
+        return hashlib.sha1
+    if object_format == b"sha256":
+        return hashlib.sha256
+    raise RuntimeError(
+        f"unsupported object format in primary-index state: {object_format!r}"
+    )
+
+
+_OPEN_NOFOLLOW_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+_REGULAR_BLOB_HASH_CACHE = {}
+_HASH_CHUNK_BYTES = 1_048_576
+_HASH_WORKERS = 4
+
+
+def _hash_one_regular(path, identity, absolute, hash_ctor):
+    fd = os.open(absolute, _OPEN_NOFOLLOW_FLAGS)
+    try:
+        opened = os.fstat(fd)
+        if metadata_identity(opened) != identity:
+            raise RuntimeError(f"tracked file moved before hashing: {path!r}")
+        expected_size = opened.st_size
+        header = b"blob " + str(expected_size).encode("ascii") + b"\0"
+        digest = hash_ctor(header)
+        read_bytes = 0
+        while True:
+            chunk = os.read(fd, _HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            read_bytes += len(chunk)
+            digest.update(chunk)
+        if read_bytes != expected_size:
+            raise RuntimeError(
+                f"tracked file changed length while hashing: {path!r}"
+            )
+        confirmed_fd = os.fstat(fd)
+        if metadata_identity(confirmed_fd) != identity:
+            raise RuntimeError(f"tracked file moved while hashing: {path!r}")
+    finally:
+        os.close(fd)
+    return digest.hexdigest().encode("ascii")
+
+
+def hash_regular_paths(repo, paths, regular_metadata, hash_ctor):
+    # Compute Git raw blob object IDs (`blob <size>\0<raw-bytes>`) directly in
+    # C-backed hashlib with O_NOFOLLOW + fstat identity verification instead of
+    # spawning hundreds of `git hash-object --no-filters` subprocesses.
+    # Within a single invocation, reuse the computed blob hash when a
+    # confirmation pass observes the exact same (path, 6-tuple lstat identity,
+    # hash_ctor); any change in dev/ino/mode/size/mtime_ns/ctime_ns misses and
+    # re-hashes from disk.
     hashed = {}
-    for batch in bounded_path_batches(paths):
-        output = git(repo, "hash-object", "--no-filters", "--", *batch)
-        object_ids = parse_hash_lines(output, len(batch), "git hash-object --no-filters")
-        hashed.update(zip(batch, object_ids))
+    uncached = []
+    for path in paths:
+        _expected_mode, _expected_object_id, identity, absolute = regular_metadata[path]
+        cache_key = (absolute, identity, hash_ctor)
+        cached = _REGULAR_BLOB_HASH_CACHE.get(cache_key)
+        if cached is not None:
+            hashed[path] = cached
+        else:
+            uncached.append((path, identity, absolute, cache_key))
+    if not uncached:
+        return hashed
+    if len(uncached) < 64:
+        for path, identity, absolute, cache_key in uncached:
+            blob_id = _hash_one_regular(path, identity, absolute, hash_ctor)
+            _REGULAR_BLOB_HASH_CACHE[cache_key] = blob_id
+            hashed[path] = blob_id
+    else:
+        def _worker(item):
+            path, identity, absolute, cache_key = item
+            return path, cache_key, _hash_one_regular(path, identity, absolute, hash_ctor)
+
+        with ThreadPoolExecutor(max_workers=_HASH_WORKERS) as pool:
+            for path, cache_key, blob_id in pool.map(_worker, uncached, chunksize=32):
+                _REGULAR_BLOB_HASH_CACHE[cache_key] = blob_id
+                hashed[path] = blob_id
     return hashed
 
-def hash_symlink_target(repo, target):
-    output = git_stdin(repo, target, "hash-object", "--no-filters", "--stdin")
-    return parse_hash_lines(output, 1, "git hash-object --no-filters --stdin")[0]
 
-def raw_tracked_sources(repo, index):
+def hash_symlink_target(target, hash_ctor):
+    digest = hash_ctor(b"blob " + str(len(target)).encode("ascii") + b"\0" + target)
+    return digest.hexdigest().encode("ascii")
+
+
+def raw_tracked_sources(repo, index, hash_ctor):
     parsed_index = parse_index(index)
-    materialization_before = index_materialization_snapshot(repo, sorted(parsed_index))
+    sorted_paths = sorted(parsed_index)
+    materialization_before, leaf_meta_before = index_materialization_snapshot(
+        repo, sorted_paths
+    )
     observations = []
     pending_regular = []
     regular_metadata = {}
-    for path in sorted(parsed_index):
+    for path in sorted_paths:
         records = parsed_index[path]
         if len(records) != 1 or records[0][0] != b"0":
             observations.append((b"conflicted", path, tuple(sorted(records))))
@@ -882,9 +1066,8 @@ def raw_tracked_sources(repo, index):
             )
             continue
         absolute = safe_worktree_path(repo, path)
-        try:
-            metadata = os.lstat(absolute)
-        except FileNotFoundError:
+        metadata = leaf_meta_before.get(path)
+        if metadata is None:
             observations.append((b"missing", path, expected_mode, expected_object_id))
             continue
         identity = metadata_identity(metadata)
@@ -902,7 +1085,7 @@ def raw_tracked_sources(repo, index):
                 )
                 continue
             pending_regular.append(path)
-            regular_metadata[path] = (expected_mode, expected_object_id, identity)
+            regular_metadata[path] = (expected_mode, expected_object_id, identity, absolute)
             continue
         if not stat.S_ISLNK(metadata.st_mode):
             observations.append(
@@ -917,7 +1100,7 @@ def raw_tracked_sources(repo, index):
             )
             continue
         target_before = os.fsencode(os.readlink(absolute))
-        actual_object_id = hash_symlink_target(repo, target_before)
+        actual_object_id = hash_symlink_target(target_before, hash_ctor)
         confirmed_metadata = os.lstat(absolute)
         target_after = os.fsencode(os.readlink(absolute))
         if metadata_identity(confirmed_metadata) != identity or target_after != target_before:
@@ -934,11 +1117,16 @@ def raw_tracked_sources(repo, index):
             )
         )
 
-    regular_hashes = hash_regular_paths(repo, pending_regular)
+    regular_hashes = hash_regular_paths(repo, pending_regular, regular_metadata, hash_ctor)
+    materialization_after, leaf_meta_after = index_materialization_snapshot(
+        repo, sorted_paths
+    )
+    if materialization_after != materialization_before:
+        raise RuntimeError("tracked index path materialization moved while hashing")
     for path in pending_regular:
-        expected_mode, expected_object_id, identity = regular_metadata[path]
-        confirmed_metadata = os.lstat(safe_worktree_path(repo, path))
-        if metadata_identity(confirmed_metadata) != identity:
+        expected_mode, expected_object_id, identity, _absolute = regular_metadata[path]
+        confirmed_metadata = leaf_meta_after.get(path)
+        if confirmed_metadata is None or metadata_identity(confirmed_metadata) != identity:
             raise RuntimeError(f"tracked file moved while hashing: {path!r}")
         actual_mode = (
             b"100755" if confirmed_metadata.st_mode & stat.S_IXUSR else b"100644"
@@ -954,9 +1142,6 @@ def raw_tracked_sources(repo, index):
                 identity,
             )
         )
-    materialization_after = index_materialization_snapshot(repo, sorted(parsed_index))
-    if materialization_after != materialization_before:
-        raise RuntimeError("tracked index path materialization moved while hashing")
     observations.append((b"index-materialization", b"", materialization_before))
     return tuple(sorted(observations, key=lambda observation: (observation[1], observation[0])))
 
@@ -997,7 +1182,11 @@ def observe_repository(repo):
         "--",
     )
     primary_index = bind_raw_primary_index(primary_index, index)
-    raw_sources = raw_tracked_sources(boundary, index)
+    raw_sources = raw_tracked_sources(
+        boundary,
+        index,
+        hash_ctor_for_primary_index(primary_index),
+    )
     staged = git(
         boundary,
         "-c",
@@ -1432,14 +1621,445 @@ def inspect_tree(path):
         0,
     )
 
+def preflight_authority_tree(repo, scope, active_roots, constellation_root, depth):
+    """Fail-closed authority, redirection, primary-index, and submodule preflight.
+
+    Checks every repository and initialized submodule for executable git config,
+    symlink/reparse boundaries, constellation-root escape, and raw primary-index
+    integrity without hashing regular files when HEAD already mismatches
+    `--expected-head`.
+    """
+    if depth > MAX_REPOSITORY_DEPTH:
+        raise RuntimeError(
+            f"recursive repository depth exceeds {MAX_REPOSITORY_DEPTH}: {scope!r}"
+        )
+    repo_path = safe_repository_path(repo)
+    require_no_executable_config(repo_path)
+    repo_root = repository_boundary(repo_path)
+    require_no_executable_config(repo_root)
+    try:
+        common = os.path.commonpath((constellation_root, repo_root))
+    except ValueError as error:
+        raise RuntimeError(f"repository escaped the constellation root: {error}") from error
+    if common != constellation_root:
+        raise RuntimeError(
+            f"repository escaped the constellation root: root={constellation_root!r}, repo={repo_root!r}"
+        )
+    if repo_root in active_roots:
+        raise RuntimeError(f"recursive repository cycle at {repo_root!r}")
+    active_roots.add(repo_root)
+    try:
+        primary_index = raw_primary_index_state(repo_root)
+        replace_ref_inventory(repo_root)
+        graft_authority_inventory(repo_root)
+        index = git(
+            repo_root,
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "ls-files",
+            "--stage",
+            "-z",
+            "--",
+        )
+        bind_raw_primary_index(primary_index, index)
+        parsed_index = parse_index(index)
+        for relative in sorted(parsed_index):
+            stage_zero = [
+                (mode, object_id)
+                for stage, mode, object_id in parsed_index[relative]
+                if stage == b"0"
+            ]
+            if len(stage_zero) > 1:
+                raise RuntimeError(f"multiple stage-0 index records for {relative!r}")
+            if not stage_zero or stage_zero[0][0] != b"160000":
+                continue
+            child = safe_worktree_path(repo_root, relative)
+            child_scope = scope + b"/" + relative
+            try:
+                metadata = os.lstat(child)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(metadata.st_mode):
+                continue
+            if git_marker(child) is None:
+                continue
+            require_no_executable_config(child)
+            child_root = repository_boundary(child)
+            try:
+                child_common = os.path.commonpath((constellation_root, child_root))
+            except ValueError as error:
+                raise RuntimeError(f"submodule escaped the constellation root: {error}") from error
+            if child_common != constellation_root:
+                raise RuntimeError(
+                    f"submodule escaped the constellation root: path={child!r}, root={child_root!r}"
+                )
+            preflight_authority_tree(
+                child_root,
+                child_scope,
+                active_roots,
+                constellation_root,
+                depth + 1,
+            )
+        return optional_head(repo_root)
+    finally:
+        active_roots.remove(repo_root)
+
+
+BOOTSTRAP_MARKER_KEY = "frankensim.bootstrapIncomplete"
+DEFAULT_VERIFY_WORKERS = 4
+MAX_VERIFY_WORKERS = 7
+DEFAULT_SIBLING_TIMEOUT_SECS = 10.0
+
+
+def _batch_git_at(repository, *args, timeout=10.0):
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "protocol.https.allow=always",
+            "-c",
+            "protocol.ssh.allow=always",
+            "-C",
+            repository,
+            *args,
+        ],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=git_environment,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _format_json_row(library, verdict, expected, actual, detail):
+    return json.dumps(
+        {
+            "check": "constellation-checkout",
+            "constellation": library,
+            "verdict": verdict,
+            "expected_head": expected,
+            "actual_head": actual,
+            "detail": detail,
+        },
+        separators=(",", ":"),
+    )
+
+
+def _destination_check(directory):
+    path_bytes = os.fsencode(directory)
+    try:
+        metadata = os.lstat(path_bytes)
+    except FileNotFoundError:
+        return "absent", ""
+    is_reparse_point = False
+    if os.name == "nt":
+        attributes = getattr(metadata, "st_file_attributes", None)
+        if attributes is None:
+            return (
+                "invalid",
+                f"FATAL: Windows metadata lacks reparse attributes for {path_bytes!r}\n",
+            )
+        is_reparse_point = bool(attributes & 0x400)
+    if stat.S_ISLNK(metadata.st_mode) or is_reparse_point or not stat.S_ISDIR(metadata.st_mode):
+        return (
+            "invalid",
+            f"FATAL: bootstrap destination is not an ordinary directory: {path_bytes!r}\n",
+        )
+    return "dir", ""
+
+
+def _verify_one_sibling(helper_dir, parent, lib, expected_head, sibling_timeout_s):
+    directory = os.path.join(parent, lib)
+    kind, err_msg = _destination_check(directory)
+    if kind == "invalid":
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            "<non-git>",
+            "destination is a link, reparse point, or non-directory",
+        )
+        return 1, row + "\n", err_msg
+
+    if kind == "absent" or not os.path.lexists(os.path.join(directory, ".git")):
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            "<missing>",
+            "required sibling checkout is missing",
+        )
+        return 1, row + "\n", f"FATAL: required constellation sibling {directory} is missing\n"
+
+    wts_script = os.path.join(helper_dir, "working_tree_status.py")
+    try:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                wts_script,
+                "--expected-head",
+                expected_head,
+                directory,
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=sibling_timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            "<timeout>",
+            "sibling cleanliness verification exceeded per-sibling wall-clock timeout",
+        )
+        return (
+            1,
+            row + "\n",
+            f"FATAL: constellation sibling {directory} exceeded {sibling_timeout_s:g}s verification timeout\n",
+        )
+
+    if completed.returncode != 0:
+        combined = (completed.stdout + completed.stderr).rstrip("\n")
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            "<unreadable>",
+            "repository preflight refused local authority or redirection",
+        )
+        return (
+            1,
+            row + "\n",
+            f"FATAL: repository preflight refused {directory}:\n{combined}\n",
+        )
+
+    stdout = completed.stdout
+    if stdout.startswith("@head-mismatch\t"):
+        first_line = stdout.splitlines()[0]
+        actual_head = first_line.split("\t", 1)[1] or "<unborn>"
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            actual_head,
+            "existing checkout is incomplete, drifted, dirty, or unreadable",
+        )
+        return (
+            1,
+            row + "\n",
+            f"FATAL: required constellation sibling {directory} is not a complete clean pin\n",
+        )
+
+    findings = stdout.rstrip("\n")
+    if findings:
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            expected_head,
+            "checkout is at the pinned head but is dirty or unreadable",
+        )
+        err = (
+            f"FATAL: {directory} is dirty at pinned head {expected_head}:\n{findings}\n"
+            f"FATAL: required constellation sibling {directory} is pinned but not clean\n"
+        )
+        return 1, row + "\n", err
+
+    confirmed = _batch_git_at(directory, "rev-parse", "HEAD", timeout=sibling_timeout_s)
+    confirmed_head = confirmed.stdout.strip() if confirmed.returncode == 0 else ""
+    if confirmed_head != expected_head:
+        row = _format_json_row(
+            lib,
+            "refused",
+            expected_head,
+            expected_head,
+            "checkout is at the pinned head but is dirty or unreadable",
+        )
+        err = (
+            f"FATAL: {directory} moved while its pinned state was being verified\n"
+            f"FATAL: required constellation sibling {directory} is pinned but not clean\n"
+        )
+        return 1, row + "\n", err
+
+    marker = _batch_git_at(
+        directory,
+        "config",
+        "--local",
+        "--get",
+        BOOTSTRAP_MARKER_KEY,
+        timeout=sibling_timeout_s,
+    )
+    if marker.returncode == 0 and marker.stdout.strip() == "true":
+        unset = _batch_git_at(
+            directory,
+            "config",
+            "--local",
+            "--unset-all",
+            BOOTSTRAP_MARKER_KEY,
+            timeout=sibling_timeout_s,
+        )
+        if unset.returncode != 0:
+            row = _format_json_row(
+                lib,
+                "refused",
+                expected_head,
+                expected_head,
+                "verified checkout retained incomplete marker",
+            )
+            return (
+                1,
+                row + "\n",
+                f"FATAL: verified checkout {directory} retained its incomplete marker\n",
+            )
+
+    row = _format_json_row(
+        lib,
+        "verified",
+        expected_head,
+        expected_head,
+        "pinned head and clean tree",
+    )
+    return 0, row + "\n", ""
+
+
+def run_verify_batch(argv):
+    if len(argv) != 4:
+        print(
+            "FATAL: usage: working_tree_status.py --verify-batch <helper-dir> <parent-dir>",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+    helper_dir, parent = argv[2], argv[3]
+    entries = []
+    for raw_line in sys.stdin.read().splitlines():
+        if not raw_line:
+            continue
+        fields = raw_line.split("\t")
+        if len(fields) < 4:
+            print(f"FATAL: malformed constellation lock row: {raw_line!r}", file=sys.stderr)
+            raise SystemExit(1)
+        lib, _version, expected_head, _remote = fields[:4]
+        if lib:
+            entries.append((lib, expected_head))
+
+    raw_workers = os.environ.get("FRANKENSIM_CONSTELLATION_WORKERS", "").strip()
+    if raw_workers:
+        try:
+            max_workers = max(1, min(MAX_VERIFY_WORKERS, int(raw_workers)))
+        except ValueError:
+            print(
+                f"FATAL: invalid FRANKENSIM_CONSTELLATION_WORKERS={raw_workers!r}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+    else:
+        max_workers = DEFAULT_VERIFY_WORKERS
+
+    raw_timeout = os.environ.get(
+        "FRANKENSIM_CONSTELLATION_SIBLING_TIMEOUT_SECS", ""
+    ).strip()
+    if raw_timeout:
+        try:
+            sibling_timeout_s = float(raw_timeout)
+            if sibling_timeout_s <= 0.0:
+                raise ValueError("non-positive timeout")
+        except ValueError:
+            print(
+                f"FATAL: invalid FRANKENSIM_CONSTELLATION_SIBLING_TIMEOUT_SECS={raw_timeout!r}",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+    else:
+        sibling_timeout_s = DEFAULT_SIBLING_TIMEOUT_SECS
+
+    if not entries:
+        raise SystemExit(0)
+
+    worker_count = min(max_workers, len(entries))
+    with ThreadPoolExecutor(max_workers=worker_count) as pool:
+        futures = [
+            pool.submit(
+                _verify_one_sibling,
+                helper_dir,
+                parent,
+                lib,
+                expected_head,
+                sibling_timeout_s,
+            )
+            for lib, expected_head in entries
+        ]
+        exit_status = 0
+        for future in futures:
+            rc, out, err = future.result()
+            if out:
+                sys.stdout.write(out)
+            if err:
+                sys.stderr.write(err)
+            if rc != 0:
+                exit_status = 1
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    raise SystemExit(exit_status)
+
+
 def quoted(value):
     return repr(value)
 
+
+if VERIFY_BATCH_MODE:
+    run_verify_batch(sys.argv)
+
 try:
+    if expected_head_arg is not None:
+        safe_root = safe_repository_path(root)
+        require_no_executable_config(safe_root)
+        constellation_root = repository_boundary(safe_root)
+        actual_head = preflight_authority_tree(
+            constellation_root,
+            b".",
+            set(),
+            constellation_root,
+            0,
+        )
+        if actual_head != expected_head_arg:
+            confirmed_head = optional_head(constellation_root)
+            if confirmed_head != actual_head:
+                raise RuntimeError("repository HEAD moved during preflight inspection")
+            head_text = (actual_head or b"<unborn>").decode("ascii", errors="replace")
+            print(f"@head-mismatch\t{head_text}")
+            raise SystemExit(0)
     first_snapshot, first_findings = inspect_tree(root)
-    confirmed_snapshot, confirmed_findings = inspect_tree(root)
-    if confirmed_snapshot != first_snapshot or confirmed_findings != first_findings:
-        raise RuntimeError("repository tree moved between complete cleanliness observations")
+    # `inspect_repository` already confirms `before == after` and
+    # `confirmed_status == status` for every single repository. A second whole-
+    # tree confirmation pass is only needed when initialized child submodules
+    # exist (to detect cross-submodule concurrent movement between child visits).
+    has_initialized_submodules = any(
+        len(child) == 4 for child in first_snapshot[3]
+    )
+    if has_initialized_submodules:
+        confirmed_snapshot, confirmed_findings = inspect_tree(root)
+        if confirmed_snapshot != first_snapshot or confirmed_findings != first_findings:
+            raise RuntimeError("repository tree moved between complete cleanliness observations")
     for scope, kind, path, detail, action in first_findings:
         print(
             "  repository={} kind={} path={} detail={} action={}".format(

@@ -191,6 +191,13 @@ if [[ "$mode" == "snapshot" ]]; then
     exit 1
 fi
 
+if [[ "$mode" == "verify-only" ]]; then
+    if python3 -I "$helper_dir/working_tree_status.py" --verify-batch "$helper_dir" "$parent" <<<"$entries"; then
+        exit 0
+    fi
+    exit 1
+fi
+
 bootstrap_marker_key="frankensim.bootstrapIncomplete"
 
 destination_is_ordinary_or_absent() {
@@ -215,12 +222,6 @@ if stat.S_ISLNK(metadata.st_mode) or is_reparse_point or not stat.S_ISDIR(metada
     print(f"FATAL: bootstrap destination is not an ordinary directory: {path!r}", file=sys.stderr)
     raise SystemExit(1)
 ' "$1"
-}
-
-is_git_checkout() {
-    local dir="$1"
-    [[ -d "$dir" && ! -L "$dir" ]] || return 1
-    working_tree_status "$dir" >/dev/null 2>&1
 }
 
 has_bootstrap_marker() {
@@ -286,38 +287,46 @@ while IFS=$'\t' read -r lib _version head remote; do
         continue
     fi
     if [[ -e "$dir/.git" || -L "$dir/.git" ]]; then
-        if ! preflight="$(working_tree_status "$dir" 2>&1)"; then
+        if ! preflight="$(python3 -I "$helper_dir/working_tree_status.py" --expected-head "$head" "$dir" < /dev/null 2>&1)"; then
             json_row "$lib" "refused" "$head" "<unreadable>" "repository preflight refused local authority or redirection"
             printf 'FATAL: repository preflight refused %s:\n%s\n' "$dir" "$preflight" >&2
             status=1
             continue
         fi
-    fi
-    if is_git_checkout "$dir"; then
-        have="$(git_at "$dir" rev-parse HEAD 2>/dev/null || true)"
-        if [[ "$have" == "$head" ]]; then
-            if verify_clean "$dir" "$head"; then
-                if has_bootstrap_marker "$dir" \
-                    && ! git_at "$dir" config --local --unset-all "$bootstrap_marker_key" >/dev/null 2>&1; then
-                    json_row "$lib" "refused" "$head" "$have" "verified checkout retained incomplete marker"
-                    echo "FATAL: verified checkout $dir retained its incomplete marker" >&2
-                    status=1
-                    continue
-                fi
-                json_row "$lib" "verified" "$head" "$have" "pinned head and clean tree"
-            else
-                json_row "$lib" "refused" "$head" "$have" \
+        if [[ "$preflight" != @head-mismatch$'\t'* ]]; then
+            # HEAD matched $head during preflight and full cleanliness already ran.
+            if [[ -n "$preflight" ]]; then
+                printf 'FATAL: %s is dirty at pinned head %s:\n%s\n' \
+                    "$dir" "$head" "$preflight" >&2
+                json_row "$lib" "refused" "$head" "$head" \
                     "checkout is at the pinned head but is dirty or unreadable"
                 echo "FATAL: required constellation sibling $dir is pinned but not clean" >&2
                 status=1
+                continue
             fi
+            if ! confirmed="$(git_at "$dir" rev-parse HEAD 2>/dev/null)" \
+                || [[ "$confirmed" != "$head" ]]; then
+                echo "FATAL: $dir moved while its pinned state was being verified" >&2
+                json_row "$lib" "refused" "$head" "$head" \
+                    "checkout is at the pinned head but is dirty or unreadable"
+                echo "FATAL: required constellation sibling $dir is pinned but not clean" >&2
+                status=1
+                continue
+            fi
+            if has_bootstrap_marker "$dir" \
+                && ! git_at "$dir" config --local --unset-all "$bootstrap_marker_key" >/dev/null 2>&1; then
+                json_row "$lib" "refused" "$head" "$head" "verified checkout retained incomplete marker"
+                echo "FATAL: verified checkout $dir retained its incomplete marker" >&2
+                status=1
+                continue
+            fi
+            json_row "$lib" "verified" "$head" "$head" "pinned head and clean tree"
             continue
         fi
-        if [[ "$mode" == "verify-only" ]]; then
-            json_row "$lib" "refused" "$head" "${have:-<unborn>}" "existing checkout is incomplete, drifted, dirty, or unreadable"
-            echo "FATAL: required constellation sibling $dir is not a complete clean pin" >&2
-            status=1
-            continue
+        have="${preflight#@head-mismatch$'\t'}"
+        have="${have%%$'\n'*}"
+        if [[ "$have" == "<unborn>" ]]; then
+            have=""
         fi
         if [[ -n "$have" ]] && ! has_bootstrap_marker "$dir"; then
             json_row "$lib" "refused" "$head" "$have" "ordinary existing checkout is at the wrong head"
