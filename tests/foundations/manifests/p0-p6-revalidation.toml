@@ -101,7 +101,7 @@ title = "Constellation bootstrap"
 closed_at = "2026-07-10"
 evidence_grade = "prose"
 replay_commands = []
-file_roots = ["constellation.lock", "scripts/ci/checkout_constellation.sh"]
+file_roots = ["constellation.lock", "scripts/ci/checkout_constellation.sh", "scripts/ci/checkout_constellation"]
 notes = "Clean-host fetch/build is an intentional product execution, not a CI replay; the driver checks the lock schema and script presence only."
 
 [[milestone]]

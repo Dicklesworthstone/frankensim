@@ -43,6 +43,25 @@ const SQLITE_LEAF_SUBMODULE_PATH: &str = "leaf_sqlite";
 const TRACKED_LOCK: &str = include_str!("../../../constellation.lock");
 const CHECKOUT_CONSTELLATION_SH: &str =
     include_str!("../../../scripts/ci/checkout_constellation.sh");
+/// The script's python programs, which it runs from `scripts/ci/checkout_constellation/`.
+const CHECKOUT_CONSTELLATION_HELPERS: [(&str, &str); 4] = [
+    (
+        "validate_lock.py",
+        include_str!("../../../scripts/ci/checkout_constellation/validate_lock.py"),
+    ),
+    (
+        "json_row.py",
+        include_str!("../../../scripts/ci/checkout_constellation/json_row.py"),
+    ),
+    (
+        "working_tree_status.py",
+        include_str!("../../../scripts/ci/checkout_constellation/working_tree_status.py"),
+    ),
+    (
+        "snapshot_identity.py",
+        include_str!("../../../scripts/ci/checkout_constellation/snapshot_identity.py"),
+    ),
+];
 static NEXT_FIXTURE_SUFFIX: AtomicU64 = AtomicU64::new(0);
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -575,6 +594,11 @@ fn install_shell_checkout(c: &Constellation) {
     let script = c.root.join("scripts/ci/checkout_constellation.sh");
     std::fs::create_dir_all(script.parent().expect("script parent")).expect("mkdir scripts/ci");
     std::fs::write(&script, CHECKOUT_CONSTELLATION_SH).expect("write checkout script");
+    let helpers = c.root.join("scripts/ci/checkout_constellation");
+    std::fs::create_dir_all(&helpers).expect("mkdir checkout helpers");
+    for (name, text) in CHECKOUT_CONSTELLATION_HELPERS {
+        std::fs::write(helpers.join(name), text).expect("write checkout helper");
+    }
 }
 
 fn shell_checkout_command(c: &Constellation, mode: Option<&str>) -> Command {
@@ -617,6 +641,7 @@ fn commit_synthetic_root(c: &Constellation) {
             "add",
             "constellation.lock",
             "scripts/ci/checkout_constellation.sh",
+            "scripts/ci/checkout_constellation",
         ],
     );
     git(&c.root, &["commit", "-qm", "synthetic root"]);
@@ -782,17 +807,21 @@ fn value_taking_flags_refuse_missing_operands() {
 
 #[test]
 fn shell_status_probes_force_initialized_submodules_visible() {
+    // The probes live in the script's python helpers: count over the script and every helper.
+    let count = |needle: &str| {
+        CHECKOUT_CONSTELLATION_SH.matches(needle).count()
+            + CHECKOUT_CONSTELLATION_HELPERS
+                .iter()
+                .map(|(_, text)| text.matches(needle).count())
+                .sum::<usize>()
+    };
     assert_eq!(
-        CHECKOUT_CONSTELLATION_SH
-            .matches("\"--ignore-submodules=all\"")
-            .count(),
+        count("\"--ignore-submodules=all\""),
         0,
         "no shell status probe may suppress initialized submodule state"
     );
     assert_eq!(
-        CHECKOUT_CONSTELLATION_SH
-            .matches("\"--ignore-submodules=none\"")
-            .count(),
+        count("\"--ignore-submodules=none\""),
         4,
         "the two cached diffs and two post-admission status probes must force visibility"
     );
