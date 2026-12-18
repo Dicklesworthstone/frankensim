@@ -5159,6 +5159,25 @@ the 1e-10 solution to 1e-8 of its largest component. A one-iteration budget
 still refuses an unconverged iterate, and a NaN start still refuses before any
 iteration.
 
+## 3-D Transparent Absorbing Boundaries and Receipts (`sponge3`, bead pexfp.132 / M3.2-W2b)
+
+- `sponge3` adds 3-D polynomial-ramp absorbing/fringe layers (`Sponge3`, `AbsorbingBox3`,
+  `SpongeRamp3::{Quadratic, Cubic}`) on D3Q27 with multiplicative corner blending
+  (`sigma_eff = 1 - prod_k (1 - sigma_k)`), force-consistent physical-frame population
+  blending, failure/cancellation-atomic stepping via `TransparentOpenGrid3` (which admits
+  `YBoundary::Open` ONLY when covered by a validated sponge of width `>= 4` clear of fine
+  slabs; `RefinedGrid3::new` continues to refuse untreated `YBoundary::Open`), and declared
+  BLAKE3-bound `BoundaryTransparencyReceipt3` + independent solver-free
+  `verify_transparency_receipt` for downstream `M3.2-W4` / `M3.3-W1` consumption.
+- Qualification battery (`tests/transparency3_battery.rs`, wired into `lbm_core_boundaries`):
+  measures reflected-to-incident acoustic pressure amplitude ratio `<= 1.0e-2` (`-40 dB`),
+  non-growing across `8/16/32` points-per-pulse-width resolutions, with live bounce-back
+  wall control `>= 0.9` in identical fixtures, covering coarse->fine and fine->coarse 1:2
+  refinement interfaces (0 deg normal and 45 deg oblique), 3-D sponge/fringe outer
+  boundaries (0 deg and 45 deg), 3-D characteristic outlets (`CharacteristicOutlet3` at 0 deg
+  plus honest Poinsot-Lele `tan^2(22.5 deg)` oblique disclosure), and Gendre et al. (2017)
+  convected-vortex interface crossing (`<= 1.0e-2` of vortex dynamic pressure scale).
+
 ## Parts
 
 | Part | Bytes | `##` sections | First section | Last section |

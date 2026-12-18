@@ -2196,6 +2196,35 @@ impl BoundaryGrid3 {
                 second_order_rate, ..
             } => 1.0 / second_order_rate,
         };
+        if relaxation.is_none() {
+            for tile in 0..self.f[0].len() {
+                if gate.is_some_and(CancelGate::is_requested) {
+                    return Err(BoundaryStepError3::Cancelled);
+                }
+                let result = {
+                    let input: super::simd::TileInput<'_> =
+                        core::array::from_fn(|q| &self.f[q][tile].0);
+                    let mut output: super::simd::TileOutput<'_> =
+                        self.post.each_mut().map(|field| &mut field[tile].0);
+                    let uniform = self.force;
+                    let force_field = self.force_field.as_deref();
+                    super::simd::collide_tile_general(
+                        &input,
+                        &mut output,
+                        self.solid[tile],
+                        self.collision_model,
+                        |lane| cell_force(uniform, force_field, tile, lane),
+                    )
+                };
+                if let Err((lane, source)) = result {
+                    return Err(BoundaryStepError3::Collision {
+                        cell: self.coords(tile, lane),
+                        source,
+                    });
+                }
+            }
+            return Ok(());
+        }
         let collide = collision_kernel3();
         for tile in 0..self.f[0].len() {
             if gate.is_some_and(CancelGate::is_requested) {
@@ -2966,6 +2995,24 @@ impl CollidePass<'_> {
         let mut chunk = self.post[group]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.models.is_none() && self.resistance.is_none() {
+            for local in 0..chunk[0].len() {
+                let tile = group * POOLED_GROUP_TILES + local;
+                let input: super::simd::TileInput<'_> = core::array::from_fn(|q| &self.f[q][tile].0);
+                let mut output: super::simd::TileOutput<'_> =
+                    chunk.each_mut().map(|field| &mut field[local].0);
+                if let Err((lane, source)) = super::simd::collide_tile_general(
+                    &input,
+                    &mut output,
+                    self.solid[tile],
+                    self.model,
+                    |lane| cell_force(self.force, self.force_field, tile, lane),
+                ) {
+                    return FirstCollision(Some((tile * TILE_CELLS + lane, source)));
+                }
+            }
+            return FirstCollision(None);
+        }
         for local in 0..chunk[0].len() {
             let tile = group * POOLED_GROUP_TILES + local;
             for lane in 0..TILE_CELLS {

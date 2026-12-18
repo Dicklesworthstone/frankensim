@@ -73,7 +73,9 @@ pub use coupled::{
 };
 pub(crate) use coupled::{force_corrected_shear_rate3, force_corrected_stress3};
 pub use simd::{
-    D3q19BgkSimdTier, D3q19StreamSimdTier, d3q19_bgk_simd_tier, d3q19_stream_simd_tier,
+    D3q19BgkSimdTier, D3q19GeneralBgkSimdTier, D3q19MomentSimdTier, D3q19StreamSimdTier,
+    D3q19TrtSimdTier, d3q19_bgk_simd_tier, d3q19_general_bgk_simd_tier, d3q19_moment_simd_tier,
+    d3q19_stream_simd_tier, d3q19_trt_simd_tier,
 };
 
 /// Bit-semantics version of the D3Q19 surface (golden-couplings.json):

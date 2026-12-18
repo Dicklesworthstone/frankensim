@@ -36,6 +36,8 @@ mod perf_model;
 mod pressure_driven2;
 #[path = "../pressure_profiles.rs"]
 mod pressure_profiles;
+#[path = "../refine3_battery.rs"]
+mod refine3_battery;
 #[path = "../regularized_collision.rs"]
 mod regularized_collision;
 #[path = "../rest_wave_three_axes.rs"]
@@ -44,5 +46,7 @@ mod rest_wave_three_axes;
 mod sponge_reflection;
 #[path = "../terrain_wind_battery.rs"]
 mod terrain_wind_battery;
+#[path = "../transparency3_battery.rs"]
+mod transparency3_battery;
 #[path = "../wall_topology_forcing.rs"]
 mod wall_topology_forcing;

@@ -8,6 +8,8 @@ mod d3q19_boundaries;
 mod d3q19_coupled;
 #[path = "../d3q19_freesurface3.rs"]
 mod d3q19_freesurface3;
+#[path = "../d3q19_simd_battery.rs"]
+mod d3q19_simd_battery;
 #[path = "../d3q19_sparse.rs"]
 mod d3q19_sparse;
 #[path = "../d3q19_wall_wave.rs"]

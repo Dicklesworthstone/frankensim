@@ -830,7 +830,18 @@ fn collide_block(
     // Select once per tile. The ordinary/zero-closure path keeps a uniform
     // model, without a per-cell optional-field branch or viscosity round trip.
     match collisions {
-        None => collide_block_models(pre, post, tile_key, force, |_| model),
+        None => {
+            let input: super::simd::TileInput<'_> = core::array::from_fn(|q| &pre.f[q].0);
+            let mut output: super::simd::TileOutput<'_> =
+                post.f.each_mut().map(|tile| &mut tile.0);
+            super::simd::collide_tile_general(&input, &mut output, 0u64, model, |_| force).map_err(
+                |(lane, source)| SparseError3::Collision {
+                    tile_key,
+                    lane,
+                    source,
+                },
+            )
+        }
         Some(field) => collide_block_models(pre, post, tile_key, force, |lane| field[lane]),
     }
 }
