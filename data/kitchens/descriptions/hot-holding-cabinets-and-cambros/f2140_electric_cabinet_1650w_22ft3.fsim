@@ -1,0 +1,66 @@
+;; ASTM F2140-11 1650 W (1580 W measured) 22.1 ft^3 electric hot-food holding cabinet.
+;;
+;; Lowers declaratively onto conservation-enforced `fs-system` thermal components:
+;; 22-gauge 304 stainless steel interior liner + tray slides coupled through insulated
+;; cabinet walls to room air (`297.04 K` = 75 F), regulated by a PI thermostat at
+;; 150 F (338.71 K).
+;;
+;; Reference: FSTC Report 501322028.00-R0 (`data/kitchens/references/astm-f2140/f2140-electric-cabinet-1650w-22ft3.json`).
+;; No preheat duration, idle power, or final temperature is prescribed.
+(assembly "f2140_electric_cabinet_1650w_22ft3"
+  (version 1) (units "SI") (seed 0xF2140)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 297.04K :ambient-pressure 99560Pa)
+  (time-plan :horizon 1200s :dt 5s :sample-rate 0.2Hz)
+
+  ;; Interior cabinet liner & tray slides (thermal capacitance equivalent to 22-ga SS liner).
+  (part "cabinet_liner" :kind solid :geometry (box 0.61m 0.67m 0.017m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 297.04K))
+
+  ;; Insulated outer cabinet skin exchanging heat with kitchen air.
+  (part "outer_skin" :kind solid :geometry (box 0.83m 0.85m 0.012m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0.06m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 297.04K))
+
+  ;; Laboratory room-air thermal reservoir (297.04 K).
+  (part "room_air" :kind solid :geometry (box 5m 5m 5m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 297.04K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (2m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 297.04K))
+
+  ;; Liner-to-skin insulated wall path and outer-skin ambient loss.
+  (interface "wall_insulation" :kind thermal-contact :a "cabinet_liner" :b "outer_skin"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.72m^2 :normal-pressure 1000000Pa)
+  (interface "skin_ambient_loss" :kind thermal-contact :a "outer_skin" :b "room_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 1.20m^2 :normal-pressure 1000000Pa)
+
+  ;; Thermostatic air heater holding 150 F (338.71 K) setpoint.
+  (controller "cabinet_thermostat" :sensor ("cabinet_liner" "temperature")
+    :actuator ("cabinet_liner" "thermal")
+    :sample-rate 0.2Hz
+    :law (pid :kp 80W/K :ki 0.8W/K/s :kd 0W*s/K :setpoint 338.71K))
+
+  (probe "cabinet_temp" :kind thermocouple :target "cabinet_liner" :sample-rate 0.2Hz)
+  (probe "skin_temp" :kind thermocouple :target "outer_skin" :sample-rate 0.2Hz)
+
+  ;; Emergent non-input holding check: reaches safe hot-hold window (> 330 K = 135 F) without overheating.
+  (requirement "cabinet_above_haccp_hot_hold" :probe "cabinet_temp" :stat final :relation at-least :limit 330.4K)
+  (requirement "cabinet_below_360k" :probe "cabinet_temp" :stat max :relation at-most :limit 360K)
+)

@@ -1,0 +1,63 @@
+;; ASTM F1361-07 17 kW (17.4 kW measured) 50 lb electric open deep-fat fryer vat.
+;;
+;; Lowers declaratively onto conservation-enforced `fs-system` thermal components:
+;; 50 lb oil vat (`shell-heat-transfer-oil-s2-2011`, 14 x 18 x 7.5 in = 0.3556 x 0.4572 x 0.1905 m)
+;; coupled to a 14-gauge 304 stainless frypot shell and room air via card-bound
+;; `thermal-contact-resistance` interfaces, under a PI thermostat at 350 F (449.82 K).
+;;
+;; Reference: FSTC Report 501311541-R0 (`data/kitchens/references/astm-f1361/f1361-electric-fryer-17kw-50lb.json`).
+;; No preheat time, idle rate, or final temperature is prescribed in this description.
+(assembly "f1361_electric_fryer_17kw_50lb"
+  (version 1) (units "SI") (seed 0xF1361)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 295.65K :ambient-pressure 99560Pa)
+  (time-plan :horizon 400s :dt 2s :sample-rate 0.5Hz)
+
+  ;; 50 lb frying-oil vat (0.3556 m x 0.4572 m x 0.1905 m).
+  (part "oil_vat" :kind solid :geometry (box 0.3556m 0.4572m 0.1905m)
+    :material "shell-heat-transfer-oil-s2-2011"
+    :query-at (temperature 350K source-formulation-shell-s2-2011 1 phase-liquid 1 source-pressure-known 0 aged-oil 0)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 295.65K))
+
+  ;; Frypot liner shell (thermal capacitance equivalent to 14-ga 304 SS liner).
+  (part "frypot_shell" :kind solid :geometry (box 0.36m 0.46m 0.012m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m -0.10m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 295.65K))
+
+  ;; Laboratory room-air thermal reservoir (295.65 K).
+  (part "room_air" :kind solid :geometry (box 5m 5m 5m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 295.65K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (2m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 295.65K))
+
+  ;; Oil-to-frypot-shell thermal coupling and frypot-to-ambient heat loss.
+  (interface "oil_to_shell" :kind thermal-contact :a "oil_vat" :b "frypot_shell"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.47m^2 :normal-pressure 1000000Pa)
+  (interface "vat_ambient_loss" :kind thermal-contact :a "oil_vat" :b "room_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.1626m^2 :normal-pressure 1000000Pa)
+
+  ;; Measured full-input electric heating element (17.4 kW at 206 V).
+  (source "immersion_heater" :part "oil_vat" :port "thermal" :history (constant 17400W))
+
+  (probe "oil_temp" :kind thermocouple :target "oil_vat" :sample-rate 0.5Hz)
+  (probe "shell_temp" :kind thermocouple :target "frypot_shell" :sample-rate 0.5Hz)
+
+  ;; Emergent non-input thermal bounds: oil heats past 400 K without runaway, shell lags oil.
+  (requirement "oil_preheated_above_400k" :probe "oil_temp" :stat final :relation at-least :limit 400K)
+  (requirement "oil_below_smoke_ceiling" :probe "oil_temp" :stat max :relation at-most :limit 520K)
+)

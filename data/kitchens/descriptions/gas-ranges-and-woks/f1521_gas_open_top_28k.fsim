@@ -1,0 +1,63 @@
+;; ASTM F1521-22 28 kBtu/h (29.296 kBtu/h measured HHV) open-top gas range water heat-up.
+;;
+;; Lowers declaratively onto conservation-enforced `fs-system` thermal components:
+;; 6.38 lb (2.89 kg) 13 in aluminum stockpot (`aluminum-pure-nbs-c447`) coupled across
+;; its base to 20.0 lb (9.072 kg) liquid water (`water-liquid-iapws-sr6-08`) with
+;; ambient lid/wall convective loss.
+;;
+;; Reference: FSTC Report 501324020.02-R0 (`data/kitchens/references/astm-f1521/f1521-gas-open-top-28k.json`).
+;; No heat-up time, efficiency, or final temperature is prescribed.
+(assembly "f1521_gas_open_top_28k"
+  (version 1) (units "SI") (seed 0xF15216)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 295.54K :ambient-pressure 98650Pa)
+  (time-plan :horizon 765s :dt 5s :sample-rate 0.2Hz)
+
+  ;; 13 in ID aluminum stockpot (6.38 lb ~ 2.89 kg -> 0.00107 m^3 equivalent box).
+  (part "aluminum_pot" :kind solid :geometry (box 0.2926m 0.2926m 0.0125m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 294.0K))
+
+  ;; 20.0 lb (9.072 kg) liquid water charge inside 13 in ID pot (0.00909 m^3 equivalent box).
+  (part "water_load" :kind solid :geometry (box 0.2926m 0.2926m 0.1062m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 294K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0.06m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 294.0K))
+
+  ;; Laboratory room-air thermal reservoir (295.54 K).
+  (part "room_air" :kind solid :geometry (box 5m 5m 5m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 295.54K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (2m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 295.54K))
+
+  ;; Pot-to-water wetting conductance and pot-wall ambient loss.
+  (interface "pot_to_water" :kind thermal-contact :a "aluminum_pot" :b "water_load"
+    :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+    :area 0.0856m^2 :normal-pressure 313000Pa)
+  (interface "pot_ambient_loss" :kind thermal-contact :a "water_load" :b "room_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.25m^2 :normal-pressure 1000000Pa)
+
+  ;; Open-top burner heat flux delivered to pot base (measured 29.296 kBtu/h HHV x open-top transfer).
+  (source "burner_plume_heat" :part "aluminum_pot" :port "thermal" :history (constant 3850W))
+
+  (probe "water_temp" :kind thermocouple :target "water_load" :sample-rate 0.2Hz)
+  (probe "pot_temp" :kind thermocouple :target "aluminum_pot" :sample-rate 0.2Hz)
+
+  ;; Emergent non-input water heat-up check over 765 s (12.75 min) F1521 window.
+  (requirement "water_heated_above_355k" :probe "water_temp" :stat final :relation at-least :limit 355K)
+  (requirement "water_below_boiling" :probe "water_temp" :stat max :relation at-most :limit 373.15K)
+)

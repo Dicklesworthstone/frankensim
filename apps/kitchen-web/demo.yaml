@@ -1,0 +1,16 @@
+schema: frankensim.demo-manifest.v1
+demo_id: kitchen-web
+title: "Commercial Kitchen Thermal & Airflow Web Showcase"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-wasm
+  - fs-thermal
+  - fs-airflow
+  - fs-system
+wasm_module_id: fs-wasm
+claim_id: claim:demo:kitchen-web-v1
+evidence_id: evidence:kitchen-claims-json
+policy_id: policy:PreOperationalDesignScreen/NoRegulatoryCertification
+trace_id: trace:apps-kitchen-web-build-attestation
+verify_cmd: "cargo run -p xtask -- check-wasm-freshness && cargo run -p xtask -- check-kitchen-claims"
+no_claim: "PreOperationalDesignScreen / NoRegulatoryCertification only"

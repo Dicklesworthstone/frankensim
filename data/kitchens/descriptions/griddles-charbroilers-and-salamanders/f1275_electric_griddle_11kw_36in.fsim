@@ -1,0 +1,50 @@
+;; ASTM F1275-03 11 kW 36 in x 24 in x 0.75 in electric thermostatic griddle plate.
+;;
+;; Lowers declaratively onto 3-D P1 finite-element `fs_conduction::ConductionBody`
+;; resolving through-thickness and lateral temperature gradients across the 0.75 in
+;; high-carbon steel plate (`steel-a36-onlinemetals`), heated from the underside (`z_min`)
+;; at 11.0 kW and rejecting convective heat from the top cooking surface (`z_max`).
+;;
+;; Reference: FSTC Report 501311437-R0 (`data/kitchens/references/astm-f1275/f1275-electric-griddle-11kw-36in.json`).
+;; No preheat time, recovery time, or surface temperature is prescribed.
+(assembly "f1275_electric_griddle_11kw_36in"
+  (version 1) (units "SI") (seed 0xF1275)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 297.54K :ambient-pressure 99560Pa)
+  (time-plan :horizon 900s :dt 25s :sample-rate 0.04Hz :scheme backward-euler)
+
+  ;; One 12 in x 12 in x 0.75 in (0.3048 m x 0.3048 m x 0.01905 m) griddle zone
+  ;; (1/6 of the 36 x 24 in plate, driven by 11.0 kW / 6 = 1833.3 W) on 3-D P1 FE.
+  (part "plate" :kind solid :geometry (box 0.3048m 0.3048m 0.01905m)
+    :material "steel-a36-onlinemetals"
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-test-temperature-known 0 source-test-method-known 0 source-hot-rolled 1)
+    :physics (thermal)
+    :fidelity (finite-element :order 1 :h-target 0.019m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 297.54K))
+
+  ;; Laboratory room-air reservoir (297.54 K).
+  (part "room_air" :kind driven-body :geometry (box 1m 1m 1m)
+    :material "steel-a36-onlinemetals"
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-test-temperature-known 0 source-test-method-known 0 source-hot-rolled 1)
+    :physics (mechanics) :fidelity lumped)
+
+  ;; Top cooking surface convective/ambient interface (`z_max`, 1.0 ft^2 = 0.0929 m^2).
+  (interface "top_surface_loss" :kind thermal-contact :a "plate" :face-a "z_max" :b "room_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.0929m^2 :normal-pressure 1000000Pa)
+
+  ;; Underside element zone share (11.0 kW / 6 = 1833.33 W).
+  (source "element_bank" :part "plate" :port "z_min" :history (constant 1833.33W))
+
+  (probe "center_surface_tc" :kind thermocouple :target "plate"
+    :position (0.1524m 0.1524m 0.019m) :sample-rate 0.04Hz)
+
+  ;; Emergent non-input check: 15-min F1275 preheat lifts center surface past 430 K (314 F).
+  (requirement "plate_preheated_above_430k" :probe "center_surface_tc" :stat final :relation at-least :limit 430K)
+  (requirement "plate_below_650k" :probe "center_surface_tc" :stat max :relation at-most :limit 650K)
+)

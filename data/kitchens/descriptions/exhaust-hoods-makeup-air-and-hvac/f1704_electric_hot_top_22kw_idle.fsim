@@ -1,0 +1,50 @@
+;; ASTM F1704-96 22 kW electric hot-top idling under an exhaust-only 60 in wall canopy hood.
+;;
+;; Lowers declaratively onto conservation-enforced `fs-system` 3-D P1 finite-element
+;; `fs_conduction::ConductionBody` on the 36 x 24 x 1.75 in (0.9144 x 0.6096 x 0.04445 m)
+;; steel hot-top plate (`steel-a36-onlinemetals`), balancing idle electric input
+;; (21.4 kBtu/h = 6272 W) against convective/plume rejection into the canopy capture zone
+;; (298.65 K replacement air).
+;;
+;; Reference: FSTC/EPRI Report TR-106493-V18 (`data/kitchens/references/astm-f1704/f1704-electric-hot-top-22kw-idle.json`).
+;; No exhaust air temperature or steady plate temperature is prescribed.
+(assembly "f1704_electric_hot_top_22kw_idle"
+  (version 1) (units "SI") (seed 0xF1704)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 298.65K :ambient-pressure 99560Pa)
+  (time-plan :horizon 600s :dt 10s :sample-rate 0.1Hz :scheme backward-euler)
+
+  ;; 36 in x 24 in x 1.75 in steel hot-top cooking plate.
+  (part "hot_top_plate" :kind solid :geometry (box 0.9144m 0.6096m 0.04445m)
+    :material "steel-a36-onlinemetals"
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-test-temperature-known 0 source-test-method-known 0 source-hot-rolled 1)
+    :physics (thermal)
+    :fidelity (finite-element :order 1 :h-target 0.044m)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 588.71K))
+
+  ;; Replacement-air thermal reservoir under 60 in wall canopy hood (298.65 K).
+  (part "canopy_air" :kind driven-body :geometry (box 1m 1m 1m)
+    :material "steel-a36-onlinemetals"
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-test-temperature-known 0 source-test-method-known 0 source-hot-rolled 1)
+    :physics (mechanics) :fidelity lumped)
+
+  ;; Plume-coupled convective rejection from top plate face (`z_max`) to canopy air.
+  (interface "plume_convection" :kind thermal-contact :a "hot_top_plate" :face-a "z_max" :b "canopy_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.5574m^2 :normal-pressure 1000000Pa)
+
+  ;; Measured idle electrical input at 600 F holding (21.4 kBtu/h = 6272 W).
+  (source "idle_elements" :part "hot_top_plate" :port "z_min" :history (constant 6272W))
+
+  (probe "plate_surface_tc" :kind thermocouple :target "hot_top_plate"
+    :position (0.4572m 0.3048m 0.044m) :sample-rate 0.1Hz)
+
+  ;; Emergent idle thermal balance check: plate stays hot (> 500 K) without runaway (< 900 K).
+  (requirement "hot_top_stays_hot" :probe "plate_surface_tc" :stat final :relation at-least :limit 500K)
+  (requirement "hot_top_bounded" :probe "plate_surface_tc" :stat max :relation at-most :limit 900K)
+)

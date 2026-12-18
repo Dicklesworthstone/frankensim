@@ -3,6 +3,7 @@ import "@fontsource-variable/jetbrains-mono";
 import "./styles/main.css";
 
 import { EXEMPLARS, computeKitchenTelemetry, type ExemplarId } from "./sim/exemplars";
+import { loadKitchenWasmRuntime, type KitchenWasmRuntime } from "./sim/wasmBridge";
 import { BRIGADE_PIECES, mountBrigadeStage } from "./three/brigadeStage";
 import { coldPieces, mountColdChainLab } from "./three/coldChainLab";
 import { EQUIPMENT_PIECES, mountEquipmentTurntable } from "./three/equipmentTurntable";
@@ -39,6 +40,8 @@ declare global {
       hero: HeroController | null;
       mountedChapters: string[];
       forceMountAll: () => void;
+      wasmReady: Promise<KitchenWasmRuntime>;
+      wasm: KitchenWasmRuntime | null;
     };
   }
 }
@@ -431,6 +434,7 @@ function bootstrap(): void {
     for (const entry of pendingMounts) if (entry.pieces) aheadObserver.observe(entry.el);
   });
 
+  const wasmReady = loadKitchenWasmRuntime();
   window.__KITCHEN_LAB__ = {
     hero,
     mountedChapters,
@@ -440,7 +444,21 @@ function bootstrap(): void {
         lazyObserver.unobserve(entry.el);
       }
     },
+    wasmReady,
+    wasm: null,
   };
+  void wasmReady.then(
+    (runtime) => {
+      if (window.__KITCHEN_LAB__) {
+        window.__KITCHEN_LAB__.wasm = runtime;
+      }
+      document.documentElement.dataset.frankensimWasm = "ready";
+      document.documentElement.dataset.frankensimMatdbDigest = runtime.matdbCatalogDigest;
+    },
+    () => {
+      document.documentElement.dataset.frankensimWasm = "unavailable";
+    },
+  );
 }
 
 if (document.readyState === "loading") {

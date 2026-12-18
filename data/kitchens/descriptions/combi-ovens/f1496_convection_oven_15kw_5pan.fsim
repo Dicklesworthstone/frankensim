@@ -1,0 +1,67 @@
+;; ASTM F1496-13 15 kW (14.46 kW measured) 5-pan electric convection oven heavy-load cycle.
+;;
+;; Lowers declaratively onto conservation-enforced `fs-system` thermal components:
+;; 304 stainless steel fan-stirred oven cavity liner heated by a PI thermostat at 347 F
+;; (448.15 K), coupled via forced-convection contact interface to 5 aluminum sheet pans +
+;; 72 lb whole russet potato load (IAPWS thermal-water mass equivalent) and rejecting
+;; insulated-wall losses to room air (298.54 K).
+;;
+;; Reference: FSTC Report 501322014.02-R0 (`data/kitchens/references/astm-f1496/f1496-electric-convection-oven-15kw-5-pan.json`).
+;; No cook duration, throughput, or efficiency is prescribed.
+(assembly "f1496_convection_oven_15kw_5pan"
+  (version 1) (units "SI") (seed 0xF1496)
+  (versions (constellation "2026-07") (workspace "kitchen-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 298.54K :ambient-pressure 99560Pa)
+  (time-plan :horizon 2300s :dt 10s :sample-rate 0.1Hz)
+
+  ;; Oven cavity liner & 5 aluminum sheet pans (thermal capacitance equivalent).
+  (part "oven_cavity" :kind solid :geometry (box 0.7366m 0.5969m 0.018m)
+    :material "aluminum-pure-nbs-c447"
+    :query-temp 293.15K
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 448.15K))
+
+  ;; Five-pan potato heavy load thermal mass (~27 kg water-equivalent heat capacity).
+  (part "five_pan_load" :kind solid :geometry (box 0.4572m 0.6604m 0.090m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 310K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (0m 0m 0.25m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 298.8K))
+
+  ;; Laboratory room-air thermal reservoir (298.54 K).
+  (part "room_air" :kind solid :geometry (box 5m 5m 5m)
+    :material "water-liquid-iapws-sr6-08"
+    :query-at (temperature 298.54K pressure 100000Pa phase-liquid 1)
+    :physics (thermal) :fidelity lumped
+    :initial (:position (2m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 298.54K))
+
+  ;; Fan-stirred cavity-to-pan-load convective coupling and cavity wall ambient loss.
+  (interface "cavity_to_load" :kind thermal-contact :a "oven_cavity" :b "five_pan_load"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 3.02m^2 :normal-pressure 1000000Pa)
+  (interface "cavity_ambient_loss" :kind thermal-contact :a "oven_cavity" :b "room_air"
+    :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
+    :family "thermal-contact-resistance" :area 0.85m^2 :normal-pressure 1000000Pa)
+
+  ;; Cavity PI thermostat holding 347 F (448.15 K).
+  (controller "cavity_thermostat" :sensor ("oven_cavity" "temperature")
+    :actuator ("oven_cavity" "thermal")
+    :sample-rate 0.1Hz
+    :law (pid :kp 400W/K :ki 2.0W/K/s :kd 0W*s/K :setpoint 448.15K))
+
+  (probe "cavity_temp" :kind thermocouple :target "oven_cavity" :sample-rate 0.1Hz)
+  (probe "load_temp" :kind thermocouple :target "five_pan_load" :sample-rate 0.1Hz)
+
+  ;; Emergent non-input cook check: potato load warms substantially (> 350 K) below boiling.
+  (requirement "load_heated_above_350k" :probe "load_temp" :stat final :relation at-least :limit 350K)
+  (requirement "cavity_below_480k" :probe "cavity_temp" :stat max :relation at-most :limit 480K)
+)
