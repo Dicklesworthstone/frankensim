@@ -25,18 +25,23 @@ export function finishPainting(
   texture.needsUpdate = true;
   return texture;
 }
-function panel(w: number, h: number) {
+export function canvas(w: number, h: number, density = 1) {
   const el = document.createElement("canvas");
-  el.width = w;
-  el.height = h;
+  el.width = w * density;
+  el.height = h * density;
+  const c = el.getContext("2d")!;
+  c.scale(density, density);
+  return c;
+}
+function panel(w: number, h: number, density = 1) {
   let state = 1786;
   const roll = () => (state = (state * 48271) % 2147483647) / 2147483647;
-  return { c: el.getContext("2d")!, roll };
+  return { c: canvas(w, h, density), roll };
 }
 
 function lacquer(side: boolean, metal: boolean) {
-  const { c, roll } = panel(2048, side ? 256 : 1024);
-  const h = c.canvas.height;
+  const h = side ? 256 : 1024;
+  const { c, roll } = panel(2048, h, 2);
   const sky = c.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, side ? "#1d2222" : "#603124");
   sky.addColorStop(0.64, side ? "#0a1917" : "#c0522e");
@@ -196,7 +201,7 @@ function lacquer(side: boolean, metal: boolean) {
   if (metal) {
     // Chase the pavilion into the burnished surface. The same drawing
     // modulates reflectance instead of covering the metal in coloured paint.
-    const plate = c.getImageData(0, 0, 2048, h),
+    const plate = c.getImageData(0, 0, c.canvas.width, c.canvas.height),
       p = plate.data;
     for (let i = 0; i < p.length; i += 4) {
       const tone = (p[i]! * 0.32 + p[i + 1]! * 0.58 + p[i + 2]! * 0.1) / 255;
@@ -285,7 +290,7 @@ export function decoration(
     pieces.set(m, p);
   }
   function bead(r: number, t: number, m: T.Material, x: number, y: number, z: number) {
-    add(new T.TorusGeometry(r, t, 6, 28).rotateX(Math.PI / 2), m, x, y, z);
+    add(new T.TorusGeometry(r, t, 10, 48).rotateX(Math.PI / 2), m, x, y, z);
   }
   // The case sits in a separate underframe, with a rail below the keybed.
   const yAt = (y: number) => -0.129 + (y + 0.129) * ((-floorY - 0.129) / 0.498);
@@ -330,7 +335,7 @@ export function decoration(
     add(
       new T.LatheGeometry(
         profile.map(([r, y]) => new T.Vector2(r! * 1.1, yAt(y!))),
-        36,
+        64,
       ),
       leg,
       x,
@@ -352,14 +357,14 @@ export function decoration(
     for (let i = 0; i < 16; i++) {
       const a = (2 * Math.PI * i) / 16;
       add(
-        new T.CylinderGeometry(0.0018, 0.0011, yAt(-0.26) - yAt(-0.542), 6).rotateX(0.03).rotateY(a),
+        new T.CylinderGeometry(0.0018, 0.0011, yAt(-0.26) - yAt(-0.542), 12).rotateX(0.03).rotateY(a),
         i % 2 ? leg : patina,
         x + 0.0187 * Math.sin(a),
         yAt(-0.401),
         z + 0.0187 * Math.cos(a),
       );
       add(
-        new T.SphereGeometry(0.007, 8, 6).scale(0.89, 2.5, 0.89),
+        new T.SphereGeometry(0.007, 16, 12).scale(0.89, 2.5, 0.89),
         goldLeaf,
         x + 0.041 * Math.sin(a),
         yAt(-0.177),
@@ -454,7 +459,7 @@ export function decoration(
       lid.position.y - 0.001 + 0.73 * Math.sin(lid.rotation.z),
       0.036,
     );
-  const shaft = new T.Mesh(new T.CylinderGeometry(0.004, 0.007, lower.distanceTo(upper), 16), patina);
+  const shaft = new T.Mesh(new T.CylinderGeometry(0.004, 0.007, lower.distanceTo(upper), 32), patina);
   shaft.quaternion.setFromUnitVectors(v(0, 1, 0), upper.clone().sub(lower).normalize());
   shaft.position.lerpVectors(lower, upper, 0.5);
   shaft.castShadow = true;
@@ -473,7 +478,7 @@ export function decoration(
 /** A parquet platform with a baked ambient footprint and a falloff to
  * the sides. The directional key still casts the live geometry shadow. */
 export function platform(root: T.Scene, width: number) {
-  const { c, roll } = panel(1536, 1536);
+  const { c, roll } = panel(1536, 1536, 2);
   for (let y = 0; y < 1536; y += 36) {
     for (let x = -Math.round(280 * roll()); x < 1536; x += 280) {
       const value = 14 + roll() * 7;

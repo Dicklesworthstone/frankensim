@@ -18,11 +18,12 @@ const freq = (k: number) => 440 * 2 ** ((k - 69) / 12);
 const clip = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const fmt = (x: number, d = 1) => (x > 0 ? "+" : "") + x.toFixed(d);
 const square = (n: number) => n * Math.abs(n);
+const pixelRatio = () => clip(devicePixelRatio, 1, 4);
 export function canvas2d(c: HTMLCanvasElement) {
   if (touchPlot?.chart === c) touchPlot = undefined;
   const w = c.clientWidth,
     h = c.clientHeight,
-    d = Math.min(2, devicePixelRatio);
+    d = pixelRatio();
   if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) {
     c.width = Math.round(w * d);
     c.height = Math.round(h * d);
@@ -1494,7 +1495,7 @@ export function closest(x: number, y: number) {
 }
 export function touches(chart: HTMLCanvasElement, d: Readout) {
   const { take: t, index } = d,
-    dpr = Math.min(2, devicePixelRatio);
+    dpr = pixelRatio();
   if (
     touchPlot?.chart === chart &&
     touchPlot.take === t &&

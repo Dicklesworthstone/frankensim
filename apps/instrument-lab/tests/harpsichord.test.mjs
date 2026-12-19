@@ -151,10 +151,22 @@ for (const engine of ["chromium", "webkit"]) {
     });
     try {
       const [a, b, c, d, gold, low] = await performances();
-      const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
+      const page = await browser.newPage({
+        viewport: { width: 1360, height: 860 },
+        deviceScaleFactor: engine === "chromium" ? 3 : 1,
+      });
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
       await page.addInitScript(() => {
+        // Measure the real scene texture before the display resolve.
+        if (window.GPUCanvasContext) {
+          const acquire = GPUCanvasContext.prototype.getCurrentTexture;
+          GPUCanvasContext.prototype.getCurrentTexture = function () {
+            const texture = acquire.call(this);
+            if (!this.canvas.isConnected) window.sceneSize = [texture.width, texture.height];
+            return texture;
+          };
+        }
         // Observe the actual player source before any device resampling.
         const start = AudioBufferSourceNode.prototype.start;
         AudioBufferSourceNode.prototype.start = function (...args) {
@@ -214,6 +226,23 @@ for (const engine of ["chromium", "webkit"]) {
       console.log(engine, renderer);
       assert.match(renderer, /WebGPU.*Cinematic/i);
       assert.equal(await page.locator("#model").getAttribute("data-preset"), "cinematic");
+      const checkDensity = async () => {
+        const sizes = await page.evaluate(() => {
+          const canvases = ["model", "score"].map((id) => document.getElementById(id));
+          return {
+            actual: canvases.map((c) => [c.width, c.height]),
+            native: canvases.map((c) => [
+              c.clientWidth * devicePixelRatio,
+              c.clientHeight * devicePixelRatio,
+            ]),
+            scene: window.sceneSize,
+          };
+        });
+        assert.deepEqual(sizes.actual, sizes.native);
+        assert.ok(sizes.scene[0] > sizes.native[0][0] && sizes.scene[1] > sizes.native[0][1]);
+        return sizes.scene;
+      };
+      const openingSize = await checkDensity();
       const player = page.locator("#play");
       // Abandon a slow jack page. Its eventual failure must not disable
       // the unrelated view. The bad *current* page below must still stop.
@@ -229,6 +258,8 @@ for (const engine of ["chromium", "webkit"]) {
       await page.locator("#loop").click();
       await player.click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 4);
+      assert.equal(await page.locator("#model").getAttribute("data-resolution"), "1");
+      assert.deepEqual(await checkDensity(), openingSize);
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) < 1);
       await page.locator("#loop").click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 0.2);
@@ -408,6 +439,7 @@ for (const engine of ["chromium", "webkit"]) {
       await page.locator("#next").click();
       await click("#space");
       await onFrame(b.id, "jack");
+      await checkDensity();
       await page.locator("#replay").click();
       await page.waitForFunction(() => +document.querySelector("#detail").dataset.sample === 320);
       await page.waitForFunction(() =>

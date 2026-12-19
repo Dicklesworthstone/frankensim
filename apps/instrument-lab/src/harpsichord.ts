@@ -953,10 +953,10 @@ function drawOverview(c: CanvasRenderingContext2D, w: number, h: number, cursor:
     overview.width = score.width;
     overview.height = score.height * 2;
     const brush = overview.getContext("2d")!;
-    brush.scale(score.width / w, score.height / h);
-    for (let i = 0; i < w; i++) {
-      const l = Math.floor((i * envelope.length) / w),
-        r = Math.max(l + 1, Math.floor(((i + 1) * envelope.length) / w));
+    brush.scale(1, score.height / h);
+    for (let i = 0; i < score.width; i++) {
+      const l = Math.floor((i * envelope.length) / score.width),
+        r = Math.max(l + 1, Math.floor(((i + 1) * envelope.length) / score.width));
       let a = 0;
       for (let j = l; j < r; j++) a = Math.max(a, envelope[j] ?? 0);
       const size = Math.max(1, Math.min(h, 2.9 * h * a));
@@ -967,10 +967,11 @@ function drawOverview(c: CanvasRenderingContext2D, w: number, h: number, cursor:
     }
   }
   const x = Math.round((cursor * score.width) / w),
+    edge = (x * w) / score.width,
     cols = score.width - x,
     rows = score.height;
-  if (x) c.drawImage(overview, 0, 0, x, rows, 0, 0, cursor, h);
-  if (cols) c.drawImage(overview, x, rows, cols, rows, cursor, 0, w - cursor, h);
+  if (x) c.drawImage(overview, 0, 0, x, rows, 0, 0, edge, h);
+  if (cols) c.drawImage(overview, x, rows, cols, rows, edge, 0, w - edge, h);
 }
 function write(id: string, value: string) {
   const target = el(id);
@@ -1361,6 +1362,7 @@ const phraseY = (a: Stroke, h: number) => h * (0.92 - ((a.key - 36) * 0.85) / 55
 let last = -1,
   prevWidth = 0,
   prevHeight = 0,
+  prevDensity = devicePixelRatio,
   overlayKey = "";
 let scheduled = false;
 function wake() {
@@ -1368,6 +1370,18 @@ function wake() {
   scheduled = true;
   requestAnimationFrame(frame);
 }
+// Moving a paused player between monitors need not change its CSS size.
+function watchDisplay() {
+  matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener(
+    "change",
+    () => {
+      watchDisplay();
+      wake();
+    },
+    { once: true },
+  );
+}
+watchDisplay();
 for (const event of [
   "click",
   "input",
@@ -1401,7 +1415,10 @@ function frame() {
     const s = now(),
       i = eventAt(s),
       f = Math.floor((s * take.rate + 1e-6) / 800) - 1;
-    const dirty = s !== last || score.clientWidth !== prevWidth || score.clientHeight !== prevHeight;
+    const densityChanged = devicePixelRatio !== prevDensity;
+    if (densityChanged) stage?.resize();
+    const dirty =
+      densityChanged || s !== last || score.clientWidth !== prevWidth || score.clientHeight !== prevHeight;
     const model = el("model");
     // A paused picture can still be settling on the GPU. Let refinement
     // drain without continuously repainting every 2D trace at display rate.
@@ -1442,6 +1459,7 @@ function frame() {
       last = s;
       prevWidth = score.clientWidth;
       prevHeight = score.clientHeight;
+      prevDensity = devicePixelRatio;
     }
     if (!manual && !pinned) inspectIndex = i;
     const index = Math.max(0, inspectIndex);
