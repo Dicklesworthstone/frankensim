@@ -33,6 +33,31 @@ export function capture(page: Float32Array, second: number, tick: number, slow: 
   };
 }
 type Frame = ReturnType<typeof capture>;
+
+// One column per 20 ms of the verified page, including its final short page.
+// Use the continuous millisecond power ledger and the 48 kHz microphone,
+// not the four isolated microscope windows. Breath is the nearest available
+// 60 Hz probe to the centre of each interval.
+function toneHistory(page: Float32Array) {
+  const count = (page.length / stride) * 50;
+  const breath = new Float64Array(count);
+  const power = new Float64Array(count);
+  const pressure = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    const second = Math.floor(i / 50), index = i % 50;
+    const tick = Math.min(59, Math.round((index + 0.5) * 60 / 50));
+    breath[i] = capture(page, second, tick, -1, 0).p[118]! / 1000;
+    const work = second * stride + channels * rate + 4 * quarter + index * 60;
+    let sum = 0;
+    for (let j = 0; j < 20; j++) sum += page[work + 3 * j + 1]!;
+    power[i] = sum * 1000 / 20;
+    const first = second * stride + 960 * index;
+    let square = 0;
+    for (let j = 0; j < 960; j++) square += page[first + j]! ** 2;
+    pressure[i] = 1000 * Math.sqrt(square / 960);
+  }
+  return { page, count, breath, power, pressure };
+}
 const gold = "#ffc374",
   teal = "#72e3ce",
   rose = "#ff9296",
@@ -253,6 +278,7 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
     pointerY = 0.3;
   const waves = waveMap(holes, length);
   const history = spectrogram();
+  let tone: ReturnType<typeof toneHistory> | undefined;
   const rms = new Float64Array(24);
   let previous: Float32Array | undefined,
     spec = new Float64Array(0),
@@ -266,6 +292,7 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
     isolate: boolean,
     tap: number,
     pageStart: number,
+    cursorTime: number,
   ) {
     const { window: data, p, q, sound, power, slow } = frame;
     const sample = (i: number, j: number) => data[i * width + j]!;
@@ -309,7 +336,11 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       radial(q, harmonic, isolate ? k : -1, slow, pointerX, pointerY);
     } else if (view === "reed")
       overlay("Open width · " + Math.round(100 * p[116]!) + "%", (p[115]! * 5600).toFixed(3) + " mm²");
-    else if (view === "bore") overlay("Pressure at the tip", signed(p[1]! / 1000, 2) + " kPa");
+    else if (view === "bore") {
+      const mm = Math.round(station(tap) * length * 1000);
+      el("station").setAttribute("aria-valuetext", mm + " mm from the tip");
+      overlay("Tap · " + mm + " mm", signed(p[51 + tap]! / 1000, 2) + " kPa");
+    }
     else if (view === "instrument" && pin < 0) overlay("Breath pressure", (p[118]! / 1000).toFixed(2) + " kPa");
     else if (k === 23) overlay("Bell · RMS flow", rms[k]!.toFixed(1) + " mL/s");
     else
@@ -383,7 +414,7 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       trace(0, "Centre gap", "µm", gold, 240, slow, (i) => sample(i, 2) * 1e6, 0, true);
       if (local)
         trace(1, name + " flow", "mL/s", teal, 240, slow, (i) => sample(i, k === 23 ? 4 : 28 + k) * 1e6, 0);
-      else if (view === "waves")
+      else if (view === "waves" || view === "bore")
         trace(
           1,
           "At " + Math.round(station(tap) * length * 1000) + " mm",
@@ -427,6 +458,20 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       meter(
         "20 ms · pressure feedback",
         "Gold drives the blades. Teal gives energy back. On the blue curve, can you find where a larger pressure drop chokes off the flow?",
+      );
+    } else if (mode === "tone") {
+      if (tone?.page !== frame.page) tone = toneHistory(frame.page);
+      const { count, breath, power, pressure } = tone;
+      // A 20 ms bin can start between two 60 Hz pictures. Keep the
+      // selected bin on the audio clock even when the picture lags.
+      const cursor = Math.min(count - 1, Math.floor((cursorTime - pageStart) * 50 + 1e-8));
+      trace(0, "Breath", "kPa", gold, count, cursor, (i) => breath[i]!, 2);
+      trace(1, "Into the bore", "mW", teal, count, cursor, (i) => power[i]!, 2);
+      trace(2, frame.stereo ? "Left mic RMS" : "Mic RMS", "mPa", blue, count, cursor, (i) => pressure[i]!, 2);
+      meter(
+        pageStart + "–" + (pageStart + count / 50) + " s · 20 ms",
+        "At " + (pageStart + (cursor + 0.5) / 50).toFixed(3) + " s the mic reads " +
+          pressure[cursor]!.toFixed(2) + " mPa RMS. Tap a peak or a dip. Did the breath change too?",
       );
     } else if (mode === "work") {
       const cursor = Math.min(249, Math.floor((frame.time % 0.25) * 1000 + 0.00001));

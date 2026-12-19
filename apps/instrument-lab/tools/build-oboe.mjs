@@ -2,7 +2,7 @@
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -16,8 +16,8 @@ assert(data.format === 2 && data.studies.length === 2);
 assert.deepEqual(data.takes.map((t) => t.gas), ["breath", "dry"]);
 const sources = new Map();
 const extra = process.argv.slice(4);
-assert([0, 2].includes(extra.length), "Supply both metal cuts or neither");
-for (const [i, path] of extra.entries()) {
+assert([0, 2, 3].includes(extra.length), "Supply both metal cuts or neither, then optionally the second player");
+for (const [i, path] of extra.slice(0, 2).entries()) {
   const dir = resolve(path, "pages");
   const metal = JSON.parse(readFileSync(resolve(dir, "index.json")));
   assert.equal(metal.takes.length, 1);
@@ -30,13 +30,38 @@ for (const [i, path] of extra.entries()) {
   data.takes.push(take);
   sources.set(take, dir);
 }
+if (extra[2]) {
+  // The alternate player uses the same warm instrument and score clock.
+  // Its gestures must never enter the identical-input metal comparison.
+  const dir = resolve(extra[2], "pages");
+  const line = JSON.parse(readFileSync(resolve(dir, "index.json")));
+  for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "geometry", "notes", "dances", "score"])
+    assert.deepEqual(line[field], data[field], "Mismatched player " + field);
+  assert.equal(line.takes.length, 1);
+  const take = line.takes[0];
+  assert.equal(take.gas, "breath");
+  assert.notEqual(take.commands, data.takes[0].commands);
+  assert.notEqual(line.controls, data.controls);
+  take.player = "cantabile";
+  data.takes.push(take);
+  sources.set(take, dir);
+}
 mkdirSync(outDir);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const stored = new Set();
+// Rebuilding the studio around the same performances should not duplicate
+// gigabytes of immutable pages. Only link byte-identical content on the
+// same filesystem. New outputs are always created exclusively.
+const reuse = process.env.OBOE_REUSE;
 function save(bytes) {
   const hash = digest(bytes);
   if (!stored.has(hash)) {
-    writeFileSync(resolve(outDir, hash + ".bin"), bytes, { flag: "wx" });
+    const dest = resolve(outDir, hash + ".bin");
+    const prev = reuse && resolve(reuse, hash + ".bin");
+    if (prev && existsSync(prev)) {
+      assert(readFileSync(prev).equals(bytes), "Damaged prior page " + hash);
+      linkSync(prev, dest);
+    } else writeFileSync(dest, bytes, { flag: "wx" });
     stored.add(hash);
   }
   return hash;
@@ -143,7 +168,7 @@ if (extra.length) {
     * ref("E_T_wet") / (arch * thickness));
   assert(thickness > 0 && curvature > 0 && curvature < 1);
   data.alloy = { thickness, radius: ref("arch_radius_R") * 1000 / curvature,
-    young: get("young"), poisson: get("nu") };
+    young: get("young"), poisson: get("nu"), density: get("density") };
 }
 const bundle = await build({
   root,

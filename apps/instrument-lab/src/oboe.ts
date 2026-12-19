@@ -23,7 +23,7 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string };
+type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string };
 type Index = {
   rate: number;
   fs: number;
@@ -35,7 +35,7 @@ type Index = {
   takes: Take[];
   studies: Take[];
   comparisons: string[];
-  alloy?: { radius: number; thickness: number; young: number; poisson: number };
+  alloy?: { radius: number; thickness: number; young: number; poisson: number; density: number };
 };
 const host = window.frameElement as HTMLIFrameElement | null;
 if (host && new URLSearchParams(location.search).has("embed")) {
@@ -91,7 +91,7 @@ const labels: Record<string, [string, string]> = {
   ],
   bore: [
     "A returning wave",
-    "Gold marks compression, teal marks rarefaction. Watch where pressure stays low through a whole cycle. The ticks are 100 mm apart.",
+    "Slide the rose ring along the bore. Gold marks compression and teal marks rarefaction. In Inspect, the blue lines show the highest and lowest pressures in 20 ms. Where do they meet?",
   ],
   waves: [
     "Standing waves",
@@ -107,11 +107,12 @@ const labels: Record<string, [string, string]> = {
   ],
 };
 
+const hasCantabile = takes[4]?.player === "cantabile";
 let comparing = false;
 let study = false,
-  gas = 0,
+  gas = hasCantabile ? 4 : 0,
   trial = 0,
-  room = 4,
+  room = hasCantabile ? 0 : 4,
   seconds = recital.seconds;
 let view = "instrument",
   mode = "wave",
@@ -120,8 +121,11 @@ let view = "instrument",
   isolate = false;
 let stage: Awaited<ReturnType<typeof createOboeStage>> | undefined;
 let tap = 13;
+let peaks = true;
+const station = el<HTMLInputElement>("station");
 let context: AudioContext | undefined,
   position = 0,
+  cursorTime = 0,
   token = 0,
   playing = false,
   waiting = false,
@@ -135,6 +139,7 @@ let closeUp = false,
   dragging = false,
   returnTo = 0;
 const take = () => (study ? studies[trial]! : takes[gas]!);
+const variant = () => take().player ?? take().gas;
 const running = () => playing || waiting;
 const cache = new Map<string, Promise<Float32Array>>();
 let display: Float32Array | undefined,
@@ -173,10 +178,25 @@ async function unpack(hash: string) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
+// The probes are identical at every seat. Share the verified request even
+// if the listener switches while the first page is still in flight.
+const probes = new Map<string, Promise<ArrayBuffer>>();
+function loadProbes(hash: string) {
+  const prior = probes.get(hash);
+  if (prior) return prior;
+  const request = unpack(hash).catch((e) => {
+    if (probes.get(hash) === request) probes.delete(hash);
+    throw e;
+  });
+  // Current page plus two pages of audio lookahead.
+  if (probes.size >= 3) probes.delete(probes.keys().next().value!);
+  probes.set(hash, request);
+  return request;
+}
 // Lossless inverse of build-oboe's byte planes. The clock uses fixed
 // offsets even on a seat change partway through the last, short page.
 async function fetchPage(hashes: string[], size: number, seat: number) {
-  const [fields, audio] = await Promise.all([unpack(hashes[0]!), unpack(hashes[seat + 1]!)]);
+  const [fields, audio] = await Promise.all([loadProbes(hashes[0]!), unpack(hashes[seat + 1]!)]);
   const values = new Float32Array(size * stride);
   const out = new Uint8Array(values.buffer);
   function write(buffer: ArrayBuffer, start: number, width: number) {
@@ -223,13 +243,12 @@ function load(page: number) {
   const hash = hashes[0]! + hashes[room + 1]!;
   if (!cache.has(hash)) {
     if (cache.size >= 6) cache.delete(cache.keys().next().value!);
-    cache.set(
-      hash,
-      fetchPage(hashes, Math.min(step, seconds - page * step), room).catch((e) => {
-        cache.delete(hash);
+    const request = fetchPage(hashes, Math.min(step, seconds - page * step), room)
+      .catch((e) => {
+        if (cache.get(hash) === request) cache.delete(hash);
         throw e;
-      }),
-    );
+      });
+    cache.set(hash, request);
   }
   return cache.get(hash)!;
 }
@@ -280,14 +299,23 @@ function fail(e: unknown) {
   notice.textContent = String(e) + " · Playback stopped. Press play to retry.";
   loading.textContent = "Performance unavailable";
 }
+// The decoded page belongs to one seat. Repeated bars and paused/resumed
+// playback can reuse its immutable PCM while each source node stays one-shot.
+const buffers = new WeakMap<Float32Array, AudioBuffer>();
 function enqueue(data: Float32Array, page: number, at: number) {
   const ctx = context!,
     frames = (rate * data.length) / stride;
-  const buffer = ctx.createBuffer(room === 4 ? 2 : 1, frames, rate);
-  for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
-    const samples = buffer.getChannelData(ch);
-    for (let i = 0; i < frames; i++)
-      samples[i] = data[ch * rate + i + Math.floor(i / rate) * (stride - rate)]! / recital.fs;
+  let buffer = buffers.get(data);
+  if (!buffer) {
+    buffer = ctx.createBuffer(room === 4 ? 2 : 1, frames, rate);
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const samples = buffer.getChannelData(ch);
+      for (let s = 0; s < frames / rate; s++) {
+        const src = s * stride + ch * rate;
+        for (let i = 0; i < rate; i++) samples[s * rate + i] = data[src + i]! / recital.fs;
+      }
+    }
+    buffers.set(data, buffer);
   }
   const node = ctx.createBufferSource();
   node.buffer = buffer;
@@ -307,6 +335,9 @@ function enqueue(data: Float32Array, page: number, at: number) {
 }
 async function ahead() {
   if (!playing || fetching) return;
+  // A background tab can stop receiving animation frames while Web Audio
+  // continues. Retire elapsed segments here too, or the queue fills and stalls.
+  now();
   const own = token;
   fetching = true;
   try {
@@ -454,6 +485,8 @@ function choose(name: string) {
   if (view === "player") preparePlayer();
   el("slitView").hidden = view !== "reed";
   el("waves").hidden = view !== "waves";
+  el("boreTools").hidden = view !== "bore";
+  if (view === "bore") station.valueAsNumber = tap;
   el("field").hidden = el("partials").hidden = el("probe").hidden = !field;
   canvas.tabIndex = flat ? -1 : 0;
   canvas.parentElement!.classList.toggle("radiating", field);
@@ -488,6 +521,11 @@ function summarize() {
       " unclear";
   el("credit").textContent = "19 Dec 2026 · fs-wind-live · 288 kHz · " + take().key.slice(0, 16);
 }
+// In the full score the ink only changes at note boundaries. Keep the
+// moving cursor separate so a held note doesn't redraw 2,109 rectangles
+// on every animation frame.
+const ink = document.createElement("canvas");
+let inkKey = "", inkLabel = "", inkStart = 0, inkEnd = 0;
 function timeline(t: number) {
   const { ctx: c, w, h } = drawing(roll);
   const span = closeUp ? Math.min(seconds, w < 490 ? 4 : 8) : seconds;
@@ -526,6 +564,37 @@ function timeline(t: number) {
   } else {
     const current = barIndex(t),
       b = bars[current]!;
+    const key = [roll.width, roll.height, w, h, left, gas, room, repeatBar, repeatFrom, limit].join("/");
+    if (!closeUp && key === inkKey && t >= inkStart && t < inkEnd) {
+      c.drawImage(ink, 0, 0, w, h);
+      label = inkLabel;
+    } else {
+      label = drawNotes();
+      if (!closeUp && w && h) {
+        if (ink.width !== roll.width) ink.width = roll.width;
+        if (ink.height !== roll.height) ink.height = roll.height;
+        const ctx = ink.getContext("2d")!;
+        ctx.clearRect(0, 0, ink.width, ink.height);
+        ctx.drawImage(roll, 0, 0);
+        inkKey = key;
+        inkLabel = label;
+      }
+    }
+    const d = dances.filter((d) => d[1] <= rate * t).length - 1;
+    buttons("dance").forEach((btn, i) => pressed(btn, i === d));
+    if (bar.selectedIndex !== current) bar.selectedIndex = current;
+    el("context").textContent = b.name + (Number(speed.value) === 1 ? "" : " · speed lowers pitch");
+    score.draw(t);
+  }
+  c.fillStyle = "#ffcf8e";
+  c.fillRect(Math.max(0, Math.min(w - 2, x(t))), 0, 2, h);
+  el("note").textContent = label;
+
+  function drawNotes() {
+    inkKey = "";
+    inkStart = 0;
+    inkEnd = seconds;
+    let name = "Rest";
     if (repeatBar) {
       c.fillStyle = "#73e4cd30";
       c.fillRect(x(repeatFrom), 0, ((limit - repeatFrom) * w) / span, h);
@@ -535,6 +604,11 @@ function timeline(t: number) {
       if (frame + len < left * rate) continue;
       if (frame > (left + span) * rate) break;
       const active = frame <= t * rate && frame + len > t * rate;
+      if (active) {
+        inkStart = frame / rate;
+        inkEnd = (frame + len) / rate;
+      } else if (frame > t * rate) inkEnd = Math.min(inkEnd, frame / rate);
+      else inkStart = (frame + len) / rate;
       const y = h - 5 - ((pitch - 62) * (h - 10)) / 31;
       c.fillStyle = active ? "#fff3d6" : frame <= t * rate ? "#ffc374" : "#819b9e";
       c.fillRect(
@@ -553,22 +627,15 @@ function timeline(t: number) {
       }
       if (active) {
         const hz = take().pitches[room]![i];
-        label = pitchName(pitch) + " · Mic " + (hz ? Math.round(hz) + " Hz" : "—");
+        name = pitchName(pitch) + " · Mic " + (hz ? Math.round(hz) + " Hz" : "—");
       }
     }
     for (const [, f] of dances) {
       c.fillStyle = "#678184";
       c.fillRect(x(f / rate), 0, 1, h);
     }
-    const d = dances.filter((d) => d[1] <= rate * t).length - 1;
-    buttons("dance").forEach((btn, i) => pressed(btn, i === d));
-    if (bar.selectedIndex !== current) bar.selectedIndex = current;
-    el("context").textContent = b.name + (Number(speed.value) === 1 ? "" : " · speed lowers pitch");
-    score.draw(t);
+    return name;
   }
-  c.fillStyle = "#ffcf8e";
-  c.fillRect(Math.max(0, Math.min(w - 2, x(t))), 0, 2, h);
-  el("note").textContent = label;
 }
 function zoomScore(on: boolean) {
   closeUp = on;
@@ -656,16 +723,17 @@ function comparisonAt(t: number, row: Float32Array) {
     });
   }
   let wall = "";
-  if (gas > 1 && recital.alloy) {
-    // Pressure station 32 of 0..63 at the nearest air column node.
-    // Open-ended Lamé ring. Body radius interpolated from oboeStage.
-    const x = .648 * Math.round(304*32/63)/304;
-    const j = geometry.bore.findIndex((f)=>f[0]!>=x);
-    const a = geometry.bore[j-1]!, b = geometry.bore[j]!;
-    const r = (a[1]! + (x-a[0]!)*(b[1]!-a[1]!)/(b[0]!-a[0]!))/2;
-    const outer = .01245 + (x-.300)*(.0133-.01245)/.105;
-    const u = row[51+32]! * r * ((outer**2+r**2)/(outer**2-r**2)+recital.alloy.poisson)/recital.alloy.young;
-    wall = " · Gold wall at "+Math.round(x*1000)+" mm  "+(u*1e12).toFixed(1)+" pm";
+  if ((gas === 2 || gas === 3) && recital.alloy && stage) {
+    const {density, young, poisson} = recital.alloy;
+    const i = view === "bore" || view === "waves" ? tap : 32;
+    const ring = stage.rings[i];
+    wall = " · 14K body before drilling " + (stage.blankVolume * density).toFixed(2) + " kg";
+    if (ring) {
+      // Static open-ended Lamé ring under the pressure at this exact tap.
+      const {x, inner: r, outer: R} = ring;
+      const u = row[51+i]! * r * ((R*R+r*r)/(R*R-r*r)+poisson) / young;
+      wall += " · Static wall at " + Math.round(x) + " mm  " + (u*1e12).toFixed(1) + " pm";
+    } else wall += " · Tap before the body";
   }
   el("cutFoot").textContent = "20 ms from "+(Math.floor(4*t)/4+.1).toFixed(3)+
     " s · centre gap, same scale · mean jet · "+(room===4 ? "left " : "")+"mic RMS"+wall;
@@ -681,9 +749,14 @@ function paint() {
   const { p } = frame,
     t = second + frame.time;
   if (view === "player") chart.render(commands.get(take().commands), p, t, seconds, span);
-  else if (view !== "field" && view !== "waves") stage?.draw(view, p, take().gas);
+  else if (view === "bore") {
+    stage?.draw(view, p, variant(), tap, inspecting && peaks ? frame.window : undefined);
+    el("extremes").textContent = inspecting ? "20 ms peaks" : "Inspect peaks";
+    pressed(el("extremes"), inspecting && peaks);
+  } else if (view !== "field" && view !== "waves") stage?.draw(view, p, variant());
   comparisonAt(t, p);
-  const k = bench.render(frame, mode, view, pin, Number(harmonic.value), isolate, tap, onPage * step);
+  cursorTime = inspecting ? t : time;
+  const k = bench.render(frame, mode, view, pin, Number(harmonic.value), isolate, tap, onPage * step, cursorTime);
   if (view === "instrument") {
     el("overlay").hidden = pin < 0;
     if (showLabels()) endpointReadings(frame);
@@ -714,7 +787,7 @@ function paint() {
     scrub.value = String(slowFrame);
     el("elapsed").textContent = (slowFrame / 12).toFixed(3) + " / 20 ms";
   }
-  timeline(inspecting ? t : time);
+  timeline(cursorTime);
 }
 function loop() {
   if (playing) {
@@ -750,7 +823,7 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   for (const k of ["dances", "score", "gas", "focus", "bars"]) el(k).hidden = study;
   el("studies").hidden = el("trial").hidden = !study;
   buttons("take").forEach((b, i) => pressed(b, i === trial));
-  buttons("gas").forEach((b, i) => pressed(b, i === gas));
+  buttons("gas").forEach((b) => pressed(b, Number(b.dataset.gas) === gas));
   el("material").hidden = study || !recital.alloy;
   pressed(el("material"), comparing);
   el("atelier").hidden = study || !comparing;
@@ -758,7 +831,7 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   el("cutName").textContent = gas===3 ? "Gold foil" : gas===2 ? "14K · original cut" : "Wet cane";
   el("cutDetail").textContent = gas===3 ?
     "The thinner, flatter blades recover the cane’s mass and stiffness. Try the original cut." :
-    gas===2 ? "Keep the volume steady. The stiff blades pass air with very little vibration." :
+    gas===2 ? "Original breath and cut. Gold barely sounds. Keep the volume steady. Try thinner foil to hear why the cut matters." :
       "Follow the green trace through one closure. Now try the same breath with gold.";
   el("study").querySelector("small")!.textContent = study ? "The Partita" : "Try the experiment";
   el("question").textContent = study ? "Return to Bach" : "Can a pinhole raise an octave?";
@@ -775,6 +848,12 @@ function jumpBar(i: number) {
   void start(bars[Math.max(0, Math.min(bars.length - 1, i))]!.start, running());
 }
 function init() {
+  if (hasCantabile) {
+    document.querySelector<HTMLButtonElement>('[data-gas="4"]')!.hidden = false;
+    buttons("gas").forEach((b) => pressed(b, Number(b.dataset.gas) === gas));
+    el("lineGuide").hidden = false;
+    el<HTMLSelectElement>("nativeTake").add(new Option("Wet cane · Cantabile"));
+  }
   if (takes.every((take) => take.tip)) {
     tipStudy(takes.map((take) => take.tip!), unpack, () => {
       if (waiting) void start(position, false);
@@ -795,7 +874,7 @@ function init() {
     comparing = show;
     alternate(false,index,at,run,"keep");
   }
-  metal.onclick = () => material(comparing ? 0 : 3, !comparing);
+  metal.onclick = () => material(comparing ? 0 : 2, !comparing);
   specimens.forEach((b)=>b.onclick=()=>material(Number(b.dataset.cut),true));
   el("leaveGold").onclick=()=>material(0,false);
   el("listenGold").onclick=()=>{
@@ -817,6 +896,19 @@ function init() {
   for (let i = 1; i <= 6; i++)
     harmonic.append(new Option(i === 1 ? "Fundamental" : "Harmonic " + i, String(i)));
   harmonic.onchange = paint;
+  station.oninput = () => {
+    tap = station.valueAsNumber;
+    scope("wave");
+  };
+  el("extremes").onclick = () => {
+    if (!inspecting) {
+      peaks = true;
+      slow.click();
+    } else {
+      peaks = !peaks;
+      paint();
+    }
+  };
   el("tags").onclick = () => {
     const b = el("tags");
     pressed(b, b.getAttribute("aria-pressed") !== "true");
@@ -928,7 +1020,10 @@ function init() {
   const plot = el("plot");
   plot.onclick = (e) => {
     const x = Math.min(0.999, Math.max(0, e.offsetX / plot.clientWidth));
-    if (mode === "spectrum") {
+    if (mode === "tone" && display && onPage >= 0) {
+      const count = (display.length / stride) * 50;
+      void start(onPage * step + (Math.round(x * (count - 1)) + 0.5) / 50, false);
+    } else if (mode === "spectrum") {
       if (e.offsetY >= mapTop(plot.clientHeight) && display && onPage >= 0) {
         const duration = display.length / stride;
         void start(
@@ -957,6 +1052,11 @@ function init() {
   plot.onkeydown = (e) => {
     if (["ArrowRight", "ArrowLeft"].includes(e.key)) {
       e.preventDefault();
+      if (mode === "tone") {
+        const centre = (Math.floor(cursorTime * 50 + 1e-8) + 0.5) / 50;
+        void start(Math.max(0.01, Math.min(seconds - 0.01, centre + (e.key === "ArrowRight" ? 0.02 : -0.02))), false);
+        return;
+      }
       freeze(slowFrame + (e.key === "ArrowRight" ? 1 : -1));
     }
   };
@@ -1115,12 +1215,12 @@ function init() {
     room = venue.selectedIndex;
     alternate(study, study ? trial : gas, at, running(), "keep");
   };
-  buttons("gas").forEach(
-    (b, i) =>
-      (b.onclick = () => {
-        if (gas !== i || comparing) material(i,false);
-      }),
-  );
+  buttons("gas").forEach((b) => {
+    const i = Number(b.dataset.gas);
+    b.onclick = () => {
+      if (takes[i] && (gas !== i || comparing)) material(i,false);
+    };
+  });
   summarize();
   el("jump").onclick = () => {
     const from = now() + 0.45,
@@ -1192,6 +1292,19 @@ function init() {
     }
   });
   window.addEventListener("resize", paint);
+  // A new caption or scale can change the plot aspect ratio without a
+  // window resize. The pressure probe uses that ratio for physical distance.
+  let scheduled = false;
+  const resize = new ResizeObserver((entries) => {
+    if (scheduled || !entries.some((e) => e.contentRect.width && e.contentRect.height)) return;
+    scheduled = true;
+    requestAnimationFrame(() => {
+      scheduled = false;
+      paint();
+    });
+  });
+  resize.observe(el("field"));
+  resize.observe(plot);
   host?.addEventListener("studio-pause", () => {
     if (waiting) {
       void start(position, false);

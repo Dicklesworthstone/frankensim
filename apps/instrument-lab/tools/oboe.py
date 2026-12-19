@@ -351,7 +351,7 @@ def events(notes):
             yield start, end - start, high if r % 2 else m, b, j, bool(r or join)
 
 
-def gestures(notes, seconds):
+def gestures(notes, seconds, cantabile=False):
     result = []
     clock = 0
     track = list(events(notes))
@@ -380,6 +380,13 @@ def gestures(notes, seconds):
             k, p, g, z = 7698176, 6010, 303, 0.20
         if m == 71 and track[i][5]:
             k, p, g, z = 7689344, 6040, 330, 0
+        if cantabile:
+            # Keep the lower joint speaking through a slow slur. Relax the
+            # bite on E above the staff, especially on its first attack.
+            if j == 3 and m == 69:
+                g -= 13
+            if m == 76 and j in (1, 3):
+                g += 12
         arc = mark(j, b, 2) - 0.5
         power = 1 + 0.20 * arc
         return k, p * power, g * (1 + 0.13 * arc), z
@@ -407,8 +414,15 @@ def gestures(notes, seconds):
         other = position(i + 1) if not rest else None
         for f in range(t, stop, 240):
             v = (f - t) / d
+            cycles = (4.85 + 0.36 * v) * (f - t) / RATE
+            singing = cantabile and j in (1, 3) and span > 0.4 and m in (69, 76, 88, 93)
+            if singing:
+                # Carry the breath pulse across finger changes. Let its rate
+                # drift with the phrase rather than retriggering at each key.
+                sec = f / RATE
+                cycles = 5 * sec - 0.12 * math.cos(math.tau * sec / 2.7)
             pulse = (
-                math.sin(math.tau * (4.85 + 0.36 * v) * (f - t) / RATE)
+                math.sin(math.tau * cycles)
                 * math.sin(math.pi * v) ** 0.7
                 * min(1, span * 1.6)
             )
@@ -423,7 +437,7 @@ def gestures(notes, seconds):
                 opening *= 1 - 0.017 * arch + 0.014 * pulse
             # Lean into the second beat. Relax wind and embouchure
             # together on the retreat from the Sarabande's long F.
-            if span > 0.43 and j == 3 and m in (65, 69):
+            if span > 0.43 and j == 3 and (m == 65 or (m == 69 and not cantabile)):
                 swell = math.sin(math.pi * (v**0.8))
                 scale = 1 - 0.12 * v + 0.05 * swell if m > 66 else 0.92 - 0.18 * v + 0.075 * swell
                 target *= scale
@@ -433,7 +447,14 @@ def gestures(notes, seconds):
                     target *= 1 - 0.011 * pulse
             # On a long tone the lips move with the wind. Return to the
             # note's load at each zero crossing without accumulating a drift.
-            if span > 0.4:
+            if singing:
+                # The lips yield slightly as the breath rises. Opening and
+                # support are separately slew-limited in the native voice.
+                depth = 1 if m >= 88 else 0.55
+                z = 2.17 + 0.22 * pulse if m == 93 else max(0, position(i)[3] - 0.16 * depth * pulse)
+                target *= 1 + 0.012 * depth * pulse
+                opening *= 1 + 0.025 * depth * pulse
+            elif span > 0.4:
                 depth = 1 if m in (69, 88, 93) else 0.4
                 if m != 65:
                     z = max(0, min(2.5, position(i)[3] + 0.12 * depth * pulse))
@@ -463,11 +484,13 @@ def gestures(notes, seconds):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--cantabile"):
+        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile]")
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=False)
     notes, dances, seconds = schedule()
     assert len(list(events(notes))) == 2109 + 2 * 8 + 3 * 2
-    controls = gestures(notes, seconds)
+    controls = gestures(notes, seconds, cantabile=len(sys.argv) == 3)
     (folder / "gestures").write_bytes(controls)
     (folder / "score.json").write_text(
         json.dumps(

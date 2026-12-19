@@ -125,6 +125,11 @@ aside{border-left:1px solid var(--rule);background:#141c1e}
 #camera button:hover{background:#253c50}
 #camera #tip{font:600 12px Inter;color:var(--aqua)}
 #camera #tip[aria-pressed=true]{background:#23605b}
+#boreTools{display:flex;align-items:center;gap:10px;padding:6px 12px;color:var(--rose,#ff9296);font-size:12px}
+#station{flex:1;min-width:44px;accent-color:#ff8599}
+#extremes{font-size:12px;padding:4px 7px}
+#extremes[aria-pressed=true]{background:#22394c;color:#b4d4ff;border-color:#5584ad}
+aside .tabs button{padding-inline:4px;font-size:12px}
 #touch:disabled{cursor:auto}
 .specimens small span{white-space:nowrap;display:inline-block}
 @media(max-width:570px){

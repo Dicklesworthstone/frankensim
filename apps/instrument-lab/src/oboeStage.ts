@@ -398,6 +398,49 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
   // the same signed field for a second, displaced plot above the bore.
   // partita.rs selects the nearest pressure node on its 304-cell grid.
   const probes = Array.from({length:stations},(_,i)=>length*Math.round(304*i/(stations-1))/304);
+  // A single indexed mesh traces the two pressure extremes in the selected
+  // aperture. These bounds can occur at different times at each station.
+  const peaks = new T.BufferGeometry();
+  const edges = new T.BufferAttribute(new Float32Array(4*stations*3),3);
+  const faces: number[] = [];
+  for (let i=1;i<stations;i++) for (const edge of [0,2]) {
+    const j=4*i+edge;
+    faces.push(j-4,j-3,j,j-3,j+1,j);
+  }
+  peaks.setAttribute("position",edges);
+  peaks.setIndex(faces);
+  const limits=mesh(parent,peaks,new T.MeshBasicMaterial({
+    color:0x97b3d7,side:T.DoubleSide,toneMapped:false,
+  }));
+  limits.frustumCulled=false;
+  limits.visible=false;
+  const cursor=new T.MeshBasicMaterial({color:0xff8599,toneMapped:false});
+  const ring=mesh(parent,new T.TorusGeometry(1,.07,8,40).rotateY(pi/2),cursor);
+  const point=mesh(parent,new T.SphereGeometry(2.9,12,8),cursor);
+  const edgeY=(p:number)=>baseline+amplitude*Math.sign(p)*strength(p/100,300);
+  let bounds: Float32Array | undefined;
+  function locate(tap:number, sample:Float32Array, window?:Float32Array) {
+    const x=probes[tap]!;
+    ring.scale.setScalar(Math.max(4,radius(x)+1));
+    ring.position.x=x;
+    point.position.set(x,edgeY(sample[pressure+tap]!),2);
+    limits.visible=!!window;
+    if (!window || (bounds?.buffer===window.buffer && bounds.byteOffset===window.byteOffset)) return;
+    bounds=window;
+    for(let j=0;j<stations;j++){
+      let low=Infinity, high=-Infinity;
+      // DBR2 retains all 132 fields here, while the scene only copies
+      // the leading fields needed for the instantaneous geometry.
+      for(let k=pressure+j;k<window.length;k+=132){
+        low=Math.min(low,window[k]!);
+        high=Math.max(high,window[k]!);
+      }
+      for (let n=0;n<4;n++) {
+        edges.setXYZ(4*j+n,probes[j]!,edgeY(n<2?low:high)+(n%2-.5)*1.18,-.6);
+      }
+    }
+    edges.needsUpdate=true;
+  }
   const xs = Array.from(new Set([...bore.map(row=>row[0]),...probes])).sort((a,b)=>a-b);
   const spans = xs.map(x=>{
     const lo = Math.max(0,probes.findIndex(q=>q>=x)-1);
@@ -441,7 +484,7 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
       coords.setXYZ(i+j,x,y*r,z*r);
       colors.setXYZ(i+j,ink.r*shade,ink.g*shade,ink.b*shade);
     }
-    const edge=baseline+amplitude*Math.sign(p)*scale;
+    const edge=edgeY(p);
     const k=i+strip;
     coords.setXYZ(k,x,baseline,0);
     coords.setXYZ(k+1,x,edge,0);
@@ -451,7 +494,8 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
     colors.setXYZ(k+1,ink.r*.66,ink.g*.66,ink.b*.66);
     for(let j=2;j<4;j++)colors.setXYZ(k+j,ink.r*1.24,ink.g*1.24,ink.b*1.24);
   }
-  return (sample: Float32Array) => {
+  return (sample: Float32Array, tap:number, window?:Float32Array) => {
+    locate(tap,sample,window);
     lids.forEach((lift,i)=>lift(sample[pads+i]!));
     let prev = 0;
     for (let i=0; i<spans.length; i++) {
@@ -467,7 +511,7 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
     const count=points.count/probes.length;
     for(let j=0;j<probes.length;j++){
       const p=sample[pressure+j]!;
-      const edge=baseline+amplitude*Math.sign(p)*strength(p/100,300);
+      const edge=edgeY(p);
       for(let k=j*count;k<(j+1)*count;k++)points.setY(k,ref.getY(k)+edge);
     }
     colors.needsUpdate=coords.needsUpdate=points.needsUpdate=true;
@@ -544,6 +588,26 @@ function instrument(scene: T.Group, geometry: Geometry) {
     [631,23.42],[633,24.62],[635,25.18],[638,25.77],[641,25.86],[643,25.52],
     [645,24.6],[end-1,22.84],[end,21.3],[end,rim]];
   const layout=portLayout(geometry.holes,outside);
+  // The turned blank before drilling, fitting rings or installing keys.
+  // Partition at every change of slope on either surface. Each interval
+  // is exactly the difference of two frusta in the authored profile.
+  const sections = [...new Set([...outside, ...bore].map(([x]) => x).filter(x => x >= 48 && x <= end))]
+    .sort((a, b) => a - b);
+  const stock = outside.slice(1, -1);
+  let blankVolume = 0;
+  for (let i = 1; i < sections.length; i++) {
+    const x = sections[i - 1]!, y = sections[i]!;
+    const frustum = (profile: Point[]) => {
+      const a = interpolate(profile, x), b = interpolate(profile, y);
+      return Math.PI * (y - x) * (a * a + a * b + b * b) / 3;
+    };
+    blankVolume += (frustum(stock) - frustum(bore)) * 1e-9;
+  }
+  const rings = Array.from({length: stations}, (_, i) => {
+    const x = end * Math.round(304 * i / (stations - 1)) / 304;
+    if (x < 48) return;
+    return {x, inner: interpolate(bore, x) / 1000, outer: interpolate(stock, x) / 1000};
+  });
   const {shell,lumen,walls}=drilled(layout,outside,bore);
   add(parts,wood,shell);
   add(parts,wood,lathe(outside.slice(0,2),112));
@@ -589,7 +653,8 @@ function instrument(scene: T.Group, geometry: Geometry) {
     for (const [m,original] of fittings)
       m.material = next===0 ? original : original.vertexColors ? leaf : finish;
   }
-  function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false) {
+  function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
+    tap=0, window?:Float32Array) {
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed";
     field.visible = view === "bore";
     ports.visible = view === "vents";
@@ -613,9 +678,9 @@ function instrument(scene: T.Group, geometry: Geometry) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
-    if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i]))) paint(sample);
+    if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i]))) paint(sample,tap,window);
   }
-  return {model,keys,update,exchange,finish,leaf};
+  return {model,keys,update,exchange,finish,leaf,blankVolume,rings};
 }
 
 /** Long photographic strip lights in a dark studio keep the contours of
@@ -872,13 +937,14 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), {model,keys,update,exchange,finish,leaf} = instrument(stage,geometry);
+  const stage = studio(scene), {model,keys,update,exchange,finish,leaf,blankVolume,rings} = instrument(stage,geometry);
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
   let busy = false, pending = false, disposed = false, restoring = false, settle = 0;
   let framing = false, bound = false;
   let framingId = 0, tip=false;
+  let station=0, aperture:Float32Array|undefined, probeChanged=false;
   let variant = "", presented = "";
   const cut = () => variant === "foil" ? 3 : variant === "gold" ? 2 : 0;
   let focus: FocusPort | undefined;
@@ -995,7 +1061,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     busy=true;
     const target=view, active=renderer, shot=framingId;
     exchange(cut());
-    update(target,sample,last,drawn!==target || presented!==variant,tip);
+    update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture);
+    probeChanged=false;
     presented=variant;
     last.set(sample);
     drawn=target;
@@ -1135,12 +1202,18 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   restoring=false;
   return {
     get backend(){return backend},
-    draw(name:string, probe:Float32Array, next:string) {
+    blankVolume, rings,
+    draw(name:string, probe:Float32Array, next:string, tap=0, window?:Float32Array) {
       if (disposed) return;
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
       if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
       const switched=variant!==next;
+      if (station!==tap || aperture?.buffer!==window?.buffer || aperture?.byteOffset!==window?.byteOffset) {
+        station=tap;
+        aperture=window;
+        probeChanged=true;
+      }
       if (switched) {
         // An old asynchronous frame cannot reveal a new material. Keep
         // the visitor's orbit and zoom while the new geometry is drawn.
@@ -1153,7 +1226,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         focus=undefined;
         view=name;
         reframe();
-      } else if (!switched && drawn===view && presented===variant && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
+      } else if (!probeChanged && !switched && drawn===view && presented===variant && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
       if(count===hydraulic)sample.fill(0,hydraulic);
       sample.set(row);
       bound=true;

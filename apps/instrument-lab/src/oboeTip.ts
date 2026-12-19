@@ -25,7 +25,7 @@ export function tipStudy(hashes: string[], unpack: (hash: string) => Promise<Arr
     const gauge = (x: number) => Math.max(0, gap + spread * (2 * (x - start) / (end - start) - 1));
     // Equivalent slit in profile. Both sides share the same coordinate.
     const scale = (h - 54) / .00059;
-    const metal = choice.selectedIndex >= 2;
+    const metal = choice.selectedIndex === 2 || choice.selectedIndex === 3;
     for (const sign of [1, -1]) {
       const y = (x: number) => mid + sign * .5 * scale * gauge(x);
       const shade = c.createLinearGradient(0, mid, 0, mid + sign * (mid - 22));

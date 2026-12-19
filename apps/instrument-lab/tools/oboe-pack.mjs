@@ -11,7 +11,7 @@ import { concertPitches, frequency } from "./oboe-pitch.mjs";
 
 const [folder, receiver] = process.argv.slice(2, 4).map((path) => resolve(path));
 const variant = process.argv[4];
-assert(!variant || ["gold", "foil"].includes(variant));
+assert(!variant || ["gold", "foil", "cantabile"].includes(variant));
 const rate = 48000,
   step = 4,
   fs = 20,
@@ -219,7 +219,8 @@ async function ventStudies() {
 }
 const studies = variant ? [] : await ventStudies();
 const takes = [];
-for (const name of variant ? [variant] : ["breath", "dry"]) takes.push(await pack(name, controls, score.seconds));
+const gases = variant === "cantabile" ? ["breath"] : variant ? [variant] : ["breath", "dry"];
+for (const name of gases) takes.push(await pack(name, controls, score.seconds));
 writeFileSync(
   resolve(dir, "index.json"),
   JSON.stringify({

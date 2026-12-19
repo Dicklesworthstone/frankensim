@@ -1,11 +1,11 @@
-// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR]
+// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR [CANTABILE_DIR]]
 // Set PLAYWRIGHT_MODULE to the installed Playwright entry point if needed.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
 import { gunzipSync } from "node:zlib";
-const [, , root, folder, engine, prefix, gold, foil] = process.argv;
+const [, , root, folder, engine, prefix, gold, foil, line] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const index = JSON.parse(readFileSync(resolve(folder, "pages/index.json")));
 const block = (hash) => gunzipSync(readFileSync(resolve(folder, "pages", hash + ".bin")));
@@ -42,7 +42,11 @@ try {
     viewport: { width: 1360, height: 960 },
     userAgent: "frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)",
   });
-  page.setDefaultTimeout(16000);
+  const local = "http://127.0.0.1:" + server.address().port + "/";
+  const publicSite = process.env.OBOE_PUBLIC_URL;
+  page.setDefaultTimeout(publicSite ? 50000 : 16000);
+  let requests = 0;
+  page.on("request", (r) => { if (r.url().endsWith(".bin")) requests++; });
   const errors = [];
   page.on("pageerror", (e) => {
     errors.push(e.message);
@@ -74,13 +78,17 @@ try {
       return start.apply(this, args);
     };
   });
-  await page.goto("http://127.0.0.1:" + server.address().port + "/");
+  await page.goto(publicSite || local, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('#oboe[data-ready="instrument"]');
   const snap = async (name) => {
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
     if (prefix) await page.screenshot({ path: prefix + "-" + name + ".png" });
   };
   await snap("initial");
+  if (line) {
+    assert.equal(await page.getAttribute('[data-gas="4"]', "aria-pressed"), "true");
+    assert.equal(await page.locator("#room").evaluate((select) => select.selectedIndex), 0);
+  }
   await page.click("#tags");
   assert(await page.isHidden("#atReed"));
   await page.click("#tags");
@@ -100,17 +108,14 @@ try {
   assert(Math.abs(b[0] - a[0] - 4) < 1e-6);
   const hash = index.takes[0].pages[0];
   const raw = block(hash);
+  const alt = line && JSON.parse(readFileSync(resolve(line, "pages/index.json")));
+  const secondReading = alt && gunzipSync(readFileSync(resolve(line, "pages", alt.takes[0].pages[0] + ".bin")));
   const played = await page.evaluate(() => Array.from(buffers[0].samples.slice(40000, 42000)));
   assert.deepEqual(
     played,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((4 * 48000 + i + 40000) * 4) / 20)),
+    Array.from({ length: 2000 }, (_, i) =>
+      Math.fround((secondReading || raw).readFloatLE(((line ? 0 : 4 * 48000) + i + 40000) * 4) / 20)),
   );
-  const right = await page.evaluate(() => Array.from(buffers[0].right.slice(40000, 42000)));
-  assert.deepEqual(
-    right,
-    Array.from({ length: 2000 }, (_, i) => Math.fround(raw.readFloatLE((5 * 48000 + i + 40000) * 4) / 20)),
-  );
-  assert.notDeepEqual(right, played);
   await page.waitForFunction(() => rendered.some((block) => block.some((x) => Math.abs(x) > 0.001)));
   // The graph may start on any output quantum. Match a complete sounding
   // block in the first scheduled source without assuming an output latency.
@@ -129,6 +134,24 @@ try {
     }),
     "Rendered samples differ from the verified page",
   );
+  let stereo = 0;
+  if (line) {
+    assert(await page.evaluate(() => buffers[0].right === null));
+    await page.click("#play");
+    await page.click('[data-gas="0"]');
+    await page.waitForSelector('#oboe[data-variant="breath"][data-ready="instrument"]');
+    await page.selectOption("#room", { index: 4 });
+    await page.waitForFunction(() => !document.querySelector("#load").textContent);
+    stereo = await page.evaluate(() => buffers.length);
+    await page.click("#play");
+    await page.waitForFunction((n) => buffers.length > n, stereo);
+  }
+  const [left, right] = await page.evaluate((n) =>
+    [buffers[n].samples, buffers[n].right].map((x) => Array.from(x.slice(40000, 42000))), stereo);
+  for (const [i, actual] of [left, right].entries())
+    assert.deepEqual(actual, Array.from({ length: 2000 }, (_, j) =>
+      Math.fround(raw.readFloatLE(((4 + i) * 48000 + j + 40000) * 4) / 20)));
+  assert.notDeepEqual(right, left);
   await page.click("#slow");
   await page.waitForSelector('#oboe[data-ready="reed"]');
   await page.locator("#scrub").fill("53");
@@ -141,15 +164,26 @@ try {
   const gap = raw.readFloatLE((sec * stride + audioWidth + (253 * q + 59) * 132 + 2) * 4);
   assert.equal(await page.textContent("#slit"), Math.round(gap * 1e6) + " µm");
   await snap("slit");
+  const beforeSeat = requests;
   await page.selectOption("#room", { index: 2 });
+  await page.waitForFunction(() => !document.querySelector("#load").textContent);
+  assert.equal(requests - beforeSeat, 1, "Changing seats should only fetch the new microphone");
   assert.equal(await page.textContent("#slit"), Math.round(gap * 1e6) + " µm");
   const flags = index.takes[0].pitches[2].filter(
     (f, i) => f && Math.abs(1200 * Math.log2(f / 440) - 100 * (index.notes[i][2] - 69)) > 150,
   );
   assert((await page.textContent("#comparison")).startsWith("Small club · 1.5 m · " + flags.length + " of "));
-  for (const mode of ["force", "loop", "work", "spectrum", "wave"]) {
+  for (const mode of ["force", "loop", "work", "tone", "spectrum", "wave"]) {
     await page.click('[data-mode="' + mode + '"]');
     assert(!(await page.textContent("#reading")).includes("NaN"));
+    if (mode === "tone") {
+      const bin = Math.floor((measured - sec) * 50);
+      const start = sec * stride + 2 * 48000 + bin * 960;
+      let energy = 0;
+      for (let i = 0; i < 960; i++) energy += raw.readFloatLE(4 * (start + i)) ** 2;
+      const level = (1000 * Math.sqrt(energy / 960)).toFixed(2);
+      assert((await page.textContent("#reading")).includes(level + " mPa RMS"));
+    }
     if (mode !== "wave") await snap(mode);
   }
   await page.click("#forward");
@@ -171,9 +205,26 @@ try {
       await page.locator("#ports button").nth(14).click();
       assert((await page.textContent("#cue")).startsWith("Hole 15"));
     }
+    if (view === "bore") {
+      await page.locator("#station").fill("32");
+      assert.equal(await page.textContent("#cue"), "Tap · 328 mm");
+      const p = raw.readFloatLE(4 * (sec * stride + audioWidth + (253 * q + 59) * 132 + 51 + 32));
+      const reading = Number((await page.textContent("#gauge")).split(" ")[0].replace("−", "-"));
+      assert(Math.abs(reading - p / 1000) <= 0.00501);
+      await page.click("#extremes");
+      assert.equal(await page.getAttribute("#extremes", "aria-pressed"), "false");
+      await page.click("#extremes");
+      assert.equal(await page.getAttribute("#extremes", "aria-pressed"), "true");
+    }
     if (view !== "instrument") await snap(view);
   }
   await page.click("#slow");
+  await page.click('[data-mode="tone"]');
+  await page.locator("#plot").click({ position: { x: 1, y: 12 } });
+  await page.waitForFunction(() => document.querySelector("#reading").textContent.startsWith("At 0.010 s"));
+  await page.locator("#plot").press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector("#reading").textContent.startsWith("At 0.030 s"));
+  await page.click('[data-mode="wave"]');
   const firstClub = await page.evaluate(() => buffers.length);
   await page.click("#play");
   await page.waitForFunction((i) => buffers.length > i, firstClub);
@@ -347,6 +398,13 @@ try {
     await page.click("#play");
   }
   if ((await page.getAttribute("#focus", "aria-pressed")) === "true") await page.click("#focus");
+  // Pause can win a race with a pending pitch-flag seek. The score and
+  // full-piece slider adopt their new domain when that page is verified.
+  await page.waitForFunction(
+    (s) => !document.querySelector("#load").textContent && Number(document.querySelector("#seek").max) === s,
+    index.seconds,
+  );
+  assert.equal(await page.getAttribute("#seek", "min"), "0");
   await page.locator("#seek").fill(String(index.seconds - 0.55));
   await page.waitForFunction(
     (s) => parseFloat(document.querySelector("#stamp").textContent) > s - 1,
@@ -368,7 +426,18 @@ try {
       await page.waitForFunction(() => document.querySelector("#stamp").textContent === "0.61000 s");
       await page.waitForSelector("#atelier:not([aria-busy])");
     };
-    await inspected("foil");
+    await inspected("gold");
+    assert.equal(await page.getAttribute('[data-cut="2"]', "aria-pressed"), "true");
+    // Independent 1 µm axial quadrature of the unperforated profile
+    // gives 3.70269 kg at the card density, before fitting the keywork.
+    assert.match(await page.textContent("#cutFoot"), /3\.70 kg .*Static wall at 328 mm/);
+    await page.click('[data-view="bore"]');
+    await page.locator("#station").fill("0");
+    assert.match(await page.textContent("#cutFoot"), /Tap before the body/);
+    await page.locator("#station").fill("63");
+    assert.match(await page.textContent("#cutFoot"), /Static wall at 648 mm/);
+    await page.click('[data-view="reed"]');
+    await inspected("gold");
     assert(await page.isVisible("#goldMethod"));
     const cards = await page.locator(".specimens small").allTextContents();
     assert.match(cards[0], /41\.1 mL\/s\s+410 mPa/);
@@ -425,18 +494,36 @@ try {
     await page.waitForFunction(() => document.querySelector("#substep").valueAsNumber > 115);
     await page.click("#subplay");
     await page.click("#native summary");
+    if (line) {
+      await page.click('[data-gas="4"]');
+      await page.waitForSelector('#oboe[data-variant="cantabile"][data-ready="reed"]');
+      assert.equal(await page.isVisible("#atelier"), false);
+      assert.notEqual(alt.controls, index.controls);
+      assert.deepEqual(alt.notes, index.notes);
+      const first = await page.evaluate(() => buffers.length);
+      await page.click("#play");
+      await page.waitForFunction((n) => buffers.length > n, first);
+      await page.click("#play");
+      for (const [key, mic] of [["samples", 4], ["right", 5]]) {
+        const played = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
+        assert.deepEqual(played, Array.from({ length: 2000 }, (_, i) =>
+          Math.fround(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)) / 20)));
+      }
+      console.log("PASS Cantabile clock and stereo microphones");
+    }
     console.log("PASS single native steps and the loading peak before minimum aperture");
     console.log("PASS matching score time, 3 reed measurements, contact, gold and foil stereo samples");
   }
   swap = true;
-  await page.reload();
+  // Keep the corrupted-page challenge local even after exercising production.
+  await page.goto(local);
   await page.waitForFunction(() =>
     document.querySelector("#notice").textContent.includes("verification failed"),
   );
   assert.equal(await page.evaluate(() => buffers.length), 0);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS microphone buffers, rendered block, page and loop clocks, microscope, 9 views, 5 scopes, vent pair, score, seek, air, narrow layout, mismatched page refused",
+    "PASS microphone buffers, rendered block, page and loop clocks, microscope, 9 views, 6 scopes, vent pair, score, seek, air, narrow layout, mismatched page refused",
   );
 } finally {
   await browser.close();
