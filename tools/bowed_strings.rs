@@ -971,10 +971,18 @@ fn double_stop(
 
 #[derive(Clone)]
 struct SharedBow {
-    span: MovingSpan,
+    normal: BowStrip,
+    far: Option<BowStrip>,
     offsets: [f64; 4],
     axial: Option<[MovingSpan; 2]>,
     last_speed: f64,
+}
+
+// Each strip spans all the strings. It can lose the departing string
+// while its neighbour is still compressed against both strings.
+#[derive(Clone)]
+struct BowStrip {
+    span: MovingSpan,
     roll: [f64; 3],
     previous_drive: [f64; 4],
     cut_at_zero: bool,
@@ -986,16 +994,36 @@ struct SharedBow {
 impl SharedBow {
     fn press(&mut self, wires: &mut [Wire], row: [[f64; 4]; 4], x: f64) -> [[f64; 2]; 4] {
         let waves = std::array::from_fn::<_, 4, _>(|i| wires[i].outside(row[i][0], row[i][1]));
-        let ports =
-            std::array::from_fn(|i| wires[i].contact(waves[i], x + self.offsets[i], row[i][3]));
-        let reactions = self.normal(ports).map(ribbon_load);
+        let reactions = if let Some(far) = &mut self.far {
+            // A full transit step separates the two stations on each
+            // string. The other station enters through the wave history.
+            let inner = std::array::from_fn::<_, 4, _>(|i| wires[i].inner.incoming(waves[i]));
+            let ports = |k: usize| {
+                std::array::from_fn(|i| Contact {
+                    fraction: (x + self.offsets[i]) / wires[i].hair_length,
+                    drive: row[i][3],
+                    free: waves[i][k] + inner[i][k],
+                    mobility: 0.5 / wires[i].z,
+                })
+            };
+            let [a, b] = ribbon_load(1.);
+            let left = self.normal.press(ports(0), a);
+            let right = far.press(ports(1), b);
+            std::array::from_fn(|i| [left[i], right[i]])
+        } else {
+            let ports =
+                std::array::from_fn(|i| wires[i].contact(waves[i], x + self.offsets[i], row[i][3]));
+            self.normal.press(ports, 1.).map(ribbon_load)
+        };
         for i in 0..4 {
             wires[i].scatter(waves[i], reactions[i]);
         }
         reactions
     }
+}
 
-    fn normal(&mut self, mut ports: [Contact; 4]) -> [f64; 4] {
+impl BowStrip {
+    fn press(&mut self, mut ports: [Contact; 4], hand_share: f64) -> [f64; 4] {
         // Keep the unloaded neighbour only through the first loss of
         // compression. A retake, a full lift or a new pair clears it.
         let mut driven = (0..4).filter(|&i| ports[i].drive > 0.);
@@ -1041,11 +1069,18 @@ impl SharedBow {
             }
         }
         self.previous_drive = ports.map(|p| p.drive);
+        // Compute the roll from the same full hand motion on both strips.
+        // Tilt apportions the imposed load only. Reactions are unilateral.
+        for p in &mut ports {
+            p.drive *= hand_share;
+        }
         let reactions = self.span.press_unloading(ports, departing);
         self.bearing = reactions.map(|n| n > 0.);
         reactions
     }
+}
 
+impl SharedBow {
     fn draw(
         &mut self,
         wires: &mut [Wire],
@@ -1058,7 +1093,7 @@ impl SharedBow {
         assert!(row.iter().all(|r| r[2] == speed));
         let acceleration = (speed - self.last_speed) * RATE;
         self.last_speed = speed;
-        let mut contact = (0..4).filter(|&i| loads[i][0] > 0.);
+        let mut contact = (0..4).filter(|&i| loads[i] != [0.; 2]);
         let first = contact.next();
         let second = contact.next();
         let mut response = [[[0.; 2]; 2]; 4];
@@ -1088,7 +1123,7 @@ impl SharedBow {
             )?;
         }
         for (i, p) in ports.iter().enumerate() {
-            if second.is_none() || loads[i][0] == 0. {
+            if second.is_none() || loads[i] == [0.; 2] {
                 result[i] = tractions(p.free, loads[i], p.diagonal, p.cross, &mut wires[i].rosin)?;
             }
         }
@@ -1340,8 +1375,12 @@ fn main() -> io::Result<()> {
             n as usize,
         );
         let axial = MovingSpan::new(RATE, hair[2], ribbon[1] / 2., hair[0] / 2., 0., qa, 8);
+        if count == 2. {
+            for wire in &strings[4..] {
+                assert_eq!(wire.inner.direct(), 0., "unresolved normal transit");
+            }
+        }
         if let Some(kind) = args.next_if(|a| a == "--shared-bow" || a == "--shared-normal") {
-            assert_eq!(count, 1., "shared bow requires the whole ribbon");
             let offsets = std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap());
             assert!(offsets.iter().all(|x| x.abs() < hair[2]));
             assert!(offsets.windows(2).all(|x| x[0] > x[1]));
@@ -1351,22 +1390,25 @@ fn main() -> io::Result<()> {
                 [0.; 3]
             };
             assert!(roll.iter().all(|x| x.is_finite() && *x >= 0.));
-            shared = Some(SharedBow {
+            let strip = BowStrip {
                 span: normal,
-                offsets,
-                axial: (kind == "--shared-bow").then(|| [axial.clone(), axial.clone()]),
-                last_speed: 0.,
                 roll,
                 previous_drive: [0.; 4],
                 cut_at_zero: args.next_if(|a| a == "--cut-at-zero").is_some(),
                 bearing: [false; 4],
                 roll_steps: 0,
                 follow_steps: 0,
+            };
+            shared = Some(SharedBow {
+                far: (count == 2.).then(|| strip.clone()),
+                normal: strip,
+                offsets,
+                axial: (kind == "--shared-bow").then(|| [axial.clone(), axial.clone()]),
+                last_speed: 0.,
             });
         } else {
             for wire in &mut strings[4..] {
                 if count == 2. {
-                    assert_eq!(wire.inner.direct(), 0., "unresolved normal transit");
                     wire.independent = Some([normal.clone(), normal.clone()]);
                 } else {
                     wire.flexure = Some(normal.clone());
@@ -1487,7 +1529,8 @@ fn play(
     mut out: Option<&mut BufWriter<File>>,
     mut contacts: Option<&mut BufWriter<File>>,
 ) -> io::Result<(f64, f64)> {
-    let split = strings[4].independent.is_some();
+    let split =
+        strings[4].independent.is_some() || shared.as_ref().is_some_and(|b| b.far.is_some());
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
     let mut unloading = [0_u32; 4];
@@ -1687,11 +1730,8 @@ mod tests {
 
     #[test]
     fn g3_crossing_releases_at_separation_and_does_not_recatch_the_unloaded_string() {
-        let mut bow = SharedBow {
+        let mut bow = BowStrip {
             span: MovingSpan::new(RATE, 0.61, 0.0062, 70., 2.108e-4, 20., 64),
-            offsets: [0.024, 0.008, -0.008, -0.024],
-            axial: None,
-            last_speed: 0.,
             roll: [0.001, 0.0014, 0.0016],
             previous_drive: [0.; 4],
             cut_at_zero: false,
@@ -1699,7 +1739,7 @@ mod tests {
             roll_steps: 0,
             follow_steps: 0,
         };
-        let mut ports = bow.offsets.map(|x| Contact {
+        let mut ports = [0.024, 0.008, -0.008, -0.024].map(|x| Contact {
             fraction: (0.3 + x) / 0.61,
             drive: 0.,
             free: -0.05,
@@ -1708,29 +1748,40 @@ mod tests {
         ports[1].drive = 1e-6;
         ports[2].drive = 1.;
         // The last samples of a roll between two adjacent strings.
-        let initial = bow.normal(ports);
+        let initial = bow.press(ports, 1.);
         bow.roll_steps = 36 * BLOCK as u32 - 1;
         assert!(initial[1] > 0. && initial[2] > 0.);
         ports[1].drive = 0.;
         let mut cut = bow.clone();
         cut.cut_at_zero = true;
-        let previous = cut.normal(ports);
-        let next = bow.normal(ports);
+        let previous = cut.press(ports, 1.);
+        let next = bow.press(ports, 1.);
         assert_eq!(previous[1], 0.);
         assert!(next[1] > 0. && next[2] > 0.);
         assert_ne!(next[2], previous[2]);
         let mut lifted = bow.clone();
         let mut lift = ports;
         lift[2].drive = 0.;
-        assert_eq!(lifted.normal(lift), [0.; 4]);
+        assert_eq!(lifted.press(lift, 1.), [0.; 4]);
+        // The two edges see different incoming waves during the same
+        // hand transfer. One separates while the other finishes the roll.
+        let [a, b] = ribbon_load(1.);
+        let mut near = bow.clone();
+        let mut far = bow.clone();
+        let mut opening = ports;
+        opening[1].free = 1.;
+        assert_eq!(near.press(opening, a)[1], 0.);
+        assert!(far.press(ports, b)[1] > 0.);
+        assert_eq!(near.press(ports, a)[1], 0.);
+        assert!(far.press(ports, b)[1] > 0.);
         // Keep the former string moving toward the bow. Without a
         // follow-through it would continue to press on the hair.
         let mut stopped = bow.clone();
         stopped.roll = [0.; 3];
         let mut separated = false;
         for _ in 0..=bow.roll_steps {
-            let held = stopped.normal(ports);
-            if bow.normal(ports)[1] == 0. {
+            let held = stopped.press(ports, 1.);
+            if bow.press(ports, 1.)[1] == 0. {
                 assert!(held[1] > 0.);
                 separated = true;
                 break;
@@ -1738,7 +1789,7 @@ mod tests {
         }
         assert!(separated);
         ports[1].free = -1.;
-        assert_eq!(bow.normal(ports)[1], 0.);
+        assert_eq!(bow.press(ports, 1.)[1], 0.);
     }
 
     #[test]
@@ -1773,6 +1824,16 @@ mod tests {
         let [_, (isolated, _)] =
             double_stop([moving, port], loads, 0., [&mut first, &mut second]).unwrap();
         assert_eq!(isolated, [0.; 2]);
+        // Only the far edge still touches the moving string.
+        let [(f, _), (g, _)] = double_stop(
+            [moving, port],
+            [[0., loads[0][1]], loads[1]],
+            link,
+            [&mut first, &mut second],
+        )
+        .unwrap();
+        assert_eq!(f[0], 0.);
+        assert!(!first[0].sliding && f[1] > 0. && g[1] < 0.);
     }
 
     #[test]

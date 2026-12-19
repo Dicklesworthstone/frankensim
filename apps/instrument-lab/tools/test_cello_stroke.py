@@ -6,6 +6,21 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_fixed_hand(self):
+        """G3. Both strings share one multiplier across the entire crossing."""
+        import numpy as np
+        from cello_prelude import apply_hand
+        control = np.zeros((4, 4, 4))
+        control[1:, 1:3, 3] = [[2,0], [1,1], [0,2]]
+        apply_hand(control, np.array([1., .875, .875, .875]))
+        np.testing.assert_array_equal(control[1:, 1:3, 3], [[1.75,0], [.875,.875], [0,1.75]])
+        with self.assertRaisesRegex(ValueError, "within a stroke"):
+            apply_hand(control, np.array([1., .875, 1., 1.]))
+        with self.assertRaisesRegex(ValueError, "duration"):
+            apply_hand(control, np.ones(3))
+        with self.assertRaisesRegex(ValueError, "range"):
+            apply_hand(control, np.full(4, np.nan))
+
     def test_bearing_strings(self):
         """G0. Both contacts survive rounding, with no phantom contact at lift."""
         import numpy as np
@@ -49,7 +64,12 @@ class CelloStroke(unittest.TestCase):
             codes[1, 14:18] = -codes[1, 3:7]
             meta = json.dumps(dict(count=3, rate=3000, scales=[scale]*width)).encode()
             take = tag+struct.pack("<I",len(meta))+meta+bytes(2)+codes.tobytes()
-            prelude_probes(take, raw)
+            self.assertEqual(prelude_probes(take, raw)[0]["lined"], tag == b"BWV9")
+            if tag == b"BWV9":
+                # The same ribbon probes on the original unlined body.
+                unlined = json.dumps(dict(json.loads(meta), lined=False)).encode()
+                split = tag+struct.pack("<I",len(unlined))+unlined+bytes(2)+codes.tobytes()
+                self.assertFalse(prelude_probes(split, raw)[0]["lined"])
             with self.assertRaisesRegex(ValueError, "clocks"):
                 prelude_probes(take, raw[:-1])
             for j, change in ((3, -1), (10, 2)):

@@ -622,7 +622,7 @@ def probe_codes(traces, scales):
 
 
 def export(args, notes, strokes, bow, wires, weight, model):
-    width = 28 if args.experimental_physics else 27
+    width = 28 if args.split_ribbon else 27
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
     if len(raw) != (len(bow)-1)*(RATE//1000):
         raise ValueError("Probe duration differs from the played bow motion")
@@ -664,7 +664,7 @@ def export(args, notes, strokes, bow, wires, weight, model):
     for j, x in enumerate(channels):
         traces[:, j] = x[::16] if j in (1, 2) or j >= 18 else signal.resample_poly(x, 1, 16)
     scales = abs(traces).max(axis=0)
-    if args.experimental_physics:
+    if args.split_ribbon:
         scales[27] = 1.
     assert (scales > 0).all()
     codes = probe_codes(traces, scales)
@@ -686,15 +686,29 @@ def export(args, notes, strokes, bow, wires, weight, model):
                   weight=dict(string=VIEW.index(i), distance=distance, mass=mass))
     if args.experimental_physics:
         header["matchedAir"] = True
+    elif args.split_ribbon:
+        # Archived BWV9 takes always included the rim linings.
+        header["lined"] = False
     if args.shared_bow:
         header["sharedBowOffsetsM"] = bow_stations(wires).tolist()
         header["sharedBowRollM"] = bow_roll(wires).tolist()
     meta = json.dumps(header, separators=(",", ":")).encode()
     with (args.output/"cello-prelude.bin").open("xb") as out:
-        tag = b"BWV9" if args.experimental_physics else b"BWV8"
+        tag = b"BWV9" if args.split_ribbon else b"BWV8"
         out.write(tag+struct.pack("<I", len(meta))+meta)
         np.rint(bow[:-1]*100000).astype("<u2").tofile(out)
         codes.tofile(out)
+
+
+def apply_hand(control, factors):
+    """Replay one rehearsal, changing the pressure multiplier only at lift."""
+    if factors.shape != (len(control),):
+        raise ValueError("Hand rehearsal duration differs from the score")
+    if not np.all((.75 <= factors) & (factors <= 1.25)):
+        raise ValueError("Hand pressure multiplier outside the rehearsal range")
+    if np.any((np.diff(factors) != 0) & control[:-1, :, 3].any(axis=1)):
+        raise ValueError("Hand pressure multiplier changes within a stroke")
+    control[:, :, 3] *= factors[:, None]
 
 
 def run(args):
@@ -714,7 +728,7 @@ def run(args):
             if metal is not None:
                 np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
             np.asarray(ribbon_modes(), dtype="<f8").tofile(f)
-            if args.experimental_physics:
+            if args.split_ribbon:
                 np.asarray([2], dtype="<f8").tofile(f)
 
     # Rehearsal has no receiver. Its only output is a pressure choice
@@ -724,18 +738,16 @@ def run(args):
         # Same volume as the brass accessory, assuming 8500 kg/m³ brass.
         weight = (*weight[:2], weight[2]*metal.density/8500.)
     draft = args.output / "gestures.f64"
-    pressure = args.output / "hand.f64"
+    pressure = args.hand or args.output / "hand.f64"
     settings = list(map(str, weight))
     if args.shared_bow:
         settings.extend(["--shared-bow", *map(str, bow_stations(wires)),
                          "--roll", *map(str, bow_roll(wires))])
     write_inputs(draft)
-    subprocess.run([args.solver, draft, pressure, *settings, "--rehearse"],
-                   check=True, timeout=1100)
-    factors = np.fromfile(pressure, "<f8")
-    assert len(factors)==duration+1 and np.all((.75<=factors)&(factors<=1.25))
-    assert not np.any((np.diff(factors)!=0) & control[:-1,:,3].any(axis=1))
-    control[:,:,3] *= factors[:,None]
+    if args.hand is None:
+        subprocess.run([args.solver, draft, pressure, *settings, "--rehearse"],
+                       check=True, timeout=1100)
+    apply_hand(control, np.frombuffer(pressure.read_bytes(), "<f8"))
     path = args.output / "controls.f64"
     write_inputs(path)
     probes = args.output / "probes.f32"
@@ -753,10 +765,16 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--elements", type=Path, required=True)
     parser.add_argument("--gold", action="store_true")
+    parser.add_argument("--hand", type=Path,
+                        help="Reuse hand.f64 from the same score instead of rehearsing again")
     physics = parser.add_mutually_exclusive_group()
     physics.add_argument("--experimental-physics", action="store_true",
                          help="Test independent ribbon loads, linings and shared fluid inertia")
     physics.add_argument("--shared-bow", action="store_true",
                          help="Roll one bending and stretching hair ribbon across the strings")
+    parser.add_argument("--split-ribbon", action="store_true",
+                        help="Let either edge lift independently, including with --shared-bow")
     parser.add_argument("--bars", type=int, default=91, choices=range(1, 92))
-    run(parser.parse_args())
+    args = parser.parse_args()
+    args.split_ribbon |= args.experimental_physics
+    run(args)

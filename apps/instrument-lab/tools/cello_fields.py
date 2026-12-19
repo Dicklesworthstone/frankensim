@@ -119,7 +119,11 @@ def prelude_probes(take, data):
     base, h = header(take)
     width = {b"BWV8": 27, b"BWV9": 28}.get(take[:4])
     matched = h.get("matchedAir", False)
-    if not width or not isinstance(matched, bool) or (matched and width != 28):
+    # Original BWV9 coupled the extra contact probe to a lined shell.
+    # The split ribbon can now be played on the original body as well.
+    lined = h.setdefault("lined", width == 28)
+    if (not width or not isinstance(matched, bool) or not isinstance(lined, bool)
+            or (matched and not lined) or (lined and width != 28)):
         raise ValueError("Unsupported Prelude reduction")
     n = h["count"]
     start = base+2*(n//3)
@@ -199,7 +203,7 @@ def prelude_field(basis, run, dest, elements):
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
     metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
     model = shell.modes(basis, wires, elements, metal,
-                        lined=take[:4] == b"BWV9", matched=h.get("matchedAir", False))
+                        lined=h["lined"], matched=h.get("matchedAir", False))
     body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if len(body) != h["modes"] or not np.array_equal(body.ravel(), controls):
