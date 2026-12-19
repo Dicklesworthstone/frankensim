@@ -178,6 +178,29 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   });
   const base=reed.getAttribute("position");
   const reference=new Float32Array(base.array);
+  const index=reed.getIndex()!.array, normal=reed.getAttribute("normal");
+  // The reed loft has packed Float32 triples and three distinct indices per
+  // face. Keep Three's winding and round each face addition back to Float32.
+  function updateReedNormals() {
+    const p=base.array, n=normal.array;
+    n.fill(0);
+    for(let i=0;i<index.length;i+=3) {
+      const a=3*index[i]!, b=3*index[i+1]!, c=3*index[i+2]!;
+      const bx=p[b]!, by=p[b+1]!, bz=p[b+2]!;
+      const cx=p[c]!-bx, cy=p[c+1]!-by, cz=p[c+2]!-bz;
+      const ax=p[a]!-bx, ay=p[a+1]!-by, az=p[a+2]!-bz;
+      const x=cy*az-cz*ay, y=cz*ax-cx*az, z=cx*ay-cy*ax;
+      n[a]!+=x; n[a+1]!+=y; n[a+2]!+=z;
+      n[b]!+=x; n[b+1]!+=y; n[b+2]!+=z;
+      n[c]!+=x; n[c+1]!+=y; n[c+2]!+=z;
+    }
+    for(let i=0;i<n.length;i+=3) {
+      const x=n[i]!, y=n[i+1]!, z=n[i+2]!;
+      const inv=1/(Math.sqrt(x*x+y*y+z*z)||1);
+      n[i]=x*inv; n[i+1]=y*inv; n[i+2]=z*inv;
+    }
+    normal.needsUpdate=true;
+  }
   // Same facing, different blade section. Rebuild the back of the reed
   // from the solver's half-sections, including the fixed part at the heel.
   function fitBlade(p:Geometry) {
@@ -194,7 +217,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
       for(let j=i*34;j<(i+1)*34;j++) base.setY(j,reference[j*3+1]!-gap);
     }
     base.needsUpdate=true;
-    reed.computeVertexNormals();
+    updateReedNormals();
     if(chamber.visible) {
       const air=sheet.getAttribute("position");
       for(const [i,{left,f}] of samples.entries()) {
