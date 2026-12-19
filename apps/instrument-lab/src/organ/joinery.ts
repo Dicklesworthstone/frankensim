@@ -72,8 +72,23 @@ export function buildCase(scene:T.Group,take:Instrument) {
     if(points[0]!.y>points.at(-1)!.y)points.reverse();
     place(m,new T.LatheGeometry(points,48),x,y,z);
   }
+  const sphere=new T.SphereGeometry(1,24,14);
+  const beads=new Map<string,T.BufferGeometry>();
   function bead(m:Finish,x:number,y:number,z:number,r:number,h=r,a=0) {
-    place(m,new T.SphereGeometry(1,24,14).scale(r,h,r).rotateZ(a),x,y,z);
+    // Carved leaves repeat sizes even when their tangent angles differ.
+    // Keep each transform separate, including the normal pass at zero angle.
+    const size=`${r},${h}`,key=`${size},${Object.is(a,-0)?"-0":a}`;
+    let shape=beads.get(key);
+    if(!shape){
+      let scaled=beads.get(size);
+      if(!scaled){
+        scaled=new T.BufferGeometry().copy(sphere).scale(r,h,r);
+        beads.set(size,scaled);
+      }
+      shape=scaled.clone().rotateZ(a);
+      beads.set(key,shape);
+    }
+    place(m,shape.clone(),x,y,z);
   }
   function cord(m:Finish,r:number,points:T.Vector3[],steps=20){
     place(m,new T.TubeGeometry(new T.CatmullRomCurve3(points),steps,r,12,false));
