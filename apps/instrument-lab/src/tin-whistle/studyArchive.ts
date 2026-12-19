@@ -162,9 +162,10 @@ export async function openTake(b:Manifest){
   return {...b,id:b.body,g:Float32Array.from(b.geometry),count,summary,watts,mic,
     page,stereo,radiation,ray,pressure,sample,duration:count/48000,
     inFlight:(k:number,side:number,space:boolean)=>pending.has("f"+k)||
-      (side===0&&pending.has("s"+k))||(space&&pending.has("r"+k)),
+      (side>=0&&pending.has("s"+k))||(space&&pending.has("r"+k)),
     hasPage:(k:number)=>!valid(k)||history.has(k),
-    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side===0?ears.has(k):history.has(k)),
+    pairAt:(k:number)=>ears.get(k),
+    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side>=0?ears.has(k):history.has(k)),
     hasRays:(k:number)=>!valid(k)||arcs.has(k),
     rms:(k:number,i:number)=>history.get(Math.floor(k/375))?.rms[k%375*111+i]??0,
     polar:(k:number,i:number)=>arcs.get(Math.floor(k/375))?.[17*(k%375)+i]??0};

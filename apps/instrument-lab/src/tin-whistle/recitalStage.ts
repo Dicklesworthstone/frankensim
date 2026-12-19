@@ -36,7 +36,7 @@ function studio() {
 
 export type Inset=(ink:CanvasRenderingContext2D,p:(x:number,y:number)=>readonly [number,number],
   w:number,h:number,view:View,row:Float32Array,home:boolean)=>void;
-export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer,inset?:Inset) {
+export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer,inset?:Inset,initialGold=false) {
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(24,1,.1,3000);
   scene.environment=studio();
   scene.environmentIntensity=.48;
@@ -48,6 +48,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   let {group,display,material}=model(geometry,heads,!!inset);
   // Reuse each of the two surveyed sizes across gas and material changes.
   const sizes=new Map([[geometry[8]!,{group,display,material}]]);
+  // First frame only needs the intact portrait. Avoid compiling and
+  // submitting the cutaway, jet, pressure strip and six caps underneath.
+  material(initialGold);
+  display("whistle",new Float32Array(166));
+  let finish:boolean|undefined=initialGold;
   let changed=0;
   const pivot=new T.Group();
   pivot.add(group);
@@ -199,6 +204,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     try { fallback(reason); request(); }
     catch { indicator.textContent="3D unavailable · audio and measurements remain active"; }
   }
+  let queued=false;
+  function enqueue(){
+    if(queued||busy)return;
+    queued=true;
+    requestAnimationFrame(()=>{queued=false;void draw();});
+  }
   async function draw() {
     if(busy || (!dirty && refine<=0)) return;
     busy=true;
@@ -214,13 +225,13 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     } finally {
       busy=false;
       if(changed===generation)canvas.style.visibility="";
-      if(dirty || (refine>0 && --refine>0)) requestAnimationFrame(draw);
+      if(dirty || (refine>0 && --refine>0))enqueue();
     }
   }
   function request() {
     refine=16;
-    if(!dirty && !busy) requestAnimationFrame(draw);
     dirty=true;
+    enqueue();
   }
   const observer=new ResizeObserver(request);
   observer.observe(host);
@@ -255,9 +266,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     if(!sizes.has(size))sizes.set(size,model(next,head,!!inset));
     pivot.remove(group);
     geometry=next;({group,display,material}=sizes.get(size)!);
-    pivot.add(group);snapshot=undefined;
+    pivot.add(group);snapshot=undefined;finish=undefined;
     adjust(0);
   },metal(gold:boolean){
+    if(finish===gold)return;
+    finish=gold;
     changed++;
     canvas.style.visibility="hidden";
     ink.clearRect(0,0,width,height);

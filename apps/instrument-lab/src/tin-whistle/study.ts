@@ -3,7 +3,7 @@ import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,type Body,type Recording} from "./studyArchive.ts";
 import FieldWorker from "./fieldWorker.ts?worker&inline";
-import {listen} from "./listening.ts";
+import {listen,capsule} from "./listening.ts";
 import {instruction,cameraFor,type Lens} from "./lessons.ts";
 import {scoreView} from "./scoreView.ts";
 useWorker(new FieldWorker());
@@ -94,8 +94,8 @@ function render(){
   write("precise",cue?"Preview · 75 ms":(frame/6).toFixed(3)+" ms");
   write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
   if(!scrubTimer)seek.value=String(Math.round(time*6000));
-  locate=score.draw(t,note,side()===0);
-  teacher.draw(frame,k,side());
+  locate=score.draw(t,note,side()>=0);
+  teacher.draw(frame,k,capsule(side()));
   scene?.show(cameraFor(lens),row);
   document.body.dataset.frame=String(frame);
   if(source||slow)schedule();
@@ -190,7 +190,7 @@ function record(m:ReturnType<typeof book>){
   return value;
 }
 async function prepare(r:Recording,i:number,ear:number,space:boolean){
-  await Promise.all([r.page(i),ear===0?r.stereo(i):null,space?r.radiation(i):null]);
+  await Promise.all([r.page(i),ear>=0?r.stereo(i):null,space?r.radiation(i):null]);
 }
 function metalInfo(r:Recording){
   const w=r.source.wall;
@@ -232,7 +232,7 @@ async function choose(id:Body,aurum=gold){
     const head=loadHead(m).then(async data=>{
       const geometry=Float32Array.from(m.geometry);
       if(!scene){
-        try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset);}
+        try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset,aurum);}
         catch{write("renderer","3D unavailable · traces active");}
       }
       return data;

@@ -25,7 +25,7 @@ at rest.
 | Step through **Power** with the jet still in view. | The air can work against the edge even while the edge is sustaining the note over a cycle. The sign of a force alone cannot tell you which way energy is going. Look for the loss that always has the same sign. |
 | In **Radiation** watch a crest leave the inner circle. | The sound has already travelled a metre at the inner circle. The coloured field continues it outwards. The instrument inside is enlarged to show orientation. Compare the polar plots on two notes. The open holes and foot do not all arrive in phase. |
 | Choose **High run**, loop bar 19 and open **Spectrum**. | Follow the moving fundamental with the pointer. Compare it with the spacing of the other bright lines. Change from warm E♭ to warm D at the same passage. Listen for the step down. Then compare warm and dry E♭. |
-| Change **Listener** between the timber hall and the near microphone. | Listen to the space between the first call and the pickup. The near microphone is in free air. The hall computes a different direct pressure at each capsule as well as paths via the walls. |
+| Change **Listener** after the first call. | Listen to the space before the pickup. **Near the player** gives the free-air signal. Try **Hall · left mic** and **Hall · right mic** separately, then hear the pair together. Each capsule receives a different direct wave and a different set of reflections. The scope and spectrum follow the selected microphone, using the left one for stereo. |
 
 ### What if the whole whistle were made of 14K gold?
 
@@ -226,7 +226,15 @@ the eight solves, including the short page at each ending. The room pair
 and directional measurements travel separately. The Web Audio scheduler
 queues contiguous buffers by integer sample position, with at least 1.6 s
 of lookahead when data is available. An underrun pauses the playhead
-until the missing data arrives.
+until the missing data arrives. A seek can start in the middle of a stored
+second. The player gathers the next 48,000 frames across that boundary
+and schedules the buffer at a multiple of 1/128 s. These start times stay
+exact in binary so the browser has no fractional frame to interpolate.
+
+**Loop** copies the tail of the bar from the cursor, then the head up to
+the cursor, into one buffer. The browser repeats it at its native rate.
+The last sample of the bar is followed immediately by the first. There
+is no crossfade. A hard cut through a sustained note can be audible.
 
 Up to two performances stay available for switching. Each retains five
 seconds of full fields, seven of stereo and four of radiation. There is
@@ -238,14 +246,16 @@ and caches only complete columns.
 
 The web build measured 303.0 MB across all eight performances. A cold
 localhost opening requested 7.21 MB including code and geometry. In one
-1360 × 965 Chromium WebGPU run it was ready in 946 ms. After startup
+1360 × 965 Chromium WebGPU run it was ready in 805 ms. After startup
 the seven 1.6 s observation windows each averaged 60 animation callbacks
-per second. The first material change took 377 ms and two returns took
-61 and 65 ms. At 390 × 844 WebKit was ready in 1,274 ms and averaged
-58–61 callbacks per second. The first change took 510 ms and returns
-took 9 and 40 ms. The initial load still includes GPU setup and long
-frames. These host timings cover the two test browsers. Network and
-physical phone performance may differ.
+per second. The first material change took 384 ms and two returns took
+15 and 31 ms. At 390 × 844 WebKit was ready in 1,254 ms and averaged
+58–60 callbacks per second. The first change took 389 ms and returns
+took 11 and 21 ms. These are callback rates during play. The whole view
+submitted no 3D draws during its steady interval. Only its overlays
+changed. On the first Play, opening the audio context can take another
+half second in Chromium. Subsequent plays reuse that context. Network
+and physical phone performance may differ.
 
 ### Measurements and listening
 

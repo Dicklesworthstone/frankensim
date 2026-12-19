@@ -4,9 +4,21 @@ import {fullScalePa} from "./take.ts";
 const rate=48000;
 const samples=(t:number)=>Math.round(t*rate);
 
-// Immutable one-second buffers, including the short last second. Timeline
-// arithmetic stays in integer audio frames. A loop can span two buffers or
-// begin inside one. No fades, time correction or resampling on page joins.
+// The stereo player shows its left channel in the scope. Solo buttons
+// address the measured channels in that same interleaved packet.
+export const capsule=(ear:number)=>ear===0?0:ear<0?-1:ear-1;
+
+// A single copy per channel. Choose the source once per packet, outside
+// the sample loop. There is no conversion between physical listeners.
+export function copyPressure(out:Float32Array,offset:number,src:Float32Array,
+  channel:number,first:number,n:number){
+  const stride=channel<0?1:2;
+  let read=first*stride+Math.max(0,channel);
+  if(n<1||first<0||offset<0||offset+n>out.length||read+(n-1)*stride>=src.length)
+    throw Error("Incomplete receiver interval");
+  for(let j=offset;j<offset+n;j++,read+=stride)out[j]=src[read]!/fullScalePa;
+}
+
 export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:number[]|null,
   finish:()=>void,onError:(reason:unknown)=>void,onWait:(slow:boolean)=>void){
   const begin=samples(at),end=repeat?samples(repeat[1]!):a.count;
@@ -14,7 +26,6 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
   let index=begin,stopped=false,waiting=false,complete=false;
   let cursor=0,zero=0,origin=begin;
   const scheduled=new Set<AudioBufferSourceNode>();
-  const cache=new Map<number,AudioBuffer>();
   function position(){
     if(!zero)return origin/rate;
     const current=origin+Math.max(0,Math.min(cursor,samples(ctx.currentTime))-zero);
@@ -23,19 +34,32 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
   function stop(){
     stopped=true;clearInterval(timer);
     for(const node of scheduled){node.onended=null;node.stop();node.disconnect();}
-    scheduled.clear();cache.clear();
+    scheduled.clear();
   }
-  function buffer(k:number){
-    const old=cache.get(k);
-    if(old)return old;
-    const n=Math.min(rate,a.count-k*rate);
+  // Build one native loop rotated to the exact cursor. No recurring
+  // allocations, scheduling gaps, or fractional offsets on a bar repeat.
+  // For normal playback each buffer starts exactly one second after
+  // the preceding one, including when the first sample is mid-page.
+  async function buffer(){
+    const n=repeat?end-restart:Math.min(rate,end-index);
+    if(n<=0||index<restart||index>=end||end>a.count)throw Error("Empty audio interval");
     const out=ctx.createBuffer(ear===0?2:1,n,rate);
-    for(let i=0;i<out.numberOfChannels;i++){
-      const channel=out.getChannelData(i);
-      for(let j=0;j<n;j++)channel[j]=a.pressure(k*rate+j,ear===0?i:-1)/fullScalePa;
+    let source=index;
+    for(let write=0;write<n;){
+      const k=Math.floor(source/rate),first=source%rate;
+      const count=Math.min(n-write,rate-first,end-source);
+      if(!a.hasAudio(k,ear)){
+        if(cursor<=samples(ctx.currentTime))onWait(true);
+        if(ear>=0)await a.stereo(k);else await a.page(k);
+        if(stopped)return;
+      }
+      const input=ear<0?a.mic:a.pairAt(k);
+      if(!input)throw Error("Missing receiver at "+k);
+      for(let i=0;i<out.numberOfChannels;i++)
+        copyPressure(out.getChannelData(i),write,input,ear===0?i:capsule(ear),ear<0?source:first,count);
+      write+=count;source+=count;
+      if(source===end)source=restart;
     }
-    if(cache.size>=4)cache.delete(cache.keys().next().value!);
-    cache.set(k,out);
     return out;
   }
   async function pump(){
@@ -43,17 +67,11 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
     waiting=true;
     try{
       while(!stopped&&cursor-samples(ctx.currentTime)<rate*1.6){
-        const k=Math.floor(index/rate);
-        if(!a.hasAudio(k,ear)){
-          if(cursor<=samples(ctx.currentTime))onWait(true);
-          if(ear===0)await a.stereo(k);else await a.page(k);
-          if(stopped)return;
-        }
-        const block=buffer(k);
+        const block=await buffer();
+        if(!block||stopped)return;
         const node=ctx.createBufferSource();
-        const offset=index-k*rate,length=Math.min(end-index,block.length-offset);
-        if(length<=0)throw Error("Empty audio interval");
         node.buffer=block;
+        node.loop=!!repeat;
         node.connect(ctx.destination);
         node.onended=()=>{
           scheduled.delete(node);node.disconnect();
@@ -61,21 +79,17 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
         };
         const now=samples(ctx.currentTime);
         if(!zero||cursor<now){
-          // A slow network can exhaust the lookahead. Resume at precisely
-          // the first missing source frame when verified data arrives.
           // Choose a binary-exact time (375 frames = 1/128 s). At a
           // fractional frame Chromium can interpolate every sample of an
           // otherwise on-grid buffer, even at unity playback rate.
           origin=index;cursor=zero=Math.ceil((now+256)/375)*375;
         }
-        node.start(cursor/rate,offset/rate,length/rate);
+        node.start(cursor/rate);
         onWait(false);
         scheduled.add(node);
-        cursor+=length;index+=length;
-        if(index===end){
-          if(!repeat){complete=true;clearInterval(timer);break;}
-          index=restart;
-        }
+        index+=block.length;
+        cursor=repeat?Infinity:cursor+block.length;
+        if(repeat||index===end){complete=true;clearInterval(timer);break;}
       }
     }catch(reason){if(!stopped)onError(reason);}
     finally{waiting=false;}

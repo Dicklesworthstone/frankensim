@@ -18,7 +18,12 @@
     <div class="choices">
       <div><label for="instrument">Instrument</label>
       <select id="instrument"><option value="concert">E♭ · Warm breath</option><option value="clare">D · Warm breath</option><option value="cool">E♭ · Dry air</option></select></div>
-      <div><label for="listener">Listener</label><select id="listener"><option value="0">Timber hall · stereo</option><option value="-1">Near the player</option></select></div>
+      <div><label for="listener">Listener</label><select id="listener">
+        <option value="0">Timber hall · stereo</option>
+        <option value="1">Hall · left mic</option>
+        <option value="2">Hall · right mic</option>
+        <option value="-1">Near the player</option>
+      </select></div>
     </div>
   </header>
   <section id="materials" aria-label="Material experiment">

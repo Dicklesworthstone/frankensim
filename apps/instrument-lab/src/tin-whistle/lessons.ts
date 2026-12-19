@@ -128,7 +128,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       work:"Signed dipole force  ·  9 px/mN, capped",
       holes:"Flow out in mL/s  ·  area open below",
       space:"Free field  ·  ±0.4 Pa  ·  6 kHz",
-      spectrum:(side===0?"Left capsule":"Near microphone")+"  ·  −75 to 0 dB",
+      spectrum:(side<0?"Near microphone":side?"Right capsule":"Left capsule")+"  ·  −75 to 0 dB",
       sweep:(row?row[0]!.toFixed(1)+" Pa  ·  ":"")+reading,
     };
     get("context").textContent=tags[lens];
@@ -151,7 +151,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       r.value.style.color=color;
       r.value.textContent=Number.isFinite(values[half])?values[half]!.toFixed(digits)+" "+unit:"…";
       r.name.textContent=lens==="holes"?"Flow at hole "+hole:name;
-      r.caption.textContent=slow?"480 ms · breath":id===-1?"24 ms · "+(side<0?"near":"left"):"24 ms · 6 kHz";
+      r.caption.textContent=slow?"480 ms · breath":id===-1?"24 ms · "+(side<0?"near":side?"right":"left"):"24 ms · 6 kHz";
       r.unit.textContent="±"+Number(limit.toFixed(3))+" "+unit;
       scope(r.canvas,values,color,limit);
     }

@@ -49,9 +49,9 @@ try{
     AudioBufferSourceNode.prototype.start=function(...args){
       const b=this.buffer;
       const entry={rate:b.sampleRate,channels:b.numberOfChannels,n:b.length,
-        direct:this.direct,pitch:this.playbackRate.value,offset:args[1],start:args[0],length:args[2],
-        body:document.body.dataset.body,gold:document.body.dataset.gold,
-        loop:document.getElementById("loop").getAttribute("aria-pressed")==="true"};
+        direct:this.direct,pitch:this.playbackRate.value,offset:args[1]??0,start:args[0],
+        body:document.body.dataset.body,gold:document.body.dataset.gold,loop:this.loop,
+        listener:document.getElementById("listener").value};
       window.played.push(entry);
       Promise.all(Array.from({length:b.numberOfChannels},async(_,i)=>{
         const sum=await crypto.subtle.digest("SHA-256",b.getChannelData(i));
@@ -90,6 +90,21 @@ try{
   assert.equal(await at(),before);
   assert.match(await page.innerText("#mass"),/111\.2 g/);
   await shot("gold");
+  // Audition both physical capsules separately at the same score frame.
+  // The mono channels must be the two unmodified halves of the stereo pair.
+  for(const listener of ["0","1","2","-1"]){
+    await click("call");await page.selectOption("#listener",listener);
+    const count=await page.evaluate(()=>window.played.length);
+    await click("play");
+    await page.waitForFunction(n=>window.played[n]?.sha,count);
+    await click("play");
+    const packet=await page.evaluate(n=>window.played[n],count);
+    assert.equal(packet.listener,listener);
+    assert.equal(packet.channels,listener==="0"?2:1);
+    if(listener==="0")await page.evaluate(v=>{window.pair=v;},packet.sha);
+    else if(listener!=="-1")assert.equal(packet.sha[0],await page.evaluate(i=>window.pair[i],Number(listener)-1));
+  }
+  await page.selectOption("#listener","0");
   await click("turn");await shot("fingers");
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
@@ -159,8 +174,9 @@ try{
   const events=await page.evaluate(()=>window.played);
   console.log(events.length,"buffers",transfers.length,"checkpoints");
   assert.ok(events.length>=6);
-  assert.ok(events.every(e=>e.rate===48000&&e.pitch===1&&e.n<=48000&&e.direct&&
-    e.offset>=0&&e.length>0&&(e.length+e.offset)*48000<=e.n+.001));
+  assert.ok(events.every(e=>e.rate===48000&&e.pitch===1&&e.n>0&&(e.loop||e.n<=48000)&&e.direct&&
+    e.offset===0&&Number.isInteger(e.start*128)));
+  assert.equal(events.filter(e=>e.loop&&e.gold==="true").length,1,"Use a native loop across pages");
   assert.equal(events[1].start-events[0].start,1);
   assert.equal(events[2].start-events[1].start,1);
   for(const gold of ["true","false"])assert.ok(events.some(e=>e.loop&&e.gold===gold));

@@ -8,6 +8,7 @@ import {centre,observe,plan,ratio,specimen} from "../src/tin-whistle/concert.ts"
 import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {wallAt} from "../src/tin-whistle/studyArchive.ts";
+import {capsule,copyPressure} from "../src/tin-whistle/listening.ts";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
@@ -100,6 +101,20 @@ test("restoring a short packet restarts both jet noise and all 166 field columns
   assert.throws(()=>resume(v,buf.subarray(1),n));
   assert.throws(()=>resume(v,buf,n-1));
   assert.throws(()=>v.restore(saved.subarray(1)));
+});
+
+test("stereo, both solo capsules and the near mic use one pressure calibration",()=>{
+  const pair=Float32Array.of(0,1,-.67,1.9,-.42,-1.6);
+  const expected=channel=>Float32Array.of(0,pair[2+channel]/2.5,pair[4+channel]/2.5);
+  for(const id of [0,1,2]){
+    const out=new Float32Array(3);
+    copyPressure(out,1,pair,capsule(id),1,2);
+    assert.deepEqual(out,expected(id===2?1:0));
+  }
+  const out=new Float32Array(3);
+  copyPressure(out,0,pair,capsule(-1),2,3);
+  assert.deepEqual(out,pair.slice(2,5).map(v=>v/2.5));
+  assert.throws(()=>copyPressure(out,0,pair,1,2,2));
 });
 
 test("mesh predictors preserve signed zeros, arbitrary floats and decreasing indices",()=>{
