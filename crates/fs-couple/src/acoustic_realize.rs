@@ -6888,7 +6888,9 @@ mod arbitrary_gas_realization_tests {
             0.5 * f64::from(description.sample_rate_hz)).unwrap();
         assert_eq!(classical.observer_absorption.law, GasAbsorptionModel::StokesKirchhoff);
         assert_eq!(classical.observer_absorption.relaxation_omitted, Some(expected));
-        let OmissionBound::StandardAirConvention { db } = expected.bound;
+        let OmissionBound::StandardAirConvention { db } = expected.bound else {
+            panic!("expected StandardAirConvention, got {:?}", expected.bound);
+        };
         assert!(db > 0.0);
         let realized = realize_assembly_with_gas(&description, &supplied).unwrap();
         assert_eq!(realized.observer_absorption.relaxation_omitted, Some(expected));

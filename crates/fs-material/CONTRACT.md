@@ -17,6 +17,34 @@
 
 ## New sections (newest first)
 
+## Rate-free upper bound on molecular relaxation attenuation (`frankensim-irp-v5-instrument-realism-pexfp.371`)
+
+`relaxation::RateFreeRelaxationBound`, `relaxation::rate_free_reservoir_bound`,
+`relaxation::rate_free_vibrational_bound`, `relaxation::vibrational_heat_capacity_j_kg_k`,
+and `relaxation::known_species_vibrational_modes` bound omitted acoustic molecular relaxation
+from gas composition and public spectroscopic vibrational mode frequencies alone (zero
+relaxation-rate data required, zero enumeration-ratchet additions):
+
+- **Exact multi-reservoir cross-term proof:** For `z(ω) = c_v(ω)/R_s = a + Σ_j s_j/(1 − iωτ_j)`
+  with `a = c_v∞/R_s >= 3/2` and `S = Σ_j s_j`, every positive set of relaxation times maps `z(ω)`
+  into the closed upper half-disk `|z − (a + S/2)| <= S/2, Im z >= 0`, which `w = z/(z+1)` maps
+  bijectively onto the right-half-plane upper half-disk with diameter `[r_1, r_2] = [a/(a+1),
+  (a+S)/(a+S+1)]`. Because `Im(sqrt(w))` is harmonic on that compact domain, the maximum principle
+  guarantees `Im(ω/c(ω)) <= (ω/sqrt(R_s T)) (r_2 − r_1)/sqrt(8(r_1 + r_2))`, attained by the single
+  lumped reservoir at `ω τ* = ((a+S+1)/(a+1)) sqrt((r_1 + 3 r_2)/(3 r_1 + r_2))` — multi-reservoir
+  cross terms never exceed the single-reservoir envelope.
+- **Public mode facts (`known_species_vibrational_modes`):** monatomic noble gases (`He`, `Ne`,
+  `Ar`, `Kr`, `Xe`, `Rn`: 0 modes), `O2` (`2239.1 K × 1`), `N2` (`3352.0 K × 1`), `CO2`
+  (`960.0 K × 2`, `1997.0 K × 1`, `3380.0 K × 1`), `H2O` (NIST CCCBDB / Shimanouchi: `1595`,
+  `3657`, `3756 cm⁻¹` -> `2294.8`, `5261.6`, `5404.0 K`), and `SF6` (`O_h` 15 modes: `347×3`,
+  `525×3`, `615×3`, `642×2`, `774×1`, `948×3 cm⁻¹` -> `499.3`, `755.4`, `884.8`, `923.7`, `1113.6`,
+  `1364.0 K`). Any unlisted present species returns `Ok(None)` so callers retain the standard-air
+  convention instead of silently omitting unknown modes.
+- **Gates (`tests/relaxation_absorption.rs`):** G0 single-reservoir peak attainment (`<= 1e-12`)
+  and 3-reservoir cross-term sweep across 6 decades; G1 dominance over ISO 9613-1 across its
+  entire table domain (`-20..+50 °C`, `10..100% RH`, `50 Hz..24 kHz`); planted negative proving
+  omitting CO2 modes falls below the exact 4% CO2 law while full modes and SF6 bound it strictly.
+
 ## Phase E6 Active-Materials Release Gate (`e6.active_materials`, `frankensim-ext-active-materials-wccu`)
 
 `crates/fs-material/tests/active_materials_e6.rs` (wired into the consolidated

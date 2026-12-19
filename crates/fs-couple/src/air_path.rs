@@ -155,13 +155,44 @@ pub fn absorb_pressure_history_with_model(
 pub enum OmissionBound {
     /// Standard air's worst ISO 9613-1 absorption at the band top, times the
     /// range [dB]: the convention of the orchestrator ruling of 2026-10-23 on
-    /// pexfp.18, for a gas whose relaxation rates are unsourced. It is not a
+    /// pexfp.18, for a gas whose relaxation rates are unsourced and whose
+    /// species composition or vibrational modes are not all known. It is not a
     /// bound for a gas that relaxes more strongly than air, such as a CO2-rich
-    /// mixture.
+    /// mixture or SF6.
     StandardAirConvention {
         /// The figure [dB].
         db: f64,
     },
+    /// Rate-free upper bound on omitted absorption at the band top, times the
+    /// range [dB], computed from the gas record's explicit composition and
+    /// known vibrational mode data alone without relaxation rates (pexfp.371).
+    ///
+    /// Includes Stokes-Kirchhoff classical viscothermal absorption plus the
+    /// exact multi-reservoir complex-`c_v` relaxation peak bound (valid for
+    /// every set of positive relaxation times `τ_1, …, τ_M > 0`).
+    RateFree {
+        /// The upper bound [dB].
+        db: f64,
+    },
+}
+
+impl OmissionBound {
+    /// The omitted attenuation figure [dB], regardless of bound kind.
+    #[must_use]
+    pub const fn db(self) -> f64 {
+        match self {
+            Self::StandardAirConvention { db } | Self::RateFree { db } => db,
+        }
+    }
+
+    /// Stable machine-readable label naming which bound kind applies.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::StandardAirConvention { .. } => "standard-air-convention",
+            Self::RateFree { .. } => "rate-free",
+        }
+    }
 }
 
 /// Molecular relaxation that an observer path did not apply, with a labelled
@@ -223,6 +254,72 @@ pub fn relaxation_omission(range_m: f64, band_hz: f64) -> Result<RelaxationOmiss
         return Err(invalid("relaxation omission figure is unrepresentable"));
     }
     Ok(RelaxationOmission { range_m, band_hz, bound: OmissionBound::StandardAirConvention { db } })
+}
+
+/// Omitted-relaxation figure for an explicit [`fs_material::relaxation::RelaxingMedium`]:
+/// returns [`OmissionBound::RateFree`] when every present species has known
+/// vibrational mode data in [`fs_material::relaxation::known_species_vibrational_modes`],
+/// and falls back to [`OmissionBound::StandardAirConvention`] otherwise (pexfp.371).
+///
+/// The rate-free figure includes Stokes-Kirchhoff classical loss plus the exact
+/// multi-reservoir complex-`c_v` relaxation envelope at `band_hz`, times
+/// `range_m`, in dB — matching `StandardAirConvention`'s scope so it covers both
+/// `StokesKirchhoff` and `Lossless` observation receipts.
+///
+/// # Errors
+/// Invalid range or band, an incoherent gas state, or relaxing heat capacity
+/// exceeding the gas state's internal heat capacity above translation.
+pub fn relaxation_omission_for_medium(
+    medium: &fs_material::relaxation::RelaxingMedium,
+    range_m: f64,
+    band_hz: f64,
+) -> Result<RelaxationOmission, AcousticRealizeError> {
+    if !(range_m.is_finite() && range_m >= 0.0 && band_hz.is_finite() && band_hz > 0.0) {
+        return Err(invalid("relaxation omission needs a finite nonnegative range and positive band"));
+    }
+    let Some(bound) = fs_material::relaxation::rate_free_vibrational_bound(medium)
+        .map_err(|error| AcousticRealizeError::Ambient(error.to_string()))?
+    else {
+        return relaxation_omission(range_m, band_hz);
+    };
+    let omega = core::f64::consts::TAU * band_hz;
+    let alpha_np_m = bound
+        .max_total_absorption_np_per_m(medium.state(), omega)
+        .map_err(|error| AcousticRealizeError::Ambient(error.to_string()))?;
+    let db = alpha_np_m * range_m * NEPER_TO_DB;
+    if !(db.is_finite() && db >= 0.0) {
+        return Err(invalid("rate-free relaxation omission figure is unrepresentable"));
+    }
+    Ok(RelaxationOmission { range_m, band_hz, bound: OmissionBound::RateFree { db } })
+}
+
+/// Omitted-relaxation figure for a [`fs_material::gas_species::input::GasRecord`]:
+/// uses [`OmissionBound::RateFree`] when the record carries explicit species
+/// composition (`Mixture` or `Thermochemical`) and every present species has
+/// known vibrational modes, and [`OmissionBound::StandardAirConvention`] for
+/// `Legacy` records or compositions with unlisted species (pexfp.371).
+///
+/// # Errors
+/// Invalid range or band, or an incoherent gas record/state.
+pub fn relaxation_omission_for_record(
+    record: &fs_material::gas_species::input::GasRecord,
+    range_m: f64,
+    band_hz: f64,
+) -> Result<RelaxationOmission, AcousticRealizeError> {
+    if !(range_m.is_finite() && range_m >= 0.0 && band_hz.is_finite() && band_hz > 0.0) {
+        return Err(invalid("relaxation omission needs a finite nonnegative range and positive band"));
+    }
+    match record {
+        fs_material::gas_species::input::GasRecord::Legacy(_) => {
+            relaxation_omission(range_m, band_hz)
+        }
+        fs_material::gas_species::input::GasRecord::Mixture(..)
+        | fs_material::gas_species::input::GasRecord::Thermochemical(_) => {
+            let medium = fs_material::relaxation::input::medium_from_record(record)
+                .map_err(|error| AcousticRealizeError::Ambient(error.to_string()))?;
+            relaxation_omission_for_medium(&medium, range_m, band_hz)
+        }
+    }
 }
 
 /// The absorption a render may leave unapplied at the top of its band [dB]:
@@ -1281,6 +1378,10 @@ impl ObserverFilter {
         &self.receipt
     }
 
+    pub(crate) fn set_relaxation_omission(&mut self, omission: RelaxationOmission) {
+        self.receipt.absorption.relaxation_omitted = Some(omission);
+    }
+
     /// The FIR, earliest tap first.
     #[must_use]
     pub fn taps(&self) -> &[f64] {
@@ -1712,8 +1813,70 @@ mod tests {
     }
 
     fn convention_db(omission: RelaxationOmission) -> f64 {
-        let OmissionBound::StandardAirConvention { db } = omission.bound;
+        let OmissionBound::StandardAirConvention { db } = omission.bound else {
+            panic!("expected StandardAirConvention, got {:?}", omission.bound);
+        };
         db
+    }
+
+    /// IRP pexfp.371: `relaxation_omission_for_record` and
+    /// `relaxation_omission_for_medium` emit `OmissionBound::RateFree` when
+    /// composition and all present species' modes are known (CO2-rich breath,
+    /// SF6, terrestrial air, helium) and keep `StandardAirConvention` for
+    /// legacy records or species with unknown modes.
+    #[test]
+    fn rate_free_omission_bound_labels_known_mixtures_and_falls_back_for_unknown() {
+        use fs_material::gas_species::input::{GasRecord, read_gas_record};
+        use fs_material::relaxation::RelaxingMedium;
+        use fs_thermochem::SpeciesId;
+
+        let parse_record = |text: &str| {
+            read_gas_record(&mut text.split_ascii_whitespace(), None, None).unwrap()
+        };
+
+        // Legacy (T, p, RH) record carries no species list -> StandardAirConvention.
+        let legacy = parse_record("293.15 101325 0.5");
+        assert!(matches!(legacy, GasRecord::Legacy(_)));
+        let legacy_omission = relaxation_omission_for_record(&legacy, 1.0, 8_000.0).unwrap();
+        assert_eq!(legacy_omission.bound.label(), "standard-air-convention");
+        assert!(matches!(legacy_omission.bound, OmissionBound::StandardAirConvention { .. }));
+
+        // 4% CO2 exhaled breath mixture -> RateFree bound strictly above standard air.
+        let breath = parse_record("mixture 293.15 101325 mole 4 N2 0.78 O2 0.16 CO2 0.04 H2O 0.02");
+        let breath_omission = relaxation_omission_for_record(&breath, 1.0, 8_000.0).unwrap();
+        assert_eq!(breath_omission.bound.label(), "rate-free");
+        let OmissionBound::RateFree { db: breath_db } = breath_omission.bound else {
+            panic!("4% CO2 breath must produce OmissionBound::RateFree");
+        };
+        assert!(
+            breath_db > legacy_omission.bound.db(),
+            "4% CO2 rate-free bound ({breath_db} dB) must exceed standard-air convention ({} dB)",
+            legacy_omission.bound.db()
+        );
+
+        // Unknown species (CH4) -> falls back to StandardAirConvention honestly.
+        let unknown = RelaxingMedium::new(
+            *breath.state(),
+            vec![
+                (SpeciesId::new("N2").unwrap(), 0.9),
+                (SpeciesId::new("CH4").unwrap(), 0.1),
+            ],
+        )
+        .unwrap();
+        let fallback = relaxation_omission_for_medium(&unknown, 1.0, 8_000.0).unwrap();
+        assert_eq!(fallback, legacy_omission);
+        assert_eq!(fallback.bound.label(), "standard-air-convention");
+
+        // Monatomic helium -> RateFree equals Stokes-Kirchhoff classical floor.
+        let helium = parse_record("mixture 293.15 101325 mole 1 He 1");
+        let he_omission = relaxation_omission_for_record(&helium, 2.0, 8_000.0).unwrap();
+        let OmissionBound::RateFree { db: he_db } = he_omission.bound else {
+            panic!("helium must produce RateFree");
+        };
+        let expected_he = helium.state().stokes_kirchhoff_absorption(core::f64::consts::TAU * 8_000.0)
+            * 2.0
+            * NEPER_TO_DB;
+        assert_eq!(he_db.to_bits(), expected_he.to_bits());
     }
 
     /// The omission figure is labelled the standard-air convention: the worst

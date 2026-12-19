@@ -13,7 +13,8 @@ use fs_material::iso9613::{iso9613_absorption_db_per_km, iso9613_relaxation_freq
 use fs_material::relaxation::{
     InternalReservoir, IsoRelaxingSpecies, MAX_RELAXATION_PROCESSES, PartnerRate,
     RelaxationAbsorption, RelaxationProcess, RelaxationRateLaw, RelaxingMedium, SpeciesRelaxation,
-    VibrationalMode,
+    VibrationalMode, known_species_vibrational_modes, rate_free_reservoir_bound,
+    rate_free_vibrational_bound, vibrational_heat_capacity_j_kg_k,
 };
 use fs_thermochem::SpeciesId;
 
@@ -907,5 +908,286 @@ fn refuses_overdeclared_heat_capacity_and_bad_composition() {
     assert!(
         RelaxingMedium::new(gas, vec![(id("A"), 1.5), (id("B"), -0.5)]).is_err(),
         "outside [0,1]"
+    );
+}
+
+/// IRP pexfp.371 Gate G0: the rate-free bound is attained to machine precision
+/// by the single-reservoir closed form at its analytical peak `x* = ω τ*`,
+/// bounds every relaxation time across decades, and bounds arbitrary
+/// multi-reservoir complex-c_v cross terms without exception.
+#[test]
+fn g0_rate_free_bound_attained_at_peak_and_bounds_multi_reservoir_cross_terms() {
+    let p = 101_325.0;
+    let t = 293.15;
+    let omega = TAU * 8_000.0;
+
+    // Test weak (air-like), moderate (CO2-like), and strong (SF6-like) relaxation.
+    let cases = [
+        (1.40, 2239.1_f64, 1_u8, 0.21_f64),
+        (1.29, 960.0_f64, 2_u8, 0.50_f64),
+        (1.10, 500.0_f64, 6_u8, 1.00_f64),
+    ];
+    for (gamma, theta_k, degeneracy, mole_frac) in cases {
+        let gas = test_gas(gamma, t, p);
+        let modes = [VibrationalMode { theta_k, degeneracy }];
+        let c_rel = vibrational_heat_capacity_j_kg_k(&gas, mole_frac, &modes).unwrap();
+        let bound = rate_free_reservoir_bound(&gas, c_rel).unwrap();
+        let max_rel = bound.max_relaxing_absorption_np_per_m(&gas, omega).unwrap();
+        let max_tot = bound.max_total_absorption_np_per_m(&gas, omega).unwrap();
+
+        // Single-reservoir attainment at exact analytical peak tau* = x* / omega.
+        let tau_star = bound.peak_relaxation_omega_tau / omega;
+        let single_law = RelaxationAbsorption::new(vec![
+            species("A", vec![vib(theta_k, degeneracy, timed(tau_star, p))]),
+            species("B", vec![]),
+        ])
+        .unwrap();
+        let m = if (1.0 - mole_frac).abs() > 0.0 {
+            medium(gas, &[("A", mole_frac), ("B", 1.0 - mole_frac)])
+        } else {
+            medium(gas, &[("A", 1.0)])
+        };
+        let state_star = single_law.evaluate(&m).unwrap();
+        let exact_rel = state_star.relaxing_wavenumber(omega).unwrap().im;
+        let exact_tot = state_star.complex_wavenumber(omega).unwrap().im;
+        assert!(
+            (exact_rel - max_rel).abs() <= 1.0e-12 * max_rel,
+            "G0 attainment failed for gamma={gamma}: exact={exact_rel:e} bound={max_rel:e}"
+        );
+        assert!(
+            (exact_tot - max_tot).abs() <= 1.0e-12 * max_tot,
+            "G0 total attainment failed for gamma={gamma}: exact={exact_tot:e} bound={max_tot:e}"
+        );
+
+        // Sweep relaxation times across 8 decades around tau*.
+        for step in -40..=40 {
+            let tau = tau_star * 10.0_f64.powf(f64::from(step) * 0.1);
+            let swept = RelaxationAbsorption::new(vec![
+                species("A", vec![vib(theta_k, degeneracy, timed(tau, p))]),
+                species("B", vec![]),
+            ])
+            .unwrap()
+            .evaluate(&m)
+            .unwrap();
+            let alpha = swept.relaxing_wavenumber(omega).unwrap().im;
+            assert!(
+                alpha <= max_rel * (1.0 + 1.0e-13),
+                "single-reservoir sweep exceeded bound at step={step}: {alpha:e} > {max_rel:e}"
+            );
+        }
+    }
+
+    // Multi-reservoir cross-term proof check: split total relaxing heat capacity
+    // across 3 reservoirs with distinct relaxation times spanning 6 decades.
+    let gas = test_gas(1.25, t, p);
+    let r_s = gas.specific_gas_constant;
+    let modes_a = [VibrationalMode { theta_k: 600.0, degeneracy: 2 }];
+    let modes_b = [VibrationalMode { theta_k: 960.0, degeneracy: 2 }];
+    let modes_c = [VibrationalMode { theta_k: 1800.0, degeneracy: 1 }];
+    let c_total = vibrational_heat_capacity_j_kg_k(&gas, 0.35, &modes_a).unwrap()
+        + vibrational_heat_capacity_j_kg_k(&gas, 0.40, &modes_b).unwrap()
+        + vibrational_heat_capacity_j_kg_k(&gas, 0.25, &modes_c).unwrap();
+    assert!(c_total > 0.5 * r_s, "strong multi-reservoir test requires large C_rel");
+    let bound = rate_free_reservoir_bound(&gas, c_total).unwrap();
+    let max_rel = bound.max_relaxing_absorption_np_per_m(&gas, omega).unwrap();
+    let m3 = medium(gas, &[("A", 0.35), ("B", 0.40), ("C", 0.25)]);
+    let tau_grid = [1.0e-8, 3.0e-7, 5.0e-6, 2.0e-5, 1.0e-4, 2.0e-3];
+    for &t1 in &tau_grid {
+        for &t2 in &tau_grid {
+            for &t3 in &tau_grid {
+                let law = RelaxationAbsorption::new(vec![
+                    species("A", vec![vib(600.0, 2, timed(t1, p))]),
+                    species("B", vec![vib(960.0, 2, timed(t2, p))]),
+                    species("C", vec![vib(1800.0, 1, timed(t3, p))]),
+                ])
+                .unwrap();
+                let st = law.evaluate(&m3).unwrap();
+                let alpha = st.relaxing_wavenumber(omega).unwrap().im;
+                assert!(
+                    alpha <= max_rel * (1.0 + 1.0e-13),
+                    "multi-reservoir ({t1:e},{t2:e},{t3:e}) exceeded bound: {alpha:e} > {max_rel:e}"
+                );
+            }
+        }
+    }
+
+    // Zero-reservoir monatomic gas reduces bitwise to Stokes-Kirchhoff.
+    let ar_gas = test_gas(5.0 / 3.0, t, p);
+    let ar_med = medium(ar_gas, &[("Ar", 1.0)]);
+    let ar_bound = rate_free_vibrational_bound(&ar_med).unwrap().unwrap();
+    assert_eq!(ar_bound.peak_dimensionless_im_sqrt, 0.0);
+    assert_eq!(
+        ar_bound.max_total_absorption_np_per_m(&ar_gas, omega).unwrap().to_bits(),
+        ar_gas.stokes_kirchhoff_absorption(omega).to_bits()
+    );
+
+    // Unknown species returns Ok(None) rather than guessing zero modes.
+    let unknown = medium(gas, &[("N2", 0.9), ("CH4", 0.1)]);
+    assert_eq!(rate_free_vibrational_bound(&unknown).unwrap(), None);
+    // Refusals on bad inputs.
+    assert!(rate_free_reservoir_bound(&gas, -1.0).is_err());
+    assert!(rate_free_reservoir_bound(&gas, gas.specific_heat_cp).is_err());
+    assert!(bound.max_relaxing_absorption_np_per_m(&gas, 0.0).is_err());
+}
+
+/// IRP pexfp.371 Gate G1: the rate-free vibrational + Stokes-Kirchhoff bound
+/// is at or above ISO 9613-1 for terrestrial air over ISO's entire table domain
+/// (-20..+50 C, 10..100 % RH, 1 atm, 50 Hz..24 kHz).
+#[test]
+fn g1_rate_free_bound_dominates_iso9613_over_whole_table_domain() {
+    use fs_material::iso9613::iso9613_absorption_neper_per_m;
+    let p = 101_325.0;
+    let mut worst_ratio = 0.0_f64;
+    let mut points = 0_usize;
+    for t_c in (-20..=50).step_by(5) {
+        // From hundredths: 273.15 - 20 rounds just below the law's 253.15 K limit.
+        let t_k = f64::from(27_315 + 100 * t_c) / 100.0;
+        for rh_pct in (10..=100).step_by(10) {
+            let rh = f64::from(rh_pct) / 100.0;
+            let gas = GasState::try_new_moist_air(t_k, p, rh).unwrap();
+            let x_w = gas.water_mole_fraction;
+            let dry = 1.0 - x_w;
+            let med = medium(
+                gas,
+                &[
+                    ("N2", 0.780_84 * dry / 0.999_97),
+                    ("O2", 0.209_476 * dry / 0.999_97),
+                    ("Ar", 0.009_34 * dry / 0.999_97),
+                    ("CO2", 0.000_314 * dry / 0.999_97),
+                    ("H2O", x_w),
+                ],
+            );
+            let rf = rate_free_vibrational_bound(&med)
+                .unwrap()
+                .expect("terrestrial air species all have known vibrational modes");
+            for f_hz in [50.0, 125.0, 500.0, 1_000.0, 4_000.0, 8_000.0, 10_000.0, 20_000.0, 24_000.0] {
+                let omega = TAU * f_hz;
+                let iso = iso9613_absorption_neper_per_m(t_k, p, rh, omega).unwrap();
+                let bound = rf.max_total_absorption_np_per_m(&gas, omega).unwrap();
+                assert!(
+                    bound >= iso,
+                    "rate-free bound {bound:e} fell below ISO {iso:e} at {t_c} C, RH {rh_pct}%, {f_hz} Hz"
+                );
+                worst_ratio = worst_ratio.max(iso / bound);
+                points += 1;
+            }
+        }
+    }
+    assert!(worst_ratio < 1.0 && worst_ratio > 0.5);
+    println!(
+        "{{\"bead\":\"pexfp.371\",\"test\":\"g1_iso_table_domain\",\"points\":{points},\"max_iso_over_bound\":{worst_ratio:.6}}}"
+    );
+}
+
+/// IRP pexfp.371 planted negative + SF6 coverage:
+/// - Omitting CO2's vibrational modes produces a bound strictly below the exact
+///   complex-c_v law for 4 % CO2 (exhaled breath) with a declared CO2 rate;
+/// - Including CO2's modes (960 K x2, 1997 K, 3380 K) strictly bounds it;
+/// - SF6's 15 vibrational modes (NIST CCCBDB / Shimanouchi) strictly bound
+///   declared-rate SF6 absorption and vastly exceed standard air.
+#[test]
+fn planted_negative_omitting_co2_modes_falls_below_exact_4_percent_co2_and_sf6_covered() {
+    let p = 101_325.0;
+    let t = 293.15;
+    let gas = test_gas(1.385, t, p);
+    let breath = medium(
+        gas,
+        &[("N2", 0.78), ("O2", 0.16), ("CO2", 0.04), ("H2O", 0.02)],
+    );
+    let full_bound = rate_free_vibrational_bound(&breath).unwrap().unwrap();
+
+    // Planted negative: omit CO2's modes (only O2, N2, H2O vibrational heat capacity).
+    let cv_without_co2 = vibrational_heat_capacity_j_kg_k(
+        &gas,
+        0.16,
+        known_species_vibrational_modes("O2").unwrap(),
+    )
+    .unwrap()
+        + vibrational_heat_capacity_j_kg_k(
+            &gas,
+            0.78,
+            known_species_vibrational_modes("N2").unwrap(),
+        )
+        .unwrap()
+        + vibrational_heat_capacity_j_kg_k(
+            &gas,
+            0.02,
+            known_species_vibrational_modes("H2O").unwrap(),
+        )
+        .unwrap();
+    let without_co2_bound = rate_free_reservoir_bound(&gas, cv_without_co2).unwrap();
+
+    // Exact complex-c_v law for 4 % CO2 with a declared relaxation time near 8 kHz.
+    let co2_modes = known_species_vibrational_modes("CO2").unwrap().to_vec();
+    let declared_tau_co2 = 1.0 / (TAU * 8_000.0);
+    let exact_law = RelaxationAbsorption::new(vec![
+        species("N2", vec![vib(3352.0, 1, timed(1.0 / (TAU * 300.0), p))]),
+        species("O2", vec![vib(2239.1, 1, timed(1.0 / (TAU * 30_000.0), p))]),
+        species(
+            "CO2",
+            vec![RelaxationProcess {
+                reservoir: InternalReservoir::Vibrational(co2_modes),
+                rate: timed(declared_tau_co2, p),
+            }],
+        ),
+        species("H2O", vec![]),
+    ])
+    .unwrap();
+    let exact_state = exact_law.evaluate(&breath).unwrap();
+    let omega = TAU * 8_000.0;
+    let exact_alpha = exact_state.complex_wavenumber(omega).unwrap().im;
+    let full_alpha = full_bound.max_total_absorption_np_per_m(&gas, omega).unwrap();
+    let omitted_alpha = without_co2_bound
+        .max_total_absorption_np_per_m(&gas, omega)
+        .unwrap();
+
+    assert!(
+        full_alpha >= exact_alpha,
+        "full rate-free bound {full_alpha:e} must cover exact 4% CO2 {exact_alpha:e}"
+    );
+    assert!(
+        omitted_alpha < exact_alpha,
+        "planted negative failed: bound without CO2 ({omitted_alpha:e}) was not below exact 4% CO2 ({exact_alpha:e})"
+    );
+
+    // SF6: 6 distinct O_h frequencies totaling 15 vibrational modes.
+    let sf6_modes = known_species_vibrational_modes("SF6").unwrap();
+    let total_deg: u32 = sf6_modes.iter().map(|m| u32::from(m.degeneracy)).sum();
+    assert_eq!(total_deg, 15, "SF6 has 3*7 - 6 = 15 vibrational modes");
+    // Pure SF6 at 298.15 K has cp ≈ 97.3 J/(mol K) => gamma ≈ 1.0935, M = 0.146055 kg/mol.
+    let sf6_spec = GasSpec {
+        molar_mass: 0.146_055,
+        gamma: 1.0935,
+        sutherland_beta: 1.2e-6,
+        sutherland_s: 200.0,
+        conductivity: ConductivityModel::Eucken,
+    };
+    let sf6_gas = GasState::try_new(&sf6_spec, 298.15, p).unwrap();
+    let sf6_med = medium(sf6_gas, &[("SF6", 1.0)]);
+    let sf6_bound = rate_free_vibrational_bound(&sf6_med).unwrap().unwrap();
+    let sf6_tau = sf6_bound.peak_relaxation_omega_tau / omega;
+    let sf6_exact = RelaxationAbsorption::new(vec![species(
+        "SF6",
+        vec![RelaxationProcess {
+            reservoir: InternalReservoir::Vibrational(sf6_modes.to_vec()),
+            rate: timed(sf6_tau, p),
+        }],
+    )])
+    .unwrap()
+    .evaluate(&sf6_med)
+    .unwrap()
+    .complex_wavenumber(omega)
+    .unwrap()
+    .im;
+    let sf6_max = sf6_bound
+        .max_total_absorption_np_per_m(&sf6_gas, omega)
+        .unwrap();
+    assert!(
+        (sf6_exact - sf6_max).abs() <= 1.0e-12 * sf6_max,
+        "SF6 bound must be attained at peak: {sf6_exact:e} vs {sf6_max:e}"
+    );
+    assert!(
+        sf6_max > 10.0 * full_alpha,
+        "pure SF6 rate-free bound ({sf6_max:e}) must vastly exceed 4% CO2 breath ({full_alpha:e})"
     );
 }

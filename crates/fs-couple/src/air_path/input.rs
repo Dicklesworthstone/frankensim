@@ -8,7 +8,9 @@
 #[cfg(feature = "resolved-spatial")]
 pub mod convection;
 
-use super::{GasAbsorptionModel, ObserverFilter, legacy_relative_humidity};
+use super::{
+    GasAbsorptionModel, ObserverFilter, legacy_relative_humidity, relaxation_omission_for_record,
+};
 use crate::acoustic_realize::AcousticRealizeError;
 use fs_material::{gas::GasState, gas_species::input::GasRecord};
 use fs_material::relaxation::{
@@ -101,20 +103,31 @@ pub fn observer_filter(
     range_m: f64,
     rate: u32,
 ) -> Result<ObserverFilter, AcousticRealizeError> {
-    if let Some(declared) = declared {
-        let (law, relaxation) = resolve_observer_law(declared, gas, records)?;
-        return ObserverFilter::for_law(law, gas, relaxation.as_ref(), range_m, rate);
-    }
     let record = records.iter().find(|record| record.state() == gas);
-    match iso_admission(record, gas) {
-        Ok(Some((air, rh)))
-            if matches!(record, Some(GasRecord::Legacy(_)))
-                && fs_material::iso9613::iso9613_absorption(&air, gas, rh, 1.0).is_ok() =>
-        {
-            ObserverFilter::iso9613(&air, gas, rh, range_m, rate)
+    let mut filter = if let Some(declared) = declared {
+        let (law, relaxation) = resolve_observer_law(declared, gas, records)?;
+        ObserverFilter::for_law(law, gas, relaxation.as_ref(), range_m, rate)?
+    } else {
+        match iso_admission(record, gas) {
+            Ok(Some((air, rh)))
+                if matches!(record, Some(GasRecord::Legacy(_)))
+                    && fs_material::iso9613::iso9613_absorption(&air, gas, rh, 1.0).is_ok() =>
+            {
+                ObserverFilter::iso9613(&air, gas, rh, range_m, rate)?
+            }
+            _ => ObserverFilter::stokes_kirchhoff(gas, range_m, rate)?,
         }
-        _ => ObserverFilter::stokes_kirchhoff(gas, range_m, rate),
+    };
+    if matches!(
+        filter.receipt().absorption.law,
+        GasAbsorptionModel::StokesKirchhoff | GasAbsorptionModel::Lossless
+    ) {
+        if let Some(record) = record {
+            let omission = relaxation_omission_for_record(record, range_m, 0.5 * f64::from(rate))?;
+            filter.set_relaxation_omission(omission);
+        }
     }
+    Ok(filter)
 }
 
 /// Admit one explicit law once before it is realized on one or many paths.
@@ -190,6 +203,10 @@ mod tests {
             > record.state().stokes_kirchhoff_absorption(omega));
         let classical = observer_filter(None, record.state(), &[record.clone()], 1.0, 8000).unwrap();
         assert_eq!(classical.receipt().absorption.law, GasAbsorptionModel::StokesKirchhoff);
+        assert!(matches!(
+            classical.receipt().absorption.relaxation_omitted.map(|o| o.bound),
+            Some(crate::air_path::OmissionBound::RateFree { db }) if db > 0.0
+        ));
         assert_ne!(actual.taps(), classical.taps());
     }
 

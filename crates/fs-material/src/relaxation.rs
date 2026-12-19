@@ -935,3 +935,337 @@ impl RelaxationState {
         Ok(omega / self.relaxing_wavenumber(omega)?.re)
     }
 }
+
+/// NIST CCCBDB / ISO 9613-1 / Herzberg fundamental vibrational mode tables
+/// (`θ = h c ν̃ / k_B` [K], CODATA 2018 exact `h c / k_B = 1.4387768775039338 cm·K`).
+/// Facts only; no relaxation-time data.
+const O2_VIBRATIONAL_MODES: [VibrationalMode; 1] = [VibrationalMode {
+    theta_k: 2239.1,
+    degeneracy: 1,
+}];
+const N2_VIBRATIONAL_MODES: [VibrationalMode; 1] = [VibrationalMode {
+    theta_k: 3352.0,
+    degeneracy: 1,
+}];
+/// CO2: ν₂ = 667.4 cm⁻¹ (g=2, 960 K), ν₁ = 1388.2 cm⁻¹ (g=1, 1997 K),
+/// ν₃ = 2349.2 cm⁻¹ (g=1, 3380 K).
+const CO2_VIBRATIONAL_MODES: [VibrationalMode; 3] = [
+    VibrationalMode {
+        theta_k: 960.0,
+        degeneracy: 2,
+    },
+    VibrationalMode {
+        theta_k: 1997.0,
+        degeneracy: 1,
+    },
+    VibrationalMode {
+        theta_k: 3380.0,
+        degeneracy: 1,
+    },
+];
+/// H2O (NIST CCCBDB / Shimanouchi): ν₂ = 1595 cm⁻¹, ν₁ = 3657 cm⁻¹,
+/// ν₃ = 3756 cm⁻¹ (all g=1).
+const H2O_VIBRATIONAL_MODES: [VibrationalMode; 3] = [
+    VibrationalMode {
+        theta_k: 2294.8,
+        degeneracy: 1,
+    },
+    VibrationalMode {
+        theta_k: 5261.6,
+        degeneracy: 1,
+    },
+    VibrationalMode {
+        theta_k: 5404.0,
+        degeneracy: 1,
+    },
+];
+/// SF6 (NIST CCCBDB / Shimanouchi, O_h symmetry, 15 vibrational modes):
+/// ν₆ = 347 cm⁻¹ (T_2u, g=3), ν₅ = 525 cm⁻¹ (T_2g, g=3),
+/// ν₄ = 615 cm⁻¹ (T_1u, g=3), ν₂ = 642 cm⁻¹ (E_g, g=2),
+/// ν₁ = 774 cm⁻¹ (A_1g, g=1), ν₃ = 948 cm⁻¹ (T_1u, g=3).
+const SF6_VIBRATIONAL_MODES: [VibrationalMode; 6] = [
+    VibrationalMode {
+        theta_k: 499.3,
+        degeneracy: 3,
+    },
+    VibrationalMode {
+        theta_k: 755.4,
+        degeneracy: 3,
+    },
+    VibrationalMode {
+        theta_k: 884.8,
+        degeneracy: 3,
+    },
+    VibrationalMode {
+        theta_k: 923.7,
+        degeneracy: 2,
+    },
+    VibrationalMode {
+        theta_k: 1113.6,
+        degeneracy: 1,
+    },
+    VibrationalMode {
+        theta_k: 1364.0,
+        degeneracy: 3,
+    },
+];
+
+/// Vibrational modes of species whose fundamental gas-phase spectroscopic
+/// frequencies are known as public facts (monatomic noble gases `He`, `Ne`,
+/// `Ar`, `Kr`, `Xe`, `Rn` have zero modes; `O2`, `N2`, `CO2`, `H2O`, `SF6`
+/// follow ISO 9613-1 / NIST CCCBDB / Shimanouchi / Herzberg).
+///
+/// Returns `None` for any species not in this table, so callers fall back
+/// honestly instead of guessing zero modes.
+#[must_use]
+pub fn known_species_vibrational_modes(species: &str) -> Option<&'static [VibrationalMode]> {
+    match species {
+        "He" | "Ne" | "Ar" | "Kr" | "Xe" | "Rn" => Some(&[]),
+        "O2" => Some(&O2_VIBRATIONAL_MODES),
+        "N2" => Some(&N2_VIBRATIONAL_MODES),
+        "CO2" => Some(&CO2_VIBRATIONAL_MODES),
+        "H2O" => Some(&H2O_VIBRATIONAL_MODES),
+        "SF6" => Some(&SF6_VIBRATIONAL_MODES),
+        _ => None,
+    }
+}
+
+/// Rate-free upper bound on molecular relaxation attenuation across all
+/// positive relaxation times `τ_1, …, τ_M > 0` (IRP M0.1-W2, `pexfp.371`).
+///
+/// # Proof for arbitrary multi-reservoir cross terms
+///
+/// Let `a = c_v∞ / R_s >= 3/2`, `s_j = C_j / R_s >= 0`, `S = Σ_j s_j`, and
+/// `a_0 = a + S = c_v_eq / R_s`. At any angular frequency `ω > 0` and any
+/// positive relaxation times `τ_1, …, τ_M > 0`, write `x_j = ω τ_j > 0` and
+/// `φ_j = 2 arctan(x_j) ∈ (0, π)`. Each Debye term satisfies
+/// `1 / (1 − i x_j) = (1 + e^{i φ_j}) / 2`, so the dimensionless complex
+/// isochoric heat capacity
+///
+/// ```text
+/// z(ω) = c_v(ω) / R_s = (a + S/2) + (1/2) Σ_j s_j e^{i φ_j}
+/// ```
+///
+/// lies inside the closed upper half-disk
+/// `D_+(a, S) = { z ∈ ℂ : |z − (a + S/2)| ≤ S/2, Im z ≥ 0 }`,
+/// which sits strictly inside `Re z ≥ a > 0`.
+///
+/// The Möbius map `w = z / (z + 1)` sends `D_+(a, S)` bijectively onto the
+/// closed upper half-disk `W_+(r_1, r_2)` with diameter `[r_1, r_2]` where
+/// `r_1 = a / (a + 1)` and `r_2 = a_0 / (a_0 + 1)`. Because `W_+(r_1, r_2)`
+/// lies strictly in the right half-plane `Re w > 0`, `Im(sqrt(w))` is harmonic
+/// on an open neighborhood of `W_+(r_1, r_2)` and attains its global maximum
+/// on the boundary `∂W_+` by the maximum principle. On the real diameter
+/// `[r_1, r_2]`, `Im(sqrt(w)) = 0`; on the upper semicircular arc (which is
+/// precisely the single lumped-reservoir locus `τ_1 = … = τ_M = τ`), writing
+/// `c = (r_1 + r_2)/2`, `r = (r_2 − r_1)/2`, `u = Re w`, and
+/// `|w| = sqrt(2 c u − r_1 r_2)`, maximizing `[Im(sqrt(w))]² = (|w| − u)/2`
+/// yields `|w| = c` and exact closed-form maximum
+///
+/// ```text
+/// max_{τ_1,…,τ_M > 0} Im(sqrt(z / (z + 1))) = (r_2 − r_1) / sqrt(8 (r_1 + r_2)),
+/// r_2 − r_1 = S / ((a + 1)(a_0 + 1)),
+/// ```
+///
+/// attained by the single-reservoir closed form at
+/// `x* = ω τ* = ((a_0 + 1)/(a + 1)) sqrt((r_1 + 3 r_2) / (3 r_1 + r_2))`.
+/// Multi-reservoir cross terms never exceed this single-reservoir envelope.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RateFreeRelaxationBound {
+    /// Total relaxing mass-specific heat capacity `Σ_j C_j` [J/(kg K)].
+    pub relaxing_heat_capacity_j_kg_k: f64,
+    /// Frozen isochoric heat capacity `c_v∞ = (c_p − R_s) − Σ_j C_j` [J/(kg K)].
+    pub frozen_cv_j_kg_k: f64,
+    /// Exact supremum of `Im(sqrt(c_v(ω) / (c_v(ω) + R_s)))` over all positive
+    /// relaxation times `τ_1, …, τ_M > 0`.
+    pub peak_dimensionless_im_sqrt: f64,
+    /// Single-reservoir dimensionless frequency `x* = ω τ*` attaining the bound
+    /// (`0.0` when `relaxing_heat_capacity_j_kg_k == 0.0`).
+    pub peak_relaxation_omega_tau: f64,
+}
+
+impl RateFreeRelaxationBound {
+    /// Exact rate-free upper bound on molecular relaxation attenuation
+    /// `Im(ω / c(ω))` [Np/m] at angular frequency `omega` [rad/s], valid for
+    /// any positive relaxation times `τ_1, …, τ_M > 0`.
+    ///
+    /// # Errors
+    /// [`MaterialError::Parameters`] for non-positive/non-finite `omega` or an
+    /// incoherent gas state; [`MaterialError::State`] if unrepresentable.
+    pub fn max_relaxing_absorption_np_per_m(
+        &self,
+        gas: &GasState,
+        omega: f64,
+    ) -> Result<f64, MaterialError> {
+        gas.validate_coherence()?;
+        if !positive(omega) {
+            return Err(parameters(format!(
+                "rate-free relaxation bound omega {omega} must be positive and finite"
+            )));
+        }
+        let c_isothermal = det::sqrt(gas.specific_gas_constant * gas.temperature);
+        let alpha = (omega / c_isothermal) * self.peak_dimensionless_im_sqrt;
+        if !(alpha.is_finite() && alpha >= 0.0) {
+            return Err(state_error(
+                "rate-free relaxing absorption bound is unrepresentable",
+            ));
+        }
+        Ok(alpha)
+    }
+
+    /// Exact rate-free upper bound on complete attenuation
+    /// `Im(ω / c(ω)) + α_SK(ω)` [Np/m] at angular frequency `omega` [rad/s],
+    /// combining the sharp multi-reservoir relaxation envelope with
+    /// Stokes–Kirchhoff classical viscothermal absorption counted once.
+    ///
+    /// # Errors
+    /// As [`Self::max_relaxing_absorption_np_per_m`].
+    pub fn max_total_absorption_np_per_m(
+        &self,
+        gas: &GasState,
+        omega: f64,
+    ) -> Result<f64, MaterialError> {
+        let rel = self.max_relaxing_absorption_np_per_m(gas, omega)?;
+        let total = rel + gas.stokes_kirchhoff_absorption(omega);
+        if !(total.is_finite() && total >= 0.0) {
+            return Err(state_error(
+                "rate-free total absorption bound is unrepresentable",
+            ));
+        }
+        Ok(total)
+    }
+}
+
+/// Mass-specific vibrational heat capacity `x_s R_s Σ_m g_m E(θ_m / T)`
+/// [J/(kg K)] of one species' vibrational modes at `gas.temperature`.
+///
+/// # Errors
+/// [`MaterialError::Parameters`] for an incoherent gas state, a mole fraction
+/// outside `[0, 1]`, more than [`MAX_MODES_PER_PROCESS`] modes, or non-positive
+/// `theta_k` / zero degeneracy; [`MaterialError::State`] if unrepresentable.
+pub fn vibrational_heat_capacity_j_kg_k(
+    gas: &GasState,
+    mole_fraction: f64,
+    modes: &[VibrationalMode],
+) -> Result<f64, MaterialError> {
+    gas.validate_coherence()?;
+    if !(mole_fraction.is_finite() && (0.0..=1.0).contains(&mole_fraction)) {
+        return Err(parameters(
+            "vibrational heat capacity requires a finite mole fraction in [0, 1]",
+        ));
+    }
+    if modes.len() > MAX_MODES_PER_PROCESS {
+        return Err(parameters(format!(
+            "vibrational mode list exceeds MAX_MODES_PER_PROCESS = {MAX_MODES_PER_PROCESS}"
+        )));
+    }
+    if modes
+        .iter()
+        .any(|mode| !positive(mode.theta_k) || mode.degeneracy == 0)
+    {
+        return Err(parameters(
+            "vibrational modes need positive finite theta and degeneracy >= 1",
+        ));
+    }
+    let mut per_mole = 0.0;
+    for mode in modes {
+        per_mole += f64::from(mode.degeneracy) * planck_einstein(mode.theta_k / gas.temperature);
+    }
+    let cv = mole_fraction * gas.specific_gas_constant * per_mole;
+    if !(cv.is_finite() && cv >= 0.0) {
+        return Err(state_error(
+            "species vibrational heat capacity is unrepresentable",
+        ));
+    }
+    Ok(cv)
+}
+
+/// Construct the exact rate-free bound for a gas state and total relaxing
+/// isochoric heat capacity `total_relaxing_cv_j_kg_k` [J/(kg K)].
+///
+/// # Errors
+/// [`MaterialError::Parameters`] for an incoherent gas state, negative/non-finite
+/// relaxing heat capacity, or a frozen `c_v∞` below translation (`1.5 R_s`);
+/// [`MaterialError::State`] if unrepresentable.
+pub fn rate_free_reservoir_bound(
+    gas: &GasState,
+    total_relaxing_cv_j_kg_k: f64,
+) -> Result<RateFreeRelaxationBound, MaterialError> {
+    gas.validate_coherence()?;
+    if !(total_relaxing_cv_j_kg_k.is_finite() && total_relaxing_cv_j_kg_k >= 0.0) {
+        return Err(parameters(
+            "rate-free bound requires finite nonnegative relaxing heat capacity",
+        ));
+    }
+    let r_s = gas.specific_gas_constant;
+    let cv_eq = gas.specific_heat_cp - r_s;
+    if !positive(cv_eq) {
+        return Err(state_error(
+            "gas state has no positive isochoric heat capacity",
+        ));
+    }
+    let cv_frozen = cv_eq - total_relaxing_cv_j_kg_k;
+    if !(cv_frozen.is_finite() && cv_frozen >= 1.5 * r_s * (1.0 - 1.0e-12)) {
+        return Err(parameters(format!(
+            "relaxing heat capacity {total_relaxing_cv_j_kg_k} J/(kg K) leaves a frozen c_v {cv_frozen} below translation (1.5 R_s = {})",
+            1.5 * r_s
+        )));
+    }
+    if total_relaxing_cv_j_kg_k == 0.0 {
+        return Ok(RateFreeRelaxationBound {
+            relaxing_heat_capacity_j_kg_k: 0.0,
+            frozen_cv_j_kg_k: cv_frozen,
+            peak_dimensionless_im_sqrt: 0.0,
+            peak_relaxation_omega_tau: 0.0,
+        });
+    }
+    let a = cv_frozen / r_s;
+    let s = total_relaxing_cv_j_kg_k / r_s;
+    let a0 = cv_eq / r_s;
+    let r1 = a / (a + 1.0);
+    let r2 = a0 / (a0 + 1.0);
+    // Exact cancellation-free difference r2 - r1 = s / ((a + 1)(a0 + 1)).
+    let r_diff = s / ((a + 1.0) * (a0 + 1.0));
+    let peak_dimensionless_im_sqrt = r_diff / det::sqrt(8.0 * (r1 + r2));
+    let peak_relaxation_omega_tau =
+        ((a0 + 1.0) / (a + 1.0)) * det::sqrt((r1 + 3.0 * r2) / (3.0 * r1 + r2));
+    if !(peak_dimensionless_im_sqrt.is_finite()
+        && peak_dimensionless_im_sqrt >= 0.0
+        && positive(peak_relaxation_omega_tau))
+    {
+        return Err(state_error("rate-free relaxation bound is unrepresentable"));
+    }
+    Ok(RateFreeRelaxationBound {
+        relaxing_heat_capacity_j_kg_k: total_relaxing_cv_j_kg_k,
+        frozen_cv_j_kg_k: cv_frozen,
+        peak_dimensionless_im_sqrt,
+        peak_relaxation_omega_tau,
+    })
+}
+
+/// Rate-free vibrational relaxation bound for a [`RelaxingMedium`] whose
+/// present species all appear in [`known_species_vibrational_modes`].
+///
+/// Returns `Ok(None)` when any present species (`x > 0`) has no known mode
+/// table, so callers keep the fallback convention honestly instead of silently
+/// omitting unknown vibrational reservoirs.
+///
+/// # Errors
+/// As [`vibrational_heat_capacity_j_kg_k`] and [`rate_free_reservoir_bound`].
+pub fn rate_free_vibrational_bound(
+    medium: &RelaxingMedium,
+) -> Result<Option<RateFreeRelaxationBound>, MaterialError> {
+    let gas = medium.state();
+    gas.validate_coherence()?;
+    let mut total_cv = 0.0;
+    for (species, fraction) in medium.components() {
+        if *fraction == 0.0 {
+            continue;
+        }
+        let Some(modes) = known_species_vibrational_modes(species.as_str()) else {
+            return Ok(None);
+        };
+        total_cv += vibrational_heat_capacity_j_kg_k(gas, *fraction, modes)?;
+    }
+    rate_free_reservoir_bound(gas, total_cv).map(Some)
+}

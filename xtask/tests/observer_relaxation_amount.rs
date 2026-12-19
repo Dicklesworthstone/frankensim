@@ -34,6 +34,7 @@ use fs_material::relaxation::{
 use fs_material::state_point::MaterialPropertySelection;
 use fs_material::thermochemical_gas::ResolvedThermochemicalGasState;
 use fs_material::thermochemical_gas::packs::SpeciesPackRef;
+use fs_math::c64::C64;
 use fs_scenario::{AcousticAssembly, AmbientGas, Listener, Pluck, PrestressedString};
 use fs_thermochem::SpeciesId;
 
@@ -44,12 +45,11 @@ const NUMERICS_BAND_DB: f64 = 0.01;
 const ISO_ORACLE_BAND_DB: f64 = 0.10;
 /// Declared: oxygen arm, render against the law including the rate bound [dB].
 const OXYGEN_ARM_BAND_DB: f64 = 0.03;
-/// Declared (plan 6227 and ruling 6228): the oxygen-arm prediction's
-/// sensitivity to the composition-dependent dry terms of ISO's rates [dB].
-/// FAILED on the first run (0.0103 dB; the 0.008 was a flat-spectrum
-/// estimate), so it is printed as an ungated FAILED row, an open finding on
-/// pexfp.18. The declared oxygen-arm band includes it and stays gated.
-const DRY_TERM_SENSITIVITY_DB: f64 = 0.008;
+/// Historical pexfp.18 value (plan 6227, ruling 6228): flat-spectrum estimate
+/// that FAILED on the first run (0.0103 dB measured) and is NOT re-declared
+/// (ruling 6263). The active gate in `pexfp.371` is derived from the rendered
+/// spectrum and the analytic derivative of the relaxation law below.
+const HISTORICAL_FLAT_SPECTRUM_DRY_TERM_DB: f64 = 0.008;
 
 /// Declared before the first run (ruling 6283, wind observer): a reed
 /// render's 2-8 kHz level under each lossy observer law, against the same
@@ -384,6 +384,101 @@ fn law_alpha(state: &RelaxationState) -> impl Fn(f64) -> f64 + '_ {
     |omega| state.causal_wavenumber(omega).unwrap().im
 }
 
+/// Exact analytical partial derivatives `(∂α_rel/∂f_rO, ∂α_rel/∂f_rN)` [Np/(m Hz)]
+/// of the complex-`c_v` relaxation law `k_rel(ω) = (ω / sqrt(R_s T)) sqrt(z / (z + 1))`
+/// evaluated at relaxation frequencies `(fr_o, fr_n)` [Hz].
+fn relaxing_alpha_fr_derivatives(
+    state: &RelaxationState,
+    f_hz: f64,
+    fr_o: f64,
+    fr_n: f64,
+) -> (f64, f64) {
+    let gas = state.gas();
+    let r_s = gas.specific_gas_constant;
+    let c_t = (r_s * gas.temperature).sqrt();
+    let a = state.frozen_cv_j_kg_k() / r_s;
+    let mut s_o = 0.0;
+    let mut s_n = 0.0;
+    for process in state.processes() {
+        match process.species.as_str() {
+            "O2" => s_o += process.heat_capacity_j_kg_k / r_s,
+            "N2" => s_n += process.heat_capacity_j_kg_k / r_s,
+            _ => {}
+        }
+    }
+    let denom_o = C64::new(1.0, -f_hz / fr_o);
+    let denom_n = C64::new(1.0, -f_hz / fr_n);
+    let z = C64::from_re(a) + denom_o.recip().scale(s_o) + denom_n.recip().scale(s_n);
+    let omega = core::f64::consts::TAU * f_hz;
+    let k = (z * (z + C64::ONE).recip()).sqrt().scale(omega / c_t);
+    let dk_dz = k.scale(0.5) * (z * (z + C64::ONE)).recip();
+    let dz_dfr_o = C64::new(0.0, -f_hz / (fr_o * fr_o)).scale(s_o) * (denom_o * denom_o).recip();
+    let dz_dfr_n = C64::new(0.0, -f_hz / (fr_n * fr_n)).scale(s_n) * (denom_n * denom_n).recip();
+    ((dk_dz * dz_dfr_o).im, (dk_dz * dz_dfr_n).im)
+}
+
+/// Spectrum-derived bound and first-order estimate for the oxygen arm's
+/// dry-term sensitivity (`pexfp.371` Part (c), ruling 6263).
+///
+/// Uses the rendered near-field band spectrum `P_k`, the transmitted weights
+/// `W_k = P_k exp(-2 α_0(f_k) L)`, and the exact analytical derivatives
+/// `∂α_rel / ∂f_r,j` across `[f_r - Δ_dry, f_r + Δ_dry]` (with `Δ_O = 24 Hz`,
+/// `Δ_N = 9 Hz`). Returns `(derived_bound_db, derived_linear_db)`.
+fn derived_dry_term_sensitivity_db(
+    near: &[f64],
+    state: &RelaxationState,
+    water_percent: f64,
+) -> (f64, f64) {
+    let (fr_o, fr_n) = iso9613_relaxation_frequencies_hz(T_K, P_PA, water_percent).unwrap();
+    let spectrum = band_spectrum(near);
+    let range_m = FAR_M - NEAR_M;
+    let neper_to_db = 20.0 / core::f64::consts::LN_10;
+
+    let mut w_sum = 0.0;
+    let mut w_up = 0.0;
+    let mut w_down = 0.0;
+    let mut dloss_dfr_o = 0.0;
+    let mut dloss_dfr_n = 0.0;
+
+    for &(f_hz, power) in &spectrum {
+        let omega = core::f64::consts::TAU * f_hz;
+        let alpha0 = state.causal_wavenumber(omega).unwrap().im;
+        let weight = power * (-2.0 * alpha0 * range_m).exp();
+        w_sum += weight;
+
+        let (d0_o, d0_n) = relaxing_alpha_fr_derivatives(state, f_hz, fr_o, fr_n);
+        dloss_dfr_o += weight * d0_o;
+        dloss_dfr_n += weight * d0_n;
+
+        // Worst-case slope magnitude over the box [fr_o +- DRY_O2_HZ] x [fr_n +- DRY_N2_HZ].
+        let mut max_do = d0_o.abs();
+        let mut max_dn = d0_n.abs();
+        for s_o in [-1.0, 0.0, 1.0] {
+            for s_n in [-1.0, 0.0, 1.0] {
+                let (do_i, dn_i) = relaxing_alpha_fr_derivatives(
+                    state,
+                    f_hz,
+                    fr_o + s_o * DRY_O2_HZ,
+                    fr_n + s_n * DRY_N2_HZ,
+                );
+                max_do = max_do.max(do_i.abs());
+                max_dn = max_dn.max(dn_i.abs());
+            }
+        }
+        let bin_delta_alpha = max_do * DRY_O2_HZ + max_dn * DRY_N2_HZ;
+        w_up += weight * (2.0 * bin_delta_alpha * range_m).exp();
+        w_down += weight * (-2.0 * bin_delta_alpha * range_m).exp();
+    }
+
+    let bound_up = 10.0 * (w_up / w_sum).log10();
+    let bound_down = -10.0 * (w_down / w_sum).log10();
+    let derived_bound_db = bound_up.max(bound_down);
+    let derived_linear_db = neper_to_db
+        * range_m
+        * ((dloss_dfr_o / w_sum).abs() * DRY_O2_HZ + (dloss_dfr_n / w_sum).abs() * DRY_N2_HZ);
+    (derived_bound_db, derived_linear_db)
+}
+
 fn id(name: &str) -> SpeciesId {
     SpeciesId::new(name).unwrap()
 }
@@ -563,14 +658,19 @@ fn composition_changes_the_band_level_at_100_m_as_the_relaxation_law_predicts() 
         (measured - predicted).abs() <= NUMERICS_BAND_DB,
         "oxygen arm: rendered {measured} dB against per-bin {predicted} dB"
     );
-    let sensitivity_pass = sensitivity <= DRY_TERM_SENSITIVITY_DB;
+    let (derived_dry_term_bound_db, derived_dry_term_linear_db) =
+        derived_dry_term_sensitivity_db(&near_15, &state_15, water_percent);
     println!(
-        "{{\"bead\":\"pexfp.18\",\"test\":\"observer_relaxation_amount_ungated\",\"row\":\"oxygen arm dry-term sensitivity\",\"sensitivity_db\":{sensitivity},\"declared_db\":{DRY_TERM_SENSITIVITY_DB},\"pass\":{sensitivity_pass},\"status\":\"{}\"}}",
-        if sensitivity_pass {
-            "passed"
-        } else {
-            "FAILED against the declared gate, open finding on pexfp.18"
-        }
+        "{{\"bead\":\"pexfp.371\",\"test\":\"observer_relaxation_amount_derived_sensitivity\",\"row\":\"oxygen arm dry-term sensitivity\",\"sensitivity_db\":{sensitivity},\"derived_bound_db\":{derived_dry_term_bound_db},\"derived_linear_db\":{derived_dry_term_linear_db},\"historical_flat_spectrum_db\":{HISTORICAL_FLAT_SPECTRUM_DRY_TERM_DB},\"source\":\"derived from rendered near-field spectrum and analytic relaxation-law derivative (ruling 6263; 0.008 not re-declared)\",\"pass\":{}}}",
+        sensitivity <= derived_dry_term_bound_db
+    );
+    assert!(
+        sensitivity <= derived_dry_term_bound_db,
+        "oxygen arm dry-term sensitivity {sensitivity} dB exceeded spectrum-derived bound {derived_dry_term_bound_db} dB"
+    );
+    assert!(
+        derived_dry_term_bound_db <= OXYGEN_ARM_BAND_DB,
+        "spectrum-derived dry-term bound {derived_dry_term_bound_db} dB exceeded oxygen-arm band {OXYGEN_ARM_BAND_DB} dB"
     );
     assert!((measured - predicted).abs() + sensitivity <= OXYGEN_ARM_BAND_DB);
 }

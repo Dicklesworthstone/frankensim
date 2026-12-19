@@ -34,16 +34,28 @@ fn observer_json(info: PlatePerformanceInfo) -> String {
         GasAbsorptionModel::MolecularRelaxation => "relaxation",
     };
     let omission = filter.absorption.relaxation_omitted;
-    let convention_db = omission.map_or_else(|| "null".into(), |value| {
-        let OmissionBound::StandardAirConvention { db } = value.bound;
-        format!("{db:e}")
-    });
+    let (omission_kind, omission_db, convention_db, omission_scope) = match omission.map(|value| value.bound) {
+        None => ("null", "null".into(), "null".into(), "none"),
+        Some(OmissionBound::StandardAirConvention { db }) => (
+            "\"standard-air-convention\"",
+            format!("{db:e}"),
+            format!("{db:e}"),
+            "standard-air convention is not a bound for arbitrary gas mixtures",
+        ),
+        Some(OmissionBound::RateFree { db }) => (
+            "\"rate-free\"",
+            format!("{db:e}"),
+            "null".into(),
+            "rate-free upper bound from composition and vibrational modes for any positive relaxation rates",
+        ),
+    };
     format!(",\"observer\":{{\"law\":\"{law}\",\"declared\":true,\"taps\":{},\
         \"latency_s\":{:e},\"low_frequency_delay_s\":{:e},\"receiver_delay_s\":{:e},\
         \"truncated_energy\":{:e},\"budget_energy\":{:e},\
         \"classical_absorption_omitted\":{},\"molecular_relaxation_omitted\":{},\
+        \"omission_bound_kind\":{omission_kind},\"omission_bound_db\":{omission_db},\
         \"molecular_omission_standard_air_convention_db\":{convention_db},\
-        \"omission_scope\":\"standard-air convention is not a bound for arbitrary gas mixtures\"}}",
+        \"omission_scope\":\"{omission_scope}\"}}",
         filter.taps, filter.latency_s, filter.low_frequency_delay_s, filter.receiver_delay_s,
         filter.truncated_energy, filter.budget_energy,
         filter.absorption.law == GasAbsorptionModel::Lossless, omission.is_some())

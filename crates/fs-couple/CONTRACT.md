@@ -17,6 +17,24 @@
 
 ## New sections (newest first)
 
+### Rate-free omitted-relaxation bound (`OmissionBound::RateFree`, `frankensim-irp-v5-instrument-realism-pexfp.371`)
+
+`air_path::OmissionBound` now distinguishes `OmissionBound::RateFree { db }` (label
+`"rate-free"`) from `OmissionBound::StandardAirConvention { db }` (label
+`"standard-air-convention"`), with `air_path::relaxation_omission_for_medium` and
+`air_path::relaxation_omission_for_record` backed by
+`fs_material::relaxation::rate_free_vibrational_bound` (zero enumeration-ratchet additions):
+
+- **Selection:** Explicit species records (`GasRecord::Mixture` or `GasRecord::Thermochemical`)
+  whose present species all appear in `known_species_vibrational_modes` receive
+  `OmissionBound::RateFree { db }` (covering Stokes-Kirchhoff plus the exact multi-reservoir
+  complex-`c_v` relaxation envelope). `GasRecord::Legacy` records and mixtures containing any
+  unlisted species retain `OmissionBound::StandardAirConvention { db }`.
+- **Receipt propagation:** `air_path::input::observer_filter` attaches the record-aware omission
+  bound whenever `StokesKirchhoff` or `Lossless` is selected, and `music_render` plate provenance
+  JSON (`plate_input.rs`) emits `omission_bound_kind`, `omission_bound_db`,
+  `molecular_omission_standard_air_convention_db`, and `omission_scope` naming which label applies.
+
 ### Floating rigid-body multi-span termination junction (`frankensim-wcoys`)
 
 `floating_termination::FloatingTermination` couples `N >= 1` tensioned waveguide spans
