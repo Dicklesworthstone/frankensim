@@ -522,9 +522,9 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-12-17:
+As of 2026-12-18:
 
-- `crates/` holds 169 flat `fs-*` crates (164 in the native workspace, 5
+- `crates/` holds 170 flat `fs-*` crates (165 in the native workspace, 5
   standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
@@ -1090,9 +1090,10 @@ As of 2026-12-18 (replace the dated facts when they change):
   receipt describes the current tree. Do not cite it as current evidence.
 - `README.md` was revised through 2026-12-18. Its count badges and capability
   matrix are derived; `cargo run -p xtask -- check-docs` checks them.
-- The shared checkout's `.git/index.lock` has frozen its index since
-  2026-12-17 23:55Z, so `git status` there shows committed files as staged
-  changes (`MM`). Compare files with `git diff HEAD`, not with the index.
+- The shared checkout's index works again: the owner cleared the stale
+  `.git/index.lock` on 2026-12-18, so `git status` there is correct. A landing
+  built in a private index must also update the shared index for the paths it
+  landed; otherwise the next plain `git commit` silently reverts them.
 
 ---
 

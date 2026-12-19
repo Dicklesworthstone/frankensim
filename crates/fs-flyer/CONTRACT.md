@@ -876,7 +876,8 @@ advancing an OU clock or consuming randomness. Legacy `AirScenario` constants
 cannot override the material state. Homogeneous gas and the existing SimLoop
 initialization/checkpoint behavior remain unchanged.
 
-`OpenLoopDesign::force_buildup_in_atmosphere` and its evolving counterpart
+`AtmosphericForceBuildup::force_buildup_in_atmosphere` (a trait here, because
+`fs-airscrew` owns `OpenLoopDesign`) and its evolving counterpart
 subtract the sampled local wind from explicit inertial ground velocity, use
 the shared longitudinal frame transform, and send this sample's density into
 the original wing, drag and propeller load solve. G0/G3 tests compare the full
