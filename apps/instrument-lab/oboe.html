@@ -9,87 +9,180 @@
 </head>
 <body>
 <main>
-  <header>
-    <div class="eyebrow"><b>FrankenSim</b> <span>/</span> Wind instruments</div>
-    <a href="#method">How it works ↓</a>
+  <header class="line">
+    <div><b>FrankenSim</b><span class="kicker">Instrument lab</span></div>
+    <nav><a href="#listening">Listening guide</a><a href="#method">How it works</a></nav>
   </header>
   <div class="heading">
     <h1>Oboe<span>.</span></h1>
-    <div class="title"><div class="eyebrow">Johann Sebastian Bach &nbsp; · &nbsp; BWV 1013</div>
-      <h2>Partita in A minor</h2></div>
-    <div class="settings">
-      <select id="room" aria-label="Room at the microphone">
-        <option>Recital hall</option><option>Small club</option>
-      </select>
-      <div class="swap" role="group" aria-label="Air inside the bore">
-        <button data-gas="0" aria-pressed="true">Warm breath</button>
-        <button data-gas="1" aria-pressed="false">Dry air</button>
-      </div>
-    </div>
+    <div><div class="kicker">J. S. Bach &nbsp; · &nbsp; BWV 1013</div>
+      <h2>Partita in A minor <i>for solo oboe</i></h2></div>
+    <button id="study" aria-pressed="false">
+      <svg viewBox="0 0 48 30" width="44" aria-hidden="true"><path d="M0 17h48M0 21h48M8 17l23-10m-6 7 16-7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="32" cy="7" r="4"/><circle cx="8" cy="20" r="6"/></svg>
+      <span><small>Try the experiment</small><strong id="question">Can a pinhole raise an octave?</strong></span> <span>→</span>
+    </button>
   </div>
-  <section class="desk" aria-label="Simulation">
-    <div class="studio">
-      <div class="window">
-        <canvas id="oboe" tabindex="0" aria-label="Oboe. Drag to orbit, scroll to zoom, Home to reset."></canvas>
-        <div id="load" role="status">Preparing the oboe…</div>
-        <button id="reset" title="Reset camera" aria-label="Reset camera">↺</button>
-        <span id="hint">Drag to orbit &nbsp;·&nbsp; Scroll to zoom</span>
-        <span id="renderer"></span>
-      </div>
-      <div id="views" role="group" aria-label="Camera">
-        <button data-view="instrument" aria-pressed="true">Instrument</button>
-        <button data-view="reed" aria-pressed="false">Double reed</button>
-        <button data-view="bore" aria-pressed="false">Bore</button>
-        <button data-view="vents" aria-pressed="false">Vents</button>
-      </div>
+  <div id="choices">
+    <nav id="dances" aria-label="Movements"></nav>
+    <div id="studies" hidden>
+      <div class="swap"><button data-take="0" aria-pressed="true">Open vent ③</button><button data-take="1" aria-pressed="false">Plug it</button></div>
+      <button id="freeze">Freeze after closure</button><button id="recover">After the drop</button>
     </div>
-    <aside>
-      <div class="line"><span class="eyebrow" id="topic">The instrument</span><span id="stamp"></span></div>
-      <p id="caption"></p>
-      <dl>
-        <div><dt>Reed gap</dt><dd id="slit">—</dd></div>
-        <div><dt>Inlet pressure</dt><dd id="pressure">—</dd></div>
-        <div><dt>Jet flow</dt><dd id="flow">—</dd></div>
-        <div><dt>Open pads</dt><dd id="pads">—</dd></div>
-      </dl>
-      <div class="inset">
-        <div class="line"><span class="eyebrow">Inside 20 ms</span><span id="slice"></span></div>
-        <canvas id="plot" aria-label="Signed blade separation and pressure traces over twenty milliseconds"></canvas>
-        <div class="line legend"><span>Reed gap</span><span>Pressure</span><span id="contact"></span></div>
-        <button id="slow" aria-pressed="false">Inspect at 1/100 speed</button>
-        <input id="scrub" type="range" min="0" max="239" value="0" aria-label="Frame in 20 millisecond capture" hidden>
-      </div>
-    </aside>
-  </section>
-  <nav id="dances" aria-label="Movements"></nav>
-  <section class="player" aria-label="Performance">
-    <button id="play" aria-label="Play" disabled><svg width="26" height="26" viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12L6 21Z"/></svg></button>
-    <div class="rail">
-      <div class="line"><span id="clock">0:00</span><span id="note"></span><span id="total"></span></div>
+    <div id="gas" class="swap" role="group" aria-label="Air inside the bore">
+      <button data-gas="0" aria-pressed="true">Warm breath</button>
+      <button data-gas="1" aria-pressed="false">Dry air</button>
+    </div>
+    <select id="room" aria-label="Microphone and room">
+      <option>Over the keys</option><option>Recital hall · 1.5 m</option><option>Small club · 1.5 m</option>
+      <option>Direct · no walls</option><option selected>Stereo · recital</option>
+    </select>
+  </div>
+  <div id="console">
+    <section class="player" aria-label="Performance">
+      <button id="play" aria-label="Play" disabled><svg width="22" height="22" viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12L6 21Z"/></svg><span>Play</span></button>
       <div class="timeline">
-        <canvas id="roll" aria-label="Written pitches across the four movements"></canvas>
-        <input type="range" min="0" step="0.01" id="seek" value="0" aria-label="Performance position">
+        <canvas id="roll" aria-label="Written pitches and pitch flags"></canvas>
+        <input type="range" min="0" step="0.001" id="seek" value="0" aria-label="Performance position">
       </div>
+      <div class="time"><span id="clock">0:00</span> / <span id="total"></span></div>
+      <div class="transport">
+        <button id="focus" aria-pressed="false" aria-label="Zoom to the current phrase">Phrase</button>
+        <select id="speed" title="Playback speed changes pitch" aria-label="Playback speed, alters pitch">
+          <option value="1">1×</option><option value="0.75">¾×</option><option value="0.5">½×</option><option value="0.25">¼×</option>
+        </select>
+        <button id="repeat" aria-pressed="false">Loop bar</button>
+      </div>
+    </section>
+    <div class="line strip">
+      <div id="bars">
+        <button id="prev" aria-label="Previous bar">‹</button>
+        <select id="bar" aria-label="Choose a bar"></select>
+        <button id="next" aria-label="Next bar">›</button>
+      </div>
+      <span id="note"></span><span id="context"></span>
+      <button id="slow" aria-pressed="false">Inspect at 1/100 speed</button>
     </div>
-    <button id="focus" aria-pressed="false" aria-label="Zoom the score to the current phrase">Phrase</button>
-  </section>
-  <p id="notice" role="status">Research preview · Some notes jump register or fall silent. Room echoes can also confuse the pitch estimate.</p>
-  <div class="compare"><span id="comparison"></span><button id="jump">Next pitch flag →</button></div>
+    <div id="questionBar" hidden>
+      <span class="kicker" id="moment"></span>
+      <p id="questionText"></p>
+      <a href="#listening">All passages ↓</a>
+    </div>
+    <div class="desk">
+      <section class="studio" aria-label="Simulation">
+        <div id="views" class="tabs" role="group" aria-label="View">
+          <button data-view="instrument" aria-pressed="true">Oboe</button>
+          <button data-view="player">Player</button>
+          <button data-view="reed">Reed</button>
+          <button data-view="keys">Keys</button>
+          <button data-view="octave">Octave</button>
+          <button data-view="vents">Airflow</button>
+          <button data-view="bore">Cutaway</button>
+          <button data-view="waves">Waves</button>
+          <button data-view="field">Radiation</button>
+          <button id="expand" aria-label="Expand view" title="Expand or restore" aria-pressed="false">⛶</button>
+        </div>
+        <div class="window">
+          <canvas id="oboe" tabindex="0" aria-label="Oboe. Drag to orbit, scroll to zoom, Home to reset."></canvas>
+          <canvas id="leaders" aria-hidden="true"></canvas>
+          <button class="callout" id="atReed" hidden title="Look between the blades">
+            <span>Double reed ↗</span><strong id="airGap"></strong><small id="wind"></small>
+          </button>
+          <button class="callout" id="atBell" hidden title="See the flow through all outlets">
+            <span>Bell flow ↗</span><strong id="bellFlux"></strong><canvas id="bellPulse" aria-label="Bell volume flow over the captured 20 milliseconds"></canvas>
+          </button>
+          <canvas id="field" tabindex="0" hidden aria-label="Direct pressure. Click a listening point or move it with the arrow keys."></canvas>
+          <canvas id="waves" tabindex="0" hidden aria-label="Space-time pressure. Select a tap and instant, or use the left and right arrows to move along the bore."></canvas>
+          <canvas id="player" tabindex="0" hidden aria-label="Player's gestures. Select a time or use the arrow keys to seek."></canvas>
+          <div id="scale" class="swap" hidden><button data-span="4" aria-pressed="true">4 s</button><button data-span="1">1 s</button><button data-span=".2">200 ms</button></div>
+          <canvas id="slitView" hidden aria-label="Effective reed slit with vertical scale enlarged"></canvas>
+          <div id="load" role="status">Preparing the oboe…</div>
+          <div id="camera">
+            <button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button>
+            <button id="reset" title="Reset camera" aria-label="Reset camera">↺</button>
+            <button id="tags" title="Instrument labels" aria-pressed="true" aria-label="Instrument labels">i</button>
+          </div>
+          <span id="renderer"></span>
+          <div id="overlay"><span id="cue"></span><strong id="gauge"></strong></div>
+          <div id="partials" hidden><select id="harmonic" aria-label="Harmonic"></select><button id="solo" aria-pressed="false">Isolate outlet</button><button id="amplitude" aria-pressed="false">Peak map</button></div>
+          <div id="probe" hidden><span id="probeRange"></span><strong id="probePeak"></strong><span id="cancel"></span></div>
+        </div>
+        <div id="keystrip">
+          <div><span id="portLabel">Outlets</span><span id="portFlow"></span></div>
+          <div id="ports" role="group" aria-label="Select an outlet. Bar height shows RMS volume flow."></div>
+        </div>
+        <div class="caption"><span class="kicker" id="topic"></span> <span id="caption"></span></div>
+      </section>
+      <aside>
+        <div class="tabs" role="group" aria-label="Physical quantities">
+          <button data-mode="wave" aria-pressed="true">Pulse</button>
+          <button data-mode="force">Forces</button>
+          <button data-mode="loop">Cycle</button>
+          <button data-mode="work">Power</button>
+          <button data-mode="spectrum">Spectrum</button>
+        </div>
+        <div id="readout">
+          <div class="line"><span class="kicker" id="scope"></span><span id="stamp"></span></div>
+          <canvas id="plot" tabindex="0" aria-label="Probe traces. Select a time to freeze a frame."></canvas>
+          <p id="reading"></p>
+        </div>
+      </aside>
+    </div>
+    <section id="micro" hidden aria-label="Inspect the vibration">
+      <button id="back" aria-label="Previous frame">−1</button><button id="cycle">Hold</button><button id="forward" aria-label="Next frame">+1</button>
+      <input id="scrub" type="range" min="0" max="239" value="0" aria-label="Frame in 20 millisecond capture">
+      <span id="elapsed"></span><button id="exit">Done</button>
+    </section>
+    <div id="score"></div>
+    <section id="trial" hidden>
+      <canvas id="chart" aria-label="Both measured pitches. Select a point to seek."></canvas>
+      <div><h3>A note with a memory</h3>
+        <p>One key moves for one second. Breath stays at 7.9 kPa. Watch the pitch after the pad closes at 2.11 s. How long does the upper register survive?</p>
+        <p>Gold follows the vented run. Teal keeps the vent sealed. Select either take above to hear it.</p>
+      </div>
+    </section>
+    <div class="line summary"><span id="slit"></span><span id="pressure"></span><span id="flow"></span><span id="pads"></span><span id="slice"></span></div>
+  </div>
+  <div class="line compare"><div><p id="notice" role="status">Research preview · Some intervals miss their register. Listen for the difference between the score and the sound.</p>
+    <span id="comparison"></span></div><button id="jump">Next pitch flag →</button></div>
   <section id="listening">
-    <h2>Six places to listen</h2>
-    <p>Play a phrase here or open the same passage in Jihyun Park’s performance. The two interpretations move at different speeds.</p>
+    <div class="kicker">Guided listening &nbsp; / &nbsp; 06 passages</div>
+    <h2>Follow a phrase through the oboe</h2>
+    <p>Play a passage here, then hear Jihyun Park play it. Each performance has its own pulse. Choose Inspect to pause on a detail inside that phrase. Use the slider or the arrow keys to move one frame at a time.</p>
     <div id="passages"></div>
   </section>
   <section id="method">
-    <h2>When the blades meet</h2>
-    <p>Choose Double reed, then Inspect. Two cane blades part under their own spring force and close as the pressure difference grows. Watch the gap reach zero and compare it with the pressure wave returning from the bore. Move the slider to examine a single closure.</p>
-    <p>Each air setting is a separate continuous Rust simulation. The warm column follows a temperature and gas profile along the instrument. Dry air replaces it with uniform room air at 20 °C. Both runs use the same fingers, breath, tongue and lips.</p>
-    <p>The strip shows Bach’s written pitches. Choose Phrase for a closer look and drag to seek. Red ticks mark notes where the estimated microphone pitch differs by more than 150 cents. A semitone is 100 cents. Select Next pitch flag to hear the lead-in. The estimate uses a short window 60% through each note. A strong harmonic or a room reflection can confuse it. A dash means no clear period was found.</p>
-    <p>The 648 mm Conservatoire model uses an authored bore and reed, 23 moving apertures and a single symmetric blade mode. Key linkages, angles, outer surfaces, pad travel and blade curvature are illustrations. The bore colours show signed pressure up to ±30 kPa. Arrows show volume flow up to ±1,000 mL/s. Amber is positive or outward, cyan negative or inward. Both scales compress large values.</p>
-    <p>Ordinary playback samples the field 60 times a second. The scope shows a separate 12 kHz capture beginning halfway through the displayed second. Inspection pauses sound and repeats that exact 20 ms interval. Negative gaps in the contact model represent compression. The visible opening stops at zero.</p>
-    <p>Listen to the last note of a dance in each room. The same 24 openings radiate into a timber recital hall (8.6 × 12.7 × 5.7 m) or a small club (9 × 6.5 × 3.2 m). Both keep the microphone 1.5 m from the bell. The wall and air losses are estimates. Sound in the room never drives the reed.</p>
-    <p>Playback uses the untouched microphone pressure at 20 Pa full scale. Park’s recording guided the choice of tempi and repeats. All the sound here comes from the model.</p>
-    <p><a href="https://www.youtube.com/watch?v=yBP2V7-Uuw8">Listen to Jihyun Park’s performance ↗</a> &nbsp; · &nbsp; <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528">Jacob Shapiro’s public-domain edition ↗</a></p>
+    <div class="kicker">Inside the model</div>
+    <h2>From breath to the back of the room</h2>
+    <details open><summary>What makes the reed sing?</summary>
+      <p>Air accelerates through the slit between two pieces of cane. A greater pressure drop draws the blades together, pinching off the jet. The spring of the cane opens the slit again. Downstream, some of the pressure wave travels back up the cone. Its arrival changes the pressure drop driving the blades. That feedback can sustain a tone.</p>
+      <p>Choose Reed and Inspect. A rose line marks the part of the width in contact. The slit is slightly uneven, so one side can still pass air when the centre reaches zero. Compare the mean open height with the signed centre gap. A negative gap represents elastic compression. The contact force resists further closing.</p>
+      <p>Forces uses positive for opening. A force does work when the blades move with it. Power uses the products at all 288 integration steps in each millisecond. The jet also loses energy and the blades store and release it. The three traces are selected transfers, so their sum need not vanish.</p>
+    </details>
+    <details><summary>How does the player shape the phrase?</summary>
+      <p>Try Player at the last bar of the Allemande. The four curves are instructions to an oboist model. Actual breath pressure and the unloaded opening follow them at limited rates. The white markers show where the simulated breath, lip setting and support have reached at the displayed instant. The tongue presses on the blades before an attack. Zoom to 200 ms to see why a slur needs no fresh tongue stroke.</p>
+      <p>Support 0 and 1 are the softer and firmer loads on the reed card. Above 1, each additional unit advances an estimated clamp by a millimetre along the cane. This shortens the vibrating blade. Its mass and area fall and its stiffness rises. The high A takes 1.25 mm of additional travel.</p>
+      <p>Choose Cycle and Inspect. The top curve follows opening against the force of the air. On a gold segment, force and motion have the same sign and the air drives the blade. On a teal segment, the blade gives energy back. The second curve shows how the jet can slow even as pressure rises, because the aperture is closing.</p>
+    </details>
+    <details><summary>Why can one fingering give two notes?</summary>
+      <p>Each fingering favours several standing waves. The tiny third vent lets pressure escape near a high-pressure part of one mode. A mode with less pressure there is less affected. Try the experiment and freeze just after closure. The two runs have the same input and open holes then, yet the waves already in the tube differ. Even the player’s tongue stays still.</p>
+      <p>Choose Waves. Read down one column to see pressure change at one place, or across a row for the shape of the wave at an instant. Count cycles at the tip. A pressure node looks like a persistent dark stripe. The faint envelope plots the root mean square at each tap on a linear scale.</p>
+      <p>The warm run uses a temperature and gas profile along the bore. Dry air substitutes uniform room air at 20 °C. Changing the speed of sound shifts the resonances. Try both on a leap. The lips, tongue, breath and fingers make exactly the same gestures in each run.</p>
+    </details>
+    <details><summary>Where does the sound come out?</summary>
+      <p>Each of the 23 holes and the bell has its own flow. Select a bar on the instrument to locate a hole. Bar height follows RMS flow within the capture, relative to the strongest outlet. A strong flow need not make the strongest sound at your ear. Waves arrive with different delays and can cancel.</p>
+      <p>Radiation projects the outlets onto the bore axis. It adds outgoing spherical pressure waves with their relative phases from the simulation. Drag the white ring or move it with the arrow keys to sample one harmonic. These calculations omit the walls. Moving the ring leaves playback alone.</p>
+      <p>Inspect shows a moving pressure wave. Some places go dark twice a cycle simply because the pressure passes through zero. Choose Peak map to see which places stay quiet. Cancellation is the fraction lost when the waves add with their actual phases, compared with the sum of their individual peak pressures. Isolate one outlet for comparison. The map masks the first 45 mm around each active source.</p>
+      <p>In Spectrum, read frequency across the top plot and up the lower one. On the lower plot the gold line follows playback. The white tick marks the short capture above. Select a time below to pause, then a harmonic above to see how the outlets combine at that frequency. The colours run from deep blue at −72 dB to pale gold at +6 dB relative to 1 Pa peak.</p>
+      <p>Two microphones 17 cm apart record the stereo recital. The scope and pitch estimate use the left microphone. Both microphones receive all 24 outlets, with their own distances and delays. There is no stereo widening or panning.</p>
+      <p>The mono spot sits 20 cm above the instrument in a timber room (8.6 × 12.7 × 5.7 m). Direct uses the same position with reflections omitted. Compare the more distant seat 1.5 m beyond the bell, then that seat in a small club (9 × 6.5 × 3.2 m). Reflections reach the microphone only.</p>
+    </details>
+    <details><summary>Which parts are measured, calculated or drawn?</summary>
+      <p>FrankenSim advances one symmetric mode of a double reed coupled to a conical air column at 288 kHz. The 648 mm Conservatoire bore, lip loads, fingerings, articulation, cane contact and jet recovery are estimates. Exterior woodwork, lever linkages, pad travel and blade contours away from the slit illustrate that model. The cutaway spreads a paired port for clarity.</p>
+      <p>The steelwork follows the calculated pad lifts. The bore shows 64 pressure taps. Gold means compression or outward flow and teal means rarefaction or inward flow. The colour and arrow scales compress large magnitudes. Playback samples motion at 60 Hz, too slowly to follow a cycle. Inspect pauses sound and repeats one 20 ms capture at 12,000 samples per second. Four such captures start every second, 100 ms into each quarter second.</p>
+      <p>The staff follows the written score. Breath marks, slurs and timing describe this interpretation. Pitch flags mark microphone estimates more than 150 cents from the written note, a semitone and a half. Estimates use a short window 60% through each note. Resonance, echoes, ornaments and weak attacks can all mislead the detector. A dash means the period is unclear. Slower playback also lowers pitch. The readouts always use the original clock.</p>
+      <p>Every sound comes from the model at a single scale of 20 Pa full scale. Park’s recording informed the reading of the score, pulse and breaths. Its audio is absent from this player.</p>
+      <p><a href="https://www.youtube.com/watch?v=yBP2V7-Uuw8">Jihyun Park’s performance ↗</a> · <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528">Jacob Shapiro’s public-domain edition ↗</a> · <a href="https://arxiv.org/abs/physics/0607011">Almeida et al. on double reeds ↗</a></p>
+    </details>
     <small id="credit"></small>
   </section>
 </main>

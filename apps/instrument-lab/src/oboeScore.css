@@ -1,0 +1,43 @@
+.oboe-score {
+  container-type: inline-size;
+  min-width: 0;
+  color: #f6efdf;
+  background: #191e20;
+}
+.oboe-score > div {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  padding: 8px 14px 0;
+  font: 500 13px/1.3 Inter, system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.oboe-score .dance {font: 490 19px/1.15 Fraunces, Georgia, serif; letter-spacing: -.03em}
+.oboe-score .location {border-left: 1px solid #585d5b; padding-left: 14px; min-width: 132px}
+.oboe-score .written {font-weight: 710; color: #ffc264}
+.oboe-score .note-name::before {content: "Written "; font-weight: 500; color: #c3c1b5}
+.oboe-score .articulation {color: #c3c1b5}
+.oboe-score .mark {color: #ffc264}
+.oboe-score .mark:empty {display: none}
+.oboe-score .jump {margin-left: auto; color: #78dfce}
+.oboe-score canvas {display: block; width: 100%; height: 136px; touch-action: manipulation}
+.oboe-score canvas:focus-visible {outline: 2px solid #78dfce; outline-offset: -2px}
+@container (width < 965px) {
+  .oboe-score .mark {display: none}
+}
+@container (width < 840px) {
+  .oboe-score > div {font-size: 12px; gap: 9px; padding-inline: 8px}
+  .oboe-score .location {min-width: 102px; border: 0; padding: 0}
+  .oboe-score .dance {display: none}
+  .oboe-score .note-name::before {content: none}
+  .oboe-score canvas {height: 126px}
+}
+@container (width < 530px) {
+  .oboe-score .articulation {display: none}
+  .oboe-score .jump {font-size: 11px}
+  .oboe-score canvas {height: 120px}
+}
+@container (width < 280px) {
+  .oboe-score .jump {display: none}
+}

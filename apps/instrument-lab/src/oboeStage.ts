@@ -4,6 +4,7 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { drilled, keywork, portLayout } from "./oboeMechanism";
 
 type Geometry = { bore: number[][]; holes: number[][] };
 type Point = [number, number];
@@ -12,6 +13,7 @@ type Patches = Map<T.Material, T.BufferGeometry[]>;
 const vector = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
 const pi = Math.PI;
 const holes = 23, stations = 64, pads = 5, flows = pads + holes, pressure = flows + holes;
+const hydraulic = pressure+stations, openWidth=hydraulic+1, spread=hydraulic+2;
 const clamp = T.MathUtils.clamp;
 const mix = T.MathUtils.lerp;
 const neutral = new T.Color(0x223849);
@@ -37,10 +39,6 @@ function assemble(parent: T.Object3D, parts: Patches) {
     for (const piece of pieces) piece.dispose();
   }
   parts.clear();
-}
-
-function ball(x: number, y: number, z: number, rx: number, ry = rx, rz = rx) {
-  return new T.SphereGeometry(1, 24, 14).scale(rx, ry, rz).translate(x, y, z);
 }
 
 function lathe(profile: Point[], segments = 80, cut = false) {
@@ -78,12 +76,97 @@ function grain(base: number, streak: number, weave = false) {
   return map;
 }
 
-// The reed-blade derivation card supplies the 7.1 → 5.2 mm width, 11 mm
-// scrape, 0.06 → 0.48 → 0.58 mm wall and 4.4 mm crown radius. Only the
-// mid-slit separation is solved. Bend, edge taper and symmetry are a loft
-// illustrating that coordinate, not independent modal measurements.
+// The fibre direction follows x around each shoulder. The same pores break
+// up dye, relief and polish, so highlights track the growth of the wood
+// as the instrument turns. No part of this finish enters the air model.
+function grenadilla() {
+  const w=768, h=1024;
+  const color=new Uint8Array(w*h*4), normal=new Uint8Array(color.length), gloss=new Uint8Array(color.length);
+  let seed=76121;
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296-.5);
+  const fibres=Float32Array.from({length:w},random);
+  for(let j=0;j<h;j++) {
+    const a=2*pi*j/h, bend=1.24*Math.sin(a)+.55*Math.cos(3*a);
+    for(let i=0;i<w;i++) {
+      const k=4*(j*w+i), phi=2*pi*i/w, slow=Math.sin(21*phi+a), depth=Math.cos(14*phi+2*a);
+      const offset=i+bend+.27*slow+.1*depth, left=Math.floor(offset);
+      const line=mix(fibres[(left+w)%w]!,fibres[(left+1+w)%w]!,offset-left);
+      const wave=Math.cos(101*phi+3.3*slow+1.92*depth+1.12*Math.sin(4*phi+a));
+      const pore=(1+Math.sin(4*a+156*phi))*.5*(line+.5)**5;
+      const streak=.71+.064*wave+.62*line+.135*depth+.055*slow+.12*random();
+      const amber=(.5+.5*Math.sin(5*phi+.18*Math.sin(a)))**2;
+      color[k]=(14+7*amber)*streak;
+      color[k+1]=(11+4*amber)*streak;
+      color[k+2]=(10+3*amber)*streak;
+      color[k+3]=255;
+      normal[k]=128+8*line+1.2*wave+10*pore+1.3*random();
+      normal[k+1]=128+1.65*random();
+      normal[k+2]=normal[k+3]=255;
+      gloss[k]=gloss[k+3]=255;
+      gloss[k+1]=138+7*wave+24*line+10*depth+32*pore;
+    }
+  }
+  function map(bytes:Uint8Array) {
+    const image=new T.DataTexture(bytes,w,h);
+    image.wrapS=image.wrapT=T.RepeatWrapping;
+    image.minFilter=T.LinearMipmapLinearFilter;
+    image.magFilter=T.LinearFilter;
+    image.anisotropy=8;
+    image.generateMipmaps=image.needsUpdate=true;
+    return image;
+  }
+  const dye=map(color);
+  dye.colorSpace=T.SRGBColorSpace;
+  return new T.MeshPhysicalMaterial({map:dye,normalMap:map(normal),roughnessMap:map(gloss),
+    normalScale:new T.Vector2(.42,.42),roughness:.63,specularIntensity:.20,clearcoat:.045,clearcoatRoughness:.26});
+}
+
+// The tip is scraped nearly clear. Small dark vascular bundles appear
+// through the lighter cane as the cut returns to bark at the shoulder.
+function scrapedCane() {
+  const width=512, height=768;
+  const dye=new Uint8Array(width*height*4), relief=new Uint8Array(dye.length);
+  let seed=9557;
+  const noise=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296-.5);
+  const vein=Float32Array.from({length:width},noise);
+  for(let i=0;i<width;i++) {
+    const u=i*2/width-1;
+    for(let j=0;j<height;j++){
+      const x=j*25/height, k=(j*width+i)*4;
+      const n=noise(), m=Math.sin(7*u+.35*x), column=i+.84*m+.37*Math.sin(.95*x+21*u);
+      const a=Math.floor(column);
+      const line=mix(vein[(a+width)%width]!,vein[(a+1+width)%width]!,column-a);
+      const pore=(.5+line)**4*(.64+.36*Math.cos(1.7*x+28*u));
+      const edge=x-11+.8*u*u+.16*line+.07*n;
+      const bark=T.MathUtils.smoothstep(edge,-.28,.45);
+      const tip=1-T.MathUtils.smoothstep(x+.5*u*u,.9,2.7);
+      const pigment=.93-.47*pore+.21*line+.093*n+.057*m;
+      dye[k]=(232-41*bark+19*tip)*pigment;
+      dye[k+1]=(171-67*bark+46*tip)*pigment;
+      dye[k+2]=(94-49*bark+61*tip)*pigment;
+      dye[k+3]=255;
+      relief[k]=128+21*line+10*n;
+      relief[k+1]=128+5*n;
+      relief[k+2]=relief[k+3]=255;
+    }
+  }
+  const map=new T.DataTexture(dye,width,height), normalMap=new T.DataTexture(relief,width,height);
+  for(const t of [map,normalMap]) {
+    t.minFilter=T.LinearMipmapLinearFilter;
+    t.magFilter=T.LinearFilter;
+    t.anisotropy=8;
+    t.generateMipmaps=t.needsUpdate=true;
+  }
+  map.colorSpace=T.SRGBColorSpace;
+  return new T.MeshPhysicalMaterial({map,normalMap,normalScale:new T.Vector2(.5,.5),
+    roughness:.55,clearcoat:.26,clearcoatRoughness:.24,side:T.DoubleSide,vertexColors:true});
+}
+
+// The blade derivation supplies 7.1 → 5.2 mm width, 11 mm scrape,
+// 0.06 → 0.48 → 0.58 mm wall and 4.4 mm crown radius. The solver
+// supplies the slit, not an independent deflection at each surface node.
 function cane(parent: T.Group) {
-  const material = new T.MeshStandardMaterial({ map: grain(0xecaf59, .22), roughness: .59, side: T.DoubleSide });
+  const material = scrapedCane();
   const g = new T.BufferGeometry();
   const xyz: number[] = [], uv: number[] = [], indexes: number[] = [], bend: number[] = [];
   const nx = 60, nz = 36, ring = 2 * (nz + 1);
@@ -127,18 +210,50 @@ function cane(parent: T.Group) {
     const v = i%ring <= nz ? 1 : .026;
     occlusion.setXYZ(i,v,v,v);
   }
-  material.vertexColors = true;
   g.setAttribute("color",occlusion);
   g.setAttribute("position", positions);
   g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   g.computeVertexNormals();
   mesh(parent, g, material);
   mesh(parent, g, material).scale.y = -1;
-  return (gap: number) => {
-    // Negative displacement is compliant contact. Preserve the signed
-    // value in the probe but never pass one cane surface through the other.
-    const opening = Math.max(0,gap) * 1000;
-    for (let i = 0; i < bend.length; i++) positions.setY(i, xyz[3 * i + 1]! + bend[i]! * opening);
+  const local = new Float64Array(nz+1), shift=local.slice();
+  return (sample: Float32Array) => {
+    const gap=1000*sample[2]!, a=1000*sample[spread]!;
+    if (a>0) {
+      // Finite contact: a 5.6 mm effective slit across a 7.1 mm blade.
+      // The two outer strips on either side form the closed rails. Move
+      // the nearest interior vertex onto the boundary u=1-2f so the
+      // positive part has the exact triangular area even at first opening.
+      const f=sample[openWidth]!, count=nz-4;
+      const boundary=clamp(Math.round((1-f)*count),1,count-1);
+      for(let j=0;j<=nz;j++) {
+        const k=j-2;
+        const contact=k===boundary && f>0 && f<1;
+        const u=contact ? 1-2*f : clamp(2*k/count-1,-1,1);
+        const z=j===0 ? -3.55 : j===nz ? 3.55 : 2.8*u;
+        shift[j]=z-3.55*(2*j/nz-1);
+        local[j]=k<0 || k>count || contact || sample[hydraulic]===0 ? 0 : Math.max(0,gap+a*u);
+      }
+    }
+    // The two blades share the displacement equally. Negative motion
+    // denotes contact, never a through-intersection of the skins.
+    for(let i=0;i<=nx;i++) {
+      const x=25*i/nx, flex=.5*Math.max(0,1-x/11)**2;
+      const blend=1-T.MathUtils.smoothstep(x,0,2.5);
+      for(let j=0;j<ring;j++) {
+        const k=j<=nz ? j : ring-1-j, v=i*ring+j;
+        let lift=a>0 ? flex*local[k]! : bend[v]!*Math.max(0,gap);
+        let dz=a>0 ? blend*shift[k]! : 0;
+        // The outside of the cane rounds over the side of the channel.
+        // Only the inside edge has a corner at either end of the slit.
+        if(a>0 && j<=nz && (k===1 || k===nz-1)) {
+          lift=flex*local[k===1 ? 2 : nz-2]!*.7;
+          dz+=(k===1 ? -.385 : .385)*blend;
+        }
+        positions.setY(v,xyz[v*3+1]!+lift);
+        positions.setZ(v,xyz[v*3+2]!+dz);
+      }
+    }
     positions.needsUpdate = true;
     g.computeVertexNormals();
   };
@@ -147,102 +262,9 @@ function cane(parent: T.Group) {
 function interpolate(profile: Point[], x: number) {
   for (let i = 1; i < profile.length; i++) {
     const [a, r] = profile[i - 1]!, [b, s] = profile[i]!;
-    if (x <= b) return mix(r, s, clamp((x - a) / (b - a), 0, 1));
+    if (x <= b && b > a) return mix(r, s, clamp((x - a) / (b - a), 0, 1));
   }
   return profile[profile.length - 1]![1];
-}
-
-/** A turned exterior and illustrative hardware. The table specifies no
- * azimuths, outside radii, pivot arms or pad travel. The paired B-flat
- * holes have separate seats staggered around the same circumference. */
-function keywork(parent: T.Group, series: number[][], outside: Point[], silver: T.Material, alloy: T.Material) {
-  const fixed: Patches = new Map();
-  const pad = new T.MeshStandardMaterial({color: 0x8c6746, roughness: .8});
-  const black = new T.MeshStandardMaterial({color: 0x050403, roughness: .75});
-  const sockets = [-.50,.35,-.14, .79,-.72,.10, -.73,.04,-.62,.62, .08,-.72,.05,.71,.08,-.72,.03,.72,.05,-.6,.1,-.48,.14];
-  // Long nickel pivot rods, shouldered hinge tubes, needle springs and
-  // slotted post heads across the upper and lower key stacks.
-  for (const [start, end, side, posts] of [
-    [71,278,-1,7], [95,283,1,7], [158,267,1.35,4],
-    [293,539,-1,9], [294,517,1,8], [297,443,-1.35,5], [528,605,1,3],
-  ] as const) {
-    const point = (x: number): XYZ => [x, 8.3, side * (interpolate(outside, x) + 1.5)];
-    add(fixed, alloy, wire(.84, point(start), point(end)));
-    for (let i = 0; i < posts; i++) {
-      const step = (end - start) / (posts - 1), x = start + i * step;
-      const [, y, z] = point(x);
-      add(fixed, silver, wire(1.2, [x,y*.52,z*.49], [x,y,z]));
-      add(fixed, silver, ball(x,y,z,2,2.25,2.05));
-      add(fixed, alloy, ball(x,y+1.96,z,1,.6,1));
-      add(fixed, black, wire(.15, [x-.78,y+2.47,z-.31], [x+.78,y+2.47,z+.31]));
-      if (i === posts - 1) continue;
-      add(fixed, silver, wire(1.59, point(x+2), point(x+step-2)));
-      for (const s of [2.8,step-2.8]) add(fixed, silver, ball(...point(x+s),.7,1.85,1.85));
-      add(fixed, alloy, wire(.26, [x,y-1.8,z], [x+step-3,y-.85,z]));
-    }
-  }
-  // Spatulas, thumb rest, long C/B/B-flat couplers and regulating screws.
-  // Stationary hardware provides context for the 23 animated pad cups.
-  for (const [x, side, reach] of [[128,1,20],[220,-1,23],[249,1,20],[262,1,23],[274,1,26],
-    [258,-1,20],[269,-1,24],[381,1,20],[394,1,23],[420,-1,22],[433,-1,26],[446,-1,22]] as const) {
-    const z = side*reach;
-    add(fixed, silver, wire(1.48, [x+7,8,side*14],[x+6,11,z-side*3],[x,15,z]));
-    add(fixed, silver, ball(0,0,0,7.4,1.62,3.75).rotateY(-side*.28).translate(x-3,15,z));
-  }
-  add(fixed,silver,wire(2.9,[361,-12,0],[361,-18,0],[367,-19,0]));
-  add(fixed,silver,ball(367,-19,0,5,1.9,9));
-  add(fixed,black,ball(367,-20,0,4.6,1.6,8.6));
-  for(const [x,span,side] of [[79,62,-1],[107,47,1],[141,61,-1],[175,58,1],
-    [197,42,-1],[235,38,-1],[240,79,1],[308,47,-1],[317,67,1],[365,70,-1],
-    [402,96,1],[432,105,-1],[488,98,1]] as const) {
-    const z = (i:number)=>side*(interpolate(outside,i)+1.5);
-    const end = x+span;
-    add(fixed,silver,wire(1.3,[x,8,z(x)],[x+5,12,z(x)*.79],
-      [x+13,13,z(x)*.75],[end-9,13,z(end)*.75],[end-3,12,z(end)*.81],[end,8,z(end)]));
-    add(fixed,silver,ball(x+10,13,z(x)*.76,3.3,1.4,2.4));
-    add(fixed,alloy,new T.CylinderGeometry(1.3,1.3,1.5,20).translate(x+10,14.4,z(x)*.76));
-    add(fixed,black,wire(.16,[x+9,15.14,z(x)*.76-.35],[x+11,15.14,z(x)*.76+.35]));
-  }
-  const keys = series.map((row, i) => {
-    const x = row[0]! * 1000, r = row[1]! * 500, angle = sockets[i]!;
-    const size = Math.max(2.43, r + 1.65);
-    const body = interpolate(outside,x), seat = body + .76;
-    const mount = new T.Group();
-    mount.position.x = x;
-    mount.rotation.x = angle;
-    parent.add(mount);
-    const pin = new T.Group(), side = angle < 0 || i===21 ? -1 : 1;
-    const arm = side * (body + 1.5) * Math.cos(angle) - 8.3 * Math.sin(angle);
-    const pivot = 8.3 * Math.cos(angle) + side * (body + 1.5) * Math.sin(angle);
-    pin.position.set(0,pivot,arm);
-    mount.add(pin);
-    // Seats are circular rims around the actual bore diameters.
-    const lip = new T.CylinderGeometry(r+.9,r+1.2,1.65,36).translate(0,seat-.87,0);
-    const throat = new T.CylinderGeometry(r,r,.13,36).translate(0,seat,0);
-    for (const piece of [lip,throat]) piece.rotateX(angle).translate(x,0,0);
-    add(fixed, alloy, lip);
-    add(fixed, black, throat);
-    const mobile: Patches = new Map();
-    const level = seat - pivot;
-    const cup = (m:T.Material, g:T.BufferGeometry) => add(mobile,m,g.translate(0,level,-arm));
-    cup(pad, new T.CylinderGeometry(size-.45,size-.72,.88,40).translate(0,.45,0));
-    cup(silver, new T.CylinderGeometry(size-.18,size,1.15,40).translate(0,1.27,0));
-    cup(silver, ball(0,1.76,0,size,.9,size));
-    cup(silver, new T.TorusGeometry(size-.58,.43,8,40).rotateX(pi/2).translate(0,1.99,0));
-    const main = [5,7,10,12,14,16,18].includes(i);
-    if (main) {
-      cup(silver, ball(0,2.68,0,5.8,.95,5.8));
-      cup(silver, new T.TorusGeometry(5.22,.5,12,40).rotateX(pi/2).translate(0,3.1,0));
-      cup(alloy, new T.TorusGeometry(2.15,.39,10,32).rotateX(pi/2).translate(0,3.54,0));
-      cup(black, ball(0,3.58,0,1.81,.19,1.81));
-    }
-    add(mobile,silver,wire(i < 3 ? .94 : 1.38,[0,0,0],[0,level+1,-arm*.53],[0,level+1.58,-arm*.88]));
-    add(mobile,silver,ball(0,0,0,2.8,1.87,1.87));
-    assemble(pin,mobile);
-    return {pin,angle,x,seat,rotation: Math.atan2(Math.min(3.9,.7*r+.65),Math.abs(arm)) * Math.sign(arm)};
-  });
-  assemble(parent,fixed);
-  return keys;
 }
 
 /** Compression only in the palette and glyph length. Values enter in Pa
@@ -272,53 +294,103 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
   wood: T.Material, silver:T.Material, gold:T.Material) {
   const radius = (x: number) => interpolate(bore,x);
   const length = bore[bore.length - 1]![0];
-  // Solid rear half, two section faces and the exposed air. Include every
-  // change of slope even if it falls between the 64 axial probes.
-  mesh(parent, lathe(outside,64,true), wood);
-  const edge = new T.MeshStandardMaterial({map:grain(0x654133,.33),roughness:.72,side:T.DoubleSide});
-  const cut = new T.Shape();
-  const start = outside[0]![0];
-  cut.moveTo(start,radius(start));
-  for (const [x,r] of outside) cut.lineTo(x,r);
-  for (const [x,r] of bore.slice().reverse()) if (x >= start) cut.lineTo(x,r);
-  cut.closePath();
-  const face = new T.ShapeGeometry(cut);
-  mesh(parent,face,edge);
-  mesh(parent,face,edge).scale.y = -1;
   const fixed: Patches = new Map();
-  // Fold the tone-hole chimneys into the cut plane, separating the
-  // overlapping B-flat pair. The sleeved portion is the shortest length
-  // in the card. The counterbore out to the wood surface is illustrative.
-  const inside = new T.MeshStandardMaterial({color:0x060608,roughness:.76});
-  const lids = series.map(([at,d,l],i)=>{
-    const x = at!*1000, width = d!*1000, h = l!*1000, r = radius(x);
-    const side = i===9 ? 1 : -1;
-    const surface = Math.max(r+h,interpolate(outside,x));
-    const c = side*(surface+r)/2;
-    add(fixed,inside,new T.BoxGeometry(width,surface-r,.15).translate(x,c,.16));
-    for (const sign of [-1,1]) add(fixed,gold,new T.BoxGeometry(.51,h,.25)
-      .translate(x+sign*(width/2+.25),side*(r+h/2),.17));
-    const cap = mesh(parent,ball(0,0,0,width/2+1.8,1.37,width/2+1.8),silver);
-    cap.position.x = x;
-    return (v:number) => {cap.position.y = side*(surface+1.37+Math.min(3.9,.35*width+.65)*v)};
-  });
-  // Staple and binding in longitudinal section.
+  const edge = new T.MeshStandardMaterial({map:grain(0x593426,.53),roughness:.72,side:T.DoubleSide});
+  const leather = new T.MeshStandardMaterial({color:0xc49662,roughness:.83});
+  const inside = new T.MeshStandardMaterial({color:0x1e1311,roughness:.69,side:T.DoubleSide});
+  const shell = outside.slice(1,-1);
+  const start=shell[0]![0];
+  const wall=(x:number)=>interpolate(shell,x);
+  const channels=series.map(([at,d,l],i)=>({
+    x:at!*1000,half:d!*500,h:l!*1000,side:i===9 ? 1 : -1,
+  }));
+
+  // Saw through the instrument along x. Leave a window in each cut face
+  // for every chimney. Fold the ports into the drawing plane, putting
+  // the second B-flat on the far side of its almost coincident partner.
+  add(fixed,wood,lathe(outside,80,true));
+  function section(a:number,b:number,side:number) {
+    if(b<=a) return;
+    const cut=new T.Shape();
+    cut.moveTo(a,radius(a));
+    cut.lineTo(a,wall(a));
+    for(const [x,r] of shell) if(x>a && x<b)cut.lineTo(x,r);
+    cut.lineTo(b,wall(b));
+    cut.lineTo(b,radius(b));
+    for(const [x,r] of bore.slice().reverse())if(x>a && x<b)cut.lineTo(x,r);
+    cut.closePath();
+    const face=new T.ShapeGeometry(cut);
+    const {uv,position}=face.attributes;
+    for(let i=0;i<position!.count;i++)uv!.setXY(i,position!.getY(i)/39,position!.getX(i)/134);
+    add(fixed,edge,face.scale(1,side,1));
+  }
   for(const side of [-1,1]){
-    for (const [x,w,d,m] of [[34,28,1.02,gold],[20,11,.82,edge]] as const) {
-      const slope = side*(radius(x+w/2)-radius(x-w/2))/w;
-      add(fixed,m,new T.BoxGeometry(w,d,.56).rotateZ(Math.atan(slope)).translate(x,side*(radius(x)+d/2),0));
+    let a=start;
+    for(const port of channels)if(port.side===side){
+      section(a,port.x-port.half,side);
+      a=port.x+port.half;
     }
-    for (const x of [64,290,551,639]) {
-      add(fixed,silver,new T.BoxGeometry(2,interpolate(outside,x)-radius(x),.3)
-        .translate(x,side*(radius(x)+interpolate(outside,x))/2,.04));
+    section(a,length,side);
+    // The staple, cane and cork are shown around the equivalent inlet.
+    for (const [x0,x1,d,m] of [[0,7,.36,leather],[7,25,.64,leather],[25,72,.56,gold]] as const) {
+      const slope = side*(radius(x1)-radius(x0))/(x1-x0);
+      const x=(x1+x0)/2;
+      add(fixed,m,new T.BoxGeometry(x1-x0,d,.61).rotateZ(Math.atan(slope))
+        .translate(x,side*(radius(x)+d/2),0));
+    }
+    add(fixed,inside,new T.BoxGeometry(29,2,.67).translate(54.5,side*3.3,0));
+    add(fixed,leather,new T.BoxGeometry(29,1.31,.78).translate(54.5,side*3.45,0));
+    for(const x of [292,553]){
+      const mid=(wall(x)+radius(x))/2;
+      add(fixed,inside,new T.BoxGeometry(18,1.28,.29).translate(x,side*mid,.02));
+      add(fixed,leather,new T.BoxGeometry(17,.73,.34).translate(x,side*mid,.04));
     }
   }
-  assemble(parent,fixed);
+  const wrap=new T.MeshStandardMaterial({color:0x591a26,roughness:.73});
+  add(fixed,wrap,lathe([[20,1.56],[21,2.11],[39.5,2.73],[40,2.51]],24,true));
+  for(let x=21;x<40;x+=.41) {
+    const r=1.98+.036*(x-21);
+    add(fixed,wrap,new T.BoxGeometry(.37,2*r,.62).translate(x,0,-.37));
+  }
+  for(const [x,d] of bands) {
+    const r=wall(x);
+    add(fixed,silver,lathe([[x-d/2,r-.53],[x-d/2,r+.48],[x+d/2,r+.48],[x+d/2,r-.53]],48,true));
+    for(const side of [-1,1])add(fixed,silver,new T.BoxGeometry(d,2.22,.66)
+      .translate(x,side*(r-.63),.03));
+  }
 
-  const tick = new T.MeshBasicMaterial({color:0x88a4ad});
-  const baseline = 57;
-  mesh(parent,wire(.28,[0,baseline,0],[length,baseline,0]),tick);
-  for (let x=0; x<=length; x+=100) mesh(parent,wire(.42,[x,baseline-2,0],[x,baseline+2,0]),tick);
+  // The gold sleeve spans the shortest length given in the card.
+  // Counterbores, leather seats and lid travel are illustrative.
+  const lids=channels.map(({x,half,h,side},i)=>{
+    const r=radius(x), surface=Math.max(r+h,wall(x)+.48);
+    const size=half+(i<3 ? 3.4 : 1.61);
+    const tube=(profile:Point[])=>new T.LatheGeometry(profile.map(([y,r])=>new T.Vector2(r,y)),36,pi/2,pi);
+    const channel=tube([[r,half],[r+h,half],[surface,half],[surface,half+.78],
+      [surface-.23,half+.96],[surface-.73,half+.98],[r,half+.56]]);
+    add(fixed,inside,channel.scale(1,side,1).translate(x,0,0));
+    for(const sign of [-1,1]){
+      add(fixed,gold,new T.BoxGeometry(.58,h,.36)
+        .translate(x+sign*(half+.29),side*(r+h/2),.035));
+      add(fixed,silver,new T.BoxGeometry(.93,.55,.53)
+        .translate(x+sign*(half+.465),side*(surface-.275),.08));
+    }
+    const cap=new T.Group();
+    parent.add(cap);
+    cap.rotation.z=side>0 ? 0 : pi;
+    cap.position.x=x;
+    mesh(cap,new T.CylinderGeometry(size-.36,size-.5,.87,36).translate(0,.435,0),leather);
+    mesh(cap,new T.LatheGeometry([[0,.7],[size-.31,.7],[size,.97],[size,1.83],[size-.35,2.23],
+      [size*.6,2.61],[0,2.68]].map(([r,y])=>new T.Vector2(r,y)),36),silver);
+    const travel=i<3 ? 1.47 : Math.min(3.9,.7*half+.65);
+    return (v:number)=>{cap.position.y=side*(surface+travel*v)};
+  });
+  const baseline=95, amplitude=56;
+  const tick=new T.MeshBasicMaterial({color:0xaac6c5,toneMapped:false});
+  add(fixed,tick,wire(.24,[0,baseline,.33],[length,baseline,.33]));
+  for(let x=0;x<=length;x+=100) {
+    add(fixed,tick,wire(.38,[x,baseline-3.3,.51],[x,baseline+3.3,.51]));
+  }
+  assemble(parent,fixed);
 
   // One-dimensional pressure is constant across a plane section. Reuse
   // the same signed field for a second, displaced plot above the bore.
@@ -332,12 +404,16 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
   // Reserve a station between each sample pair for its zero crossing.
   // Without a vertex there a sign reversal makes the two plot triangles
   // overlap, incorrectly painting both colours beyond the pressure node.
-  const size = 2*xs.length-1;
-  const coords = new T.BufferAttribute(new Float32Array(size*12),3);
-  const colors = new T.BufferAttribute(new Float32Array(size*12),3);
+  const size = 2*xs.length-1, steps=20, strip=steps+1, stride=strip+4;
+  const coords = new T.BufferAttribute(new Float32Array(size*stride*3),3);
+  const colors = new T.BufferAttribute(new Float32Array(size*stride*3),3);
   const triangles: number[] = [];
   for (let i=1; i<size; i++) {
-    for (const a of [4*i,4*i+2]) triangles.push(a-4,a-3,a, a-3,a+1,a);
+    for(let j=0;j<stride-1;j++){
+      if(j===steps || j===strip+1)continue;
+      const a=i*stride+j;
+      triangles.push(a-stride,a-stride+1,a, a-stride+1,a+1,a);
+    }
   }
   const g = new T.BufferGeometry();
   g.setAttribute("position",coords);
@@ -345,15 +421,33 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
   g.setIndex(triangles);
   const field = mesh(parent,g,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false}));
   field.frustumCulled = false;
+  // White beads distinguish the individual pressure samples from the
+  // interpolated section, without a separate draw call for each bead.
+  const markers=mergeGeometries(probes.map(x=>new T.SphereGeometry(1.13,8,6).translate(x,0,1.12)));
+  const points=markers.attributes.position!, ref=points.clone();
+  mesh(parent,markers,new T.MeshBasicMaterial({color:0xfff2d8,toneMapped:false})).frustumCulled=false;
   const ink = new T.Color();
+  const arc=Array.from({length:strip},(_,j)=>{
+    const angle=pi*j/steps;
+    return {y:Math.cos(angle),z:-Math.sin(angle),shade:.24+.76*Math.sin(angle)};
+  });
   function mark(i:number,x:number,p:number) {
     const r = radius(x), scale = strength(p/100,300);
-    coords.setXYZ(i,x,r,0);
-    coords.setXYZ(i+1,x,-r,0);
-    coords.setXYZ(i+2,x,baseline,0);
-    coords.setXYZ(i+3,x,baseline+27*Math.sign(p)*scale,0);
     ink.copy(neutral).lerp(p<0?inward:outward,scale);
-    for(let j=0; j<4; j++) colors.setXYZ(i+j,ink.r,ink.g,ink.b);
+    for(let j=0;j<strip;j++){
+      const {y,z,shade}=arc[j]!;
+      coords.setXYZ(i+j,x,y*r,z*r);
+      colors.setXYZ(i+j,ink.r*shade,ink.g*shade,ink.b*shade);
+    }
+    const edge=baseline+amplitude*Math.sign(p)*scale;
+    const k=i+strip;
+    coords.setXYZ(k,x,baseline,0);
+    coords.setXYZ(k+1,x,edge,0);
+    coords.setXYZ(k+2,x,edge-.72,.42);
+    coords.setXYZ(k+3,x,edge+.72,.42);
+    colors.setXYZ(k,ink.r*.065,ink.g*.065,ink.b*.065);
+    colors.setXYZ(k+1,ink.r*.66,ink.g*.66,ink.b*.66);
+    for(let j=2;j<4;j++)colors.setXYZ(k+j,ink.r*1.24,ink.g*1.24,ink.b*1.24);
   }
   return (sample: Float32Array) => {
     lids.forEach((lift,i)=>lift(sample[pads+i]!));
@@ -363,14 +457,23 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
       const p = mix(sample[pressure+lo]!,sample[pressure+lo+1]!,weight);
       if (i) {
         const f=prev*p<0 ? prev/(prev-p) : .5;
-        mark(8*i-4,mix(xs[i-1]!,x,f),prev*p<0 ? 0 : mix(prev,p,f));
+        mark(stride*(2*i-1),mix(xs[i-1]!,x,f),prev*p<0 ? 0 : mix(prev,p,f));
       }
-      mark(8*i,x,p);
+      mark(2*i*stride,x,p);
       prev=p;
     }
-    colors.needsUpdate = coords.needsUpdate = true;
+    const count=points.count/probes.length;
+    for(let j=0;j<probes.length;j++){
+      const p=sample[pressure+j]!;
+      const edge=baseline+amplitude*Math.sign(p)*strength(p/100,300);
+      for(let k=j*count;k<(j+1)*count;k++)points.setY(k,ref.getY(k)+edge);
+    }
+    colors.needsUpdate=coords.needsUpdate=points.needsUpdate=true;
   };
 }
+
+const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[301,.7],
+  [545,1],[551,3.5],[556,.8],[636,1.1],[639,2.7]] as const;
 
 function instrument(scene: T.Group, geometry: Geometry) {
   const body = new T.Group(), keyGroup = new T.Group(), field = new T.Group();
@@ -381,24 +484,50 @@ function instrument(scene: T.Group, geometry: Geometry) {
   model.add(body,keyGroup,field,reed,ports,flow);
   const bore: Point[] = geometry.bore.map(row => [row[0]!*1000, row[1]!*500]);
   const end = bore[bore.length-1]![0], rim = bore[bore.length-1]![1];
-  const silver = new T.MeshStandardMaterial({color:0xf2efe9,metalness:.98,roughness:.185});
-  const alloy = new T.MeshStandardMaterial({color:0xc1afa0,metalness:.88,roughness:.32});
+  const silver = new T.MeshStandardMaterial({color:0xe8ebef,metalness:1,roughness:.14});
+  const bronze = new T.MeshStandardMaterial({color:0xd8a365,metalness:.96,roughness:.21});
   const gold = new T.MeshStandardMaterial({color:0xd6a251,metalness:.91,roughness:.25});
-  const wood = new T.MeshPhysicalMaterial({map:grain(0x0e0b0c,.58),roughness:.3,clearcoat:.17,clearcoatRoughness:.18});
-  const lining = new T.MeshStandardMaterial({color:0x1a0c07,roughness:.76});
-  const thread = new T.MeshStandardMaterial({map:grain(0x78232e,.27,true),roughness:.74});
+  const wood = grenadilla();
+  const lining = new T.MeshPhysicalMaterial({color:0x170d0b,roughness:.58,specularIntensity:.14});
+  const thread = new T.MeshStandardMaterial({color:0x570d1d,roughness:.82});
+  const silk = new T.MeshStandardMaterial({map:grain(0x661323,.32,true),roughness:.5});
+  const cork = new T.MeshStandardMaterial({map:grain(0x925627,.71),roughness:.89});
   const parts: Patches = new Map();
   const open = cane(reed);
-  add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],[48.35,3],[51,3]]));
-  const winding:Point[] = [[18,2.19],[18.5,2.42],[23,2.21],[25,2.17],[36.8,2.91],[37,2.67]];
-  add(parts,thread,lathe([[18,1.55],...winding,[37,2.26]]));
-  for (let i=0; i<41; i++) {
-    const x=18.12+i*.46;
-    add(parts,thread,new T.TorusGeometry(interpolate(winding,x),.084,8,48)
-      .rotateY(pi/2).rotateZ(-.023).translate(x,0,0));
+  add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],
+    [48.35,3],[48.48,2.93],[48.48,interpolate(bore,48.48)],[25,interpolate(bore,25)],[24.7,1.45]]));
+  const winding:Point[] = [[21,1.78],[21.66,1.94],[24,1.93],[31,2.21],[39.5,2.73],[40,2.64]];
+  add(parts,thread,lathe([[21,1.59],...winding,[40,2.31]]));
+  add(parts,cork,lathe([[40,2.53],[40,3.07],[40.16,3.23],[48,3.23],[48.4,2.88]]));
+  class Winding extends T.Curve<T.Vector3> {
+    constructor() {super()}
+    override getPoint(t:number,to=new T.Vector3()) {
+      const x=21.13+t*18.73, phase=2*pi*61*t;
+      const r=interpolate(winding,x)+.03+.014*Math.sin(phase*2.39);
+      return to.set(x,r*Math.cos(phase),r*Math.sin(phase));
+    }
   }
-  for (const [x,r] of [[18,2.12],[19,2.47],[34,2.83],[37,2.83],[38,2.54]] as const) {
-    add(parts,gold,new T.TorusGeometry(r,.16,8,40).rotateY(pi/2).translate(x,0,0));
+  add(parts,silk,new T.TubeGeometry(new Winding(),2048,.157,8));
+  // An elliptical brass tie and a tucked pair of twisted wire tails.
+  for(const x of [14.39,14.65,14.91]) {
+    add(parts,gold,new T.TorusGeometry(2.36,.105,12,64)
+      .rotateY(pi/2).scale(1,.71,1).rotateZ(-.027).translate(x,0,0));
+  }
+  for(const phase of [0,pi]) {
+    const twist:XYZ[]=[];
+    for(let i=0;i<=36;i++) {
+      const x=i/36, t=phase+x*7*pi;
+      twist.push([14.71+3.27*x,.115*Math.sin(t)+.22,2.34-.33*x+.115*Math.cos(t)]);
+    }
+    add(parts,gold,wire(.088,...twist));
+  }
+  for(const sign of [-1,1]) {
+    const path:XYZ[]=[];
+    for(let i=0;i<=18;i++) {
+      const x=21.22+i*.31, a=.95+sign*.089*i, r=interpolate(winding,x)+.2;
+      path.push([x,r*Math.cos(a),r*Math.sin(a)]);
+    }
+    add(parts,silk,wire(.137,...path));
   }
   assemble(reed,parts);
   // A turned finial around the projecting staple, tenons and concave bell.
@@ -409,62 +538,137 @@ function instrument(scene: T.Group, geometry: Geometry) {
     [572,15.93],[589,16.53],[604,17.28],[615,18.29],[622,19.48],[627,21.04],
     [631,23.42],[633,24.62],[635,25.18],[638,25.77],[641,25.86],[643,25.52],
     [645,24.6],[end-1,22.84],[end,21.3],[end,rim]];
-  add(parts,wood,lathe(outside,128));
-  add(parts,lining,lathe([...bore].reverse().filter(([x])=>x>=48),128));
-  for (const [x,d] of [[64,.8],[282,1],[290,3.4],[294,.9],[301,.7],
-    [545,1],[551,3.5],[556,.8],[636,1.1],[639,2.7]] as const) {
+  const layout=portLayout(geometry.holes,outside);
+  const {shell,lumen,walls}=drilled(layout,outside,bore);
+  add(parts,wood,shell);
+  add(parts,wood,lathe(outside.slice(0,2),112));
+  add(parts,wood,lathe(outside.slice(-2),112));
+  add(parts,lining,lumen);
+  add(parts,lining,walls);
+  for (const [x,d] of bands) {
     const r=interpolate(outside,x)+.43;
     add(parts,silver,lathe([[x-d/2,r-1],[x-d/2,r-.16],[x-d*.36,r],[x+d*.36,r],[x+d/2,r-.16],[x+d/2,r-1]]));
   }
   assemble(body,parts);
-  const keys = keywork(keyGroup,geometry.holes,outside,silver,alloy);
+  const keys = keywork(keyGroup,layout,silver,bronze);
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
+  const register=new T.Group();
+  model.add(register);
+  const octaveFlow=keys.slice(0,3).map(({x,seat,angle})=>
+    arrow(register,[x,(seat+5.5)*Math.cos(angle),(seat+5.5)*Math.sin(angle)],angle,18));
   const bell = arrow(ports,[end+2,0,0],0,73,true);
-  const jet = arrow(flow,[-4,0,0],0,5.4,true,true);
+  const jet = arrow(flow,[-4.92,.04,0],0,3.82,true,true);
+  // A hairline at the lip distinguishes contact from the few microns
+  // of adjacent air that cannot be resolved at ordinary screen scale.
+  const contact=mesh(flow,new T.CylinderGeometry(.024,.024,1,16).rotateX(pi/2),
+    new T.MeshBasicMaterial({color:0xff6e82,toneMapped:false}));
   const paint = cutaway(field,bore,outside,geometry.holes,wood,silver,gold);
-  return (view: string, sample: Float32Array, last: Float32Array, change: boolean) => {
+  function update(view: string, sample: Float32Array, last: Float32Array, change: boolean) {
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed";
     field.visible = view === "bore";
     ports.visible = view === "vents";
+    register.visible = view === "octave";
     reed.visible = view !== "bore";
     flow.visible = view === "reed";
-    if (reed.visible && (change || sample[2] !== last[2])) open(sample[2]!);
-    if (flow.visible) jet(sample[3]!);
+    if (reed.visible && (change || sample[2] !== last[2] || sample[hydraulic]!==last[hydraulic] ||
+      sample[openWidth]!==last[openWidth] || sample[spread]!==last[spread])) open(sample);
+    if (flow.visible) {
+      jet(sample[3]!);
+      const closed=sample[spread]!>0 ? 1-sample[openWidth]! : sample[2]!<=0 ? 1 : 0;
+      contact.visible=closed>0;
+      contact.position.set(-.025,0,2.8*(closed-1));
+      contact.scale.z=5.6*closed;
+    }
     if (ports.visible) bell(sample[4]!);
-    if (keyGroup.visible) keys.forEach(({pin,rotation},i) => {
-      pin.rotation.x = rotation*sample[pads+i]!;
+    if (keyGroup.visible) keys.forEach(({lift},i) => {
+      lift(sample[pads+i]!);
       if (ports.visible) plumes[i]!(sample[flows+i]!);
+      if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i]))) paint(sample);
-  };
+  }
+  return {model,keys,update};
 }
 
 /** Long photographic strip lights in a dark studio keep the contours of
  * the nickel hardware readable through an orbit, including on WebGL. */
-function softboxes() {
-  const w = 256, h = 128, data = new Float32Array(4*w*h);
+function softboxes(ambient=.003) {
+  const w = 768, h = 384, data = new Uint16Array(4*w*h);
   for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
     const u = x/w, v = y/h;
-    const top = v>.73 && v<.79 ? 2.2 : .036;
-    const warm = u>.12 && u<.19 && v>.16 && v<.76 ? 3.8 : .018;
-    const cool = u>.60 && u<.72 && v>.53 && v<.61 ? 3.2 : .016;
-    data.set([top+warm+.6*cool,top+.86*warm+.87*cool,top+.62*warm+cool,1],4*(y*w+x));
+    // Strip banks, white silk, narrow gold reflectors and black flags.
+    // Dark gaps are as important as the lights on a polished turned part.
+    const stripe=(a:number,b:number,r:number,s:number)=>
+      Math.abs(u-a)<r && Math.abs(v-b)<s ? 1-.34*(v-b)/s : 0;
+    const top=3.4*stripe(.47,.857,.27,.026)+3.1*stripe(.47,.815,.27,.006);
+    const warm=4.3*stripe(.126,.58,.021,.25)+7.5*stripe(.160,.58,.005,.25)+
+      1.3*stripe(.78,.306,.14,.018)+4.1*stripe(.823,.57,.009,.19);
+    const cool=5.6*stripe(.611,.595,.038,.183)+4.7*stripe(.673,.595,.007,.183)+
+      2.5*stripe(.36,.31,.041,.12)+5*stripe(.958,.538,.004,.21);
+    const fill=ambient+.017*(1-v)**2;
+    const k=4*(y*w+x);
+    data[k]=T.DataUtils.toHalfFloat(fill+top+warm+.72*cool);
+    data[k+1]=T.DataUtils.toHalfFloat(fill+top+.82*warm+.89*cool);
+    data[k+2]=T.DataUtils.toHalfFloat(fill+top+.61*warm+cool);
+    data[k+3]=T.DataUtils.toHalfFloat(1);
   }
-  const hdr = new T.DataTexture(data,w,h,T.RGBAFormat,T.FloatType);
+  const hdr = new T.DataTexture(data,w,h,T.RGBAFormat,T.HalfFloatType);
   hdr.mapping = T.EquirectangularReflectionMapping;
+  hdr.colorSpace = T.LinearSRGBColorSpace;
   hdr.minFilter = hdr.magFilter = T.LinearFilter;
   hdr.needsUpdate = true;
   return hdr;
 }
 
+/** An out-of-focus photographic set. The brass pendants and curved timber
+ * bays are illustrative scenery, independent of the acoustic receiver. */
+function auditorium() {
+  const w=896,h=560;
+  const texels=new Uint8Array(4*w*h);
+  let seed=871;
+  const gauss=(v:number)=>Math.exp(-v*v);
+  for(let j=0;j<h;j++)for(let i=0;i<w;i++) {
+    const u=i/w-.5,v=j/h-.5, a=2*pi*u;
+    const rim=v-.066+.083*Math.cos(a);
+    const rib=.5+.5*Math.sin(51*a+.47*Math.cos(a*6));
+    const glow=gauss((u+.18)/.48)*gauss((v-.02)/.32);
+    const wood=(.27+.45*rib+.28*Math.sin(a*13)**2)*gauss((v-.05)/.39);
+    const trim=gauss((rim-.17)/.013)+.42*gauss((rim-.21)/.01)+.32*gauss((rim+.27)/.021);
+    let light=0,ice=0;
+    for (const lamp of [-.425,-.278,-.135,0,.135,.278,.425]) {
+      const dx=u-lamp;
+      if(Math.abs(dx)>.15)continue;
+      const dy=rim-.042;
+      const flare=gauss(dx/.036)*gauss(dy/.125);
+      const lens=gauss(dx/.011)*gauss(dy/.036);
+      const pools=gauss(dx/.072)*gauss(dy/.27);
+      light+=pools*13+flare*31+lens*82;
+      ice+=gauss((dx-.054)/.026)*gauss((rim-.218)/.116)*19;
+    }
+    const vignette=Math.max(.07,1-1.28*(u*u+1.7*v*v));
+    const noise=(seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296;
+    const k=4*(j*w+i);
+    texels[k]=6+(5*glow+11*wood+13*trim+light)*vignette+noise;
+    texels[k+1]=9+(10*glow+9*wood+8*trim+.66*light+.55*ice)*vignette+noise;
+    texels[k+2]=13+(17*glow+9*wood+4*trim+.33*light+ice)*vignette+noise;
+    texels[k+3]=255;
+  }
+  const map=new T.DataTexture(texels,w,h);
+  map.minFilter=map.magFilter=T.LinearFilter;
+  map.colorSpace=T.SRGBColorSpace;
+  map.needsUpdate=true;
+  return new T.MeshBasicMaterial({map});
+}
+
 function studio(scene: T.Scene) {
-  scene.background = new T.Color(0x142932);
+  scene.background = new T.Color(0x091319);
   scene.environment = softboxes();
+  scene.environmentIntensity=.49;
   const stage = new T.Group();
   scene.add(stage);
-  const key = new T.DirectionalLight(0xffebd5,2);
-  key.position.set(-.15,1.3,.64);
+  const key = new T.DirectionalLight(0xffdfbc,1.77);
+  key.position.set(-.6,1.3,.62);
   key.target.position.x = .32;
   key.castShadow = true;
   key.shadow.mapSize.set(2048,2048);
@@ -472,56 +676,120 @@ function studio(scene: T.Scene) {
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00008;
   key.shadow.normalBias = .00025;
-  const rim = new T.DirectionalLight(0xd9efff,2.2);
-  rim.position.set(.7,.25,-.9);
-  const bounce = new T.HemisphereLight(0xd1e8ff,0x836047,.28);
-  stage.add(key,key.target,rim,bounce);
+  const rim = new T.DirectionalLight(0xb6dfff,1.54);
+  rim.position.set(.42,.06,-.9);
+  const kicker = new T.DirectionalLight(0xffc286,.79);
+  kicker.position.set(.18,-.28,.74);
+  const bounce = new T.HemisphereLight(0xe4efff,0x805a3c,.19);
+  stage.add(key,key.target,rim,kicker,bounce);
   const fabric = new T.PlaneGeometry(4,4,96,96);
   const dye = new T.BufferAttribute(new Float32Array(fabric.attributes.position!.count*3),3);
   for (let i=0; i<dye.count; i++) {
     const x = fabric.attributes.position!.getX(i), y = fabric.attributes.position!.getY(i);
-    const spot = Math.exp(-7*(x+.13)**2-29*(y-.11)**2);
-    dye.setXYZ(i,.001+.003*spot,.003+.024*spot,.007+.032*spot);
+    const spot = Math.exp(-9*(x+.16)**2-23*(y-.13)**2);
+    const window = Math.exp(-67*(x-.16)**2-13*(y+.16)**2);
+    dye.setXYZ(i,.0007+.004*spot+.004*window,.001+.009*spot+.002*window,.002+.015*spot+.001*window);
   }
   fabric.setAttribute("color",dye);
-  const floor = mesh(stage,fabric,new T.MeshLambertMaterial({vertexColors:true,emissive:0x08121a}));
+  const floor = mesh(stage,fabric,new T.MeshLambertMaterial({vertexColors:true,emissive:0x050708}));
   floor.name = "backdrop";
   floor.castShadow = false;
   floor.rotation.x = -pi/2;
   floor.position.set(.324,-.039,0);
+  mesh(stage,new T.PlaneGeometry(1,1),auditorium()).name="concert";
   return stage;
+}
+
+// Fit the projected envelope of the specimen including perspective at both
+// ends. In camera coordinates, |x - centre| <= (distance - z) * slope.
+// Intersect the corresponding bounds so the rim and the arrow tail both
+// clear a narrow phone viewport, without stretching the instrument.
+function fit(stage:T.Group, camera:T.PerspectiveCamera, detail:boolean) {
+  const tan=Math.tan(T.MathUtils.degToRad(camera.fov/2));
+  const w=.90*camera.aspect*tan,h=.86*tan;
+  let left=Infinity,right=-Infinity,low=Infinity,high=-Infinity;
+  function include(x:number,y:number,z:number) {
+    const p=vector(x,y,z).multiplyScalar(.001).applyQuaternion(stage.quaternion).add(stage.position);
+    left=Math.min(left,p.x-w*p.z);
+    right=Math.max(right,p.x+w*p.z);
+    low=Math.min(low,p.y-h*p.z);
+    high=Math.max(high,p.y+h*p.z);
+  }
+  const rings:Point[]=detail ?
+    [[-8.74,.12],[-5.62,.37],[15,2.48],[21,2.23],[40,3.23],[48.4,3.23]] :
+    [[0,3.55],[56,13.3],[76,20],[163,25],[317,31],[424,27],[586,22],[641,25.86],[648,21.3]];
+  for(const [x,r] of rings)for(let i=0;i<24;i++)include(x,r*Math.cos(pi*i/12),r*Math.sin(pi*i/12));
+  if(detail)for(const y of [-.47,.47])for(const z of [-3.55,3.55])include(0,y,z);
+  stage.position.x-=(left+right)/2;
+  stage.position.y-=(low+high)/2;
+  const distance=Math.max((right-left)/(2*w),(high-low)/(2*h));
+  if(detail)stage.position.y+=.14*distance*tan;
+  return distance;
 }
 
 // Rotate the whole photographic set into view space, so orbit and pan retain
 // the same screen axes even in the diagonal full-length composition.
-function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string) {
+type FocusPort = ReturnType<typeof keywork>[number];
+function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string,
+  focus?: FocusPort) {
   const aspect = camera.aspect;
   const detail = view === "reed", whole = view === "instrument";
-  const angle = whole ? -.85*Math.atan(1/aspect) : detail ? -.24 : -.48*Math.atan(1/aspect);
-  const eye = (whole ? vector(.71,.73,.36) : detail ? vector(-.81,.026,.55) :
-    view === "bore" ? vector(.02,.24,1) : vector(.21,.32,1)).normalize();
+  // Retain a natural perspective through very wide desktop windows.
+  camera.fov=Math.min(detail ? 52 : 35,T.MathUtils.radToDeg(2*Math.atan((detail ? .46 : .57)/aspect)));
+  const oct = view==="octave", joint = view==="keys", close = !!focus || oct || joint;
+  const angle = close ? (oct ? -.18 : -.36) :
+    whole ? -.85*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
+  const look = (focus?.angle??0)+(oct ? .81 : .61);
+  const eye = (focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
+    oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
+    whole ? vector(.71,.87,-.24) : detail ? vector(-.86,.008,.485) :
+      view === "bore" ? vector(.18,.35,1) : vector(.21,.32,1)).normalize();
   const floor = stage.getObjectByName("backdrop")!;
-  const normal = vector(0,eye.y,eye.z).normalize();
+  const normal = detail ? eye : vector(0,eye.y,eye.z).normalize();
   floor.quaternion.setFromUnitVectors(vector(0,0,1),normal);
-  floor.position.copy(normal).multiplyScalar(-.042).x = .324;
+  floor.position.copy(normal).multiplyScalar(detail ? -.058 : -.042);
+  if(!detail)floor.position.x = .324;
   const across = vector(1,0,0).projectOnPlane(eye).normalize();
   const up = eye.clone().cross(across);
   stage.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(across,up,eye)).invert();
   stage.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(vector(0,0,1),angle));
-  const span = detail ? .021 : whole ? .648 : view === "bore" ? .66 : .72;
-  const mid = detail ? .005 : view === "vents" ? .354 : .324;
-  const halfHeight = detail ? .0036 : whole ? .036 : .075;
+  const span = focus ? .036 : oct ? .08 : joint ? .162 :
+    detail ? .0188 : whole ? .648 : view === "bore" ? .66 : .72;
+  const mid = focus ? focus.x/1000 : oct ? .101 : joint ? .327 :
+    detail ? .006 : view === "vents" ? .354 : .324;
+  const halfHeight = close ? (focus ? .01 : oct ? .022 : .025) : detail ? .0036 : whole ? .036 : .075;
   const projected = span*Math.sqrt(1-eye.x**2)/2;
-  const reach = Math.max((projected*Math.cos(angle)+ (detail ? .001 : .019))/aspect,
+  const reach = Math.max((projected*Math.cos(angle)+ (close ? .003 : detail ? .001 : .019))/aspect,
     projected*Math.abs(Math.sin(angle))+halfHeight);
-  const dist = Math.hypot(reach/Math.tan(T.MathUtils.degToRad(camera.fov/2)),span*eye.x/2);
+  let dist = Math.hypot(reach/Math.tan(T.MathUtils.degToRad(camera.fov/2)),span*eye.x/2);
   const offset = eye.x*(span/2)**2 / (dist/2 + Math.hypot(dist/2,eye.x*span/2));
-  stage.position.set(-mid-offset,view === "bore" || view === "vents" ? -.024 : 0,0).applyQuaternion(stage.quaternion);
+  const centre=focus ? vector(mid,focus.seat*.001*Math.cos(focus.angle),focus.seat*.001*Math.sin(focus.angle)) :
+    vector(mid+offset,oct ? .011 : close ? .009 : view === "bore" ? .061 : view==="vents" ? .024 : 0,0);
+  stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
+  if((whole && !close) || detail)dist=fit(stage,camera,detail);
+  const concert=stage.getObjectByName("concert")!;
+  concert.visible=whole && !close;
+  floor.visible=!concert.visible;
   controls.target.set(0,0,0);
   camera.position.set(0,0,dist);
   camera.zoom = 1;
   camera.updateProjectionMatrix();
   controls.update();
+}
+
+// Keep the defocused lights behind the entire specimen, even on a tight
+// orbit around the bell. Only the background follows the camera.
+function followCamera(stage:T.Group, camera:T.PerspectiveCamera, target:T.Vector3) {
+  const concert=stage.getObjectByName("concert")!;
+  if(!concert.visible)return;
+  const d=target.distanceTo(camera.position)+.86;
+  const h=2*d*Math.tan(T.MathUtils.degToRad(camera.fov/2));
+  const lead=camera.getWorldDirection(new T.Vector3());
+  concert.scale.set(h*Math.max(1.6,camera.aspect)*1.25,h*1.25,1);
+  const inverse=concert.quaternion.copy(stage.quaternion).invert();
+  concert.position.set(-.09*h*lead.x,-.06*h*lead.y,-d).applyQuaternion(camera.quaternion)
+    .add(camera.position).sub(stage.position).applyQuaternion(inverse);
+  inverse.multiply(camera.quaternion);
 }
 
 type WebGPU = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "shadowMap" | "dispose"> & {
@@ -567,12 +835,14 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), update = instrument(stage,geometry);
-  const sample = new Float32Array(pressure+stations), last = sample.slice().fill(NaN);
+  const stage = studio(scene), {model,keys,update} = instrument(stage,geometry);
+  const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
   let busy = false, pending = false, disposed = false, restoring = false, settle = 0;
   let framing = false, bound = false;
+  let framingId = 0;
+  let focus: FocusPort | undefined;
   const listeners = new AbortController();
   const signal = listeners.signal;
   function announce(name: string) {
@@ -581,13 +851,55 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     canvas.dispatchEvent(new CustomEvent("oboe-renderer",{bubbles:true,detail:name}));
   }
   function reframe() {
+    // A render already in flight may still show another key or the
+    // previous camera. Only label the new framing once it has presented.
+    framingId++;
+    canvas.setAttribute("aria-busy","true");
+    canvas.removeAttribute("data-ready");
     framing=true;
-    frame(stage,camera,controls,view);
+    frame(stage,camera,controls,view,focus);
     framing=false;
   }
   function reset() {
+    focus=undefined;
     reframe();
     request();
+  }
+  function focusPort(index:number|null) {
+    if(disposed || view==="reed" || view==="bore")return;
+    focus=index===null ? undefined : keys[index];
+    reframe();
+    request();
+  }
+  function zoom(factor:number) {
+    if(disposed || !Number.isFinite(factor) || factor<=0)return;
+    const offset=camera.position.clone().sub(controls.target);
+    camera.position.copy(controls.target).add(offset.setLength(
+      clamp(offset.length()/factor,controls.minDistance,controls.maxDistance)));
+    controls.update();
+  }
+  const point=new T.Vector3(), anchor=new T.Vector3(), eye=new T.Vector3();
+  function axisPoint(xMetres:number) {
+    model.localToWorld(point.set(1000*xMetres,0,0)).project(camera);
+    return {x:width*(point.x+1)/2,y:height*(1-point.y)/2,
+      visible:bound && !disposed && view==="instrument" &&
+        Math.abs(point.x)<1 && Math.abs(point.y)<1 && Math.abs(point.z)<1};
+  }
+  function portPoint(index:number) {
+    const key=keys[index];
+    if(disposed || !bound || !key || view==="reed" || view==="bore")
+      return {x:0,y:0,visible:false};
+    key.pin.getWorldPosition(point);
+    // Suppress the overlay when a ray to the key passes through the
+    // wooden joint. This tests the local cylinder, not other keywork.
+    model.worldToLocal(anchor.copy(point));
+    model.worldToLocal(eye.copy(camera.position)).sub(anchor);
+    const t=clamp(-(eye.y*anchor.y+eye.z*anchor.z)/(eye.y**2+eye.z**2 || 1),0,1);
+    const nearest=anchor.addScaledVector(eye,t);
+    const hidden=nearest.x>48 && nearest.x<648 && Math.hypot(nearest.y,nearest.z)<key.body;
+    point.project(camera);
+    return {x:width*(point.x+1)/2,y:height*(1-point.y)/2,
+      visible:!hidden && Math.abs(point.x)<1 && Math.abs(point.y)<1 && Math.abs(point.z)<1};
   }
   function resize() {
     const w = canvas.clientWidth || 640, h = canvas.clientHeight || 400;
@@ -625,6 +937,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     resize();
   }
   async function present(active:typeof renderer) {
+    followCamera(stage,camera,controls.target);
     if ("renderAsync" in active) {
       await active.renderAsync(scene,camera);
       if (disposed || renderer!==active) return;
@@ -641,15 +954,16 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     window.clearTimeout(settle);
     if (busy) {pending=true;return}
     busy=true;
-    const target=view, active=renderer;
+    const target=view, active=renderer, shot=framingId;
     update(target,sample,last,drawn!==target);
     last.set(sample);
     drawn=target;
     present(active).then(()=>{
       if (disposed || restoring || renderer!==active) return;
-      if (view===target) {
+      if (view===target && shot===framingId) {
         canvas.dataset.view=canvas.dataset.ready=target;
         canvas.removeAttribute("aria-busy");
+        canvas.dispatchEvent(new Event("oboe-frame",{bubbles:true}));
       }
       busy=false;
       if (pending) {pending=false;request()}
@@ -682,7 +996,14 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     const gl=new T.WebGLRenderer({canvas,context,antialias:true});
     renderer=gl;
     gl.toneMapping=T.AgXToneMapping;
-    gl.toneMappingExposure=1.1;
+    gl.toneMappingExposure=1.56;
+    // WebGL lacks the cinematic renderer's bounce light. A diffuse
+    // white card in the reflection rig keeps dark silver faces legible.
+    scene.environment?.dispose();
+    scene.environment=softboxes(.069);
+    scene.environmentIntensity=.67;
+    const floor=stage.getObjectByName("backdrop") as T.Mesh<T.PlaneGeometry,T.MeshLambertMaterial>;
+    floor.material.emissive.set(0x141d22);
     canvas.addEventListener("webglcontextlost",e=>{
       e.preventDefault();
       restoring=true;
@@ -744,7 +1065,11 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       if (obj instanceof T.DirectionalLight) obj.shadow.dispose();
     });
     for (const mat of materials) {
-      if (mat instanceof T.MeshStandardMaterial) mat.map?.dispose();
+      if (mat instanceof T.MeshBasicMaterial || mat instanceof T.MeshStandardMaterial) mat.map?.dispose();
+      if (mat instanceof T.MeshStandardMaterial) {
+        mat.normalMap?.dispose();
+        mat.roughnessMap?.dispose();
+      }
       mat.dispose();
     }
     scene.environment?.dispose();
@@ -769,16 +1094,19 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     get backend(){return backend},
     draw(name:string, probe:Float32Array) {
       if (disposed) return;
-      if (probe.length!==sample.length || !probe.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
+      const count=probe.length>=sample.length ? sample.length : hydraulic;
+      const row=probe.length===count ? probe : probe.subarray(0,count);
+      if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
       if (view!==name) {
+        focus=undefined;
         view=name;
-        canvas.setAttribute("aria-busy","true");
         reframe();
-      } else if (drawn===view && probe.every((v,i)=>v===sample[i])) return;
-      sample.set(probe);
+      } else if (drawn===view && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
+      if(count===hydraulic)sample.fill(0,hydraulic);
+      sample.set(row);
       bound=true;
       request();
     },
-    reset,dispose,
+    reset,zoom,focusPort,portPoint,axisPoint,dispose,
   };
 }

@@ -433,6 +433,7 @@ fn paired_configuration_limits() {
         return;
     }
     let mut voice = Voice::new(setup).unwrap();
+    assert_eq!(voice.lip_support(1.1), Err(Refusal::Reed));
     assert_eq!(
         voice.gesture(1 << 23, 9000., 0.00035, 0.),
         Err(Refusal::Pads)
@@ -445,6 +446,41 @@ fn paired_configuration_limits() {
     for _ in 0..1024 {
         assert_eq!(voice.sample().unwrap().microphone, 0.);
     }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g3_partial_key_and_advanced_clamp() {
+    let mut v = Voice::new(Setup {
+        description: profile::CONSERVATOIRE_WET,
+        tapered_reed: false,
+        separated_jet: true,
+        side_loss: true,
+        ..Setup::default()
+    })
+    .unwrap();
+    v.observe_outlets();
+    v.gesture(1 << 7, 6000., 0.00033, 0.).unwrap();
+    v.shade(7, 0.75).unwrap();
+    for (i, u) in [(6, 0.5), (23, 0.5), (7, f64::NAN), (7, -0.1), (7, 1.1)] {
+        assert_eq!(v.shade(i, u), Err(Refusal::Pads));
+    }
+    v.lip_support(2.25).unwrap();
+    assert_eq!(v.lip_support(2.51), Err(Refusal::Reed));
+    for i in 1..=2400 {
+        let s = v.sample().unwrap();
+        assert!(s.power.iter().all(|p| p.is_finite()) && s.power[2] >= 0.);
+        if i == 240 {
+            assert!((v.lifts()[7] - 0.5).abs() < 1e-12);
+        }
+    }
+    assert_eq!(v.lifts()[7], 0.84375);
+    assert_eq!(v.section(0.)[4], 2.25);
+    v.gesture(1 << 7, 6000., 0.00033, 0.).unwrap();
+    for _ in 0..121 {
+        v.sample().unwrap();
+    }
+    assert_eq!(v.lifts()[7], 1.);
 }
 
 #[cfg(feature = "fine-grid")]

@@ -187,6 +187,10 @@ pub struct Sample {
     pub breath: f64,
     pub mouth: f64,
     pub fluctuation: f64,
+    /// Mean W over this output frame from products at the integration
+    /// clock. Pressure work on the blades, pressure work entering the
+    /// column, and blade damping dissipation. Only with outlet observation.
+    pub power: [f64; 3],
     pub reed: Reading,
     pub bell_flow: f64,
 }
@@ -204,6 +208,7 @@ pub struct Voice {
     stand: Option<receiver::Stand>,
     lifts: [f64; HOLES],
     travel: [f64; HOLES],
+    shade: Option<(usize, f64)>,
     failed: bool,
     pads: u32,
     pressure: f64,
@@ -300,6 +305,7 @@ impl Voice {
             target: 0.0,
             pressure_step: 0.0,
             travel: [0.0; HOLES],
+            shade: None,
             failed: false,
             opening: reed.rest,
             target_opening: reed.rest,
@@ -314,11 +320,14 @@ impl Voice {
     /// Load between the card's two embouchure measurements or estimates.
     /// This changes the vibrating part of the blade. Opening and tongue
     /// force remain independent gestures. Zero keeps the reference load.
+    /// The finite-edge card also permits up to 1.5 mm of extra clamp
+    /// travel, expressed by the part of this value above one.
     pub fn lip_support(&mut self, fraction: f64) -> Result<(), Refusal> {
         if self.failed {
             return Err(Refusal::NonConvergent);
         }
-        if self.geometry.pinched.is_none() || !(0.0..=1.).contains(&fraction) {
+        let limit = if self.geometry.edge[0] > 0. { 2.5 } else { 1. };
+        if self.geometry.pinched.is_none() || !(0.0..=limit).contains(&fraction) {
             return Err(Refusal::Reed);
         }
         self.target_support = fraction;
@@ -355,6 +364,7 @@ impl Voice {
             return Err(Refusal::NonConvergent);
         }
         self.pads = pads;
+        self.shade = None;
         if self.target != pressure {
             // Interpolate even small breath changes over one audio quantum.
             // A full 1800 Pa attack takes 20 ms, release takes 60 ms.
@@ -369,6 +379,31 @@ impl Voice {
         self.target = pressure;
         self.target_opening = opening;
         self.tongue_target = tongue_n;
+        Ok(())
+    }
+
+    /// Aperture-equivalent height (m), open width fraction, edge half
+    /// spread (m), unloaded opening (m), support and face area (m²).
+    /// Call on the sampled gap before advancing the voice again.
+    pub fn section(&self, gap: f64) -> [f64; 6] {
+        let [h, u, a] = self.reed.section(gap);
+        [h, u, a, self.opening, self.support, self.reed.face]
+    }
+
+    /// Limit one open key to a fraction of its actuator stroke. Index
+    /// starts at zero. A new gesture releases the limit. Like any change
+    /// of fingering, this takes effect through the finite key travel.
+    pub fn shade(&mut self, hole: usize, fraction: f64) -> Result<(), Refusal> {
+        if self.failed {
+            return Err(Refusal::NonConvergent);
+        }
+        if hole >= self.geometry.ports
+            || self.pads & (1 << hole) == 0
+            || !(0.0..=1.0).contains(&fraction)
+        {
+            return Err(Refusal::Pads);
+        }
+        self.shade = Some((hole, fraction));
         Ok(())
     }
 
@@ -456,7 +491,10 @@ impl Voice {
             return Err(Refusal::NonConvergent);
         }
         for (i, phase) in self.travel.iter_mut().enumerate() {
-            let target = ((self.pads >> i) & 1) as f64;
+            let target = match self.shade {
+                Some((j, u)) if i == j => u,
+                _ => ((self.pads >> i) & 1) as f64,
+            };
             if *phase == target {
                 continue;
             }
@@ -468,6 +506,7 @@ impl Voice {
         }
         let mut reed = Reading::default();
         let mut inlet = 0.0;
+        let mut power = [0.; 3];
         let mut mouth = 0.0;
         let (speed, area) = self.reed.jet();
         let fluctuation = self
@@ -518,6 +557,9 @@ impl Voice {
             self.receiver.step(&self.column);
             if let Some(sources) = &mut self.sources {
                 sources.step(&self.column);
+                power[0] += reed.pressure_force * reed.velocity;
+                power[1] += inlet * flow;
+                power[2] -= reed.damping * reed.velocity;
             }
             self.broadside.step(&self.column);
             self.spot.step(&self.column);
@@ -542,6 +584,7 @@ impl Voice {
             fluctuation,
             reed,
             bell_flow: self.column.bell_flow,
+            power: power.map(|p| p / STEPS as f64),
         })
     }
 }

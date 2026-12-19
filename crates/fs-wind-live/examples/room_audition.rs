@@ -1,5 +1,5 @@
 //! One-way audition of bandlimited volume sources. No microphone input.
-//! Usage: room_audition club|lined|recital IN.dbr.flux NEW.f32
+//! Usage: room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32
 #![deny(unsafe_code)]
 // Reuse the standalone radix-2 plan without importing the native executor.
 #[path = "../../fs-fft/src/toroidal_conv2d.rs"]
@@ -41,7 +41,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 {
         return Err(io::Error::other(
-            "room_audition club|lined|recital IN.dbr.flux NEW.f32",
+            "room_audition club|lined|recital|stand|direct|left|right|cross|balcony IN.dbr.flux NEW.f32",
         ));
     }
     let mut input = File::open(&args[2])?;
@@ -58,7 +58,7 @@ fn main() -> io::Result<()> {
         // Alternative lining on the long side walls. Authored pressure
         // reflection estimate, all other faces and positions unchanged.
         "lined" => room.wall_reflection[1] = [0.60, 0.60],
-        "recital" => {
+        "recital" | "stand" | "direct" | "left" | "right" | "cross" | "balcony" => {
             // Same timber room dimensions and energy absorption estimates
             // as instrument-lab/tools/tosca_room.py. Approximate specular
             // pressure reflection by sqrt(1 - alpha) at every incidence.
@@ -70,12 +70,25 @@ fn main() -> io::Result<()> {
             ];
             room.provenance = "authored-estimate timber recital room".into();
         }
-        _ => return Err(io::Error::other("expected club, lined or recital")),
+        _ => {
+            return Err(io::Error::other(
+                "expected club, lined, recital, stand, direct, left, right, cross or balcony",
+            ));
+        }
     }
-    let p = profile::CONSERVATOIRE.lower(false);
+    let p = profile::CONSERVATOIRE_WET.lower(false);
     assert_eq!(p.ports + 1, PORTS);
     let mic = MicPlacement {
-        position_m: [3.9, 2.75, 1.12],
+        position_m: match args[1].as_str() {
+            "stand" | "direct" => [2.05, 2.75, 1.25],
+            // Two independent omnis, 17 cm apart along the instrument.
+            // The listener looks towards +y, from above the keywork.
+            "left" => [1.995, 2.48, 1.35],
+            "right" => [2.165, 2.48, 1.35],
+            "cross" => [2.35, 2.75, 1.55],
+            "balcony" => [3.4, 3.5, 2.25],
+            _ => [3.9, 2.75, 1.12],
+        },
         polar: MicPolar::omni(),
     };
     let plan = Radix2Plan::new(N);
@@ -100,7 +113,9 @@ fn main() -> io::Result<()> {
         }
         assert!(ir.reflected_ir.len() <= BLOCK && ir.direct_ir.len() <= BLOCK);
         let mut path = Spectrum::empty();
-        for samples in [ir.direct_ir, ir.reflected_ir] {
+        for samples in
+            std::iter::once(ir.direct_ir).chain((args[1] != "direct").then_some(ir.reflected_ir))
+        {
             for (slot, v) in path.real.iter_mut().zip(samples) {
                 *slot += v;
             }

@@ -193,6 +193,34 @@ average flux to the column. The padded array slot carries no branch.
 Outer pressure feedback between holes, barrel pull, side rails, the single
 reed beam and the single reed facing are incompatible with this profile.
 
+The opt-in `profile::CONSERVATOIRE_WET` card estimates unequal closing
+across the slit. Write h for signed clearance, u for a uniform coordinate
+on [−1, 1] and a for one tip gauge (60 µm). The flow law sees the mean
+positive part of h + au. Its derivative is the fraction of unseated width.
+The contact law sees the mean **squared** negative part, multiplied by
+the contact stiffness and max(0, 1 − χ dh/dt). This follows the unilateral
+Hunt–Crossley convention of fs-dcontact. χ = 1 s/m is an estimate. The
+contact contribution relative to the elastic force can only remove work.
+This is a mean aperture model, with no resolved vortices or independently
+moving corners. The pressure iteration uses the implicit response of
+contact, including its changing extent and velocity term.
+
+Above the second lip load the player may advance the effective clamp by
+up to 1.5 mm along an estimated 11 mm scrape. For remaining length
+fraction λ, mass and projected area scale by λ and stiffness by λ⁻³.
+This is a rectangular cantilever estimate. Support units above 1 denote
+mm of additional shortening. The actuator slews in control space at the
+same rate as between the card endpoints. An optional fractional key
+stroke goes through the same travel law as a full stroke. Each subsequent
+gesture clears that limit.
+
+With outlet observation, each sample reports three mean powers in watts.
+They average the six native products of the blade pressure force and
+velocity, inlet pressure and net inflow, and negative damping force and
+velocity. The signs denote work on cane, work on air, and positive loss
+respectively. These are local probes. They omit the player, stored energy,
+contact losses, tract, radiation and internal dissipation from the balance.
+
 The optional outlet observer applies the receiver's sampling aperture to
 each volume velocity. In the native audition example, each source drives
 its own image paths. The room has no feedback to the instrument. The
@@ -215,6 +243,11 @@ the first two passive resonances under two vent states against separate
 fs-duct tables with a 25 Hz tolerance at both resolutions. A speaking
 test checks radiated E5 and blade contact. G3/G5 check attack history
 and bit-identical microphone output with and without source observation.
+G0 checks the partial slit against strip quadrature, its incremental
+response against differences and the contact power sign. G3 checks
+partial key travel, command refusals, extra clamp range and damping.
+The performance packer also checks vented and plugged histories against
+one another using the microphone after the solve.
 
 ```sh
 CARGO_BUILD_JOBS=1 cargo build --lib --target wasm32-unknown-unknown

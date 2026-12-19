@@ -1,4 +1,4 @@
-//! Single-reed pressure/volume-flow boundary. Positive motion opens the slit.
+//! Single- or double-reed pressure/volume-flow boundary. Positive motion opens the slit.
 //! The jet feeds the duct, while the moving reed removes A * velocity from it.
 use crate::bending::Beam;
 use crate::profile::{Gas, Profile};
@@ -51,6 +51,8 @@ pub(crate) struct Reed {
 }
 
 pub(crate) struct Slit {
+    bevel: f64,
+    loss: f64,
     recovery: f64,
     tip: Channel,
     rails: Option<Channel>,
@@ -217,6 +219,8 @@ impl Reed {
             inertia: if moving { 2.0 * mass / dt } else { 0.0 },
             half_dt: 0.5 * dt,
             slit: Slit {
+                bevel: profile.edge[0],
+                loss: profile.edge[1],
                 recovery: profile
                     .recovery
                     .map_or(0., |(cp, area)| 0.5 * air.density * cp / (area * area)),
@@ -245,10 +249,18 @@ impl Reed {
     pub(crate) fn support(&mut self, p: &Profile, u: f64) {
         let [h, _, pm, m, k, z, ..] = p.reed;
         let [h1, pm1, m1, k1, z1] = p.pinched.unwrap();
+        // Beyond the second load, advance the effective clamp in mm.
+        // Same rectangular cantilever projection on the shortened scrape:
+        // stiffness scales as L^-3, mass and pressure area as L. This is
+        // an estimate, including the participating tissue, not a shell solve.
+        let length = 1. - (u - 1.).max(0.) / 11.;
+        let u = u.min(1.);
         let mix = |a: f64, b: f64| a + u * (b - a);
         self.face = mix(k * h / pm, k1 * h1 / pm1);
         self.k = mix(k, k1);
-        let mass = mix(m, m1);
+        self.face *= length;
+        self.k /= length.powi(3);
+        let mass = mix(m, m1) * length;
         let damping_rate = 2. * mix(z, z1) * (self.k / mass).sqrt();
         let (mass, resistance) = if let Some(load) = &mut self.load {
             load.mass = mass;
@@ -295,10 +307,18 @@ impl Reed {
         let free = self.gap
             + (self.k * (rest - self.gap) + self.inertia * self.speed + pressure_force - tongue)
                 / stiff;
-        let penetration = quadratic((self.seat - free).max(0.0), 1.0, self.lay / stiff);
-        let contact = self.lay * penetration * penetration;
-        let gap = free + contact / stiff;
-        let dh = -self.face / (stiff + 2.0 * self.lay * penetration);
+        let (gap, contact, slope) = if self.slit.bevel > 0. || self.slit.loss > 0. {
+            self.seating(free, stiff)
+        } else {
+            let penetration = quadratic((self.seat - free).max(0.0), 1.0, self.lay / stiff);
+            let contact = self.lay * penetration * penetration;
+            (
+                free + contact / stiff,
+                contact,
+                2.0 * self.lay * penetration,
+            )
+        };
+        let dh = -self.face / (stiff + slope);
         let (velocity, dv) = if moving {
             ((gap - self.gap) / self.half_dt, dh / self.half_dt)
         } else {
@@ -318,6 +338,48 @@ impl Reed {
             ..Reading::default()
         };
         (reading, dh, -self.face * dv, self.slit.rail_mode * dh)
+    }
+
+    // Integrate the quadratic lay over a straight but skew closing edge.
+    // With local gap h+a*u, -1<=u<=1, average positive opening and
+    // squared indentation analytically over their respective subdomains.
+    // fs-dcontact's Hunt–Crossley unilateral loss uses ONE relative speed
+    // and caps the dissipative force at separation. The derivative includes
+    // velocity and the moving contact line. The residual is increasing and
+    // concave up to a sign convention: from free, Newton steps stay below
+    // the root since the nonnegative reaction is convex and nonincreasing.
+    fn seating(&self, free: f64, stiff: f64) -> (f64, f64, f64) {
+        let a = self.slit.bevel;
+        let chi = self.slit.loss / self.half_dt;
+        let mut h = free;
+        for _ in 0..12 {
+            let d = self.seat - h;
+            let w = 1. - chi * (h - self.gap);
+            if d <= -a || w <= 0. {
+                return (free, 0., 0.);
+            }
+            let (elastic, tangent) = if d >= a {
+                (self.lay * (d * d + a * a / 3.), 2. * self.lay * d)
+            } else {
+                let k = self.lay * (d + a) * (d + a) / (2. * a);
+                (k * (d + a) / 3., k)
+            };
+            let reaction = elastic * w;
+            let slope = tangent * w + chi * elastic;
+            let r = stiff * (h - free) - reaction;
+            if r.abs() < 1e-10 {
+                return (h, reaction, slope);
+            }
+            h -= r / (stiff + slope);
+        }
+        // The enclosing simultaneous pressure solve rejects a nonfinite
+        // response and does not advance the blade.
+        (f64::NAN, 0., 0.)
+    }
+
+    pub(crate) fn section(&self, h: f64) -> [f64; 3] {
+        let (height, fraction) = self.slit.aperture(h);
+        [height, fraction, self.slit.bevel]
     }
 
     pub fn step(
@@ -362,9 +424,10 @@ impl Reed {
             }
             state
         };
+        let hydraulic = self.slit.aperture(result.gap).0;
         self.slit
             .tip
-            .accept(result.gap, result.jet - result.rail_flow);
+            .accept(hydraulic, result.jet - result.rail_flow);
         if let Some(rails) = &mut self.slit.rails {
             rails.accept(result.rail_gap, result.rail_flow);
         }
@@ -532,6 +595,16 @@ impl Channel {
 }
 
 impl Slit {
+    fn aperture(&self, h: f64) -> (f64, f64) {
+        let a = self.bevel;
+        if h <= -a {
+            (0., 0.)
+        } else if h >= a {
+            (h, 1.)
+        } else {
+            ((h + a) * (h + a) / (4. * a), (h + a) / (2. * a))
+        }
+    }
     pub(super) fn side_weights(&self) -> impl Iterator<Item = (usize, f64)> {
         rail_weights(self.span_mm)
     }
@@ -555,7 +628,11 @@ impl Slit {
         // impedance. Force bracket contraction after the Newton iterations.
         for iteration in 0..72 {
             let (mut state, dh, mut slope, dr) = response(dp);
-            let (tip, dq) = self.tip.flow(dp, fluctuation, state.gap, dh)?;
+            if !state.gap.is_finite() {
+                return None;
+            }
+            let (height, fraction) = self.aperture(state.gap);
+            let (tip, dq) = self.tip.flow(dp, fluctuation, height, dh * fraction)?;
             state.jet = tip;
             slope += dq;
             if let Some(rails) = &self.rails {
@@ -584,6 +661,54 @@ impl Slit {
             };
         }
         None
+    }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g0_partial_contact_and_virtual_work() {
+    use crate::{Setup, Voice, profile};
+    let mut v = Voice::new(Setup {
+        description: profile::CONSERVATOIRE_WET,
+        tapered_reed: false,
+        separated_jet: true,
+        side_loss: true,
+        ..Setup::default()
+    })
+    .unwrap();
+    let r = &mut v.reed;
+    let a = r.slit.bevel;
+    let [midpoint, width, spread] = r.section(0.);
+    assert!((midpoint / a - 0.25).abs() <= f64::EPSILON);
+    assert_eq!([width, spread], [0.5, a]);
+    // Independent strip quadrature. Cross both ends of the moving contact
+    // line, including re-opening quickly enough to saturate the loss law.
+    let n = 4096;
+    for u in [-1.2, -1., -0.75, 0., 0.5, 1., 1.25] {
+        let h = u * a;
+        let (mut height, mut reaction) = (0., 0.);
+        for j in 0..n {
+            let local = h + a * ((2 * j + 1) as f64 / n as f64 - 1.);
+            height += local.max(0.) / n as f64;
+            reaction += r.lay * local.min(0.).powi(2) / n as f64;
+        }
+        let [opening, fraction, _] = r.section(h);
+        assert!((height - opening).abs() < 1e-12);
+        let eps = 1e-10;
+        let diff = (r.section(h + eps)[0] - r.section(h - eps)[0]) / (2. * eps);
+        assert!((diff - fraction).abs() < 1e-6);
+        for speed in [-1.2, 0., 0.4, 1.3] {
+            r.gap = h - r.half_dt * speed;
+            let expected = reaction * (1. - r.slit.loss * speed).max(0.);
+            let stiffness = 2e6;
+            let free = h - expected / stiffness;
+            let (gap, force, slope) = r.seating(free, stiffness);
+            assert!((gap - h).abs() < 1e-12 && (force - expected).abs() < 2e-7);
+            assert!(force >= 0. && (force - reaction) * speed <= 1e-7);
+            let d = (r.seating(free + eps, stiffness).0 - r.seating(free - eps, stiffness).0)
+                / (2. * eps);
+            assert!((d - stiffness / (stiffness + slope)).abs() < 2e-5);
+        }
     }
 }
 

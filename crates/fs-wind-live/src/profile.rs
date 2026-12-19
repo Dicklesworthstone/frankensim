@@ -23,10 +23,20 @@ pub const CONSERVATOIRE: Description = Description {
     ..ORIGINAL
 };
 
+/// Experimental double-reed edge card. Uniform offsets across the
+/// equivalent width, ± one estimated tip gauge. χ = 1 s/m corresponds
+/// to e ≈ 0.594 at 1 m/s for an isolated Hunt–Crossley impact.
+/// Both are hypotheses about uneven, wet cane, not measurements.
+pub const CONSERVATOIRE_WET: Description = Description {
+    edge: [60e-6, 1.0],
+    ..CONSERVATOIRE
+};
+
 /// An immutable performance with optional lattice or chimney measurements.
 /// All variants use the same hole numbering and fingering chart.
 #[derive(Clone, Copy)]
 pub struct Description {
+    edge: [f64; 2],
     performance: &'static str,
     lattice: Option<&'static str>,
     bore: Option<&'static str>,
@@ -35,6 +45,7 @@ pub struct Description {
 }
 
 pub const ORIGINAL: Description = Description {
+    edge: [0.; 2],
     performance: CARD,
     lattice: None,
     bore: None,
@@ -168,6 +179,7 @@ impl Gas {
 }
 
 pub struct Profile {
+    pub(crate) edge: [f64; 2],
     /// Active prefix of the fixed-capacity gesture and receiver arrays.
     pub ports: usize,
     pub(crate) recovery: Option<(f64, f64)>,
@@ -307,6 +319,7 @@ impl Description {
         // the reaction equals the static closing load.
         let force = k * rest;
         Profile {
+            edge: self.edge,
             pieces,
             ports,
             holes: holes.try_into().unwrap(),
@@ -468,6 +481,7 @@ impl Description {
             .collect();
         assert_eq!(gas.len(), 14);
         let mut profile = Profile {
+            edge: self.edge,
             ports: HOLES,
             recovery: None,
             pinched: None,

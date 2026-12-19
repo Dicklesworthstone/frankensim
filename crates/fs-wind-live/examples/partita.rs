@@ -1,6 +1,6 @@
 //! Render an uninterrupted control score on the native grid. Input rows
 //! are sample counts, open-port bits, pascals, metres, newtons and an
-//! optional fraction of the second embouchure load. There
+//! optional embouchure load and optional shaded key (index and stroke). There
 //! is no pitch or note input. Carry every state across gesture boundaries.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Setup, Voice, profile};
 use std::fs::File;
@@ -30,7 +30,7 @@ fn main() -> io::Result<()> {
         _ => return Err(io::Error::other("expected breath or dry")),
     };
     let mut voice = Voice::new(Setup {
-        description: profile::CONSERVATOIRE,
+        description: profile::CONSERVATOIRE_WET,
         room_air,
         tapered_reed: false,
         side_loss: true,
@@ -42,7 +42,7 @@ fn main() -> io::Result<()> {
     let mut flux = BufWriter::new(File::create_new(format!("{}.flux", args[2]))?);
     voice.observe_outlets();
     let p = &voice.geometry;
-    out.write_all(b"DBR1")?;
+    out.write_all(b"DBR2")?;
     out.write_all(&[u8::from(room_air), 17, 23, 64])?;
     write_row(&mut out, &[0., p.pieces[0].r0 * 2.])?;
     for f in &p.pieces {
@@ -54,6 +54,8 @@ fn main() -> io::Result<()> {
     let mut frame = 0;
     let mut second = Vec::with_capacity(6 * SAMPLE_RATE);
     let mut fields = Vec::new();
+    let mut work = Vec::new();
+    let mut powers = [0.; 3];
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut values = line.split_whitespace();
@@ -78,6 +80,18 @@ fn main() -> io::Result<()> {
             .unwrap_or("0")
             .parse()
             .map_err(|_| invalid())?;
+        let partial = values
+            .next()
+            .map(|index| {
+                let index = index.parse::<usize>().map_err(|_| invalid())?;
+                let stroke = values
+                    .next()
+                    .ok_or_else(invalid)?
+                    .parse::<f64>()
+                    .map_err(|_| invalid())?;
+                Ok::<_, io::Error>((index, stroke))
+            })
+            .transpose()?;
         if count == 0
             || count > SAMPLE_RATE * 10
             || frame + count > SAMPLE_RATE * 900
@@ -88,6 +102,7 @@ fn main() -> io::Result<()> {
         voice
             .gesture(pads, pressure, gap, tongue)
             .and_then(|_| voice.lip_support(support))
+            .and_then(|_| partial.map_or(Ok(()), |(index, stroke)| voice.shade(index, stroke)))
             .map_err(|e| io::Error::other(format!("{e:?} at frame {frame}")))?;
         for _ in 0..count {
             let s = voice
@@ -105,21 +120,56 @@ fn main() -> io::Result<()> {
                 s.reed.jet,
             ]);
             let pos = frame % SAMPLE_RATE;
-            // One instantaneous field per display frame, plus a separate
-            // 20 ms microscope at 12 kHz in the middle of each second.
-            if pos.is_multiple_of(800) || ((24000..24960).contains(&pos) && pos.is_multiple_of(4)) {
+            // Average instantaneous products, never products of decimated
+            // traces. 288 integration steps contribute to each millisecond.
+            for (p, instant) in powers.iter_mut().zip(s.power) {
+                *p += instant;
+            }
+            if pos % 48 == 47 {
+                work.extend(powers.map(|v| v / 48.));
+                powers = [0.; 3];
+            }
+            // A field per display frame and four 20 ms windows at 12 kHz.
+            // Keep one copy of overlapping instants on the same sample clock.
+            if pos.is_multiple_of(800)
+                || ((4800..5760).contains(&(pos % 12000)) && pos.is_multiple_of(4))
+            {
                 fields.extend([s.mouth, s.inlet, s.reed.gap, s.reed.jet, s.bell_flow]);
                 fields.extend_from_slice(&voice.lifts()[..23]);
                 fields.extend((0..23).map(|j| voice.outlet(j)));
                 fields.extend((0..64).map(|j| voice.pressure((j * CELLS + 31) / 63)));
+                let r = s.reed;
+                let [height, open, spread, rest, support, face] = voice.section(r.gap);
+                fields.extend([
+                    height,
+                    open,
+                    spread,
+                    s.breath,
+                    r.velocity,
+                    r.pressure_force,
+                    r.spring,
+                    r.damping,
+                    r.contact,
+                    r.tongue,
+                    r.swept,
+                    s.fluctuation,
+                    r.mass,
+                    rest,
+                    support,
+                    -r.pressure_force / face,
+                    face,
+                ]);
             }
             frame += 1;
             if frame.is_multiple_of(SAMPLE_RATE) {
-                assert_eq!(fields.len(), 298 * 115);
+                assert_eq!(fields.len(), 4 * 253 * 132);
+                assert_eq!(work.len(), 3000);
                 write_row(&mut out, &second)?;
                 write_row(&mut out, &fields)?;
+                write_row(&mut out, &work)?;
                 second.clear();
                 fields.clear();
+                work.clear();
                 if frame.is_multiple_of(30 * SAMPLE_RATE) {
                     eprintln!("{} s", frame / SAMPLE_RATE);
                 }
