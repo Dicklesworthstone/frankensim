@@ -756,6 +756,13 @@ async function main(){
   });
   if(window.frameElement){
     const parent=window.frameElement as HTMLElement;
+    // Explorer fits the iframe to main. Using the frame's own viewport
+    // for the expanded stage then feeds its height back into itself.
+    const host=window.parent;
+    const fit=()=>document.documentElement.style.setProperty("--screen",host.innerHeight+"px");
+    fit();
+    host.addEventListener("resize",fit);
+    window.addEventListener("pagehide",e=>{if(!e.persisted)host.removeEventListener("resize",fit)});
     new ResizeObserver(()=>{parent.style.height=document.querySelector("main")!.offsetHeight+"px"}).observe(document.querySelector("main")!);
     new IntersectionObserver(entries=>{if(!entries[0]?.isIntersecting)pause()}).observe(canvas);
     parent.addEventListener("studio-pause",pause);

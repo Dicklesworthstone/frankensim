@@ -4,7 +4,7 @@
 #measure,#instant,#sliding .caps{text-transform:none}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:root{color-scheme:dark;--paper:#f8ecd5;--ink:#111617;--dim:#b2bcb9;--amber:#f6bd73;--cool:#79dbc8;--line:#ffffff24}
+:root{color-scheme:dark;--paper:#f8ecd5;--ink:#111617;--dim:#b2bcb9;--amber:#f6bd73;--cool:#79dbc8;--line:#ffffff24;--screen:100svh}
 body{margin:0;background:#0a1014;color:var(--paper);font:15px/1.45 "Inter Variable",sans-serif;--mono:"JetBrains Mono",monospace}
 main{max-width:1880px;margin:auto;padding:0 clamp(16px,3.2vw,72px)}
 header,footer,.head,.brand,.console,nav,.micro,.tools,.material{display:flex;align-items:center}
@@ -62,7 +62,7 @@ button:disabled,select:disabled{cursor:wait;opacity:.64}
 select{padding:0 10px;min-width:0;height:42px;border:1px solid #ffffff38;border-radius:6px;background:#111818}
 label,footer,.tools,.hint,#scale{color:var(--dim)}
 .studio{display:grid;grid-template-columns:minmax(0,1fr) clamp(315px,27%,420px);grid-template-rows:auto auto 1fr auto;column-gap:clamp(20px,2vw,40px)}
-.stage{grid-row:3;grid-column:1;position:relative;min-height:clamp(440px,calc(100svh - 405px),970px);background:radial-gradient(ellipse farthest-side at 50% 55%,#334247 0%,#162328 61%,#0c141b 100%);border:1px solid #354245;border-radius:12px;overflow:hidden}
+.stage{grid-row:3;grid-column:1;position:relative;min-height:clamp(440px,calc(var(--screen) - 405px),970px);background:radial-gradient(ellipse farthest-side at 50% 55%,#334247 0%,#162328 61%,#0c141b 100%);border:1px solid #354245;border-radius:12px;overflow:hidden}
 #model,#hud{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
 #hud{pointer-events:none}
 #waterfall{position:absolute;inset:7% 6%;display:flex;flex-direction:column;gap:16px}
@@ -164,7 +164,7 @@ h2{font-size:32px;margin:6px 0 8px}
 #peak{position:absolute;top:10px;right:0;color:var(--amber);font:11px var(--mono)}
 .scope-heading{font-size:12px;color:#c3cece;justify-content:space-between}
 .scope-heading output,#index,#travel{font:11px var(--mono);color:var(--dim)}
-#lab canvas{display:block;width:100%;height:clamp(41px,5.2svh,70px);margin:2px 0 7px}
+#lab canvas{display:block;width:100%;height:clamp(41px,calc(.052 * var(--screen)),70px);margin:2px 0 7px}
 #index{display:block;text-align:center;margin-top:8px}
 .micro{font-variant-numeric:tabular-nums;color:var(--amber)}
 .micro button,.micro select{padding:0 9px;height:36px;min-height:36px}
@@ -245,7 +245,7 @@ article{display:grid;grid-template-columns:1fr 2fr 2fr;gap:32px;padding:18px 0;f
 h3{font-size:22px;color:var(--paper)}
 .studio:has(#expand[aria-pressed=true]){display:contents}
 main:has(#expand[aria-pressed=true]){display:flex;flex-direction:column}
-main:has(#expand[aria-pressed=true]) .stage{min-height:77svh}
+main:has(#expand[aria-pressed=true]) .stage{min-height:calc(.77 * var(--screen))}
 main:has(#expand[aria-pressed=true]) aside{order:1;display:grid;grid-template-columns:1fr 1fr;column-gap:4vw;padding-top:24px}
 main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
 #unison,#guide,#handbook,footer{order:3}
@@ -262,7 +262,7 @@ main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
 @media(max-width:920px){
   main{display:flex;flex-direction:column}
   .studio{display:contents}
-  .stage{height:clamp(395px,50svh,700px);min-height:0}
+  .stage{height:clamp(395px,calc(.5 * var(--screen)),700px);min-height:0}
   .head{flex-wrap:wrap}
   aside{order:1;display:grid;grid-template-columns:1fr 1fr;column-gap:25px;padding-top:20px}
   #lab{grid-column:2;grid-row:1/5}
@@ -292,7 +292,7 @@ main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
   nav button{overflow-wrap:normal}
   #waterfall{inset:8% 2%}
   nav button{padding:0;font-size:clamp(10px,2.85vw,12px);min-height:39px}
-  .stage{height:clamp(300px,42svh,490px)}
+  .stage{height:clamp(300px,calc(.42 * var(--screen)),490px)}
   .lens{top:6px;right:6px}.lens button{min-height:39px;width:39px}
   #inset{left:6px;top:60px;width:78px;font-size:10px;padding:3px}
   #strain{font-size:9px}
