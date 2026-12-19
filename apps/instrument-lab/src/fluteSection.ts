@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Exposure, Metadata } from './fluteTrace';
+import type { Exposure, FluteGeometry } from './fluteTrace';
 import type { Radiation } from './flutePlots';
 
 // The chimney is the inner rim of the plate. The underside starts on
@@ -49,7 +49,7 @@ function mouthSection(radius:number,wall:number){
 // All distances in this module are millimetres in fluteModel's local space.
 // Both section planes follow meridians of the machined sheets. Reuse their
 // attributes and change the index once, without a clipping shader per pixel.
-export function sectionShell(tube:T.Group,meta:Metadata,bore:(x:number)=>number,face:T.Material){
+export function sectionShell(tube:T.Group,meta:FluteGeometry,bore:(x:number)=>number,face:T.Material){
   const longitudinal=new T.Group(),transverse=new T.Group();
   for(const mesh of tube.children){
     if(!(mesh instanceof T.Mesh))continue;
@@ -108,7 +108,7 @@ export function sectionShell(tube:T.Group,meta:Metadata,bore:(x:number)=>number,
 // Project the plane-wave value onto the inside of the exposed half bore.
 // No transverse pressure gradient. Magnification lives on the parent
 // transform so the shell and the probes can never drift apart.
-export function pressureSlice(meta:Metadata){
+export function pressureSlice(meta:FluteGeometry){
   const n=meta.cells,rows=24,g=new T.PlaneGeometry(1,1,n,rows);
   const p=g.getAttribute('position');
   const colors=new T.BufferAttribute(new Float32Array(p.count*3),3);
@@ -141,7 +141,7 @@ export function pressureSlice(meta:Metadata){
 // Batch all 18 opening symbols and 33 velocity vectors. A round end means
 // RMS, a pointed end means a signed measurement. No particle integration
 // or guessed spatial flow field. The foot opens along +x, not +y.
-export function airVectors(meta:Metadata){
+export function airVectors(meta:FluteGeometry){
   const shapes=[
     new T.CylinderGeometry(.23,.23,.75,10,1,true).translate(0,.375,0),
     new T.ConeGeometry(1,.32,12).translate(0,.84,0),

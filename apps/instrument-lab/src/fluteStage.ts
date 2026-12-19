@@ -4,7 +4,7 @@ import { fluteModel } from './fluteModel';
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
-import type { Exposure, Metadata } from './fluteTrace';
+import type { Exposure, FluteGeometry } from './fluteTrace';
 
 // Reflections are essential on a cylinder. Two long warm boxes, a window
 // with mullions, a dark flag and a cool horizon in linear scene radiance.
@@ -60,7 +60,7 @@ type Module={
 };
 export type Shot={phase:number;from:number;to:number};
 const [rendererFactory]=Object.values(import.meta.glob<Module>('../../../../franken_threed/tools/ingest/three_renderer.mjs'));
-export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
+export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure){
   const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const pending=api?.requestAdapter().catch(()=>null);
   const scene=new T.Scene();

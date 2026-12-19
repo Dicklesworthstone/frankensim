@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0a1116">
+<title>Play the flute · FrankenSim</title>
+<meta name="description" content="Play a silver concert flute with your keyboard or touch. Shape the breath and see the air vibrate inside the instrument as you play.">
+<link rel="canonical" href="https://frankensim.org/flute/play/">
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><svg width="30" height="24" viewBox="0 0 32 26" aria-hidden="true"><path d="M2 15Q9 -9 16 13T30 10M2 10Q9 34 16 13T30 16M2 13H30" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>FrankenSim <small>Instrument Lab</small></div>
+    <a href="../">← Bach recital</a>
+  </header>
+  <section class="intro">
+    <div><h1>Play the flute<span>.</span></h1>
+      <p>Hold a letter or touch a key. Slide across the keys to play a phrase.</p>
+    </div>
+    <span id="state" role="status" data-underruns="0">Warming up…</span>
+  </section>
+  <section class="instrument" aria-label="Concert flute">
+    <div class="toolbar">
+      <div id="lenses" role="group" aria-label="View">
+        <button aria-pressed="true">Flute</button><button aria-pressed="false">Keys</button>
+        <button aria-pressed="false">Jet</button><button aria-pressed="false">Bore</button>
+      </div>
+      <div class="meter"><span id="pressure">0 Pa</span><b id="note" aria-label="Fingering">—</b></div>
+    </div>
+    <div id="workbench">
+      <div id="stage"><canvas aria-label="Interactive 3D flute. Drag to orbit."></canvas></div>
+      <canvas id="overlay" aria-hidden="true"></canvas>
+      <div id="renderer"></div><div id="scene-error"></div>
+      <div class="camera-controls">
+        <button id="refine" hidden>Refine still</button>
+        <button id="home" aria-label="Reset camera" title="Reset camera">↺</button>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="register" role="group" aria-label="Register">
+        <button id="low" aria-pressed="true">Low</button><button id="upper" aria-pressed="false">High</button>
+      </div>
+      <label for="breath">Breath <input type="range" min="86" max="110" value="100" id="breath"><output id="breath-value">100%</output></label>
+      <label for="vibrato">Vibrato <input type="range" min="0" max="100" value="50" id="vibrato"><output id="vibrato-value">50%</output></label>
+      <button id="room" aria-pressed="true" title="Toggle gallery reflections">Gallery</button>
+    </div>
+    <div id="keyboard" role="group" aria-label="Playable keys from D to D">
+      <button><span></span><kbd></kbd></button>
+      <button class="sharp" style="--slot:1"><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button class="sharp" style="--slot:3"><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button class="sharp" style="--slot:4"><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button class="sharp" style="--slot:5"><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+      <button class="sharp" style="--slot:7"><span></span><kbd></kbd></button>
+      <button><span></span><kbd></kbd></button>
+    </div>
+  </section>
+  <div class="hint"><span>Try Bach’s opening in High <strong>S G T G J G S</strong></span>
+    <span>Hold <kbd>Shift</kbd> to change register. Release to return.</span></div>
+  <details>
+    <summary>How does it make sound?</summary>
+    <p>Each key moves the pads and shapes a breath. The air jet drives a column of warm air inside a silver tube. The pressure returning to the lip changes where the jet splits. That feedback produces the note, including the occasional register jump. A flute plays one note at a time. Hold one key, tap another and release it to return.</p>
+    <p>Rust runs in WebAssembly at 192,000 steps per second. Web Audio carries the result in stereo at 48 kHz. No sound files are loaded. The 3D view reads the same simulation, including the instantaneous jet and bore pressure.</p>
+    <p>The recital and keyboard share the 128-cell bore, 16 vents and flexible silver wall. The live player uses shorter gestures, a faster Gaussian noise generator and no inhalation model. The two microphones hear all 18 openings directly. Gallery adds reflections from four groups of openings through order 16, without the recital’s atmospheric absorption.</p>
+  </details>
+</main>
+<script type="module" src="./src/fluteLive.ts"></script>
+</body>
+</html>

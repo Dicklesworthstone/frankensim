@@ -1,0 +1,50 @@
+# Play the flute
+
+One Wasm instance represents one silver concert flute. An input frame is
+pressure (Pa), jet length, slot height, width and offset (m), then the
+opening fractions of 16 vents. The host writes 1–128 frames and reads
+stereo pressure at 48 kHz, at 2 Pa per full scale. A failed setup or
+render invalidates the output. The browser has no recording dependency.
+
+The native script and this binding include the same jet, moving duct and
+wall code. Each frame advances the 128-cell bore four times. The live
+player chooses two lip positions per fingering from the offline player.
+It interpolates at 1 ms knots, opens the tongue, centres the jet during
+the attack and moves the fingers. Release waits for at least 96 ms of
+attack on very short taps. A new note can interrupt immediately. A
+quarter second of free decay precedes idle. The visual probes are
+instantaneous snapshots, sampled every sixth block at the output.
+
+The direct receiver delays each of 18 flows separately for each microphone.
+Web Audio convolves four grouped sources with reflections through order 16.
+Differences from the recital include that grouping, omitted atmospheric
+absorption and inhalation, and the live-noise feature's Ziggurat draws.
+The default feature set retains the native Gaussian sequence for comparison.
+The live performance is a separate interpretation. Pitch, register capture
+and real-time headroom depend on the playing history and device.
+
+## Build and test
+
+From apps/instrument-lab, with the same prerequisites as the recital,
+the wasm32-unknown-unknown target and a fresh output path, run
+
+```sh
+cargo test --locked --manifest-path engine-flute/Cargo.toml --features live-noise
+RUSTFLAGS="-Ctarget-feature=+simd128" cargo build --release --locked --manifest-path engine-flute/Cargo.toml --target wasm32-unknown-unknown --features live-noise
+export FLUTE_WASM="${CARGO_TARGET_DIR:-engine-flute/target}/wasm32-unknown-unknown/release/flute_live.wasm"
+node --test tests/flute-live.test.mjs
+node tools/build-flute-live.mjs dist/play
+```
+
+The recital's `build-flute.mjs --site` includes the keyboard under
+`/flute/play/` and sets cross-origin isolation headers for that path.
+Serve over HTTPS or localhost. Isolation enables the 12-block shared
+queue (32 ms capacity). Otherwise a MessagePort transfers the same
+blocks and is more vulnerable to scheduling delays.
+
+Run `node tests/flute-live-browser.mjs https://frankensim.org/flute/play/`
+against a served build. G2 checks pitch on a scale. G3 checks observation
+independence and playing through view changes. G5 compares different
+block partitions and checks the worklet against a second instance of
+the served engine. These tests cover digital output before the device
+driver. They do not certify speaker latency or all mobile devices.

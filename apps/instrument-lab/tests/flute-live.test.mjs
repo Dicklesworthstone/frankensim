@@ -1,0 +1,61 @@
+// Run with FLUTE_WASM pointing at the keyboard build.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Flutist } from '../src/flutePlayer.mjs';
+
+const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
+const module=new WebAssembly.Module(readFileSync(process.env.FLUTE_WASM||
+  new URL('../engine-flute/target/wasm32-unknown-unknown/release/flute_live.wasm',import.meta.url)));
+const voice=()=>new Flutist(module,card);
+
+test('G5. A quick tap speaks and releases, independent of block boundaries and probes',()=>{
+  function tap(size,observe){
+    const p=voice(), out=new Float32Array(48000);
+    p.gesture(69,1,.5);
+    p.gesture(0,1,.5);
+    for(let i=0;i<out.length/2;i+=size){
+      const n=Math.min(size,out.length/2-i);
+      p.render(n,observe);
+      out.set(p.audio.subarray(0,n*2),i*2);
+    }
+    assert.equal(p.next[0],0);
+    assert.ok(Math.max(...out.slice(3000,12000))>.01);
+    assert.ok(out.slice(-2048).every(x=>Math.abs(x)<.0001));
+    return out;
+  }
+  assert.deepEqual(tap(128,false),tap(79,true));
+});
+
+// First substantial autocorrelation peak of the microphone pressure.
+// The expected note does not define the search range or select a harmonic.
+function frequency(p){
+  let best=0,period=0;
+  for(let lag=30;lag<=185;lag++){
+    let ab=0,aa=0,bb=0;
+    for(let i=0;i<p.length-185;i++){
+      ab+=p[i]*p[i+lag];aa+=p[i]**2;bb+=p[i+lag]**2;
+    }
+    const c=ab/Math.sqrt(aa*bb);
+    if(c>best){best=c;period=lag;}
+    else if(best>.85)break;
+  }
+  assert.ok(best>.85,'weak or absent tone');
+  return 48000/period;
+}
+
+test('G2. All 25 fingerings speak in their intended register on a continuous scale',()=>{
+  const p=voice(), left=new Float32Array(118*128);
+  for(let key=62;key<=86;key++){
+    p.gesture(key,1,.55);
+    for(let i=0;i<118;i++){
+      p.render(128,i%6===0);
+      for(let j=0;j<128;j++)left[i*128+j]=p.audio[j*2];
+    }
+    assert.ok(left.every(x=>Math.abs(x)<1));
+    const hz=frequency(left.subarray(3900));
+    assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
+  }
+});

@@ -1,0 +1,29 @@
+[package]
+name = "flute-live"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+# Leaf modules have full-workspace tests. Exercise this binding through
+# the public buffer API in integration tests.
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+fs-math = { path = "../../../crates/fs-math" }
+random = { package = "fs-rand", path = "../../../crates/fs-rand" }
+
+[features]
+live-noise = []
+
+[profile.release]
+# One Wasm voice per instance. Cross-module inlining in the substep loop.
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

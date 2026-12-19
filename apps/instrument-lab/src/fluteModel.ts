@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Exposure, Metadata } from './fluteTrace';
+import type { Exposure, FluteGeometry } from './fluteTrace';
 import { airVectors, bellyRows, lipPlate, plateRows, pressureSlice, sectionShell, shoulderRows } from './fluteSection.ts';
 
 // Work in millimetres in the workshop. Transform to metres once on exit.
@@ -26,7 +26,7 @@ function turned(){
   return map;
 }
 
-export function fluteModel(meta:Metadata) {
+export function fluteModel(meta:FluteGeometry) {
   const body=new T.Group(), tube=new T.Group(), action=new T.Group();
   body.scale.setScalar(.001);
   body.add(tube,action);

@@ -7,6 +7,10 @@ main{max-width:1540px;padding:0 clamp(20px,4.5vw,84px);margin:auto}
 header,.heading,.brand,.transport,.score,.trace,.mic,.lab,.strip,.steps,.micro,footer,.stats,#pad-label,#experiment,#play{display:flex;align-items:center}
 header,footer,.trace,.mic,#pad-label,.stats{justify-content:space-between}
 header{height:53px;border-bottom:1px solid var(--line)}
+.play-live{margin:0 20px 0 auto;font-size:13px;font-weight:600;color:var(--mint);text-decoration:none}
+.play-live:hover{text-decoration:underline}
+@media(max-width:460px){header:has(.play-live) .brand{font-size:13px;gap:4px}header:has(.play-live) .brand svg{width:20px}.play-live{font-size:12px;margin-right:10px}.play-live+#about{font-size:11px}}
+@media(max-width:355px){header:has(.play-live) .brand svg{display:none}}
 .brand{font-weight:630;font-size:16px;gap:10px;letter-spacing:-.04em}
 .brand svg,a,#about span,h1 span{color:var(--gold)}
 .brand small{color:var(--fog);border-left:1px solid var(--line);padding-left:11px;font-size:12px;font-weight:470;letter-spacing:.01em}

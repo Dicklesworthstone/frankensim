@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compatible, loadTrace } from '../src/fluteTrace.ts';
+import { buildKeyboard } from './build-flute-live.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const [warm,cold,study,gold,ice,sweep,output,...options]=process.argv.slice(2);
@@ -59,9 +60,14 @@ if(!files.some(x=>x.type==='chunk'&&Object.keys(x.modules).some(m=>m.endsWith('f
 if(site){
   mkdirSync(resolve(output));
   writeFileSync(resolve(output,'.assetsignore'),'**/._*\n**/.DS_Store\n',{flag:'wx'});
+  writeFileSync(resolve(output,'_headers'),'/flute/play/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n',{flag:'wx'});
 }
 mkdirSync(outDir);
 const hosted=[];
+if(site){
+  const player=await buildKeyboard(resolve(outDir,'play'));
+  hosted.push(...player.map(name=>'play/'+name));
+}
 const save=(path,bytes)=>{
   mkdirSync(dirname(resolve(outDir,path)),{recursive:true});
   writeFileSync(resolve(outDir,path),bytes,{flag:'wx'});
@@ -109,6 +115,10 @@ for(const file of files){
   const bytes=file.type==='chunk'?file.code:file.source;
   if(file.fileName==='flute.html'){
     html=String(bytes);
+    if(site){
+      if(!html.includes('<!--live-flute-->'))throw Error('Missing keyboard link');
+      html=html.replace('<!--live-flute-->','<a class="play-live" href="./play/">Play the flute ↗</a>');
+    }
     save('index.html',web?shareHead(html):html);
   }else save(file.fileName,bytes);
   if(file.type==='chunk') js=String(bytes);

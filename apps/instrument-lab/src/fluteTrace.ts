@@ -8,6 +8,10 @@ export const gasOf=(id:Edition):Gas=>id==='gold'?'warm':id==='ice'?'cold':id==='
 export const editionFor=(gas:Gas,gold:boolean):Edition=>gold?({warm:'gold',cold:'ice',study:'sweep'} as const)[gas]:gas;
 declare const __FLUTE__: Record<Edition,Binding>;
 export type Event = [number,number,number,number];
+// The live stage needs only the physical instrument, without a take.
+export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'|'gas'> & {
+  metal:Pick<Metadata['metal'],'card'|'gauge'>;
+};
 export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
   notes:Event[]; length:number; stub:number; holes:number[][]; bore:number[];
   cells:number; frames:number; samples:number; rate:number; hz:number;
