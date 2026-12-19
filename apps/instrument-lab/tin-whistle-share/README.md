@@ -6,7 +6,7 @@
 
 From `apps/instrument-lab`, use the [reviewed pressure archive](../../../data/instruments/phrases/maid-on-the-green.md) and a fresh output directory. Give Wrangler the parent of the route directory. A separate Explorer deployment is only needed to update the embedded copy.
 
-The [Worker route](../cloudflare/tin-whistle.jsonc) ends in a wildcard so links like `/tin-whistle?gold` reach the [redirect](../cloudflare/tin-whistle.mjs) with their query intact. Only `/tin-whistle` and its directory belong to this studio. Similar paths such as `/tin-whistles` pass through to the original site.
+The [Worker route](../cloudflare/tin-whistle.jsonc) ends in a wildcard so links like `/tin-whistle?gold` reach the [redirect](../cloudflare/tin-whistle.mjs) with their query intact. Only `/tin-whistle` and its directory belong to this studio. Similar paths such as `/tin-whistles` pass through the `SITE` binding to `frankensim-site`, the Worker serving the rest of the domain. A direct fetch would bypass that Worker.
 
 ```sh
 OUT=$(mktemp -d "${BIG_SCRATCH:-${TMPDIR:-/tmp}}/whistle-share.XXXXXXXX")

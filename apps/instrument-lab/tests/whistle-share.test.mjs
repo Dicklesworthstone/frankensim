@@ -70,6 +70,16 @@ test("the bare alias preserves flag, bar and campaign parameters",async()=>{
   }
 });
 
+if(site===base)test("lookalike paths keep the current site's missing-page response",async()=>{
+  async function missing(path){
+    const response=await fetch(new URL(path,base),{redirect:"error",signal:AbortSignal.timeout(15000),
+      headers:{"User-Agent":"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"}});
+    assert.equal(response.status,404);
+    return createHash("sha256").update(await response.text()).digest("hex");
+  }
+  assert.equal(await missing("/tin-whistle-missing-route/check"),await missing("/missing-route/check"));
+});
+
 if(site)test("standalone visualization serves the actual HTML and both reviewed PNGs",async()=>{
   async function read(path){
     if(!site.startsWith("https:"))return readFileSync(resolve(site,path||"index.html"));

@@ -7,6 +7,9 @@
   "workers_dev": false,
   "preview_urls": false,
   "main": "./tin-whistle.mjs",
+  "services": [
+    { "binding": "SITE", "service": "frankensim-site" }
+  ],
   "assets": {
     "binding": "ASSETS",
     "directory": "../dist/whistle-site",

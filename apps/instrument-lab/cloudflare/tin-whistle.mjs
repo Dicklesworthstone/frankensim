@@ -11,6 +11,8 @@ export default {
       return Response.redirect(url,307);
     }
     if(url.pathname.startsWith(path+"/"))return env.ASSETS.fetch(request);
-    return fetch(request,{redirect:"manual",signal:request.signal});
+    // A plain fetch skips the current site's zone route and reaches the
+    // legacy origin. Send lookalikes through the same Worker as /*.
+    return env.SITE.fetch(request);
   }
 };
