@@ -10,6 +10,7 @@ readonly -a STRUCTURAL_BINARIES=(
   hex visco_elements nested_dissection parallel_windows solid_parts tet_improve
   gmsh_high_order step_import shell_solid_crosscheck
   nonlinear_eigen fs_la_lib fs_bem_lib bem_loaded_plate_modes
+  laminate_sections laminate_shell
 )
 readonly EIGEN_ALLOCATOR='glibc.malloc.hugetlb=1:glibc.malloc.arena_max=1'
 readonly -a EXPECTED_TESTS=(
@@ -114,6 +115,18 @@ readonly -a ROD_DYNAMICS_TESTS=(
   g2_bathe_bolourchi_45_degree_bend
   g0_g1_free_flight_energy_momentum
 )
+# M1.2-W7: laminate (layered) sections and varnish trend on orthotropic spruce shells.
+readonly -a LAMINATE_SECTION_TESTS=(
+  g0_single_layer_reduces_to_homogeneous_bitwise
+  g0_symmetric_layup_has_zero_b
+  g1_bimaterial_abd_closed_form
+  g0_transverse_shear_from_layers
+  g1_complex_abd_passivity
+)
+readonly -a LAMINATE_SHELL_TESTS=(
+  g1_b_coupling_static_curvature
+  g2_varnish_trend_schelleng_1968
+)
 
 list() {
   local test
@@ -136,6 +149,8 @@ list() {
   for test in "${COMPLEX_BEM_TESTS[@]}"; do printf 'fs-bem:lib::helmholtz::laplace::complex::tests::%s\n' "$test"; done
   for test in "${LOADED_PLATE_TESTS[@]}"; do printf 'fs-couple:bem_loaded_plate_modes::%s\n' "$test"; done
   for test in "${ROD_DYNAMICS_TESTS[@]}"; do printf 'fs-solid:rod_dynamics::%s\n' "$test"; done
+  for test in "${LAMINATE_SECTION_TESTS[@]}"; do printf 'fs-material:laminate_sections::laminate_section::%s\n' "$test"; done
+  for test in "${LAMINATE_SHELL_TESTS[@]}"; do printf 'fs-plate:laminate_shell::%s\n' "$test"; done
   printf 'fs-modal:lib::time::tests::%s\n' "$MODAL_TIME_TEST"
   printf 'fs-couple:bakeoff_string::string_bakeoff_receipt_is_reproduced_and_golden_pinned\n'
   printf 'fs-couple:bakeoff_dispersion::committed_dispersion_receipt_decides_and_modal_rows_are_untouched\n'
@@ -199,6 +214,12 @@ check() {
   done
   for test in "${ROD_DYNAMICS_TESTS[@]}"; do
     grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-solid/tests/rod_dynamics.rs" || { printf 'missing rod_dynamics test: %s\n' "$test" >&2; return 1; }
+  done
+  for test in "${LAMINATE_SECTION_TESTS[@]}"; do
+    grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-material/tests/laminate_section.rs" || { printf 'missing laminate_section test: %s\n' "$test" >&2; return 1; }
+  done
+  for test in "${LAMINATE_SHELL_TESTS[@]}"; do
+    grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-plate/tests/laminate_shell.rs" || { printf 'missing laminate_shell test: %s\n' "$test" >&2; return 1; }
   done
   grep -Fq "fn ${MODAL_TIME_TEST}(" "${REPO_ROOT}/crates/fs-modal/src/time.rs" || { printf 'missing test: %s\n' "$MODAL_TIME_TEST" >&2; return 1; }
   grep -Fq 'fn string_bakeoff_receipt_is_reproduced_and_golden_pinned(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_string.rs" || return 1
@@ -285,8 +306,11 @@ run() {
   structural_stage fs_bem_lib '' release fs-bem --lib '' "${complex_bem[@]}"
   structural_stage bem_loaded_plate_modes '' release fs-couple --test bem_loaded_plate_modes "${LOADED_PLATE_TESTS[@]}"
   structural_stage rod_dynamics "${IRP_S1_ROD_DYNAMICS_BIN:-}" release fs-solid --test rod_dynamics "${ROD_DYNAMICS_TESTS[@]}"
+  local -a laminate_sections=("${LAMINATE_SECTION_TESTS[@]/#/laminate_section::}")
+  structural_stage laminate_sections '' debug fs-material --test laminate_sections "${laminate_sections[@]}"
+  structural_stage laminate_shell '' debug fs-plate --test laminate_shell "${LAMINATE_SHELL_TESTS[@]}"
 
-  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}" "$QUADRATIC_TEST" "$lambert" "${complex_bem[@]}" "${LOADED_PLATE_TESTS[@]}" "${ROD_DYNAMICS_TESTS[@]}"; do
+  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}" "$QUADRATIC_TEST" "$lambert" "${complex_bem[@]}" "${LOADED_PLATE_TESTS[@]}" "${ROD_DYNAMICS_TESTS[@]}" "${laminate_sections[@]}" "${LAMINATE_SHELL_TESTS[@]}"; do
     if ! grep -Fqx "test ${test} ... ok" "${output_dir}/stdout.log" "${output_dir}/stderr.log"; then missing=1; fi
   done
   for test in "${EXPECTED_TESTS[@]}" "${VISCO_TESTS[@]}" "$REDUCE_TEST" "${SHELL_TESTS[@]}" "${OUTLINE_TESTS[@]}" "${ARCHING_TESTS[@]}" "${HEX_TESTS[@]}"; do
