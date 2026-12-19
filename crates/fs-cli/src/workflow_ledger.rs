@@ -73,6 +73,7 @@ pub const PHYSICS_VERBS: &[&str] = &[
     "kitchen-rush",
     "kitchen-service",
     "kitchen-spatial",
+    "kitchen-uq",
     "kitchen-wave4",
     "kitchen-whatif",
     "machine-bearing",

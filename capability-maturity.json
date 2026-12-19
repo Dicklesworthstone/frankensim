@@ -788,7 +788,7 @@
     },
     {
       "id": "cli.kitchen-suite",
-      "title": "Commercial kitchen CLI suite (12 frankensim kitchen-* verbs)",
+      "title": "Commercial kitchen CLI suite (14 frankensim kitchen-* verbs)",
       "level": "L1",
       "owner": "jemanuel",
       "last_review": "2026-12-06",
@@ -803,7 +803,7 @@
           "ref": "kitchen-claims.json"
         }
       ],
-      "notes": "L1: exposes 12 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`, `kitchen-whatif`) backed by `fs_thermal::facility` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults."
+      "notes": "L1: exposes 14 commercial kitchen CLI verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`, `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`, `kitchen-run`, `kitchen-rush`, `kitchen-service`, `kitchen-spatial`, `kitchen-uq`, `kitchen-wave4`, `kitchen-whatif`) backed by `fs_thermal::facility` Components and leaf physics crates. Pre-operational engineering design screens only (no HACCP/NSF/UL regulatory certification); kitchen-claims.json currently tracks 19 appliance families with 0 L4-gated live defaults."
     },
     {
       "id": "demos.kitchen-explorer",

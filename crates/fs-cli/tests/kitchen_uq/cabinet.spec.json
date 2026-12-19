@@ -1,0 +1,51 @@
+{
+  "schema": "frankensim-kitchen-uq-spec-v1",
+  "appliance_id": "holding-cab-1",
+  "elevation_m": 100,
+  "room_k": 297.04,
+  "step_s": 5,
+  "horizon_s": 7200,
+  "seed": 77,
+  "element_rated_v": 120,
+  "supply_v": 120,
+  "model": {
+    "kind": "cabinet",
+    "cabinet": {
+      "interior_m": [0.5842, 0.6477, 1.4859],
+      "wall_m": 0.12208002,
+      "liner_m": 0.00079248,
+      "skin_m": 0.0009525,
+      "skin_emissivity": 0.17,
+      "insulation_k_w_m_k": 0.04,
+      "insulation_rho_kg_m3": 105,
+      "insulation_cp_j_kg_k": 720,
+      "doors": 1,
+      "door_m": [0.5842, 1.4859],
+      "element_w": 1200,
+      "differential_k": 1,
+      "pan_water_kg": 0,
+      "humidity_w": 0,
+      "seal_air_kg_s": 0,
+      "hold_k": 338.7055555555555
+    },
+    "idle_room_k": 297.0388888888889,
+    "idle_k": 337.8722222222222,
+    "idle_w": 296.2,
+    "preheat_room_k": 297.0388888888889,
+    "preheat_final_k": 338.7055555555555,
+    "preheat_s": 835.2,
+    "preheat_j": 938880,
+    "test_p_pa": 99559.6,
+    "room_rh": 0.5,
+    "setpoint_k": 338.7055555555555
+  },
+  "door_opening": {
+    "at_s": 3600,
+    "open_s": 20
+  },
+  "tolerance_sd": {
+    "thermostat_k": 0.5,
+    "supply_v": 2,
+    "door_open_s": 4
+  }
+}

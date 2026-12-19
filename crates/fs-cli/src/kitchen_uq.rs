@@ -15,8 +15,9 @@
 //!   `ModelForm` term of [`EngineeringUncertaintyBudget`] and never enters any [`UqPlan`] or
 //!   `p05 / p50 / p95` quantile band. An off-domain card (`discrepancy_rel = f64::INFINITY`)
 //!   maps to [`TermValue::Unknown`] and [`BandStatus::WithheldOffDomain`], never `NaN` or `inf`.
-//!   Empirical constants without a correlation card (fryer boiling `h = 900 W/(m^2 K)`, oven
-//!   convection `h = 27.5 W/(m^2 K)`) carry explicit `Unknown` in `ModelForm`.
+//!   Empirical inputs without a correlation card (the fryer's oil-side coefficient, computed
+//!   from the food's own steam, and oven convection `h = 27.5 W/(m^2 K)`) carry explicit
+//!   `Unknown` in `ModelForm`.
 //! - **Holdout non-leakage (AF-704):** locked holdout grade residuals (`GRADED.error`) live
 //!   exclusively inside [`GradeResidual`], whose numeric error is private and has no numeric
 //!   getter or `Into<f64>` conversion. Neither [`UqPlan`], [`EngineeringUncertaintyBudget`],
@@ -269,8 +270,8 @@ pub enum ModelFormSource {
         /// Positive physical scale of the QoI used to convert relative allowance to QoI units.
         reference_qoi_magnitude: f64,
     },
-    /// Empirical heat-transfer constant that has no correlation card (e.g. fryer boiling
-    /// `h = 900 W/(m^2 K)` or oven convection `h = 27.5 W/(m^2 K)`). Card widths never reach
+    /// Empirical heat-transfer input that has no correlation card (e.g. the fryer's oil-side
+    /// coefficient or oven convection `h = 27.5 W/(m^2 K)`). Card widths never reach
     /// these paths; `ModelForm` is recorded as explicitly `Unknown`.
     NoCardEmpiricalConstant {
         /// Named mechanism lacking a correlation card.
@@ -709,7 +710,7 @@ pub struct FryerUncertaintyInput {
     pub load_start_temp_sd_k: f64,
     /// Deterministic Owen-scramble seed.
     pub seed: u64,
-    /// Optional model-form source (defaults to empirical fry `h = 900 W/(m^2 K)` with no card).
+    /// Source of the model-form term.
     pub model_form: ModelFormSource,
     /// Optional upper threshold for preheat time [s].
     pub preheat_limit_s: Option<f64>,
@@ -1799,7 +1800,7 @@ mod tests {
             load_start_temp_sd_k: 0.0,
             seed: 42,
             model_form: ModelFormSource::NoCardEmpiricalConstant {
-                mechanism: "fryer nucleate-boiling film h=900 W/(m^2 K)".to_owned(),
+                mechanism: "fryer oil-side coefficient from the food's own steam".to_owned(),
             },
             preheat_limit_s: Some(900.0),
             recovery_limit_s: Some(300.0),
@@ -1823,7 +1824,7 @@ mod tests {
                 a.recovery_s.point_value
             );
         }
-        // Fry h = 900 carries explicit Unknown in ModelForm (never a card width).
+        // The oil-side coefficient carries explicit Unknown in ModelForm (never a card width).
         assert!(matches!(
             a.preheat_s
                 .budget

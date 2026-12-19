@@ -547,11 +547,12 @@ As of 2026-12-18:
   `instrument-explorer`, `instrument-lab`, `kitchen-explorer`, `kitchen-lab`,
   `kitchen-studio`, `kitchen-web` (in-app TypeScript models, no runtime WASM),
   `observatory`, `pocket-watch`, `steam-turbine`, and `wright-flyer`.
-- `crates/fs-cli` also exposes 12 commercial-kitchen pre-operational design
+- `crates/fs-cli` also exposes 14 commercial-kitchen pre-operational design
   verbs (`kitchen-capex`, `kitchen-checkup`, `kitchen-coldwatch`,
   `kitchen-delivery`, `kitchen-exemplars`, `kitchen-motion`, `kitchen-opt`,
-  `kitchen-run`, `kitchen-rush`, `kitchen-spatial`, `kitchen-wave4`,
-  `kitchen-whatif`) backed by `fs_thermal::facility` and
+  `kitchen-run`, `kitchen-rush`, `kitchen-service`, `kitchen-spatial`,
+  `kitchen-uq`, `kitchen-wave4`, `kitchen-whatif`) backed by
+  `fs_thermal::facility` and
   `fs_system::lowering::owners::facility`.
 - `data/` holds material database packs (`data/matdb`), instrument
   measurements (`data/instruments`), and reference and V&V corpora.
