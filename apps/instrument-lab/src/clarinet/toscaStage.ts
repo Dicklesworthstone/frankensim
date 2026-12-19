@@ -325,7 +325,7 @@ export async function stage(profile:Geometry,wake:()=>void) {
       const lift=profile.holes[focusKey]!.rise*row[KEYS+focusKey]!*1e3;
       tag(points[focusKey]!, (focusKey===23?"Register":"Hole "+(focusKey+1))+" · "+lift.toFixed(2)+" mm",true);
     }else if(view==="tip"){
-      const y=-8.3+profile.blade[0]!.lay*1000-6000*row[2]!;
+      const y=-8.3+profile.blade[0]!.lay*1000-6000*Math.max(0,row[2]!);
       tag(new T.Vector3(model.tip,y,0),Math.round(row[2]!*1e6)+" µm gap",true,"#ffd68a");
       tag(new T.Vector3(model.tip+19,-4,0),Math.round(row[MOUTH]!-row[1]!)+" Pa drop",false,"#8cded6");
       // Reactions are distributed over the beam. A support at the heel

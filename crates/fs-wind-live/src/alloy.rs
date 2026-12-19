@@ -8,22 +8,29 @@ pub(crate) struct Gold {
     pub young: f64,
     pub density: f64,
     pub loss: f64,
+    poisson: f64,
+    proof: f64,
     pub gauge: f64,
     pub area: f64,
     pub inertia: f64,
 }
 
-fn scalar(key: &str, unit: &str) -> f64 {
-    const CARD: &str = include_str!("../../../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
-    for line in CARD.lines() {
+const CARD: &str = include_str!("../../../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
+
+fn scalar(card: &str, key: &str, unit: &str) -> Result<f64, Refusal> {
+    let mut entries = card.lines().filter_map(|line| {
         let mut row = line.split('\t');
-        if row.next() == Some("scalar") && row.next() == Some(key) {
-            let value = row.nth(2).unwrap().parse().unwrap();
-            assert_eq!(row.next(), Some(unit));
-            return value;
-        }
+        (row.next() == Some("scalar") && row.next() == Some(key)).then_some(row)
+    });
+    let mut row = entries.next().ok_or(Refusal::Reed)?;
+    let value = row
+        .nth(2)
+        .and_then(|s| s.parse::<f64>().ok())
+        .ok_or(Refusal::Reed)?;
+    if entries.next().is_some() || row.next() != Some(unit) || !value.is_finite() {
+        return Err(Refusal::Reed);
     }
-    panic!("missing gold property {key}")
+    Ok(value)
 }
 
 // The wall is driven by the solved pressure. Estimate its radial motion
@@ -32,7 +39,7 @@ fn scalar(key: &str, unit: &str) -> f64 {
 impl Gold {
     pub fn radial(self, bore: f64, outer: f64) -> f64 {
         let ratio = (outer * outer + bore * bore) / (outer * outer - bore * bore);
-        bore * (ratio + scalar("nu", "1")) / self.young
+        bore * (ratio + self.poisson) / self.young
     }
 }
 
@@ -46,7 +53,20 @@ impl Voice {
         }
         let mut voice = Self::new(setup)?;
         let p = &mut voice.geometry;
-        let young = scalar("young", "Pa");
+        let young = scalar(CARD, "young", "Pa")?;
+        let density = scalar(CARD, "density", "kg/m^3")?;
+        let loss = scalar(CARD, "loss", "1")?;
+        let poisson = scalar(CARD, "nu", "1")?;
+        let proof = scalar(CARD, "proof", "Pa")?;
+        if young <= 0.
+            || density <= 0.
+            || loss < 0.
+            || proof <= 0.
+            || poisson <= -1.
+            || poisson >= 0.5
+        {
+            return Err(Refusal::Reed);
+        }
         // Closed longitudinal cells. Two 8% face sheets joined by webs
         // occupying 4% of the width. Subtract the voids about the common
         // neutral axis. Perfect bonding, no skin buckling or shear lag.
@@ -57,8 +77,10 @@ impl Voice {
             area,
             inertia,
             young,
-            density: scalar("density", "kg/m^3"),
-            loss: scalar("loss", "1"),
+            density,
+            loss,
+            poisson,
+            proof,
             gauge: if recut {
                 (5.5e9 / (young * inertia)).cbrt()
             } else {
@@ -88,7 +110,7 @@ impl Voice {
         let mut values = vec![
             g.young,
             g.density,
-            scalar("proof", "Pa"),
+            g.proof,
             g.gauge,
             g.area,
             g.inertia,
@@ -109,6 +131,20 @@ impl Voice {
         }
         Some(values.into_iter().map(|x| x as f32).collect())
     }
+}
+
+#[test]
+fn g0_gold_card_refuses_missing_wrong_or_ambiguous_properties() {
+    for data in [
+        "",
+        "scalar\tyoung",
+        "scalar\tyoung\ta\tb\tNaN\tPa",
+        "scalar\tyoung\ta\tb\t80\tGPa",
+        "scalar\tyoung\ta\tb\tx\tPa",
+    ] {
+        assert!(scalar(data, "young", "Pa").is_err());
+    }
+    assert!(scalar(&[CARD, "\n", CARD].concat(), "young", "Pa").is_err());
 }
 
 #[test]

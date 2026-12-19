@@ -88,6 +88,7 @@ export async function laboratory(engineHash:string, load:Load, frames:number, re
       })();
       if(spectra.size>=28)spectra.delete(spectra.keys().next().value!);
       spectra.set(key,task);
+      task.catch(()=>{if(spectra.get(key)===task)spectra.delete(key);});
     }
     return task;
   }
@@ -98,7 +99,9 @@ export async function laboratory(engineHash:string, load:Load, frames:number, re
   function packet(id:string){
     if(!cache.has(id)){
       if(cache.size>=4)cache.delete(cache.keys().next().value!);
-      cache.set(id,load(id).then(decode));
+      const request=load(id).then(decode);
+      cache.set(id,request);
+      request.catch(()=>{if(cache.get(id)===request)cache.delete(id);});
     }
     return cache.get(id)!;
   }
@@ -112,7 +115,7 @@ export async function laboratory(engineHash:string, load:Load, frames:number, re
         latest=id;failure="";
         packet(id).then(result=>{
           if(id===latest){chunk=id;data=result;ready();}
-        }).catch(()=>{if(id===latest){failure="Pressure map unavailable";ready();}});
+        }).catch(()=>{if(id===latest){failure="Map unavailable · select Wavefront to retry";ready();}});
       }
       return failure||"Reading source histories…";
     }
@@ -133,6 +136,8 @@ export async function laboratory(engineHash:string, load:Load, frames:number, re
     engines.set(t.flags,api);
     return profile;
   }
-  return {field,responseFor,geometry};
+  // An explicit revisit retries a failed fetch. Never retry on every frame.
+  function retryMap(){if(failure){failure="";latest="";}}
+  return {field,responseFor,geometry,retryMap};
 }
 export type Lab=Awaited<ReturnType<typeof laboratory>>;

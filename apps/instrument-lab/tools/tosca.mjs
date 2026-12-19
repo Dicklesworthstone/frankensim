@@ -181,7 +181,16 @@ function stand(k) {
   return path[i<0?-i:i<=end?i:2*end-i];
 }
 
+function checkFlags(flags) {
+  // WebAssembly converts NaN, fractions and overflows to other valve words.
+  if (!Number.isInteger(flags) || flags<0 || flags>0xffffffff)
+    throw RangeError("Expected an unsigned 32-bit wind configuration");
+}
 export function solve({flags=warm, sealed=false, length=frames, notes=score, alloyControl=false, geometry=()=>{}, observe=()=>{}}={}) {
+  checkFlags(flags);
+  if (!Number.isInteger(length) || length<block || length>frames || length%block)
+    throw RangeError("Expected whole 128-frame blocks within the performance");
+  if (!notes.length) throw Error("Empty score");
   const api = new WebAssembly.Instance(flags>=2**30 || alloyControl?alloyModule:module,{}).exports;
   const ptr = api.wind_init(flags,.5);
   const header = new Float32Array(api.memory.buffer,ptr,10);
@@ -283,5 +292,10 @@ function audition(dir, flags, sealed) {
   console.log(take);
 }
 if (process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url) {
-  audition(process.argv[2],Number(process.argv[3]??warm),process.argv[4]==="sealed");
+  const [dir,word,vent,...extra]=process.argv.slice(2);
+  if (!dir || word?.trim()==="" || (vent!==undefined && vent!=="sealed") || extra.length)
+    throw Error("Usage: node tools/tosca.mjs directory [flags [sealed]]");
+  const flags=Number(word??warm);
+  checkFlags(flags);
+  audition(dir,flags,vent==="sealed");
 }

@@ -104,6 +104,17 @@ test("G3/G5 · 14K at three gauges, old voice control and receiver",()=>{
   assert.throws(()=>solve({flags:2**30,length:128}),/layout mismatch/);
 });
 
+test("G0 · refuse ambiguous material words, empty scores and partial blocks before solving",()=>{
+  for(const flags of [NaN,-1,2**32+warm,warm+.5])
+    assert.throws(()=>solve({flags,length:128}),/32-bit/);
+  for(const length of [NaN,0,-128,129,frames+128])
+    assert.throws(()=>solve({length}),/whole 128-frame blocks/);
+  assert.throws(()=>solve({notes:[],length:128}),/Empty score/);
+  let blocks=0;
+  solve({length:128,observe:()=>blocks++});
+  assert.equal(blocks,1);
+});
+
 test("G0 · integer audio boundaries, overlapping review windows",()=>{
   let i=0,count=0;
   while(i<frames){

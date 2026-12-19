@@ -21,6 +21,9 @@ const press=(b:HTMLElement,value:boolean)=>b.setAttribute("aria-pressed",String(
 const time=(seconds:number)=>Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
 const views=["body","keys","tip","section","flow","wave","response","spectrum","player","work"];
 const moments=["Opening","The break","High A","Reattack","Soft entry","Last note"];
+const initialControls=document.querySelectorAll<HTMLButtonElement|HTMLSelectElement|HTMLInputElement>(
+  "#mic, [data-air], [data-view], #home, #loop, #seek, #prev, #next");
+initialControls.forEach(control=>control.disabled=true);
 const mark=(n:string)=>n.replace("#","♯").replace("b","♭");
 moment.disabled=true;
 if(frame && new URLSearchParams(location.search).has("embed")){
@@ -132,7 +135,7 @@ function modelFor(t:Data){
 }
 let scene:Awaited<ReturnType<typeof stage>>|undefined, lab:Lab, profile:Geometry;
 let ctx:AudioContext|undefined,voice:AudioBufferSourceNode|undefined;
-let paused=0,slowStart=0,frozen=false,held=false,pending=0,again=false;
+let paused=0,slowStart=0,frozen=false,held=false,pending=0,again=false,burstIndex=0;
 let air=0,mic="salon",view="body", detail="full", selectedHole=23,station=50,labels=true,part="sum";
 let point={x:.38,y:.5},dirty=true;
 let scheduled=false;
@@ -155,6 +158,14 @@ function watch(on:boolean){
 }
 type Segment={data:Page;node:AudioBufferSourceNode;time:number;at:number;until:number};
 let live:Segment|undefined,queued:Segment|undefined,stopTime:number|undefined;
+let resumeSeek=false,inspectSeek=false,leap=false,seekFrom:number|undefined;
+// The controls can change independently while pressure pages are in flight.
+// Only air and mic describe the buffers currently audible.
+let wantedAir=air,wantedMic=mic;
+function transport(playing:boolean){
+  play.setAttribute("aria-label",playing?"Pause":"Play");
+  play.querySelector("path")!.setAttribute("d",playing?"M5 4H10V20H5ZM14 4H19V20H14Z":"M6 3L21 12L6 21Z");
+}
 function now(){
   if(!live||!ctx)return paused;
   const s=queued && ctx.currentTime>=queued.time?queued:live;
@@ -167,10 +178,10 @@ function disconnect(s:Segment|undefined){
 function pause(){
   watch(false);
   paused=now();
+  resumeSeek=leap=false;
   disconnect(live);disconnect(queued);
   live=queued=voice=undefined;
-  play.setAttribute("aria-label","Play");
-  play.querySelector("path")!.setAttribute("d","M6 3L21 12L6 21Z");
+  transport(false);
   invalidate();
 }
 function segment(data:Page,at:number,time:number){
@@ -216,8 +227,18 @@ function prepare(s:Segment){
 function start(stopAt?:number,when?:number){
   if(!ctx||!heard)return;
   watch(false);
-  if(paused>=duration)paused=0;
+  if(paused>=duration){void move(0,true);return;}
+  // A receiver or reed can still be loading even without a seek. Defer
+  // a new start, but let an already playing voice reach its switch point.
+  if(seekFrom!==undefined || wantedAir!==air || wantedMic!==mic){
+    resumeSeek=true;leap=stopAt!==undefined;
+    transport(true);invalidate();return;
+  }
+  if(stopAt!==undefined && paused>=stopAt){
+    void move(3.72,false);return;
+  }
   if(active.n!==numberAt(paused)){void move(paused,true);return;}
+  if(buttonGold.getAttribute("aria-busy")!=="true")status();
   frame?.dispatchEvent(new Event("studio-play"));
   if(again && !stopAt){
     const i=phraseAt(paused);
@@ -231,19 +252,19 @@ function start(stopAt?:number,when?:number){
   live=segment(active,paused,when??(Math.ceil(ctx.currentTime*128)+1)/128);
   voice=live.node;
   prepare(live);wake();
-  play.setAttribute("aria-label","Pause");
-  play.querySelector("path")!.setAttribute("d","M5 4H10V20H5ZM14 4H19V20H14Z");
+  transport(true);
 }
 function microscope(on:boolean){
   if(on && !readings)return;
   if(on){
     manual();
     const t=starts[moment.selectedIndex]!/rate;
-    frozen=held=false;hold.textContent="Freeze";
+    microscope(false);
     void move(t,false,true);
     return;
   }
-  frozen=held=false;hold.textContent="Freeze";
+  if(frozen)paused=(starts[burstIndex]!+phase.valueAsNumber*STRIDE)/rate;
+  frozen=held=inspectSeek=false;hold.textContent="Freeze";
   press(slow,false);hold.hidden=phase.hidden=true;
   slow.textContent="Slow motion";
   get("info").textContent="Follow 30 milliseconds of the performance at 1/200 speed, in silence.";
@@ -259,26 +280,30 @@ function unlock(){
   void ctx.resume().catch(()=>{pause();tell("Audio was blocked. Press play to retry.");});
 }
 play.onclick=()=>{
-  if(voice||resumeSeek){resumeSeek=false;pause();return;}
+  if(voice||resumeSeek){pause();return;}
   microscope(false);unlock();start();
 };
 seek.oninput=()=>jump(seek.valueAsNumber);
 get("home").onclick=()=>jump(0);
 function step(n:number){
-  const i=score.filter(s=>s.frame<=Math.round(now()*rate)).length-1;
+  const frame=frozen?starts[burstIndex]!+phase.valueAsNumber*STRIDE:Math.round(now()*rate);
+  const i=score.filter(s=>s.frame<=frame).length-1;
   jump((score[i+n]?.frame??(n>0?frames:0))/rate);
 }
 get("prev").onclick=()=>step(-1);get("next").onclick=()=>step(1);
 get("speed").onchange=()=>{
-  const playing=!!voice;pause();speed=Number(get<HTMLSelectElement>("speed").value);if(playing)start();
+  const playing=!!voice;
+  if(playing)pause();
+  speed=Number(get<HTMLSelectElement>("speed").value);
+  if(playing)start(stopTime);
 };
 get("loop").onclick=()=>{
   manual();
-  const playing=!!voice;pause();again=!again;press(get("loop"),again);if(playing)start();
+  const playing=!!voice;if(playing)pause();again=!again;press(get("loop"),again);if(playing)start();
 };
 frame?.addEventListener("studio-pause",suspend);
 function suspend(){
-  resumeSeek=false;pause();
+  pause();inspectSeek=false;
   if(frozen&&!held){held=true;hold.textContent="Resume";}
 }
 new IntersectionObserver(([entry])=>{if(!entry?.isIntersecting)suspend();}).observe(get("play").closest("main")!);
@@ -304,7 +329,7 @@ const phrasesUI=phraseNames.map((name,i)=>{
 
 const buttonGold=get<HTMLButtonElement>("gold");
 const alloyNames=["Hollow","Uncut","Thin solid"];
-let previous=0,resumeSeek=false;
+let previous=0,beforeVent=0;
 function status(){
   tell(air>=3?"14K gold · "+alloyNames[air-3]+" reed":air===2?"Vent sealed · warm air · the score stays unchanged":mic==="moving"?"MIPCAT trajectory · direct sound":mic==="salon"?"Stereo · 18 cm pair":"Direct sound · mono");
 }
@@ -314,51 +339,62 @@ function pendingState(value:boolean){
 }
 function failed(ticket:number,e:unknown){
   if(ticket!==pending)return;
-  pendingState(false);resumeSeek=false;
-  listener.value=mic;tell("Cannot verify this performance. "+String(e));
+  wantedAir=air;wantedMic=mic;
+  if(seekFrom!==undefined){paused=seekFrom;seekFrom=undefined;invalidate();}
+  pendingState(false);resumeSeek=inspectSeek=leap=false;
+  transport(!!voice);
+  listener.value=mic;tell("Couldn’t load that selection. Try again. "+String(e));
 }
-async function move(t:number,playing:boolean,inspect=false){
-  if(!active)return;
-  const ticket=++pending,n=numberAt(t);
+async function move(t:number,playing:boolean,inspect=false,audition=false){
+  if(!active)return false;
   pause();
+  // A failed read must leave a position whose probes are actually resident.
+  seekFrom??=Math.max(active.chunk.start/rate,Math.min(paused,(active.chunk.end-1)/rate));
   // Commit the cursor before the fetch. A second contact, note step or
   // material switch must start from the position the listener just chose.
   // paint() waits for the matching pressure page before reading its probes.
   paused=t;
   seek.valueAsNumber=t;
   get("time").textContent=time(t);
-  resumeSeek=playing;
-  try{
-    if(n!==active.n){
-      pendingState(true);
-      const page=await readPage(air,mic,n);
-      if(ticket!==pending)return;
-      mount(page);
-    }
-    pendingState(false);status();
-    invalidate();
-    if(inspect){
-      frozen=true;
-      phase.valueAsNumber=0;slowStart=performance.now();
-      press(slow,true);hold.hidden=phase.hidden=false;slow.textContent="Return to score";
-    }else if(resumeSeek && paused<duration)start();
-    resumeSeek=false;
-  }catch(e){failed(ticket,e);}
+  resumeSeek=playing && t<duration;
+  inspectSeek=inspect;leap=audition;
+  transport(resumeSeek);
+  return loadSelection();
 }
-async function choose(index:number,position:string,audition=false){
-  const ticket=++pending,take=takes[index]!;
-  pendingState(true);
+function choose(index:number,position=wantedMic,audition=false){
+  wantedAir=index;wantedMic=position;
+  if(audition){
+    microscope(false);point.x=-1;
+    return move(2.1,true,false,true);
+  }
+  return loadSelection();
+}
+async function loadSelection(){
+  const ticket=++pending,index=wantedAir,position=wantedMic,take=takes[index]!;
   try{
+    if(active && index===air && position===mic && seekFrom!==undefined){
+      const n=numberAt(paused);
+      if(n!==active.n){
+        pendingState(true);
+        const page=await readPage(index,position,n);
+        if(ticket!==pending)return false;
+        mount(page);
+      }
+      finishSeek();
+      return true;
+    }
+    pendingState(true);
     // Leave the current voice running during a cold switch. If the
     // listener crossed a page seam, commit only the page now in earshot.
-    const at=()=>numberAt(audition?2.1:now());
+    const at=()=>numberAt(now());
     let [data,model]=await Promise.all([readPage(index,position,at()),modelFor(take)]);
     while(ticket===pending && data.n!==at())data=await readPage(index,position,at());
-    if(ticket!==pending)return;
+    if(ticket!==pending)return false;
     const playing=!!voice || resumeSeek;
+    const previewEnd=voice?stopTime:undefined;
     resumeSeek=false;
     let when:number|undefined;
-    if(live && ctx && !audition){
+    if(live && ctx){
       const at=(Math.ceil(ctx.currentTime*128)+1)/128;
       const prior=queued && ctx.currentTime>=queued.time?queued:live;
       const next=prior.at+Math.max(0,at-prior.time)*speed;
@@ -374,29 +410,42 @@ async function choose(index:number,position:string,audition=false){
         live=queued=voice=undefined;
       }else pause();
     }else if(voice)pause();
-    if(index>=3 && air<3)previous=air;
+    if(index>=3 && air<3 && !(air===2 && beforeVent===index))previous=air;
+    if(index===2 && air!==2 && !(air>=3 && previous===2))beforeVent=air;
     if(profile!==model.profile && (air>=3||index>=3))scene?.material(model.profile,index>=3);
     profile=model.profile;lab=model.lab;
     mount(data);air=index;mic=position;listener.value=mic;
     press(experiment,air===2);press(buttonGold,air>=3);
     get("alloy").hidden=get("compareCuts").hidden=air<3;
-    buttonGold.querySelector("b")!.textContent=air>=3?"Return to the original clarinet":"What if the entire clarinet were made of 14K gold?";
+    buttonGold.querySelector("b")!.textContent=air>=3?(previous===2?"Return to the sealed vent":previous===1?"Return to dry air":"Return to the original clarinet"):"What if the entire clarinet were made of 14K gold?";
     document.querySelectorAll<HTMLElement>("[data-cut]").forEach(b=>press(b,air===Number(b.dataset.cut)));
     if(take.observer)describeGold(take.observer);
     if(air===2 || air>3)manual();
     guide.disabled=air===2 || air>3;
-    experiment.querySelector("b")!.textContent=air===2?"Open the register vent again":"What if the vent stayed shut?";
+    experiment.querySelector("b")!.textContent=air===2?(beforeVent>=3?"Return to the 14K clarinet":beforeVent===1?"Return to dry air":"Open the register vent again"):air===0?"What if the vent stayed shut?":"Hear the warm original with its vent shut";
     document.querySelectorAll<HTMLElement>("[data-air]").forEach(b=>press(b,air===Number(b.dataset.air)));
-    pendingState(false);status();
     play.disabled=slow.disabled=moment.disabled=experiment.disabled=buttonGold.disabled=false;
-    if(audition && view==="response"){
-      microscope(false);paused=2.1;point.x=-1;start(4.21);
-    }else if(playing)start(undefined,when);
-    invalidate();paint();
-  }catch(e){failed(ticket,e);}
+    resumeSeek=playing;
+    finishSeek(when,previewEnd);
+    return true;
+  }catch(e){failed(ticket,e);return false;}
 }
-buttonGold.onclick=()=>void choose(air>=3?previous:3,mic);
-document.querySelectorAll<HTMLButtonElement>("[data-cut]").forEach(b=>b.onclick=()=>void choose(Number(b.dataset.cut),mic));
+function finishSeek(when?:number,previewEnd?:number){
+  const playNow=resumeSeek,inspect=inspectSeek,short=leap;
+  resumeSeek=inspectSeek=leap=false;seekFrom=undefined;
+  pendingState(false);status();
+  listener.value=mic;
+  if(inspect){
+    burstIndex=moment.selectedIndex;
+    frozen=true;
+    phase.valueAsNumber=0;slowStart=performance.now();
+    press(slow,true);hold.hidden=phase.hidden=false;slow.textContent="Return to score";
+  }else if(playNow && paused<duration)start(short?4.21:previewEnd,when);
+  else transport(!!voice);
+  invalidate();
+}
+buttonGold.onclick=()=>void choose(wantedAir>=3?(air>=3?previous:air):3);
+document.querySelectorAll<HTMLButtonElement>("[data-cut]").forEach(b=>b.onclick=()=>void choose(Number(b.dataset.cut)));
 get("compare").onclick=()=>{
   manual();microscope(false);
   if(again){again=false;press(get("loop"),false);}
@@ -414,20 +463,20 @@ function describeGold(card:number[]){
   get("gauge").textContent=(profile.blade[0]!.thickness[0]!*1e6).toFixed(1)+" µm";
   get("cross").className="cut"+cut;
 }
-listener.onchange=()=>void choose(air,listener.value);
-experiment.onclick=()=>void choose(air===2?0:2,mic);
-document.querySelectorAll<HTMLButtonElement>("[data-air]").forEach(b=>b.onclick=()=>void choose(Number(b.dataset.air),mic));
+listener.onchange=()=>void choose(wantedAir,listener.value);
+experiment.onclick=()=>void choose(wantedAir===2?(air===2?beforeVent:air):2);
+document.querySelectorAll<HTMLButtonElement>("[data-air]").forEach(b=>b.onclick=()=>void choose(Number(b.dataset.air)));
 
 const chapters=[
   ["The first breath","Listen for the sound to grow out of the air. The player sets pressure, lips and fingers. The reed still has to start oscillating.",2.12,"Choose a close-up, then drag to turn the instrument. The bell points downstream, to the right."],
   ["Crossing the break","At the first leap, many fingers close while a tiny vent opens near the mouthpiece. Follow the register pad, then compare the other keys.",3.18,"Pick any hole to centre the camera. Gold marks your selection. Mint bars show how far each hole has opened. Mechanism shapes are estimates."],
-  ["A valve that sings","Increasing the pressure drop can close the reed and reduce the flow. The loop shows how the moving reed takes different paths as it opens and shuts.",22.08,"Try slow motion. Orange strokes mark lay reactions in proportion to the square root of force. The surface shows six times the motion. The plots use the true gap."],
+  ["A valve that sings","Increasing the pressure drop can close the reed and reduce the flow. The loop shows how the moving reed takes different paths as it opens and shuts.",22.08,"Try slow motion. Orange strokes scale with the square root of contact force. Motion is enlarged six times. A negative gap measures compression against the mouthpiece."],
   ["Inside a standing wave","The air compresses most at a pressure antinode. Move the tap from the mouthpiece toward the first open hole and compare several cycles in slow motion.",2.67,"The white trace and colours show signed pressure. Amber is compression and cyan is rarefaction. The branches alternate sides to separate nearby holes."],
   ["More than the bell","Air can leave one open hole while entering another. Choose a hole and compare the direction with the bell. Then switch between the two isolated microphones.",18.55,"Disk area measures absolute volume flow. Amber goes out and cyan comes in. The flux bars use a square root scale. The last bar represents the bell."],
   ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Move the crosshair to read pressure. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. The two rings locate the fixed microphones."],
-  ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"The peaks show how strongly each bore resists a pulse of flow. The thicker line follows the pad. The crosshair tracks the sounding note until you move it."],
+  ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Warmer colours mark larger pressure amplitudes. The white line follows playback."],
-  ["The player’s airway","The air on the player’s side of the reed vibrates too. Point inside the airway to read local pressure. In slow motion, watch one crest travel across the rows.",2.67,"The Aw model has 44 sections. Their widths show equivalent diameters. Colour and the white curve show fluctuations about the breath, ±500 Pa. The gold rule marks the reed. In real time the traces below show mouth and bore pressure from −3 to +4 kPa."],
+  ["The player’s airway","The air on the player’s side of the reed vibrates too. Point inside the airway to read local pressure. In slow motion, watch one crest travel across the rows.",2.67,"The Aw model has 44 sections. Their widths show equivalent diameters. Colour and the white curve show fluctuations about the breath, ±600 Pa. The gold rule marks the reed. In real time the traces below show mouth and bore pressure from −3 to +4 kPa."],
   ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.49,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
@@ -475,7 +524,6 @@ function touring(on:boolean){
     if(innerWidth<=860)document.querySelector(".workbench")!.scrollIntoView({block:"start"});
     microscope(false);
     if(again){again=false;press(get("loop"),false);pause();}
-    if(paused>=duration)paused=0;
     if(!voice){unlock();start();}
     direct(now());
   }else select(view);
@@ -485,7 +533,6 @@ function manual(){if(guided)touring(false);}
 
 function inspectProbe(i:number){
   manual();
-  resumeSeek=false;
   pause();
   jump(Math.min(frames-STRIDE,Math.max(0,i*STRIDE))/rate);
 }
@@ -505,7 +552,7 @@ function updateTools(){
   const tools=get("tools");tools.replaceChildren();
   if(guided){configure();
     button("tools","Explore this view",manual);
-    const stop=button("tools","Pause guide",()=>{if(voice)pause();else{unlock();start();}});
+    const stop=button("tools","Pause guide",()=>{if(voice||resumeSeek)pause();else{unlock();start();}});
     stop.id="pauseGuide";return;}
   const option=(name:string,selected:boolean,fn:()=>void)=>{
     const b=button("tools",name,()=>{fn();updateTools();invalidate();});
@@ -533,10 +580,10 @@ function updateTools(){
   if(view==="wave")for(const [id,title] of [["sum","Together"],["holes","Holes"],["bell","Bell"]] as const)
     option(title,part===id,()=>part=id);
   if(view==="flow"||view==="spectrum")for(const [id,title] of [["broad","Side mic"],["holes","Holes alone"],["bell","Bell alone"]] as const)
-    button("tools",title,()=>void choose(air,id));
+    button("tools",title,()=>void choose(wantedAir,id));
   if(view==="response"){
-    button("tools","▶ Play the leap",()=>{unlock();void choose(0,mic,true);});
-    button("tools","▶ Play it sealed",()=>{unlock();void choose(2,mic,true);});
+    button("tools","▶ Play the leap",()=>{unlock();void choose(0,wantedMic,true);});
+    button("tools","▶ Play it sealed",()=>{unlock();void choose(2,wantedMic,true);});
     button("tools","Follow pitch",()=>{point.x=-1;invalidate();});
   }
   if(view==="work"){
@@ -566,6 +613,8 @@ function configure(){scene?.select(view,selectedHole,station,detail,labels);}
 function select(id:string){
   if(!profile)return;
   watch(false);
+  if(id==="wave")lab.retryMap();
+  if(id==="response" && !curves)scan="";
   view=id;invalidate();point={x:view==="response"?-1:.5,y:.42};
   const i=views.indexOf(view),[title,text,,hint]=chapters[i]!;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>press(b,b.dataset.view===view));
@@ -581,8 +630,9 @@ document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>b.onclick=()=>{
 const chapterUI=chapters.map(([title,text,t],i)=>{
   const b=button("chapters","",()=>{
     if(!readings)return;
-    manual();select(views[i]!);jump(t);
+    manual();select(views[i]!);
     if(i===2 || i===3 || i===5 || i===8){moment.selectedIndex=i===3||i===8?0:2;microscope(true);}
+    else jump(t);
     document.querySelector(".workbench")!.scrollIntoView({block:"start"});
   });
   const label=document.createElement("small");label.textContent=time(t)+"  ·  "+["Opening","Register key","Reed","Pressure","Flow","Wavefront","Resonance","Spectrum","Airway","Power"][i];
@@ -662,8 +712,8 @@ function paint(){
     if(queued?.data.n===n)mount(queued.data);
     else if(live?.data.n===n)mount(live.data);
     else if(watchFrom>=0){
-      const j=watchFrom;watch(false);
-      void move(at/rate,false).then(()=>{if(view==="work" && j>=0 && numberAt(now())===active.n)watch(true);});
+      watch(false);
+      void move(at/rate,false).then(ok=>{if(ok && view==="work" && !document.hidden && !voice)watch(true);});
       return;
     }else return;
   }
@@ -674,13 +724,13 @@ function paint(){
   const f=frozen?starts[m]!+offset*STRIDE:view==="work"?at-at%STRIDE:i*interval;
   const row=readings.fields[i]!;
   const diagnostic=views.indexOf(view)>=5;
-  if(!diagnostic)void scene?.draw(row).catch(e=>{scene=undefined;tell("3D unavailable. "+String(e));});
+  if(!diagnostic)void scene?.draw(row).catch(noGraphics);
   if(!dirty && prior===f)return;
   const changed=dirty;
   prior=f;dirty=false;
   const t=(frozen?f:at)/rate;
   seek.valueAsNumber=t;get("time").textContent=time(t);
-  if(guided)get("pauseGuide").textContent=voice?"Pause guide":"Resume guide";
+  if(guided)get("pauseGuide").textContent=voice||resumeSeek?"Pause guide":"Resume guide";
   timeline(frozen?f:at);
   if(frozen){
     phase.valueAsNumber=offset;
@@ -713,7 +763,7 @@ function paint(){
       scan=key;curves=undefined;
       if(mask!==undefined)void Promise.all([mask&~vent,mask|vent].map(word=>lab.responseFor(b.take.flags,word)))
         .then(s=>{if(scan===key){curves=s;invalidate();}})
-        .catch(e=>tell("Bore scan unavailable. "+String(e)));
+        .catch(e=>{if(scan===key && view==="response")tell("Bore scan unavailable. Select Resonance to retry. "+String(e));});
     }
     resonances(b,curves,point);
   }
@@ -721,6 +771,15 @@ function paint(){
 function tick(){
   scheduled=false;paint();
   if(voice || (frozen&&!held) || watchFrom>=0)wake();
+}
+function noGraphics(e:unknown){
+  scene=undefined;
+  const viewport=get("viewport");
+  viewport.parentElement!.classList.add("no3d");
+  viewport.removeAttribute("tabindex");
+  viewport.removeAttribute("aria-label");
+  get("renderer").textContent="3D unavailable · audio and probes only";
+  console.error(e);
 }
 async function open(){
   if(rate!==RATE||width!==WIDTH)throw Error("Unexpected probe layout");
@@ -733,20 +792,22 @@ async function open(){
   const opening=stage(profile,wake).then(async result=>{
     scene=result;configure();wake();
     if(air>=3)scene.material(profile,true);
-    const preview=await first;
-    if(view==="body" && !readings)await result.draw(preview.probes.fields[0]!);
-  }).catch(e=>{
-    get("renderer").textContent="3D unavailable · audio and probes only";console.error(e);
-  });
+    const preview=await first.catch(()=>undefined);
+    if(preview && view==="body" && !readings)await result.draw(preview.probes.fields[0]!);
+  }).catch(noGraphics);
   const resize=new ResizeObserver(()=>{invalidate();});
   resize.observe(get("roll"));resize.observe(get("lab"));resize.observe(get("sensor0"));
   wake();
   await first;
   // Do not block listening on shader compilation.
   await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,200))]);
-  await choose(0,"salon");
+  if(!await choose(0,"salon"))return;
+  initialControls.forEach(control=>control.disabled=false);
   // The metal shader uses the same pipeline. Compile the solver and
   // read the alternate geometry only after the opening becomes usable.
   void opening.then(()=>modelFor(takes[3]!)).catch(()=>{metal=undefined;});
 }
-void open().catch(e=>tell("Unable to open the performance. "+String(e)));
+void open().catch(e=>{
+  tell("Unable to open the performance. "+String(e));
+  button("status","Retry",()=>location.reload());
+});

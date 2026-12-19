@@ -71,6 +71,15 @@ function gauge(i:number,label:string,value:string,reference:string){
   return c;
 }
 
+// Mark physical zero even for asymmetric ranges (compression and reverse flow).
+function zero(c:ReturnType<typeof plot>,fraction:number,vertical=false){
+  const {g,w,h}=c;
+  g.fillStyle="#fff5dc55";
+  if(vertical)g.fillRect(3+fraction*(w-6),3,1,h-20);
+  else g.fillRect(3,3+(1-fraction)*(h-20),w-6,1);
+  return c;
+}
+
 function line(c:ReturnType<typeof plot>, n:number, colour:string, y:(i:number)=>number,
               x=(i:number)=>i/(n-1)){
   const {g,w,h}=c;
@@ -85,17 +94,17 @@ export function gauges(b:Frame){
   const last=Math.floor((f-b.from)/8);
   const k=(i:number)=>Math.max(0,last-95+i);
   const tick=Math.floor(f/b.interval);
-  const past=(i:number,j:number)=>fields[Math.max(0,tick-119+i)]![j]!;
+  const past=(i:number,j:number)=>i===119?row[j]!:fields[Math.max(0,tick-119+i)]![j]!;
   const num=(x:number,d=0)=>(Math.abs(x)<.5*10**(-d)?0:x).toFixed(d);
-  const inlet=()=>line(gauge(1,"Bore entrance",num(row[1]!)+" Pa","±2.5 kPa  ·  last 16 ms"),96,mint,
-    i=>.5+(action[k(i)*5]!-sweep[k(i)*3]!)/5000);
+  const inlet=()=>line(gauge(1,"Bore entrance",num(row[1]!)+" Pa","±3 kPa  ·  last 16 ms"),96,mint,
+    i=>.5+(action[k(i)*5]!-sweep[k(i)*3]!)/6000);
   const sound=()=>{
     const n=1152;
     const p=(i:number)=>signal[Math.max(0,f-b.from-n+1+i)]!;
     let power=0;
     for(let i=0;i<n;i++)power+=p(i)**2;
-    line(gauge(2,"Listener",num(Math.sqrt(power/n)*1000)+" mPa RMS","±2.5 Pa  ·  left / mono  ·  24 ms"),
-      n,rose,i=>.5+p(i)/5);
+    line(gauge(2,"Listener",num(Math.sqrt(power/n)*1000)+" mPa RMS","±3.2 Pa  ·  left / mono  ·  24 ms"),
+      n,rose,i=>.5+p(i)/6.4);
   };
   if(view==="work"){
     const j=(i:number)=>Math.max(0,last-143+i);
@@ -104,27 +113,29 @@ export function gauges(b:Frame){
     const p=(i:number)=>action[5*j(i)]!-sweep[3*j(i)]!;
     line(gauge(0,"Tongue load",num(tongue(143),2)+" mN","0–200 mN  ·  √ scale  ·  last 24 ms"),
       144,gold,i=>Math.sqrt(Math.max(0,tongue(i))/200));
-    line(gauge(1,"Reed tip",num(tip(143)*1e6)+" µm","0–500 µm  ·  last 24 ms"),144,mint,i=>tip(i)/.0005);
-    line(gauge(2,"Bore entrance",num(p(143))+" Pa","±2.5 kPa  ·  last 24 ms"),144,rose,i=>.5+p(i)/5000);
+    line(zero(gauge(1,"Reed tip",num(tip(143)*1e6)+" µm","−10 to 540 µm  ·  last 24 ms"),10/550),144,mint,i=>(tip(i)*1e6+10)/550);
+    line(gauge(2,"Bore entrance",num(p(143))+" Pa","±3 kPa  ·  last 24 ms"),144,rose,i=>.5+p(i)/6000);
   }else if(view==="player"){
     line(gauge(0,"Glottal flow",num(row[THROAT+2]!*1e6)+" mL/s","±400 mL/s   ·   2.5 s"),
       120,gold,i=>.5+past(i,THROAT+2)*1250);
     const p=(i:number)=>action[5*k(i)]!;
     const u=(i:number)=>sweep[3*k(i)+1]!+action[5*k(i)+1]!;
-    line(gauge(1,"Mouth",num(row[MOUTH]!)+" Pa","0–4 kPa  ·  last 16 ms"),96,mint,i=>p(i)/4000);
+    line(zero(gauge(1,"Mouth",num(row[MOUTH]!)+" Pa","−0.1 to 4 kPa  ·  last 16 ms"),100/4100),96,mint,i=>(p(i)+100)/4100);
     line(gauge(2,"Into bore",num(row[1]!*(row[4]!+row[5]!)*1000)+" mW","±500 mW  ·  last 16 ms"),
       96,rose,i=>.5+(p(i)-sweep[3*k(i)]!)*u(i));
   }else if(view==="tip"){
-    line(gauge(0,"Tip opening",num(row[2]!*1e6)+" µm","0–500 µm  ·  last 16 ms"),96,gold,i=>sweep[k(i)*3+2]!/.0005);
-    line(gauge(1,"Jet loop",num(row[4]!*1e6)+" mL/s","0–6 kPa →  ·  0–300 mL/s ↑"),
-      96,mint,i=>sweep[k(i)*3+1]!/.0003,i=>sweep[k(i)*3]!/6000);
+    line(zero(gauge(0,"Tip opening",num(row[2]!*1e6)+" µm","−10 to 540 µm  ·  last 16 ms"),10/550),96,gold,i=>(sweep[k(i)*3+2]!*1e6+10)/550);
+    const loop=gauge(1,"Jet loop",num(row[4]!*1e6)+" mL/s","−0.2 to 6 kPa →  ·  −50 to 250 mL/s ↑");
+    zero(loop,50/300);zero(loop,200/6200,true);
+    line(loop,96,mint,i=>(sweep[k(i)*3+1]!*1e6+50)/300,i=>(sweep[k(i)*3]!+200)/6200);
     let total=0;
     for(let j=0;j<34;j++)total+=Math.abs(row[CONTACT+j]!);
-    const c=gauge(2,"Lay reaction",num(total,2)+" N","Tip  →  heel   ·   34 sections");
+    const limit=(b.take.flags>>>30)===1?7:1;
+    const c=gauge(2,"Lay reaction",num(total,2)+" N","Tip → heel  ·  √ scale  ·  "+limit+" N per bar");
     for(let j=0;j<34;j++){
       const q=Math.abs(row[CONTACT+j]!);
       c.g.fillStyle=rose;
-      c.g.fillRect(j*c.w/34,c.h-15,c.w/34-1,-(c.h-16)*Math.min(1,Math.sqrt(q)));
+      c.g.fillRect(j*c.w/34,c.h-15,c.w/34-1,-(c.h-16)*Math.min(1,Math.sqrt(q/limit)));
     }
   }else if(view==="keys"||view==="flow"){
     const h=profile.holes[hole]!;
@@ -144,28 +155,29 @@ export function gauges(b:Frame){
       d.g.fillRect(step*i+1,(d.h-14)/2,step-2,-Math.sign(q)*Math.min(1,Math.sqrt(Math.abs(q)/.0016))*(d.h-16)/2);
     }
   }else if(view==="section"){
-    const c=gauge(0,"Pressure tap",num(row[START+station]!)+" Pa","±2.5 kPa  ·  0 to "+num(profile.length*1000)+" mm");
-    line(c,153,gold,i=>.5+row[START+i]!/5000);
+    const c=gauge(0,"Pressure tap",num(row[START+station]!)+" Pa","±3 kPa  ·  0 to "+num(profile.length*1000)+" mm");
+    line(c,153,gold,i=>.5+row[START+i]!/6000);
     c.g.fillStyle=paper;c.g.fillRect(3+station*(c.w-6)/152,0,1,c.h-13);
     if(b.moment>=0){
-      const a=gauge(1,"Tap history","Node "+station,"±2.5 kPa  ·  30 ms");
-      line(a,180,mint,i=>.5+fields[b.start+i]![START+station]!/5000);
+      const a=gauge(1,"Tap history","Node "+station,"±3 kPa  ·  30 ms");
+      line(a,180,mint,i=>.5+fields[b.start+i]![START+station]!/6000);
       a.g.fillStyle=paper;a.g.fillRect(b.sample*a.w/180,0,1,a.h-14);
     }else inlet();
-    const d=gauge(2,"Chimney "+(hole+1),num(row[CHIMNEY+hole]!)+" Pa","±2.5 kPa  ·  all 24 holes");
-    line(d,24,rose,i=>.5+row[CHIMNEY+i]!/5000);
+    const d=gauge(2,"Chimney "+(hole+1),num(row[CHIMNEY+hole]!)+" Pa","±3 kPa  ·  all 24 holes");
+    line(d,24,rose,i=>.5+row[CHIMNEY+i]!/6000);
   }else if(view==="body"){
     line(gauge(0,"Breath",num(row[0]!/1000,2)+" kPa","0–4 kPa  ·  last 2.5 s"),120,gold,i=>past(i,0)/4000);
-    line(gauge(1,"Lip load",num(row[LIP]!,2)+" N","Rest gap  ·  400–650 µm  ·  2.5 s"),
-      120,mint,i=>(past(i,LIP+1)*1e6-400)/250);
+    const loadMax=(b.take.flags>>>30)===1?65:6;
+    line(gauge(1,"Lip load",num(row[LIP]!,2)+" N","0–"+loadMax+" N  ·  2.5 s  ·  rest gap "+num(row[LIP+1]!*1e6)+" µm"),
+      120,mint,i=>past(i,LIP)/loadMax);
     sound();
   }else{
     const flux=row[11]!*1e6;
     if(view==="wave"){
-      const c=gauge(0,"Bell flux",num(flux)+" mL/s","Holes 1–24 + bell  ·  ±1 L/s");
-      line(c,25,gold,i=>.5+(i===24?row[11]!:row[FLOW+i]!)*500);
+      const c=gauge(0,"Bell flux",num(flux)+" mL/s","Holes 1–24 + bell  ·  ±1.6 L/s");
+      line(c,25,gold,i=>.5+(i===24?row[11]!:row[FLOW+i]!)/.0032);
     }else{
-      line(gauge(0,"Valve flow",num(row[4]!*1e6)+" mL/s","0–300 mL/s  ·  last 16 ms"),96,gold,i=>sweep[3*k(i)+1]!/.0003);
+      line(zero(gauge(0,"Valve flow",num(row[4]!*1e6)+" mL/s","−50 to 250 mL/s  ·  last 16 ms"),50/300),96,gold,i=>(sweep[3*k(i)+1]!*1e6+50)/300);
     }
     inlet();sound();
   }
@@ -327,7 +339,7 @@ export function airway(b:Frame,point:Point){
   const radius=(j:number)=>Math.sqrt(row[AIRWAY+3+j]!/Math.PI);
   const p=(j:number)=>row[AIRWAY+47+j]!;
   const dy=(i:number)=>radius(i)*Math.min(W/row[THROAT]!,h*10);
-  const color=(q:number)=>diverge[clamp(Math.round(127.5+127*q/500),0,255)]!;
+  const color=(q:number)=>diverge[clamp(Math.round(127.5+127*q/600),0,255)]!;
   // A shaded cross-section uses the signed pressure of each cell.
   const body=new Path2D();
   for(let j=0;j<n;j++)body.lineTo(x(j),mid-dy(j));
@@ -342,7 +354,7 @@ export function airway(b:Frame,point:Point){
   }
   g.restore();g.strokeStyle="#f4e3d9aa";g.stroke(body);
   g.beginPath();
-  for(let i=0;i<n;i++)g.lineTo(x(i),mid-h*.14*clamp(p(i)/500,-1,1));
+  for(let i=0;i<n;i++)g.lineTo(x(i),mid-h*.14*clamp(p(i)/600,-1,1));
   g.lineWidth=1.4;g.strokeStyle=paper;g.stroke();
   g.fillStyle=gold;g.fillRect(x(n-3),mid-.155*h,1,.31*h);
   g.fillText("Glottis",L,h*.54);g.textAlign="right";g.fillText("Reed  /  pocket",w-L,h*.54);
@@ -350,7 +362,7 @@ export function airway(b:Frame,point:Point){
   const Y=.65*h,H=h*.23;
   if(b.moment>=0){
     g.fillText("Pressure across 30 ms   ↓",L,Y-10);
-    raster(c,n,180,L,Y,W,H,(i,j)=>127.5+127*b.fields[b.start+j]![AIRWAY+47+i]!/500,diverge);
+    raster(c,n,180,L,Y,W,H,(i,j)=>127.5+127*b.fields[b.start+j]![AIRWAY+47+i]!/600,diverge);
     g.fillStyle=paper;g.fillRect(L,Y+H*(b.sample+.5)/180,W,1);
   }else{
     g.fillText("Mouth  /  bore   ·   last 16 ms   →",L,Y-10);
@@ -366,7 +378,7 @@ export function airway(b:Frame,point:Point){
     g.fillStyle="#fffd";g.fillRect(L,Y+H*4/7,W,1);
   }
   g.fillStyle="#efe8dd99";g.fillRect(x(pick),mid-.16*h,1,b.moment>=0?Y+H-mid+.16*h:h*.32);
-  marker(g,x(pick),mid-h*.14*clamp(p(pick)/500,-1,1));
+  marker(g,x(pick),mid-h*.14*clamp(p(pick)/600,-1,1));
   caption(c,"From glottis to reed","Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa  ·  Aw");
 }
 
@@ -407,8 +419,8 @@ export function workPlot(b:Frame,work:Float64Array,average:number){
   const signed=(v:number)=>Math.abs(v)<.005?"0.00":(v>0?"+":"")+v.toFixed(2);
   caption(c,"Where the breath goes",((at+b.from/8)/hz).toFixed(5)+" s   /   "+(average===1?"One sample":average/6+" ms mean")+"   /   Work so far");
   for(let j=0;j<4;j++){
-    const y=71+j*row, zero=y+16+.8*(row-21),color=colors[j]!;
-    const level=(i:number)=>zero-(row-21)*mean(j,i)/1125;
+    const y=71+j*row, zero=y+16+(900/1150)*(row-21),color=colors[j]!;
+    const level=(i:number)=>zero-(row-21)*mean(j,i)/1150;
     g.textAlign="left";g.fillStyle=color;
     g.font="500 13px Inter, sans-serif";g.fillText(values[j]!,18,y+10);
     g.font="11px Jet,monospace";g.textAlign="right";
@@ -432,5 +444,5 @@ export function workPlot(b:Frame,work:Float64Array,average:number){
     marker(g,x(at),level(at));
   }
   g.fillStyle=paper;g.textAlign="left";
-  g.fillText("24 ms   →   Grid 2 ms   /   +900 to −225 mW",18,h-15,w-36);
+  g.fillText("24 ms   →   Grid 2 ms   /   +900 to −250 mW",18,h-15,w-36);
 }
