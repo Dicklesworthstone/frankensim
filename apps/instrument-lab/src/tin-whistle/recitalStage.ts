@@ -30,6 +30,19 @@ const [load]=Object.values(import.meta.glob<RendererModule>(
 // Long softboxes reflected along the bore, a narrow rim light and green bounce.
 function studio() {
   const w=1024,h=512,pixels=new Uint16Array(w*h*4);
+  // Each longitude repeats across all rows. Keep both top factors separate
+  // in binary64 so multiplication still rounds in the same order.
+  const slats=new Float64Array(w),topLight=new Float64Array(w),topMask=new Float64Array(w);
+  const floorMask=new Float64Array(w),bounceLight=new Float64Array(w);
+  for(let x=0;x<w;x++) {
+    const longitude=Math.PI*(x/w*2-1);
+    const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
+    slats[x]=slat;
+    topLight[x]=2.4+4*Math.cos(longitude)**2;
+    topMask[x]=1-.58*slat;
+    floorMask[x]=1-.7*slat;
+    bounceLight[x]=.8+.48*Math.sin(longitude+.4);
+  }
   for(let y=0;y<h;y++) {
     const latitude=Math.PI*(y/h-.5);
     const box=(el:number,width:number)=>Math.exp(-(((latitude-el)/width)**6));
@@ -42,12 +55,10 @@ function studio() {
     const rim=box(-1.3,.068)*7;
     const bounceBand=box(-.27,.118);
     for(let x=0;x<w;x++) {
-      const longitude=Math.PI*(x/w*2-1);
-      const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
-      const top=topBand*(2.4+4*Math.cos(longitude)**2)*(1-.58*slat);
-      const key=keyBase+panelBand*slat*3.5;
-      const floor=floorBand*(1-.7*slat);
-      const bounce=bounceBand*(.8+.48*Math.sin(longitude+.4));
+      const top=topBand*topLight[x]!*topMask[x]!;
+      const key=keyBase+panelBand*slats[x]!*3.5;
+      const floor=floorBand*floorMask[x]!;
+      const bounce=bounceBand*bounceLight[x]!;
       const i=4*(y*w+x);
       pixels[i]=T.DataUtils.toHalfFloat(.055+top+key+floor*.53+rim+bounce);
       pixels[i+1]=T.DataUtils.toHalfFloat(.07+.97*top+key+.72*floor+.65*rim+.62*bounce);
