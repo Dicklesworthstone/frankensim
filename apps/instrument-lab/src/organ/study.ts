@@ -436,11 +436,17 @@ export function microscope(world:T.Group) {
     const color=new T.BufferAttribute(new Float32Array(vertices.count*3),3);
     grid.setAttribute("color",color);
     add(grid,new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true}),0,0,-.02);
-    const range=Array.from({length:vertices.count},(_,i)=>{
-      const x=vertices.getX(i), y=vertices.getY(i);
-      const fade=Math.max(0,Math.min(1,(2.7-Math.abs(x))*2.5,(1.82-Math.abs(y))*3));
-      return [Math.hypot(x,y+.5)*l,Math.hypot(x,y-.5)*l,fade*fade*(3-2*fade)];
-    });
+    // Both ports lie on x=0. Opposite columns share both delays and
+    // the edge fade, so evaluate each pair (or centre vertex) once.
+    const width=grid.parameters.widthSegments+1;
+    const range:{i:number,j:number,a:number,b:number,alpha:number}[]=[];
+    for(let row=0;row<vertices.count;row+=width){
+      for(let i=row,j=row+width-1;i<=j;i++,j--){
+        const x=vertices.getX(i), y=vertices.getY(i);
+        const fade=Math.max(0,Math.min(1,(2.7-Math.abs(x))*2.5,(1.82-Math.abs(y))*3));
+        range.push({i,j,a:Math.hypot(x,y+.5)*l,b:Math.hypot(x,y-.5)*l,alpha:fade*fade*(3-2*fade)});
+      }
+    }
     const density=101325/(287.05*ep.take.kelvin);
     // A separate visual estimate of the direct wave, sampled at the
     // display clock. The audio uses the original mechanical time steps.
@@ -461,14 +467,18 @@ export function microscope(world:T.Group) {
     }
     const palette=Array.from({length:257},(_,j)=>tint((j-128)/128));
     return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
-      for(let i=0;i<range.length;i++){
-        const a=range[i]![0]!,b=range[i]![1]!;
+      for(const {i,j,a,b,alpha} of range){
         const p=(layer===2?0:pressure(frame,a,mouth))+(!end||layer===1?0:pressure(frame,b,end));
         const v=Math.max(-1,Math.min(1,p*l/.32));
         const q=palette[Math.round(128+128*v)]!;
-        const alpha=range[i]![2]!;
-        color.setXYZ(i,q.r*alpha+.001*(1-alpha),q.g*alpha+.005*(1-alpha),q.b*alpha+.011*(1-alpha));
-        vertices.setZ(i,v*.038*alpha);
+        const red=q.r*alpha+.001*(1-alpha),green=q.g*alpha+.005*(1-alpha),blue=q.b*alpha+.011*(1-alpha);
+        const z=v*.038*alpha;
+        color.setXYZ(i,red,green,blue);
+        vertices.setZ(i,z);
+        if(i!==j){
+          color.setXYZ(j,red,green,blue);
+          vertices.setZ(j,z);
+        }
       }
       color.needsUpdate=vertices.needsUpdate=true;
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
