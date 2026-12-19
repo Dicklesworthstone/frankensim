@@ -607,6 +607,9 @@ pub struct VoronoiCutReceipt {
     pub shared_corner_merges: usize,
     /// Number of padded AABB window clips performed during hierarchical subdivision.
     pub window_clips_performed: usize,
+    /// Total polygon-face clip evaluations performed across window and leaf plane clips
+    /// (excluding planes skipped in O(1) by the solid AABB fast path).
+    pub clip_face_tests: usize,
     /// Deterministic Philox seed recorded from the configuration.
     pub seed: u64,
 }
@@ -3732,6 +3735,7 @@ pub fn voronoi_cut_tagged(
     let local_poly = PolyMesh::from_tagged_mesh(&local_source);
     let mut raw_site_meshes: Vec<Vec<TaggedMesh>> = vec![Vec::new(); n_sites];
     let mut window_clips_performed = 0usize;
+    let mut clip_face_tests = 0usize;
     let mut budget_tracker = OutputBudgetTracker::new(config.budget);
 
     if config.use_hierarchical_windows {
@@ -3743,6 +3747,7 @@ pub fn voronoi_cut_tagged(
             policy: config.disconnected_policy,
             raw_site_meshes: &mut raw_site_meshes,
             window_clips_performed: &mut window_clips_performed,
+            clip_face_tests: &mut clip_face_tests,
             budget_tracker: &mut budget_tracker,
         };
         traverse_window_bvh(&mut ctx, local_sites.root, &local_poly, local_aabb, cx)?;
@@ -3760,6 +3765,7 @@ pub fn voronoi_cut_tagged(
                 vol_floor,
                 config.disconnected_policy,
                 &mut raw_site_meshes[site_idx],
+                &mut clip_face_tests,
                 &mut budget_tracker,
                 cx,
             )?;
@@ -3873,6 +3879,7 @@ pub fn voronoi_cut_tagged(
         total_output_triangles: total_tris,
         shared_corner_merges: corners.merges(),
         window_clips_performed,
+        clip_face_tests,
         seed: config.seed,
     };
 
@@ -3893,6 +3900,7 @@ struct WindowTraverseCtx<'a> {
     policy: DisconnectedPiecePolicy,
     raw_site_meshes: &'a mut [Vec<TaggedMesh>],
     window_clips_performed: &'a mut usize,
+    clip_face_tests: &'a mut usize,
     budget_tracker: &'a mut OutputBudgetTracker,
 }
 
@@ -3989,7 +3997,12 @@ impl PolyMesh {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn clip_by_plane(&mut self, plane: CutPlane, cx: &Cx<'_>) -> Result<bool, VoronoiCutError> {
+    fn clip_by_plane(
+        &mut self,
+        plane: CutPlane,
+        clip_face_tests: &mut usize,
+        cx: &Cx<'_>,
+    ) -> Result<bool, VoronoiCutError> {
         check_cx(cx)?;
         if self.faces.is_empty() {
             return Ok(false);
@@ -4006,6 +4019,7 @@ impl PolyMesh {
             self.faces.clear();
             return Ok(false);
         }
+        *clip_face_tests = clip_face_tests.saturating_add(self.faces.len());
         let diag = bounds.max.delta_from(bounds.min).norm().max(1e-12);
         let eps = 1e-12 * diag;
 
@@ -4338,6 +4352,7 @@ fn traverse_window_bvh(
                 ctx.vol_floor,
                 ctx.policy,
                 &mut ctx.raw_site_meshes[site_idx],
+                ctx.clip_face_tests,
                 ctx.budget_tracker,
                 cx,
             )
@@ -4348,9 +4363,13 @@ fn traverse_window_bvh(
 
             if should_window {
                 let win = node.cell_aabb.inflate(16.0 * ctx.eps);
-                if let Some((clipped, did_clip)) =
-                    clip_solid_to_aabb_window(parent_solid, parent_aabb, win, cx)?
-                {
+                if let Some((clipped, did_clip)) = clip_solid_to_aabb_window(
+                    parent_solid,
+                    parent_aabb,
+                    win,
+                    ctx.clip_face_tests,
+                    cx,
+                )? {
                     if did_clip {
                         *ctx.window_clips_performed += 1;
                     }
@@ -4372,6 +4391,7 @@ fn clip_solid_to_aabb_window(
     solid: &PolyMesh,
     solid_aabb: Aabb,
     win: Aabb,
+    clip_face_tests: &mut usize,
     cx: &Cx<'_>,
 ) -> Result<Option<(PolyMesh, bool)>, VoronoiCutError> {
     let min_planes = [
@@ -4409,7 +4429,7 @@ fn clip_solid_to_aabb_window(
         }
         check_cx(cx)?;
         let poly = current.get_or_insert_with(|| solid.clone());
-        if !poly.clip_by_plane(plane, cx)? {
+        if !poly.clip_by_plane(plane, clip_face_tests, cx)? {
             return Ok(None);
         }
         did_clip = true;
@@ -4426,13 +4446,14 @@ fn intersect_leaf_cell(
     vol_floor: f64,
     policy: DisconnectedPiecePolicy,
     out_slot: &mut Vec<TaggedMesh>,
+    clip_face_tests: &mut usize,
     budget_tracker: &mut OutputBudgetTracker,
     cx: &Cx<'_>,
 ) -> Result<(), VoronoiCutError> {
     let mut poly = local_solid.clone();
     for acp in &cell.cut_planes {
         check_cx(cx)?;
-        if !poly.clip_by_plane(acp.plane, cx)? {
+        if !poly.clip_by_plane(acp.plane, clip_face_tests, cx)? {
             return Ok(());
         }
     }

@@ -350,10 +350,14 @@ fn validate_and_extract_prims(
                 tri_index: ti,
             }));
         }
+        // Use the primitive AABB midpoint (standard Wald 2007 / PBRT binned SAH
+        // centroid) rather than vertex average `(a + b + c) / 3` so diagonal-split
+        // triangles forming a rectangular panel or slat share identical centroids
+        // instead of separating by `±L/6` along the long edge.
         let centroid = Point3::new(
-            (a.x + b.x + c.x) / 3.0,
-            (a.y + b.y + c.y) / 3.0,
-            (a.z + b.z + c.z) / 3.0,
+            0.5 * (bounds.min.x + bounds.max.x),
+            0.5 * (bounds.min.y + bounds.max.y),
+            0.5 * (bounds.min.z + bounds.max.z),
         );
         if !centroid.x.is_finite() || !centroid.y.is_finite() || !centroid.z.is_finite() {
             return Err(SlabBvhError::Build(BvhBuildError::NonFiniteGeometry {

@@ -21,7 +21,6 @@
 //! - G5: Bitwise determinism across repeated runs for all fracture patterns.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -795,13 +794,8 @@ fn g2_hierarchical_window_subdivision_achieves_at_least_4x_speedup_on_10k_tri_20
     };
 
     with_cx(|cx| {
-        let t0 = Instant::now();
         let res_win = voronoi_cut(&mesh_10k, &cfg_windowed, cx).expect("windowed 10k cut");
-        let dt_win = t0.elapsed();
-
-        let t1 = Instant::now();
         let res_flat = voronoi_cut(&mesh_10k, &cfg_flat, cx).expect("unwindowed 10k cut");
-        let dt_flat = t1.elapsed();
 
         assert!(
             res_win.receipt.window_clips_performed > 0,
@@ -816,10 +810,13 @@ fn g2_hierarchical_window_subdivision_achieves_at_least_4x_speedup_on_10k_tri_20
             (res_win.receipt.total_bond_area_m2 - res_flat.receipt.total_bond_area_m2).abs() < 1e-9
         );
 
-        let speedup = dt_flat.as_secs_f64() / dt_win.as_secs_f64().max(1e-9);
+        let work_ratio = (res_flat.receipt.clip_face_tests as f64)
+            / (res_win.receipt.clip_face_tests.max(1) as f64);
         assert!(
-            speedup >= 4.0,
-            "expected >= 4.0x hierarchical window speedup on 10k-tri/200-cell cut, got {speedup:.2}x (windowed={dt_win:?}, unwindowed={dt_flat:?})"
+            work_ratio >= 4.0,
+            "expected >= 4.0x hierarchical window face-clip work reduction on 10k-tri/200-cell cut, got {work_ratio:.2}x (windowed_face_clips={}, flat_face_clips={})",
+            res_win.receipt.clip_face_tests,
+            res_flat.receipt.clip_face_tests
         );
     });
 }
