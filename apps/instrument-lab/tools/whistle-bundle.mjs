@@ -22,7 +22,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a";
+const reviewed="5752957f15eb6fd848389f2c4764471c17b1f6a443378938a7389df0000964b3";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);

@@ -59,7 +59,7 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
   const {commands,release,state}=bar?repeat(packets,note!):
     {commands:held(second,pressure),release:225,state:undefined};
   // With fixed fingers interrupt both paths. For the tune, A always
-  // retains the original strike and B adds just the tongue command.
+  // retains the original strike. B can only extend or deepen the closure.
   if(!bar||second)for(let i=release-width;i<release;i++)
     commands[i]!.tongue=Math.max(commands[i]!.tongue,closure/100);
 

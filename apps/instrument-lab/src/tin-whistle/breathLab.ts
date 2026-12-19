@@ -197,12 +197,12 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
       dialog.querySelector("output[for="+slider.id+"]")!.textContent=value;
     }
     put("question",bar?"Can the tongue interrupt a high B?":"One pressure, two notes?");
-    put("challenge",bar?"A is the finger strike into bar "+(bar+1)+". B adds a tongue stroke just before it. The drive and fingers stay the same.":
+    put("challenge",bar?"A is the performed strike into bar "+(bar+1)+". B extends the tongue closure before it. The drive and fingers stay the same.":
       "Start gently at 230 Pa or firmly at 1,000 Pa. Hold three holes open and meet at the same drive. Can you still hear where each note began?");
     put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
-    put("hear-b",bar?"▶ B · Tongue":"▶ B · Firm");
+    put("hear-b",bar?"▶ B · Longer":"▶ B · Firm");
     put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
-    put("try-next",bar?"Try 16 ms, then 40 ms. Look for a lower tone just after release. The last B fades as the player eases off.":
+    put("try-next",bar?"The player already closes the tongue for "+(bar===26?"34.7":"29.3")+" ms. A shorter stroke changes nothing. Try 40 ms, then 53 ms and compare the first few cycles.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
     const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};

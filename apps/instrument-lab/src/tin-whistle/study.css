@@ -132,7 +132,8 @@ nav button[aria-pressed=true] {background:#3d3225;border-color:#80613d;color:var
 body:not([data-lens="whistle"]) #hall {display:none}
 body:not([data-lens="whistle"]) .scene {background:radial-gradient(ellipse at 45% 47%,#234650,#102733 58%,#061019)}
 #stage,#trace {position:absolute;inset:0}
-#stage {cursor:grab;touch-action:none;filter:drop-shadow(7px 19px 9px #05091070)}
+#stage {cursor:grab;touch-action:none}
+body[data-lens="whistle"] #stage {filter:drop-shadow(7px 19px 9px #05091070)}
 #stage:active {cursor:grabbing}
 #trace {pointer-events:none}
 .camera {display:flex;position:absolute;right:12px;top:12px;gap:4px}

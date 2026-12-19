@@ -106,21 +106,37 @@ test("scaled card moves flue and fluid together and preserves the pocket floor",
 });
 
 test("the player anticipates the turn and deliberately changes the second circuit",()=>{
-  assert.equal(notes.length,347);assert.equal(controls.length,21591);
+  assert.equal(notes.length,352);assert.equal(controls.length,21591);
   assert.ok(notes.every((n,i)=>n.end>n.start && (!i||n.start>=notes[i-1].end)));
   assert.ok(controls.every(c=>c.mask>=0&&c.mask<64&&Number.isFinite(c.pa)&&c.pa>=0));
-  assert.equal(sha(JSON.stringify(controls)),"8fc4fd42965974cb74f23679b7d9883ee13b90f9c8199c3c4636b699ddf77994");
+  assert.equal(sha(JSON.stringify(controls)),"bd182237182bd5e43a3bee5481b17314cc7184809f8aebb2251de773799704b3");
   assert.ok(controls.every(c=>c.tongue>=0&&c.tongue<=1));
-  const b=notes.find(n=>n.bar===19&&n.beat===0);
-  assert.ok(controls.slice(b.end-10,b.end).some(c=>c.tongue>.95));
+  const gaps=notes.slice(1).map((n,i)=>[n.bar,n.beat,n.start-notes[i].end]).filter(row=>row[2]);
+  assert.deepEqual(gaps,[[0,3,433],[1,0,70],[8,3,9],[12,1,60],[16,3,9],
+    [19,0,83],[26,5,72],[40,3,12],[44,1,55],[48,3,12],[58,5,66]]);
+  for(const n of notes.filter(n=>n.downbeat!==undefined)){
+    assert.equal(n.downbeat,notes[notes.indexOf(n)-1].end);
+    assert.equal(n.name,"A5");
+    assert.ok(controls.slice(n.downbeat,n.start).every(c=>c.pa===0));
+  }
+  const passing=notes.filter(n=>n.name==="C♯6");
+  assert.deepEqual(passing.map(n=>n.bar),[4,8,12,16,24,32,36,40,44,48,56]);
+  for(const n of passing)assert.ok(controls.slice(n.start+2,n.end-2).every(c=>c.mask===63));
+  for(const bar of [19,26,58]){
+    const b=notes.find(n=>n.bar===bar&&n.name==="B6");
+    const prep=controls.slice(b.start-18,b.start);
+    assert.ok(prep.every(c=>c.tongue>.9&&c.mask===15&&c.pa>0));
+    assert.equal(controls[b.start+6].mask,31);
+  }
   for(const bar of [26,58]){
     const repeat=notes.find(n=>n.bar===bar&&n.name==="B6");
-    assert.ok(controls.slice(repeat.end-16,repeat.end).every(c=>c.tongue===0));
+    assert.equal(controls.slice(repeat.end-16,repeat.end).filter(c=>c.tongue>.95).length,bar===26?13:11);
     assert.equal(controls[repeat.end+2].mask,23);
   }
   const first=notes[2];
   assert.equal(first.start,697);
-  assert.deepEqual([...new Set(controls.slice(first.start,first.end).map(c=>c.mask))].slice(0,3),[7,15,3]);
+  assert.deepEqual(controls.slice(first.start,first.end-2).map(c=>c.mask)
+    .filter((m,i,a)=>m!==a[i-1]),[3,7,15,7,3,7]);
   assert.ok(controls.slice(-375).every(c=>c.pa===0));
   assert.ok(controls.some(c=>c.pa>1000));
   assert.equal(mouthPressure(350,0,11.84,1.132),0);
@@ -128,8 +144,8 @@ test("the player anticipates the turn and deliberately changes the second circui
   assert.ok(open.every((p,i)=>p<350 && (i===0||p>open[i-1])));
 });
 
-test("repeat names follow actual valve movement, including the five lower strikes",()=>{
-  const end=notes.find(n=>n.bar===37).start;
+test("repeat names follow actual valve movement through both circuits",()=>{
+  const end=controls.length;
   const {fields}=solve(voice(),controls.slice(0,end));
   const summary=new Float32Array(end*8);
   for(let i=0;i<end;i++)summary.set(fields.subarray(166*i+152,166*i+158),8*i+1);
@@ -140,7 +156,7 @@ test("repeat names follow actual valve movement, including the five lower strike
     assert.equal(gesture,mask<n.mask?"strike":"cut");
     if(gesture==="strike")strikes.push([n.bar,n.beat]);
   }
-  assert.deepEqual(strikes,[[12,3],[12,4],[13,2],[25,2],[36,3]]);
+  assert.deepEqual(strikes,[[12,3],[44,3]]);
 });
 
 test("invalid receiver ranges fail before opening a solve or writing a ray",()=>{

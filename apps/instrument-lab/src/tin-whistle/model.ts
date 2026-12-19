@@ -20,35 +20,51 @@ export function tube(g:Float32Array, section:boolean) {
     else indices.push(a,b,c,c,d,a);
   }
   const ro=mm(10),ri=mm(9);
-  const stations=[{x:mm(27),gap:0}];
+  // The visible polish rounds only the exterior corner. The drill at
+  // the bore and the engineering section keep the exact card dimensions.
+  const bevel=section?0:(ro-ri)*.36,steps=section?0:8;
+  const halves=96,stations=[{x:mm(27),gap:0,dx:0,dz:0}];
   for(let i=5;i>=0;i--) {
     const center=mm(28+4*i),r=mm(29+4*i);
     let prev:number[]=[];
-    for(let k=0;k<=48;k++) {
-      const a=Math.PI*k/48, x=center-r*Math.cos(a), gap=r*Math.sin(a);
-      stations.push({x,gap});
+    for(let k=0;k<=halves;k++) {
+      const a=Math.PI*k/halves,dx=-Math.cos(a),dz=k===halves?0:Math.sin(a);
+      const x=center+r*dx,gap=r*dz;
+      stations.push({x,gap,dx,dz});
       const loop=[];
-      for(const sign of section?[-1]:[-1,1]) for(const radius of [ri,ro]) {
-        loop.push(vertex(x,Math.sqrt(radius*radius-gap*gap),sign*gap,
-          Math.cos(a),0,-sign*Math.sin(a)));
+      for(const sign of section?[-1]:[-1,1]){
+        light=.14;
+        loop.push(vertex(x,Math.sqrt(ri*ri-gap*gap),sign*gap,-dx,0,-sign*dz));
+        // Parameterise the return by a quarter circle below the curved
+        // skin. Differentiating y=sqrt(ro²-z²)-b(1-sin t) gives a normal
+        // tangent to the drill at t=0 and to the barrel at pi/2.
+        for(let j=0;j<=steps;j++){
+          const t=steps?Math.PI*j/(2*steps):0,c=Math.cos(t),s=Math.sin(t);
+          const radius=r+bevel*(1-c),z=sign*dz*radius,y=Math.sqrt(ro*ro-z*z);
+          const nz=s*z/y-sign*dz*c,norm=Math.hypot(dx*c,s,nz);
+          light=.53+.47*s;
+          loop.push(vertex(center+dx*radius,y-bevel*(1-s),z,-dx*c/norm,s/norm,nz/norm));
+        }
+        const last=loop.length-1;
+        if(k)for(let j=last-steps-1;j<last;j++)
+          quad(prev[j]!,prev[j+1]!,loop[j+1]!,loop[j]!,sign<0);
       }
-      // Mirroring the drill across z also reverses its winding.
-      for(let j=0;k>0 && j<loop.length;j+=2) quad(prev[j]!,prev[j+1]!,loop[j+1]!,loop[j]!,j===0);
       prev=loop;
     }
   }
-  stations.push({x:mm(8),gap:0});
-  const sides=section?72:144;
+  stations.push({x:mm(8),gap:0,dx:0,dz:0});
+  const sides=section?112:224;
   for(const radius of [ri,ro]) {
     // Baked occlusion inside the dark tube. The lip keeps its metal finish.
     light=radius===ri?.016:1;
     const sign=radius===ri?-1:1;
-    for(const [k,{x,gap}] of stations.entries()) {
-      const edge=Math.asin(gap/radius);
+    const trim=radius===ro?bevel:0;
+    for(const [k,{x,gap,dx,dz}] of stations.entries()) {
+      const edge=Math.asin((gap+trim*dz)/radius);
       for(let j=0;j<=sides;j++) {
         const angle=section?Math.PI+(Math.PI-edge)*j/sides:edge+(2*Math.PI-2*edge)*j/sides;
         const y=Math.cos(angle), z=Math.sin(angle);
-        const v=vertex(x,radius*y,radius*z,0,sign*y,sign*z);
+        const v=vertex(x+trim*dx,radius*y,radius*z,0,sign*y,sign*z);
         if(j && k) {
           if(sign>0) quad(v-sides-2,v-sides-1,v,v-1);
           else quad(v-1,v,v-sides-1,v-sides-2);
@@ -186,6 +202,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   polymer.vertexColors=true;
   const shell=new T.Group(), section=new T.Group();
   let offset=0;
+  let mouthpiece:T.Mesh|undefined;
   for(const group of [shell,section]) {
     const [v,n]=new Uint32Array(heads,offset,2);
     if(!v || !n || v%3 || n%3) throw Error("Invalid head mesh");
@@ -196,15 +213,40 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     head.computeVertexNormals();
     const position=head.getAttribute("position"), normal=head.getAttribute("normal");
     const shade=new T.BufferAttribute(new Float32Array(v),3);
+    const half=mm(19)/2,lipX=-Math.sin(g[23]!),lipY=Math.cos(g[23]!),slope=-lipX/lipY;
+    // Slope of the upstream pocket floor in the Clare head-solid.
+    const rise=1.05625,run=1/Math.hypot(1,rise);
+    // A flat section has one lighting normal. Averaging it with the
+    // sloping labium on a shared vertex produces alternating glints
+    // at each grid crossing. Only snap normals on the section itself.
     for(let i=0;i<position.count;i++) {
       const y=position.getY(i),z=position.getZ(i);
-      const radial=y*normal.getY(i)+z*normal.getZ(i);
-      const level=group===section && Math.abs(z)<.001 ? 1.4 :
-        radial<0 || Math.hypot(y,z)<mm(9) ? .13 : 1;
+      if(group===section&&Math.abs(z)<.001&&normal.getZ(i)>.95){
+        normal.setXYZ(i,0,0,1);
+        shade.setXYZ(i,1.4,1.4,1.4);
+        continue;
+      }
+      // Preserve planar reflections near seams. A few microns of
+      // displacement at the ends of narrow triangles otherwise move
+      // the reflected strip lights across the pocket as the camera turns.
+      const x=position.getX(i),nx=normal.getX(i),ny=normal.getY(i);
+      if(x>=half-.03&&x<=half+mm(22)&&Math.abs(y-mm(25)-(x-half)*slope)<.025&&
+          nx*lipX+ny*lipY>.97)normal.setXYZ(i,lipX,lipY,0);
+      else if(x>=-mm(24)-.03&&x<=-half+.03&&Math.abs(y+mm(9)+(x+half)*rise)<.025&&
+          (nx*rise+ny)*run>.97)normal.setXYZ(i,rise*run,run,0);
+      else if(Math.abs(Math.abs(z)-mm(20)/2)<.025&&Math.abs(normal.getZ(i))>.97)
+        normal.setXYZ(i,0,0,Math.sign(normal.getZ(i)));
+      // Fade cavity occlusion continuously over the lip. Hard thresholds
+      // on the radius cut a false contour across the bevel.
+      const r=Math.hypot(y,z),radial=y*normal.getY(i)+z*normal.getZ(i);
+      const depth=T.MathUtils.smoothstep(r,mm(9)-1.5,mm(9)+1.5);
+      const facing=T.MathUtils.smoothstep(radial,-2,2);
+      const level=.13+.87*depth*facing;
       shade.setXYZ(i,level,level,level);
     }
     head.setAttribute("color",shade);
     for(const piece of [new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass)]){
+      if(group===shell&&piece.geometry===head)mouthpiece=piece;
       piece.castShadow=piece.receiveShadow=engraved;
       group.add(piece);
     }
@@ -218,7 +260,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const ports=Array.from({length:6},(_,i)=>{
     // A circular screen at the aperture is a symbol for finger coverage.
     // Clear area follows the aperture state, including the intermediate slew.
-    const cap=new T.Mesh(new T.CircleGeometry(mm(29+4*i),64),
+    const cap=new T.Mesh(new T.CircleGeometry(mm(29+4*i),128),
       new T.MeshStandardMaterial({color:0xa85223,roughness:.48,metalness:.3,side:T.DoubleSide}));
     cap.position.set(mm(28+4*i),mm(10)+.06,0);
     cap.rotation.x=-Math.PI/2;
@@ -274,5 +316,5 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     polymer.clearcoat=gold?0:.42;
     polymer.metalness=gold?.975:.09; polymer.roughness=gold?.17:.205;
   }
-  return {group,display,material,relief};
+  return {group,display,material,relief,mouthpiece:mouthpiece!};
 }

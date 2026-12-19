@@ -17,7 +17,7 @@ export const ticksPerSecond = rate / tick;
 // so no event has to wait for the next packet. 160 ticks per dotted crotchet.
 export type Note = {
   start:number; end:number; name:string; mask:number; pressure:number; bar:number;
-  beat:number; part:string; gesture:string;
+  beat:number; part:string; gesture:string; downbeat?:number;
 };
 type Key = {name:string; mask:number; pressurePa:number};
 export function score(keys:Key[]) {

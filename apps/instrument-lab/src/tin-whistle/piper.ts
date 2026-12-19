@@ -22,9 +22,9 @@ const returnAt=[
   26,20,16,25,34,39,43,40,
   42,40,51,50,52,59,55,60,
   38,43,49,42,42,52,54,52,
-  59,58,55,61,67,59,58,65,
-  66,52,56,57,62,65,57,53,
-  60,49,42,47,52,61,56,52,0
+  66,68,68,76,82,75,73,80,
+  81,69,72,75,80,83,74,70,
+  77,64,60,67,76,88,82,80,0
 ];
 const groups=[
   [1.16,.78,1.06,1.09,.83,1.08],
@@ -45,21 +45,23 @@ export function variation(notes:Note[]){
     };
     const split=(beat:number,key:string)=>notes.splice(notes.indexOf(n)+1,0,
       {...sample(key),bar:b,beat,part:n.part});
-    if(n.name==="E6" && j===3 && ![22,38,46].includes(b))split(4,"E6");
+    if(n.name==="E6" && j===3 && b!==22)split(4,"E6");
     if(b===17 && j===0){ split(2,"G6"); split(1,"D6"); }
-    if(b===25 && j===1)change("G6");
+    if([13,25].includes(b)&&[1,2].includes(j))notes.splice(notes.indexOf(n),1);
+    if(b===57&&j===1)change("D6");
     if((b===20 || b===52)&&j===4)change("F♯6");
-    if(b===35&&j===5)change("G5");
-    if(b===13&&j===1)change("G6");
-    if(b===12&&j===4)change("A5");
+    if([11,35].includes(b)&&j===4)change("B5");
+    if(b===36&&j===2)change("G5");
+    if(b===44&&j===2)change("A5");
+    if((b===12||b===44)&&j===0)notes.splice(notes.indexOf(n),1);
   }
 }
 
-export function conduct(notes:Note[]){
+export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa:number}){
   variation(notes);
-  notes[0]!.end=60;
-  notes[1]!.start=490;
-  notes[1]!.end=607;
+  notes[0]!.end=79;
+  notes[1]!.start=512;
+  notes[1]!.end=627;
   let at=697;
   for(let b=1;b<=64;b++){
     const bar=notes.filter(n=>n.bar===b);
@@ -68,7 +70,10 @@ export function conduct(notes:Note[]){
     // The first G of the reply and the returning D pull against one
     // another. Give the return room, stealing from its pickup. Keep a
     // long third under the turn up to high B.
-    const durations=lead==="B6" ? [1.14,.83,1.11,.96,.87,1.09]
+    const durations=b===57?[1.07,.72,1.17,1.07,.92,1.05]:
+      bar.at(-2)?.name==="B5"&&bar.at(-1)?.name==="D6" ?
+      [1.13,.85,1.04,1.03,.99,.96]
+      :lead==="B6" ? [1.22,.63,1.29,.96,.87,1.03]
       :lead==="B5"&&bar[1]?.name==="E6" ? [.92,.94,1.06,1.19,.72,1.17]
       :lead==="B5"&&bar[1]?.name==="G5" ? [1.06,.83,1.14,1.16,.78,1.03]
       :lead==="G6"&&bar[1]?.beat===3 ? [1,1,.95,1.03,.91,1.11]
@@ -79,19 +84,25 @@ export function conduct(notes:Note[]){
       n.start=beat(n.beat);
       n.end=beat(bar[j+1]?.beat??6);
     }
-    // Breathe across the approach to the low F sharp, or recover after
-    // the final G. Shortening either side leaves at least 24 ticks.
-    {
-      const low=bar.find(n=>n.name==="F♯5");
-      if(low && b!==64){
-        const before=bar[bar.indexOf(low)-1]!;
-        before.end-=Math.min(16,before.end-before.start-24);
-        low.start+=Math.min(16,low.end-low.start-25);
-      }
-      if([4,11,35,43].includes(b)){
-        const a=b===4?bar[1]!:bar.at(-1)!;
-        a.end-=Math.min(26,a.end-a.start-24);
-      }
+    // The low F sharp sounds through the turn. Catch a little air on
+    // its release in the A strain only. The long catches in the high
+    // reply come *after* A, before the first B, even on the repeat.
+    if([8,16,40,48].includes(b))bar[2]!.end-=b<32?9:12;
+    if(b===18)bar[1]!.end=at+246;
+    if(b===26||b===58)bar[1]!.end=bar[2]!.start-(b===26?72:66);
+    if(b===12||b===44){
+      // A silent downbeat. Keep its clock so the bar can still loop.
+      bar[0]!.downbeat=at;
+      bar[0]!.start=at+(b===12?60:55);
+    }
+    // A sounding, all-open C sharp on the approach to vented D.
+    // Split the quaver so the fingering, score and pitch check agree.
+    const penultimate=bar.at(-2)!;
+    if(penultimate.name==="B5"&&bar.at(-1)!.name==="D6"){
+      const mid=Math.round((penultimate.start+penultimate.end)/2);
+      notes.splice(notes.indexOf(penultimate)+1,0,{...penultimate,
+        beat:4.5,start:mid,name:passing.name,mask:passing.mask,pressure:passing.pressurePa});
+      penultimate.end=mid;
     }
     at+=len;
   }
@@ -120,12 +131,12 @@ export function mouthPressure(head:number,areaMm2:number,slotMm2:number,rho:numb
 // A letter names the ornament in each bar, a dot leaves the written
 // shape alone. A second player could read this set differently. No
 // pressure, formant or waveform is transcribed from the reference.
-// d = rock down to F sharp, a = flash A on the way down to D,
+// d = dip to vented D, a = flash A on the way down to D,
 // e = reach across two fingers in the E pair, r = rebound to A,
 // b = cross the high G through B, l = low cut into the response.
 const ornaments=[
   ".el..el.", "de..rel.", "a.b.b.e.", "a.b.b.e.",
-  "d.l.r.l.", "de..del.", "a...b.e.", "r.b.b.e.",
+  "d.l.r.l.", "de..del.", "a.b.b.e.", "r.b.b.e.",
 ];
 function grace(n:Note,marks:Uint8Array){
   if(!n.bar)return;
@@ -139,14 +150,13 @@ function grace(n:Note,marks:Uint8Array){
     n.gesture="turn";
   }
   if(figure==="d"&&beat===0&&name==="G6"&&dur>110){
-    // Rock one step down and return on the same stream of air.
     marks.fill(n.mask,start+4,end-3);
-    move(start+Math.round(.26*dur),bar===45?32:18,3);
+    move(start+Math.round(.24*dur),bar===45?24:25,32);
   }
   if(figure==="a"&&name==="F♯6"&&beat===4)move(end-15,10,15);
   if(figure==="e"&&name==="E6"&&beat===1)move(end-8,6,7);
   if(figure==="l"&&name==="G5"&&beat===1)move(end-10,6,15);
-  if(figure==="b"&&name==="G6"&&beat===2)move(end-18,14,31);
+  if(figure==="b"&&name==="G6"&&beat===2)move(end-18,16,31);
   if(figure==="r"&&name==="G6"&&beat===0)move(end-14,9,15);
 }
 
@@ -198,7 +208,7 @@ export function playLine(notes:Note[],scale:number):Command[]{
     const {start:s,end:e,bar:b,beat:j,mask:m}=n;
     const dur=e-s,prev=notes[i-1],next=notes[i+1];
     const repeated=prev?.name===n.name && s===prev.end;
-    const octave=n.name.endsWith("6");
+    const octave=n.name.endsWith("6")&&n.name!=="C♯6";
     const down=j===0||j===3;
     const peak=n.name==="B6";
     const long=dur>120;
@@ -207,7 +217,6 @@ export function playLine(notes:Note[],scale:number):Command[]{
     const again=(b-1)%16>=8;
     const answer=n.name==="B5" && j===0;
     const phraseStart=j===0 && b%4===1;
-    const separation=!next || e!==next.start || next.beat===0 && next.name!=="B6";
     const pick=(b*7+Math.floor(b/8)*3+j)%5;
     const finger=1<<Math.floor(Math.log2(m));
     const cut=m+1;
@@ -234,37 +243,38 @@ export function playLine(notes:Note[],scale:number):Command[]{
       flick(s-2,s+5,8,false);
       n.gesture="strike";
     } else if(roll){
-      const top=s+Math.round(dur*(again?.35:.27));
+      const top=s+Math.round(dur*(b===1?.40:again?.35:.27));
       const hit=s+Math.round(dur*(b>32?.73:.64));
-      flick(top,top+6+pick,cut,true);
+      flick(top,top+(b===1?15:9+pick),cut,true);
       flick(hit,hit+5+(b%3),finger,false);
+      if(b===1||b===5)flick(s,s+(b===1?25:18),finger,false);
     } else if(repeated){
       // A strike separates the last two notes of a three-note group.
-      if(notes[i-2]?.name===n.name)flick(s-1,s+6,finger,false);
+      if(n.name==="E6"&&j===4)flick(s-7,s+(again?5:4),6,true);
+      else if(notes[i-2]?.name===n.name)flick(s-1,s+6,finger,false);
       else flick(s-2,s+5+(pick%3),cut,true);
     } else if(tap) {
       const k=s+Math.round(dur*(long?.46:.23));
       flick(k,k+6+pick%3,finger,false);
     }
-    if(n.name==="G6"&&j===2&&next?.name==="A6"&&[21,27,29,53,61].includes(b)){
-      flick(e-16,e-4,24,true);
-      n.gesture="turn";
-    }
     if(n.name==="G6"&&j===0&&next?.name==="E6"&&!long){
       flick(s+7,s+14,cut,true);
       n.gesture="cut";
     }
-    if(peak && b%8===5){
-      flick(s+16,s+21,finger,false);
-      n.gesture="strike";
-    }
     grace(n,masks);
+    if(first&&peak){
+      // Refill behind the tongue for 48 ms. Leave the A fingering
+      // under the attack and lift into B 16 ms after release. A bare
+      // cold start on B lets the lower mode catch during the ramp.
+      target.fill(n.pressure*1.2,s-18,s);
+      throat.fill(6,s-18,s);
+      masks.fill(15,s-18,s+6);
+    }
     // Keep the air up at the approach to B. Lean into G, let the
     // unaccented answers fall away, then press into the next downbeat.
     const rise=first?1.23:peak?1.12:down?1.135:1.026;
-    const support=octave?(n.name==="D6"?1.02:1.015):1.30;
+    const support=octave?(n.name==="D6"?1.02:1.015):down?1.24:1.09;
     const strength=1+(.042*Math.sin(Math.PI*((b+3)%4+j/6)/4))+(b>32?.012:0);
-    const breath=first||!next||e!==next.start;
     const lengthen=n.bar===64 && !next;
     for(let k=s;k<e;k++){
       const u=(k-s)/dur;
@@ -279,48 +289,30 @@ export function playLine(notes:Note[],scale:number):Command[]{
       if(b===0)target[k]=target[k]!*(i===0?1.28:1.15);
       if(b>0 && upper && !long && j!==0 && !peak)
         target[k]=target[k]!*(1-.125*Math.sin(Math.PI*u));
-      if(attack&&k-s<5&&!first)throat[k]=6+(k-s)**2*3;
-      if(separation && !breath && e-k<=10+pick && !lengthen){
-        const f=(e-k)/(10+pick);
-        throat[k]=4+106*f**3;
-      }
-      if(j===2&&k>e-7&&octave&&b%4!==3)throat[k]=11+(e-k)**2*1.6;
-      {
-        // A short silence answers a long G. Lean out of the second group
-        // in the upper strain, almost close the tongue, then let it spring.
-        const off=long&&octave&&j===0 ? (again?14:21)
-          : b%8===1&&j===5?21 : b%4===2&&j===5?13
-          : peak && b%8===3 ? 12 : 0;
-        const breakHere=!(peak || next?.name==="A6" || n.name==="D6" || next?.name==="B6");
-        if(e-k<=off && breakHere)throat[k]=e-k<off-3?0:18;
-        if(next?.name==="A6" && j===0 && long && e-k<=17){
-          throat[k]=e-k<5?85:3;
-          if(e-k<10)target[k]=next.pressure*1.12;
+      // Slur the first three notes of the high descent. Separate the
+      // answering three with one tongue stroke, then run through the
+      // bar line. A lift into the second E is entirely in the fingers.
+      if(!first&&attack&&k-s<4)throat[k]=8+6*(k-s)**2;
+      if(next&&e===next.start&&!lengthen){
+        const last=e-k;
+        const highRun=n.part.startsWith("B")&&octave;
+        const joint=roll?15:j===2&&octave?(n.gesture==="turn"?4:11):
+          j===5&&next.name==="G6"?(highRun?7:14):
+          j===5&&next.name==="B5"?9:
+          j===3&&b%2===1&&!highRun?6:0;
+        if(joint&&last<=joint&&!repeated){
+          const spring=next.name==="A6"||next.name==="G6";
+          throat[k]=last<=(spring?4:1)?82:last===joint?13:highRun&&!roll?4:0;
+          if(spring&&last<=9)target[k]=next.pressure*1.13;
         }
-        if(next && octave && j===2 && b%4!==3 && e-k<11)
-          throat[k]=e-k<3?36:4;
-        if(j===3&&n.name==="A6"&&long&&u>.58&&u<.68)throat[k]=5;
-        if(peak && j===0 && e-k<=8)throat[k]=6;
-        if(j===2&&b%4===3&&octave&&e-k<=8)throat[k]=3;
-        if(next && next.start===e){
-          const last=e-k;
-          const joint=j===5?13:j===2?10:long?15:0;
-          const spring=next.name==="B6"||next.name==="A6"||next.name==="G6";
-          if(joint&&last<=joint && !repeated){
-            throat[k]=last<=(spring?5:2)?82:last>=joint-1?13:0;
-            if(spring && last<=10)target[k]=next.pressure*1.13;
-          }
-          if(octave && !long && j===0&&b%4!==0 && last<=10){
-            throat[k]=last<4?70:0;
-            if(last<=7)target[k]=next.pressure*1.14;
-          }
-          if(j===3 && b%2===1 && !long && last<=8)throat[k]=last<2?30:0;
-        }
+        if(peak&&j===0&&last<=5)throat[k]=12+3*last;
+        if(highRun&&j===3&&!long&&last<=7)throat[k]=last<=2?24:4;
+        if(j===3&&n.name==="A6"&&long&&u>.58&&u<.66)throat[k]=5;
       }
     }
-    // Keep the breath under the finger in a repeated high B. Closing
-    // both the tongue and the valve here can start the low register.
-    if(peak&&next?.name===n.name)throat.fill(110,e-16,e);
+    // Shorten the first B with the tongue while keeping support behind
+    // the strike. The two replies are not held for the same duration.
+    if(peak&&next?.name===n.name)throat.fill(4,e-(b===26?13:11),e);
     if(e<(next?.start??end)){
       masks.fill(m,e,next?.start??end);
       throat.fill(0,e,next?.start??end);

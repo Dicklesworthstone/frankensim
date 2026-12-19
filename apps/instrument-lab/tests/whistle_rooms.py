@@ -12,8 +12,8 @@ from pathlib import Path
 import numpy as np
 from radiation_surface import FS, digest, incident, inputs, observe
 
-NOTES = dict(zip(("F♯5","G5","A5","B5","D6","E6","F♯6","G6","A6","B6"),
-                 (78,79,81,83,86,88,90,91,93,95),strict=True))
+NOTES = dict(zip(("F♯5","G5","A5","B5","C♯6","D6","E6","F♯6","G6","A6","B6"),
+                 (78,79,81,83,85,86,88,90,91,93,95),strict=True))
 
 
 def require(ok, explanation):
@@ -174,7 +174,7 @@ def check(solves, library):
     for side in ("left","right","near"):
         for prefix in ("","gold-"):
             d = errors[prefix+"concert",side]
-            require(len(d)==347 and max(abs(d))<45, "Check every pitch and octave")
+            require(len(d)==352 and max(abs(d))<45, "Check every pitch and octave")
             require(max(abs(errors[prefix+"clare",side]))<45, "D tuning")
             require(abs(np.median(errors[prefix+"clare",side]-d)) < 15, "Expected a semitone")
             require(-55 < np.median(errors[prefix+"cool",side]-d) < -25, "Cooling perturbation")

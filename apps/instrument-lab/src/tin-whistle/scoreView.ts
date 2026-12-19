@@ -1,9 +1,21 @@
 import {type Recording} from "./studyArchive.ts";
 import {paper,gold,mint,milk,muted,clamp} from "./observatory.ts";
 import type {Note} from "./jig.ts";
-const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10};
+const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10};
 export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElement){
-  const bars=a.notes.filter(n=>n.beat===0);
+  const bars=a.notes.filter(n=>n.beat===0||n.downbeat!==undefined)
+    .map(n=>({...n,start:n.downbeat??n.start}));
+  // Offer a third of a second of lead-in, so the preceding release and
+  // the attack can be heard together. Skip the two introductory calls.
+  const rests=a.notes.flatMap((note,i)=>{
+    const end=a.notes[i-1]?.end;
+    if(note.bar<2||end===undefined||note.start-end<30)return [];
+    return [{bar:note.bar,entry:note.name,at:end-125,ms:Math.round((note.start-end)/.375)}];
+  });
+  function nextRest(t:number){
+    const now=Math.round(t*375);
+    return rests.find(r=>r.at>now)??rests[0];
+  }
   let peaks=new Float32Array(0);
   function draw(t:number,note:Note,ear:number){
     const {w,h,c,line,label}=paper(wave);
@@ -38,23 +50,36 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
         const i=Math.floor(j*a.n/p.w),y=p.h*a.summary[i*8]!/1100;
         p.line(j,p.h,j,p.h-y,i<1450?gold:mint);
       }
-    }else for(const n of a.notes){
+    }else for(const [i,n] of a.notes.entries()){
       const left=x(n.start),right=x(n.end);
-      if(right<0||left>p.w)continue;
-      if(n.beat===0||n.beat===3)p.line(left,0,left,p.h,n.beat?"#fff1":"#fff3");
+      const previous=a.notes[i-1]?.end??n.start;
+      if(right<0||x(previous)>p.w)continue;
+      const beat=x(n.downbeat??n.start);
+      const first=n.beat===0||n.downbeat!==undefined;
+      if(first||n.beat===3)p.line(beat,0,beat,p.h,first?"#fff3":"#fff1");
+      if(n.start-previous>=30){
+        // The score marks the player's rest. Ringing pressure can
+        // continue through it in the physical traces and microphone.
+        const start=x(previous);
+        p.c.fillStyle="#f4be6919";
+        p.c.fillRect(start,0,left-start,p.h);
+        if(left-start>25)p.label(Math.round((n.start-previous)/.375)+" ms",
+          (start+left)/2,p.h/2,gold,"center",9);
+      }
       const active=n===note&&t*375<n.end;
       const color=active?gold:n.gesture==="slur"?"#749696":mint;
       const y=p.h-7-(height[n.name]??0)*(p.h-14)/10;
       p.c.shadowBlur=active?8:0;p.c.shadowColor=gold;
       p.line(left+2,y,Math.max(left+2,right-3),y,color,active?4:3);
       p.c.shadowBlur=0;
-      if(n.beat===0&&n.bar&&p.w>480)p.label(String(n.bar),left+3,n.name.endsWith("6")?p.h-6:6,muted,"left",9);
+      if(first&&n.bar&&p.w>480)p.label(String(n.bar),beat+3,n.name.endsWith("6")?p.h-6:6,muted,"left",9);
     }
     p.line(x(t*375),0,x(t*375),p.h,milk);
     roll.title=sweep?"Applied pressure over nine seconds":"D fingerings · "+(ear<0?"near microphone":ear>=3?"1 m":"hall");
     return (fraction:number)=>{
       const index=from+fraction*span;
-      return sweep?index/375:((a.notes.find(n=>n.end>index)??a.notes.at(-1)!).start/375);
+      const next=a.notes.find(n=>n.end>index);
+      return sweep||!next||index<next.start?index/375:next.start/375;
     };
   }
   // The requested cursor can lead the last drawn frame by a network
@@ -68,5 +93,5 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
     }
     return lo;
   }
-  return {draw,bars,barAt};
+  return {draw,bars,barAt,nextRest};
 }

@@ -11,6 +11,7 @@ import {wallAt} from "../src/tin-whistle/studyArchive.ts";
 import {capsule,copyPressure} from "../src/tin-whistle/listening.ts";
 import {Vector3} from "three";
 import {tube} from "../src/tin-whistle/model.ts";
+import {heads} from "../src/tin-whistle/head.mjs";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
@@ -138,6 +139,60 @@ test("drills, both rims and cut edges face their specified material normals",()=
     }
     mesh.dispose();
   }
+});
+
+test("polishing six outer lips preserves the bore and joins each drill tangentially",()=>{
+  const mesh=tube(g,false),{position:p,normal:n}=mesh.attributes;
+  const mm=i=>1000*g[i],ri=mm(9),ro=mm(10),round=(ro-ri)*.36;
+  const point=new Vector3(),normal=new Vector3();
+  let i=0;
+  for(let h=5;h>=0;h--){
+    const centre=mm(28+4*h),r=mm(29+4*h);
+    for(let arc=0;arc<=96;arc++)for(const sign of [-1,1]){
+      const theta=Math.PI*arc/96,dx=-Math.cos(theta),dz=sign*Math.sin(theta);
+      for(let j=-1;j<=8;j++,i++){
+        point.fromBufferAttribute(p,i);
+        normal.fromBufferAttribute(n,i);
+        const {x,y,z}=point;
+        const radius=Math.hypot(x-centre,z);
+        if(j===-1){
+          near(radius,r,.00001);
+          near(Math.hypot(y,z),ri,.000001);
+        }else{
+          const depth=Math.sqrt(ro*ro-z*z)-y;
+          near(Math.hypot(r+round-radius,round-depth),round,.0002);
+          assert.ok(y>0&&depth>=-1e-6&&depth<=round+1e-6);
+        }
+        near(normal.length(),1,.000001);
+        if(j<=0)near(-dx*normal.x-dz*normal.z,1,.000001);
+        if(j===8)near((y*normal.y+z*normal.z)/ro,1,.000001);
+      }
+    }
+  }
+  mesh.dispose();
+});
+
+test("the median cut and the ramp meet along a sharp, continuous edge",()=>{
+  const d=specimen(template,1,true),geometry=player(d).geometry;
+  const mesh=heads(d,geometry);
+  const offset=8+4*(mesh.readUInt32LE(0)+mesh.readUInt32LE(4));
+  const length=mesh.readUInt32LE(offset),indices=mesh.readUInt32LE(offset+4);
+  assert.equal(offset+8+4*(length+indices),mesh.length);
+  const points=new Float32Array(mesh.buffer,mesh.byteOffset+offset+8,length);
+  const edges=new Map();
+  // Sample the middle of the blade, away from its tip and outer curve.
+  // Flat cap and 25-degree ramp need independent lighting at the exact
+  // same position. A single shared normal rounds off this crease.
+  const slope=Math.tan(geometry[23]),start=500*geometry[19];
+  for(let i=0;i<length;i+=3){
+    const x=points[i],y=points[i+1],z=points[i+2];
+    if(x<start+1||x>start+6||Math.abs(z)>.001)continue;
+    const error=Math.abs(y-1000*geometry[25]-(x-start)*slope);
+    if(error>.015)continue;
+    const key=[x,y,z].join(",");
+    edges.set(key,(edges.get(key)??0)+1);
+  }
+  assert.ok([...edges.values()].filter(n=>n>=2).length>=45);
 });
 
 test("mesh predictors preserve signed zeros, arbitrary floats and decreasing indices",()=>{

@@ -11,7 +11,7 @@ export function finish(shell:T.Group,g:Float32Array){
   // Bake the rigid ornaments into three draws, with no tessellation loss.
   const detail=new Map<T.Material,T.BufferGeometry[]>([[gold,[]],[patina,[]],[resin,[]]]);
   function stripe(x:number,r:number,thickness:number,m:T.Material){
-    const band=new T.TorusGeometry(r,scale*thickness,12,96);
+    const band=new T.TorusGeometry(r,scale*thickness,16,192);
     detail.get(m)!.push(band.rotateY(Math.PI/2).translate(x,0,0));
   }
   for(const dx of [1.45,6.2,9.7])stripe(collar-dx*scale,8.5*scale,.16,resin);
@@ -24,13 +24,13 @@ export function finish(shell:T.Group,g:Float32Array){
   // Two interlaced fine lines in the finish around the upper tube.
   for(const sign of [-1,1]){
     const points=[];
-    for(let k=0;k<181;k++){
-      const a=2*Math.PI*k/180,r=ro+.026;
+    for(let k=0;k<180;k++){
+      const a=2*Math.PI*k/180,r=ro+scale*(.052+sign*.046*Math.cos(6*a));
       points.push(new T.Vector3(collar+scale*(12+sign*2.6*Math.sin(6*a)),
         r*Math.cos(a),r*Math.sin(a)));
     }
     const curve=new T.CatmullRomCurve3(points,true);
-    detail.get(patina)!.push(new T.TubeGeometry(curve,288,scale*.094,8,true));
+    detail.get(patina)!.push(new T.TubeGeometry(curve,432,scale*.094,12,true));
   }
   // A continuous woven border. Small alternating offsets change which
   // strand lies over its neighbour at each crossing.
@@ -42,19 +42,10 @@ export function finish(shell:T.Group,g:Float32Array){
         r*Math.cos(angle),r*Math.sin(angle));
     });
     const curve=new T.CatmullRomCurve3(points,true);
-    detail.get(patina)!.push(new T.TubeGeometry(curve,288,scale*.079,6,true));
+    detail.get(patina)!.push(new T.TubeGeometry(curve,432,scale*.079,12,true));
   }
   for(const x of [21,39.9])stripe(collar+x*scale,ro,.055,patina);
-  // Highlight the drilled edge along the actual cylinder intersection.
-  for(let i=0;i<6;i++){
-    const x=1000*g[28+4*i]!,r=1000*g[29+4*i]!;
-    const ring=new T.CatmullRomCurve3(Array.from({length:80},(_,k)=>{
-      const a=2*Math.PI*k/80,z=r*Math.sin(a);
-      return new T.Vector3(x+r*Math.cos(a),Math.sqrt(ro*ro-z*z),z);
-    }),true);
-    detail.get(gold)!.push(new T.TubeGeometry(ring,96,.045*scale,8,true));
-  }
-  stripe(g[8]!*1000-.04,ro-.035,.052,gold);
+  stripe(g[8]!*1000-.04*scale,ro-.035*scale,.052,gold);
   for(const [paint,parts] of detail)shell.add(new T.Mesh(mergeGeometries(parts),paint));
   return (alloy:boolean)=>{
     gold.color.setHex(alloy?0xffdf81:0xffc56b);

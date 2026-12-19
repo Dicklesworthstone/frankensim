@@ -26,6 +26,7 @@ at rest.
 | Step through **Power** with the jet still in view. | The air can work against the edge even while the edge is sustaining the note over a cycle. The sign of a force alone cannot tell you which way energy is going. Look for the loss that always has the same sign. |
 | In **Radiation** watch a crest leave the inner circle. | The sound has already travelled a metre at the inner circle. The coloured field continues it outwards. The instrument inside is enlarged to show orientation. Compare the polar plots on two notes. The open holes and foot do not all arrive in phase. |
 | Choose **High run**, loop bar 19 and open **Spectrum**. | Follow the moving fundamental with the pointer. Compare it with the spacing of the other bright lines. Change from warm E♭ to warm D at the same passage. Listen for the step down. Then compare warm and dry E♭. |
+| From **Call**, choose **Next breath** and press Play. | Follow the amber band. How long after the fingered note ends does the room keep ringing? Loop bar 12 to start right on the silent downbeat. Compare the recovery in bar 44. |
 | Change **Listener** after the first call. | Listen to the space before the pickup. **Near the player** gives the free-air signal. Try **Hall · left mic** and **Hall · right mic** separately, then hear the pair together. Each capsule receives a different direct wave and a different set of reflections. The scope and spectrum follow the selected microphone, using the left one for stereo. |
 
 ### Change the fingers on a single breath
@@ -141,22 +142,23 @@ this describes periodicity in that window, not an instantaneous note.
 In [bar 26](https://frankensim.org/tin-whistle/?breath=26)
 and [bar 58](https://frankensim.org/tin-whistle/?breath=58),
 A restores the state one full packet before the packet containing the repeat.
-It plays the original finger strike into the next bar. B adds a single
-valve gesture ending on the downbeat. The drive and every finger command
+It plays the original finger strike and tongue movement into the next bar.
+B extends or deepens that closure up to the downbeat. A shorter, lighter
+request can leave the performance unchanged. The drive and every finger command
 stay fixed. The second packet supplies commands only. Both runs ease off
 over 32 ms after the repeated B. These two-second excerpts start mid-phrase.
 
-At 40 ms of full closure I hear a lower catch that interrupts the run.
-On the warm E♭, 10.7 ms into bar 27 the period estimates are 2,082 Hz
-in A and 1,147 Hz in B. On the dry E♭ the second pass has already recovered
-at this instant. At 16 ms the stroke gives little of the air in Bergin's
-attack. I kept the finger alone in the concert. The lab follows the selected
+Listen for the little hitch at the repeat. On warm E♭, 10.7 ms into
+bar 27 the period estimates are 1,064 Hz in A and 1,072 Hz with 40 ms
+of full closure in B. Both return to 2,115 Hz by 107 ms. Compare bar 59.
+There A is already at 2,113 Hz at the early reading. B has no reliable
+period yet. Both reach 2,116 Hz. The lab follows the selected
 tube, air and material, with the near microphone at the same 2.5 Pa scale.
 
 Select **Mic** below the comparison, then step back once. The marker
 locates the first different float32 pressure. With the 40 ms gesture on
 warm E♭, mouth, bore station 41, foot and microphone first differ after
-0, 11, 32 and 72 samples respectively in bar 26. The last figure is 71 in
+0, 12, 32 and 71 samples respectively in bar 26. The last figure is 74 in
 bar 58. These differences can be tiny. Rounding, the numerical propagation
 scheme and the phase of the note all matter. They do not measure a hearing
 threshold or give a precise speed of sound.
@@ -182,27 +184,35 @@ instrument in the video.
 
 | Start in this take | Written music and performance decision |
 | --- | --- |
-| 0.000 s | Clip the first call at 160 ms. Leave space for the pickup at 1.307 s. |
-| 1.859 s · bar 1 | Give the long G a cut and a strike. Divide the answering E with a finger. Let the lower notes speak across the following groups. |
+| 0.000 s | Hold the first call for 211 ms. Give the pickup from 1.365 to 1.672 s. |
+| 1.859 s · bar 1 | Scoop up to G from F♯. Lift a finger and strike back into the note. Reach across two holes to separate the answering Es. |
 | 8.811 s · bar 9 | Repeat A with a changed G figure and a different recovery before the low F♯. |
 | 15.589 s · bar 17 | Open the B strain with the octave turn. Press into the high B at bar 19. Ease the support as the run descends. |
 | 22.456 s · bar 25 | Vary the pickup to the high run. Join the return to the lower register with short finger separations. |
-| 29.283 s · bar 33 | Return to A with different bar lengths. Break at the end of bar 35. |
-| 36.117 s · bar 41 | Change the timing of the long notes. Take air in bar 43. |
-| 42.957 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. |
-| 49.744 s · bar 57 | Last B. Broaden the last two bars, easing off the final note before the release. |
+| 29.283 s · bar 33 | Drop to D inside the opening G. Carry the low line across the bar from 35 to 36. |
+| 36.136 s · bar 41 | Change the timing of the long notes. Take air on the downbeat of bar 44. |
+| 42.997 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. |
+| 49.789 s · bar 57 | Give D space between the two Gs. Ease off the final note before the release. |
 
 [The tune](../../../apps/instrument-lab/src/tin-whistle/jig.ts) supplies the
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 changes pitches and repetitions before placing the eight strains on the
-375 Hz command clock. There are 347 events. Their lead gestures comprise
-195 slurs, 45 cuts, 25 tongues, 27 strikes, 11 rolls, 11 breath entries and
-33 turns. The archived score groups five repeated attacks in bars 12, 13,
-25 and 36 with the cuts. The studio checks the actual opening of the lower
+375 Hz command clock. There are 352 events. Their lead gestures comprise
+212 slurs, 43 cuts, 25 tongues, 15 strikes, 12 rolls, 11 breath entries and
+34 turns. The archived score groups two repeated attacks in bars 12 and
+44 with the cuts. The studio checks the actual opening of the lower
 hole during each interruption. A finger closing that hole makes a strike.
 One event can contain several movements. The finger offsets reach
 two command intervals either side of a beat. The covers have their own
 response time in the instrument.
+
+The five longer rests span 160 ms in bar 12, 221 ms going into 19,
+192 ms in 26, 147 ms in 44 and 176 ms in 58. These are gaps between
+score events, rounded to the millisecond. The low F♯ in bars 8 and 16
+gets just 24 ms of separation at release, rising to 32 ms in 40 and 48.
+Eleven approaches to D pass through a short all-open C♯. Timing comes
+from listening through the whole first tune, including the second circuit.
+These are playing choices. No silent samples were inserted.
 
 The player prepares an interval five ticks ahead. Two first-order responses,
 8 and 6 ms, advance respiratory effort. A prescribed changing constriction
@@ -216,8 +226,11 @@ holds the commands fixed. The simulated windway then evolves under the
 delivered pressure. The player divides a fast constriction between support
 and the separate tongue valve. The valve retains 15% at full closure, so
 the command accounts for that residual when delivering the target pressure.
-The repeated high B in bars 26 and 58 uses a finger interruption with the
-tongue clear. Closing both together could start the lower register.
+Starting B after a long rest with its holes already open let the lower
+mode catch. The player builds support for 48 ms behind the tongue, keeps
+the A fingering for the first 16 ms of the attack and lifts into B.
+On the repeated high B in bars 26 and 58 the left ring finger strikes.
+The tongue narrows for the previous 13 and 11 command ticks respectively.
 No measured pitch steers the instrument.
 
 The pauses, inequality within a group, trajectories of the fingers and tongue,
@@ -225,7 +238,11 @@ pressure relaxation and changing emphasis on the second pass are an
 interpretation. We listened at the call, low answer, register change, high
 run, return and ending. Several stronger separations broke the upper
 register. Preparing the next pressure before releasing the tongue kept the
-leap connected. The recorded upper attacks still have more air around them.
+leap connected. Applying 1.7 and 3 times the nominal turbulence in the
+exciter made the sounding notes rougher. It could not generate an intake
+while the jet was off. The performance retains the nominal model. The
+recorded upper attacks have more air around them. The device models
+exhalation through the windway and has no separate inhaling human source.
 
 ## From the device to each ear
 
@@ -360,7 +377,7 @@ The portrait estimates pitch from this microphone. The sound trace and
 spectrum follow the selected listener. There is
 one device module and one mesh download. The two material settings
 share both the intact body and the cutaway. The mesh comes from
-the full D solid sampled at 0.15 mm. The E♭ card scales every length in
+the full D solid sampled at 0.10 mm. The E♭ card scales every length in
 that solid equally. The renderer checks all 52 geometry fields, including
 the unchanged bevel angle, before applying the scale. Each jet bends by
 its own solved displacement in millimetres. The whole view reuses
@@ -369,20 +386,50 @@ the camera or changing the material redraws the surface. The scene uses
 three draws for all decorative bands. The spectrum reuses the FFT arrays
 and caches only complete columns.
 
-The web build measured 487.0 MB across all eight performances. A cold
-localhost opening requested 7.59 MB including code and geometry. In a
-1360 × 965 Chromium WebGPU run it was ready in 1,237 ms. After startup
-the seven 1.6 s observation windows averaged 59–60 animation callbacks
-per second. The first material change took 448 ms and two returns took
-8 and 36 ms. At 390 × 844, WebKit initially dropped to 44 callbacks per
-second in Fingers. A 1024-pixel shadow map on small displays brought that
-to 56. The narrow rerun was ready in 1,225 ms and averaged 56–60 across
-the seven views. Material changes took 337, 33 and 24 ms. These rates
-measure browser callbacks during play, including overlays. On the first
-Play, opening the audio context can take another half second in Chromium.
-Subsequent plays reuse that context.
+At the beak, local tangent planes locate corners within each surface
+cell. A bracketed search locates crossings where different solids
+meet. The two faces of a sharp edge share positions but keep separate
+lighting normals. The intact D head has 677,182 vertices and 1,342,972 triangles.
+The barrel uses 224 divisions around its circumference. Each drill has
+192 around its lip. Eight steps round the outer corner over 36% of the
+wall thickness. This polish, the engraving and the reflection pattern
+are for display only. The inside opening and the section retain the
+device dimensions.
 
-A stress run cycled through the three instruments three times, switching
+FrankenThreeD renders the metal against a 1024 × 512 environment with
+soft shadows and specular antialiasing. The moving view targets twice
+the display resolution in each direction, up to four pixels per CSS
+pixel along each axis, 4096 per side and 3.6 million pixels in all.
+With the camera and geometry still, eight paired subpixel offsets
+sample the outline. The display averages their premultiplied colour
+and coverage. A new pose or a changing surface discards that sequence.
+The overlay stays on the current sample throughout. This resolve is
+independent of the renderer's idle counter, which can stay at zero
+while the indirect lighting probes are updating.
+
+The web build measured 492.3 MB across all eight performances. A cold
+localhost opening requested 9.79 MB including code and geometry. The
+renderer checks the transformed head bounds after each camera move.
+Skipping this geometry outside the frame took Fingers from 43 to 60
+animation callbacks per second in Chromium and from 20 to 44 in WebKit
+in these runs. The stationary detail pass stops after the last projection.
+The new camera hides the old image until the first matching frame arrives.
+
+| Local WebGPU run | Chromium 1360 × 965 | WebKit 390 × 844 |
+| --- | ---: | ---: |
+| Ready, ms | 1,677 | 1,469 |
+| Whistle, Fingers | 58, 60 | 48, 44 |
+| Jet, Bore, Power | 47, 49, 48 | 27, 29, 28 |
+| Radiation, Spectrum | 57, 56 | 49, 50 |
+| First material change and two returns, ms | 379, 8, 8 | 416, 93, 56 |
+
+The view counts are browser animation callbacks per second during play,
+including overlays, measured over 1.6 s each. The moving sections cost
+more than the earlier coarse mesh. The measurements do not establish
+the GPU presentation rate or physical phone performance. The first Play
+also opens the audio context. Subsequent plays reuse that context.
+
+An earlier stress run cycled through the three instruments three times, switching
 to gold and back on each. It then played the radiation view for 26 s.
 Before mesh sharing, loading both cutaways could exceed the WebGPU
 geometry budget. With the shared mesh WebGPU remained active. Chromium
@@ -400,17 +447,18 @@ peak to count. The estimator receives no score pitches. A second estimator
 uses lag correlation. Only after estimating a frequency do the checks
 compare it with the written note, transposition and A4 = 440 Hz.
 
-| Measurement over 347 centres | Left | Right | Near |
+| Measurement over 352 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 26.74 | 26.74 | 26.74 |
-| Warm D, worst absolute spectral error in cents, either material | 26.47 | 24.73 | 26.47 |
-| Dry E♭, worst absolute spectral error in cents, either material | 66.46 | 64.94 | 63.26 |
-| Warm E♭, raw lag estimates within 45 cents, each material | 347 | 340 | 347 |
-| Warm E♭, spectral estimates within 45 cents, each material | 347 | 347 | 347 |
+| Warm E♭, worst absolute spectral error in cents, either material | 31.68 | 33.33 | 33.33 |
+| Warm D, worst absolute spectral error in cents, either material | 33.45 | 33.45 | 33.45 |
+| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 71.67 | 71.67 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 351 / 350 | 344 / 344 | 352 / 352 |
+| Warm E♭, spectral estimates within 45 cents, each material | 352 | 352 | 352 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, only 270 left, 280 right
-and 278 near spectral centres fall within 45 cents in either material.
+note can dominate the longer lags. In dry air, 248 left, 267 right
+and 261 near spectral centres fall within 45 cents for brass.
+For gold those counts are 247, 267 and 260.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -420,7 +468,7 @@ that position with a central platform and then with more panel coverage
 on the side walls exposed a strong reflection over the short D at
 50.315 s. The lined hall retained the ringing upper notes and resolved
 the D in both ears in that earlier take. The new warm E♭ pair peaks at
-1.414 Pa in the standard build and 1.420 Pa in gold. The acoustic difference was much harder to
+1.405 Pa in the standard build and 1.406 Pa in gold. The acoustic difference was much harder to
 pick out than the change in mass. Bergin's recording has more audible
 breath between notes and more variation at the onset of high notes.
 
@@ -449,7 +497,7 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a"
+export WHISTLE_LIBRARY="$CACHE/5752957f15eb6fd848389f2c4764471c17b1f6a443378938a7389df0000964b3"
 timeout -k 5s 240s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
 node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
@@ -500,12 +548,12 @@ digest. Investigate that difference before publishing.
 | SHA-256 | Identity |
 | --- | --- |
 | Device WebAssembly | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
-| Warm E♭ controls | `8fc4fd42965974cb74f23679b7d9883ee13b90f9c8199c3c4636b699ddf77994` |
-| Warm E♭ performance | `b8b3c79d4110087334f5b08838e6c9fd2ce006aacf2821ae52b98bedceea96b6` |
-| Gold E♭ performance | `73b00e38a73af724fa0bcbd293928b69d00c81f6d1ad52fc36f2889301841c04` |
-| Standard interleaved stereo float32, Pa / 2.5 | `8aca45161085b2263a3eb10762ead5304877d0060261f4e7d36229dd560e372e` |
-| Gold interleaved stereo float32, Pa / 2.5 | `5fc2caf71e157193e26f7214a945df305d1131538a0ff2b35560f90823416258` |
-| Web library manifest | `5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a` |
+| Warm E♭ controls | `bd182237182bd5e43a3bee5481b17314cc7184809f8aebb2251de773799704b3` |
+| Warm E♭ performance | `201bbec5e6e54e7f8f179a94eb350efd3f05b430a65508bf1073a5c71e5b9c35` |
+| Gold E♭ performance | `17a2e2c325bedd21c06d095a22c1c8907065e5fee93ef06c3bd5704528449454` |
+| Standard interleaved stereo float32, Pa / 2.5 | `eab3d54d226b51fa40a5d70ed3bc2eb1c19851bbecd954e4dba9166752559e9f` |
+| Gold interleaved stereo float32, Pa / 2.5 | `5d4b7d70d6986d108cbb120b5ca16d9f92216ef7c8ec68e3062e2a98ffb7db8c` |
+| Web library manifest | `5752957f15eb6fd848389f2c4764471c17b1f6a443378938a7389df0000964b3` |
 
 ## Earlier free-air control
 

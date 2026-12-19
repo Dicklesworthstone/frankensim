@@ -89,18 +89,26 @@ for(const [key,b] of Object.entries(records)){
         assert.equal(a.detail[index-166],c.detail[index-166]);
         assert.notEqual(a.detail[index],c.detail[index]);
       }
-      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,11,32,bar===26?72:71]);
+      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,12,32,bar===26?71:74]);
       assert.ok(c.mic.subarray(at*128).some((x,j)=>x!==a.mic[at*128+j]));
       for(let i=0;i<750;i++){
         assert.equal(c.inputs[i*2],a.inputs[i*2]);
         assert.equal(c.inputs[i*2+1],i>=at&&i<a.release?1:a.inputs[i*2+1]);
         for(let h=152;h<158;h++)assert.equal(c.rows[i*16*166+h],a.rows[i*16*166+h]);
       }
-      // The dry instrument has already recovered by this point on
-      // the second circuit. Require that case as well as the low catch.
-      const ratio=c.frequencies[c.release+4]/a.frequencies[a.release+4];
-      if(bar===58&&b.body==="cool")assert.ok(ratio>.95&&ratio<1.05,key+" early recovery");
-      else assert.ok(ratio>.45&&ratio<.65,key+" interrupted reply");
+      // Both trials now include a real rest before the first B. At
+      // 10.7 ms after the strike check both period estimates, including
+      // the indeterminate attack on the E-flat with the longer gesture.
+      const early={
+        concert:[[1064,1072],[2113,0]],
+        clare:[[1040,1062],[1004,1991]],
+        cool:[[2060,2059],[1049,1088]],
+      }[b.body][bar===26?0:1];
+      for(const [i,t] of [a,c].entries()){
+        const hz=t.frequencies[t.release+4];
+        assert.ok(early[i]?Math.abs(hz-early[i])<3:hz===0,key+" onset "+bar);
+        assert.ok(t.frequencies[t.release+40]>1950,key+" recovered upper B");
+      }
       assert.ok(Math.abs(c.frequencies[c.release+40]-a.frequencies[a.release+40])<10,key+" recovery");
       assert.throws(()=>trial(g,true,packets.slice(1),note),/Incomplete/);
     }

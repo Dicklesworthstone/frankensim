@@ -69,17 +69,42 @@ try{
   },engine==="fallback");
   const ready=id=>page.waitForSelector('body[data-ready="yes"][data-body="'+id+'"]',{timeout:100000});
   const click=id=>page.locator("#"+id).click();
-  const lens=view=>page.locator('[data-view="'+view+'"]').click();
+  const lens=view=>page.locator('button[data-view="'+view+'"]').click();
   async function shot(id){
-    await page.waitForFunction(()=>document.getElementById("precise").textContent.includes("ms"));
-    await page.waitForTimeout(420);
+    await page.waitForFunction(()=>{
+      const {lens,precision}=document.body.dataset;
+      const camera=({work:"edge",spectrum:"whistle",space:"radiation",sweep:"column"})[lens]??lens;
+      const canvas=document.querySelector("#stage canvas");
+      return canvas?.dataset.coverage==="8"&&canvas.dataset.camera===camera&&
+        getComputedStyle(canvas).visibility==="visible"&&
+        (camera!=="edge"||precision==="48000")&&
+        document.getElementById("precise").textContent.includes("ms");
+    });
     assert.equal(await page.locator("#stage canvas").getAttribute("data-renderer"),expected);
+    // A detached WebGPU target can present an empty bitmap even after
+    // the last projection. Check the resolved instrument without labels.
+    if(["call","gold","mouth","upper","foot"].includes(id)){
+      const stats=await page.locator("#stage canvas").evaluate(canvas=>{
+        const {width:w,height:h}=canvas;
+        const rgba=canvas.getContext("2d").getImageData(0,0,w,h).data;
+        let solid=0,edge=0;
+        for(let i=3;i<rgba.length;i+=4){
+          if(rgba[i]>240)solid++;
+          else if(rgba[i]>16)edge++;
+        }
+        return {solid,edge,scale:w/canvas.clientWidth,pixels:w*h};
+      });
+      assert.ok(stats.scale>=1.99&&stats.pixels<=3604000,JSON.stringify(stats));
+      assert.ok(stats.solid>stats.pixels*.01&&stats.edge>100,JSON.stringify(stats));
+    }
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.screenshot({path:prefix+"-"+id+".png",fullPage:true});
   }
   await page.goto(url,{waitUntil:"domcontentloaded",timeout:90000});
   await ready("concert");
   await shot("call");
+  const density=await page.locator("#stage canvas").evaluate(c=>c.width/c.clientWidth);
+  assert.ok(density>=1.99,"Spatial samples at the default viewport");
   await click("play");
   await page.waitForFunction(()=>Number(document.body.dataset.frame)>13000);
   assert.equal(await page.locator("#progress").evaluate(p=>p.value),100);
@@ -155,10 +180,13 @@ try{
       // Independently read from the two observer packets of gold-concert.
       await sample(95992);
       const forward=page.locator("#events button").nth(1);
-      await forward.click();await sample(95994);
-      await forward.click();await sample(96012);
-      await click("back");await sample(96011);
-      await page.locator("#events button").first().click();await sample(95994);
+      // The new-side sample is exactly the first sample of second two.
+      await forward.click();await sample(96000);
+      await forward.click();await sample(96014);
+      await click("back");await sample(96013);
+      const previous=page.locator("#events button").first();
+      await previous.click();await sample(96000);
+      await previous.click();await sample(95986);
       assert.match(await page.textContent("#finding"),/Crossed 0/);
       await page.locator("#tools button").filter({hasText:"Phase"}).click();
       await shot("phase");
@@ -193,6 +221,18 @@ try{
   await click("back");await page.waitForFunction(k=>Number(document.body.dataset.frame)===k,f);
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
+  await click("call");
+  for(const [bar,ms] of [[12,160],[19,221],[26,192],[44,147],[58,176],[12,160]]){
+    await click("rest");
+    assert.match(await page.innerText("#hint"),new RegExp("Bar "+bar+" · "+ms+" ms"));
+  }
+  for(const bar of [12,44]){
+    await page.selectOption("#bar",String(bar));
+    await page.waitForFunction(v=>document.getElementById("bar").value===v&&
+      document.getElementById("gesture").textContent==="rest"&&!document.body.hasAttribute("data-solving"),String(bar));
+    assert.equal(await page.innerText("#symbol"),"—");
+  }
+  await shot("rest");
   // A cold seek may not have drawn the target bar by the time Loop is
   // pressed. Do all three actions before the next animation callback.
   await page.evaluate(()=>{
@@ -229,6 +269,8 @@ try{
   await switchTo("sweep",true);
   for(const [j,hz] of [[0,860],[1,1657]]){
     await page.locator("#actions button").nth(j).click();
+    await page.waitForFunction(k=>Number(document.body.dataset.frame)===k,
+      [731,2176][j]*16);
     await shot("sweep"+j);
     const v=await page.locator("#context").textContent();
     console.log(v);
@@ -308,10 +350,12 @@ try{
     await page.waitForSelector("body[data-solving]");
     assert.equal(await page.innerText("#clock"),"0:41 / 0:58");
     assert.equal(await page.isVisible("#scopes"),false);
-    await seekTo(4415*16);await waitAt(4415*16);
+    // The two repeated As in bar 12 have the same pitch but opposite
+    // finger movements. Check inside each note after the valves settle.
+    await seekTo(4432*16);await waitAt(4432*16);
     await abandoned.release();
     assert.equal(await page.textContent("#gesture"),"strike");
-    await seekTo(4365*16);await waitAt(4365*16);
+    await seekTo(4376*16);await waitAt(4376*16);
     assert.equal(await page.textContent("#gesture"),"cut");
     assert.equal(await page.isVisible("#scopes"),true);
     assert.equal(await page.getAttribute("body","data-ready"),"yes");
@@ -363,7 +407,7 @@ try{
     assert.equal(Number(await lab.getAttribute("data-sample")),j);
     assert.match(await page.innerText("#at-sample"),/48 kHz/);
     if(bar){
-      for(const [i,delay] of [0,11,32,bar===26?72:71].entries()){
+      for(const [i,delay] of [0,12,32,bar===26?71:74].entries()){
         await page.locator("#arrival-buttons button").nth(i).click();
         assert.equal(Number(await lab.getAttribute("data-sample")),j-15*128+delay);
         const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
@@ -383,13 +427,13 @@ try{
     "66709a113a3ae37056eacbcb5c10664a79705b93b387749b1a12378201b69d29"]);
   await page.locator("#drive").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/converge/);
-  await compare(26,["ef86db6d5c3ac912d21c8459276c70252c595a7bc4bdb8f2c97fd41655296129",
-    "aa3e1bc0cb620696367adbce6459fc7db797d6aa0990e8df6adb8ecfb04a9587"]);
+  await compare(26,["02ac2ec6af1f411d4a1c6b72cf4114704471ca12893c1cc324777eda7afe19e7",
+    "8bfdb5d997ba38119ae06808eae8873849a76d1355b61e913030cb8cba407364"]);
   await page.locator("#depth").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
   assert.equal(await page.isVisible("#arrivals"),false);
-  await compare(58,["8b4fdd314ed403f037c8d31255395a7bec4217b86c8587ffee05561a332dc020",
-    "3fd081f5267eaf5469f6726697b46a953e127f5cd5e723cd54fcec931acd6a81"]);
+  await compare(58,["8d9d8d7924e195509accc1db94225c5eea4b15e13b3ee241560e613d21035d73",
+    "dc563d34d10df6f6c6b4223d11254e831701676c3f6a1d2609f6743e491b47c8"]);
   await click("leave-lab");assert.equal(await at(),resting);
   assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
   await click("breathe");await page.locator("#hold").press("End");

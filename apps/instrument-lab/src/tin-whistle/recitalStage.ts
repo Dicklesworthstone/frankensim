@@ -3,8 +3,20 @@ import {model,type History,type View} from "./model.ts";
 
 type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"> & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
+  info:{f3d:{idle?:{samples:number;converged:boolean;reason:string}}};
   onDeviceLost:(info:{message:string})=>void;
 };
+// Eight positions covering one render pixel. The second half is the
+// reflection of the first, so a settled image never shifts the camera.
+const subpixels=[[1,-3],[-1,3],[5,1],[-5,-1],[-3,-5],[3,5],[7,-7],[-7,7]] as const;
+const stillSamples=subpixels.length;
+const warmup=8;
+// The cinematic canvas uses a single HDR sample per pixel before its
+// temporal resolve. Give the silhouette spatial coverage even while the
+// camera moves. Bound the attachments for expanded views and phones.
+export function portraitScale(w:number,h:number,dpr:number){
+  return Math.min(Math.max(1,dpr)*2,4,4096/Math.max(w,h),Math.sqrt(3_600_000/(w*h)));
+}
 type RendererModule = {
   createWebGPURendererClass(three:typeof import("three/webgpu"),
     options:Record<string,unknown>):new(opts:T.WebGLRendererParameters)=>Cinema;
@@ -14,7 +26,7 @@ const [load]=Object.values(import.meta.glob<RendererModule>(
 
 // Long softboxes reflected along the bore, a narrow rim light and green bounce.
 function studio() {
-  const w=512,h=256,pixels=new Uint16Array(w*h*4);
+  const w=1024,h=512,pixels=new Uint16Array(w*h*4);
   for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
     const longitude=Math.PI*(x/w*2-1),latitude=Math.PI*(y/h-.5);
     const box=(el:number,width:number)=>Math.exp(-(((latitude-el)/width)**6));
@@ -60,7 +72,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   // copy of the solid and the cutaway fits the renderer history budget.
   // Keep the camera and probe coordinates in the actual instrument's mm.
   const master=geometry,group=new T.Group();
-  const {group:solid,display,material,relief}=model(master,heads,!!inset);
+  const {group:solid,display,material,relief,mouthpiece}=model(master,heads,!!inset);
+  const clip=new T.Matrix4(),frustum=new T.Frustum();
   group.add(solid);
   // First frame only needs the intact portrait. Avoid compiling and
   // submitting the cutaway, jet, pressure strip and six caps underneath.
@@ -72,17 +85,22 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   pivot.add(group);
   scene.add(pivot);
   let view:View="whistle",roll=0,yaw=0,zoom=1,pose=0;
-  let width=0,height=0;
+  let width=0,height=0,density=0;
   let busy=false,dirty=false,refine=0,failed=false;
   let renderer:Cinema|T.WebGLRenderer;
-  let canvas=document.createElement("canvas");
+  const canvas=document.createElement("canvas");
+  const screen=canvas.getContext("2d",{alpha:true})!;
+  const sum=document.createElement("canvas");
+  const settings:CanvasRenderingContext2DSettings & {colorType:string}={alpha:true,colorType:"float16"};
+  const mix=sum.getContext("2d",settings)!;
+  let target=document.createElement("canvas");
   host.replaceChildren(canvas);
   const trace=document.getElementById("trace") as HTMLCanvasElement;
   const ink=trace.getContext("2d")!;
   let snapshot:Float32Array|undefined;
   function overlay(w:number,h:number) {
     const row=snapshot;
-    const scale=Math.min(2,devicePixelRatio);
+    const scale=Math.min(3,Math.max(2,devicePixelRatio));
     if(trace.width!==Math.round(w*scale) || trace.height!==Math.round(h*scale)) {
       trace.width=Math.round(w*scale); trace.height=Math.round(h*scale);
     }
@@ -175,9 +193,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   function frame() {
     const w=host.clientWidth,h=host.clientHeight;
     if(!w || !h) return;
-    if(width!==w || height!==h) {
-      renderer.setDrawingBufferSize(w,h,Math.min(2,Math.max(devicePixelRatio,1.5)));
-      width=w; height=h;
+    const scale=portraitScale(w,h,devicePixelRatio);
+    if(width!==w || height!==h||density!==scale) {
+      renderer.setDrawingBufferSize(w,h,scale);
+      canvas.width=sum.width=target.width;
+      canvas.height=sum.height=target.height;
+      width=w; height=h;density=scale;
     }
     const mm=(i:number)=>geometry[i]!*1000;
     const start=mm(27)+mm(13)-mm(14),len=mm(8)-start;
@@ -194,7 +215,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       relief.mesh.scale.set(1,height,height);
     }
     camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
-    camera.far=Math.max(1000,camera.position.z+400);
+    camera.near=Math.max(1,camera.position.z-340);
+    camera.far=camera.position.z+340;
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
     if(close)group.position.x=-[0,(start+mm(13)+mm(27))*.5,mm(44),mm(8)-.13*len][pose]!;
@@ -207,6 +229,16 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     pivot.position.set(intact?-half*foreshortening*Math.cos(tilt):0,
       intact?-half*foreshortening*Math.sin(tilt):0,0);
     if(close)pivot.position.set(0,0,0);
+    // The head has over a million triangles. Exclude it from both
+    // passes when the camera only sees the moving fingers or the foot.
+    // Check the transformed bounds again after every orbit and zoom.
+    mouthpiece.visible=true;
+    if(holes||close){
+      camera.updateMatrixWorld();
+      mouthpiece.updateWorldMatrix(true,false);
+      clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+      mouthpiece.visible=frustum.setFromProjectionMatrix(clip).intersectsObject(mouthpiece);
+    }
     overlay(w,h);
   }
   function fallback(reason:string) {
@@ -216,8 +248,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     gl.toneMapping=T.ACESFilmicToneMapping;
     width=height=0;
     renderer=gl;
-    canvas=next;
-    host.replaceChildren(canvas);
+    target=next;
     indicator.textContent="WebGL 2 fallback · "+reason;
     canvas.dataset.renderer="webgl2";
   }
@@ -228,9 +259,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const [f3d,three]=await Promise.all([load(),import("three/webgpu")]);
     const Render=f3d.createWebGPURendererClass(three,{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
-      agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:96,
+      agxLook:"punchy",idleRefine:true,idleMaxSamples:stillSamples,maxDraws:96,
+      scene:{maxGeometryBytes:128*1024*1024},
     });
-    const r=new Render({canvas,antialias:true,alpha:true});
+    const r=new Render({canvas:target,antialias:true,alpha:true});
     r.shadowMap.enabled=!!inset;r.shadowMap.type=T.PCFShadowMap;
     renderer=r;
     await r.init();
@@ -255,31 +287,74 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     queued=true;
     requestAnimationFrame(()=>{queued=false;void draw();});
   }
+  // Cinematic relights its GI probes over hundreds of frames on this
+  // mesh. While they update, the native idle tracker can stay at zero.
+  // Resolve a short, bounded set of actual projections independently.
+  // Add premultiplied colour AND coverage, including transparent edges.
+  function present(i:number){
+    if(i>=0){
+      // Running mean keeps all eight bits on canvases without float16.
+      // Scale the destination separately from source alpha so translucent
+      // pixels get the same sample weights as the metal.
+      if(i){
+        mix.globalCompositeOperation="destination-out";
+        mix.globalAlpha=1/(i+1);
+        mix.fillRect(0,0,sum.width,sum.height);
+      }
+      mix.globalCompositeOperation=i?"lighter":"copy";
+      mix.globalAlpha=1/(i+1);
+      mix.drawImage(target,0,0);
+      if(i+1<stillSamples)return;
+    }
+    screen.globalCompositeOperation="copy";
+    screen.drawImage(i<0?target:sum,0,0);
+    canvas.dataset.camera=view;
+    canvas.dataset.coverage=String(i<0?1:stillSamples);
+    canvas.style.visibility="";
+  }
   async function draw() {
     if(busy || (!dirty && refine<=0)) return;
     busy=true;
     const generation=changed;
+    const i=stillSamples-refine;
     dirty=false;
     try {
       frame();
-      if("renderAsync" in renderer) await renderer.renderAsync(scene,camera);
-      else { renderer.render(scene,camera); refine=0; }
+      const offset=subpixels[i];
+      if(offset){
+        camera.projectionMatrix.elements[8]!+=offset[0]/(8*target.width);
+        camera.projectionMatrix.elements[9]!+=offset[1]/(8*target.height);
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      }
+      if("renderAsync" in renderer){
+        const current=renderer;
+        await current.renderAsync(scene,camera);
+        const idle=current.info.f3d.idle;
+        if(current===renderer&&!dirty){
+          canvas.dataset.samples=String(idle?.samples??0);
+          canvas.dataset.refinement=idle?.reason??"inactive";
+        }
+      }
+      else renderer.render(scene,camera);
+      if(!dirty&&generation===changed&&target.width&&target.height)present(i);
     } catch(e) {
       console.error("Whistle display failed",e);
       recover("WebGPU frame failed");
     } finally {
+      camera.updateProjectionMatrix();
       busy=false;
-      if(changed===generation)canvas.style.visibility="";
       if(dirty || (refine>0 && --refine>0))enqueue();
     }
   }
   function request() {
-    refine=16;
+    refine=stillSamples+warmup;
+    canvas.dataset.coverage="0";
     dirty=true;
     enqueue();
   }
   const observer=new ResizeObserver(request);
   observer.observe(host);
+  window.addEventListener("resize",request);
   let drag:{x:number;y:number;id:number}|undefined;
   host.onpointerdown=e=>{
     host.setPointerCapture(e.pointerId);
@@ -299,6 +374,13 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     request();
   }
   host.ondblclick=()=>adjust(0);
+  function invalidate(){
+    changed++;
+    canvas.style.visibility="hidden";
+    canvas.dataset.coverage="0";
+    ink.clearRect(0,0,width,height);
+    snapshot=undefined;
+  }
   host.onkeydown=e=>{
     if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) return;
     e.preventDefault();
@@ -306,7 +388,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     else yaw+=e.key==="ArrowRight"?.1:-.1;
     request();
   };
-  return {adjust,frameAt(index:number){pose=index;adjust(0);},resizeBody(next:Float32Array){
+  return {adjust,invalidate,frameAt(index:number){pose=index;adjust(0);},resizeBody(next:Float32Array){
     const scale=next[8]!/master[8]!;
     // Entries 0–7 are device metadata, entry 23 is the bevel angle.
     if(!(scale>0)||next.length!==master.length||!master.every((v,i)=>
@@ -318,10 +400,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   },metal(gold:boolean){
     if(finish===gold)return;
     finish=gold;
-    changed++;
-    canvas.style.visibility="hidden";
-    ink.clearRect(0,0,width,height);
-    material(gold);snapshot=undefined;request();
+    invalidate();
+    material(gold);request();
   },show(next:View,row:Float32Array,showWidth=false,history?:History) {
     const same=next===view&&!!snapshot;
     if(next!==view) { view=next; adjust(0); }

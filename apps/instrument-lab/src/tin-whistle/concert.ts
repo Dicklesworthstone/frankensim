@@ -43,7 +43,9 @@ export const centre:Point3=[-150,410,245];
 export function plan(keys:Voice["keys"],programme:Programme,scale=1){
   if(programme==="climb")return climb(keys);
   const notes=score(keys);
-  conduct(notes);
+  const passing=keys.find(k=>k.name==="C♯6");
+  if(!passing)throw Error("Missing all-open C sharp");
+  conduct(notes,passing);
   const controls=playLine(notes,scale);
   return {notes,controls};
 }

@@ -121,10 +121,11 @@ export function fingers(p:Pen,a:Recording,k:number){
     }
   }
   for(const n of a.notes){
-    if(Math.abs(n.start-k)>150)continue;
-    const x=left+width*(.5+(n.start-k)/300);
-    line(x,15,x,h-25,"#10252cb5");
-    if(n.beat===0)label(n.bar?"Bar "+n.bar:"Call",x,7,milk);
+    const x=(tick:number)=>left+width*(.5+(tick-k)/300);
+    if(Math.abs(n.start-k)<=150)line(x(n.start),15,x(n.start),h-25,"#10252cb5");
+    const beat=n.downbeat??n.start;
+    if((n.beat===0||n.downbeat!==undefined)&&Math.abs(beat-k)<=150)
+      label(n.bar?"Bar "+n.bar:"Call",x(beat),7,milk);
   }
   const now=left+width/2;
   line(now,12,now,h-19,"#051014",3);line(now,12,now,h-19,milk,1.4);

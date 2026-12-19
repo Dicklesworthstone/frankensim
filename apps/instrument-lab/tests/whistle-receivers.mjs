@@ -94,13 +94,15 @@ try{
     for(let gold=0;gold<=1;gold++){
       if(gold){await click("material");await waitReady(id)}
       const key=(gold?"gold-":"")+id;
-      const notes=JSON.parse(readFileSync(resolve(solves,key,"notes.json"),"utf8")).filter(n=>n.beat===0);
+      const notes=JSON.parse(readFileSync(resolve(solves,key,"notes.json"),"utf8"))
+        .filter((n,i,all)=>!i||all[i-1].bar!==n.bar);
       const get=file=>pressure(key,file);
       const pair=get("lined"),direct=get("direct");
       for(const ear of [0,1,2,-1,3,4,5]){
         const signal=ear>=3?get("ray"+[4,10,16][ear-3]):ear<0?direct:pair;
-        const bar=[19,57,1,53][seq++%4];
-        const start=notes[bar].start*128,end=notes[bar+1].start*128;
+        const bar=[19,57,1,53,12,44][seq++%6];
+        const start=(notes[bar].downbeat??notes[bar].start)*128;
+        const end=(notes[bar+1].downbeat??notes[bar+1].start)*128;
         const at=start+8*1234;
         await diff(key,ear,bar,start,end,at,true,signal);
         const jump=seq%3===0?direct.length-5104:at;

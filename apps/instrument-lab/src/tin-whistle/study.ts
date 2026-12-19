@@ -129,7 +129,8 @@ function render(){
   let current=a.notes.length-1;
   while(current>0&&a.notes[current]!.start>k)current--;
   const note=a.notes[current]!;
-  if(bar.value!==String(note.bar))bar.value=String(note.bar);
+  const currentBar=String(score.barAt(t));
+  if(bar.value!==currentBar)bar.value=currentBar;
   write("symbol",a.id==="sweep"?"G":k>=note.end?"—":note.name);
   write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":performedGesture(note,a.summary));
   write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
@@ -195,6 +196,7 @@ function jump(t:number){
 }
 function show(next:Lens){
   if(slow){from=time=position();stamp=performance.now();}
+  if(next!==lens)scene?.invalidate();
   lens=next;
   inspection.show(next);
   write("crawl",jetView()?"▷ 1/400":"▷ 1/200");
@@ -342,7 +344,7 @@ async function choose(id:Body,aurum=gold){
     for(const b of document.querySelectorAll("button,select,input"))b.removeAttribute("disabled");
     btn("breathe").disabled=!scene;
     for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
-    for(const id of ["turn","height","call","shape"])el(id).hidden=sweep;
+    for(const id of ["turn","height","call","shape","rest"])el(id).hidden=sweep;
     if(sweep){
       receiver.value="-1";driver.value="concert";
       hint("Try Rising and Falling. The pressure is almost identical. Count the bulges in blue, then press Play.");
@@ -434,6 +436,14 @@ btn("turn").onclick=()=>{
 btn("height").onclick=()=>{
   show("spectrum");barJump(19);
   hint("The high B opens almost the entire pipe. Watch the ridge descend, then flick upwards.");
+};
+btn("rest").onclick=()=>{
+  if(!a?.room||loading||bad)return;
+  const rest=score.nextRest(position());
+  if(!rest)return;
+  show("whistle");jump(rest.at/375);
+  const entry=rest.entry==="A5"?"Listen for three As on one breath.":"Watch the pressure rise just before the high B.";
+  hint("Bar "+rest.bar+" · "+rest.ms+" ms rest. "+entry);
 };
 btn("guide").onclick=()=>{guide=!guide;toggle("guide",guide);schedule();};
 btn("plus").onclick=()=>scene?.adjust(1.22);
