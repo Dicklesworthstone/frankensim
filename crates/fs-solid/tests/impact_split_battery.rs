@@ -436,7 +436,7 @@ fn g1_threshold_energy_oracles_and_matdb_card_binding() {
             chemistry: "concrete-normalweight".into(),
             phase: "solid".into(),
             process: "cfast-sp1041".into(),
-            revision: 1,
+            revision: 0,
         },
         claims,
         Vec::new(),

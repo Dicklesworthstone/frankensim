@@ -26,11 +26,12 @@
 
 use core::f64::consts::PI;
 use core::fmt;
+use core::ops::ControlFlow;
 use std::collections::BTreeMap;
 
-use fs_blake3::{ContentHash, Hasher};
+use fs_blake3::{ContentHash, DomainHasher};
 use fs_evidence::{Color, NumericalKind};
-use fs_exec::{Cx, parallel_for_steal};
+use fs_exec::{Cancelled, Cx, PoolConfig, TileKernel, TilePlan, TilePool};
 use fs_geom::{Point3, Vec3 as GeomVec3};
 use fs_matdb::{MaterialCard, PropertyUsageReceipt, QueryPoint, SelectionPolicy};
 use fs_material::brittle::BrittleCrackBandParameters;
@@ -177,6 +178,7 @@ impl ImpactMaterialCard {
         recoil_efficiency: f64,
     ) -> Result<Self, ImpactSplitError> {
         let answer = matdb_card
+            .claims()
             .query("density", query_point, policy)
             .map_err(|e| ImpactSplitError::MatDb(e.to_string()))?;
         let density_kg_m3 = answer.evidence.value.value;
@@ -1672,30 +1674,60 @@ pub fn split_impacts_batch(
     // Sort target indices canonically by `body_id` (breaking ties by input index).
     let mut order: Vec<usize> = (0..targets.len()).collect();
     order.sort_by_key(|&i| (targets[i].body_id, i));
+    if order.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let slots: Vec<std::sync::Mutex<Option<Result<ImpactSplitOutcome, ImpactSplitError>>>> =
-        (0..order.len())
-            .map(|_| std::sync::Mutex::new(None))
-            .collect();
+    struct ImpactSplitBatchKernel<'a> {
+        targets: &'a [ImpactTargetSolid],
+        contacts: &'a [ImpactContactSample],
+        config: &'a ImpactSplitConfig,
+        order: &'a [usize],
+    }
 
-    let _workers_used = parallel_for_steal(requested_threads.max(1), order.len(), |_w, pos| {
-        let target = &targets[order[pos]];
-        let res = split_solid_on_impact(target, contacts, config, cx);
-        if let Ok(mut guard) = slots[pos].lock() {
-            *guard = Some(res);
+    impl TileKernel for ImpactSplitBatchKernel<'_> {
+        type Out = Vec<(usize, Result<ImpactSplitOutcome, ImpactSplitError>)>;
+
+        fn tiles(&self) -> TilePlan {
+            TilePlan::new(
+                "fs-solid::brittle::split_impacts_batch",
+                self.order.len() as u64,
+            )
         }
-    });
+
+        fn run(&self, tile: u64, tile_cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+            if tile_cx.checkpoint().is_err() {
+                return ControlFlow::Break(Cancelled);
+            }
+            let pos = tile as usize;
+            let target = &self.targets[self.order[pos]];
+            let res = split_solid_on_impact(target, self.contacts, self.config, tile_cx);
+            if matches!(res, Err(ImpactSplitError::Cancelled)) {
+                return ControlFlow::Break(Cancelled);
+            }
+            ControlFlow::Continue(vec![(pos, res)])
+        }
+    }
+
+    let kernel = ImpactSplitBatchKernel {
+        targets,
+        contacts,
+        config,
+        order: &order,
+    };
+    let mut pool_cfg = PoolConfig::for_host(requested_threads.clamp(1, 8), cx.stream_key().seed);
+    pool_cfg.mode = cx.mode();
+    let pool = TilePool::new(pool_cfg);
+    let (run_result, _report) = pool.run_with_gate(&kernel, cx.cancel_gate());
+    let results = run_result.map_err(|_| ImpactSplitError::Cancelled)?;
 
     // Commit and allocate deterministic child IDs strictly in canonical parent order.
     let mut next_id = next_child_id_start;
     let mut out = Vec::with_capacity(order.len());
-    for (pos, &t_idx) in order.iter().enumerate() {
+    for (pos, res) in results {
         check_cx(cx)?;
-        let res = slots[pos]
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take())
-            .ok_or(ImpactSplitError::Cancelled)??;
+        let t_idx = order[pos];
+        let res = res?;
         let mut assigned_child_ids = Vec::new();
         if let ImpactSplitOutcome::Split(ref split) = res {
             assigned_child_ids.reserve(split.children.len());
@@ -2269,8 +2301,7 @@ fn hash_split_receipt(
     e_sep: f64,
     q_therm: f64,
 ) -> ContentHash {
-    let mut h = Hasher::new();
-    h.update(b"frankensim.impact_split.receipt.v1");
+    let mut h = DomainHasher::new("frankensim.impact_split.receipt.v1");
     h.update(&parent_body_id.to_le_bytes());
     h.update(&striker_body_id.to_le_bytes());
     h.update(&(card_id.len() as u64).to_le_bytes());
@@ -2298,7 +2329,29 @@ fn hash_split_receipt(
             h.update(&canonical_f64_bits(v).to_le_bytes());
         }
         h.update(&(c.mesh.positions.len() as u64).to_le_bytes());
+        for p in &c.mesh.positions {
+            h.update(&canonical_f64_bits(p.x).to_le_bytes());
+            h.update(&canonical_f64_bits(p.y).to_le_bytes());
+            h.update(&canonical_f64_bits(p.z).to_le_bytes());
+        }
         h.update(&(c.mesh.triangles.len() as u64).to_le_bytes());
+        for &[ia, ib, ic] in &c.mesh.triangles {
+            h.update(&ia.to_le_bytes());
+            h.update(&ib.to_le_bytes());
+            h.update(&ic.to_le_bytes());
+        }
+        h.update(&(c.mesh.source_face.len() as u64).to_le_bytes());
+        for &sf in &c.mesh.source_face {
+            match sf {
+                Some(idx) => {
+                    h.update(&[1]);
+                    h.update(&idx.to_le_bytes());
+                }
+                None => {
+                    h.update(&[0]);
+                }
+            }
+        }
     }
     for e in [w_surf, w_crush, e_sep, q_therm] {
         h.update(&canonical_f64_bits(e).to_le_bytes());
