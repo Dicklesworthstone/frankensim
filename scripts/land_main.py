@@ -18,8 +18,9 @@ Steps, stopping at the first failure:
      is put on top of it first. It refreshes the files derived from the rest of the tree, which any new commit makes stale:
      the source manifest, the test-file inventory and the README's test counts. --trailer adds a last line to its message.
   4. cargo check --locked: touched crates with --all-targets, everything in the workspace that depends on them with
-     --lib --bins, touched packages and cargo scripts outside the workspace, then each --check. Feature-gated targets need a
-     --check, e.g. "-p fs-render --features tracer --all-targets". So do standalone packages that only use a touched crate.
+     --lib --bins, touched packages and cargo scripts outside the workspace (library and binaries when only their
+     Cargo.lock changed), then each --check. Feature-gated targets need a --check, e.g. "-p fs-render --features tracer
+     --all-targets". So do standalone packages that only use a touched crate.
   5. Each --test, e.g. "-p fs-airflow --test reversing_opening_port". A test command that runs no test fails.
   6. Push REV to origin main and its legacy mirror, fast-forward only. --dry-run stops before this.
 
@@ -49,6 +50,7 @@ README_TEST_COUNTS = (
     r"(\| Tracked crate integration-test files \| )\d+( \|)",
     r"(\| Tests \| )\d+( Rust files)",
 )
+MODULE_FILE = re.compile(r'(?:#\[path\s*=\s*"([^"]+)"\]\s*(?:#\[[^\n]*\]\s*)*)?^\s*(?:pub\S*\s+)?mod\s+(\w+);', re.M)
 WHOLE_WORKSPACE = {"Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"}
 
 
@@ -225,10 +227,30 @@ def lock_changes(base, rev):
     return {key[0] for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
 
 
+def is_script(path):
+    """A cargo script starts with its manifest between `---` lines, after an optional `#!` line."""
+    lines = path.read_text(errors="replace").splitlines()[:2]
+    return lines[:1] == ["---"] or (lines[:1] != [] and lines[0].startswith("#!") and lines[1:] == ["---"])
+
+
+def loaded_files(path):
+    """PATH and the files it loads with `mod name;`, with or without #[path], and so on down."""
+    found, queue = set(), [path]
+    while queue:
+        path = queue.pop()
+        if path in found or not path.is_file():
+            continue
+        found.add(path)
+        for named, name in MODULE_FILE.findall(path.read_text(errors="replace")):
+            queue.append((path.parent / (named or f"{name}.rs")).resolve())
+    return found
+
+
 def touched_crates(tree, changed, base, rev):
     """Workspace packages that own a changed file, the workspace packages that depend on them (from the resolved graph), and
-    the changed manifests and cargo scripts outside the workspace. A changed Cargo.lock entry counts as a change to its
-    package, and a changed root manifest, toolchain or cargo configuration as a change to everything."""
+    the touched packages and cargo scripts outside the workspace, each with whether more than its Cargo.lock changed. A
+    changed Cargo.lock entry counts as a change to its package, and a changed root manifest, toolchain or cargo configuration
+    as a change to everything."""
     done = subprocess.run(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"], cwd=tree, capture_output=True, text=True
     )
@@ -242,16 +264,20 @@ def touched_crates(tree, changed, base, rev):
         if package["id"] in members:
             names[package["id"]] = package["name"]
             folders[Path(package["manifest_path"]).resolve().parent.relative_to(root)] = package["id"]
-    touched, standalone = set(), set()
+    touched, standalone = set(), {}
     for _, path in changed:
         # The nearest manifest owns the file: a standalone package may sit inside a workspace crate's folder.
         owner = next((p for p in Path(path).parents if (tree / p / "Cargo.toml").is_file()), Path("."))
         if owner in folders:
             touched.add(folders[owner])
         elif owner != Path("."):
-            standalone.add(str(owner / "Cargo.toml"))
-        elif path.endswith(".rs") and (tree / path).is_file():
-            standalone.add(path)
+            manifest = str(owner / "Cargo.toml")
+            standalone[manifest] = standalone.get(manifest, False) or not path.endswith("Cargo.lock")
+    changed_files = {(root / path) for _, path in changed}
+    for path in git("ls-files", "*.rs", cwd=tree).splitlines():
+        in_package = any((tree / p / "Cargo.toml").is_file() for p in Path(path).parents if p != Path("."))
+        if not in_package and is_script(root / path) and loaded_files(root / path) & changed_files:
+            standalone[path] = True
     users = {}
     for node in meta["resolve"]["nodes"]:
         for dependency in node["dependencies"]:
@@ -267,7 +293,7 @@ def touched_crates(tree, changed, base, rev):
         fresh = users.get(queue.pop(), set()) - reached
         reached |= fresh
         queue.extend(fresh)
-    return sorted(names[i] for i in touched), sorted(names[i] for i in (reached & members) - touched), sorted(standalone)
+    return sorted(names[i] for i in touched), sorted(names[i] for i in (reached & members) - touched), dict(sorted(standalone.items()))
 
 
 def packages(names):
@@ -304,9 +330,10 @@ def land(args, row):
         cargo(tree, logs, "touched", *check, "--all-targets", *packages(touched))
     if dependents:
         cargo(tree, logs, "dependents", *check, "--lib", "--bins", *packages(dependents))
-    for manifest in standalone:
+    for manifest, more_than_lock in standalone.items():
         # Cargo scripts (a .rs file with its own manifest block) have no lock file.
-        flags = ("-Zscript",) if manifest.endswith(".rs") else ("--locked", "--all-targets")
+        targets = ("--all-targets",) if more_than_lock else ()  # the default is the library and the binaries
+        flags = ("-Zscript",) if manifest.endswith(".rs") else ("--locked", *targets)
         cargo(tree, logs, "standalone", "check", *flags, "--offline", "-j", "2", "--manifest-path", manifest)
     for extra in args.check:
         cargo(tree, logs, "extra-check", *check, *shlex.split(extra))
