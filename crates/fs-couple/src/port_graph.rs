@@ -5,12 +5,26 @@ use crate::render::ReedBoreVoice;
 use fs_ports::{CoupleError, JunctionLaw, JunctionSchema, PortSchema, StableId};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod orbit;
+pub use orbit::{
+    DEFAULT_DC_FLOOR_HZ, ExistenceThreshold, IslandEval, LinearPortEval, PhaseEventsEval,
+    PortGraphOrbit, TdSweepConfig, ThresholdEnding, ThresholdReport, bore_first_resonance,
+    build_reed_bore_orbit, hb_existence_threshold, linear_hopf_threshold, reed_thresholds,
+};
 mod tangent;
 pub use tangent::{JunctionProblem, JunctionRefusal};
 
 /// A node's position in declaration order.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(usize);
+
+impl NodeId {
+    /// Zero-based declaration index of this node.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0
+    }
+}
 
 /// An admitted graph of lossless junctions in declaration order.
 #[derive(Debug)]
@@ -25,6 +39,18 @@ impl PortGraph {
     #[must_use]
     pub fn junctions(&self) -> &[JunctionSchema] {
         &self.junctions
+    }
+
+    /// Number of nodes in declaration order.
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// Node identifiers in declaration order.
+    #[must_use]
+    pub fn node_ids(&self) -> Vec<NodeId> {
+        (0..self.slots.len()).map(NodeId).collect()
     }
 }
 

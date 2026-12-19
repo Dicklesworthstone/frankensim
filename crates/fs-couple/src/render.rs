@@ -693,7 +693,7 @@ impl ReedBoreVoice {
         self.molecular_driving_point.as_deref()
     }
 
-    fn with_line(
+    pub(crate) fn with_line(
         physics: &Duct,
         gas: &GasState,
         reed: BeatingReed,

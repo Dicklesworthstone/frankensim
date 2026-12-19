@@ -35,6 +35,35 @@
   JSON (`plate_input.rs`) emits `omission_bound_kind`, `omission_bound_db`,
   `molecular_omission_standard_air_convention_db`, and `omission_scope` naming which label applies.
 
+### Harmonic balance and continuation on scalar port graphs (`frankensim-irp-v5-instrument-realism-pexfp.175`)
+
+`port_graph::PortGraphOrbit` implements `fs_orbit::OrbitProblem` and
+`fs_orbit::ContinuableProblem` over any closed scalar `PortGraph` without
+`Dirac` junctions. Nodes are partitioned into pointwise-in-time real nonlinear
+islands (`bind_island`) and frequency-domain linear transfer ports
+(`bind_linear_port`); junction signs (`CommonEffort` / `CommonFlow`) and
+optional positive per-junction coordinate/row scales assemble `P(s) X_n = G_n`
+directly from the graph's declared schemas.
+
+- **Exact parity & threshold reporting:** `build_reed_bore_orbit` binds a
+  quasistatic `fs_phs` Bernoulli reed island and a `fs_duct` Bessel TMM bore
+  admittance over a 2-node `PortGraph` (disclosing `DEFAULT_DC_FLOOR_HZ = 1.0`
+  for the open-pipe `Z(0) -> 0` limit). `linear_hopf_threshold`,
+  `hb_existence_threshold`, and `reed_thresholds` report Hopf onset, nonlinear
+  HB orbit existence, W1a `ReedBoreVoice` port-graph TD onset/extinction sweeps,
+  harmonic/time-step ladder bounds, and hysteresis widths.
+- **Explicit no-claims & refusals:** Dynamic/complex islands refuse explicitly
+  (`bind_complex_island` and `mass_kg > 0` return
+  `JunctionRefusal::Invalid("complex_island_unadjudicated")`) until the
+  `exp(+i omega t)` vs `exp(-i omega t)` convention (DEF-01) is adjudicated for
+  graph-assembled dynamic islands. `Dirac` junctions, non-scalar ports, unbound
+  nodes, and non-positive scales refuse cleanly; harmonic balance remains an
+  acceleration and cross-check, never the sole Q1 time-domain acceptance gate.
+- **Verification (`tests/port_graph_orbit.rs`):** `<= 1e-12` relative parity
+  against hand-written `ReedHb` orbit coefficients and threshold, N = 5/9/13
+  harmonic-truncation convergence, W1a TD onset/extinction and hysteresis
+  comparison, complex-island refusal, and harmonic cap+1 refusal.
+
 ### Floating rigid-body multi-span termination junction (`frankensim-wcoys`)
 
 `floating_termination::FloatingTermination` couples `N >= 1` tensioned waveguide spans

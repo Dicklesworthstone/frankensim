@@ -181,6 +181,10 @@ name = "port_graph_reed_bore"
 path = "tests/port_graph_reed_bore.rs"
 
 [[test]]
+name = "port_graph_orbit"
+path = "tests/port_graph_orbit.rs"
+
+[[test]]
 name = "port_graph_tangents"
 path = "tests/port_graph_tangents.rs"
 
