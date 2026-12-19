@@ -119,7 +119,13 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.equal(at(40657).tongue,0);
   assert.ok(at(40658).tongue>0 && at(40658).tongue<at(17944).tongue);
   assert.equal(at(40695).tongue,0);
-  for(const attack of [19750,46050,54850]){
+  assert.equal(score[47].attack,"tie");
+  assert.equal(score[47].index,score[46].index);
+  assert.deepEqual(score.slice(48,51).map(n=>n.attack),["breath","tenuto","tenuto"]);
+  assert.ok(events.filter(e=>e.at>=45350*48&&e.at<45930*48)
+    .every(e=>e.tongue===0&&e.p>1620&&e.index===score[47].index));
+  assert.equal(at(46200).p,0);
+  for(const attack of [19750,46500,54850]){
     assert.equal(at(attack-181).tract,1024);
     assert.equal(at(attack-180).tract,2048);
     assert.ok(at(attack-91).tongue>0);
@@ -169,7 +175,7 @@ test("G3/G5 · 14K at three gauges, old voice control and receiver",()=>{
   const second=s=>hz(s.signal.subarray(3.6*rate,4*rate));
   assert.ok(Math.abs(second(recut)-554.365)<16);
   // The recut solid blade stays in the low register on this leap.
-  // It reaches the upper note under a different approach at 36 s
+  // It reaches the upper note under a different approach at 41.38 s
   // (checked across the full performance in tosca_take.py).
   assert.ok(Math.abs(second(foil)-209)<3);
   assert.notEqual(hash(recut.signal),hash(foil.signal));

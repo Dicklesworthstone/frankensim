@@ -32,7 +32,7 @@ export const engineHash = hash(wasm), alloyHash = hash(metal);
 export const rate = 48000, frames = 82400 * 48, width = 495;
 const block = 128, stride = 8, side = block + 16 * width;
 // 4C section, separated jet, mutual radiation, Aw tract, Forestone beam.
-const aw=1024, ee=2048;
+const aw=1024, ee=2048, high=32;
 export const warm = (1<<25) | 262144 | 32768 | 2097152 | aw | (1<<26) | 8192;
 export const ambient = warm | 8;
 export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
@@ -43,35 +43,39 @@ export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 // pressure knots express the singer's accents, preparation and withdrawals.
 // The tongue and pads have their own clocks below.
 const breath = [
-  [0,0],[1930,0],[2300,1790],[2580,1910],[3030,2140],[3230,1990],
-  [3490,2100],[3810,2460],[4170,2200],[4450,2350],[4810,2220],[5250,1970],
-  [5690,2550],[6210,2480],[6540,3110],[7040,2750],[7480,2540],[7900,2180],
-  [8230,2280],[8730,2700],[9470,2030],[9940,1910],[10430,1780],[10770,1920],[11100,1850],[11500,2080],
-  [12080,2510],[12600,2200],[13540,1780],[13790,2310],[14440,2510],[15170,2840],
-  [15850,2480],[16700,2070],[17200,1820],[17400,0],[17600,0],[17950,2180],
-  [18170,2440],[18400,2390],[19000,2860],[19385,2470],[19530,0],
+  [0,0],[1930,0],[2300,1640],[2480,1660],[2580,1720],[3030,1930],[3230,1810],
+  [3490,2150],[3810,2460],[4170,2050],[4450,1960],[4810,1840],[5250,1700],
+  [5630,2450],[5960,2580],[6250,2160],[6540,2920],[6800,2370],[7040,2860],
+  [7310,2140],[7480,1910],[7900,1720],[8230,2240],[8730,2650],
+  [9470,2080],[9940,1900],[10430,1740],[10770,1820],[11100,1780],[11500,1960],
+  [12080,2380],[12600,2180],[13540,1700],[13790,1960],[14440,2420],[15170,2700],
+  [15850,2260],[16700,1920],[17260,1770],[17480,0],[17600,0],[17950,1880],
+  [18170,2140],[18400,2180],[19000,2730],[19385,2470],[19530,0],
   [19750,2200],[20070,2630],[20300,2300],[20600,2740],[20970,2370],
-  [21250,2940],[21700,2640],[21960,2540],[22160,3200],[22630,2970],[22990,2530],[23250,2780],
-  [23710,3060],[24220,2610],[25050,2370],[25590,2620],[26200,2040],
-  [26810,2530],[27740,2220],[28100,2460],[28550,2360],[29200,2180],[29700,1910],[30000,0],
-  [30900,0],[31300,1980],[31660,2270],[31900,2040],[32220,2560],[32500,2260],
-  [32950,2420],[33350,2160],[33600,2690],[34020,2570],[34320,3050],
-  [35450,2590],[35850,2500],[36550,2760],[37430,2020],[38100,1820],[38440,1980],
-  [38900,2150],[39500,2490],[40600,1820],[40940,2440],[41450,2680],
-  [42000,2950],[42480,2270],[42850,2790],[43530,2380],[43900,2790],
-  [44050,2390],[44850,3160],[45480,2240],[45660,0],[45860,0],
-  [46050,2400],[46220,2650],[46440,2160],[46720,2960],[46990,2380],
-  [47320,3160],[47570,2660],[47880,3030],[48210,2620],[48500,2860],
-  [49100,2390],[49520,2840],[50000,2320],[50750,2640],[51400,2090],[52060,2250],
-  [52900,1700],[53600,0],[54460,0],[54850,1870],[55120,2240],[55490,2060],
-  [55800,2280],[56090,2040],[56450,2390],[56710,1950],[57000,2510],[57340,2690],
-  [57760,2130],[58170,2650],[58850,2860],[59700,2200],[60170,2360],
-  [61600,1710],[62450,0],[62950,0],[63300,2120],[63560,2510],
-  [64100,2670],[64600,2870],[65150,3000],[65500,2640],[65950,3000],
-  [66290,3220],[66800,2840],[67280,2250],[67560,2590],[68170,2810],[68640,2630],[68930,2300],[69330,2800],
-  [69800,2230],[70270,2640],[71300,2110],[72000,1820],[72650,2490],
-  [73520,2010],[74200,1700],[74540,1930],[74830,1810],[75060,2020],[75550,2080],
-  [76050,2350],[76600,2080],[77700,1830],[78100,1840],[78600,1630],[79200,0],[82400,0],
+  [21250,3120],[21500,2790],[21960,3020],[22210,3590],[22580,3480],[22990,3080],[23250,2810],
+  [23710,3110],[24220,2780],[25050,2220],[25590,2410],[26200,1940],
+  [26600,2210],[27350,1890],[27740,1740],[28100,2040],[28550,1850],[29200,1780],[29780,1690],[30120,0],
+  [30900,0],[31300,1780],[31660,2140],[31900,1950],[32220,2650],[32500,2180],
+  [32750,2170],[33250,1720],[33600,2570],[34020,2360],[34320,3050],
+  [34740,2750],[35100,2210],[35450,2020],[35850,2280],[36550,2550],[37430,1960],[38100,1730],[38440,2030],
+  [38900,2210],[39500,2600],[40600,2120],[40940,2450],[41450,2770],
+  [42000,2270],[42430,2040],
+  // Sustain the written tie into bar 9. Take air only after the
+  // second swell, then play the three stentate notes in one breath.
+  [42750,3290],[43230,3510],[43560,3350],[43900,2450],[44680,2060],[45350,2260],
+  [45780,3480],[45930,2280],[46060,0],[46310,0],[46500,2400],
+  [46640,3550],[46980,3240],[47140,3500],[47530,3100],
+  [47840,3450],[48150,3710],[48500,3180],
+  [49100,2650],[49520,2840],[50000,2180],[50370,2490],[51200,2010],[52060,1900],
+  [52900,1780],[53350,1710],[53840,0],[54460,0],[54850,1960],[55080,2490],[55490,2070],
+  [55780,2640],[56090,2210],[56450,2740],[56710,1940],[57000,2510],[57340,2480],
+  [57760,2130],[58170,2040],[58580,1880],[58950,2080],[59660,2450],[59950,2710],
+  [60500,2320],[61300,1900],[62000,1720],[62450,0],[62950,0],[63300,2010],[63560,2410],
+  [64100,2630],[64600,2770],[65150,3110],[65500,2670],[65950,3340],
+  [66290,3620],[66800,3440],[67280,3310],[67560,3500],[68170,2860],[68640,2550],[68800,2410],[69050,2200],[69330,2140],
+  [69800,2070],[70270,2660],[71300,2280],[72000,2240],[72650,2410],
+  [73520,2110],[74200,1740],[74540,1760],[74830,1710],[75060,1840],[75550,1930],
+  [76050,1890],[76600,1810],[77400,1700],[77800,1640],[78600,1100],[79200,0],[82400,0],
 ];
 // Keep small, fast fluctuations from real blowing at their recorded
 // cadence. Exclude attacks and releases. Never wrap a gesture in a note.
@@ -94,7 +98,10 @@ function pressure(ms) {
   const [a,p] = breath[j-1], [b,q] = breath[j];
   const u = (ms-a)/(b-a);
   const arc=p+(q-p)*u*u*(3-2*u);
-  return arc + (Math.min(1,Math.max(0,(arc-1800)/500))*gestures[ms/25 % gestures.length]);
+  // On sustained notes let the breath pulse with the jaw (4 Pa per
+  // micrometre of the planned excursion). Never modulate the audio.
+  const ripple=Math.min(1,Math.max(0,(arc-1800)/500))*gestures[ms/25 % gestures.length];
+  return arc + 4*inflection(ms) + ripple;
 }
 
 // Borrow only the fast within-note embouchure motions, relative to each
@@ -120,8 +127,8 @@ const give=[
   [20900,0],[21880,22],[22480,76],[23080,0],[23600,37],[25100,0],
   [26200,0],[26950,39],[27550,0],[28370,22],[29300,0],
   [33100,0],[34060,49],[34570,0],[36080,0],[36600,46],[37750,0],
-  [42300,0],[42980,32],[43580,0],[44220,42],[44980,67],[45550,0],
-  [46100,0],[46330,34],[46520,1],[46800,40],[47050,15],[47350,72],
+  [42300,0],[42980,32],[43580,0],[44220,42],[44980,12],[45750,57],
+  [46020,0],[46520,1],[46800,40],[47050,15],[47350,72],
   [47750,18],[48080,0],[49950,0],[50700,57],[51500,0],
   [56300,0],[56660,15],[57170,0],[58200,0],[58950,36],[59550,0],
   [64100,0],[65150,27],[65610,0],[66240,10],[66850,27],[67340,12],
@@ -200,13 +207,26 @@ function opening(ms,notes) {
   // The longer posture already carries part of the yielding movement.
   // Keep a quarter of the expressive excursion around one 25 µm step.
   const gesture=load+relief+arc+inflection(ms);
-  const jaw=posture(notes,ms,p)+.25*(gesture-25);
+  // Resist the pressure-induced opening under a lifted tongue.
+  // Prepare the lip over two control intervals either side.
+  let jaw=posture(notes,ms,p)+.25*(gesture-25);
+  for(const [start,end] of lift){
+    const u=Math.min(1,(ms-start+50)/50,(end+50-ms)/50);
+    if(u>0)jaw+=(400-jaw)*(.5-.5*Math.cos(Math.PI*u));
+  }
   return Math.min(650,400+Math.max(0,jaw-400)*engaged)/1e6;
 }
-// Preparation times are separate from tongue clearance. The repeated notes
-// use successive MIPCAT tongue-contact lengths read on P5 and P6. The brush
-// forces are performance estimates. No reset between notes.
-const touches=[37,30,42,26,40,31,36,27,44,31,23,29];
+// Voiced accents in ms. High is the 40-cell Kaburagi A high
+// posture. Ee is the 44-cell estimate used on breath attacks.
+// Keep one posture across the three Gs, including the two brushes.
+const lift=[
+  [22030,22870,high],[42690,43640,ee],[45690,45870,ee],
+  [46590,48290,ee],[65820,67640,high],
+];
+// Preparation times are separate from tongue clearance. The repeated
+// notes use contact lengths from P5 and P6 in MIPCAT. The brush forces
+// are performance estimates. No reset between notes.
+const touches=[37,30,42,26,31,36,27,44,31,23,29];
 export function controls(notes, release) {
   const events = [];
   let previous, repeated=0;
@@ -217,12 +237,12 @@ export function controls(notes, release) {
       const duration=onset ? 180 : same ? touches[repeated++%touches.length] : attack==="tongue"?35:17;
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.
-      const breathStart=onset && [19750,46050,54850].includes(frame/48);
+      const breathStart=onset && [19750,46500,54850].includes(frame/48);
       // Prepare the upper attacks with the tongue high. The reed is free
       // for 50 ms against Ee before the 35 ms transition back to Aw.
       // The wind engine carries both duct states through the transition.
       if(breathStart)events.push({at:frame-duration*48,tract:ee},{at:frame-40*48,tract:aw});
-      const force=breathStart ? .014 : onset ? .2 : strong ? .018 : same ? .008 : .009;
+      const force=breathStart ? .014 : onset ? .2 : strong ? .008 : same ? .004 : .006;
       // Model a passing tongue contact over the gesture,
       // with only a brief maximum. Preparation seats the tongue fully.
       if(strong){
@@ -239,6 +259,9 @@ export function controls(notes, release) {
     const lead=onset?100:attack==="tenuto" || attack==="tongue"?12:5;
     events.push({at:frame-lead*48, index});
     previous=index;
+  }
+  for(const [start,end,tract] of lift){
+    events.push({at:start*48,tract},{at:end*48,tract:aw});
   }
   const period = rate/40;
   for (let at = 0; at < frames; at += period) events.push({at});
@@ -330,7 +353,7 @@ export function solve({flags=warm, sealed=false, length=frames, notes=score, all
 // Regular display frames plus six contiguous 30 ms sweeps at full probe
 // rate. All offsets are audio frames from the first solver step.
 export const interval=1000, burst=180;
-export const starts=[2670,3320,22080,46490,58000,76000].map(ms=>ms*48);
+export const starts=[2670,3320,22080,47040,58000,76000].map(ms=>ms*48);
 // On the uncut 14K blade the equilibrium branch folds before the
 // original minimum. Back off the lip to the last reachable grid point.
 function commands(notes,release,flags){
@@ -345,7 +368,7 @@ export const signature = parentFor(warm);
 
 // Freeze the flexing blade on either side of a stroke, including the
 // approach to a repeat. Preserve the original 6 kHz wave sweeps as well.
-export const captures=[2300,2670,3320,22080,27900,46050,46500,58000,66500,76000].map(ms=>(ms-45)*48);
+export const captures=[2300,2670,3320,22080,27900,46500,47050,58000,66500,76000].map(ms=>(ms-45)*48);
 export const exposure=90*48, strip=13+1+68;
 
 function audition(dir, flags, sealed) {

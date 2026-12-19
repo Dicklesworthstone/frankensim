@@ -76,7 +76,8 @@ try {
       await page.click("#leaveScope");
       await page.selectOption("#bar",{index:8});
       await page.waitForFunction(()=>document.querySelector("#bar").selectedIndex===8 &&
-        document.querySelector("#seek").valueAsNumber===46.05 &&
+        document.querySelector("#seek").valueAsNumber===45.35 &&
+        document.querySelector("#stroke").textContent.startsWith("tie") &&
         document.querySelector("#gold").getAttribute("aria-busy")==="false" &&
         document.querySelector("#transpose").textContent==="B♭5  →  G5");
       assert.equal(await page.textContent("#transpose"),"B♭5  →  G5");
@@ -102,8 +103,8 @@ try {
       await tool("Unroll 30 ms");
       const full=await reading("30 ms window");
       // G1. Independent Hann peak on the last 192 inlet samples at
-      // 22.088667 s is 877.6 Hz. A parabolic lag fit alone reads flat.
-      assert.match(await page.textContent("#actual"),/^878 Hz · bore$/);
+      // 22.088667 s is 876.9 Hz. A parabolic lag fit alone reads flat.
+      assert.match(await page.textContent("#actual"),/^877 Hz · bore$/);
       await tool("Magnify 5 ms");
       const zoom=await reading("5 ms window");
       assert.equal(zoom.split(". RMS")[0],full.split(". RMS")[0]);
@@ -128,7 +129,7 @@ try {
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes \+312\.4 +Bell \+42\.1/);
+      assert.match(side,/Holes \+612\.2 +Bell \+5\.6/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -139,7 +140,7 @@ try {
       assert.equal(Number(await page.inputValue("#phase")),55);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
       await view("player");
-      for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"]]){
+      for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
         await tool(label);
         await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);
         assert.equal(await page.getAttribute("#play","aria-label"),"Play");

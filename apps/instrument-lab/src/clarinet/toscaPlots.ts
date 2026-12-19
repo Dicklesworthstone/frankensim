@@ -165,7 +165,7 @@ export function gauges(b:Frame,windowSamples=0){
       120,gold,i=>.5+past(i,THROAT+2)*1250);
     const p=(i:number)=>action[5*k(i)]!;
     const u=(i:number)=>sweep[3*k(i)+1]!+action[5*k(i)+1]!;
-    line(zero(gauge(1,"Mouth",num(row[MOUTH]!)+" Pa","−0.1 to 4 kPa  ·  last 16 ms"),100/4100),96,mint,i=>(p(i)+100)/4100);
+    line(zero(gauge(1,"Mouth",num(row[MOUTH]!)+" Pa","−0.1 to 5.5 kPa  ·  last 16 ms"),100/5600),96,mint,i=>(p(i)+100)/5600);
     line(gauge(2,"Into bore",num(row[1]!*(row[4]!+row[5]!)*1000)+" mW","±500 mW  ·  last 16 ms"),
       96,rose,i=>.5+(p(i)-sweep[3*k(i)]!)*u(i));
   }else if(view==="tip"){
@@ -493,12 +493,14 @@ export function resonances(b:Frame,curves:Float64Array[]|undefined,point:Point){
   g.fillStyle=mint;g.fillText("Shut",L,73);g.fillStyle=gold;g.fillText("Open",L+62,73);
   g.textAlign="right";g.fillStyle=paper;g.fillText("Frequency · Hz",w-15,73);
 }
-// Each cylinder has the area of one airway cell. Each 44-cell load
-// continues for two sealed cells past its connection to the reed.
+// The two 44-cell estimates include a pocket beyond the reed. The
+// 40-cell MRI tract ends at the reed. The probe reserves 44 area slots
+// for both layouts, so the pressure offset is independent of n.
 export function airway(b:Frame,point:Point){
   const c=plot("lab"),{g,w,h}=c, {row}=b;
   const n=row[AIRWAY+2]!,L=21,W=w-42,mid=h*.35;
-  if(n!==44){caption(c,"The player’s airway","No 44-cell scan for this voicing");return;}
+  if(n!==44 && n!==40){caption(c,"The player’s airway","No airway profile for this voicing");return;}
+  const pocket=n===44;
   const pick=clamp(Math.floor((w*point.x-L)*n/W),0,n-1);
   const x=(j:number)=>L+(j+.5)*W/n;
   const radius=(j:number)=>Math.sqrt(row[AIRWAY+3+j]!/Math.PI);
@@ -521,8 +523,8 @@ export function airway(b:Frame,point:Point){
   g.beginPath();
   for(let i=0;i<n;i++)g.lineTo(x(i),mid-h*.14*clamp(p(i)/600,-1,1));
   g.lineWidth=1.4;g.strokeStyle=paper;g.stroke();
-  g.fillStyle=gold;g.fillRect(x(n-3),mid-.155*h,1,.31*h);
-  g.fillText("Glottis",L,h*.54);g.textAlign="right";g.fillText("Reed  /  pocket",w-L,h*.54);
+  g.fillStyle=gold;g.fillRect(x(n-(pocket?3:1)),mid-.155*h,1,.31*h);
+  g.fillText("Glottis",L,h*.54);g.textAlign="right";g.fillText(pocket?"Reed  /  pocket":"Reed",w-L,h*.54);
   g.textAlign="left";g.fillStyle=paper;
   const Y=.65*h,H=h*.23;
   if(b.moment>=0){
@@ -536,17 +538,17 @@ export function airway(b:Frame,point:Point){
       for(let j=0;j<96;j++){
         const k=Math.max(0,Math.floor((b.f-b.from)/8)-95+j);
         const q=b.action[5*k]!-(bore?b.sweep[3*k]!:0);
-        g.lineTo(L+W*j/95,Y+H*clamp((4000-q)/7000,0,1));
+        g.lineTo(L+W*j/95,Y+H*clamp((5500-q)/8500,0,1));
       }
       g.stroke();
     }
-    g.fillStyle="#fffd";g.fillRect(L,Y+H*4/7,W,1);
+    g.fillStyle="#fffd";g.fillRect(L,Y+H*5500/8500,W,1);
   }
   g.fillStyle="#efe8dd99";g.fillRect(x(pick),mid-.16*h,1,b.moment>=0?Y+H-mid+.16*h:h*.32);
   marker(g,x(pick),mid-h*.14*clamp(p(pick)/600,-1,1));
   // The two tract states evolve separately. The probe supplies the
   // dominant one, with the squared transformer coefficient as its weight.
-  const vowel=row[AIRWAY]===5?"Ee":"Aw",weight=row[AIRWAY+1]!;
+  const vowel=pocket?(row[AIRWAY]===5?"Ee":"Aw"):"High",weight=row[AIRWAY+1]!;
   const title=vowel+" · from glottis to reed"+(weight<1?"  ("+Math.round(weight*100)+"%)":"");
   const reading="Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa";
   caption(c,title,reading);

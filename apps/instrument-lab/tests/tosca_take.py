@@ -13,7 +13,7 @@ def check(folder):
     fields = read("field").reshape(-1, 495)
     flow = read("ports").reshape(-1, 25)
     trace = read("trace").reshape(-1, 5)
-    moments = [np.arange(180)+t*6 for t in (2670, 3320, 22080, 46490, 58000, 76000)]
+    moments = [np.arange(180)+t*6 for t in (2670, 3320, 22080, 47040, 58000, 76000)]
     indices = np.concatenate([np.arange(0, len(trace), 125), *moments])
     np.testing.assert_array_equal(fields[:, [0, 1, 2, 4, 9]], trace[indices])
     np.testing.assert_array_equal(fields[:, 190:214], flow[indices*8, :24])
@@ -41,8 +41,10 @@ def check(folder):
     # channel and the original trace. Test sign reversals over a cycle.
     tongue = action[:, 3] != 0
     starts = np.flatnonzero(tongue & ~np.r_[False, tongue[:-1]])
-    assert len(starts) == 29
-    assert starts[17:19].tolist() == [46461*6, 47020*6]
+    # The G tied over the bar has no fourth attack. These are the
+    # measured tongue loads for the breath and the two brushes.
+    assert len(starts) == 28
+    assert starts[16:19].tolist() == [46320*6, 47020*6, 47615*6]
     mouth, inlet = action[:, 0].astype(float), trace[:, 1].astype(float)
     jet, swept = trace[:, 3].astype(float), action[:, 1].astype(float)
     bore = inlet*(jet+swept)
@@ -54,7 +56,7 @@ def check(folder):
     mean = read("power").reshape(len(trace), 4)
     np.testing.assert_allclose(mean[:, 0], mean[:, 1:].astype(float).sum(1), atol=2e-7)
     print("Audio-rate integral (J)", mean.astype(float).sum(0)/6000)
-    for reel, event in zip(film, (2300, 2670, 3320, 22080, 27900, 46050, 46500, 58000, 66500, 76000), strict=True):
+    for reel, event in zip(film, (2300, 2670, 3320, 22080, 27900, 46500, 47050, 58000, 66500, 76000), strict=True):
         i = (event-45)*6
         np.testing.assert_array_equal(reel[::8, [0, 1, 2, 4, 9]], trace[i:i+540])
         np.testing.assert_array_equal(reel[::8, [13, 5, 9, 10, 3]], action[i:i+540])
@@ -66,7 +68,7 @@ def check(folder):
         at = 35 if j == 3 else 45
         np.testing.assert_array_equal(film[k, at*48:(at+30)*48:8, 14:], s[j*180:(j+1)*180, 333:401])
     assert np.any(bore < 0) and np.mean(bore) > 0
-    sample = starts[18]
+    sample = starts[17]
     print("47.020 s, instant and 24 ms bore power (mW)",
           bore[sample]*1000, mean[sample-143:sample+1, 1].mean(dtype=float)*1000)
 
@@ -83,7 +85,7 @@ def check(folder):
         # G2. The lower mode can spoil an entrance and disappear before
         # a sustained-note check. Compare the largest pressures at the
         # bore entrance in 20 ms windows through the first 150 ms.
-        for ms, hz in [(19750, 659), (46050, 784), (54850, 659)]:
+        for ms, hz in [(19750, 659), (46500, 784), (54850, 659)]:
             x = inlet[(ms-110)*6:(ms+150)*6]
             windows = np.lib.stride_tricks.sliding_window_view(x, 120)[::6]
             ac = windows-windows.mean(axis=1, keepdims=True)
@@ -93,6 +95,13 @@ def check(folder):
             assert low < .10*note, (ms, low, note)
             assert fields[round((ms-50)*48/1000), 240] == 5  # Ee
             assert fields[round((ms+30)*48/1000), 240] == 4  # Aw
+        # G0. The A crests use the 40-cell High tract. Check that the
+        # time microscope never crosses into a different cell layout.
+        for ms in (22350, 66500):
+            row = fields[round(ms*48/1000)]
+            assert row[240] == 3 and row[242] == 40
+            assert np.all(row[243:283] > 0) and np.all(row[283:287] == 0)
+        assert np.all(s[:, 242].reshape(6, 180) == np.array([44, 44, 40, 44, 44, 44])[:, None])
     if cut:
         # Check the sampled curvature against the card. The last retained
         # point is 1 mm from the eliminated clamp with a reflected ghost.
@@ -118,7 +127,9 @@ def check(folder):
             # Same fingering, different histories. Check the first leap
             # and the later upper-register return, including channels
             # where the third harmonic exceeds the fundamental.
-            for t, expected, tolerance in [(3.6, 209, 3), (36, 554.365, 16)]:
+            # The new turn from D at 36 s also falls to the low regime.
+            # Coming from B at 41.38 s puts this fingering back up.
+            for t, expected, tolerance in [(3.6, 209, 3), (36, 210, 3), (41.38, 554.365, 16)]:
                 x = signal[round(t*48000):round(t*48000)+19200]
                 m = abs(np.fft.rfft(x*np.hanning(len(x)), 48000))
                 k = np.arange(100, 1400)

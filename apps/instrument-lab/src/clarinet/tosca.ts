@@ -505,7 +505,7 @@ function describeGold(card:number[]){
   get("cutDescription").textContent=[
     "Thin gold skins and ribs keep the high A singing. The hollow reed matches the original stiffness with just 0.52 g in motion.",
     "Nearly 15 times as stiff. Even at a 425 µm minimum gap you hear little more than air. Keep the volume fixed when switching back.",
-    "The thinner reed has similar stiffness and 4.9 times the mass. Listen to the first leap. The pitch falls to about 209 Hz. At 22 s the high A falls from 876 to 309 Hz."
+    "The thinner reed has similar stiffness and 4.9 times the mass. The first leap falls to 209 Hz. At 22 s the high A falls from 879 to 317 Hz. Try the first leap’s fingering again at 41.4 s. Now it speaks in the upper register."
   ][cut]!;
   get("bladeMass").textContent=(card[7]!*1000).toFixed(2)+" g";
   get("freeMode").textContent=Math.round(card[6]!)+" Hz";
@@ -525,7 +525,7 @@ const chapters=[
   ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Tap the relief to read pressure. Find cancellation freezes an opposing pair when present. The clarinet is lifted above its footprint. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Tap a stripe, then Solo band to listen through a bandpass. Only your listening changes. Dotted guides mark multiples of the measured bore pitch."],
-  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46,"Both shapes have 44 sections. During the 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +4 kPa."],
+  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46.45,"Ee and Aw have 44 sections. A crest uses a 40-section high tongue posture from an MRI study of saxophonists. During a 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +5.5 kPa."],
   ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.49,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
@@ -542,7 +542,7 @@ const cuts=[
   [30.8,"body","full","A second beginning","The opening returns with a quicker pulse. Listen for the small turn just before the line settles."],
   [36.2,"player","full","Two air columns","The air in the player’s mouth also moves. The vibrating reed feels the pressure difference between mouth and bore."],
   [41.75,"spectrum","full","Overtones","Watch the bright horizontal lines move together. Each touch of the tongue interrupts the stack."],
-  [45.75,"tip","full","Three more touches","The player brushes the reed on one breath. The loop plots jet flow against pressure drop during each cycle."],
+  [45.35,"tip","full","One breath, three Gs","The tie carries the G across the bar. Listen for the pause, then one fresh attack and two brushes of the reed."],
   [47.46,"work","full","What keeps it singing?","The tongue interrupts the reed again. Watch the power at the bore alternate in sign. Even a fast return of energy can leave a small net gain over a cycle."],
   [49.35,"body","full","Letting go","Listen for the pressure to ease, then the silence before the last ascent."],
   [54.62,"keys","full","One fingering","The first repeated notes use the same keys. Watch the lift stay steady while the tongue and breath separate the attacks."],
@@ -681,7 +681,7 @@ function updateTools(){
       option(name,average===n,()=>average=n);
   }
   if(view==="player"){
-    for(const [title,t] of [["Before G",46],["G attack",46.08]] as const){
+    for(const [title,t] of [["Before G",46.45],["G attack",46.53],["A crest",22.35]] as const){
       button("tools",title,()=>{microscope(false);void move(t,false);});
     }
   }
@@ -763,7 +763,7 @@ get("lab").onpointerdown=get("lab").onpointermove=e=>{
 const traceLayer=document.createElement("canvas");
 let envelope=new Float32Array(0), previousSignal:Float32Array|undefined;
 // Groups of attacks between printed bar lines, starting at rehearsal
-// 11. The tied pickup in bar 6 has no fresh attack. The diagram spaces
+// 11. A tie across a bar carries the old note. The diagram spaces
 // note heads equally, leaving performed durations to the roll above it.
 const bar=get<HTMLSelectElement>("bar");
 const bars=[0,9,13,20,28,30,41,45,47,53,54,59,61,70,74];
