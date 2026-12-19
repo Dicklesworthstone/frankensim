@@ -10,6 +10,8 @@ class OrganBank extends AudioWorkletProcessor {
     }
     this.samples=new Float32Array(e.memory.buffer,e.buffer(1),128);
     this.probes=new Float32Array(e.memory.buffer,e.buffer(2),18*pipes.length);
+    // postMessage clones the entire backing buffer, including any unrelated WASM memory.
+    this.probeSnapshot=new Float32Array(this.probes.length);
     this.wind=new Float32Array(e.memory.buffer,e.buffer(4),3);
     this.low=Infinity;this.high=-Infinity;
     this.shared=false;
@@ -76,8 +78,11 @@ class OrganBank extends AudioWorkletProcessor {
       this.next=currentFrame+1536;
       // Let the trunk ring down behind closed valves. Do not wake the
       // renderer or keep drawing the keyboard once all the pipes are quiet.
-      if(!this.idle)this.port.postMessage({probes:this.probes,low:this.shared?this.low:0,
-        high:this.shared?this.high:0,flow:this.wind[2],shared:this.shared});
+      if(!this.idle){
+        this.probeSnapshot.set(this.probes);
+        this.port.postMessage({probes:this.probeSnapshot,low:this.shared?this.low:0,
+          high:this.shared?this.high:0,flow:this.wind[2],shared:this.shared});
+      }
       this.idle=this.strokes.size===0;
       for(let i=0;i<this.probes.length;i+=18)if(this.probes[i]){
         this.idle=false;
