@@ -98,6 +98,10 @@ export async function performanceData(id:string,init:(t:Take)=>void,signal:Abort
     throw Error("Probes belong to another performance");
   const offsets=new Uint32Array(decoded,32,entries);
   const field=new Int8Array(decoded,base);
+  function sample(offset:number,col:number){
+    const v=field[offset+col]!/127;
+    return v*Math.abs(v)*take.scales[col]!;
+  }
   const pages=new Map<number,Episode>();
   let frame=-1;
   return {
@@ -115,8 +119,20 @@ export async function performanceData(id:string,init:(t:Take)=>void,signal:Abort
       if(row<0||row>=frames)return 0;
       const offset=offsets[i*groups+(row>>3)]!;
       if(!offset)return 0;
-      const v=field[offset+(row&7)*34+col]!/127;
-      return v*Math.abs(v)*take.scales[col]!;
+      return sample(offset+(row&7)*34,col);
+    },
+    forEachFlow(i:number,count:number,add:(k:number,q:number,p:number)=>void) {
+      // Missing pages contribute eight zero flows. Decode populated pages in row order.
+      const limit=Math.min(count,frames+1);
+      for(let first=1;first<limit;first+=8){
+        let offset=offsets[i*groups+((first-1)>>3)]!;
+        if(!offset)continue;
+        const end=Math.min(first+8,limit);
+        for(let k=first;k<end;k++,offset+=34){
+          const q=sample(offset,2);
+          if(q)add(k,q,sample(offset,0));
+        }
+      }
     },
   };
 }
@@ -129,7 +145,7 @@ export function wind(data:Data){
   return saved;
 }
 
-function measureWind({take,read}:Data){
+function measureWind({take,forEachFlow}:Data){
   // Frame zero is rest. The first overview sample is the END of the
   // first 10 ms. Sum supply flow, not the oscillating aperture velocity.
   const count=take.count/480+1;
@@ -139,13 +155,11 @@ function measureWind({take,read}:Data){
   take.keys.forEach((key,i)=>{
     const d=Math.floor(+key/128)%3;
     const line=voices[d]!;
-    for(let k=1;k<count;k++){
-      const q=read(i,2,k-1);
-      if(!q)continue;
+    forEachFlow(i,count,(k,q,p)=>{
       line[k]!+=1000*q;
       total[k]!+=1000*q;
-      watts[k]!+=q*read(i,0,k-1);
-    }
+      watts[k]!+=q*p;
+    });
     if(+key>=384)return;
     const notes=take.events[key]!;
     for(let j=0;j<notes.length;j+=2){
