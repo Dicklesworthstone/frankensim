@@ -18,7 +18,8 @@ Steps, stopping at the first failure:
   2. No tracked text file may lose more than 20 % of its bytes, and none may be removed, unless --allow-shrink names it.
   3. xtask policy checks on the clean checkout.
   4. cargo check --locked: touched crates with --all-targets, everything in the workspace that depends on them with
-     --lib --bins, then each --check. Feature-gated targets need a --check, e.g. "-p fs-render --features tracer --all-targets".
+     --lib --bins, touched packages and cargo scripts outside the workspace, then each --check. Feature-gated targets need a
+     --check, e.g. "-p fs-render --features tracer --all-targets". So do standalone packages that only use a touched crate.
   5. Each --test, e.g. "-p fs-airflow --test reversing_opening_port". A test command that runs no test fails.
   6. Push REV to origin main and its legacy mirror, fast-forward only. --dry-run stops before this.
 
@@ -34,6 +35,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -42,6 +44,7 @@ POLICY = (
     "source-manifest docs claims layers deps contracts unsafe maturity schemas state-charters apps enumeration standalone-locks"
 ).split()
 MANIFEST = ("frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json")
+WHOLE_WORKSPACE = {"Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"}
 
 
 class Refused(Exception):
@@ -170,8 +173,18 @@ def cargo(tree, logs, name, *args):
     return text
 
 
-def touched_crates(tree, changed):
-    """Workspace packages that own a changed file, and the packages that depend on them, from the resolved graph."""
+def lock_changes(base, rev):
+    """Names of the packages whose Cargo.lock entry differs between the two commits."""
+    old, new = (
+        {(p["name"], p["version"]): p for p in tomllib.loads(git("show", f"{commit}:Cargo.lock"))["package"]} for commit in (base, rev)
+    )
+    return {key[0] for key in old.keys() | new.keys() if old.get(key) != new.get(key)}
+
+
+def touched_crates(tree, changed, base, rev):
+    """Workspace packages that own a changed file, the workspace packages that depend on them (from the resolved graph), and
+    the changed manifests and cargo scripts outside the workspace. A changed Cargo.lock entry counts as a change to its
+    package, and a changed root manifest, toolchain or cargo configuration as a change to everything."""
     done = subprocess.run(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"], cwd=tree, capture_output=True, text=True
     )
@@ -185,22 +198,32 @@ def touched_crates(tree, changed):
         if package["id"] in members:
             names[package["id"]] = package["name"]
             folders[Path(package["manifest_path"]).resolve().parent.relative_to(root)] = package["id"]
-    touched = set()
+    touched, standalone = set(), set()
     for _, path in changed:
-        owner = next((folders[p] for p in Path(path).parents if p in folders), None)
-        if owner:
-            touched.add(owner)
+        # The nearest manifest owns the file: a standalone package may sit inside a workspace crate's folder.
+        owner = next((p for p in Path(path).parents if (tree / p / "Cargo.toml").is_file()), Path("."))
+        if owner in folders:
+            touched.add(folders[owner])
+        elif owner != Path("."):
+            standalone.add(str(owner / "Cargo.toml"))
+        elif path.endswith(".rs") and (tree / path).is_file():
+            standalone.add(path)
     users = {}
     for node in meta["resolve"]["nodes"]:
         for dependency in node["dependencies"]:
             users.setdefault(dependency, set()).add(node["id"])
-    reached, queue = set(touched), list(touched)
+    paths = {path for _, path in changed}
+    relocked = lock_changes(base, rev) if "Cargo.lock" in paths else set()
+    moved = {p["id"] for p in meta["packages"] if p["name"] in relocked}
+    if paths & WHOLE_WORKSPACE:
+        moved |= members
+    reached = touched | moved
+    queue = list(reached)
     while queue:
-        for user in users.get(queue.pop(), ()):
-            if user in members and user not in reached:
-                reached.add(user)
-                queue.append(user)
-    return sorted(names[i] for i in touched), sorted(names[i] for i in reached - touched)
+        fresh = users.get(queue.pop(), set()) - reached
+        reached |= fresh
+        queue.extend(fresh)
+    return sorted(names[i] for i in touched), sorted(names[i] for i in (reached & members) - touched), sorted(standalone)
 
 
 def packages(names):
@@ -218,13 +241,17 @@ def land(args, row):
 
     for check in POLICY:
         cargo(tree, logs, f"check-{check}", "run", "-q", "--locked", "--offline", "-j", "2", "-p", "xtask", "--", f"check-{check}")
-    touched, dependents = touched_crates(tree, changed)
-    row.update(touched=touched, dependents=len(dependents))
+    touched, dependents, standalone = touched_crates(tree, changed, base, rev)
+    row.update(touched=touched, dependents=len(dependents), standalone=standalone)
     check = ("check", "--locked", "--offline", "-j", "2", "--keep-going")
     if touched:
         cargo(tree, logs, "touched", *check, "--all-targets", *packages(touched))
     if dependents:
         cargo(tree, logs, "dependents", *check, "--lib", "--bins", *packages(dependents))
+    for manifest in standalone:
+        # Cargo scripts (a .rs file with its own manifest block) have no lock file.
+        flags = ("-Zscript",) if manifest.endswith(".rs") else ("--locked", "--all-targets")
+        cargo(tree, logs, "standalone", "check", *flags, "--offline", "-j", "2", "--manifest-path", manifest)
     for extra in args.check:
         cargo(tree, logs, "extra-check", *check, *shlex.split(extra))
     for test in args.test:

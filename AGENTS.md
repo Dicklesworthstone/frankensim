@@ -337,9 +337,10 @@ and interface laws acting on a described assembly of parts and cards.
   tests it, and then pushes it or returns it with the compiler output.
 - `scripts/land_main.py --lane DIR --manifest NAME` lands what is already on
   local `main`. On a clean checkout outside the repository it regenerates the
-  source manifest, compiles the touched crates and everything that depends on
-  them, runs the tests you name with `--test`, and pushes exactly the commit it
-  compiled. Commits made meanwhile wait for the next run. `--help` has the rest.
+  source manifest, compiles the touched crates and everything in the workspace
+  that depends on them, runs the tests you name with `--test`, and pushes
+  exactly the commit it compiled. Commits made meanwhile wait for the next run.
+  `--help` has the rest.
 - A commit made through a private index leaves the shared index holding the old
   versions, and the next plain `git commit` reverts your change. Run
   `git reset -q -- <your paths>` right after it.

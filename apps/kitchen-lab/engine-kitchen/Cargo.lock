@@ -622,6 +622,7 @@ dependencies = [
  "fs-motion",
  "fs-qty",
  "fs-query",
+ "fs-rep-mesh",
  "fs-simd",
  "fs-solver",
  "fs-sparse",
