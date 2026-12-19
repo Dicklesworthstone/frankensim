@@ -1,5 +1,5 @@
 import * as T from "three";
-import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import {mergeParts} from "./instrument";
 import type {Geometry} from "./engine";
 
 // Cinematic uses one coverage sample per pixel, even with antialias:true.
@@ -252,7 +252,7 @@ export function engraving(group:T.Group,p:Geometry,tip:number,bell:number,flare:
     }
   }
   for(const [pieces,color] of [[warm,0xd8983f],[silver,0x72747a]] as const){
-    const mesh=new T.Mesh(mergeGeometries(pieces),new T.MeshStandardMaterial({color,metalness:.89,roughness:.21}));
+    const mesh=new T.Mesh(mergeParts(pieces),new T.MeshStandardMaterial({color,metalness:.89,roughness:.21}));
     mesh.castShadow=mesh.receiveShadow=true;
     group.add(mesh);
   }

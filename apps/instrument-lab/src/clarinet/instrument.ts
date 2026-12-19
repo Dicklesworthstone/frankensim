@@ -43,7 +43,7 @@ wood.map=texture; wood.roughnessMap=texture;
 
 // Write rebased indices straight into the final buffer, avoiding a large
 // temporary number[] for each finish. Leave other layouts to Three.
-function mergeParts(list:T.BufferGeometry[]) {
+export function mergeParts(list:T.BufferGeometry[]) {
   const names=Object.keys(list[0]!.attributes);
   let count=0, vertices=0, wide=false;
   for(const piece of list) {
