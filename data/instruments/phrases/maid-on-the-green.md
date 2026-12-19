@@ -1,6 +1,6 @@
 # Maid on the Green · A tin whistle in two registers
 
-[Play the jig](https://frankensim.org/instrument-tests/tin-whistle/) · [Start in 14K gold](https://frankensim.org/instrument-tests/tin-whistle/?gold) · [Explore the family](https://frankensim.org/instrument-tests/#/f/tin-whistle/studio) · [Hear Mary Bergin](https://www.youtube.com/watch?v=rdJYbOkbetQ)
+[Play the jig](https://frankensim.org/tin-whistle/) · [Start in 14K gold](https://frankensim.org/tin-whistle/?gold) · [Explore the family](https://frankensim.org/instrument-tests/#/f/tin-whistle/studio) · [Hear Mary Bergin](https://www.youtube.com/watch?v=rdJYbOkbetQ)
 
 ## Follow one breath
 
@@ -111,7 +111,7 @@ throw away this history.
 
 ### Can two notes survive exactly the same drive?
 
-Open the [breath lab](https://frankensim.org/instrument-tests/tin-whistle/?breath).
+Open the [breath lab](https://frankensim.org/tin-whistle/?breath).
 Play A and B. The three open holes stay open. Both runs start from rest.
 A starts gently and B firmly. After 547 ms the two players send the same
 commands for the rest of the study. Try **See A** and **See B** without
@@ -138,8 +138,8 @@ this describes periodicity in that window, not an instantaneous note.
 
 ### How far does a tongue stroke travel?
 
-In [bar 26](https://frankensim.org/instrument-tests/tin-whistle/?breath=26)
-and [bar 58](https://frankensim.org/instrument-tests/tin-whistle/?breath=58),
+In [bar 26](https://frankensim.org/tin-whistle/?breath=26)
+and [bar 58](https://frankensim.org/tin-whistle/?breath=58),
 A restores the state one full packet before the packet containing the repeat.
 It plays the original finger strike into the next bar. B adds a single
 valve gesture ending on the downbeat. The drive and every finger command
@@ -456,6 +456,7 @@ node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
 node --test tests/whistle.test.mjs tests/whistle-air.test.mjs tests/whistle-wall.test.mjs
 node_modules/.bin/tsc --noEmit
 node tools/build-whistle.mjs "$OUT/page"
+WHISTLE_SITE="$OUT/page" node --test tests/whistle-share.test.mjs
 node tests/whistle-study.mjs "$OUT/page" chromium "$OUT/desktop"
 node tests/whistle-study.mjs "$OUT/page" webkit "$OUT/mobile"
 node tests/whistle-study.mjs "$OUT/page" fallback "$OUT/webgl"
@@ -477,6 +478,11 @@ node tests/whistle-receivers.mjs "$STUDIO_URL" "$OUT/solves" webkit
 node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" concert
 node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" gold-concert
 ```
+
+The [standalone visualization](https://frankensim.org/tin-whistle/) and
+the Explorer use the same builder. The standalone route has a separate
+[deployment and cover rendering guide](../../../apps/instrument-lab/tin-whistle-share/README.md).
+Publish both when revising the performance.
 
 The Explorer publisher looks for the reviewed manifest in this cache by
 default. Set `WHISTLE_LIBRARY` to use another location. For a second

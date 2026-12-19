@@ -401,7 +401,7 @@ try{
   // the whole study, so centring within the frame can hide Roll behind
   // the sticky family tabs even though the button is visible to the child.
   if(!remote||new URL(url).hostname==="frankensim.org"){
-    await page.goto(new URL(remote?"../#/f/tin-whistle/studio":"/embed",url).href,
+    await page.goto(new URL(remote?"/instrument-tests/#/f/tin-whistle/studio":"/embed",url).href,
       {waitUntil:"domcontentloaded"});
     const embedded=page.frameLocator("#tin-whistle-studio");
     await embedded.locator("body[data-ready=yes]").waitFor({timeout:60000});

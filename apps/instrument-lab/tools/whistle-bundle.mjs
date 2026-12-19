@@ -15,6 +15,7 @@ import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {microscope} from "./whistle-microscope.mjs";
+import {sharePage} from "./whistle-share.mjs";
 import {microscopePage} from "../src/tin-whistle/microscope.ts";
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
 import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
@@ -250,7 +251,7 @@ if(mode==="pack"){
   for(const item of result.output){
     if(item.fileName==="air-study.html"){
       const html=String(item.source).replace('type="module"','defer').replaceAll(' crossorigin','');
-      emit("index.html",html);
+      emit("index.html",transport==="web"?sharePage(html,emit):html);
     }else emit(item.fileName,item.type==="chunk"?item.code:item.source);
   }
   emit("franken_threed-LICENSE.txt",readFileSync(resolve(root,"../../../franken_threed/LICENSE")));
