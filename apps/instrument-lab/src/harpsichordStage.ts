@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-import { decoration, platform } from "./harpsichordMarquetry";
+import { decoration, platform, finishPainting } from "./harpsichordMarquetry";
 export type View =
   | "case"
   | "keys"
@@ -38,6 +38,9 @@ export type Layout = {
   wood: string;
   card: {
     mesh: number;
+    scale_ratio?: number;
+    vent_y?: number;
+    proof_pa?: number;
     pitch_m: number;
     tail_margin_m: number;
     travel_m: number;
@@ -58,9 +61,17 @@ export type Layout = {
 };
 type GPUDriver = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "dispose" | "shadowMap"> & {
   info: {
-    f3d: { route: string; visualPreset: { name: string }; presentedRenders: number; nativeDrawCalls: number };
+    f3d: {
+      route: string;
+      visualPreset: { name: string };
+      presentedRenders: number;
+      nativeDrawCalls: number;
+      idle?: { reason: string; samples: number };
+    };
   };
   init(): Promise<void>;
+  setRenderScale(scale: number): number;
+  getRenderScale(): number;
   renderAsync(s: T.Scene, c: T.Camera): Promise<void>;
   onDeviceLost: (info: { message: string }) => void;
 };
@@ -80,15 +91,20 @@ function canvas(w: number, h: number) {
   const el = document.createElement("canvas");
   el.width = w;
   el.height = h;
-  const tex = new T.CanvasTexture(el);
+  return el.getContext("2d")!;
+}
+function heatMap(width: number, height: number) {
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  const tex = new T.DataTexture(new Uint8Array(pixels.buffer), width, height);
   tex.colorSpace = T.SRGBColorSpace;
-  return { tex, ctx: el.getContext("2d")! };
+  tex.minFilter = tex.magFilter = T.LinearFilter;
+  return { tex, pixels };
 }
 
 // A hand-painted floral border on narrow planks. Only the small panel
 // between the nut and the bridge changes its finish in the wood comparison.
 function grain(cedar: boolean) {
-  const { tex, ctx: c } = canvas(1024, 2048);
+  const c = canvas(1024, 2048);
   let seed = 208;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   c.fillStyle = cedar ? "#af6543" : "#e0ae6d";
@@ -146,8 +162,51 @@ function grain(cedar: boolean) {
   blossom(137, 532, 0.72);
   blossom(153, 893, 0.65);
   blossom(611, 1649, 0.75);
-  tex.anisotropy = 8;
-  return tex;
+  return finishPainting(c, 8);
+}
+
+// Guilloché around the piercing. Register both the drawing and the
+// relief against the actual displaced vent, in metres rather than UVs.
+function engravedBoard(width: number, length: number, ordinate: number) {
+  const c = canvas(1024, 1280);
+  const wash = c.createLinearGradient(0, 0, 860, 1280);
+  for (const [stop, tone] of [
+    [0, "#efb94d"],
+    [0.3, "#ffdf88"],
+    [0.68, "#d59a35"],
+    [0.9, "#ffe4a1"],
+    [1, "#f7cd70"],
+  ] as const)
+    wash.addColorStop(stop, tone);
+  c.fillStyle = wash;
+  c.fillRect(0, 0, 1024, 1280);
+  c.translate((1024 * 0.223) / width, 1280 * (1 - ordinate / length));
+  c.scale(1.024 / width, 1.28 / length);
+  for (const radius of [72, 75, 122, 124, 143]) {
+    c.beginPath();
+    c.arc(0, 0, radius, 0, 2 * Math.PI);
+    c.strokeStyle = "#68381e";
+    c.lineWidth = 1.6;
+    c.stroke();
+  }
+  for (let i = 0; i < 36; i++) {
+    c.rotate(Math.PI / 18);
+    c.beginPath();
+    c.ellipse(0, 98, 5.3, 20, i % 2 ? 0.12 : -0.12, 0, 2 * Math.PI);
+    c.fillStyle = i % 2 ? "#a96822" : "#f9e3a2";
+    c.fill();
+    c.strokeStyle = "#7d4a1f";
+    c.lineWidth = 1.3;
+    c.stroke();
+    c.beginPath();
+    c.moveTo(0, 126);
+    c.lineTo(9, 133);
+    c.lineTo(0, 140);
+    c.lineTo(-9, 133);
+    c.closePath();
+    c.stroke();
+  }
+  return new T.MeshStandardMaterial({ map: finishPainting(c, 8), metalness: 0.77, roughness: 0.31 });
 }
 
 // Radiance of high windows in the polished case and metal work.
@@ -220,8 +279,7 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   plate.setIndex(triangles);
   const floor = plate.clone();
   const make = (high: boolean) => {
-    const { tex, ctx } = canvas(nx, ny),
-      pixels = ctx.createImageData(nx, ny);
+    const { tex, pixels } = heatMap(nx, ny);
     tex.generateMipmaps = false;
     tex.minFilter = tex.magFilter = high ? T.LinearFilter : T.NearestFilter;
     const mat = high
@@ -236,14 +294,14 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
       write(codes: Int16Array) {
         for (let j = 0; j < nodes.length; j++) {
           const [x, y] = nodes[j]!,
-            k = 4 * ((ny - 1 - y) * nx + x),
+            k = 4 * (y * nx + x),
             col = colour(codes[j]!);
-          pixels.data[k] = col.r;
-          pixels.data[k + 1] = col.g;
-          pixels.data[k + 2] = col.b;
-          pixels.data[k + 3] = 255;
+          pixels[k] = col.r;
+          pixels[k + 1] = col.g;
+          pixels[k + 2] = col.b;
+          pixels[k + 3] = 255;
         }
-        ctx.putImageData(pixels, 0, 0);
+
         tex.needsUpdate = true;
       },
     };
@@ -252,7 +310,7 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
     bottom = make(false);
   // Render the tapered sections at the same snapped positions used by
   // Grid::reinforce. The gap between the layers exposes each section.
-  const wood = mat(0xecaf62, 0.08, 0.42);
+  const wood = layout.card.scale_ratio ? mat(0xf3c356, 0.77, 0.31) : mat(0xecaf62, 0.08, 0.42);
   for (const [y, x0, x1, width, depth] of layout.ribs) {
     const a = Math.round(x0 / h),
       b = Math.round(x1 / h);
@@ -272,7 +330,7 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   root.add(new T.Mesh(new T.TubeGeometry(path, wires.length, 0.004, 10, false), edge));
   const rose = new T.Mesh(new T.TorusGeometry(0.06, 0.0025, 8, 72), edge);
   rose.rotation.x = -Math.PI / 2;
-  rose.position.set(0.223, cavityY + 0.003, -0.553);
+  rose.position.set(0.223, cavityY + 0.003, -(layout.card.vent_y ?? 0.553));
   root.add(rose);
   const poles = new T.MeshBasicMaterial({
     color: 0xecdbb9,
@@ -282,9 +340,9 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   });
   for (const [x, z] of [
     [0.04, -0.02],
-    [0.04, -1.39],
+    [0.04, -1.39 * (layout.card.scale_ratio ?? 1)],
     [0.764, -0.02],
-    [0.21, -0.9],
+    [0.21, -0.9 * (layout.card.scale_ratio ?? 1)],
     [0.741, -0.165],
   ] as const) {
     const post = new T.Mesh(new T.CylinderGeometry(0.001, 0.001, boardY - cavityY, 6), poles);
@@ -306,7 +364,8 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   };
 }
 
-function build(scene: T.Scene, layout: Layout) {
+function build(scene: T.Scene, layout: Layout, floor: T.Group) {
+  const metal = !!layout.card.scale_ratio;
   const { wires, card } = layout,
     ranks = card.ranks;
   const keyCount = wires.length / ranks;
@@ -323,6 +382,24 @@ function build(scene: T.Scene, layout: Layout) {
     ebony = mat(0x151917, 0.05, 0.25),
     red = mat(0x932928),
     steel = mat(0xbfc5bc, 0.39);
+  if (metal) {
+    const finishes: [T.MeshStandardMaterial, number, number][] = [
+      [jade, 0xca8421, 0.21],
+      [shade, 0x734415, 0.52],
+      [red, 0x884412, 0.29],
+      [maple, 0xc98a33, 0.37],
+      [ivory, 0xffdf82, 0.18],
+      [dark, 0x301705, 0.3],
+      [satin, 0x875619, 0.52],
+      [ebony, 0x735022, 0.24],
+      [steel, 0xffdb77, 0.19],
+    ];
+    for (const [m, hue, rough] of finishes) {
+      m.color.setHex(hue);
+      m.metalness = 0.81;
+      m.roughness = rough;
+    }
+  }
   const groups = new Map<T.Material, T.BufferGeometry[]>();
   const stationary = [steel.clone(), gold.clone()];
   function piece(g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number, rot = 0) {
@@ -361,18 +438,21 @@ function build(scene: T.Scene, layout: Layout) {
   const board = new T.ShapeGeometry(new T.Shape(side.map((p) => new T.Vector2(p.x, Math.max(0, p.y)))));
   const uv = board.getAttribute("uv");
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / width, uv.getY(i) / (low.length + margin));
-  const skins = [grain(false), grain(true)];
-  const varnish = new T.MeshStandardMaterial({ map: skins[0]!, roughness: 0.57 });
+  const skins: T.DataTexture[] = [];
+  const finish = (wood: string) => {
+    const cedar = wood.startsWith("cedar");
+    return (skins[Number(cedar)] ??= grain(cedar));
+  };
+  const varnish = metal
+    ? engravedBoard(width, low.length + margin, card.vent_y!)
+    : new T.MeshStandardMaterial({ map: finish(layout.wood), roughness: 0.57 });
   const plate: T.Mesh = new T.Mesh(board.rotateX(-Math.PI / 2), varnish);
   plate.receiveShadow = true;
   root.add(plate);
   const nx = Math.round(width / card.mesh) + 1,
     ny = Math.round((low.length + margin) / card.mesh) + 1;
-  const heat = canvas(nx, ny),
-    pixels = heat.ctx.createImageData(nx, ny);
-  const fieldMat = new T.MeshBasicMaterial({ map: heat.tex });
-  heat.tex.generateMipmaps = false;
-  heat.tex.minFilter = T.LinearFilter;
+  const { tex: heat, pixels } = heatMap(nx, ny);
+  const fieldMat = new T.MeshBasicMaterial({ map: heat });
   const ramps = [0x092027, 0x0d6670, 0x2cc9af, 0xffd16e, 0xff6c37, 0xfff4d8].map((x) => new T.Color(x));
   const colours = Array.from({ length: 256 }, (_, j) => {
     const f = j / 51,
@@ -396,8 +476,8 @@ function build(scene: T.Scene, layout: Layout) {
     ] as const)
       line(m, v(a.x, y, -a.y), v(b.x, y, -b.y), w, h);
   }
-  const showLid = decoration(root, side, width);
-  const floor = platform(root, width);
+  const showLid = decoration(root, side, width, card.scale_ratio);
+
   // Keywell, liners, nameboard, wrest plank and nut.
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
@@ -407,13 +487,16 @@ function build(scene: T.Scene, layout: Layout) {
   box(oldGold, mid, 0, 0.12, 0.324, 0.054, 0.006);
   box(ivory, mid, 0, 0.124, 0.312, 0.044, 0.004);
   const label = canvas(1024, 144);
-  label.ctx.fillStyle = "#ffe5ac";
-  label.ctx.fillRect(0, 0, 1024, 144);
-  label.ctx.fillStyle = "#351812";
-  label.ctx.font = "56px Georgia";
-  label.ctx.textAlign = "center";
-  label.ctx.fillText("✦   F R A N K E N S I M   ✦", 512, 94);
-  const plaque = new T.Mesh(new T.PlaneGeometry(0.302, 0.042), new T.MeshBasicMaterial({ map: label.tex }));
+  label.fillStyle = metal ? "#edbf58" : "#ffe5ac";
+  label.fillRect(0, 0, 1024, 144);
+  label.fillStyle = "#351812";
+  label.font = "56px Georgia";
+  label.textAlign = "center";
+  label.fillText(metal ? "✦    A U    ·    5 8 5    ✦" : "✦   F R A N K E N S I M   ✦", 512, 94);
+  const plaque = new T.Mesh(
+    new T.PlaneGeometry(0.302, 0.042),
+    new T.MeshBasicMaterial({ map: finishPainting(label) }),
+  );
   plaque.position.set(mid, 0, 0.127);
   root.add(plaque);
   box(ebony, mid, 0.007, 0, width, 0.013, 0.009);
@@ -428,24 +511,38 @@ function build(scene: T.Scene, layout: Layout) {
   const sharp = (i: number) => [1, 3, 6, 8, 10].includes(i % 12);
   const step = (width - 0.085) / wires.filter((w, i) => i % ranks === 0 && !sharp(w.key)).length;
   const keys: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>[] = [];
+  // Two profiles cover the entire keyboard. Move keys that are lit
+  // into their own draw only while they need individual emissive colour.
+  const resting = [false, true].map((black) => {
+    const profile = new RoundedBoxGeometry(
+      black ? 0.011 : step - 0.001,
+      black ? 0.021 : 0.025,
+      black ? 0.077 : 0.135,
+      2,
+      0.0016,
+    );
+    const bank = new T.InstancedMesh(profile, black ? ivory : ebony, keyCount);
+    bank.castShadow = bank.receiveShadow = true;
+    bank.frustumCulled = false;
+    bank.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    bank.count = 0;
+    root.add(bank);
+    return bank;
+  });
   let cursor = 0.0425;
   for (let i = 0; i < keyCount; i++) {
     const black = sharp(wires[i * ranks]!.key);
     const x = cursor + (black ? 0 : step / 2);
     if (!black) cursor += step;
-    const mesh = new T.Mesh(
-      new RoundedBoxGeometry(
-        black ? 0.011 : step - 0.001,
-        black ? 0.021 : 0.025,
-        black ? 0.077 : 0.135,
-        2,
-        0.0016,
-      ),
-      (black ? ivory : ebony).clone(),
-    );
+    const bank = resting[Number(black)]!;
+    const mesh = new T.Mesh(bank.geometry, bank.material.clone());
     mesh.position.set(x, black ? -0.035 : -0.056, black ? 0.162 : 0.191);
     mesh.castShadow = mesh.receiveShadow = true;
     mesh.userData.y = mesh.position.y;
+    mesh.userData.bank = bank;
+    mesh.updateMatrix();
+    mesh.visible = false;
+    bank.setMatrixAt(bank.count++, mesh.matrix);
     keys.push(mesh);
     root.add(mesh);
     if (!black) {
@@ -455,7 +552,7 @@ function build(scene: T.Scene, layout: Layout) {
   }
   // The gilded rose and its two concentric filigree rings.
   const rx = 0.223,
-    rz = -0.553;
+    rz = -(card.vent_y ?? 0.553);
   cyl(dark, rx, 0.0007, rz, 0.065, 0.001);
   for (const r of [0.067, 0.062, 0.053, 0.023, 0.011])
     piece(new T.TorusGeometry(r, 0.0018, 6, 64).rotateX(-Math.PI / 2), gold, rx, 0.002, rz);
@@ -472,18 +569,23 @@ function build(scene: T.Scene, layout: Layout) {
   }
   const bridge = (w: Wire) => v(w.x, card.bridge_height_m / 2, -w.length);
   const wires3: T.Mesh<T.BoxGeometry, T.MeshStandardMaterial>[] = [];
-  const jacks: T.Mesh[] = [];
+
   // Illustrative hardwood tongue, brass pivot, tongue spring and cloth flag.
   // Merge the coloured details per follower so each travels as one unit.
-  const jackMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.42 });
+  const jackMat = new T.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: metal ? 0.27 : 0.42,
+    metalness: metal ? 0.76 : 0,
+  });
   const jackBody = (face: number) => {
     const carved: T.BufferGeometry[] = [];
     function carve(g: T.BufferGeometry, x: number, y: number, z: number, ink: number) {
       const a = g.index ? g.toNonIndexed() : g;
       a.translate(face * x, y, z);
       const count = a.attributes.position!.count;
-      const rgb = new T.Color(ink),
-        colour = new Float32Array(count * 3);
+      const rgb = new T.Color(ink);
+      if (metal) rgb.lerp(new T.Color(0xfbb946), 0.56);
+      const colour = new Float32Array(count * 3);
       for (let i = 0; i < count; i++) rgb.toArray(colour, 3 * i);
       a.setAttribute("color", new T.BufferAttribute(colour, 3));
       carved.push(a);
@@ -504,7 +606,16 @@ function build(scene: T.Scene, layout: Layout) {
     carve(new T.BoxGeometry(0.00032, 0.013, 0.00042), -0.00177, 0.001, 0, 0xeab353);
     return mergeGeometries(carved);
   };
-  const bodies = [jackBody(1), jackBody(-1)];
+  // Two draws for all moving followers. Their stroke only changes the
+  // vertical translation. Never rebuild the carving or resend it per key.
+  const jacks = [1, -1].map((face) => {
+    const bank = new T.InstancedMesh(jackBody(face), jackMat, keyCount);
+    bank.instanceMatrix.setUsage(T.DynamicDrawUsage);
+    bank.frustumCulled = false;
+    root.add(bank);
+    return bank;
+  });
+  const lift = new Uint8Array(wires.length);
   for (const [i, w] of wires.entries()) {
     if (i % ranks === 0 && i) {
       const a = bridge(wires[i - ranks]!),
@@ -526,10 +637,15 @@ function build(scene: T.Scene, layout: Layout) {
     wire.visible = false;
     root.add(wire);
     wires3.push(wire);
-    const jack = new T.Mesh(bodies[i % ranks]!, jackMat);
-    jack.position.set(w.x + (i % ranks ? 1 : -1) * (card.leaf_length_m - w.overlap), 0.012, -w.pluck);
-    jacks.push(jack);
-    root.add(jack);
+    const jack = jacks[i % ranks]!;
+    jack.setMatrixAt(
+      Math.floor(i / ranks),
+      new T.Matrix4().makeTranslation(
+        w.x + (i % ranks ? 1 : -1) * (card.leaf_length_m - w.overlap),
+        0.012,
+        -w.pluck,
+      ),
+    );
   }
   for (const [m, parts] of groups) {
     const mesh = new T.Mesh(mergeGeometries(parts), m);
@@ -539,14 +655,14 @@ function build(scene: T.Scene, layout: Layout) {
   }
   // Soft pool of contact shadow beneath the legs, outside the solved domain.
   const shadow = canvas(256, 256);
-  const pool = shadow.ctx.createRadialGradient(128, 128, 10, 128, 128, 128);
+  const pool = shadow.createRadialGradient(128, 128, 10, 128, 128, 128);
   pool.addColorStop(0, "#000b");
   pool.addColorStop(1, "#0000");
-  shadow.ctx.fillStyle = pool;
-  shadow.ctx.fillRect(0, 0, 256, 256);
+  shadow.fillStyle = pool;
+  shadow.fillRect(0, 0, 256, 256);
   const shadePlane = new T.Mesh(
     new T.PlaneGeometry(1.7, 2.7),
-    new T.MeshBasicMaterial({ map: shadow.tex, transparent: true, depthWrite: false }),
+    new T.MeshBasicMaterial({ map: finishPainting(shadow), transparent: true, depthWrite: false }),
   );
   shadePlane.rotation.x = -Math.PI / 2;
   shadePlane.position.set(0.35, -0.626, -0.51);
@@ -572,17 +688,20 @@ function build(scene: T.Scene, layout: Layout) {
     root.visible = !split;
     cut.root.visible = !!split;
     if (split) {
+      floor.visible = false;
       cut.paint(split);
       return;
     }
     const n = wires.length;
     const read = (j: number) => (offset < 0 ? 0 : table[offset + j]!);
     const field = view === "field" || view === "air";
-    varnish.map = skins[Number(take.wood.startsWith("cedar"))]!;
+    if (!metal) varnish.map = finish(take.wood);
     plate.material = field ? fieldMat : varnish;
     showLid(view === "case");
     shadePlane.visible = floor.visible = !field && view !== "bridge";
     for (const m of stationary) m.visible = !field;
+    let moved = false,
+      keyboardDirty = false;
     for (let i = 0; i < keyCount; i++) {
       let energy = 0;
       for (let j = i * ranks; j < (i + 1) * ranks; j++) {
@@ -596,26 +715,46 @@ function build(scene: T.Scene, layout: Layout) {
         wire.material.color.setScalar(0.15 * a);
         wire.material.emissive.setHex(wires[j]!.key >= 60 ? 0xff9e33 : 0x1bdbc0);
         wire.material.emissiveIntensity = 6 * a;
-        jacks[j]!.position.y = 0.012 + (card.travel_m * read(j)) / 255;
+        if (lift[j] !== read(j)) {
+          lift[j] = read(j);
+          jacks[j % ranks]!.instanceMatrix.array[16 * i + 13] = 0.012 + (card.travel_m * read(j)) / 255;
+          moved = true;
+        }
       }
       const key = keys[i]!;
+      const lit = energy > 0 || read(i * ranks) > 0;
+      if (lit !== key.visible) keyboardDirty = true;
+      key.visible = lit;
+      if (!lit) continue;
       key.position.y = key.userData.y - (card.travel_m * read(i * ranks)) / 255;
       key.material.emissive.setHex(wires[i * ranks]!.key >= 60 ? 0xff871e : 0x0ec6ac);
       key.material.emissiveIntensity = 2.5 * Math.sqrt(energy);
     }
+    if (keyboardDirty) {
+      for (const bank of resting) bank.count = 0;
+      for (const key of keys) {
+        if (key.visible) continue;
+        const bank: T.InstancedMesh = key.userData.bank;
+        key.position.y = key.userData.y;
+        key.updateMatrix();
+        bank.setMatrixAt(bank.count++, key.matrix);
+      }
+      for (const bank of resting) bank.instanceMatrix.needsUpdate = true;
+    }
+    if (moved) for (const bank of jacks) bank.instanceMatrix.needsUpdate = true;
     if (field) {
       for (let j = 0; j < layout.nodes.length; j++) {
         const [x, y] = layout.nodes[j]!,
-          k = 4 * ((ny - 1 - y) * nx + x);
+          k = 4 * (y * nx + x);
         const value = fieldCodes[j]!;
         const col = pickColour(value);
-        pixels.data[k] = col.r;
-        pixels.data[k + 1] = col.g;
-        pixels.data[k + 2] = col.b;
-        pixels.data[k + 3] = 255;
+        pixels[k] = col.r;
+        pixels[k + 1] = col.g;
+        pixels[k + 2] = col.b;
+        pixels[k + 3] = 255;
       }
-      heat.ctx.putImageData(pixels, 0, 0);
-      heat.tex.needsUpdate = true;
+
+      heat.needsUpdate = true;
     }
   }
   return { root, frame, mid, keys, plate, cut };
@@ -645,8 +784,9 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   scene.add(root);
   const brass = mat(0xe6a347, 0.52, 0.29),
     ebony = mat(0x251617, 0, 0.5);
-  const maple = mat(0x87421f, 0, 0.4);
-  const { tex, ctx: c } = canvas(256, 768);
+  const metal = !!card.scale_ratio;
+  const maple = metal ? mat(0xd89838, 0.74, 0.31) : mat(0x87421f, 0, 0.4);
+  const c = canvas(256, 768);
   c.fillStyle = "#f4c491";
   c.fillRect(0, 0, 256, 768);
   for (let i = 0; i < 400; i++) {
@@ -657,7 +797,11 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
     c.bezierCurveTo(pos + 6, 260, pos - 7, 391, pos + 4, 768);
     c.stroke();
   }
-  maple.map = tex;
+  if (!metal) maple.map = finishPainting(c);
+  else {
+    ebony.color.setHex(0x7b4618);
+    ebony.metalness = 0.75;
+  }
   const part = (g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number, parent = carrier) => {
     const mesh = new T.Mesh(g, m);
     mesh.castShadow = mesh.receiveShadow = true;
@@ -692,14 +836,14 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   // The supported part is the small-slope cubic at the measured
   // contact. The short free overhang continues along the tangent.
   const count = 36;
-  const quill = mat(0xffe7ae, 0.09, 0.33);
+  const quill = metal ? mat(0xffd973, 0.72, 0.23) : mat(0xffe7ae, 0.09, 0.33);
   const leaf = part(new T.BoxGeometry(1, 1, 1, count, 1, 1), quill, 0, 0, 0);
   const pos = leaf.geometry.getAttribute("position");
   const rest = pos.clone();
   leaf.frustumCulled = false;
   const arrow = new T.ArrowHelper(v(0, 1, 0), v(0, 0, 0), 1, 0x68ffe6);
   root.add(arrow);
-  const { tex: grid, ctx: g } = canvas(1152, 768);
+  const g = canvas(1152, 768);
   g.fillStyle = "#071319";
   g.fillRect(0, 0, 1152, 768);
   for (let i = 0; i < 25; i++) {
@@ -713,6 +857,7 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   fade.addColorStop(1, "#000811f3");
   g.fillStyle = fade;
   g.fillRect(0, 0, 1152, 768);
+  const grid = finishPainting(g);
   grid.wrapS = grid.wrapT = T.RepeatWrapping;
   grid.repeat.set(5, 5);
   const back = part(
@@ -737,7 +882,7 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
       mesh.position.y = a.lift + w.diameter * 500;
       mesh.scale.set(w.diameter * 1000, w.diameter * 1000, 1);
     }
-    wireMat.color.setHex(w.brass ? 0xeec379 : 0xd2edeb);
+    wireMat.color.setHex(metal || w.brass ? 0xeec379 : 0xd2edeb);
     leaf.visible = !a.returning;
     for (let i = 0; i < pos.count; i++) {
       const u = (rest.getX(i) + 0.5) * span,
@@ -759,15 +904,50 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   return { root, draw };
 }
 
-export async function createStage(surface: HTMLCanvasElement, layout: Layout, badge: HTMLElement) {
+export async function createStage(
+  surface: HTMLCanvasElement,
+  layout: Layout,
+  badge: HTMLElement,
+  wake: () => void,
+) {
   const api = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
   const adapter = api?.requestAdapter().catch(() => null);
   const scene = new T.Scene();
   scene.environment = studio();
   scene.environmentIntensity = 0.38;
   const camera = new T.PerspectiveCamera(32, 1, 0.004, 18);
-  const instrument = build(scene, layout);
-  const action = microscope(scene, layout.card);
+  const floor = platform(scene, (layout.wires.length / layout.card.ranks + 5) * layout.card.pitch_m);
+  // Cedar and spruce share a scale. Retain at most two geometries and
+  // a single room. Construct the pluck microscope only on first use.
+  type Model = { instrument: ReturnType<typeof build>; action?: ReturnType<typeof microscope> };
+  const models = new Map<number, Model>();
+  function prepare(t: Layout) {
+    const scale = t.card.scale_ratio ?? 1;
+    let model = models.get(scale);
+    if (!model) {
+      const instrument = build(scene, t, floor);
+      instrument.root.visible = instrument.cut.root.visible = false;
+      model = { instrument };
+      models.set(scale, model);
+    }
+    return model;
+  }
+  let current = prepare(layout),
+    instrument = current.instrument;
+  instrument.root.visible = true;
+  scene.environmentIntensity = layout.card.scale_ratio ? 0.69 : 0.38;
+  function activate(next: Layout) {
+    const model = prepare(next);
+    layout = next;
+    if (model === current) return;
+    instrument.root.visible = instrument.cut.root.visible = false;
+    if (current.action) current.action.root.visible = false;
+    current = model;
+    instrument = model.instrument;
+    actionStamp = "";
+    scene.environmentIntensity = layout.card.scale_ratio ? 0.69 : 0.38;
+    pose();
+  }
   let actionStamp = "";
   scene.add(new T.HemisphereLight(0xffefdc, 0xaca491, 0.44));
   const lamp = (p: T.Vector3, c: number, intensity: number) => {
@@ -804,16 +984,17 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
       h = el.clientHeight;
     if (!w || !h) return;
     const aspect = w / h;
+    const ratio = layout.card.scale_ratio ?? 1;
     const shots = {
       action: [v(0.185, 0.103, 0), 0.252, 0.167, 1.54, 1.25],
-      full: [v(0.34, -0.096, -0.47), 1.065, 0.333, 2.32, 2.01],
+      full: [v(0.34, -0.096, -0.47 * ratio), 1.065, 0.333, 0.91 + 1.41 * ratio, 1.8 + 0.21 * ratio],
       keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
-      field: [v(0.4, 0, -0.66), 1.569, 1.56, 2.04, 1.11],
-      cut: [v(0.365, -0.014, -0.68), 1.43, 0.425, 1.96, 1.28],
-      bridge: [v(0.365, 0, -0.682), 1.36, 1.13, 1.9, 1.101],
-      rose: [v(0.223, 0.004, -0.553), 0.86, 0.96, 0.42, 0.29],
-      pluck: [v(0.394, 0.019, -0.059), 0.32, 0.674, 0.34, 0.161],
-      lid: [v(0.15, 0.285, -0.526), 1.465, 0.17, 1.98, 0.89],
+      field: [v(0.4, 0, -0.66 * ratio), 1.569, 1.56, 0.47 + 1.57 * ratio, 1.11],
+      cut: [v(0.365, -0.014, -0.68 * ratio), 1.43, 0.425, 0.61 + 1.35 * ratio, 1.28],
+      bridge: [v(0.365, 0, -0.682 * ratio), 1.36, 1.13, 0.51 + 1.39 * ratio, 1.101],
+      rose: [v(0.223, 0.004, -(layout.card.vent_y ?? 0.553)), 0.86, 0.96, 0.42, 0.29],
+      pluck: [v(0.394, 0.019, -0.059 * ratio), 0.32, 0.674, 0.34, 0.161],
+      lid: [v(0.15, 0.285, -0.526 * ratio), 1.465, 0.17, 0.54 + 1.44 * ratio, 0.89],
     } as const;
     const shot =
       view === "jack"
@@ -839,6 +1020,7 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     camera.updateProjectionMatrix();
     dirty = true;
     rev++;
+    wake();
   };
   function resize() {
     if (el.clientWidth && el.clientHeight) {
@@ -856,12 +1038,17 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     if ("renderAsync" in driver) await driver.renderAsync(scene, camera);
     else driver.render(scene, camera);
   }
+  const bounds = new ResizeObserver(resize);
   function fallback() {
     if (driver) {
+      bounds.disconnect();
       driver.dispose();
       const replacement = el.cloneNode(false) as HTMLCanvasElement;
       el.replaceWith(replacement);
       el = replacement;
+      for (const key of ["preset", "take", "view", "frame", "idle", "action", "resolution", "draws"])
+        delete el.dataset[key];
+      el.style.visibility = "hidden";
     }
     const gl = new T.WebGLRenderer({ canvas: el, antialias: true, alpha: true });
     gl.toneMapping = T.AgXToneMapping;
@@ -909,58 +1096,73 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
       el.dataset.preset = info.visualPreset.name;
       el.dataset.renderer = badge.textContent = "FrankenThreeD · WebGPU · Cinematic";
       gpu.onDeviceLost = () => {
-        badge.textContent = "Device lost · Reload to restore 3D";
+        if (driver !== gpu) return;
+        try {
+          pointers.clear();
+          fallback();
+          attach();
+          busy = false;
+          dirty = true;
+          rev++;
+          wake();
+        } catch (e) {
+          badge.textContent = "Graphics interrupted · Reload to restore 3D";
+          console.error(e);
+        }
       };
     } catch (e) {
       console.warn("WebGPU unavailable", e);
       fallback();
     }
   } else fallback();
-  new ResizeObserver(resize).observe(el);
   const pointers = new Map<number, T.Vector2>();
   const zoom = (factor: number) => {
     dolly = T.MathUtils.clamp(dolly * factor, 0.18, 2.2);
     pose();
   };
-  el.addEventListener("contextmenu", (e) => e.preventDefault());
-  el.addEventListener("pointerdown", (e) => {
-    pointers.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
-    el.setPointerCapture(e.pointerId);
-  });
-  el.addEventListener("pointermove", (e) => {
-    const prev = pointers.get(e.pointerId);
-    if (!prev) return;
-    const p = new T.Vector2(e.clientX, e.clientY);
-    const [other] = [...pointers.values()].filter((x) => x !== prev);
-    if (other) zoom(prev.distanceTo(other) / Math.max(1, p.distanceTo(other)));
-    const dx = p.x - prev.x,
-      dy = p.y - prev.y;
-    if (e.buttons === 2 || e.shiftKey || other) {
-      const scale = dolly * (other ? 0.00055 : 0.0011);
-      pan.add(v(-dx * scale, dy * scale, 0).applyQuaternion(camera.quaternion));
-    } else {
-      yaw -= dx * 0.007;
-      alt = T.MathUtils.clamp(alt + dy * 0.005, -1.5, 1.5);
-    }
-    pointers.set(e.pointerId, p);
-    pose();
-  });
-  el.addEventListener("lostpointercapture", (e) => {
-    pointers.delete(e.pointerId);
-  });
-  el.addEventListener(
-    "wheel",
-    (e) => {
-      e.preventDefault();
-      zoom(Math.exp(e.deltaY * 0.001));
-    },
-    { passive: false },
-  );
+  function attach() {
+    bounds.observe(el);
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("pointerdown", (e) => {
+      pointers.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
+      el.setPointerCapture(e.pointerId);
+    });
+    el.addEventListener("pointermove", (e) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      const p = new T.Vector2(e.clientX, e.clientY);
+      const [other] = [...pointers.values()].filter((x) => x !== prev);
+      if (other) zoom(prev.distanceTo(other) / Math.max(1, p.distanceTo(other)));
+      const dx = p.x - prev.x,
+        dy = p.y - prev.y;
+      if (e.buttons === 2 || e.shiftKey || other) {
+        const scale = dolly * (other ? 0.00055 : 0.0011);
+        pan.add(v(-dx * scale, dy * scale, 0).applyQuaternion(camera.quaternion));
+      } else {
+        yaw -= dx * 0.007;
+        alt = T.MathUtils.clamp(alt + dy * 0.005, -1.5, 1.5);
+      }
+      pointers.set(e.pointerId, p);
+      pose();
+    });
+    el.addEventListener("lostpointercapture", (e) => {
+      pointers.delete(e.pointerId);
+    });
+    el.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        zoom(Math.exp(e.deltaY * 0.001));
+      },
+      { passive: false },
+    );
+    el.addEventListener("dblclick", () => aim(lens));
+  }
+  attach();
   function aim(name: typeof lens) {
     lens = name;
     select(view);
   }
-  el.addEventListener("dblclick", () => aim(lens));
   function project(x: number, y: number, z: number) {
     const p = v(x, y, z).project(camera);
     return { x: (p.x + 1) * 0.5 * el.clientWidth, y: (1 - p.y) * 0.5 * el.clientHeight, z: p.z };
@@ -992,8 +1194,12 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     dolly = 1;
     lastFrame = -2;
     actionStamp = "";
-    resize();
+    // Pose changes share the same canvas. The observer handles real
+    // size changes, including a view returning from display:none.
+    pose();
   }
+  let debt = 0,
+    previous = -1;
   function update(
     take: Layout & { id: string },
     table: Uint8Array,
@@ -1001,45 +1207,80 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     codes: Int16Array,
     split?: CrossSection,
     close?: ActionFrame,
+    live = false,
   ) {
     if (busy || (diagram(view) && !close)) return;
+    // Restore full native output immediately on pause. During sustained
+    // backlog use the same cinematic temporal upscaler as the cello.
+    if ("renderAsync" in driver) {
+      if (!live || index < previous || index > previous + 6) debt = 0;
+      else if (index > previous && debt < 6) debt = Math.max(0, debt + (index > previous + 1 ? 2 : -1));
+      const scale = debt >= 6 ? 0.8 : 1;
+      if (driver.getRenderScale() !== scale) {
+        driver.setRenderScale(scale);
+        dirty = true;
+      }
+      previous = index;
+    }
     const stamp = close ? [close.id, close.returning, close.sample].join("/") : "";
     const changed = stamp !== actionStamp || dirty || index !== lastFrame || take.id !== lastId;
-    if (!changed && !refine) return;
+    if (!changed && (live || !refine)) return;
     const stride = 2 * take.wires.length;
     if (changed) {
-      action.root.visible = !!close;
+      if (current.action) current.action.root.visible = !!close;
       actionStamp = stamp;
       if (close) {
         instrument.root.visible = instrument.cut.root.visible = false;
+        floor.visible = false;
+        const action = (current.action ??= microscope(scene, layout.card));
+        action.root.visible = true;
         action.draw(close);
       } else instrument.frame(take, table, index * stride, view, codes, split);
-      refine = "renderAsync" in driver ? 11 : 0;
+      // The light probes need a few captures before the 12 temporal
+      // samples can accumulate. Stop immediately on reuse, even on a
+      // fast GPU. The cap also lets an ineligible scene go fully idle.
+      refine = "renderAsync" in driver ? 18 : 0;
     } else refine--;
     lastFrame = index;
     lastId = take.id;
     dirty = false;
     busy = true;
-    const start = rev;
+    const start = rev,
+      active = driver;
     render()
       .then(() => {
         if (start === rev) {
           el.dataset.frame = String(index);
+          if ("renderAsync" in active) {
+            const info = active.info.f3d;
+            el.dataset.resolution = String(active.getRenderScale());
+            if (info.nativeDrawCalls) el.dataset.draws = String(info.nativeDrawCalls);
+            if (info.idle) {
+              el.dataset.idle = info.idle.reason;
+              if (info.idle.reason === "converged-reuse") refine = 0;
+            }
+          }
           el.dataset.take = take.id;
           el.dataset.view = view;
           el.dataset.action = stamp;
         }
       })
       .catch((e) => {
+        if (driver !== active) return;
         badge.textContent = "3D frame failed · Reload to retry";
         console.error(e);
       })
       .finally(() => {
-        busy = false;
+        if (active === driver) {
+          busy = false;
+          wake();
+        }
       });
   }
   return {
     select,
+    prepare,
+    activate,
     update,
     zoom,
     aim,

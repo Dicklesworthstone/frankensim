@@ -13,8 +13,23 @@ const dir = process.env.K208_SITE;
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const library = process.env.PLAYWRIGHT_MODULE ?? "playwright";
 const read = (name) => readFile(join(dir, "data", "k208-cantabile", name));
-test("G5. Both soundboards bind every audio and motion asset", { skip: !dir }, async () => {
-  const [a, b, c, d] = JSON.parse(gunzipSync(await read("index.json.gz")));
+async function performances() {
+  const catalog = JSON.parse(await read("catalog.json"));
+  return Promise.all(
+    catalog.map(async (entry) => {
+      const data = await read(entry.file);
+      assert.equal(sha(data), entry.sha);
+      const json = gunzipSync(data);
+      assert.equal(sha(json), entry.decoded);
+      const t = JSON.parse(json);
+      assert.equal(t.id, entry.id);
+      assert.equal(t.wood, entry.wood);
+      return t;
+    }),
+  );
+}
+test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, async () => {
+  const [a, b, c, d, metal, lower] = await performances();
   assert.deepEqual(a.events, b.events);
   assert.notEqual(a.assets.room.pcm, b.assets.room.pcm);
   assert.equal(new Set([a, b, c, d].map((t) => t.id)).size, 4);
@@ -35,9 +50,32 @@ test("G5. Both soundboards bind every audio and motion asset", { skip: !dir }, a
       [h, i] = lowered.assets.room.partials_uPa[0];
     assert.ok(h / f < i / g && h / f < 0.5);
   }
-  for (const t of [a, b, c, d]) {
+  const all = [a, b, c, d];
+  if (metal) {
+    all.push(metal, lower);
+    assert.equal(new Set(all.map((t) => t.id)).size, 6);
+    assert.deepEqual(metal.frequencies, lower.frequencies);
+    assert.notDeepEqual(a.frequencies, metal.frequencies);
+    assert.notDeepEqual(metal.escapes, lower.escapes);
+    for (const t of [metal, lower]) {
+      assert.equal(t.card.rho, 13600);
+      assert.equal(t.card.proof_pa, 900e6);
+      assert.equal(t.card.concert_hz, 440);
+      assert.equal(t.card.bridge_modulus_pa, t.card.el);
+      assert.equal(t.card.leaf_e, t.card.el);
+      assert.notEqual(t.assets.room.pcm, a.assets.room.pcm);
+      for (const [i, w] of t.wires.entries()) {
+        assert.ok(Math.abs(w.length * 1.5 - a.wires[i].length) < 1e-9);
+        const area = (Math.PI * w.diameter ** 2) / 4;
+        const f = Math.sqrt((w.tension + w.ei * (Math.PI / w.length) ** 2) / w.mu) / (2 * w.length);
+        assert.ok(Math.abs(f - 440 * 2 ** ((w.key - 69) / 12)) < 1e-8);
+        assert.ok(w.tension / area < t.card.proof_pa);
+      }
+    }
+  }
+  for (const t of all) {
     assert.deepEqual(t.events, a.events);
-    assert.equal(t.volumes, 134);
+    assert.equal(t.volumes, t.card.scale_ratio ? 97 : 134);
     assert.equal(t.frequencies.length, 24);
     assert.equal(t.assets.room.channels, 2);
     assert.equal(t.assets.seat.channels, 1);
@@ -69,7 +107,7 @@ for (const engine of ["chromium", "webkit"]) {
       preview: { host: "127.0.0.1", port: 0, open: false },
     });
     try {
-      const [a, b, c, d] = JSON.parse(gunzipSync(await read("index.json.gz")));
+      const [a, b, c, d, gold, low] = await performances();
       const page = await browser.newPage({ viewport: { width: 1360, height: 860 } });
       const errors = [];
       page.on("pageerror", (e) => errors.push(e.message));
@@ -121,7 +159,12 @@ for (const engine of ["chromium", "webkit"]) {
       );
       assert.deepEqual(
         requests.filter((n) => n.endsWith(".gz")).sort(),
-        ["index.json.gz", a.assets.keys.file, a.assets.force.file, a.assets.breath.file].sort(),
+        [
+          a.id.slice(0, 12) + "-score.json.gz",
+          a.assets.keys.file,
+          a.assets.force.file,
+          a.assets.breath.file,
+        ].sort(),
       );
       assert.equal(await page.locator("#bar option").count(), 50);
       const renderer = await page.locator("#renderer").innerText();
@@ -132,19 +175,20 @@ for (const engine of ["chromium", "webkit"]) {
       await player.click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 0.2);
       await player.click();
-      const pcm = await page.evaluate(async () => {
-        const data = window.lastBuffer;
-        const out = new Int16Array(data.length * data.numberOfChannels);
-        for (let ch = 0; ch < data.numberOfChannels; ch++) {
-          const track = data.getChannelData(ch);
-          for (let i = 0; i < track.length; i++)
-            out[i * data.numberOfChannels + ch] = Math.round(track[i] * 32768);
-        }
-        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", out)), (v) =>
-          v.toString(16).padStart(2, "0"),
-        ).join("");
-      });
-      assert.equal(pcm, a.assets[await page.locator("#mic").inputValue()].pcm);
+      const pcm = () =>
+        page.evaluate(async () => {
+          const data = window.lastBuffer;
+          const out = new Int16Array(data.length * data.numberOfChannels);
+          for (let ch = 0; ch < data.numberOfChannels; ch++) {
+            const track = data.getChannelData(ch);
+            for (let i = 0; i < track.length; i++)
+              out[i * data.numberOfChannels + ch] = Math.round(track[i] * 32768);
+          }
+          return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", out)), (v) =>
+            v.toString(16).padStart(2, "0"),
+          ).join("");
+        });
+      assert.equal(await pcm(), a.assets[await page.locator("#mic").inputValue()].pcm);
       const click = (s) => page.locator(s).click();
       const choose = (v) => click('button[data-view="' + v + '"]');
       const waitChart = async (t) =>
@@ -184,6 +228,24 @@ for (const engine of ["chromium", "webkit"]) {
       await click("[data-layer=signed]");
       await click("#openCase");
       await page.waitForFunction(() => document.querySelector("#scale").textContent.includes("±12"));
+      if (gold) {
+        const where = await page.locator("#seek").inputValue();
+        await click("#alloy");
+        await onFrame(low.id, "air");
+        assert.equal(await page.locator("#seek").inputValue(), where);
+        assert.equal(await page.locator("#wood").inputValue(), "gold");
+        assert.equal(await page.locator("#alloy").getAttribute("aria-pressed"), "true");
+        assert.match(await page.locator("#specimen").innerText(), /14K.*dB/);
+        assert.equal(await page.locator("#mic").inputValue(), "seat");
+        await click("#whyGold");
+        await page.waitForFunction(() => document.querySelector("#stretch").textContent.includes("900 MPa"));
+        await page.locator("#goldKey").selectOption("36");
+        assert.match(await page.locator("#stretch").textContent(), /C2/);
+        await page.keyboard.press("Escape");
+        await click("#alloy");
+        await onFrame(d.id, "air");
+        assert.equal(await page.locator("#wood").inputValue(), "1");
+      }
       await page.locator("#voicing").selectOption("0");
       await onFrame(b.id, "air");
       await page.locator("#wood").selectOption("0");
@@ -211,6 +273,19 @@ for (const engine of ["chromium", "webkit"]) {
       await onFrame(b.id, "field");
       console.log(engine, "switch ms", Math.round(performance.now() - t0));
       assert.equal(await player.getAttribute("aria-label"), "Pause");
+      if (gold) {
+        const before = Number(await page.locator("#seek").inputValue());
+        await click("#alloy");
+        await onFrame(gold.id, "field");
+        assert.equal(await player.getAttribute("aria-label"), "Pause");
+        assert.ok(+(await page.locator("#seek").inputValue()) >= before);
+        assert.equal(await pcm(), gold.assets.seat.pcm);
+        await choose("pair");
+        await waitChart(gold);
+        await click("#alloy");
+        await waitChart(b);
+        assert.equal(await page.locator("#wood").inputValue(), "1");
+      }
       await player.click();
       await page.locator("#mic").selectOption("direct");
       await page.waitForFunction(() => document.body.dataset.mic === "direct");
@@ -283,6 +358,25 @@ for (const engine of ["chromium", "webkit"]) {
         await page.locator("[data-view=jack]").click();
         await page.waitForFunction(() => +document.querySelector("#detail").dataset.event > 2000);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+        if ((await performances()).length === 6) {
+          await page.locator("#alloy").click();
+          await page.waitForFunction(
+            () =>
+              document.documentElement.dataset.material === "gold" &&
+              document.querySelector("#detail").dataset.take === document.body.dataset.take,
+          );
+          assert.equal(await page.locator("#bar").inputValue(), "49");
+          await page.locator("#whyGold").click();
+          await page.waitForFunction(() => document.querySelector("#stretch").textContent.includes("A4"));
+          const box = await page.locator("#notes form button").boundingBox();
+          assert.ok(box && box.y >= 0 && box.y + box.height < 844);
+          await page.locator("#notes form button").click();
+          await page.locator("#play").click();
+          await page.waitForFunction(
+            () => document.querySelector("#play").getAttribute("aria-label") === "Pause",
+          );
+          await page.locator("#play").click();
+        }
         assert.deepEqual(remote, []);
         assert.deepEqual(errors, []);
       } finally {

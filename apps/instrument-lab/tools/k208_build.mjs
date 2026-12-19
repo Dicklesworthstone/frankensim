@@ -44,14 +44,28 @@ if (input === "--play") {
   const js = files.filter((f) => f.type === "chunk");
   if (js.length !== 1 || !Object.keys(js[0].modules).some((m) => m.endsWith("/three_renderer.mjs")))
     throw Error("Expected one bundle including FrankenThreeD");
-  const index = JSON.parse(gunzipSync(await readFile(join(source, "index.json.gz"))));
-  if (!index.every((t) => t.assets.keys && t.assets["cycle-0"] && t.assets["board-0"]))
-    throw Error("Expected paged K.208 data");
+  const catalog = JSON.parse(await readFile(join(source, "catalog.json"), "utf8"));
+  const takes = [];
+  for (const entry of catalog) {
+    if (entry.stagger || entry.wood === "cedar-western-red") continue;
+    const data = await readFile(join(source, entry.file));
+    const t = JSON.parse(gunzipSync(data));
+    if (
+      t.id !== entry.id ||
+      createHash("sha256").update(data).digest("hex") !== entry.sha ||
+      !t.assets.keys ||
+      !t.assets["cycle-0"] ||
+      !t.assets["board-0"]
+    )
+      throw Error("Expected paged K.208 data");
+    takes.push({ t, entry });
+  }
+  if (!takes.length) throw Error("Missing level quills");
   // The local preview references the existing, immutable library. Neither the
-  // other three takes nor inactive views go into the page or its startup path.
+  // other takes nor inactive views go into the page or its startup path.
   await mkdir(join(destination, "data"));
   await symlink(source, join(destination, "data", "k208-cantabile"), "dir");
-  if (process.argv.includes("--concert")) await makeConcert(index[0], source, destination, files, js[0].code);
+  if (process.argv.includes("--concert")) await makeConcert(takes, source, destination, files, js[0].code);
   if (process.platform === "darwin") {
     const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
     await writeFile(
@@ -88,8 +102,8 @@ function packJacks(raw) {
 }
 
 // One portable concert. Keep the complete force strips, both moving
-// jacks, chamber stereo and modal projections of this performance only.
-async function makeConcert(t, source, destination, files, code) {
+// jacks, chamber stereo and projections of each level instrument.
+async function makeConcert(takes, source, destination, files, code) {
   const sha = (b) => createHash("sha256").update(b).digest("hex");
   const pack = (x) => gzipSync(x, { level: 9, mtime: 0 });
   const parts = [];
@@ -99,54 +113,61 @@ async function makeConcert(t, source, destination, files, code) {
     for (let i = 0; i < b.length; i += 16384) parts.push("<span>" + b.slice(i, i + 16384) + "</span>");
     parts.push("</div>");
   };
-  const assets = {};
-  for (const [key, a] of Object.entries(t.assets)) {
-    if (!["room", "breath", "force", "keys", "modes"].includes(key) && !key.startsWith("jack-")) continue;
-    const path = join(source, a.file);
-    const original = await readFile(path);
-    if (sha(original) !== a.sha || a.take !== t.id) throw Error("Different take");
-    if (key === "room") {
-      const file = t.id.slice(0, 12) + "-room.mp3";
-      const pathOut = join(destination, file);
-      execFileSync("ffmpeg", [
-        "-v",
-        "error",
-        "-n",
-        "-threads",
-        "1",
-        "-i",
-        path,
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "160k",
-        "-threads",
-        "1",
-        pathOut,
-      ]);
-      const mp3 = await readFile(pathOut);
-      const pcm = execFileSync(
-        "ffmpeg",
-        ["-v", "error", "-threads", "1", "-i", pathOut, "-f", "s16le", "-"],
-        { maxBuffer: 80 * 1024 * 1024 },
-      );
-      if (pcm.length !== 4 * Math.round(t.seconds * t.rate)) throw Error("Concert sample count");
-      assets.room = { file, take: t.id, sha: sha(mp3), channels: 2, outline: a.outline };
-      append(file, mp3);
-    } else if (key.startsWith("jack-")) {
-      const raw = gunzipSync(original);
-      if (sha(raw) !== a.decoded) throw Error("Damaged jack strip");
-      const data = pack(packJacks(raw));
-      const hash = sha(data);
-      const file = t.id.slice(0, 12) + "-" + key + "-" + hash.slice(0, 12) + ".gz";
-      assets[key] = { ...a, file, sha: hash, delta: true };
-      append(file, data);
-    } else {
-      assets[key] = a;
-      append(a.file, original);
+  const catalog = [];
+  for (const { t, entry } of takes) {
+    const assets = {};
+    for (const [key, a] of Object.entries(t.assets)) {
+      if (!["room", "breath", "force", "keys", "modes"].includes(key) && !key.startsWith("jack-")) continue;
+      const path = join(source, a.file);
+      const original = await readFile(path);
+      if (sha(original) !== a.sha || a.take !== t.id) throw Error("Different take");
+      if (key === "room") {
+        const file = t.id.slice(0, 12) + "-room.mp3";
+        const pathOut = join(destination, file);
+        execFileSync("ffmpeg", [
+          "-v",
+          "error",
+          "-n",
+          "-threads",
+          "1",
+          "-i",
+          path,
+          "-c:a",
+          "libmp3lame",
+          "-b:a",
+          "160k",
+          "-threads",
+          "1",
+          pathOut,
+        ]);
+        const mp3 = await readFile(pathOut);
+        const pcm = execFileSync(
+          "ffmpeg",
+          ["-v", "error", "-threads", "1", "-i", pathOut, "-f", "s16le", "-"],
+          { maxBuffer: 80 * 1024 * 1024 },
+        );
+        if (pcm.length !== 4 * Math.round(t.seconds * t.rate)) throw Error("Concert sample count");
+        assets.room = { file, take: t.id, sha: sha(mp3), channels: 2, outline: a.outline };
+        append(file, mp3);
+      } else if (key.startsWith("jack-")) {
+        const raw = gunzipSync(original);
+        if (sha(raw) !== a.decoded) throw Error("Damaged jack strip");
+        const data = pack(packJacks(raw));
+        const hash = sha(data);
+        const file = t.id.slice(0, 12) + "-" + key + "-" + hash.slice(0, 12) + ".gz";
+        assets[key] = { ...a, file, sha: hash, delta: true };
+        append(file, data);
+      } else {
+        assets[key] = a;
+        append(a.file, original);
+      }
     }
+    const raw = Buffer.from(JSON.stringify({ ...t, assets }));
+    const data = pack(raw);
+    append(entry.file, data);
+    catalog.push({ ...entry, sha: sha(data), decoded: sha(raw) });
   }
-  append("index.json.gz", pack(JSON.stringify([{ ...t, assets }])));
+  append("catalog.json", Buffer.from(JSON.stringify(catalog)));
   append("app", pack(code));
   const html = (await readFile(join(destination, "harpsichord.html"), "utf8"))
     .replace(/<script [^>]*src="[^"]+"[^>]*><\/script>/, "")

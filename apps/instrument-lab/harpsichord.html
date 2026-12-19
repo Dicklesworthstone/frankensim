@@ -4,7 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="theme-color" content="#071214" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-24 -24 48 48'%3E%3Ccircle r='23' fill='%23071214'/%3E%3Cg fill='none' stroke='%23f7c981' stroke-width='2'%3E%3Ccircle r='20'/%3E%3Cellipse rx='6' ry='18'/%3E%3Cellipse rx='6' ry='18' transform='rotate(60)'/%3E%3Cellipse rx='6' ry='18' transform='rotate(-60)'/%3E%3C/g%3E%3C/svg%3E" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-24 -24 48 48'%3E%3Ccircle r='23' fill='%23071214'/%3E%3Cg fill='none' stroke='%23f7c981' stroke-width='2'%3E%3Ccircle r='20'/%3E%3Cellipse rx='6' ry='18'/%3E%3Cellipse rx='6' ry='18' transform='rotate(60)'/%3E%3Cellipse rx='6' ry='18' transform='rotate(-60)'/%3E%3C/g%3E%3C/svg%3E"
+    />
     <title>Harpsichord · Scarlatti K. 208 — FrankenSim</title>
     <meta
       name="description"
@@ -66,6 +69,15 @@
             </select></label
           >
         </div>
+      </section>
+      <section id="metals" hidden aria-label="Compare the instruments">
+        <button type="button" id="alloy" aria-pressed="false">
+          <span class="coin" aria-hidden="true">Au</span>
+          <span id="alloyAction">What if the entire harpsichord were made of 14K gold?</span>
+          <span aria-hidden="true">⇄</span>
+        </button>
+        <span id="specimen"></span>
+        <button type="button" id="whyGold">Why a shorter scale?</button>
       </section>
       <section id="desk" aria-label="Performance">
         <section id="transport">
@@ -361,11 +373,11 @@
         with the audio clock paused.
       </p>
       <p>
-        The player prescribes key travel. Each jack bends an acetal tongue tip against a moving wire. The
-        contact runs off the edge at a time set by the wire and leaf. Both 8′ registers play at equal
-        temperament, A4 = 440 Hz. Use the arrows to step between individual strokes, including the notes of a
-        rolled chord. The solid curve shows the chosen jack’s force. Its partner appears as a dashed curve. On
-        return, the tip pivots out of the way in a real instrument. Here the model bypasses that contact.
+        The player prescribes key travel. Each jack bends a quill against a moving wire. The contact runs off
+        the edge at a time set by the wire and leaf. Both 8′ registers play at equal temperament, A4 = 440 Hz.
+        Use the arrows to step between individual strokes, including the notes of a rolled chord. The solid
+        curve shows the chosen jack’s force. Its partner appears as a dashed curve. On return, the tip pivots
+        out of the way in a real instrument. Here the model bypasses that contact.
       </p>
       <p>
         A Rust solve carries two transverse motions of 112 stiff strings and their short lengths behind the
@@ -379,6 +391,53 @@
         listener sits behind the keys. The direct microphone is 1.05 m above the board. Each choice plays the
         computed pressure at 48 kHz with 2 Pa at full scale. The listening speed control also changes pitch.
       </p>
+      <section id="alloyStudy" hidden>
+        <h2 tabindex="-1" id="whyScale">Can you string a harpsichord in gold?</h2>
+        <p>
+          Try a key. A thinner wire weighs less but has less area to carry the pull. To first order the stress
+          is density × (2 × length × frequency)².
+        </p>
+        <section id="bench" hidden>
+          <label
+            >Try a wire
+            <select id="goldKey"></select
+          ></label>
+          <p id="stretch"></p>
+          <div class="ruler" aria-hidden="true"><i id="unscaled"></i><i id="shorter"></i></div>
+          <table>
+            <thead>
+              <tr>
+                <th>Back register</th>
+                <th id="usual">Spruce</th>
+                <th>14K gold</th>
+              </tr>
+            </thead>
+            <tbody id="metrology"></tbody>
+          </table>
+          <p id="calibration"></p>
+          <button id="tryKey" type="button" hidden></button>
+        </section>
+        <p>
+          The new instrument has two thirds of the original speaking length. Its highest axial wire stress is
+          788 MPa. The board, ribs, bridge, tuning plank, 112 strings and their afterlengths, hollow jacks and
+          spring leaves all use 14K yellow gold. The quills are now broad foils, about 60 µm thick. Compare
+          the two attacks at the same key in Pluck. The same key motion can give a different release time.
+        </p>
+        <p>
+          Listen to the quieter gold case at the same volume. The music, room, air, microphones and pressure
+          calibration stay fixed. So do the damper and stop contact laws. Keys, legs, case trim and lid show
+          the finish but have no separate elastic model. The wire check covers static tension. It does not
+          predict creep or failure.
+        </p>
+        <p>
+          The
+          <a href="https://pxgroup.com/sites/default/files/0314.pdf" target="_blank" rel="noopener"
+            >PX 0314</a
+          >
+          card supplies density and the 900 MPa cold-worked proof stress. Elastic properties are estimates.
+          The loss factor of 0.001 is assumed.
+        </p>
+      </section>
       <h2>What remains approximate</h2>
       <p>
         This instrument takes its proportions from the Taskin catalogue. The painted landscape, stand,
@@ -395,7 +454,7 @@
       <p>
         For the case, keys and board, each frame spans the previous 16.7 ms. RMS shows typical magnitude over
         that window. Signed maps show the instant at its end. The colours clip at the ends of their labelled
-        scales. The maps discard the wires above the board for clarity. The two boards use identical scales.
+        scales. The maps discard the wires above the board for clarity. All three boards use identical scales.
       </p>
       <p id="run"></p>
       <h2>Sources</h2>

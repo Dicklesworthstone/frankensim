@@ -204,6 +204,90 @@ h1 span,
   height: 37px;
   background-color: #172124;
 }
+#metals {
+  display: flex;
+  align-items: center;
+  gap: 10px 20px;
+  margin: -3px 0 14px;
+  flex-wrap: wrap;
+}
+#alloy {
+  display: inline-flex;
+  align-items: center;
+  text-align: left;
+  gap: 11px;
+  padding: 6px 12px 6px 7px;
+  border: 1px solid #ab844f;
+  color: #f6d696;
+  background: linear-gradient(107deg, #48331d, #261e17 75%);
+  box-shadow: inset 0 1px #f7d6872e;
+  font: 550 14px/1.25 var(--serif);
+}
+#alloy:hover {
+  border-color: #ffdf9c;
+  box-shadow: 0 2px 16px #ffb03327;
+}
+#alloy[aria-pressed="true"] {
+  background: linear-gradient(115deg, #bb8638, #ffdfa0 40%, #f5c373);
+  color: #291a0b;
+}
+.coin {
+  display: grid;
+  place-items: center;
+  flex: 0 0 29px;
+  height: 29px;
+  border: 3px double #916126;
+  border-radius: 50%;
+  font:
+    700 13px Georgia,
+    serif;
+  background: linear-gradient(125deg, #c08b38, #fff7bd 41%, #e0a041 75%, #ffef99);
+  color: #6a3e0e;
+}
+#specimen {
+  color: #ced7d5;
+  font: 11px/1.5 var(--mono);
+}
+#whyGold {
+  background: none;
+  border: none;
+  color: #eed09d;
+  padding: 0;
+  margin-left: auto;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+html[data-material="gold"] #specimen {
+  color: #ffdb87;
+}
+html[data-material="gold"] #material:after {
+  background: linear-gradient(120deg, #a87525, #fff7ae, #ca891e);
+  filter: none;
+}
+html[data-material="gold"] #material select {
+  opacity: 1;
+  color: #ffdc9e;
+  cursor: default;
+}
+@media (max-width: 740px) {
+  #metals {
+    gap: 5px;
+    margin-bottom: 9px;
+  }
+  #alloy {
+    width: 100%;
+    justify-content: space-between;
+    font-size: 14px;
+  }
+  #whyGold {
+    font-size: 11px;
+    min-height: 25px;
+  }
+  #specimen {
+    font-size: 10px;
+  }
+}
 #material {
   position: relative;
 }
@@ -668,12 +752,99 @@ dialog {
   border-radius: 13px;
   padding: 29px;
 }
+#bench {
+  border-block: 1px solid #a88b584f;
+  padding: 16px 0;
+  font-size: 14px;
+}
+#bench p {
+  margin: 0.65em 0;
+}
+#bench label {
+  color: var(--gold);
+}
+#bench select {
+  margin-left: 12px;
+}
+#bench table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 12px/2 var(--mono);
+}
+#bench th,
+#bench td {
+  text-align: right;
+  border-bottom: 1px solid #ffffff14;
+}
+#bench th:first-child,
+#bench td:first-child {
+  text-align: left;
+  font: 13px/1.35 var(--sans, sans-serif);
+}
+#bench tr > *:last-child {
+  color: var(--gold);
+}
+#bench tr > *:nth-child(2) {
+  color: #81d6c7;
+}
+.ruler {
+  position: relative;
+  height: 25px;
+  background: repeating-linear-gradient(90deg, #bfd9db1f 0 1px, transparent 1px 10%);
+  margin: 15px 0 8px;
+}
+.ruler:after {
+  content: "";
+  position: absolute;
+  inset: 0 50% 0 auto;
+  width: 1px;
+  background: #fff5cf;
+}
+.ruler i {
+  position: absolute;
+  top: 3px;
+  left: 0;
+  height: 6px;
+  background: #dd8163;
+}
+.ruler i + i {
+  top: 16px;
+  background: linear-gradient(90deg, #a46d2e, #ffdc89);
+}
+@media (max-width: 520px) {
+  dialog {
+    padding: 16px;
+  }
+  #bench table {
+    font-size: 11px;
+  }
+  #bench th:first-child,
+  #bench td:first-child {
+    font-size: 12px;
+  }
+}
 dialog::backdrop {
   background: #02090bcc;
   backdrop-filter: blur(4px);
 }
 dialog form {
-  float: right;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  padding-block: 6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 16px;
+}
+#notes {
+  padding-top: 0;
+  scroll-padding-top: 60px;
+  overscroll-behavior: contain;
+}
+#whyScale {
+  scroll-margin-top: 4px;
 }
 h2 {
   font: 500 28px var(--serif);
@@ -1239,7 +1410,7 @@ body[data-concert] #views button[data-view="spectrum"] {
   }
 }
 body[data-concert] .heading::after {
-  content: "Concert   /   Sitka spruce   ·   Stereo";
+  content: "Concert   /   Chamber   ·   Stereo";
   font: 11px var(--mono, monospace);
   color: #ffdc98;
   letter-spacing: 0.03em;

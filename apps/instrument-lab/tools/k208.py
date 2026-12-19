@@ -242,23 +242,50 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
         # The staggered registers are an alternative builder's setting.
         # Only clearance changes. Release times still emerge from contact.
         p['stagger_m'] = .00066
-    woodpack = wood+'-fpl-gtr282'
-    loss = wood+('-loss' if wood == 'spruce-sitka' else '')+'-bremaud2012'
-    p.update(rho=scalar(woodpack, 'density-12pct', 'kg/m3'),
-             el=scalar(woodpack, 'young-modulus-longitudinal', 'MPa'),
-             er=scalar(woodpack, 'er-over-el', '1'), glr=scalar(woodpack, 'glr-over-el', '1'),
-             nu=scalar(woodpack, 'nu-lr', '1'), eta=scalar(loss, 'loss-factor-longitudinal', '1'),
-             leaf_e=scalar('ensinger-tecaform-ad-natural', 'flexural-modulus', 'MPa'),
-             mesh=mesh, band=band, ranks=ranks)
+    p.update(mesh=mesh, band=band, ranks=ranks)
+    metal = None
+    ribs = RIBS
+    ratio = 1.
+    if wood == 'gold-14k-px0314':
+        # Same card and wire strength criterion as the gold cello. Shorten
+        # the speaking scale to a fifth above the ordinary scale before
+        # retensioning. Changing gauge alone barely changes axial stress.
+        from cello_alloy import yellow_gold
+        metal = yellow_gold()
+        ratio = 2/3
+        ribs = [[ratio*y, *rest] for y,*rest in RIBS]
+        # 100 mm folded tube, 11 x 4 mm outside, 0.16 mm wall.
+        follower = metal.density*.10*(.011*.004-(.011-.00032)*(.004-.00032))
+        p.update(rho=metal.density, el=metal.young, er=1., glr=metal.shear/metal.young,
+                 nu=metal.poisson, eta=metal.loss, leaf_e=metal.young,
+                 wire_bending_loss=metal.loss, bridge_modulus_pa=metal.young,
+                 bridge_kg_m=metal.density*p['bridge_width_m']*p['bridge_height_m'],
+                 register_gap_m=p['register_gap_m']*ratio, vent_y=.553*ratio,
+                 follower_kg=follower, proof_pa=min(metal.proof,metal.ultimate),
+                 leaf_thickness_m=.000065, leaf_tip_m=.000061, second_ratio=.96,
+                 leaf_width_m=.006, scale_ratio=ratio)
+    else:
+        woodpack = wood+'-fpl-gtr282'
+        loss = wood+('-loss' if wood == 'spruce-sitka' else '')+'-bremaud2012'
+        p.update(rho=scalar(woodpack, 'density-12pct', 'kg/m3'),
+                 el=scalar(woodpack, 'young-modulus-longitudinal', 'MPa'),
+                 er=scalar(woodpack, 'er-over-el', '1'), glr=scalar(woodpack, 'glr-over-el', '1'),
+                 nu=scalar(woodpack, 'nu-lr', '1'), eta=scalar(loss, 'loss-factor-longitudinal', '1'),
+                 leaf_e=scalar('ensinger-tecaform-ad-natural', 'flexural-modulus', 'MPa'))
     n = int(p['last_key']-p['first_key'])+1
     wires = []
     for i in range(n):
         key = int(p['first_key'])+i
         length, pluck = scale(key)
-        brass = key < 55
-        pack = 'brass-cartridge-c26000-mil-hdbk-698a' if brass else 'music-wire-spring-moduli-fuchs-1968'
-        rho = scalar(pack, 'density', 'kg/m3') if brass else 7850.
-        young = scalar(pack, 'young-modulus', 'MPa')
+        brass = not metal and key < 55
+        if metal:
+            rho, young = metal.density, metal.young
+            length *= ratio
+            pluck *= ratio
+        else:
+            pack = 'brass-cartridge-c26000-mil-hdbk-698a' if brass else 'music-wire-spring-moduli-fuchs-1968'
+            rho = scalar(pack, 'density', 'kg/m3') if brass else 7850.
+            young = scalar(pack, 'young-modulus', 'MPa')
         diameter = .001*next(d for lo,d in [(79,.20),(70,.23),(61,.26),
                              (49,.29),(43,.33),(40,.37),(38,.42),(36,.47)] if key>=lo)
         mu = math.pi/4 * diameter**2 * rho
@@ -268,13 +295,18 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
         for rank in range(ranks):
             # Pin the second rank to the same bridge curve as the first.
             along = key + rank*p['choir_spacing_m']/p['pitch_m']
-            length = scale(along)[0]
+            length = scale(along)[0]*ratio
             tension = mu*(2*length*p['concert_hz']*2**((key-69)/12))**2 - ei*(math.pi/length)**2
+            if metal and not 0 < tension < math.pi/4 * diameter**2 * p['proof_pa']:
+                raise ValueError(f'Gold wire above proof stress on key {key}')
             x = (i+3)*p['pitch_m'] + rank*p['choir_spacing_m']
             fraction = (x-3*p['pitch_m']) / ((n-1)*p['pitch_m']+(ranks-1)*p['choir_spacing_m'])
-            wires.append(dict(key=key, x=(i+3)*p['pitch_m'] + rank*p['choir_spacing_m'],
-                              overlap=p['overlap_m']*diameter/.00029,
-                              thickness=(.00047-.00013*fraction)*(.92 if rank else 1.),
+            thickness = (.00047-.00013*fraction)*(.92 if rank else 1.)
+            if metal:
+                h = p['leaf_thickness_m']
+                thickness = (h+(p['leaf_tip_m']-h)*fraction)*(p['second_ratio'] if rank else 1.)
+            wires.append(dict(key=key, x=x, overlap=p['overlap_m']*diameter/.00029,
+                              thickness=thickness,
                               length=length, diameter=diameter, mu=mu, ei=ei, tension=tension,
                               brass=brass, pluck=pluck-rank*p['register_gap_m'],
                               clearance=p['clearance_m']+rank*p['stagger_m']))
@@ -291,10 +323,13 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
         for e in notes:
             for rank in range(ranks):
                 print(int(e['key']-p['first_key'])*ranks+rank, *(round(RATE*e[k]) for k in ['on','off','rise']), file=f)
-        for rib in RIBS:
+        for rib in ribs:
             print(*rib,file=f)
+        if metal:
+            print('mechanism',*(p[k] for k in ('rho','el','eta','follower_kg','vent_y',
+                  'leaf_thickness_m','leaf_tip_m','second_ratio','proof_pa')), file=f)
     with (out/'layout.json').open('x') as f:
-        json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=RIBS,
+        json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=ribs,
                        seconds=seconds), f, separators=(',',':'))
 
 
@@ -556,26 +591,84 @@ def package(directory, target):
     return info
 
 
-def export(target, sources):
-    target.mkdir(parents=True,exist_ok=False)
-    takes = [package(directory,target) for directory in sources]
-    if len(takes) not in (2,4):
-        raise ValueError('Supply spruce and cedar, optionally followed by the staggered pair')
-    for a,b in zip(takes[::2],takes[1::2]):
+def export(target, sources, extend=False):
+    # Extend only the old four-take edition, leaving every existing file
+    # intact. Publish the directory last so an interrupted write is invisible.
+    if extend:
+        if (target/'catalog.json').exists() or len(sources) != 2:
+            raise ValueError('Supply both gold runs to a four-take library')
+        base = json.loads(gzip.decompress((target/'index.json.gz').read_bytes()))
+        if len(base) != 4:
+            raise ValueError('Expected the original four-take library')
+    else:
+        target.mkdir(parents=True, exist_ok=False)
+        base = []
+    takes = base+[package(directory,target) for directory in sources]
+    if len(takes) not in (2,4,6):
+        raise ValueError('Supply spruce and cedar, then the staggered pair and both gold settings')
+    boards = takes[:4]
+    for a,b in zip(boards[::2],boards[1::2]):
         for key in ['events','wires','rate','nodes','seconds','ribs']:
             assert a[key]==b[key], key
         assert [a['wood'], b['wood']]==['spruce-sitka','cedar-western-red']
         assert {k for k in a['card'] if a['card'][k]!=b['card'][k]} <= {'rho','el','er','glr','nu','eta'}
-    for a,b in zip(takes[:2],takes[2:]):
+    pairs = list(zip(boards[:2],boards[2:]))
+    if len(takes) == 6:
+        from cello_alloy import yellow_gold
+        alloy = yellow_gold()
+        for t in takes[4:]:
+            p = t['card']
+            assert t['wood']=='gold-14k-px0314'
+            assert p['rho']==alloy.density and p['el']==p['leaf_e']==p['bridge_modulus_pa']==alloy.young
+            assert p['eta']==p['wire_bending_loss']==alloy.loss
+            assert p['er']==1 and p['nu']==alloy.poisson and p['glr']==alloy.shear/alloy.young
+            assert p['bridge_kg_m']==alloy.density*p['bridge_width_m']*p['bridge_height_m']
+            assert t['events']==takes[0]['events'] and t['seconds']==takes[0]['seconds']
+            for w,old in zip(t['wires'],takes[0]['wires'],strict=True):
+                assert w['key']==old['key'] and w['diameter']==old['diameter']
+                area = math.pi/4*w['diameter']**2
+                assert math.isclose(w['mu'],alloy.density*area)
+                assert math.isclose(w['ei'],alloy.young*area*w['diameter']**2/16)
+                assert 0 < w['tension']/area < min(alloy.proof,alloy.ultimate)
+        pairs.append((takes[4],takes[5]))
+    for a,b in pairs:
         for key in ['events','rate','nodes','seconds','ribs','wood','frequencies']:
-            assert a[key]==b[key], key
+            assert a[key]==b[key]
         assert a['card']['stagger_m']==0 and dict(a['card'],stagger_m=.00066)==b['card']
         for i,(x,y) in enumerate(zip(a['wires'],b['wires'],strict=True)):
             assert dict(x,clearance=x['clearance']+.00066*(i%2))==y
     # Keep the metadata compact as well, including on an ordinary static host.
-    index = json.dumps(takes,separators=(',',':'),allow_nan=False).encode()
-    with (target/'index.json.gz').open('xb') as stream:
-        stream.write(gzip.compress(index, compresslevel=9, mtime=0))
+    def encode(item):
+        return json.dumps(item,separators=(',',':'),allow_nan=False).encode()
+    if not extend:
+        with (target/'index.json.gz').open('xb') as stream:
+            stream.write(gzip.compress(encode(boards), compresslevel=9, mtime=0))
+    # Full-piece pressure on the common 2 Pa digital scale. Re-read the
+    # selected FLACs, including old ones during --extend. No loudness
+    # compensation is applied to the listener or to the plots.
+    import numpy as np
+    def pressure(asset):
+        path = target / asset['file']
+        pcm = subprocess.check_output(['ffmpeg','-v','error','-threads','1','-i',str(path),
+                                       '-f','s16le','pipe:1'])
+        if digest(pcm) != asset['pcm']:
+            raise ValueError(f'Mismatched microphone data in {path}')
+        samples = np.frombuffer(pcm, '<i2')
+        return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64)))/16384)
+
+    catalog = []
+    for t in takes:
+        raw = encode(t)
+        data = gzip.compress(raw,compresslevel=8,mtime=0)
+        name = t['id'][:12]+'-score.json.gz'
+        with (target/name).open('xb') as stream:
+            stream.write(data)
+        catalog.append(dict(id=t['id'],file=name,sha=digest(data),decoded=digest(raw),
+                            wood=t['wood'],stagger=t['card']['stagger_m'],work=t['work'],
+                            rms={k: pressure(t['assets'][k]) for k in ['room','seat','direct']},
+                            rho=t['card']['rho'],el=t['card']['el']))
+    with (target/'catalog.json').open('xb') as stream:
+        stream.write(encode(catalog))
 
 
 if __name__ == '__main__':
@@ -583,6 +676,8 @@ if __name__ == '__main__':
     parser.add_argument('out', type=Path)
     parser.add_argument('--export', type=Path,nargs='+', metavar='TAKE')
     parser.add_argument('--wood', choices=['spruce-sitka', 'cedar-western-red'], default='spruce-sitka')
+    parser.add_argument('--extend',action='store_true',help='Append two gold solves to a classic export')
+    parser.add_argument('--gold', action='store_true', help='14K alloy throughout, shortened scale')
     parser.add_argument('--mesh', type=float, default=0.0175)
     parser.add_argument('--study', action='store_true', help='first rehearsal timing')
     parser.add_argument('--stagger', action='store_true', help='lower the front quill by 0.66 mm')
@@ -591,6 +686,7 @@ if __name__ == '__main__':
     parser.add_argument('--ranks', type=int, choices=[1,2], default=2)
     args = parser.parse_args()
     if args.export:
-        export(args.out,args.export)
+        export(args.out,args.export,args.extend)
     else:
-        prepare(args.out, args.wood, args.mesh, args.band, args.ranks, args.study, args.flexible, args.stagger)
+        prepare(args.out, 'gold-14k-px0314' if args.gold else args.wood, args.mesh,
+                args.band, args.ranks, args.study, args.flexible, args.stagger)

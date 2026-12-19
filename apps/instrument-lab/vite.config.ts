@@ -9,7 +9,7 @@ import { defineConfig, type Plugin } from "vite";
 process.env.VITE_SITE_URL ??= "https://frankensim-struck.vercel.app/";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-const hasHarpsichord = existsSync(resolve(here, "public/data/k208-cantabile/index.json.gz"));
+const hasHarpsichord = existsSync(resolve(here, "public/data/k208-cantabile/catalog.json"));
 
 /** SHA-256 over every file under `dir` (relative path and bytes, in path order), first 12 hex digits. */
 function treeHash(dir: string): string {

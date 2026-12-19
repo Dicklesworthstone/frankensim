@@ -39,8 +39,8 @@ struct Follower {
     speed: f64,
 }
 impl Follower {
-    fn advance(&mut self, cam: f64, rate: f64, top: f64, reaction: f64) {
-        const MASS: f64 = 0.004;
+    fn advance(&mut self, cam: f64, rate: f64, top: f64, reaction: f64, mass: f64) {
+        assert!(mass > 0.);
         const K: f64 = 6000.;
         const DRAG: f64 = 6.;
         let pad = |d: f64, v: f64| {
@@ -50,9 +50,9 @@ impl Follower {
                 0.
             }
         };
-        let push = pad(cam + MASS * 9.80665 / K - self.height, rate - self.speed);
+        let push = pad(cam + mass * 9.80665 / K - self.height, rate - self.speed);
         let stop = pad(self.height - top, self.speed);
-        self.speed += DT * ((push - stop - reaction) / MASS - 9.80665);
+        self.speed += DT * ((push - stop - reaction) / mass - 9.80665);
         self.height += DT * self.speed;
     }
 }
@@ -296,10 +296,10 @@ struct Rail {
 }
 impl Rail {
     const WIDTH: f64 = 0.094;
-    fn new(g: &mut Grid, wires: &[[f64; 8]], p: &[f64; 25]) -> Self {
+    fn new(g: &mut Grid, wires: &[[f64; 8]], p: &[f64; 25], rail: [f64; 3]) -> Self {
         let len = wires.last().unwrap()[0] + 3. * p[2];
-        // Sugar maple FPL GTR-282, Ono (1996), seed-v1. Loss extrapolated.
-        let (rho, e, loss, h) = (705.6, 13.86e9, 0.0109, 0.038_f64);
+        let [rho, e, loss] = rail;
+        let h = 0.038_f64;
         let mass = rho * h * Self::WIDTH;
         let stiffness = e * Self::WIDTH * h.powi(3) / 12.;
         let mut modes = Vec::new();
@@ -793,7 +793,50 @@ impl Aperture {
 
 fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
-    let mut numbers = input.split_whitespace().map(|s| s.parse::<f64>().unwrap());
+    // Optional builder's row keeps older bench assemblies byte-compatible.
+    // Plank rho, E and loss, follower mass, vent ordinate, leaf gauges at
+    // the extremes, thickness ratio on the second register and proof stress.
+    // Default plank is sugar maple (FPL GTR-282 and Ono 1996).
+    let (assembly, mechanism) = input.split_once("\nmechanism ").map_or(
+        (
+            input.as_str(),
+            [
+                705.6,
+                13.86e9,
+                0.0109,
+                0.004,
+                0.553,
+                0.00047,
+                0.00034,
+                0.92,
+                f64::MAX,
+            ],
+        ),
+        |(body, line)| {
+            let spec: [f64; 9] = line
+                .split_whitespace()
+                .map(|s| s.parse::<f64>().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("mechanism values");
+            assert!(spec.iter().all(|&a| a.is_finite() && a > 0.));
+            (body, spec)
+        },
+    );
+    let [
+        rho,
+        young,
+        loss,
+        follower_mass,
+        vent_y,
+        thick,
+        thin,
+        second,
+        proof,
+    ] = mechanism;
+    let mut numbers = assembly
+        .split_whitespace()
+        .map(|s| s.parse::<f64>().unwrap());
     let mut take = || numbers.next().unwrap();
     let n = take() as usize;
     let count = take() as usize;
@@ -886,7 +929,12 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         return;
     }
     let mut air = run("air").then(|| {
-        vented_sheet::Air::new(&grid, &p, [0.111, 0.223, 0.553, 0.060, 0.55], run("mutual"))
+        vented_sheet::Air::new(
+            &grid,
+            &p,
+            [0.111, 0.223, vent_y, 0.060, 0.55],
+            run("mutual"),
+        )
     });
     if run("mutual") {
         assert!(air.is_some());
@@ -908,7 +956,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         Vec::new()
     };
     let mut observer = Observer::new(&grid, &p);
-    let mut rail = run("rail").then(|| Rail::new(&mut grid, &wires, &p));
+    let mut rail = run("rail").then(|| Rail::new(&mut grid, &wires, &p, [rho, young, loss]));
     let mut aperture = run("rays").then(|| Aperture::new(&grid, &p, &wires, rail.as_ref()));
     let mut radiation = file(dir, "radiation.f32");
     let mut exchange = file(dir, "exchange.f32");
@@ -929,7 +977,12 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 return leaf;
             }
             let fraction = (w[0] - wires[0][0]) / (wires[n - 1][0] - wires[0][0]);
-            let thickness = (0.00047 - 0.00013 * fraction) * if j % 2 == 0 { 1. } else { 0.92 };
+            let taper = if proof == f64::MAX {
+                0.00013
+            } else {
+                thick - thin
+            };
+            let thickness = (thick - taper * fraction) * if j % 2 == 0 { 1. } else { second };
             let overlap = if run("gauge") {
                 w[2] * p[14] / 0.00029
             } else {
@@ -938,6 +991,14 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             Leaf::rectangular(p[13], overlap, p[15], thickness, p[17])
         })
         .collect();
+    let section: Vec<_> = picks
+        .iter()
+        .map(|pck| {
+            let h = (12. * pck.rigidity / (p[15] * p[17])).cbrt();
+            p[15] * h * h / 6.
+        })
+        .collect();
+    let mut peak_stress = 0.0_f64;
     let arm = p[3] / grid.h;
     let mut sound = file(dir, "pressure.f32");
     let mut frames = file(dir, "frames.f32");
@@ -996,10 +1057,28 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                     leaf.touch(height - span.clearance, pos)
                 };
                 load = contact.force;
+                if load[0] > 0. {
+                    // Root moment of the transverse contact on the bent leaf.
+                    let arm = leaf.length - leaf.overlap + pos[1];
+                    let stress = (load[0] * arm + load[1] * contact.bend) / section[idx];
+                    peak_stress = peak_stress.max(stress);
+                    assert!(
+                        stress < proof,
+                        "leaf root at stroke {}: {} Pa",
+                        e.index,
+                        stress
+                    );
+                }
                 let cam = e.motion(t) * p[18];
                 let next_cam = e.motion(t + 1) * p[18];
                 let end_height = if fall {
-                    followers[idx].advance(cam, (next_cam - cam) / DT, p[18], load[0]);
+                    followers[idx].advance(
+                        cam,
+                        (next_cam - cam) / DT,
+                        p[18],
+                        load[0],
+                        follower_mass,
+                    );
                     followers[idx].height
                 } else {
                     next_cam
@@ -1164,6 +1243,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             }
         }
     }
+    eprintln!("peak leaf root bending stress {peak_stress} Pa");
     if limit >= duration {
         assert_eq!(releases, count);
     }
@@ -1256,13 +1336,13 @@ mod battery {
         };
         let duration = 0.020;
         for _ in 0..(duration * RATE as f64) as usize {
-            jack.advance(0., 0., 0.007, 0.);
+            jack.advance(0., 0., 0.007, 0., 0.004);
         }
         let exact = 0.006 - 9.80665 * duration * duration / 2.;
         assert!((jack.height - exact).abs() < 9.81 * duration * DT);
         assert!((jack.speed + 9.80665 * duration).abs() < 1e-11);
         for _ in 0..2400 {
-            jack.advance(0., 0., 0.007, 0.);
+            jack.advance(0., 0., 0.007, 0., 0.004);
         }
         assert!(jack.height.abs() < 1e-7);
     }

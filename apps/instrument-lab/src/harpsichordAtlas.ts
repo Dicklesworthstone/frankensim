@@ -83,12 +83,14 @@ function energy(t: Take, p: Probes, f: number, j: number) {
   return f < 0 ? 0 : 1000 * ((p.field[f * (2 * n) + n + j] ?? 0) / 255) ** 2;
 }
 function port(t: Take, p: Probes, f: number, j: number, k: number) {
-  const a = p.port[(f * t.wires.length + j) * 3 + k] ?? 0;
+  if (f < 0 || f >= p.field.length / (2 * t.wires.length)) return 0;
+  const a = p.port[((f % 1440) * t.wires.length + j) * 3 + k] ?? 0;
   return k === 2 ? (a / 16000) ** 2 : 1e6 * square(a / 80000);
 }
 function cell(d: Readout, f: number, j: number) {
   const { take: t, p, layer } = d;
-  if (f < 0) return 0;
+  if (f < 0 || f >= p.field.length / (2 * t.wires.length)) return 0;
+  f %= 1440;
   if (d.view === "air")
     return (p.air[2 * (f * t.volumes + t.airMap[j]!) + Number(layer === "rms")] ?? 0) / 500;
   if (layer === "signed") return 100 * square((p.motion[f * t.nodes.length + j] ?? 0) / 127);
@@ -286,7 +288,7 @@ export function scopes(d: Readout) {
     );
   } else if (view === "wire") {
     const y = (axis: number) => (k: number) =>
-      p.wave[(((ix + d.rank) * 33 + k) * 2 + axis) * 49 + 24]! / 2000;
+      p.wave[((((ix % 192) + d.rank) * 33 + k) * 2 + axis) * 49 + 24]! / 2000;
     trace(
       0,
       "Midpoint",
@@ -301,7 +303,7 @@ export function scopes(d: Readout) {
       y(1),
     );
   } else if (view === "jack" && d.returning) {
-    const lift = (r: number) => (k: number) => p.jack[((ix + r) * 705 + 321 + k) * 5]! / 2000;
+    const lift = (r: number) => (k: number) => p.jack[(((ix % 192) + r) * 705 + 321 + k) * 5]! / 2000;
     trace(
       0,
       "Jack height",
@@ -543,7 +545,7 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
   if (view === "case" && shot !== "full") {
     if (shot === "rose")
       pin(
-        project(0.223, 0.003, -0.553),
+        project(0.223, 0.003, -(t.card.vent_y ?? 0.553)),
         0.028,
         0.72,
         "Rose",
@@ -600,7 +602,7 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
     );
     if (!compact)
       pin(
-        project(0.223, 0.004, -0.553),
+        project(0.223, 0.004, -(t.card.vent_y ?? 0.553)),
         0.955,
         0.34,
         "Rose flow",
@@ -619,7 +621,7 @@ export function wave(canvas: HTMLCanvasElement, d: Readout) {
     range = h * 0.163,
     pluck = x((48 * wire.pluck) / wire.length);
   const read = (k: number, a: number, i: number) =>
-    p.wave[(((index * 2 + rank) * 33 + k) * 2 + a) * 49 + i]! / 2000;
+    p.wave[(((((index * 2) % 192) + rank) * 33 + k) * 2 + a) * 49 + i]! / 2000;
   for (let i = 0; i <= 48; i += 4) line(c, x(i), h * 0.09, x(i), h * 0.9);
   for (let a = 0; a < 2; a++) {
     const col = a ? mint : gold;
@@ -719,7 +721,8 @@ const px = Array.from({ length: 256 }, (_, i) => {
 const bottom = 60,
   top = 8400,
   fr = (fraction: number) => top * (bottom / top) ** fraction;
-let audioKey: AudioBuffer | undefined;
+let audioKey: WeakRef<AudioBuffer> | undefined,
+  lastColumn = NaN;
 const bands = new Map<number, Float32Array>();
 const raster = document.createElement("canvas");
 raster.width = 301;
@@ -730,8 +733,9 @@ const lut = Float32Array.from({ length: 256 }, (_, i) => (fr(i / 255) * N) / 480
 export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number) {
   const { ctx: c, w, h } = canvas2d(chart),
     { audio, s, take: t, index } = d;
-  if (audio !== audioKey) {
-    audioKey = audio;
+  if (audio !== audioKey?.deref()) {
+    audioKey = new WeakRef(audio);
+    lastColumn = NaN;
     bands.clear();
   }
   const a = audio.getChannelData(0),
@@ -743,7 +747,24 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
     height = h - b - 25;
   const Y = (hz: number) => b + (height * Math.log(hz / top)) / Math.log(bottom / top);
   const bin = N / audio.sampleRate;
-  for (let i = 0; i < 301; i++) {
+  // Scroll the exact existing RGBA pixels on a continuous play or a
+  // small seek. Only the incoming FFT columns need log interpolation.
+  const step = centre - lastColumn,
+    overlap = Math.max(0, 301 - Math.abs(step)) || 0;
+  const begin = step > 0 ? overlap : 0,
+    end = step < 0 ? 301 - overlap : 301;
+  if (step && overlap) {
+    const shift = 4 * Math.abs(step);
+    for (let row = 0; row < 256; row++) {
+      const b = row * 301 * 4;
+      img.data.copyWithin(
+        b + (step < 0 ? shift : 0),
+        b + (step > 0 ? shift : 0),
+        b + 1204 - (step < 0 ? shift : 0),
+      );
+    }
+  }
+  for (let i = begin; i < end && step !== 0; i++) {
     const j = centre + i - 150;
     let spectrum = bands.get(j);
     if (!spectrum) {
@@ -764,7 +785,8 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
     }
   }
   for (const j of bands.keys()) if (Math.abs(j - centre) > 162) bands.delete(j);
-  brush.putImageData(img, 0, 0);
+  if (step !== 0) brush.putImageData(img, 0, 0);
+  lastColumn = centre;
   c.drawImage(raster, x, b, width, height);
   for (const hz of [64, 125, 250, 500, 1000, 2000, 4000, 8000]) {
     label(c, x - 6, Y(hz) + 3, hz > 999 ? hz / 1000 + "k" : String(hz), fog, 10, "right");
@@ -993,7 +1015,7 @@ export function unison(chart: HTMLCanvasElement, d: Readout, other: Take, partia
 // The 60 Hz summary loses every reversal inside a cycle. The step trace
 // keeps the same two work-conjugate contact coordinates as the solve.
 function atBridge(d: Readout) {
-  const offset = (2 * d.index + d.rank) * 769 * 4;
+  const offset = (((2 * d.index) % 192) + d.rank) * 769 * 4;
   const a = (j: number, i: number) => d.p.cycle[offset + 4 * i + j]!;
   const lift = (i: number) => a(0, i) / 16000,
     roll = (i: number) => a(1, i) / 32000;
@@ -1385,6 +1407,16 @@ const readings: [string, string][] = [
     "Compare the wait before the turn, then the last B before the bass A. The second reading stretches both silences.",
   ],
 ];
+const grouped = new WeakMap<Take, number[][]>();
+function byBar(t: Take) {
+  let rows = grouped.get(t);
+  if (!rows) {
+    rows = Array.from({ length: 50 }, () => []);
+    for (const [i, e] of t.events.entries()) rows[e.playBar - 1]!.push(i);
+    grouped.set(t, rows);
+  }
+  return rows;
+}
 export function comparison(
   t: Take,
   starts: number[],
@@ -1411,7 +1443,8 @@ export function comparison(
   text("readingNote", story);
   const rows = [first, second];
   const span = Math.max(...rows.map((k) => starts[k + 1]! - starts[k]!));
-  const events = rows.map((k) => t.events.flatMap((e, i) => (e.playBar === k + 1 ? [i] : [])));
+  const groups = byBar(t);
+  const events = rows.map((k) => groups[k]!);
   for (const [r, k] of rows.entries()) {
     const canvas = el(r === 0 ? "firstRoll" : "secondRoll") as HTMLCanvasElement;
     const play = el(r === 0 ? "readOne" : "readTwo");

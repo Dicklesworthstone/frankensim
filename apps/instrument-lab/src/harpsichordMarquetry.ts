@@ -5,20 +5,37 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const gold = 0xe5ae57;
 const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
+// Snapshot a finished drawing once. The renderer can accumulate temporal
+// samples while the camera rests because there is no mutable canvas behind
+// the texture. Texture storage retains the exact RGBA artwork for recovery.
+export function finishPainting(
+  c: CanvasRenderingContext2D,
+  anisotropy = 1,
+  rgba = c.getImageData(0, 0, c.canvas.width, c.canvas.height),
+) {
+  const { width, height } = c.canvas;
+
+  const texture = new T.DataTexture(new Uint8Array(rgba.data.buffer), width, height);
+  texture.flipY = true;
+  texture.colorSpace = T.SRGBColorSpace;
+  texture.generateMipmaps = true;
+  texture.minFilter = T.LinearMipmapLinearFilter;
+  texture.magFilter = T.LinearFilter;
+  texture.anisotropy = anisotropy;
+  texture.needsUpdate = true;
+  return texture;
+}
 function panel(w: number, h: number) {
   const el = document.createElement("canvas");
   el.width = w;
   el.height = h;
-  const map = new T.CanvasTexture(el);
-  map.colorSpace = T.SRGBColorSpace;
-  map.anisotropy = 8;
   let state = 1786;
   const roll = () => (state = (state * 48271) % 2147483647) / 2147483647;
-  return { map, c: el.getContext("2d")!, roll };
+  return { c: el.getContext("2d")!, roll };
 }
 
-function lacquer(side: boolean) {
-  const { map, c, roll } = panel(2048, side ? 256 : 1024);
+function lacquer(side: boolean, metal: boolean) {
+  const { c, roll } = panel(2048, side ? 256 : 1024);
   const h = c.canvas.height;
   const sky = c.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, side ? "#1d2222" : "#603124");
@@ -175,18 +192,37 @@ function lacquer(side: boolean) {
     c.fillStyle = roll() > 0.5 ? "#f5d99920" : "#341c1824";
     c.fillRect(2048 * roll(), h * roll(), 1 + roll() * 4, roll() * 2);
   }
+  let chased: ImageData | undefined;
+  if (metal) {
+    // Chase the pavilion into the burnished surface. The same drawing
+    // modulates reflectance instead of covering the metal in coloured paint.
+    const plate = c.getImageData(0, 0, 2048, h),
+      p = plate.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const tone = (p[i]! * 0.32 + p[i + 1]! * 0.58 + p[i + 2]! * 0.1) / 255;
+      p[i] = 84 + tone * 215;
+      p[i + 1] = 39 + tone * 205;
+      p[i + 2] = 9 + tone * 141;
+    }
+    chased = plate;
+  }
   return new T.MeshStandardMaterial({
-    map,
-    metalness: side ? 0.34 : 0.17,
-    roughness: side ? 0.24 : 0.33,
+    map: finishPainting(c, 8, chased),
+    metalness: metal ? 0.74 : side ? 0.34 : 0.17,
+    roughness: metal ? 0.27 : side ? 0.24 : 0.33,
     side: T.DoubleSide,
   });
 }
 
-export function decoration(root: T.Group, side: T.Vector2[], width: number) {
+export function decoration(root: T.Group, side: T.Vector2[], width: number, ratio = 1) {
+  const metal = ratio !== 1;
   const goldLeaf = new T.MeshStandardMaterial({ color: gold, metalness: 0.61, roughness: 0.27 });
   const patina = new T.MeshStandardMaterial({ color: 0x885022, metalness: 0.56, roughness: 0.38 });
-  const black = new T.MeshStandardMaterial({ color: 0x1d1915, metalness: 0.12, roughness: 0.25 });
+  const black = new T.MeshStandardMaterial({
+    color: metal ? 0xcb8a33 : 0x1d1915,
+    metalness: metal ? 0.85 : 0.12,
+    roughness: 0.25,
+  });
   const pieces = new Map<T.Material, T.BufferGeometry[]>();
   function add(g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number) {
     const p = pieces.get(m) ?? [];
@@ -200,8 +236,8 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number) {
   for (const [x, z] of [
     [0.043, 0.219],
     [width - 0.043, 0.219],
-    [0.046, -1.386],
-    [0.205, -0.883],
+    [0.046, -1.386 * ratio],
+    [0.205, -0.883 * ratio],
     [width - 0.055, -0.125],
   ] as const) {
     const profile = [
@@ -302,7 +338,7 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number) {
   fascia.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   fascia.setIndex(faces);
   fascia.computeVertexNormals();
-  const finish = lacquer(true);
+  const finish = lacquer(true, metal);
   finish.map!.wrapS = T.RepeatWrapping;
   root.add(new T.Mesh(fascia, finish));
   // Hinge, crown and two bands of gilding on the inner face.
@@ -319,9 +355,10 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number) {
   const art = new T.ShapeGeometry(panelShape),
     tex = art.getAttribute("uv");
   for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) + 0.262) / length, tex.getX(i) / width);
-  const painting = new T.Mesh(art.rotateX(-Math.PI / 2), lacquer(false));
+  const painting = new T.Mesh(art.rotateX(-Math.PI / 2), lacquer(false, metal));
   painting.position.y = -0.001;
   lid.add(shell, painting);
+  const rails: T.BufferGeometry[] = [];
   const outline = side.concat([side[0]!]);
   for (let i = 1; i < outline.length; i++) {
     const a = outline[i - 1]!,
@@ -329,9 +366,11 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number) {
     const bar = new T.Mesh(new T.BoxGeometry(0.018, 0.022, a.distanceTo(b) + 0.003), goldLeaf);
     bar.rotation.y = Math.atan2(b.x - a.x, a.y - b.y);
     bar.position.set((a.x + b.x) / 2, 0.005, -(a.y + b.y) / 2);
-    lid.add(bar);
+    bar.updateMatrix();
+    rails.push(bar.geometry.applyMatrix4(bar.matrix));
   }
-  for (const z of [0.208, -0.18, -0.87, -1.297]) {
+  lid.add(new T.Mesh(mergeGeometries(rails), goldLeaf));
+  for (const z of [0.208, -0.18, -0.87 * ratio, -1.297 * ratio]) {
     add(new T.CylinderGeometry(0.007, 0.007, 0.039, 16).rotateX(Math.PI / 2), goldLeaf, 0, 0.066, z);
   }
   const lower = v(width - 0.035, 0.057, 0.036),
@@ -354,8 +393,8 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number) {
 
 /** A parquet platform with a baked ambient footprint and a falloff to
  * the sides. The directional key still casts the live geometry shadow. */
-export function platform(root: T.Group, width: number) {
-  const { map, c, roll } = panel(1536, 1536);
+export function platform(root: T.Scene, width: number) {
+  const { c, roll } = panel(1536, 1536);
   for (let y = 0; y < 1536; y += 36) {
     for (let x = -Math.round(280 * roll()); x < 1536; x += 280) {
       const value = 14 + roll() * 7;
@@ -429,8 +468,7 @@ export function platform(root: T.Group, width: number) {
   for (const [x, z] of [
     [0.043, 0.219],
     [width - 0.043, 0.219],
-    [0.046, -1.386],
-    [0.205, -0.883],
+    // Rear feet move with the active case. Their shadows are dynamic.
     [width - 0.055, -0.125],
   ] as const) {
     dark(x, z, 0.18, 0.11, 0.61);
@@ -496,13 +534,13 @@ export function platform(root: T.Group, width: number) {
   }
   const surround = new T.Mesh(
     new T.CylinderGeometry(2.78, 2.78, 3.35, 96, 1, true),
-    new T.MeshBasicMaterial({ map: wall.map, side: T.BackSide }),
+    new T.MeshBasicMaterial({ map: finishPainting(b, 8), side: T.BackSide }),
   );
   surround.position.set(0.43, 1.044, -0.51);
   const stage = new T.Group();
   stage.add(surround);
   root.add(stage);
-  const floor = new T.Mesh(new T.PlaneGeometry(6, 6), new T.MeshBasicMaterial({ map }));
+  const floor = new T.Mesh(new T.PlaneGeometry(6, 6), new T.MeshBasicMaterial({ map: finishPainting(c, 8) }));
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0.43, -0.629, -0.51);
   floor.receiveShadow = true;

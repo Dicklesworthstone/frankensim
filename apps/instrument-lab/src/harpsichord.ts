@@ -56,7 +56,8 @@ export type Probes = {
   modes: Float32Array;
   board: Uint8Array;
   force: Int16Array;
-  pages: Set<string>;
+  pages: Map<string, string>;
+  wanted: Map<string, string>;
   pending: Set<string>;
   cycle: Int16Array;
   field: Uint8Array;
@@ -84,14 +85,19 @@ const phrase = el<HTMLCanvasElement>("phrase"),
   bars = el<HTMLSelectElement>("bar"),
   chart = el<HTMLCanvasElement>("chart");
 const clamp = (x: number, max: number) => Math.min(max, Math.max(0, x));
-// The optional travel edition is a single concert with one receiver.
+// The travel edition carries both materials at one receiver.
 // The full lab serves ordinary files only as each view requests them.
 const concert = document.getElementById("concert") !== null;
 async function bytes(path: string) {
   if (concert) {
     const payload = el("music-" + path);
     if (!payload) throw Error("Missing concert data " + path);
-    const s = atob(payload.textContent!);
+    const encoded = payload.textContent!;
+    const bytes = Uint8Array as typeof Uint8Array & {
+      fromBase64?: (s: string) => Uint8Array<ArrayBuffer>;
+    };
+    if (bytes.fromBase64) return bytes.fromBase64(encoded).buffer;
+    const s = atob(encoded);
     const u = new Uint8Array(s.length);
     for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
     return u.buffer;
@@ -108,6 +114,9 @@ async function read(t: Take, key: string) {
   const asset = t.assets[key]!;
   if (asset.take !== t.id || !asset.file.startsWith(t.id.slice(0, 12) + "-"))
     throw Error("Different performance");
+  return unpack(asset, key);
+}
+async function unpack(asset: Pick<Asset, "file" | "sha" | "decoded" | "delta">, key: string) {
   const data = await bytes(asset.file);
   const hash = await checksum(data);
   // Vite serves .gz as Content-Encoding: gzip. Fetch has already decoded
@@ -160,7 +169,8 @@ async function loadProbes(t: Take): Promise<Probes> {
     wave: new Int16Array(0),
     air: new Int16Array(0),
     port: new Int16Array(0),
-    pages: new Set(),
+    pages: new Map(),
+    wanted: new Map(),
     pending: new Set(),
   };
 }
@@ -179,7 +189,7 @@ function measurements(frame: number, event: number) {
     stroke = false,
   ) {
     const rows = key === "modes" ? t.nodes.length + frames : stroke ? t.escapes.length : frames;
-    const at = stroke ? event * 2 : Math.max(0, frame);
+    const at = stroke ? event * 2 : clamp(frame, frames - 1);
     const block = key === "modes" ? rows : stroke ? 64 : 480;
     const reach = stroke ? 0 : 48;
     const first = Math.floor(Math.max(0, at - reach) / block);
@@ -188,31 +198,37 @@ function measurements(frame: number, event: number) {
     const end = Math.floor(Math.min(rows - 1, at + reach + ahead) / block);
     for (let i = first; i <= end; i++) {
       const id = key === "modes" ? key : key + "-" + i;
-      if (p.pages.has(id)) continue;
+      // Keep only the previous, current and next blocks. Even after
+      // inspecting the whole piece, unused minutes own no field data.
+      const slot = key + "/" + (i % 3);
+      p.wanted.set(slot, id);
+      if (p.pages.get(slot) === id) continue;
       if (i <= lastPage) available = false;
       if (p.pending.has(id)) continue;
       p.pending.add(id);
       const start = i * block;
       void read(t, id)
         .then((data) => {
-          if (p !== probes) return;
+          p.pending.delete(id);
+          if (p.wanted.get(slot) !== id) return;
           const unit = p[key].BYTES_PER_ELEMENT;
           if (data.byteLength !== Math.min(rows - start, block) * width * unit)
             throw Error("Short page " + id);
           if (!p[key].length) {
-            const storage = new ArrayBuffer(rows * width * unit);
+            const storage = new ArrayBuffer(Math.min(rows, 3 * block) * width * unit);
             if (key === "board") p.board = new Uint8Array(storage);
             else if (key === "motion") p.motion = new Int8Array(storage);
             else if (key === "modes") p.modes = new Float32Array(storage);
             else p[key] = new Int16Array(storage);
           }
-          new Uint8Array(p[key].buffer).set(new Uint8Array(data), start * width * unit);
-          p.pages.add(id);
-          p.pending.delete(id);
+          new Uint8Array(p[key].buffer).set(new Uint8Array(data), (i % 3) * block * width * unit);
+          p.pages.set(slot, id);
           last = -1;
+          wake();
         })
         .catch((err) => {
-          if (p === probes) fail(err);
+          p.pending.delete(id);
+          if (p === probes && p.wanted.get(slot) === id) fail(err);
         });
     }
   }
@@ -234,8 +250,257 @@ function measurements(frame: number, event: number) {
   return available;
 }
 let take: Take, probes: Probes, stage: Awaited<ReturnType<typeof createStage>> | undefined;
-let takes: Take[] = [],
-  view: View = "case",
+type Entry = {
+  id: string;
+  wood: string;
+  stagger: number;
+  file: string;
+  sha: string;
+  decoded: string;
+  rho: number;
+  el: number;
+  work: number;
+  rms: Record<string, number>;
+};
+const metalName = "gold-14k-px0314";
+const alloy = el<HTMLButtonElement>("alloy");
+const isMetal = (t: Layout) => t.wood === metalName;
+let wantsGold = new URLSearchParams(location.search).get("gold") === "1",
+  boardChoice = "0";
+let catalog: Entry[] = [];
+const takes = new Map<string, Promise<Take>>();
+const models = new Map<string, Promise<Probes>>();
+const recordings = new Map<string, Promise<AudioBuffer>>();
+const smallDevice =
+  matchMedia("(max-width: 720px)").matches ||
+  ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4;
+// Reuse a wood/gold pair, including in-flight requests. Drop failed
+// fetches and evict the least recently used entry on the next selection.
+function cached<T>(cache: Map<string, Promise<T>>, key: string, limit: number, read: () => Promise<T>) {
+  let task = cache.get(key);
+  if (task) cache.delete(key);
+  else {
+    task = read();
+    task.catch(() => {
+      if (cache.get(key) === task) cache.delete(key);
+    });
+  }
+  cache.set(key, task);
+  if (cache.size > limit) cache.delete(cache.keys().next().value!);
+  return task;
+}
+function selectedEntry(metal = wantsGold, lowered = voicing.value === "1") {
+  const name = metal ? metalName : boardChoice === "1" ? "cedar-western-red" : "spruce-sitka";
+  const entry = catalog.find((c) => c.wood === name && !!c.stagger === lowered);
+  if (!entry) throw Error("Missing material or voicing");
+  return entry;
+}
+function loadTake(entry: Entry) {
+  return cached(takes, entry.id, 6, async () => {
+    const t: Take = JSON.parse(new TextDecoder().decode(await unpack(entry, "score")));
+    if (
+      t.id !== entry.id ||
+      t.wood !== entry.wood ||
+      t.card.stagger_m !== entry.stagger ||
+      t.card.rho !== entry.rho ||
+      (take &&
+        (t.rate !== take.rate ||
+          take.seconds !== t.seconds ||
+          JSON.stringify(t.events) !== JSON.stringify(take.events)))
+    )
+      throw Error("Incompatible performance");
+    return t;
+  });
+}
+const mechanics = (t: Take) => cached(models, t.id, 2, () => loadProbes(t));
+const recordingFor = (t: Take, key: string) =>
+  cached(recordings, t.id + key, smallDevice ? 1 : 2, async () =>
+    context.decodeAudioData(await read(t, key)),
+  );
+let counterpart: Take | undefined;
+let pairing: Take | undefined;
+// The unison clocks need a second score, never a second audio source.
+// Opening this chart in mid-phrase must leave the audio clock running.
+async function pairScore(t: Take) {
+  if (pairing === t) return;
+  pairing = t;
+  try {
+    const partner = catalog.find((c) => c.wood === t.wood && !!c.stagger !== !!t.card.stagger_m);
+    if (!partner) throw Error("Missing paired voicing");
+    const other = await loadTake(partner);
+    if (t === take) {
+      counterpart = other;
+      last = -1;
+      wake();
+    }
+  } catch (e) {
+    if (t === take && view === "pair") fail(e);
+  } finally {
+    if (pairing === t) pairing = undefined;
+  }
+}
+function describe() {
+  const gold = isMetal(take);
+  document.documentElement.dataset.material = gold ? "gold" : "wood";
+  alloy.setAttribute("aria-pressed", String(gold));
+  const name = boardChoice === "1" ? "Western red cedar" : "Sitka spruce";
+  el("alloyAction").textContent = gold
+    ? "Return to " + name
+    : "What if the entire harpsichord were made of 14K gold?";
+  if (gold) {
+    const channel = mic.value;
+    const change = 20 * Math.log10(selectedEntry(true).rms[channel]! / selectedEntry(false).rms[channel]!);
+    el("specimen").textContent = "14K gold · ⅔ scale · " + change.toFixed(1).replace("-", "−") + " dB";
+    el("specimen").title =
+      "Whole-piece RMS pressure relative to " + name + " at this microphone, with no change in playback gain";
+  } else {
+    el("specimen").textContent = name + " · Full scale";
+    el("specimen").title = "";
+  }
+  wood.disabled = gold;
+  wood.value = gold ? "gold" : boardChoice;
+  const u = new URL(location.href);
+  if (gold) u.searchParams.set("gold", "1");
+  else u.searchParams.delete("gold");
+  if (u.href !== location.href && location.protocol !== "file:") history.replaceState(null, "", u);
+  if (!macro || view !== "jack") el("explain").textContent = storyFor(view);
+  cutawayCaption();
+}
+function storyFor(v: View) {
+  if (!take) return descriptions[v][1];
+  if (v === "air")
+    return (
+      "The moving board changes the pressure in " +
+      take.volumes +
+      " connected volumes. The air pushes back on the board and moves through the rose. Signed shows compression in orange and rarefaction in blue. The view projects the cavity onto the plate."
+    );
+  if (isMetal(take)) {
+    if (v === "field")
+      return "The gold sheet has the same stiffness in every direction. Its ribs and bridge still favour certain paths. Compare a signed snapshot with the regions that move most over time.";
+    if (v === "case")
+      return "Follow a key from the hollow jack to the gold spring, wire and bridge. The shorter case lets the dense wires reach pitch. Listen for the softer projection at unchanged gain.";
+    if (v === "jack")
+      return "A thin gold spring replaces the quill. Watch it curl under the wire, then step through the instant the force drops. On return the tongue pivots past the wire.";
+  }
+  return descriptions[v][1];
+}
+async function wireStudy() {
+  if (!ready || el("alloyStudy").hidden) return;
+  const base = selectedEntry(false),
+    gold = selectedEntry(true);
+  const [wood, metal] = await Promise.all([loadTake(base), loadTake(gold)]);
+  const select = el<HTMLSelectElement>("goldKey");
+  if (!select.options.length) {
+    select.replaceChildren(
+      ...wood.wires.filter((_, i) => i % 2 === 0).map((w) => new Option(note(w.key), String(w.key))),
+    );
+    select.value = "69";
+  }
+  const receiver = mic.value;
+  const db = 20 * Math.log10(gold.rms[receiver]! / base.rms[receiver]!);
+  el("usual").textContent = base.wood.startsWith("spruce") ? "Spruce" : "Cedar";
+  function show() {
+    const key = +select.value,
+      k = (key - wood.card.first_key) * 2;
+    const a = wood.wires[k]!,
+      b = metal.wires[k]!;
+    const hz = 440 * 2 ** ((key - 69) / 12);
+    const stress = (L: number) =>
+      gold.rho * (2 * L * hz) ** 2 - (gold.el * ((Math.PI * b.diameter) / L) ** 2) / 16;
+    const proof = metal.card.proof_pa!;
+    const full = stress(a.length),
+      short = stress(b.length);
+    el("stretch").textContent =
+      note(key) +
+      " · " +
+      hz.toFixed(1) +
+      " Hz. Gold at the original length needs " +
+      Math.round(full / 1e6) +
+      " MPa. The shortened wire needs " +
+      Math.round(short / 1e6) +
+      " MPa. The white line marks " +
+      Math.round(proof / 1e6) +
+      " MPa, the alloy’s proof stress.";
+    el("unscaled").style.width = Math.min(100, (50 * full) / proof) + "%";
+    el("shorter").style.width = (50 * short) / proof + "%";
+    const impact = wood.events.findIndex((e) => e.key === key);
+    const button = el<HTMLButtonElement>("tryKey");
+    button.hidden = impact < 0;
+    button.textContent = "Hear the first " + note(key) + " in context ↗";
+    button.onclick = () => {
+      if (impact < 0) return;
+      el<HTMLDialogElement>("notes").close();
+      stop();
+      rank.value = "0";
+      pick("jack");
+      move(Math.max(0, take.events[impact]!.on - 0.035));
+      void context.resume();
+      start();
+      el("desk").scrollIntoView({ block: "start" });
+    };
+    const slip = (t: Take) =>
+      ((t.escapes[2 * impact]![0] - Math.round(t.events[impact]!.on * t.rate)) * 1000) / t.rate;
+    const row = (name: string, x: number, y: number, digits: number, unit: string) => {
+      const tr = document.createElement("tr");
+      tr.insertCell().textContent = name;
+      for (const n of [x, y]) tr.insertCell().textContent = n.toFixed(digits) + " " + unit;
+      return tr;
+    };
+    el("metrology").replaceChildren(
+      row("Speaking length", 1000 * a.length, 1000 * b.length, 1, "mm"),
+      row("Tension", a.tension, b.tension, 2, "N"),
+      row("Leaf thickness", 1e6 * a.thickness, 1e6 * b.thickness, 1, "µm"),
+      ...(impact < 0
+        ? []
+        : [
+            row("First slip after key down", slip(wood), slip(metal), 2, "ms"),
+            row(
+              "Wire energy at slip",
+              1e6 * wood.escapes[2 * impact]![5],
+              1e6 * metal.escapes[2 * impact]![5],
+              1,
+              "µJ",
+            ),
+          ]),
+      row("Lowest board mode", wood.frequencies[0]!, metal.frequencies[0]!, 1, "Hz"),
+      row("Net bridge work", 1e3 * wood.work, 1e3 * metal.work, 1, "mJ"),
+      row("RMS pressure", 1e3 * base.rms[receiver]!, 1e3 * gold.rms[receiver]!, 2, "mPa"),
+    );
+    el("calibration").textContent =
+      (impact < 0
+        ? "This key is silent in K. 208. "
+        : "Slip and energy refer to this key’s first attack, in bar " + wood.events[impact]!.bar + ". ") +
+      "Work and pressure cover the entire piece. At the " +
+      { room: "chamber pair", direct: "direct microphone", seat: "keyboard" }[receiver] +
+      " the gold instrument measures " +
+      Math.abs(db).toFixed(1) +
+      " dB " +
+      (db < 0 ? "quieter" : "louder") +
+      " at the same gain." +
+      (concert ? " Values measured before MP3 encoding." : "");
+  }
+  select.onchange = show;
+  show();
+  el("bench").hidden = false;
+}
+function openNotes(gold = false) {
+  const notes = el<HTMLDialogElement>("notes");
+  notes.showModal();
+  if (gold) el("whyScale").focus();
+  else notes.scrollTop = 0;
+  void wireStudy()
+    .then(() => {
+      if (gold) el("whyScale").scrollIntoView({ block: "start" });
+    })
+    .catch((e) => {
+      el("stretch").textContent = String(e);
+      el("bench").hidden = false;
+    });
+}
+function sectionBuffers(n: number) {
+  return { air: new Int16Array(n), board: new Int16Array(n), height: new Float32Array(n) };
+}
+let view: View = "case",
   turn = 0,
   ready = false,
   position = 0,
@@ -316,8 +581,10 @@ function start() {
   source.onended = () => {
     stop();
     position = take.seconds;
+    wake();
   };
   source.start(0, position);
+  wake();
   play.querySelector("path")!.setAttribute("d", "M5 3h5v18H5zm9 0h5v18h-5z");
   play.setAttribute("aria-label", "Pause");
   play.querySelector("span")!.textContent = "Pause";
@@ -365,7 +632,7 @@ const descriptions: Record<View, [string, string]> = {
   ],
   modes: [
     "Select a shape · Orange and blue bend in opposite directions",
-    "The wood, ribs and bridge have their own bending patterns. The white line follows the bridge. The dot marks the last key. Mint shows how much kinetic energy the moving board carries in each shape. Swap the wood and watch the frequencies shift.",
+    "The plate, ribs and bridge have their own bending patterns. The white line follows the bridge. The dot marks the last key. Mint shows how much kinetic energy the moving board carries in each shape. Change the material and watch the frequencies shift.",
   ],
   bridge: [
     "Gold into the board · Blue back into a wire · 16.7 ms mean",
@@ -444,9 +711,9 @@ function pick(v: View) {
     el(id).hidden = diagram(v);
   el("layers").hidden = el("scale").hidden = !field;
   el("lenses").hidden = v !== "case";
-  const [guide, story] = descriptions[v];
+  const [guide] = descriptions[v];
   el("legend").textContent = guide;
-  el("explain").textContent = story;
+  el("explain").textContent = storyFor(v);
   if (v === "jack" && macro) {
     el("model").hidden = el("renderer").hidden = false;
     el("model").style.visibility = "hidden";
@@ -482,9 +749,8 @@ let loading = false;
 async function change(listen = false) {
   loading = true;
   const ticket = ++turn;
-  const target = takes[+wood.value + 2 * +voicing.value]!;
+  const entry = selectedEntry();
   const receiver = mic.value;
-  const audio = target.assets[receiver]!;
   const request =
     listen || !!source || waitingForSound || position > 0 || view === "spectrum" || view === "cycle";
   message.classList.toggle("busy", !!take);
@@ -494,11 +760,12 @@ async function change(listen = false) {
       : "Preparing comparison…"
     : "Opening the instrument…";
   try {
+    const target = await loadTake(entry);
+    if (ticket !== turn) return;
+    const audio = target.assets[receiver]!;
     const [next, sound] = await Promise.all([
-      target === take ? probes : loadProbes(target),
-      request
-        ? read(target, receiver).then((b) => context.decodeAudioData(b))
-        : context.createBuffer(audio.channels!, 577, target.rate),
+      mechanics(target),
+      request ? recordingFor(target, receiver) : context.createBuffer(audio.channels!, 577, target.rate),
     ]);
     if (ticket !== turn) return;
     if (
@@ -507,14 +774,27 @@ async function change(listen = false) {
       sound.length !== (request ? Math.round(target.seconds * target.rate) : 577)
     )
       throw Error("Unexpected microphone format");
+    if (take !== target) stage?.prepare(target);
     const levels = Float32Array.from(audio.outline, (x) => x / 255);
     const requested = waitingForSound;
     recording = request;
     loading = false;
     const resume = !!source;
     stop();
-    if (take !== target) el("model").style.visibility = "hidden";
+    if (take !== target) {
+      el("model").style.visibility = "hidden";
+      el("stage").setAttribute("aria-busy", "true");
+      delete chart.dataset.take;
+      delete detail.dataset.take;
+    }
+    if (take !== target) counterpart = undefined;
+    if (take !== target) {
+      if (view === "field" || view === "air") selected = -1;
+      if (split) split = sectionBuffers(target.nodes.length);
+      stage?.activate(target);
+    }
     take = target;
+    describe();
     mode.replaceChildren(
       ...take.frequencies.map((f, i) => new Option(i + 1 + "  ·  " + f.toFixed(1) + " Hz", String(i))),
     );
@@ -548,10 +828,11 @@ async function change(listen = false) {
       take.card.rho.toFixed(1) +
       " kg/m³ · " +
       (take.card.el / 1e9).toFixed(2) +
-      " GPa along grain · SHA-256 " +
+      (isMetal(take) ? " GPa isotropic · SHA-256 " : " GPa along grain · SHA-256 ") +
       take.id;
     detail.style.visibility = "visible";
     if (resume || requested) start();
+    wake();
   } catch (e) {
     if (ticket === turn) fail(e);
   }
@@ -567,6 +848,38 @@ function eventAt(t: number) {
   }
   return Math.max(0, lo - 1);
 }
+const overview = document.createElement("canvas");
+let overviewKey: Float32Array | undefined;
+function drawOverview(c: CanvasRenderingContext2D, w: number, h: number, cursor: number) {
+  if (!w || !h) return;
+  if (overviewKey !== envelope || overview.width !== score.width || overview.height !== score.height * 2) {
+    overviewKey = envelope;
+    overview.width = score.width;
+    overview.height = score.height * 2;
+    const brush = overview.getContext("2d")!;
+    brush.scale(score.width / w, score.height / h);
+    for (let i = 0; i < w; i++) {
+      const l = Math.floor((i * envelope.length) / w),
+        r = Math.max(l + 1, Math.floor(((i + 1) * envelope.length) / w));
+      let a = 0;
+      for (let j = l; j < r; j++) a = Math.max(a, envelope[j] ?? 0);
+      const size = Math.max(1, Math.min(h, 2.9 * h * a));
+      brush.fillStyle = "#ffca7e";
+      brush.fillRect(i, (h - size) / 2, 1, size);
+      brush.fillStyle = "#86a2a7";
+      brush.fillRect(i, h + (h - size) / 2, 1, size);
+    }
+  }
+  const x = Math.round((cursor * score.width) / w),
+    cols = score.width - x,
+    rows = score.height;
+  if (x) c.drawImage(overview, 0, 0, x, rows, 0, 0, cursor, h);
+  if (cols) c.drawImage(overview, x, rows, cols, rows, cursor, 0, w - cursor, h);
+}
+function write(id: string, value: string) {
+  const target = el(id);
+  if (target.textContent !== value) target.textContent = value;
+}
 function timeline(t: number, e: Stroke) {
   const { ctx: c, w, h } = canvas2d(score);
   const x = (s: number) => (s * w) / take.seconds;
@@ -581,15 +894,7 @@ function timeline(t: number, e: Stroke) {
         start();
       }
     });
-  for (let i = 0; i < w; i++) {
-    const l = Math.floor((i * envelope.length) / w),
-      r = Math.max(l + 1, Math.floor(((i + 1) * envelope.length) / w));
-    let a = 0;
-    for (let j = l; j < r; j++) a = Math.max(a, envelope[j] ?? 0);
-    const wide = Math.max(1, Math.min(h, 2.9 * h * a));
-    c.fillStyle = i <= x(t) ? "#ffca7e" : "#86a2a7";
-    c.fillRect(i, (h - wide) / 2, 1, wide);
-  }
+  drawOverview(c, w, h, x(t));
   const { ctx: pen, w: pw, h: ph } = canvas2d(phrase);
   const span = phraseSpan(),
     X = (s: number) => pw * (0.34 + (s - t) / span);
@@ -599,7 +904,8 @@ function timeline(t: number, e: Stroke) {
       pen.fillStyle = "#ffffff21";
       pen.fillRect(X(at), 0, 1, ph);
     }
-  for (const a of take.events) {
+  for (let n = eventAt(t - span - longest); n < take.events.length; n++) {
+    const a = take.events[n]!;
     if (a.on > t + span) break;
     if (a.off < t - span) continue;
     const live = a.on <= t && a.off > t;
@@ -613,16 +919,20 @@ function timeline(t: number, e: Stroke) {
   pen.globalAlpha = 1;
   pen.fillStyle = "#ffeedb";
   pen.fillRect(X(t), 0, 1, ph);
-  el("chord").textContent = chord.length
-    ? chord
-        .sort((a, b) => a - b)
-        .slice(-3)
-        .map(note)
-        .join(" ")
-    : "·";
+  write(
+    "chord",
+    chord.length
+      ? chord
+          .sort((a, b) => a - b)
+          .slice(-3)
+          .map(note)
+          .join(" ")
+      : "·",
+  );
   for (const b of controls) {
     const at = +b.dataset.start!;
-    b.setAttribute("aria-current", String(at <= bar && bar < +b.dataset.end!));
+    const current = String(at <= bar && bar < +b.dataset.end!);
+    if (b.getAttribute("aria-current") !== current) b.setAttribute("aria-current", current);
     if (at > 1) {
       c.fillStyle = "#eef3da32";
       c.fillRect(x(+b.dataset.time!), 2, 1, h - 4);
@@ -633,12 +943,14 @@ function timeline(t: number, e: Stroke) {
   c.beginPath();
   c.arc(x(t), 4, 3, 0, 2 * Math.PI);
   c.fill();
-  el("time").textContent = timecode(t);
+  const clock = timecode(t);
+  if (el("time").textContent !== clock) {
+    el("time").textContent = clock;
+    seek.setAttribute("aria-valuetext", clock);
+  }
   seek.value = String(t);
-  seek.setAttribute("aria-valuetext", timecode(t));
-  bars.value = String(bar - 1);
-  el("part").textContent =
-    (bar <= 28 ? "I" : "II") + (bar > 39 || (bar > 14 && bar <= 28) ? " · repeat" : " · first");
+  if (bars.value !== String(bar - 1)) bars.value = String(bar - 1);
+  write("part", (bar <= 28 ? "I" : "II") + (bar > 39 || (bar > 14 && bar <= 28) ? " · repeat" : " · first"));
 }
 
 // Cross section in millimetres. Reconstruct the loaded leaf from the
@@ -674,7 +986,7 @@ function inspect(index: number) {
     if (+micro.value >= max) slow = 0;
   }
   const i = +micro.value,
-    base = (id * 705 + (returning ? 321 : 0)) * 5;
+    base = ((id % 192) * 705 + (returning ? 321 : 0)) * 5;
   el("pitch").textContent =
     note(event.key) + (detail.clientWidth < 560 ? "" : " · " + (wire.length * 1000).toFixed(0) + " mm");
   el("moment").textContent = (sampled ? i / 48 : string ? i * 0.5 : i / 8).toFixed(sampled ? 3 : 2) + " ms";
@@ -759,11 +1071,20 @@ function inspect(index: number) {
   }
   const anchor = travel - wire.clearance * 1000;
   const timber = c.createLinearGradient(X(-1.25), 0, X(0), 0);
-  timber.addColorStop(0, "#49251b");
-  timber.addColorStop(0.13, "#c1804b");
-  timber.addColorStop(0.44, "#864328");
-  timber.addColorStop(0.58, "#ac6236");
-  timber.addColorStop(0.95, "#dfaf7c");
+  if (isMetal(take)) {
+    timber.addColorStop(0, "#744310");
+    timber.addColorStop(0.18, "#c28629");
+    timber.addColorStop(0.33, "#fff3af");
+    timber.addColorStop(0.49, "#e0a644");
+    timber.addColorStop(0.81, "#976120");
+    timber.addColorStop(1, "#fcd880");
+  } else {
+    timber.addColorStop(0, "#49251b");
+    timber.addColorStop(0.13, "#c1804b");
+    timber.addColorStop(0.44, "#864328");
+    timber.addColorStop(0.58, "#ac6236");
+    timber.addColorStop(0.95, "#dfaf7c");
+  }
   c.fillStyle = timber;
   c.fillRect(X(-1.25), Y(anchor + 0.54), scale * 1.25, Math.max(0, h * 0.68 - Y(anchor + 0.54)));
   c.fillStyle = "#3b2115";
@@ -792,28 +1113,30 @@ function inspect(index: number) {
   c.beginPath();
   for (let j = Math.max(0, i - 64); j <= i; j++) c.lineTo(X(d + read(2, j) / 2000), Y(read(1, j) / 2000));
   c.stroke();
-  const radius = Math.max(2, scale * wire.diameter * 500);
+  // Lift is measured at the underside of the wire, as in the 3D view.
+  const radius = Math.max(2, scale * wire.diameter * 500),
+    centre = Y(y) - radius;
   const fil = c.createRadialGradient(
     X(a) - radius * 0.3,
-    Y(y) - radius * 0.3,
+    centre - radius * 0.3,
     radius * 0.02,
     X(a),
-    Y(y),
+    centre,
     radius,
   );
-  fil.addColorStop(0, "#f0ffeb");
-  fil.addColorStop(0.65, mint);
-  fil.addColorStop(1, "#1d6766");
+  fil.addColorStop(0, "#fffdeb");
+  fil.addColorStop(0.65, isMetal(take) ? gold : mint);
+  fil.addColorStop(1, isMetal(take) ? "#9b6221" : "#1d6766");
   c.fillStyle = fil;
   c.beginPath();
-  c.arc(X(a), Y(y), radius, 0, 2 * Math.PI);
+  c.arc(X(a), centre, radius, 0, 2 * Math.PI);
   c.fill();
   if (load > 0 && !returning) {
-    const tip = Y(y) - radius - load * scale * 3.6;
+    const tip = centre - radius - load * scale * 3.6;
     c.strokeStyle = mint;
     c.lineWidth = 1.6;
     c.beginPath();
-    c.moveTo(X(a), Y(y) - radius);
+    c.moveTo(X(a), centre - radius);
     c.lineTo(X(a), tip);
     c.stroke();
     c.fillStyle = mint;
@@ -873,7 +1196,15 @@ function inspect(index: number) {
   );
   text("Wire  " + (y * 1000).toFixed(0) + " μm", compact ? w * 0.63 : w * 0.7, 18, mint);
   if (!compact) {
-    text("Quill · " + (wire.thickness * 1e3).toFixed(2) + " mm", w * 0.25, 18, gold, 11);
+    text(
+      isMetal(take)
+        ? "Foil · " + (wire.thickness * 1e6).toFixed(1) + " µm"
+        : "Quill · " + (wire.thickness * 1e3).toFixed(2) + " mm",
+      w * 0.25,
+      18,
+      gold,
+      11,
+    );
     text("Bend  " + (load > 0 ? bend : 0).toFixed(2) + " mm", w * 0.25, h * 0.64, gold, 11);
   }
   text("Lift  " + travel.toFixed(2) + " mm", 8, h * 0.74);
@@ -882,7 +1213,7 @@ function inspect(index: number) {
   c.fillStyle = "#071519bb";
   c.fillRect(0, h * 0.78, w, h * 0.16);
   if (!returning) {
-    const other = (id ^ 1) * 705 * 5;
+    const other = ((id ^ 1) % 192) * 705 * 5;
     c.beginPath();
     c.setLineDash([3, 4]);
     for (let j = 0; j <= max; j++)
@@ -915,12 +1246,40 @@ let last = -1,
   prevWidth = 0,
   prevHeight = 0,
   overlayKey = "";
+let scheduled = false;
+function wake() {
+  if (scheduled || document.hidden) return;
+  scheduled = true;
+  requestAnimationFrame(frame);
+}
+for (const event of [
+  "click",
+  "input",
+  "change",
+  "keydown",
+  "pointerup",
+  "pointerdown",
+  "wheel",
+  "resize",
+  "visibilitychange",
+])
+  window.addEventListener(event, wake, { capture: true, passive: true });
+window.addEventListener(
+  "pointermove",
+  (e) => {
+    if (e.buttons) wake();
+  },
+  { passive: true },
+);
 function frame() {
+  scheduled = false;
+  if (document.hidden) return;
+  if (source || slow) wake();
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || view === "cycle";
     if (!recording && useSound) {
       if (!loading) void change(true);
-      requestAnimationFrame(frame);
+      // Data arrival or render completion schedules the next paused frame.
       return;
     }
     const s = now(),
@@ -957,8 +1316,8 @@ function frame() {
       !(view === "jack" && macro) &&
       overlayKey === key
     ) {
-      if (!diagram(view)) stage?.update(take, probes.field, f, codes, split);
-      requestAnimationFrame(frame);
+      if (!diagram(view)) stage?.update(take, probes.field, f, codes, split, undefined, !!source);
+      // Data arrival or render completion schedules the next paused frame.
       return;
     }
     overlayKey = key;
@@ -973,7 +1332,7 @@ function frame() {
     const microView = view === "jack" || view === "wire" || view === "cycle";
     if (!measurements(f, index)) {
       el("stage").setAttribute("aria-busy", "true");
-      requestAnimationFrame(frame);
+      // Data arrival or render completion schedules the next paused frame.
       return;
     }
     el("stage").removeAttribute("aria-busy");
@@ -1000,8 +1359,8 @@ function frame() {
     }
     if (view === "touch") touches(chart, d);
     if (view === "pair") {
-      const sibling = takes[takes.indexOf(take) ^ 2]!;
-      unison(chart, d, sibling, partial, document.body.dataset.mic!);
+      if (counterpart) unison(chart, d, counterpart, partial, document.body.dataset.mic!);
+      else void pairScore(take);
     }
     if (view === "spectrum" && (dirty || band !== Number(chart.dataset.band))) {
       spectrogram(chart, d, band);
@@ -1016,12 +1375,15 @@ function frame() {
         const j = (key - take.card.first_key) * 2;
         const energy = (k: number) => 1000 * ((probes.field[o + n + k] ?? 0) / 255) ** 2;
         const started = s >= take.events[0]!.on;
-        el("observed").textContent = started
-          ? (view === "bridge" && selected >= 0 ? "Held · " : "Last pair · ") + note(key)
-          : "Two 8′ registers";
-        el("quantity").textContent = started ? Math.round(energy(j) + energy(j + 1)) + " µJ" : "112 strings";
+        write(
+          "observed",
+          started
+            ? (view === "bridge" && selected >= 0 ? "Held · " : "Last pair · ") + note(key)
+            : "Two 8′ registers",
+        );
+        write("quantity", started ? Math.round(energy(j) + energy(j + 1)) + " µJ" : "112 strings");
       }
-      stage.update(take, probes.field, f, codes, split);
+      stage.update(take, probes.field, f, codes, split, undefined, !!source);
       if (
         model.dataset.take === take.id &&
         model.dataset.view === view &&
@@ -1032,7 +1394,12 @@ function frame() {
       // Pin labels to the last picture actually presented. A busy
       // renderer can skip display samples without shifting the audio.
       const shown = Number(model.dataset.frame);
-      if (Number.isFinite(shown) && shown !== f) {
+      if (
+        model.dataset.take === take.id &&
+        Number.isFinite(shown) &&
+        shown !== f &&
+        Math.abs(f - shown) < 480
+      ) {
         const time = (shown + 1) / 60;
         const old = { ...d, s: time, index: eventAt(time), frame: shown, node: selected };
         if (view === "field" || view === "air") mapCells(old, codes, split);
@@ -1042,7 +1409,7 @@ function frame() {
     }
     scopes(d);
   }
-  requestAnimationFrame(frame);
+  if (slow || source) wake();
 }
 function focus(i: number) {
   if (!ready || i < 0) return;
@@ -1051,11 +1418,16 @@ function focus(i: number) {
   inspectIndex = i;
   pinned = true;
 }
+let longest = 0;
 function connect(t: Take) {
+  longest = t.events.reduce((length, e) => Math.max(length, e.off - e.on), 0);
   new IntersectionObserver(
     (entries) => {
       showReadings = !!entries[0]?.isIntersecting;
-      if (showReadings) last = -1;
+      if (showReadings) {
+        last = -1;
+        wake();
+      }
     },
     { rootMargin: "180px" },
   ).observe(el("phrasing"));
@@ -1086,7 +1458,32 @@ function connect(t: Take) {
   };
   mode.onchange = () => track(+mode.value);
   el("topMode").onclick = () => track(modeIndex < 0 ? +mode.value : -1);
-  const adjustable = takes.length === 4;
+  const adjustable = catalog.some((c) => c.stagger);
+  const hasGold = catalog.some((c) => c.wood === metalName);
+  el("metals").hidden = el("alloyStudy").hidden = !hasGold;
+  const option = new Option("14K yellow gold", "gold");
+  option.hidden = true;
+  option.disabled = true;
+  wood.add(option);
+  el("whyGold").onclick = () => openNotes(true);
+  alloy.onclick = () => {
+    wantsGold = !wantsGold;
+    void change();
+  };
+  alloy.onpointerenter = alloy.onfocus = () => {
+    if (!ready || smallDevice || loading) return;
+    const entry = selectedEntry(!wantsGold),
+      receiver = mic.value;
+    void loadTake(entry)
+      .then(async (target) => {
+        if (loading || entry !== selectedEntry(!wantsGold) || receiver !== mic.value) return;
+        const tasks: Promise<unknown>[] = [mechanics(target)];
+        if (source || position > 0) tasks.push(recordingFor(target, receiver));
+        stage?.prepare(target);
+        await Promise.all(tasks);
+      })
+      .catch(() => {}); // a speculative read must not interrupt playback
+  };
   if (concert) {
     for (const v of ["bridge", "cycle", "wire", "field", "air"]) {
       const tab = document.querySelector<HTMLButtonElement>('button[data-view="' + v + '"]');
@@ -1106,7 +1503,7 @@ function connect(t: Take) {
     study(
       "bridge",
       "modes",
-      "<small>02 &nbsp; THE SUSPENSION</small><strong>Where does the wood move? ↗</strong>Press play and follow the strongest pattern through the suspension. The plate carries several shapes at once.",
+      "<small>02 &nbsp; THE SUSPENSION</small><strong>Where does the board move? ↗</strong>Press play and follow the strongest pattern through the suspension. The plate carries several shapes at once.",
     );
     el("experiment").hidden = true;
     for (const d of document.querySelectorAll<HTMLElement>("#lessons details:nth-of-type(-n+2)"))
@@ -1118,22 +1515,22 @@ function connect(t: Take) {
     el("run").before(
       Object.assign(document.createElement("p"), {
         textContent:
-          "Concert edition · Sitka spruce with level quills. This copy carries the stereo chamber recording as a 160 kb/s MP3. The full studio has lossless playback, three listening positions, both woods, two quill settings and six more views.",
+          "Concert edition · Level quills, stereo chamber recordings at 160 kb/s. The full studio has lossless playback, three listening positions, both woods, two quill settings and six more views.",
       }),
     );
   }
   for (const id of ["offset", "experiment"]) el(id).hidden = !adjustable;
   document.querySelector<HTMLButtonElement>("button[data-view=pair]")!.hidden = !adjustable;
-  el("comparison").textContent = takes
-    .slice(0, 2)
+  el("comparison").textContent = catalog
+    .filter((c) => !c.stagger)
     .map(
       (a) =>
         a.wood +
         "  ·  " +
-        a.card.rho.toFixed(1) +
+        a.rho.toFixed(1) +
         " kg/m³  ·  " +
-        (a.card.el / 1e9).toFixed(2) +
-        " GPa along grain  ·  " +
+        (a.el / 1e9).toFixed(2) +
+        (a.wood === metalName ? " GPa isotropic  ·  " : " GPa along grain  ·  ") +
         (a.work * 1000).toFixed(2) +
         " mJ net bridge work with level quills",
     )
@@ -1208,11 +1605,8 @@ function connect(t: Take) {
       refreshLayer();
     };
   el("openCase").onclick = () => {
-    const n = t.nodes.length;
-    split = split
-      ? undefined
-      : { air: new Int16Array(n), board: new Int16Array(n), height: new Float32Array(n) };
-    el("explain").textContent = descriptions[view][1];
+    split = split ? undefined : sectionBuffers(take.nodes.length);
+    el("explain").textContent = storyFor(view);
     cutawayCaption();
     stage?.open(!!split);
   };
@@ -1240,8 +1634,8 @@ function connect(t: Take) {
     if (view === "bridge") {
       let best = -1,
         dist = 22 ** 2;
-      for (const w of t.wires) {
-        const p = stage.project(w.x, t.card.bridge_height_m, -w.length);
+      for (const w of take.wires) {
+        const p = stage.project(w.x, take.card.bridge_height_m, -w.length);
         const r = (p.x - e.offsetX) ** 2 + (p.y - e.offsetY) ** 2;
         if (r < dist) {
           best = w.key;
@@ -1303,27 +1697,28 @@ function connect(t: Take) {
       el("desk").scrollIntoView({ block: "start" });
     };
   new ResizeObserver(() => {
+    wake();
     last = -1;
   }).observe(el("stage"));
   pick("case");
 }
 async function init() {
-  const index = await bytes("index.json.gz");
-  const decoded =
-    new Uint8Array(index)[0] === 31
-      ? await new Response(
-          new Blob([index]).stream().pipeThrough(new DecompressionStream("gzip")),
-        ).arrayBuffer()
-      : index;
-  takes = JSON.parse(new TextDecoder().decode(decoded));
-  const first = takes[0]!;
+  catalog = JSON.parse(new TextDecoder().decode(await bytes("catalog.json")));
+  wantsGold &&= catalog.some((c) => c.wood === metalName);
+  const first = await loadTake(selectedEntry());
+  // Start the three small motion requests before building the geometry.
+  // change() awaits this same promise and reports any failure.
+  void mechanics(first);
   context = new AudioContext({ sampleRate: first.rate });
   connect(first);
-  const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"))
+  const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake)
     .then((s) => {
       stage = s;
       el<HTMLButtonElement>("space").disabled = false;
+      if (take) stage.activate(take);
       stage.select(view);
+      if (split) stage.open(true);
+      wake();
     })
     .catch((e) => {
       el("renderer").textContent = "3D unavailable · Inside a pluck remains available";
@@ -1358,12 +1753,13 @@ async function init() {
   el("reset").onclick = () => pick(view);
   play.onclick = toggle;
   seek.oninput = () => move(+seek.value);
-  voicing.onchange =
-    mic.onchange =
-    wood.onchange =
-      () => {
-        void change();
-      };
+  voicing.onchange = mic.onchange = () => {
+    void change();
+  };
+  wood.onchange = () => {
+    boardChoice = wood.value;
+    void change();
+  };
   document.addEventListener("keydown", (e) => {
     if (
       e.target instanceof HTMLButtonElement ||
@@ -1439,5 +1835,5 @@ async function init() {
   await change();
   await rendering;
 }
-el("method").onclick = el("about").onclick = () => el<HTMLDialogElement>("notes").showModal();
+el("method").onclick = el("about").onclick = () => openNotes();
 init().catch(fail);
