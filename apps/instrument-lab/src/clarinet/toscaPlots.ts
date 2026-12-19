@@ -1,4 +1,4 @@
-import { magnitude, RATE, START, KEYS, FLOW, CHIMNEY, MOUTH, CONTACT, LIP, AIRWAY, THROAT, type Geometry } from "./engine";
+import { magnitude, RATE, START, KEYS, FLOW, CHIMNEY, MOUTH, CONTACT, LIP, AIRWAY, THROAT, AXIAL, STATIONS, NODES, type Geometry } from "./engine";
 import { binHz, fingers, mapHeight, mapWidth, vent, type Lab, type Data } from "./toscaPhysics";
 
 const gold="#ffc879",mint="#81e2d6",rose="#ff9485",paper="#f6e4cc";
@@ -89,7 +89,28 @@ function line(c:ReturnType<typeof plot>, n:number, colour:string, y:(i:number)=>
   g.beginPath();g.arc(3+clamp(x(n-1),0,1)*(w-6),3+(h-20)*(1-clamp(y(n-1),0,1)),2.6,0,2*Math.PI);g.fill();
 }
 
-export function gauges(b:Frame){
+// Pressure is sampled at nodes. Volume flow is sampled on every eighth
+// edge. Give the distance to the actual flow probe, even at the ends.
+function boreLoop(b:Frame,count:number) {
+  const edge=clamp(Math.round((b.station-4.5)/8),0,STATIONS-1);
+  const mm=Math.round(1000*b.profile.length*(8*edge+4.5)/(NODES-1));
+  const first=b.start+Math.floor(b.sample/count)*count;
+  const flow=(r:Float32Array)=>1e6*r[AXIAL+edge]!;
+  const c=gauge(2,"Flow at "+mm+" mm",Math.round(flow(b.row))+" mL/s","Tap ±3 kPa →    Flow ±1.6 L/s ↑");
+  zero(c,.5);zero(c,.5,true);
+  const {g,w,h}=c;
+  const x=(r:Float32Array)=>3+(w-6)*clamp(.5+r[START+b.station]!/6000,0,1);
+  const y=(r:Float32Array)=>3+(h-20)*clamp(.5-flow(r)/3200,0,1);
+  g.strokeStyle=mint;g.lineWidth=1.3;g.beginPath();
+  for(let j=0;j<count;j++){
+    const r=b.fields[first+j]!;
+    g.lineTo(x(r),y(r));
+  }
+  g.stroke();
+  g.fillStyle=gold;g.beginPath();g.arc(x(b.row),y(b.row),3.5,0,Math.PI*2);g.fill();
+}
+
+export function gauges(b:Frame,windowSamples=0){
   const {row,signal,view,f,action,sweep,station,hole,fields,profile}=b;
   const last=Math.floor((f-b.from)/8);
   const k=(i:number)=>Math.max(0,last-95+i);
@@ -163,6 +184,7 @@ export function gauges(b:Frame){
       line(a,180,mint,i=>.5+fields[b.start+i]![START+station]!/6000);
       a.g.fillStyle=paper;a.g.fillRect(b.sample*a.w/180,0,1,a.h-14);
     }else inlet();
+    if(windowSamples)return boreLoop(b,windowSamples);
     const d=gauge(2,"Chimney "+(hole+1),num(row[CHIMNEY+hole]!)+" Pa","±3 kPa  ·  all 24 holes");
     line(d,24,rose,i=>.5+row[CHIMNEY+i]!/6000);
   }else if(view==="body"){
@@ -305,6 +327,10 @@ function relief(c:ReturnType<typeof plot>,p:(x:number,y:number)=>number,point:Po
   g.fillStyle=holes*bell<0?gold:mint;
   g.fillText("Holes "+read(holes)+"   +   Bell "+read(bell)+"   =   "+read(sum)+" mPa",16,h-33,w-32);
   return true;
+}
+
+export function soundscapeStatus(message:string){
+  caption(plot("lab"),"Air around the instrument",message);
 }
 
 export function soundscape(b:Frame,lab:Lab,part:string,point:Point,raised:boolean,tilt:number){

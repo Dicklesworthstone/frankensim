@@ -1,10 +1,10 @@
 import "./tosca.css";
 import alloyUrl from "./wind-alloy.wasm?url";
-import { WIDTH, STRIDE, RATE, type Geometry } from "./engine";
-import { stage } from "./toscaStage";
+import { NODES, WIDTH, STRIDE, RATE, type Geometry } from "./engine";
+import { stage, type Surface } from "./toscaStage";
 import { microscopeBench } from "./toscaReed";
 import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
-import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, span, workPlot, workStart, type Frame } from "./toscaPlots";
+import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, soundscapeStatus, span, workPlot, workStart, type Frame } from "./toscaPlots";
 
 declare const __TOSCA__: {
   captures:number[];exposure:number;strip:number;
@@ -160,7 +160,10 @@ let scene:Awaited<ReturnType<typeof stage>>|undefined, lab:Lab, profile:Geometry
 let ctx:AudioContext|undefined,voice:AudioBufferSourceNode|undefined;
 let paused=0,slowStart=0,frozen=false,held=false,pending=0,again=false,burstIndex=0;
 let air=0,mic="salon",view="body", detail="full", selectedHole=23,station=50,labels=true,part="sum";
-let raised=true,tilt=16;
+let raised=true,tilt=-9,unroll=false,source=true;
+let magnify=false,arrows=true;
+let plane:Surface|undefined;
+const waterfall=()=>view==="section" && unroll && frozen && !!scene;
 let point={x:.38,y:.5},dirty=true;
 let scheduled=false;
 function wake(){
@@ -305,7 +308,10 @@ function microscope(on:boolean){
     return;
   }
   if(frozen)paused=(starts[burstIndex]!+phase.valueAsNumber*STRIDE)/rate;
-  frozen=held=inspectSeek=false;hold.textContent="Freeze";
+  const showing=waterfall();
+  frozen=held=inspectSeek=false;
+  if(showing)updateTools();
+  hold.textContent="Freeze";
   press(slow,false);hold.hidden=phase.hidden=true;
   slow.textContent="Slow motion";
   get("info").textContent="Follow 30 milliseconds of the performance at 1/200 speed, in silence.";
@@ -480,6 +486,7 @@ function finishSeek(when?:number,previewEnd?:number){
   if(inspect){
     burstIndex=moment.selectedIndex;
     frozen=true;
+    if(view==="section")updateTools();
     phase.valueAsNumber=0;slowStart=performance.now();
     press(slow,true);hold.hidden=phase.hidden=false;slow.textContent="Return to score";
   }else if(playNow && paused<duration)start(short?4.21:previewEnd,when);
@@ -512,10 +519,10 @@ document.querySelectorAll<HTMLButtonElement>("[data-air]").forEach(b=>b.onclick=
 const chapters=[
   ["The first breath","Listen for the sound to grow out of the air. The player sets pressure, lips and fingers. The reed still has to start oscillating.",2.12,"Tap a key for a close-up. The fine line above the instrument follows pressure at 153 locations inside the bore."],
   ["Crossing the break","At the first leap, many fingers close while a tiny vent opens near the mouthpiece. Follow the register pad, then compare the other keys.",3.18,"Pick any hole to centre the camera. Gold marks your selection. Mint bars show how far each hole has opened. Mechanism shapes are estimates."],
-  ["A valve that sings","Increasing the pressure drop can close the reed and reduce the flow. The loop shows how the moving reed takes different paths as it opens and shuts.",22.08,"Tap the 3D reed to step through the contact. In slow motion the mint trail spans up to 15 readings. Orange strokes scale with the square root of contact force. Motion is enlarged six times. A negative gap means compression."],
-  ["Inside a standing wave","The air compresses most at a pressure antinode. Move the tap from the mouthpiece toward the first open hole and compare several cycles in slow motion.",2.67,"The white trace and colours show signed pressure. Amber is compression and cyan is rarefaction. Tap the bore to move the probe. Arrows scale with the square root of flow, amber toward the bell. Branches alternate sides to separate nearby holes."],
-  ["More than the bell","Air can leave one open hole while entering another. Choose a hole and compare the direction with the bell. Then switch between the two isolated microphones.",18.55,"Disk area measures absolute volume flow. Amber goes out and cyan comes in. The flux bars use a square root scale. The last bar represents the bell."],
-  ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Move the crosshair to read pressure. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
+  ["A valve that sings","Increasing the pressure drop can close the reed and reduce the flow. The loop shows how the moving reed takes different paths as it opens and shuts.",22.08,"Tap the reed to step through contact. Pink arrows show the facing pushing the reed away. Amber shows air entering and cyan shows reversal. Lengths scale with the square root of force or flow. The mint trail spans up to 15 readings. Motion is enlarged six times. A negative gap means compression."],
+  ["Inside a standing wave","The air compresses most at a pressure antinode. Move the tap from the mouthpiece toward the first open hole and compare several cycles in slow motion.",2.67,"The white trace and colours show signed pressure. Amber is compression and cyan is rarefaction. Tap the bore to move the probe. Unroll 30 ms to look for persistent quiet spots. Arrows scale with the square root of flow, amber toward the bell. Branches alternate sides to separate nearby holes."],
+  ["More than the bell","Air can leave one open hole while entering another. Choose a hole and compare the direction with the bell. Then switch between the two isolated microphones.",18.55,"Disk area measures absolute volume flow. Amber goes out and cyan comes in. The arrows show signed flow along each outlet axis. Arrow lengths and flux bars use a square root scale. The last bar represents the bell."],
+  ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Tap the relief to read pressure. Find cancellation freezes an opposing pair when present. The clarinet is lifted above its footprint. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Tap a stripe, then Solo band to listen through a bandpass. Only your listening changes. Dotted guides mark multiples of the measured bore pitch."],
   ["The player’s airway","The air on the player’s side of the reed vibrates too. Point inside the airway to read local pressure. In slow motion, watch one crest travel across the rows.",2.67,"The Aw model has 44 sections. Their widths show equivalent diameters. Colour and the white curve show fluctuations about the breath, ±600 Pa. The gold rule marks the reed. In real time the traces below show mouth and bore pressure from −3 to +4 kPa."],
@@ -551,7 +558,7 @@ function direct(t:number){
   if(cue===index || index<0)return;
   cue=index;
   const [,id,camera,title,description]=cuts[index]!;
-  detail=camera;selectedHole=23;labels=true;part="sum";
+  detail=camera;selectedHole=23;labels=arrows=true;part="sum";
   select(id);
   get("part").textContent="Listening guide · "+(index+1);
   get("question").textContent=title;
@@ -608,7 +615,7 @@ function updateTools(){
   };
   if(view==="body")for(const [id,title] of [["full","Full instrument"],["head","Mouthpiece"],["bell","Bell"]] as const)
     option(title,detail===id,()=>detail=id);
-  if(["keys","flow","section"].includes(view)){
+  if(["keys","flow","section"].includes(view) && !waterfall()){
     const list=document.createElement("select");list.setAttribute("aria-label","Inspect a tone hole");
     for(let j=23;j>=0;j--){
       const hole=profile.holes[j]!;
@@ -618,10 +625,33 @@ function updateTools(){
     list.onchange=()=>{selectedHole=Number(list.value);invalidate();configure();};
     tools.append(list);
   }
-  if(view==="section")slider("Pressure tap",152,station,n=>station=n);
+  if(view==="section"){
+    slider("Pressure tap",152,station,n=>station=n);
+    if(scene)option("Unroll 30 ms",waterfall(),()=>{
+      unroll=!waterfall();
+      if(unroll&&!frozen)nearestSweep();
+    });
+    if(waterfall())option("Magnify 5 ms",magnify,()=>magnify=!magnify);
+  }
+  if(scene && !waterfall() && ["tip","section","flow"].includes(view))
+    option(view==="tip"?"Force & flow":view==="section"?"Pressure & flow":"Flow arrows",arrows,()=>arrows=!arrows);
   if(view==="wave"){
     option("Relief",raised,()=>raised=!raised);
-    if(raised)slider("Slant",36,tilt+18,n=>tilt=n-18);
+    if(raised){
+      slider("Slant",36,tilt+18,n=>tilt=n-18);
+      if(scene){
+        option("Instrument",source,()=>source=!source);
+        for(const [id,title] of [["side","Side"],["axis","Axis"],["null","Find cancellation"]] as const)
+          button("tools",title,()=>{
+            if(!plane || priorPlane<0)return;
+            if(id==="null"){
+              if(frozen&&!held)hold.click();
+              if(voice){pause();paused=priorPlane/rate;}
+            }
+            scene?.listen(id);
+          }).dataset.pin=id;
+      }
+    }
   }
   if(view==="wave")for(const [id,title] of [["sum","Together"],["holes","Holes"],["bell","Bell"]] as const)
     option(title,part===id,()=>part=id);
@@ -654,26 +684,43 @@ function updateTools(){
   if(view==="tip"||view==="work")button("tools","Last touch · 48 kHz",()=>get("blade").click());
   if(view==="tip"||view==="section"||view==="wave"||view==="player")button("tools","Slow motion",()=>{
     if(frozen){microscope(false);return;}
-    const t=now();
-    moment.selectedIndex=starts.reduce((j,f,i)=>Math.abs(t-f/rate)<Math.abs(t-starts[j]!/rate)?i:j,0);
-    microscope(true);
+    nearestSweep();
   });
-  if(views.indexOf(view)<5)option("Annotations",labels,()=>labels=!labels);
+  if(views.indexOf(view)<5||view==="wave"&&raised&&scene)option("Annotations",labels,()=>labels=!labels);
   configure();
 }
-function configure(){scene?.select(view,selectedHole,station,detail,labels);}
+function nearestSweep(){
+  const t=now();
+  moment.selectedIndex=starts.reduce((j,f,i)=>Math.abs(t-f/rate)<Math.abs(t-starts[j]!/rate)?i:j,0);
+  microscope(true);
+}
+function stageLayout(){
+  const spatial=view==="wave" && raised && !!scene && !!plane;
+  const chart=views.indexOf(view)>=5 && !spatial;
+  for(const k of ["viewport","map"])get(k).hidden=chart;
+  document.querySelector<HTMLElement>(".zoom")!.hidden=chart;
+  document.querySelector<HTMLElement>(".note")!.hidden=chart||spatial||waterfall();
+  get("lab").hidden=!chart;
+}
+function configure(){
+  const roll=waterfall();
+  if(view==="section"){
+    get("hint").textContent=roll?
+      "Time runs toward you. Tap to freeze. Each division spans 1 ms or eight bore cells. Height and colour show ±2.6 kPa. Look for low RMS pressure over several cycles. The loop pairs tap pressure with the nearest flow probe. Watch the gold dot as the flow reverses. Magnify shows the 5 ms containing the cursor.":chapters[3]![3];
+  }
+  stageLayout();
+  scene?.select(roll?"history":view,selectedHole,station,detail,labels,tilt*.03,source,arrows);
+}
 function select(id:string){
   if(!profile)return;
   watch(false);
+  plane=undefined;
   if(id==="wave")lab.retryMap();
   if(id==="response" && !curves)scan="";
   if(id!=="spectrum" || guided)isolate(false);
   view=id;invalidate();point={x:view==="response"?-1:.5,y:.42};
   const i=views.indexOf(view),[title,text,,hint]=chapters[i]!;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>press(b,b.dataset.view===view));
-  for(const k of ["viewport","map"])get(k).hidden=i>=5;
-  for(const k of [".note",".zoom"])document.querySelector<HTMLElement>(k)!.hidden=i>=5;
-  get("lab").hidden=i<5;
   get("part").textContent="Study "+(i+1)+" / "+views.length;
   get("question").textContent=title;get("answer").textContent=text;get("hint").textContent=hint;
   chapterUI.forEach((b,j)=>b.setAttribute("aria-current",String(j===i)));
@@ -837,10 +884,24 @@ function paint(){
   const i=frozen?rows+m*burst+offset:Math.floor(display/interval);
   const f=frozen?starts[m]!+offset*STRIDE:view==="work"?at-at%STRIDE:i*interval;
   const row=readings.fields[i]!;
-  const diagnostic=views.indexOf(view)>=5;
-  if(!diagnostic){
+  const bucket=frozen?f:Math.floor(f/4000)*4000;
+  const spatial=view==="wave" && raised && !!scene;
+  if(spatial && (priorPlane!==bucket||dirty)){
+    const map=lab.field(takes[air]!,f,frozen?m:-1,offset);
+    plane=typeof map==="string"?undefined:{kind:"wave",map,part};
+    priorPlane=bucket;
+    stageLayout();
+    if(!plane)soundscapeStatus(String(map));
+    for(const button of document.querySelectorAll<HTMLButtonElement>("#tools [data-pin]"))
+      button.disabled=!plane;
+  }
+  const count=magnify?Math.round(.005*RATE/STRIDE):burst;
+  if(views.indexOf(view)<5 || (spatial && plane)){
     if(view==="tip")scene?.sweep(readings.fields,i,frozen?offset+1:1);
-    void scene?.draw(row).catch(noGraphics);
+    const surface:Surface|undefined=waterfall()?
+      {kind:"history",rows:readings.fields,first:rows+m*burst,count,sample:offset,origin:Math.floor(offset/count)*count}:
+      spatial?plane:undefined;
+    void scene?.draw(row,!!voice||(frozen&&!held),surface).catch(noGraphics);
   }
   if(!dirty && prior===f)return;
   const changed=dirty;
@@ -857,7 +918,7 @@ function paint(){
     station,moment:frozen?m:-1,sample:offset,start:rows+m*burst,interval};
   const freq=pitch(b);
   get("actual").textContent=freq?Math.round(freq)+" Hz · bore":"";
-  gauges(b);
+  gauges(b,waterfall()?count:0);
   if(air>=3){
     const card=takes[air]!.observer!;
     let displacement=0;
@@ -867,8 +928,7 @@ function paint(){
   if(view==="work")workPlot(b,readings.work(),average);
   if(view==="spectrum")history(b,point,band?centre:0);
   if(view==="player")airway(b,point);
-  if(view==="wave"){
-    const bucket=frozen?f:Math.floor(f/4000)*4000;
+  if(view==="wave" && !spatial){
     if(priorPlane!==bucket||changed){
       if(soundscape(b,lab,part,point,raised,tilt))priorPlane=bucket;
       else priorPlane=-1;
@@ -891,6 +951,7 @@ function tick(){
 }
 function noGraphics(e:unknown){
   scene=undefined;
+  if(profile){updateTools();invalidate();}
   const viewport=get("viewport");
   viewport.parentElement!.classList.add("no3d");
   viewport.removeAttribute("tabindex");
@@ -909,11 +970,16 @@ async function open(){
   const opening=stage(profile,wake,(kind,i)=>{
     manual();
     if(kind==="tip"){get("blade").click();return;}
+    if(kind==="history"){
+      phase.valueAsNumber=Math.floor(i/NODES);
+      station=i%NODES;held=true;hold.textContent="Resume";
+      updateTools();invalidate();return;
+    }
     if(kind==="section")station=i;
     else selectedHole=i;
     select(kind);
   }).then(async result=>{
-    scene=result;configure();wake();
+    scene=result;updateTools();invalidate();
     if(air>=3)scene.material(profile,true);
     const preview=await first.catch(()=>undefined);
     if(preview && view==="body" && !readings)await result.draw(preview.probes.fields[0]!);

@@ -74,7 +74,12 @@ nav button{flex:1;white-space:nowrap;padding:8px 5px;min-height:39px}
 #map,.caption,.note{pointer-events:none}
 #lab{background:#111319;cursor:crosshair;touch-action:none}
 .caption{position:absolute;bottom:0;left:0;right:0;padding:28px 15px 13px;background:linear-gradient(transparent,#100e14dc);font-size:11px;color:#ecdfd5}
-#renderer{font-size:10px;color:var(--mint)}
+.stage:is([data-lens=history],[data-lens=wave]){
+ background:radial-gradient(ellipse at 50% 45%,#202535,#0d101b 78%);
+}
+.stage:is([data-lens=history],[data-lens=wave]) #house{display:none}
+.stage:is([data-lens=history],[data-lens=wave]) .caption{padding-top:4px}
+#renderer{pointer-events:auto;font-size:10px;color:var(--mint)}
 #renderer[data-fallback]{color:#ffbb98}
 .zoom{position:absolute;right:11px;top:11px;gap:4px}
 .zoom button{border-color:#ffffff29;background:#100d14cc;color:#ffedd6;font-size:20px;width:35px;padding:3px}

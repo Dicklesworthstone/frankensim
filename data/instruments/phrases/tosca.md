@@ -70,6 +70,16 @@ The Aw view follows 44 oral sections, including the pocket beyond the reed. Its 
 
 For a held fingering the page sends a unit impulse into two silent copies of the column at 144 kHz, changing only the register bit. Their impedance peaks describe passive resonances. The sounding estimate independently measures periodicity of the played inlet over 32 ms at 6 kHz. During the slur at 68.84 s two lines near 441 and 701 Hz briefly suggest a common period. To avoid labelling a missing fundamental, the display requires a Hann estimate of at least 5% of inlet mean square at the proposed frequency. This is a display heuristic. Transients can still give unreliable readings. Neither analysis drives audio. The 3D model uses FrankenThreeD with a WebGL 2 fallback. Its shell, gold inlay, lighting and defocused theatre are illustrative.
 
+### Reading a wave
+
+In the bore section, the bright edge follows the 153 pressures. The rail marks zero. The arrows below the cut show signed volume flow on 19 finite-volume edges. Amber points toward the bell and cyan toward the mouth. The length follows the square root of magnitude, capped at 32 mm in the drawing. In the reed view pink arrows point away from the facing at each loaded station. Their lengths scale with the square root of the reaction. The amber or cyan arrow at the tip represents the net jet. None of these arrows tracks an air particle.
+
+Choose High A and freeze the sweep. Unroll the 30 ms strip and magnify a 5 ms interval. The surface maps ±2.6 kPa to height and colour. The cursor keeps time from the beginning of the sweep. The RMS readout uses all 180 samples or just the 30 in the magnified interval. Compare a spot that stays quiet with a point that only crosses zero. The loop shows the selected pressure against flow at the nearest sampled edge, whose position is printed separately. These are different locations. The loop area is not a work measurement.
+
+In Wavefront, the clarinet floats above its footprint to clear the crests. Tap the relief or search for opposing contributions outside the source corridor. For pressures H from the holes and B from the bell, the cancellation fraction is 1 − |H+B|/(|H|+|B|). The search ranks opposite signs by the smaller magnitude times the eighth power of that fraction. It favours a strong pair near a null. The percentage compares instantaneous pressures in this low band. It says nothing about sustained loudness or silence in the room. Isolating either surface leaves the two contributions and their sum available at the same point.
+
+The dark grain, clear coat, engraved rings, grip detail and theatre reflections illustrate the exterior. They do not change the bore or the reed. The WebGPU stage requests at most 16 further frames after motion stops. The renderer label exposes its actual pass count, scale and refinement state on hover. Indirect lighting may still be updating at the limit.
+
 ### A single collision
 
 Reed microscope loads one of ten separately compressed 90 ms exposures on demand. Each contains 4,320 frames of 82 float32 values. We ask the existing engine to write the next single audio frame into slot zero of the output block. The pressure ramp offset, instrument state and stand time still advance continuously. The ordinary probe export and audio streams can therefore be compared directly with this run.

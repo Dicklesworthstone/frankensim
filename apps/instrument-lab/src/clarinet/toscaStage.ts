@@ -1,9 +1,24 @@
 import * as T from "three";
 import { instrument } from "./instrument";
+import { polish, engraving } from "./toscaOptics";
+import { fields } from "./toscaFields";
+import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
-import { AXIAL, STATIONS, FLOW, KEYS, CONTACT, START, MOUTH, gapAt, type Geometry } from "./engine";
+import { FLOW, KEYS, START, MOUTH, gapAt, type Geometry } from "./engine";
+
+export type Surface =
+  | {kind:"wave";map:Float32Array;part:string}
+  | {kind:"history";rows:Float32Array[];first:number;count:number;sample:number;origin:number};
 
 type Cinematic = {
+  getRenderScale():number;
+  setRenderScale(scale:number):number;
+  waitForGPU():Promise<void>;
+  info:{f3d:{idle?:{reason:string;converged:boolean;samples:number};
+    visualPreset?:{name:string;agxLook:string;gi?:{state:string}};
+    sessionDiagnostics?:{renderer?:{visualPasses:number;renderScale:number;dofActive:boolean;
+      bentNormalActive:boolean;mrtFallbackReason:string|null;visualPipelineKind:string}}}};
+
   init():Promise<void>;
   renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>;
   setDrawingBufferSize(w:number,h:number,dpr:number):void;
@@ -22,15 +37,22 @@ function lights() {
   for(let j=0;j<h;j++) for(let i=0;i<w;i++) {
     const a=2*Math.PI*((i+.5)/w-.5), b=Math.PI*((j+.5)/h-.5);
     const strip=(x:number,y:number,l:number,r:number)=>Math.abs(x-a)<l && Math.abs(y-b)<r ? 1:0;
-    const amber=4*strip(-1.6,.74,1.24,.15)+4*strip(.2,-.42,.15,.7)+9*strip(2.92,.1,.031,.84);
-    const blue=3*strip(1.7,.24,1.04,.19)+8*strip(-.14,.32,.055,.52)+3*strip(-2.22,-.69,.72,.1);
+    const amber=3*strip(-1.6,.74,1.24,.064)+6*strip(.2,-.42,.046,.7)+9*strip(2.92,.1,.031,.84);
+    const blue=4*strip(1.7,.24,1.04,.085)+8*strip(-.14,.32,.055,.52)+3*strip(-2.22,-.69,.72,.1);
     const top=1.55*strip(0,1.19,3.15,.082);
-    const boxes=(.25+.75*Math.pow(Math.max(0,Math.cos(22*a)),12))*
-      Math.pow(Math.max(0,Math.cos(15*b)),22)*.45;
+    const balcony=b+.13*Math.cos(a*2);
+    const floor=balcony*5.3, rail=Math.abs(floor-Math.round(floor));
+    const pillar=Math.pow(Math.max(0,Math.cos(32*a)),10);
+    const row=Math.abs(balcony)<.52;
+    const lamps=row?Math.pow(Math.max(0,-Math.cos(32*a)),7)*Math.exp(-900*(rail-.35)**2):0;
+    const boxes=row?.05+pillar*.15+(rail<.032?1.13:0)+lamps*13:0;
+    const silk=.12+.16*Math.sin(6*a+b*2)**2;
+    const rim=strip(1.07,.34,.018,.55)*7+strip(-1.92,.64,.92,.013)*10;
+    const cobalt=silk*Math.max(0,Math.sin(a*2))+.43*rim;
     const k=4*(j*w+i);
-    pixels[k]=T.DataUtils.toHalfFloat(.025+amber+blue*.54+top+boxes);
-    pixels[k+1]=T.DataUtils.toHalfFloat(.019+amber*.71+blue*.84+top+boxes*.42);
-    pixels[k+2]=T.DataUtils.toHalfFloat(.025+amber*.39+blue+top+boxes*.18);
+    pixels[k]=T.DataUtils.toHalfFloat(.009+amber+blue*.38+top+boxes+cobalt*.21);
+    pixels[k+1]=T.DataUtils.toHalfFloat(.011+amber*.68+blue*.77+top+boxes*.39+cobalt*.65);
+    pixels[k+2]=T.DataUtils.toHalfFloat(.018+amber*.36+blue+top+boxes*.105+cobalt);
     pixels[k+3]=T.DataUtils.toHalfFloat(1);
   }
   const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
@@ -84,7 +106,7 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
   jacket.onBeforeCompile=T.Material.prototype.onBeforeCompile;
 }
 
-export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|"section"|"tip"|"flow",i:number)=>void) {
+export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|"section"|"tip"|"flow"|"history",i:number)=>void) {
   const viewport=document.getElementById("viewport")!, label=document.getElementById("renderer")!;
   const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.001,6);
   theatre();
@@ -109,14 +131,21 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       mesh.castShadow=mesh.receiveShadow=true;
       if(mesh.material.metalness>.9){
         mesh.material.roughness=Math.max(.095,mesh.material.roughness*.8);
-        mesh.material.color.setHex(0xd9d8da);
+        mesh.material.color.setHex(mesh.material.roughness>.23?0x939caa:0xe8e8ea);
       }
     }
   });
-  model.jacket.color.setHex(0x120e10);
-  model.jacket.roughness=.34;
+  model.jacket.color.setHex(0x100b0c);
+  model.jacket.roughness=.36;
   model.jacket.metalness=.035;
   openings(model,profile);
+  const body=polish(model.jacket);
+  model.group.traverse(o=>{
+    if(o instanceof T.Mesh && o.material===model.jacket)o.material=body;
+  });
+  const extra=new T.Group();
+  engraving(extra,profile,model.tip,model.bell);
+  model.group.add(extra);
   // Keep texture, alpha-test and vertex layouts constant across materials.
   // Changing uniforms on the already compiled passes avoids a first-swap
   // pipeline hitch, including for the separate moving keys and pads.
@@ -134,12 +163,14 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     container.classList.remove("lit");
     canvas.style.visibility="hidden";
     model.fitBlade(p);
+    body.normalScale.setScalar(gold?.028:.13);
+    body.clearcoat=gold?0:.32;
     for(const [m,[color,metalness,roughness]] of finishes){
       const polished=metalness>.75;
       if(gold){
-        m.color.setHex(m===model.jacket?0xffdf83:polished?0xffdb89:0xebb04a);
+        m.color.setHex(m===body?0xffdf83:polished?0xffdb89:0xebb04a);
         m.metalness=.96;
-        m.roughness=m===model.jacket?.32:polished?.145:Math.min(.5,.16+roughness*.38);
+        m.roughness=m===body?.32:polished?.145:Math.min(.5,.16+roughness*.38);
       }else{
         m.color.copy(color);
         m.metalness=metalness;
@@ -155,13 +186,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   const inlay=new T.Group(), leaf=new T.MeshStandardMaterial({
     color:0xe6b255,metalness:.86,roughness:.25,side:T.DoubleSide
   });
-  const surface=(u:number,v:number)=>{
+  const barrelSkin=(u:number,v:number)=>{
     const x=15+u,a=.62+v/17.5;
     const r=17.53-Math.abs(u)*.4/12;
     return new T.Vector3(x,r*Math.sin(a),r*Math.cos(a));
   };
   const vertices:number[]=[];
-  const point=(i:number,r:number)=>surface(r*Math.cos(i*Math.PI/8),r*Math.sin(i*Math.PI/8));
+  const point=(i:number,r:number)=>barrelSkin(r*Math.cos(i*Math.PI/8),r*Math.sin(i*Math.PI/8));
   const radius=(i:number)=>i%2?1.46:i%4?3.5:5.7;
   for(let i=0;i<16;i++){
     for(const p of [point(i,0),point(i,radius(i)),point(i+1,radius(i+1))])
@@ -180,9 +211,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   // survey meshes in mm and scale once at their common parent.
   pivot.scale.setScalar(.001);
   pivot.add(model.group);
+  const field=fields(pivot,profile.length);
+  let surface:Surface|undefined;
+  let pendingPin:string|undefined;
+  const isSurface=()=>view==="wave"||view==="history";
   scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x672833,.19));
   scene.environment=lights();
-  scene.environmentIntensity=.58;
+  scene.environmentIntensity=.5;
   for(const [x,y,z,c,p] of [[-2,4,3,0xffdfbd,2.5],[1,3,-3,0xffc598,3.1],[1,-1,2,0x97c5ff,1.2],[-3,-1,-3,0x98c9ff,2.6]] as const){
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z).multiplyScalar(.17);scene.add(light);
@@ -199,24 +234,34 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let view="body", yaw=0, roll=0, zoom=1, pan=0, rise=0, w=0,h=0, dirty=true;
   const clamp=T.MathUtils.clamp;
   let focusKey=23, station=50, detail="full", overlays=true;
+  let slant=0,source=true,arrows=true;
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
-    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.46:0;
+    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.77:0;
+    if(isSurface()){yaw=view==="wave"?slant:-.28;roll=view==="wave"?-.89:-.76;}
+    if(view==="flow"){yaw=-.33;roll=1.12;}
+    if(view==="tip"){yaw=-.19;roll=-.34;}
     pan=rise=0; zoom=1;dirty=true;wake();
   };
   reset();
   const guides:Record<string,string>={
     body:"Drag to turn · tap a key · scroll to zoom",
     keys:"Pad travel follows the solved key lifts",
+    wave:"Drag to orbit · tap to measure",
+    history:"Drag to turn · tap to freeze",
     flow:"Area ∝ volume flow · amber out · cyan in",
-    tip:"Reed travel ×6 · acoustic chamber in section",
-    section:"Pressure ±1.8 kPa  ·  arrows show signed axial flow",
+    tip:"Reed travel ×6 · tap for the last contact",
+    section:"Bore colour ±1.8 kPa · tap to measure",
   };
-  function select(next:string,index:number,tap:number,position:string,labels:boolean){
+  function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean){
     const changed=view!==next || focusKey!==index || detail!==position;
+    if(view!==next){revision++;surface=undefined;pendingPin=undefined;}
+    if(angle!==slant && next==="wave")yaw=angle;
+    slant=angle;source=showSource;arrows=showArrows;
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
     document.getElementById("guide")!.textContent=guides[view]??"";
     container.dataset.lens=view;
+    if(!isSurface())viewport.removeAttribute("aria-description");
     if(changed)reset();
     dirty=true;wake();
   }
@@ -246,6 +291,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   viewport.onpointerup=e=>{
     if(e.button!==0 || Math.hypot(e.clientX-pressed[0]!,e.clientY-pressed[1]!)>5)return;
     const r=viewport.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+    if(isSurface()){
+      if(!surface)return;
+      const k=field.hit(x/w,y/h,camera);
+      if(k>=0 && view==="history")inspect("history",k);
+      if(k>=0){dirty=true;wake();}
+      return;
+    }
     if(view==="tip"){inspect("tip",0);return;}
     const tap=view==="section";
     let best=tap?Math.max(46,h*.2):e.pointerType==="touch"?36:25, j=-1;
@@ -307,6 +359,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(!adapter || !renderer) throw Error("No WebGPU adapter");
     const GPU=(await renderer()).createWebGPURendererClass(await import("three/webgpu"),{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
+      dof:{focusDistance:1.2,fStop:14,focalLengthMm:40,maxCocPx:2},
+      adaptiveGovernor:{targetFrameMs:15},
       agxLook:"punchy",autoIbl:"none",maxDraws:512,idleRefine:true,idleMaxSamples:16,
     });
     const device=new GPU(fresh());
@@ -318,6 +372,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   } catch(e) { fallback(e); }
   const map=document.getElementById("map") as HTMLCanvasElement, g=map.getContext("2d")!;
   const points=[...model.centers,new T.Vector3(model.bell,0,0)];
+  const drawVectors=vectors(model.group,profile,model.tip,points);
   const v=new T.Vector3();
   const trail:T.Vector3[]=[];
   function sweep(frames:Float32Array[],end:number,count:number){
@@ -338,7 +393,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     camera.updateMatrixWorld();
     // Project the solver mesh in the same camera as the silverwork.
     // Offset the pressure plot from the centre line in screen space.
-    function trace(offset:number,scale:number,vectors:boolean){
+    function trace(offset:number,scale:number){
       const project=(i:number)=>v.set((profile.length*i/152-profile.barrel)*1000,0,0)
         .applyMatrix4(model.group.matrixWorld).project(camera);
       const left=project(0).x*w,top=project(0).y*h;
@@ -360,18 +415,6 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         g.lineTo(x+s*d,y-c*d);
       }
       g.lineWidth=1.7;g.strokeStyle="#fff3d8";g.stroke();
-      if(vectors){
-        for(let i=0;i<STATIONS;i++){
-          const [x,y]=screen(i*8+4.5),u=row[AXIAL+i]!;
-          const dx=Math.sign(u)*Math.min(w/33,Math.sqrt(Math.abs(u)*1e3)*w/38);
-          if(Math.abs(dx)<1.2)continue;
-          const end=x+c*dx,yy=y+s*dx,tail=dx*.65;
-          g.beginPath();g.moveTo(x,y);g.lineTo(end,yy);
-          g.lineTo(x+c*tail+3*s,y+s*tail-3*c);g.moveTo(end,yy);
-          g.lineTo(x+c*tail-3*s,y+s*tail+3*c);
-          g.strokeStyle=u>0?"#ffcc87":"#70f4fb";g.lineWidth=2;g.stroke();
-        }
-      }
       g.restore();
     }
     function tag(p:T.Vector3,text:string,below:boolean,colour="#ffdc9e"){
@@ -410,24 +453,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const y=-8.3+profile.blade[0]!.lay*1000-6000*Math.max(0,row[2]!);
       tag(new T.Vector3(model.tip,y,0),Math.round(row[2]!*1e6)+" µm gap",true,"#ffd68a");
       tag(new T.Vector3(model.tip+19,-4,0),Math.round(row[MOUTH]!-row[1]!)+" Pa drop",false,"#8cded6");
-      // Reactions are distributed over the beam. A support at the heel
-      // can carry load even when the tip is clear of the facing.
-      for(let i=0;i<34;i++){
-        const force=Math.abs(row[CONTACT+i]!);
-        if(force<1e-5)continue;
-        v.set(model.tip+i,-8.3+profile.blade[2*i]!.lay*1000,0)
-          .applyMatrix4(model.group.matrixWorld).project(camera);
-        const x=(1+v.x)*w/2,y=(1-v.y)*h/2;
-        g.strokeStyle="#ffaf79";g.lineWidth=2;g.beginPath();
-        g.moveTo(x,y);g.lineTo(x,y-20*Math.sqrt(force));g.stroke();
-      }
     }else if(view==="section"){
       const x=1000*(profile.length*station/152-profile.barrel);
       tag(new T.Vector3(x,0,0),Math.round(row[START+station]!)+" Pa",true);
-      trace(0,h/11000,true);
     }else if(view==="body" && detail==="full"){
       if(w>560 && row[0]!>0 && zoom<=1.4){
-        trace(-h*.137,h/26000,false);
+        trace(-h*.137,h/26000);
         g.save();
         const fade=g.createRadialGradient(28,49,64,28,49,145);
         fade.addColorStop(0,"black");fade.addColorStop(1,"#0000");
@@ -444,6 +475,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   }
   function flows(row:Float32Array) {
     g.clearRect(0,0,w,h);
+    if(isSurface()){
+      camera.updateMatrixWorld();
+      const reading=field.label(g,camera,w,h,overlays);
+      if(reading)viewport.setAttribute("aria-description",reading);
+      return;
+    }
     if(view!=="flow"){mark(row);return;}
     model.group.updateWorldMatrix(true,false);
     camera.updateMatrixWorld();
@@ -472,16 +509,54 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let retry=false,busy=false,last:Float32Array|undefined,rendered:Float32Array|undefined;
   let pixels=0;
   function motion(row:Float32Array){
-    if(!rendered || view==="tip" || view==="section")return true;
+    if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
     if(view==="keys" || detail==="bell")return false;
     // Refresh for a change of a quarter physical pixel at the tip.
     return Math.abs(row[2]!-rendered[2]!)*1000*pixels>=.25;
   }
-  const draw=async (row:Float32Array)=>{
+  // The fixed WebGPU pipeline needs further submissions for TAA, indirect
+  // light and exposure. A cold GI volume can take hundreds of frames.
+  // Cap the tail even when refinement has not converged. Never spin on
+  // an idle tab, or let a hidden view keep using the GPU.
+  let timer=0,active=false;
+  function report(device:Cinematic){
+    const {idle,visualPreset:p,sessionDiagnostics}=device.info.f3d;
+    const d=sessionDiagnostics?.renderer;
+    if(!p||!d)return;
+    const raw=[p.name,p.agxLook,d.visualPipelineKind,d.visualPasses+" passes",
+      Math.round(100*d.renderScale)+"% scale",d.bentNormalActive?"bent normals":"",
+      d.dofActive?"lens blur":"",p.gi?"GI "+p.gi.state:"",idle?.reason].filter(Boolean).join(" · ");
+    if(label.title!==raw)label.title=raw;
+  }
+  function settle(device:Cinematic,budget=16){
+    window.clearTimeout(timer);
+    if(active||!budget||device.info.f3d.idle?.converged)return;
+    const token=revision;
+    timer=window.setTimeout(async()=>{
+      if(busy||dirty||active||device!==target||token!==revision||document.hidden||viewport.hidden)return;
+      busy=true;
+      try{
+        if(device.getRenderScale()!==1)device.setRenderScale(1);
+        await device.renderAsync(scene,camera);
+        await device.waitForGPU();
+        if(device===target && token===revision){
+          report(device);
+          settle(device,budget-1);
+        }
+      }catch(e){if(target===device)fallback(e);}
+      finally{busy=false;if(retry){retry=false;wake();}}
+    },budget===16?140:16);
+  }
+  const draw=async (row:Float32Array,playing=false,next?:Surface)=>{
     if(busy){retry=true;return;}
-    if(!dirty && last===row)return;
-    if(!dirty && !motion(row)){last=row;flows(row);return;}
+    const stopped=active&&!playing;
+    active=playing;
+    if(!dirty && !stopped && last===row && (surface===next ||
+      (surface?.kind==="history" && next?.kind==="history" && surface.count===next.count)))return;
+    if(!dirty && !stopped && !motion(row)){last=row;flows(row);return;}
+    if(isSurface() && next?.kind!==view)return;
+    window.clearTimeout(timer);
     busy=true;
     const generation=revision;
     try {
@@ -497,25 +572,56 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const whole=view==="section" || (view==="body" && detail==="full") || view==="flow";
       const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
-      const span=(whole?(view==="section"?760:view==="body"?636:736)*w/diagonal:
+      const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,382*w/(h-134));
+      const span=(isSurface()?extent:whole?(view==="section"?760:view==="body"?636:790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
-      const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+29;
-      const distance=span*1.9;
-      const shift=whole?-Math.sin(yaw)*((model.bell-model.tip)*.5)**2/(710*1.9):0;
-      model.group.position.x=-focus-shift;
+      const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
+      // Keep detailed views close to the physical lens's plane of focus.
+      const distance=isSurface()?(view==="wave"?4550:1500):Math.max(1050,span*1.9);
+      const shift=whole?-Math.sin(yaw)*((model.bell-model.tip)*.5)**2/distance:0;
+      model.group.position.set(-focus-shift,0,0);
+      if(view==="keys")model.group.position.copy(points[focusKey]!).negate();
+      model.group.rotation.x=0;
+      model.group.visible=!isSurface();
       pivot.position.set(-pan*span*zoom*.001,-rise*span*zoom*.001,0);
       pivot.rotation.set(roll,yaw,tilt,"ZYX");
       camera.aspect=w/h;
       camera.position.z=distance*.001;
       camera.zoom=2*distance*Math.tan(29*Math.PI/360)*camera.aspect/span;
       camera.updateProjectionMatrix();
-      inlay.visible=view!=="section";
+      inlay.visible=extra.visible=view!=="section";
       pixels=map.width/span;
-      model.apply(row,view,pixels);
+      if(next){
+        pivot.position.y+=.016*span*.001;
+        if(next.kind==="wave"){
+          if(next!==surface)field.room(next.map,next.part);
+          // A pause can race an unfinished WebGPU submission. Search the
+          // held frame after copying its pressures, never the outgoing one.
+          if(pendingPin){field.listen(pendingPin);pendingPin=undefined;}
+          // Survey x and z lie on the plane. Lift the source clear of
+          // the pressure relief so that a crest cannot swallow the keys.
+          model.group.visible=source;
+          model.group.position.set(-model.bell,-175,276);
+          model.group.rotation.x=-Math.PI/2;
+          if(source)model.apply(row,"body",pixels);
+        }else field.history(next.rows,next.first,next.count,next.sample,station,next.origin);
+      }else{
+        field.show();
+        model.apply(row,view,pixels);
+      }
+      drawVectors(view,row,station,whole?Math.min(1,span*h/w/340):1,arrows);
+      surface=next;
       rendered=row;
       flows(row);
-      if("renderAsync" in target){await target.renderAsync(scene,camera);if(!label.dataset.fallback)label.textContent="FrankenThreeD · WebGPU";}
-      else target.render(scene,camera);
+      if("renderAsync" in target){
+        const device=target;
+        await device.renderAsync(scene,camera);
+        if(device===target && generation===revision){
+          label.textContent="FrankenThreeD · WebGPU";
+          report(device);
+          settle(device);
+        }
+      }else target.render(scene,camera);
       if(revision===generation){
         canvas.style.visibility="";
         container.classList.add("lit");
@@ -524,5 +630,6 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       if("renderAsync" in target) fallback(e); else throw e;
     } finally { busy=false;if(retry){retry=false;wake();} }
   };
-  return {select,draw,material,sweep};
+  function listen(where:string){pendingPin=where;dirty=true;wake();}
+  return {select,draw,material,sweep,listen};
 }

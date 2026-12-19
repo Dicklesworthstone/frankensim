@@ -66,6 +66,57 @@ try {
         document.querySelector("#transpose").textContent==="B♭5  →  G5");
       assert.equal(await page.textContent("#transpose"),"B♭5  →  G5");
       console.log(engine,"last contact → free, one audio frame. Bar 9 verified");
+
+      // G3. Hold the high A on a noninitial 5 ms slice. Reframing must
+      // preserve the probe and a tap must return the full sweep index.
+      const view=id=>page.click('[data-view="'+id+'"]');
+      const tool=name=>page.getByRole("button",{name,exact:true}).first().click();
+      const reading=async text=>{
+        const value=await page.waitForFunction(text=>{
+          const label=document.querySelector("#viewport").getAttribute("aria-description");
+          return label?.includes(text) && label;
+        },text);
+        return value.jsonValue();
+      };
+      await page.selectOption("#moment",{index:2});
+      await page.waitForSelector("#hold:visible");
+      await page.locator("#phase").evaluate(input=>{
+        input.value="52";input.dispatchEvent(new Event("input"));
+      });
+      await view("section");
+      await tool("Unroll 30 ms");
+      const full=await reading("30 ms window");
+      await tool("Magnify 5 ms");
+      const zoom=await reading("5 ms window");
+      assert.equal(zoom.split(". RMS")[0],full.split(". RMS")[0]);
+      assert.match(zoom,/\+8\.667 ms/);
+      assert.match(await page.textContent("#label2"),/^Flow at \d+ mm$/);
+      const viewport=page.locator("#viewport");
+      const position=await viewport.evaluate(el=>({x:el.clientWidth*.42,y:el.clientHeight*.54}));
+      await viewport.click({position});
+      await page.waitForFunction(()=>document.querySelector("#phase").value!=="52");
+      const sample=Number(await page.inputValue("#phase"));
+      assert(sample>=30 && sample<60);
+      const at="+"+(sample/6).toFixed(3)+" ms";
+      await reading(at);
+      await tool("Magnify 5 ms");
+      assert((await reading("30 ms window")).includes(at));
+      // Return to the same known phase on both viewport sizes. At the
+      // side pin these pressures reinforce, so a stale pin cannot pass.
+      await page.locator("#phase").evaluate(input=>{
+        input.value="52";input.dispatchEvent(new Event("input"));
+      });
+      await view("wave");
+      await reading("reinforce");
+      await tool("Find cancellation");
+      const cancel=await reading("% cancelled");
+      const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
+      assert(Number(holes)*Number(bell)<0);
+      assert(Math.abs(Number(holes)+Number(bell)-Number(sum))<.151);
+      await tool("Bell");
+      await reading("/  "+bell+" mPa");
+      assert.equal(Number(await page.inputValue("#phase")),52);
+      console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
     }
     assert.deepEqual(errors,[]);
     console.log(engine,seek?"seek then play":"immediate play","mono");
