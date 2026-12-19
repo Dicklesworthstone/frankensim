@@ -13,6 +13,11 @@ const finish=(color:number,m=.08,r=.45)=>new T.MeshStandardMaterial({color,metal
 function grain() {
   const wood=new Uint8Array(512*512*4),tin=new Uint8Array(wood.length);
   const lines=Float64Array.from({length:512},(_,x)=>.79+.07*Math.cos(x/512*37));
+  // The three linear wood phases are exact on the pixel grid. Both sine
+  // phases have even coefficients, so they share a table at 1/256 spacing.
+  const cos512=new Float64Array(31*511+1),sin256=new Float64Array(23*511+1);
+  for(let i=0;i<cos512.length;i++)cos512[i]=Math.cos(i/512);
+  for(let i=0;i<sin256.length;i++)sin256[i]=Math.sin(i/256);
   for(let y=0;y<512;y++){
     const v=y/512,angle=Math.sin(v*27);
     for(let x=0;x<512;x++){
@@ -22,8 +27,8 @@ function grain() {
       tin[k]=tin[k+1]=tin[k+2]=255*(lines[x]!+fleck);
       tin[k+3]=255;
       const curl=Math.sqrt((4*u-1.7)**2+(v-1.1)**2);
-      const fibre=75*u+1.5*Math.sin(curl*8)+.8*Math.cos(24*u+7*v)+.2*Math.sin(38*v+8*u);
-      const stripe=.68+.12*Math.sin(6*fibre)+.12*Math.cos(1.4*fibre)+fleck+.05*Math.sin(32*v+12*u);
+      const fibre=75*u+1.5*Math.sin(curl*8)+.8*cos512[24*x+7*y]!+.2*sin256[19*y+4*x]!;
+      const stripe=.68+.12*Math.sin(6*fibre)+.12*Math.cos(1.4*fibre)+fleck+.05*sin256[16*y+6*x]!;
       const f=Math.max(0,Math.min(255,255*stripe));
       wood[k]=f;wood[k+1]=f*(.7+.3*stripe);wood[k+2]=f*stripe;wood[k+3]=255;
     }
