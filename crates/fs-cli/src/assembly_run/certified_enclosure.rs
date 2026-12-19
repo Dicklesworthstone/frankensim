@@ -191,10 +191,7 @@ where
     let out_aff = eval_affine(&aff_inputs)?;
     let out_ivl = out_aff.to_interval();
     let naive_ivl = eval_naive(inputs)?;
-    let pts: Vec<Interval> = inputs
-        .iter()
-        .map(|iv| Interval::point(iv.midpoint()))
-        .collect();
+    let pts: Vec<Interval> = inputs.iter().map(|iv| Interval::point(iv.midpoint())).collect();
     let nom_ivl = eval_naive(&pts)?;
     let nominal = nom_ivl.midpoint();
     CertifiedScalarEnclosure::from_interval(
@@ -354,10 +351,7 @@ pub(crate) fn multi_taylor_sensitivity_enclosure(
     let poly_range = model
         .range()
         .map_err(|e| format!("fs-ivl::multi_taylor range: {e:?}"))?;
-    let rem = Interval::new(
-        -remainder_half_width.next_up(),
-        remainder_half_width.next_up(),
-    );
+    let rem = Interval::new(-remainder_half_width.next_up(), remainder_half_width.next_up());
     let total = poly_range + rem;
     CertifiedScalarEnclosure::from_interval(
         total,
@@ -388,9 +382,8 @@ where
     let (grad, report) =
         ift_gradient(f, j, u_star, &p_nom).map_err(|e| format!("fs-ad::ift: {e:?}"))?;
     let zeros = vec![0.0; vars.len()];
-    let rem =
-        (nonlinear_remainder_hw + report.primal_residual.abs() + report.adjoint_residual.abs())
-            .next_up();
+    let rem = (nonlinear_remainder_hw + report.primal_residual.abs() + report.adjoint_residual.abs())
+        .next_up();
     let enc = multi_taylor_sensitivity_enclosure(
         nominal_j,
         vars,
@@ -433,10 +426,7 @@ pub(crate) fn aggregate_central_perturbations_via_taylor(
         let lo = minus_vals[i];
         let hi = plus_vals[i];
         if !(lo.is_finite() && hi.is_finite()) {
-            return Err(format!(
-                "non-finite perturbation response on `{}`",
-                labels[i]
-            ));
+            return Err(format!("non-finite perturbation response on `{}`", labels[i]));
         }
         vars.push(
             VariableInfo::new(labels[i].clone(), unit_ivl)
@@ -484,7 +474,7 @@ mod tests {
 
     #[test]
     fn affine_correlated_enclosure_beats_naive_interval_by_over_3x_with_zero_violations_in_10k_draws()
-     {
+    {
         // Correlated voltage-divider / thermal-bridge sensitivity:
         //   f(x, y) = (x - 0.85 * x) + (x + y) - (x - 0.5 * y) + 0.1 * (x * y - 0.5 * x * y)
         // Simplifies algebraically to 0.15*x + 1.5*y + 0.05*x*y, where x cancels
@@ -584,8 +574,8 @@ mod tests {
             min_width: 1.0e-9,
             max_boxes: 1024,
         };
-        let certified =
-            parametric_krawczyk_enclose(&f, &df, Interval::new(300.0, 600.0), cfg).unwrap();
+        let certified = parametric_krawczyk_enclose(&f, &df, Interval::new(300.0, 600.0), cfg)
+            .unwrap();
         assert_eq!(certified.authority, EnclosureAuthority::Enclosure);
         assert!(certified.contraction_refusal.is_none());
         assert!(certified.enclosure.width() < 1.0e-8);
@@ -625,17 +615,15 @@ mod tests {
         // 10 uncertain parameters (2^10 = 1024 corners would fail the old 16-corner cap!).
         // Quadratic nonlinear response f(s) = 100 + sum_i a_i s_i + sum_i b_i s_i^2.
         let d = 10usize;
-        let a: Vec<f64> = (0..d)
-            .map(|i| 0.4 * ((i as f64) + 1.0) * if i % 2 == 0 { 1.0 } else { -1.0 })
-            .collect();
+        let a: Vec<f64> = (0..d).map(|i| 0.4 * ((i as f64) + 1.0) * if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
         let b: Vec<f64> = (0..d).map(|i| 0.03 * ((i as f64) + 1.0)).collect();
         let nominal = 100.0;
         let labels: Vec<String> = (0..d).map(|i| format!("claim_{i}")).collect();
         let minus: Vec<f64> = (0..d).map(|i| nominal - a[i] + b[i]).collect();
         let plus: Vec<f64> = (0..d).map(|i| nominal + a[i] + b[i]).collect();
 
-        let enc =
-            aggregate_central_perturbations_via_taylor(nominal, &labels, &minus, &plus).unwrap();
+        let enc = aggregate_central_perturbations_via_taylor(nominal, &labels, &minus, &plus)
+            .unwrap();
         let mut rng = 0x55AA_1234_9876_0001u64;
         for draw in 0..10_000 {
             let mut y = nominal;

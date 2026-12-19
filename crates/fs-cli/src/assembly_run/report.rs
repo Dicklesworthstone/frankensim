@@ -70,25 +70,21 @@ pub(crate) fn probe_unit_and_dims(p: &ProbeDecl) -> Option<(&'static str, Dims)>
         }
         ProbeKind::Microphone { .. } => Some(("Pa", PRESSURE)),
         ProbeKind::StrainGauge { .. } => None,
-        ProbeKind::FieldQuantity { quantity, .. } => {
-            match (quantity.name.as_str(), quantity.dims) {
-                ("position" | "displacement", d) if d == LENGTH => Some(("m", LENGTH)),
-                ("velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
-                ("angle", d) if d == Dims::NONE => Some(("rad", Dims::NONE)),
-                ("angular-velocity", d) if d == ANGULAR_VELOCITY => {
-                    Some(("rad/s", ANGULAR_VELOCITY))
-                }
-                ("temperature", d) if d == TEMPERATURE => Some(("K", TEMPERATURE)),
-                ("heat_rate", d) if d == POWER => Some(("W", POWER)),
-                ("pressure", d) if d == PRESSURE => Some(("Pa", PRESSURE)),
-                ("volume", d) if d == VOLUME => Some(("m^3", VOLUME)),
-                ("internal-energy", d) if d == ENERGY => Some(("J", ENERGY)),
-                ("thrust" | "reaction", d) if d == FORCE => Some(("N", FORCE)),
-                ("aerodynamic-torque", d) if d == ENERGY => Some(("N*m", ENERGY)),
-                ("induced-velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
-                (name, dims) => motion_component(name, dims).map(|(_, u)| (u, dims)),
-            }
-        }
+        ProbeKind::FieldQuantity { quantity, .. } => match (quantity.name.as_str(), quantity.dims) {
+            ("position" | "displacement", d) if d == LENGTH => Some(("m", LENGTH)),
+            ("velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
+            ("angle", d) if d == Dims::NONE => Some(("rad", Dims::NONE)),
+            ("angular-velocity", d) if d == ANGULAR_VELOCITY => Some(("rad/s", ANGULAR_VELOCITY)),
+            ("temperature", d) if d == TEMPERATURE => Some(("K", TEMPERATURE)),
+            ("heat_rate", d) if d == POWER => Some(("W", POWER)),
+            ("pressure", d) if d == PRESSURE => Some(("Pa", PRESSURE)),
+            ("volume", d) if d == VOLUME => Some(("m^3", VOLUME)),
+            ("internal-energy", d) if d == ENERGY => Some(("J", ENERGY)),
+            ("thrust" | "reaction", d) if d == FORCE => Some(("N", FORCE)),
+            ("aerodynamic-torque", d) if d == ENERGY => Some(("N*m", ENERGY)),
+            ("induced-velocity", d) if d == VELOCITY => Some(("m/s", VELOCITY)),
+            (name, dims) => motion_component(name, dims).map(|(_, u)| (u, dims)),
+        },
     }
 }
 
@@ -807,7 +803,14 @@ pub(crate) fn evaluate_probes(
                     ("thrust", d) if d == FORCE => (
                         "field-quantity",
                         "N",
-                        entity_series(trace, names, *target, &p.name, |s| s.thrust_n, "thrust_n")?,
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.thrust_n,
+                            "thrust_n",
+                        )?,
                     ),
                     ("aerodynamic-torque", d) if d == ENERGY => (
                         "field-quantity",

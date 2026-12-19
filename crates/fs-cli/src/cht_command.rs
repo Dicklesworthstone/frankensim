@@ -29,17 +29,16 @@ use fs_io::stl::read_stl;
 use fs_lbm::Face3;
 use fs_lbm::conjugate::{
     Boussinesq, ChtError, CompactComponent, CompactHeatStorage, CompactHeatStorageLaw,
-    ContactResistance, EnergySolution, FacePatch, FanCurve, FanInlet, FlowResistance,
-    FluidProperties, FvBoundary, FvBuoyancyConfig, FvFlow, FvSgsConfig, InternalFan,
-    RadiationConfig, SimpleConfig, SolidMaterial, ThermalFace, ThermalSetup, TimeScheme,
-    TransientConfig, Turbulence, UnsteadyConfig, Voxel, VoxelDomain, fv_natural_convection,
-    march_conjugate, march_conjugate_implicit_buoyancy, march_conjugate_with_sgs,
-    march_conjugate_with_sgs_implicit_buoyancy, march_energy, simple_flow, simple_unsteady,
-    solve_energy, solve_energy_radiating,
+    ContactResistance, EnergySolution,
+    FacePatch, FanCurve, FanInlet, FlowResistance, FluidProperties, FvBoundary, FvBuoyancyConfig,
+    FvFlow, FvSgsConfig, InternalFan, RadiationConfig, SimpleConfig, SolidMaterial, ThermalFace,
+    ThermalSetup, TimeScheme, TransientConfig, Turbulence, UnsteadyConfig, Voxel, VoxelDomain,
+    fv_natural_convection, march_conjugate, march_conjugate_implicit_buoyancy,
+    march_conjugate_with_sgs, march_conjugate_with_sgs_implicit_buoyancy,
+    march_energy, simple_flow,
+    simple_unsteady, solve_energy, solve_energy_radiating,
 };
-use fs_material::thermal::transport::storage::{
-    MAX_TABULATED_HEAT_STORAGE_KNOTS, TabulatedHeatStorage,
-};
+use fs_material::thermal::transport::storage::{MAX_TABULATED_HEAT_STORAGE_KNOTS, TabulatedHeatStorage};
 use fs_rep_mesh::{Soup, WindingOctree, winding_exact};
 
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -864,14 +863,10 @@ impl Transient {
                 )));
             }
         };
-        let endpoint_coupling = value
-            .get("endpoint_coupling")
-            .map(|controls| endpoint::parse(controls, steps as usize))
-            .transpose()?;
+        let endpoint_coupling = value.get("endpoint_coupling")
+            .map(|controls| endpoint::parse(controls, steps as usize)).transpose()?;
         if endpoint_coupling.is_some()
-            && unsteady
-                .as_ref()
-                .is_none_or(|options| options.mean_flow_energy)
+            && unsteady.as_ref().is_none_or(|options| options.mean_flow_energy)
         {
             return Err(bad(
                 "transient.endpoint_coupling requires flow \"unsteady\" and energy \"march\"",
@@ -883,10 +878,7 @@ impl Transient {
             initial_temperature_k: optional_number(value, "initial_temperature_k", at)?,
             schedule,
             unsteady,
-            solid_storage: value
-                .get("solid_storage")
-                .map(material::storage_controls)
-                .transpose()?,
+            solid_storage: value.get("solid_storage").map(material::storage_controls).transpose()?,
             endpoint_coupling,
         })
     }
@@ -903,15 +895,11 @@ const COMPACT_MATERIAL: &str = "compact-model";
 
 /// Native scalar and directional tables share one input/units contract.
 fn parse_conductivity_table(table: &J, at: &str) -> Result<Vec<(f64, f64)>> {
-    let points = table
-        .as_array()
-        .filter(|points| !points.is_empty())
+    let points = table.as_array().filter(|points| !points.is_empty())
         .ok_or_else(|| bad(format!("{at} must be [[temperature_k, k], ...]")))?
         .iter()
         .map(|point| {
-            point
-                .as_array()
-                .filter(|pair| pair.len() == 2)
+            point.as_array().filter(|pair| pair.len() == 2)
                 .and_then(|pair| Some((pair[0].as_f64()?, pair[1].as_f64()?)))
                 .filter(|&(t, k)| t.is_finite() && k.is_finite() && k > 0.0)
                 .ok_or_else(|| bad(format!("{at} entries must be [temperature_k, k > 0]")))
@@ -925,24 +913,17 @@ fn parse_conductivity_table(table: &J, at: &str) -> Result<Vec<(f64, f64)>> {
 
 /// Preserve the capacity basis supplied by the receiving constitutive owner.
 fn parse_heat_capacity_table(table: &J, at: &str) -> Result<Vec<[f64; 2]>> {
-    let points = table
-        .as_array()
+    let points = table.as_array()
         .filter(|points| (2..=MAX_TABULATED_HEAT_STORAGE_KNOTS).contains(&points.len()))
-        .ok_or_else(|| {
-            bad(format!(
-                "{at} must contain 2..=4096 [temperature_k, capacity] pairs"
-            ))
-        })?;
-    points
-        .iter()
-        .map(|point| {
-            point
-                .as_array()
-                .filter(|pair| pair.len() == 2)
-                .and_then(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
-                .ok_or_else(|| bad(format!("{at} entries must be pairs of numbers")))
-        })
-        .collect()
+        .ok_or_else(|| bad(format!(
+            "{at} must contain 2..=4096 [temperature_k, capacity] pairs"
+        )))?;
+    points.iter().map(|point| {
+        point.as_array()
+            .filter(|pair| pair.len() == 2)
+            .and_then(|pair| Some([pair[0].as_f64()?, pair[1].as_f64()?]))
+            .ok_or_else(|| bad(format!("{at} entries must be pairs of numbers")))
+    }).collect()
 }
 
 impl Scene {
@@ -1125,8 +1106,7 @@ impl Scene {
                         )));
                     }
                     let path = format!("{at}.volumetric_heat_capacity_table_j_m3_k");
-                    material
-                        .with_heat_capacity_table(&parse_heat_capacity_table(table, &path)?)
+                    material.with_heat_capacity_table(&parse_heat_capacity_table(table, &path)?)
                         .map_err(|error| bad(format!("{path}: {error}")))?
                 }
             };
@@ -1134,37 +1114,32 @@ impl Scene {
             if item.get("conductivity_table").is_some()
                 && item.get("axis_conductivity_tables").is_some()
             {
-                return Err(bad(format!(
-                    "{at}: common and axis conductivity tables are competing laws"
-                )));
+                return Err(bad(format!("{at}: common and axis conductivity tables are competing laws")));
             }
             let material = match item.get("conductivity_table") {
                 None => material,
-                Some(table) => material.with_conductivity_table(&parse_conductivity_table(
-                    table,
-                    &format!("{at}.conductivity_table"),
-                )?),
+                Some(table) => material.with_conductivity_table(
+                    &parse_conductivity_table(table, &format!("{at}.conductivity_table"))?,
+                ),
             };
-            let material =
-                match item.get("axis_conductivity_tables") {
-                    None => material,
-                    Some(value) => {
-                        let axes = value.as_array().filter(|axes| axes.len() == 3)
+            let material = match item.get("axis_conductivity_tables") {
+                None => material,
+                Some(value) => {
+                    let axes = value.as_array().filter(|axes| axes.len() == 3)
                         .ok_or_else(|| bad(format!(
                             "{at}.axis_conductivity_tables requires exactly three x/y/z tables"
                         )))?;
-                        let mut tables = std::array::from_fn(|_| Vec::new());
-                        for (axis, table) in axes.iter().enumerate() {
-                            tables[axis] = parse_conductivity_table(
-                                table,
-                                &format!("{at}.axis_conductivity_tables[{axis}]"),
-                            )?;
-                        }
-                        let mut material = material;
-                        material.axis_conductivity_tables = Some(tables);
-                        material
+                    let mut tables = std::array::from_fn(|_| Vec::new());
+                    for (axis, table) in axes.iter().enumerate() {
+                        tables[axis] = parse_conductivity_table(
+                            table, &format!("{at}.axis_conductivity_tables[{axis}]"),
+                        )?;
                     }
-                };
+                    let mut material = material;
+                    material.axis_conductivity_tables = Some(tables);
+                    material
+                }
+            };
             let emissivity = optional_number(item, "emissivity", &at)?.unwrap_or(0.0);
             if !(0.0..=1.0).contains(&emissivity) {
                 return Err(bad(format!("{at}.emissivity must lie in [0, 1]")));
@@ -1277,10 +1252,12 @@ impl Scene {
                             "{at}: declare only one of heat_capacity_j_k and heat_capacity_table_j_k"
                         )));
                     }
-                    let knots =
-                        parse_heat_capacity_table(table, &format!("{at}.heat_capacity_table_j_k"))?;
-                    let law = TabulatedHeatStorage::try_new(&knots)
-                        .map_err(|error| bad(format!("{at}.heat_capacity_table_j_k: {error}")))?;
+                    let knots = parse_heat_capacity_table(
+                        table, &format!("{at}.heat_capacity_table_j_k"),
+                    )?;
+                    let law = TabulatedHeatStorage::try_new(&knots).map_err(|error| {
+                        bad(format!("{at}.heat_capacity_table_j_k: {error}"))
+                    })?;
                     compact_heat_storage.push(CompactHeatStorage {
                         component: i,
                         law: CompactHeatStorageLaw::Tabulated(law),
@@ -1510,10 +1487,7 @@ impl Scene {
                 ));
             }
             if root.get("transient").is_some() {
-                if solid_sources
-                    .iter()
-                    .any(material::SolidSource::temperature_dependent)
-                {
+                if solid_sources.iter().any(material::SolidSource::temperature_dependent) {
                     // Component boxes share one trailing hidden material. Their
                     // authored junction capacity owns storage, not a source law.
                     let resolved_materials = materials.len() - usize::from(!components.is_empty());
@@ -1526,19 +1500,13 @@ impl Scene {
                             "unsteady material CHT with evolving solids requires every resolved solid in temperature-dependent source mode",
                         ));
                     }
-                    if solid_sources
-                        .iter()
-                        .any(|source| !source.has_storage_range())
-                    {
+                    if solid_sources.iter().any(|source| !source.has_storage_range()) {
                         return Err(bad(
                             "temperature-dependent unsteady solids require storage_temperature_range_k for their original heat-capacity integral",
                         ));
                     }
                 }
-                if materials
-                    .iter()
-                    .any(SolidMaterial::has_temperature_dependent_conductivity)
-                {
+                if materials.iter().any(SolidMaterial::has_temperature_dependent_conductivity) {
                     return Err(bad(
                         "unsteady material CHT requires fixed solid conductivity; authored conductivity tables are unsupported",
                     ));
@@ -1598,16 +1566,11 @@ impl Scene {
         }
         let transient = root.get("transient").map(Transient::parse).transpose()?;
         if transient.as_ref().is_some_and(|transient| {
-            transient
-                .unsteady
-                .as_ref()
-                .is_none_or(|options| !options.mean_flow_energy)
+            transient.unsteady.as_ref().is_none_or(|options| !options.mean_flow_energy)
         }) {
             for (index, (_, component)) in components.iter().enumerate() {
                 if component.heat_capacity_j_k.is_none()
-                    && compact_heat_storage
-                        .binary_search_by_key(&index, |storage| storage.component)
-                        .is_err()
+                    && compact_heat_storage.binary_search_by_key(&index, |storage| storage.component).is_err()
                 {
                     return Err(bad(format!(
                         "components[{index}] requires heat_capacity_j_k or heat_capacity_table_j_k for transient energy marches"
@@ -1615,23 +1578,13 @@ impl Scene {
                 }
             }
         }
-        if transient
-            .as_ref()
-            .is_some_and(|transient| transient.solid_storage.is_some())
-            && !solid_sources
-                .iter()
-                .any(material::SolidSource::temperature_dependent)
+        if transient.as_ref().is_some_and(|transient| transient.solid_storage.is_some())
+            && !solid_sources.iter().any(material::SolidSource::temperature_dependent)
         {
-            return Err(bad(
-                "transient.solid_storage requires temperature-dependent solid sources",
-            ));
+            return Err(bad("transient.solid_storage requires temperature-dependent solid sources"));
         }
         if evolving && let Some(transient) = &transient {
-            if transient
-                .unsteady
-                .as_ref()
-                .is_none_or(|options| options.mean_flow_energy)
-            {
+            if transient.unsteady.as_ref().is_none_or(|options| options.mean_flow_energy) {
                 return Err(bad(
                     "temperature-dependent transient CHT requires flow \"unsteady\" and coupled energy; frozen or mean-flow energy cannot follow evolving buoyancy",
                 ));
@@ -1651,25 +1604,15 @@ impl Scene {
             ));
         }
         let fluid_enthalpy = material::enthalpy::parse(
-            root.get("fluid_enthalpy"),
-            fluid_source.as_ref(),
-            transient.is_some(),
+            root.get("fluid_enthalpy"), fluid_source.as_ref(), transient.is_some(),
         )?;
         let convection = convection::Selection::parse(solver, fluid_enthalpy.is_some())?;
-        if transient
-            .as_ref()
-            .is_some_and(|t| t.endpoint_coupling.is_some())
-            && !evolving
-        {
+        if transient.as_ref().is_some_and(|t| t.endpoint_coupling.is_some()) && !evolving {
             if turbulence != Turbulence::Laminar {
-                return Err(bad(
-                    "native endpoint_coupling cannot use equilibrium solver.turbulence",
-                ));
+                return Err(bad("native endpoint_coupling cannot use equilibrium solver.turbulence"));
             }
             if gravity.is_none_or(|g| g.iter().all(|v| *v == 0.0)) {
-                return Err(bad(
-                    "native endpoint_coupling requires nonzero gravity_m_s2",
-                ));
+                return Err(bad("native endpoint_coupling requires nonzero gravity_m_s2"));
             }
         }
         Ok(Self {
@@ -1884,7 +1827,7 @@ fn probes_json(readings: &[(String, f64, [f64; 3], bool)]) -> Result<String> {
 /// The unsteady march (`transient.flow: "unsteady"`): flow and energy
 /// advance together, so there is no steady solution to report; the result
 /// carries the march's closure, peak and final temperatures instead.
-#[allow(clippy::too_many_lines, clippy::too_many_arguments)] // solve and one linear report
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]// solve and one linear report
 fn execute_unsteady(
     scene: &Scene,
     domain: &VoxelDomain,
@@ -1906,15 +1849,10 @@ fn execute_unsteady(
     let initial = transient
         .initial_temperature_k
         .or(ambient)
-        .or_else(|| {
-            scene
-                .fluid_source
-                .as_ref()
-                .and_then(material::FluidSource::evolving_reference_temperature)
-        })
+        .or_else(|| scene.fluid_source.as_ref()
+            .and_then(material::FluidSource::evolving_reference_temperature))
         .ok_or_else(|| bad("transient.initial_temperature_k is required here"))?;
-    let buoyancy = match scene
-        .gravity
+    let buoyancy = match scene.gravity
         .filter(|g| !scene.temperature_dependent() && g.iter().any(|v| *v != 0.0))
     {
         Some(gravity) => {
@@ -1935,97 +1873,67 @@ fn execute_unsteady(
     unsteady.inner_tolerance = options.inner_tolerance;
     let started = Instant::now();
     let initial_temperature = vec![initial; domain.cell_count()];
-    let (run, material_feedback, material_sgs, endpoint_feedback) = if scene.temperature_dependent()
-    {
+    let (run, material_feedback, material_sgs, endpoint_feedback) = if scene.temperature_dependent() {
         let (run, feedback, fields, endpoint_feedback) = material::march(
-            scene,
-            domain,
-            flow_config,
-            setup,
-            &initial_temperature,
-            &unsteady,
-            |t| interpolate(&options.inlet_schedule, t),
-            |t| transient.scale(t),
-            radiation,
-            gate,
+            scene, domain, flow_config, setup, &initial_temperature, &unsteady,
+            |t| interpolate(&options.inlet_schedule, t), |t| transient.scale(t),
+            radiation, gate,
         )?;
         (run, Some(feedback), fields, endpoint_feedback)
     } else if let Some(controls) = transient.endpoint_coupling {
-        let buoyancy = buoyancy
-            .as_ref()
-            .ok_or_else(|| bad("native endpoint_coupling requires Boussinesq buoyancy"))?;
+        let buoyancy = buoyancy.as_ref().ok_or_else(|| {
+            bad("native endpoint_coupling requires Boussinesq buoyancy")
+        })?;
         let coupled = match scene.sgs {
             Some(sgs) => march_conjugate_with_sgs_implicit_buoyancy(
-                domain,
-                &scene.fluid,
-                &scene.materials,
-                setup,
-                flow_config,
-                &unsteady,
-                sgs,
-                buoyancy,
-                controls,
-                &initial_temperature,
-                |t| interpolate(&options.inlet_schedule, t),
-                |t| transient.scale(t),
-                &scene.convection.energy_config(),
-                radiation,
-                gate,
+                domain, &scene.fluid, &scene.materials, setup, flow_config, &unsteady,
+                sgs, buoyancy, controls, &initial_temperature,
+                |t| interpolate(&options.inlet_schedule, t), |t| transient.scale(t),
+                &scene.convection.energy_config(), radiation, gate,
             ),
             None => march_conjugate_implicit_buoyancy(
-                domain,
-                &scene.fluid,
-                &scene.materials,
-                setup,
-                flow_config,
-                &unsteady,
-                buoyancy,
-                controls,
-                &initial_temperature,
-                |t| interpolate(&options.inlet_schedule, t),
-                |t| transient.scale(t),
-                &scene.convection.energy_config(),
-                radiation,
-                gate,
+                domain, &scene.fluid, &scene.materials, setup, flow_config, &unsteady,
+                buoyancy, controls, &initial_temperature,
+                |t| interpolate(&options.inlet_schedule, t), |t| transient.scale(t),
+                &scene.convection.energy_config(), radiation, gate,
             ),
-        }
-        .map_err(|e| solver_failure(&e))?;
+        }.map_err(|e| solver_failure(&e))?;
         let (run, feedback) = endpoint::take(coupled, gate)?;
         (run, None, None, Some(feedback))
     } else {
         let run = match scene.sgs {
-            Some(sgs) => march_conjugate_with_sgs(
-                domain,
-                &scene.fluid,
-                &scene.materials,
-                setup,
-                flow_config,
-                &unsteady,
-                sgs,
-                buoyancy.as_ref(),
-                &initial_temperature,
-                |t| interpolate(&options.inlet_schedule, t),
-                |t| transient.scale(t),
-                &scene.convection.energy_config(),
-                radiation,
-                gate,
-            ),
-            None => march_conjugate(
-                domain,
-                &scene.fluid,
-                &scene.materials,
-                setup,
-                flow_config,
-                &unsteady,
-                buoyancy.as_ref(),
-                &initial_temperature,
-                |t| interpolate(&options.inlet_schedule, t),
-                |t| transient.scale(t),
-                &scene.convection.energy_config(),
-                radiation,
-                gate,
-            ),
-        }
+        Some(sgs) => march_conjugate_with_sgs(
+            domain,
+            &scene.fluid,
+            &scene.materials,
+            setup,
+            flow_config,
+            &unsteady,
+            sgs,
+            buoyancy.as_ref(),
+            &initial_temperature,
+            |t| interpolate(&options.inlet_schedule, t),
+            |t| transient.scale(t),
+            &scene.convection.energy_config(),
+            radiation,
+            gate,
+        ),
+        None => march_conjugate(
+            domain,
+            &scene.fluid,
+            &scene.materials,
+            setup,
+            flow_config,
+            &unsteady,
+            buoyancy.as_ref(),
+            &initial_temperature,
+            |t| interpolate(&options.inlet_schedule, t),
+            |t| transient.scale(t),
+            &scene.convection.energy_config(),
+            radiation,
+            gate,
+        ),
+    }
         .map_err(|e| solver_failure(&e))?;
         (run, None, None, None)
     };
@@ -2263,7 +2171,7 @@ fn execute_unsteady(
     Ok(out)
 }
 
-#[allow(clippy::too_many_lines)] // build, solve, and one linear report
+#[allow(clippy::too_many_lines)]// build, solve, and one linear report
 fn execute(
     scene: &Scene,
     gate: &CancelGate,
@@ -2275,14 +2183,8 @@ fn execute(
         .transient
         .as_ref()
         .map_or(scene.max_iterations.max(1), |t| t.steps.max(1));
-    let preflight_pipe = crate::preflight_budget::pipeline_for_voxel_cht(
-        "cooling-cht",
-        nx,
-        ny,
-        nz,
-        preflight_steps,
-        1,
-    );
+    let preflight_pipe =
+        crate::preflight_budget::pipeline_for_voxel_cht("cooling-cht", nx, ny, nz, preflight_steps, 1);
     let preflight_cfg = crate::preflight_budget::PreflightConfig::default();
     if let crate::preflight_budget::PreflightVerdict::Refused { refusal, .. } =
         crate::preflight_budget::evaluate_preflight(&preflight_pipe, &preflight_cfg)
@@ -2332,9 +2234,7 @@ fn execute(
             if pressure == 0.0 {
                 FvBoundary::Outlet
             } else {
-                FvBoundary::Pressure {
-                    pressure_pa: pressure,
-                }
+                FvBoundary::Pressure { pressure_pa: pressure }
             }
         }
         FaceRule::Symmetry => FvBoundary::Symmetry,
@@ -2353,9 +2253,7 @@ fn execute(
     let mut setup = ThermalSetup::new(thermal_faces);
     setup.contacts.clone_from(&scene.contacts);
     setup.compact_components = scene.components.iter().map(|(_, part)| *part).collect();
-    setup
-        .compact_heat_storage
-        .clone_from(&scene.compact_heat_storage);
+    setup.compact_heat_storage.clone_from(&scene.compact_heat_storage);
     let mut source_cells = Vec::with_capacity(scene.sources.len());
     for source in &scene.sources {
         let count = setup.add_uniform_power(&domain, source.power_w, |p| {
@@ -2451,14 +2349,8 @@ fn execute(
     let mut material_feedback = None;
     let (flow, energy, couplings): (FvFlow, EnergySolution, Option<usize>) =
         if scene.temperature_dependent() {
-            let (flow, energy, report, evidence) = material::solve(
-                scene,
-                &domain,
-                &flow_config,
-                &setup,
-                radiation.as_ref(),
-                gate,
-            )?;
+            let (flow, energy, report, evidence) =
+                material::solve(scene, &domain, &flow_config, &setup, radiation.as_ref(), gate)?;
             if let Some(radiation) = report.radiation {
                 radiated = Some((radiation.radiated_w, report.passes, radiation.exposed_faces));
             }
@@ -2531,8 +2423,9 @@ fn execute(
                     .initial_temperature_k
                     .or_else(|| {
                         scene.faces.iter().find_map(|rule| match rule {
-                            FaceRule::Inlet { temperature, .. }
-                            | FaceRule::Fan { temperature, .. } => Some(*temperature),
+                            FaceRule::Inlet { temperature, .. } | FaceRule::Fan { temperature, .. } => {
+                                Some(*temperature)
+                            }
                             FaceRule::Opening { ambient, .. } => Some(*ambient),
                             _ => None,
                         })
@@ -2578,8 +2471,7 @@ fn execute(
                             gate,
                         )
                         .map_err(|e| solver_failure(&e))?;
-                        radiated =
-                            Some((report.radiated_w, report.iterations, report.exposed_faces));
+                        radiated = Some((report.radiated_w, report.iterations, report.exposed_faces));
                         energy
                     }
                     None => solve_energy(
@@ -2642,12 +2534,7 @@ fn execute(
             })
             .map(|c| temperature[c])
             .fold(f64::NEG_INFINITY, f64::max);
-        source_rows.push((
-            source.name.clone(),
-            source.power_w * power_scale,
-            *count,
-            max,
-        ));
+        source_rows.push((source.name.clone(), source.power_w * power_scale, *count, max));
     }
     let hottest = (0..domain.cell_count())
         .filter(|&c| !domain.is_fluid(c))
@@ -2666,9 +2553,7 @@ fn execute(
     // Storage is a physical contribution during a march, not a steady-balance
     // defect. The shared transient ledger includes radiation and fixed cells.
     let balance_residual = final_record.map_or(b.relative_residual, |record| {
-        let scale = record
-            .source_j
-            .abs()
+        let scale = record.source_j.abs()
             .max(record.stored_energy_change_j.abs())
             .max(record.boundary_outflow_j.abs())
             .max(1e-30);
@@ -2943,10 +2828,7 @@ fn execute(
         let _ = writeln!(out, "material_feedback={evidence}");
     }
     if let Some((power, iterations, _)) = radiated {
-        let _ = writeln!(
-            out,
-            "radiated_w={power:e}\nradiation_iterations={iterations}"
-        );
+        let _ = writeln!(out, "radiated_w={power:e}\nradiation_iterations={iterations}");
     }
     if scene.turbulence != Turbulence::Laminar {
         let _ = writeln!(
@@ -3000,10 +2882,7 @@ fn execute(
         let _ = writeln!(
             out,
             "component={name} power_w={} junction_temperature_k={:.4} case_w={:.6} board_w={:.6}",
-            part.power_w * power_scale,
-            junction.temperature_k,
-            junction.case_w,
-            junction.board_w
+            part.power_w * power_scale, junction.temperature_k, junction.case_w, junction.board_w
         );
     }
     if let Some((t, at)) = hottest {
@@ -3113,10 +2992,7 @@ fn read_bounded_external(path: &std::path::Path, cap: u64, label: &str) -> Resul
         .and_then(|file| file.take(cap.saturating_add(1)).read_to_end(&mut buf))
         .map_err(|error| bad(format!("cannot read {label} `{}`: {error}", path.display())))?;
     if buf.len() as u64 > cap {
-        return Err(bad(format!(
-            "{label} `{}` exceeds {cap} bytes",
-            path.display()
-        )));
+        return Err(bad(format!("{label} `{}` exceeds {cap} bytes", path.display())));
     }
     Ok(buf)
 }
@@ -3240,7 +3116,10 @@ fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_pa
                 .get("advective_outflow_w")
                 .and_then(J::as_f64)
                 .unwrap_or(0.0);
-            let src_w = energy.get("source_w").and_then(J::as_f64).unwrap_or(0.0);
+            let src_w = energy
+                .get("source_w")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
             let bnd_w = energy
                 .get("boundary_outflow_w")
                 .and_then(J::as_f64)
@@ -3276,8 +3155,14 @@ fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_pa
                 .or_else(|| flow.get("final_mass_residual"))
                 .and_then(J::as_f64)
                 .unwrap_or(f64::INFINITY);
-            let inflow = flow.get("inflow_m3_s").and_then(J::as_f64).unwrap_or(0.0);
-            let outflow = flow.get("outflow_m3_s").and_then(J::as_f64).unwrap_or(0.0);
+            let inflow = flow
+                .get("inflow_m3_s")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
+            let outflow = flow
+                .get("outflow_m3_s")
+                .and_then(J::as_f64)
+                .unwrap_or(0.0);
             let turb = flow.str_field("turbulence").unwrap_or("laminar");
             claims.push(Claim::estimated(
                 "cooling-cht.flow-conservation",
