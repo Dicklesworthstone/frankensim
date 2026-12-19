@@ -321,6 +321,12 @@ export function fluteModel(meta:Metadata) {
   // Bickley profile in one pass instead of looking along nine sheets.
   const profile=new T.PlaneGeometry(1,1,12,32);
   const ink=new T.BufferAttribute(new Float32Array(13*33*4),4);
+  // All thirteen stations share the same transverse Bickley profile.
+  const profileRows=Array.from({length:33},(_,row)=>{
+    const u=(16-row)/6,weight=1/Math.cosh(u)**2;
+    return {u,red:.008+.09*weight,green:.18+.28*weight,
+      jetAlpha:.9*weight,envelopeAlpha:.72*Math.sqrt(weight)-.09};
+  });
   profile.setAttribute('color',ink);
   const crossJet=new T.Mesh(profile,new T.MeshBasicMaterial({
     vertexColors:true,transparent:true,depthWrite:false,side:T.DoubleSide,
@@ -391,16 +397,19 @@ export function fluteModel(meta:Metadata) {
       const inletY=lipY-.037*start*start,edgeY=lipY-.037*4.937**2;
       if(mouth){
         const p=profile.getAttribute('position');
-        for(let j=0;j<p.count;j++){
-          const s=(j%13)/12,u=(16-Math.floor(j/13))/6;
-          const b=.4*f.height;
-          const dy=f.jet?f.jet[j%13]!+b*u:s*T.MathUtils.lerp(low,high,.5+u*3/16)+b*u;
-          const y=T.MathUtils.lerp(inletY,edgeY,s)+dy*1000;
-          p.setXYZ(j,.025,y,start-s*1000*f.reach);
-          const weight=1/Math.cosh(u)**2;
-          const above=dy>f.offset;
-          ink.setXYZW(j,.008+.09*weight,above?.8:.18+.28*weight,above?.54:1,
-            f.jet?.9*weight:.72*Math.sqrt(weight)-.09);
+        const b=.4*f.height;
+        for(let row=0;row<profileRows.length;row++){
+          const {u,red,green,jetAlpha,envelopeAlpha}=profileRows[row]!;
+          const normal=b*u,alpha=f.jet?jetAlpha:envelopeAlpha;
+          const envelope=f.jet?0:T.MathUtils.lerp(low,high,.5+u*3/16);
+          for(let k=0;k<13;k++){
+            const j=row*13+k,s=k/12;
+            const dy=(f.jet?f.jet[k]!:s*envelope)+normal;
+            const y=T.MathUtils.lerp(inletY,edgeY,s)+dy*1000;
+            p.setXYZ(j,.025,y,start-s*1000*f.reach);
+            const above=dy>f.offset;
+            ink.setXYZW(j,red,above?.8:green,above?.54:1,alpha);
+          }
         }
         p.needsUpdate=ink.needsUpdate=true;
         const trail=lines.getAttribute('position'),centreHalf=.039;
