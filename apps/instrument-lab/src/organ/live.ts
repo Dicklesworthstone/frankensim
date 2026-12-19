@@ -8,10 +8,15 @@ declare const __LIVE_WASM__:string;
 const organ=__LIVE_BANK__,ids=organ.playable;
 const pipes=ids.map(k=>[+k,organ.bank[k]![0]]);
 const el=(id:string)=>document.getElementById(id)!;
-const status=el("status"),board=el("board");
+const status=el("status"),board=el("board"),pedals=el("pedals");
+const limit=5,compass=ids.length/4;
+const stops=[true,true],stopButtons=[el("treble"),el("flute")];
+let ranks=[1,2,4,5];
 const notes=["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"];
 const name=(i:number)=>notes[+ids[i]!%128%12]!+(Math.floor(+ids[i]!%128/12)-1);
-const letters="AWSEDFTGYHUJKOL".split("");
+const upper="AWSEDFTGYHUJKOL",lower="Z X CV B N M, .";
+const code=(c:string)=>c===","?"Comma":c==="."?"Period":"Key"+c;
+const bindings=new Map<string,number>();
 const held=new Map<string,number>(),pressed=new Set<string>();
 const index=organ.keys.map(k=>ids.indexOf(k));
 let offset=0,selected=0,lens:"organ"|"keys"="organ",framed=false;
@@ -24,8 +29,8 @@ function wake(){
     requestAnimationFrame(t=>{
       scheduled=false;
       scene?.draw(t/1000,(i,c)=>index[i]!<0?0:probes[18*index[i]!+c-7]!,
-        signed,-1,organ.keys.indexOf(ids[selected]!),lens,0,offset?"stop2":"stop1",
-        {take:"live"},undefined,pressed);
+        signed,-1,organ.keys.indexOf(ids[selected]!),lens,0,"live",
+        {take:"live"},undefined,pressed,ranks);
     });
   }
 }
@@ -42,7 +47,10 @@ function view(next:"keys"|"organ"){
 async function gallery(){
   const {stage}=await import("./stage");
   scene=await stage(el("organ") as HTMLCanvasElement,organ,el("renderer"),frame,
-    rank=>{if(rank===1||rank===2)range(rank===1?0:15);},wake);
+    rank=>{
+      if(rank===1||rank===2)range(rank===1?0:compass);
+      if(rank===4||rank===5)stopButtons[rank-4]!.click();
+    },wake);
   el("field").removeAttribute("disabled");
   el("whole").onclick=()=>view("organ");
   el("keys").onclick=()=>view("keys");
@@ -53,7 +61,7 @@ async function gallery(){
       view("organ");
       // Frame the division once. The camera stays still through scales
       // even when alternate pedal notes fall on opposite towers.
-      scene!.home(selected<15?2:8);
+      scene!.home(selected<compass?2:8);
     }else if(lens==="organ"&&!framed)view("organ");
     scene!.refresh();
   };
@@ -70,7 +78,7 @@ function pressure(){
   const p=18*selected;
   el("probe").textContent=name(selected);
   el("rms").textContent=probes[p]!.toFixed(1)+" Pa RMS";
-  el("end").textContent=selected<15?"Open top":"Stopper";
+  el("end").textContent=selected<compass?"Open top":"Stopper";
   let path="";
   for(let j=0;j<=16;j++){
     path+=(j?"L":"M")+(1+298*j/16)+" "+(53-52*probes[p+1+j]!/300).toFixed(2);
@@ -101,6 +109,7 @@ function failed(error:unknown){
   console.error(error);
   status.textContent="Audio unavailable. Reload in a browser with AudioWorklet and WebAssembly.";
   for(const key of keys)key.disabled=true;
+  for(const button of stopButtons)button.setAttribute("disabled","");
   shared.setAttribute("disabled","");
 }
 async function prepare(){
@@ -122,7 +131,7 @@ async function prepare(){
   receiver.normalize=false;
   receiver.buffer=room;
   voice=new AudioWorkletNode(context,"organ-bank",{numberOfInputs:0,numberOfOutputs:1,
-    outputChannelCount:[1],processorOptions:{module,pipes}});
+    outputChannelCount:[1],processorOptions:{module,pipes,limit,stops}});
   voice.onprocessorerror=failed;
   voice.port.onmessage=({data})=>{
     probes=data.probes;pressure();
@@ -135,23 +144,39 @@ async function prepare(){
     voice.port.postMessage([-2,linked]);
   };
   shared.removeAttribute("disabled");
+  stopButtons.forEach((button,d)=>{
+    button.onclick=()=>{
+      stops[d]=!stops[d];
+      voice.port.postMessage([-3,stops[d],d]);
+      button.setAttribute("aria-pressed",String(stops[d]));
+      ranks=[1,2,4,5].filter(r=>r<4||stops[r-4]);
+      scene?.refresh();
+      wake();
+    };
+    button.removeAttribute("disabled");
+  });
   voice.connect(receiver).connect(context.destination);
   keys.forEach(k=>k.disabled=false);
-  status.textContent="Try A + D + G for C major";
+  status.textContent="Try Z + A D G";
 }
 
 function display(){
-  for(const [j,key] of keys.entries()){
-    const i=j+offset;
-    key.setAttribute("aria-pressed",String(pressed.has(ids[i]!)));
-    key.setAttribute("aria-label",name(i)+" · "+letters[j]);
-    key.firstChild!.textContent=name(i);
-  }
   el("notes").textContent=Array.from(pressed,k=>name(ids.indexOf(k))).join(" · ")||"Ready";
+  status.textContent=pressed.size?pressed.size+" of "+limit+" held":"Ready to play";
   pressure();
 }
 function range(base:number){
   offset=base;
+  bindings.clear();
+  keys.forEach((key,i)=>{
+    const c=(Math.floor(i/compass)*compass===offset?upper:lower)[i%compass]!;
+    if(c!==" "){
+      bindings.set(code(c),i);
+      key.setAttribute("aria-keyshortcuts",c);
+    }else key.removeAttribute("aria-keyshortcuts");
+    key.setAttribute("aria-label",name(i)+(c===" "?"":" · "+c));
+    key.lastChild!.textContent=c;
+  });
   if(!pressed.size)selected=offset;
   el("manual").setAttribute("aria-pressed",String(!base));
   el("pedal").setAttribute("aria-pressed",String(!!base));
@@ -164,27 +189,27 @@ function release(source:string){
   if(!Array.from(held.values()).includes(i)){
     pressed.delete(ids[i]!);
     voice.port.postMessage([i,false]);
+    keys[i]!.setAttribute("aria-pressed","false");
     if(i===selected&&held.size)selected=Array.from(held.values()).at(-1)!;
     if(framed&&held.size)scene?.framePipe(organ.keys.indexOf(ids[selected]!));
-    status.textContent=pressed.size?pressed.size+" of 4 held":"Ready to play";
     display();
   }
 }
-function press(source:string,j:number){
+function press(source:string,i:number){
   if(keys[0]!.disabled)return;
-  const i=offset+j,key=ids[i]!;
+  const key=ids[i]!;
   if(held.get(source)===i)return;
   release(source);
   if(context.state!=="running")void context.resume().catch(failed);
   if(!pressed.has(key)){
-    if(pressed.size===4){status.textContent="Four held · release a key to play another";return;}
+    if(pressed.size===limit){status.textContent="Release a key first";return;}
     pressed.add(key);
     voice.port.postMessage([i,true]);
+    keys[i]!.setAttribute("aria-pressed","true");
   }
   held.set(source,i);
   selected=i;
   if(framed)scene?.framePipe(organ.keys.indexOf(key));
-  status.textContent=pressed.size+" of 4 held";
   display();
 }
 const fingers=new Set<number>();
@@ -195,28 +220,29 @@ function releaseAll(){
 }
 el("release").onclick=releaseAll;
 el("manual").onclick=()=>range(0);
-el("pedal").onclick=()=>range(15);
+el("pedal").onclick=()=>range(compass);
 window.addEventListener("blur",releaseAll);
 window.addEventListener("pagehide",releaseAll);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll();});
 window.addEventListener("keydown",e=>{
   if(e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.code==="Escape")releaseAll();
-  if(e.code==="Digit1"||e.code==="Digit2")range(e.code==="Digit1"?0:15);
-  const j=letters.findIndex(c=>e.code==="Key"+c);
-  if(j>=0){e.preventDefault();press(e.code,j);}
+  if(e.code==="Digit1"||e.code==="Digit2")range(e.code==="Digit1"?0:compass);
+  if(e.code==="Digit3"||e.code==="Digit4")stopButtons[e.code==="Digit3"?0:1]!.click();
+  const j=bindings.get(e.code);
+  if(j!==undefined){e.preventDefault();press(e.code,j);}
 });
 window.addEventListener("keyup",e=>release(e.code));
-let naturals=0;
-const keys=letters.map((letter,j)=>{
+const keys=ids.slice(0,2*compass).map((_,j)=>{
+  const row=j<compass?board:pedals;
+  const note=j%compass;
   const key=document.createElement("button");
-  const sharp=[1,3,6,8,10,13].includes(j);
+  const sharp=lower[note]===" ";
   key.classList.toggle("sharp",sharp);
   key.disabled=true;
-  key.style.left=naturals*100/9+"%";
-  if(!sharp)naturals++;
-  key.innerHTML="<span></span><kbd>"+letter+"</kbd>";
-  key.setAttribute("aria-keyshortcuts",letter);
+  key.style.left=lower.slice(0,note).replaceAll(" ","").length*100/9+"%";
+  key.innerHTML="<span>"+name(j)+"</span><kbd></kbd>";
+  key.setAttribute("aria-pressed","false");
   key.onkeydown=e=>{
     if(e.key===" "||e.key==="Enter"){
       e.preventDefault();if(!e.repeat)press(e.code,j);
@@ -229,22 +255,24 @@ const keys=letters.map((letter,j)=>{
   key.onpointerdown=e=>{
     if(e.button!==0)return;
     e.preventDefault();
-    board.setPointerCapture(e.pointerId);
+    row.setPointerCapture(e.pointerId);
     fingers.add(e.pointerId);
     press("p"+e.pointerId,j);
   };
-  board.append(key);
+  row.append(key);
   return key;
 });
-board.onpointermove=e=>{
-  if(!fingers.has(e.pointerId))return;
-  const button=document.elementFromPoint(e.clientX,e.clientY)?.closest("button");
-  const j=button?keys.indexOf(button):-1;
-  if(j<0)release("p"+e.pointerId);else press("p"+e.pointerId,j);
-};
-board.onlostpointercapture=board.onpointerup=board.onpointercancel=e=>{
-  if(fingers.delete(e.pointerId))release("p"+e.pointerId);
-};
-board.oncontextmenu=e=>e.preventDefault();
-display();
+for(const row of [board,pedals]){
+  row.onpointermove=e=>{
+    if(!fingers.has(e.pointerId))return;
+    const button=document.elementFromPoint(e.clientX,e.clientY)?.closest("button");
+    const j=button?keys.indexOf(button):-1;
+    if(j<0)release("p"+e.pointerId);else press("p"+e.pointerId,j);
+  };
+  row.onlostpointercapture=row.onpointerup=row.onpointercancel=e=>{
+    if(fingers.delete(e.pointerId))release("p"+e.pointerId);
+  };
+  row.oncontextmenu=e=>e.preventDefault();
+}
+range(0);
 void prepare().catch(failed);

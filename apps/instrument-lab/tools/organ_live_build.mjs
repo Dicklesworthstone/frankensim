@@ -32,7 +32,8 @@ export async function buildConsole(parent,warm,wasm,cards=shareImages(parent)){
   const engine=new WebAssembly.Instance(module).exports;
   // Both manuals of the drawing remain visible. Only wire the playable
   // compass to the solver. No recording, note times or fields in this build.
-  const playable=[188,304].flatMap(base=>Array.from({length:15},(_,i)=>String(base+i)));
+  // Two foundations, then their optional ranks in matching key order.
+  const playable=[188,304,572,688].flatMap(base=>Array.from({length:15},(_,i)=>String(base+i)));
   for(const key of playable){
     const card=bank[key][0];
     assert.equal(card.length,13);

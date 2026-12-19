@@ -22,6 +22,7 @@ use std::{cell::RefCell, f64::consts::PI};
 const RATE: usize = 48_000;
 const BLOCK: usize = 128;
 const MAX: usize = 64;
+const CHEST_PA: f64 = 240.;
 type Card = [f64; 13];
 
 fn air(temp: f64) -> GasMedium {
@@ -95,7 +96,7 @@ impl Pipe {
         if !card.iter().all(|v| v.is_finite() && *v > 0.)
             || temp != 293.15
             || !matches!(cells, 16. | 48.)
-            || !matches!(sub, 2. | 4.)
+            || !matches!(sub, 2. | 4. | 8.)
         {
             return None;
         }
@@ -252,7 +253,10 @@ pub extern "C" fn buffer(which: u32) -> usize {
 #[unsafe(no_mangle)]
 pub extern "C" fn add_pipe(id: usize) -> bool {
     BANK.with_borrow_mut(|b| {
-        if b.pipes.len() >= MAX || b.config[8] != 240. {
+        // The lower manual's 2′ rank has its own high-pressure feed.
+        // Reject mismatched cards before setting up any worklet buffers.
+        let supply = if id / 128 == 4 { 360. } else { CHEST_PA };
+        if b.pipes.len() >= MAX || b.config[8] != supply {
             return false;
         }
         let Some(pipe) = Pipe::new(id, b.config) else {
@@ -317,9 +321,15 @@ pub extern "C" fn render(frames: usize) -> bool {
             let mut draw = 0.;
             for &i in &active[..n] {
                 let pipe = &mut b.pipes[i];
-                let (sound, flow) = pipe.advance(delta);
+                // Only the two foundations and the pedal flute share
+                // the 240 Pa chest. The 360 Pa stop neither draws from
+                // it nor sees its pressure disturbance.
+                let connected = pipe.supply == CHEST_PA;
+                let (sound, flow) = pipe.advance(if connected { delta } else { 0. });
                 *y += sound;
-                draw += flow;
+                if connected {
+                    draw += flow;
+                }
                 energy[i] += pipe.bore.pressure(pipe.cells / 2).powi(2);
             }
             // Positive inlet flow leaves the trunk. Sum all substep

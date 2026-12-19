@@ -364,7 +364,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
                 selected:number,lens:Lens,row:number,mic:string,active:Pick<Take,"take"|"stock">,
-                moment?:Display,pressed?:ReadonlySet<string>) {
+                moment?:Display,pressed?:ReadonlySet<string>,liveRanks?:readonly number[]) {
     if(busy){missed=true;return;}
     const keysView=lens==="keys",supply=lens==="wind";
     if(currentLens!==lens){
@@ -395,7 +395,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     } else {
       setPolish(active.stock==="gold",canvas.height/(2*distance*Math.tan(camera.fov*Math.PI/360)));
       keyboard.clear();
-      const pulled=soundingRanks(mic);
+      const pulled=liveRanks??soundingRanks(mic);
       knobs.forEach((knob,i)=>{
         knob.position.z=(!pulled||pulled.includes(i)) && (i!==2||t<retire) ? .978 : .905;
       });

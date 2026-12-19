@@ -85,17 +85,27 @@ try{
     assert.ok(targets.includes("rgba16float×4"));
     assert.ok(targets.includes("depth32float×4"));
   }
+  // G5. The first key opens two real pipes. Keep the browser tap live
+  // through a stop change to detect restarts of the foundation pipe.
   await down("a");
   await page.waitForFunction(()=>dry.length>=24000);
+  await page.keyboard.press("3");
+  assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
+  await page.waitForFunction(()=>dry.length>=48000);
+  assert.ok(await page.evaluate(()=>dry.slice(39000,48000).some(v=>Math.abs(v)>.001)),
+    "foundation fell silent while retiring the 2′");
   // G5. Verify the first 500 ms of C4 against an independent instance
   // of the same binary. Only the fixed 2 Pa full scale precedes the room.
   assert.equal(await page.evaluate(()=>{
     probe.port.onmessage=null;
     const e=new WebAssembly.Instance(bank.module).exports;
-    const [id,card]=bank.pipes[0];
-    new Float64Array(e.memory.buffer,e.buffer(0),13).set(card);
-    if(id!==188||!e.add_pipe(id))throw Error("Expected C4");
-    e.press(0,true);
+    if(bank.pipes.length!==60)throw Error("Expected four ranks");
+    for(const [i,id] of [188,572].entries()){
+      const [key,card]=bank.pipes[i*30];
+      new Float64Array(e.memory.buffer,e.buffer(0),13).set(card);
+      if(id!==key||!e.add_pipe(id))throw Error("Expected C4 and its 2′");
+      e.press(i,true);
+    }
     const y=new Float32Array(e.memory.buffer,e.buffer(1),128);
     // The probe discards entire silent quanta while waiting for the key,
     // including any whole blocks of flight time to the microphone.
@@ -107,7 +117,9 @@ try{
     }
     return -1;
   }),-1,"first differing pressure sample");
-  console.log("C4 matched 24000 dry solver samples");
+  console.log("C4 with 2′ matched 24000 dry solver samples");
+  assert.equal(await held(),1);
+  await page.keyboard.press("3");
   await down("dg");
   await page.waitForFunction(()=>parseFloat(document.querySelector("#rms").textContent)>10);
   assert.equal(await held(),3);
@@ -158,7 +170,8 @@ try{
   console.log(pcm.length/2,"samples, peak",data.peak);
   assert.ok(!downloads.some(u=>/\.(flac|bin|wav)|take\.json/.test(u)));
   const rect=await page.locator("#board").boundingBox();
-  if(phone)assert.ok(rect.y+rect.height<=page.viewportSize().height,"keyboard below fold");
+  const foot=await page.locator("#pedals").boundingBox();
+  if(phone)assert.ok(foot.y+foot.height<=page.viewportSize().height,"pedals below fold");
   const x=i=>rect.x+(i+.5)*rect.width/9,y=rect.y+.8*rect.height;
   await down("a");await page.mouse.move(x(0),y);await page.mouse.down();
   await up("a");assert.equal(await held(),1);
@@ -172,14 +185,57 @@ try{
   await down("wety");
   assert.equal((await page.locator("#board").boundingBox()).y,rect.y);
   await up("wety");
-  await down("asdfg");assert.equal(await held(),4);
-  await page.keyboard.press("Escape");assert.equal(await held(),0);await up("asdfg");
+  const bass=()=>page.locator('#pedals [aria-pressed="true"]').count();
+  await down("zadgkh");assert.equal(await held(),4);assert.equal(await bass(),1);
+  assert.equal(await page.innerText("#notes"),"C3 · C4 · E4 · G4 · C5");
+  await page.keyboard.press("4");
+  assert.equal(await page.getAttribute("#flute","aria-pressed"),"false");
+  await page.keyboard.press("Escape");assert.equal(await held(),0);assert.equal(await bass(),0);
+  await up("zadgkh");
+  await page.click("#flute");
+  await down("z");
+  await page.keyboard.press("2");
+  await down("as");await up("z");assert.equal(await bass(),2);
+  await page.keyboard.press("1");await up("as");assert.equal(await bass(),0);
+  await page.mouse.move(x(0),y);await page.mouse.down();
+  await page.mouse.move(x(1),foot.y+.8*foot.height);
+  assert.equal(await held(),0);assert.equal(await bass(),1);
+  await page.mouse.up();assert.equal(await bass(),0);
+  // G2. The highest manual key also speaks D7. Exercise the shipped
+  // card and the WASM admission checks before measuring the frequency.
+  const trebleHz=await page.evaluate(()=>{
+    const [id,card]=bank.pipes[44];
+    const e=new WebAssembly.Instance(bank.module).exports;
+    const spec=new Float64Array(e.memory.buffer,e.buffer(0),13);
+    if(id!==586||card[12]!==8)throw Error("Expected eight substeps at D7");
+    spec.set(card);
+    spec[8]=240;
+    if(e.add_pipe(id))throw Error("2′ accepted the wrong supply");
+    spec.set(card);
+    spec[12]=2;
+    if(e.add_pipe(id))throw Error("D7 accepted an unstable time step");
+    spec.set(card);
+    if(!e.add_pipe(id))throw Error("D7 rejected");
+    e.press(0,true);
+    const y=new Float32Array(e.memory.buffer,e.buffer(1),128);
+    let last=0,crossings=0;
+    for(let j=0;j<24000;j+=128){
+      const n=Math.min(128,24000-j);
+      if(!e.render(n))throw Error("Invalid D7 pressure");
+      for(let i=0;i<n;i++){
+        if(j+i>=12000&&last<=0&&y[i]>0)crossings++;
+        last=y[i];
+      }
+    }
+    return 4*crossings;
+  });
+  assert.ok(Math.abs(trebleHz-2350)<12,`D7 measured ${trebleHz} Hz`);
   // G3. A second key can disturb an existing pipe only via the supply.
   // Compare the first pipe's internal pressure, never the mixed audio.
   const coupled=await page.evaluate(()=>{
-    function heldPipe(shared,addPedal){
+    function heldPipe(shared,second){
       const e=new WebAssembly.Instance(bank.module).exports;
-      for(const [id,card] of [bank.pipes[0],bank.pipes[15]]){
+      for(const [id,card] of [bank.pipes[0],bank.pipes[second??15]]){
         new Float64Array(e.memory.buffer,e.buffer(0),13).set(card);
         if(!e.add_pipe(id))throw Error("Pipe rejected");
       }
@@ -188,19 +244,21 @@ try{
       e.press(0,true);
       const trace=[];
       for(let j=0;j<180;j++){
-        if(j===150&&addPedal)e.press(1,true);
+        if(j===150&&second!==undefined)e.press(1,true);
         if(!e.render(128))throw Error("Invalid pressure");
         trace.push(bore[9]);
       }
       return trace;
     }
-    return [false,true].map(shared=>{
-      const a=heldPipe(shared,false),b=heldPipe(shared,true);
+    return [[false,15],[true,15],[true,30],[true,45]].map(([shared,second])=>{
+      const a=heldPipe(shared),b=heldPipe(shared,second);
       return a.findIndex((v,i)=>v!==b[i]);
     });
   });
   assert.equal(coupled[0],-1);
   assert.ok(coupled[1]>=150 && coupled[1]<155);
+  assert.equal(coupled[2],-1,"2′ supply must be isolated");
+  assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
   assert.deepEqual(errors,[]);
   console.log("Keyboard, shared contact, slide, touch and release passed");
 }finally{await browser?.close();await server?.close();}

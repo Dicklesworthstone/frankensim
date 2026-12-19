@@ -1,6 +1,6 @@
-// One persistent jet, air column and receiver per key, including the release.
+// One persistent jet, air column and receiver per pipe, including the release.
 class OrganBank extends AudioWorkletProcessor {
-  constructor({processorOptions:{module,pipes}}){
+  constructor({processorOptions:{module,pipes,limit,stops}}){
     super();
     const e=this.engine=new WebAssembly.Instance(module).exports;
     if(sampleRate!==48000)throw Error("Organ requires a 48 kHz clock");
@@ -13,6 +13,9 @@ class OrganBank extends AudioWorkletProcessor {
     this.wind=new Float32Array(e.memory.buffer,e.buffer(4),3);
     this.low=Infinity;this.high=-Infinity;
     this.shared=false;
+    this.stops=stops;
+    this.compass=pipes.length/4;
+    this.layer=pipes.length/2;
     this.sleeping=true;
     this.idle=false;
     // Both edges of a tap can arrive before the first quantum. Give the
@@ -20,29 +23,39 @@ class OrganBank extends AudioWorkletProcessor {
     this.strokes=new Map();
     this.releasing=new Set();
     this.next=0;
-    this.port.onmessage=({data:[i,down]})=>{
-      if(i===-2){
+    this.port.onmessage=({data:[i,down,division]})=>{
+      if(i===-3){
+        this.stops[division]=down;
+        // Move only this stop's pallets, including on held keys. Never
+        // reset the wind, the underlying pipes or their release tails.
+        for(const k of this.strokes.keys()){
+          if(this.division(k)===division)e.press(k+this.layer,down);
+        }
+      }else if(i===-2){
         this.shared=down;
         e.shared_wind(down);
         this.low=Infinity;this.high=-Infinity;
       }else if(i<0){
         for(const k of this.strokes.keys())this.release(k);
       }else if(down){
-        if(this.strokes.size===4&&!this.strokes.has(i)){
+        if(this.strokes.size===limit&&!this.strokes.has(i)){
           if(!this.releasing.size)return;
           this.release(this.releasing.values().next().value);
         }
         this.releasing.delete(i);
         this.strokes.set(i,currentFrame+3456); // 72 ms at 48 kHz
         e.press(i,true);
+        if(this.stops[this.division(i)])e.press(i+this.layer,true);
       }else if(currentFrame<this.strokes.get(i))this.releasing.add(i);
       else this.release(i);
       this.sleeping=false;
       this.idle=false;
     };
   }
+  division(i){return i<this.compass?0:1;}
   release(i){
     this.engine.press(i,false);
+    this.engine.press(i+this.layer,false);
     this.releasing.delete(i);
     this.strokes.delete(i);
   }

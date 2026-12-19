@@ -51,24 +51,34 @@
         <path stroke="#45605e" fill="none" d="M0 21H300M75 1V41M150 1V41M225 1V41"/>
         <path id="swing" stroke="currentColor" fill="currentColor" fill-opacity=".45" stroke-linejoin="round" stroke-width="1.3" d="M0 21H300"/>
       </svg>
-      <p id="windHelp">With shared wind on, hold A and add D and G. Watch the supply dip below 240 Pa and rebound.</p>
+      <p id="windHelp">Turn on shared wind. Hold A and add a low Z. Watch the 240 Pa chest dip and recover.</p>
     </section>
   </section>
   <section class="console" aria-label="Play">
     <div class="controls">
-      <div role="group" aria-label="Keyboard range"><button id="manual" aria-pressed="true">Manual 8′</button>
-        <button id="pedal" aria-pressed="false">Pedal 8′</button></div>
+      <div class="assignment" role="group" aria-label="Assign A to L">
+        <span>A–L</span>
+        <button id="manual" aria-pressed="true" aria-keyshortcuts="1"><kbd>1</kbd> Manual</button>
+        <button id="pedal" aria-pressed="false" aria-keyshortcuts="2"><kbd>2</kbd> Pedal</button>
+      </div>
+      <div class="stops" role="group" aria-label="Extra stops">
+        <span>Stops</span>
+        <button id="treble" disabled aria-pressed="true" aria-keyshortcuts="3"><kbd>3</kbd> Manual 2′</button>
+        <button id="flute" disabled aria-pressed="true" aria-keyshortcuts="4"><kbd>4</kbd> Pedal 4′</button>
+      </div>
       <span id="status" role="status">Preparing pipes…</span>
       <button id="release">Release all <kbd>Esc</kbd></button>
     </div>
-    <div id="board" role="group" aria-label="Organ keyboard"></div>
-    <p>Press the letters on the keys, or slide across them with a mouse or touch. Hold up to four notes together. Use <kbd>1</kbd> and <kbd>2</kbd> to switch ranges while you play.</p>
+    <div id="board" class="keyboard" role="group" aria-label="Manual from C4 to D5"></div>
+    <div id="pedals" class="keyboard" role="group" aria-label="Pedalboard from C3 to D4"></div>
+    <p>Play up to five notes together. Hold <kbd>Z</kbd> for bass and play <kbd>A D G</kbd> above it. Slide across either row with a finger or mouse. Swap the letter rows with <kbd>1</kbd> and <kbd>2</kbd>.</p>
   </section>
   <details>
     <summary>How these pipes sound</summary>
-    <p>Your keys control the wind to 30 pipes from the recital. WebAssembly computes the air jet, its interaction with the lip and waves in the bore on the audio thread. The lower manual runs from C4 to D5. The stopped pedal runs from C3 to D4. Both use rigid walls at 20 °C.</p>
-    <p>Each pipe normally has its own 240 Pa supply. With shared wind, all the pipes draw on one 49.8 litre chest fed by a 2.6 metre trunk. The pressure wave travels back to the keys already down. The valve follows the same opening curve in both settings. The long recital uses separate supplies throughout.</p>
-    <p>The gold band spans the highest and lowest supply pressure in each 32 ms interval over about two seconds of playing. Its centre is 240 Pa and its vertical range is ±80 Pa. The numbers show the latest total flow in litres per second and the lowest pressure in the trace.</p>
+    <p>Hold a chord and switch off the two extra stops. You’ll hear just the open 8′ manual and stopped 8′ pedal. Draw the 2′ stop to add a pipe two octaves above each manual note. The pedal’s 4′ flute adds one octave. If playback breaks up on your device, leaving the extra stops off reduces the work per note.</p>
+    <p>Your keys control the wind to 60 pipes from the recital. WebAssembly computes the air jet, its interaction with the lip and waves in the bore on the audio thread. The manual runs from C4 to D5 and the pedal from C3 to D4. Both use rigid walls at 20 °C. The graph follows the most recent key’s 8′ pipe.</p>
+    <p>With shared wind, the 8′ pipes and pedal flute draw on one 49.8 litre chest fed by a 2.6 metre trunk. The pressure wave travels back to the keys already down. The valve follows the same opening curve in both settings. The 2′ pipes have a separate 360 Pa supply. The long recital uses separate supplies throughout.</p>
+    <p>The gold band spans the highest and lowest chest pressure in each 32 ms interval over about two seconds of playing. Its centre is 240 Pa and its vertical range is ±80 Pa. The numbers show the latest flow from that chest in litres per second and the lowest pressure in the trace.</p>
     <p>Show pressure in pipes to see the same 17 points as the graph, in every sounding pipe at once. Blue is below atmospheric pressure, orange above. Look near the top of a stopped pipe, then an open one. The snapshots arrive about 31 times a second, too slowly to track individual cycles.</p>
     <p>The two openings of each open pipe radiate to a receiver one metre away. The combined sound travels through a shared stereo room calculated when you open this page. All notes are generated as you play. The drawing includes the other ranks for context.</p>
   </details>
