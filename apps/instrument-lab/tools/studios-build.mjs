@@ -1,6 +1,7 @@
-// node tools/studios-build.mjs OUT   (OUT must not exist)
+// node tools/studios-build.mjs OUT
 // Copy the share cards of the pages studios.mjs serves, named by their content, and
 // list them in cards.json. A page whose share/<name>/ is incomplete gets no card.
+// Earlier images stay in OUT: links already shared still point at them.
 import {createHash} from "node:crypto";
 import {existsSync,mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {dirname,join} from "node:path";
@@ -10,7 +11,6 @@ const share=join(dirname(fileURLToPath(import.meta.url)),"../share");
 const size={opengraph:[1200,630],twitter:[1200,600]};
 
 export function build(out,names=["violin","oboe","cello"],from=share){
-  if(existsSync(out))throw new Error(`${out} exists`);
   mkdirSync(out,{recursive:true});
   const cards={};
   for(const name of names){
@@ -19,7 +19,7 @@ export function build(out,names=["violin","oboe","cello"],from=share){
     const {title,description,imageAlt}=JSON.parse(readFileSync(join(from,name,"meta.json"),"utf8"));
     if(![title,description,imageAlt].every(text=>typeof text==="string" && text.trim()))throw new Error(`${name}: meta.json needs title, description and imageAlt`);
     const card=cards[name]={title,description,imageAlt};
-    mkdirSync(join(out,name));
+    mkdirSync(join(out,name),{recursive:true});
     for(const [kind,[width,height]] of Object.entries(size)){
       const png=readFileSync(source(kind));
       if(png.readUInt32BE(16)!==width || png.readUInt32BE(20)!==height)throw new Error(`${name}: ${kind} is not ${width}x${height}`);

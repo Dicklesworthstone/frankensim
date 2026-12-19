@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {existsSync,mkdtempSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
+import {build} from "../tools/studios-build.mjs";
 
 const site="https://frankensim.org";
 const seen=[];
@@ -42,6 +46,17 @@ test("an Explorer redirect inside a studio stays at the dedicated address",async
   const moved={...env,EXPLORER:{fetch:()=>new Response(null,{status:307,headers:{location:"/instrument-tests/violin/listening/"}})}};
   const response=await worker.fetch(new Request(site+"/violin/listening"),moved);
   assert.equal(response.headers.get("location"),site+"/violin/listening/");
+});
+
+test("the violin, oboe and cello each have both cards at their exact sizes",()=>{
+  const out=mkdtempSync(join(tmpdir(),"studios-"));
+  const cards=build(out);
+  assert.deepEqual(Object.keys(cards),["violin","oboe","cello"]);
+  for(const [name,card] of Object.entries(cards))
+    for(const kind of ["opengraph","twitter"]){
+      assert.match(card[kind],new RegExp(`^${kind}-image-[0-9a-f]{12}\\.png$`));
+      assert.ok(existsSync(join(out,name,card[kind])));
+    }
 });
 
 test("share tags name the dedicated address and escape the card's text",()=>{
