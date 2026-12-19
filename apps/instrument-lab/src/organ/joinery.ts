@@ -179,9 +179,12 @@ export function buildCase(scene:T.Group,take:Instrument) {
     const h=top-base;
     box(ebony,x,(base+top)/2,z-.18,.15,h-.031,.31);
     bar(oak,x,(base+top)/2,z,.081,h-.022,.066);
+    // All twelve ribs have the same taper. Copy before place translates each one.
+    const rib=new T.CylinderGeometry(.008,.012,h-.28,32);
     for(let j=0;j<12;j++){
       const a=tau*j/12;
-      bar(j%3?walnut:shade,x+.071*Math.sin(a),(base+top)/2,z+.071*Math.cos(a),.012,h-.28,.008);
+      place(j%3?walnut:shade,new T.BufferGeometry().copy(rib),
+        x+.071*Math.sin(a),(base+top)/2,z+.071*Math.cos(a));
     }
     for(const s of [1,-1]){
       const y=s===1?base:top;
