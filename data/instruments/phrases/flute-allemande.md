@@ -130,8 +130,8 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   reach and angle changes are hypotheses. The recorded flautists and
   instruments differ. The score sets the pitch objective for the player.
   Stronger support for 94 ms at the register crossing, a 6 ms tongue
-  release into E5 from below and a forward lip motion for the last A
-  were rehearsed against register capture in this model. Each audio
+  release into E5 from below (3 ms on a quick wide leap) and a forward
+  lip motion for the last A were rehearsed against register capture. Each audio
   sample interpolates the gestures from 1 ms knots.
   Across a breath the player shapes one longer arc. Above C5 after the attack,
   pressure moves partway towards the measured scale. Lip dimensions
@@ -141,9 +141,9 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   jet speed by up to 9% and reduces the opening dimensions and offset
   by up to 18%. Shortening the reach excited a whistle near 1,770 Hz
   in the continuous take even when a short trial sounded the low D.
-  Other low notes keep their usual motion. On leaps up to E6 the extra
-  advance is 8% and releases within 110 ms. Both gestures were rehearsed
-  on the model. They do not change the bore or its tuning.
+  On leaps up to E6 the extra advance is 8% and releases within 110 ms.
+  The rehearsal below describes the subsequent support of the bass and
+  the timing of the larger leaps. The bore is the same in every rehearsal.
 - Each phrase has a pattern of crisp tongue, light tongue and slur.
   Interval, position, register, length and repeat modify the release.
   A 43 Hz D4 pressure trace supplies the running fluctuations about
@@ -156,7 +156,7 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   key movements within a written note. No pad percussion is added.
 - At each caesura the player estimates air spent by integrating the
   Bickley profile. The next intake can carry a deficit. Its suction is a
-  chosen gesture with a 46 m/s speed ceiling. A separate 44-cell, 170.72 mm
+  chosen gesture with a 19 m/s speed ceiling. A separate 44-cell, 170.72 mm
   airway has an assumed 3.5 cm² narrowing and 4.7 cm² open section.
   Story's 2008 vowel tract supplies only the length. A continuing airway
   impedance and Bernoulli loss load the upstream end. Omitting this
@@ -508,3 +508,85 @@ do not establish perceptual equivalence to a recording.
 | Warm 14K | `00b13880a2573220c602d78d2aba37295555ce0bf5a66c3bfed928f6363791c8` |
 | Cold silver | `51b79723bcfa480507b366c418c37d5fc5677c28ced7c6ef230dd33ae2663997` |
 | Cold 14K | `5d458a5e8126a6c22216aa56f01471e2f3db0b13f50017e2d27957b617f60a42` |
+
+### Listening through the repeat
+
+Compare the two descents after the opening, then the last low answers
+before the ascent. In Pahud's performance the bass carries across the
+leaps. On the earlier silver take an upper partial all but hid the E4
+at 68.065 s. Its target region was 23.8 dB below the strongest stereo
+line. A second difference is easiest to hear in bar 39. There are two
+quick catches of breath around the leaps. The player now releases B4
+90 ms before the C6 at 186.875 s, keeping the other onsets in place.
+The first catch lasts 190 ms. Limiting intake speed leaves some air to
+replace on the next breath. These timings are an interpretation by ear.
+
+The following gestures were rehearsed on the simulated flute. The
+recording supplies no pressure, pitch correction or dynamic envelope.
+
+* The tongue interrupts the air for the return from E6 to B♭5 with a
+  35 ms lead. On short wide leaps into E5 the keys seat 5 ms earlier.
+  Advancing the lip alone left the lower mode sounding at 108.315 s.
+  On climbs of eight semitones or more to F5 the player brings the lips
+  forward by 11% for the attack. Without this preparation the lower
+  mode won at 69.855 s on the cold instrument.
+* On drops of at least nine semitones into E4 or D5 within a breath,
+  the hands and lips prepare 24 or 20 ms early respectively. On E4
+  the stream starts gently through a wider, shallower slot. On D5
+  the player centres the stream while the upper mode catches.
+* From F5 through C♯6 the player eases jet speed and lip dimensions
+  together by up to 17% after the attack. Below B♭4 the player waits
+  15 ms, then builds support over 65 ms. Jet speed rises by up to 30%,
+  slot height by 18%, and the lips move forward by up to 4% of the
+  reach. More aggressive support flipped E4 and F4 up an octave.
+* On the final high A, aim follows the independent pressure gesture
+  through a slow roll. The player steadies the jet near release and
+  ends the air over 110 ms. A deeper roll lost contact twice.
+
+Start tests of the low D at 204.305 s from the preceding breath.
+Starting a silent pipe during the F4 at 203.470 s excited a mode
+about 3,100 cents high on that D. The browser always seeks within
+the continuous solve. It never restarts the pipe at a seek point.
+
+The Mutopia and TSV readers produced the same 219,181 player knots,
+including the endpoint. Both metals at both temperatures used that one
+trace. A seven-second replay matched the first 336,000 samples of the
+warm silver solve across all 22 port channels.
+
+| Input or replay | SHA-256 |
+| --- | --- |
+| Full controls | `90f105317d4ca1d9f01095f0ecc162bb1726e47f16a9f74895bfdff12960d004` |
+| First seven seconds of ports | `f100e645e85f820e121648c7d2f99b2a128127c0295eda97779b0a0f308f22b8` |
+
+The same 75-cent test on the 1,022 events gives these counts.
+
+| Run | Mouth flow | Left | Right | Stereo | Stereo within 12 dB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Warm silver | 1,020 | 996 | 1,012 | 1,011 | 1,022 |
+| Warm 14K | 1,020 | 996 | 1,012 | 1,011 | 1,022 |
+| Cold silver | 975 | 875 | 865 | 875 | 1,022 |
+| Cold 14K | 975 | 875 | 864 | 875 | 1,022 |
+
+The warm mouth exceptions are the two F♯–G ornaments. At the stereo
+pair a harmonic or a preceding note can dominate even with the correct
+register at the mouth. At 12.905 s the fourth harmonic of C5 now leads
+by 0.2 dB on silver. The E4 at 68.065 s now leads in its own right.
+For a finer look at bass intonation, zero-pad the same mouth windows to
+131,072 points for both the previous release and this one. The median
+D4 moved from 35 to 19 cents below equal temperament and E4 from 29
+to 15 cents below. These are differences from A440, independent of
+Pahud's tuning. The column cools without player compensation in the
+cold-air experiment. Its lower pitch is audible.
+
+The absolute inlet work residual was below 2.5 × 10⁻¹³ J for every
+movement. All 24 FLAC tracks including the studies decoded to their
+declared PCM hashes. There is no gain matching, filtering or correction
+of the recorded performances. The room and the microphone positions
+are unchanged.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `11376b25896be16da8f8e4580bb4205b42e9a1694254b2656fb8cfb77fa23594` |
+| Warm 14K | `ad80109d82093f25d2237358fce1b78d6288421e4d715c7c5e3bf61a7cc9eeba` |
+| Cold silver | `a9b594cd7a16889b6f94de37b57890e850c86bb109c0bf0848dd48bce53a21b5` |
+| Cold 14K | `d992a07c59b2885d4f349bb3b3354c464bc58931408bc4c5a7356016825baf0f` |

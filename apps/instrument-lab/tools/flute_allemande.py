@@ -193,7 +193,8 @@ def breathing_line(notes, t):
         # The low reply after the cadence, then the rising sequences.
         (.65,.92,1.02,.90), (.80,.91,1.04,.99), (.33,.98,1.04,.96),
         (.50,.91,1.06,.97), (.23,1.01,1.04,.93), (.67,.96,1.05,1.),
-        (.62,1.,1.04,.98), (.81,.94,1.03,1.), (.22,1.,1.05,.92),
+        # Two separate lifts in bar 39, on either side of the low B.
+        (.62,1.,1.04,.98), (.52,.94,1.03,.94), (.81,.94,1.03,1.), (.22,1.,1.05,.92),
         (.68,.97,1.05,.95), (.34,1.,1.02,1.),
     ]
     spans = []
@@ -322,20 +323,30 @@ def player(notes):
         if repeat and bar<19 and articulation=='d' and j%3==1:
             articulation = '-'
         step = abs(key-pitches[i-1]) if i else 0
-        if i and pitches[i-1]<=73 and key==76:
+        new_air = i==0 or a>stop[i-1]
+        across = i>0 and pitches[i-1]<=73 and key==76
+        quick_leap = across and step>=10 and b-a<=170
+        if across:
             # Launch the second mode, then relax before the neighbouring
             # third resonance can take over. No change in fingering.
             controls[a:b,0] *= 1+((.285/.25)**2-1)*ease((a+94-t[a:b])/65)
-            if bar in (6,8) and b-a<=170:
-                # The short E between C and F needs a quicker air stream
-                # before the next key moves. Slide the lips toward the edge.
+            if quick_leap or (bar in (6,8) and b-a<=170):
+                # Both the C-E-F figure and a short E after a wide leap
+                # need a quicker crossing before the next key moves.
                 controls[a:b,1] *= 1-.08*ease((a+80-t[a:b])/63)
-        new_air = i==0 or a>stop[i-1]
-        across = i and pitches[i-1]<=73 and key==76
+            if quick_leap and not new_air and a>=16:
+                # Seat the keys 5 ms earlier under the closed tongue.
+                # The previous low mode otherwise has a head start.
+                controls[a-16:a+8,5:] = controls[a-11:a+13,5:].copy()
         if new_air or step>=9 or across or (i and key==pitches[i-1]) or (key>=86 and step>4):
             articulation = 't'
         elif step>=7 and articulation=='-':
             articulation = 'd'
+        # Release the E6 before returning to the B flat. Otherwise the
+        # third mode can persist through the change of fingering.
+        falling = i > 0 and key == 82 and pitches[i-1] == 88 and not new_air
+        if falling:
+            articulation = 't'
         # Time to leave the tongue seated, then to clear the jet.
         if articulation!='-':
             # Stress the bass, then let the upper line pass on a lighter
@@ -353,13 +364,15 @@ def player(notes):
                 width = 70
             if i and pitches[i-1] in (74,75) and a-start[i-1]<=190:
                 width=min(width,32)
+            if falling:
+                width = 35
             window = slice(max(0,a-width-10),a+54)
             u = t[window]-a
             # Release with the slot already forward at the top. A slow
             # ramp here can let the neighbouring third mode speak first.
             lift = ease((19-u)/6) if key>88 else ease((11-u)/14)
-            if i and pitches[i-1]<=73 and key==76:
-                lift = ease((11-u)/6)
+            if across:
+                lift = ease((8-u)/3) if quick_leap else ease((11-u)/6)
             closure = (.95 if clear else .80) if articulation=='d' and step<7 else 1.
             valve[window] *= 1-closure*ease((u+width)/17)*lift
             controls[window,4] *= 1-.53*ease(1-abs(u-9)/42)
@@ -410,10 +423,16 @@ def player(notes):
             if key>88:
                 # Change both the opening and the aim during the release.
                 controls[sl,2] *= 1+.18*wave[sl]/45.*ease((u-280)/320)*ease((b-a-u)/270)
+                # Roll towards the edge on the diaphragm pulse, then
+                # release the aim before the tongue cuts off the stream.
+                roll = ease((u-290)/430)*ease((b-a+60-u)/220)
+                controls[sl,4] -= .23*controls[sl,2]*wave[sl]/45.*roll
+                controls[sl,4] = np.clip(controls[sl,4],0,.48*controls[sl,2])
+                energy[sl] *= 1-.06*ease((u-220)/600)*ease((b-a+60-u)/220)
                 energy[sl] *= 1+.105*progress**3-.035*ease((progress-.73)/.27)
         if i+1==len(notes) or start[i+1]>b:
             valve[b:start[i+1] if i+1<len(notes) else None] = 0
-            length = min((b-a)*.32,215)
+            length = min((b-a)*.32,110 if key>88 else 215)
             valve[sl] *= ease((b-t[sl])/length)
         j+=1
     # The inward variant of the jet-turn experiment in wind_phrase.
@@ -442,6 +461,16 @@ def player(notes):
             controls[sl,1:5] *= reach[:,None]
     controls[:,0] *= voicing**2
     controls[:,1:5] *= voicing[:,None]
+    # Pass the upper voice lightly after the attack. Scale reach, slot
+    # and jet speed together to keep the same convective travel time.
+    for a,b,key,_ in notes:
+        if 77 <= key <= 85:
+            sl = slice(max(0,a-24),b+24)
+            u = t[sl]-a
+            weight = np.interp(key,[77,81,83],[.2,.8,1.])
+            relax = 1-.17*weight*ease((u+5)/60)*ease((b-a+24-u)/48)
+            controls[sl,0] *= relax**2
+            controls[sl,1:5] *= relax[:,None]
     # The slot cannot retreat past the near side of the oval.
     controls[:,1] = np.minimum(.009874,controls[:,1])
     # A leap down to the bottom D leaves the full length of the bore
@@ -458,10 +487,59 @@ def player(notes):
             relax = ease((u+24)/30)*ease((b-a+24-u)/48)
             controls[sl,0] *= (1-.09*relax)**2
             controls[sl,2:5] *= (1-.18*relax)[:,None]
+        elif key in (64,74) and pitches[i-1]-key>=9 and a==stop[i-1]:
+            # Prepare the lower voice while the tongue is down. Advance
+            # the hands and lips together, then let the clock catch up.
+            # Keep the return longer than 1.5 times the lead so the
+            # smoothstep never reverses the key travel.
+            advance = 24 if key==64 else 20
+            sl = slice(max(0,a-60),min(b,a+100))
+            u = t[sl]-a
+            lead = advance*ease((u+60)/15)*ease((u[-1]-u)/48)
+            for col in range(controls.shape[1]):
+                controls[sl,col] = np.interp(u+lead,u,controls[sl,col])
+            sl = slice(max(0,a-24),b+24)
+            u = t[sl]-a
+            if key==64:
+                # Wide, shallow slot and a gentle start on low E.
+                settle = ease((u+24)/30)*ease((b-a+24-u)/48)
+                controls[sl,0] *= (1-.28*ease((u+24)/21)*ease((75-u)/34))**2
+                controls[sl,2] *= 1-.2*settle
+                controls[sl,3] *= 1+.22*settle
+                controls[sl,4] *= 1-.78*settle
+            else:
+                # Centre the stream until the vented D speaks.
+                controls[sl,4] *= 1-.6*ease((u+24)/25)*ease((110-u)/70)
+        elif key==77 and key-pitches[i-1]>=8:
+            # A low A or G sharp can carry the lower mode into F5,
+            # particularly in cold air. Shorten transit for the attack
+            # in both climates, then relax into the lighter upper line.
+            sl = slice(max(0,a-24),a+100)
+            u = t[sl]-a
+            controls[sl,1] *= 1-.11*ease((u+24)/27)*ease((100-u)/62)
         elif key==88 and key-pitches[i-1]>4:
             sl = slice(max(0,a-24),a+110)
             u = t[sl]-a
             controls[sl,1] *= 1-.08*ease((u+24)/26)*ease((110-u)/70)
+        elif key>88 and b-a>500:
+            # Centre the jet as pressure falls. A full roll late in the
+            # fermata can lose contact with the edge and re-attack.
+            sl = slice(a,b)
+            u = t[sl]-a
+            steady = ease((u-180)/270)*(.35+.455*ease((u-2450)/670))
+            controls[sl,4] += steady*(.15*controls[sl,2]-controls[sl,4])
+    # Sing out the lower voice. Let the long tube catch first, then
+    # accelerate the jet and open the lips as they come forward. An
+    # earlier push or a much shorter transit can jump up an octave.
+    for a,b,key,_ in notes:
+        if key <= 69:
+            sl = slice(a,b+15)
+            u = t[sl]-a
+            weight = np.interp(key,[64,67,69],[1,.65,.28])
+            push = weight*ease((u-15)/65)*ease((b-a+15-u)/50)
+            controls[sl,0] *= (1+.30*push)**2
+            controls[sl,1] *= 1-.04*push
+            controls[sl,2] *= 1+.18*push
     return controls.astype("<f4")
 
 
@@ -500,7 +578,9 @@ def intake_pressure(notes, controls):
         u = (np.arange(span)+.5)/span
         curve = np.sin(.5*np.pi*np.minimum(1,np.minimum(u/.23,(1-u)/.32)))**2
         volume = curve.sum()*.001*AIRWAY[1]
-        speed = min(46.,debt/volume)
+        # A quick catch only replenishes part of the previous phrase.
+        # Carry the rest to the next opening instead of gasping.
+        speed = min(19.,debt/volume)
         debt = max(0.,debt-speed*volume)
         result[start:start+span] = .5*rho*(speed*curve)**2
     return result

@@ -216,6 +216,39 @@ class Performance(unittest.TestCase):
                                  6 if bar==19 else 5)
                 np.testing.assert_equal(moving,u[a+10:b-24,16])
 
+    def test_g3_double_breath(self):
+        notes = score()
+        u = player(notes)
+        suction = intake_pressure(notes, u)
+        gaps = [(end, start) for (_,end,_,_), (start,_,_,bar) in zip(notes,notes[1:])
+                if bar == 39 and start > end]
+        self.assertEqual([b-a for a,b in gaps], [190, 90])
+        for a,b in gaps:
+            self.assertGreater(suction[a:b].max(), 0)
+            self.assertFalse(u[a:b,0].any())
+        self.assertFalse(suction[u[:,0] > 0].any())
+
+    def test_g2_allemande_register_crossings(self):
+        # Start at a breath. Starting from rest in the middle of F4
+        # can leave the wrong mode ringing through the drop to D4.
+        # Check the continuous performance separately before release.
+        notes = score()
+        u = player(notes)
+        breaths = [0] + [end for (_,end,_,_), (start,_,_,_) in zip(notes,notes[1:])
+                         if start > end]
+        warm = [(9435,64), (20555,65), (30745,82), (35765,62),
+                (68065,64), (85055,74), (108315,76), (204305,62)]
+        for onset, midi, cold in [(a,m,False) for a,m in warm] + [(69855,77,True)]:
+            with self.subTest(onset=onset, cold=cold):
+                end, = [b for a,b,m,_ in notes if a == onset and m == midi]
+                start = max(t for t in breaths if t < onset)
+                data = self.run_pipe(f"leap-{onset}", u[start:end+1],
+                                     cold=cold, metal="silver", law="transport")
+                body = onset+int(.4*(end-onset))
+                hz = pitch(data[(body-start)*48:,1])
+                target = 440*2**((midi-69)/12)
+                self.assertLess(abs(1200*np.log2(hz/target)), 75)
+
     def test_g2_g5_edge_and_tract(self):
         u=player(self.notes)
         data=self.run_pipe("edge",u,metal="silver",law="transport",windows=(230,))
