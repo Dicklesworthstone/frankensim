@@ -42,7 +42,8 @@ const views=[
 const chapters:[number,string][]=[[1,"Opening"],[85,"Runs"],[89,"Arpeggio I"],[133,"D major"],
   [201,"Arpeggio II"],[209,"D minor"],[249,"Reprise"],[257,"Cadence"]];
 let take:Take, stage:Awaited<ReturnType<typeof start>>|undefined, view=0, raf=0;
-let initial=true,stoppedProbe=-1,request=0;
+let initial=true,stoppedProbe=-1;
+let pendingStudy:{index:number;offset:number}|undefined;
 let audition:{time:number;window:number;offset:number}|undefined;
 const phase=el<HTMLInputElement>("phase"),moments=el<HTMLSelectElement>("moments");
 const direction=el<HTMLSelectElement>("direction");
@@ -96,8 +97,14 @@ function highlightStudy(index:number){
   for(const b of document.querySelectorAll<HTMLButtonElement>("#comparisons button"))
     b.setAttribute("aria-pressed",String(Number(b.dataset.window)===index));
 }
+function cancelStudy(){
+  if(!pendingStudy)return;
+  pendingStudy=undefined;
+  el("scene").removeAttribute("aria-busy");
+  if(take.scope.cycle)moments.selectedIndex=take.scope.cycle.index;
+}
 function leaveCycle(){
-  request++;
+  cancelStudy();
   if(!take?.scope.cycle)return;
   stopSlow();
   take.scope.cycle=undefined;
@@ -108,21 +115,27 @@ function leaveCycle(){
   press("focusCycle",false);if(view===6)chooseView(6);
   el("slow").textContent="Slow motion";
 }
+function showCycle(cycle:Cycle){
+  if(view===7)chooseView(1,false);
+  take.scope.cycle=cycle;
+  press("focusCycle",true);el("cyclePanel").hidden=false;
+  el("slow").textContent="1/400×";
+  moments.selectedIndex=cycle.index;
+  highlightStudy(cycle.index);
+  if(view===6)chooseView(6,false);
+}
 async function study(index:number,offset=960){
   take.player.pause();stopSlow();
-  const id=++request;
+  const intent=pendingStudy={index,offset};
+  el("scene").setAttribute("aria-busy","true");
   try{
     const cycle=await take.scope.magnify(index);
-    if(id!==request)return;
-    if(view===7)chooseView(1);
-    take.scope.cycle=cycle;
-    press("focusCycle",true);el("cyclePanel").hidden=false;
-    el("slow").textContent="1/400×";
-    moments.value=String(index);
-    highlightStudy(index);
-    seekTo((cycle.start+offset)/96000);
-    if(view===6)chooseView(6);
-  }catch(e){if(id===request)failed(e)}
+    if(intent!==pendingStudy||closed)return;
+    showCycle(cycle);
+    seekTo((cycle.start+intent.offset)/96000);
+  }catch(e){
+    if(intent===pendingStudy&&!closed){cancelStudy();paint(true);failed(e)}
+  }
 }
 function moving(on:boolean){
   press("slow",on);press("crawl",on);
@@ -304,7 +317,7 @@ function showSlip(i:number){
   el("peak").textContent=peak.toFixed(2)+" peak";
 }
 function paint(force=false){
-  if(!take)return;
+  if(!take||pendingStudy)return;
   const slow=pressed("slow"),paused=take.player.paused;
   if(view===1&&(!paused||slow||!force))el("explain").textContent="Amber · bridge side     Blue · nut side";
   const {cycle,rate}=take.scope;
@@ -460,7 +473,7 @@ function seekTo(t:number,restart=true){
   initial=false;
   if(view===1)el("explain").textContent="Amber · bridge side     Blue · nut side";
   const target=Math.min(Math.max(0,t),take.meta.samples/take.meta.rate);
-  request++;
+  cancelStudy();
   const cycle=take.scope.cycle, n=Math.round(target*96000);
   if(cycle&&(n<cycle.start||n>=cycle.end))leaveCycle();
   stoppedProbe=take.player.paused?Math.round(target*take.scope.rate):-1;
@@ -505,10 +518,11 @@ function select(next:Take,cycle?:Cycle){
   const {variant:i,mic,meta}=next;
   const changed=take?.meta!==meta;
   const clock=pressed("slow")?slowTime:stoppedProbe>=0?stoppedProbe/take.scope.rate:take?.player.currentTime??0;
-  const t=take?transferTime(take.meta,meta,clock,cycle?.index):0;
+  const t=cycle&&pendingStudy?(cycle.start+pendingStudy.offset)/96000:
+    take?transferTime(take.meta,meta,clock,cycle?.index):0;
+  cancelStudy();
   if(!take||take.meta.concert!==meta.concert)timeline(meta);
   const playing=take&&!take.player.paused;
-  request++;
   if(take)take.scope.cycle=undefined;
   next.scope.cycle=cycle;
   take?.player.pause();
@@ -549,12 +563,9 @@ function select(next:Take,cycle?:Cycle){
     canvas.scrollIntoView({block:"center"});
   });
   take.player.playbackRate=Number(speed.value);
-  if(cycle){
-    moments.selectedIndex=cycle.index;
-    highlightStudy(cycle.index);
-  }
+  if(cycle)showCycle(cycle);
   if(changed)chooseView(view,false);
-  if(!initial)seekTo(t,false);else paint(true);
+  if(cycle||!initial)seekTo(t,false);else paint(true);
   plot();symbol();
   plan(meta,mic);
   arm();
@@ -585,17 +596,22 @@ async function change(i:number,mic:number,playAfter=false){
     next=await load(i,mic);
     // A loop or an active handoff must keep the old clock running until
     // the new player can actually sound. Paused browsing needn't wait.
-    if(playAfter||!take.player.paused)await prepare(next);
+    if(playAfter)await prepare(next);
     // The two materials have different mode counts. Resolve the right
     // 40 ms window before switching the clock, even if the user steps
     // or selects another window while the new recording loads.
     let cycle:Cycle|undefined;
-    while(take.scope.cycle&&!closed){
+    while(!closed){
+      if(!take.player.paused&&!prepared.has(next.player)){
+        await prepare(next);
+        continue;
+      }
       const active=take.scope.cycle;
-      const loaded=take.variant===i?active:await next.scope.magnify(active.index);
-      if(active===take.scope.cycle){cycle=loaded;break}
+      const index=pendingStudy?.index??active?.index;
+      if(index===undefined)break;
+      const loaded=take.variant===i&&active?.index===index?active:await next.scope.magnify(index);
+      if(index===(pendingStudy?.index??take.scope.cycle?.index)){cycle=loaded;break}
     }
-    if(!take.player.paused&&!prepared.has(next.player))await prepare(next);
     if(closed){release(next.player);return}
     select(next,cycle);available();
   }catch(e){
@@ -639,9 +655,13 @@ async function main(){
   el("resume").onclick=()=>{leaveCycle();paint(true)};
   moments.onchange=()=>void study(moments.selectedIndex);
   const point=(v:number)=>{
+    const offset=Math.min(3839,Math.max(0,Math.round(v)));
+    // A final slider event can arrive after the window menu changes but
+    // before its bytes arrive. Keep it on the newly requested window.
+    if(pendingStudy){pendingStudy.offset=offset;return}
     const c=take.scope.cycle;
     if(!c)return;
-    stopSlow();seekTo((c.start+Math.min(3839,Math.max(0,Math.round(v))))/96000);
+    stopSlow();seekTo((c.start+offset)/96000);
   };
   phase.oninput=()=>point(Number(phase.value));
   el("pinPeak").onclick=()=>{stage?.pinPeak();paint(true)};
@@ -756,7 +776,8 @@ async function main(){
   for(const [id,d] of [["prev",-1],["next",1]] as const){
     el(id).onclick=()=>{
       take.player.pause();stopSlow();
-      if(take.scope.cycle)point(sample+d-take.scope.cycle.start);
+      if(pendingStudy)point(pendingStudy.offset+d);
+      else if(take.scope.cycle)point(sample+d-take.scope.cycle.start);
       else seekTo((sample+d)/6000);
     };
   }
