@@ -227,6 +227,31 @@ function headFinish(){
   lookup.needsUpdate=true;
   return lookup;
 }
+
+// Three r186 computeVertexNormals for packed XYZ and a zeroed normal buffer.
+// Round into Float32 after each face, then normalize by reciprocal multiplication.
+function indexedNormals(p:Float32Array,index:Uint32Array|Uint16Array,n:Float32Array){
+  for(let i=0;i<index.length;i+=3){
+    const a=3*index[i]!,b=3*index[i+1]!,c=3*index[i+2]!;
+    const bx=p[b]!,by=p[b+1]!,bz=p[b+2]!;
+    const cbx=p[c]!-bx,cby=p[c+1]!-by,cbz=p[c+2]!-bz;
+    const abx=p[a]!-bx,aby=p[a+1]!-by,abz=p[a+2]!-bz;
+    const x=cby*abz-cbz*aby,y=cbz*abx-cbx*abz,z=cbx*aby-cby*abx;
+    // Read all three first in case a degenerate face repeats an index.
+    const ax=n[a]!+x,ay=n[a+1]!+y,az=n[a+2]!+z;
+    const nx=n[b]!+x,ny=n[b+1]!+y,nz=n[b+2]!+z;
+    const cx=n[c]!+x,cy=n[c+1]!+y,cz=n[c+2]!+z;
+    n[a]=ax;n[a+1]=ay;n[a+2]=az;
+    n[b]=nx;n[b+1]=ny;n[b+2]=nz;
+    n[c]=cx;n[c+1]=cy;n[c+2]=cz;
+  }
+  for(let i=0;i<n.length;i+=3){
+    const x=n[i]!,y=n[i+1]!,z=n[i+2]!;
+    const inv=1/(Math.sqrt(x*x+y*y+z*z)||1);
+    n[i]=x*inv;n[i+1]=y*inv;n[i+2]=z*inv;
+  }
+}
+
 export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const mm=(i:number)=>1000*g[i]!;
   const brass=engraved?surface(0xebac4d,.955,.185):surface(0xe8af51,.96,.22);
@@ -247,11 +272,15 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     const [v,n]=new Uint32Array(heads,offset,2);
     if(!v || !n || v%3 || n%3) throw Error("Invalid head mesh");
     const head=new T.BufferGeometry();
-    head.setAttribute("position",new T.BufferAttribute(new Float32Array(heads,offset+8,v),3));
-    head.setIndex(new T.BufferAttribute(new Uint32Array(heads,offset+8+4*v,n),1));
+    const points=new Float32Array(heads,offset+8,v),indices=new Uint32Array(heads,offset+8+4*v,n);
+    const position=new T.BufferAttribute(points,3);
+    head.setAttribute("position",position);
+    head.setIndex(new T.BufferAttribute(indices,1));
     offset+=8+4*(v+n);
-    head.computeVertexNormals();
-    const position=head.getAttribute("position"), normal=head.getAttribute("normal");
+    const normals=new Float32Array(v),normal=new T.BufferAttribute(normals,3);
+    head.setAttribute("normal",normal);
+    indexedNormals(points,indices,normals);
+    normal.needsUpdate=true;
     const shade=new T.BufferAttribute(new Float32Array(v),3);
     const polish=new T.BufferAttribute(new Float32Array(2*v/3),2);
     const half=mm(19)/2,lipX=-Math.sin(g[23]!),lipY=Math.cos(g[23]!),slope=-lipX/lipY;
