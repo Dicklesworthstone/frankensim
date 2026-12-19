@@ -1,0 +1,38 @@
+// One address per playable instrument: frankensim.org/<name>/. See studios.mjs.
+// From apps/instrument-lab: node tools/studios-build.mjs dist/studios-site
+// wrangler deploy --config cloudflare/studios.jsonc
+// Publishing the Explorer updates these pages; this deploys only for addresses and share cards.
+{
+  "name": "frankensim-studios",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./studios.mjs",
+  "services": [
+    { "binding": "SITE", "service": "frankensim-site" },
+    { "binding": "EXPLORER", "service": "frankensim-instrument-tests" }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/studios-site",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    // Include query strings on the bare names. Lookalikes pass through to the site.
+    { "pattern": "frankensim.org/violin*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/oboe*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/cello*", "zone_name": "frankensim.org" },
+    // Their own Workers take /flute, /flute/* and so on first; this is the bare name with a query.
+    { "pattern": "frankensim.org/flute*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/harpsichord*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/violin*","zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/oboe*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/cello*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/flute*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/organ*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/harpsichord*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/tin-whistle*", "zone_name": "frankensim.org" }
+  ]
+}
