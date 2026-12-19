@@ -51,10 +51,11 @@ use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState}
 
 use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,
-    DayTrace, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec, HobBurner,
-    OperatingDay, OvenSpec, PanBase, PanMaterial, PotSpec, SteamGenerator, THERM_J, basis_at,
-    basis_for, calibrate_cabinet, calibrate_convection_oven, calibrate_griddle,
-    calibrate_steam_leak, k_to_f, load_cooking_oil_card, run_day, with_cx,
+    DayTrace, EMISSIVITY_WATER, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec,
+    HobBurner, OperatingDay, OvenFoodFaceSplit, OvenSpec, PanBase, PanMaterial, PotSpec,
+    SteamGenerator, THERM_J, basis_at, basis_for, calibrate_cabinet, calibrate_convection_oven,
+    calibrate_griddle, calibrate_steam_leak, cookware_surface_emissivity, k_to_f,
+    load_cooking_oil_card, run_day, with_cx,
 };
 use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
@@ -117,6 +118,7 @@ impl Model {
             }
             DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
             DayAppliance::InductionHob { pan, .. } if !pan.is_reference() => "",
+            DayAppliance::Oven { spec, .. } if spec.food_face_split.is_some() => "",
             _ => self.family(),
         }
     }
@@ -667,6 +669,76 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
         num_in(m, "preheat_room_k", p, 250.0, 330.0)?,
     )
     .map_err(|e| format!("{p}: {e}"))?;
+    let split_keys = [
+        "air_speed_m_s",
+        "liner_emissivity",
+        "liner_card",
+        "liner_seasoned",
+        "food_emissivity",
+        "view_factor_scale",
+    ];
+    let has_split = split_keys.iter().any(|k| field(m, k).is_some());
+    let has_override = field(m, "food_h_w_m2_k").is_some();
+    let (food_h_w_m2_k, food_face_split) = match (has_override, has_split) {
+        (true, true) => {
+            return Err(format!(
+                "{p}: give either `food_h_w_m2_k` (apparent override) or the convective/radiative \
+                 split fields (`air_speed_m_s` + `liner_emissivity`/`liner_card`), not both"
+            ));
+        }
+        (false, false) => {
+            return Err(format!(
+                "{p}: missing `food_h_w_m2_k` (or `air_speed_m_s` + `liner_emissivity`/`liner_card`)"
+            ));
+        }
+        (true, false) => (num_in(m, "food_h_w_m2_k", p, 5.0, 200.0)?, None),
+        (false, true) => {
+            let air_speed_m_s = num_in(m, "air_speed_m_s", p, 0.05, 30.0)?;
+            let food_emissivity = if field(m, "food_emissivity").is_some() {
+                num_in(m, "food_emissivity", p, 1.0e-3, 1.0)?
+            } else {
+                EMISSIVITY_WATER
+            };
+            let view_factor_scale = if field(m, "view_factor_scale").is_some() {
+                num_in(m, "view_factor_scale", p, 1.0e-3, 1.0)?
+            } else {
+                1.0
+            };
+            let liner_emissivity = match (field(m, "liner_emissivity"), field(m, "liner_card")) {
+                (Some(_), Some(_)) => {
+                    return Err(format!(
+                        "{p}: give either `liner_emissivity` or `liner_card`, not both"
+                    ));
+                }
+                (Some(_), None) => num_in(m, "liner_emissivity", p, 1.0e-3, 1.0)?,
+                (None, Some(_)) => {
+                    let card_id = str_in(m, "liner_card", p)?;
+                    let seasoned = match field(m, "liner_seasoned") {
+                        None => false,
+                        Some(JsonValue::Bool(b)) => *b,
+                        Some(_) => {
+                            return Err(format!("{p}.liner_seasoned: expected a boolean"));
+                        }
+                    };
+                    cookware_surface_emissivity(card_id, seasoned)
+                        .map_err(|e| format!("{p}: {e}"))?
+                }
+                (None, None) => {
+                    return Err(format!(
+                        "{p}: convective+radiative split requires `liner_emissivity` or `liner_card`"
+                    ));
+                }
+            };
+            let split = OvenFoodFaceSplit {
+                air_speed_m_s,
+                food_emissivity,
+                liner_emissivity,
+                view_factor_scale,
+            };
+            split.validate().map_err(|e| format!("{p}: {e}"))?;
+            (27.5, Some(split))
+        }
+    };
     let spec = OvenSpec {
         cavity_m: [
             num_in(m, "cavity_width_m", p, 0.1, 3.0)?,
@@ -678,7 +750,8 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
         cavity_j_k,
         ua_w_k,
         heat_up_k_s: None,
-        food_h_w_m2_k: num_in(m, "food_h_w_m2_k", p, 5.0, 200.0)?,
+        food_h_w_m2_k,
+        food_face_split,
         steam: None,
     };
     spec.validate().map_err(|e| format!("{p}: {e}"))?;
@@ -5073,5 +5146,49 @@ mod tests {
             panic!("expected fryer");
         }
         assert!(parse_appliance("m", &mk("motor-oil-10w30")).is_err());
+    }
+
+    /// frankensim-jm0o9.2.6: `parse_appliance` accepts convective+radiative split inputs
+    /// (`air_speed_m_s` + `liner_card` / `liner_emissivity`) when `food_h_w_m2_k` is omitted,
+    /// marks the out-of-domain split ungraded (`grade_family() == ""`), keeps `food_h_w_m2_k`
+    /// override on `"commercial-ovens-and-steamers"`, and refuses ambiguous dual specification.
+    #[test]
+    fn oven_model_accepts_food_face_split_and_marks_out_of_domain_ungraded() {
+        let base = r#""kind":"oven","cavity_width_m":0.74,"cavity_depth_m":0.56,"cavity_height_m":0.51,"input_w":14000,"differential_k":2.0,"setpoint_k":449.817,"pan_capacity":5,"room_rh":0.5,"idle_w":1500,"idle_cavity_k":449.817,"idle_room_k":297.15,"preheat_j":5760000,"preheat_s":780,"preheat_final_k":444.261,"preheat_room_k":297.15"#;
+        let override_json = fs_scenario::kitchen::parse_canonical_json(&format!(
+            r#"{{{base},"food_h_w_m2_k":27.5}}"#
+        ))
+        .expect("override json");
+        let ov_model = Model {
+            appliance: parse_appliance("m", &override_json).expect("override oven"),
+            units: 1.0,
+        };
+        assert_eq!(ov_model.grade_family(), "commercial-ovens-and-steamers");
+
+        let split_json = fs_scenario::kitchen::parse_canonical_json(&format!(
+            r#"{{{base},"air_speed_m_s":1.5,"liner_card":"cookware-ss304","liner_seasoned":true}}"#
+        ))
+        .expect("split json");
+        let split_model = Model {
+            appliance: parse_appliance("m", &split_json).expect("split oven"),
+            units: 1.0,
+        };
+        assert_eq!(split_model.grade_family(), "");
+        if let DayAppliance::Oven { spec, .. } = &split_model.appliance {
+            let split = spec.food_face_split.expect("food_face_split active");
+            assert!((split.air_speed_m_s - 1.5).abs() < 1.0e-12);
+            assert!((split.liner_emissivity - 0.58).abs() < 1.0e-12);
+            assert!((split.food_emissivity - EMISSIVITY_WATER).abs() < 1.0e-12);
+        } else {
+            panic!("expected oven");
+        }
+
+        // Giving both apparent override and split keys must be refused cleanly.
+        let both_json = fs_scenario::kitchen::parse_canonical_json(&format!(
+            r#"{{{base},"food_h_w_m2_k":27.5,"air_speed_m_s":1.5,"liner_emissivity":0.2}}"#
+        ))
+        .expect("both json");
+        let err = parse_appliance("m", &both_json).expect_err("ambiguous oven h");
+        assert!(err.contains("not both"), "{err}");
     }
 }

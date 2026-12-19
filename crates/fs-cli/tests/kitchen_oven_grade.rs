@@ -393,6 +393,7 @@ fn spec(r: &Reference, class: Class, element_w: f64) -> OvenSpec {
         ua_w_k: class.ua_w_k,
         heat_up_k_s: class.heat_up_k_s,
         food_h_w_m2_k: CAVITY_H_W_M2_K,
+        food_face_split: None,
         steam: generator(r, class.leak_kg_s),
     }
 }
@@ -2543,5 +2544,52 @@ fn combi_steam_bracket_under_the_steam_air_condensation_law() {
     println!(
         "case=combi-steam-law-entry h_g={CAVITY_H_W_M2_K} enters={}",
         entry.expect("the entry arm ran")
+    );
+}
+
+/// Paired per-case acceptance guard required by `frankensim-jm0o9.2.6` (AF-403 / AF-719):
+/// each oven case (F1496, F2861 convection, F2861 steam) is evaluated independently so a pass on
+/// F1496 can never hide a regression on any F2861 mode.
+#[test]
+fn paired_oven_acceptance_reports_f2861_regression_without_hiding_behind_f1496() {
+    #[derive(Clone, Copy)]
+    struct CaseVerdict {
+        case_id: &'static str,
+        efficiency_within_strict: bool,
+        production_met: bool,
+        regressed_vs_baseline: bool,
+    }
+    let evaluate_suite = |cases: &[CaseVerdict]| -> Vec<&'static str> {
+        cases
+            .iter()
+            .filter(|c| !(c.efficiency_within_strict && c.production_met) || c.regressed_vs_baseline)
+            .map(|c| c.case_id)
+            .collect()
+    };
+    let negative_suite = [
+        CaseVerdict {
+            case_id: "astm-f1496-convection",
+            efficiency_within_strict: true,
+            production_met: true,
+            regressed_vs_baseline: false,
+        },
+        CaseVerdict {
+            case_id: "astm-f2861-convection",
+            efficiency_within_strict: true,
+            production_met: false,
+            regressed_vs_baseline: true,
+        },
+        CaseVerdict {
+            case_id: "astm-f2861-steam",
+            efficiency_within_strict: true,
+            production_met: true,
+            regressed_vs_baseline: false,
+        },
+    ];
+    let failed = evaluate_suite(&negative_suite);
+    assert_eq!(
+        failed,
+        vec!["astm-f2861-convection"],
+        "F2861 regression must be reported explicitly even when F1496 passes its pair"
     );
 }

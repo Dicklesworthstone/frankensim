@@ -45,8 +45,9 @@ use fs_scenario::kitchen::{
 use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::kitchen_appliance::{
-    INCH_M, Oven, OvenMode, OvenSpec, SteamGenerator, basis_for, calibrate_combi_oven,
-    calibrate_convection_oven, f_to_k, with_cx,
+    EMISSIVITY_WATER, INCH_M, Oven, OvenFoodFaceSplit, OvenMode, OvenSpec, SteamGenerator,
+    basis_for, calibrate_combi_oven, calibrate_convection_oven, cookware_surface_emissivity,
+    f_to_k, oven_food_face_coefficients, with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -167,21 +168,48 @@ impl Mode {
         }
     }
 
-    /// What the food's faces see with the cavity at `cavity_k`.
-    fn surface(self, cavity_k: f64, h_w_m2_k: f64, site: &Site) -> Surface {
+    /// What the food's faces see with the cavity at `cavity_k`, using separated convective and
+    /// two-surface gray radiative coefficients when `split` is supplied (convective-only mass
+    /// transfer) or the explicit apparent override `h_w_m2_k` when `split` is `None`.
+    fn surface(
+        self,
+        cavity_k: f64,
+        h_w_m2_k: f64,
+        split: Option<(f64, f64)>,
+        site: &Site,
+    ) -> Surface {
         let psat = saturation_vapor_pressure_water_pa(cavity_k);
-        match self {
-            Self::Dry { .. } => Surface::Air {
+        match (self, split) {
+            (Self::Dry { .. }, Some((h_conv, h_rad))) => Surface::AirWithRadiation {
+                t_k: cavity_k,
+                rh: (site.room_rh * saturation_vapor_pressure_water_pa(site.room_k) / psat)
+                    .min(1.0),
+                h_conv_w_m2_k: h_conv,
+                h_rad_w_m2_k: h_rad,
+            },
+            (Self::Steam, Some((h_conv, _))) => Surface::Steam {
+                t_k: cavity_k.min(site.t_sat_k),
+                h_w_m2_k: h_conv,
+            },
+            (Self::Combi { steam_fraction, .. }, Some((h_conv, h_rad))) => {
+                Surface::AirWithRadiation {
+                    t_k: cavity_k,
+                    rh: (steam_fraction * site.p_pa / psat).min(1.0),
+                    h_conv_w_m2_k: h_conv,
+                    h_rad_w_m2_k: h_rad,
+                }
+            }
+            (Self::Dry { .. }, None) => Surface::Air {
                 t_k: cavity_k,
                 rh: (site.room_rh * saturation_vapor_pressure_water_pa(site.room_k) / psat)
                     .min(1.0),
                 h_w_m2_k,
             },
-            Self::Steam => Surface::Steam {
+            (Self::Steam, None) => Surface::Steam {
                 t_k: cavity_k.min(site.t_sat_k),
                 h_w_m2_k,
             },
-            Self::Combi { steam_fraction, .. } => Surface::Air {
+            (Self::Combi { steam_fraction, .. }, None) => Surface::Air {
                 t_k: cavity_k,
                 rh: (steam_fraction * site.p_pa / psat).min(1.0),
                 h_w_m2_k,
@@ -258,6 +286,7 @@ struct Request {
     target_log10: f64,
     browning_min: f64,
     cavity_h_w_m2_k: f64,
+    food_face_split: Option<OvenFoodFaceSplit>,
     step_s: f64,
     max_cook_s: f64,
     electricity_usd_per_kwh: Option<f64>,
@@ -506,6 +535,7 @@ fn calibrate_oven(
         ua_w_k,
         heat_up_k_s,
         food_h_w_m2_k,
+        food_face_split: None,
         steam: None,
     };
     if combination {
@@ -685,7 +715,69 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
     )?;
     let card_name = str_in(lm, "card", "lethality")?.to_owned();
     let card = lethality_card(&card_name)?;
-    let cavity_h_w_m2_k = num_in(m, "cavity_h_w_m2_k", "request", 5.0, 200.0)?;
+    let (cavity_h_w_m2_k, food_face_split) =
+        match (field(m, "cavity_h_w_m2_k"), field(m, "food_face_split")) {
+            (Some(_), Some(_)) => {
+                return Err(
+                    "request: give either `cavity_h_w_m2_k` (apparent override) or \
+                     `food_face_split`, not both"
+                        .to_owned(),
+                );
+            }
+            (None, None) => {
+                return Err("request: missing `cavity_h_w_m2_k` (or `food_face_split`)".to_owned());
+            }
+            (Some(_), None) => (num_in(m, "cavity_h_w_m2_k", "request", 5.0, 200.0)?, None),
+            (None, Some(sv)) => {
+                let sp = "request.food_face_split";
+                let sm = obj_of(sv, sp)?;
+                let air_speed_m_s = num_in(sm, "air_speed_m_s", sp, 0.05, 30.0)?;
+                let food_emissivity = if field(sm, "food_emissivity").is_some() {
+                    num_in(sm, "food_emissivity", sp, 1.0e-3, 1.0)?
+                } else {
+                    EMISSIVITY_WATER
+                };
+                let view_factor_scale = if field(sm, "view_factor_scale").is_some() {
+                    num_in(sm, "view_factor_scale", sp, 1.0e-3, 1.0)?
+                } else {
+                    1.0
+                };
+                let liner_emissivity =
+                    match (field(sm, "liner_emissivity"), field(sm, "liner_card")) {
+                        (Some(_), Some(_)) => {
+                            return Err(format!(
+                                "{sp}: give either `liner_emissivity` or `liner_card`, not both"
+                            ));
+                        }
+                        (Some(_), None) => num_in(sm, "liner_emissivity", sp, 1.0e-3, 1.0)?,
+                        (None, Some(_)) => {
+                            let card_id = str_in(sm, "liner_card", sp)?;
+                            let seasoned = match field(sm, "liner_seasoned") {
+                                None => false,
+                                Some(JsonValue::Bool(b)) => *b,
+                                Some(_) => {
+                                    return Err(format!("{sp}.liner_seasoned: expected a boolean"));
+                                }
+                            };
+                            cookware_surface_emissivity(card_id, seasoned)
+                                .map_err(|e| format!("{sp}: {e}"))?
+                        }
+                        (None, None) => {
+                            return Err(format!(
+                                "{sp}: requires `liner_emissivity` or `liner_card`"
+                            ));
+                        }
+                    };
+                let split = OvenFoodFaceSplit {
+                    air_speed_m_s,
+                    food_emissivity,
+                    liner_emissivity,
+                    view_factor_scale,
+                };
+                split.validate().map_err(|e| format!("{sp}: {e}"))?;
+                (27.5, Some(split))
+            }
+        };
     let (electricity_usd_per_kwh, oven_time_usd_per_h) = match field(m, "prices") {
         Some(pv) => {
             let pm = obj_of(pv, "prices")?;
@@ -721,6 +813,7 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
         target_log10: num_in(lm, "target_log10", "lethality", 1.0, 12.0)?,
         browning_min: num_in(m, "browning_min", "request", 0.0, 1.0)?,
         cavity_h_w_m2_k,
+        food_face_split,
         step_s: num_in(m, "step_s", "request", 1.0, 10.0)?,
         max_cook_s: 60.0 * num_in(m, "max_cook_min", "request", 5.0, 600.0)?,
         electricity_usd_per_kwh,
@@ -845,10 +938,32 @@ fn heat(
         let cavity_k = oven
             .as_ref()
             .map_or_else(|| mode.set_k(s.t_sat_k), Oven::cavity_k);
+        let split_pair = if let Some(split) = r.food_face_split {
+            let liner_area_m2 = r
+                .oven
+                .as_ref()
+                .map_or(2.0, |plan| plan.spec.cavity_liner_area_m2());
+            let coeffs = oven_food_face_coefficients(
+                split,
+                r.product.spec.geometry,
+                cavity_k,
+                body.surface_k(),
+                body.outer_area_m2(),
+                liner_area_m2,
+                s.p_pa,
+            )
+            .map_err(|e| format!("product {pid} oven face split: {e}"))?;
+            Some((coeffs.h_conv_w_m2_k, coeffs.h_rad_w_m2_k))
+        } else {
+            None
+        };
         let st = body
             .step(
                 dt,
-                Boundary::all(mode.surface(cavity_k, r.cavity_h_w_m2_k, &s), s.p_pa),
+                Boundary::all(
+                    mode.surface(cavity_k, r.cavity_h_w_m2_k, split_pair, &s),
+                    s.p_pa,
+                ),
                 cx,
             )
             .map_err(|e| format!("product {pid} in the oven: {e}"))?;
@@ -1676,5 +1791,35 @@ mod tests {
             let e = parse_request(&source, here()).expect_err(want);
             assert!(e.contains(want), "{e}");
         }
+    }
+
+    #[test]
+    fn food_face_split_replaces_cavity_h_override_and_refuses_ambiguity() {
+        let base = breasts(
+            r#"{"stages":[{"mode":"dry","set_c":190}],"pull_core_c":74,"rest_min":0}"#,
+            ONE_DRY,
+            "",
+        );
+        // Replacing `cavity_h_w_m2_k` with `food_face_split` parses cleanly and runs.
+        let split_src = base.replace(
+            r#""cavity_h_w_m2_k":27.5"#,
+            r#""food_face_split":{"air_speed_m_s":1.5,"liner_card":"cookware-ss304","liner_seasoned":false}"#,
+        );
+        let req = parse_request(&split_src, here()).expect("split cook-yield request");
+        let split = req.food_face_split.expect("food_face_split set");
+        assert!((split.air_speed_m_s - 1.5).abs() < 1.0e-12);
+        assert!((split.liner_emissivity - 0.20).abs() < 1.0e-12);
+        let eval =
+            evaluate_current(&req, &mut Defects::default()).expect("split cook-yield evaluates");
+        let outcome = eval.outcome.expect("split cook-yield reached pull");
+        assert!(outcome.cook_s > 0.0);
+
+        // Giving both `cavity_h_w_m2_k` and `food_face_split` must be refused.
+        let both_src = base.replace(
+            r#""cavity_h_w_m2_k":27.5"#,
+            r#""cavity_h_w_m2_k":27.5,"food_face_split":{"air_speed_m_s":1.5,"liner_emissivity":0.2}"#,
+        );
+        let err = parse_request(&both_src, here()).expect_err("ambiguous cook-yield h");
+        assert!(err.contains("not both"), "{err}");
     }
 }

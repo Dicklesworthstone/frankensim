@@ -698,14 +698,21 @@ pub fn induction_envelope_point(input_w: f64, pot: &PotSpec, pan: PanBase) -> En
 }
 
 /// A convection oven's envelope point: its measured element input, the full-size pans it holds,
-/// its cavity volume, and the mode it runs in (a kitchen-run oven heats by convection).
+/// its cavity volume, and the mode it runs in (a kitchen-run oven heats by convection). When the
+/// opt-in out-of-domain convective+radiative split (`frankensim-jm0o9.2.6`) is active, the mode
+/// category explicitly marks the run outside the graded envelope (`convection-split-ungraded`).
 #[must_use]
 pub fn oven_envelope_point(spec: &OvenSpec, pan_capacity: f64) -> EnvelopePoint {
+    let mode = if spec.food_face_split.is_some() {
+        "convection-split-ungraded"
+    } else {
+        "convection"
+    };
     EnvelopePoint::default()
         .axis("input_w", spec.element_w)
         .axis("pan_capacity", pan_capacity)
         .axis("cavity_m3", spec.volume_m3())
-        .category("mode", "convection")
+        .category("mode", mode)
 }
 
 /// An electric griddle's envelope point: its input (every zone's element), its cooking-surface
@@ -1692,6 +1699,52 @@ pub fn load_cooking_oil_card(id: &str) -> ApplianceResult<OilCardV1> {
         ));
     }
     OilCardV1::from_cooking_oil_card(&card).map_err(|e| format!("oil card {canonical}: {e:?}"))
+}
+
+/// Read total hemispherical emissivity (`emissivity_clean` or `emissivity_seasoned_oxidized`)
+/// from an embedded `kitchen-cookware-surface-v1` card compiled into both native and browser
+/// builds (`frankensim-jm0o9.2.6`).
+///
+/// # Errors
+/// The card ID is unknown, fails parsing, or carries an emissivity outside `(0, 1]`.
+pub fn cookware_surface_emissivity(card_id: &str, seasoned: bool) -> ApplianceResult<f64> {
+    let text = EMBEDDED_COOKWARE_SURFACE_CARDS
+        .binary_search_by(|(k, _)| (*k).cmp(card_id))
+        .ok()
+        .map(|i| EMBEDDED_COOKWARE_SURFACE_CARDS[i].1)
+        .ok_or_else(|| {
+            format!(
+                "unknown cookware surface card {card_id:?}; supported cards are {}",
+                EMBEDDED_COOKWARE_SURFACE_CARDS
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+    let src = parse_constitutive_tsv_card(card_id, text, "surface")?;
+    if src.law.0 != "kitchen-cookware-surface-v1" {
+        return Err(format!(
+            "cookware card {card_id}: expected law `kitchen-cookware-surface-v1`, got {:?}",
+            src.law.0
+        ));
+    }
+    let key = if seasoned {
+        "emissivity_seasoned_oxidized"
+    } else {
+        "emissivity_clean"
+    };
+    let eps = src
+        .parameters
+        .get(key)
+        .map(|p| p.value)
+        .ok_or_else(|| format!("cookware card {card_id}: missing parameter `{key}`"))?;
+    if !(eps.is_finite() && eps > 0.0 && eps <= 1.0) {
+        return Err(format!(
+            "cookware card {card_id}: {key} = {eps} outside (0, 1]"
+        ));
+    }
+    Ok(eps)
 }
 
 /// Adapt a `kitchen-cookware-surface-v1` card (`data/matdb/kitchen-v1/surfaces/cookware-*`) to
@@ -5566,6 +5619,267 @@ pub struct SteamGenerator {
     pub leak_kg_s: f64,
 }
 
+/// Separated forced-convection (`fs-convection` `WidePrandtlSphere`) plus two-surface
+/// finite-area diffuse gray radiative transfer at an oven food face (`frankensim-jm0o9.2.6`).
+///
+/// Per `frankensim-jm0o9.1.5` (`crates/fs-convection/CONTRACT.md`), `WidePrandtlSphere` is
+/// declared OUT OF DOMAIN for packed, nonspherical, evaporating oven loads; this split is an
+/// ungraded operator sensitivity capability (fan speed and liner emissivity what-ifs) and never
+/// claims an oven-grade improvement.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OvenFoodFaceSplit {
+    /// Near-food cavity air speed [m/s] (e.g. 1.0–1.5 m/s screening proxy from jm0o9.1.5).
+    pub air_speed_m_s: f64,
+    /// Food surface hemispherical emissivity in `(0, 1]` (default [`EMISSIVITY_WATER`] = 0.96).
+    pub food_emissivity: f64,
+    /// Cavity liner hemispherical emissivity in `(0, 1]` (e.g. `cookware-ss304` clean 0.20 or
+    /// oxidized 0.58; clean 304 screening range 0.12–0.17).
+    pub liner_emissivity: f64,
+    /// Unshaded view-factor fraction in `(0, 1]` scaling the maximum geometrically admissible
+    /// two-surface food-to-liner view factor `min(1, A_liner / A_food)` (`1.0` = unshaded).
+    pub view_factor_scale: f64,
+}
+
+impl OvenFoodFaceSplit {
+    /// Construct a validated [`OvenFoodFaceSplit`] reading `liner_emissivity` from an embedded
+    /// `kitchen-cookware-surface-v1` card (`cookware-ss304`, etc.).
+    ///
+    /// # Errors
+    /// The surface card is unknown or any parameter lies outside its valid physical domain.
+    pub fn from_liner_card(
+        air_speed_m_s: f64,
+        food_emissivity: f64,
+        liner_card_id: &str,
+        seasoned: bool,
+        view_factor_scale: f64,
+    ) -> ApplianceResult<Self> {
+        let liner_emissivity = cookware_surface_emissivity(liner_card_id, seasoned)?;
+        let split = Self {
+            air_speed_m_s,
+            food_emissivity,
+            liner_emissivity,
+            view_factor_scale,
+        };
+        split.validate()?;
+        Ok(split)
+    }
+
+    /// Validate all split parameters against their physical bounds (refusing zero emissivity).
+    ///
+    /// # Errors
+    /// Names the first parameter outside its physical domain.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        if !(self.air_speed_m_s.is_finite()
+            && self.air_speed_m_s >= 0.05
+            && self.air_speed_m_s <= 30.0)
+        {
+            return Err(format!(
+                "oven food_face_split air_speed_m_s = {} outside [0.05, 30.0]",
+                self.air_speed_m_s
+            ));
+        }
+        if !(self.food_emissivity.is_finite()
+            && self.food_emissivity > 0.0
+            && self.food_emissivity <= 1.0)
+        {
+            return Err(format!(
+                "oven food_face_split food_emissivity = {} outside (0, 1]",
+                self.food_emissivity
+            ));
+        }
+        if !(self.liner_emissivity.is_finite()
+            && self.liner_emissivity > 0.0
+            && self.liner_emissivity <= 1.0)
+        {
+            return Err(format!(
+                "oven food_face_split liner_emissivity = {} outside (0, 1]",
+                self.liner_emissivity
+            ));
+        }
+        if !(self.view_factor_scale.is_finite()
+            && self.view_factor_scale > 0.0
+            && self.view_factor_scale <= 1.0)
+        {
+            return Err(format!(
+                "oven food_face_split view_factor_scale = {} outside (0, 1]",
+                self.view_factor_scale
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Instantaneous separated convective and radiative coefficients evaluated at an oven food face
+/// (`frankensim-jm0o9.2.6`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OvenFoodFaceCoefficients {
+    /// Forced-convection film coefficient `h_c` [W/(m^2 K)] from `fs-convection`
+    /// (`WidePrandtlSphere`), driving both convective heat transfer and Chilton-Colburn mass
+    /// transfer.
+    pub h_conv_w_m2_k: f64,
+    /// Linearized two-surface finite-area diffuse gray radiative coefficient `h_r` [W/(m^2 K)],
+    /// driving sensible heat transfer only (never vapour mass transfer).
+    pub h_rad_w_m2_k: f64,
+    /// Combined sensible coefficient `h_c + h_r` [W/(m^2 K)].
+    pub h_total_w_m2_k: f64,
+    /// Characteristic equal-volume sphere diameter [m].
+    pub characteristic_diameter_m: f64,
+    /// Reynolds number evaluated at the film air state.
+    pub reynolds: f64,
+    /// Prandtl number evaluated at the film air state.
+    pub prandtl: f64,
+    /// Nusselt number returned by `fs-convection` `WidePrandtlSphere`.
+    pub nusselt: f64,
+    /// Admitted two-surface food-to-liner view factor `F_{food->liner}`.
+    pub food_to_liner_view_factor: f64,
+}
+
+/// Linearized two-surface finite-area diffuse gray radiative coefficient
+/// `h_r = q_rad / (T_liner - T_food)` [W/(m^2 K)] per unit food surface area `food_area_m2`
+/// together with the reciprocal food-to-liner view factor `F_12` (`frankensim-jm0o9.2.6`).
+///
+/// Exact closed form for a closed two-surface diffuse gray enclosure `(A_food, eps_food)` <->
+/// `(A_liner, eps_liner)` with `F_12 = view_factor_scale * min(1, A_liner / A_food)` and
+/// `F_21 = (A_food / A_liner) * F_12 <= 1`, matching [`EnclosureRadiosityComponent::gray`] to
+/// `< 1e-12` relative across both `A_food <= A_liner` and `A_food > A_liner`.
+///
+/// # Errors
+/// Any temperature or area is non-positive/non-finite, or any emissivity or view-factor scale is
+/// outside `(0, 1]`.
+pub fn oven_two_surface_gray_rad_h_w_m2_k(
+    food_k: f64,
+    liner_k: f64,
+    food_area_m2: f64,
+    liner_area_m2: f64,
+    food_emissivity: f64,
+    liner_emissivity: f64,
+    view_factor_scale: f64,
+) -> ApplianceResult<(f64, f64)> {
+    if !(food_k.is_finite() && food_k > 0.0 && liner_k.is_finite() && liner_k > 0.0) {
+        return Err(format!(
+            "oven gray radiation requires positive finite temperatures, got food={food_k} K, liner={liner_k} K"
+        ));
+    }
+    if !(food_area_m2.is_finite()
+        && food_area_m2 > 0.0
+        && liner_area_m2.is_finite()
+        && liner_area_m2 > 0.0)
+    {
+        return Err(format!(
+            "oven gray radiation requires positive finite areas, got food={food_area_m2} m^2, liner={liner_area_m2} m^2"
+        ));
+    }
+    if !(food_emissivity.is_finite() && food_emissivity > 0.0 && food_emissivity <= 1.0) {
+        return Err(format!(
+            "oven gray radiation food_emissivity = {food_emissivity} outside (0, 1]"
+        ));
+    }
+    if !(liner_emissivity.is_finite() && liner_emissivity > 0.0 && liner_emissivity <= 1.0) {
+        return Err(format!(
+            "oven gray radiation liner_emissivity = {liner_emissivity} outside (0, 1]"
+        ));
+    }
+    if !(view_factor_scale.is_finite() && view_factor_scale > 0.0 && view_factor_scale <= 1.0) {
+        return Err(format!(
+            "oven gray radiation view_factor_scale = {view_factor_scale} outside (0, 1]"
+        ));
+    }
+    let area_ratio = food_area_m2 / liner_area_m2;
+    let f_food_liner = view_factor_scale * (liner_area_m2 / food_area_m2).min(1.0);
+    let resistance = (1.0 - food_emissivity) / food_emissivity
+        + 1.0 / f_food_liner
+        + area_ratio * (1.0 - liner_emissivity) / liner_emissivity;
+    let h_rad =
+        SIGMA_W_M2_K4 * (liner_k * liner_k + food_k * food_k) * (liner_k + food_k) / resistance;
+    Ok((h_rad, f_food_liner))
+}
+
+/// Equal-volume sphere diameter `D_eq` [m] of one food piece for `WidePrandtlSphere` evaluation.
+fn food_equivalent_sphere_diameter_m(geometry: FoodGeometry) -> ApplianceResult<f64> {
+    let d_m = match geometry {
+        FoodGeometry::Sphere { radius_m } | FoodGeometry::Spheroid { radius_m, .. } => {
+            2.0 * radius_m
+        }
+        FoodGeometry::Cylinder { radius_m, length_m } => {
+            let vol = PI * radius_m * radius_m * length_m;
+            if !(vol.is_finite() && vol > 0.0) {
+                return Err("oven food cylinder geometry has non-positive volume".to_owned());
+            }
+            2.0 * det::exp(det::ln(3.0 * vol / (4.0 * PI)) / 3.0)
+        }
+        FoodGeometry::Slab {
+            thickness_m,
+            area_m2,
+            ..
+        } => {
+            let vol = thickness_m * area_m2;
+            if !(vol.is_finite() && vol > 0.0) {
+                return Err("oven food slab geometry has non-positive volume".to_owned());
+            }
+            2.0 * det::exp(det::ln(3.0 * vol / (4.0 * PI)) / 3.0)
+        }
+    };
+    if !(d_m.is_finite() && d_m > 0.0) {
+        return Err(format!("non-positive food equivalent diameter {d_m}"));
+    }
+    Ok(d_m)
+}
+
+/// Evaluate separated convective (`fs-convection` `WidePrandtlSphere` at USSA 1976 dry air film
+/// state `0.5 * (cavity_k + food_surface_k)`) and finite-area two-surface gray radiative
+/// coefficients at an oven food face (`frankensim-jm0o9.2.6`).
+///
+/// # Errors
+/// Split validation, dry-air state evaluation, `WidePrandtlSphere` validity bounds
+/// (`100 <= Re <= 50000`, `0.003 <= Pr <= 10`), or two-surface gray radiation refuses the inputs.
+pub fn oven_food_face_coefficients(
+    split: OvenFoodFaceSplit,
+    geometry: FoodGeometry,
+    cavity_k: f64,
+    food_surface_k: f64,
+    food_area_m2: f64,
+    liner_area_m2: f64,
+    p_pa: f64,
+) -> ApplianceResult<OvenFoodFaceCoefficients> {
+    split.validate()?;
+    let d_m = food_equivalent_sphere_diameter_m(geometry)?;
+    let t_film_k = 0.5 * (cavity_k + food_surface_k);
+    let air = GasState::try_new(&GasSpec::dry_air_ussa1976(), t_film_k, p_pa)
+        .map_err(|e| format!("USSA 1976 dry air at film {t_film_k:.2} K: {e:?}"))?;
+    let re = air.density * split.air_speed_m_s * d_m / air.dynamic_viscosity;
+    let eval = evaluate_convection(
+        CorrelationId::WidePrandtlSphere,
+        CorrelationInputs::forced(re, air.prandtl),
+    )
+    .map_err(|e| {
+        format!(
+            "WidePrandtlSphere refused Re={re:.3e}, Pr={:.4} (u={} m/s, D={d_m:.4} m): {e:?}",
+            air.prandtl, split.air_speed_m_s
+        )
+    })?;
+    let nu = eval.evidence().value;
+    let h_conv = nu * air.thermal_conductivity / d_m;
+    let (h_rad, f_food_liner) = oven_two_surface_gray_rad_h_w_m2_k(
+        food_surface_k,
+        cavity_k,
+        food_area_m2,
+        liner_area_m2,
+        split.food_emissivity,
+        split.liner_emissivity,
+        split.view_factor_scale,
+    )?;
+    Ok(OvenFoodFaceCoefficients {
+        h_conv_w_m2_k: h_conv,
+        h_rad_w_m2_k: h_rad,
+        h_total_w_m2_k: h_conv + h_rad,
+        characteristic_diameter_m: d_m,
+        reynolds: re,
+        prandtl: air.prandtl,
+        nusselt: nu,
+        food_to_liner_view_factor: f_food_liner,
+    })
+}
+
 /// A convection or combination oven as lumped capacities (ASTM F1496, F2861).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OvenSpec {
@@ -5586,8 +5900,12 @@ pub struct OvenSpec {
     /// fitted number: [`calibrate_combi_oven`] says from what, and what it cannot tell apart.
     pub heat_up_k_s: Option<f64>,
     /// Apparent (convective plus radiative) coefficient from the fan-stirred cavity to the food
-    /// and pans [W/(m^2 K)].
+    /// and pans [W/(m^2 K)] used when [`Self::food_face_split`] is `None`.
     pub food_h_w_m2_k: f64,
+    /// Optional separated forced-convection plus two-surface gray radiation face model
+    /// (`frankensim-jm0o9.2.6`). When `None`, `food_h_w_m2_k` is used unchanged so all existing
+    /// requests and grades reproduce bit-for-bit.
+    pub food_face_split: Option<OvenFoodFaceSplit>,
     /// The steam generator of a combination oven.
     pub steam: Option<SteamGenerator>,
 }
@@ -5597,6 +5915,13 @@ impl OvenSpec {
     #[must_use]
     pub fn volume_m3(&self) -> f64 {
         self.cavity_m.iter().product()
+    }
+
+    /// Interior cavity liner surface area `2 (w d + w h + d h)` [m^2].
+    #[must_use]
+    pub fn cavity_liner_area_m2(&self) -> f64 {
+        let [w, d, h] = self.cavity_m;
+        2.0 * (w * d + w * h + d * h)
     }
 
     /// Checks every number against its physical range.
@@ -5628,6 +5953,9 @@ impl OvenSpec {
             if !v.is_finite() || v < lo || v > hi {
                 return Err(format!("oven {name} = {v} outside [{lo}, {hi}]"));
             }
+        }
+        if let Some(split) = self.food_face_split {
+            split.validate()?;
         }
         Ok(())
     }
@@ -6357,7 +6685,8 @@ pub fn run_oven_cook(
     }
     let load_kg = test.piece_kg * test.pieces as f64;
     let mut body = FoodBody::new(&test.food, test.food_t0_k, load_kg)?;
-    let h = spec.food_h_w_m2_k;
+    let h_override = spec.food_h_w_m2_k;
+    let liner_area_m2 = spec.cavity_liner_area_m2();
     let pans_c = test.pans_kg * test.pans_cp_j_kg_k;
     let mut pans_k = room_k;
     let placed = t;
@@ -6371,20 +6700,51 @@ pub fn run_oven_cook(
             ));
         }
         let cavity_k = oven.cavity_k();
-        let surface = match mode {
-            // The vent keeps the cavity air at the room's vapour pressure (the food solver's own
-            // saturation curve, so its face sees exactly that).
-            OvenMode::Convection => Surface::Air {
-                t_k: cavity_k,
-                rh: (test.room_rh * saturation_vapor_pressure_water_pa(room_k)
-                    / saturation_vapor_pressure_water_pa(cavity_k))
-                .min(1.0),
-                h_w_m2_k: h,
-            },
-            OvenMode::Steam => Surface::Steam {
-                t_k: cavity_k,
-                h_w_m2_k: h,
-            },
+        let (surface, pan_h) = if let Some(split) = spec.food_face_split {
+            let coeffs = oven_food_face_coefficients(
+                split,
+                test.food.geometry,
+                cavity_k,
+                body.surface_k(),
+                body.outer_area_m2(),
+                liner_area_m2,
+                p_pa,
+            )?;
+            let surf = match mode {
+                // Separate convective film (heat + Chilton-Colburn vapour transfer) from
+                // two-surface finite-area gray radiation (sensible heat only).
+                OvenMode::Convection => Surface::AirWithRadiation {
+                    t_k: cavity_k,
+                    rh: (test.room_rh * saturation_vapor_pressure_water_pa(room_k)
+                        / saturation_vapor_pressure_water_pa(cavity_k))
+                    .min(1.0),
+                    h_conv_w_m2_k: coeffs.h_conv_w_m2_k,
+                    h_rad_w_m2_k: coeffs.h_rad_w_m2_k,
+                },
+                // Convective-only mass transfer coefficient for steam condensation.
+                OvenMode::Steam => Surface::Steam {
+                    t_k: cavity_k,
+                    h_w_m2_k: coeffs.h_conv_w_m2_k,
+                },
+            };
+            (surf, coeffs.h_total_w_m2_k)
+        } else {
+            let surf = match mode {
+                // The vent keeps the cavity air at the room's vapour pressure (the food solver's own
+                // saturation curve, so its face sees exactly that).
+                OvenMode::Convection => Surface::Air {
+                    t_k: cavity_k,
+                    rh: (test.room_rh * saturation_vapor_pressure_water_pa(room_k)
+                        / saturation_vapor_pressure_water_pa(cavity_k))
+                    .min(1.0),
+                    h_w_m2_k: h_override,
+                },
+                OvenMode::Steam => Surface::Steam {
+                    t_k: cavity_k,
+                    h_w_m2_k: h_override,
+                },
+            };
+            (surf, h_override)
         };
         let fs = body.step(dt, Boundary::all(surface, p_pa), cx)?;
         run.max_food_enthalpy_defect = run.max_food_enthalpy_defect.max(fs.enthalpy_defect);
@@ -6394,7 +6754,7 @@ pub fn run_oven_cook(
         };
         let pans_j = if pans_c > 0.0 {
             // Exact exchange of a lumped node with a fixed-temperature cavity over the step.
-            let tau = pans_c / (h * test.pans_m2).max(f64::MIN_POSITIVE);
+            let tau = pans_c / (pan_h * test.pans_m2).max(f64::MIN_POSITIVE);
             let next = cavity_k + (pans_k - cavity_k) * (-dt / tau).exp();
             let j = pans_c * (next - pans_k);
             pans_k = next;
@@ -8242,18 +8602,44 @@ fn run_oven_day(
             next_load += 1;
         }
         let cavity_k = oven.cavity_k();
+        let liner_area_m2 = spec.cavity_liner_area_m2();
+        let total_food_area_m2: f64 = racks.iter().map(|r| r.body.outer_area_m2()).sum();
         let (mut food_j, mut water_kg) = (0.0_f64, 0.0_f64);
         for r in &mut racks {
-            let surface = match mode {
-                OvenMode::Convection => Surface::Air {
-                    t_k: cavity_k,
-                    rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
-                    h_w_m2_k: spec.food_h_w_m2_k,
-                },
-                OvenMode::Steam => Surface::Steam {
-                    t_k: cavity_k,
-                    h_w_m2_k: spec.food_h_w_m2_k,
-                },
+            let surface = if let Some(split) = spec.food_face_split {
+                let coeffs = oven_food_face_coefficients(
+                    split,
+                    day.loads[r.load].food.geometry,
+                    cavity_k,
+                    r.body.surface_k(),
+                    total_food_area_m2,
+                    liner_area_m2,
+                    day.p_pa,
+                )?;
+                match mode {
+                    OvenMode::Convection => Surface::AirWithRadiation {
+                        t_k: cavity_k,
+                        rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
+                        h_conv_w_m2_k: coeffs.h_conv_w_m2_k,
+                        h_rad_w_m2_k: coeffs.h_rad_w_m2_k,
+                    },
+                    OvenMode::Steam => Surface::Steam {
+                        t_k: cavity_k,
+                        h_w_m2_k: coeffs.h_conv_w_m2_k,
+                    },
+                }
+            } else {
+                match mode {
+                    OvenMode::Convection => Surface::Air {
+                        t_k: cavity_k,
+                        rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
+                        h_w_m2_k: spec.food_h_w_m2_k,
+                    },
+                    OvenMode::Steam => Surface::Steam {
+                        t_k: cavity_k,
+                        h_w_m2_k: spec.food_h_w_m2_k,
+                    },
+                }
             };
             let fs = r.body.step(dt, Boundary::all(surface, day.p_pa), cx)?;
             food_j += fs.heat_in_j;
@@ -10421,6 +10807,7 @@ mod tests {
             ua_w_k: 7.0,
             heat_up_k_s: None,
             food_h_w_m2_k: 27.5,
+            food_face_split: None,
             steam: Some(SteamGenerator {
                 element_w: 18_000.0,
                 water_in_k: f_to_k(60.0),
@@ -12436,5 +12823,279 @@ mod tests {
                 "burner 0 pan heat must fall under manifold droop ({p0_six:.1} W vs {p0_one:.1} W)"
             );
         });
+    }
+
+    #[test]
+    fn oven_two_surface_gray_radiation_matches_radiosity_component_to_1e_9() {
+        // Test both A_food < A_liner (unshaded convex food) and A_food > A_liner (F1496 1.18,
+        // F2861 1.07 packed racks), across clean stainless, oxidized stainless, dark liner, and
+        // pan-shaded partial view factors.
+        let cases = [
+            (
+                "sparse-clean-ss304",
+                0.60,
+                1.50,
+                0.96,
+                0.20,
+                1.0,
+                330.0,
+                448.15,
+            ),
+            (
+                "f1496-clean-ss304",
+                1.18,
+                1.00,
+                0.96,
+                0.17,
+                1.0,
+                350.0,
+                448.15,
+            ),
+            (
+                "f2861-oxidized-ss",
+                1.07,
+                1.00,
+                0.96,
+                0.58,
+                1.0,
+                340.0,
+                448.15,
+            ),
+            (
+                "f1496-dark-liner",
+                1.18,
+                1.00,
+                0.96,
+                0.90,
+                1.0,
+                320.0,
+                460.0,
+            ),
+            (
+                "shaded-racks-half",
+                1.18,
+                1.00,
+                0.96,
+                0.20,
+                0.5,
+                360.0,
+                448.15,
+            ),
+        ];
+        with_cx(20_926, |cx| {
+            for (name, a_food, a_liner, eps_food, eps_liner, vf_scale, t_food, t_liner) in cases {
+                let (h_rad, f12) = oven_two_surface_gray_rad_h_w_m2_k(
+                    t_food, t_liner, a_food, a_liner, eps_food, eps_liner, vf_scale,
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let q_closed_w = a_food * h_rad * (t_liner - t_food);
+
+                let f21 = (a_food / a_liner) * f12;
+                let vf = ViewFactorMatrix::admit(
+                    vec![a_food, a_liner],
+                    vec![vec![1.0 - f12, f12], vec![f21, 1.0 - f21]],
+                    ViewFactorEvidence::Analytic {
+                        geometry: format!("oven-two-surface-{name}"),
+                    },
+                    ViewFactorTolerance::default(),
+                )
+                .expect("two-surface view factor matrix");
+                let comp = EnclosureRadiosityComponent::gray(
+                    vf,
+                    &["food", "liner"],
+                    vec![eps_food, eps_liner],
+                    false,
+                )
+                .expect("two-surface gray radiosity component");
+                let RadiosityEvaluation::Gray(sol) = comp
+                    .evaluate_direct(cx, &[t_food, t_liner], false)
+                    .expect("radiosity solve")
+                else {
+                    panic!("expected gray radiosity solution");
+                };
+                // Radiosity net_outward_heat_w[0] is positive OUT of surface 0; negate for heat INTO food.
+                let q_oracle_w = -sol.report.net_outward_heat_w[0];
+                let rel_err = (q_closed_w - q_oracle_w).abs() / q_oracle_w.abs().max(1.0e-12);
+                assert!(
+                    rel_err < 1.0e-9,
+                    "{name}: closed={q_closed_w:.12e} W vs radiosity={q_oracle_w:.12e} W (rel={rel_err:.3e})"
+                );
+            }
+        });
+        // Emissivity 0 must be refused cleanly (matching EnclosureRadiosityComponent::gray).
+        assert!(
+            oven_two_surface_gray_rad_h_w_m2_k(330.0, 448.15, 1.0, 1.0, 0.0, 0.2, 1.0).is_err()
+        );
+        assert!(
+            oven_two_surface_gray_rad_h_w_m2_k(330.0, 448.15, 1.0, 1.0, 0.96, 0.0, 1.0).is_err()
+        );
+    }
+
+    #[test]
+    fn oven_food_face_split_sensitivities_and_convective_only_mass_transfer() {
+        // Verify embedded cookware-ss304 surface card lookup (browser-safe, no filesystem reads).
+        let eps_clean = cookware_surface_emissivity("cookware-ss304", false).expect("clean ss304");
+        let eps_ox = cookware_surface_emissivity("cookware-ss304", true).expect("oxidized ss304");
+        assert!((eps_clean - 0.20).abs() < 1.0e-12);
+        assert!((eps_ox - 0.58).abs() < 1.0e-12);
+
+        // Screening values from jm0o9.1.5 / fs-convection CONTRACT.md:
+        // D = 73.421 mm sphere, 400 K dry air film (cavity 448.15 K, food 351.85 K), u = 1.0..1.5 m/s.
+        let geom = FoodGeometry::Sphere {
+            radius_m: 0.036_710_5,
+        };
+        let split_1 =
+            OvenFoodFaceSplit::from_liner_card(1.0, EMISSIVITY_WATER, "cookware-ss304", false, 1.0)
+                .expect("split u=1");
+        let split_15 =
+            OvenFoodFaceSplit::from_liner_card(1.5, EMISSIVITY_WATER, "cookware-ss304", false, 1.0)
+                .expect("split u=1.5");
+        let split_ox =
+            OvenFoodFaceSplit::from_liner_card(1.5, EMISSIVITY_WATER, "cookware-ss304", true, 1.0)
+                .expect("split oxidized");
+        let c1 = oven_food_face_coefficients(split_1, geom, 448.15, 351.85, 1.18, 1.0, 101_325.0)
+            .expect("c1");
+        let c15 = oven_food_face_coefficients(split_15, geom, 448.15, 351.85, 1.18, 1.0, 101_325.0)
+            .expect("c15");
+        let cox = oven_food_face_coefficients(split_ox, geom, 448.15, 351.85, 1.18, 1.0, 101_325.0)
+            .expect("cox");
+        assert!(
+            (c1.h_conv_w_m2_k - 10.91).abs() < 0.15,
+            "expected ~10.91 W/(m^2 K) at 1.0 m/s, got {:.3}",
+            c1.h_conv_w_m2_k
+        );
+        assert!(
+            (c15.h_conv_w_m2_k - 13.16).abs() < 0.15,
+            "expected ~13.16 W/(m^2 K) at 1.5 m/s, got {:.3}",
+            c15.h_conv_w_m2_k
+        );
+        assert!(
+            c15.h_rad_w_m2_k > 2.0 && c15.h_rad_w_m2_k < 3.5,
+            "clean SS304 h_rad expected ~2-3 W/(m^2 K), got {:.3}",
+            c15.h_rad_w_m2_k
+        );
+        assert!(
+            cox.h_rad_w_m2_k > 6.0 && cox.h_rad_w_m2_k < 8.5,
+            "oxidized SS304 h_rad expected ~6-8 W/(m^2 K), got {:.3}",
+            cox.h_rad_w_m2_k
+        );
+        // Convective film stays strictly invariant when only liner emissivity changes!
+        assert_eq!(c15.h_conv_w_m2_k, cox.h_conv_w_m2_k);
+
+        // Verify convective-only Chilton-Colburn mass transfer on FoodBody:
+        // raising liner_emissivity increases sensible heat without changing h_mass_m_s.
+        let test = potato_test(OvenMode::Convection, 40);
+        let body = FoodBody::new(&test.food, test.food_t0_k, test.piece_kg * 40.0).expect("body");
+        let mode_clean = body
+            .resolved_face_mode(
+                Surface::AirWithRadiation {
+                    t_k: 448.15,
+                    rh: 0.05,
+                    h_conv_w_m2_k: c15.h_conv_w_m2_k,
+                    h_rad_w_m2_k: c15.h_rad_w_m2_k,
+                },
+                101_325.0,
+            )
+            .expect("clean face");
+        let mode_ox = body
+            .resolved_face_mode(
+                Surface::AirWithRadiation {
+                    t_k: 448.15,
+                    rh: 0.05,
+                    h_conv_w_m2_k: cox.h_conv_w_m2_k,
+                    h_rad_w_m2_k: cox.h_rad_w_m2_k,
+                },
+                101_325.0,
+            )
+            .expect("ox face");
+        if let (
+            fs_porous::FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_tot_clean,
+                h_mass_m_s: hm_clean,
+                ..
+            },
+            fs_porous::FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_tot_ox,
+                h_mass_m_s: hm_ox,
+                ..
+            },
+        ) = (mode_clean, mode_ox)
+        {
+            assert!(h_tot_ox > h_tot_clean + 3.0);
+            assert_eq!(
+                hm_clean, hm_ox,
+                "mass transfer must derive from h_conv only"
+            );
+        } else {
+            panic!("expected Convective face modes");
+        }
+
+        // End-to-end oven cook: faster fan and darker liner both shorten cook time while keeping
+        // First-Law energy closure < 1e-9, and envelope_point marks split runs ungraded.
+        let base = combi();
+        assert_eq!(
+            oven_envelope_point(&base, 12.0)
+                .categories
+                .get("mode")
+                .map(String::as_str),
+            Some("convection")
+        );
+        let slow_spec = OvenSpec {
+            food_face_split: Some(split_1),
+            ..base.clone()
+        };
+        assert_eq!(
+            oven_envelope_point(&slow_spec, 12.0)
+                .categories
+                .get("mode")
+                .map(String::as_str),
+            Some("convection-split-ungraded")
+        );
+        let fast_fan_spec = OvenSpec {
+            food_face_split: Some(
+                OvenFoodFaceSplit::from_liner_card(
+                    3.0,
+                    EMISSIVITY_WATER,
+                    "cookware-ss304",
+                    false,
+                    1.0,
+                )
+                .expect("fast fan"),
+            ),
+            ..base.clone()
+        };
+        let dark_liner_spec = OvenSpec {
+            food_face_split: Some(
+                OvenFoodFaceSplit::from_liner_card(
+                    1.0,
+                    EMISSIVITY_WATER,
+                    "cookware-ss304",
+                    true,
+                    1.0,
+                )
+                .expect("dark liner"),
+            ),
+            ..base
+        };
+        let run_slow = with_cx(20_926, |cx| run_oven_cook(&slow_spec, &test, cx)).expect("slow");
+        let run_fast =
+            with_cx(20_926, |cx| run_oven_cook(&fast_fan_spec, &test, cx)).expect("fast");
+        let run_dark =
+            with_cx(20_926, |cx| run_oven_cook(&dark_liner_spec, &test, cx)).expect("dark");
+        assert!(
+            run_fast.cook_s < run_slow.cook_s,
+            "faster fan must cook faster"
+        );
+        assert!(
+            run_dark.cook_s < run_slow.cook_s,
+            "darker liner must cook faster"
+        );
+        for r in [&run_slow, &run_fast, &run_dark] {
+            assert!(
+                r.energy_residual_rel < 1.0e-9,
+                "energy residual {:e}",
+                r.energy_residual_rel
+            );
+        }
     }
 }
