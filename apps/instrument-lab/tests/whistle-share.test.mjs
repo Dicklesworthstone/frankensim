@@ -5,6 +5,7 @@ import {readFileSync} from "node:fs";
 import {resolve} from "node:path";
 import {createHash} from "node:crypto";
 import {sharePage} from "../tools/whistle-share.mjs";
+import worker from "../cloudflare/tin-whistle.mjs";
 
 const base="https://frankensim.org/tin-whistle/";
 async function inspect(html,read){
@@ -53,6 +54,22 @@ test("raw whistle HTML exposes a single canonical and two content-addressed card
 });
 
 const site=process.env.WHISTLE_SITE;
+test("the bare alias preserves flag, bar and campaign parameters",async()=>{
+  assert.equal((await worker.fetch(new Request("https://elsewhere.invalid/tin-whistle"))).status,404);
+  for(const query of ["","?gold","?breath=26","?gold&utm_source=a%2Fb&x=1&x=2"]){
+    const request=new Request(base.slice(0,-1)+query);
+    const response=await worker.fetch(request);
+    assert.equal(response.status,307);
+    assert.equal(response.headers.get("location"),base+query);
+    if(site===base){
+      const live=await fetch(request,{redirect:"manual",signal:AbortSignal.timeout(15000),
+        headers:{"User-Agent":"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"}});
+      assert.equal(live.status,307);
+      assert.equal(live.headers.get("location"),base+query);
+    }
+  }
+});
+
 if(site)test("standalone visualization serves the actual HTML and both reviewed PNGs",async()=>{
   async function read(path){
     if(!site.startsWith("https:"))return readFileSync(resolve(site,path||"index.html"));

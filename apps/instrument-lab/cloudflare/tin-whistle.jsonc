@@ -4,13 +4,19 @@
 {
   "name": "frankensim-tin-whistle",
   "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./tin-whistle.mjs",
   "assets": {
+    "binding": "ASSETS",
     "directory": "../dist/whistle-site",
+    "run_worker_first": ["/tin-whistle"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },
   "routes": [
-    { "pattern": "frankensim.org/tin-whistle", "zone_name": "frankensim.org" },
-    { "pattern": "frankensim.org/tin-whistle/*", "zone_name": "frankensim.org" }
+    // The route must include the query string on /tin-whistle?gold.
+    // The Worker passes similarly named paths back to the original site.
+    { "pattern": "frankensim.org/tin-whistle*", "zone_name": "frankensim.org" }
   ]
 }
