@@ -487,6 +487,25 @@ impl Voice {
     }
 
     fn advance(&mut self, line: Option<(Drive, u32)>) -> Result<Sample, Refusal> {
+        self.integrate(line, |_, _, _| {})
+    }
+
+    /// Advance one audio frame, observing the reed at each native substep
+    /// after the common pressure solve. The last reading is the one in
+    /// the returned sample. Discard the observations if the frame fails.
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    pub fn sample_observed(
+        &mut self,
+        observe: impl FnMut(&Self, Reading, f64),
+    ) -> Result<Sample, Refusal> {
+        self.integrate(None, observe)
+    }
+
+    fn integrate(
+        &mut self,
+        line: Option<(Drive, u32)>,
+        mut observe: impl FnMut(&Self, Reading, f64),
+    ) -> Result<Sample, Refusal> {
         if self.failed {
             return Err(Refusal::NonConvergent);
         }
@@ -566,6 +585,7 @@ impl Voice {
             if let Some(stand) = &mut self.stand {
                 stand.step(&self.column);
             }
+            observe(self, reed, inlet);
         }
         let (microphone, axial_bell) = self.receiver.pressure();
         let (broadside, lateral_bell) = self.broadside.pressure();

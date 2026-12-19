@@ -1,6 +1,7 @@
 import "./oboe.css";
 import { createOboeStage } from "./oboeStage";
 import { createScore } from "./oboeScore";
+import { tipStudy } from "./oboeTip";
 import {
   capture,
   createBench,
@@ -22,7 +23,7 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; key: string; commands: string; pages: string[]; pitches: (number | null)[][] };
+type Take = { gas: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string };
 type Index = {
   rate: number;
   fs: number;
@@ -33,6 +34,8 @@ type Index = {
   geometry: { bore: number[][]; holes: number[][] };
   takes: Take[];
   studies: Take[];
+  comparisons: string[];
+  alloy?: { radius: number; thickness: number; young: number; poisson: number };
 };
 const host = window.frameElement as HTMLIFrameElement | null;
 if (host && new URLSearchParams(location.search).has("embed")) {
@@ -75,7 +78,7 @@ const labels: Record<string, [string, string]> = {
     "Drag to orbit. Open a label to explore the reed or trace the air. Select a bar below to locate an outlet. The bars follow flow from the reed end to the bell.",
   ],
   keys: [
-    "Silver keywork",
+    "Keywork",
     "Select a numbered bar to look under a cup. A press moves the pad through a smooth stroke. Some holes stay partly covered to adjust the pitch.",
   ],
   octave: [
@@ -84,7 +87,7 @@ const labels: Record<string, [string, string]> = {
   ],
   reed: [
     "Between the blades",
-    "Inspect a single closure. The rose line marks contact. Air can still slip through at one edge even as the middle of the slit shuts.",
+    "Inspect a single closure. Rose marks contact. Air can still slip through at one edge even as the middle shuts. Try First E for all 24 solver steps between snapshots.",
   ],
   bore: [
     "A returning wave",
@@ -104,6 +107,7 @@ const labels: Record<string, [string, string]> = {
   ],
 };
 
+let comparing = false;
 let study = false,
   gas = 0,
   trial = 0,
@@ -169,10 +173,30 @@ async function unpack(hash: string) {
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
   return new Response(stream).arrayBuffer();
 }
-async function fetchPage(hash: string, size: number) {
-  const values = new Float32Array(await unpack(hash));
-  if (values.length !== size * stride || !values.every(Number.isFinite))
-    throw Error("Damaged performance data");
+// Lossless inverse of build-oboe's byte planes. The clock uses fixed
+// offsets even on a seat change partway through the last, short page.
+async function fetchPage(hashes: string[], size: number, seat: number) {
+  const [fields, audio] = await Promise.all([unpack(hashes[0]!), unpack(hashes[seat + 1]!)]);
+  const values = new Float32Array(size * stride);
+  const out = new Uint8Array(values.buffer);
+  function write(buffer: ArrayBuffer, start: number, width: number) {
+    const bytes = new Uint8Array(buffer);
+    const n = size * width;
+    if (bytes.length !== 4 * n) throw Error("Damaged performance data");
+    let j = 0;
+    for (let s = 0; s < size; s++) {
+      const a = 4 * (s * stride + start);
+      for (let i = a; i < a + 4 * width; i += 4, j++) {
+        out[i] = bytes[j]!;
+        out[i+1] = bytes[n+j]!;
+        out[i+2] = bytes[2*n+j]!;
+        out[i+3] = bytes[3*n+j]!;
+      }
+    }
+  }
+  write(fields, 2 * rate, stride - 2 * rate);
+  write(audio, 0, (seat === 4 ? 2 : 1) * rate);
+  if (!values.every(Number.isFinite)) throw Error("Damaged performance data");
   return values;
 }
 const chart = performanceChart(),
@@ -195,12 +219,13 @@ function preparePlayer() {
     .finally(() => pending.delete(hash));
 }
 function load(page: number) {
-  const hash = take().pages[page]!;
+  const hashes = take().pages[page]!;
+  const hash = hashes[0]! + hashes[room + 1]!;
   if (!cache.has(hash)) {
     if (cache.size >= 6) cache.delete(cache.keys().next().value!);
     cache.set(
       hash,
-      fetchPage(hash, Math.min(step, seconds - page * step)).catch((e) => {
+      fetchPage(hashes, Math.min(step, seconds - page * step), room).catch((e) => {
         cache.delete(hash);
         throw e;
       }),
@@ -251,6 +276,7 @@ function stop() {
 }
 function fail(e: unknown) {
   stop();
+  el("console").removeAttribute("data-loading");
   notice.textContent = String(e) + " · Playback stopped. Press play to retry.";
   loading.textContent = "Performance unavailable";
 }
@@ -261,7 +287,7 @@ function enqueue(data: Float32Array, page: number, at: number) {
   for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
     const samples = buffer.getChannelData(ch);
     for (let i = 0; i < frames; i++)
-      samples[i] = data[(room + ch) * rate + i + Math.floor(i / rate) * (stride - rate)]! / recital.fs;
+      samples[i] = data[ch * rate + i + Math.floor(i / rate) * (stride - rate)]! / recital.fs;
   }
   const node = ctx.createBufferSource();
   node.buffer = buffer;
@@ -370,6 +396,7 @@ async function start(at: number, run: boolean, frame: number | Landmark = -1, an
     if (own !== token) return;
     display = data;
     onPage = page;
+    el("console").removeAttribute("data-loading");
     loading.textContent = "";
     if (run && position < seconds) {
       host?.dispatchEvent(new Event("studio-play"));
@@ -399,7 +426,11 @@ function freeze(frame: number, animate = false) {
   paint();
 }
 function toggle() {
-  if (running()) {
+  if (waiting) {
+    // A seat or material switch has already invalidated the displayed page.
+    // Finish fetching the new one while paused, even on a second quick tap.
+    void start(position, false);
+  } else if (playing) {
     stop();
     loading.textContent = "";
     paint();
@@ -416,6 +447,7 @@ function choose(name: string) {
     flat = field || view === "waves" || view === "player";
   for (const k of ["camera", "renderer", "leaders"]) el(k).hidden = flat;
   el("tags").hidden = view !== "instrument";
+  el("tip").hidden = view !== "reed";
   if (view !== "instrument") el("atReed").hidden = el("atBell").hidden = true;
   el("overlay").hidden = view === "waves" || view === "player" || view === "instrument";
   el("player").hidden = el("scale").hidden = view !== "player";
@@ -454,7 +486,7 @@ function summarize() {
       " mic estimates differ by over 150 cents · " +
       unknown +
       " unclear";
-  el("credit").textContent = "fs-wind-live · 288 kHz · " + take().key.slice(0, 16);
+  el("credit").textContent = "19 Dec 2026 · fs-wind-live · 288 kHz · " + take().key.slice(0, 16);
 }
 function timeline(t: number) {
   const { ctx: c, w, h } = drawing(roll);
@@ -558,6 +590,86 @@ function overlay() {
   const anchor = pin >= 0 || view === "octave" || view === "keys" || view === "vents";
   leader(anchor ? stage.portPoint(selected) : undefined, selected);
 }
+
+// All three observations have the same gesture time, aperture and seat.
+// Keep the comparison on a separate request so listening to Bach alone
+// never pulls data from another material.
+let comparison: Float32Array | undefined, requested = -1, lastCut = "";
+const specimens = buttons("cut");
+function comparisonAt(t: number, row: Float32Array) {
+  if (!comparing || study) return;
+  const page = onPage;
+  if (requested !== page) {
+    comparison = undefined;
+    requested = page;
+    el("atelier").setAttribute("aria-busy", "true");
+    el("cutFoot").textContent = "Loading the three reed traces…";
+    void unpack(recital.comparisons[page]!).then((bytes) => {
+      if (requested !== page) return;
+      const values = new Float32Array(bytes);
+      if (values.length !== Math.min(step,recital.seconds-step*page)*4*3*247)
+        throw Error("Incomplete cut comparison");
+      comparison = values;
+      lastCut = "";
+      el("atelier").removeAttribute("aria-busy");
+      paint();
+    }).catch(() => {
+      if (requested !== page) return;
+      el("atelier").removeAttribute("aria-busy");
+      for (const button of specimens) {
+        const canvas = button.querySelector("canvas")!;
+        canvas.getContext("2d")!.clearRect(0, 0, canvas.width, canvas.height);
+        button.querySelector("small")!.textContent = "Unavailable";
+      }
+      el("cutFoot").textContent = "Cut comparison unavailable";
+    });
+  }
+  if (!comparison) return;
+  const q = Math.floor(4 * t) - 4 * step * page;
+  const key = [q,room,gas,inspecting ? slowFrame : -1,innerWidth].join("/");
+  if (lastCut !== key) {
+    lastCut = key;
+    const data = comparison;
+    specimens.forEach((button,i) => {
+      const offset = 247 * (3*q + i);
+      const {ctx:c,w,h} = drawing(button.querySelector("canvas")!);
+      const y = (gap:number) => h * (.91 - gap * 1600);
+      c.strokeStyle = "#f1d9ab55";
+      c.beginPath();
+      c.moveTo(0,y(0)); c.lineTo(w,y(0)); c.stroke();
+      c.strokeStyle = i ? "#ffc164" : "#78e8d2";
+      c.lineWidth = 1.3;
+      c.beginPath();
+      for (let j=0;j<240;j++) c.lineTo(w*j/239,y(data[offset+j]!));
+      c.stroke();
+      if(inspecting) {
+        c.fillStyle="#fff4d0";
+        c.fillRect(w*slowFrame/239,0,1,h);
+      }
+      const mean = data[offset+240]! * 1e6;
+      const rms = data[offset+241+room]! * 1000;
+      const small = button.querySelector("small")!;
+      const flow = document.createElement("span"), sound = document.createElement("span");
+      flow.textContent=(Math.abs(mean)<.05 ? 0 : mean).toFixed(1)+" mL/s";
+      sound.textContent=rms.toFixed(rms<10 ? 2 : 0)+" mPa";
+      small.replaceChildren(flow,"  ",sound);
+    });
+  }
+  let wall = "";
+  if (gas > 1 && recital.alloy) {
+    // Pressure station 32 of 0..63 at the nearest air column node.
+    // Open-ended Lamé ring. Body radius interpolated from oboeStage.
+    const x = .648 * Math.round(304*32/63)/304;
+    const j = geometry.bore.findIndex((f)=>f[0]!>=x);
+    const a = geometry.bore[j-1]!, b = geometry.bore[j]!;
+    const r = (a[1]! + (x-a[0]!)*(b[1]!-a[1]!)/(b[0]!-a[0]!))/2;
+    const outer = .01245 + (x-.300)*(.0133-.01245)/.105;
+    const u = row[51+32]! * r * ((outer**2+r**2)/(outer**2-r**2)+recital.alloy.poisson)/recital.alloy.young;
+    wall = " · Gold wall at "+Math.round(x*1000)+" mm  "+(u*1e12).toFixed(1)+" pm";
+  }
+  el("cutFoot").textContent = "20 ms from "+(Math.floor(4*t)/4+.1).toFixed(3)+
+    " s · centre gap, same scale · mean jet · "+(room===4 ? "left " : "")+"mic RMS"+wall;
+}
 function paint() {
   const time = Math.min(now(), seconds - 1 / rate);
   if (!display || pageAt(time) !== onPage) return;
@@ -569,7 +681,8 @@ function paint() {
   const { p } = frame,
     t = second + frame.time;
   if (view === "player") chart.render(commands.get(take().commands), p, t, seconds, span);
-  else if (view !== "field" && view !== "waves") stage?.draw(view, p);
+  else if (view !== "field" && view !== "waves") stage?.draw(view, p, take().gas);
+  comparisonAt(t, p);
   const k = bench.render(frame, mode, view, pin, Number(harmonic.value), isolate, tap, onPage * step);
   if (view === "instrument") {
     el("overlay").hidden = pin < 0;
@@ -586,6 +699,18 @@ function paint() {
   el("stamp").textContent = t.toFixed(5) + " s";
   el("slice").textContent = "Capture " + (second + Math.floor(tick / 15) * 0.25 + 0.1).toFixed(3) + " s";
   if (inspecting) {
+    const next=el<HTMLButtonElement>("touch");
+    const rows=frame.window;
+    // Find successive positive-to-contact crossings in this capture.
+    // Never invent a crossing between two noncontiguous apertures.
+    let jump=-1;
+    for (let j=1;j<traceCount;j++) {
+      const i=(slowFrame+j)%traceCount;
+      if(i && rows[(i-1)*width+116]===1 && rows[i*width+116]!<1) {jump=i;break}
+    }
+    next.disabled=jump<0;
+    next.textContent=jump<0 ? "No new contact" : "Next contact";
+    next.onclick=()=>{if(jump>=0) freeze(jump)};
     scrub.value = String(slowFrame);
     el("elapsed").textContent = (slowFrame / 12).toFixed(3) + " / 20 ms";
   }
@@ -616,6 +741,7 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   stop();
   onPage = -1;
   display = undefined;
+  el("console").setAttribute("data-loading","");
   study = newStudy;
   if (study) trial = index;
   else gas = index;
@@ -625,6 +751,15 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   el("studies").hidden = el("trial").hidden = !study;
   buttons("take").forEach((b, i) => pressed(b, i === trial));
   buttons("gas").forEach((b, i) => pressed(b, i === gas));
+  el("material").hidden = study || !recital.alloy;
+  pressed(el("material"), comparing);
+  el("atelier").hidden = study || !comparing;
+  specimens.forEach((b) => pressed(b, Number(b.dataset.cut)===gas));
+  el("cutName").textContent = gas===3 ? "Gold foil" : gas===2 ? "14K · original cut" : "Wet cane";
+  el("cutDetail").textContent = gas===3 ?
+    "The thinner, flatter blades recover the cane’s mass and stiffness. Try the original cut." :
+    gas===2 ? "Keep the volume steady. The stiff blades pass air with very little vibration." :
+      "Follow the green trace through one closure. Now try the same breath with gold.";
   el("study").querySelector("small")!.textContent = study ? "The Partita" : "Try the experiment";
   el("question").textContent = study ? "Return to Bach" : "Can a pinhole raise an octave?";
   pressed(el("study"), study);
@@ -640,6 +775,35 @@ function jumpBar(i: number) {
   void start(bars[Math.max(0, Math.min(bars.length - 1, i))]!.start, running());
 }
 function init() {
+  if (takes.every((take) => take.tip)) {
+    tipStudy(takes.map((take) => take.tip!), unpack, () => {
+      if (waiting) void start(position, false);
+      else {
+        stop();
+        looping = false;
+        loading.textContent = "";
+        paint();
+      }
+      return gas;
+    });
+  }
+  const metal = el("material");
+  metal.hidden = !recital.alloy;
+  el("goldMethod").hidden = !recital.alloy;
+  function material(index:number, show:boolean) {
+    const at = now(), run = running();
+    comparing = show;
+    alternate(false,index,at,run,"keep");
+  }
+  metal.onclick = () => material(comparing ? 0 : 3, !comparing);
+  specimens.forEach((b)=>b.onclick=()=>material(Number(b.dataset.cut),true));
+  el("leaveGold").onclick=()=>material(0,false);
+  el("listenGold").onclick=()=>{
+    setRepeat(false);
+    choose("reed");
+    scope("wave");
+    void start(.6, false, 120);
+  };
   el("total").textContent = stamp(seconds);
   for (const b of bars) {
     const group = bar.lastElementChild as HTMLOptGroupElement | null;
@@ -807,7 +971,7 @@ function init() {
       "The long first E gives the reed time to settle. Inspect the pressure under the two blades.",
       {
         at: 0.6, view: "reed", mode: "force", closest: true,
-        title: "Where the cane touches",
+        title: "Where the blades come closest",
         prompt: "At the narrowest gap, how much of the slit still passes air? Step back a frame and compare the contact force.",
       },
     ],
@@ -818,7 +982,7 @@ function init() {
       185,
       "player",
       "force",
-      "Follow the climb to bar 47. The lips take in more cane, shortening its vibrating span.",
+      "Follow the climb to bar 47. The lips take in more reed, shortening its vibrating span.",
       {
         at: 175.6, view: "player", mode: "wave",
         title: "High A",
@@ -850,7 +1014,7 @@ function init() {
       {
         at: 313.35, view: "reed", mode: "loop", closest: true,
         title: "Inside the long F",
-        prompt: "Follow the gold path into contact. Step through the turn. When does the air start taking energy back from the cane?",
+        prompt: "Follow the gold path into contact. Step through the turn. When does the air start taking energy back from the blades?",
       },
     ],
     [
@@ -947,15 +1111,14 @@ function init() {
   buttons("mode").forEach((b) => (b.onclick = () => scope(b.dataset.mode!)));
   venue.selectedIndex = room;
   venue.onchange = () => {
+    const at = now();
     room = venue.selectedIndex;
-    summarize();
-    if (running()) void start(now(), true);
-    else paint();
+    alternate(study, study ? trial : gas, at, running(), "keep");
   };
   buttons("gas").forEach(
     (b, i) =>
       (b.onclick = () => {
-        if (gas !== i) alternate(false, i, now(), running(), "keep");
+        if (gas !== i || comparing) material(i,false);
       }),
   );
   summarize();
@@ -974,9 +1137,15 @@ function init() {
   el("in").onclick = () => stage?.zoom(1.27);
   el("out").onclick = () => stage?.zoom(1 / 1.27);
   el("reset").onclick = () => {
-    stage?.reset();
+    pressed(el("tip"),false);
+    stage?.tip(false);
     pin = -1;
     paint();
+  };
+  el("tip").onclick = () => {
+    const on=el("tip").getAttribute("aria-pressed")!=="true";
+    pressed(el("tip"),on);
+    stage?.tip(on);
   };
   play.onclick = toggle;
   seek.onpointerdown = () => {
@@ -1024,6 +1193,10 @@ function init() {
   });
   window.addEventListener("resize", paint);
   host?.addEventListener("studio-pause", () => {
+    if (waiting) {
+      void start(position, false);
+      return;
+    }
     stop();
     looping = false;
     loading.textContent = "";
@@ -1042,7 +1215,7 @@ function init() {
   choose(view);
 }
 init();
-createOboeStage(canvas, geometry)
+createOboeStage(canvas, { ...geometry, foil: recital.alloy })
   .then(async (result) => {
     stage = result;
     if (!running() && !inspecting) await start(position, false);

@@ -3,6 +3,61 @@ use profile::fingering;
 use std::f64::consts::TAU;
 
 #[test]
+fn g3_double_reed_material_and_recut() {
+    let cane = profile::CONSERVATOIRE_WET.lower(false);
+    let metal = profile::CONSERVATOIRE_GOLD.lower(false);
+    let foil = profile::CONSERVATOIRE_FOIL.lower(false);
+    for p in [&metal, &foil] {
+        assert_eq!(p.length, cane.length);
+        assert_eq!(p.tongue_force, cane.tongue_force);
+        let face = |v: [f64; 10]| v[0] * v[4] / v[2];
+        assert!((face(cane.reed) - face(p.reed)).abs() < 1e-16);
+        let [h, pm, _, k, _] = p.pinched.unwrap();
+        assert!((h * k / pm - 2950. * 0.00024 / 16800.).abs() < 1e-16);
+    }
+    assert!((metal.reed[3] * 1e6 - 32.83195).abs() < 1e-8);
+    assert!((metal.reed[4] - 202758.89).abs() < 0.01);
+    assert_eq!(metal.slit, cane.slit);
+    assert!((foil.slit * 13600. - cane.slit * 880.).abs() < 1e-14);
+    for i in 2..=4 {
+        assert!((foil.reed[i] / cane.reed[i] - 1.).abs() < 1e-12);
+    }
+    assert!(foil.reed[5] < cane.reed[5]);
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g3_gold_reed_discriminates_airflow_from_vibration() {
+    let measure = |description| {
+        let mut voice = Voice::new(Setup {
+            description,
+            tapered_reed: false,
+            separated_jet: true,
+            side_loss: true,
+            ..Setup::default()
+        })
+        .unwrap();
+        voice.gesture(7696384, 7900., 0.00036, 0.).unwrap();
+        voice.lip_support(0.1).unwrap();
+        let (mut lo, mut hi, mut air) = (f64::INFINITY, f64::NEG_INFINITY, 0.);
+        for frame in 0..12000 {
+            let r = voice.sample().unwrap().reed;
+            if frame >= 9600 {
+                lo = lo.min(r.gap);
+                hi = hi.max(r.gap);
+                air += r.jet;
+            }
+        }
+        (hi - lo, air)
+    };
+    let cane = measure(profile::CONSERVATOIRE_WET);
+    let rigid = measure(profile::CONSERVATOIRE_GOLD);
+    let foil = measure(profile::CONSERVATOIRE_FOIL);
+    assert!(cane.0 > 1e-4 && foil.0 > 1e-4);
+    assert!(rigid.0 < 0.01 * cane.0 && rigid.1 > cane.1);
+}
+
+#[test]
 fn g1_control_integral() {
     // One 25 ms interval, deliberately cut across the 128-frame packets.
     let d = Drive {
@@ -662,6 +717,46 @@ fn passive_bore_and_reversal() {
     }
     assert!(resonances[1] < resonances[0]);
     assert!((resonances[2] - resonances[0]).abs() < 0.5);
+}
+
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+#[test]
+fn g5_observing_the_reed_preserves_the_frame_and_all_sources() {
+    let start = || {
+        let mut voice = Voice::new(Setup {
+            description: profile::CONSERVATOIRE_WET,
+            tapered_reed: false,
+            side_loss: true,
+            separated_jet: true,
+            ..Setup::default()
+        })
+        .unwrap();
+        voice.observe_outlets();
+        voice.gesture(7667716, 7000., 0.00038, 0.).unwrap();
+        voice
+    };
+    let (mut a, mut b) = (start(), start());
+    let mut moved = false;
+    for _ in 0..4800 {
+        let mut steps = 0;
+        let mut last = (0., 0.);
+        let u = a.sample().unwrap();
+        let v = b
+            .sample_observed(|_, r, p| {
+                steps += 1;
+                last = (r.gap, p);
+                moved |= r.velocity.abs() > 0.001;
+            })
+            .unwrap();
+        assert_eq!(steps, 6);
+        assert_eq!(last, (u.reed.gap, u.inlet));
+        assert_eq!((u.power, u.microphone), (v.power, v.microphone));
+        let (mut x, mut y) = ([0.; 24], [0.; 24]);
+        a.sources(&mut x);
+        b.sources(&mut y);
+        assert_eq!(x, y);
+    }
+    assert!(moved);
 }
 
 #[test]

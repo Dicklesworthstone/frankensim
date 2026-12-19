@@ -28,16 +28,33 @@
       <div class="swap"><button data-take="0" aria-pressed="true">Open vent ③</button><button data-take="1" aria-pressed="false">Plug it</button></div>
       <button id="freeze">Freeze after closure</button><button id="recover">After the drop</button>
     </div>
-    <div id="gas" class="swap" role="group" aria-label="Air inside the bore">
+    <div id="gas" class="swap" role="group" aria-label="Instrument and air">
       <button data-gas="0" aria-pressed="true">Warm breath</button>
       <button data-gas="1" aria-pressed="false">Dry air</button>
     </div>
+    <button id="material" aria-pressed="false" hidden>14K gold</button>
     <select id="room" aria-label="Microphone and room">
       <option>Over the keys</option><option>Recital hall · 1.5 m</option><option>Small club · 1.5 m</option>
       <option>Direct · no walls</option><option selected>Stereo · recital</option>
     </select>
   </div>
   <div id="console">
+    <section id="atelier" hidden aria-label="Gold and cane">
+      <div id="cuts">
+        <div>
+          <strong id="cutName">14K gold</strong>
+          <p id="cutDetail"></p>
+          <button id="listenGold">Inspect the first E ↘</button>
+          <button id="leaveGold">Return to cane</button>
+        </div>
+        <div class="specimens">
+          <button data-cut="0"><span>Cane</span><canvas aria-hidden="true"></canvas><small></small></button>
+          <button data-cut="2"><span>14K · original</span><canvas aria-hidden="true"></canvas><small></small></button>
+          <button data-cut="3"><span>14K · foil</span><canvas aria-hidden="true"></canvas><small></small></button>
+        </div>
+      </div>
+      <p id="cutFoot">20 ms · centre gap · same scale</p>
+    </section>
     <section class="player" aria-label="Performance">
       <button id="play" aria-label="Play" disabled><svg width="22" height="22" viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12L6 21Z"/></svg><span>Play</span></button>
       <div class="timeline">
@@ -100,6 +117,7 @@
             <button id="in" aria-label="Zoom in">+</button><button id="out" aria-label="Zoom out">−</button>
             <button id="reset" title="Reset camera" aria-label="Reset camera">↺</button>
             <button id="tags" title="Instrument labels" aria-pressed="true" aria-label="Instrument labels">i</button>
+            <button id="tip" title="Look into the slit" aria-pressed="false" hidden>Tip</button>
           </div>
           <span id="renderer"></span>
           <div id="overlay"><span id="cue"></span><strong id="gauge"></strong></div>
@@ -129,6 +147,8 @@
     </div>
     <section id="micro" hidden aria-label="Inspect the vibration">
       <button id="back" aria-label="Previous frame">−1</button><button id="cycle">Hold</button><button id="forward" aria-label="Next frame">+1</button>
+      <button id="touch" title="Jump to the next onset of contact in this capture">Next contact</button>
+      <button id="magnify" hidden>First E · 288 kHz ↘</button>
       <input id="scrub" type="range" min="0" max="239" value="0" aria-label="Frame in 20 millisecond capture">
       <span id="elapsed"></span><button id="exit">Done</button>
     </section>
@@ -144,6 +164,36 @@
   </div>
   <div class="line compare"><div><p id="notice" role="status">Research preview · Some intervals miss their register. Listen for the difference between the score and the sound.</p>
     <span id="comparison"></span></div><button id="jump">Next pitch flag →</button></div>
+  <details id="native" hidden>
+    <summary><span class="kicker">First E &nbsp; / &nbsp; 288 kHz</span> When do the blades touch?</summary>
+    <div class="line" id="nativeHeading">
+      <span>Follow the opening E for 20 ms, one solver step at a time.</span>
+      <select id="nativeTake" aria-label="Reed in contact study"><option>Wet cane</option><option>Cane · dry air</option><option>14K · original</option><option>14K · foil</option></select>
+    </div>
+    <div id="nativeBody" hidden>
+      <div id="nativeGrid">
+        <div>
+          <canvas id="section" aria-label="Contact and air channel across the tip, with height enlarged"></canvas>
+          <div class="line"><strong id="openness"></strong><span id="volume"></span></div>
+          <p id="finding"></p>
+        </div>
+        <canvas id="race" aria-label="Centre gap, contact force and flow through the slit. Tap a curve to select a step."></canvas>
+      </div>
+      <div id="jumps">
+        <button id="firstTouch">First touch</button><button id="crest">Peak force</button>
+        <button id="pinch">Narrowest gap</button><button id="lift">Release</button>
+        <button id="enlarge" aria-pressed="false">Zoom to contact</button>
+        <button id="subplay">Play at 1/2400</button>
+      </div>
+      <div class="line" id="stepper">
+        <button id="less" aria-label="Previous solver step">−1</button>
+        <input id="substep" aria-label="Solver step from 0.600 seconds" type="range" min="0" max="5759" value="0">
+        <button id="more" aria-label="Next solver step">+1</button>
+        <span id="instant"></span>
+      </div>
+    </div>
+    <p id="nativeStatus" role="status"></p>
+  </details>
   <section id="listening">
     <div class="kicker">Guided listening &nbsp; / &nbsp; 06 passages</div>
     <h2>Follow a phrase through the oboe</h2>
@@ -153,9 +203,14 @@
   <section id="method">
     <div class="kicker">Inside the model</div>
     <h2>From breath to the back of the room</h2>
+    <details id="goldMethod" hidden><summary>Can a metal reed sing?</summary>
+      <p>The original cut in 14K gold barely speaks. Take a look at the slit. Air still flows, but the pressure cannot bend the curved blade very far. A steady jet makes a poor source of musical sound. Compare the three gap traces above the player at the first E. The air supply and fingers are identical in all three.</p>
+      <p>Try the foil cut. We thin the gold until it weighs as much as the wet cane, then flatten its arch until the spring stiffness matches too. The material still loses less energy inside each bend and the jet crosses a shorter channel. Listen for changes on the leaps. Nothing adjusts the volume when you switch.</p>
+      <p>All solid parts are shown in 14K. Only the two blades flex in the sound calculation. Keys follow imposed motions, pad seals are ideal and the gas sees a rigid bore. The tiny radial movement below the traces is a separate estimate for a thick ring of gold at the middle of the bore. The calculations use PX 0314 density and estimated elastic and loss properties. They cannot establish that the foil would survive playing.</p>
+    </details>
     <details open><summary>What makes the reed sing?</summary>
       <p>Air accelerates through the slit between two pieces of cane. A greater pressure drop draws the blades together, pinching off the jet. The spring of the cane opens the slit again. Downstream, some of the pressure wave travels back up the cone. Its arrival changes the pressure drop driving the blades. That feedback can sustain a tone.</p>
-      <p>Choose Reed and Inspect. A rose line marks the part of the width in contact. The slit is slightly uneven, so one side can still pass air when the centre reaches zero. Compare the mean open height with the signed centre gap. A negative gap represents elastic compression. The contact force resists further closing.</p>
+      <p>Choose Reed and Inspect. Press Tip to look into the slit and Next contact to catch the first 12 kHz snapshot of a touch. A rose line marks the part of the width in contact. The slit is slightly uneven, so one side can still pass air when the centre reaches zero. A negative centre gap represents elastic compression. A capture can contain no contact at all.</p>
       <p>Forces uses positive for opening. A force does work when the blades move with it. Power uses the products at all 288 integration steps in each millisecond. The jet also loses energy and the blades store and release it. The three traces are selected transfers, so their sum need not vanish.</p>
     </details>
     <details><summary>How does the player shape the phrase?</summary>

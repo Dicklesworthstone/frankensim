@@ -21,17 +21,19 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 3 || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry NEW_FILE < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil NEW_FILE < gestures",
         ));
     }
-    let room_air = match args[1].as_str() {
-        "dry" => true,
-        "breath" => false,
-        _ => return Err(io::Error::other("expected breath or dry")),
+    let (variant, description) = match args[1].as_str() {
+        "breath" => (0, profile::CONSERVATOIRE_WET),
+        "dry" => (1, profile::CONSERVATOIRE_WET),
+        "gold" => (2, profile::CONSERVATOIRE_GOLD),
+        "foil" => (3, profile::CONSERVATOIRE_FOIL),
+        _ => return Err(io::Error::other("expected breath, dry, gold or foil")),
     };
     let mut voice = Voice::new(Setup {
-        description: profile::CONSERVATOIRE_WET,
-        room_air,
+        description,
+        room_air: variant == 1,
         tapered_reed: false,
         side_loss: true,
         separated_jet: true,
@@ -40,10 +42,12 @@ fn main() -> io::Result<()> {
     .map_err(|e| io::Error::other(format!("voice refused: {e:?}")))?;
     let mut out = BufWriter::new(File::create_new(&args[2])?);
     let mut flux = BufWriter::new(File::create_new(format!("{}.flux", args[2]))?);
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    let mut tip = Vec::with_capacity(961 * 6 * 9);
     voice.observe_outlets();
     let p = &voice.geometry;
     out.write_all(b"DBR2")?;
-    out.write_all(&[u8::from(room_air), 17, 23, 64])?;
+    out.write_all(&[variant, 17, 23, 64])?;
     write_row(&mut out, &[0., p.pieces[0].r0 * 2.])?;
     for f in &p.pieces {
         write_row(&mut out, &[f.x1, 2. * f.r1])?;
@@ -105,9 +109,28 @@ fn main() -> io::Result<()> {
             .and_then(|_| partial.map_or(Ok(()), |(index, stroke)| voice.shade(index, stroke)))
             .map_err(|e| io::Error::other(format!("{e:?} at frame {frame}")))?;
         for _ in 0..count {
-            let s = voice
-                .sample()
-                .map_err(|e| io::Error::other(format!("{e:?} at frame {frame}")))?;
+            #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+            let result = if (28800..=29760).contains(&frame) {
+                voice.sample_observed(|v, r, p| {
+                    let [_, open, spread, ..] = v.section(r.gap);
+                    tip.extend([
+                        r.gap,
+                        open,
+                        spread,
+                        r.velocity,
+                        r.jet,
+                        r.contact,
+                        r.pressure_force,
+                        r.spring,
+                        p,
+                    ]);
+                })
+            } else {
+                voice.sample()
+            };
+            #[cfg(any(not(feature = "fine-grid"), target_arch = "wasm32"))]
+            let result = voice.sample();
+            let s = result.map_err(|e| io::Error::other(format!("{e:?} at frame {frame}")))?;
             let mut ports = [0.; 24];
             voice.sources(&mut ports);
             write_row(&mut flux, &ports)?;
@@ -183,6 +206,15 @@ fn main() -> io::Result<()> {
     }
     out.flush()?;
     flux.flush()?;
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    {
+        // Frame n observes the final step of its group, not the first.
+        // Match the existing 12 kHz capture at exactly 0.600 s.
+        assert_eq!(tip.len(), 961 * 6 * 9);
+        let mut file = BufWriter::new(File::create_new(format!("{}.tip", args[2]))?);
+        write_row(&mut file, &tip[5 * 9..(5 + 5760) * 9])?;
+        file.flush()?;
+    }
     eprintln!("{frame} frames at {SAMPLE_RATE} Hz");
     Ok(())
 }

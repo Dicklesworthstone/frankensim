@@ -15,9 +15,10 @@ pub(crate) struct Gold {
     pub inertia: f64,
 }
 
-const CARD: &str = include_str!("../../../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
+pub(crate) const CARD: &str =
+    include_str!("../../../data/matdb/seed-v1/gold-14k-px0314/properties.tsv");
 
-fn scalar(card: &str, key: &str, unit: &str) -> Result<f64, Refusal> {
+pub(crate) fn scalar(card: &str, key: &str, unit: &str) -> Result<f64, Refusal> {
     let mut entries = card.lines().filter_map(|line| {
         let mut row = line.split('\t');
         (row.next() == Some("scalar") && row.next() == Some(key)).then_some(row)

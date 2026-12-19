@@ -2,7 +2,8 @@
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { constants, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -12,11 +13,137 @@ const data = JSON.parse(readFileSync(resolve(pages, "index.json"), "utf8"));
 assert(data.rate === 48000 && data.step === 4 && data.fs === 20 && data.takes.length === 2);
 assert.deepEqual(data.rooms, ["stand", "recital", "club", "direct", "left", "right"]);
 assert(data.format === 2 && data.studies.length === 2);
-const copied = new Set();
+assert.deepEqual(data.takes.map((t) => t.gas), ["breath", "dry"]);
+const sources = new Map();
+const extra = process.argv.slice(4);
+assert([0, 2].includes(extra.length), "Supply both metal cuts or neither");
+for (const [i, path] of extra.entries()) {
+  const dir = resolve(path, "pages");
+  const metal = JSON.parse(readFileSync(resolve(dir, "index.json")));
+  assert.equal(metal.takes.length, 1);
+  const take = metal.takes[0];
+  assert.equal(take.gas, ["gold", "foil"][i]);
+  assert.equal(take.commands, data.takes[0].commands);
+  for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "geometry", "notes", "dances", "controls", "score"]) {
+    assert.deepEqual(metal[field], data[field], "Mismatched " + field);
+  }
+  data.takes.push(take);
+  sources.set(take, dir);
+}
+mkdirSync(outDir);
+const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const stored = new Set();
+function save(bytes) {
+  const hash = digest(bytes);
+  if (!stored.has(hash)) {
+    writeFileSync(resolve(outDir, hash + ".bin"), bytes, { flag: "wx" });
+    stored.add(hash);
+  }
+  return hash;
+}
+// Deliver the field plus just the selected seat. Keep the receiver's
+// original float bytes, including both channels at the stereo position.
+// Byte planes put like exponents together without changing any sample.
+const mic = 48000 * 4;
+const stride = mic * 6 + (4 * 253 * 132 + 3000 + 4 * 289) * 4;
+// Preserve all three warm cuts together in a small, optional comparison
+// for each page. Each record holds the 240 signed gaps, mean jet flow,
+// and six receiver RMS levels over the same 20 ms.
+const cuts = [data.takes[0], data.takes[2], data.takes[3]];
+const microscope = existsSync(resolve(pages, "../breath.dbr.tip"));
+function tip(dir, gas, raw) {
+  const trace = readFileSync(resolve(dir, "..", gas + ".dbr.tip"));
+  const columns = [2, 116, 117, 119, 3, 123, 120, 121, 1];
+  assert.equal(trace.length, 5760 * columns.length * 4);
+  // Verify all 240 overlapping instants, including force and pressure,
+  // before offering the denser observations alongside the full take.
+  for (let i = 0; i < 240; i++) {
+    const offset = mic * 6 + 4 * 132 * (2 * 253 + 6 + i);
+    columns.forEach((field, j) => assert.equal(
+      trace.readFloatLE(4 * (i * 24 * columns.length + j)),
+      raw.readFloatLE(offset + 4 * field),
+      "Mismatched native step in " + gas + " at row " + i + ", field " + field,
+    ));
+  }
+  return save(gzipSync(trace));
+}
+const comparisons = [];
+function compare(raw, seconds, index, cut) {
+  const record = 247;
+  const result = comparisons[index] ??= new Float32Array(3 * seconds * 4 * record);
+  for (let q = 0; q < seconds * 4; q++) {
+    const dest = (3 * q + cut) * record;
+    const offset = Math.floor(q / 4) * stride;
+    const first = offset + 6 * mic + (253 * (q % 4) + 6) * 132 * 4;
+    let sum = 0;
+    for (let i = 0; i < 240; i++) {
+      const row = first + 4 * 132 * i;
+      result[dest + i] = raw.readFloatLE(row + 8);
+      sum += raw.readFloatLE(row + 12);
+    }
+    result[dest + 240] = sum / 240;
+    for (let channel = 0; channel < 6; channel++) {
+      let square = 0;
+      const at = offset + channel * mic + 4 * (4800 + 12000 * (q % 4));
+      for (let i = 0; i < 960; i++) square += raw.readFloatLE(at + i * 4) ** 2;
+      result[dest + 241 + channel] = Math.sqrt(square / 960);
+    }
+  }
+}
+function stream(raw, seconds, start, size) {
+  const count = seconds * size / 4;
+  const planes = Buffer.allocUnsafe(count * 4);
+  let j = 0;
+  for (let s = 0; s < seconds; s++) {
+    const offset = s * stride + start;
+    for (let k = offset; k < offset + size; k += 4, j++) {
+      planes[j] = raw[k];
+      planes[count + j] = raw[k + 1];
+      planes[2 * count + j] = raw[k + 2];
+      planes[3 * count + j] = raw[k + 3];
+    }
+  }
+  assert.equal(j, count);
+  return save(gzipSync(planes, { level: 2 }));
+}
 for (const take of [...data.takes, ...data.studies]) {
   assert.equal(take.pitches.length, data.rooms.length);
   for (const series of take.pitches)
     assert.equal(series.length, data.studies.includes(take) ? 200 : data.notes.length);
+  const dir = sources.get(take) ?? pages;
+  const duration = data.studies.includes(take) ? 4 : data.seconds;
+  assert.equal(take.pages.length, Math.ceil(duration / data.step));
+  assert.equal(save(readFileSync(resolve(dir, take.commands + ".bin"))), take.commands);
+  take.pages = take.pages.map((hash, index) => {
+    const bytes = readFileSync(resolve(dir, hash + ".bin"));
+    assert.equal(digest(bytes), hash);
+    const raw = gunzipSync(bytes);
+    const seconds = Math.min(data.step, duration - index * data.step);
+    assert.equal(raw.length, seconds * stride);
+    if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.gas, raw);
+    if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take));
+    return [stream(raw, seconds, mic * 6, stride - mic * 6),
+      ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic))];
+  });
+}
+data.format = 3;
+data.comparisons = comparisons.map((v) => save(gzipSync(Buffer.from(v.buffer))));
+if (extra.length) {
+  // Serve exactly the density, elastic proxy and dimensions used by
+  // the native material experiment, including the foil's flatter crown.
+  const rows = (file) => readFileSync(resolve(root, "../../data", file), "utf8")
+    .split("\n").map((line) => line.split("\t"));
+  const alloy = rows("matdb/seed-v1/gold-14k-px0314/properties.tsv");
+  const cane = rows("instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv");
+  const get = (id) => Number(alloy.find((r) => r[0] === "scalar" && r[1] === id)[4]);
+  const ref = (id) => Number(cane.find((r) => r[0] === id)[1]);
+  const thickness = ref("rho_wet") / get("density");
+  const bend = ref("k_bend_single"), arch = ref("k_shell_single");
+  const curvature = Math.sqrt(((bend + arch) / get("young") - bend * thickness ** 3 / ref("E_L_wet"))
+    * ref("E_T_wet") / (arch * thickness));
+  assert(thickness > 0 && curvature > 0 && curvature < 1);
+  data.alloy = { thickness, radius: ref("arch_radius_R") * 1000 / curvature,
+    young: get("young"), poisson: get("nu") };
 }
 const bundle = await build({
   root,
@@ -33,23 +160,10 @@ const rendered = bundle.output.some(
     Object.keys(o.modules).some((path) => path.endsWith("/franken_threed/tools/ingest/three_renderer.mjs")),
 );
 assert(rendered, "FrankenThreeD sibling was not bundled");
-mkdirSync(outDir);
 for (const item of bundle.output) {
   const dest = resolve(outDir, item.fileName === "oboe.html" ? "index.html" : item.fileName);
   mkdirSync(dirname(dest), { recursive: true });
   writeFileSync(dest, item.type === "chunk" ? item.code : item.source, { flag: "wx" });
-}
-for (const take of [...data.takes, ...data.studies]) {
-  assert.equal(take.pages.length, data.studies.includes(take) ? 1 : Math.ceil(data.seconds / data.step));
-  for (const hash of [...take.pages, take.commands]) {
-    if (copied.has(hash)) continue;
-    copied.add(hash);
-    const name = hash + ".bin";
-    const dest = resolve(outDir, name);
-    copyFileSync(resolve(pages, name), dest, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    const page = readFileSync(dest);
-    assert.equal(createHash("sha256").update(page).digest("hex"), hash);
-  }
 }
 copyFileSync(resolve(root, "public/favicon.svg"), resolve(outDir, "favicon.svg"));
 copyFileSync(resolve(root, "../../../franken_threed/LICENSE"), resolve(outDir, "franken_threed-LICENSE.txt"));
@@ -58,8 +172,10 @@ for (const pkg of ["@fontsource-variable/inter", "@fontsource-variable/fraunces"
     resolve(root, "node_modules", pkg, "LICENSE"),
     resolve(outDir, pkg.split("/")[1] + "-LICENSE.txt"),
   );
-console.log(
+console.error(
   outDir,
   data.seconds + " s",
   data.takes.map((t) => t.key),
 );
+console.log(JSON.stringify(readdirSync(outDir, { recursive: true, withFileTypes: true })
+  .filter((f) => f.isFile()).map((f) => resolve(f.parentPath, f.name).slice(outDir.length + 1)).sort()));

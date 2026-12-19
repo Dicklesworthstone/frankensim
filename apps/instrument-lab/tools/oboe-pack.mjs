@@ -9,7 +9,9 @@ import { gzipSync } from "node:zlib";
 import assert from "node:assert/strict";
 import { concertPitches, frequency } from "./oboe-pitch.mjs";
 
-const [folder, receiver] = process.argv.slice(2).map((path) => resolve(path));
+const [folder, receiver] = process.argv.slice(2, 4).map((path) => resolve(path));
+const variant = process.argv[4];
+assert(!variant || ["gold", "foil"].includes(variant));
 const rate = 48000,
   step = 4,
   fs = 20,
@@ -102,7 +104,8 @@ async function pack(gas, commands, seconds, study = false) {
     sources = openSync(flux, "r");
   const header = read(raw, 420);
   assert.equal(header.subarray(0, 4).toString(), "DBR2");
-  assert.deepEqual([...header.subarray(4, 8)], [Number(gas === "dry"), 17, 23, 64]);
+  const kind = study ? 0 : ["breath", "dry", "gold", "foil"].indexOf(gas);
+  assert.deepEqual([...header.subarray(4, 8)], [kind, 17, 23, 64]);
   let offset = 8;
   const rows = (n, m) =>
     Array.from({ length: n }, () => Array.from({ length: m }, () => header.readFloatLE((offset += 4) - 4)));
@@ -190,29 +193,33 @@ async function pack(gas, commands, seconds, study = false) {
 
 // G3. The only intervention is the third vent. No note target, retonguing,
 // support change, reset of the column or modification to the microphone.
-const studies = [];
-for (const [i, name] of ["vent", "plug"].entries())
-  studies.push(
-    await pack(
-      name,
-      Buffer.from(
-        "6720 7696384 7900 0.00036 .69 .1\n46080 7696384 7900 0.00036 0 .1\n" +
-          "48000 " +
-          (i ? 7696384 : 7696388) +
-          " 7900 0.00036 0 .1\n" +
-          "52800 7696384 7900 0.00036 0 .1\n38400 7696384 0 0.00036 .69 .1\n",
+async function ventStudies() {
+  const studies = [];
+  for (const [i, name] of ["vent", "plug"].entries())
+    studies.push(
+      await pack(
+        name,
+        Buffer.from(
+          "6720 7696384 7900 0.00036 .69 .1\n46080 7696384 7900 0.00036 0 .1\n" +
+            "48000 " +
+            (i ? 7696384 : 7696388) +
+            " 7900 0.00036 0 .1\n" +
+            "52800 7696384 7900 0.00036 0 .1\n38400 7696384 0 0.00036 .69 .1\n",
+        ),
+        4,
+        true,
       ),
-      4,
-      true,
-    ),
-  );
-const [vent, plug] = studies.map((t) => t.pitches[0]);
-for (const i of [40, 80, 107, 135]) {
-  assert(Math.abs(plug[i] - 395) < 15);
-  assert(Math.abs(vent[i] / plug[i] - (i === 80 || i === 107 ? 2 : 1)) < 0.06);
+    );
+  const [vent, plug] = studies.map((t) => t.pitches[0]);
+  for (const i of [40, 80, 107, 135]) {
+    assert(Math.abs(plug[i] - 395) < 15);
+    assert(Math.abs(vent[i] / plug[i] - (i === 80 || i === 107 ? 2 : 1)) < 0.06);
+  }
+  return studies;
 }
+const studies = variant ? [] : await ventStudies();
 const takes = [];
-for (const name of ["breath", "dry"]) takes.push(await pack(name, controls, score.seconds));
+for (const name of variant ? [variant] : ["breath", "dry"]) takes.push(await pack(name, controls, score.seconds));
 writeFileSync(
   resolve(dir, "index.json"),
   JSON.stringify({

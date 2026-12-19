@@ -5,7 +5,9 @@ export const rate = 48000,
   traceCount = 240,
   quarter = 253 * width;
 const aperture = 1 + 6 * 48;
-const channels = 6;
+// Each decoded page contains the selected seat only. For a mono
+// receiver the second channel is unused. Probe offsets stay constant.
+const channels = 2;
 export const stride = channels * rate + 4 * quarter + 3000 + 4 * aperture;
 export function capture(page: Float32Array, second: number, tick: number, slow: number, mic: number) {
   const offset = second * stride,
@@ -15,7 +17,7 @@ export function capture(page: Float32Array, second: number, tick: number, slow: 
   const row = slow >= 0 ? 6 + slow : index <= 6 ? index : index === 7 ? 206 : index + 238;
   const power = offset + channels * rate + 4 * quarter;
   const spec = power + 3000 + t * aperture;
-  const at = offset + mic * rate + t * 12000 + 4800;
+  const at = offset + t * 12000 + 4800;
   return {
     page,
     second,
@@ -191,7 +193,7 @@ function spectrogram() {
       channel = mic;
       const audio = new Float32Array(rate * seconds);
       for (let i = 0; i < seconds; i++) {
-        const offset = i * stride + rate * mic;
+        const offset = i * stride;
         audio.set(page.subarray(offset, offset + rate), i * rate);
       }
       const columns = (chart.width = audio.length / hop);
@@ -402,7 +404,7 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
           "Rose marks contact. Sound takes time to reach the mic. Select a trace to freeze it.",
       );
     } else if (mode === "force") {
-      trace(0, "Air on cane", "mN", gold, 240, slow, (i) => sample(i, 120) * 1e3);
+      trace(0, "Air on reed", "mN", gold, 240, slow, (i) => sample(i, 120) * 1e3);
       trace(1, "Elastic return", "mN", teal, 240, slow, (i) => sample(i, 121) * 1e3);
       trace(2, "Blade contact", "mN", rose, 240, slow, (i) => sample(i, 123) * 1e3);
       const total = p[120]! + p[121]! + p[122]! + p[123]! + p[124]!;
@@ -429,14 +431,14 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
     } else if (mode === "work") {
       const cursor = Math.min(249, Math.floor((frame.time % 0.25) * 1000 + 0.00001));
       const net = [0, 0, 0];
-      ["Air → cane", "Into the bore", "Damping loss"].forEach((label, j) => {
+      ["Air → reed", "Into the bore", "Damping loss"].forEach((label, j) => {
         trace(j, label, "mW", [gold, teal, rose][j]!, 250, cursor, (i) => power[i * 3 + j]! * 1000, 2);
         for (let i = 0; i < 250; i++) net[j] = net[j]! + power[3 * i + j]!;
       });
       meter(
         "250 ms · 1 ms means",
         "Work in this quarter second · " +
-          net.map((v, i) => ["cane ", "bore ", "loss "][i] + signed(v, 2)).join(" · ") +
+          net.map((v, i) => ["reed ", "bore ", "loss "][i] + signed(v, 2)).join(" · ") +
           " mJ. Negative power means energy returns.",
       );
     } else {
@@ -1018,7 +1020,7 @@ function cycle(c: Pen, w: number, h: number, { window: a, slow }: Frame) {
       [ymin, ymax] = range(v, vs);
     const X = (x: number) => 45 + ((w - 56) * (x - xmin)) / (xmax - xmin);
     const Y = (y: number) => base - ((base - top - 36) * (y - ymin)) / (ymax - ymin);
-    text(c, 0, top + 20, lane === 0 ? "Air on cane" : "Jet flow", pale, 18, "left", true);
+    text(c, 0, top + 20, lane === 0 ? "Air on reed" : "Jet flow", pale, 18, "left", true);
     text(
       c,
       w,

@@ -144,6 +144,10 @@ HEADERS = f"""/{SITE}/data/audio/*
 
 ORGAN_STUDIO = dict(label="BWV 525", heading="Pipe organ in motion", height=1080,
                     title="Bach’s first organ sonata on seven ranks of open and stopped pipes")
+OBOE_STUDIO = {
+    "label": "Partita", "heading": "Oboe in motion", "height": 1100,
+    "title": "Bach’s Partita in A minor on an oboe with cane and 14K gold reeds",
+}
 
 
 def main() -> None:
@@ -154,6 +158,8 @@ def main() -> None:
                     help="Build the clarinet studio from two verified wind takes")
     ap.add_argument("--organ", nargs=3, type=Path, metavar=("WARM", "COLD", "GOLD"),
                     help="Build the organ studio from three BWV 525 exports")
+    ap.add_argument("--oboe", nargs=3, type=Path, metavar=("CANE", "GOLD", "FOIL"),
+                    help="Build the BWV 1013 studio from three packed take directories")
     args = ap.parse_args()
     data, out = args.data, DIST / SITE
     out.mkdir(parents=True, exist_ok=True)
@@ -176,6 +182,12 @@ def main() -> None:
         built = subprocess.check_output(["node", str(builder), str(out / "organ"),
                                          *map(str, args.organ)], text=True, timeout=120)
         app_files.extend("organ/" + name for name in json.loads(built))
+    if args.oboe:
+        builder = APP.parent / "instrument-lab" / "tools" / "build-oboe.mjs"
+        cane, gold, foil = args.oboe
+        built = subprocess.check_output(["node", str(builder), str(cane), str(out / "oboe"),
+                                         str(gold), str(foil)], text=True, timeout=900)
+        app_files.extend("oboe/" + name for name in json.loads(built))
     page = (APP / "index.html").read_text()
     marker = '<link rel="preconnect"'
     if marker not in page:
@@ -230,6 +242,8 @@ def main() -> None:
                                  title="Puccini’s E lucevan le stelle on a simulated clarinet")
         if args.organ and rel == Path("family/organ.json"):
             doc["studio"] = ORGAN_STUDIO
+        if args.oboe and rel == Path("family/oboe.json"):
+            doc["studio"] = OBOE_STUDIO
         dst = out / "data" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))

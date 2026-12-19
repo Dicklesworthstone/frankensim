@@ -214,6 +214,23 @@ same rate as between the card endpoints. An optional fractional key
 stroke goes through the same travel law as a full stroke. Each subsequent
 gesture clears that limit.
 
+The two optional metal cuts use the PX 0314 material card. Their
+projected mass replaces only the bare cane contribution. The lip mass
+and lip resistance remain, as do the effective pressure area and imposed
+actuator motions. The flat bending and curved shell contributions use
+different wet moduli. The foil cut matches mass and static stiffness,
+without matching loss or channel length. This is a material sensitivity
+study. Rigid walls cannot feed elastic motion back into the air.
+There is no claim about yield, manufacturability or a measured gold oboe.
+
+On the native fine grid, `sample_observed` calls a read-only observer
+after every accepted substep. It reports the reed and inlet pressure.
+The last of six observations coincides with the returned audio frame's
+reed state. If a later substep fails, discard the entire frame just as
+for `sample`. The G5 regression compares two voices for 4,800 frames,
+including all 24 outlet fluxes, power and microphone. The first E study
+checks the decimated overlap independently at packaging.
+
 With outlet observation, each sample reports three mean powers in watts.
 They average the six native products of the blade pressure force and
 velocity, inlet pressure and net inflow, and negative damping force and

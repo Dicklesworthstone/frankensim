@@ -6,7 +6,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout } from "./oboeMechanism";
 
-type Geometry = { bore: number[][]; holes: number[][] };
+type Geometry = { bore: number[][]; holes: number[][]; foil?: { thickness: number; radius: number } };
 type Point = [number, number];
 type XYZ = [number, number, number];
 type Patches = Map<T.Material, T.BufferGeometry[]>;
@@ -165,7 +165,7 @@ function scrapedCane() {
 // The blade derivation supplies 7.1 → 5.2 mm width, 11 mm scrape,
 // 0.06 → 0.48 → 0.58 mm wall and 4.4 mm crown radius. The solver
 // supplies the slit, not an independent deflection at each surface node.
-function cane(parent: T.Group) {
+function cane(parent: T.Group, foil?: Geometry["foil"]) {
   const material = scrapedCane();
   const g = new T.BufferGeometry();
   const xyz: number[] = [], uv: number[] = [], indexes: number[] = [], bend: number[] = [];
@@ -185,8 +185,10 @@ function cane(parent: T.Group) {
     const x = 25 * i / nx, t = Math.min(1, x / 11);
     const sleeve = T.MathUtils.smoothstep(x, 11, 19);
     const halfWidth = mix(mix(3.55, 2.6, t), 1.78, sleeve);
-    const wall = .06 + .42 * T.MathUtils.smoothstep(x, 0, 4) + .1 * T.MathUtils.smoothstep(x, 4, 11);
-    const crown = 4.4 - Math.sqrt(4.4 ** 2 - 2.6 ** 2);
+    const wall = (.06 + .42 * T.MathUtils.smoothstep(x, 0, 4) + .1 * T.MathUtils.smoothstep(x, 4, 11))
+      * mix(foil?.thickness ?? 1, 1, sleeve);
+    const radius = foil?.radius ?? 4.4;
+    const crown = radius - Math.sqrt(radius ** 2 - 2.6 ** 2);
     const height = mix(crown * t, 1.2, sleeve);
     for (let k = 0; k < ring; k++) {
       const outer = k <= nz, u = (outer ? k : ring - k - 1) * 2 / nz - 1;
@@ -493,7 +495,10 @@ function instrument(scene: T.Group, geometry: Geometry) {
   const silk = new T.MeshStandardMaterial({map:grain(0x661323,.32,true),roughness:.5});
   const cork = new T.MeshStandardMaterial({map:grain(0x925627,.71),roughness:.89});
   const parts: Patches = new Map();
-  const open = cane(reed);
+  const classic = new T.Group(), foil = new T.Group();
+  reed.add(classic, foil);
+  const open = cane(classic), openFoil = geometry.foil ? cane(foil,geometry.foil) : undefined;
+  foil.visible = false;
   add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],
     [48.35,3],[48.48,2.93],[48.48,interpolate(bore,48.48)],[25,interpolate(bore,25)],[24.7,1.45]]));
   const winding:Point[] = [[21,1.78],[21.66,1.94],[24,1.93],[31,2.21],[39.5,2.73],[40,2.64]];
@@ -564,7 +569,27 @@ function instrument(scene: T.Group, geometry: Geometry) {
   const contact=mesh(flow,new T.CylinderGeometry(.024,.024,1,16).rotateX(pi/2),
     new T.MeshBasicMaterial({color:0xff6e82,toneMapped:false}));
   const paint = cutaway(field,bore,outside,geometry.holes,wood,silver,gold);
-  function update(view: string, sample: Float32Array, last: Float32Array, change: boolean) {
+  // Use the same geometry and kinematic nodes. Only the foil needs
+  // another surface. Leave pressure colours, annotations and arrows alone.
+  const finish = new T.MeshStandardMaterial({color:0xffc767,metalness:.96,roughness:.19,side:T.DoubleSide});
+  const leaf = finish.clone();
+  leaf.vertexColors=true;
+  leaf.roughness=.32;
+  const fittings = new Map<T.Mesh,T.Material>();
+  for (const group of [body,keyGroup,reed,field]) group.traverse((m)=>{
+    if (m instanceof T.Mesh && m.material instanceof T.MeshStandardMaterial)
+      fittings.set(m,m.material);
+  });
+  let cut=0;
+  function exchange(next:number) {
+    if (next===cut) return;
+    cut=next;
+    foil.visible=next===3;
+    classic.visible=!foil.visible;
+    for (const [m,original] of fittings)
+      m.material = next===0 ? original : original.vertexColors ? leaf : finish;
+  }
+  function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false) {
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed";
     field.visible = view === "bore";
     ports.visible = view === "vents";
@@ -572,9 +597,11 @@ function instrument(scene: T.Group, geometry: Geometry) {
     reed.visible = view !== "bore";
     flow.visible = view === "reed";
     if (reed.visible && (change || sample[2] !== last[2] || sample[hydraulic]!==last[hydraulic] ||
-      sample[openWidth]!==last[openWidth] || sample[spread]!==last[spread])) open(sample);
+      sample[openWidth]!==last[openWidth] || sample[spread]!==last[spread]))
+      (foil.visible && openFoil ? openFoil : open)(sample);
     if (flow.visible) {
       jet(sample[3]!);
+      for (const mark of flow.children) if (mark!==contact) mark.visible=!tip;
       const closed=sample[spread]!>0 ? 1-sample[openWidth]! : sample[2]!<=0 ? 1 : 0;
       contact.visible=closed>0;
       contact.position.set(-.025,0,2.8*(closed-1));
@@ -588,7 +615,7 @@ function instrument(scene: T.Group, geometry: Geometry) {
     });
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i]))) paint(sample);
   }
-  return {model,keys,update};
+  return {model,keys,update,exchange,finish,leaf};
 }
 
 /** Long photographic strip lights in a dark studio keep the contours of
@@ -731,7 +758,7 @@ function fit(stage:T.Group, camera:T.PerspectiveCamera, detail:boolean) {
 // the same screen axes even in the diagonal full-length composition.
 type FocusPort = ReturnType<typeof keywork>[number];
 function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string,
-  focus?: FocusPort) {
+  focus?: FocusPort, tip=false) {
   const aspect = camera.aspect;
   const detail = view === "reed", whole = view === "instrument";
   // Retain a natural perspective through very wide desktop windows.
@@ -742,7 +769,7 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const look = (focus?.angle??0)+(oct ? .81 : .61);
   const eye = (focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
     oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
-    whole ? vector(.71,.87,-.24) : detail ? vector(-.86,.008,.485) :
+    whole ? vector(.71,.87,-.24) : detail ? vector(-.86,.124,.42) :
       view === "bore" ? vector(.18,.35,1) : vector(.21,.32,1)).normalize();
   const floor = stage.getObjectByName("backdrop")!;
   const normal = detail ? eye : vector(0,eye.y,eye.z).normalize();
@@ -767,6 +794,16 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
     vector(mid+offset,oct ? .011 : close ? .009 : view === "bore" ? .061 : view==="vents" ? .024 : 0,0);
   stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
   if((whole && !close) || detail)dist=fit(stage,camera,detail);
+  if(detail && tip) {
+    // Look straight into the channel. Only the reed is visible here.
+    // Omit the axial jet arrow to expose the gap behind it.
+    stage.quaternion.setFromAxisAngle(vector(0,1,0),pi/2);
+    stage.position.set(0,0,0);
+    floor.quaternion.setFromUnitVectors(vector(0,0,1),vector(-1,0,0));
+    floor.position.set(.058,0,0);
+    dist=.010 / (2*aspect*Math.tan(T.MathUtils.degToRad(camera.fov/2)));
+    dist=Math.max(.0091,dist);
+  }
   const concert=stage.getObjectByName("concert")!;
   concert.visible=whole && !close;
   floor.visible=!concert.visible;
@@ -835,13 +872,15 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), {model,keys,update} = instrument(stage,geometry);
+  const stage = studio(scene), {model,keys,update,exchange,finish,leaf} = instrument(stage,geometry);
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
   let busy = false, pending = false, disposed = false, restoring = false, settle = 0;
   let framing = false, bound = false;
-  let framingId = 0;
+  let framingId = 0, tip=false;
+  let variant = "", presented = "";
+  const cut = () => variant === "foil" ? 3 : variant === "gold" ? 2 : 0;
   let focus: FocusPort | undefined;
   const listeners = new AbortController();
   const signal = listeners.signal;
@@ -857,7 +896,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     canvas.setAttribute("aria-busy","true");
     canvas.removeAttribute("data-ready");
     framing=true;
-    frame(stage,camera,controls,view,focus);
+    frame(stage,camera,controls,view,focus,tip);
     framing=false;
   }
   function reset() {
@@ -955,13 +994,16 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     if (busy) {pending=true;return}
     busy=true;
     const target=view, active=renderer, shot=framingId;
-    update(target,sample,last,drawn!==target);
+    exchange(cut());
+    update(target,sample,last,drawn!==target || presented!==variant,tip);
+    presented=variant;
     last.set(sample);
     drawn=target;
     present(active).then(()=>{
       if (disposed || restoring || renderer!==active) return;
       if (view===target && shot===framingId) {
         canvas.dataset.view=canvas.dataset.ready=target;
+        canvas.dataset.variant=presented;
         canvas.removeAttribute("aria-busy");
         canvas.dispatchEvent(new Event("oboe-frame",{bubbles:true}));
       }
@@ -1059,7 +1101,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     controls?.dispose();
     renderer?.dispose();
     if (renderer instanceof T.WebGLRenderer) renderer.forceContextLoss();
-    const materials=new Set<T.Material>();
+    exchange(0);
+    const materials=new Set<T.Material>([finish,leaf]);
     scene.traverse(obj=>{
       if (obj instanceof T.Mesh) {obj.geometry.dispose();materials.add(obj.material)}
       if (obj instanceof T.DirectionalLight) obj.shadow.dispose();
@@ -1092,20 +1135,33 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   restoring=false;
   return {
     get backend(){return backend},
-    draw(name:string, probe:Float32Array) {
+    draw(name:string, probe:Float32Array, next:string) {
       if (disposed) return;
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
       if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
+      const switched=variant!==next;
+      if (switched) {
+        // An old asynchronous frame cannot reveal a new material. Keep
+        // the visitor's orbit and zoom while the new geometry is drawn.
+        variant=next;
+        framingId++;
+        canvas.setAttribute("aria-busy","true");
+        canvas.removeAttribute("data-ready");
+      }
       if (view!==name) {
         focus=undefined;
         view=name;
         reframe();
-      } else if (drawn===view && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
+      } else if (!switched && drawn===view && presented===variant && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
       if(count===hydraulic)sample.fill(0,hydraulic);
       sample.set(row);
       bound=true;
       request();
+    },
+    tip(on:boolean) {
+      tip=on;
+      reset();
     },
     reset,zoom,focusPort,portPoint,axisPoint,dispose,
   };

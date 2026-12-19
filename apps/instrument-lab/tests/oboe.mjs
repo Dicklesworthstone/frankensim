@@ -1,13 +1,14 @@
-// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX
+// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR]
 // Set PLAYWRIGHT_MODULE to the installed Playwright entry point if needed.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
 import { gunzipSync } from "node:zlib";
-const [, , root, folder, engine, prefix] = process.argv;
+const [, , root, folder, engine, prefix, gold, foil] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const index = JSON.parse(readFileSync(resolve(folder, "pages/index.json")));
+const block = (hash) => gunzipSync(readFileSync(resolve(folder, "pages", hash + ".bin")));
 const audioWidth = 6 * 48000,
   stride = audioWidth + 4 * 253 * 132 + 3000 + 4 * 289;
 assert.equal(index.format, 2);
@@ -20,7 +21,7 @@ const server = http.createServer((req, res) => {
   if (!file.startsWith(resolve(root) + "/")) return res.writeHead(403).end();
   try {
     const bad = swap && file.endsWith(".bin");
-    const data = readFileSync(bad ? resolve(root, index.takes[1].pages[0] + ".bin") : file);
+    const data = readFileSync(bad ? resolve(folder, "pages", index.takes[1].pages[0] + ".bin") : file);
     const mime = { ".js": "text/javascript", ".css": "text/css", ".html": "text/html", ".woff2": "font/woff2" };
     res.writeHead(200, { "Content-Type": mime[extname(file)] || "application/octet-stream" });
     res.end(data);
@@ -98,7 +99,7 @@ try {
   const [a, b] = await page.evaluate(() => buffers.map((x) => x.args));
   assert(Math.abs(b[0] - a[0] - 4) < 1e-6);
   const hash = index.takes[0].pages[0];
-  const raw = gunzipSync(readFileSync(resolve(root, hash + ".bin")));
+  const raw = block(hash);
   const played = await page.evaluate(() => Array.from(buffers[0].samples.slice(40000, 42000)));
   assert.deepEqual(
     played,
@@ -231,7 +232,7 @@ try {
   await snap("interference");
   // Independent polar sum at the initial marker, using the stored complex
   // flows from the vented solve after the octave has fallen.
-  const vent = gunzipSync(readFileSync(resolve(root, index.studies[0].pages[0] + ".bin")));
+  const vent = block(index.studies[0].pages[0]);
   const base = 2 * stride + audioWidth + 4 * 253 * 132 + 3000 + 289;
   const omega = 2 * Math.PI * 4 * vent.readFloatLE(4 * base);
   const [w, h] = await page.locator("#field").evaluate((e) => [e.clientWidth, e.clientHeight]);
@@ -324,7 +325,7 @@ try {
       await snap("half-lift-" + i);
     }
     if (!i) {
-      const aperture = gunzipSync(readFileSync(resolve(root, index.takes[1].pages[0] + ".bin")));
+      const aperture = block(index.takes[1].pages[0]);
       const gaps = Array.from({ length: 240 }, (_, j) =>
         aperture.readFloatLE(4 * (audioWidth + (2 * 253 + 6 + j) * 132 + 2)),
       );
@@ -358,6 +359,75 @@ try {
       document.querySelector("#play").getAttribute("aria-label") === "Play",
     index.seconds,
   );
+  if (gold && foil) {
+    await page.selectOption("#room", { index: 4 });
+    await page.click("#material");
+    await page.click("#listenGold");
+    const inspected = async (cut) => {
+      await page.waitForSelector('#oboe[data-variant="' + cut + '"][data-ready="reed"]');
+      await page.waitForFunction(() => document.querySelector("#stamp").textContent === "0.61000 s");
+      await page.waitForSelector("#atelier:not([aria-busy])");
+    };
+    await inspected("foil");
+    assert(await page.isVisible("#goldMethod"));
+    const cards = await page.locator(".specimens small").allTextContents();
+    assert.match(cards[0], /41\.1 mL\/s\s+410 mPa/);
+    assert.match(cards[1], /106\.9 mL\/s\s+2\.07 mPa/);
+    assert.match(cards[2], /39\.8 mL\/s\s+499 mPa/);
+    for (const [dir, cut, index] of [[foil, "foil", 3], [gold, "gold", 2]]) {
+      await page.click('[data-cut="' + index + '"]');
+      await inspected(cut);
+      if (cut === "gold") assert(await page.isDisabled("#touch"));
+      await snap(cut);
+      const recording = JSON.parse(readFileSync(resolve(dir, "pages/index.json")));
+      const data = gunzipSync(readFileSync(resolve(dir, "pages", recording.takes[0].pages[0] + ".bin")));
+      const first = await page.evaluate(() => buffers.length);
+      await page.click("#play");
+      await page.waitForFunction((n) => buffers.length > n, first);
+      await page.click("#play");
+      for (const [key, mic] of [["samples", 4], ["right", 5]]) {
+        const samples = await page.evaluate(([n, k]) => Array.from(buffers[n][k].slice(28800, 30800)), [first, key]);
+        assert.deepEqual(samples, Array.from({ length: 2000 }, (_, i) =>
+          Math.fround(data.readFloatLE(4 * (mic * 48000 + 28800 + i)) / 20)));
+      }
+      await page.click("#listenGold");
+      await inspected(cut);
+    }
+    await page.click('[data-cut="0"]');
+    await inspected("breath");
+    await page.click("#tip");
+    await page.locator("#scrub").fill("22");
+    await page.click("#touch");
+    assert.equal(await page.inputValue("#scrub"), "25");
+    assert.equal(await page.textContent("#cue"), "Open width · 88%");
+    await snap("contact");
+    await page.click("#magnify");
+    await page.waitForSelector("#substep");
+    assert.equal(await page.inputValue("#substep"), "163");
+    assert.equal(await page.textContent("#openness"), "98.8% open");
+    await page.click("#less");
+    assert.equal(await page.textContent("#openness"), "100.0% open");
+    await page.click("#enlarge");
+    await page.click("#crest");
+    assert.equal(await page.inputValue("#substep"), "200");
+    await page.click("#pinch");
+    assert.equal(await page.inputValue("#substep"), "204");
+    assert.equal(await page.textContent("#openness"), "63.2% open");
+    await snap("native");
+    await page.click("#lift");
+    assert.equal(await page.inputValue("#substep"), "247");
+    await page.selectOption("#nativeTake", { index: 2 });
+    await page.waitForSelector("#firstTouch:disabled");
+    await page.selectOption("#nativeTake", { index: 3 });
+    await page.waitForSelector("#firstTouch:enabled");
+    assert.equal(await page.inputValue("#substep"), "111");
+    await page.click("#subplay");
+    await page.waitForFunction(() => document.querySelector("#substep").valueAsNumber > 115);
+    await page.click("#subplay");
+    await page.click("#native summary");
+    console.log("PASS single native steps and the loading peak before minimum aperture");
+    console.log("PASS matching score time, 3 reed measurements, contact, gold and foil stereo samples");
+  }
   swap = true;
   await page.reload();
   await page.waitForFunction(() =>

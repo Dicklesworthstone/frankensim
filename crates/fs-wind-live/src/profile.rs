@@ -32,10 +32,31 @@ pub const CONSERVATOIRE_WET: Description = Description {
     ..CONSERVATOIRE
 };
 
+/// Same playing geometry and air. Only the blade pair is compliant in
+/// this model. A rigid barrel or key cannot distinguish wall materials.
+pub const CONSERVATOIRE_GOLD: Description = Description {
+    alloy: Some(MetalCut::Original),
+    ..CONSERVATOIRE_WET
+};
+
+/// Redesign only the blade section to recover the cane's moving mass
+/// and static compliance. Internal loss and the jet path still change.
+pub const CONSERVATOIRE_FOIL: Description = Description {
+    alloy: Some(MetalCut::Foil),
+    ..CONSERVATOIRE_WET
+};
+
+#[derive(Clone, Copy)]
+enum MetalCut {
+    Original,
+    Foil,
+}
+
 /// An immutable performance with optional lattice or chimney measurements.
 /// All variants use the same hole numbering and fingering chart.
 #[derive(Clone, Copy)]
 pub struct Description {
+    alloy: Option<MetalCut>,
     edge: [f64; 2],
     performance: &'static str,
     lattice: Option<&'static str>,
@@ -45,6 +66,7 @@ pub struct Description {
 }
 
 pub const ORIGINAL: Description = Description {
+    alloy: None,
     edge: [0.; 2],
     performance: CARD,
     lattice: None,
@@ -318,7 +340,7 @@ impl Description {
         // Estimated contact: at one tip thickness (60 µm) of compression
         // the reaction equals the static closing load.
         let force = k * rest;
-        Profile {
+        let mut pair = Profile {
             edge: self.edge,
             pieces,
             ports,
@@ -361,7 +383,11 @@ impl Description {
             window_width: None,
             // The beam is never used for a symmetric pair.
             blade: crate::Blade::reference(26e-6),
+        };
+        if let Some(card) = self.alloy {
+            pair.substitute_blades(card);
         }
+        pair
     }
 
     /// Substitute the estimated Yamaha 4C independently of the body.
@@ -517,6 +543,66 @@ impl Description {
 }
 
 impl Profile {
+    /// G3. The axial bending term scales with E longitudinal,
+    /// the curved shell term with E transverse. Preserve lip mass and viscous
+    /// resistance (the cane card attributes 0.04 of zeta to the material),
+    /// the tongue force, the projected area and the wet contact law.
+    fn substitute_blades(&mut self, cut: MetalCut) {
+        let cane = include_str!(
+            "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
+        );
+        let reference = |key| {
+            cane.lines()
+                .find_map(|line| {
+                    let (name, fields) = line.split_once('\t')?;
+                    if name != key {
+                        return None;
+                    }
+                    fields.split('\t').next()?.parse::<f64>().ok()
+                })
+                .expect("blade mechanics card")
+        };
+        let scalar = |key, units| {
+            use crate::blade::alloy;
+            alloy::scalar(alloy::CARD, key, units).expect("alloy scalar and units")
+        };
+        let e = scalar("young", "Pa");
+        let bend = reference("k_bend_single");
+        let arch = reference("k_shell_single");
+        let density = scalar("density", "kg/m^3") / reference("rho_wet");
+        let b = bend / reference("E_L_wet");
+        let a = arch / reference("E_T_wet");
+        // At thickness scale t and relative curvature c, axial rigidity
+        // varies as t³, arch rigidity as t c². The foil holds rho*t and
+        // the sum of both rigidities fixed. No musical observation enters.
+        let (t, c) = match cut {
+            MetalCut::Original => (1., 1.),
+            MetalCut::Foil => {
+                let t = density.recip();
+                let c = (((bend + arch) / e - b * t.powi(3)) / (a * t)).sqrt();
+                (t, c)
+            }
+        };
+        let ratio = e * (b * t.powi(3) + a * t * c * c) / (bend + arch);
+        let added = 0.5 * reference("m_blade_eff_bare") * (density * t - 1.);
+        self.slit *= t;
+        let loss = scalar("loss", "1");
+        let replace = |p: &mut [f64]| {
+            let [closing, m, k, z] = p else {
+                unreachable!()
+            };
+            let lip = (*z - 0.04) * (*m * *k).sqrt();
+            *m += added;
+            *k *= ratio;
+            *closing *= ratio;
+            *z = lip / (*m * *k).sqrt() + loss / 2.;
+        };
+        replace(&mut self.reed[2..6]);
+        if let Some(load) = &mut self.pinched {
+            replace(&mut load[1..]);
+        }
+    }
+
     // Splice a partial section survey into an assembled duct. The first
     // section is the working barrel, so only its change of length translates
     // the joints. Hold the top of every chimney fixed relative to the axis.
