@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0d191d">
+<title>Allemande · A flute in motion · FrankenSim</title>
+</head>
+<body>
+<main>
+<header>
+  <div class="brand"><svg width="32" height="26" viewBox="0 0 32 26" aria-hidden="true"><path d="M2 15Q9 -9 16 13T30 10M2 10Q9 34 16 13T30 16M2 13H30" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>FrankenSim <small>Instrument Lab</small></div>
+  <button id="about">About the sound <span>↗</span></button>
+</header>
+<div class="heading">
+  <div>
+    <span class="eyebrow">J. S. Bach <i></i> BWV 1013</span>
+    <h1>Allemande</h1>
+    <p>Partita in A minor for solo flute <b>·</b> I</p>
+  </div>
+  <section class="compare">
+    <span class="eyebrow">Air inside the flute</span>
+    <div class="strip" id="gas" aria-label="Choose the air column" role="group">
+      <button aria-pressed="true">Warm <em>26 °C</em></button>
+      <button aria-pressed="false">Cold <em>5 °C</em></button>
+    </div>
+    <span id="medium">Loading performance…</span>
+  </section>
+</div>
+<div id="workbench">
+  <div id="stage"><canvas aria-label="Rotatable silver concert flute"></canvas></div>
+  <div id="scene-error" role="alert"></div>
+  <div id="view-caption"></div>
+  <button id="home" aria-label="Reset camera" title="Reset camera">⟲</button>
+</div>
+<div class="views">
+  <span class="hint">Drag to rotate · scroll to zoom</span>
+  <div class="strip" role="group" aria-label="Choose a view" id="views">
+    <button aria-pressed="true">Flute</button>
+    <button aria-pressed="false">Keys</button>
+    <button aria-pressed="false">Lip plate</button>
+    <button aria-pressed="false">Air column</button>
+  </div>
+  <span id="renderer" class="hint">Starting 3D…</span>
+</div>
+<div class="probes">
+  <section class="reading"><span>Breath</span><div id="breath"></div></section>
+  <section class="reading"><span>Jet speed</span><div id="speed"></div></section>
+  <section class="plot"><div><span id="plot-title"></span><span id="plot-max"></span></div><canvas id="trace"></canvas></section>
+  <section class="reading"><span id="r-label">Peak bore RMS</span><div id="maximum"></div></section>
+</div>
+<section class="player">
+  <div class="transport">
+    <button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12 6 21Z"/></svg></button>
+    <div><strong id="clock">0:00</strong><span id="duration"></span></div>
+    <div id="score"><canvas id="notes"></canvas><input id="seek" type="range" aria-label="Seek through Allemande" min="0" max="1" step=".001" value="0"></div>
+    <div class="now"><strong id="pitch">—</strong><span id="bar">Score</span></div>
+    <div class="steps"><button id="prev" aria-label="Previous note" title="Previous note">‹</button><button id="next" aria-label="Next note" title="Next note">›</button></div>
+  </div>
+  <nav aria-label="Passages">
+    <button data-at="1">Opening</button><button data-at="11">Low D</button>
+    <button data-at="19">First ending</button><button data-at="33">Running line</button>
+    <button data-at="46">Final ascent</button>
+  </nav>
+</section>
+<footer><span id="status" role="status">Checking sound and probes…</span><span>Offline simulation · 48 kHz</span></footer>
+</main>
+<dialog>
+  <form method="dialog"><button aria-label="Close">×</button></form>
+  <span class="eyebrow">Listening notes</span><h2>Inside the flute</h2>
+  <p>One breath stream meets a sharp edge. Sound in the bore bends the jet, which feeds energy back to the air. A change in fingering can move a pressure node or let a different register take over.</p>
+  <p>Try the final ascent in Air column. The shape shows pressure over 8.33 ms. Taller spikes mean more air is oscillating through that opening. In Lip plate the trace shows how the jet moved at the edge during the same interval. The arrows beside the pitch pause at the middle of the previous or next note.</p>
+  <p>Switch to Cold to hear the same player blow into dry air at 5 °C. Warm uses a humid breath mixture at 26.15 °C. Both are independent continuous solves, with the same gestures and the same recital room.</p>
+  <p>The model uses a PF-661 bore reconstruction, estimated vents, split-E fingering and an idealised jet. Keywork, pad lift and exterior finish illustrate the mechanism. The pitch label follows the written score. Each port and the bore trace follow the solver.</p>
+  <p>The room is an image-source calculation from 18 aperture flows. The recording is a listening reference only. No samples from it enter this performance.</p>
+  <p><a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528" target="_blank" rel="noopener">Mutopia score ↗</a> · <a href="https://www.youtube.com/watch?v=BQE9_Sb24io" target="_blank" rel="noopener">Emmanuel Pahud ↗</a></p>
+</dialog>
+<script type="module" src="./src/flute.ts"></script>
+</body>
+</html>

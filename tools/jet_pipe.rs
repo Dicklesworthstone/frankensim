@@ -1,0 +1,352 @@
+---
+[package]
+edition = "2024"
+[dependencies]
+fs-math = { path = "../crates/fs-math" }
+fs-rand = { path = "../crates/fs-rand" }
+---
+#![forbid(unsafe_code)]
+//! Offline moving-port experiment. Compose the actual leaf sources, without
+//! pulling the full flagship workspace into the standalone Cargo script.
+//! The input is geometry and pressure/slot/pad trajectories, never pitches.
+#[allow(dead_code)]
+#[path = "../crates/fs-duct/src/live_duct.rs"]
+mod duct;
+#[allow(dead_code)]
+#[path = "../crates/fs-couple/src/turbulence_noise.rs"]
+mod noise;
+#[allow(dead_code)]
+#[path = "../crates/fs-couple/src/flue_loop/auvray_jet.rs"]
+mod transfer;
+use duct::*;
+use noise::{ButterworthBandGaussian, FLUE_JET_NOISE_KERNEL};
+use std::{
+    env,
+    f64::consts::PI,
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
+use transfer::{AuvrayJet, AuvraySpec};
+
+const RATE: usize = 48000;
+const HISTORY: usize = 4096;
+
+struct Mouth {
+    flow: f64,
+    cut: f64,
+    rim: RadiationRim,
+    noise: ButterworthBandGaussian,
+    past: [f64; HISTORY],
+    pos: usize,
+    spread: bool,
+    strip: bool,
+    exposed_source: bool,
+    finite_angle: bool,
+    work: [f64; 5],
+}
+
+impl Mouth {
+    // Aperture velocity, positive outwards. Auvray's delayed dipole drives
+    // the aperture mass. Use the *same* midpoint flux for the duct, radiation
+    // load and delayed velocity. No state changes ownership at a key change.
+    fn step(
+        &mut self,
+        free: f64,
+        z: f64,
+        gas: GasMedium,
+        dt: f64,
+        jet: &AuvrayJet,
+        drive: [f64; 5],
+        throat: f64,
+        depth: f64,
+    ) -> [f64; 4] {
+        let [p, w, h, span, offset] = drive;
+        let rho = gas.density;
+        let speed = (2.0 * p / rho).sqrt();
+        let travel = jet.transit_s(speed) / dt;
+        let sample = |delay: f64| {
+            if delay < (HISTORY - 1) as f64 {
+                let i = (self.pos + HISTORY - delay.floor() as usize) % HISTORY;
+                let prev = self.past[(i + HISTORY - 1) % HISTORY];
+                self.past[i] + delay.fract() * (prev - self.past[i])
+            } else {
+                0.0
+            }
+        };
+        // Sensitivity to a finite spread of convection speeds. Midpoint
+        // quadrature over de la Cuadra's two limiting channel classes.
+        // The distribution inside these bounds is an assumption.
+        let velocity = if self.spread {
+            (0..12)
+                .map(|i| sample(travel * 0.4 / (0.3 + 0.2 * (i as f64 + 0.5) / 12.0)))
+                .sum::<f64>()
+                / 12.0
+        } else {
+            sample(travel)
+        };
+        // The linear receptivity uses the small-angle slope v/U. A finite
+        // parcel heading has transverse direction cosine v/|(U,v)| instead.
+        // Keep the measured small-signal coefficient and zero at rest.
+        let incident = if self.finite_angle && speed > 0. {
+            speed.hypot(velocity)
+        } else {
+            speed
+        };
+        let eta = jet.receptivity_s(incident) * velocity;
+        let b = jet.half_width_m();
+        let cut = b * span * speed * (1.0 + ((eta - offset) / b).tanh());
+        let strip_area = throat.min(0.0118488 * w);
+        let source_area = if self.exposed_source {
+            strip_area
+        } else {
+            w * span
+        };
+        let dipole = rho * jet.source_length_m() * (cut - self.cut) / (source_area * dt);
+        self.cut = cut;
+        // Verge pressure source at the edge, as on the network jet_noise row.
+        let turbulence = if speed * h / gas.kinematic_viscosity >= 700.0 {
+            1.3e-3 * p * self.noise.step(0.045 * speed / h, 0.115 * speed / h, dt)
+        } else {
+            self.noise.skip();
+            0.0
+        };
+        let mass = 2.0 * rho * depth / (throat * dt);
+        let rim = self.rim.step_impedance();
+        let separation = 0.5 * rho / (0.6 * throat).powi(2);
+        let q = solve_quadratic_flow(
+            free + dipole + turbulence + mass * self.flow + rim * self.rim.flow,
+            mass + z + rim,
+            separation,
+        );
+        // Multiply the midpoint port balance by displaced volume. Positive
+        // duct work leaves the pipe. This local balance excludes jet supply
+        // formation and the duct interior, and is not a whole-system audit.
+        for (total, pressure) in self.work.iter_mut().zip([
+            free - z * q,
+            dipole + turbulence,
+            mass * (q - self.flow),
+            rim * (q - self.rim.flow),
+            separation * q.abs() * q,
+        ]) {
+            *total += pressure * q * dt;
+        }
+        self.flow = 2.0 * q - self.flow;
+        self.rim.flow += self.rim.mass_step * rim * (q - self.rim.flow);
+        // Flow at the jet exits through the uncovered part of the window.
+        // Approximate that strip by the projected front width times reach.
+        self.past[self.pos] = q / if self.strip { strip_area } else { throat };
+        self.pos = (self.pos + 1) % HISTORY;
+        [q, eta, dipole, turbulence]
+    }
+}
+
+fn write(out: &mut impl Write, x: f64) -> std::io::Result<()> {
+    if !(x as f32).is_finite() {
+        return Err(std::io::Error::other("nonfinite probe"));
+    }
+    out.write_all(&(x as f32).to_le_bytes())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let arg = env::args().nth(1).ok_or("give a fresh run directory")?;
+    let dir = Path::new(&arg);
+    let mode = env::args().nth(2).unwrap_or_else(|| "angle".into());
+    if !matches!(
+        mode.as_str(),
+        "single" | "spread" | "strip" | "source" | "angle"
+    ) {
+        return Err("unknown jet experiment".into());
+    }
+    let input = std::fs::read_to_string(dir.join("device.txt"))?;
+    let spec: Vec<f64> = input
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    if spec.len() < 10
+        || spec.iter().any(|v| !v.is_finite() || *v <= 0.)
+        || spec[..3].iter().any(|v| v.fract() != 0.)
+    {
+        return Err("invalid device geometry".into());
+    }
+    let mut fields = spec.iter().copied();
+    let mut get = || fields.next().expect("validated device dimensions");
+    let cells = get() as usize;
+    let sub = get() as usize;
+    let count = get() as usize;
+    let length = get();
+    let stub = get();
+    let throat = get();
+    let depth = get();
+    let gas = GasMedium {
+        density: get(),
+        bulk_modulus: get(),
+        kinematic_viscosity: get(),
+        prandtl: 0.71,
+        gamma: 1.4,
+    };
+    let ext = GasMedium {
+        density: 1.20410543,
+        bulk_modulus: 1.20410543 * 343.233814_f64.powi(2),
+        kinematic_viscosity: 1.51e-5,
+        prandtl: 0.71,
+        gamma: 1.4,
+    };
+    if !(8..=512).contains(&cells)
+        || !(2..=12).contains(&sub)
+        || count > 32
+        || spec.len() != 11 + cells + 4 * count
+    {
+        return Err("invalid grid, substep count or branch dimensions".into());
+    }
+    let dt = 1.0 / (RATE * sub) as f64;
+    if gas.sound_speed() * dt >= 0.8 * length / cells as f64 {
+        return Err("unstable grid, increase substeps".into());
+    }
+    let areas: Vec<_> = (0..=cells).map(|_| PI * get().powi(2)).collect();
+    let ports: Vec<_> = (0..count)
+        .map(|_| SideBranchPortSpec {
+            x_m: get(),
+            radius_m: get(),
+            chimney_m: get(),
+            main_radius_m: get(),
+            radiation_coeff: 0.38,
+        })
+        .collect();
+    let mut mic = ApertureReceiver::new(
+        &ApertureReceiverSpec {
+            mic_position_m: [0., 1.524, 0.],
+            inlet_position_m: [0., 0., 0.],
+            end_position_m: [length, 0., 0.],
+            port_positions_m: ports.iter().map(|p| [p.x_m, 0., 0.]).collect(),
+            exterior: ext,
+            multi_aperture: true,
+            early_reflections: false,
+        },
+        dt,
+        RATE,
+    );
+    let mut bore = BranchedDuct::new(
+        &BranchedDuctSpec {
+            length_m: length,
+            cells,
+            gas_inlet: gas,
+            gas_outlet: gas,
+            gas_exterior: ext,
+            upstream_stub: Some(StubCavitySpec {
+                length_m: stub,
+                area_near_m2: areas[0],
+                area_far_m2: areas[0],
+            }),
+            node_areas_m2: areas,
+            side_ports: ports,
+            corrected_branches: true,
+            termination: TerminationKind::Unflanged,
+        },
+        dt,
+    );
+    let mut mouth = Mouth {
+        flow: 0.,
+        cut: 0.,
+        rim: RadiationRim::new((throat / PI).sqrt(), 0.42 * throat.sqrt(), 0.45, ext, dt),
+        noise: ButterworthBandGaussian::new(14, FLUE_JET_NOISE_KERNEL),
+        past: [0.; HISTORY],
+        pos: 0,
+        spread: mode != "single",
+        strip: matches!(mode.as_str(), "strip" | "source" | "angle"),
+        finite_angle: mode == "angle",
+        exposed_source: mode == "source",
+        work: [0.; 5],
+    };
+    let law = AuvraySpec::new(0.3, 0.4, "Auvray2014-TableI")?;
+    let mut taps = BufWriter::new(File::create_new(dir.join("ports.f32"))?);
+    let mut field = BufWriter::new(File::create_new(dir.join("field.f32"))?);
+    let mut envelope = BufWriter::new(File::create_new(dir.join("rms.f32"))?);
+    let mut power = vec![0.; cells + 1];
+    let mut flux = vec![0.; count + 2];
+    let controls = std::fs::read(dir.join("controls.f32"))?;
+    let stride = 5 + count;
+    if controls.len() % (4 * stride) != 0 || controls.len() < 8 * stride {
+        return Err("invalid gesture dimensions".into());
+    }
+    let knots: Vec<_> = controls
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+        .collect();
+    let mut u = vec![0.; stride];
+    if knots.chunks_exact(stride).any(|row| {
+        row.iter().any(|v| !v.is_finite())
+            || row[0] < 0.
+            || row[1..4].iter().any(|v| *v <= 0.)
+            || row[5..].iter().any(|v| !(0.0..=1.0).contains(v))
+    }) {
+        return Err("invalid pressure, jet geometry or key opening".into());
+    }
+    let mut signal = [0.; 4];
+    for (ms, pair) in knots.windows(2 * stride).step_by(stride).enumerate() {
+        if ms % 100 == 0 && dir.join("STOP").exists() {
+            return Err("cancelled".into());
+        }
+        for s in 0..48 {
+            let a = s as f64 / 48.;
+            for (j, x) in u.iter_mut().enumerate() {
+                *x = pair[j] + a * (pair[stride + j] - pair[j]);
+            }
+            let drive = u[..5].try_into().unwrap();
+            let jet = AuvrayJet::new(law.clone(), u[2], u[1])?;
+            flux.fill(0.);
+            for _ in 0..sub {
+                bore.step(&u[5..], |p, z| {
+                    signal = mouth.step(p, z, gas, dt, &jet, drive, throat, depth);
+                    signal[0]
+                });
+                mic.step(&bore, signal[0], 0.);
+                // Integrate volume through each aperture over the output
+                // interval for the image-source receiver. Do not sum rms.
+                flux[0] += signal[0];
+                flux[1] += bore.end_flow();
+                for (j, q) in flux[2..].iter_mut().enumerate() {
+                    *q += bore.port_flow(j);
+                }
+            }
+            let t = ms * 48 + s;
+            write(&mut taps, mic.decimated_pressure())?;
+            write(&mut taps, flux[0] / sub as f64)?;
+            for &x in &signal[1..] {
+                write(&mut taps, x)?;
+            }
+            for &x in &flux[1..] {
+                write(&mut taps, x / sub as f64)?;
+            }
+            for (i, p) in power.iter_mut().enumerate() {
+                *p += bore.pressure(i).powi(2);
+            }
+            if t % 400 == 0 {
+                for x in &u {
+                    write(&mut field, *x)?;
+                }
+                for i in 0..=cells {
+                    write(&mut field, bore.pressure(i))?;
+                }
+            }
+            if t % 400 == 399 {
+                for p in &mut power {
+                    write(&mut envelope, (*p / 400.).sqrt())?;
+                    *p = 0.;
+                }
+            }
+        }
+    }
+    field.flush()?;
+    envelope.flush()?;
+    taps.flush()?;
+    let [duct, jet, inertia, radiation, separation] = mouth.work;
+    let residual = duct + jet - inertia - radiation - separation;
+    println!(
+        "mouth J: duct={duct:e} jet={jet:e} inertia={inertia:e} radiation={radiation:e} separation={separation:e} residual={residual:e}"
+    );
+    if !residual.is_finite() || separation < 0. || residual.abs() > 1e-10 * (1. + jet.abs()) {
+        return Err("mouth work imbalance".into());
+    }
+    Ok(())
+}
