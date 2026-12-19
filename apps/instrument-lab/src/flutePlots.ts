@@ -361,12 +361,17 @@ export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
   const terms=new Float64Array(v.length);
   let total=0,arrived=false;
+  // Select once per frame. A nonnegative index matching no opening contributes nothing.
+  let first=0,end=18;
+  if(isolated>=0){
+    first=isolated;
+    end=Number.isInteger(first)&&first<18?first+1:0;
+  }
   // Backwards differences of the *signed* 48 kHz flow, interpolated
   // at the travel time. Grey pixels have insufficient recorded history.
   for(let n=0;n<width*height;n++){
     let p=0,valid=true;
-    for(let j=0;j<18;j++){
-      if(isolated>=0&&isolated!==j)continue;
+    for(let j=first;j<end;j++){
       const k=18*n+j;
       if(!amp[k])continue;
       const a=i-delay[k]!,b=Math.floor(a),f=a-b;
