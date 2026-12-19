@@ -32,10 +32,12 @@ On a machine where cargo is the rch shim, set RCH_SHIM_LOCAL_IDE=1 to build loca
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -226,12 +228,19 @@ def cargo(tree, logs, name, *args):
     print(f"== {name}: cargo {shlex.join(args)}", flush=True)
     began = time.monotonic()
     with log.open("w") as out:
+        step = subprocess.Popen(
+            ["cargo", *args], cwd=tree, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True
+        )
         try:
-            code = subprocess.run(
-                ["cargo", *args], cwd=tree, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, timeout=STEP_SECONDS
-            ).returncode
-        except subprocess.TimeoutExpired:
-            raise Refused(f"{name} ran over {STEP_SECONDS // 60} minutes, see {log}")
+            code = step.wait(timeout=STEP_SECONDS)
+        except BaseException as why:
+            # The whole group: a test program is cargo's child and would go on running without it.
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(step.pid, signal.SIGKILL)
+            step.wait()
+            if isinstance(why, subprocess.TimeoutExpired):
+                raise Refused(f"{name} ran over {STEP_SECONDS // 60} minutes, see {log}") from None
+            raise
     text = log.read_text(errors="replace")
     if code:
         shown = [line for line in text.splitlines() if re.match(r"error|VIOLATION|test .* FAILED$|test result: FAILED", line)]
