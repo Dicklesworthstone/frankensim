@@ -132,6 +132,17 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   release into E5 from below and a forward lip motion for the last A
   were rehearsed against register capture in this model. Each audio
   sample interpolates the gestures from 1 ms knots.
+  Across a breath the player shapes one longer arc. Above C5 after the attack,
+  pressure moves partway towards the measured scale. Lip dimensions
+  scale with the square root of pressure to preserve flight time and
+  aspect ratio. The weighting and attack holds are performance choices.
+  On large drops to bottom D the player keeps the long reach, eases
+  jet speed by up to 9% and reduces the opening dimensions and offset
+  by up to 18%. Shortening the reach excited a whistle near 1,770 Hz
+  in the continuous take even when a short trial sounded the low D.
+  Other low notes keep their usual motion. On leaps up to E6 the extra
+  advance is 8% and releases within 110 ms. Both gestures were rehearsed
+  on the model. They do not change the bore or its tuning.
 - Each phrase has a pattern of crisp tongue, light tongue and slur.
   Interval, position, register, length and repeat modify the release.
   A 43 Hz D4 pressure trace supplies the running fluctuations about
@@ -157,6 +168,12 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   One 128-cell bore, four substeps per sample, 48 kHz, seed 14. The jet
   senses transverse velocity across the exposed strip. Finite incidence
   replaces the small-angle slope by the transverse direction cosine.
+  In the `transport` solve, the distance travelled in lip-to-edge spans
+  accumulates as U Δt / W on every substep. The moving span is assumed
+  to stretch uniformly. For each convection fraction γ the displacement
+  at fractional station s uses the velocity from s/γ spans ago, linearly
+  interpolated in distance. A slowing jet therefore keeps disturbances
+  in order. Closing the tongue clears this history while the bore rings on.
   The distribution of convection speeds between 0.3 and 0.5 times jet
   speed is a hypothesis. The hyperbolic tangent is the integrated Bickley
   velocity profile across the edge, upstream of the mouth momentum balance.
@@ -165,7 +182,7 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   load. The riser retains its physical area. The `lip` run uses the
   volume drive, with the span times reach as the source area. The
   optional momentum term and rigid face image are separate trials,
-  excluded from this take. The `footprint` variant uses a Stevens–Shadle
+  excluded from this take. Both `transport` and the `footprint` control use a Stevens–Shadle
   speech turbulence law in the mouth balance. With b = 0.4 times the
   slot height it averages the incident speed across a strip of width
   2b centred on the edge. Integrating sech² over this strip lets the
@@ -213,8 +230,8 @@ export JET_PIPE=$(timeout 100 cargo -Zscript build --release --manifest-path too
 cd apps/instrument-lab
 TMPDIR="$LAB" timeout 180 python3 tools/test_flute.py -v
 render_flute() {
-  timeout 540 python3 tools/flute_allemande.py "$LAB/$1" --binary "$JET_PIPE" --metal "$2" ${3:+"$3"} &&
-  timeout 180 python3 tools/flute_room.py "$LAB/$1" gallery "$LAB/$1-out"
+  timeout 1050 python3 tools/flute_allemande.py "$LAB/$1" --binary "$JET_PIPE" --metal "$2" ${3:+"$3"} &&
+  timeout 600 python3 tools/flute_room.py "$LAB/$1" gallery "$LAB/$1-out"
 }
 render_flute warm silver
 render_flute cold silver --cold
@@ -226,6 +243,13 @@ timeout 110 node tools/build-flute.mjs "$LAB/warm-out" "$LAB/cold-out" "$LAB/stu
   "$LAB/gold-out" "$LAB/ice-out" "$LAB/sweep-out" "$LAB/page"
 FLUTE_PERFORMANCE_DIR="$LAB/page" timeout 40 node --test tests/flute.test.mjs
 ```
+
+For hosting, append `--web-only` to the build command with a fresh output
+directory. It emits the relative paths of the public files as a JSON array
+and skips the offline copies. The Explorer publisher accepts `--flute`
+followed by the same six observer directories in the same order. It adds
+the Allemande to the flute family and embeds the studio at
+`/instrument-tests/#/f/flute/studio`.
 
 A `STOP` file in the solve directory requests cancellation at the next
 100 ms boundary. The G0, G1, G2, G3 and G5 Python cases exercise the compiled binary,
@@ -316,7 +340,7 @@ same-origin frame resizes to the score and laboratory. Starting flute
 playback stops a family clip, and starting a clip pauses the flute.
 A direct link to `?gold=1` works outside an embed as well.
 
-The default silver stereo FLAC and trace occupy 43,807,879 bytes together.
+The default silver stereo FLAC and trace occupy 42,658,289 bytes together.
 The browser verifies two trace parts (each at most 16 MiB) against the
 whole digest. It fetches close-ups in compressed groups of 32 only when
 needed. A movement has 64 pages of these, a study six. It caches three
@@ -329,12 +353,12 @@ images are computed once per open capture.
 
 A switch schedules stop and start on the same audio clock 256 samples
 ahead. While a replacement loads, the old player keeps going. No
-crossfade is inserted. In a stereo Web Audio capture of the rebuilt
-performance, gold began at sample 131,840 and silver returned at
+crossfade is inserted. In a stereo Web Audio capture of the earlier
+`2848e57afa` performance, gold began at sample 131,840 and silver returned at
 260,096. Against the matching decoded FLAC samples over all 413,696
 frames, the maximum difference was 9.90 × 10⁻⁶ of full scale at zero lag.
 
-Local observations, Apple M5 Ultra, headless Chrome with Metal WebGPU,
+Local observations for `2848e57afa`, Apple M5 Ultra, headless Chrome with Metal WebGPU,
 FrankenThreeD Cinematic, 2.2 s of browser animation callbacks per view.
 Each column is one launch. The narrow case is a touch viewport at 2×
 on the same Mac. Both start playback as soon as enabled and switch
@@ -362,6 +386,8 @@ labelled WebGL renderer and still allowed the next metal change. Chrome
 and WebKit were exercised offline and the explorer on loopback.
 
 ## Listening and controls
+
+### Earlier player and browser controls at `2848e57afa`
 
 On 2026-12-19 the agent heard Pahud and two whole warm silver observer
 versions in consecutive seven-second clips at native 48 kHz, left
@@ -419,3 +445,49 @@ The absolute inlet work residuals were 1.07 × 10⁻¹² J in warm silver and
 | Warm 14K | `83f7b3a3b2e76fe6dadcf8502ed7b3c000261fc9953dfc92bef18ba3e2e84b6d` |
 | Cold silver | `45c2ed157f72676ba76ba45b6967886fd3cbe2a59160cd258ebed7f9fef93f40` |
 | Cold 14K | `7cc8c223edb9d9dac1a384b18b14f57e360b4c0ea6b6bccefd7822cee7dc1684` |
+
+### Transport player at `d069a814d2`
+
+The parent revision was `e2b0a7a6ebfae3f6b44ef0b28e7481c1729e05df`.
+For the jet comparison, the same binary built at
+`d069a814d27b99c06d567bfc2d48b65a082dd102` ran both laws against
+the same seven seconds of warm silver controls. The transport probes
+matched the first 29,568,000 bytes of the continuous run, across all
+22 channels. These are SHA-256 digests of the raw little-endian floats.
+
+| Seven-second control | SHA-256 |
+| --- | --- |
+| Player, both runs | `706314ef76852bdc6163d9b7a6d60b4bbcaa4bafd2f84756ef9bf082726f426f` |
+| Ports, footprint | `7215065c301bcf61e47457b718cfd791c53d8537106a2c7ef076ae67c39820fd` |
+| Ports, transport | `f98c3a2606fba3a7ef19787080d034fbc45dbc49b6ce1063b8d8eb3548610ee8` |
+
+The four complete performances share one player trace. Each runs for
+219.18 s. Applying the same spectral diagnostic as above to the 1,022
+events in each performance gives the following counts.
+
+| Run | Mouth flow | Left | Right | Stereo | Stereo within 12 dB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Warm silver | 1,018 | 990 | 1,008 | 1,005 | 1,021 |
+| Warm 14K | 1,019 | 990 | 1,009 | 1,005 | 1,021 |
+| Cold silver | 857 | 821 | 820 | 829 | 1,019 |
+| Cold 14K | 858 | 821 | 820 | 829 | 1,019 |
+
+The stronger competing line on warm silver B♭5 at 30.745 s is 678
+cents above the target in mouth flow. The E4 at 68.065 s is thin on
+both warm takes, with a dominant partial about two octaves high.
+The other two warm mouth exceptions are the F♯ ornaments. The descent
+to D4 at 204.305 s now sounds near 287 Hz. The final A still sounds
+glassy and regular. The earlier warm takes had more dominant
+target peaks. With the player unchanged in cold air, low D and E have
+median mouth peaks 93 and 87 cents flat respectively.
+
+All four absolute inlet work residuals were below 1.22 × 10⁻¹² J. The 24 decoded recordings, including
+the two register studies, matched their PCM digests. These checks
+do not establish perceptual equivalence to a recording.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `09e98f234c0cf091fd0f34cae9a1d4a656d7386283db6cb7d4d597e79651fe6e` |
+| Warm 14K | `00b13880a2573220c602d78d2aba37295555ce0bf5a66c3bfed928f6363791c8` |
+| Cold silver | `51b79723bcfa480507b366c418c37d5fc5677c28ced7c6ef230dd33ae2663997` |
+| Cold 14K | `5d458a5e8126a6c22216aa56f01471e2f3db0b13f50017e2d27957b617f60a42` |

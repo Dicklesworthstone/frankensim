@@ -55,6 +55,8 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   const a=loadTrace(warm.data,'warm',warm.binding);
   const b=loadTrace(cold.data,'cold',cold.binding);
   compatible(a.meta,b.meta);
+  assert.equal(a.meta.jetLaw,'transport');
+  assert.throws(()=>compatible(a.meta,{...b.meta,jetLaw:'footprint'}),/Unpaired/);
   assert.throws(()=>compatible(a.meta,{...b.meta,length:b.meta.length+.001}),/Unpaired/);
   assert.throws(()=>compatible(a.meta,{...a.meta,study:true,gas:b.meta.gas}),/Unpaired/);
   const missing=warm.binding.pages.slice(0,-1);

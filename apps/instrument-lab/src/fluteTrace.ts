@@ -109,7 +109,7 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   const width=meta.scale.length;
   if (reader.getUint32(0)!==0x4a455435 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
       !meta.flight || meta.substeps!==4 ||
-      !meta.axial || meta.jetLaw!=='footprint' || (!meta.study&&(!meta.intake||!meta.suction)) ||
+      !meta.axial || meta.jetLaw!=='transport' || (!meta.study&&(!meta.intake||!meta.suction)) ||
       !binding.sheet || !binding.motion || meta.sheet!==binding.sheet || meta.motion!==binding.motion ||
       meta.metal?.card!==binding.card || binding.card!==(gold?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995') ||
       meta.audio!==binding.audio || meta.cold!==(gas==='cold') || meta.holes.length!==16 ||

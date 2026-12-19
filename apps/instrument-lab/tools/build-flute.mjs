@@ -1,7 +1,7 @@
 // Standalone bundle. Keep takes outside the repository and fail closed on drift.
 import { build } from 'vite';
 import { createHash } from 'node:crypto';
-import { readFileSync, mkdirSync, writeFileSync, copyFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compatible, loadTrace } from '../src/fluteTrace.ts';
@@ -54,9 +54,11 @@ const {output:files}=await build({
 if(!files.some(x=>x.type==='chunk'&&Object.keys(x.modules).some(m=>m.endsWith('franken_threed/tools/ingest/three_renderer.mjs'))))
   throw Error('FrankenThreeD sibling required');
 mkdirSync(outDir);
+const hosted=[];
 const save=(path,bytes)=>{
   mkdirSync(dirname(resolve(outDir,path)),{recursive:true});
   writeFileSync(resolve(outDir,path),bytes,{flag:'wx'});
+  hosted.push(path);
 };
 let html,js,css;
 for(const file of files){
@@ -68,12 +70,15 @@ for(const file of files){
 }
 for(const [key,contents] of Object.entries(raw))save(key,contents);
 for(const [gas,binding] of Object.entries(bindings)) save(gas+'/take.json',JSON.stringify(binding));
-copyFileSync(resolve(root,'../../../franken_threed/LICENSE'),resolve(outDir,'franken_threed-LICENSE.txt'));
+save('franken_threed-LICENSE.txt',readFileSync(resolve(root,'../../../franken_threed/LICENSE')));
 for(const pkg of ['three','@fontsource-variable/inter','@fontsource-variable/fraunces'])
-  copyFileSync(resolve(root,'node_modules',pkg,'LICENSE'),resolve(outDir,pkg.split('/').at(-1)+'-LICENSE.txt'));
+  save(pkg.split('/').at(-1)+'-LICENSE.txt',readFileSync(resolve(root,'node_modules',pkg,'LICENSE')));
+if(!js||!css||!html)throw Error('Incomplete build');
+if(options.includes('--web-only')){
+  console.log(JSON.stringify(hosted));
+}else{
 // The local launcher requests classic scripts on demand. file: forbids
 // fetch in most browsers. The web build reads the original bytes directly.
-if(!js||!css||!html)throw Error('Incomplete build');
 const standalone=html.replace(/<script type="module"[^>]*><\/script>/,'')
   .replace(/<link rel="stylesheet"[^>]*>/,()=>'<style>'+css+'</style>')
   .split('</body>');
@@ -89,3 +94,4 @@ if(options.includes('--portable')){
   append(end);
 }
 console.log(outDir,bindings.warm.pcm,bindings.gold.pcm);
+}
