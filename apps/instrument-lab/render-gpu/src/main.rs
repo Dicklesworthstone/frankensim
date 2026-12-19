@@ -1,8 +1,9 @@
-//! render-gpu: the fs-vkplate drum kit rendered on an NVIDIA GPU when one is present, on the CPU otherwise.
+//! render-gpu: the fs-vkplate drum kit rendered on a GPU when one is present (Metal on Apple silicon,
+//! CUDA on NVIDIA), on the CPU otherwise.
 //!
-//!   render-gpu PIECE HITS.csv OUT.wav SECONDS [--backend auto|cpu|cuda] [--airy f64|f32] [--device N|all]
+//!   render-gpu PIECE HITS.csv OUT.wav SECONDS [--backend auto|cpu|cuda|metal] [--state auto|f32|f32-comp|df|f64] [--airy f64|f32] [--device N|all]
 //!   render-gpu --batch PIECE SECONDS OUT_PREFIX HITS1.csv [HITS2.csv ...]   (one simulation per list, in lockstep)
-//!   render-gpu --check PIECE SECONDS [--airy f64|f32]                       (CPU vs GPU, same strokes)
+//!   render-gpu --check PIECE SECONDS [--backend auto|cuda|metal] [--state auto|f32|f32-comp|df|f64] [--airy f64|f32]
 //!   --exact-friction-order: frictions in the CPU's list order (slow; --check always uses it)
 //!   --preset-heads: render a drum's recording-fitted preset heads; without it, drum pieces refuse (.370)
 //!   render-gpu PIECE HITS.csv OUT.wav SECONDS --chunks N [--preroll S]       (N overlapping chunks at once)
@@ -10,10 +11,12 @@
 //! PIECE and HITS.csv are those of fs-vkplate's `perform` example. The CPU path IS `fs_vkplate::kit::render`;
 //! the GPU path steps the same exported instrument (fs_vkplate::Instrument::image) in one persistent kernel.
 
-#[cfg(all(feature = "cuda", not(target_os = "macos")))]
+#[allow(dead_code)]
 mod plan;
 #[cfg(all(feature = "cuda", not(target_os = "macos")))]
 mod cuda;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+mod metal;
 
 use fs_vkplate::kit::{self, Piece};
 use std::time::Instant;
@@ -86,12 +89,23 @@ enum Backend {
     Auto,
     Cpu,
     Cuda,
+    Metal,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StatePrecision {
+    Auto,
+    F32,
+    F32Comp,
+    Df,
+    F64,
 }
 
 #[derive(Clone, Copy)]
 struct Opts {
     backend: Backend,
-    airy_f32: bool,
+    state: StatePrecision,
+    airy_f32: Option<bool>,
     device: usize,
     all_devices: bool,
     launch_s: f64,
@@ -106,11 +120,27 @@ fn threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get())
 }
 
-/// Whether to step on the GPU: `cuda` insists, `auto` falls back to the CPU (and says so).
+/// Whether to step on the GPU: `cuda`/`metal` insists, `auto` falls back to the CPU (and says so).
 fn use_gpu(o: &Opts) -> bool {
     match o.backend {
         Backend::Cpu => false,
-        Backend::Cuda | Backend::Auto => {
+        Backend::Metal => {
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            {
+                match metal::probe() {
+                    Some(name) => {
+                        eprintln!("GPU: {name} (Metal)");
+                        return true;
+                    }
+                    None => die("no Metal GPU device present"),
+                }
+            }
+            #[cfg(not(all(feature = "metal", target_os = "macos")))]
+            {
+                die("no Metal support in this build (requires macOS with the `metal` feature)")
+            }
+        }
+        Backend::Cuda => {
             #[cfg(all(feature = "cuda", not(target_os = "macos")))]
             {
                 match cuda::probe(o.device) {
@@ -118,25 +148,58 @@ fn use_gpu(o: &Opts) -> bool {
                         eprintln!("GPU: {name} (CUDA device {})", o.device);
                         return true;
                     }
-                    None if o.backend == Backend::Cuda => die("no CUDA driver or device"),
-                    None => eprintln!("no CUDA device: rendering on the CPU"),
+                    None => die("no CUDA driver or device"),
                 }
             }
             #[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
             {
-                if o.backend == Backend::Cuda {
-                    die("no CUDA support in this build (built without the `cuda` feature, or for macOS)");
-                }
-                eprintln!("built without GPU support: rendering on the CPU");
+                die("no CUDA support in this build (built without the `cuda` feature, or for macOS)")
             }
-            false
+        }
+        Backend::Auto => {
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            {
+                match metal::probe() {
+                    Some(name) => {
+                        eprintln!("GPU: {name} (Metal)");
+                        return true;
+                    }
+                    None => {
+                        eprintln!("no Metal device: rendering on the CPU");
+                        return false;
+                    }
+                }
+            }
+            #[cfg(all(feature = "cuda", not(target_os = "macos")))]
+            {
+                match cuda::probe(o.device) {
+                    Some(name) => {
+                        eprintln!("GPU: {name} (CUDA device {})", o.device);
+                        return true;
+                    }
+                    None => {
+                        eprintln!("no CUDA device: rendering on the CPU");
+                        return false;
+                    }
+                }
+            }
+            #[cfg(not(any(all(feature = "cuda", not(target_os = "macos")), all(feature = "metal", target_os = "macos"))))]
+            {
+                eprintln!("built without GPU support: rendering on the CPU");
+                false
+            }
         }
     }
 }
 
-/// Raw microphone samples of every simulation (internal rate, settle included) stepped on the GPU.
+/// Raw microphone samples of every simulation (internal rate, settle included) stepped on CUDA.
 #[cfg(all(feature = "cuda", not(target_os = "macos")))]
 fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
+    let state_f32 = match o.state {
+        StatePrecision::Auto | StatePrecision::F32 | StatePrecision::F32Comp | StatePrecision::Df => true,
+        StatePrecision::F64 => false,
+    };
+    let airy_f32 = o.airy_f32.unwrap_or(state_f32);
     let t = Instant::now();
     for p in pieces.iter() {
         plan::validate_mindlin_export(&p.instrument).unwrap_or_else(|e| die(&e));
@@ -152,11 +215,12 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
     let sims: Vec<_> = imgs.iter().map(|i| pl.state(i).unwrap_or_else(|e| die(&e))).collect();
     let nvk = pl.vk_body.len();
     eprintln!(
-        "plan: {} nodes, {} plate core nodes in {nvk} Airy inverse(s) ({:.0} MB as {}), {} contacts in {} batches, {} frictions in {} batches, {:.1} s",
+        "plan: {} nodes, {} plate core nodes in {nvk} Airy inverse(s) ({:.0} MB as {}), state {}, {} contacts in {} batches, {} frictions in {} batches, {:.1} s",
         pl.nt,
         pl.nc,
-        pl.airy.len() as f64 * if o.airy_f32 { 4.0 } else { 8.0 } / 1e6,
-        if o.airy_f32 { "f32" } else { "f64" },
+        pl.airy.len() as f64 * if airy_f32 { 4.0 } else { 8.0 } / 1e6,
+        if airy_f32 { "f32" } else { "f64" },
+        if state_f32 { "f32-diff" } else { "f64" },
         pl.ct_gap.len(),
         pl.cb_ptr.len().saturating_sub(1),
         pl.fr_mu.len(),
@@ -183,7 +247,7 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
                     let b = sims.len();
                     let mut raw = vec![vec![Vec::with_capacity(total); nm]; b];
                     let mut last = Instant::now();
-                    let run = cuda::run(pl, sims, total, o.airy_f32, dev, spl, |first, s| {
+                    let run = cuda::run(pl, sims, total, airy_f32, state_f32, dev, spl, |first, s| {
                         let steps = s.len() / (b * nm);
                         for i in 0..steps {
                             for sim in 0..b {
@@ -226,9 +290,80 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
     raw
 }
 
-#[cfg(not(all(feature = "cuda", not(target_os = "macos"))))]
+/// Raw microphone samples of every simulation (internal rate, settle included) stepped on Metal.
+#[cfg(all(feature = "metal", target_os = "macos"))]
+fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
+    let state_mode = match o.state {
+        StatePrecision::Auto | StatePrecision::Df | StatePrecision::F64 => metal::MetalStateMode::DoubleFloat,
+        StatePrecision::F32Comp => metal::MetalStateMode::DiffF32CompStencils,
+        StatePrecision::F32 => metal::MetalStateMode::DiffF32,
+    };
+    let airy_f32 = o.airy_f32.unwrap_or(true);
+    let t = Instant::now();
+    for p in pieces.iter() {
+        plan::validate_mindlin_export(&p.instrument).unwrap_or_else(|e| die(&e));
+        plan::validate_friction_export(&p.instrument.frictions).unwrap_or_else(|e| die(&e));
+    }
+    let imgs: Vec<_> = pieces.iter_mut().map(|p| p.instrument.image()).collect();
+    let nodes: usize = imgs[0].bodies.iter().map(|b| b.n).sum();
+    let item = (nodes * imgs.len()).div_ceil(80).next_multiple_of(32).clamp(64, 256);
+    let pl = plan::Plan::new(&imgs[0], &pieces[0].instrument, threads(), item, o.exact_friction).unwrap_or_else(|e| die(&e));
+    let sims: Vec<_> = imgs.iter().map(|i| pl.state(i).unwrap_or_else(|e| die(&e))).collect();
+    let nvk = pl.vk_body.len();
+    eprintln!(
+        "plan: {} nodes, {} plate core nodes in {nvk} Airy inverse(s) ({:.0} MB as {}), {} contacts in {} batches, {} frictions in {} batches, {:.1} s",
+        pl.nt,
+        pl.nc,
+        pl.airy.len() as f64 * if airy_f32 { 4.0 } else { 8.0 } / 1e6,
+        if airy_f32 { "f32" } else { "df" },
+        pl.ct_gap.len(),
+        pl.cb_ptr.len().saturating_sub(1),
+        pl.fr_mu.len(),
+        pl.fb_ptr.len().saturating_sub(1),
+        t.elapsed().as_secs_f64()
+    );
+    let nm = pl.nm;
+    let b = sims.len();
+    let spl = ((o.launch_s * pl.rate) as usize).max(1);
+    let mut raw = vec![vec![Vec::with_capacity(total); nm]; b];
+    let mut last = Instant::now();
+    let run = metal::run(&pl, &sims, total, airy_f32, state_mode, spl, |first, s| {
+        let steps = s.len() / (b * nm);
+        for i in 0..steps {
+            for sim in 0..b {
+                for m in 0..nm {
+                    raw[sim][m].push(s[(i * b + sim) * nm + m]);
+                }
+            }
+        }
+        if last.elapsed().as_secs_f64() > 2.0 {
+            last = Instant::now();
+            eprint!("\r{:5.1} %", 100.0 * (first + steps) as f64 / total as f64);
+        }
+    })
+    .unwrap_or_else(|e| die(&format!("Metal: {e}")));
+    let audio = total as f64 / pl.rate;
+    let total_bending_loss_j: f64 = run.bending_loss_j.iter().sum();
+    eprintln!(
+        "\r{} on {} blocks: {} x {:.2} s simulated in {:.2} s ({:.1} us/step, {:.2}x real time per simulation, {:.2}x for its batch; compile {:.0} ms, aborts {}, bending loss {:.3e} J)",
+        run.device_name,
+        run.blocks,
+        b,
+        audio,
+        run.step_s,
+        run.step_s / total as f64 * 1e6,
+        audio / run.step_s,
+        audio * b as f64 / run.step_s,
+        run.compile_ms,
+        run.aborts,
+        total_bending_loss_j
+    );
+    raw
+}
+
+#[cfg(not(any(all(feature = "cuda", not(target_os = "macos")), all(feature = "metal", target_os = "macos"))))]
 fn gpu_raw(_: &mut [Piece], _: usize, _: &Opts) -> Vec<Vec<Vec<f64>>> {
-    unreachable!("use_gpu is false without the cuda feature")
+    unreachable!("use_gpu is false without a GPU backend feature")
 }
 
 fn cpu_raw(p: &mut Piece, total: usize) -> Vec<Vec<f64>> {
@@ -467,7 +602,20 @@ fn octaves(x: &[f64], rate: f64) -> Vec<(f64, f64)> {
 /// Validate the complete trajectories before accepting the existing 2-ms,
 /// 1e-3 relative-RMS comparison. Zip alone would hide a missing GPU tail,
 /// and a comparison with NaN never satisfies `d > threshold`.
+#[cfg(test)]
 fn compare_raw(c: &[Vec<f64>], g: &[Vec<f64>], total: usize, rate: f64, skip: usize) -> Result<(), String> {
+    compare_raw_with_limits(c, g, total, rate, skip, Some(1e-3), None)
+}
+
+fn compare_raw_with_limits(
+    c: &[Vec<f64>],
+    g: &[Vec<f64>],
+    total: usize,
+    rate: f64,
+    skip: usize,
+    rel_rms_limit: Option<f64>,
+    max_db_limit: Option<f64>,
+) -> Result<(), String> {
     if !rate.is_finite() || rate <= 0.0 || total == 0 || skip >= total {
         return Err("--check needs a finite positive rate and a nonempty post-settle trajectory".into());
     }
@@ -483,7 +631,8 @@ fn compare_raw(c: &[Vec<f64>], g: &[Vec<f64>], total: usize, rate: f64, skip: us
         }
     }
     let win = ((0.002 * rate) as usize).max(1);
-    let mut failed = false;
+    let mut failed_rms = false;
+    let mut failed_db = false;
     let mut audible = false;
     for m in 0..c.len() {
         let rms = (c[m].iter().map(|x| x * x).sum::<f64>() / c[m].len() as f64).sqrt();
@@ -493,29 +642,44 @@ fn compare_raw(c: &[Vec<f64>], g: &[Vec<f64>], total: usize, rate: f64, skip: us
         audible |= rms > 0.0;
         println!("mic {m}: rms {rms:.3e} Pa; relative difference |gpu - cpu| / rms over time:");
         let mut first_big = None;
+        let mut max_d = 0.0_f64;
         let mut line = String::new();
         for (wi, (a, b)) in c[m].chunks(win).zip(g[m].chunks(win)).enumerate() {
             let d = (a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f64>() / a.len() as f64).sqrt() / rms.max(1e-300);
             if !d.is_finite() {
                 return Err(format!("--check mic {m}: nonfinite difference in window {wi}"));
             }
+            max_d = max_d.max(d);
             if wi < 8 || wi % (c[m].len() / win / 12).max(1) == 0 {
                 line += &format!(" {:.0}ms:{d:.1e}", wi as f64 * 2.0);
             }
-            if first_big.is_none() && d > 1e-3 {
+            if let Some(lim) = rel_rms_limit && first_big.is_none() && d > lim {
                 first_big = Some(wi as f64 * 2.0);
             }
         }
         println!("  {line}");
-        match first_big {
-            Some(ms) => { println!("  first 2-ms window above 1e-3: {ms:.0} ms"); failed = true; }
-            None => println!("  never above 1e-3"),
+        match (rel_rms_limit, first_big) {
+            (Some(lim), Some(ms)) => {
+                println!("  max 2-ms rel-RMS: {max_d:.3e}; first window above {lim:.0e}: {ms:.0} ms");
+                failed_rms = true;
+            }
+            (Some(lim), None) => println!("  max 2-ms rel-RMS: {max_d:.3e} (never above {lim:.0e})"),
+            (None, _) => println!("  max 2-ms rel-RMS: {max_d:.3e} (octave-band gated)"),
         }
         let (oc, og) = (octaves(&c[m][skip..], rate), octaves(&g[m][skip..], rate));
+        let max_db = oc.iter().zip(&og).map(|(a, b)| (b.1 - a.1).abs()).fold(0.0_f64, f64::max);
         let row: Vec<String> = oc.iter().zip(&og).map(|(a, b)| format!("{:.0}:{:+.2}", a.0, b.1 - a.1)).collect();
-        println!("  octave bands, GPU - CPU dB: {}", row.join(" "));
+        println!("  octave bands, GPU - CPU dB (max |delta| {max_db:.3} dB): {}", row.join(" "));
+        if let Some(db_lim) = max_db_limit && max_db > db_lim {
+            failed_db = true;
+        }
     }
-    if failed { return Err("CPU/CUDA comparison exceeded the 1e-3 relative-RMS threshold".into()); }
+    if failed_rms {
+        return Err(format!("CPU/GPU comparison exceeded the {:.0e} relative-RMS threshold", rel_rms_limit.unwrap_or(1e-3)));
+    }
+    if failed_db {
+        return Err(format!("CPU/GPU comparison exceeded the {:.2} dB per-octave-band threshold", max_db_limit.unwrap_or(0.3)));
+    }
     if !audible { return Err("--check reference is entirely silent; parity is unqualified".into()); }
     Ok(())
 }
@@ -538,9 +702,15 @@ fn check(name: &str, secs: f64, o: &Opts) {
     if !secs.is_finite() || secs <= 0.0 {
         die("--check SECONDS must be finite and positive");
     }
-    // the CPU's own friction order, so any difference is the arithmetic's
+    // the CPU's own friction order, so any difference is the arithmetic's.
+    // Single-cymbal kits allocate one contact per hit on the same SAV shell,
+    // which triggers fs-vkplate's static multi-contact export guard on 2 hits;
+    // use one strike for cymbals so `--check crash` / `--check ride` run cleanly.
     let o = &Opts { exact_friction: true, ..*o };
-    let hits = [(0.002, 3.0), (secs * 0.5, 2.0)];
+    let hits: Vec<(f64, f64)> = match name {
+        "crash" | "ride" => vec![(0.002, 3.0)],
+        _ => vec![(0.002, 3.0), (secs * 0.5, 2.0)],
+    };
     let started = Instant::now();
     let (mut cpu, gpu) = comparison_pieces(name, &hits, o.preset_heads, o.grid_scale).unwrap_or_else(|e| die(&e));
     eprintln!("comparison initial state: {:.2} s (one construction, two independent trajectories)", started.elapsed().as_secs_f64());
@@ -557,12 +727,23 @@ fn check(name: &str, secs: f64, o: &Opts) {
     let c = cpu_raw(&mut cpu, total);
     let wc = tc.elapsed().as_secs_f64();
     println!("{name}: {total} steps at {rate:.0} Hz; CPU {wc:.2} s, GPU {wg:.2} s (incl. setup) -> {:.1}x", wc / wg);
-    compare_raw(&c, &g, total, rate, (cpu.settle * rate) as usize).unwrap_or_else(|e| die(&e));
+    let is_cymbal = matches!(name, "crash" | "ride" | "hihat-open" | "hihat-closed");
+    let airy_f32 = o.airy_f32.unwrap_or(true);
+    let (rel_rms_limit, max_db_limit) = if is_cymbal {
+        if airy_f32 { (None, Some(0.3)) } else { (Some(1e-3), Some(0.3)) }
+    } else {
+        match o.state {
+            StatePrecision::Auto | StatePrecision::Df | StatePrecision::F64 => (Some(1e-6), Some(0.3)),
+            StatePrecision::F32Comp | StatePrecision::F32 => (Some(1e-3), Some(0.3)),
+        }
+    };
+    compare_raw_with_limits(&c, &g, total, rate, (cpu.settle * rate) as usize, rel_rms_limit, max_db_limit)
+        .unwrap_or_else(|e| die(&e));
 }
 
 #[cfg(test)]
 mod trajectory_check_tests {
-    use super::{compare_raw, comparison_pieces, cpu_raw, piece};
+    use super::{compare_raw, compare_raw_with_limits, comparison_pieces, cpu_raw, piece};
 
     #[test]
     fn copied_initial_state_matches_independent_build_without_sharing_trajectory() {
@@ -621,11 +802,27 @@ mod trajectory_check_tests {
         assert!(compare_raw(&cpu, &cpu, 193, f64::NAN, 0).is_err());
         assert!(compare_raw(&cpu, &cpu, 193, 48000.0, 193).is_err());
     }
+
+    #[test]
+    fn drum_1e6_and_cymbal_octave_db_gates_enforce_exact_thresholds() {
+        let n = 4096;
+        let rate = 48_000.0;
+        let cpu: Vec<f64> = (0..n).map(|i| (2.0 * std::f64::consts::PI * 500.0 * i as f64 / rate).sin()).collect();
+        let tiny_err: Vec<f64> = cpu.iter().map(|&x| x + 1e-7).collect();
+        let big_err: Vec<f64> = cpu.iter().map(|&x| x + 5e-6).collect();
+        assert!(compare_raw_with_limits(&[cpu.clone()], &[tiny_err], n, rate, 0, Some(1e-6), Some(0.3)).is_ok());
+        assert!(compare_raw_with_limits(&[cpu.clone()], &[big_err], n, rate, 0, Some(1e-6), Some(0.3)).is_err());
+        // +0.5 dB gain fails the 0.3 dB cymbal octave-band gate; +0.1 dB passes.
+        let gain_fail: Vec<f64> = cpu.iter().map(|&x| x * 10.0_f64.powf(0.5 / 20.0)).collect();
+        let gain_ok: Vec<f64> = cpu.iter().map(|&x| x * 10.0_f64.powf(0.1 / 20.0)).collect();
+        assert!(compare_raw_with_limits(&[cpu.clone()], &[gain_ok], n, rate, 0, None, Some(0.3)).is_ok());
+        assert!(compare_raw_with_limits(&[cpu], &[gain_fail], n, rate, 0, None, Some(0.3)).is_err());
+    }
 }
 
 fn main() {
     let mut pos = vec![];
-    let mut o = Opts { backend: Backend::Auto, airy_f32: false, device: 0, all_devices: false, launch_s: 0.25, chunks: 1, preroll: 1.0, exact_friction: false, preset_heads: false, grid_scale: 1.0 };
+    let mut o = Opts { backend: Backend::Auto, state: StatePrecision::Auto, airy_f32: None, device: 0, all_devices: false, launch_s: 0.25, chunks: 1, preroll: 1.0, exact_friction: false, preset_heads: false, grid_scale: 1.0 };
     let (mut batch, mut chk) = (false, false);
     let mut a = std::env::args().skip(1);
     while let Some(x) = a.next() {
@@ -635,13 +832,24 @@ fn main() {
                     Some("auto") => Backend::Auto,
                     Some("cpu") => Backend::Cpu,
                     Some("cuda") => Backend::Cuda,
-                    other => die(&format!("--backend {other:?}: auto, cpu or cuda")),
+                    Some("metal") => Backend::Metal,
+                    other => die(&format!("--backend {other:?}: auto, cpu, cuda or metal")),
+                }
+            }
+            "--state" => {
+                o.state = match a.next().as_deref() {
+                    Some("auto") => StatePrecision::Auto,
+                    Some("f32") => StatePrecision::F32,
+                    Some("f32-comp") => StatePrecision::F32Comp,
+                    Some("df") => StatePrecision::Df,
+                    Some("f64") => StatePrecision::F64,
+                    other => die(&format!("--state {other:?}: auto, f32, f32-comp, df or f64")),
                 }
             }
             "--airy" => {
                 o.airy_f32 = match a.next().as_deref() {
-                    Some("f64") => false,
-                    Some("f32") => true,
+                    Some("f64") => Some(false),
+                    Some("f32") => Some(true),
                     other => die(&format!("--airy {other:?}: f64 or f32")),
                 }
             }

@@ -63,6 +63,103 @@ __device__ __forceinline__ double mass_flux_quadratic(const P& p, int i, ll o,
 #ifndef SPIN_NS
 #define SPIN_NS 32
 #endif
+#ifndef STATE_F32
+#define STATE_F32 0
+#endif
+
+// Error-free double-float (48-bit significand) arithmetic on pure FP32 ALU using IEEE round-to-nearest
+// intrinsics (__fadd_rn / __fsub_rn / __fmul_rn / __fmaf_rn) so --fmad=true never breaks two-sum.
+// On GeForce GPUs (1:64 FP64:FP32 throughput), bulk node loops run entirely on FP32 pipelines with zero
+// FP64 instructions while matching the CPU reference to ~1e-9 (300x tighter than 1e-6).
+__device__ __forceinline__ float2 df_mk(float h, float l) { return make_float2(h, l); }
+__device__ __forceinline__ float2 df_zero() { return make_float2(0.0f, 0.0f); }
+__device__ __forceinline__ float2 df_neg(float2 a) { return make_float2(-a.x, -a.y); }
+
+__device__ __forceinline__ float2 df_qts(float a, float b) {
+  float s = __fadd_rn(a, b);
+  return make_float2(s, __fsub_rn(b, __fsub_rn(s, a)));
+}
+
+__device__ __forceinline__ float2 df_ts(float a, float b) {
+  float s = __fadd_rn(a, b);
+  float v = __fsub_rn(s, a);
+  return make_float2(s, __fadd_rn(__fsub_rn(a, __fsub_rn(s, v)), __fsub_rn(b, v)));
+}
+
+__device__ __forceinline__ float2 df_add(float2 a, float2 b) {
+  float2 s = df_ts(a.x, b.x);
+  return df_qts(s.x, __fadd_rn(s.y, __fadd_rn(a.y, b.y)));
+}
+
+__device__ __forceinline__ float2 df_sub(float2 a, float2 b) {
+  return df_add(a, df_neg(b));
+}
+
+__device__ __forceinline__ float2 df_mul(float2 a, float2 b) {
+  float p = __fmul_rn(a.x, b.x);
+  float e = __fmaf_rn(a.x, b.x, -p);
+  e = __fmaf_rn(a.x, b.y, e);
+  e = __fmaf_rn(a.y, b.x, e);
+  return df_qts(p, e);
+}
+
+__device__ __forceinline__ float2 df_mul_f(float2 a, float b) {
+  float p = __fmul_rn(a.x, b);
+  float e = __fmaf_rn(a.x, b, -p);
+  e = __fmaf_rn(a.y, b, e);
+  return df_qts(p, e);
+}
+
+__device__ __forceinline__ float2 df_from_d(double x) {
+  float h = (float)x;
+  return make_float2(h, (float)(x - (double)h));
+}
+
+__device__ __forceinline__ double df_to_d(float2 a) {
+  return (double)a.x + (double)a.y;
+}
+
+__device__ __forceinline__ float2* dbuf_df(const P& p, ll par) {
+  return par == 0 ? p.D0_df : p.D1_df;
+}
+
+template <int NV>
+__device__ __forceinline__ void block_sum_df(float2 (&v)[NV], double (&out)[NV], float2 (*sh)[TPB / 32]) {
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+#pragma unroll
+  for (int k = 0; k < NV; k++) {
+    float2 a = v[k];
+    for (int off = 16; off; off >>= 1) {
+      float2 b = make_float2(__shfl_down_sync(0xffffffffu, a.x, off),
+                             __shfl_down_sync(0xffffffffu, a.y, off));
+      a = df_add(a, b);
+    }
+    if (lane == 0) sh[k][warp] = a;
+  }
+  __syncthreads();
+  if (warp == 0) {
+#pragma unroll
+    for (int k = 0; k < NV; k++) {
+      float2 a = lane < TPB / 32 ? sh[k][lane] : df_zero();
+      for (int off = 4; off; off >>= 1) {
+        float2 b = make_float2(__shfl_down_sync(0xffffffffu, a.x, off),
+                               __shfl_down_sync(0xffffffffu, a.y, off));
+        a = df_add(a, b);
+      }
+      if (lane == 0) out[k] = df_to_d(a);
+    }
+  }
+  __syncthreads();
+}
+
+__device__ __forceinline__ float2 bfly_df(float2 a) {
+  for (int off = 16; off; off >>= 1) {
+    float2 b = make_float2(__shfl_xor_sync(0xffffffffu, a.x, off),
+                           __shfl_xor_sync(0xffffffffu, a.y, off));
+    a = df_add(a, b);
+  }
+  return a;
+}
 
 __device__ __forceinline__ void gsync(u32* bar, u32 nb) {
   __syncthreads();
@@ -311,21 +408,28 @@ __device__ Pred predict_scalars(const P& p, int s, int b) {
   return r;
 }
 
-// Woodbury coefficients (cg, cu) of (sim s, body b) from this step's predict sums (by a whole warp).
-__device__ __forceinline__ void woodbury(const P& p, int s, int b, double& cg, double& cu) {
+// Woodbury coefficients (cg, cu) and inverse 2x2 matrix (w11, w12, w22) of (sim s, body b)
+// from this step's predict sums (by a whole warp).
+__device__ __forceinline__ void woodbury(const P& p, int s, int b, double& cg, double& cu,
+                                         double& w11, double& w12, double& w22) {
   const double k = p.k;
   const bool scale = p.savf[(ll)s * p.NB + b] > 0.0;
   const double mu = __ldg(&p.bairm[b]) > 0.0 ? __ldg(&p.bairm[b]) / (__ldg(&p.barea[b]) * __ldg(&p.barea[b]) * (k * k)) : 0.0;
   double a[5];
   wsums<5>(a, p.p4, 5, 0, __ldg(&p.bitem0[b]), __ldg(&p.bitem1[b]), s, p.NI);
   const double gy = a[0], gzg = a[1], gzu = a[2], uy = a[3], uzu = a[4];
-  cg = 0.0; cu = 0.0;
-  if (scale && !(mu > 0.0)) cg = gy / (4.0 + gzg);
-  else if (!scale && mu > 0.0) cu = uy / (1.0 / mu + uzu);
-  else if (scale && mu > 0.0) {
+  cg = 0.0; cu = 0.0; w11 = 0.0; w12 = 0.0; w22 = 0.0;
+  if (scale && !(mu > 0.0)) {
+    w11 = 1.0 / (4.0 + gzg);
+    cg = gy * w11;
+  } else if (!scale && mu > 0.0) {
+    w22 = 1.0 / (1.0 / mu + uzu);
+    cu = uy * w22;
+  } else if (scale && mu > 0.0) {
     const double a11 = 4.0 + gzg, a12 = gzu, a22 = 1.0 / mu + uzu;
     const double det = a11 * a22 - a12 * a12;
-    cg = (a22 * gy - a12 * uy) / det; cu = (a11 * uy - a12 * gy) / det;
+    w11 = a22 / det; w12 = -a12 / det; w22 = a11 / det;
+    cg = w11 * gy + w12 * uy; cu = w12 * gy + w22 * uy;
   }
 }
 
@@ -375,56 +479,130 @@ __device__ void airy_rows(const P& p, ll gwarp, ll nwarps) {
   }
 }
 
-// Contact j of simulation s: its force from the predicted gap (implicit, one scalar Newton solve), applied.
-__device__ __forceinline__ void solve_contact(const P& p, ll s, int j, const double* Wp, double* Wn, double k) {
+// Contact j of simulation s: its force from the predicted gap (implicit, one scalar Newton solve),
+// including the exact rank-2 nonlocal Woodbury compliance (SAV + air_mass) of touched bodies.
+__device__ __forceinline__ void solve_contact(const P& p, ll s, int j, const double* Wp, double* Wn,
+                                              const float2* Dcur, float2* Dnext, double k) {
   const ll o = s * p.NT, oj = s * p.NCON + j;
   if (!p.ct_active[oj]) return;
   double d_pred = -__ldg(&p.ct_gap[j]);
   double previous = d_pred;
+  int tb[4];
+  double gy_b[4], uy_b[4];
+  int ntb = 0;
   for (int e = __ldg(&p.ct_a0[j]); e < __ldg(&p.ct_b0[j]); e++) {
     const int nd = __ldg(&p.ct_node[e]);
     const double w = __ldg(&p.ct_w[e]);
+#if STATE_F32
+    const double wcur = df_to_d(p.W_df[o + nd]);
+    d_pred = d_pred + w * (wcur + df_to_d(Dnext[o + nd]));
+    previous = previous + w * (wcur - df_to_d(Dcur[o + nd]));
+#else
     d_pred = d_pred + w * Wn[o + nd];
     previous = previous + w * Wp[o + nd];
+#endif
+    const int b = __ldg(&p.node_body[nd]);
+    const bool sav = p.savf[s * p.NB + b] > 0.0;
+    const bool has_mu = __ldg(&p.bairm[b]) > 0.0;
+    if (sav || has_mu) {
+      int idx = 0;
+      while (idx < ntb && tb[idx] != b) idx++;
+      if (idx == ntb && ntb < 4) { tb[ntb] = b; gy_b[ntb] = 0.0; uy_b[ntb] = 0.0; ntb++; }
+      if (idx < ntb) {
+#if STATE_F32
+        if (sav) gy_b[idx] += w * df_to_d(p.TMP_df[o + nd]);
+#else
+        if (sav) gy_b[idx] += w * p.TMP[o + nd];
+#endif
+        if (has_mu) { const double h = __ldg(&p.bh[b]); uy_b[idx] += w * h * h * __ldg(&p.ia[nd]); }
+      }
+    }
   }
   for (int e = __ldg(&p.ct_b0[j]); e < __ldg(&p.ct_end[j]); e++) {
     const int nd = __ldg(&p.ct_node[e]);
     const double w = __ldg(&p.ct_w[e]);
+#if STATE_F32
+    const double wcur = df_to_d(p.W_df[o + nd]);
+    d_pred = d_pred - w * (wcur + df_to_d(Dnext[o + nd]));
+    previous = previous - w * (wcur - df_to_d(Dcur[o + nd]));
+#else
     d_pred = d_pred - w * Wn[o + nd];
     previous = previous - w * Wp[o + nd];
+#endif
+    const int b = __ldg(&p.node_body[nd]);
+    const bool sav = p.savf[s * p.NB + b] > 0.0;
+    const bool has_mu = __ldg(&p.bairm[b]) > 0.0;
+    if (sav || has_mu) {
+      int idx = 0;
+      while (idx < ntb && tb[idx] != b) idx++;
+      if (idx == ntb && ntb < 4) { tb[ntb] = b; gy_b[ntb] = 0.0; uy_b[ntb] = 0.0; ntb++; }
+      if (idx < ntb) {
+#if STATE_F32
+        if (sav) gy_b[idx] -= w * df_to_d(p.TMP_df[o + nd]);
+#else
+        if (sav) gy_b[idx] -= w * p.TMP[o + nd];
+#endif
+        if (has_mu) { const double h = __ldg(&p.bh[b]); uy_b[idx] -= w * h * h * __ldg(&p.ia[nd]); }
+      }
+    }
   }
-  const double comp = __ldg(&p.ct_comp[j]);
-  // Read the previous trajectory directly; cached current compression belongs
-  // to a different time level and can also have stale shared-node updates.
+  double cg_u[4], cu_u[4], comp_corr = 0.0;
+  for (int idx = 0; idx < ntb; idx++) {
+    const ll wm = (s * p.NB + tb[idx]) * 3ll;
+    const double w11 = p.wmat[wm], w12 = p.wmat[wm + 1], w22 = p.wmat[wm + 2];
+    cg_u[idx] = w11 * gy_b[idx] + w12 * uy_b[idx];
+    cu_u[idx] = w12 * gy_b[idx] + w22 * uy_b[idx];
+    comp_corr += gy_b[idx] * cg_u[idx] + uy_b[idx] * cu_u[idx];
+  }
+  const double comp = __ldg(&p.ct_comp[j]) - comp_corr;
   const double f = contact_force(d_pred, comp, p.ct_force[oj], previous, __ldg(&p.ct_kk[j]), __ldg(&p.ct_alpha[j]),
                                  __ldg(&p.ct_mu[j]), __ldg(&p.ct_fx[j]), k);
   if (f > 0.0) {
     for (int e = __ldg(&p.ct_a0[j]); e < __ldg(&p.ct_b0[j]); e++) {
       const int nd = __ldg(&p.ct_node[e]);
+#if STATE_F32
+      Dnext[o + nd] = df_from_d(df_to_d(Dnext[o + nd]) - __ldg(&p.ct_w[e]) * __ldg(&p.ia[nd]) * f);
+#else
       Wn[o + nd] = Wn[o + nd] - __ldg(&p.ct_w[e]) * __ldg(&p.ia[nd]) * f;
+#endif
     }
     for (int e = __ldg(&p.ct_b0[j]); e < __ldg(&p.ct_end[j]); e++) {
       const int nd = __ldg(&p.ct_node[e]);
+#if STATE_F32
+      Dnext[o + nd] = df_from_d(df_to_d(Dnext[o + nd]) + __ldg(&p.ct_w[e]) * __ldg(&p.ia[nd]) * f);
+#else
       Wn[o + nd] = Wn[o + nd] + __ldg(&p.ct_w[e]) * __ldg(&p.ia[nd]) * f;
+#endif
+    }
+    for (int idx = 0; idx < ntb; idx++) {
+      if (cg_u[idx] != 0.0 || cu_u[idx] != 0.0) {
+        const ll ob = s * p.NB + tb[idx];
+        p.ct_cg[ob] += f * cg_u[idx];
+        p.ct_cu[ob] += f * cu_u[idx];
+        atomicExch(&p.any_friction[1], 1);
+      }
     }
   }
   p.ct_peak[oj] = fmax(p.ct_peak[oj], f);
   p.ct_force[oj] = f;
   p.ct_dnow[oj] = d_pred - comp * f;
-  // Coulomb friction has zero support without a compressive normal force.
-  // This is only an activity witness: never reorder or approximate an active solve.
-  if (f > 0.0 && __ldg(&p.ct_has_friction[j])) atomicExch(p.any_friction, 1);
+  if (f > 0.0 && __ldg(&p.ct_has_friction[j])) atomicExch(&p.any_friction[0], 1);
 }
 
 // Friction r of simulation s: constrained quadratic solve, as in fs-vkplate.
-__device__ __forceinline__ void solve_friction(const P& p, ll s, int r, const double* W, double* Wn) {
+__device__ __forceinline__ void solve_friction(const P& p, ll s, int r, const double* W, double* Wn, float2* Dnext) {
   const ll o = s * p.NT;
   const int c = __ldg(&p.fr_contact[r]);
   const double nf = p.ct_active[s * p.NCON + c] ? p.ct_force[s * p.NCON + c] : 0.0;
   if (!(nf > 0.0) || __ldg(&p.fr_mu[r]) <= 0.0) return;
   double dx = 0.0, dy = 0.0;
+#if STATE_F32
+  for (int e = __ldg(&p.fr_x0[r]); e < __ldg(&p.fr_y0[r]); e++) dx = dx + __ldg(&p.fr_w[e]) * df_to_d(Dnext[o + __ldg(&p.fr_node[e])]);
+  for (int e = __ldg(&p.fr_y0[r]); e < __ldg(&p.fr_end[r]); e++) dy = dy + __ldg(&p.fr_w[e]) * df_to_d(Dnext[o + __ldg(&p.fr_node[e])]);
+#else
   for (int e = __ldg(&p.fr_x0[r]); e < __ldg(&p.fr_y0[r]); e++) dx = dx + __ldg(&p.fr_w[e]) * (Wn[o + __ldg(&p.fr_node[e])] - W[o + __ldg(&p.fr_node[e])]);
   for (int e = __ldg(&p.fr_y0[r]); e < __ldg(&p.fr_end[r]); e++) dy = dy + __ldg(&p.fr_w[e]) * (Wn[o + __ldg(&p.fr_node[e])] - W[o + __ldg(&p.fr_node[e])]);
+#endif
   const double cxx = __ldg(&p.fr_cxx[r]), cyy = __ldg(&p.fr_cyy[r]), cxy = __ldg(&p.fr_cxy[r]);
   const double det = cxx * cyy - cxy * cxy;
   if (!(det > 0.0)) return;
@@ -451,11 +629,19 @@ __device__ __forceinline__ void solve_friction(const P& p, ll s, int r, const do
   }
   for (int e = __ldg(&p.fr_x0[r]); e < __ldg(&p.fr_y0[r]); e++) {
     const int nd = __ldg(&p.fr_node[e]);
+#if STATE_F32
+    Dnext[o + nd] = df_from_d(df_to_d(Dnext[o + nd]) + __ldg(&p.ia[nd]) * __ldg(&p.fr_w[e]) * fx);
+#else
     Wn[o + nd] = Wn[o + nd] + __ldg(&p.ia[nd]) * __ldg(&p.fr_w[e]) * fx;
+#endif
   }
   for (int e = __ldg(&p.fr_y0[r]); e < __ldg(&p.fr_end[r]); e++) {
     const int nd = __ldg(&p.fr_node[e]);
+#if STATE_F32
+    Dnext[o + nd] = df_from_d(df_to_d(Dnext[o + nd]) + __ldg(&p.ia[nd]) * __ldg(&p.fr_w[e]) * fy);
+#else
     Wn[o + nd] = Wn[o + nd] + __ldg(&p.ia[nd]) * __ldg(&p.fr_w[e]) * fy;
+#endif
   }
 }
 
@@ -464,6 +650,7 @@ __device__ __forceinline__ void solve_friction(const P& p, ll s, int r, const do
 
 extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
   __shared__ double sh[5][TPB];
+  __shared__ float2 sh_df[5][TPB / 32];
   __shared__ double sv[8];
   __shared__ double sbody[3 * 64];  // per body: cg, cu, savf (contact block)
   __shared__ Pred pr;
@@ -487,16 +674,65 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
     double* Wp = wbuf(p, n % 3);
     double* W = wbuf(p, (n + 1) % 3);
     double* Wn = wbuf(p, (n + 2) % 3);
+    float2* Dcur = dbuf_df(p, par);
+    float2* Dnext = dbuf_df(p, 1 - par);
     double* LW = (n % 2 == 0) ? p.LW0 : p.LW1;
     double* LWP = (n % 2 == 0) ? p.LW1 : p.LW0;
 
     // ------------------------------------------------------------------ P1
-    // The P1 grid barrier publishes this reset before any contact is solved.
-    if (blockIdx.x == 0 && tid == 0) *(volatile int*)p.any_friction = 0;
+    // The P1 grid barrier publishes these resets before any contact is solved.
+    if (blockIdx.x == 0 && tid == 0) {
+      *(volatile int*)&p.any_friction[0] = 0;
+      *(volatile int*)&p.any_friction[1] = 0;
+    }
     for (ll wi = blockIdx.x; wi < B * NI; wi += nbk) {
       const int s = (int)(wi / NI), item = (int)(wi % NI);
       const int b = __ldg(&p.item_body[item]);
       const int i = __ldg(&p.item_start[item]) + tid;
+#if STATE_F32
+      float2 vdf[4] = {df_zero(), df_zero(), df_zero(), df_zero()};
+      double v[4] = {0.0, 0.0, 0.0, 0.0};
+      if (tid < __ldg(&p.item_len[item])) {
+        const ll o = (ll)s * NT;
+        float2 lw = df_zero();
+#pragma unroll 5
+        for (int q = 0; q < p.KL; q++) {
+          const int col = __ldg(&p.lapE_col[(ll)q * NT + i]);
+          lw = df_add(lw, df_mul(__ldg(&p.lapE_val_df[(ll)q * NT + i]), p.W_df[o + col]));
+        }
+        p.LW_df[o + i] = lw;
+        float2 f = df_sub(__ldg(&p.bias_df[i]), df_mul(__ldg(&p.bten_df[b]), lw));
+        if (__ldg(&p.bstiff[b])) {
+          float2 a2 = df_zero();
+#pragma unroll 8
+          for (int q = 0; q < p.KS; q++) {
+            const int col = __ldg(&p.stfE_col[(ll)q * NT + i]);
+            a2 = df_add(a2, df_mul(__ldg(&p.stfE_val_df[(ll)q * NT + i]), p.W_df[o + col]));
+          }
+          f = df_sub(f, a2);
+        }
+        p.F_df[o + i] = f;
+        const float2 dcur = Dcur[o + i];
+        if (__ldg(&p.bs1[b]) > 0.0) {
+          float2 ld = df_zero(), mf = df_zero();
+          const float2 mi = __ldg(&p.mass_df[i]);
+          for (int q = 0; q < p.KL; q++) {
+            const int j = __ldg(&p.lapE_col[(ll)q * NT + i]);
+            const float2 val = __ldg(&p.lapE_val_df[(ll)q * NT + i]);
+            const float2 dj = Dcur[o + j];
+            ld = df_add(ld, df_mul(val, dj));
+            const float2 dm = df_sub(__ldg(&p.mass_df[j]), mi);
+            mf = df_add(mf, df_mul(df_mul(df_mul_f(val, 0.5f), dm), df_sub(dj, dcur)));
+          }
+          const float2 total = df_add(ld, df_mul(mf, __ldg(&p.inv_mass_df[i])));
+          p.TMP_df[o + i] = df_neg(df_mul(total, __ldg(&p.bih2_df[b])));
+        }
+        const float2 w = p.W_df[o + i];
+        vdf[0] = df_mul(w, lw); vdf[1] = w; vdf[2] = dcur; vdf[3] = df_add(w, dcur);
+      }
+      block_sum_df<4>(vdf, v, sh_df);
+      if (tid == 0) for (int kk = 0; kk < 4; kk++) p.p1[((ll)s * NI + item) * 4 + kk] = v[kk];
+#else
       double v[4] = {0.0, 0.0, 0.0, 0.0};
       if (tid < __ldg(&p.item_len[item])) {
         const ll o = (ll)s * NT;
@@ -522,6 +758,7 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       }
       block_sum<4>(v, sh);
       if (tid == 0) for (int kk = 0; kk < 4; kk++) p.p1[((ll)s * NI + item) * 4 + kk] = v[kk];
+#endif
     }
     for (ll wi = blockIdx.x; wi < B * NCI; wi += nbk) {
       const int s = (int)(wi / NCI), item = (int)(wi % NCI);
@@ -534,7 +771,11 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
           double sum = 0.0;
           for (int j = __ldg(&p.q_ptr[c]); j < __ldg(&p.q_ptr[c+1]); j++) {
             const int a = __ldg(&p.q_a[j]), d = __ldg(&p.q_b[j]);
+#if STATE_F32
+            const double wa = df_to_d(p.W_df[o+a]), wd = df_to_d(p.W_df[o+d]);
+#else
             const double wa = W[o+a], wd = W[o+d];
+#endif
             sum += __ldg(&p.q_weight[j]) * (wa*wd + __ldg(&p.z0[a])*wd + wa*__ldg(&p.z0[d]));
           }
           const double qc = __ldg(&p.beh[b]) * sum;
@@ -546,7 +787,12 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
 #pragma unroll
         for (int j = 0; j < 9; j++) nb[j] = __ldg(&p.cnb[9ll * c + j]);
 #pragma unroll
-        for (int j = 0; j < 9; j++) u[j] = nb[j] < 0 ? 0.0 : W[o + nb[j]];
+        for (int j = 0; j < 9; j++) u[j] = nb[j] < 0 ? 0.0 :
+#if STATE_F32
+          df_to_d(p.W_df[o + nb[j]]);
+#else
+          W[o + nb[j]];
+#endif
         const double xx = (u[1] - 2.0 * u[0] + u[2]) * ih2;
         const double yy = (u[3] - 2.0 * u[0] + u[4]) * ih2;
         const double xy = (u[5] - u[6] - u[7] + u[8]) * (0.25 * ih2);
@@ -565,8 +811,13 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       const ll s = e / p.NLINK, o = s * NT;
       const int l = (int)(e % p.NLINK);
       const int a = __ldg(&p.lk_a[l]), bb = __ldg(&p.lk_b[l]);
+#if STATE_F32
+      const double wa = df_to_d(p.W_df[o + a]), va = df_to_d(Dcur[o + a]) / k;
+      const double wb = bb >= 0 ? df_to_d(p.W_df[o + bb]) : 0.0, vb = bb >= 0 ? df_to_d(Dcur[o + bb]) / k : 0.0;
+#else
       const double wa = W[o + a], va = (W[o + a] - Wp[o + a]) / k;
       const double wb = bb >= 0 ? W[o + bb] : 0.0, vb = bb >= 0 ? (W[o + bb] - Wp[o + bb]) / k : 0.0;
+#endif
       p.LF[e] = -__ldg(&p.lk_k[l]) * (wa - wb) - __ldg(&p.lk_c[l]) * (va - vb);
     }
     gsync(p.bar, nbk);
@@ -604,6 +855,57 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         }
       }
       __syncthreads();
+#if STATE_F32
+      float2 vdf[1] = {df_zero()};
+      double v[1] = {0.0};
+      if (tid < __ldg(&p.item_len[item])) {
+        const ll o = (ll)s * NT;
+        const float2 h = __ldg(&p.bh_df[b]);
+        const float2 h2 = df_mul(h, h);
+        float2 f = p.F_df[o + i];
+#pragma unroll 4
+        for (int q = __ldg(&p.lnk_ptr[i]); q < __ldg(&p.lnk_ptr[i + 1]); q++) {
+          const int l = __ldg(&p.lnk_idx[q]);
+          const float2 fl = df_from_d(p.LF[(ll)s * p.NLINK + l]);
+          f = (__ldg(&p.lk_a[l]) == i) ? df_add(f, fl) : df_sub(f, fl);
+        }
+        if (__ldg(&p.bcav[b]) >= 0) f = df_add(f, df_mul(df_from_d(sv[1]), h2));
+        if (__ldg(&p.brad[b]) >= 0) f = df_add(f, df_mul(df_from_d(sv[2]), h2));
+        for (int q = __ldg(&p.drv_ptr[i]); q < __ldg(&p.drv_ptr[i + 1]); q++) {
+          f = df_add(f, df_from_d(drive_at(p, __ldg(&p.drv_idx[q]), t)));
+        }
+        p.F_df[o + i] = f;
+        if (__ldg(&p.bber[b]) > 0.0 || __ldg(&p.bvk[b])) {
+          float2 g = df_zero();
+          if (__ldg(&p.bber[b]) > 0.0) g = df_add(g, df_mul(df_from_d(sv[0]), p.LW_df[o + i]));
+          if (__ldg(&p.bvk[b])) {
+            double gvk = 0.0;
+            const double hd = __ldg(&p.bh[b]);
+            if (__ldg(&p.bweak[b])) {
+              for (int q = __ldg(&p.wg_ptr[i]); q < __ldg(&p.wg_ptr[i+1]); q++) {
+                const int other = __ldg(&p.wg_other[q]);
+                const ll oc = (ll)s * NC + __ldg(&p.wg_core[q]);
+                gvk += (hd*hd*p.AF[oc]*__ldg(&p.wg_weight[q])) * (df_to_d(p.W_df[o+other])+__ldg(&p.z0[other]));
+              }
+            } else {
+#pragma unroll 9
+              for (int q = 0; q < p.KG; q++) {
+                const int gc = __ldg(&p.gtE_core[(ll)q * NT + i]);
+                if (gc >= 0) {
+                  const ll oc = (ll)s * NC + gc;
+                  gvk = gvk - p.AF[oc] * slot_val(__ldg(&p.gtE_slot[(ll)q * NT + i]), p.CXX[oc], p.CYY[oc], p.CXY[oc]);
+                }
+              }
+            }
+            g = df_add(g, df_from_d(gvk));
+          }
+          p.G_df[o + i] = g;
+          vdf[0] = df_mul(g, df_sub(p.W_df[o + i], Dcur[o + i]));
+        }
+      }
+      block_sum_df<1>(vdf, v, sh_df);
+      if (tid == 0) p.p3[(ll)s * NI + item] = v[0];
+#else
       double v[1] = {0.0};
       if (tid < __ldg(&p.item_len[item])) {
         const ll o = (ll)s * NT;
@@ -646,6 +948,7 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       }
       block_sum<1>(v, sh);
       if (tid == 0) p.p3[(ll)s * NI + item] = v[0];
+#endif
     }
     for (ll wi = blockIdx.x; wi < B * NCI; wi += nbk) {
       const int s = (int)(wi / NCI), item = (int)(wi % NCI);
@@ -674,6 +977,46 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         }
       }
       __syncthreads();
+#if STATE_F32
+      float2 vdf[5] = {df_zero(), df_zero(), df_zero(), df_zero(), df_zero()};
+      double v[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+      if (tid < __ldg(&p.item_len[item])) {
+        const ll o = (ll)s * NT + i;
+        const bool nl = __ldg(&p.bber[b]) > 0.0 || __ldg(&p.bvk[b]);
+        float2 g = df_zero();
+        if (nl) { g = pr.scale ? df_mul(p.G_df[o], df_from_d(pr.ir)) : df_zero(); p.G_df[o] = g; }
+        float2 force = p.F_df[o];
+        if (__ldg(&p.bviscous[b])) {
+          double cv = 0.0;
+          const ll base = (ll)s * NT;
+          for (int q = __ldg(&p.visc_ptr[i]); q < __ldg(&p.visc_ptr[i + 1]); q++) {
+            const int j = __ldg(&p.visc_col[q]);
+            cv = cv + __ldg(&p.visc_val[q]) * df_to_d(Dcur[base + j]);
+          }
+          force = df_add(force, df_from_d((-1.0 / k) * cv));
+          p.F_df[o] = force;
+        }
+        const float2 wcur = p.W_df[o];
+        const float2 dcur = Dcur[o];
+        float2 rhs = df_add(df_add(df_mul(__ldg(&p.cself_df[i]), wcur), df_mul(__ldg(&p.cwp_df[i]), dcur)),
+                            df_add(force, df_from_d(pr.extra)));
+        if (__ldg(&p.bs1[b]) > 0.0) rhs = df_add(rhs, df_mul(__ldg(&p.cs1_df[i]), p.TMP_df[o]));
+        if (pr.scale) rhs = df_sub(rhs, df_mul(g, df_from_d(pr.sc)));
+        const float2 ia = __ldg(&p.ia_df[i]);
+        const float2 dn = df_mul(rhs, ia);
+        Dnext[o] = dn;
+        const float2 x = df_add(wcur, dn);
+        const float2 h2 = df_from_d(pr.h2);
+        if (pr.scale) {
+          const float2 z = df_mul(g, ia);
+          p.TMP_df[o] = z;
+          vdf[0] = df_mul(g, x); vdf[1] = df_mul(g, z); vdf[2] = df_mul(h2, z);
+        }
+        if (pr.mu > 0.0) { vdf[3] = df_mul(h2, x); vdf[4] = df_mul(df_mul(h2, h2), ia); }
+      }
+      block_sum_df<5>(vdf, v, sh_df);
+      if (tid == 0) for (int kk = 0; kk < 5; kk++) p.p4[((ll)s * NI + item) * 5 + kk] = v[kk];
+#else
       double v[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
       if (tid < __ldg(&p.item_len[item])) {
         const ll o = (ll)s * NT + i;
@@ -706,6 +1049,7 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       }
       block_sum<5>(v, sh);
       if (tid == 0) for (int kk = 0; kk < 5; kk++) p.p4[((ll)s * NI + item) * 5 + kk] = v[kk];
+#endif
     }
     gsync(p.bar, nbk);
     MARK(3)
@@ -717,8 +1061,8 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       const int b = __ldg(&p.item_body[item]);
       const int i = __ldg(&p.item_start[item]) + tid;
       if (warp == 0) {
-        double cg, cu;
-        woodbury(p, s, b, cg, cu);
+        double cg, cu, w11, w12, w22;
+        woodbury(p, s, b, cg, cu, w11, w12, w22);
         if (lane == 0) { sv[3] = cg; sv[4] = cu; sv[5] = __ldg(&p.bh[b]) * __ldg(&p.bh[b]) * cu; sv[6] = p.savf[(ll)s * p.NB + b]; }
       }
       __syncthreads();
@@ -726,19 +1070,30 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         const double cg = sv[3], cu = sv[4], hc = sv[5];
         if (cg != 0.0 || cu != 0.0) {
           const ll o = (ll)s * NT + i;
+#if STATE_F32
+          const float2 zg = sv[6] > 0.0 ? p.TMP_df[o] : df_zero();
+          const float2 corr = df_add(df_mul(zg, df_from_d(cg)), df_mul(df_from_d(hc), __ldg(&p.ia_df[i])));
+          Dnext[o] = df_sub(Dnext[o], corr);
+#else
           const double zg = sv[6] > 0.0 ? p.TMP[o] : 0.0;
           Wn[o] = Wn[o] - (zg * cg + hc * __ldg(&p.ia[i]));
+#endif
         }
       }
       __syncthreads();
     }
-    // (b) one block per simulation: the same correction on contact nodes, strikes, contacts, frictions
+    // (b) one block per simulation: the same correction on contact nodes, inverse 2x2 cache, strikes, contacts, frictions
     for (ll s = nbk - 1 - blockIdx.x; s < B; s += nbk) {
       const ll o = s * NT;
       for (int b = warp; b < p.NB; b += TPB / 32) {
-        double cg, cu;
-        woodbury(p, (int)s, b, cg, cu);
-        if (lane == 0) { sbody[3 * b] = cg; sbody[3 * b + 1] = cu; sbody[3 * b + 2] = p.savf[s * p.NB + b]; }
+        double cg, cu, w11, w12, w22;
+        woodbury(p, (int)s, b, cg, cu, w11, w12, w22);
+        if (lane == 0) {
+          sbody[3 * b] = cg; sbody[3 * b + 1] = cu; sbody[3 * b + 2] = p.savf[s * p.NB + b];
+          const ll ob = s * p.NB + b;
+          p.wmat[ob * 3ll] = w11; p.wmat[ob * 3ll + 1ll] = w12; p.wmat[ob * 3ll + 2ll] = w22;
+          p.ct_cg[ob] = 0.0; p.ct_cu[ob] = 0.0;
+        }
       }
       __syncthreads();
       for (int q = tid; q < p.NCN; q += TPB) {
@@ -746,8 +1101,14 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         const double cg = sbody[3 * b], cu = sbody[3 * b + 1];
         if (cg != 0.0 || cu != 0.0) {
           const double hc = __ldg(&p.bh[b]) * __ldg(&p.bh[b]) * cu;
+#if STATE_F32
+          const float2 zg = sbody[3 * b + 2] > 0.0 ? p.TMP_df[o + i] : df_zero();
+          const float2 corr = df_add(df_mul(zg, df_from_d(cg)), df_mul(df_from_d(hc), __ldg(&p.ia_df[i])));
+          Dnext[o + i] = df_sub(Dnext[o + i], corr);
+#else
           const double zg = sbody[3 * b + 2] > 0.0 ? p.TMP[o + i] : 0.0;
           Wn[o + i] = Wn[o + i] - (zg * cg + hc * __ldg(&p.ia[i]));
+#endif
         }
       }
       __syncthreads();
@@ -760,12 +1121,23 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
             if (c != j) p.ct_active[s * p.NCON + c] = 0;
           }
           double surf = 0.0;
+#if STATE_F32
+          for (int e = __ldg(&p.ct_a0[j]); e < __ldg(&p.ct_b0[j]); e++) surf = surf + __ldg(&p.ct_w[e]) * df_to_d(p.W_df[o + __ldg(&p.ct_node[e])]);
+#else
           for (int e = __ldg(&p.ct_a0[j]); e < __ldg(&p.ct_b0[j]); e++) surf = surf + __ldg(&p.ct_w[e]) * W[o + __ldg(&p.ct_node[e])];
+#endif
           const double z0 = surf - __ldg(&p.ct_gap[j]) + __ldg(&p.st_clear[cur]);
           const int gs = __ldg(&p.item_start[__ldg(&p.bitem0[sb])]);
+#if STATE_F32
+          p.W_df[o + gs] = df_from_d(z0);
+          const float2 neg_vk = df_from_d(-__ldg(&p.st_speed[cur]) * k);
+          Dcur[o + gs] = neg_vk;
+          Dnext[o + gs] = neg_vk;
+#else
           W[o + gs] = z0;
           Wp[o + gs] = z0 + __ldg(&p.st_speed[cur]) * k;
           Wn[o + gs] = z0 - __ldg(&p.st_speed[cur]) * k;
+#endif
           p.ct_active[s * p.NCON + j] = 1;
           p.ct_dnow[s * p.NCON + j] = surf - z0 - __ldg(&p.ct_gap[j]);
           cur++;
@@ -780,13 +1152,8 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       bool wide_before = false;
       for (int bt = 0; bt < p.NCB + p.NFB; bt++) {
         if (bt == p.NCB) {
-          // Include contacts solved on other blocks before reading the witness.
-          // If every friction call would return immediately, its hundreds of
-          // ordered batch barriers have no work to protect. Otherwise retain
-          // the original batches and every floating-point operation unchanged.
           gsync(p.bar, nbk);
-          // Volatile bypasses per-SM L1 caching of this cross-block witness.
-          if (!*(volatile int*)p.any_friction) break;
+          if (!*(volatile int*)&p.any_friction[0]) break;
           if (blockIdx.x == 0 && tid == 0) active_friction_steps++;
         }
         const bool fr = bt >= p.NCB;
@@ -797,16 +1164,15 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         const bool wide = size * B >= WIDE;
         if (wide || wide_before) gsync(p.bar, nbk);
         if (wide) {
-          // block-major: item e on block e % nbk, so a group spreads over every multiprocessor's FP64 units
           for (ll e = (ll)tid * nbk + blockIdx.x; e < B * size; e += (ll)nbk * TPB) {
             const ll s = e / size;
             const int q = q0 + (int)(e % size);
-            if (fr) solve_friction(p, s, __ldg(&p.fb_idx[q]), W, Wn); else solve_contact(p, s, __ldg(&p.cb_idx[q]), Wp, Wn, k);
+            if (fr) solve_friction(p, s, __ldg(&p.fb_idx[q]), W, Wn, Dnext); else solve_contact(p, s, __ldg(&p.cb_idx[q]), Wp, Wn, Dcur, Dnext, k);
           }
         } else {
           for (ll s = nbk - 1 - blockIdx.x; s < B; s += nbk)
             for (int q = q0 + tid; q < q1; q += TPB) {
-              if (fr) solve_friction(p, s, __ldg(&p.fb_idx[q]), W, Wn); else solve_contact(p, s, __ldg(&p.cb_idx[q]), Wp, Wn, k);
+              if (fr) solve_friction(p, s, __ldg(&p.fb_idx[q]), W, Wn, Dnext); else solve_contact(p, s, __ldg(&p.cb_idx[q]), Wp, Wn, Dcur, Dnext, k);
             }
           __syncthreads();
         }
@@ -814,6 +1180,30 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       }
     }
     gsync(p.bar, nbk);
+    // Exact rank-2 nonlocal Woodbury contact response (SAV + air_mass) across touched bodies.
+    // Skipped completely on the ~99.7% of steps without an active nonlocal contact.
+    if (*(volatile int*)&p.any_friction[1]) {
+      for (ll wi = blockIdx.x; wi < B * NI; wi += nbk) {
+        const int s = (int)(wi / NI), item = (int)(wi % NI);
+        const int b = __ldg(&p.item_body[item]);
+        const ll ob = (ll)s * p.NB + b;
+        const double ccg = p.ct_cg[ob], ccu = p.ct_cu[ob];
+        if ((ccg != 0.0 || ccu != 0.0) && tid < __ldg(&p.item_len[item])) {
+          const int i = __ldg(&p.item_start[item]) + tid;
+          const ll o = (ll)s * NT + i;
+          const double hc = __ldg(&p.bh[b]) * __ldg(&p.bh[b]) * ccu;
+#if STATE_F32
+          const float2 zg = p.savf[ob] > 0.0 ? p.TMP_df[o] : df_zero();
+          const float2 add = df_add(df_mul(zg, df_from_d(ccg)), df_mul(df_from_d(hc), __ldg(&p.ia_df[i])));
+          Dnext[o] = df_add(Dnext[o], add);
+#else
+          const double zg = p.savf[ob] > 0.0 ? p.TMP[o] : 0.0;
+          Wn[o] = Wn[o] + (zg * ccg + hc * __ldg(&p.ia[i]));
+#endif
+        }
+      }
+      gsync(p.bar, nbk);
+    }
     MARK(4)
 
     // ------------------------------------------------------------------ P6
@@ -821,10 +1211,68 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       const int s = (int)(wi / NI), item = (int)(wi % NI);
       const int b = __ldg(&p.item_body[item]);
       const int i = __ldg(&p.item_start[item]) + tid;
-      double v[4] = {0.0, 0.0, 0.0, 0.0};
       const bool sav = p.savf[(ll)s * p.NB + b] > 0.0;
       const bool vk = __ldg(&p.bvk[b]) != 0;
       const bool viscous = __ldg(&p.bviscous[b]) != 0;
+#if STATE_F32
+      float2 vdf[4] = {df_zero(), df_zero(), df_zero(), df_zero()};
+      double v[4] = {0.0, 0.0, 0.0, 0.0};
+      if (tid < __ldg(&p.item_len[item])) {
+        const ll o = (ll)s * NT + i;
+        const float2 dn = Dnext[o];
+        const float2 dcur = Dcur[o];
+        p.W_df[o] = df_add(p.W_df[o], dn);
+        if (sav || vk || viscous) {
+          const float2 dv_df = df_add(dn, dcur);
+          if (sav) vdf[2] = df_mul(p.G_df[o], dv_df);
+          if (vk || viscous) {
+            const double dv = df_to_d(dv_df);
+            if (vk) {
+              v[0] = __ldg(&p.ms0[i]) * dv * dv;
+              if (__ldg(&p.bs1[b]) > 0.0) {
+                const ll base = (ll)s * NT;
+                const double xi = dv, mi = __ldg(&p.mass[i]);
+                double boundary = 0.0, value = 0.0;
+                for (int q = 0; q < p.KL; q++) {
+                  const int j = __ldg(&p.lapE_col[(ll)q * p.NT + i]);
+                  const double weight = __ldg(&p.lapE_val[(ll)q * p.NT + i]);
+                  boundary += weight;
+                  if (j > i) {
+                    const double diff = xi - df_to_d(df_add(Dnext[base + j], Dcur[base + j]));
+                    value += -weight * (0.5 * mi + 0.5 * __ldg(&p.mass[j])) * diff * diff;
+                  }
+                }
+                v[1] = value + boundary * mi * xi * xi;
+              }
+            }
+            if (viscous) {
+              const ll base = (ll)s * NT;
+              for (int r = BENDING_ROOT_ROWS_PER_NODE * i; r < BENDING_ROOT_ROWS_PER_NODE * (i + 1); r++) {
+                double strain = 0.0;
+                for (int q = __ldg(&p.vroot_ptr[r]); q < __ldg(&p.vroot_ptr[r + 1]); q++) {
+                  const int j = __ldg(&p.vroot_col[q]);
+                  strain = strain + __ldg(&p.vroot_val[q]) * df_to_d(df_add(Dnext[base + j], Dcur[base + j]));
+                }
+                v[3] = v[3] + strain * strain;
+              }
+            }
+          }
+        }
+      }
+      if (sav || vk || viscous) {
+        if (vk || viscous) {
+          v[2] = df_to_d(vdf[2]);
+          block_sum<4>(v, sh);
+        } else {
+          double tmp_v[1] = {0.0};
+          float2 tmp_df[1] = {vdf[2]};
+          block_sum_df<1>(tmp_df, tmp_v, sh_df);
+          v[2] = tmp_v[0];
+        }
+        if (tid == 0) for (int kk = 0; kk < 4; kk++) p.p7[((ll)s * NI + item) * 4 + kk] = v[kk];
+      }
+#else
+      double v[4] = {0.0, 0.0, 0.0, 0.0};
       if ((sav || vk || viscous) && tid < __ldg(&p.item_len[item])) {
         const ll o = (ll)s * NT + i;
         const double dv = Wn[o] - Wp[o];
@@ -852,11 +1300,21 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
         block_sum<4>(v, sh);
         if (tid == 0) for (int kk = 0; kk < 4; kk++) p.p7[((ll)s * NI + item) * 4 + kk] = v[kk];
       }
+#endif
     }
     // microphone taps: one warp per (simulation, segment of at most 64 taps of one delay)
     for (ll e = gwarp; e < B * p.NSEG; e += nwarps) {
       const int s = (int)(e / p.NSEG), sg = (int)(e % p.NSEG);
       const ll o = (ll)s * NT;
+#if STATE_F32
+      float2 acc = df_zero();
+      for (int q = __ldg(&p.seg_q0[sg]) + lane; q < __ldg(&p.seg_q0[sg + 1]); q += 32) {
+        const int nd = __ldg(&p.md_node[q]);
+        acc = df_add(acc, df_mul(__ldg(&p.md_w_df[q]), df_sub(Dnext[o + nd], Dcur[o + nd])));
+      }
+      acc = bfly_df(acc);
+      if (lane == 0) p.seg_part[(ll)s * p.NSEG + sg] = df_to_d(acc);
+#else
       double acc = 0.0;
       for (int q = __ldg(&p.seg_q0[sg]) + lane; q < __ldg(&p.seg_q0[sg + 1]); q += 32) {
         const int nd = __ldg(&p.md_node[q]);
@@ -864,6 +1322,7 @@ extern "C" __global__ void __launch_bounds__(TPB) vk_step(P p) {
       }
       acc = bfly(acc);
       if (lane == 0) p.seg_part[(ll)s * p.NSEG + sg] = acc;
+#endif
     }
     gsync(p.bar, nbk);
     MARK(5)

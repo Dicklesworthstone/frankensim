@@ -116,6 +116,25 @@ mod friction_export_tests {
     }
 }
 
+/// Split one `f64` into a double-float `(hi, lo)` pair (`hi + lo == x` to ~48 significant bits).
+#[inline]
+pub fn to_df(x: f64) -> [f32; 2] {
+    let hi = x as f32;
+    let lo = (x - f64::from(hi)) as f32;
+    [hi, lo]
+}
+
+/// Convert a slice of `f64` values into double-float `(hi, lo)` pairs.
+pub fn to_df_slice(v: &[f64]) -> Vec<[f32; 2]> {
+    v.iter().map(|&x| to_df(x)).collect()
+}
+
+/// Recombine a double-float `(hi, lo)` pair into `f64`.
+#[inline]
+pub fn from_df(p: [f32; 2]) -> f64 {
+    f64::from(p[0]) + f64::from(p[1])
+}
+
 #[derive(Default)]
 pub struct Plan {
     pub nt: usize,
@@ -134,10 +153,15 @@ pub struct Plan {
     viscosity_sources: Vec<Option<(PlaneStressViscosity, f64)>>,
     pub body_off: Vec<usize>,
     // per node
+    pub node_body: Vec<i32>,
     pub bias: Vec<f64>,
     pub ia: Vec<f64>,
     pub cw: Vec<f64>,
     pub cwp: Vec<f64>,
+    /// Exact difference-form self-displacement weight `cw[i] - cwp[i] - 1/ia[i]`
+    /// so `d_{n+1} = w_{n+1} - w_n = ia * (cself * w_n + cwp * d_n + force)` has
+    /// zero cancellation against `w_n` on leapfrog nodes (`cself == 0` for mass+s0 damping).
+    pub cself: Vec<f64>,
     pub cs1: Vec<f64>,
     pub ms0: Vec<f64>,
     pub mass: Vec<f64>,
@@ -487,11 +511,13 @@ impl Plan {
             p.viscosity_sources.push(source.map(|(v, a)| (v.clone(), a)));
             p.bviscous.push(source.is_some() as i32);
             for i in 0..b.n {
+                p.node_body.push(i32s(bi));
                 p.bias.push(b.bias[i]);
                 let [ia, cw, cwp, cs1] = b.cf[i];
                 p.ia.push(ia);
                 p.cw.push(cw);
                 p.cwp.push(cwp);
+                p.cself.push(cw - cwp - 1.0 / ia);
                 p.cs1.push(cs1);
                 p.ms0.push(b.mass[i] * b.s0[i]);
                 p.mass.push(b.mass[i]);
@@ -996,5 +1022,34 @@ impl Plan {
             }
         }
         Ok(s)
+    }
+}
+
+#[cfg(test)]
+mod difference_form_tests {
+    use super::*;
+
+    #[test]
+    fn double_float_round_trip_and_zero_cself_on_leapfrog_drum_nodes() {
+        for x in [0.0, -0.0, 1.0, -1.234_567_890_123_45e-6, 1.0 / 96_000.0, 1.234_567_89e11] {
+            let pair = to_df(x);
+            let back = from_df(pair);
+            let err = (back - x).abs();
+            let scale = x.abs().max(1e-30);
+            assert!(err <= 1e-13 * scale, "x={x:e}, back={back:e}, err={err:e}");
+        }
+        let mut ins = fs_vkplate::kit::drum(&fs_vkplate::kit::kick(), &[]).unwrap().instrument;
+        let image = ins.image();
+        let plan = Plan::new(&image, &ins, 2, 256, true).unwrap();
+        assert_eq!(plan.cself.len(), plan.nt);
+        assert_eq!(plan.node_body.len(), plan.nt);
+        for (i, &cs) in plan.cself.iter().enumerate() {
+            assert!(cs.is_finite(), "nonfinite cself at node {i}");
+            let scale = plan.cw[i].abs().max(1.0);
+            assert!(
+                cs.abs() <= 1e-12 * scale,
+                "expected exact leapfrog cancellation cself~=0 at node {i}, got {cs:e} (scale {scale:e})"
+            );
+        }
     }
 }

@@ -27,7 +27,12 @@ params! {
     NFR: "ll", NFB: "ll", NCAV: "ll", NRAD: "ll", NLINK: "ll", NDRV: "ll", NVK: "ll", RINGTOT: "ll",
     NROWS: "ll", NCN: "ll", NSEG: "ll", KL: "ll", KS: "ll", KG: "ll", steps: "ll", n0: "ll", gstep0: "ll", k: "double", rate: "double",
     gas_density: "double", gas_bulk_modulus: "double",
-    bias: "double*", ia: "double*", cw: "double*", cwp: "double*", cs1: "double*", ms0: "double*", mass: "double*", z0: "double*",
+    bias: "double*", ia: "double*", cw: "double*", cwp: "double*", cself: "double*", cs1: "double*", ms0: "double*", mass: "double*", z0: "double*",
+    node_body: "int*",
+    bias_df: "float2*", ia_df: "float2*", cwp_df: "float2*", cself_df: "float2*", cs1_df: "float2*",
+    mass_df: "float2*", inv_mass_df: "float2*", lapE_val_df: "float2*", stfE_val_df: "float2*",
+    bten_df: "float2*", bih2_df: "float2*", bh_df: "float2*", md_w_df: "float2*",
+    W_df: "float2*", D0_df: "float2*", D1_df: "float2*", LW_df: "float2*", F_df: "float2*", G_df: "float2*", TMP_df: "float2*",
     lapE_col: "int*", lapE_val: "double*", stfE_col: "int*", stfE_val: "double*", gtE_core: "int*", gtE_slot: "int*",
     visc_ptr: "int*", visc_col: "int*", visc_val: "double*", vroot_ptr: "int*", vroot_col: "int*", vroot_val: "double*", bviscous: "int*",
     bstiff: "int*",
@@ -52,6 +57,7 @@ params! {
     ct_alpha: "double*", ct_mu: "double*", ct_comp: "double*", ct_fx: "int*", cb_ptr: "int*", cb_idx: "int*",
     ct_active: "int*", ct_force: "double*", ct_dnow: "double*", ct_peak: "double*",
     ct_has_friction: "int*", any_friction: "int*",
+    wmat: "double*", ct_cg: "double*", ct_cu: "double*",
     bc_ptr: "int*", bc_idx: "int*",
     fr_x0: "int*", fr_y0: "int*", fr_end: "int*", fr_node: "int*", fr_w: "double*", fr_contact: "int*", fr_mu: "double*",
     fr_cxx: "double*", fr_cyy: "double*", fr_cxy: "double*", fb_ptr: "int*", fb_idx: "int*", fr_force: "double*",
@@ -70,15 +76,16 @@ fn gb(airy_f32: bool) -> usize {
     if airy_f32 { 16 } else { 4 }
 }
 
-fn source(airy_f32: bool) -> String {
+fn source(airy_f32: bool, state_f32: bool) -> String {
     let mut s = String::from("typedef long long ll;\nstruct P {\n");
     for (name, ty) in PARAMS_C {
         s += &format!("  {ty} {name};\n");
     }
     s += "};\n";
+    let eff_airy_f32 = airy_f32 || state_f32;
     s += &format!(
-        "#define GB {}\n#define AIRY_F32 {}\n#define SPIN_NS {}\n",
-        gb(airy_f32), airy_f32 as i32,
+        "#define GB {}\n#define AIRY_F32 {}\n#define STATE_F32 {}\n#define SPIN_NS {}\n",
+        gb(eff_airy_f32), eff_airy_f32 as i32, state_f32 as i32,
         std::env::var("RENDER_GPU_SPIN_NS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(32)
     );
     s += &format!("#define BENDING_ROOT_ROWS_PER_NODE {}\n", fs_vkplate::BENDING_ROOT_ROWS_PER_NODE);
@@ -133,10 +140,15 @@ fn nvrtc_cubin(src: &str, opts: &[String]) -> Result<Vec<u8>, String> {
 /// copy ~/.cache/fs-render-gpu over.
 pub fn precompile(arch: &str) -> Result<(), String> {
     let arch: &'static str = Box::leak(arch.to_string().into_boxed_str());
-    for f32_airy in [false, true] {
+    for (f32_airy, f32_state) in [(false, false), (true, false), (true, true)] {
         let t = std::time::Instant::now();
-        compile(&source(f32_airy), arch)?;
-        eprintln!("{arch} airy {}: {:.1} s", if f32_airy { "f32" } else { "f64" }, t.elapsed().as_secs_f64());
+        compile(&source(f32_airy, f32_state), arch)?;
+        eprintln!(
+            "{arch} state {} airy {}: {:.1} s",
+            if f32_state { "f32-diff" } else { "f64" },
+            if f32_airy { "f32" } else { "f64" },
+            t.elapsed().as_secs_f64()
+        );
     }
     Ok(())
 }
@@ -226,11 +238,13 @@ pub fn run(
     sims: &[SimState],
     total: usize,
     airy_f32: bool,
+    state_f32: bool,
     device: usize,
     steps_per_launch: usize,
     mut on_block: impl FnMut(usize, &[f64]),
 ) -> Result<Run, String> {
     let b = sims.len();
+    let eff_airy_f32 = airy_f32 || state_f32;
     let ctx = CudaContext::new(device).map_err(e)?;
     let stream = ctx.default_stream();
     let name = ctx.name().map_err(e)?;
@@ -239,7 +253,7 @@ pub fn run(
     let sms = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).map_err(e)? as u32;
     let t0 = std::time::Instant::now();
     let arch: &'static str = Box::leak(format!("sm_{major}{minor}").into_boxed_str());
-    let module = ctx.load_module(compile(&source(airy_f32), arch)?).map_err(e)?;
+    let module = ctx.load_module(compile(&source(eff_airy_f32, state_f32), arch)?).map_err(e)?;
     let func = module.load_function("vk_step").map_err(e)?;
     let compile_ms = t0.elapsed().as_secs_f64() * 1e3;
     let mut m = Mem { stream: stream.clone(), f64s: vec![], f32s: vec![], i32s: vec![], i64s: vec![], u32s: vec![] };
@@ -257,8 +271,40 @@ pub fn run(
         gas_density: plan.gas_density.to_bits(), gas_bulk_modulus: plan.gas_bulk_modulus.to_bits(),
         ..Default::default()
     };
-    p.bias = m.f64(&plan.bias)?; p.ia = m.f64(&plan.ia)?; p.cw = m.f64(&plan.cw)?; p.cwp = m.f64(&plan.cwp)?;
+    p.bias = m.f64(&plan.bias)?; p.ia = m.f64(&plan.ia)?; p.cw = m.f64(&plan.cw)?; p.cwp = m.f64(&plan.cwp)?; p.cself = m.f64(&plan.cself)?;
     p.cs1 = m.f64(&plan.cs1)?; p.ms0 = m.f64(&plan.ms0)?; p.mass = m.f64(&plan.mass)?; p.z0 = m.f64(&plan.z0)?;
+    p.node_body = m.i32(&plan.node_body)?;
+    let bih2: Vec<f64> = plan.bh.iter().map(|&h| 1.0 / (h * h)).collect();
+    let to_df_flat = |v: &[f64]| -> Vec<f32> {
+        let mut out = Vec::with_capacity(v.len() * 2);
+        for &x in v {
+            let [hi, lo] = crate::plan::to_df(x);
+            out.push(hi);
+            out.push(lo);
+        }
+        out
+    };
+    if state_f32 {
+        let inv_mass: Vec<f64> = plan.mass.iter().map(|&x| if x > 0.0 { 1.0 / x } else { 0.0 }).collect();
+        p.bias_df = m.f32(&to_df_flat(&plan.bias))?;
+        p.ia_df = m.f32(&to_df_flat(&plan.ia))?;
+        p.cwp_df = m.f32(&to_df_flat(&plan.cwp))?;
+        p.cself_df = m.f32(&to_df_flat(&plan.cself))?;
+        p.cs1_df = m.f32(&to_df_flat(&plan.cs1))?;
+        p.mass_df = m.f32(&to_df_flat(&plan.mass))?;
+        p.inv_mass_df = m.f32(&to_df_flat(&inv_mass))?;
+        p.lapE_val_df = m.f32(&to_df_flat(&plan.lap_eval))?;
+        p.stfE_val_df = m.f32(&to_df_flat(&plan.stf_eval))?;
+        p.bten_df = m.f32(&to_df_flat(&plan.bten))?;
+        p.bih2_df = m.f32(&to_df_flat(&bih2))?;
+        p.bh_df = m.f32(&to_df_flat(&plan.bh))?;
+        p.md_w_df = m.f32(&to_df_flat(&plan.md_w))?;
+    } else {
+        p.bias_df = m.f32(&[])?; p.ia_df = m.f32(&[])?; p.cwp_df = m.f32(&[])?; p.cself_df = m.f32(&[])?;
+        p.cs1_df = m.f32(&[])?; p.mass_df = m.f32(&[])?; p.inv_mass_df = m.f32(&[])?;
+        p.lapE_val_df = m.f32(&[])?; p.stfE_val_df = m.f32(&[])?;
+        p.bten_df = m.f32(&[])?; p.bih2_df = m.f32(&[])?; p.bh_df = m.f32(&[])?; p.md_w_df = m.f32(&[])?;
+    }
     p.lapE_col = m.i32(&plan.lap_ecol)?; p.lapE_val = m.f64(&plan.lap_eval)?;
     p.stfE_col = m.i32(&plan.stf_ecol)?; p.stfE_val = m.f64(&plan.stf_eval)?;
     p.visc_ptr = m.i32(&plan.visc_ptr)?; p.visc_col = m.i32(&plan.visc_col)?; p.visc_val = m.f64(&plan.visc_val)?;
@@ -268,7 +314,6 @@ pub fn run(
     p.NROWS = plan.bnc.iter().map(|&n| n as u64).sum();
     (p.KL, p.KS, p.KG) = (plan.kl as u64, plan.ks as u64, plan.kg as u64);
     p.bh = m.f64(&plan.bh)?;
-    let bih2: Vec<f64> = plan.bh.iter().map(|&h| 1.0 / (h * h)).collect();
     p.bih2 = m.f64(&bih2)?; p.bs1 = m.f64(&plan.bs1)?; p.bten = m.f64(&plan.bten)?; p.bber = m.f64(&plan.bber)?;
     p.bairm = m.f64(&plan.bairm)?; p.barea = m.f64(&plan.barea)?; p.beh = m.f64(&plan.beh)?;
     p.bvk = m.i32(&plan.bvk)?; p.bcoff = m.i32(&plan.bcoff)?; p.bnc = m.i32(&plan.bnc)?;
@@ -279,7 +324,7 @@ pub fn run(
     p.q_a = m.i32(&plan.q_a)?; p.q_b = m.i32(&plan.q_b)?; p.q_weight = m.f64(&plan.q_weight)?;
     p.wg_ptr = m.i32(&plan.wg_ptr)?; p.wg_core = m.i32(&plan.wg_core)?;
     p.wg_other = m.i32(&plan.wg_other)?; p.wg_weight = m.f64(&plan.wg_weight)?;
-    if airy_f32 {
+    if eff_airy_f32 {
         let a32: Vec<f32> = plan.airy.iter().map(|&x| x as f32).collect();
         p.airy32 = m.f32(&a32)?;
         p.airy64 = m.f64(&[])?;
@@ -291,9 +336,24 @@ pub fn run(
     p.citem_body = m.i32(&plan.citem_body)?; p.citem_start = m.i32(&plan.citem_start)?; p.citem_len = m.i32(&plan.citem_len)?;
     // state: W[n%3] = wp, W[(n+1)%3] = w at the first step (n = 0); L wp lives in LW[1]
     p.W0 = m.f64(&cat(&|s| &s.wp))?; p.W1 = m.f64(&cat(&|s| &s.w))?; p.W2 = m.zeros(b * nt)?;
+    if state_f32 {
+        let w_init = cat(&|s| &s.w);
+        let d0_init: Vec<f64> = sims.iter().flat_map(|s| s.w.iter().zip(&s.wp).map(|(&w, &wp)| w - wp)).collect();
+        let z2 = vec![0.0f32; (b * nt * 2).max(2)];
+        p.W_df = m.f32(&to_df_flat(&w_init))?;
+        p.D0_df = m.f32(&to_df_flat(&d0_init))?;
+        p.D1_df = m.f32(&z2)?;
+        p.LW_df = m.f32(&z2)?;
+        p.F_df = m.f32(&z2)?;
+        p.G_df = m.f32(&z2)?;
+        p.TMP_df = m.f32(&z2)?;
+    } else {
+        p.W_df = m.f32(&[])?; p.D0_df = m.f32(&[])?; p.D1_df = m.f32(&[])?;
+        p.LW_df = m.f32(&[])?; p.F_df = m.f32(&[])?; p.G_df = m.f32(&[])?; p.TMP_df = m.f32(&[])?;
+    }
     p.LW0 = m.zeros(b * nt)?; p.LW1 = m.f64(&cat(&|s| &s.lwp))?;
     p.F = m.zeros(b * nt)?; p.G = m.zeros(b * nt)?; p.TMP = m.zeros(b * nt)?;
-    let bp = b.next_multiple_of(gb(airy_f32));
+    let bp = b.next_multiple_of(gb(eff_airy_f32));
     p.Q = m.zeros(bp * nc)?; p.QF = m.f32(&vec![0.0f32; (bp * nc).max(1)])?;
     p.CXX = m.zeros(b * nc)?; p.CYY = m.zeros(b * nc)?; p.CXY = m.zeros(b * nc)?; p.AF = m.zeros(bp * nc)?;
     p.psiA = m.f64(&cat(&|s| &s.psi))?; p.rprevA = m.f64(&cat(&|s| &s.rprev))?; p.budgetA = m.f64(&cat(&|s| &s.budget))?;
@@ -327,7 +387,10 @@ pub fn run(
         if mu > 0.0 || mu.is_nan() { *flag = 1; }
     }
     p.ct_has_friction = m.i32(&has_friction)?;
-    p.any_friction = m.i32(&[0])?;
+    p.any_friction = m.i32(&[0, 0])?;
+    p.wmat = m.zeros(b * nb * 3)?;
+    p.ct_cg = m.zeros(b * nb)?;
+    p.ct_cu = m.zeros(b * nb)?;
     p.bc_ptr = m.i32(&plan.bc_ptr)?; p.bc_idx = m.i32(&plan.bc_idx)?;
     p.fr_x0 = m.i32(&plan.fr_x0)?; p.fr_y0 = m.i32(&plan.fr_y0)?; p.fr_end = m.i32(&plan.fr_end)?; p.fr_node = m.i32(&plan.fr_node)?;
     p.fr_w = m.f64(&plan.fr_w)?; p.fr_contact = m.i32(&plan.fr_contact)?; p.fr_mu = m.f64(&plan.fr_mu)?;

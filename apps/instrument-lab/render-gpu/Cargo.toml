@@ -3,7 +3,7 @@ name = "fs-render-gpu"
 version = "0.0.1"
 edition = "2024"
 publish = false
-description = "Offline drum-kit renders on an NVIDIA GPU when one is present (one persistent CUDA kernel stepping the exported fs-vkplate instrument), on the CPU otherwise. An optional accelerator for the instrument lab, outside the workspace; fs-vkplate's CPU step stays the reference."
+description = "Offline drum-kit renders on a GPU when one is present (Metal on Apple silicon, CUDA on NVIDIA), on the CPU otherwise. An optional accelerator for the instrument lab, outside the workspace; fs-vkplate's CPU step stays the reference."
 
 # Its own workspace (the engine-kit pattern): fs-vkplate shares the native
 # material owner; the main workspace does not link this tool's GPU bindings.
@@ -14,10 +14,12 @@ name = "render-gpu"
 path = "src/main.rs"
 
 [features]
-default = ["cuda"]
-# cudarc loads the CUDA driver and NVRTC at run time (no CUDA toolkit needed to build, none needed to
-# run on the CPU); the kernel is compiled for the GPU found at start-up.
+default = ["gpu"]
+# Metal on macOS; on other systems cudarc loads the CUDA driver and NVRTC at run time (no CUDA toolkit
+# needed to build, none needed to run on the CPU); the kernel is compiled for the GPU found at start-up.
+gpu = ["cuda", "metal"]
 cuda = ["dep:cudarc"]
+metal = ["dep:metal"]
 
 [dependencies]
 fs-vkplate = { path = "../../../crates/fs-vkplate" }
@@ -27,6 +29,9 @@ fs-blake3 = { path = "../../../crates/fs-blake3" }
 fs-evidence = { path = "../../../crates/fs-evidence" }
 fs-matdb = { path = "../../../crates/fs-matdb" }
 fs-qty = { path = "../../../crates/fs-qty" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { version = "=0.33.0", optional = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 cudarc = { version = "=0.19.9", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13020"], optional = true }
