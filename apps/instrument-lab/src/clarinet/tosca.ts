@@ -505,7 +505,7 @@ function describeGold(card:number[]){
   get("cutDescription").textContent=[
     "Thin gold skins and ribs keep the high A singing. The hollow reed matches the original stiffness with just 0.52 g in motion.",
     "Nearly 15 times as stiff. Even at a 425 µm minimum gap you hear little more than air. Keep the volume fixed when switching back.",
-    "Thinning restores the original stiffness, but the reed still weighs 4.9 times as much. At 22 s the high A drops from about 877 to 309 Hz."
+    "The thinner reed has similar stiffness and 4.9 times the mass. Listen to the first leap. The pitch falls to about 209 Hz. At 22 s the high A falls from 876 to 309 Hz."
   ][cut]!;
   get("bladeMass").textContent=(card[7]!*1000).toFixed(2)+" g";
   get("freeMode").textContent=Math.round(card[6]!)+" Hz";

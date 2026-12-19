@@ -86,6 +86,9 @@ try {
       await view("section");
       await tool("Unroll 30 ms");
       const full=await reading("30 ms window");
+      // G1. Independent Hann peak on the last 192 inlet samples at
+      // 22.088667 s is 877.6 Hz. A parabolic lag fit alone reads flat.
+      assert.match(await page.textContent("#actual"),/^878 Hz · bore$/);
       await tool("Magnify 5 ms");
       const zoom=await reading("5 ms window");
       assert.equal(zoom.split(". RMS")[0],full.split(". RMS")[0]);
@@ -101,13 +104,14 @@ try {
       await reading(at);
       await tool("Magnify 5 ms");
       assert((await reading("30 ms window")).includes(at));
-      // Return to the same known phase on both viewport sizes. At the
-      // side pin these pressures reinforce, so a stale pin cannot pass.
+      // One sample later both sources reinforce at the side pin.
+      // Check the two independent pressures before moving the pin.
       await page.locator("#phase").evaluate(input=>{
-        input.value="52";input.dispatchEvent(new Event("input"));
+        input.value="53";input.dispatchEvent(new Event("input"));
       });
       await view("wave");
-      await reading("reinforce");
+      const side=await reading("reinforce");
+      assert.match(side,/Holes -388\.6 +Bell -48\.7/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -115,7 +119,7 @@ try {
       assert(Math.abs(Number(holes)+Number(bell)-Number(sum))<.151);
       await tool("Bell");
       await reading("/  "+bell+" mPa");
-      assert.equal(Number(await page.inputValue("#phase")),52);
+      assert.equal(Number(await page.inputValue("#phase")),53);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
     }
     assert.deepEqual(errors,[]);

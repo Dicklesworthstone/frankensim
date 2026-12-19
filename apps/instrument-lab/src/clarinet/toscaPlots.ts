@@ -49,13 +49,31 @@ export function pitch({f,from,sweep,action}:Frame) {
     // Two modes can nearly repeat together at a pitch neither carries.
     // Require 5% of the inlet mean square in the candidate fundamental
     // (Hann coherent gain 1/2). This guards the label only.
-    let re=0,im=0;
+    // On high notes the recurrence may span only seven samples. The
+    // shape of that peak depends on the harmonics, biasing a parabolic
+    // fit. Measure the fundamental's residual phase advance instead.
+    // Demodulate both windows against the same absolute sample clock.
+    let re=0,im=0,r0=0,i0=0,r1=0,i1=0;
     for(let k=0;k<p.length;k++){
       const a=2*Math.PI*k/period;
-      const v=p[k]!*(1-Math.cos(2*Math.PI*k/p.length));
-      re+=v*Math.cos(a);im+=v*Math.sin(a);
+      const x=p[k]!*Math.cos(a),y=-p[k]!*Math.sin(a);
+      const w=1-Math.cos(2*Math.PI*k/p.length);
+      re+=w*x;im+=w*y;
+      if(k<128){
+        const left=1-Math.cos(2*Math.PI*k/127);
+        r0+=left*x;i0+=left*y;
+      }
+      if(k>=64){
+        const right=1-Math.cos(2*Math.PI*(k-64)/127);
+        r1+=right*x;i1+=right*y;
+      }
     }
-    return 2*(re*re+im*im)>=.05*p.length*energy?6000/period:0;
+    if(2*(re*re+im*im)<.05*p.length*energy)return 0;
+    const hz=6000/period;
+    // Retain the longer estimate below five cycles per short window.
+    if(128/period<5)return hz;
+    const drift=Math.atan2(i1*r0-r1*i0,r1*r0+i1*i0);
+    return hz+drift*6000/(64*2*Math.PI);
   }
   return 0;
 }

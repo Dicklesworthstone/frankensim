@@ -101,6 +101,15 @@ def check(folder):
             print(name, "uncut 14K near extinction")
             continue
         if cut == 2:
+            # Same fingering, different histories. Check the first leap
+            # and the later upper-register return, including channels
+            # where the third harmonic exceeds the fundamental.
+            for t, expected, tolerance in [(3.6, 209, 3), (36, 554.365, 16)]:
+                x = signal[round(t*48000):round(t*48000)+19200]
+                m = abs(np.fft.rfft(x*np.hanning(len(x)), 48000))
+                k = np.arange(100, 1400)
+                hz = k[np.argmax(m[k]+.35*m[2*k]+.29*m[3*k])]
+                assert x.std() > .01 and abs(hz-expected) < tolerance, (name, t, hz)
             # Solid recut. The 22 s leap falls to the lower regime.
             x = signal[22*48000:23*48000]
             peak = np.argmax(abs(np.fft.rfft(x*np.hanning(48000))))
@@ -122,6 +131,13 @@ def check(folder):
             continue
         errors = []
         for i, (_, written, _) in enumerate(notes):
+            # G3. Pressure can fall below the playing threshold before
+            # a breath or at the end. A dip inside a slur must fail even
+            # when other windows in that note have the right pitch.
+            if i+1 < len(notes) and notes[i+1][2] != "breath":
+                start, stop = round(times[i]*6000), round(times[i+1]*6000)
+                if trace[start:stop, 0].min() < 1620:
+                    raise ValueError(("Interrupted support", i, written))
             pitch = "C D EF G A B".index(written[0])+12*int(written[-1])
             midi = pitch+9+int("#" in written)-int("b" in written)
             target = 440*2**((midi-69)/12)
@@ -147,7 +163,7 @@ def check(folder):
         print(name, len(notes), "events", len(errors), "windows, absolute cents",
               np.round([median, p90, worst], 2))
         if cut == 0 and not record["flags"] & 8:
-            if median > 5 or p90 > 10 or worst > 25:
+            if median > 3 or p90 > 6 or worst > 16:
                 raise ValueError(("Warm intonation", name, median, p90, worst))
 
 
