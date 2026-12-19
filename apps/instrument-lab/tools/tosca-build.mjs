@@ -25,12 +25,15 @@ export function packets(ports, incident, ticks) {
   const history=384, words=new Float32Array(ticks.length*(1+26*history));
   let at=0;
   for(const f of ticks){
-    const slot=at++;
+    const slot=at++, first=f+50-history, last=f+49;
     for(let j=0;j<26;j++){
-      const start=at;
+      const start=at, source=j===25?incident:ports;
+      const stride=j===25?1:25, column=j===25?0:j;
       let active=false;
-      for(let k=f+50-history;k<=f+49;k++){
-        const q=k<0?0:j===25?incident[k]:ports[25*k+j];
+      let k=first;
+      for(;k<0&&k<=last;k++)words[at++]=0;
+      for(;k<=last;k++){
+        const q=source[stride*k+column];
         if(!Number.isFinite(q))throw Error("Missing outlet pressure history");
         if(q!==0)active=true;
         words[at++]=q;
