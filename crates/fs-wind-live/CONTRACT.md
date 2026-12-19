@@ -221,6 +221,12 @@ station joins the authored socket at 72 mm. The air stores the actual
 frustum volume. An ellipse of equal area and observed width determines
 steady viscous drag and the boundary layer perimeter. Between those
 limits the scaled circular diffusion spectrum is an approximation.
+The jet expands into the first measured area (2.5 mm²). Its equivalent
+radius also enters the Strouhal scaling of the fluctuating pressure.
+`CONSERVATOIRE_SOAKED_SPLIT` holds the same geometry and blade stock
+but uses the earlier 2.669 mm split radius for this source alone.
+Neither the circular mixing length nor the borrowed duct noise curve
+has been validated for a flattened double reed.
 `CONSERVATOIRE_SOAKED` also substitutes density, longitudinal modulus
 and axial loss from the Obataya soaked strip card. The arch retains
 its transverse modulus and loss. Lip mass and resistance are unchanged.

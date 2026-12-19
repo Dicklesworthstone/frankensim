@@ -36,6 +36,7 @@ pub const CONSERVATOIRE_WET: Description = Description {
 /// blades, body, fingering and gas. Hybrid specimen for a controlled trial.
 pub const CONSERVATOIRE_CAST: Description = Description {
     channel: &REED_MOULD,
+    inlet_jet: true,
     ..CONSERVATOIRE_WET
 };
 
@@ -43,6 +44,13 @@ pub const CONSERVATOIRE_CAST: Description = Description {
 pub const CONSERVATOIRE_SOAKED: Description = Description {
     stock: Some(BladeStock::Soaked),
     ..CONSERVATOIRE_CAST
+};
+
+/// Reproduce the earlier noise source using the blade split section
+/// on the same mould. Control for the expansion-area substitution.
+pub const CONSERVATOIRE_SOAKED_SPLIT: Description = Description {
+    inlet_jet: false,
+    ..CONSERVATOIRE_SOAKED
 };
 
 // Almeida, Vergez & Caussé (2007), https://arxiv.org/abs/physics/0607011
@@ -96,6 +104,7 @@ enum BladeStock {
 pub struct Description {
     stock: Option<BladeStock>,
     channel: &'static [(f64, f64)],
+    inlet_jet: bool,
     edge: [f64; 2],
     performance: &'static str,
     lattice: Option<&'static str>,
@@ -107,6 +116,7 @@ pub struct Description {
 pub const ORIGINAL: Description = Description {
     stock: None,
     channel: &[],
+    inlet_jet: false,
     edge: [0.; 2],
     performance: CARD,
     lattice: None,
@@ -428,7 +438,13 @@ impl Description {
             ],
             noise: [
                 value("reed.constriction_noise_seed"),
-                value("reed.constriction_noise_duct_radius_m"),
+                // Jet::pressure computes the sudden expansion just past
+                // the slit. The mould replaces that receiving area too.
+                if self.inlet_jet {
+                    contour[0].1
+                } else {
+                    value("reed.constriction_noise_duct_radius_m")
+                },
             ],
             slit: 60e-6,
             tongue_force: force,

@@ -7,6 +7,15 @@ fn g0_mould_and_soaked_strip_are_independent() {
     let original = profile::CONSERVATOIRE_WET.lower(false);
     let cast = profile::CONSERVATOIRE_CAST.lower(false);
     let soaked = profile::CONSERVATOIRE_SOAKED.lower(false);
+    let split = profile::CONSERVATOIRE_SOAKED_SPLIT.lower(false);
+    assert_eq!(split.noise, original.noise);
+    assert_eq!(split.reed, soaked.reed);
+    assert_eq!(split.pinched, soaked.pinched);
+    assert_eq!(
+        split.integrals(0., split.length),
+        soaked.integrals(0., soaked.length)
+    );
+    assert_ne!(split.noise[1], soaked.noise[1]);
     assert_eq!(cast.reed, original.reed);
     assert_eq!(original.oval_loss(0.), None);
     assert_eq!(cast.oval_loss(0.051), None);
@@ -20,6 +29,8 @@ fn g0_mould_and_soaked_strip_are_independent() {
     assert!((dc - (a * a + b * b) / (2. * a * b)).abs() < 1e-12);
     assert_ne!(cast.integrals(0., 0.072), original.integrals(0., 0.072));
     for p in [&cast, &soaked] {
+        assert_eq!(p.noise[0], original.noise[0]);
+        assert!((0.5 * TAU * p.noise[1].powi(2) * 1e6 - 2.5).abs() < 1e-12);
         assert_eq!(p.length, original.length);
         assert_eq!(p.pieces.len(), 30);
         assert_eq!(
