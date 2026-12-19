@@ -632,9 +632,6 @@ export function decoration(
     p.push((g.index ? g.toNonIndexed() : g).translate(x, y, z));
     pieces.set(m, p);
   }
-  function bead(r: number, t: number, m: T.Material, x: number, y: number, z: number) {
-    add(new T.TorusGeometry(r, t, 10, 48).rotateX(Math.PI / 2), m, x, y, z);
-  }
   // The case sits in a separate underframe, with a rail below the keybed.
   const yAt = (y: number) => -0.129 + (y + 0.129) * ((-floorY - 0.129) / 0.498);
   const leg = metal ? goldLeaf : caseWood;
@@ -648,7 +645,52 @@ export function decoration(
     -0.154,
     (0.219 - 1.386 * ratio) / 2,
   );
-  // Tapered legs with parting beads, neck mouldings and longitudinal flutes.
+  // Shape each part once, then clone before add translates it in place.
+  const legProfile = [
+    [0.016, -0.627],
+    [0.019, -0.624],
+    [0.022, -0.614],
+    [0.02, -0.601],
+    [0.014, -0.588],
+    [0.016, -0.57],
+    [0.012, -0.55],
+    [0.023, -0.252],
+    [0.029, -0.246],
+    [0.029, -0.236],
+    [0.023, -0.232],
+    [0.034, -0.211],
+    [0.034, -0.194],
+    [0.039, -0.193],
+    [0.039, -0.164],
+    [0.043, -0.151],
+    [0.043, -0.129],
+  ] as const;
+  const turnedLeg = new T.LatheGeometry(
+    legProfile.map(([r, y]) => new T.Vector2(r * 1.1, yAt(y))),
+    64,
+  ).toNonIndexed();
+  const bead = (r: number, t: number) =>
+    new T.TorusGeometry(r * 1.1, t, 10, 48).rotateX(Math.PI / 2).toNonIndexed();
+  const beadPair = (r: number) => [bead(r, 0.0025), bead(r, 0.002)] as const;
+  const neck = beadPair(0.026);
+  const beads = [
+    [-0.601, beadPair(0.02)],
+    [-0.57, beadPair(0.016)],
+    [-0.55, beadPair(0.014)],
+    [-0.25, neck],
+    [-0.23, neck],
+    [-0.194, beadPair(0.036)],
+    [-0.157, beadPair(0.043)],
+  ] as const;
+  const oval = new T.SphereGeometry(0.007, 16, 12).scale(0.89, 2.5, 0.89).toNonIndexed();
+  const flutes = Array.from({ length: 16 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 16;
+    const shaft = new T.CylinderGeometry(0.0018, 0.0011, yAt(-0.26) - yAt(-0.542), 12)
+      .rotateX(0.03)
+      .rotateY(a)
+      .toNonIndexed();
+    return { shaft, material: i % 2 ? leg : patina, sin: Math.sin(a), cos: Math.cos(a) };
+  });
   for (const [x, z] of [
     [0.043, 0.219],
     [width - 0.043, 0.219],
@@ -656,63 +698,14 @@ export function decoration(
     [0.205, -0.883 * ratio],
     [width - 0.055, -0.125],
   ] as const) {
-    const profile = [
-      [0.016, -0.627],
-      [0.019, -0.624],
-      [0.022, -0.614],
-      [0.02, -0.601],
-      [0.014, -0.588],
-      [0.016, -0.57],
-      [0.012, -0.55],
-      [0.023, -0.252],
-      [0.029, -0.246],
-      [0.029, -0.236],
-      [0.023, -0.232],
-      [0.034, -0.211],
-      [0.034, -0.194],
-      [0.039, -0.193],
-      [0.039, -0.164],
-      [0.043, -0.151],
-      [0.043, -0.129],
-    ];
-    add(
-      new T.LatheGeometry(
-        profile.map(([r, y]) => new T.Vector2(r! * 1.1, yAt(y!))),
-        64,
-      ),
-      leg,
-      x,
-      0,
-      z,
-    );
-    for (const [y, r] of [
-      [-0.601, 0.02],
-      [-0.57, 0.016],
-      [-0.55, 0.014],
-      [-0.25, 0.026],
-      [-0.23, 0.026],
-      [-0.194, 0.036],
-      [-0.157, 0.043],
-    ] as const) {
-      bead(r * 1.1, 0.0025, patina, x, yAt(y), z);
-      bead(r * 1.1, 0.002, goldLeaf, x, yAt(y) + 0.004, z);
+    add(turnedLeg.clone(), leg, x, 0, z);
+    for (const [y, [dark, bright]] of beads) {
+      add(dark.clone(), patina, x, yAt(y), z);
+      add(bright.clone(), goldLeaf, x, yAt(y) + 0.004, z);
     }
-    for (let i = 0; i < 16; i++) {
-      const a = (2 * Math.PI * i) / 16;
-      add(
-        new T.CylinderGeometry(0.0018, 0.0011, yAt(-0.26) - yAt(-0.542), 12).rotateX(0.03).rotateY(a),
-        i % 2 ? leg : patina,
-        x + 0.0187 * Math.sin(a),
-        yAt(-0.401),
-        z + 0.0187 * Math.cos(a),
-      );
-      add(
-        new T.SphereGeometry(0.007, 16, 12).scale(0.89, 2.5, 0.89),
-        goldLeaf,
-        x + 0.041 * Math.sin(a),
-        yAt(-0.177),
-        z + 0.041 * Math.cos(a),
-      );
+    for (const { shaft, material, sin, cos } of flutes) {
+      add(shaft.clone(), material, x + 0.0187 * sin, yAt(-0.401), z + 0.0187 * cos);
+      add(oval.clone(), goldLeaf, x + 0.041 * sin, yAt(-0.177), z + 0.041 * cos);
     }
   }
   // A single skin from liner to lip to painted frieze to the stand.
