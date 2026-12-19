@@ -117,7 +117,7 @@ def hands(wires, bars, pressure, metal, concert=False):
 def wolf_weight(wires):
     """Fixed-end tuning of the Concert G-string sleeve, before coupling."""
     # Fitted setup. The hollow C#5 in the bare simulation prompted the
-    # tuning. The station was selected by ear across four sleeve trials.
+    # tuning. Three of four sleeve positions resolved for listening.
     # Neither is a measurement of Il Cannone. See bwv1004.md, bar 99.
     distance = .034
     _, tension, mu = wires[0, :3]
