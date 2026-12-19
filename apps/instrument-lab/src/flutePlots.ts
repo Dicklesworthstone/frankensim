@@ -26,31 +26,61 @@ function canvas(id:string){
   };
   return {node,c,w,h,line,dot,label};
 }
-const envelopes=new WeakMap<AudioBuffer,Map<number,{width:number;height:number;shape:Path2D}>>();
-const chunk=new Float32Array(16384);
+type Envelope={width:number;height:number;shape:Path2D;blocks:Float32Array};
+const envelopes=new WeakMap<AudioBuffer,Map<number,Envelope>>();
+const block=256,chunk=new Float32Array(16384),edge=chunk.subarray(0,block);
+// The recording is immutable. Keep exact extrema for complete blocks only.
+// copyFromChannel avoids materialising a channel owned by a live source.
+function waveformBlocks(sound:AudioBuffer,ear:number){
+  const blocks=new Float32Array(2*Math.floor(sound.length/block));
+  let k=0;
+  for(let base=0;base<sound.length;base+=chunk.length){
+    sound.copyFromChannel(chunk,ear,base);
+    const n=Math.min(chunk.length,sound.length-base);
+    for(let i=0;i+block<=n;i+=block){
+      let hi=0,lo=0;
+      for(let j=i;j<i+block;j++){
+        const v=chunk[j]!;
+        hi=Math.max(hi,v);lo=Math.min(lo,v);
+      }
+      blocks[k++]=hi;blocks[k++]=lo;
+    }
+  }
+  return blocks;
+}
 export function waveform(sound:AudioBuffer,ear:number,scale:number){
   const {w,h,c}=canvas('wave');
   if(!w||!h)return;
   c.fillStyle='#95b4b9';
-  const peaks=envelopes.get(sound)??new Map();
+  const peaks=envelopes.get(sound)??new Map<number,Envelope>();
   const old=peaks.get(ear);
   if(old?.width===w&&old.height===h){c.fill(old.shape);return;}
-  // A live WebAudio source owns its backing store. getChannelData would
-  // materialise another whole movement just to read the envelope.
-  let base=-chunk.length;
+  const blocks=old?.blocks??waveformBlocks(sound,ear);
+  let base=-block;
   const path=new Path2D();
   for(let j=0;j<w;j++){
     let hi=0,lo=0;
     const end=Math.ceil((j+1)*sound.length/w);
-    for(let i=Math.floor(j*sound.length/w);i<end;i++){
-      if(i>=base+chunk.length){sound.copyFromChannel(chunk,ear,i);base=i;}
-      const v=chunk[i-base]!;
-      hi=Math.max(hi,v);lo=Math.min(lo,v);
+    let i=Math.floor(j*sound.length/w);
+    while(i<end){
+      if(i%block===0&&i+block<=end){
+        const k=2*(i/block);
+        hi=Math.max(hi,blocks[k]!);lo=Math.min(lo,blocks[k+1]!);
+        i+=block;
+        continue;
+      }
+      // Adjacent columns can share a boundary sample. Scan exactly each edge.
+      if(i>=base+block){base=i-i%block;sound.copyFromChannel(edge,ear,base);}
+      const stop=Math.min(end,base+block);
+      for(;i<stop;i++){
+        const v=edge[i-base]!;
+        hi=Math.max(hi,v);lo=Math.min(lo,v);
+      }
     }
     path.rect(j,h*(.5-hi*scale/2),1,Math.max(1,h*(hi-lo)*scale/2));
   }
   c.fill(path);
-  peaks.set(ear,{width:w,height:h,shape:path});
+  peaks.set(ear,{width:w,height:h,shape:path,blocks});
   envelopes.set(sound,peaks);
 }
 
