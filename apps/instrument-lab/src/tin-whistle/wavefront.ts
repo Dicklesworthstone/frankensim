@@ -17,26 +17,19 @@ function projection(width:number,height:number){
   const image=document.createElement("canvas");
   image.width=width;image.height=height;
   const g=image.getContext("2d")!,pixels=g.createImageData(width,height);
-  const n=width*height,idx=new Int32Array(n).fill(-1);
+  // Only radius depends on dy. Keep row 0 and the upper half, including any center row.
+  const rows=Math.floor(height/2)+1,stride=4*width;
+  const n=width*rows,idx=new Int32Array(n).fill(-1);
   const u=new Float32Array(n),v=new Float32Array(n),dist=new Float32Array(n);
   const size=Math.min(height*.30,width*.35);
   let history=0;
-  for(let y=0;y<=height/2;y++){
+  for(let y=0;y<rows;y++){
     const row=y*width,dy=(y-height/2)/size;
     for(let x=0;x<width;x++){
       const k=row+x,p=coordinates((x-width/2)/size,dy);
       if(!p)continue;
       idx[k]=p.i*17+p.j;u[k]=p.u;v[k]=p.v;dist[k]=1/p.r;
       history=Math.max(history,p.i+2);
-    }
-    // Only radius depends on dy. Its opposite lies at height-y, leaving row 0 unpaired.
-    const opposite=height-y;
-    if(opposite<height&&opposite>y){
-      const target=opposite*width,end=row+width;
-      idx.copyWithin(target,row,end);
-      u.copyWithin(target,row,end);
-      v.copyWithin(target,row,end);
-      dist.copyWithin(target,row,end);
     }
   }
   const m=new Float32Array(history*17);
@@ -53,6 +46,11 @@ function projection(width:number,height:number){
       c[4*k+1]=21+z*(p>0?165:174);
       c[4*k+2]=32+z*(p>0?60:223);
       c[4*k+3]=Number.isFinite(p)?245:0;
+    }
+    // The grid is centered at height/2, so the opposite row is height-y.
+    for(let y=rows;y<height;y++){
+      const source=(height-y)*stride;
+      c.copyWithin(y*stride,source,source+stride);
     }
     g.putImageData(pixels,0,0);
     return image;
