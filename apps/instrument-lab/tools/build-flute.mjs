@@ -9,7 +9,10 @@ import { compatible, loadTrace } from '../src/fluteTrace.ts';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const [warm,cold,study,gold,ice,sweep,output,...options]=process.argv.slice(2);
 if(!output) throw Error('Give silver then gold (warm, cold, study for each) and a new output folder');
-const outDir=resolve(output);
+const site=options.includes('--site');
+const web=site||options.includes('--web-only');
+if(web&&options.includes('--portable'))throw Error('Build the portable player separately');
+const outDir=site?resolve(output,'flute'):resolve(output);
 const inputs={warm,cold,study,gold,ice,sweep}, bindings={};
 const metadata={};
 const raw={};
@@ -53,6 +56,10 @@ const {output:files}=await build({
 });
 if(!files.some(x=>x.type==='chunk'&&Object.keys(x.modules).some(m=>m.endsWith('franken_threed/tools/ingest/three_renderer.mjs'))))
   throw Error('FrankenThreeD sibling required');
+if(site){
+  mkdirSync(resolve(output));
+  writeFileSync(resolve(output,'.assetsignore'),'**/._*\n**/.DS_Store\n',{flag:'wx'});
+}
 mkdirSync(outDir);
 const hosted=[];
 const save=(path,bytes)=>{
@@ -60,11 +67,50 @@ const save=(path,bytes)=>{
   writeFileSync(resolve(outDir,path),bytes,{flag:'wx'});
   hosted.push(path);
 };
+// Social crawlers fetch HTML without starting the player. The Explorer
+// copy shares the canonical studio URL. Keep file: players self-contained.
+function shareHead(page){
+  const url='https://frankensim.org/flute/';
+  const card=(name,height)=>{
+    const png=readFileSync(resolve(root,'share/flute',name+'.png'));
+    if(png.length<33||png.toString('hex',0,8)!=='89504e470d0a1a0a'||
+       png.readUInt32BE(16)!==1200||png.readUInt32BE(20)!==height)
+      throw Error('Invalid flute share image '+name);
+    const path=name+'-'+createHash('sha256').update(png).digest('hex').slice(0,12)+'.png';
+    save(path,png);
+    return url+path;
+  };
+  const title='Bach’s Allemande · Flute in 3D · FrankenSim';
+  const description='Hear the Allemande from Bach’s Partita in A minor, BWV 1013. Watch the keys move and sound waves spread in 3D, then switch from silver to 14K gold.';
+  const alt='Silver flute keys over teal and amber pressure waves, with the opening notes of Bach’s Allemande and the high C highlighted.';
+  if(!page.includes('</head>'))throw Error('Missing flute page head');
+  return page.replace('</head>',`<link rel="canonical" href="${url}">
+<meta name="description" content="${description}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FrankenSim">
+<meta property="og:url" content="${url}">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+<meta property="og:image" content="${card('opengraph-image',630)}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
+<meta name="twitter:image" content="${card('twitter-image',600)}">
+<meta name="twitter:image:alt" content="${alt}">
+</head>`);
+}
+
 let html,js,css;
 for(const file of files){
   const bytes=file.type==='chunk'?file.code:file.source;
-  save(file.fileName==='flute.html'?'index.html':file.fileName,bytes);
-  if(file.fileName==='flute.html') html=String(bytes);
+  if(file.fileName==='flute.html'){
+    html=String(bytes);
+    save('index.html',web?shareHead(html):html);
+  }else save(file.fileName,bytes);
   if(file.type==='chunk') js=String(bytes);
   if(file.fileName.endsWith('.css')) css=String(bytes);
 }
@@ -74,7 +120,7 @@ save('franken_threed-LICENSE.txt',readFileSync(resolve(root,'../../../franken_th
 for(const pkg of ['three','@fontsource-variable/inter','@fontsource-variable/fraunces'])
   save(pkg.split('/').at(-1)+'-LICENSE.txt',readFileSync(resolve(root,'node_modules',pkg,'LICENSE')));
 if(!js||!css||!html)throw Error('Incomplete build');
-if(options.includes('--web-only')){
+if(web){
   console.log(JSON.stringify(hosted));
 }else{
 // The local launcher requests classic scripts on demand. file: forbids
