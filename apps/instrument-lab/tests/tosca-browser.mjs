@@ -95,7 +95,9 @@ try {
       assert.match(zoom,/\+8\.667 ms/);
       assert.match(await page.textContent("#label2"),/^Flow at \d+ mm$/);
       const viewport=page.locator("#viewport");
-      const position=await viewport.evaluate(el=>({x:el.clientWidth*.42,y:el.clientHeight*.54}));
+      // Pick on the far side of the crest. Its near face spans the
+      // current sample even when a tap changes the axial station.
+      const position=await viewport.evaluate(el=>({x:el.clientWidth*.42,y:el.clientHeight*.44}));
       await viewport.click({position});
       await page.waitForFunction(()=>document.querySelector("#phase").value!=="52");
       const sample=Number(await page.inputValue("#phase"));
@@ -104,14 +106,14 @@ try {
       await reading(at);
       await tool("Magnify 5 ms");
       assert((await reading("30 ms window")).includes(at));
-      // One sample later both sources reinforce at the side pin.
+      // Three samples later both sources reinforce at the side pin.
       // Check the two independent pressures before moving the pin.
       await page.locator("#phase").evaluate(input=>{
-        input.value="53";input.dispatchEvent(new Event("input"));
+        input.value="55";input.dispatchEvent(new Event("input"));
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes -388\.6 +Bell -48\.7/);
+      assert.match(side,/Holes \+312\.4 +Bell \+42\.1/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -119,8 +121,14 @@ try {
       assert(Math.abs(Number(holes)+Number(bell)-Number(sum))<.151);
       await tool("Bell");
       await reading("/  "+bell+" mPa");
-      assert.equal(Number(await page.inputValue("#phase")),53);
+      assert.equal(Number(await page.inputValue("#phase")),55);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
+      await view("player");
+      for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"]]){
+        await tool(label);
+        await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);
+        assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+      }
     }
     assert.deepEqual(errors,[]);
     console.log(engine,seek?"seek then play":"immediate play","mono");

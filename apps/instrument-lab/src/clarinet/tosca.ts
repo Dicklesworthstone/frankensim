@@ -525,7 +525,7 @@ const chapters=[
   ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Tap the relief to read pressure. Find cancellation freezes an opposing pair when present. The clarinet is lifted above its footprint. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Tap a stripe, then Solo band to listen through a bandpass. Only your listening changes. Dotted guides mark multiples of the measured bore pitch."],
-  ["The player’s airway","The air on the player’s side of the reed vibrates too. Point inside the airway to read local pressure. In slow motion, watch one crest travel across the rows.",2.67,"The Aw model has 44 sections. Their widths show equivalent diameters. Colour and the white curve show fluctuations about the breath, ±600 Pa. The gold rule marks the reed. In real time the traces below show mouth and bore pressure from −3 to +4 kPa."],
+  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46,"Both shapes have 44 sections. During the 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +4 kPa."],
   ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.49,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
@@ -680,6 +680,11 @@ function updateTools(){
     for(const [n,name] of [[1,"Instant"],[6,"1 ms"],[144,"24 ms"]] as const)
       option(name,average===n,()=>average=n);
   }
+  if(view==="player"){
+    for(const [title,t] of [["Before G",46],["G attack",46.08]] as const){
+      button("tools",title,()=>{microscope(false);void move(t,false);});
+    }
+  }
   if(view==="player"||view==="tip")button("tools",view==="tip"?"Inside the player":"Back to the reed",()=>select(view==="tip"?"player":"tip"));
   if(view==="tip"||view==="work")button("tools","Last touch · 48 kHz",()=>get("blade").click());
   if(view==="tip"||view==="section"||view==="wave"||view==="player")button("tools","Slow motion",()=>{
@@ -718,6 +723,7 @@ function select(id:string){
   if(id==="wave")lab.retryMap();
   if(id==="response" && !curves)scan="";
   if(id!=="spectrum" || guided)isolate(false);
+  if(view==="player")get("lab").removeAttribute("aria-label");
   view=id;invalidate();point={x:view==="response"?-1:.5,y:.42};
   const i=views.indexOf(view),[title,text,,hint]=chapters[i]!;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>press(b,b.dataset.view===view));
@@ -731,7 +737,8 @@ const chapterUI=chapters.map(([title,text,t],i)=>{
   const b=button("chapters","",()=>{
     if(!readings)return;
     manual();select(views[i]!);
-    if(i===2 || i===3 || i===5 || i===8){moment.selectedIndex=i===3||i===8?0:2;microscope(true);}
+    if(i===8){microscope(false);void move(t,false);}
+    else if(i===2 || i===3 || i===5){moment.selectedIndex=i===3?0:2;microscope(true);}
     else jump(t);
     document.querySelector(".workbench")!.scrollIntoView({block:"start"});
   });

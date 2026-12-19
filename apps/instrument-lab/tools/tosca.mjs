@@ -32,7 +32,8 @@ export const engineHash = hash(wasm), alloyHash = hash(metal);
 export const rate = 48000, frames = 82400 * 48, width = 495;
 const block = 128, stride = 8, side = block + 16 * width;
 // 4C section, separated jet, mutual radiation, Aw tract, Forestone beam.
-export const warm = (1<<25) | 262144 | 32768 | 2097152 | 1024 | (1<<26) | 8192;
+const aw=1024, ee=2048;
+export const warm = (1<<25) | 262144 | 32768 | 2097152 | aw | (1<<26) | 8192;
 export const ambient = warm | 8;
 export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 
@@ -217,12 +218,16 @@ export function controls(notes, release) {
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.
       const breathStart=onset && [19750,46050,54850].includes(frame/48);
+      // Prepare the upper attacks with the tongue high. The reed is free
+      // for 50 ms against Ee before the 35 ms transition back to Aw.
+      // The wind engine carries both duct states through the transition.
+      if(breathStart)events.push({at:frame-duration*48,tract:ee},{at:frame-40*48,tract:aw});
       const force=breathStart ? .014 : onset ? .2 : strong ? .018 : same ? .008 : .009;
       // Model a passing tongue contact over the gesture,
       // with only a brief maximum. Preparation seats the tongue fully.
       if(strong){
         events.push({at:frame-duration*48,tongue:force},
-          {at:frame-(breathStart?18*48:release),tongue:0});
+          {at:frame-(breathStart?90*48:release),tongue:0});
       }else{
         for(let step=0;step<=duration;step++){
           const fraction=Math.sin(Math.PI*step/duration);
@@ -238,13 +243,14 @@ export function controls(notes, release) {
   const period = rate/40;
   for (let at = 0; at < frames; at += period) events.push({at});
   const keys = events.sort((a,b) => a.at-b.at);
-  let index = notes[0].index, tongue = 0;
+  let index = notes[0].index, tongue = 0, tract = aw;
   return keys.map(e => {
+    tract = e.tract ?? tract;
     index = e.index ?? index;
     tongue = e.tongue ?? tongue;
     const ms = Math.floor(e.at/period)*25;
     const p=pressure(ms), q=pressure(ms+25);
-    return { at:e.at, index, tongue, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
+    return { at:e.at, index, tongue, tract, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
   });
 }
 
@@ -292,13 +298,17 @@ export function solve({flags=warm, sealed=false, length=frames, notes=score, all
   const events = commands(notes,api.wind_release_frames(),flags);
   const pads = fingerings.map((_,i) => api.wind_fingering(i) & (sealed ? 0x7fffff : 0xffffff));
   const period = rate/40;
-  let j = 0;
+  let j = 0, voicing = aw;
   for (let t=0; t<length; t+=block) {
     let pos = 0, start = 0;
     while (start < block) {
       const frame = t+start;
       while (events[j+1]?.at <= frame) j++;
-      const {index,tongue,p,q,a,b} = events[j];
+      const {index,tongue,p,q,a,b,tract} = events[j];
+      if(tract!==voicing){
+        if(!api.wind_voice(tract))throw Error("Wind tract refused at " + frame);
+        voicing=tract;
+      }
       const end = sample ? start+1 : Math.min(block, (events[j+1]?.at ?? Infinity)-t);
       if (Math.min(a,b) < api.wind_minimum_rest()) throw Error("Unreachable lip setting");
       if(frame%period===0){

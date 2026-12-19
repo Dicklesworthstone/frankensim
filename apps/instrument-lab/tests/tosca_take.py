@@ -79,6 +79,20 @@ def check(folder):
     record = json.loads((folder/"take.json").read_text())
     sealed = record["sealed"]
     cut = record["flags"] >> 30
+    if not cut and not sealed and not record["flags"] & 8:
+        # G2. The lower mode can spoil an entrance and disappear before
+        # a sustained-note check. Compare the largest pressures at the
+        # bore entrance in 20 ms windows through the first 150 ms.
+        for ms, hz in [(19750, 659), (46050, 784), (54850, 659)]:
+            x = inlet[(ms-110)*6:(ms+150)*6]
+            windows = np.lib.stride_tricks.sliding_window_view(x, 120)[::6]
+            ac = windows-windows.mean(axis=1, keepdims=True)
+            spectrum = abs(np.fft.rfft(ac*np.hanning(120), 6000, axis=1))
+            low = spectrum[:, 200:340].max()
+            note = spectrum[:, hz-15:hz+16].max()
+            assert low < .10*note, (ms, low, note)
+            assert fields[round((ms-50)*48/1000), 240] == 5  # Ee
+            assert fields[round((ms+30)*48/1000), 240] == 4  # Aw
     if cut:
         # Check the sampled curvature against the card. The last retained
         # point is 1 mm from the eliminated clamp with a reflected ghost.

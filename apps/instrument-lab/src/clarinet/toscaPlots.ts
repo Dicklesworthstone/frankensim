@@ -471,7 +471,7 @@ export function resonances(b:Frame,curves:Float64Array[]|undefined,point:Point){
   g.fillStyle=mint;g.fillText("Shut",L,73);g.fillStyle=gold;g.fillText("Open",L+62,73);
   g.textAlign="right";g.fillStyle=paper;g.fillText("Frequency · Hz",w-15,73);
 }
-// Each cylinder has the area of one airway cell. The 44-cell Aw load
+// Each cylinder has the area of one airway cell. Each 44-cell load
 // continues for two sealed cells past its connection to the reed.
 export function airway(b:Frame,point:Point){
   const c=plot("lab"),{g,w,h}=c, {row}=b;
@@ -522,7 +522,13 @@ export function airway(b:Frame,point:Point){
   }
   g.fillStyle="#efe8dd99";g.fillRect(x(pick),mid-.16*h,1,b.moment>=0?Y+H-mid+.16*h:h*.32);
   marker(g,x(pick),mid-h*.14*clamp(p(pick)/600,-1,1));
-  caption(c,"From glottis to reed","Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa  ·  Aw");
+  // The two tract states evolve separately. The probe supplies the
+  // dominant one, with the squared transformer coefficient as its weight.
+  const vowel=row[AIRWAY]===5?"Ee":"Aw",weight=row[AIRWAY+1]!;
+  const title=vowel+" · from glottis to reed"+(weight<1?"  ("+Math.round(weight*100)+"%)":"");
+  const reading="Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa";
+  caption(c,title,reading);
+  get("lab").setAttribute("aria-label",title+" · "+reading);
 }
 
 // Four conjugate pairs at the mouthpiece. The beam sweeps its own

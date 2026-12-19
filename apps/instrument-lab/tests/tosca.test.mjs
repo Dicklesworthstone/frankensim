@@ -99,6 +99,14 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.equal(at(40657).tongue,0);
   assert.ok(at(40658).tongue>0 && at(40658).tongue<at(17944).tongue);
   assert.equal(at(40695).tongue,0);
+  for(const attack of [19750,46050,54850]){
+    assert.equal(at(attack-181).tract,1024);
+    assert.equal(at(attack-180).tract,2048);
+    assert.ok(at(attack-91).tongue>0);
+    assert.equal(at(attack-90).tongue,0);
+    assert.equal(at(attack-41).tract,2048);
+    assert.equal(at(attack-40).tract,1024);
+  }
   for(const [i,e] of events.entries()){
     assert.ok(e.a>=.0004 && e.b>=.0004 && e.a<=.00065 && e.b<=.00065);
     if(!i)continue;
