@@ -284,13 +284,22 @@ export function ladder(meta:Metadata,t:number){
   label('Lips',x(124),h-8,blue,'center');
 }
 
+// Moving the cursor within an immutable capture leaves its power scale and means unchanged.
+const powerStats=new WeakMap<Lens,{cap:number;mean:number[]}>();
 export function work(lens:Lens,i:number){
   const {w,h,c,line,label,dot}=canvas('physics');
   const names=['Into bore','From jet','Riser inertia','Radiation load','Separation'];
   const tones=[mint,amber,blue,'#d5afff','#f48a77'];
   const endY=h*.53, l=24,r=w-24;
   const a=lens.channels.slice(46,51);
-  const cap=Math.max(.0001,...a.map(v=>Math.max(...v.map(Math.abs))));
+  let stats=powerStats.get(lens);
+  if(!stats){
+    const cap=Math.max(.0001,...a.map(v=>Math.max(...v.map(Math.abs))));
+    const mean=a.map((v,k)=>v.reduce((sum,p)=>sum+p,0)*(k===0?-1:1)*1000/count);
+    stats={cap,mean};
+    powerStats.set(lens,stats);
+  }
+  const {cap,mean}=stats;
   const y=(p:number)=>.56*endY-p/cap*.33*endY;
   const x=(j:number)=>l+(r-l)*j/(count-1);
   for(let k=0;k<=8;k++)line(x(k*(count-1)/8),endY*.2,x(k*(count-1)/8),endY*.95);
@@ -304,7 +313,6 @@ export function work(lens:Lens,i:number){
     dot(x(i),y(k===0?-v[i]!:v[i]!),2.4,tones[k]!);
   });
   line(x(i),32,x(i),endY,'#ffffffa3');
-  const mean=a.map((v,k)=>v.reduce((sum,p)=>sum+p,0)*(k===0?-1:1)*1000/count);
   const span=Math.max(1,...mean.map(Math.abs));
   const z=(w+40)*.49;
   label('Mean power',l,endY+4);label('mW',r,endY+4,fog,'right');
