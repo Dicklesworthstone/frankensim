@@ -934,109 +934,242 @@ impl EvaluatedClosedInterfaces {
     }
 }
 
+struct ComponentShardRef<'a> {
+    shard_id: u32,
+    local_positions: Vec<[f64; 3]>,
+    triangles: &'a [[u32; 3]],
+    neighbor_slot: &'a [u32],
+    neighbor_interfaces: &'a [u32],
+}
+
+fn uf_find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+fn uf_union(parent: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(parent, a);
+    let rb = uf_find(parent, b);
+    if ra != rb {
+        if ra < rb {
+            parent[rb] = ra;
+        } else {
+            parent[ra] = rb;
+        }
+    }
+}
+
+fn build_closed_component_instances(
+    shards: &[ComponentShardRef<'_>],
+    interfaces: &[MatchedBondInterface],
+    poses: &[RigidTransform],
+    evaluated: &EvaluatedClosedInterfaces,
+    base_object_id: u64,
+) -> Result<Vec<GeometryInstance>, FractureSurfaceError> {
+    if base_object_id == 0 {
+        return Err(FractureSurfaceError::InvalidConfig {
+            what: "base_object_id",
+            detail: "base_object_id must be >= 1".to_string(),
+        });
+    }
+    if poses.len() != shards.len() {
+        return Err(FractureSurfaceError::InvalidPose {
+            detail: format!("expected {} shard poses, got {}", shards.len(), poses.len()),
+        });
+    }
+    if evaluated.interface_closed.len() != interfaces.len() {
+        return Err(FractureSurfaceError::InvalidConfig {
+            what: "evaluated",
+            detail: format!(
+                "evaluated interface count {} does not match assembly interface count {}",
+                evaluated.interface_closed.len(),
+                interfaces.len()
+            ),
+        });
+    }
+
+    // Partition shards into connected intact dielectric components joined by
+    // currently closed optical interfaces. Each closed component is physically
+    // one homogeneous optical medium bounded by a single closed 2-manifold, so
+    // emitting one GeometryInstance per intact component satisfies the tracer's
+    // strict LIFO MediumStack and smooth dielectric slab NEE invariants while
+    // open cracks split the assembly into separate closed solids with full
+    // internal Fresnel reflection/refraction.
+    let mut parent: Vec<usize> = (0..shards.len()).collect();
+    for (idx, iface) in interfaces.iter().enumerate() {
+        if evaluated.interface_closed[idx] {
+            let a = iface.shard_a as usize;
+            let b = iface.shard_b as usize;
+            if a < shards.len() && b < shards.len() {
+                uf_union(&mut parent, a, b);
+            }
+        }
+    }
+
+    let mut components: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for idx in 0..shards.len() {
+        let root = uf_find(&mut parent, idx);
+        components.entry(root).or_default().push(idx);
+    }
+
+    let mut instances = Vec::with_capacity(components.len());
+    for (root_idx, members) in components {
+        let root_shard = &shards[root_idx];
+        let pose_root = poses[root_idx];
+        let object_id = base_object_id
+            .checked_add(u64::from(root_shard.shard_id))
+            .ok_or_else(|| FractureSurfaceError::InvalidConfig {
+                what: "base_object_id",
+                detail: "object_id overflow".to_string(),
+            })?;
+
+        if members.len() == 1 {
+            let tri_mesh = TriMesh::new(
+                root_shard.local_positions.clone(),
+                root_shard.triangles.to_vec(),
+            );
+            let geom_id = hash_shard_geometry_identity(
+                root_shard.shard_id,
+                &tri_mesh.vertices,
+                &tri_mesh.triangles,
+            );
+            let mask = evaluated
+                .shard_cull_mask(root_shard.neighbor_slot, root_shard.neighbor_interfaces);
+            let inst = GeometryInstance::try_new(
+                object_id,
+                geom_id,
+                SharedGeometry::mesh(tri_mesh),
+                pose_root,
+            )?
+            .with_closed_interface_cull(mask);
+            instances.push(inst);
+            continue;
+        }
+
+        let inv_root = pose_root.inverse()?;
+        let mut merged_vertices: Vec<[f64; 3]> = Vec::new();
+        let mut merged_triangles: Vec<[u32; 3]> = Vec::new();
+
+        for &member_idx in &members {
+            let member = &shards[member_idx];
+            let pose_member = poses[member_idx];
+            let rel_xform = if pose_member == pose_root {
+                None
+            } else {
+                Some(inv_root.compose(pose_member)?)
+            };
+            let mask = evaluated.shard_cull_mask(member.neighbor_slot, member.neighbor_interfaces);
+            let mut remap: Vec<u32> = vec![u32::MAX; member.local_positions.len()];
+
+            for (ti, &tri) in member.triangles.iter().enumerate() {
+                if mask.as_deref().is_some_and(|m| m[ti]) {
+                    continue;
+                }
+                let mut out_tri = [0u32; 3];
+                for corner in 0..3 {
+                    let old_v = tri[corner] as usize;
+                    let mapped = if remap[old_v] != u32::MAX {
+                        remap[old_v]
+                    } else {
+                        let p_local = member.local_positions[old_v];
+                        let p_root = match rel_xform {
+                            None => p_local,
+                            Some(xf) => {
+                                let p = xf.transform_point(Point3::new(
+                                    p_local[0], p_local[1], p_local[2],
+                                ));
+                                [p.x, p.y, p.z]
+                            }
+                        };
+                        let new_idx = merged_vertices.len() as u32;
+                        merged_vertices.push(p_root);
+                        remap[old_v] = new_idx;
+                        new_idx
+                    };
+                    out_tri[corner] = mapped;
+                }
+                merged_triangles.push(out_tri);
+            }
+        }
+
+        let tri_mesh = TriMesh::new(merged_vertices, merged_triangles);
+        let geom_id = hash_shard_geometry_identity(
+            root_shard.shard_id,
+            &tri_mesh.vertices,
+            &tri_mesh.triangles,
+        );
+        let inst = GeometryInstance::try_new(
+            object_id,
+            geom_id,
+            SharedGeometry::mesh(tri_mesh),
+            pose_root,
+        )?;
+        instances.push(inst);
+    }
+
+    Ok(instances)
+}
+
 /// Build ray-traceable [`GeometryInstance`]s for all shards in a
 /// [`DisplacedFractureAssembly`] with pose-gated closed-interface optical
 /// culling attached (ready for `crate::tracer::Shape::Instance` inside a
 /// dielectric `Scene`).
 ///
-/// `base_object_id` must be `>= 1` (`object_id = base_object_id + shard_id`).
+/// Shards connected by currently closed optical interfaces are merged into one
+/// watertight dielectric component instance per intact cluster so the ray
+/// tracer's LIFO medium stack and smooth dielectric slab NEE remain exact
+/// across culled internal seams. Open cracks separate clusters into distinct
+/// closed instances with full internal Fresnel optics.
+///
+/// `base_object_id` must be `>= 1` (`object_id = base_object_id + root_shard_id`).
 pub fn build_displaced_shard_instances(
     assembly: &DisplacedFractureAssembly,
     poses: &[RigidTransform],
     evaluated: &EvaluatedClosedInterfaces,
     base_object_id: u64,
 ) -> Result<Vec<GeometryInstance>, FractureSurfaceError> {
-    if base_object_id == 0 {
-        return Err(FractureSurfaceError::InvalidConfig {
-            what: "base_object_id",
-            detail: "base_object_id must be >= 1".to_string(),
-        });
-    }
-    if poses.len() != assembly.shards.len() {
-        return Err(FractureSurfaceError::InvalidPose {
-            detail: format!(
-                "expected {} shard poses, got {}",
-                assembly.shards.len(),
-                poses.len()
-            ),
-        });
-    }
-    let mut instances = Vec::with_capacity(assembly.shards.len());
-    for (shard, &pose) in assembly.shards.iter().zip(poses.iter()) {
-        let object_id = base_object_id
-            .checked_add(u64::from(shard.shard_id))
-            .ok_or_else(|| FractureSurfaceError::InvalidConfig {
-                what: "base_object_id",
-                detail: "object_id overflow".to_string(),
-            })?;
-        let tri_mesh = shard.to_tri_mesh();
-        let geom_id = hash_shard_geometry_identity(
-            shard.shard_id,
-            &tri_mesh.vertices,
-            &tri_mesh.triangles,
-        );
-        let mask = evaluated.shard_cull_mask(&shard.neighbor_slot, &shard.neighbor_interfaces);
-        let inst = GeometryInstance::try_new(
-            object_id,
-            geom_id,
-            SharedGeometry::mesh(tri_mesh),
-            pose,
-        )?
-        .with_closed_interface_cull(mask);
-        instances.push(inst);
-    }
-    Ok(instances)
+    let refs: Vec<ComponentShardRef<'_>> = assembly
+        .shards
+        .iter()
+        .map(|shard| ComponentShardRef {
+            shard_id: shard.shard_id,
+            local_positions: shard.local_positions(),
+            triangles: &shard.triangles,
+            neighbor_slot: &shard.neighbor_slot,
+            neighbor_interfaces: &shard.neighbor_interfaces,
+        })
+        .collect();
+    build_closed_component_instances(&refs, &assembly.interfaces, poses, evaluated, base_object_id)
 }
 
 /// Build ray-traceable [`GeometryInstance`]s directly from a
 /// [`MatchedFractureAssembly`] (zero relief displacement) with pose-gated
 /// closed-interface optical culling attached.
+///
+/// Intact clusters joined by closed optical interfaces emit one watertight
+/// component instance per cluster so dielectric LIFO medium nesting and slab
+/// NEE match a monolithic solid exactly.
 pub fn build_matched_shard_instances(
     assembly: &MatchedFractureAssembly,
     poses: &[RigidTransform],
     evaluated: &EvaluatedClosedInterfaces,
     base_object_id: u64,
 ) -> Result<Vec<GeometryInstance>, FractureSurfaceError> {
-    if base_object_id == 0 {
-        return Err(FractureSurfaceError::InvalidConfig {
-            what: "base_object_id",
-            detail: "base_object_id must be >= 1".to_string(),
-        });
-    }
-    if poses.len() != assembly.shards.len() {
-        return Err(FractureSurfaceError::InvalidPose {
-            detail: format!(
-                "expected {} shard poses, got {}",
-                assembly.shards.len(),
-                poses.len()
-            ),
-        });
-    }
-    let mut instances = Vec::with_capacity(assembly.shards.len());
-    for (shard, &pose) in assembly.shards.iter().zip(poses.iter()) {
-        let object_id = base_object_id
-            .checked_add(u64::from(shard.shard_id))
-            .ok_or_else(|| FractureSurfaceError::InvalidConfig {
-                what: "base_object_id",
-                detail: "object_id overflow".to_string(),
-            })?;
-        let tri_mesh = shard.to_tri_mesh();
-        let geom_id = hash_shard_geometry_identity(
-            shard.shard_id,
-            &tri_mesh.vertices,
-            &tri_mesh.triangles,
-        );
-        let mask = evaluated.shard_cull_mask(&shard.neighbor_slot, &shard.neighbor_interfaces);
-        let inst = GeometryInstance::try_new(
-            object_id,
-            geom_id,
-            SharedGeometry::mesh(tri_mesh),
-            pose,
-        )?
-        .with_closed_interface_cull(mask);
-        instances.push(inst);
-    }
-    Ok(instances)
+    let refs: Vec<ComponentShardRef<'_>> = assembly
+        .shards
+        .iter()
+        .map(|shard| ComponentShardRef {
+            shard_id: shard.shard_id,
+            local_positions: shard.local_positions(),
+            triangles: &shard.triangles,
+            neighbor_slot: &shard.neighbor_slot,
+            neighbor_interfaces: &shard.neighbor_interfaces,
+        })
+        .collect();
+    build_closed_component_instances(&refs, &assembly.interfaces, poses, evaluated, base_object_id)
 }
 
 /// Convenience wrapper running [`match_cut_tessellations`] directly on a

@@ -254,11 +254,11 @@ fn g0_64_shard_voronoi_cube_matched_tessellation_and_t_junction_refusal() {
 
 #[test]
 fn g0_thin_walled_2mm_box_zero_poke_through_and_exact_mating_across_10k_vertices() {
-    // 2 mm thick plate (`0.10 x 0.10 x 0.002 m`) fractured into 32 shards -> large interior
-    // cut walls only <= 1 mm from the exterior faces! Subdiv level 3 yields > 10,000 displaced
-    // interior vertices across the assembly.
+    // 2 mm thick plate (`0.10 x 0.10 x 0.002 m`) fractured into 48 shards -> large interior
+    // cut walls only <= 1 mm from the exterior faces! Subdiv level 3 yields > 20,000 displaced
+    // interior vertices (> 10,000 unique mating vertex pairs across opposite bond sides).
     let plate = thin_walled_2mm_plate_soup();
-    let cut_cfg = VoronoiCutConfig::new(FracturePattern::Isotropic { site_count: 32 }, 0x2000_0002);
+    let cut_cfg = VoronoiCutConfig::new(FracturePattern::Isotropic { site_count: 48 }, 0x2000_0002);
 
     with_cx(|cx| {
         let cut = voronoi_cut(&plate, &cut_cfg, cx).expect("32-shard thin-walled box");
@@ -453,12 +453,24 @@ fn g1_16_shard_intact_glass_cube_matches_monolithic_radiance_and_1mm_gap_opens_f
         );
 
         // 3. Control without seam culling (`close_tol_rel = 0.0`) proves internal seams
-        //    actually caused spurious Fresnel reflection/refraction before culling!
+        //    actually cause measurable Fresnel reflection/refraction when open. Because the
+        //    tracer enforces strict LIFO dielectric nesting (forbidding zero-gap coplanar
+        //    touching primitives), apply a tiny `1e-4` uniform radial centroid expansion
+        //    (<= 50 um) that strictly separates every convex Voronoi cell pair (`n·(c_j - c_i) > 0`).
+        let micro_poses: Vec<RigidTransform> = matched
+            .shards
+            .iter()
+            .map(|shard| {
+                let c = shard.rest_centroid_m;
+                RigidTransform::try_new([0.0, 0.0, 0.0, 1.0], [1.0e-4 * c[0], 1.0e-4 * c[1], 1.0e-4 * c[2]])
+                    .expect("micro radial pose")
+            })
+            .collect();
         let gate_disabled = ClosedInterfaceGate::from_matched(&matched, 0.0).expect("disabled gate");
-        let eval_disabled = gate_disabled.evaluate(&rest_poses).expect("eval disabled");
+        let eval_disabled = gate_disabled.evaluate(&micro_poses).expect("eval disabled");
         assert_eq!(eval_disabled.receipt.closed_interfaces, 0);
         let unculled_instances =
-            build_matched_shard_instances(&matched, &rest_poses, &eval_disabled, 200)
+            build_matched_shard_instances(&matched, &micro_poses, &eval_disabled, 200)
                 .expect("unculled instances");
         let unculled_scene = build_scene(
             unculled_instances
@@ -483,11 +495,47 @@ fn g1_16_shard_intact_glass_cube_matches_monolithic_radiance_and_1mm_gap_opens_f
             "expected unculled internal glass seams to produce measurable Fresnel discrepancy, got {unculled_diff:.3e}"
         );
 
-        // 4. Separate one half of the 16 shards by `1 mm` (`0.001 m`) along +X:
-        //    interfaces across the fracture plane open and activate full Fresnel optics!
+        // 4. Separate one half of the 16 shards by `1 mm` (`0.001 m`) along +X using a
+        //    topological DAG cut ordered by the exact Voronoi interface normals `(n_{a->b})_x > 0`
+        //    so every cross-cut interface opens strictly positively with zero local overlap!
+        let n_shards = matched.shards.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_shards];
+        let mut indeg: Vec<usize> = vec![0; n_shards];
+        for bond in &cut.bonds {
+            // `bond.normal` points from `piece_b` toward `piece_a` (i.e. along `site_a - site_b`).
+            let (u, v) = if bond.normal.x >= 0.0 {
+                (bond.piece_b, bond.piece_a) // site_a.x >= site_b.x => b precedes a along +X
+            } else {
+                (bond.piece_a, bond.piece_b)
+            };
+            adj[u].push(v);
+            indeg[v] += 1;
+        }
+        let mut topo_order: Vec<usize> = Vec::with_capacity(n_shards);
+        let mut ready: Vec<usize> = (0..n_shards).filter(|&i| indeg[i] == 0).collect();
+        while let Some(u) = ready.first().copied() {
+            ready.remove(0);
+            topo_order.push(u);
+            for &v in &adj[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    ready.push(v);
+                    ready.sort_unstable();
+                }
+            }
+        }
+        assert_eq!(
+            topo_order.len(),
+            n_shards,
+            "Voronoi +X face-normal graph must be a DAG"
+        );
+        let mut is_right_half = vec![false; n_shards];
+        for &si in &topo_order[(n_shards / 2)..] {
+            is_right_half[si] = true;
+        }
         let mut separated_poses = rest_poses.clone();
-        for (si, shard) in matched.shards.iter().enumerate() {
-            if shard.rest_centroid_m[0] > 0.0 {
+        for (si, &right) in is_right_half.iter().enumerate() {
+            if right {
                 separated_poses[si] =
                     RigidTransform::try_new([0.0, 0.0, 0.0, 1.0], [0.001, 0.0, 0.0])
                         .expect("1 mm shift");
