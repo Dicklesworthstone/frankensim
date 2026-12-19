@@ -1197,7 +1197,7 @@ fn blend_cell_population(
         return Err(SpongeError3::Cell {
             source: CollisionError27::Mach {
                 observed: fs_math::det::sqrt(mach_sq.max(0.0)),
-                maximum: maximum_mach,
+                limit: maximum_mach,
             },
         });
     }

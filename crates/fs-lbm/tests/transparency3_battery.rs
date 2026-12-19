@@ -767,7 +767,7 @@ fn measure_characteristic_outlet_normal(ppw: usize) -> (f64, f64, f64) {
     let cell_idx = |p: [usize; 3], d: [usize; 3]| (p[2] * d[1] + p[1]) * d[0] + p[0];
 
     with_cx(|cx| {
-        // 1. OpenBoundaryGrid3 with CharacteristicOutlet3 on PosY.
+        // 1. OpenBoundaryGrid3 with CharacteristicOutlet3 on YMax.
         let base_char = Grid3::<D3q27, 27>::try_new_equilibrium(
             dims_char,
             cfg,
@@ -787,14 +787,14 @@ fn measure_characteristic_outlet_normal(ppw: usize) -> (f64, f64, f64) {
         .expect("char base grid");
 
         let mut faces = [FaceBoundary3::Periodic; 6];
-        faces[Face3::NegY as usize] = FaceBoundary3::Velocity {
+        faces[Face3::YMin as usize] = FaceBoundary3::Velocity {
             velocity: [0.0, u_mean, 0.0],
         };
-        faces[Face3::PosY as usize] = FaceBoundary3::Pressure { density: RHO0 };
+        faces[Face3::YMax as usize] = FaceBoundary3::Pressure { density: RHO0 };
         let mut flow =
             OpenBoundaryGrid3::try_new(base_char, cx, BoundarySpec3::new(faces)).expect("open grid");
         flow.set_characteristic_outlet(
-            Face3::PosY,
+            Face3::YMax,
             CharacteristicOutlet3 {
                 reference_normal_velocity_lu: u_mean,
                 incoming_characteristic_lu: 0.0,
