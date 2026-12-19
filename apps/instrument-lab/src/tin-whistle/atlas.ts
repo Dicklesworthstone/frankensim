@@ -44,6 +44,9 @@ export function waterfall(a:Recording){
   tape.width=nx;tape.height=ny;
   const g=tape.getContext("2d")!,data=g.createImageData(nx,ny);
   const pixels=new Uint32Array(data.data.buffer),blank=new Uint32Array(ny);
+  const shown=new Array<Uint32Array|undefined>(nx);
+  let center=NaN,mic=NaN;
+  tape.addEventListener?.("contextrestored",()=>{center=NaN});
   const bins=Float64Array.from({length:ny},(_,j)=>logHz(1-j/(ny-1))*N/48000);
   const complete=(sample:number,side:number)=>a.hasAudio(Math.floor((sample-N/2)/48000),side<0?-1:side+1)
     &&a.hasAudio(Math.floor((sample+N/2-1)/48000),side<0?-1:side+1);
@@ -70,12 +73,30 @@ export function waterfall(a:Recording){
     const {c,w,h,label,line}=p;
     const x=43,y=28,width=w-x-8,height=h-y-25;
     const j=Math.round(sample/240);
+    const shift=side===mic?j-center:NaN;
+    center=NaN; // A failed column or upload forces a full refresh on retry.
+    if(!(Math.abs(shift)<nx))shown.fill(undefined);
+    else if(shift!==0){
+      // Move all rows at once. Invalidate the exposed edge in every row
+      // so even blank columns replace pixels carried across row boundaries.
+      const dst=Math.max(0,-shift),src=Math.max(0,shift);
+      pixels.copyWithin(dst,src);
+      shown.copyWithin(dst,src);
+      if(shift>0)shown.fill(undefined,nx-shift);
+      else shown.fill(undefined,0,-shift);
+    }
+    let dirty=shift!==0;
     for(let i=0;i<nx;i++){
       const n=j+i-138;
       const col=column(n,side);
+      // Always query the cache. A missing page can arrive while paused.
+      if(col===shown[i])continue;
+      shown[i]=col;
+      dirty=true;
       for(let k=0;k<ny;k++)pixels[nx*k+i]=col[k]!;
     }
-    g.putImageData(data,0,0);
+    if(dirty)g.putImageData(data,0,0);
+    center=j;mic=side;
     c.drawImage(tape,x,y,width,height);
     const row=(hz:number)=>y+height*(1-Math.log(hz/400)/Math.log(30));
     for(const hz of [500,1000,2000,4000,8000,12000]){
