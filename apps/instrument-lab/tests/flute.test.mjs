@@ -1,4 +1,4 @@
-// Supply both real exports. No fixtures stand in for the solved fields.
+// Exercise all six real exports, including the split hosted trace.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,7 +11,13 @@ function exportFor(gas){
   const dir=join(folder,gas);
   const read=name=>readFileSync(join(dir,name));
   const bytes=name=>new Uint8Array(read(name)).buffer;
-  return {binding:JSON.parse(read('take.json')),data:bytes('air.bin'),audio:bytes('air.flac'),bytes};
+  const binding=JSON.parse(read('take.json'));
+  const data=Buffer.concat(binding.parts.map((size,i)=>{
+    const part=read('air-'+i+'.bin');
+    assert.equal(part.length,size);
+    return part;
+  }));
+  return {binding,data:data.buffer.slice(data.byteOffset,data.byteOffset+data.length),audio:bytes('air.flac'),bytes};
 }
 test('G5. An Allemande exposure belongs to one performance and room',{skip:!folder},async()=>{
   const warm=exportFor('warm'),cold=exportFor('cold');
@@ -46,8 +52,44 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   await assert.rejects(verify(warm.data,warm.binding.data,'probes'),/Wrong performance/);
 });
 
+test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},async()=>{
+  for(const [left,right] of [['warm','gold'],['cold','ice'],['study','sweep']]){
+    const ag=exportFor(left),au=exportFor(right);
+    const a=loadTrace(ag.data,left,ag.binding),b=loadTrace(au.data,right,au.binding);
+    for(const t of [ag,au]){
+      await verify(t.data,t.binding.data,'trace');
+      for(const m of t.binding.mics)await verify(t.bytes(m.name),m.audio,m.name);
+    }
+    for(const k of ['gas','bore','length','holes','notes','windows','controls','samples','fullScale'])
+      assert.deepEqual(a.meta[k],b.meta[k]);
+    for(const k of ['sheet','motion','pcm','audio','data'])assert.notEqual(ag.binding[k],au.binding[k]);
+    const s=a.meta.metal,g=b.meta.metal;
+    assert.equal(s.gauge,g.gauge);
+    assert.ok(Math.abs(g.blankKg/s.blankKg-13600/10492)<1e-8);
+    assert.ok(g.ringHz<s.ringHz);
+    for(const trace of [a,b]){
+      const time=trace.peak(3);
+      assert.ok(time>0);
+      assert.equal(trace.peak(15),null); // open foot throughout Bach and study
+      const i=trace.frame(time).index;
+      const shell=trace.shell(i);
+      assert.equal(shell.length,49);
+      assert.ok(Math.abs(shell[33+3])>0);
+      assert.notDeepEqual(a.shell(i),b.shell(i));
+      assert.ok(Math.abs(shell[36])>=Math.abs(trace.shell(i-1)[36]));
+    }
+    assert.throws(()=>loadTrace(au.data,left,au.binding),/Mismatched/);
+    assert.throws(()=>loadTrace(au.data,right,{...au.binding,card:ag.binding.card}),/Mismatched/);
+    assert.throws(()=>loadTrace(au.data,right,{...au.binding,motion:ag.binding.motion}),/Mismatched/);
+    assert.deepEqual(a.meta.mics[3].angles,a.meta.mics[0].angles);
+    assert.notEqual(a.meta.mics[3].pcm,a.meta.mics[0].pcm);
+    await assert.rejects(verify(au.audio,ag.binding.audio,'mic'),/Wrong performance/);
+    await assert.rejects(verify(au.bytes(au.binding.pages[0].name),ag.binding.pages[0].sha,'lens'),/Wrong performance/);
+  }
+});
+
 test('G3. The same gesture can sustain two modes. Match each capture to its own page',{skip:!folder},async()=>{
-  for(const gas of ['study','warm','cold']){
+  for(const gas of ['study','warm','cold','sweep','gold','ice']){
     const t=exportFor(gas),{frame,meta}=loadTrace(t.data,gas,t.binding);
     const read=async i=>{
       const page=meta.pages[Math.floor(i/128)],encoded=t.bytes(page.name);

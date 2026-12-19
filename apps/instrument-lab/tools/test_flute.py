@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from flute_allemande import RATE, PORTS, ROOT, device, pads, player, register_study, score
+from flute_allemande import (RATE, PORTS, ROOT, device, metal_card, pads, player,
+                             register_study, score, sheet_text)
 from flute_room import kernel
 
 
@@ -32,10 +33,13 @@ class Performance(unittest.TestCase):
         cls.warm = cls.run_pipe("warm", player(cls.notes))
 
     @classmethod
-    def run_pipe(cls, name, gestures, cold=False, windows=()):
+    def run_pipe(cls, name, gestures, cold=False, windows=(), metal=None):
         out = cls.lab/name
         out.mkdir()
-        (out/"device.txt").write_text(device(128, 4, cold)[1])
+        geo, spec = device(128, 4, cold)
+        (out/"device.txt").write_text(spec)
+        if metal:
+            (out/"sheet.txt").write_text(sheet_text(metal_card(metal, geo)))
         gestures.tofile(out/"controls.f32")
         if windows:
             (out/"windows.txt").write_text(" ".join(map(str,windows)))
@@ -52,6 +56,31 @@ class Performance(unittest.TestCase):
         cold = self.run_pipe("dry", player(self.notes), True)
         ratio = pitch(cold[12000:22000,0])/pitch(self.warm[12000:22000,0])
         self.assertTrue(.945 < ratio < .979, ratio)
+
+    def test_g3_g5_sheet_coupling(self):
+        u = player(self.notes)
+        silver = self.run_pipe("ag", u, metal="silver")
+        gold = self.run_pipe("au", u, metal="gold")
+        repeat = self.run_pipe("replay", u, metal="gold")
+        np.testing.assert_array_equal(gold, repeat)
+        # Same boundary gestures. Changes reach bore pressure and jet
+        # displacement before either instrument ever sees a microphone.
+        def probe(label, name, width):
+            return np.fromfile(self.lab/label/name, "<f4").reshape(-1,width)
+        a,b = (probe(key,"field.f32",150) for key in ("ag","au"))
+        np.testing.assert_array_equal(a[:,:21],b[:,:21])
+        self.assertGreater(np.std(a[:,21:]-b[:,21:]),0)
+        self.assertGreater(np.std(silver[:,2]-gold[:,2]),0)
+        self.assertGreater(np.std(self.warm[:,1]-silver[:,1]),0)
+        x,y,z = (probe(key,"motion.f32",145) for key in ("ag","au","replay"))
+        np.testing.assert_array_equal(y,z)
+        for group in (slice(129),slice(129,None)):
+            self.assertGreater(np.std(x[:,group]-y[:,group]),0)
+        for ports in (silver,gold):
+            self.assertLess(abs(pitch(ports[12000:22000,1])-440),12)
+        u[:,0] = 0
+        self.assertFalse(np.any(self.run_pipe("still",u,metal="gold")))
+        self.assertFalse(np.any(probe("still","motion.f32",145)))
 
     def test_g5_replay_and_history(self):
         replay = self.run_pipe("repeat",player(self.notes),windows=(191,527))
@@ -102,6 +131,9 @@ class Performance(unittest.TestCase):
                 r = np.hypot(x-np.sin(np.deg2rad(angle)),np.cos(np.deg2rad(angle)))
                 self.assertEqual(np.flatnonzero(kernel("salon",x,angle))[0],
                                  int(RATE*r/343.233814))
+                direct = kernel("direct",x,angle)
+                self.assertEqual(np.flatnonzero(direct)[0],int(RATE*r/343.233814))
+                self.assertLess(len(direct),len(kernel("salon",x,angle)))
 
     def test_g0_score(self):
         events = score()

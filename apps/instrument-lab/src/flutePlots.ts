@@ -1,4 +1,4 @@
-import { count, rate, type Event, type Exposure, type Lens, type Metadata } from './fluteTrace';
+import { count, rate, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
 
 export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
@@ -25,17 +25,76 @@ function canvas(id:string){
   };
   return {node,c,w,h,line,dot,label};
 }
-export function waveform(p:Float32Array,scale:number){
+const envelopes=new WeakMap<AudioBuffer,Map<number,{width:number;height:number;shape:Path2D}>>();
+const chunk=new Float32Array(16384);
+export function waveform(sound:AudioBuffer,ear:number,scale:number){
   const {w,h,c}=canvas('wave');
+  if(!w||!h)return;
+  c.fillStyle='#95b4b9';
+  const peaks=envelopes.get(sound)??new Map();
+  const old=peaks.get(ear);
+  if(old?.width===w&&old.height===h){c.fill(old.shape);return;}
+  // A live WebAudio source owns its backing store. getChannelData would
+  // materialise another whole movement just to read the envelope.
+  let base=-chunk.length;
   const path=new Path2D();
   for(let j=0;j<w;j++){
     let hi=0,lo=0;
-    for(let i=Math.floor(j*p.length/w);i<(j+1)*p.length/w;i++){
-      hi=Math.max(hi,p[i]!);lo=Math.min(lo,p[i]!);
+    const end=Math.ceil((j+1)*sound.length/w);
+    for(let i=Math.floor(j*sound.length/w);i<end;i++){
+      if(i>=base+chunk.length){sound.copyFromChannel(chunk,ear,i);base=i;}
+      const v=chunk[i-base]!;
+      hi=Math.max(hi,v);lo=Math.min(lo,v);
     }
     path.rect(j,h*(.5-hi*scale/2),1,Math.max(1,h*(hi-lo)*scale/2));
   }
-  c.fillStyle='#95b4b9';c.fill(path);
+  c.fill(path);
+  peaks.set(ear,{width:w,height:h,shape:path});
+  envelopes.set(sound,peaks);
+}
+
+// Two actual displacement histories, shown at one time and magnification.
+export function walls(take:Take,pair:Take|undefined,index:number,vent:number){
+  const {w,h,c,line,label,dot}=canvas('physics');
+  if(!pair){label('Loading the other wall…',w/2,h/2,fog,'center');return;}
+  const [ag,au]=take.gold?[pair,take] as const:[take,pair] as const;
+  const silver='#b5daed',gold='#ffca6b';
+  const left=28,width=w-48,y=h*.31,z=h*.728;
+  const short=w<520,dx=width/16;
+  const nm=(x:number)=>(Math.abs(x)<5e-12?0:x*1e9).toFixed(2);
+  const span=Math.min(h*.13,(h-153)*.24);
+  const halves=[ag.shell(index),au.shell(index)];
+  const chart=(s:string,baseline:number,cap:number,margin=14)=>{
+    const d=span;
+    for(let k=-1;k<=1;k++)line(left,baseline+k*d,w-20,baseline+k*d,k===0?'#587486':grid);
+    label(s,left,baseline-d-margin,'#f2f4f5');
+    label('±'+cap+' nm',w-20,baseline-d-margin,fog,'right');
+  };
+  chart(short?'Tube · radial':'Tube expansion   /   lip to foot',y,3);
+  chart('Cover flexure   /   '+(vent+1),z,24,24);
+  const ref=left+width*take.meta.holes[vent]![0]!/take.meta.length;
+  line(ref,y-span,ref,y+span,'#98c0d878');
+  c.fillStyle='#e7c78216';c.fillRect(left+dx*vent,z-span,dx,span*2);
+  for(let a=0;a<2;a++){
+    const color=a===0?silver:gold,v=halves[a]!;
+    const at=a===0?left:w*.5+6;
+    const m=(a===0?ag:au).meta.metal;
+    dot(at+3,17,3.4,color);
+    label((a===0?'Ag':'14K')+'  '+Math.round(1000*m.blankKg)+' g'+(short?'':' blank   ·   '+(m.ringHz/1000).toFixed(1)+' kHz ring'),at+13,17,color);
+    c.setLineDash(a===0?[4,4]:[]);
+    c.strokeStyle=color;c.lineWidth=a===0?3:1.5;c.beginPath();
+    for(let j=0;j<=32;j++)c.lineTo(left+width*j/32,y-v[j]!*1e9*span/3);
+    c.stroke();c.setLineDash([]);
+    c.fillStyle=color;
+    for(let j=0;j<16;j++){
+      const x=left+dx*(j+.5);
+      c.fillRect(x+(a===0?-.35:.025)*dx,z,dx*.32,-v[33+j]!*1e9*span/24);
+      if(a===0)label(String(j+1),x,z+span+11,j===vent?mint:fog,'center');
+    }
+    label((a===0?'Ag':'14K')+'   '+nm(v[33+vent]!)+' nm',at,z-span-8,color);
+    const nearby=Math.round((ref-left)/width*32);
+    label((a===0?'Ag':'14K')+'   '+nm(v[nearby]!)+' nm',at,y+span+14,color);
+  }
 }
 export function scope(id:string,v:ArrayLike<number>,index:number,cap:number){
   const {c,w,h,line,dot}=canvas(id);
@@ -326,37 +385,55 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
 }
 
 // Short-time Fourier transform of the listener's decoded pressure.
-// One Hann window per column. Only regenerate when the time tile changes.
-let cached: {signal:Float32Array;base:number;image:HTMLCanvasElement}|undefined;
-function transform(signal:Float32Array,centre:number){
-  const N=2048,x=new Float64Array(N),y=new Float64Array(N);
-  for(let i=0,j=0;i<N;i++){
-    x[j]=(signal[centre-N/2+i]??0)*(1-Math.cos(2*Math.PI*i/N))*.5;
-    let k=N>>1;
-    while(k&&(j&k)){j^=k;k>>=1;}j^=k;
-  }
+// One reusable plan and scratch buffer. Slide in two new time columns
+// per display frame at 60 Hz, keeping all 120 Hann windows per second.
+const N=2048,W=362,H=288;
+const reverse=new Uint16Array(N),hann=new Float64Array(N);
+const cos=new Float64Array(N/2),sin=new Float64Array(N/2);
+const input=new Float32Array(N),x=new Float64Array(N),y=new Float64Array(N);
+const amplitudes=new Float64Array(N/2);
+for(let i=0;i<N;i++){
+  reverse[i]=(reverse[i>>1]!>>1)|((i&1)*(N>>1));
+  hann[i]=(1-Math.cos(2*Math.PI*i/N))*.5;
+  if(i<N/2){cos[i]=Math.cos(2*Math.PI*i/N);sin[i]=-Math.sin(2*Math.PI*i/N);}
+}
+function transform(sound:AudioBuffer,ear:number,centre:number){
+  const start=centre-N/2;
+  if(start<0||start+N>sound.length)input.fill(0);
+  if(start<sound.length&&start+N>0)
+    sound.copyFromChannel(start<0?input.subarray(-start):input,ear,Math.max(start,0));
+  y.fill(0);
+  for(let i=0;i<N;i++)x[reverse[i]!]=input[i]!*hann[i]!;
   for(let n=2;n<=N;n*=2){
     for(let j=0;j<n/2;j++){
-      const r=Math.cos(2*Math.PI*j/n),s=-Math.sin(2*Math.PI*j/n);
+      const k=j*N/n,r=cos[k]!,s=sin[k]!;
       for(let p=j;p<N;p+=n){
         const q=p+n/2, re=x[q]!*r-y[q]!*s, im=x[q]!*s+y[q]!*r;
         x[q]=x[p]!-re;y[q]=y[p]!-im;x[p]=x[p]!+re;y[p]=y[p]!+im;
       }
     }
   }
-  return x.subarray(0,N/2).map((v,k)=>Math.hypot(v,y[k]!)*4/N);
+  for(let i=0;i<N/2;i++)amplitudes[i]=Math.sqrt(x[i]!**2+y[i]!**2)*4/N;
+  return amplitudes;
 }
-export function spectrum(signal:Float32Array,s:number,hover:number){
+const freq=(row:number)=>160*40**(1-row/H);
+const bins=Float64Array.from({length:H},(_,j)=>freq(j)*N/48000);
+const image=document.createElement('canvas');
+image.width=W;image.height=H;
+const ctx=image.getContext('2d')!,pixels=ctx.createImageData(W,H);
+let cached: {source:WeakRef<AudioBuffer>;ear:number;base:number}|undefined;
+export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
   const {c,w,h,line,label}=canvas('physics');
-  const W=480,H=288,base=Math.floor(s);
-  const freq=(y:number)=>160*40**(1-y/H);
-  if(cached?.signal!==signal||cached.base!==base){
-    const image=document.createElement('canvas');image.width=W;image.height=H;
-    const ctx=image.getContext('2d')!,pixels=ctx.createImageData(W,H);
-    for(let j=0;j<W;j++){
-      const a=transform(signal,Math.round((base+j/120-1.5)*48000));
+  const base=Math.floor(s*120);
+  const delta=cached?.source.deref()===sound&&cached.ear===ear?base-cached.base:W;
+  if(delta!==0){
+    const retained=Math.max(0,W-Math.abs(delta));
+    if(retained)ctx.drawImage(image,Math.max(0,delta),0,retained,H,Math.max(0,-delta),0,retained,H);
+    const left=delta>0?retained:0;
+    for(let j=left;j<left+W-retained;j++){
+      const a=transform(sound,ear,(base+j-180)*400);
       for(let y=0;y<H;y++){
-        const k=freq(y)*2048/48000,z=Math.floor(k);
+        const k=bins[y]!,z=Math.floor(k);
         const amp=a[z]!+(k-z)*(a[z+1]!-a[z]!);
         const u=Math.min(1,Math.max(0,(20*Math.log10(amp+1e-7)+77)/67));
         const p=4*(W*y+j);
@@ -366,18 +443,19 @@ export function spectrum(signal:Float32Array,s:number,hover:number){
         pixels.data[p+3]=255;
       }
     }
-    ctx.putImageData(pixels,0,0);
-    cached={signal,base,image};
+    ctx.putImageData(pixels,0,0,left,0,W-retained,H);
+    cached={source:new WeakRef(sound),ear,base};
   }
-  c.drawImage(cached.image,(s-base)*120,0,360,H,42,26,w-56,h-60);
+  c.drawImage(image,s*120-base,0,360,H,42,26,w-56,h-60);
   for(const f of [200,400,800,1600,3200,6400]){
     const y=26+(h-60)*(1-Math.log(f/160)/Math.log(40));
     line(42,y,w-14,y);label(String(f),4,y);
   }
   const x=w/2+14;
   line(x,26,x,h-34,'#ffffffe0');
-  const a=transform(signal,Math.round(s*48000));
-  const peak=a.indexOf(Math.max(...a));
+  const a=transform(sound,ear,Math.round(s*48000));
+  let peak=0;
+  for(let i=1;i<a.length;i++)if(a[i]!>a[peak]!)peak=i;
   label('Hz',8,11);label('Peak '+Math.round(peak*48000/2048)+' Hz',w-18,12,amber,'right');
   if(hover>=26&&hover<h-34){
     line(42,hover,w-14,hover,amber);

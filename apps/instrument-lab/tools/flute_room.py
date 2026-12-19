@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from scipy.signal import oaconvolve
 from room_boundary import air_propagation, diffuse_wall, paths
-from flute_allemande import FS_PA, RATE, PORTS, digest
+from flute_allemande import FS_PA, RATE, PORTS, digest, sheet_text, metal_card
 
 # Assumed shoeboxes. Dimensions in metres, mouth origin, absorption and
 # specular order. The same listener position in every room.
@@ -21,6 +21,8 @@ ROOMS = {
     "cardioid": ([8.6, 12.7, 5.7], [3.65, 2.55, 1.54], .19, 36),
     "salon": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .30, 32),
 }
+# Same receiver, order zero. Suppress all image sources upstream.
+ROOMS["direct"] = (*ROOMS["salon"][:3], 0)
 FLOW = [1, *range(5, 6+PORTS)]
 SPEED, RHO = 343.233814, 1.20410543
 
@@ -31,7 +33,7 @@ def kernel(room, x, angle=0):
     cells = np.stack(np.meshgrid(axis, axis, axis), -1).reshape(-1, 3)
     cells = cells[abs(cells).sum(axis=1) <= order]
     theta = np.deg2rad(angle)
-    distance = 1. if room == "salon" else 1.524
+    distance = 1. if room in ("salon","direct") else 1.524
     listener = np.array(origin)+distance*np.array([np.sin(theta),np.cos(theta),0.])
     delta = cells*size + np.where(cells%2, size-listener, listener) - origin - [x, 0., 0.]
     r = np.linalg.norm(delta, axis=1)
@@ -76,7 +78,7 @@ def receive(taps, geometry, room, angle=0):
 def observe(output, name, taps, geo, room, angle, raw):
     # A spaced omni pair on the same one-metre circle. Each capsule
     # sees its own path lengths from every emitting port. No pan law.
-    angles = [-5,5] if angle==0 and room=="salon" else [angle]
+    angles = [-5,5] if angle==0 and room in ("salon","direct") else [angle]
     p = np.column_stack([receive(taps,geo,room,a) for a in angles])
     peak = np.max(np.abs(p))
     print(room, angle, len(p), "samples, peak Pa", peak, "rms Pa", p.std(), flush=True)
@@ -96,8 +98,16 @@ def produce(run, room, output, audio_only=False):
     for name in ["device.txt","controls.f32","ports.f32","field.f32","rms.f32","run.json","scope.f32","windows.txt"]:
         if not hmac.compare_digest(source[name], digest(run/name)):
             raise ValueError("Mixed or incomplete solve at "+name)
-    output.mkdir(parents=True, exist_ok=False)
     geo = json.loads((run/"run.json").read_text())
+    if "metal" in geo:
+        for name in ("sheet.txt", "motion.f32"):
+            if source[name] != digest(run/name):
+                raise ValueError("Mixed wall solve")
+        stock = geo["metal"]
+        alloy = "gold" if stock["card"] == "gold-14k-px0314" else "silver"
+        if stock != metal_card(alloy, geo) or sheet_text(stock) != (run/"sheet.txt").read_text():
+            raise ValueError("Wrong material for these fields")
+    output.mkdir(parents=True, exist_ok=False)
     taps = np.memmap(run/"ports.f32", mode="r", dtype="<f4").reshape(-1, 22)
     if len(taps) != (13000 if geo["study"] else geo["notes"][-1][1]+800)*48:
         raise ValueError("Truncated performance")
@@ -119,6 +129,25 @@ def produce(run, room, output, audio_only=False):
     # the dominant mouth-flow line independently of any pitch command.
     history = [taps[:frames*400,j].reshape(frames,400)[:,::5] for j in (2,1,3)]
     series = np.column_stack((field,rms,mean,*history))
+    if "metal" in geo:
+        # Signed samples synchronous with field.f32, not an envelope or
+        # an inference from the pressure. The covers move much farther.
+        moving = np.fromfile(run/"motion.f32","<f4").reshape(-1,nodes+PORTS)[:frames]
+        if moving.shape[0] != frames or not np.isfinite(moving).all():
+            raise ValueError("Truncated or invalid shell")
+        stock["tubePeak"] = float(np.max(abs(moving[:,:nodes])))
+        stock["coverPeak"] = float(np.max(abs(moving[:,nodes:])))
+        # Thin ring hoop stress and clamped plate edge stress at the
+        # recorded instants. This is not a guarantee between samples.
+        hoop = np.abs(moving[:,:nodes]).max(axis=0)*stock["young"]/geo["bore"]
+        flex = np.abs(moving[:,nodes:]).max(axis=0)*12*stock["young"]*stock["gauge"]/(
+            (1-stock["poisson"]**2)*np.square(np.asarray(geo["holes"])[:,1]))
+        stock["stressPa"] = float(max(hoop.max(), flex.max()))
+        if alloy == "gold":
+            from cello_alloy import yellow_gold
+            if stock["stressPa"] >= yellow_gold().proof:
+                raise ValueError("Gold sheet exceeds estimated elastic limit")
+        series = np.column_stack((series,moving[:,:nodes:4],moving[:,nodes:]))
     scale = np.maximum(np.max(abs(series),axis=0),1.e-12)/32767
     values = np.rint(series/scale).astype("<i2")
     if geo["study"]:
@@ -131,18 +160,25 @@ def produce(run, room, output, audio_only=False):
     mics = [centre]
     for angle,name in ((-45,'head.flac'),(45,'foot.flac')):
         mics.append(observe(output,name,taps,geo,room,angle,raw))
+    if room == "salon" and "metal" in geo:
+        mics.append(observe(output,"direct.flac",taps,geo,"direct",0,raw))
     pages = microscope(run,geo,taps,output)
     meta = dict(**geo,hz=120,frames=frames,scale=scale.tolist(),raw=raw,pcm=centre['pcm'],
                 controls=source["controls.f32"],field=source["field.f32"],mics=mics,pages=pages,
                 rms=source["rms.f32"],room=room,samples=len(taps),rate=RATE,
                 audio=centre['audio'],fullScale=FS_PA)
+    if "metal" in geo:
+        meta.update(sheet=source["sheet.txt"],motion=source["motion.f32"])
     header = json.dumps(meta,separators=(",",":")).encode()
     binary = output/"air.bin"
     with binary.open("xb") as f:
-        f.write(b"JET2"+struct.pack("<I",len(header))+header)
+        f.write((b"JET3" if "metal" in geo else b"JET2")+struct.pack("<I",len(header))+header)
         values.tofile(f)
-    (output/"take.json").write_text(json.dumps(dict(audio=meta["audio"],data=digest(binary),
-                        pcm=meta["pcm"],controls=meta["controls"],pages=pages,mics=mics)))
+    binding = dict(audio=meta["audio"],data=digest(binary), pcm=meta["pcm"],
+                   controls=meta["controls"],pages=pages,mics=mics)
+    if "metal" in geo:
+        binding.update(card=stock["card"], sheet=source["sheet.txt"], motion=source["motion.f32"])
+    (output/"take.json").write_text(json.dumps(binding))
 
 
 def microscope(run,geo,taps,output):

@@ -8,15 +8,23 @@ import type { Exposure, Metadata } from './fluteTrace';
 // with mullions, a dark flag and a cool horizon in linear scene radiance.
 function atelier(){
   const width=768,height=384,texels=new Uint16Array(4*width*height);
+  // The soft boxes are separable. Evaluate the same light profiles at
+  // full resolution without millions of exponentiations on first paint.
+  const box=(size:number,centre:number,radius:number)=>
+    Float64Array.from({length:size},(_,i)=>Math.exp(-((Math.abs(i/size-centre)/radius)**8)));
+  const a=box(width,.72,.21),b=box(width,.23,.2),f=box(width,.2,.15),g=box(width,.77,.24);
+  const A=box(height,.75,.038),B=box(height,.31,.019),F=box(height,.6,.18),G=box(height,.42,.015);
+  const horizon=Float64Array.from({length:height},(_,j)=>.022+.22*j/height+.11*Math.cos(34*j/height));
+  const ripple=Float64Array.from({length:width},(_,i)=>.07*Math.sin(15*i/width));
+  const half=(v:number)=>T.DataUtils.toHalfFloat(Math.max(.006,v));
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const u=x/width,t=y/height;
-    const light=(a:number,b:number,w:number,h:number)=>
-      Math.exp(-((Math.abs(u-a)/w)**8+(Math.abs(t-b)/h)**8));
-    const amber=light(.72,.75,.21,.038)*5+light(.23,.31,.2,.019)*4;
-    const blue=light(.2,.6,.15,.18)*(x%32<3?.16:3)+light(.77,.42,.24,.015)*2;
-    const soft=.022+.22*t+.07*Math.sin(15*u)+.11*Math.cos(34*t);
-    const pixels=[soft+amber+blue*.55,soft+amber*.89+blue*.8,soft*1.2+amber*.74+blue,1];
-    for(let k=0;k<4;k++) texels[(y*width+x)*4+k]=T.DataUtils.toHalfFloat(Math.max(.006,pixels[k]!));
+    const amber=a[x]!*A[y]!*5+b[x]!*B[y]!*4;
+    const blue=f[x]!*F[y]!*(x%32<3?.16:3)+g[x]!*G[y]!*2;
+    const soft=horizon[y]!+ripple[x]!,i=4*(y*width+x);
+    texels[i]=half(soft+amber+blue*.55);
+    texels[i+1]=half(soft+amber*.89+blue*.8);
+    texels[i+2]=half(soft*1.2+amber*.74+blue);
+    texels[i+3]=0x3c00;
   }
   const tex=new T.DataTexture(texels,width,height,T.RGBAFormat,T.HalfFloatType);
   tex.mapping=T.EquirectangularReflectionMapping;
@@ -29,6 +37,8 @@ type Surface={
   setDrawingBufferSize(w:number,h:number,dpr:number):void;
   renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>;
   init():Promise<void>;
+  info:{f3d:{idle?:{reason:string;samples:number};visualPreset?:{gi?:{capturedProbes:number;probeCount:number}}}};
+  dispose():void;
   onDeviceLost:(info:{message:string})=>void;
 };
 type Module={
@@ -38,13 +48,35 @@ type Module={
 export type Shot={phase:number;from:number;to:number};
 const [rendererFactory]=Object.values(import.meta.glob<Module>('../../../../franken_threed/tools/ingest/three_renderer.mjs'));
 export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
+  const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const pending=api?.requestAdapter().catch(()=>null);
   const scene=new T.Scene();
   const camera=new T.PerspectiveCamera(29,1,.001,16);
   const model=fluteModel(meta);
   const salon=recitalStage({size:[7.2,10.8,4.5],source:[3.1,3.4,1.56]});
   salon.rotation.y=.55;
   salon.traverse(obj=>{
-    if(obj instanceof T.Mesh&&obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.59,.78,.62);
+    if(!(obj instanceof T.Mesh))return;
+    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.59,.78,.62);
+    // A CanvasTexture is potentially live and blocks idle accumulation.
+    // Both room paintings are finished. Freeze the original sRGB texels
+    // once per shared material, including orientation and mip filtering.
+    const paint=obj.material.map;
+    if(paint instanceof T.CanvasTexture){
+      const bitmap=paint.image as HTMLCanvasElement;
+      const {width,height}=bitmap;
+      const rgba=bitmap.getContext('2d')!.getImageData(0,0,width,height).data;
+      const map=new T.DataTexture(new Uint8Array(rgba.buffer),width,height);
+      map.flipY=paint.flipY;
+      map.colorSpace=paint.colorSpace;
+      map.anisotropy=paint.anisotropy;
+      map.magFilter=paint.magFilter;
+      map.minFilter=paint.minFilter;
+      map.generateMipmaps=paint.generateMipmaps;
+      map.needsUpdate=true;
+      obj.material.map=map;
+      paint.dispose();
+    }
   });
   const rack=new T.Group();
   rack.add(model.body);
@@ -62,26 +94,62 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   let gpu:Surface|undefined,gl:T.WebGLRenderer|undefined;
   let canvas=root.querySelector('canvas')!;
   let mode=0,queued=false,dirty=false,active=6,frame=initial;
+  let material=meta.metal.card;
+  model.material(material==='gold-14k-px0314');
   let holds:number[][]|undefined;
   let shot:Shot|undefined;
+  let lastW=0,lastH=0,lastDpr=0;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
+    const ratio=Math.min(2,Math.max(1.35,window.devicePixelRatio));
+    if(!w||!h||(lastW===w&&lastH===h&&lastDpr===ratio))return;
     camera.aspect=w/h;
     camera.updateProjectionMatrix();
-    if(w&&h)(gpu??gl)?.setDrawingBufferSize(w,h,Math.min(2,Math.max(1.35,window.devicePixelRatio)));
+    if(gpu||gl){
+      (gpu??gl)!.setDrawingBufferSize(w,h,ratio);
+      lastW=w;lastH=h;lastDpr=ratio;
+    }
   }
-  function render(){
+  let settle=0;
+  const passes=64; // room probes may still be finishing before the 16 still samples
+  function render(remaining=passes){
+    window.clearTimeout(settle);
     if(!root.clientWidth||mode>3)return;
-    annotate();
     dirty=true;
     if(queued)return;
     queued=true;
     requestAnimationFrame(async()=>{
+      if(mode>3||!root.clientWidth){queued=dirty=false;return;}
+      const card=material;
       dirty=false;
       try{
-        if(gpu) await gpu.renderAsync(scene,camera);
+        annotate();
+        if(gpu){
+          const device=gpu;
+          await device.renderAsync(scene,camera);
+          if(device!==gpu)return;
+          const idle=gpu.info.f3d.idle;
+          if(idle){
+            const gi=gpu.info.f3d.visualPreset?.gi;
+            if(gi)canvas.dataset.probes=gi.capturedProbes+'/'+gi.probeCount;
+            canvas.dataset.refinement=idle.reason;
+            canvas.dataset.samples=String(idle.samples);
+            // Let playback fill a cold probe grid. Avoid spending hundreds
+            // of frames on lighting at rest. Finish the temporal samples
+            // once the room is stable. Interaction cancels the tail.
+            const cold=gi&&gi.capturedProbes<gi.probeCount;
+            if(!dirty&&remaining>(cold?passes-8:0)&&mode<=3&&['scene-changed','probe-gi-updating','auto-exposure-adapting',
+              'accumulating','converging-final-sample'].includes(idle.reason))
+              settle=window.setTimeout(()=>render(remaining-1),remaining===passes?100:0);
+          }
+        }
         else gl?.render(scene,camera);
-      }catch(e){warning.textContent=String(e);}
+        if(card===material){canvas.dataset.card=card;canvas.style.visibility='';}
+      }catch(e){
+        // A lost session can reject a frame before onDeviceLost fires.
+        if((e as {code?:string})?.code==='GPU_CANVAS_DEVICE_LOST')recover();
+        else warning.textContent=String(e);
+      }
       finally{queued=false;if(dirty)render();}
     });
   }
@@ -90,7 +158,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     const w=root.clientWidth,h=root.clientHeight;
     if(!w||!h)return;
     camera.updateMatrixWorld();
-    rack.updateMatrixWorld(true);
+    rack.updateMatrixWorld();
     const project=(x:number,y:number,z:number)=>{
       const p=model.body.localToWorld(new T.Vector3(x,y,z)).project(camera);
       return [(1+p.x)*w/2,(1-p.y)*h/2];
@@ -276,8 +344,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   size();
   home();
   try{
-    const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-    const adapter=await api?.requestAdapter();
+    const adapter=await pending;
     if(!adapter||!rendererFactory)throw Error('WebGPU unavailable');
     const [factory,three]=await Promise.all([rendererFactory(),import('three/webgpu')]);
     const Cinematic=factory.createWebGPURendererClass(three,{
@@ -288,33 +355,53 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     await gpu.init();
     size();
     await gpu.renderAsync(scene,camera);
-    gpu.onDeviceLost=info=>{warning.textContent='Graphics device lost. Reload to restore. '+info.message;};
+    gpu.onDeviceLost=recover;
     label.textContent='FrankenThreeD · WebGPU · Cinematic';
   }catch(e){
     console.warn('Flute WebGPU path unavailable',e);
+    fallback();
+  }
+  function recover(){
+    if(!gpu)return;
+    controls.dispose();
+    try{fallback();attach();render();}
+    catch(e){warning.textContent='Lost graphics device. Reload to retry. '+e;}
+  }
+  function fallback(){
+    gpu?.dispose();
     gpu=undefined;
     const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.replaceWith(fresh);
     canvas=fresh;
+    lastW=0;
     gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     gl.toneMapping=T.AgXToneMapping;
     gl.toneMappingExposure=1.24;
     size();
     gl.render(scene,camera);
     label.textContent='WebGL 2 · fallback';
+    delete canvas.dataset.refinement;
+    delete canvas.dataset.samples;
+    delete canvas.dataset.probes;
+    delete canvas.dataset.card;
     canvas.addEventListener('webglcontextlost',()=>warning.textContent='Graphics interrupted');
     canvas.addEventListener('webglcontextrestored',()=>{warning.textContent='';render();});
   }
-  canvas.dataset.renderer=label.textContent;
-  controls=new OrbitControls(camera,canvas);
-  controls.minDistance=.023;
-  controls.maxDistance=2.7;
-  controls.addEventListener('change',render);
   new ResizeObserver(()=>{if(root.clientWidth){size();home();render();}}).observe(root);
   const ray=new T.Raycaster();
   let origin=[0,0];
-  canvas.addEventListener('pointerdown',e=>{origin=[e.clientX,e.clientY];});
-  canvas.addEventListener('pointerup',e=>{
+  function attach(){
+    canvas.dataset.renderer=label.textContent!;
+    controls=new OrbitControls(camera,canvas);
+    controls.minDistance=.023;
+    controls.maxDistance=2.7;
+    controls.zoomToCursor=true;
+    controls.addEventListener('change',()=>render());
+    canvas.addEventListener('pointerdown',e=>{origin=[e.clientX,e.clientY];});
+    canvas.addEventListener('pointerup',select);
+  }
+  attach();
+  function select(e:PointerEvent){
     if(mode===2||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
     const box=canvas.getBoundingClientRect();
     if(mode===3){
@@ -326,9 +413,14 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,1-2*(e.clientY-box.top)/box.height),camera);
     const hit=ray.intersectObjects(model.cups.map(k=>k.pivot),true)[0];
     if(hit)root.dispatchEvent(new CustomEvent('inspect',{detail:model.cups.findIndex(k=>k.pivot===hit.object.parent)}));
-  });
-  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot)=>{
+  }
+  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card)=>{
     frame=next;
+    if(material!==card){
+      material=card;
+      canvas.style.visibility='hidden';
+      model.material(card==='gold-14k-px0314');
+    }
     const change=!!film!==!!shot;
     shot=film;
     holds=pair;

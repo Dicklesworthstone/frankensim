@@ -351,9 +351,43 @@ def register_study():
     return u.astype("<f4")
 
 
-def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False):
+def metal_card(name, geo):
+    """Substitute a single stock at fixed dimensions. The gauge is the
+    model's 0.4 mm, not a claim about the measured PF-661 specimen."""
+    from cello_alloy import properties, yellow_gold
+    if name == "gold":
+        tag = "gold-14k-px0314"
+        au = yellow_gold()
+        density, young, poisson, loss = au.density, au.young, au.poisson, au.loss
+    elif name == "silver":
+        tag = "silver-pure-smith-fickett-nist1995"
+        get = properties(tag)
+        density = get("density", "kg/m^3")
+        young = get("young_modulus", "Pa")
+        poisson = get("poisson_ratio", "1")
+        loss = .001  # shared Q=1000 scenario, not a measurement
+    else:
+        raise ValueError("Unknown sheet")
+    gauge = .0004
+    radii = np.asarray(geo["bore"])
+    # Continuous tube blank before drilling and fitting keywork.
+    area = np.pi*gauge*(2*radii+gauge)
+    mass = density*(geo["stub"]*area[0]+geo["length"]*np.mean((area[:-1]+area[1:])/2))
+    return dict(card=tag, density=density, young=young, poisson=poisson,
+                loss=loss, gauge=gauge, blankKg=float(mass),
+                ringHz=float(np.sqrt(young/density)/(2*np.pi*radii[-1])))
+
+
+def sheet_text(metal):
+    return " ".join(str(metal[k]) for k in ("density","young","poisson","loss","gauge"))
+
+
+def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False, metal=None):
     out.mkdir(parents=True, exist_ok=False)
     geo, spec = device(cells, sub, cold)
+    if metal:
+        geo["metal"] = metal_card(metal, geo)
+        (out/"sheet.txt").write_text(sheet_text(geo["metal"]))
     (out/"device.txt").write_text(spec)
     if study:
         controls = register_study()
@@ -366,6 +400,8 @@ def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False):
     controls.tofile(out/"controls.f32")
     subprocess.run([binary, out, "lip"], check=True, timeout=3000)
     files = ["device.txt","controls.f32","ports.f32","field.f32","rms.f32","windows.txt","scope.f32"]
+    if metal:
+        files.extend(["sheet.txt", "motion.f32"])
     (out/"source.json").write_text(json.dumps({name:digest(out/name) for name in [*files,"run.json"]}))
 
 
@@ -377,9 +413,10 @@ if __name__ == "__main__":
     parser.add_argument("--sub", type=int, default=4)
     parser.add_argument("--cold", action="store_true")
     parser.add_argument("--study", action="store_true")
+    parser.add_argument("--metal", choices=("silver","gold"), help="Elastic sheet instead of the rigid reference")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--scale", type=int, nargs="+")
     args = parser.parse_args()
     events = ([[100+i*400,500+i*400,m,1] for i,m in enumerate(args.scale)]
               if args.scale else score()[:args.limit])
-    solve(args.out,args.binary,[] if args.study else events,args.cells,args.sub,args.cold,args.study)
+    solve(args.out,args.binary,[] if args.study else events,args.cells,args.sub,args.cold,args.study,args.metal)

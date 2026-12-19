@@ -1,6 +1,6 @@
 import './flute.css';
-import { performanceFor, count, rate, type Take, type Lens, type Gas } from './fluteTrace';
-import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position } from './flutePlots';
+import { performanceFor, listen, editionFor, count, rate, type Take, type Lens, type Gas } from './fluteTrace';
+import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { stage } from './fluteStage';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
@@ -15,9 +15,34 @@ const err=(e:unknown)=>{el('scene-error').textContent=String(e);status.textConte
 const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F♯','F','E','D♯','D','C♯','C'];
 
 async function start(){
-  const warm=await performanceFor('warm');
-  let take=warm, sound=await warm.microphone(0), mic=0;
-  const takes=new Map<Gas,Take>([['warm',warm]]);
+  const params=new URLSearchParams(location.search);
+  const initial=params.has('gold')?'gold':'warm';
+  const audio=listen(initial,0);
+  const scene=performanceFor(initial).then(t=>stage(el('stage'),t.meta,t.frame(1.36)));
+  scene.catch(err);
+  let {take,sound}=await audio;
+  const warm={meta:take.meta,gas:take.gas};
+  let mic=0;
+  const material=button('material'),large=button('strongest');
+  let other:Take|undefined;
+  const otherId=()=>editionFor(take.gas,!take.gold);
+  function compatible(a:Pick<Take,'meta'|'gas'>,b:Take){
+    const x=a.meta,y=b.meta;
+    if(x.room!==y.room||x.length!==y.length||x.stub!==y.stub||x.metal.gauge!==y.metal.gauge||
+       x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
+       x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||
+       JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows))||
+       a.gas===b.gas&&JSON.stringify(x.gas)!==JSON.stringify(y.gas))throw Error('Unpaired flute data');
+  }
+  async function companion(preheat:boolean){
+    const active=take,id=otherId(),angle=mic;
+    const pair=await performanceFor(id);
+    if(active!==take||mic!==angle)return;
+    compatible(active,pair);
+    other=pair;
+    if(view===7)refresh();
+    if(preheat)await listen(id,angle);
+  }
   let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
   let lens:Lens|undefined, zoom=0,step=288,slow=false,hover=-1,solo=-1;
   let point:number|undefined;
@@ -82,9 +107,9 @@ async function start(){
     while(j>0&&bars[j]!>n)j--;
     return [bars[j]!,bars[j+1]??events.length] as const;
   }
-  function time(){
+  function time(at=context?.currentTime){
     if(!source||!context)return cursor;
-    let s=context.currentTime-anchor;
+    let s=at!-anchor;
     if(looping&&s>=loopB)s=loopA+(s-loopB)%(loopB-loopA);
     return Math.max(0,Math.min(s,until||sound.duration));
   }
@@ -97,6 +122,18 @@ async function start(){
   }
   function describe(){
     const {meta:m}=take, study=m.study;
+    const {gold}=take;
+    document.documentElement.dataset.material=gold?'gold':'silver';
+    press(material,gold);
+    el('material-name').textContent=gold?'Return to the silver flute':'What if the entire flute were made of 14K gold?';
+    material.setAttribute('aria-label',el('material-name').textContent!);
+    material.querySelector('.assay')!.textContent=gold?'Ag':'14K';
+    el('stock').textContent=gold?'14K yellow gold':'Silver';
+    el('assay-data').textContent='·  '+Math.round(m.metal.blankKg*1000)+' g tube blank  ·  '+(m.metal.young*1e-9).toFixed(1)+' GPa';
+    el('assay-note').textContent=gold?'Same air and fingering. Elastic properties estimated. Key travel stays fixed.':
+      'Same player, same air. Compare the tube and key covers under pressure.';
+    if(study)for(const [id,i] of [['rising',26],['falling',102]] as const)
+      button(id).querySelector('b')!.textContent=m.pitch![i]+' Hz';
     seek.max=String(sound.duration);
     el('duration').textContent=clock(sound.duration);
     el('study').hidden=!study;
@@ -105,14 +142,16 @@ async function start(){
     el('gas').hidden=study;
     button('concert').hidden=study;
     group('gas',m.cold?1:0);
-    el('loop').querySelector('span')!.textContent=study?'Loop test':'Loop bar';
+    const loopName=study?'Loop test':'Loop bar';
+    el('loop').querySelector('span')!.textContent=loopName;
+    el('loop').setAttribute('aria-label',loopName);
     bar.replaceChildren(...(study?[new Option('Fixed A','0')]:options));
     bar.disabled=study;
     buttons('#angles').forEach(b=>press(b,Number(b.dataset.m)===mic));
-    status.textContent='Simulated · '+m.room+' · '+m.mics[mic]!.pcm.slice(0,10);
-    button('channel').hidden=mic!==0;
+    status.textContent='Simulated · '+(mic===3?'direct stereo':m.room)+' · '+m.mics[mic]!.pcm.slice(0,10);
+    button('channel').hidden=sound.numberOfChannels===1;
     button('channel').textContent=ear?'R':'L';
-    waveform(sound.getChannelData(mic?0:ear),m.fullScale);
+    waveform(sound,sound.numberOfChannels===1?0:ear,m.fullScale);
   }
   const keys=names.map((name,i)=>{
     const b=document.createElement('button');
@@ -126,7 +165,7 @@ async function start(){
     if(i<0||i>=16)return;
     vent=i;automatic=false;
     if(view===4)solo=i+2;
-    else if(view!==3)view=1;
+    else if(view!==3&&view!==7)view=1;
     probe.selectedIndex=3;
     refresh(true);
   }
@@ -141,8 +180,14 @@ async function start(){
     button('slow').textContent=slow?'Freeze':'Slow motion';
     group('zoom',zoom);group('views',view);
     document.querySelector<HTMLElement>('.micro')!.hidden=!lens;
+    el('zoom').hidden=button('slow').hidden=view===7;
+    large.hidden=view!==7;
+    if(view===7){
+      large.disabled=take.peak(vent)===null;
+      large.textContent=large.disabled?'Cover stays open':'Find peak flexure';
+    }
     el('hint').hidden=!!zoom;
-    el('hint').textContent=view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
+    el('hint').textContent=view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
       view===2?'Drag to orbit the lip plate':'Drag to rotate · Click a key';
     for(const id of ['stage','camera','overlay','renderer'])el(id).hidden=view>3;
     el('physics').hidden=view<4;
@@ -155,18 +200,21 @@ async function start(){
       lens?'Blue  −420 Pa     ·     Amber  +420 Pa':'RMS pressure   0 — 400 Pa    ·    Spikes show flow',
       'Direct pressure   −0.6 to +0.6 Pa   ·   Grey precedes capture',
       'Positive bore power enters the tube','−77 to −10 dBFS  ·  Hann window',
+      '1 nm is one billionth of a metre',
     ][view]!;
     el('caption').textContent=[
-      'Air enters at the gold lip plate. Follow the vent carrying the most flow. Click a key or one of the sixteen bars to inspect it. Choose Mid-note to step into a single cycle.',
+      'Air crosses the lip plate. Follow the vent carrying the most flow. Click a key or one of the sixteen bars to inspect it. Choose Mid-note to step into a single cycle.',
       'These cups pivot with the pad commands. A wide opening need not carry much flow. Compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
       lens?'Follow the disturbance through thirteen stations. The gold wedge splits the jet. The percentage integrates the velocity profile above the edge. Changes in that split drive the pressure pulse.':
         'The lip slot sends air towards the sharp edge. The ribbon spans the deflections recorded over 8.33 ms. Choose Slow motion to follow a single disturbance along the jet.',
       lens?'Blue marks rarefaction and amber marks compression. Where the colour reverses, look for a narrow waist that stays put as air moves. Count these pressure nodes at each 700 Pa hold.':
         take.meta.study?'White follows the current pressure envelope. Compare the gold and green curves at the two holds. The second has a new waist near 160 mm. Click the chart to measure a vent.':
         'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent on the plot to read its pressure.',
-      'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. The map shows the direct wave. The microphones also hear the walls.',
+      'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
       'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. The bars average this capture.',
       'Each bright ridge is a frequency reaching the selected microphone. Follow the lowest ridge and its multiples. Point to measure a frequency. Click the plot to seek.',
+      large.disabled?'The vent stays open, so the air inside never presses on this cover. Try cover 4 to find a bend.':
+        'At the line, compare the two tube walls. Below, a closed cover bends like a tiny drumhead. Choose a pair and find its strongest bend. The curves and bars are sampled at 120 Hz.',
     ][view]!;
     prior=-1;last=performance.now();
     update(last,reset,scale);
@@ -202,9 +250,15 @@ async function start(){
     seek.value=String(s);el('needle').style.left=(100*s/sound.duration)+'%';
     el('clock').textContent=clock(s);
     instant.value=String(step);el('ms').textContent=(step/24).toFixed(2)+' ms';
-    if(automatic&&view===0){
+    if(automatic&&view===0&&!concert){
       const peak=Math.max(...f.flow.slice(2).map(Math.abs));
       if(peak>1e-6)vent=f.flow.slice(2).findIndex(v=>Math.abs(v)===peak);
+    }
+    const shot=concert?direct(s):undefined;
+    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card);
+    if(concert){
+      el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
+      return;
     }
     keys.forEach((button,j)=>{
       button.classList.toggle('selected',vent===j);
@@ -213,7 +267,6 @@ async function start(){
     el('vent-info').textContent=names[vent]+' · '+Math.round(100*f.keys[vent]!)+'%';
     el('breath').innerHTML=Math.round(f.pressure)+' <small>Pa</small>';
     el('speed').innerHTML=f.speed.toFixed(1)+' <small>m/s</small>';
-    if(concert)el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
     el('scale').textContent=lens?'24 ms  ·  probe '+(step+1)+' / 576':'Player & sound  ·  8.33 ms';
     const eta=lens?lens.channels[45]!:f.eta;
     const sample=lens?2*step:Math.min(399,Math.max(0,Math.floor(48000*s)-400*f.index));
@@ -233,31 +286,45 @@ async function start(){
     el('flow').textContent=(spatial?(port?'RMS ':'@'+Math.round(ix*m.length*1000/m.cells)+' mm '):'')+
       signed(track[ix]!*(pa?1:1e6),0)+(pa?' Pa':' mL/s');
     scope('response',track,ix,[.00047,210,620,.0004][choice]!);
-    const pcm=sound.getChannelData(mic?0:ear);
     const first=lens?lens.startMs*48:f.index*400;
-    const audio=pcm.subarray(first,first+(lens?1152:400));
+    const audio=lens?closeAudio:liveAudio;
+    const channel=sound.numberOfChannels===1?0:ear;
+    sound.copyFromChannel(audio,channel,first);
     el('pressure').textContent=signed((audio[sample]??0)*1000*m.fullScale,0)+' mPa';
     scope('sound',audio,sample,.4);
-    const shot=concert?direct(s):undefined;
-    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot);
-    if(view===4&&lens)radiation(lens,step,m,m.mics[mic]!.angles,mic?0:ear,solo,point);
+    if(view===4&&lens)radiation(lens,step,m,m.mics[mic]!.angles,channel,solo,point);
     if(view===5&&lens)work(lens,step);
-    if(view===6)spectrum(pcm,s,hover);
+    if(view===6)spectrum(sound,channel,s,hover);
+    if(view===7)walls(take,other,f.index,vent);
   }
+  const liveAudio=new Float32Array(400),closeAudio=new Float32Array(1152);
   function shortStaff(){
     const node=el<HTMLCanvasElement>('staff'),w=node.clientWidth,h=node.clientHeight;
-    node.width=w*2;node.height=h*2;
-    const c=node.getContext('2d')!;c.scale(2,2);c.font='12px Inter';c.textAlign='center';c.fillStyle='#80dfcf';
+    if(node.width!==w*2||node.height!==h*2){node.width=w*2;node.height=h*2;}
+    const c=node.getContext('2d')!;c.setTransform(2,0,0,2,0,0);c.clearRect(0,0,w,h);c.font='12px Inter';c.textAlign='center';c.fillStyle='#80dfcf';
     return {w,h,label:(s:string,x:number,y:number)=>c.fillText(s,x,y,w)};
   }
   function ready(){
     context??=new AudioContext({sampleRate:48000});
     if(context.state!=='running')void context.resume().catch(err);
   }
-  function run(stop=0){
+  function run(stop=0,replace=false){
     ready();
+    const old=replace?source:undefined;
+    const when=context!.currentTime+(old?256/context!.sampleRate:0);
+    if(old){
+      // Schedule the outgoing and incoming nodes at one audio sample.
+      // No crossfade, gain change or pause for waveform/layout work.
+      cursor=time(when);
+      old.onended=()=>old.disconnect();
+      old.stop(when);
+      if(cursor>=(stop||sound.duration)){
+        source=undefined;until=0;
+        return;
+      }
+    }
     if(pristine){cursor=0;pristine=false;}
-    if(cursor>=sound.duration-.002)cursor=0;
+    if(!old&&cursor>=sound.duration-.002)cursor=0;
     const node=context!.createBufferSource();
     node.buffer=sound;
     if(looping){
@@ -270,7 +337,6 @@ async function start(){
     node.connect(context!.destination);
     node.onended=()=>{if(source===node){pause();cursor=stop?stop-1/48000:sound.duration;refresh();}};
     source=node;
-    const when=context!.currentTime;
     anchor=when-cursor;
     until=stop;
     if(stop)node.start(when,cursor,stop-cursor);
@@ -297,35 +363,46 @@ async function start(){
     if(token!==epoch)return;
     lens=packet;zoom=z;step=offset;slow=animate;refresh();
   }
-  async function switchTo(gas:Gas,m:number,s?:number,hear=false){
+  async function switchTo(gas:Gas,m:number,gold=take.gold){
     const token=++epoch;
-    const running=!!source||hear,mode=zoom,instant=step,animate=slow,stop=until;
-    if(running)ready();
-    const next=takes.get(gas)??await performanceFor(gas);
-    if(gas==='cold'&&(next.meta.controls!==warm.meta.controls||
-       JSON.stringify(next.meta.notes)!==JSON.stringify(warm.meta.notes)))throw Error('Different gestures');
-    if(next.meta.room!==warm.meta.room||JSON.stringify([next.meta.holes,next.meta.bore])!==
-       JSON.stringify([warm.meta.holes,warm.meta.bore]))throw Error('Different instrument or room');
-    takes.set(gas,next);
-    const track=await next.microphone(m);
+    const {take:next,sound:track}=await listen(editionFor(gas,gold),m);
     if(token!==epoch)return;
-    pause();
+    compatible(warm,next);
+    compatible(take,next);
     const change=next.meta.study!==take.meta.study;
+    // Keep the old edition coherent until the new audio, fields AND
+    // the current microscope window are ready. Commit on one clock tick.
+    const packet=lens&&!change?await next.microscope(next.meta.study?
+      Math.min(129,Math.floor(cursor*10)):locate(cursor)*2+zoom-1):undefined;
+    if(token!==epoch)return;
+    const running=!!source,stop=until,animate=slow;
+    if(change||!running)pause();
+    const previous=take;
     if(change){
       if(next.meta.study){passage=cursor;edition=take.gas;}
-      if(next.meta.study)profiles=[next.frame(2.6).rms,next.frame(10.2).rms];
       looping=false;view=next.meta.study?3:0;
       live();cursor=next.meta.study?(running?0:2.6):passage;pristine=false;
     }
+    if(next.meta.study)profiles=[next.frame(2.6).rms,next.frame(10.2).rms];
+    if(next.gas!==take.gas)other=undefined;
+    else if(take.gold!==gold)other=take;
     sound=track;take=next;mic=m;
-    if(s!==undefined)cursor=s;
+    if(packet){lens=packet;slow=animate;}
+    if(previous.gold!==gold){
+      if(gold)params.set('gold','1');else params.delete('gold');
+      if(location.protocol!=='file:')history.replaceState(null,'',location.pathname+'?'+params+location.hash);
+    }
+    el('scene-error').textContent='';
+    if(running)run(change?0:stop,!change);
     describe();
-    if(mode&&!change){await inspect(mode,animate,instant);return;}
-    if(running)run(!change&&stop>cursor?stop:0);
     refresh(change);
+    if(view===7&&!other)void companion(false).catch(err);
   }
   function choose(v:number){
+    if(v===7&&lens){pause();live();}
+    if(v===7&&take.peak(vent)===null)vent=3;
     view=v;
+    if(view===7&&!other)void companion(false).catch(err);
     if(v===0)automatic=true;
     if(v===1)automatic=false;
     if((v===4||v===5)&&!lens){
@@ -414,12 +491,30 @@ async function start(){
   field.onpointerleave=()=>{hover=-1;if(view===6)refresh();};
   field.onclick=e=>{
     if(view===4){point=position(e);refresh();return;}
+    if(view===7){selectVent(Math.floor((e.offsetX-28)*16/(field.clientWidth-48)));return;}
     if(view===6)go(time()+((e.offsetX-42)/(field.clientWidth-56)-.5)*3,!!source);
   };
   buttons('#gas').forEach((b,i)=>b.onclick=()=>void switchTo(i?'cold':'warm',mic).catch(err));
   buttons('#angles').forEach(b=>b.onclick=()=>void switchTo(take.gas,Number(b.dataset.m)).catch(err));
   button('channel').onclick=()=>{ear=1-ear;describe();refresh();};
   button('experiment').onclick=()=>void switchTo(take.meta.study?edition:'study',mic).catch(err);
+  button('compare').onclick=()=>{choose(7);el('shell').scrollIntoView({block:'start'});};
+  large.onclick=()=>{
+    const t=take.peak(vent);
+    if(t!==null)go(t,false);
+  };
+  material.onclick=async()=>{
+    if(material.getAttribute('aria-busy')==='true')return;
+    material.setAttribute('aria-busy','true');
+    const label=el('material-name'),old=label.textContent;
+    label.textContent=take.gold?'Preparing silver…':'Preparing 14K gold…';
+    try{await switchTo(take.gas,mic,!take.gold);}
+    catch(e){err(e);}
+    finally{
+      material.removeAttribute('aria-busy');
+      if(label.textContent?.startsWith('Preparing'))label.textContent=old;
+    }
+  };
   el('ladder').onclick=e=>go(13*(e.offsetX-35)/(el('ladder').clientWidth-46),!!source);
   button('rising').onclick=()=>{looping=false;go(1.9,true,3.4);};
   button('falling').onclick=()=>{looping=false;go(9.5,true,11);};
@@ -450,14 +545,12 @@ async function start(){
   describe();refresh();
   play.disabled=false;
   button('experiment').disabled=false;
-  void performanceFor('study').then(s=>{
-    takes.set('study',s);
-    for(const [id,j] of [['rising',26],['falling',102]] as const)
-      button(id).querySelector('b')!.textContent=s.meta.pitch![j]+' Hz';
-  }).catch(err);
-  draw=await stage(el('stage'),warm.meta,warm.frame(cursor));
-  button('concert').disabled=false;
+  draw=await scene;
+  button('concert').disabled=material.disabled=button('compare').disabled=false;
   refresh(true);
+  const connection=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
+  if(!connection?.saveData && !matchMedia('(pointer: coarse)').matches)
+    requestAnimationFrame(()=>void companion(true).catch(()=>{}));
 }
 el('about').onclick=()=>document.querySelector('dialog')!.showModal();
 start().catch(err);

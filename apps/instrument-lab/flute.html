@@ -24,6 +24,18 @@
   </button>
 </div>
 <div id="shell">
+  <section class="metals" aria-label="Change the instrument material">
+    <button id="material" disabled aria-pressed="false">
+      <span class="assay" aria-hidden="true">14K</span>
+      <span id="material-name">What if the entire flute were made of 14K gold?</span>
+      <svg viewBox="0 0 22 22" width="21" height="21" aria-hidden="true"><path d="M3 7h15l-4-4M19 15H4l4 4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+    </button>
+    <div class="alloy-notes" aria-live="polite">
+      <strong id="stock">Silver</strong> <span id="assay-data"></span>
+      <small id="assay-note">Same player, same air. Compare the tube and key covers under pressure.</small>
+    </div>
+    <button id="compare" disabled>Compare walls ↗</button>
+  </section>
   <section id="study" hidden>
     <div><h3>The flute remembers</h3>
       <p>Same keys, same lips, same breath pressure. Listen to the two holds. Watch how the pressure pattern changes inside the flute.</p></div>
@@ -46,7 +58,7 @@
         <strong id="pitch">—</strong>
       </section>
       <div class="strip" id="views" role="group" aria-label="Physics views">
-        <button aria-pressed="true">Flute</button><button>Keys</button><button>Jet</button><button>Bore</button><button>Radiation</button><button>Power</button><button>Spectrum</button>
+        <button aria-pressed="true">Flute</button><button>Keys</button><button>Jet</button><button>Bore</button><button>Radiation</button><button>Power</button><button>Spectrum</button><button>Walls</button>
       </div>
       <div id="workbench">
         <div id="bill"><span>J. S. Bach &nbsp; · &nbsp; BWV 1013</span><em>Allemande</em></div>
@@ -74,6 +86,7 @@
         <button id="slow" aria-pressed="false">Slow motion</button>
         <button id="solo" hidden>All openings</button>
         <button id="pin" hidden>Back to mic</button>
+        <button id="strongest" hidden>Find peak flexure</button>
         <div class="micro" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="575" value="288"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
         <span class="hint" id="hint">Drag to rotate · Click a key</span>
       </div>
@@ -83,6 +96,7 @@
       <div class="mic"><span id="mic-title">Mic · 1 m</span>
         <div class="strip" id="angles" role="group" aria-label="Microphone">
           <button data-m="1">−45°</button><button data-m="0" aria-pressed="true">Stereo</button><button data-m="2">+45°</button>
+          <button data-m="3" title="Same stereo pair without the reflections">Direct</button>
         </div>
       </div>
       <section class="aside-body">
@@ -125,12 +139,15 @@
   <p>A returning pressure wave pushes the jet sideways at the lips. The disturbance grows on its way to the far edge. There it changes how much air goes inside. If that push comes at the right time, the next wave grows stronger.</p>
   <h3>Hear an octave without moving a key</h3>
   <p>Choose <b>One fingering, two notes</b>. The supply climbs and falls in one uninterrupted experiment, with two 1.5-second stops at 700 Pa. At the second stop, a different vibration survives. This dependence on the route to the same conditions is called hysteresis.</p>
+  <h3>How much can the metal change the sound?</h3>
+  <p>The air column sets most of the pitch. The tube expands a little under pressure. A closed cover bends farther. Try <b>Walls</b> and pause on the low D in bar 12. Both flutes play the same gesture, at the same instant, with the same microphone calibration. The traces show displacements in nanometres. The effect on sound can be hard to hear.</p>
+  <p>Switch from a pure silver reference to 14K yellow gold throughout the instrument. Both use 0.40 mm sheet. The displayed mass is the tube before drilling and fitting keys. PX0314 supplies the gold density. Elastic constants are estimates and both metals assume a resonance quality factor of 1,000. The tube, stub, chimneys and covers flex against the gas. All fittings change finish. Key travel stays prescribed, seals remain ideal and the model omits bending of the entire frame and direct sound from the walls.</p>
   <h3>Follow a note</h3>
   <p>In Jet split, read left to right for the fraction flowing above the edge, and up for outward acoustic flow. The curve closes on itself when a note settles. A big loop indicates a delay between the two signals. At musical speed it uses the slot at the start of the exposure. Click it to see the same relationship using the moving slot at each instant.</p>
   <p>Play follows the musical clock. The staff shows the score, including both endings. The pitch in the experiment comes from measured mouth flow. Select a note to pause, choose Attack or Mid-note and step through a 24 ms capture. Slow motion advances the picture in silence. Each step spans two audio samples. Press Play to hear the passage at its original speed.</p>
   <p>Live traces span 8.33 ms. The first two are point samples at 9.6 kHz, so very high harmonics can alias. The close-ups use 24 kHz and 33 bore stations sampled from a 128-cell solution. Key openings are commanded. The metalwork, leather, hinge angles and room décor illustrate the mechanism.</p>
   <h3>What you hear</h3>
-  <p>One continuous offline performance for each air column. The same gestures drive a humid gas mixture at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four microphones sit a metre from the embouchure in a model salon. The stereo pair at ±5° is 17.4 cm apart. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale.</p>
+  <p>One continuous offline performance for each air column and metal. The same gestures drive humid air at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four microphones sit a metre from the embouchure in a model salon. The stereo pair at ±5° is 17.4 cm apart. Choose Direct for the same pair with only the direct paths through air. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale.</p>
   <p>The estimated Pearl PF-661 bore has 16 vents, including a simplified single G♯ branch. The player uses measured lip dimensions as a starting point. Aim, reach and tongue gestures are performance choices rehearsed on this model to help the desired register speak. The flat low notes and imperfect upper register remain audible. This model leaves out the player's inhalation and pad noise. Only the simulation supplies sound. The recording guided listening and phrasing.</p>
   <p><a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528" target="_blank" rel="noopener">Mutopia score ↗</a> · <a href="https://www.youtube.com/watch?v=BQE9_Sb24io" target="_blank" rel="noopener">Emmanuel Pahud ↗</a></p>
 </dialog>

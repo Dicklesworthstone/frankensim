@@ -417,8 +417,123 @@ impl StubCavity {
     }
 }
 
+/// One isotropic sheet stock for a duct, its blind end and its port covers.
+/// Plane stress in the open-ended cylindrical strips. The loss factor
+/// specifies viscous damping at each strip's own breathing resonance.
+#[derive(Clone, Copy, Debug)]
+pub struct ElasticSheet {
+    /// Volume density in kg/m³.
+    pub density: f64,
+    /// Young's modulus in Pa.
+    pub young: f64,
+    /// Poisson ratio.
+    pub poisson: f64,
+    /// Inverse modal Q.
+    pub loss: f64,
+    /// Wall and cover gauge in metres.
+    pub thickness: f64,
+}
+
+// Small-signal counterpart of nonlinear/bore/shell.rs. Split the local
+// pressure/volume exchange from gas transport. Solve both sides of that
+// exchange at the SAME midpoint. With exposed fraction a,
+//    v' m = a p - k x - c v,   p' = -g a v,   x' = v.
+// m, k, c are per unit moving area. g = bulk modulus * area / gas volume.
+// Delta( (p²/g + m v² + k x²)/2 ) = -dt c v_mid², even as a changes.
+struct BoundaryMode {
+    x: f64,
+    v: f64,
+    inertia: f64,
+    stiffness: f64,
+    impedance: f64,
+    coupling: f64,
+    dt: f64,
+    full_admittance: f64,
+}
+
+impl BoundaryMode {
+    fn new(sheet: ElasticSheet, r: f64, g: f64, dt: f64, plate: bool) -> Self {
+        let t = sheet.thickness;
+        let mut m = sheet.density * t;
+        let k = if plate {
+            // Clamped circular plate, mean displacement coordinate.
+            // Shape 3(1-rho²)² has mean 1 and mean square 9/5.
+            m *= 1.8;
+            let rigidity = sheet.young * t.powi(3) / (12.0 * (1.0 - sheet.poisson.powi(2)));
+            192.0 * rigidity / r.powi(4)
+        } else {
+            sheet.young * t / (r * r)
+        };
+        let inertia = 2.0 * m / dt;
+        let impedance = inertia + sheet.loss * (m * k).sqrt() + 0.5 * dt * k;
+        Self {
+            x: 0.0,
+            v: 0.0,
+            inertia,
+            stiffness: k,
+            impedance,
+            coupling: g,
+            dt,
+            full_admittance: (impedance + 0.5 * dt * g).recip(),
+        }
+    }
+
+    #[inline]
+    fn exchange(&mut self, p: &mut f64, fraction: f64) {
+        let admittance = if fraction == 1.0 {
+            self.full_admittance
+        } else {
+            (self.impedance + 0.5 * self.dt * self.coupling * fraction.powi(2)).recip()
+        };
+        let mid = (self.inertia * self.v + fraction * *p - self.stiffness * self.x) * admittance;
+        self.v = 2.0 * mid - self.v;
+        self.x += self.dt * mid;
+        *p -= self.coupling * fraction * (self.dt * mid);
+    }
+}
+
+struct Boundaries {
+    tube: Vec<BoundaryMode>,
+    sides: Vec<(BoundaryMode, BoundaryMode)>,
+    stub: Option<([BoundaryMode; 2], BoundaryMode)>,
+}
+
+#[cfg(test)]
+mod sheet_tests {
+    use super::*;
+
+    #[test]
+    fn g0_variable_coverage_exchanges_work_and_only_damping_removes_it() {
+        let sheet = ElasticSheet {
+            density: 13600.0,
+            young: 80e9,
+            poisson: 0.35,
+            loss: 0.001,
+            thickness: 0.0004,
+        };
+        let dt = 1.0 / 192000.0;
+        for plate in [false, true] {
+            let g = 3e7;
+            let mut mode = BoundaryMode::new(sheet, 0.007, g, dt, plate);
+            let m = sheet.density * sheet.thickness * if plate { 1.8 } else { 1.0 };
+            let k = mode.stiffness;
+            let mut pressure = 250.0;
+            let start = 0.5 * pressure * pressure / g;
+            let mut heat = 0.0;
+            for i in 0..1000 {
+                let old = mode.v;
+                mode.exchange(&mut pressure, (i % 17) as f64 / 16.0);
+                heat += sheet.loss * (k * m).sqrt() * dt * (0.5 * (old + mode.v)).powi(2);
+            }
+            let end = 0.5 * (pressure * pressure / g + k * mode.x.powi(2) + m * mode.v.powi(2));
+            assert!(heat > 0.0 && (start - end - heat).abs() < 1e-12 * start);
+        }
+    }
+}
+
 /// Generic real-time finite-volume viscothermal branched acoustic duct.
 pub struct BranchedDuct {
+    elastic: Option<Boundaries>,
     nodes: Vec<StorageCell>,
     edges: Vec<StorageCell>,
     shunt: Vec<f64>,
@@ -432,6 +547,112 @@ pub struct BranchedDuct {
 }
 
 impl BranchedDuct {
+    /// Bind radial shell modes to the live gas storage nodes and flexural
+    /// modes to the covered portions of the side ports and blind stub end.
+    /// No axial bending, joint compliance, key dynamics or shell radiation.
+    ///
+    /// # Errors
+    /// Rejects nonphysical sheet constants and inconsistent acoustic geometry.
+    pub fn elastic(
+        spec: &BranchedDuctSpec,
+        dt: f64,
+        sheet: ElasticSheet,
+    ) -> Result<Self, &'static str> {
+        let positive = |x: f64| x.is_finite() && x > 0.0;
+        if ![
+            sheet.density,
+            sheet.young,
+            sheet.thickness,
+            dt,
+            spec.length_m,
+            spec.gas_inlet.bulk_modulus,
+            spec.gas_outlet.bulk_modulus,
+        ]
+        .into_iter()
+        .all(positive)
+            || !(sheet.poisson > -1.0 && sheet.poisson < 0.5)
+            || !(0.0..=1.0).contains(&sheet.loss)
+            || spec.cells < 8
+            || spec.node_areas_m2.len().checked_sub(1) != Some(spec.cells)
+            || spec
+                .node_areas_m2
+                .iter()
+                .any(|&a| !positive(a) || a < 1.0e-6)
+            || spec
+                .side_ports
+                .iter()
+                .any(|p| !positive(p.radius_m) || !positive(p.chimney_m))
+            || spec.upstream_stub.is_some_and(|s| {
+                ![s.length_m, s.area_near_m2, s.area_far_m2]
+                    .into_iter()
+                    .all(positive)
+            })
+        {
+            return Err("invalid elastic duct or sheet");
+        }
+        let mut duct = Self::new(spec, dt);
+        let ring = |a: f64, bulk: f64| {
+            let r = (a / PI).sqrt();
+            BoundaryMode::new(sheet, r, 2.0 * bulk / r, dt, false)
+        };
+        let tube = spec
+            .node_areas_m2
+            .iter()
+            .enumerate()
+            .map(|(i, &a)| {
+                let gas = GasMedium::lerp(
+                    spec.gas_inlet,
+                    spec.gas_outlet,
+                    i as f64 / spec.cells as f64,
+                );
+                ring(a, gas.bulk_modulus)
+            })
+            .collect();
+        let sides = spec
+            .side_ports
+            .iter()
+            .zip(&duct.branches)
+            .map(|(port, branch)| {
+                let r = port.radius_m;
+                let area = PI * r * r;
+                // The branch capacitance includes the acoustic matching volume.
+                let g = branch.compress * area / dt;
+                (
+                    BoundaryMode::new(sheet, r, g * 2.0 * port.chimney_m / r, dt, false),
+                    BoundaryMode::new(sheet, r, g, dt, true),
+                )
+            })
+            .collect();
+        let stub = spec.upstream_stub.map(|s| {
+            let bulk = spec.gas_inlet.bulk_modulus;
+            let a = s.area_far_m2.max(2.0e-5);
+            (
+                [ring(s.area_near_m2.max(2.0e-5), bulk), ring(a, bulk)],
+                BoundaryMode::new(
+                    sheet,
+                    (a / PI).sqrt(),
+                    bulk / (0.5 * s.length_m).max(0.002),
+                    dt,
+                    true,
+                ),
+            )
+        });
+        duct.elastic = Some(Boundaries { tube, sides, stub });
+        Ok(duct)
+    }
+
+    /// Signed radial displacement at a main tube node, in metres.
+    #[must_use]
+    pub fn radial_displacement(&self, node: usize) -> Option<f64> {
+        self.elastic.as_ref()?.tube.get(node).map(|m| m.x)
+    }
+
+    /// Signed mean flexure of a side port cover, in metres.
+    #[must_use]
+    pub fn cover_displacement(&self, port: usize) -> Option<f64> {
+        self.elastic.as_ref()?.sides.get(port).map(|(_, m)| m.x)
+    }
+
     /// Construct a branched duct from a generic declarative [`BranchedDuctSpec`].
     #[must_use]
     pub fn new(spec: &BranchedDuctSpec, dt: f64) -> Self {
@@ -504,6 +725,7 @@ impl BranchedDuct {
             .map(|s| StubCavity::new(s, spec.gas_inlet, dt, &wall));
 
         Self {
+            elastic: None,
             nodes,
             edges,
             shunt: vec![0.0; cells + 1],
@@ -591,6 +813,27 @@ impl BranchedDuct {
         let q_inlet_mid = inlet_solve(p0_mid_free, 0.5 * z0);
         let dp0 = dp0_free - z0 * q_inlet_mid;
         self.nodes[0].advance(dp0, wall);
+        if let Some(boundary) = &mut self.elastic {
+            for (mode, node) in boundary.tube.iter_mut().zip(&mut self.nodes) {
+                mode.exchange(&mut node.y, 1.0);
+            }
+            for (j, ((ring, cover), branch)) in boundary
+                .sides
+                .iter_mut()
+                .zip(&mut self.branches)
+                .enumerate()
+            {
+                ring.exchange(&mut branch.pressure, 1.0);
+                let open = port_openings.get(j).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                cover.exchange(&mut branch.pressure, 1.0 - open);
+            }
+            if let (Some((rings, end)), Some(stub)) = (&mut boundary.stub, &mut self.stub) {
+                for (ring, node) in rings.iter_mut().zip(&mut stub.nodes) {
+                    ring.exchange(&mut node.y, 1.0);
+                }
+                end.exchange(&mut stub.nodes[1].y, 1.0);
+            }
+        }
         self.nodes[0].y
     }
 

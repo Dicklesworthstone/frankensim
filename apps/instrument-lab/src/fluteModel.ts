@@ -14,6 +14,23 @@ export function fluteModel(meta:Metadata) {
   const silver=alloy(0xe1e5e8,.115), satin=alloy(0xb3b4b3,.23), gilt=alloy(0xe2ad60,.2);
   const etched=alloy(0x826339,.35);
   const recess=alloy(0x252123,.5,.25), leather=alloy(0xad7544,.67,.03);
+  // Keep the mesh batches and pipelines alive. All solid parts, including
+  // the pad faces, change together. Preserve dark recesses on the inside.
+  const finishes=[silver,satin,gilt,etched,recess,leather];
+  const original=finishes.map(m=>m.clone());
+  const yellow=[0xffc759,0xe9a238,0xffd37a,0xa46319,0x493215,0xd69536];
+  let metal=false;
+  function material(gold:boolean){
+    if(gold===metal)return;
+    metal=gold;
+    finishes.forEach((m,i)=>{
+      const base=original[i]!;
+      if(gold)m.color.setHex(yellow[i]!);
+      else m.color.copy(base.color);
+      m.metalness=gold?1:base.metalness;
+      m.roughness=gold&&m===leather ? .26 : base.roughness;
+    });
+  }
   const buckets=new Map<T.Material,T.BufferGeometry[]>();
   function part(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
     if(!buckets.has(m))buckets.set(m,[]);
@@ -284,6 +301,10 @@ export function fluteModel(meta:Metadata) {
       }
       sheetPos.needsUpdate=dye.needsUpdate=true;
     }
+    if(mode!==3){
+      if(stations[0]!.visible)for(const mesh of [...streams,...stations])mesh.visible=false;
+      return;
+    }
     const radius=(j:number)=>3+1.64*Math.sqrt(f.jet?Math.abs(f.wave[j]!):f.rms[j]!);
     streams.forEach((s,i)=>{
       const station=stations[i]!;
@@ -310,5 +331,5 @@ export function fluteModel(meta:Metadata) {
     pos.needsUpdate=colors.needsUpdate=true;
     column.geometry.computeVertexNormals();
   }
-  return {body,update,cups};
+  return {body,update,cups,material};
 }

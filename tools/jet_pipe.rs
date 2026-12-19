@@ -286,25 +286,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         RATE,
     );
     let inlet = areas[0];
-    let mut bore = BranchedDuct::new(
-        &BranchedDuctSpec {
-            length_m: length,
-            cells,
-            gas_inlet: gas,
-            gas_outlet: gas,
-            gas_exterior: ext,
-            upstream_stub: Some(StubCavitySpec {
-                length_m: stub,
-                area_near_m2: areas[0],
-                area_far_m2: areas[0],
-            }),
-            node_areas_m2: areas,
-            side_ports: ports,
-            corrected_branches: true,
-            termination: TerminationKind::Unflanged,
-        },
-        dt,
-    );
+    let geometry = BranchedDuctSpec {
+        length_m: length,
+        cells,
+        gas_inlet: gas,
+        gas_outlet: gas,
+        gas_exterior: ext,
+        upstream_stub: Some(StubCavitySpec {
+            length_m: stub,
+            area_near_m2: areas[0],
+            area_far_m2: areas[0],
+        }),
+        node_areas_m2: areas,
+        side_ports: ports,
+        corrected_branches: true,
+        termination: TerminationKind::Unflanged,
+    };
+    let sheet = dir.join("sheet.txt");
+    let mut wall_motion = None;
+    let mut bore = if sheet.try_exists()? {
+        let values = std::fs::read_to_string(sheet)?
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<f64>, _>>()?;
+        let [density, young, poisson, loss, thickness] = values[..] else {
+            return Err("expected density, modulus, Poisson ratio, loss and thickness".into());
+        };
+        let duct = BranchedDuct::elastic(
+            &geometry,
+            dt,
+            ElasticSheet {
+                density,
+                young,
+                poisson,
+                loss,
+                thickness,
+            },
+        )?;
+        wall_motion = Some(BufWriter::new(File::create_new(dir.join("motion.f32"))?));
+        duct
+    } else {
+        BranchedDuct::new(&geometry, dt)
+    };
     let mut mouth = Mouth {
         flow: 0.,
         cut: 0.,
@@ -437,6 +460,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *p += bore.pressure(i).powi(2);
             }
             if t % 400 == 0 {
+                if let Some(w) = &mut wall_motion {
+                    for i in 0..=cells {
+                        write(w, bore.radial_displacement(i).ok_or("missing wall")?)?;
+                    }
+                    for i in 0..count {
+                        write(w, bore.cover_displacement(i).ok_or("missing cover")?)?;
+                    }
+                }
                 for x in &u {
                     write(&mut field, *x)?;
                 }
@@ -456,6 +487,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     envelope.flush()?;
     taps.flush()?;
     scope.flush()?;
+    if let Some(mut w) = wall_motion {
+        w.flush()?;
+    }
     let [duct, jet, inertia, radiation, separation] = mouth.work;
     let residual = duct + jet - inertia - radiation - separation;
     println!(

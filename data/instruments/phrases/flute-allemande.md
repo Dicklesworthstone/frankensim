@@ -1,11 +1,12 @@
 # Bach, BWV 1013 · I. Allemande for solo flute
 
-Open the built `Allemande.html` directly or serve the output folder on
-localhost and open `index.html`. Choose **Concert view** for a guided pass
+Open the built `Allemande.html` beside its `local/` directory or serve
+the output folder on localhost and open `index.html`. Add `?gold=1` to
+start in gold. Choose **Concert view** for a guided pass
 through the piece. Escape returns to the lab. All sound comes from offline
 solutions. The browser plays the original lossless tracks at unity.
 
-## Three ways in
+## Four ways in
 
 1. **One fingering, two notes** starts a separate experiment. Listen to
    the two 1.5 s holds, then the uninterrupted sweep. The 16 key openings,
@@ -25,7 +26,59 @@ solutions. The browser plays the original lossless tracks at unity.
    Compare the signed contributions at the same instant. Large terms can
    nearly cancel. Select one of the 16 openings or isolate the mouth.
    Play to hear the same passage with reflections. Switch to cold air to
-   hear a complete new solve under identical gestures.
+   hear a complete new solve under identical gestures. **Direct** keeps
+   both stereo capsules where they are and excludes every reflected path.
+4. Try **What if the entire flute were made of 14K gold?** while playing.
+   Compare a loop in the low register, then the last note. **Compare walls**
+   puts both flutes on the same scale. Select cover 4 and **Find peak
+   flexure**. The vertical line above locates that vent on the tube.
+   Switch metals at the frozen instant. An open vent transfers no pressure
+   to its cover in this model. The foot stays open throughout.
+
+## From a material card to the air column
+
+The silver reference uses `silver-pure-smith-fickett-nist1995`. The other
+instrument uses the cello's `gold-14k-px0314` via `cello_alloy.py`. Geometry
+and 0.40 mm stock are assumptions for both. The player, prescribed key
+travel, jet model, turbulence seed, room, reception paths and microphone
+calibration are held fixed within each pair. No retuning was necessary.
+
+| Quantity | Pure silver | 14K yellow gold |
+| --- | ---: | ---: |
+| Density (kg/m³) | 10,492 | 13,600 |
+| Young's modulus (GPa) | 82.5 | 80 (estimate) |
+| Poisson ratio | 0.364 | 0.35 (estimate) |
+| Uncut tube blank (g) | 166.66 | 216.02 |
+| Free hoop frequency at the foot (kHz, analytic) | 46.98 | 40.63 |
+| Largest sampled radial displacement (nm, warm) | 2.32 | 2.38 |
+| Largest sampled mean cover flexure (nm, warm) | 17.30 | 18.29 |
+| Stereo pressure RMS (Pa, warm salon) | 0.144460 | 0.144456 |
+
+The mass includes the blind stub and follows the bore taper. It excludes
+drilling and keywork. The hoop estimate is sqrt(E/ρ)/(2πr). These high
+frequencies describe independent free rings. The plot samples motion at
+120 Hz and cannot resolve their oscillations. The audible tone comes
+primarily from the air. Listen at the same gain. Small changes in pressure
+phase need not imply a perceptible change in timbre.
+
+`BranchedDuct::elastic` adds pressure work at each substep. For a tube
+of radius r and thickness t, surface mass is ρt and hoop stiffness per
+area is Et/r². For a clamped circular cover use the mean displacement
+of the shape 3(1−s²)² at fractional radius s. Its effective surface mass
+is 1.8ρt and stiffness per area is 192D/r⁴ with D = Et³/[12(1−ν²)].
+The uncovered fraction goes to the port law. Its complement multiplies
+both pressure force and swept volume. The implicit midpoint exchange
+returns volume to the gas and dissipates only the specified modal damping
+(assumed Q = 1,000 in both). G0 tests that local energy identity with
+changing coverage. The split step has no global conservation certificate.
+
+The tube, upstream stub, blind end, chimneys and sixteen covers share
+the stock. All visible fittings change finish. The model prescribes key
+travel and ideal seals. It omits key inertia, spring loads, frame bending,
+direct radiation by the walls, plasticity and failure. The largest
+sampled hoop or cover-edge stress in warm gold was 0.161 MPa rounded up,
+below the cold-worked card's proof stress. This checks acoustic motion at
+the saved instants only. It cannot assess fabrication or loads from fingers.
 
 ## Sources and assumptions
 
@@ -96,7 +149,8 @@ solutions. The browser plays the original lossless tracks at unity.
   and atmospheric kernels come from `room_boundary.py`. This is a one-way
   exterior calculation with no return to the bore. No effect is added to
   a dry recording. The other spaces and cardioid are observer experiments.
-  Each PCM channel has 2 Pa full scale, unity gain, 16-bit lossless FLAC.
+  The Direct pair repeats the propagation calculation at image order
+  zero. Each PCM channel has 2 Pa full scale, unity gain, 16-bit lossless FLAC.
   Peak overflow or a silent export fails. No EQ, normalisation, pitch
   correction, editing or sample-rate conversion.
 
@@ -114,13 +168,18 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 RAYON_NUM_THREADS=2 CARGO_BUILD_
 export JET_PIPE=$(timeout 100 cargo -Zscript build --release --manifest-path tools/jet_pipe.rs --message-format=json | jq -r 'select(.executable!=null) | .executable')
 cd apps/instrument-lab
 TMPDIR="$LAB" timeout 180 python3 tools/test_flute.py -v
-timeout 540 python3 tools/flute_allemande.py "$LAB/warm" --binary "$JET_PIPE"
-timeout 540 python3 tools/flute_allemande.py "$LAB/cold" --binary "$JET_PIPE" --cold
-timeout 120 python3 tools/flute_allemande.py "$LAB/holds" --binary "$JET_PIPE" --study
-timeout 180 python3 tools/flute_room.py "$LAB/warm" salon "$LAB/a"
-timeout 180 python3 tools/flute_room.py "$LAB/cold" salon "$LAB/b"
-timeout 180 python3 tools/flute_room.py "$LAB/holds" salon "$LAB/c"
-timeout 110 node tools/build-flute.mjs "$LAB/a" "$LAB/b" "$LAB/c" "$LAB/page"
+render_flute() {
+  timeout 540 python3 tools/flute_allemande.py "$LAB/$1" --binary "$JET_PIPE" --metal "$2" ${3:+"$3"} &&
+  timeout 180 python3 tools/flute_room.py "$LAB/$1" salon "$LAB/$1-out"
+}
+render_flute warm silver
+render_flute cold silver --cold
+render_flute study silver --study
+render_flute gold gold
+render_flute ice gold --cold
+render_flute sweep gold --study
+timeout 110 node tools/build-flute.mjs "$LAB/warm-out" "$LAB/cold-out" "$LAB/study-out" \
+  "$LAB/gold-out" "$LAB/ice-out" "$LAB/sweep-out" "$LAB/page"
 FLUTE_PERFORMANCE_DIR="$LAB/page" timeout 40 node --test tests/flute.test.mjs
 ```
 
@@ -134,7 +193,7 @@ module's parent-network tests outside `fs-couple`.
 ## What is measured on the page
 
 Each solve binds the controls, device, capture schedule, ports and fields
-by SHA-256. JET2 binds those traces to the uncompressed PCM and FLAC
+by SHA-256. JET3 includes the material, shell motion, uncompressed PCM and FLAC
 digests. The static build verifies every asset and the browser verifies
 each binary before decoding it. The film camera and score follow audio
 time. Motion of the camera and illustrative metalwork has no effect on
@@ -144,11 +203,12 @@ the pressure computation.
 | --- | --- |
 | Flute and keys | Interpolated player controls and 16 actual vent positions. Mechanism and pad angles illustrate the commanded openings. At musical speed the selected vent carries the largest RMS flow among the vents in automatic mode. |
 | Jet | Auvray growth and transport evaluated at 13 stations inside the solve, with the last checked against the labium probe. In the section, brightness illustrates the Bickley profile. The fraction uses its integral. The musical-speed ribbon only spans the range of measured edge excursions. |
-| Bore | 129 axial samples in real time. Radius grows with the square root of pressure RMS over 8.33 ms, or absolute instantaneous pressure in the microscope. Radius is a visual scale. The tube wall stays fixed. |
+| Bore | 129 axial samples in real time. Radius grows with the square root of pressure RMS over 8.33 ms, or absolute instantaneous pressure in the microscope. Radius is a visual scale. See Walls for actual displacement. |
 | Radiation | Retarded monopoles from signed aperture flows. The map omits wall and air losses. Grey means the required emission time precedes the window. The crosshair is a direct-field probe. It does not move a microphone in the recording. |
 | Power | Five signed inlet work rates integrated over four solver substeps each. Aperture inertia and the radiation load can return stored energy. Separation dissipates energy. The plotted means sample every other output interval. |
 | Spectrum | 2,048-point Hann transforms of the selected decoded channel. Bin spacing is 23.44 Hz. L and R only change analysis. |
-| Air and listener switches | Two independent whole-piece runs, each through the same four microphone positions. The register study uses the warm instrument and the same room. |
+| Walls | Signed displacement at 33 bore stations and 16 key covers on the first sample of each exposure. Dashed silver and solid gold share an axis. The peak search uses those samples only. |
+| Air and listener switches | Four independent whole-piece runs, each through the same four microphone positions. Both register studies use warm air. |
 
 The 120 Hz stream uses per-channel signed 16-bit scales. The live jet,
 flow and drive graphs show 80 samples per exposure at 9.6 kHz. Fast
@@ -159,6 +219,50 @@ use signed square-root coding in groups with one scale per group and
 capture. The bound on sample error from that coding is 0.79% of the group
 peak. The microscope is silent. Play resumes at the selected instant.
 
+## Playback and cost
+
+Keep `local/` with the double-click launcher. The hosted page uses
+`index.html`, `assets/`, the six take directories and the licence files.
+Only use the optional `--portable` build flag if a single large HTML
+file is necessary. The default local launcher is 4.1 MiB and reads its
+data on demand. The full build including both local and hosted assets
+is about 1.2 GiB. No reference audio is part of either build.
+
+The player shares outstanding loads and caches three traces, two decoded
+recordings and two close-up pages per trace. It warms the matching metal
+after the stage loads, except with a coarse pointer or Data Saver. During
+a swap the outgoing source plays until the replacement and its probes
+are ready. Stop and start use one AudioContext timestamp. In a stereo
+Chrome capture the switches fell at samples 131,840 and 260,608.
+Across 413,696 frames the largest absolute error from the corresponding
+decoded FLAC samples was 8.74 × 10⁻⁶ of full scale at zero lag.
+
+On an Apple M5 Ultra, headless Chrome, WebGPU Cinematic, 1440 × 960,
+the following are medians of three local launches per build. Compare
+the previous rigid performance at `3fb4d6f8a1` to the paired version.
+The run starts playback at first availability, watches 2.2 seconds
+per view and alternates gases four times. The paired run also alternates
+metals six times. The interval measures browser animation callbacks.
+
+| Observation | Rigid | Paired |
+| --- | ---: | ---: |
+| Play enabled, ms | 1,225 | 524 |
+| Concert enabled, ms | 1,992 | 1,281 |
+| Flute view p95 frame interval, ms | 18.3 | 18.3 |
+| Flute view longest interval, ms | 19.3 | 34.7 |
+| Spectrum longest interval, ms | 60.1 | 19.4 |
+| Peak resident set reported by time, MB | 1,220 | 1,485 |
+| V8 used heap plus backing storage after collection, MB | 202 | 179 |
+
+The median preloaded metal change took 50 ms including two animation
+frames. Reading another performance costs transient memory and can
+interrupt a frame. Mesh batches, light-map resolution, render scale and
+the 2,048-point spectrum are preserved. Adjacent spectrum windows share
+a sliding bitmap. The bound on still refinement is 16 samples. The room
+probes need time to converge before refinement becomes available. A
+short pause can end while they are still updating. These observations do
+not establish hardware phone performance or GPU memory consumption.
+
 ## Listening status
 
 Experimental, 2026-12-19. The low D and E sag, some upward slurs catch
@@ -167,7 +271,7 @@ than the reference. A shorter lip-to-edge path and a crisper tongue release
 at the high A removed a sustained 1.35 kHz precursor. Applying a similar
 reach change across all upper leaps caused register errors elsewhere.
 
-In the warm performance the strongest spectral line over the last 60%
+In the earlier rigid-wall warm performance the strongest spectral line over the last 60%
 of each event was within 75 cents of the written pitch in 1,022/1,022
 mouth and 1,022/1,022 free-field windows. With a 5 ms allowance for
 flight the room pair gives 1,015 left and 867 right. Summing the two
@@ -177,9 +281,23 @@ spectral dominance only. They miss transitions and do not establish
 realism. Shorter 45 ms snapshots catch brief competing modes during
 119 attacks. The cold take deliberately keeps the same playing gestures.
 
-Warm stereo PCM SHA-256
+Rigid warm stereo PCM SHA-256
 `233fcd5199954b5d5b5cdb413d019258e0ac88120c7d66cd0ac6e87cc21fdd04`.
-Cold stereo PCM SHA-256
+Rigid cold stereo PCM SHA-256
 `95de11f844c4cbe724a7de3828ec35708ed5222e8c6d56a6bf2b5f73684544b7`.
 Both are 10,434,240 frames at 48 kHz. No claim of a measured match
 to Pahud, his flute or the recording space. Owner listening is pending.
+
+Warm silver and 14K gold both gave 1,021/1,022 in the combined stereo
+test. The separate left and right counts were 1,015 and 865 in silver,
+1,015 and 866 in gold. Both held 439 and 879 Hz with the same keys.
+The repeated listening passages did not yield a reliable distinction
+between the metals. The reference still breathes more clearly, especially
+on the return from the first ending.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `541d7eb19b961cf8cf7571cf71a877948ece666e76da448fb3a4e3143fa1a165` |
+| Warm 14K | `97b3d0feba4153c6cd102aad650a479b588f04cdcd72b65eb8537665e8f06b4b` |
+| Cold silver | `0eb2342d8327eb15b81448cc8e6839dc357ee5f3bfef43efa570e01e8d9b13ce` |
+| Cold 14K | `52be1da9656f7011def9af6c2c632b7e495b464607cb2707ea4b1def81fed578` |
