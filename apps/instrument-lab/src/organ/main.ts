@@ -203,7 +203,7 @@ function draw(){
     }
     const moment=motion();
     if(lens==="keys")keyboardScore(data.take,p);
-    if(!studying()||moment)traces(data,p,selected,buffer,moment);
+    if(!studying()||moment)traces(data,p,selected,buffer,!!node||inMotion(),moment);
     if(weather!==weatherAt(p)){weather=!weather;setLesson();}
     if(lens==="spectrum"){
       const cold=loadedAir==="cold";
@@ -373,7 +373,7 @@ play.onclick=async()=>{
   if(!play.disabled && !node)begin();
 };
 function stopPlayback(){
-  resume=false;pause();stopMotion();
+  resume=false;pause();stopMotion();wake();
 }
 host?.addEventListener("studio-pause",stopPlayback);
 window.addEventListener("pagehide",stopPlayback);

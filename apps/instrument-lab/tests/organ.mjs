@@ -312,12 +312,19 @@ try {
   await ready();
   assert.equal(await page.inputValue("#sample"),"307");
   assert.equal(await page.innerText("#layers button[aria-pressed=true]"),"Wall motion");
+  await page.evaluate(()=>window.scrollTo(0,0));
   for(const id of ["inward","outward"]){
-    await page.click("#"+id);
+    // Keep the plots below the fold. Scrolling to them would trigger
+    // a redraw and hide stale measurements in a paused study.
+    await page.locator("#"+id).evaluate(button=>button.click());
     await page.waitForFunction(plus=>{
       const measured=document.querySelector("#metrics div:last-child").textContent;
       return parseFloat(measured.slice(6))*(plus?1:-1)>0;
     },id==="outward");
+    const displacement=await page.locator(".plots output").nth(1).textContent();
+    const inspector=await page.locator("#metrics div:last-child").textContent();
+    assert.match(displacement,/ nm$/);
+    assert.ok(Math.abs(parseFloat(displacement)-parseFloat(inspector.slice(6)))<.006);
   }
   await shot("walls");
   const wallFrame=await page.inputValue("#sampletime");

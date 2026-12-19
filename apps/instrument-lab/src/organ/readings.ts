@@ -73,8 +73,10 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     visible=!!entry?.isIntersecting;previous="";wake();
   },{rootMargin:"100px"}).observe(el("traceHead").parentElement!);
   let source:WeakRef<AudioBuffer>|undefined;
-  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,m?:Moment)=>{
-    if(!visible)return;
+  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,m?:Moment)=>{
+    // Skip offscreen animation, but keep the paused plots and their
+    // accessible outputs on the same sample as the inspector.
+    if(!visible&&advancing)return;
     const index=Math.floor(seconds*100+1e-9);
     const stamp=[i,m?.lens,m?.layer,m?.frame??index].join("-");
     const changed=source?.deref()!==buffer;
