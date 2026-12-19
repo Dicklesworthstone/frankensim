@@ -1094,6 +1094,19 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       .multiplyScalar(255);
   });
   const pickColour = (value: number) => (value >= 0 ? colours[value]! : signed[-value - 1]!);
+  // Clamp each mapCells colour once. Both word views use native byte order,
+  // so copying a word preserves the RGBA bytes shared by heat and cavity.
+  const paletteBytes = new Uint8ClampedArray(511 * 4);
+  for (let code = -255; code <= 255; code++) {
+    const col = pickColour(code);
+    const k = 4 * (code + 255);
+    paletteBytes[k] = col.r;
+    paletteBytes[k + 1] = col.g;
+    paletteBytes[k + 2] = col.b;
+    paletteBytes[k + 3] = 255;
+  }
+  const fieldPalette = new Uint32Array(paletteBytes.buffer);
+  const fieldPixels = new Uint32Array(pixels.buffer);
   const cut = section(scene, layout, nx, ny, pickColour);
   function frame(
     take: Layout,
@@ -1160,14 +1173,8 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     if (moved) for (const bank of jacks) bank.instanceMatrix.needsUpdate = true;
     if (field) {
       for (let j = 0; j < layout.nodes.length; j++) {
-        const [x, y] = layout.nodes[j]!,
-          k = 4 * (y * nx + x);
-        const value = fieldCodes[j]!;
-        const col = pickColour(value);
-        pixels[k] = col.r;
-        pixels[k + 1] = col.g;
-        pixels[k + 2] = col.b;
-        pixels[k + 3] = 255;
+        const [x, y] = layout.nodes[j]!;
+        fieldPixels[y * nx + x] = fieldPalette[fieldCodes[j]! + 255]!;
       }
 
       fieldMat.map.needsUpdate = true;
