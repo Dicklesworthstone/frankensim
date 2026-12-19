@@ -630,7 +630,8 @@ function updateTools(){
   };
   if(view==="body")for(const [id,title] of [["full","Full instrument"],["head","Mouthpiece"],["bell","Bell"]] as const)
     option(title,detail===id,()=>detail=id);
-  if(["keys","flow","section"].includes(view) && !waterfall()){
+  // The section's hole selector only drives the concert's chimney gauge.
+  if(view==="keys" || view==="flow" || (view==="section" && !playingLive && !waterfall())){
     const list=document.createElement("select");list.setAttribute("aria-label","Inspect a tone hole");
     for(let j=23;j>=0;j--){
       const hole=profile.holes[j]!;
@@ -650,6 +651,12 @@ function updateTools(){
   }
   if(scene && !waterfall() && ["tip","section","flow"].includes(view))
     option(view==="tip"?"Force & flow":view==="section"?"Pressure & flow":"Flow arrows",arrows,()=>arrows=!arrows);
+  // The remaining tools use concert pages, including the isolated receivers
+  // in Outlets. The live worklet supplies only the close and room signals.
+  if(playingLive){
+    option("Annotations",labels,()=>labels=!labels);
+    configure();return;
+  }
   if(view==="wave"){
     option("Relief",raised,()=>raised=!raised);
     if(raised){
@@ -699,10 +706,6 @@ function updateTools(){
     for(const [title,t] of [["Before G",46.51],["G attack",46.59],["A crest",22.35]] as const){
       button("tools",title,()=>{microscope(false);void move(t,false);});
     }
-  }
-  if(playingLive){
-    option("Annotations",labels,()=>labels=!labels);
-    configure();return;
   }
   if(view==="player"||view==="tip")button("tools",view==="tip"?"Inside the player":"Back to the reed",()=>select(view==="tip"?"player":"tip"));
   if(view==="tip"||view==="work")button("tools","Last touch · 48 kHz",()=>get("blade").click());

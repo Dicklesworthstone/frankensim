@@ -169,6 +169,9 @@ class Parts {
   }
 }
 
+// The free part of the blade spans 34 mm at half-millimetre spacing.
+export const MOVING_SLICES=68;
+
 // Cross-sectional loft for the non-circular beak and clamped cane blade.
 function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3,blade=false) {
   const values:number[]=[],indices:number[]=[];
@@ -178,7 +181,7 @@ function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3,blade=fal
     const a=i*m+j,b=i*m+(j+1)%m;
     // The fixed heel rests flush on the table. Only the table owns that
     // face. Keep both edges of the blade and all moving contact stations.
-    if(i<n && !(blade && i>=68 && j<16))indices.push(a,b,a+m,a+m,b,b+m);
+    if(i<n && !(blade && i>=MOVING_SLICES && j<16))indices.push(a,b,a+m,a+m,b,b+m);
   }
   for(const offset of [0,n*m]){
     // A fan from the first vertex folds across the concave throat.
@@ -268,7 +271,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   const index=reed.getIndex()!.array, normal=reed.getAttribute("normal");
   // Bend moves slices 0–67, so normals can change through slice 68.
   // Keep every incident triangle in loft order, including the tip cap.
-  const flexVertices=69*34, flexIndex=index.slice();
+  const flexVertices=(MOVING_SLICES+1)*34, flexIndex=index.slice();
   let flexCount=0, heelDirty=true;
   for(let i=0;i<index.length;i+=3) {
     const a=index[i]!, b=index[i+1]!, c=index[i+2]!;
@@ -318,7 +321,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
     base.needsUpdate=true;
   }
   function bend(s:Float32Array,p:Geometry,magnification:number) {
-    for(let i=0;i<68;i++){
+    for(let i=0;i<MOVING_SLICES;i++){
       const gap=1000*magnification*gapAt(s,p,i);
       for(let j=i*34;j<(i+1)*34;j++) base.setY(j,reference[j*3+1]!-gap);
     }
@@ -341,10 +344,10 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   // Cutting away the near half of the table exposes the top of the
   // clamped heel. Restore only that half, only in the cutaway.
   if(windowed){
-    const heel=new T.PlaneGeometry(1,1,8,slices.length-69);
+    const heel=new T.PlaneGeometry(1,1,8,slices.length-MOVING_SLICES-1);
     const pos=heel.getAttribute("position") as T.BufferAttribute;
-    for(let i=68;i<slices.length;i++)for(let j=0;j<=8;j++)
-      pos.copyAt((i-68)*9+j,base,i*34+8+j);
+    for(let i=MOVING_SLICES;i<slices.length;i++)for(let j=0;j<=8;j++)
+      pos.copyAt((i-MOVING_SLICES)*9+j,base,i*34+8+j);
     heel.computeVertexNormals();
     chamber.add(new T.Mesh(heel,blade.material));
   }
@@ -768,5 +771,5 @@ export function instrument(profile:Geometry) {
       colors.needsUpdate=true;
     }
   }
-  return {group,tip,bell,flare,centers,postsOnBody,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
+  return {group,tip,bell,blade,flare,centers,postsOnBody,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
 }

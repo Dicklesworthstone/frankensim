@@ -104,7 +104,10 @@ try {
       await page.locator("#phase").evaluate(input=>{
         input.value="52";input.dispatchEvent(new Event("input"));
       });
+      await view("flow");
+      assert.equal(await page.locator("#tools button").filter({hasText:/^(Side mic|Holes alone|Bell alone)$/}).count(),3);
       await view("section");
+      assert.equal(await page.locator("#tools select").count(),1);
       await tool("Unroll 30 ms");
       const full=await reading("30 ms window");
       // G1. Independent Hann peak on the last 192 inlet samples at
@@ -155,4 +158,21 @@ try {
     console.log(engine,seek?"seek then play":"immediate play","mono");
     await page.close();
   }
+  // Live Outlets shares the same stage, but must never load concert pages.
+  const live=await browser.newPage({userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  const downloads=[];
+  live.on("request",r=>{if(new URL(r.url()).pathname.endsWith(".f32"))downloads.push(r.url());});
+  await live.goto(new URL("?play",url).href);
+  await live.waitForSelector(".stage.lit #viewport canvas");
+  await live.click('[data-view="flow"]');
+  await live.selectOption("#tools select","3");
+  const tools=live.locator("#tools");
+  assert.equal(await tools.getByRole("button",{name:/^(Side mic|Holes alone|Bell alone)$/}).count(),0);
+  await tools.getByRole("button",{name:"Flow arrows"}).click();
+  await live.click('[data-view="section"]');
+  assert.equal(await tools.locator("select").count(),0);
+  await tools.getByLabel("Pressure tap").fill("87");
+  assert.deepEqual(downloads,[]);
+  console.log(engine,"live outlet and bore controls, no concert downloads");
+  await live.close();
 } finally { await browser.close(); }

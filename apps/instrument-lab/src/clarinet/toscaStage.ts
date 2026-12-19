@@ -1,5 +1,5 @@
 import * as T from "three";
-import { instrument } from "./instrument";
+import { instrument, MOVING_SLICES } from "./instrument";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
@@ -512,12 +512,24 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   }
   let retry=false,busy=false,last:Float32Array|undefined,rendered:Float32Array|undefined;
   let pixels=0,pose:{yaw:number;roll:number;span:number;pan:number;rise:number;generation:number}|undefined;
+  const frustum=new T.Frustum(),projection=new T.Matrix4();
   function motion(row:Float32Array){
     if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
+    if(row===rendered)return false;
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
-    if(view==="keys" || detail==="bell")return false;
-    // Refresh for a change of a quarter physical pixel at the tip.
-    return Math.abs(row[2]!-rendered[2]!)*1000*pixels>=.25;
+    // Panning or looking down the bore can bring the reed into a close-up.
+    if(view==="keys" || detail==="bell"){
+      projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+      frustum.setFromProjectionMatrix(projection,camera.coordinateSystem,camera.reversedDepth);
+      if(!frustum.intersectsObject(model.blade))return false;
+    }
+    // The tip can be stationary while the rest of the blade flexes. Compare
+    // the same clamped gaps as bend(), against the last submitted geometry.
+    for(let i=0;i<MOVING_SLICES;i++){
+      const delta=gapAt(row,profile,i)-gapAt(rendered,profile,i);
+      if(Math.abs(delta)*1000*pixels>=.25)return true;
+    }
+    return false;
   }
   // The fixed WebGPU pipeline needs further submissions for TAA, indirect
   // light and exposure. A cold GI volume can take hundreds of frames.
