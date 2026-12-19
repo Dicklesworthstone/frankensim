@@ -18,11 +18,14 @@ fn piano(instrument: &mut Instrument) -> Piano {
     program
         .set_dampers(dampers.as_ref(), &lifted, sustain)
         .unwrap();
+    let contact_pool = crate::parallel::ContactPool::new(&program, 2);
     Piano {
         backend: Box::new(Cpu(Emulator::new(&program))),
+        contact_pool,
         required_backend: None,
         program,
         damper_key: Some((lifted, sustain.to_bits())),
+        backend_dampers_dirty: false,
         positions: Vec::new(),
         check: 0,
         stats: Stats::default(),
@@ -430,4 +433,28 @@ fn automatic_backend_failure_keeps_the_real_cpu_trajectory() {
         near(&traces[frame * len..(frame + 1) * len], &trace);
     }
     state_near(actual.instrument(), reference.instrument());
+}
+
+#[test]
+fn contact_pool_and_pipelined_stream_match_cpu_reference() {
+    // Exercises ContactPool (`step_contact_frame`), stretch hammer replay (including
+    // analytical zero-force felt recovery), and the `frames > 256` pipelined
+    // AudioStream path on both 1x and 4x mechanics substeps.
+    let score = "sample,event,key,value\n0,note_on,69,2.5\n129,sustain,0,1\n257,note_off,69,0\n384,sustain,0,0.5\n511,sostenuto,0,1\n639,sustain,0,0\n767,silent_key_down,69,0\n899,note_off,69,0\n1025,sostenuto,0,0\n";
+    for substeps in [1usize, 4] {
+        let frames = 1203usize;
+        let mut reference = stream(substeps, score, frames);
+        let mut actual = stream(substeps, score, frames);
+        let mut p = piano(actual.instrument_mut());
+        p.check = 32;
+        actual.set_test_accelerator(Box::new(p));
+        let mut expected = vec![0.0; frames];
+        let mut got = vec![0.0; frames];
+        reference.render_block(&mut expected).unwrap();
+        actual.render_block(&mut got).unwrap();
+        assert!(expected.iter().any(|x| x.abs() > 1e-10));
+        near(&got, &expected);
+        assert_eq!(actual.sample_position(), frames as u64);
+        state_near(actual.instrument(), reference.instrument());
+    }
 }

@@ -85,6 +85,14 @@ impl Instrument {
     // force tolerance. Re-evaluate against each candidate extension force rather
     // than accepting contacts against yesterday's tension or a split kick.
     fn solve_contacts_for_trial(&mut self)->Result<(),Error> {
+        self.solve_contacts_only()?;
+        self.bank.finish(&self.force);
+        Ok(())
+    }
+
+    // Solve active hammer-felt contacts from `self.bank.free_contact` into `self.force`
+    // without invoking `self.bank.finish`; shared by native and external (`ContactBank`) paths.
+    pub(super) fn solve_contacts_only(&mut self)->Result<(),Error> {
         let nc=self.contacts.len();self.active.clear();
         self.force.fill(0.0);
         for c in 0..nc {
@@ -170,7 +178,6 @@ impl Instrument {
             }
             return Err(Error::NoConvergence);
         }
-        self.bank.finish(&self.force);
         Ok(())
     }
 }

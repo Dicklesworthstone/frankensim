@@ -207,6 +207,8 @@ pub struct BankImage {
     pub board_half_damping: Option<Vec<f64>>,
     pub string_loss: Option<string_damping::LossImage>,
     pub contact_strings: Vec<usize>,
+    pub contact_response: Vec<f64>,
+    pub physical_board_k: Vec<f64>,
     pub q: Vec<f64>,
     pub v: Vec<f64>,
 }
@@ -812,6 +814,8 @@ impl Bank {
             board_half_damping: self.board_half_damping.clone(),
             string_loss: self.string_loss.image(),
             contact_strings: self.contact_strings.clone(),
+            contact_response: self.contact_response.clone(),
+            physical_board_k: self.physical_board_k.clone(),
             q: self.q.clone(), v: self.v.clone(),
         })
     }

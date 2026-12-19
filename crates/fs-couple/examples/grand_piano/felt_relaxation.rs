@@ -23,6 +23,9 @@ pub struct Prepared {
     thickness_m: f64,
     volume_m3: f64,
     compliance_m_n: f64,
+    branch_count: usize,
+    branch_modulus_pa: [f64; MAX_TERMS],
+    branch_tau_s: [f64; MAX_TERMS],
 }
 
 #[derive(Clone, Debug)]
@@ -70,12 +73,22 @@ impl Spectrum {
         {
             return Err("creep contact geometry or compliance is unrepresentable".into());
         }
+        let mut branch_modulus_pa = [0.0; MAX_TERMS];
+        let mut branch_tau_s = [0.0; MAX_TERMS];
+        let branches = self.material.branches();
+        for (i, b) in branches.iter().enumerate() {
+            branch_modulus_pa[i] = b.modulus_pa;
+            branch_tau_s[i] = b.viscosity_pa_s / b.modulus_pa;
+        }
         Ok(Prepared {
             material,
             area_m2,
             thickness_m,
             volume_m3,
             compliance_m_n,
+            branch_count: branches.len(),
+            branch_modulus_pa,
+            branch_tau_s,
         })
     }
 }
@@ -132,6 +145,56 @@ impl Prepared {
             return Err("felt creep contact state or heat is unrepresentable");
         }
         Ok((next, heat))
+    }
+
+    /// Exact multi-step zero-force Kelvin recovery over `steps` mechanics steps.
+    /// Equivalent to calling `try_advance(memory, 0.0)` `steps` times while closing
+    /// `stored(before) - stored(after) == heat` to double-double precision.
+    #[allow(dead_code)] // used by apps/instrument-lab/render-gpu-piano stretch replay
+    pub fn try_advance_zero_force_steps(
+        &self,
+        memory: &Memory,
+        steps: usize,
+    ) -> Result<(Memory, f64), &'static str> {
+        if memory.0.iter().any(|z| !z.is_finite() || *z < 0.0)
+            || memory.0[self.branch_count..].iter().any(|z| *z != 0.0)
+        {
+            return Err("felt creep history needs finite nonnegative active entries");
+        }
+        if steps == 0 || memory.0 == [0.0; MAX_TERMS] {
+            return Ok((*memory, 0.0));
+        }
+        if steps == 1 {
+            return self.try_advance(memory, 0.0);
+        }
+        let mut next = [0.0; MAX_TERMS];
+        let mut heat_density = fs_math::dd::Dd::ZERO;
+        let dt_total = (steps as f64) * self.material.duration_s();
+        for i in 0..self.branch_count {
+            let z0 = memory.0[i];
+            if z0 == 0.0 {
+                continue;
+            }
+            let s0 = z0 / self.thickness_m;
+            let exposure = dt_total / self.branch_tau_s[i];
+            let decay = fs_math::det::exp(-exposure);
+            let z1_raw = z0 * decay;
+            let z1 = if z1_raw < 1e-300 { 0.0 } else { z1_raw.min(z0) };
+            let s1 = z1 / self.thickness_m;
+            next[i] = z1;
+            let d0 = fs_math::dd::Dd::from_f64(s0);
+            let d1 = fs_math::dd::Dd::from_f64(s1);
+            heat_density = heat_density
+                + fs_math::dd::Dd::from_f64(0.5)
+                    * fs_math::dd::Dd::from_f64(self.branch_modulus_pa[i])
+                    * (d0 - d1)
+                    * (d0 + d1);
+        }
+        let heat = heat_density.to_f64() * self.volume_m3;
+        if next.iter().any(|x| !x.is_finite()) || !heat.is_finite() || heat < 0.0 {
+            return Err("felt creep multi-step zero-force state or heat is unrepresentable");
+        }
+        Ok((Memory(next), heat))
     }
 
     /// Compatibility entry point for existing live consumers with admitted
@@ -363,5 +426,38 @@ mod tests {
         assert!(prepared.try_advance(&invalid, 3.0).is_err());
         assert_eq!(initial, Memory::default());
         assert_eq!(prepared.try_advance(&initial, 3.0).unwrap(), expected);
+    }
+
+    #[test]
+    fn multi_step_zero_force_recovery_matches_single_steps_and_closes_energy() {
+        let prepared = Spectrum::from_prony(&demonstration_prony())
+            .unwrap()
+            .prepare(1e-4, 0.008, 1.0 / 48_000.0)
+            .unwrap();
+        let mut seed = Memory::default();
+        for _ in 0..40 {
+            seed = prepared.try_advance(&seed, 25.0).unwrap().0;
+        }
+        for steps in [1usize, 16, 256, 2048] {
+            let mut ref_mem = seed;
+            let mut ref_heat = 0.0;
+            for _ in 0..steps {
+                let (m, h) = prepared.try_advance(&ref_mem, 0.0).unwrap();
+                ref_mem = m;
+                ref_heat += h;
+            }
+            let (fast_mem, fast_heat) = prepared
+                .try_advance_zero_force_steps(&seed, steps)
+                .unwrap();
+            for i in 0..MAX_TERMS {
+                close(fast_mem.0[i], ref_mem.0[i], 1e-11);
+            }
+            close(fast_heat, ref_heat, 1e-11);
+            let closure = prepared.stored(&seed) - prepared.stored(&fast_mem) - fast_heat;
+            assert!(
+                closure.abs() <= 1e-15 * prepared.stored(&seed).max(1e-30),
+                "steps={steps} closure={closure:e}"
+            );
+        }
     }
 }

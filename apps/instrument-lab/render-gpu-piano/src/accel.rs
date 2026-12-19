@@ -71,6 +71,8 @@ struct Stats {
     steps: usize,
     rollbacks: usize,
     backend_s: f64,
+    contact_steps: usize,
+    contact_s: f64,
     rebuilds: usize,
     rebuild_s: f64,
     hammer_s: f64,
@@ -83,9 +85,11 @@ struct Stats {
 
 pub struct Piano {
     backend: Box<dyn Backend>,
+    contact_pool: crate::parallel::ContactPool,
     required_backend: Option<String>,
     program: Program,
     damper_key: Option<(Vec<bool>, u64)>,
+    backend_dampers_dirty: bool,
     positions: Vec<f64>,
     check: usize,
     stats: Stats,
@@ -188,11 +192,15 @@ pub fn factory(instrument: &mut Instrument) -> Option<Box<dyn Accelerator>> {
     if std::env::var("FS_PIANO_GPU_BENCH").is_ok() {
         bench(&mut *backend, &mut program);
     }
+    let contact_pool =
+        crate::parallel::ContactPool::new(&program, crate::parallel::contact_threads());
     let mut piano = Piano {
         backend,
+        contact_pool,
         required_backend: matches!(choice.as_str(), "cuda" | "metal").then_some(choice.clone()),
         program,
         damper_key: Some((lifted, sustain.to_bits())),
+        backend_dampers_dirty: false,
         positions: Vec::new(),
         check,
         stats: Stats::default(),
@@ -317,19 +325,29 @@ impl Piano {
         }
     }
 
-    fn sync_dampers(&mut self, instrument: &mut Instrument) -> Result<(), String> {
+    fn sync_dampers(&mut self, instrument: &mut Instrument, for_backend: bool) -> Result<(), String> {
         let (lifted, sustain) = instrument.damper_controls();
         let key = (lifted, sustain.to_bits());
-        if self.damper_key.as_ref() == Some(&key) {
-            return Ok(());
+        if self.damper_key.as_ref() != Some(&key) {
+            let t = Instant::now();
+            let same_sustain = self.damper_key.as_ref().is_some_and(|k| k.1 == key.1);
+            let image = if same_sustain {
+                None
+            } else {
+                instrument.damper_image()
+            };
+            self.program.set_dampers(image.as_ref(), &key.0, sustain)?;
+            self.damper_key = Some(key);
+            self.backend_dampers_dirty = true;
+            self.stats.rebuilds += 1;
+            self.stats.rebuild_s += t.elapsed().as_secs_f64();
         }
-        let t = Instant::now();
-        let image = instrument.damper_image();
-        self.program.set_dampers(image.as_ref(), &key.0, sustain)?;
-        self.backend.load_dampers(&self.program)?;
-        self.damper_key = Some(key);
-        self.stats.rebuilds += 1;
-        self.stats.rebuild_s += t.elapsed().as_secs_f64();
+        if for_backend && self.backend_dampers_dirty {
+            let t = Instant::now();
+            self.backend.load_dampers(&self.program)?;
+            self.backend_dampers_dirty = false;
+            self.stats.rebuild_s += t.elapsed().as_secs_f64();
+        }
         Ok(())
     }
 
@@ -386,9 +404,19 @@ impl Piano {
         self.stats.max_loss = self.stats.max_loss.max(le);
         self.stats.checked += steps;
         if self.stats.checked == steps || e >= 1e-9 || e.is_nan() {
+            let (mut qi, mut qd, mut vi, mut vd) = (0usize, 0.0_f64, 0usize, 0.0_f64);
+            for (i, (&a, &b)) in instrument.bank.q.iter().zip(q).enumerate() {
+                let d = (a - b).abs();
+                if d > qd { qd = d; qi = i; }
+            }
+            for (i, (&a, &b)) in instrument.bank.v.iter().zip(v).enumerate() {
+                let d = (a - b).abs();
+                if d > vd { vd = d; vi = i; }
+            }
             println!(
-                "render-gpu-piano check: {steps} steps, state rel {e:.2e}, board trace rel {:.2e}, contact positions {:.2e} m, losses rel {le:.2e}",
-                self.stats.max_trace, self.stats.max_position_m
+                "render-gpu-piano check: {steps} steps, state rel {e:.2e} (q[{qi}] ref={:.3e} got={:.3e}, v[{vi}] ref={:.3e} got={:.3e}), board trace rel {:.2e}, contact positions {:.2e} m, losses rel {le:.2e} (modal ref={modal:.3e} got={:.3e}, damp ref={damper:.3e} got={:.3e})",
+                instrument.bank.q[qi], q[qi], instrument.bank.v[vi], v[vi],
+                self.stats.max_trace, self.stats.max_position_m, losses.0, losses.1
             );
         }
         instrument.bank.q.copy_from_slice(&saved_q);
@@ -419,7 +447,7 @@ impl Accelerator for Piano {
         if traces.len() < steps * r {
             return Err("accelerator trace buffer cannot hold complete output frames".into());
         }
-        self.sync_dampers(instrument)?;
+        self.sync_dampers(instrument, true)?;
         let (q0, v0) = (instrument.bank.q.clone(), instrument.bank.v.clone());
         let saved_hammers = instrument.checkpoint_external_hammers();
         let saved_modal = instrument.bank.last_modal_loss_j;
@@ -434,27 +462,13 @@ impl Accelerator for Piano {
                 self.check(instrument, (&q0, &v0), (&q, &v), steps, traces, losses)?;
             }
             let t = Instant::now();
-            let mut hammer = [0.0; 5];
-            let mut taken = steps;
-            for s in (0..steps).step_by(substeps) {
-                match instrument
-                    .advance_hammers_external_frame(
-                        &self.positions[s * nc..(s + substeps) * nc],
-                        EXACT_CLEARANCE_M,
-                    )
-                    .map_err(|e| e.to_string())?
-                {
-                    Some(e) => {
-                        for (h, x) in hammer.iter_mut().zip(e) {
-                            *h += x;
-                        }
-                    }
-                    None => {
-                        taken = s;
-                        break;
-                    }
-                }
-            }
+            let (taken, hammer) = instrument
+                .advance_hammers_external_stretch(
+                    &self.positions[..steps * nc],
+                    steps,
+                    EXACT_CLEARANCE_M,
+                )
+                .map_err(|e| e.to_string())?;
             self.stats.hammer_s += t.elapsed().as_secs_f64();
             if taken < steps {
                 self.stats.rollbacks += 1;
@@ -493,6 +507,29 @@ impl Accelerator for Piano {
         }
         result
     }
+
+    fn step_contact_frame(
+        &mut self,
+        instrument: &mut Instrument,
+        trace: &mut [f64],
+    ) -> Result<bool, String> {
+        self.sync_dampers(instrument, false)?;
+        let t = Instant::now();
+        self.contact_pool
+            .load_state(&instrument.bank.q, &instrument.bank.v);
+        let res = {
+            let mut bank = self.contact_pool.as_bank(&self.program);
+            instrument.step_with_board_trace_external(trace, &mut bank)
+        };
+        if let Err(err) = res {
+            return Err(err.to_string());
+        }
+        self.contact_pool
+            .store_state(&mut instrument.bank.q, &mut instrument.bank.v);
+        self.stats.contact_steps += instrument.mechanics_substeps();
+        self.stats.contact_s += t.elapsed().as_secs_f64();
+        Ok(true)
+    }
 }
 
 impl Drop for Piano {
@@ -503,12 +540,20 @@ impl Drop for Piano {
         } else {
             0.0
         };
+        let cper = if s.contact_steps > 0 {
+            s.contact_s / s.contact_steps as f64 * 1e6
+        } else {
+            0.0
+        };
         println!(
-            "render-gpu-piano: {} steps in {} stretches on {} ({per:.1} us/step, {:.1} s); {} rollbacks; {} reruns after a GPU stall; {} damper rebuilds ({:.2} s); hammer replay {:.2} s; {:.1} s since start.",
+            "render-gpu-piano: {} steps in {} stretches on {} ({per:.1} us/step, {:.1} s); {} contact steps on {} CPU threads ({cper:.1} us/step, {:.2} s); {} rollbacks; {} reruns after a GPU stall; {} damper rebuilds ({:.2} s); hammer replay {:.2} s; {:.1} s since start.",
             s.steps,
             s.stretches,
             self.backend.name(),
             s.backend_s,
+            s.contact_steps,
+            self.contact_pool.threads(),
+            s.contact_s,
             s.rollbacks,
             self.backend.stalls(),
             s.rebuilds,

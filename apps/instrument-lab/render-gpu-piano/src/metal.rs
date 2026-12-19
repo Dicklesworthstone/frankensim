@@ -38,6 +38,7 @@ static inline df operator*(df a, df b) {
 }
 typedef df real;
 #define R(x) mk(x##f, 0.0f)
+static inline real half_r(real x) { return mk(0.5f * x.hi, 0.5f * x.lo); }
 #define PC constant
 #define CG const device
 #define CI const device
@@ -54,11 +55,20 @@ static inline real warp_sum(real x) {
 #define UNROLL_ALL _Pragma("unroll")
 #define BLOCK_SYNC() threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)
 #define BLOCK_SYNC_TG() threadgroup_barrier(mem_flags::mem_threadgroup)
+static inline real sum_warps(TGM real* p) {
+#if NW == 8
+  return ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]));
+#elif NW == 4
+  return (p[0] + p[1]) + (p[2] + p[3]);
+#else
+  real s = p[0]; for (int w = 1; w < NW; w++) s = s + p[w]; return s;
+#endif
+}
 static inline void block_sum(TH real* v, int nv, TGM real* sh, int tid) {
   const int lane = tid & 31, warp = tid >> 5;
   for (int i = 0; i < nv; i++) { real w = warp_sum(v[i]); if (lane == 0) sh[i * NW + warp] = w; }
   BLOCK_SYNC_TG();
-  for (int i = 0; i < nv; i++) { real s = sh[i * NW]; for (int w = 1; w < NW; w++) s = s + sh[i * NW + w]; v[i] = s; }
+  for (int i = 0; i < nv; i++) v[i] = sum_warps(sh + i * NW);
   BLOCK_SYNC_TG();
 }
 // Two-level grid barrier: threadgroups arrive in groups of 8 (one counter per 256-byte span each); the
@@ -288,11 +298,15 @@ impl Backend for Metal {
 
     fn load_dampers(&mut self, p: &Program) -> Result<(), String> {
         let old = self.packed.damper.len();
-        pack::pack_dampers(p, &mut self.packed);
+        let changed_from = pack::pack_dampers(p, &mut self.packed);
         if self.packed.damper.len() != old {
             return Err("damper data changed size".into());
         }
-        write(&self.damper, 0, &pack::to_df64(&self.packed.damper));
+        write(
+            &self.damper,
+            changed_from,
+            &pack::to_df64(&self.packed.damper[changed_from..]),
+        );
         write(&self.act, 0, &pack::active_flags(p));
         write(&self.params, 0, &self.packed.params);
         Ok(())

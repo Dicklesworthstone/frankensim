@@ -614,10 +614,11 @@ The GPU path does not model felt dampers, point-drag dampers, exterior radiation
 **Split.** The hammers, the felt and every contact stay on the CPU (`grand_piano::audio::Accelerator`).
 
 - The planner (`Instrument::contact_free_steps`) flies the active hammers forward against each string's amplitude bound. The stretch it allows runs on the GPU, up to the next control event and at most 2048 steps.
-- The GPU reports every step's contact positions. The CPU then replays the hammers' free flight against those positions (`Instrument::advance_hammers_external`), which refuses any step where a contact could engage.
+- The GPU reports every step's contact positions. The CPU then replays the hammers' free flight against those positions (`Instrument::advance_hammers_external_stretch`), stepping active hammers frame-by-frame with atomic rollback while advancing inactive separated felt-relaxation creep memory analytically once per stretch (`try_advance_zero_force_steps`).
 - On a refusal, hammer/contact state and accounting are restored to the start of that output frame. Only preceding complete frames are rerun on the backend; the CPU takes the refused frame. Planner prefixes and check limits round down to complete output frames, so controls and the render horizon keep their output-sample clock.
+- Contact frames run on a persistent CPU worker pool (`ContactPool` in `parallel.rs`, capped at 8 threads) using the same composed damper half-step as the GPU. On multi-frame renders without intermediate trace exports, `AudioStream::render_interleaved_block` pipelines Rayleigh microphone filtering on a scoped thread behind GPU/contact stretches, producing bit-identical `f64` samples.
 
-**Step as phases (`plan.rs`).** One contact-free step (damp, predict, finish with zero force, commit, damp) is linear in the bank state. The work splits into one item per bridge group (its string modes, damper pads and contacts) and one per board coordinate. Items meet only through small vectors, and every coupling is a product with a matrix composed on the host from the bank's own operators. The kernel needs 7 grid barriers per step with dampers engaged and 3 without. In exact arithmetic it is the CPU's step; only the rounding differs.
+**Step as phases (`plan.rs`).** One contact-free step (damp, predict, finish with zero force, commit, damp) is linear in the bank state. The work splits into one item per bridge group (its string modes, damper pads and contacts) and one per board coordinate. Items meet only through small vectors, and every coupling is a product with a matrix composed on the host from the bank's own operators. Composing the pad damper solve into a single-barrier half-step (`plan::HalfPad`), distributing multi-warp pad reductions, keeping per-mode coordinates register-resident, and precomputing step constants (`SLD`/`SLB`/`SBINV`) cuts the kernel to 5 grid barriers per step with dampers engaged and 3 without. In exact arithmetic it is the CPU's step; only the rounding differs.
 
 **Dampers in station space.** Each pad's chain of rank-one flows is written as three products, precomposed per pedal state (`plan::ChainOp`): u = S'v, c = T u, v += S c. The superposed form (`dampers::Prepared::apply_superposed`) couples pads through the board. A damper call therefore needs only each station's speed u. The changes accumulate as S Δ, which reaches the string velocities once per step.
 
@@ -636,31 +637,38 @@ The GPU path does not model felt dampers, point-drag dampers, exterior radiation
 
 ## Measured (Apple M5 Ultra, 80-core GPU)
 
-Historical one-substep Strandbar piano, `--fast-dampers` (these timings do not qualify four-substep throughput):
+Current one-substep Strandbar piano (`--preset steinway-d --substeps 1 --fast-dampers --board-band-hz 2400 --board-reduction 128,64,200,400,800,1600,2300`, 833,664 steps, 260 notes; one-substep timings do not qualify four-substep throughput):
+
+| | 1.5 s excerpt (72,000 steps) | Full stem (17.368 s, 833,664 steps) |
+|---|---|---|
+| CPU (`FS_PIANO_GPU=off`, one core) | 85.6 s | — |
+| Metal (prior 7-barrier baseline) | — | 133.1 s |
+| Metal (5-barrier + 8-thread `ContactPool` + stretch replay + pipelined mic) | **4.6 s** (18.6× vs CPU) | **54.8–54.9 s** total wall (`52.7–54.3 s` render loop; 97.9 % GPU) |
+
+Full-stem wall-time breakdown (54.78 s / 54.94 s across two runs): 45.3–46.2 s GPU (815,861 steps, 55.5–56.7 µs/step), 4.41–4.92 s 8-thread `ContactPool` (17,803 contact steps, 248–277 µs/step), 0.56 s stretch hammer replay (down from 39.2 s), 1.18–1.23 s damper rebuilds, with microphone filtering overlapped behind GPU stretches.
+
+Historical one-substep Strandbar piano (`--fast-dampers`, default board band):
 
 | | 4 s excerpt (192,000 steps, 46 notes) | Full stem (17.4 s, 833,664 steps, 260 notes) |
 |---|---|---|
 | CPU (`FS_PIANO_GPU=off`, one core) | 208.8 s | 929.1 s |
-| Metal | 22.1 s (97.5 % of steps on the GPU) | 94.5 s (97.8 % on the GPU) |
+| Metal (historical 7-barrier) | 22.1 s (97.5 % of steps on the GPU) | 94.5 s (97.8 % on the GPU) |
 
 **Contact-free step cost (2048-step stretches from rest).**
 
 | Backend | Dampers engaged | Dampers lifted |
 |---|---|---|
-| Metal | 80 µs | 28 µs |
-| `cores`, 12 performance cores | 103–115 µs | 33–35 µs |
-| `cpu`, one core | 613 µs | |
-
-The `cores` figures were taken on a busy host.
+| Metal (5-barrier, `--board-band-hz 2400`) | **52.4 µs** (was 83.7 µs) | **23.0 µs** (was 28.3 µs) |
+| Metal (historical 7-barrier) | 80 µs | 28 µs |
+| `cores`, 12 performance cores (historical, busy host) | 103–115 µs | 33–35 µs |
+| `cpu`, one core (historical) | 613 µs | |
 
 **Agreement with the CPU render.**
 
-- Output, 4 s excerpt: 1.8e-10 relative RMS difference (max 3e-8 Pa at a 3.8 Pa peak, below float32 resolution); 0.0000 dB in every octave.
-- Output, full stem: 2.3e-10 relative RMS (max 6e-8 Pa); 0.0000 dB in every octave.
-- Energy: same stored energy and damper loss to 9 digits; ledger closure 1.3e-14 J (excerpt), 1.5e-13 J (stem).
-- Step by step (`FS_PIANO_GPU_CHECK=64`, 35,000 steps): state 1.7e-13 relative, board trace 7e-13, contact positions 7e-17 m, losses 2e-11.
-
-The rest of the GPU run's wall time is the CPU's contact steps (about 1.1 ms each), the hammer replay and the microphone.
+- Output, 1.5 s excerpt (`--board-band-hz 2400`): `2.40e-10` relative RMS vs 1-core CPU (`max 7.45e-9 Pa`, well below `< 1e-9`).
+- Determinism, full 17.368 s stem (two 833,664-sample Float32 runs): `0.00e0` relative RMS and `0.00e0` max abs (bit-identical); ledger closure `6.40e-14 J`, worst substep defect `2.28e-15 J`.
+- Step by step (`FS_PIANO_GPU_CHECK=64`, 70,243 steps / 1,106 stretches on the 1.5 s excerpt): state `1.39e-13` relative, board trace `2.97e-13`, contact positions `6.27e-17 m`, losses `8.93e-12`, ledger closure `-1.13e-14 J`.
+- Historical full stem (default board band): `2.3e-10` relative RMS (`max 6e-8 Pa`), `0.0000 dB` in every octave, ledger closure `1.5e-13 J`.
 
 ## Measured (RTX 4090, CUDA, `double`)
 
@@ -670,5 +678,5 @@ The 4 s excerpt on trj's RTX 4090 matches the CPU render made on the M5 Ultra:
 - the same stored energy to 9 digits; ledger closure 2e-14 J;
 - step by step (`FS_PIANO_GPU_CHECK=64`, 35,000 steps): state 9.2e-15 relative, board trace 8.7e-14, contact positions 6e-18 m, losses 3.2e-13.
 
-Speed was not measurable there. The host ran at load 160, so its CPU work took about ten times longer than usual: damper rebuilds took 49 s instead of under 0.3 s. The GPU stepped at 325 µs per step. Measuring on a quiet host is bead frankensim-y3yoo.
+Speed was not measurable there. The host ran at load 160, so its CPU work took about ten times longer than usual: damper rebuilds took 49 s instead of under 0.3 s. The GPU stepped at 325 µs per step. A re-check on 2026-12-19 found `trj` still under heavy load (load average 125.6) with `nvidia-smi` failing due to `NVML: Driver/library version mismatch (NVML library version: 595.112)`. The CUDA backend source (`cuda.rs`) was updated alongside `kernel.h` for the 5-barrier composed half-step, but quiet-host CUDA build/timing remains blocked on `trj` recovery under bead `frankensim-y3yoo`.
 

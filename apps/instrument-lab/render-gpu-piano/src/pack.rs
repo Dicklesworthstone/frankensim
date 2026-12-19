@@ -26,13 +26,11 @@ pub const PARAMS: &[&str] = &[
     "BV",
     "OM2",
     "A",
-    "BETA",
     "HAM",
-    "INV",
     "CROSS",
-    "MASS",
-    "STRAIN",
-    "DUR",
+    "SLD",
+    "SLB",
+    "SBINV",
     "GM",
     "R1",
     "R2",
@@ -51,31 +49,29 @@ pub const PARAMS: &[&str] = &[
     "E3",
     "GT",
     "CLIFT",
-    // damper reals
-    "ULOSS0",
-    "ULOSS1",
+    // damper reals (single-barrier composed half-step)
+    "C00",
+    "C01",
+    "C11",
     "SHAPE",
     "UC0",
     "UC1",
-    "TM0",
-    "TM1",
-    "GTM0",
-    "GTM1",
-    "LAM0",
-    "LAM1",
+    "GUC0",
+    "GUC1",
+    "TM",
+    "GTM",
+    "LAM",
     "RHO0",
     "RHO1",
     "MU0",
     "MU1",
-    "GUC0",
-    "GUC1",
     "P0",
-    "Q0",
-    "V0",
-    "AM0",
     "P1",
+    "Q0",
+    "Q10",
     "Q1",
-    "V1",
+    "VH",
+    "AM0",
     "AM1",
     // integers
     "GSTART",
@@ -91,6 +87,7 @@ pub const PARAMS: &[&str] = &[
     "TOFF",
     "STPAD",
     "MPAD",
+    "MCON",
     "GBLK",
     // state
     "SQ",
@@ -106,6 +103,8 @@ pub const PARAMS: &[&str] = &[
     "SDD2",
     "SA0",
     "SA1",
+    "SA0B",
+    "SA1B",
 ];
 
 pub fn slot(name: &str) -> usize {
@@ -144,6 +143,8 @@ pub struct Packed {
     pub consts: Vec<f64>,
     pub ints: Vec<i32>,
     pub damper: Vec<f64>,
+    /// `sustain.to_bits()` for which the per-pad prefix (`..P0`) of `damper` is already packed.
+    pub damper_pad_sustain: Option<u64>,
     pub state_len: usize,
     pub group_blocks: usize,
     pub board_blocks: usize,
@@ -247,6 +248,18 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
         return Err(format!("damper pad {pad} has more than 32 stations"));
     }
     let mut c = Builder::<f64>::default();
+    let sld: Vec<f64> = (0..n)
+        .map(|k| p.duration * (p.mass[k] + p.strain[k]) * p.inverse[k])
+        .collect();
+    let slb: Vec<f64> = (0..n)
+        .map(|k| {
+            p.duration
+                * (p.mass[k] * p.cross[k] + p.strain[k] * (p.cross[k] - p.beta[k]))
+        })
+        .collect();
+    let sbinv: Vec<f64> = (0..n)
+        .map(|k| p.strain[k] * p.beta[k] * p.inverse[k])
+        .collect();
     for (name, v) in [
         ("QQ", &p.qq),
         ("QV", &p.qv),
@@ -256,16 +269,14 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
         ("BV", &p.bv),
         ("OM2", &p.omega2),
         ("A", &p.a),
-        ("BETA", &p.beta),
         ("HAM", &p.hammer),
-        ("INV", &p.inverse),
         ("CROSS", &p.cross),
-        ("MASS", &p.mass),
-        ("STRAIN", &p.strain),
+        ("SLD", &sld),
+        ("SLB", &slb),
+        ("SBINV", &sbinv),
     ] {
         c.push(&mut params, name, v);
     }
-    c.push(&mut params, "DUR", &[p.duration]);
     let mats: [(&str, &Mat); 17] = [
         ("GM", &p.gm),
         ("R1", &p.r1),
@@ -373,6 +384,18 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
         }
     }
     i.push(&mut params, "MPAD", &mpad);
+    let mut mcon = vec![-1i32; n];
+    for b in 0..group_blocks {
+        let cb = gcon[bounds[b]] as usize;
+        let ce = gcon[bounds[b + 1]] as usize;
+        for (loc, &c) in conlist[cb..ce].iter().enumerate() {
+            let contact = &p.contacts[c as usize];
+            for x in &mut mcon[contact.modes.0..contact.modes.1] {
+                *x = loc as i32;
+            }
+        }
+    }
+    i.push(&mut params, "MCON", &mcon);
     i.push(
         &mut params,
         "GBLK",
@@ -401,6 +424,8 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
         ("SDD2", ng),
         ("SA0", np),
         ("SA1", np),
+        ("SA0B", np),
+        ("SA1B", np),
     ] {
         params[slot(name)] = state_len as i32;
         state_len += len.div_ceil(4) * 4;
@@ -410,6 +435,7 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
         consts: c.data,
         ints: i.data,
         damper: Vec::new(),
+        damper_pad_sustain: None,
         state_len,
         group_blocks,
         board_blocks,
@@ -419,62 +445,87 @@ pub fn pack(p: &Program, budget: usize) -> Result<Packed, String> {
 }
 
 /// The damper reals (they change with the pedal and the lifted courses); also sets the DAMP flag.
-pub fn pack_dampers(p: &Program, packed: &mut Packed) {
+/// Returns the offset in `packed.damper` from which data changed (`0` if per-pad data changed,
+/// or `params[slot("P0")]` if only lifted courses changed so the GPU upload can skip the static prefix).
+pub fn pack_dampers(p: &Program, packed: &mut Packed) -> usize {
     let np = p.np();
-    let params = &mut packed.params;
-    let mut d = Builder::<f64>::default();
-    d.push(
-        params,
-        "ULOSS0",
-        &p.pads.iter().map(|x| x.unit_loss[0]).collect::<Vec<_>>(),
-    );
-    d.push(
-        params,
-        "ULOSS1",
-        &p.pads.iter().map(|x| x.unit_loss[1]).collect::<Vec<_>>(),
-    );
-    let cat =
-        |f: &dyn Fn(&crate::plan::Pad) -> Vec<f64>| p.pads.iter().flat_map(f).collect::<Vec<f64>>();
-    d.push(params, "SHAPE", &cat(&|x| x.shape.clone()));
-    d.push(params, "UC0", &cat(&|x| x.uc[0].clone()));
-    d.push(params, "UC1", &cat(&|x| x.uc[1].clone()));
-    // the chains as matrices (plan::ChainOp): T and Lambda per pad (stations^2), rho and mu per station
-    for dir in 0..2 {
-        let name = |s: &str| format!("{s}{dir}");
-        d.push(params, &name("TM"), &cat(&|x| x.op[dir].t.clone()));
-        d.push(params, &name("GTM"), &cat(&|x| x.op[dir].gt.clone()));
-        d.push(params, &name("GUC"), &cat(&|x| x.op[dir].guc.clone()));
-        d.push(params, &name("LAM"), &cat(&|x| x.op[dir].lambda.clone()));
-        d.push(params, &name("RHO"), &cat(&|x| x.op[dir].rho.clone()));
-        d.push(params, &name("MU"), &cat(&|x| x.op[dir].mu.clone()));
-    }
-    // the same sizes whether or not any pad is engaged, so a reload never reallocates
     let r = p.r;
-    for (dir, (pn, qn, vn, an)) in [("P0", "Q0", "V0", "AM0"), ("P1", "Q1", "V1", "AM1")]
-        .into_iter()
-        .enumerate()
-    {
-        let dm = &p.dampers;
-        let get = |m: &[Mat; 2], len: usize| {
-            if dm.any {
-                m[dir].data.clone()
-            } else {
-                vec![0.0; len]
-            }
+    let dm = &p.dampers;
+    let reuse_prefix = packed.damper_pad_sustain.is_some()
+        && packed.damper_pad_sustain == p.pad_sustain_bits
+        && !packed.damper.is_empty();
+    let params = &mut packed.params;
+    let mut d = if reuse_prefix {
+        let p0_off = params[slot("P0")] as usize;
+        let mut data = std::mem::take(&mut packed.damper);
+        data.truncate(p0_off);
+        Builder { data }
+    } else {
+        let mut b = Builder::<f64>::default();
+        b.push(
+            params,
+            "C00",
+            &p.pads.iter().map(|x| x.half.c00).collect::<Vec<_>>(),
+        );
+        b.push(
+            params,
+            "C01",
+            &p.pads.iter().map(|x| x.half.c01).collect::<Vec<_>>(),
+        );
+        b.push(
+            params,
+            "C11",
+            &p.pads.iter().map(|x| x.half.c11).collect::<Vec<_>>(),
+        );
+        let cat = |f: &dyn Fn(&crate::plan::Pad) -> Vec<f64>| {
+            p.pads.iter().flat_map(f).collect::<Vec<f64>>()
         };
-        d.push(params, pn, &get(&dm.p, np * r));
-        d.push(params, qn, &get(&dm.q, np * np));
-        d.push(params, vn, &get(&dm.v, r * r));
-        d.push(params, an, &get(&dm.a, r * np));
-    }
+        b.push(params, "SHAPE", &cat(&|x| x.shape.clone()));
+        b.push(params, "UC0", &cat(&|x| x.half.uc0.clone()));
+        b.push(params, "UC1", &cat(&|x| x.half.uc1.clone()));
+        b.push(params, "GUC0", &cat(&|x| x.half.guc0.clone()));
+        b.push(params, "GUC1", &cat(&|x| x.half.guc1.clone()));
+        // single-barrier half-step chains (column-major stations^2 for coalesced GPU loads)
+        b.push(params, "TM", &cat(&|x| x.half.t_col.clone()));
+        b.push(params, "GTM", &cat(&|x| x.half.gt_col.clone()));
+        b.push(params, "LAM", &cat(&|x| x.half.lam_col.clone()));
+        b.push(params, "RHO0", &cat(&|x| x.half.rho0.clone()));
+        b.push(params, "RHO1", &cat(&|x| x.half.rho1.clone()));
+        b.push(params, "MU0", &cat(&|x| x.half.mu0.clone()));
+        b.push(params, "MU1", &cat(&|x| x.half.mu1_tilde.clone()));
+        b
+    };
+    let changed_from = if reuse_prefix { d.data.len() } else { 0 };
+    // the same sizes whether or not any pad is engaged, so a reload never reallocates
+    let get = |m: &Mat, len: usize| {
+        if dm.any {
+            m.data.clone()
+        } else {
+            vec![0.0; len]
+        }
+    };
+    d.push(params, "P0", &get(&dm.p[0], np * r));
+    d.push(params, "P1", &get(&dm.p1_hat, np * r));
+    d.push(params, "Q0", &get(&dm.q[0], np * np));
+    d.push(params, "Q10", &get(&dm.q10_hat, np * np));
+    d.push(params, "Q1", &get(&dm.q[1], np * np));
+    d.push(params, "VH", &get(&dm.v_hat, r * r));
+    d.push(params, "AM0", &get(&dm.a0_hat, r * np));
+    d.push(params, "AM1", &get(&dm.a[1], r * np));
     params[slot("DAMP")] = p.dampers.any as i32;
     packed.damper = d.data;
+    packed.damper_pad_sustain = p.pad_sustain_bits;
+    changed_from
 }
 
-/// Reals of threadgroup memory per block: the group's velocities, its stations' u and c, 4 NW scratch.
+/// Reals of threadgroup memory per block: group blocks hold string velocities, station speeds/changes,
+/// and 2*NT multi-warp chain / superposition cache; board blocks reuse the front of `tmem` for
+/// `r + max(3*ng, 2*np)` cached coherent inputs; both end with 8*NW warp reduction sums.
 pub fn threadgroup_reals(p: &Packed) -> usize {
     let at = |s: &str| p.params[slot(s)] as usize;
-    (at("MAXG") + at("MAXS") + threads() + 8 * warps()).div_ceil(2) * 2
+    let group = at("MAXG") + at("MAXS") + 2 * threads();
+    let board = at("R") + (3 * at("NG")).max(2 * at("NP"));
+    (group.max(board) + 8 * warps()).div_ceil(2) * 2
 }
 
 /// The pads' active flags (an inactive pad's chain and superposition are skipped).

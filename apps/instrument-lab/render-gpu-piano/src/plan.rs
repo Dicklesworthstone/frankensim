@@ -52,6 +52,24 @@ impl Mat {
     pub fn row(&self, i: usize) -> &[f64] {
         &self.data[i * self.cols..(i + 1) * self.cols]
     }
+    pub fn mul_upper_left(&self, b: &Mat) -> Mat {
+        assert_eq!(self.cols, b.rows);
+        let mut out = Mat::zeros(self.rows, b.cols);
+        for i in 0..self.rows {
+            let o = &mut out.data[i * b.cols..(i + 1) * b.cols];
+            let start = (i + 1).min(self.cols);
+            for (off, &a) in self.row(i)[start..].iter().enumerate() {
+                if a == 0.0 {
+                    continue;
+                }
+                let k = start + off;
+                for (x, &y) in o.iter_mut().zip(b.row(k)) {
+                    *x += a * y;
+                }
+            }
+        }
+        out
+    }
     fn mul(&self, b: &Mat) -> Mat {
         assert_eq!(self.cols, b.rows);
         let mut out = Mat::zeros(self.rows, b.cols);
@@ -131,6 +149,31 @@ pub struct Pad {
     pub uc: [Vec<f64>; 2],
     /// per direction, the chain as matrices (`ChainOp`), for the present pedal
     pub op: [ChainOp; 2],
+    /// single-barrier composed half-step (`dir 0` followed by `dir 1`), column-major matrices
+    pub half: HalfPad,
+}
+
+/// One damper half-step (`dir 0` followed by `dir 1`) composed per pad for single-barrier execution.
+/// Matrices `t_col`, `gt_col`, `lam_col` are stored column-major (`[col * ns + row]`) so GPU lane
+/// `row` reads contiguous memory for every shuffled station `col`.
+#[allow(dead_code)] // gpu-only fields are unused when built with --no-default-features
+#[derive(Clone, Debug, Default)]
+pub struct HalfPad {
+    pub t_col: Vec<f64>,
+    pub gt_col: Vec<f64>,
+    pub lam_col: Vec<f64>,
+    pub mu0: Vec<f64>,
+    pub mu1_tilde: Vec<f64>,
+    pub rho0: Vec<f64>,
+    pub rho1: Vec<f64>,
+    pub uc0: Vec<f64>,
+    pub guc0: Vec<f64>,
+    pub uc1: Vec<f64>,
+    pub guc1: Vec<f64>,
+    pub gamma: f64,
+    pub c00: f64,
+    pub c01: f64,
+    pub c11: f64,
 }
 
 /// One damper chain from a zero bridge speed, exactly, as products: with u_i = s_i . v (station i's
@@ -241,6 +284,119 @@ impl Pad {
             guc: Vec::new(),
         }
     }
+
+    /// Compose `dir 0` followed by `dir 1` into one single-barrier half-step operator (`HalfPad`).
+    /// Requires `op[0]`, `op[1]`, `uc[0]`, `uc[1]` (including `gt` and `guc`) to be current.
+    pub fn half_pad(&self) -> HalfPad {
+        let ns = self.stations();
+        let (op0, op1, gram) = (&self.op[0], &self.op[1], &self.gram);
+        let mut m0 = vec![0.0; ns * ns];
+        for i in 0..ns {
+            for j in 0..ns {
+                m0[i * ns + j] = op0.gt[i * ns + j] + if i == j { 1.0 } else { 0.0 };
+            }
+        }
+        let g0 = &op0.guc;
+        let mut t_hat = vec![0.0; ns * ns];
+        for i in 0..ns {
+            for x in 0..ns {
+                let mut acc = op0.t[i * ns + x];
+                for y in 0..ns {
+                    acc += op1.t[i * ns + y] * m0[y * ns + x];
+                }
+                t_hat[i * ns + x] = acc;
+            }
+        }
+        let mut gt_hat = vec![0.0; ns * ns];
+        for i in 0..ns {
+            for x in 0..ns {
+                let mut acc = 0.0;
+                for y in 0..ns {
+                    acc += gram[i * ns + y] * t_hat[y * ns + x];
+                }
+                gt_hat[i * ns + x] = acc;
+            }
+        }
+        let mut lam1_m0 = vec![0.0; ns * ns];
+        for i in 0..ns {
+            for y in 0..ns {
+                let mut acc = 0.0;
+                for j in 0..ns {
+                    acc += op1.lambda[i * ns + j] * m0[j * ns + y];
+                }
+                lam1_m0[i * ns + y] = acc;
+            }
+        }
+        let mut lam_hat = vec![0.0; ns * ns];
+        for x in 0..ns {
+            for y in 0..ns {
+                let mut acc = op0.lambda[x * ns + y];
+                for i in 0..ns {
+                    acc += m0[i * ns + x] * lam1_m0[i * ns + y];
+                }
+                lam_hat[x * ns + y] = acc;
+            }
+        }
+        for x in 0..ns {
+            for y in x + 1..ns {
+                let a = 0.5 * (lam_hat[x * ns + y] + lam_hat[y * ns + x]);
+                lam_hat[x * ns + y] = a;
+                lam_hat[y * ns + x] = a;
+            }
+        }
+        // Transpose all three ns x ns matrices to column-major `[col * ns + row]` for coalesced GPU loads.
+        let mut t_col = vec![0.0; ns * ns];
+        let mut gt_col = vec![0.0; ns * ns];
+        let mut lam_col = vec![0.0; ns * ns];
+        for row in 0..ns {
+            for col in 0..ns {
+                t_col[col * ns + row] = t_hat[row * ns + col];
+                gt_col[col * ns + row] = gt_hat[row * ns + col];
+                lam_col[col * ns + row] = lam_hat[row * ns + col];
+            }
+        }
+        let mut lam1_g0 = vec![0.0; ns];
+        for i in 0..ns {
+            lam1_g0[i] = (0..ns).map(|j| op1.lambda[i * ns + j] * g0[j]).sum();
+        }
+        let mut mu1_tilde = vec![0.0; ns];
+        let mut rho0 = vec![0.0; ns];
+        let mut rho1 = vec![0.0; ns];
+        for x in 0..ns {
+            mu1_tilde[x] = (0..ns).map(|i| m0[i * ns + x] * op1.mu[i]).sum();
+            rho0[x] = op0.rho[x] + 2.0 * (0..ns).map(|i| m0[i * ns + x] * lam1_g0[i]).sum::<f64>();
+            rho1[x] = (0..ns).map(|i| m0[i * ns + x] * op1.rho[i]).sum();
+        }
+        let mut uc0 = vec![0.0; ns];
+        for i in 0..ns {
+            uc0[i] = self.uc[0][i] + (0..ns).map(|y| op1.t[i * ns + y] * g0[y]).sum::<f64>();
+        }
+        let mut guc0 = vec![0.0; ns];
+        for i in 0..ns {
+            guc0[i] = (0..ns).map(|y| gram[i * ns + y] * uc0[y]).sum();
+        }
+        let gamma: f64 = op1.mu.iter().zip(g0).map(|(a, b)| a * b).sum();
+        let c00 = self.unit_loss[0] + g0.iter().zip(&lam1_g0).map(|(a, b)| a * b).sum::<f64>();
+        let c01: f64 = op1.rho.iter().zip(g0).map(|(a, b)| a * b).sum();
+        let c11 = self.unit_loss[1];
+        HalfPad {
+            t_col,
+            gt_col,
+            lam_col,
+            mu0: op0.mu.clone(),
+            mu1_tilde,
+            rho0,
+            rho1,
+            uc0,
+            guc0,
+            uc1: self.uc[1].clone(),
+            guc1: op1.guc.clone(),
+            gamma,
+            c00,
+            c01,
+            c11,
+        }
+    }
 }
 impl Pad {
     pub fn stations(&self) -> usize {
@@ -261,6 +417,13 @@ pub struct Dampers {
     pub q: [Mat; 2],
     pub v: [Mat; 2],
     pub a: [Mat; 2],
+    /// single-barrier composed half-step (`dir 0` followed by `dir 1`) global operators:
+    /// beta0 = p[0] v_b + q[0] a0; beta1 = p1_hat v_b + q10_hat a0 + q[1] a1_tilde;
+    /// v_b' = v_hat v_b + a0_hat a0 + a[1] a1_tilde
+    pub p1_hat: Mat,
+    pub q10_hat: Mat,
+    pub v_hat: Mat,
+    pub a0_hat: Mat,
 }
 
 #[derive(Clone, Debug)]
@@ -311,12 +474,18 @@ pub struct Program {
     pub e3: Mat,
     pub gt: Mat,
     pub contacts: Vec<Contact>,
+    /// board displacement response per unit contact force (nc x r), for `ContactBank::finish`
+    pub contact_response: Mat,
+    /// physical board stiffness matrix (r x r), for `ContactBank::energy_j`
+    pub physical_board_k: Mat,
     pub pads: Vec<Pad>,
     /// per group: its pads (contiguous) and its contacts
     pub group_pads: Vec<(usize, usize)>,
     pub group_contacts: Vec<Vec<usize>>,
     pub gram: Mat,
     pub dampers: Dampers,
+    /// `sustain.to_bits()` for which `pads[..].op` and `pads[..].half` are currently built.
+    pub pad_sustain_bits: Option<u64>,
 }
 
 impl Program {
@@ -436,6 +605,8 @@ impl Program {
             });
             group_contacts[g].push(ci);
         }
+        let contact_response = Mat::from(contacts.len(), r, bank.contact_response.clone())?;
+        let physical_board_k = Mat::from(r, r, bank.physical_board_k.clone())?;
         let mut program = Program {
             n,
             r,
@@ -474,11 +645,14 @@ impl Program {
             e3,
             gt,
             contacts,
+            contact_response,
+            physical_board_k,
             pads: Vec::new(),
             group_pads: vec![(0, 0); ng],
             group_contacts,
             gram: Mat::zeros(0, 0),
             dampers: Dampers::default(),
+            pad_sustain_bits: None,
         };
         if let Some(d) = dampers {
             program.set_pads(bank, d, &string_group)?;
@@ -540,6 +714,7 @@ impl Program {
                 gram,
                 uc: [vec![0.0; ns], vec![0.0; ns]],
                 op: [ChainOp::default(), ChainOp::default()],
+                half: HalfPad::default(),
                 group: g,
                 course: pad.course,
                 modes: (pad.modes.start, pad.modes.end),
@@ -566,8 +741,9 @@ impl Program {
         Ok(())
     }
 
-    /// Refresh the pads' factors and unit responses (they depend on the pedal) and compose the damper
-    /// operators for this set of lifted courses.
+    /// Refresh the pads' factors and unit responses when `sustain` changes and compose the damper
+    /// operators for this set of lifted courses. Passing `d = None` when `sustain` is unchanged
+    /// reuses the cached per-pad chains and half-step operators without rebuilding `DamperImage`.
     pub fn set_dampers(
         &mut self,
         d: Option<&DamperImage>,
@@ -575,44 +751,52 @@ impl Program {
         sustain: f64,
     ) -> Result<(), String> {
         let (r, np) = (self.r, self.pads.len());
-        let Some(d) = d else {
+        if np == 0 {
             self.dampers = Dampers {
                 active: vec![],
                 any: false,
                 ..Dampers::default()
             };
             return Ok(());
-        };
-        if d.pads.len() != np {
-            return Err("damper image changed shape".into());
         }
-        for (pad, image) in self.pads.iter_mut().zip(&d.pads) {
-            pad.factor.clone_from(&image.factor);
-            for dir in 0..2 {
-                pad.alpha[dir] = image.unit[dir].alpha;
-                pad.unit_loss[dir] = image.unit[dir].loss;
-                pad.speed[dir].clone_from(&image.unit[dir].speed);
-                pad.change[dir].clone_from(&image.unit[dir].change);
+        let sbits = sustain.to_bits();
+        if self.pad_sustain_bits != Some(sbits) {
+            let Some(d) = d else {
+                return Err("damper image required after sustain change".into());
+            };
+            if d.pads.len() != np {
+                return Err("damper image changed shape".into());
             }
-            pad.op = [pad.chain_op(0), pad.chain_op(1)];
-            let ns = pad.stations();
-            pad.uc = [
-                pad.change[0].clone(),
-                (0..ns).map(|i| pad.change[1][ns - 1 - i]).collect(),
-            ];
-            for dir in 0..2 {
-                let (gram, op) = (&pad.gram, &mut pad.op[dir]);
-                op.gt = (0..ns * ns)
-                    .map(|x| {
-                        (0..ns)
-                            .map(|y| gram[(x / ns) * ns + y] * op.t[y * ns + x % ns])
-                            .sum()
-                    })
-                    .collect();
-                op.guc = (0..ns)
-                    .map(|i| (0..ns).map(|y| gram[i * ns + y] * pad.uc[dir][y]).sum())
-                    .collect();
+            for (pad, image) in self.pads.iter_mut().zip(&d.pads) {
+                pad.factor.clone_from(&image.factor);
+                for dir in 0..2 {
+                    pad.alpha[dir] = image.unit[dir].alpha;
+                    pad.unit_loss[dir] = image.unit[dir].loss;
+                    pad.speed[dir].clone_from(&image.unit[dir].speed);
+                    pad.change[dir].clone_from(&image.unit[dir].change);
+                }
+                pad.op = [pad.chain_op(0), pad.chain_op(1)];
+                let ns = pad.stations();
+                pad.uc = [
+                    pad.change[0].clone(),
+                    (0..ns).map(|i| pad.change[1][ns - 1 - i]).collect(),
+                ];
+                for dir in 0..2 {
+                    let (gram, op) = (&pad.gram, &mut pad.op[dir]);
+                    op.gt = (0..ns * ns)
+                        .map(|x| {
+                            (0..ns)
+                                .map(|y| gram[(x / ns) * ns + y] * op.t[y * ns + x % ns])
+                                .sum()
+                        })
+                        .collect();
+                    op.guc = (0..ns)
+                        .map(|i| (0..ns).map(|y| gram[i * ns + y] * pad.uc[dir][y]).sum())
+                        .collect();
+                }
+                pad.half = pad.half_pad();
             }
+            self.pad_sustain_bits = Some(sbits);
         }
         let active: Vec<bool> = self
             .pads
@@ -632,42 +816,56 @@ impl Program {
             any,
             ..Dampers::default()
         };
-        for dir in 0..2 {
-            let order: Vec<usize> = if dir == 0 {
-                (0..np).filter(|&p| active[p]).collect()
-            } else {
-                (0..np).rev().filter(|&p| active[p]).collect()
-            };
-            let alpha: Vec<f64> = self.pads.iter().map(|p| p.alpha[dir]).collect();
-            // forward substitution in pass order: X_p = B_p + sum_{q before p} gram_pq alpha_q X_q, and the
-            // same for Y with right-hand side T_p (gram_pq for q before p)
-            let mut x = Mat::zeros(np, r);
-            let mut y = Mat::zeros(np, np);
-            for (k, &p) in order.iter().enumerate() {
-                let mut xp = bridge.row(p).to_vec();
-                let mut yp = vec![0.0; np];
-                for &q in &order[..k] {
-                    let t = self.gram.data[p * np + q];
-                    yp[q] += t;
-                    let s = t * alpha[q];
-                    if s == 0.0 {
-                        continue;
+        if any {
+            for dir in 0..2 {
+                let order: Vec<usize> = if dir == 0 {
+                    (0..np).filter(|&p| active[p]).collect()
+                } else {
+                    (0..np).rev().filter(|&p| active[p]).collect()
+                };
+                let alpha: Vec<f64> = self.pads.iter().map(|p| p.alpha[dir]).collect();
+                // forward substitution in pass order: X_p = B_p + sum_{q before p} gram_pq alpha_q X_q, and the
+                // same for Y with right-hand side T_p (gram_pq for q before p)
+                let mut x = Mat::zeros(np, r);
+                let mut y = Mat::zeros(np, np);
+                for (k, &p) in order.iter().enumerate() {
+                    let mut xp = bridge.row(p).to_vec();
+                    let mut yp = vec![0.0; np];
+                    for &q in &order[..k] {
+                        let t = self.gram.data[p * np + q];
+                        yp[q] += t;
+                        let s = t * alpha[q];
+                        if s == 0.0 {
+                            continue;
+                        }
+                        for (o, v) in xp.iter_mut().zip(x.row(q)) {
+                            *o += s * v;
+                        }
+                        for (o, v) in yp.iter_mut().zip(y.row(q)) {
+                            *o += s * v;
+                        }
                     }
-                    for (o, v) in xp.iter_mut().zip(x.row(q)) {
-                        *o += s * v;
-                    }
-                    for (o, v) in yp.iter_mut().zip(y.row(q)) {
-                        *o += s * v;
-                    }
+                    x.data[p * r..(p + 1) * r].copy_from_slice(&xp);
+                    y.data[p * np..(p + 1) * np].copy_from_slice(&yp);
                 }
-                x.data[p * r..(p + 1) * r].copy_from_slice(&xp);
-                y.data[p * np..(p + 1) * np].copy_from_slice(&yp);
+                let bta = bt.mul(&Mat::identity(np).scale_rows(&alpha));
+                out.v[dir] = Mat::identity(r).add(&bta.mul(&x), 1.0);
+                out.a[dir] = bt.add(&bta.mul(&y), 1.0);
+                out.p[dir] = x;
+                out.q[dir] = y;
             }
-            let bta = bt.mul(&Mat::identity(np).scale_rows(&alpha));
-            out.v[dir] = Mat::identity(r).add(&bta.mul(&x), 1.0);
-            out.a[dir] = bt.add(&bta.mul(&y), 1.0);
-            out.p[dir] = x;
-            out.q[dir] = y;
+            let gamma_active: Vec<f64> = self
+                .pads
+                .iter()
+                .enumerate()
+                .map(|(i, p)| if active[i] { p.half.gamma } else { 0.0 })
+                .collect();
+            let gp0 = out.p[0].scale_rows(&gamma_active);
+            let gq0 = out.q[0].scale_rows(&gamma_active);
+            out.p1_hat = out.p[1].mul(&out.v[0]).add(&out.q[1].mul_upper_left(&gp0), 1.0);
+            out.q10_hat = out.p[1].mul(&out.a[0]).add(&out.q[1].mul_upper_left(&gq0), 1.0);
+            out.v_hat = out.v[1].mul(&out.v[0]).add(&out.a[1].mul(&gp0), 1.0);
+            out.a0_hat = out.v[1].mul(&out.a[0]).add(&out.a[1].mul(&gq0), 1.0);
         }
         self.dampers = out;
         Ok(())

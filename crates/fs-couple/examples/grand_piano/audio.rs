@@ -28,6 +28,12 @@ impl std::error::Error for BlockError {}
 /// state loaded back). It returns complete output frames; 0 hands the next frame to the CPU.
 pub trait Accelerator {
     fn advance(&mut self, instrument: &mut Instrument, frames: usize, traces: &mut [f64]) -> Result<usize, String>;
+    /// Optionally step one output frame (e.g. a hammer-contact frame after `advance` returns 0)
+    /// using an external bank while keeping the instrument's contact solver and energy ledger.
+    /// Returns `Ok(true)` if the frame was stepped into `trace`, `Ok(false)` to fall back to CPU.
+    fn step_contact_frame(&mut self, _instrument: &mut Instrument, _trace: &mut [f64]) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Builds the accelerator for a configured instrument (None: render on the CPU).
@@ -127,8 +133,16 @@ impl AudioStream {
             if self.pending.is_empty() {self.traces.clear();}
             Ok(0.0)
         } else if self.microphone.is_some() {
-            self.instrument.step_with_board_trace(&mut self.board_trace)
-        } else {self.instrument.step()}.map_err(|e|e.to_string())?;
+            let stepped=match &mut self.accelerator {
+                Some(acc)=>acc.step_contact_frame(&mut self.instrument,&mut self.board_trace)?,
+                None=>false,
+            };
+            if stepped {
+                Ok(0.0)
+            } else {
+                self.instrument.step_with_board_trace(&mut self.board_trace).map_err(|e|e.to_string())
+            }
+        } else {self.instrument.step().map_err(|e|e.to_string())}?;
         let pressure=match &mut self.microphone {
             Some(mic)=>mic.step_trace(&self.board_trace)?,
             None=>self.diagnostic_gain*volume,
@@ -177,6 +191,9 @@ impl AudioStream {
             return Err(BlockError{completed_frames:0,sample:self.sample,
                 message:"stream is faulted or its sample clock would overflow".into()});
         }
+        if frames > 256 && self.accelerator.is_some() && self.microphone.is_some() {
+            return self.render_interleaved_block_pipelined(output, frames, channels);
+        }
         for i in 0..frames {
             match self.next_frame() {
                 Ok(values)=>output[i*channels..(i+1)*channels].copy_from_slice(&values[..channels]),
@@ -187,6 +204,188 @@ impl AudioStream {
             }
         }
         Ok(())
+    }
+
+    /// Overlap microphone Rayleigh filtering on a scoped thread with accelerated GPU/contact
+    /// mechanics stretches. Produces bit-for-bit identical pressure samples while hiding
+    /// microphone filtering behind GPU stretch execution.
+    fn render_interleaved_block_pipelined(
+        &mut self,
+        output: &mut [f64],
+        frames: usize,
+        channels: usize,
+    ) -> Result<(), BlockError> {
+        let trace_len = self.board_trace.len();
+        let start_sample = self.sample;
+        let horizon = self.horizon;
+        let instrument = &mut self.instrument;
+        let score = &mut self.score;
+        let accelerator = self.accelerator.as_deref_mut().expect("checked is_some");
+        let left_mic = self.microphone.as_mut().expect("checked is_some");
+        let right_mic = &mut self.right_microphone;
+        let board_trace = &mut self.board_trace;
+        let pending = &mut self.pending;
+        let pending_traces = &mut self.traces;
+
+        let (tx_work, rx_work) = std::sync::mpsc::sync_channel::<(Vec<f64>, usize)>(2);
+        let (tx_free, rx_free) = std::sync::mpsc::sync_channel::<Vec<f64>>(4);
+
+        let (mech_err, mic_res) = std::thread::scope(|scope| {
+            let out_slice = &mut *output;
+            let mic_handle = scope.spawn(move || -> Result<usize, (usize, String)> {
+                let mut written = 0usize;
+                while let Ok((buf, count)) = rx_work.recv() {
+                    for f in 0..count {
+                        let slice = &buf[f * trace_len..(f + 1) * trace_len];
+                        let left = left_mic.step_trace(slice).map_err(|e| (written, e))?;
+                        let right = match right_mic {
+                            Some(mic) => mic.step_trace(slice).map_err(|e| (written, e))?,
+                            None => 0.0,
+                        };
+                        if !left.is_finite() || !right.is_finite() {
+                            return Err((written, "audio observer overflow".into()));
+                        }
+                        out_slice[written * channels] = left;
+                        if channels == 2 {
+                            out_slice[written * channels + 1] = right;
+                        }
+                        written += 1;
+                    }
+                    let _ = tx_free.try_send(buf);
+                }
+                Ok(written)
+            });
+
+            let mut produced = 0usize;
+            let mut mech_err: Option<(usize, String)> = None;
+            let mut contact_buf = Vec::new();
+            let mut contact_count = 0usize;
+
+            let flush_contact = |buf: &mut Vec<f64>, count: &mut usize, tx: &std::sync::mpsc::SyncSender<(Vec<f64>, usize)>, rx: &std::sync::mpsc::Receiver<Vec<f64>>| -> bool {
+                if *count == 0 {
+                    return true;
+                }
+                let mut next = rx.try_recv().unwrap_or_default();
+                next.clear();
+                let batch = std::mem::replace(buf, next);
+                let n = *count;
+                *count = 0;
+                tx.send((batch, n)).is_ok()
+            };
+
+            // First drain any traces already buffered in `self.pending` from a prior small block.
+            if !pending.is_empty() {
+                let take = pending.len().min(frames);
+                let mut batch = Vec::with_capacity(take * trace_len);
+                for _ in 0..take {
+                    let k = pending.pop_front().expect("non-empty pending");
+                    batch.extend_from_slice(&pending_traces[k * trace_len..(k + 1) * trace_len]);
+                }
+                if pending.is_empty() {
+                    pending_traces.clear();
+                }
+                produced += take;
+                if tx_work.send((batch, take)).is_err() {
+                    produced = frames; // mic thread already faulted
+                }
+            }
+
+            while produced < frames {
+                let sample_now = start_sample + produced as u64;
+                if let Err(msg) = score.dispatch(sample_now, instrument) {
+                    let _ = flush_contact(&mut contact_buf, &mut contact_count, &tx_work, &rx_free);
+                    mech_err = Some((produced, msg));
+                    break;
+                }
+                let mut until = score
+                    .next_event_sample()
+                    .map_or(4096, |e| e.saturating_sub(sample_now).min(4096));
+                if let Some(h) = horizon {
+                    until = until.min(h.saturating_sub(sample_now));
+                }
+                let max_stretch = (until as usize).min(frames - produced);
+                if max_stretch > 1 {
+                    if !flush_contact(&mut contact_buf, &mut contact_count, &tx_work, &rx_free) {
+                        break;
+                    }
+                    let mut buf = rx_free.try_recv().unwrap_or_default();
+                    buf.resize(max_stretch * trace_len, 0.0);
+                    match accelerator.advance(instrument, max_stretch, &mut buf) {
+                        Ok(done) if done > 0 => {
+                            produced += done;
+                            if tx_work.send((buf, done)).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        Ok(_) => {
+                            if contact_buf.capacity() < buf.capacity() {
+                                buf.clear();
+                                contact_buf = buf;
+                            }
+                        }
+                        Err(msg) => {
+                            mech_err = Some((produced, msg));
+                            break;
+                        }
+                    }
+                }
+                let step_res = match accelerator.step_contact_frame(instrument, board_trace) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => instrument
+                        .step_with_board_trace(board_trace)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string()),
+                    Err(msg) => Err(msg),
+                };
+                if let Err(msg) = step_res {
+                    let _ = flush_contact(&mut contact_buf, &mut contact_count, &tx_work, &rx_free);
+                    mech_err = Some((produced, msg));
+                    break;
+                }
+                contact_buf.extend_from_slice(board_trace);
+                contact_count += 1;
+                produced += 1;
+                if contact_count >= 64
+                    && !flush_contact(&mut contact_buf, &mut contact_count, &tx_work, &rx_free)
+                {
+                    break;
+                }
+            }
+            let _ = flush_contact(&mut contact_buf, &mut contact_count, &tx_work, &rx_free);
+            drop(tx_work);
+            let mic_res = mic_handle.join().expect("microphone worker thread panicked");
+            (mech_err, mic_res)
+        });
+
+        match mic_res {
+            Err((failed_at, message)) => {
+                output[failed_at * channels..].fill(0.0);
+                self.failed = true;
+                self.sample = start_sample + failed_at as u64;
+                Err(BlockError {
+                    completed_frames: failed_at,
+                    sample: self.sample,
+                    message,
+                })
+            }
+            Ok(written) => {
+                if let Some((failed_at, message)) = mech_err {
+                    let done = written.min(failed_at);
+                    output[done * channels..].fill(0.0);
+                    self.failed = true;
+                    self.sample = start_sample + done as u64;
+                    Err(BlockError {
+                        completed_frames: done,
+                        sample: self.sample,
+                        message,
+                    })
+                } else {
+                    self.sample = start_sample + written as u64;
+                    Ok(())
+                }
+            }
+        }
     }
 }
 

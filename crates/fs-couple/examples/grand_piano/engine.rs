@@ -103,6 +103,21 @@ impl Accounting {
     pub fn dissipated_j(self)->f64 {self.felt_loss_j+self.shank_loss_j+self.modal_loss_j+self.radiation_loss_j+self.cavity_loss_j+self.damper_loss_j+self.catch_loss_j}
 }
 
+/// External linear-bank stepper for contact steps (`render-gpu-piano`).
+/// Replaces `Bank::{energy, damp, predict, finish, commit}` while keeping
+/// the instrument's own hammer, felt contact solve, catch, and energy ledger.
+#[allow(dead_code)] // used by apps/instrument-lab/render-gpu-piano
+pub trait ContactBank {
+    fn energy_j(&self) -> f64;
+    fn damp_half(&mut self, reverse: bool) -> Result<f64, String>;
+    fn predict(&mut self, free_contact: &mut [f64]);
+    fn finish(&mut self, forces: &[f64], next_contact_pos: &mut [f64]) -> Result<f64, ()>;
+    fn commit(&mut self);
+    fn read_board_v(&self, board_v: &mut [f64]);
+    fn checkpoint(&mut self);
+    fn restore(&mut self);
+}
+
 /// Authoritative non-bank state of an unpublished external stretch. The bank's
 /// q/v checkpoint is owned by the external stepper; prepared trial scratch is
 /// rebuilt from these hammer/contact states on the next mechanics step.
@@ -525,6 +540,9 @@ impl Instrument {
     pub fn advance_hammers_external_frame(&mut self,positions:&[f64],clearance_m:f64)->Result<Option<[f64;5]>,Error>{
         let nc=self.contacts.len();
         if positions.len()!=self.substeps*nc {return Err(Error::InvalidControl);}
+        if self.substeps==1 {
+            return self.advance_hammers_external(positions,clearance_m);
+        }
         self.saved_hammers.copy_from_slice(&self.hammers);
         self.saved_contacts.clone_from_slice(&self.contacts);
         let saved=self.accounting;
@@ -545,6 +563,290 @@ impl Instrument {
         Ok(Some(energy))
     }
 
+    /// Replay a whole contact-free stretch of `steps` mechanics steps (a multiple of `substeps`).
+    /// Inactive hammers whose contacts stay separated for the entire stretch advance their zero-force
+    /// Kelvin creep memory analytically once at the end of `taken` steps instead of per step; active
+    /// hammers and any contact that starts compressed or approaches separation step frame-by-frame
+    /// with full frame-atomic rollback.
+    #[allow(dead_code)] // used by apps/instrument-lab/render-gpu-piano
+    pub fn advance_hammers_external_stretch(
+        &mut self,
+        positions: &[f64],
+        steps: usize,
+        clearance_m: f64,
+    ) -> Result<(usize, [f64; 5]), Error> {
+        let nc = self.contacts.len();
+        if steps == 0 {
+            return Ok((0, [0.0; 5]));
+        }
+        if !steps.is_multiple_of(self.substeps) || positions.len() != steps * nc {
+            return Err(Error::InvalidControl);
+        }
+        let dt = 1.0 / f64::from(self.bank.rate);
+        let zero_mem = [0.0; relaxation::MAX_TERMS];
+        let mut fast_inactive = vec![false; nc];
+        let mut rest_limit = vec![0.0; nc];
+        let mut slow_contacts = Vec::new();
+        for i in 0..nc {
+            let ci = self.bank.strings[self.bank.contact_strings[i]].course;
+            if !self.hammers[ci].active && self.contacts[i].overlap <= 0.0 {
+                let y = self.hammer_models[ci].position(&self.hammers[ci].motion);
+                let lim = self.contact_hammer_projection[i] * y - self.contact_recession_m[i];
+                let mut always_clear = true;
+                for s in 0..steps {
+                    if !((lim - positions[s * nc + i]) <= 0.0) {
+                        always_clear = false;
+                        break;
+                    }
+                }
+                if always_clear {
+                    fast_inactive[i] = true;
+                    rest_limit[i] = lim;
+                    continue;
+                }
+            }
+            slow_contacts.push(i);
+        }
+        let any_active_start = self.hammers.iter().any(|h| h.active);
+        let mut energy = [0.0; 5];
+        let mut taken = steps;
+        self.force.fill(0.0);
+        if any_active_start || !slow_contacts.is_empty() {
+            for frame_start in (0..steps).step_by(self.substeps) {
+                let saved_acc = self.accounting;
+                if self.substeps > 1 {
+                    self.saved_hammers.copy_from_slice(&self.hammers);
+                    self.saved_contacts.clone_from_slice(&self.contacts);
+                }
+                let mut frame_energy = [0.0; 5];
+                let mut accepted = true;
+                for s in frame_start..frame_start + self.substeps {
+                    let pos = &positions[s * nc..(s + 1) * nc];
+                    let any_active = self.hammers.iter().any(|h| h.active);
+                    let mut shank_loss = 0.0;
+                    let mut jack_work = 0.0;
+                    if any_active {
+                        self.hammer_next.copy_from_slice(&self.hammers);
+                        self.jack_force.fill(0.0);
+                        self.rest_force.fill(0.0);
+                        for i in 0..self.hammer_next.len() {
+                            let h = &mut self.hammer_next[i];
+                            let p = &mut self.hammer_models[i];
+                            let y = p.position(&h.motion);
+                            self.hammer_free[i] = y;
+                            if !h.active {
+                                continue;
+                            }
+                            if y >= -LET_OFF_DISTANCE || h.jack.elapsed_s >= h.jack.duration_s {
+                                h.jack.peak_n = 0.0;
+                            }
+                            if h.jack.peak_n > 0.0 {
+                                let phase = std::f64::consts::PI
+                                    * (h.jack.elapsed_s + 0.5 * dt).min(h.jack.duration_s)
+                                    / h.jack.duration_s;
+                                self.jack_force[i] =
+                                    h.jack.peak_n * fs_math::det::sin(phase).powi(2);
+                                h.jack.elapsed_s += dt;
+                            }
+                            let (free, _) = p
+                                .advance(&h.motion, 0.0, self.jack_force[i])
+                                .map_err(Error::Contact)?;
+                            self.hammer_free[i] = p.position(&free);
+                            if h.on_rest {
+                                if self.hammer_free[i] < -CATCH_DISTANCE {
+                                    self.rest_force[i] =
+                                        (-CATCH_DISTANCE - self.hammer_free[i]) / p.compliance();
+                                    self.hammer_free[i] = -CATCH_DISTANCE;
+                                } else {
+                                    h.on_rest = false;
+                                }
+                            }
+                        }
+                        for &c in &slow_contacts {
+                            let ci = self.bank.strings[self.bank.contact_strings[c]].course;
+                            if !self.hammer_next[ci].active || !self.contacts[c].enabled {
+                                continue;
+                            }
+                            let gap = self.contact_hammer_projection[c] * self.hammer_free[ci]
+                                - pos[c]
+                                - self.contact_recession_m[c];
+                            let start = self.contacts[c].overlap
+                                - self.creep[c].deformation(&self.contacts[c].memory);
+                            if gap > -clearance_m || start > 0.0 {
+                                accepted = false;
+                                break;
+                            }
+                        }
+                        if !accepted {
+                            break;
+                        }
+                        for (i, h) in self.hammer_next.iter_mut().enumerate() {
+                            if h.active {
+                                let model = &mut self.hammer_models[i];
+                                let (motion, loss) = model
+                                    .advance(
+                                        &self.hammers[i].motion,
+                                        self.rest_force[i],
+                                        self.jack_force[i],
+                                    )
+                                    .map_err(Error::Contact)?;
+                                jack_work += self.jack_force[i]
+                                    * (model.jack_position(&motion)
+                                        - model.jack_position(&self.hammers[i].motion));
+                                shank_loss += loss;
+                                h.motion = motion;
+                            }
+                        }
+                    }
+                    let hammer_src = if any_active {
+                        &self.hammer_next
+                    } else {
+                        &self.hammers
+                    };
+                    let mut felt_loss = 0.0;
+                    let mut relaxation_loss = 0.0;
+                    for &i in &slow_contacts {
+                        let ci = self.bank.strings[self.bank.contact_strings[i]].course;
+                        let end = self.contact_hammer_projection[i]
+                            * self.hammer_models[ci].position(&hammer_src[ci].motion)
+                            - pos[i]
+                            - self.contact_recession_m[i];
+                        let old = &self.contacts[i];
+                        let mem_zero = old.memory.0 == zero_mem;
+                        if mem_zero && old.overlap <= 0.0 && end <= 0.0 {
+                            self.contacts[i].overlap = end;
+                            self.contacts[i].force = 0.0;
+                            continue;
+                        }
+                        let thickness = self.contact_thickness_m[i];
+                        let material = &self.creep[i];
+                        let (memory, viscous) = if mem_zero {
+                            (old.memory, 0.0)
+                        } else {
+                            material
+                                .try_advance(&old.memory, 0.0)
+                                .map_err(Error::Contact)?
+                        };
+                        relaxation_loss += viscous;
+                        felt_loss += viscous;
+                        if old.enabled && (old.overlap > 0.0 || end > 0.0) {
+                            let start_elastic = old.overlap - material.deformation(&old.memory);
+                            let end_elastic = end - material.deformation(&memory);
+                            let state =
+                                self.laws[ci].update_state(end_elastic / thickness, &old.state);
+                            let volume = self.contact_areas[i] * thickness;
+                            let delta = volume
+                                * (felt::stored(&self.laws[ci], end_elastic / thickness, &state)
+                                    - felt::stored(
+                                        &self.laws[ci],
+                                        start_elastic / thickness,
+                                        &old.state,
+                                    ));
+                            let contact_loss = -delta;
+                            if self.source_rate_n_s_m_p[i] > 0.0 {
+                                relaxation_loss += contact_loss;
+                            }
+                            felt_loss += contact_loss;
+                            self.contacts[i].state = state;
+                        }
+                        self.contacts[i].memory = memory;
+                        self.contacts[i].overlap = end;
+                        self.contacts[i].force = 0.0;
+                    }
+                    let mut catch_loss = 0.0;
+                    if any_active {
+                        self.hammers.copy_from_slice(&self.hammer_next);
+                        for i in 0..self.hammers.len() {
+                            let h = self.hammers[i];
+                            if !h.active {
+                                continue;
+                            }
+                            let model = &self.hammer_models[i];
+                            let landed = model.position(&h.motion) < -CATCH_DISTANCE - 1e-10
+                                && model.velocity(&h.motion) < 0.0;
+                            if landed || (h.on_rest && h.jack.peak_n == 0.0) {
+                                let clear = (0..nc)
+                                    .filter(|&c| {
+                                        self.bank.strings[self.bank.contact_strings[c]].course == i
+                                    })
+                                    .all(|c| self.contacts[c].overlap <= 0.0);
+                                if clear {
+                                    let rest = model.rest(CATCH_DISTANCE);
+                                    catch_loss += model.energy(&h.motion, CATCH_DISTANCE)
+                                        - model.energy(&rest, CATCH_DISTANCE);
+                                    self.hammers[i].motion = rest;
+                                    self.hammers[i].on_rest = true;
+                                    self.hammers[i].active = h.jack.peak_n > 0.0;
+                                    let y = self.hammer_models[i]
+                                        .position(&self.hammers[i].motion);
+                                    for c in 0..nc {
+                                        if self.bank.strings[self.bank.contact_strings[c]].course
+                                            == i
+                                        {
+                                            self.contacts[c].overlap =
+                                                self.contact_hammer_projection[c] * y
+                                                    - pos[c]
+                                                    - self.contact_recession_m[c];
+                                            self.contacts[c].force = 0.0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.accounting.input_work_j += jack_work;
+                    self.accounting.shank_loss_j += shank_loss;
+                    self.accounting.felt_loss_j += felt_loss;
+                    self.accounting.felt_relaxation_loss_j += relaxation_loss;
+                    self.accounting.catch_loss_j += catch_loss;
+                    frame_energy[0] += jack_work;
+                    frame_energy[1] += shank_loss;
+                    frame_energy[2] += felt_loss;
+                    frame_energy[3] += relaxation_loss;
+                    frame_energy[4] += catch_loss;
+                }
+                if !accepted {
+                    if self.substeps > 1 {
+                        self.hammers.copy_from_slice(&self.saved_hammers);
+                        self.contacts.clone_from_slice(&self.saved_contacts);
+                        self.accounting = saved_acc;
+                    }
+                    taken = frame_start;
+                    break;
+                }
+                for (total, value) in energy.iter_mut().zip(frame_energy) {
+                    *total += value;
+                }
+            }
+        }
+        if taken > 0 {
+            let last_pos = &positions[(taken - 1) * nc..taken * nc];
+            let mut fast_felt = 0.0;
+            let mut fast_relax = 0.0;
+            for i in 0..nc {
+                if !fast_inactive[i] {
+                    continue;
+                }
+                let old_mem = self.contacts[i].memory;
+                if old_mem.0 != zero_mem {
+                    let (memory, viscous) = self.creep[i]
+                        .try_advance_zero_force_steps(&old_mem, taken)
+                        .map_err(Error::Contact)?;
+                    self.contacts[i].memory = memory;
+                    fast_relax += viscous;
+                    fast_felt += viscous;
+                }
+                self.contacts[i].overlap = rest_limit[i] - last_pos[i];
+                self.contacts[i].force = 0.0;
+            }
+            self.accounting.felt_loss_j += fast_felt;
+            self.accounting.felt_relaxation_loss_j += fast_relax;
+            energy[2] += fast_felt;
+            energy[3] += fast_relax;
+        }
+        Ok((taken, energy))
+    }
+
     /// The hammer half of one contact-free mechanics step whose bank an external stepper advanced
     /// (render-gpu-piano): jack, free flight, rest support, zero contact force, felt memory, overlap
     /// and catch, from `positions` (each contact's string position after the step, which with zero
@@ -557,57 +859,77 @@ impl Instrument {
     pub fn advance_hammers_external(&mut self,positions:&[f64],clearance_m:f64)->Result<Option<[f64;5]>,Error>{
         let dt=1.0/f64::from(self.bank.rate);let nc=self.contacts.len();
         if positions.len()!=nc {return Err(Error::InvalidControl);}
-        let saved=self.hammers.clone();
-        self.jack_force.fill(0.0);self.rest_force.fill(0.0);
-        for i in 0..self.hammers.len() {
-            let h=&mut self.hammers[i];let p=&mut self.hammer_models[i];
-            let y=p.position(&h.motion);self.hammer_free[i]=y;
-            if !h.active {continue;}
-            if y>=-LET_OFF_DISTANCE||h.jack.elapsed_s>=h.jack.duration_s {h.jack.peak_n=0.0;}
-            if h.jack.peak_n>0.0 {
-                let phase=std::f64::consts::PI*(h.jack.elapsed_s+0.5*dt).min(h.jack.duration_s)/h.jack.duration_s;
-                self.jack_force[i]=h.jack.peak_n*fs_math::det::sin(phase).powi(2);
-                h.jack.elapsed_s+=dt;
+        let any_active=self.hammers.iter().any(|h|h.active);
+        let mut shank_loss=0.0;let mut jack_work=0.0;
+        if any_active {
+            // Stage hammer free-flight updates in `hammer_next` so refusal leaves `self.hammers`
+            // untouched without allocating or restoring a snapshot.
+            self.hammer_next.copy_from_slice(&self.hammers);
+            self.jack_force.fill(0.0);self.rest_force.fill(0.0);
+            for i in 0..self.hammer_next.len() {
+                let h=&mut self.hammer_next[i];let p=&mut self.hammer_models[i];
+                let y=p.position(&h.motion);self.hammer_free[i]=y;
+                if !h.active {continue;}
+                if y>=-LET_OFF_DISTANCE||h.jack.elapsed_s>=h.jack.duration_s {h.jack.peak_n=0.0;}
+                if h.jack.peak_n>0.0 {
+                    let phase=std::f64::consts::PI*(h.jack.elapsed_s+0.5*dt).min(h.jack.duration_s)/h.jack.duration_s;
+                    self.jack_force[i]=h.jack.peak_n*fs_math::det::sin(phase).powi(2);
+                    h.jack.elapsed_s+=dt;
+                }
+                let (free,_)=p.advance(&h.motion,0.0,self.jack_force[i]).map_err(Error::Contact)?;
+                self.hammer_free[i]=p.position(&free);
+                if h.on_rest {
+                    if self.hammer_free[i]< -CATCH_DISTANCE {
+                        self.rest_force[i]=(-CATCH_DISTANCE-self.hammer_free[i])/p.compliance();
+                        self.hammer_free[i]=-CATCH_DISTANCE;
+                    } else {h.on_rest=false;}
+                }
             }
-            let (free,_)=p.advance(&h.motion,0.0,self.jack_force[i]).map_err(Error::Contact)?;
-            self.hammer_free[i]=p.position(&free);
-            if h.on_rest {
-                if self.hammer_free[i]< -CATCH_DISTANCE {
-                    self.rest_force[i]=(-CATCH_DISTANCE-self.hammer_free[i])/p.compliance();
-                    self.hammer_free[i]=-CATCH_DISTANCE;
-                } else {h.on_rest=false;}
+            // The contact solve of mechanics_step gives exactly zero force only when the felt is free at
+            // both ends of the step: the hammer ends below the string, and it starts with no elastic
+            // compression left (just after a contact the felt can still be compressed).
+            for c in 0..nc {
+                let ci=self.bank.strings[self.bank.contact_strings[c]].course;
+                if !self.hammer_next[ci].active||!self.contacts[c].enabled {continue;}
+                let gap=self.contact_hammer_projection[c]*self.hammer_free[ci]-positions[c]-self.contact_recession_m[c];
+                let start=self.contacts[c].overlap-self.creep[c].deformation(&self.contacts[c].memory);
+                if gap> -clearance_m||start>0.0 {
+                    return Ok(None);
+                }
             }
-        }
-        // The contact solve of mechanics_step gives exactly zero force only when the felt is free at
-        // both ends of the step: the hammer ends below the string, and it starts with no elastic
-        // compression left (just after a contact the felt can still be compressed).
-        for c in 0..nc {
-            let ci=self.bank.strings[self.bank.contact_strings[c]].course;
-            if !self.hammers[ci].active||!self.contacts[c].enabled {continue;}
-            let gap=self.contact_hammer_projection[c]*self.hammer_free[ci]-positions[c]-self.contact_recession_m[c];
-            let start=self.contacts[c].overlap-self.creep[c].deformation(&self.contacts[c].memory);
-            if gap> -clearance_m||start>0.0 {
-                self.hammers.copy_from_slice(&saved);
-                return Ok(None);
-            }
+            for (i,h) in self.hammer_next.iter_mut().enumerate(){if h.active {
+                let model=&mut self.hammer_models[i];
+                let (motion,loss)=model.advance(&self.hammers[i].motion,self.rest_force[i],self.jack_force[i]).map_err(Error::Contact)?;
+                jack_work+=self.jack_force[i]*(model.jack_position(&motion)-model.jack_position(&self.hammers[i].motion));
+                shank_loss+=loss;h.motion=motion;
+            }}
         }
         self.force.fill(0.0);
-        self.hammer_next.copy_from_slice(&self.hammers);
-        let mut shank_loss=0.0;let mut jack_work=0.0;
-        for (i,h) in self.hammer_next.iter_mut().enumerate(){if h.active {
-            let model=&mut self.hammer_models[i];
-            let (motion,loss)=model.advance(&self.hammers[i].motion,self.rest_force[i],self.jack_force[i]).map_err(Error::Contact)?;
-            jack_work+=self.jack_force[i]*(model.jack_position(&motion)-model.jack_position(&self.hammers[i].motion));
-            shank_loss+=loss;h.motion=motion;
-        }}
+        let hammer_src=if any_active {&self.hammer_next} else {&self.hammers};
         let mut felt_loss=0.0;let mut relaxation_loss=0.0;
+        let zero_mem=[0.0;relaxation::MAX_TERMS];
         for i in 0..nc {
-            let ci=self.bank.strings[self.bank.contact_strings[i]].course;let thickness=self.contact_thickness_m[i];
-            let end=self.contact_hammer_projection[i]*self.hammer_models[ci].position(&self.hammer_next[ci].motion)-positions[i]-self.contact_recession_m[i];
-            let material=&self.creep[i];let old=&self.contacts[i];
-            let (memory,viscous)=material.try_advance(&old.memory,0.0).map_err(Error::Contact)?;
+            let ci=self.bank.strings[self.bank.contact_strings[i]].course;
+            let end=self.contact_hammer_projection[i]*self.hammer_models[ci].position(&hammer_src[ci].motion)-positions[i]-self.contact_recession_m[i];
+            let old=&self.contacts[i];
+            let mem_zero=old.memory.0==zero_mem;
+            if mem_zero && old.overlap<=0.0 && end<=0.0 {
+                // Zero creep memory under zero force remains identically zero with zero viscous
+                // dissipation, and non-positive strain leaves WoolFelt state and energy identically
+                // zero/unchanged.
+                self.contacts[i].overlap=end;
+                self.contacts[i].force=0.0;
+                continue;
+            }
+            let thickness=self.contact_thickness_m[i];
+            let material=&self.creep[i];
+            let (memory,viscous)=if mem_zero {
+                (old.memory,0.0)
+            } else {
+                material.try_advance(&old.memory,0.0).map_err(Error::Contact)?
+            };
             relaxation_loss+=viscous;felt_loss+=viscous;
-            if old.enabled {
+            if old.enabled && (old.overlap>0.0 || end>0.0) {
                 let start_elastic=old.overlap-material.deformation(&old.memory);
                 let end_elastic=end-material.deformation(&memory);
                 let state=self.laws[ci].update_state(end_elastic/thickness,&old.state);
@@ -622,24 +944,28 @@ impl Instrument {
             self.contacts[i].memory=memory;
             self.contacts[i].overlap=end;self.contacts[i].force=0.0;
         }
-        self.hammers.copy_from_slice(&self.hammer_next);
         let mut catch_loss=0.0;
-        for i in 0..self.hammers.len(){
-            let h=self.hammers[i];let model=&self.hammer_models[i];
-            let landed=model.position(&h.motion)< -CATCH_DISTANCE-1e-10&&model.velocity(&h.motion)<0.0;
-            if h.active&&(landed||(h.on_rest&&h.jack.peak_n==0.0)) {
-                let clear=(0..nc).filter(|&c|self.bank.strings[self.bank.contact_strings[c]].course==i)
-                    .all(|c|self.contacts[c].overlap<=0.0);
-                if clear {
-                    let rest=model.rest(CATCH_DISTANCE);
-                    catch_loss+=model.energy(&h.motion,CATCH_DISTANCE)-model.energy(&rest,CATCH_DISTANCE);
-                    self.hammers[i].motion=rest;self.hammers[i].on_rest=true;
-                    self.hammers[i].active=h.jack.peak_n>0.0;
-                    let y=self.hammer_models[i].position(&self.hammers[i].motion);
-                    for c in 0..nc {if self.bank.strings[self.bank.contact_strings[c]].course==i {
-                        self.contacts[c].overlap=self.contact_hammer_projection[c]*y-positions[c]-self.contact_recession_m[c];
-                        self.contacts[c].force=0.0;
-                    }}
+        if any_active {
+            self.hammers.copy_from_slice(&self.hammer_next);
+            for i in 0..self.hammers.len(){
+                let h=self.hammers[i];
+                if !h.active {continue;}
+                let model=&self.hammer_models[i];
+                let landed=model.position(&h.motion)< -CATCH_DISTANCE-1e-10&&model.velocity(&h.motion)<0.0;
+                if landed||(h.on_rest&&h.jack.peak_n==0.0) {
+                    let clear=(0..nc).filter(|&c|self.bank.strings[self.bank.contact_strings[c]].course==i)
+                        .all(|c|self.contacts[c].overlap<=0.0);
+                    if clear {
+                        let rest=model.rest(CATCH_DISTANCE);
+                        catch_loss+=model.energy(&h.motion,CATCH_DISTANCE)-model.energy(&rest,CATCH_DISTANCE);
+                        self.hammers[i].motion=rest;self.hammers[i].on_rest=true;
+                        self.hammers[i].active=h.jack.peak_n>0.0;
+                        let y=self.hammer_models[i].position(&self.hammers[i].motion);
+                        for c in 0..nc {if self.bank.strings[self.bank.contact_strings[c]].course==i {
+                            self.contacts[c].overlap=self.contact_hammer_projection[c]*y-positions[c]-self.contact_recession_m[c];
+                            self.contacts[c].force=0.0;
+                        }}
+                    }
                 }
             }
         }
@@ -787,15 +1113,23 @@ impl Instrument {
     }
 
     pub fn energy_j(&self)->f64 {
-        let mut e=self.bank.energy()+self.radiation_energy_j()+self.cavity_energy_j()+self.damper_energy_j();
+        self.energy_j_with_bank(self.bank.energy())
+    }
+
+    fn energy_j_with_bank(&self,bank_energy:f64)->f64 {
+        let mut e=bank_energy+self.radiation_energy_j()+self.cavity_energy_j()+self.damper_energy_j();
         for (h,p) in self.hammers.iter().zip(&self.hammer_models) {e+=p.energy(&h.motion,CATCH_DISTANCE);}
+        let zero_mem=[0.0;relaxation::MAX_TERMS];
         for (i,p) in self.contacts.iter().enumerate(){
-            e+=self.creep[i].stored(&p.memory);
-            if p.enabled {
+            let mem_zero=p.memory.0==zero_mem;
+            if !mem_zero {e+=self.creep[i].stored(&p.memory);}
+            if p.enabled && p.overlap>0.0 {
                 let ci=self.bank.strings[self.bank.contact_strings[i]].course;let thickness=self.contact_thickness_m[i];
-                let elastic=p.overlap-self.creep[i].deformation(&p.memory);
-                e+=self.contact_areas[i]*thickness
-                    *felt::stored(&self.laws[ci],elastic/thickness,&p.state);
+                let elastic=p.overlap-if mem_zero {0.0} else {self.creep[i].deformation(&p.memory)};
+                if elastic>0.0 {
+                    e+=self.contact_areas[i]*thickness
+                        *felt::stored(&self.laws[ci],elastic/thickness,&p.state);
+                }
             }
         }
         e
@@ -977,6 +1311,153 @@ impl Instrument {
     pub fn step_with_board_trace(&mut self,trace:&mut[f64])->Result<f64,Error>{
         if trace.len()!=self.board_trace_len(){return Err(Error::InvalidControl);}
         self.step_observed(Some(trace))
+    }
+
+    /// Transactional output frame using an external linear bank (`ContactBank`, e.g.
+    /// multi-core phase emulator in `render-gpu-piano`) for the bank's damp/predict/finish/commit
+    /// phases while keeping the instrument's own hammer dynamics, felt contact solve, catch,
+    /// and energy-ledger gate. Only valid for configurations admitted by `gpu_images()`.
+    #[allow(dead_code)] // used by apps/instrument-lab/render-gpu-piano
+    pub fn step_with_board_trace_external(&mut self,trace:&mut[f64],bank:&mut dyn ContactBank)->Result<(),Error>{
+        if trace.len()!=self.board_trace_len(){return Err(Error::InvalidControl);}
+        if self.felt_dampers.is_some()||self.radiation.is_some()||self.cavity.is_some()
+            ||(self.spatial_dampers.is_none()&&self.damper_drag_ns_m!=0.0) {
+            return Err(Error::InvalidControl);
+        }
+        bank.checkpoint();
+        self.saved_hammers.copy_from_slice(&self.hammers);
+        self.saved_contacts.clone_from_slice(&self.contacts);
+        let saved=self.accounting;let modal=self.bank.last_modal_loss_j;
+        let r=self.bank.board_count;
+        for substep in 0..self.substeps {
+            if let Err(error)=self.mechanics_step_external(bank){
+                bank.restore();
+                self.hammers.copy_from_slice(&self.saved_hammers);
+                self.contacts.clone_from_slice(&self.saved_contacts);
+                self.accounting=saved;self.bank.last_modal_loss_j=modal;
+                return Err(error);
+            }
+            bank.read_board_v(&mut trace[substep*r..(substep+1)*r]);
+        }
+        Ok(())
+    }
+
+    fn mechanics_step_external(&mut self,bank:&mut dyn ContactBank)->Result<(),Error>{
+        let dt=1.0/f64::from(self.bank.rate);let nc=self.contacts.len();
+        let before=self.energy_j_with_bank(bank.energy_j());
+        let mut damper_loss=bank.damp_half(false).map_err(|_|Error::Contact("external damper half-step failed"))?;
+        bank.predict(&mut self.bank.free_contact);
+        self.active.clear();
+        self.jack_force.fill(0.0);self.rest_force.fill(0.0);
+        for i in 0..self.hammers.len() {
+            let h=&mut self.hammers[i];let p=&mut self.hammer_models[i];
+            let y=p.position(&h.motion);self.hammer_free[i]=y;
+            if !h.active {continue;}
+            if y>=-LET_OFF_DISTANCE||h.jack.elapsed_s>=h.jack.duration_s {h.jack.peak_n=0.0;}
+            if h.jack.peak_n>0.0 {
+                let phase=std::f64::consts::PI*(h.jack.elapsed_s+0.5*dt).min(h.jack.duration_s)/h.jack.duration_s;
+                self.jack_force[i]=h.jack.peak_n*fs_math::det::sin(phase).powi(2);
+                h.jack.elapsed_s+=dt;
+            }
+            let (free,_)=p.advance(&h.motion,0.0,self.jack_force[i]).map_err(Error::Contact)?;
+            self.hammer_free[i]=p.position(&free);
+            if h.on_rest {
+                if self.hammer_free[i]< -CATCH_DISTANCE {
+                    self.rest_force[i]=(-CATCH_DISTANCE-self.hammer_free[i])/p.compliance();
+                    self.hammer_free[i]=-CATCH_DISTANCE;
+                } else {h.on_rest=false;}
+            }
+        }
+        self.solve_contacts_only()?;
+        let modal_loss=bank.finish(&self.force,&mut self.bank.free_contact).map_err(|()|Error::NonFinite)?;
+        self.bank.last_modal_loss_j=modal_loss;
+        self.hammer_next.copy_from_slice(&self.hammers);
+        let mut shank_loss=0.0;let mut jack_work=0.0;
+        for (i,h) in self.hammer_next.iter_mut().enumerate(){if h.active {
+            let force=(0..nc).filter(|&c|self.bank.strings[self.bank.contact_strings[c]].course==i).map(|c|self.contact_hammer_projection[c]*self.force[c]).sum::<f64>();
+            let model=&mut self.hammer_models[i];
+            let (motion,loss)=model.advance(&self.hammers[i].motion,self.rest_force[i]-force,
+                self.jack_force[i]).map_err(Error::Contact)?;
+            jack_work+=self.jack_force[i]*(model.jack_position(&motion)-model.jack_position(&self.hammers[i].motion));
+            shank_loss+=loss;h.motion=motion;
+        }}
+        let mut felt_loss=0.0;let mut relaxation_loss=0.0;
+        let zero_mem=[0.0;relaxation::MAX_TERMS];
+        for i in 0..nc {
+            let ci=self.bank.strings[self.bank.contact_strings[i]].course;
+            let end=self.contact_hammer_projection[i]*self.hammer_models[ci].position(&self.hammer_next[ci].motion)-self.bank.free_contact[i]-self.contact_recession_m[i];
+            let old=&self.contacts[i];
+            let mem_zero=old.memory.0==zero_mem;
+            if self.force[i]==0.0 && mem_zero && old.overlap<=0.0 && end<=0.0 {
+                self.contacts[i].overlap=end;self.contacts[i].force=0.0;
+                continue;
+            }
+            let thickness=self.contact_thickness_m[i];
+            let material=&self.creep[i];
+            let (memory,viscous)=if self.force[i]==0.0 && mem_zero {
+                (old.memory,0.0)
+            } else {
+                material.try_advance(&old.memory,self.force[i]).map_err(Error::Contact)?
+            };
+            relaxation_loss+=viscous;felt_loss+=viscous;
+            if old.enabled && (self.force[i]>0.0 || old.overlap>0.0 || end>0.0) {
+                let start_elastic=old.overlap-material.deformation(&old.memory);
+                let end_elastic=end-material.deformation(&memory);
+                if end/thickness>self.laws[ci].eps_densify+1e-10 {
+                    return Err(Error::Contact("total felt densification bound exceeded"));
+                }
+                let state=self.laws[ci].update_state(end_elastic/thickness,&old.state);
+                let volume=self.contact_areas[i]*thickness;
+                let delta=volume*(felt::stored(&self.laws[ci],end_elastic/thickness,&state)
+                    -felt::stored(&self.laws[ci],start_elastic/thickness,&old.state));
+                let contact_loss=self.force[i]*(end_elastic-start_elastic)-delta;
+                if self.source_rate_n_s_m_p[i]>0.0 {
+                    if contact_loss < -1e-12 { return Err(Error::Energy{defect_j:contact_loss}); }
+                    relaxation_loss+=contact_loss;
+                }
+                felt_loss+=contact_loss;
+                self.contacts[i].state=state;
+            }
+            self.contacts[i].memory=memory;
+            self.contacts[i].overlap=end;self.contacts[i].force=self.force[i];
+        }
+        self.hammers.copy_from_slice(&self.hammer_next);bank.commit();
+        let mut catch_loss=0.0;
+        for i in 0..self.hammers.len(){
+            let h=self.hammers[i];
+            if !h.active {continue;}
+            let model=&self.hammer_models[i];
+            let landed=model.position(&h.motion)< -CATCH_DISTANCE-1e-10&&model.velocity(&h.motion)<0.0;
+            if landed||(h.on_rest&&h.jack.peak_n==0.0) {
+                let clear=(0..nc).filter(|&c|self.bank.strings[self.bank.contact_strings[c]].course==i)
+                    .all(|c|self.contacts[c].overlap<=0.0);
+                if clear {
+                    let rest=model.rest(CATCH_DISTANCE);
+                    catch_loss+=model.energy(&h.motion,CATCH_DISTANCE)-model.energy(&rest,CATCH_DISTANCE);
+                    self.hammers[i].motion=rest;self.hammers[i].on_rest=true;
+                    self.hammers[i].active=h.jack.peak_n>0.0;
+                    let y=self.hammer_models[i].position(&self.hammers[i].motion);
+                    for c in 0..nc {if self.bank.strings[self.bank.contact_strings[c]].course==i {
+                        self.contacts[c].overlap=self.contact_hammer_projection[c]*y-self.bank.free_contact[c]-self.contact_recession_m[c];
+                        self.contacts[c].force=0.0;
+                    }}
+                }
+            }
+        }
+        damper_loss+=bank.damp_half(true).map_err(|_|Error::Contact("external damper half-step failed"))?;
+        let after=self.energy_j_with_bank(bank.energy_j());
+        let balance=after-before+felt_loss+shank_loss+modal_loss+damper_loss+catch_loss-jack_work;
+        let tolerance=1e-9+1e-8*before.abs().max(after.abs());
+        if !after.is_finite()||after>100.0{return Err(Error::NonFinite);}
+        if balance.abs()>tolerance||felt_loss< -tolerance||shank_loss< -tolerance||modal_loss< -tolerance||damper_loss< -tolerance||catch_loss< -tolerance {
+            return Err(Error::Energy{defect_j:balance});
+        }
+        self.accounting.input_work_j+=jack_work;self.accounting.shank_loss_j+=shank_loss;
+        self.accounting.felt_loss_j+=felt_loss;self.accounting.felt_relaxation_loss_j+=relaxation_loss;
+        self.accounting.modal_loss_j+=modal_loss;
+        self.accounting.damper_loss_j+=damper_loss;self.accounting.catch_loss_j+=catch_loss;
+        self.accounting.max_balance_error_j=self.accounting.max_balance_error_j.max(balance.abs());
+        Ok(())
     }
     fn step_observed(&mut self,mut trace:Option<&mut[f64]>)->Result<f64,Error>{
         self.saved_q.copy_from_slice(&self.bank.q);self.saved_v.copy_from_slice(&self.bank.v);

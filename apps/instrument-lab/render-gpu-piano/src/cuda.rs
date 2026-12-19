@@ -30,6 +30,7 @@ const PRELUDE_COMMON: &str = r#"
 const PRELUDE_DOUBLE: &str = r#"
 typedef double real;
 #define R(x) (x)
+__device__ __forceinline__ real half_r(real x) { return 0.5 * x; }
 __device__ __forceinline__ real shfl(real x, int i) { return __shfl_sync(0xffffffffu, x, i); }
 __device__ __forceinline__ real warp_sum(real x) {
   for (int m = 16; m >= 1; m >>= 1) x += __shfl_xor_sync(0xffffffffu, x, m);
@@ -54,6 +55,7 @@ __device__ __forceinline__ df operator*(df a, df b) {
 }
 typedef df real;
 #define R(x) mk(x##f, 0.0f)
+__device__ __forceinline__ real half_r(real x) { return mk(0.5f * x.hi, 0.5f * x.lo); }
 __device__ __forceinline__ real shfl(real x, int i) { return mk(__shfl_sync(0xffffffffu, x.hi, i), __shfl_sync(0xffffffffu, x.lo, i)); }
 __device__ __forceinline__ real warp_sum(real x) {
   for (int m = 16; m >= 1; m >>= 1) x = x + mk(__shfl_xor_sync(0xffffffffu, x.hi, m), __shfl_xor_sync(0xffffffffu, x.lo, m));
@@ -62,11 +64,20 @@ __device__ __forceinline__ real warp_sum(real x) {
 "#;
 
 const PRELUDE_TAIL: &str = r#"
+__device__ __forceinline__ real sum_warps(real* p) {
+#if NW == 8
+  return ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]));
+#elif NW == 4
+  return (p[0] + p[1]) + (p[2] + p[3]);
+#else
+  real s = p[0]; for (int w = 1; w < NW; w++) s = s + p[w]; return s;
+#endif
+}
 __device__ __forceinline__ void block_sum(real* v, int nv, real* sh, int tid) {
   const int lane = tid & 31, warp = tid >> 5;
   for (int i = 0; i < nv; i++) { real w = warp_sum(v[i]); if (lane == 0) sh[i * NW + warp] = w; }
   __syncthreads();
-  for (int i = 0; i < nv; i++) { real s = sh[i * NW]; for (int w = 1; w < NW; w++) s = s + sh[i * NW + w]; v[i] = s; }
+  for (int i = 0; i < nv; i++) v[i] = sum_warps(sh + i * NW);
   __syncthreads();
 }
 // render-gpu's grid barrier: the last arrival resets the counter and bumps the generation (fenced)
@@ -313,13 +324,18 @@ impl Backend for Cuda {
 
     fn load_dampers(&mut self, p: &Program) -> Result<(), String> {
         let old = self.packed.damper.len();
-        pack::pack_dampers(p, &mut self.packed);
+        let changed_from = pack::pack_dampers(p, &mut self.packed);
         if self.packed.damper.len() != old {
             return Err("damper data changed size".into());
         }
-        self.stream
-            .memcpy_htod(&encode(&self.packed.damper, self.df64), &mut self.damper)
-            .map_err(e)?;
+        if changed_from < self.packed.damper.len() {
+            self.stream
+                .memcpy_htod(
+                    &encode(&self.packed.damper[changed_from..], self.df64),
+                    &mut self.damper.slice_mut(changed_from..),
+                )
+                .map_err(e)?;
+        }
         self.stream
             .memcpy_htod(&pack::active_flags(p), &mut self.act)
             .map_err(e)?;

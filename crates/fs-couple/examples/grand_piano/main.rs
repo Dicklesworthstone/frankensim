@@ -1204,8 +1204,8 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
     let mut trace_frame = 0;
     stream.set_horizon(u64::from(count));
     let start = std::time::Instant::now();
-    for block in pressure.chunks_mut(256*channels) {
-        if bridge_velocity.is_some() || modal_pressure.is_some() {
+    if bridge_velocity.is_some() || modal_pressure.is_some() {
+        for block in pressure.chunks_mut(256*channels) {
             for frame in block.chunks_mut(channels) {
                 stream.render_interleaved_block(frame).map_err(|e| e.to_string())?;
                 if let (Some(row), Some(velocity)) = (&bridge_row, &mut bridge_velocity) {
@@ -1225,9 +1225,9 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
                 }
                 trace_frame += 1;
             }
-        } else {
-            stream.render_interleaved_block(block).map_err(|e| e.to_string())?;
         }
+    } else {
+        stream.render_interleaved_block(&mut pressure).map_err(|e| e.to_string())?;
     }
     let elapsed = start.elapsed().as_secs_f64();
     let peak = pressure.iter().fold(0.0_f64, |a, p| a.max(p.abs()));
