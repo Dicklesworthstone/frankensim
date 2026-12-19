@@ -502,9 +502,15 @@ function transform(sound:AudioBuffer,ear:number,centre:number,binCount=amplitude
   if(start<0||start+N>sound.length)input.fill(0);
   if(start<sound.length&&start+N>0)
     sound.copyFromChannel(start<0?input.subarray(-start):input,ear,Math.max(start,0));
-  y.fill(0);
-  for(let i=0;i<N;i++)x[reverse[i]!]=input[i]!*hann[i]!;
-  for(let n=2;n<=N;n*=2){
+  // Bit reversal puts the two input halves in adjacent pairs for stage 2.
+  const r0=cos[0]!,s0=sin[0]!;
+  for(let i=0;i<N/2;i++){
+    const j=i+N/2,p=reverse[i]!;
+    const a=input[i]!*hann[i]!,b=input[j]!*hann[j]!;
+    const re=b*r0-0*s0,im=b*s0+0*r0;
+    x[p+1]=a-re;y[p+1]=0-im;x[p]=a+re;y[p]=0+im;
+  }
+  for(let n=4;n<=N;n*=2){
     // Bin b uses only j = b mod (n/2) here. Later strides are multiples of n/2.
     const limit=Math.min(n/2,binCount);
     for(let j=0;j<limit;j++){
