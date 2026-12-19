@@ -17,8 +17,9 @@
 
 use crate::PorousError;
 use crate::kinetics::{
-    KINETICS_FIELD_COUNT, KineticsState, MOLAR_MASS_CO2_KG_MOL, MOLAR_MASS_ETOH_KG_MOL,
-    MOLAR_MASS_H2O_KG_MOL, UNIVERSAL_GAS_CONSTANT_J_MOL_K, integrate_kinetics_subcycled,
+    KINETICS_FIELD_COUNT, KineticsState, MOLAR_MASS_AIR_KG_MOL, MOLAR_MASS_CO2_KG_MOL,
+    MOLAR_MASS_ETOH_KG_MOL, MOLAR_MASS_H2O_KG_MOL, UNIVERSAL_GAS_CONSTANT_J_MOL_K,
+    integrate_kinetics_subcycled,
 };
 use crate::solver1d::{
     BoundaryCondition1d, CO2_GAS_FORMATION_ENTHALPY_298K_J_KG,
@@ -31,7 +32,7 @@ use core::f64::consts::PI;
 use core::num::NonZeroUsize;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
-use fs_math::det::{exp, ln};
+use fs_math::det::{exp, ln, pow, sqrt};
 use fs_ports::StableId;
 use fs_ports::component::{
     Class, Component, PortLayout, PortRole, PortSpec, Proposal, Receipt, STREAM_CARRIED,
@@ -1476,18 +1477,52 @@ impl PorousSolver3d {
             krylov_iters += kiters;
         }
 
+        let has_conv_mass = [
+            bc.x_neg, bc.x_pos, bc.y_neg, bc.y_pos, bc.z_neg, bc.z_pos,
+        ]
+        .into_iter()
+        .any(|m| matches!(m, FaceFluxMode::Convective { h_mass_m_s, .. } if h_mass_m_s > 0.0));
+        let do_implicit_vapor =
+            self.material().capillary.evaporation_rate_coeff_per_s > 0.0 || has_conv_mass;
+
         if self.material().capillary.intrinsic_permeability_m2 > 0.0
             || self.material().capillary.bound_water_diffusivity_m2_s > 0.0
         {
-            self.step_interior_multiphase_fluxes_3d(cells, deformations, dt_s, cx)?;
+            let (exp_m, exp_h, exp_iters) = self.step_interior_multiphase_fluxes_3d(
+                cells,
+                deformations,
+                dt_s,
+                bc,
+                !do_implicit_vapor,
+                cx,
+            )?;
+            bdry_m += exp_m;
+            bdry_h += exp_h;
+            krylov_iters += exp_iters;
         }
 
-        let (conv_m, conv_h, films) =
-            self.step_convective_boundaries_3d(cells, deformations, dt_s, bc);
+        let mut films_opt = None;
+        if do_implicit_vapor {
+            let (vap_m, vap_h, vap_iters, vap_films) =
+                self.step_implicit_vapor_and_evaporation_3d(cells, deformations, dt_s, bc, cx)?;
+            bdry_m += vap_m;
+            bdry_h += vap_h;
+            krylov_iters += vap_iters;
+            films_opt = Some(vap_films);
+        }
+
+        let (conv_m, conv_h, conv_films) = self.step_convective_boundaries_3d(
+            cells,
+            deformations,
+            dt_s,
+            bc,
+            !do_implicit_vapor,
+        );
         bdry_m += conv_m;
         bdry_h += conv_h;
+        let films = films_opt.unwrap_or(conv_films);
 
-        self.step_local_evaporation_3d(cells, dt_s);
+        self.step_local_evaporation_3d(cells, dt_s, !do_implicit_vapor);
 
         for (c_idx, cell) in cells.iter_mut().enumerate() {
             if c_idx.is_multiple_of(CANCEL_TILE_STRIDE) {
@@ -1774,14 +1809,22 @@ impl PorousSolver3d {
         cells: &mut [PorousCellState],
         deformations: &[DeformationTensor3d],
         dt_s: f64,
+        bc: BoundaryCondition3d,
+        explicit_vapor_diffusion: bool,
         cx: &Cx<'_>,
-    ) -> Result<(), PorousError> {
+    ) -> Result<(f64, f64, usize), PorousError> {
         let faces = self.build_interior_faces(cells, deformations);
         if faces.is_empty() {
-            return Ok(());
+            return Ok((0.0, 0.0, 0));
         }
+        let n = cells.len();
         let snaps = self.sample_cell_transport_3d(cells);
-        let dm_w_pg_faces = self.gas_driven_liquid_kg_3d(cells, &snaps, &faces, dt_s, cx)?;
+        let (dm_w_pg_faces, it_pg) =
+            self.gas_driven_liquid_kg_3d(cells, &snaps, &faces, dt_s, cx)?;
+        let (dm_w_dc_faces, it_dc) =
+            self.implicit_liquid_diff_cap_3d(cells, &snaps, &faces, dt_s, cx)?;
+        let (dm_w_exp_faces, face_drip_cell, it_exp) =
+            self.implicit_expulsion_drip_3d(cells, deformations, &snaps, &faces, dt_s, bc, cx)?;
         let nf = faces.len();
         let mut dm_w = vec![0.0; nf];
         let mut dm_v = vec![0.0; nf];
@@ -1794,8 +1837,13 @@ impl PorousSolver3d {
             if fi % (4 * CANCEL_TILE_STRIDE) == 0 {
                 cx.checkpoint()?;
             }
-            let flux =
-                self.compute_interior_face_flux_3d(cells, &snaps, *f, dm_w_pg_faces[fi], dt_s);
+            let flux = self.compute_interior_face_flux_3d(
+                &snaps,
+                *f,
+                dm_w_dc_faces[fi] + dm_w_pg_faces[fi] + dm_w_exp_faces[fi],
+                explicit_vapor_diffusion,
+                dt_s,
+            );
             dm_w[fi] = flux[0];
             dm_v[fi] = flux[1];
             dm_a[fi] = flux[2];
@@ -1804,11 +1852,9 @@ impl PorousSolver3d {
             dm_o[fi] = flux[5];
         }
 
-        limit_graph_transfers(
-            &faces,
-            &mut dm_w,
-            &cells.iter().map(|c| c.m_w).collect::<Vec<_>>(),
-        );
+        let m_w_before: Vec<f64> = cells.iter().map(|c| c.m_w).collect();
+
+        limit_graph_transfers(&faces, &mut dm_w, &m_w_before);
         limit_graph_transfers(
             &faces,
             &mut dm_v,
@@ -1838,7 +1884,242 @@ impl PorousSolver3d {
         self.apply_graph_species_divergence(
             cells, &faces, &dm_w, &dm_v, &dm_a, &dm_co2, &dm_etoh_v, &dm_o,
         );
-        Ok(())
+
+        let (mut drip_m, mut drip_h) = (0.0, 0.0);
+        for i in 0..n {
+            let raw_out_kg = face_drip_cell[i];
+            if raw_out_kg > 0.0 && cells[i].m_w > 0.0 {
+                let cap_out = if snaps[i].p_exp > 0.0 {
+                    0.85 * cells[i].m_w
+                } else {
+                    (cells[i].m_w - m_w_before[i]).max(0.0)
+                };
+                let dm_out = raw_out_kg.min(cap_out);
+                if dm_out > 0.0 {
+                    cells[i].m_w = (cells[i].m_w - dm_out).max(0.0);
+                    let dh = -dm_out * self.thermo.water_enthalpy_janaf_j_kg(cells[i].temperature_k);
+                    cells[i].total_enthalpy_j += dh;
+                    drip_m -= dm_out;
+                    drip_h += dh;
+                }
+            }
+        }
+        Ok((drip_m, drip_h, it_pg + it_dc + it_exp))
+    }
+
+    /// Implicit Kirchhoff capillary suction + moisture-dependent bound-water diffusion solve,
+    /// mirroring `PorousSolver1d::implicit_liquid_diff_cap_into`.
+    fn implicit_liquid_diff_cap_3d(
+        &self,
+        cells: &[PorousCellState],
+        snaps: &[CellTransport3d],
+        faces: &[InteriorFace3d],
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(Vec<f64>, usize), PorousError> {
+        let n = cells.len();
+        let nf = faces.len();
+        let cap = &self.material().capillary;
+        let k_w_perm = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        let has_cap = k_w_perm > 0.0 && cap.van_genuchten_p0_pa > 0.0;
+        let has_bw = cap.bound_water_diffusivity_m2_s > 0.0;
+        if (!has_cap && !has_bw) || nf == 0 {
+            return Ok((vec![0.0; nf], 0));
+        }
+        let rho_s = self.material().solid_density_kg_m3;
+        let mut alpha_plus = vec![0.0; nf];
+        let mut alpha_minus = vec![0.0; nf];
+        let mut any_cond = false;
+        for (fi, f) in faces.iter().enumerate() {
+            let sl = snaps[f.left];
+            let sr = snaps[f.right];
+            let dist = (f.d_left_m + f.d_right_m).max(1.0e-12);
+            let g_cap = if has_cap {
+                let dsw = (sl.s_w - sr.s_w).abs();
+                let dse = (sl.s_e - sr.s_e).abs();
+                if dsw > 1.0e-12 && dse > 1.0e-12 {
+                    let (s_lo, s_hi) = if sl.s_e <= sr.s_e {
+                        (sl.s_e, sr.s_e)
+                    } else {
+                        (sr.s_e, sl.s_e)
+                    };
+                    let pc_of_se = |se: f64| -> f64 {
+                        if se <= 1.0e-12 || se >= 1.0 - 1.0e-12 {
+                            return 0.0;
+                        }
+                        let m_vg = 1.0 - 1.0 / cap.van_genuchten_n;
+                        let inv_m = 1.0 / m_vg.max(1.0e-6);
+                        let term = (pow(se, -inv_m) - 1.0).max(0.0);
+                        cap.van_genuchten_p0_pa * pow(term, 1.0 / cap.van_genuchten_n)
+                    };
+                    let mid = 0.5 * (s_lo + s_hi);
+                    let half = 0.5 * (s_hi - s_lo);
+                    let gp = 0.577_350_269_189_625_8 * half;
+                    let u1 = (mid - gp).max(1.0e-9);
+                    let u2 = (mid + gp).max(1.0e-9);
+                    let bdry_lo = if s_lo > 1.0e-9 {
+                        s_lo * s_lo * s_lo * pc_of_se(s_lo)
+                    } else {
+                        0.0
+                    };
+                    let bdry_hi = s_hi * s_hi * s_hi * pc_of_se(s_hi);
+                    let quad =
+                        3.0 * half * (u1 * u1 * pc_of_se(u1) + u2 * u2 * pc_of_se(u2));
+                    let dphi = (bdry_lo - bdry_hi + quad).max(0.0);
+                    f.area_m2 * RHO_WATER_KG_M3 * (k_w_perm / MU_WATER_REF_PA_S) * (dphi / dsw)
+                        / dist
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let g_bw = if has_bw {
+                let p_bw = cap.bound_water_moisture_exponent;
+                let f_kirch = if p_bw == 0.0 {
+                    1.0
+                } else if (sl.s_e - sr.s_e).abs() < 1.0e-9 {
+                    pow(0.5 * (sl.s_e + sr.s_e), p_bw)
+                } else {
+                    let pp1 = p_bw + 1.0;
+                    ((pow(sl.s_e, pp1) - pow(sr.s_e, pp1)) / (pp1 * (sl.s_e - sr.s_e))).max(0.0)
+                };
+                let rho_s_f = 2.0 * sl.rho_s_bulk * sr.rho_s_bulk
+                    / (sl.rho_s_bulk + sr.rho_s_bulk).max(1.0e-15);
+                f.area_m2 * rho_s_f * cap.bound_water_diffusivity_m2_s * f_kirch / dist
+            } else {
+                0.0
+            };
+            let cap_l = (cells[f.left].porosity(rho_s) * cells[f.left].volume_m3 * RHO_WATER_KG_M3)
+                .max(1.0e-15);
+            let cap_r =
+                (cells[f.right].porosity(rho_s) * cells[f.right].volume_m3 * RHO_WATER_KG_M3)
+                    .max(1.0e-15);
+            let m_dry_l = cells[f.left].total_dry_solid_kg().max(1.0e-15);
+            let m_dry_r = cells[f.right].total_dry_solid_kg().max(1.0e-15);
+            let ap = g_cap / cap_l + g_bw / m_dry_l;
+            let am = g_cap / cap_r + g_bw / m_dry_r;
+            alpha_plus[fi] = ap;
+            alpha_minus[fi] = am;
+            if ap > 0.0 || am > 0.0 {
+                any_cond = true;
+            }
+        }
+        if !any_cond {
+            return Ok((vec![0.0; nf], 0));
+        }
+        let mut diag = vec![1.0; n];
+        let mut edges = Vec::with_capacity(nf);
+        for (fi, f) in faces.iter().enumerate() {
+            let ap = dt_s * alpha_plus[fi];
+            let am = dt_s * alpha_minus[fi];
+            if ap > 0.0 || am > 0.0 {
+                diag[f.left] += ap;
+                diag[f.right] += am;
+                edges.push((f.left, f.right, am, ap));
+            }
+        }
+        let rhs: Vec<f64> = cells.iter().map(|c| c.m_w).collect();
+        let (mw_new, iters) =
+            self.solve_asymmetric_fgmres(&diag, &edges, &rhs, "liquid_diff_cap_3d", cx)?;
+        let mut dm_w = Vec::with_capacity(nf);
+        for (fi, f) in faces.iter().enumerate() {
+            dm_w.push(dt_s * (alpha_plus[fi] * mw_new[f.left] - alpha_minus[fi] * mw_new[f.right]));
+        }
+        Ok((dm_w, iters))
+    }
+
+    /// Implicit Biot/Flory-Rehner expulsion conduit solve for interior liquid transfers and
+    /// per-cell open-face drip outflow [kg], mirroring `PorousSolver1d::implicit_expulsion_drip_into`.
+    #[allow(clippy::too_many_arguments)]
+    fn implicit_expulsion_drip_3d(
+        &self,
+        cells: &[PorousCellState],
+        deformations: &[DeformationTensor3d],
+        snaps: &[CellTransport3d],
+        faces: &[InteriorFace3d],
+        dt_s: f64,
+        bc: BoundaryCondition3d,
+        cx: &Cx<'_>,
+    ) -> Result<(Vec<f64>, Vec<f64>, usize), PorousError> {
+        let n = cells.len();
+        let nf = faces.len();
+        let cap = &self.material().capillary;
+        let scale = cap.expulsion_pressure_scale_pa;
+        let k_w_perm = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        if scale <= 0.0 || k_w_perm <= 0.0 || !snaps.iter().any(|s| s.p_exp > 0.0) {
+            return Ok((vec![0.0; nf], vec![0.0; n], 0));
+        }
+        let min_gas_frac = self
+            .material()
+            .initial_gas_volume_fraction
+            .clamp(GAS_SATURATION_FLOOR, 0.05);
+        let exp_k_rw = |s: CellTransport3d| -> f64 { s.k_rw * (0.20 + 0.80 * s.s_e * s.s_e) };
+
+        let mut tau_face = vec![0.0_f64; n];
+        let mut any_open = false;
+        self.for_each_boundary_face(cells, deformations, bc, |bf| {
+            if matches!(bf.mode, FaceFluxMode::Convective { .. }) && bf.area_m2 > 0.0 {
+                let d_face = bf.half_dx_m.max(1.0e-5);
+                let tf = bf.area_m2
+                    * RHO_WATER_KG_M3
+                    * (exp_k_rw(snaps[bf.cell]) * k_w_perm / MU_WATER_REF_PA_S)
+                    / d_face;
+                if tf > 0.0 {
+                    tau_face[bf.cell] += tf;
+                    any_open = true;
+                }
+            }
+        });
+        if !any_open {
+            return Ok((vec![0.0; nf], vec![0.0; n], 0));
+        }
+
+        let mut lam = Vec::with_capacity(nf);
+        let mut edges = Vec::with_capacity(nf);
+        let mut diag = tau_face.clone();
+        for f in faces {
+            let k_l = exp_k_rw(snaps[f.left]);
+            let k_r = exp_k_rw(snaps[f.right]);
+            let r_harm = f.d_left_m / k_l.max(1.0e-30) + f.d_right_m / k_r.max(1.0e-30);
+            let tau = if r_harm.is_finite() && r_harm > 0.0 {
+                f.area_m2 * RHO_WATER_KG_M3 * (k_w_perm / MU_WATER_REF_PA_S) / r_harm
+            } else {
+                0.0
+            };
+            lam.push(tau);
+            if tau > 0.0 {
+                diag[f.left] += tau;
+                diag[f.right] += tau;
+                edges.push((f.left, f.right, tau));
+            }
+        }
+        let mut rhs = vec![0.0; n];
+        for i in 0..n {
+            let p0 = snaps[i].p_exp;
+            if p0 > 0.0 {
+                let v_eq = self
+                    .cell_denaturation_target_volume_m3(i, &cells[i])
+                    .max(1.0e-18);
+                let c_exp = v_eq * (1.0 - min_gas_frac) * RHO_WATER_KG_M3 / (3.0 * scale);
+                let cap_dt = c_exp / dt_s;
+                diag[i] += cap_dt;
+                rhs[i] = cap_dt * p0;
+            }
+            if diag[i] <= 0.0 {
+                diag[i] = 1.0;
+            }
+        }
+        let (p_new, iters) =
+            self.solve_symmetric_fgmres(&diag, &edges, &rhs, "expulsion_drip_3d", cx)?;
+        let mut dm_exp = Vec::with_capacity(nf);
+        for (fi, f) in faces.iter().enumerate() {
+            dm_exp.push(lam[fi] * (p_new[f.left] - p_new[f.right]) * dt_s);
+        }
+        let drip_cell: Vec<f64> = (0..n)
+            .map(|i| (tau_face[i] * p_new[i] * dt_s).max(0.0))
+            .collect();
+        Ok((dm_exp, drip_cell, iters))
     }
 
     /// Implicit gas-pressure-driven liquid water transfer across interior faces [kg, left -> right],
@@ -1850,31 +2131,33 @@ impl PorousSolver3d {
         faces: &[InteriorFace3d],
         dt_s: f64,
         cx: &Cx<'_>,
-    ) -> Result<Vec<f64>, PorousError> {
+    ) -> Result<(Vec<f64>, usize), PorousError> {
         let n = cells.len();
         let nf = faces.len();
         let cap = &self.material().capillary;
         let k_w = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
         if k_w <= 0.0 || nf == 0 {
-            return Ok(vec![0.0; nf]);
+            return Ok((vec![0.0; nf], 0));
         }
+        let eff_k_rw = |s: CellTransport3d| -> f64 { s.k_rw.min(s.s_e * s.s_e * s.s_e) };
         let mut lam = Vec::with_capacity(nf);
         let mut any_pos = false;
         for f in faces {
-            let dist = (f.d_left_m + f.d_right_m).max(1.0e-12);
-            let l = f.area_m2
-                * 0.5
-                * (snaps[f.left].k_rw + snaps[f.right].k_rw)
-                * k_w
-                / MU_WATER_REF_PA_S
-                / dist;
+            let k_l = eff_k_rw(snaps[f.left]);
+            let k_r = eff_k_rw(snaps[f.right]);
+            let r_harm = f.d_left_m / k_l.max(1.0e-30) + f.d_right_m / k_r.max(1.0e-30);
+            let l = if r_harm.is_finite() && r_harm > 0.0 {
+                f.area_m2 * (k_w / MU_WATER_REF_PA_S) / r_harm
+            } else {
+                0.0
+            };
             if l > 0.0 {
                 any_pos = true;
             }
             lam.push(l);
         }
         if !any_pos {
-            return Ok(vec![0.0; nf]);
+            return Ok((vec![0.0; nf], 0));
         }
         let min_gas_frac = if self.material().ale.shrinkage_enabled {
             self.material()
@@ -1900,8 +2183,6 @@ impl PorousSolver3d {
             cap_sum += c_i;
             cap_p_sum += c_i * p0;
         }
-        // Shift by capacitance-weighted p_ref so RHS is orthogonal to the constant mode
-        // and avoids float cancellation against ambient ~1e5 Pa pressure.
         let p_ref = if cap_sum > 0.0 {
             cap_p_sum / cap_sum
         } else {
@@ -1932,64 +2213,30 @@ impl PorousSolver3d {
             }
         }
         if !any_rhs {
-            return Ok(vec![0.0; nf]);
+            return Ok((vec![0.0; nf], 0));
         }
-        let (dp, _) =
+        let (dp, iters) =
             self.solve_symmetric_fgmres(&diag, &edges, &rhs, "gas_driven_liquid_3d", cx)?;
         let mut dm_w_pg = Vec::with_capacity(nf);
         for (fi, f) in faces.iter().enumerate() {
             dm_w_pg.push(RHO_WATER_KG_M3 * lam[fi] * (dp[f.left] - dp[f.right]) * dt_s);
         }
-        Ok(dm_w_pg)
+        Ok((dm_w_pg, iters))
     }
 
     fn compute_interior_face_flux_3d(
         &self,
-        cells: &[PorousCellState],
         snaps: &[CellTransport3d],
         f: InteriorFace3d,
-        dm_w_pg: f64,
+        dm_w_total: f64,
+        explicit_vapor_diffusion: bool,
         dt_s: f64,
     ) -> [f64; 6] {
         let cap = &self.material().capillary;
-        let rho_s = self.material().solid_density_kg_m3;
         let sl = snaps[f.left];
         let sr = snaps[f.right];
         let dist = (f.d_left_m + f.d_right_m).max(1.0e-12);
         let k_perm = cap.intrinsic_permeability_m2;
-        let krw_f = 0.5 * (sl.k_rw + sr.k_rw);
-        let k_w_mob = f.area_m2
-            * RHO_WATER_KG_M3
-            * (krw_f * k_perm * cap.liquid_permeability_factor / MU_WATER_REF_PA_S)
-            / dist;
-        let q_w_suction = k_w_mob * (sr.p_c - sl.p_c);
-        let q_w_exp = -k_w_mob * (sr.p_exp - sl.p_exp);
-        let rho_sb = 0.5 * (sl.rho_s_bulk + sr.rho_s_bulk);
-        let q_w_diff =
-            -f.area_m2 * rho_sb * cap.bound_water_diffusivity_m2_s * (sr.x_w - sl.x_w) / dist;
-
-        let cap_l = (cells[f.left].porosity(rho_s) * cells[f.left].volume_m3 * RHO_WATER_KG_M3)
-            .max(1.0e-15);
-        let cap_r = (cells[f.right].porosity(rho_s) * cells[f.right].volume_m3 * RHO_WATER_KG_M3)
-            .max(1.0e-15);
-        let s_avg = (cells[f.left].m_w + cells[f.right].m_w) / (cap_l + cap_r);
-        let dm_eq = cells[f.left].m_w - s_avg * cap_l;
-        let lim_suction = 0.40 * dm_eq.abs();
-        let dm_w_suction = (dt_s * (q_w_suction + q_w_diff)).clamp(-lim_suction, lim_suction);
-        let dm_w_cap = dm_w_suction + dm_w_pg;
-        let mut dm_w_exp = dt_s * q_w_exp;
-        if dm_w_exp > 0.0 {
-            let v_ex = (cells[f.left].volume_m3
-                - self.cell_denaturation_target_volume_m3(f.left, &cells[f.left]))
-            .max(0.0);
-            dm_w_exp = dm_w_exp.min((0.45 * v_ex * RHO_WATER_KG_M3).min(0.30 * cells[f.left].m_w));
-        } else if dm_w_exp < 0.0 {
-            let v_ex = (cells[f.right].volume_m3
-                - self.cell_denaturation_target_volume_m3(f.right, &cells[f.right]))
-            .max(0.0);
-            dm_w_exp =
-                dm_w_exp.max(-(0.45 * v_ex * RHO_WATER_KG_M3).min(0.30 * cells[f.right].m_w));
-        }
 
         let krg_f = 0.5 * (sl.k_rg + sr.k_rg);
         let rho_gf = 0.5 * (sl.rho_g + sr.rho_g);
@@ -2011,7 +2258,11 @@ impl PorousSolver3d {
         let lim_jv = 0.40 * m_g_eff * (sl.y_v - sr.y_v).abs();
         let lim_jco2 = 0.40 * m_g_eff * (sl.y_co2 - sr.y_co2).abs();
         let lim_jetoh = 0.40 * m_g_eff * (sl.y_etoh - sr.y_etoh).abs();
-        let dm_j_v = (dt_s * j_v).clamp(-lim_jv, lim_jv);
+        let dm_j_v = if explicit_vapor_diffusion {
+            (dt_s * j_v).clamp(-lim_jv, lim_jv)
+        } else {
+            0.0
+        };
         let dm_j_co2 = (dt_s * j_co2).clamp(-lim_jco2, lim_jco2);
         let dm_j_etoh = (dt_s * j_etoh).clamp(-lim_jetoh, lim_jetoh);
         let dm_j_air = -(dm_j_v + dm_j_co2 + dm_j_etoh);
@@ -2024,7 +2275,7 @@ impl PorousSolver3d {
             * (sr.p_g - sl.p_g)
             / dist;
         [
-            dm_w_cap + dm_w_exp,
+            dm_w_total,
             dm_g_darcy * up.y_v + dm_j_v,
             dm_g_darcy * y_a_up + dm_j_air,
             dm_g_darcy * up.y_co2 + dm_j_co2,
@@ -2042,14 +2293,15 @@ impl PorousSolver3d {
             .map(|(idx, c)| {
                 let phi = c.porosity(rho_s);
                 let (s_w, s_ice, s_o, s_g) = c.saturations(rho_s);
-                let (_, p_c, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+                let (s_e, _, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
                 let (p_g, _, _, _) = c.gas_pressures_pa(rho_s);
                 let p_exp = self.cell_expulsion_pressure_pa(idx, c);
                 let m_gas = (c.m_v + c.m_a + c.m_co2 + c.m_etoh_v).max(1.0e-18);
                 let v_gas = (phi * s_g * c.volume_m3).max(1.0e-18);
                 CellTransport3d {
+                    s_w,
+                    s_e,
                     p_g,
-                    p_c,
                     p_exp,
                     k_rw,
                     k_rg,
@@ -2061,11 +2313,324 @@ impl PorousSolver3d {
                     y_v: c.m_v / m_gas,
                     y_co2: c.m_co2 / m_gas,
                     y_etoh: c.m_etoh_v / m_gas,
-                    x_w: c.dry_basis_water(),
                     rho_s_bulk: c.total_dry_solid_kg() / c.volume_m3,
                 }
             })
             .collect()
+    }
+
+    /// Coupled implicit M-matrix solve for interior Fickian water-vapor diffusion,
+    /// Clausius-Clapeyron-damped local water phase change, and open-face convective vapor
+    /// exchange + condensate film runoff, mirroring `PorousSolver1d::step_implicit_vapor_and_evaporation`.
+    #[allow(clippy::too_many_lines)]
+    fn step_implicit_vapor_and_evaporation_3d(
+        &self,
+        cells: &mut [PorousCellState],
+        deformations: &[DeformationTensor3d],
+        dt_s: f64,
+        bc: BoundaryCondition3d,
+        cx: &Cx<'_>,
+    ) -> Result<(f64, f64, usize, Vec<Option<(f64, f64)>>), PorousError> {
+        let n = cells.len();
+        let rho_s = self.material().solid_density_kg_m3;
+        let cap = &self.material().capillary;
+        let k_evap = cap.evaporation_rate_coeff_per_s;
+        let int_faces = self.build_interior_faces(cells, deformations);
+
+        let mut g_int = Vec::with_capacity(int_faces.len());
+        for f in &int_faces {
+            let phi_l = cells[f.left].porosity(rho_s);
+            let phi_r = cells[f.right].porosity(rho_s);
+            let (sw_l, sice_l, so_l, sg_l) = cells[f.left].saturations(rho_s);
+            let (sw_r, sice_r, so_r, sg_r) = cells[f.right].saturations(rho_s);
+            let (se_l, _, _, _) = cap.evaluate_four_phase(sw_l, sice_l, so_l, sg_l);
+            let (se_r, _, _, _) = cap.evaluate_four_phase(sw_r, sice_r, so_r, sg_r);
+            let t_f =
+                0.5 * (cells[f.left].temperature_k + cells[f.right].temperature_k).max(150.0);
+            let half_res = |d: f64, phi_s: f64, sg_s: f64, se_s: f64, sg_other: f64| -> f64 {
+                let m_self = phi_s * (sg_s * sg_s) * cap.gas_tortuosity * D_VAPOR_AIR_REF_M2_S;
+                let r_bulk = if m_self > 1.0e-30 {
+                    d / m_self
+                } else {
+                    f64::INFINITY
+                };
+                let perc_other = ((sg_other - 0.15).max(0.0) / 0.35).min(1.0);
+                if perc_other > 0.0 && se_s > 0.0 {
+                    let m_open = (phi_s
+                        * (sg_other * sg_other)
+                        * cap.gas_tortuosity
+                        * D_VAPOR_AIR_REF_M2_S)
+                        .max(m_self);
+                    let r_front = if m_open > 1.0e-30 {
+                        (1.0 - se_s) * d / m_open
+                    } else {
+                        f64::INFINITY
+                    };
+                    (1.0 - perc_other) * r_bulk + perc_other * r_bulk.min(r_front)
+                } else {
+                    r_bulk
+                }
+            };
+            let r_tot = half_res(f.d_left_m, phi_l, sg_l, se_l, sg_r)
+                + half_res(f.d_right_m, phi_r, sg_r, se_r, sg_l);
+            let g_v = if r_tot.is_finite() && r_tot > 0.0 {
+                f.area_m2 * (MOLAR_MASS_H2O_KG_MOL / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_f))
+                    / r_tot
+            } else {
+                0.0
+            };
+            g_int.push(g_v);
+        }
+
+        struct OpenFace3d {
+            face_idx: usize,
+            cell: usize,
+            area_m2: f64,
+            g_orig: f64,
+            g_active: f64,
+            p_amb: f64,
+            t_amb: f64,
+            max_cond: f64,
+            condensing_film: bool,
+            raw_cond_kg: f64,
+        }
+        let mut open_faces: Vec<OpenFace3d> = Vec::new();
+        let mut n_bfaces = 0_usize;
+        let mut cell_open_g = vec![0.0_f64; n];
+        self.for_each_boundary_face(cells, deformations, bc, |bf| {
+            let fi = n_bfaces;
+            n_bfaces += 1;
+            if let FaceFluxMode::Convective {
+                h_mass_m_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                ..
+            } = bf.mode
+                && h_mass_m_s > 0.0
+                && bf.area_m2 > 0.0
+            {
+                let t_film = 0.5 * (cells[bf.cell].temperature_k + t_ambient_k).max(150.0);
+                let gf = bf.area_m2 * h_mass_m_s * MOLAR_MASS_H2O_KG_MOL
+                    / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film);
+                let phi = cells[bf.cell].porosity(rho_s);
+                let (_, _, _, s_g) = cells[bf.cell].saturations(rho_s);
+                let max_cond = (0.25
+                    * phi
+                    * (s_g - GAS_SATURATION_FLOOR).max(0.0)
+                    * cells[bf.cell].volume_m3
+                    * RHO_WATER_KG_M3)
+                    .max(0.0);
+                cell_open_g[bf.cell] += gf;
+                open_faces.push(OpenFace3d {
+                    face_idx: fi,
+                    cell: bf.cell,
+                    area_m2: bf.area_m2,
+                    g_orig: gf,
+                    g_active: gf,
+                    p_amb: p_vapor_ambient_pa,
+                    t_amb: t_ambient_k,
+                    max_cond,
+                    condensing_film: false,
+                    raw_cond_kg: 0.0,
+                });
+            }
+        });
+
+        let mut c_gas = Vec::with_capacity(n);
+        let mut p0 = Vec::with_capacity(n);
+        let mut p_v_eq = Vec::with_capacity(n);
+        let mut g_evap_eff = Vec::with_capacity(n);
+        let mut g_cond_cap = Vec::with_capacity(n);
+        let mut max_evap_kg = Vec::with_capacity(n);
+        let mut fixed_evap_rate = vec![f64::NAN; n];
+
+        for (i, cell) in cells.iter().enumerate() {
+            let phi = cell.porosity(rho_s);
+            let (_, _, _, s_g) = cell.saturations(rho_s);
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let t_k = cell.temperature_k.max(150.0);
+            let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_k;
+            let c_v = (v_gas * MOLAR_MASS_H2O_KG_MOL / rt).max(1.0e-30);
+            let p_v0 = cell.m_v / c_v;
+            let aw = self.thermo.cell_water_activity(cell);
+            let p_eq = aw * saturation_vapor_pressure_water_pa(t_k);
+            let g_pore = if k_evap > 0.0 {
+                (k_evap * c_v) / (1.0 + dt_s * k_evap)
+            } else {
+                0.0
+            };
+            let g_evap = if k_evap > 0.0 && cell.m_w > 0.0 {
+                let p_atm = self.material().ambient_pressure_pa.max(1.0);
+                let sub_boil = ((p_atm - p_eq) / (0.05 * p_atm)).clamp(0.0, 1.0);
+                let g_pore_evap =
+                    sub_boil * k_evap * (phi * cell.volume_m3 * MOLAR_MASS_H2O_KG_MOL / rt);
+                let g_raw = g_pore.max(g_pore_evap) + sub_boil * 50.0 * cell_open_g[i];
+                let h_fg = (self.thermo.vapor_enthalpy_janaf_j_kg(t_k)
+                    - self.thermo.water_enthalpy_janaf_j_kg(t_k))
+                .max(2.0e6);
+                let c_cell = self.thermo.cell_heat_capacity_j_k(cell, t_k).max(1.0e-12);
+                let k_th = self.thermo.cell_thermal_conductivity_w_m_k(cell, t_k);
+                let rho_cp = (c_cell / cell.volume_m3.max(1.0e-18)).max(1.0e5);
+                let l_th = sqrt((k_th / rho_cp * dt_s).max(1.0e-12));
+                let dims = self.cell_dims(i, cell, &deformations[i]);
+                let a_mid = (cell.volume_m3 / dims[2].max(1.0e-12)).max(dims[0] * dims[1]);
+                let c_eff = c_cell.max(rho_cp * a_mid * l_th);
+                let dp_dt = p_eq * (MOLAR_MASS_H2O_KG_MOL * h_fg) / (rt * t_k);
+                let x_w = cell.dry_basis_water();
+                let dx_probe = (0.05 * x_w).max(1.0e-4);
+                let mut probe = *cell;
+                let m_dry = cell.total_dry_solid_kg().max(1.0e-15);
+                probe.m_w = (x_w + dx_probe) * m_dry;
+                let aw_hi = self.thermo.cell_water_activity(&probe);
+                let daw_dx = ((aw_hi - aw) / dx_probe).max(0.0);
+                let dp_dmw = saturation_vapor_pressure_water_pa(t_k) * daw_dx / m_dry;
+                g_raw / (1.0 + dt_s * g_raw * ((h_fg / c_eff) * dp_dt + dp_dmw))
+            } else {
+                0.0
+            };
+            c_gas.push(c_v);
+            p0.push(p_v0);
+            p_v_eq.push(p_eq);
+            g_evap_eff.push(g_evap);
+            g_cond_cap.push(g_pore);
+            max_evap_kg.push(0.85 * cell.m_w);
+        }
+
+        let mut edges = Vec::with_capacity(int_faces.len());
+        let mut int_diag = vec![0.0_f64; n];
+        for (f, &g) in int_faces.iter().zip(&g_int) {
+            if g > 0.0 {
+                int_diag[f.left] += g;
+                int_diag[f.right] += g;
+                edges.push((f.left, f.right, g));
+            }
+        }
+
+        let mut p_v_new = p0.clone();
+        let mut total_iters = 0_usize;
+        for _iter in 0..6 {
+            let mut diag = vec![0.0_f64; n];
+            let mut rhs = vec![0.0_f64; n];
+            for i in 0..n {
+                let c_dt = c_gas[i] / dt_s;
+                let (ge, ge_rhs) = if fixed_evap_rate[i].is_nan() {
+                    (g_evap_eff[i], g_evap_eff[i] * p_v_eq[i])
+                } else {
+                    (0.0, fixed_evap_rate[i])
+                };
+                diag[i] = (c_dt + int_diag[i] + ge).max(f64::MIN_POSITIVE);
+                rhs[i] = c_dt * p0[i] + ge_rhs;
+            }
+            for of in &open_faces {
+                if of.g_active > 0.0 {
+                    diag[of.cell] += of.g_active;
+                    rhs[of.cell] += of.g_active * of.p_amb;
+                }
+            }
+            let (sol, iters) =
+                self.solve_symmetric_fgmres(&diag, &edges, &rhs, "implicit_vapor_3d", cx)?;
+            total_iters += iters;
+            p_v_new = sol;
+
+            let mut changed = false;
+            for i in 0..n {
+                if fixed_evap_rate[i].is_nan() && g_evap_eff[i] > 0.0 {
+                    let dm_evap = dt_s * g_evap_eff[i] * (p_v_eq[i] - p_v_new[i]);
+                    if dm_evap > max_evap_kg[i] {
+                        fixed_evap_rate[i] = max_evap_kg[i] / dt_s;
+                        changed = true;
+                    } else if dm_evap < 0.0 && g_evap_eff[i] > g_cond_cap[i] {
+                        g_evap_eff[i] = g_cond_cap[i];
+                        changed = true;
+                    }
+                }
+            }
+            for of in &mut open_faces {
+                if of.g_active > 0.0 {
+                    let dm_in = dt_s * of.g_active * (of.p_amb - p_v_new[of.cell]);
+                    if dm_in > 0.0 {
+                        let raw_cond = dt_s * of.g_orig * (of.p_amb - p_v_eq[of.cell]).max(0.0);
+                        of.condensing_film = true;
+                        of.raw_cond_kg = raw_cond.max(dm_in);
+                        of.g_active = 0.0;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let temps: Vec<f64> = cells.iter().map(|c| c.temperature_k).collect();
+        for (f, &g) in int_faces.iter().zip(&g_int) {
+            if g <= 0.0 {
+                continue;
+            }
+            let dm = dt_s * g * (p_v_new[f.left] - p_v_new[f.right]);
+            let h_up = if dm >= 0.0 {
+                self.thermo.vapor_enthalpy_janaf_j_kg(temps[f.left])
+            } else {
+                self.thermo.vapor_enthalpy_janaf_j_kg(temps[f.right])
+            };
+            cells[f.left].m_v -= dm;
+            cells[f.right].m_v += dm;
+            cells[f.left].total_enthalpy_j -= dm * h_up;
+            cells[f.right].total_enthalpy_j += dm * h_up;
+        }
+
+        for i in 0..n {
+            let dm_evap = if fixed_evap_rate[i].is_nan() {
+                dt_s * g_evap_eff[i] * (p_v_eq[i] - p_v_new[i])
+            } else {
+                fixed_evap_rate[i] * dt_s
+            };
+            let dm_clamped = dm_evap.clamp(-cells[i].m_v.max(0.0), cells[i].m_w);
+            cells[i].m_w = (cells[i].m_w - dm_clamped).max(0.0);
+            cells[i].m_v = (cells[i].m_v + dm_clamped).max(0.0);
+        }
+
+        let (mut bdry_m, mut bdry_h) = (0.0, 0.0);
+        let mut films = vec![None; n_bfaces];
+        for of in &open_faces {
+            if of.condensing_film {
+                let raw_dm_v = of.raw_cond_kg;
+                let dm_v = raw_dm_v.min(of.max_cond);
+                films[of.face_idx] = self.thermo.condensate_film(
+                    &cells[of.cell],
+                    (raw_dm_v - dm_v).max(0.0),
+                    of.area_m2,
+                    dt_s,
+                    of.t_amb,
+                    of.p_amb,
+                );
+                cells[of.cell].m_w += dm_v;
+                let dh = dm_v * self.thermo.vapor_enthalpy_janaf_j_kg(of.t_amb);
+                cells[of.cell].total_enthalpy_j += dh;
+                bdry_m += dm_v;
+                bdry_h += dh;
+            } else if of.g_active > 0.0 {
+                let dm_in = dt_s * of.g_active * (of.p_amb - p_v_new[of.cell]);
+                if dm_in < 0.0 {
+                    let take_v = (-dm_in).min(cells[of.cell].m_v);
+                    cells[of.cell].m_v = (cells[of.cell].m_v - take_v).max(0.0);
+                    let take_w = ((-dm_in) - take_v).min(cells[of.cell].m_w);
+                    cells[of.cell].m_w = (cells[of.cell].m_w - take_w).max(0.0);
+                    let actual_in = -(take_v + take_w);
+                    let dh =
+                        actual_in * self.thermo.vapor_enthalpy_janaf_j_kg(cells[of.cell].temperature_k);
+                    cells[of.cell].total_enthalpy_j += dh;
+                    bdry_m += actual_in;
+                    bdry_h += dh;
+                }
+            }
+        }
+        for cell in cells.iter_mut() {
+            if cell.m_v < 0.0 && cell.m_v > -1.0e-18 {
+                cell.m_v = 0.0;
+            }
+        }
+        Ok((bdry_m, bdry_h, total_iters, films))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2158,6 +2723,7 @@ impl PorousSolver3d {
         deformations: &[DeformationTensor3d],
         dt_s: f64,
         bc: BoundaryCondition3d,
+        do_water_vapor_exchange: bool,
     ) -> (f64, f64, Vec<Option<(f64, f64)>>) {
         let mut faces = Vec::new();
         let mut n_faces = 0_usize;
@@ -2182,7 +2748,6 @@ impl PorousSolver3d {
             } = bf.mode
             {
                 let (m, h, film) = self.apply_convective_face_mass_3d(
-                    bf.cell,
                     &mut cells[bf.cell],
                     bf.area_m2,
                     bf.half_dx_m,
@@ -2193,6 +2758,7 @@ impl PorousSolver3d {
                     p_ambient_pa,
                     surface_oil_film,
                     oil_transfer_conductance_m_per_pa_s,
+                    do_water_vapor_exchange,
                 );
                 tot_m += m;
                 tot_h += h;
@@ -2205,7 +2771,6 @@ impl PorousSolver3d {
     #[allow(clippy::too_many_arguments)]
     fn apply_convective_face_mass_3d(
         &self,
-        cell_idx: usize,
         cell: &mut PorousCellState,
         area_m2: f64,
         half_dx_m: f64,
@@ -2216,6 +2781,7 @@ impl PorousSolver3d {
         p_ambient_pa: f64,
         surface_oil_film: bool,
         oil_conductance_m_per_pa_s: f64,
+        do_water_vapor_exchange: bool,
     ) -> (f64, f64, Option<(f64, f64)>) {
         let mut dm_sum = 0.0;
         let mut dh_sum = 0.0;
@@ -2229,21 +2795,27 @@ impl PorousSolver3d {
                 h_mass_m_s,
                 t_ambient_k,
                 p_vapor_ambient_pa,
+                do_water_vapor_exchange,
             );
             dm_sum += dm_v;
             dh_sum += dh_v;
             film = f;
         }
+        let allow_air_inflow = !surface_oil_film && h_mass_m_s > 0.0;
         if h_mass_m_s > 0.0 || surface_oil_film {
-            let (dm_vent, dh_vent) =
-                self.apply_face_gas_venting_3d(cell, area_m2, half_dx_m, dt_s, p_ambient_pa);
+            let (dm_vent, dh_vent) = self.apply_face_gas_venting_3d(
+                cell,
+                area_m2,
+                half_dx_m,
+                dt_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                allow_air_inflow,
+            );
             dm_sum += dm_vent;
             dh_sum += dh_vent;
         }
-        let (dm_drip, dh_drip) =
-            self.apply_face_drip_3d(cell_idx, cell, area_m2, 2.0 * half_dx_m, dt_s);
-        dm_sum += dm_drip;
-        dh_sum += dh_drip;
 
         if surface_oil_film && oil_conductance_m_per_pa_s > 0.0 {
             let (dm_o, dh_o) = self.apply_face_oil_imbibition_3d(
@@ -2260,6 +2832,7 @@ impl PorousSolver3d {
         (dm_sum, dh_sum, film)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_face_vapor_convection_3d(
         &self,
         cell: &mut PorousCellState,
@@ -2268,49 +2841,60 @@ impl PorousSolver3d {
         h_mass_m_s: f64,
         t_ambient_k: f64,
         p_vapor_ambient_pa: f64,
+        do_water_vapor_exchange: bool,
     ) -> (f64, f64, Option<(f64, f64)>) {
         let rho_s = self.material().solid_density_kg_m3;
         let (_, _, p_co2, p_etoh) = cell.gas_pressures_pa(rho_s);
         let t_film = 0.5 * (cell.temperature_k + t_ambient_k);
         let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film;
 
-        let aw = self.thermo.cell_water_activity(cell);
-        let p_v_surf = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
-        let raw_dm_v =
-            dt_s * area_m2 * h_mass_m_s * (p_vapor_ambient_pa - p_v_surf) * MOLAR_MASS_H2O_KG_MOL
+        let mut dm_sum = 0.0;
+        let mut dh_sum = 0.0;
+        let mut film = None;
+        if do_water_vapor_exchange {
+            let aw = self.thermo.cell_water_activity(cell);
+            let p_v_surf = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
+            let raw_dm_v = dt_s
+                * area_m2
+                * h_mass_m_s
+                * (p_vapor_ambient_pa - p_v_surf)
+                * MOLAR_MASS_H2O_KG_MOL
                 / rt;
-        let max_out = 0.85 * (cell.m_v + cell.m_w);
-        let phi = cell.porosity(rho_s);
-        let (_, _, _, s_g) = cell.saturations(rho_s);
-        let max_cond =
-            (0.25 * phi * (s_g - GAS_SATURATION_FLOOR).max(0.0) * cell.volume_m3 * RHO_WATER_KG_M3)
+            let max_out = 0.85 * (cell.m_v + cell.m_w);
+            let phi = cell.porosity(rho_s);
+            let (_, _, _, s_g) = cell.saturations(rho_s);
+            let max_cond = (0.25
+                * phi
+                * (s_g - GAS_SATURATION_FLOOR).max(0.0)
+                * cell.volume_m3
+                * RHO_WATER_KG_M3)
                 .max(0.0);
-        let dm_v = raw_dm_v.clamp(-max_out, max_cond);
-        // As the 1D face: what the pores cannot take condenses, gives up its heat, runs off.
-        let film = self.thermo.condensate_film(
-            cell,
-            raw_dm_v - dm_v.max(0.0),
-            area_m2,
-            dt_s,
-            t_ambient_k,
-            p_vapor_ambient_pa,
-        );
-        if dm_v >= 0.0 {
-            cell.m_w += dm_v;
-        } else {
-            let take_v = (-dm_v).min(cell.m_v);
-            cell.m_v -= take_v;
-            let take_w = ((-dm_v) - take_v).min(cell.m_w);
-            cell.m_w -= take_w;
+            let dm_v = raw_dm_v.clamp(-max_out, max_cond);
+            film = self.thermo.condensate_film(
+                cell,
+                raw_dm_v - dm_v.max(0.0),
+                area_m2,
+                dt_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+            );
+            if dm_v >= 0.0 {
+                cell.m_w += dm_v;
+            } else {
+                let take_v = (-dm_v).min(cell.m_v);
+                cell.m_v -= take_v;
+                let take_w = ((-dm_v) - take_v).min(cell.m_w);
+                cell.m_w -= take_w;
+            }
+            let h_v = if dm_v >= 0.0 {
+                self.thermo.vapor_enthalpy_janaf_j_kg(t_ambient_k)
+            } else {
+                self.thermo.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
+            };
+            cell.total_enthalpy_j += dm_v * h_v;
+            dm_sum += dm_v;
+            dh_sum += dm_v * h_v;
         }
-        let h_v = if dm_v >= 0.0 {
-            self.thermo.vapor_enthalpy_janaf_j_kg(t_ambient_k)
-        } else {
-            self.thermo.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
-        };
-        cell.total_enthalpy_j += dm_v * h_v;
-        let mut dm_sum = dm_v;
-        let mut dh_sum = dm_v * h_v;
 
         if cell.m_etoh_v > 0.0 && p_etoh > 0.0 {
             let dm_e = (-dt_s * area_m2 * h_mass_m_s * p_etoh * MOLAR_MASS_ETOH_KG_MOL / rt)
@@ -2371,13 +2955,17 @@ impl PorousSolver3d {
         (dm_o, dm_o * h_o)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_face_gas_venting_3d(
         &self,
         cell: &mut PorousCellState,
         area_m2: f64,
         half_dx_m: f64,
         dt_s: f64,
+        t_ambient_k: f64,
+        p_vapor_ambient_pa: f64,
         p_ambient_pa: f64,
+        allow_air_inflow: bool,
     ) -> (f64, f64) {
         let cap = &self.material().capillary;
         if cap.intrinsic_permeability_m2 <= 0.0 {
@@ -2419,6 +3007,33 @@ impl PorousSolver3d {
             cell.total_enthalpy_j += dh;
             dm_sum -= dm_out;
             dh_sum += dh;
+        } else if allow_air_inflow && p_g < p_ambient_pa && p_ambient_pa > 0.0 {
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let p_v_amb = p_vapor_ambient_pa.clamp(0.0, p_ambient_pa);
+            let p_a_amb = (p_ambient_pa - p_v_amb).max(0.0);
+            let rt_amb = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_ambient_k.max(150.0);
+            let rho_v_amb = p_v_amb * MOLAR_MASS_H2O_KG_MOL / rt_amb;
+            let rho_a_amb = p_a_amb * MOLAR_MASS_AIR_KG_MOL / rt_amb;
+            let rho_amb = (rho_v_amb + rho_a_amb).max(1.0e-12);
+            let y_v_amb = rho_v_amb / rho_amb;
+            let y_a_amb = 1.0 - y_v_amb;
+            let inv_m_amb = y_v_amb / MOLAR_MASS_H2O_KG_MOL + y_a_amb / MOLAR_MASS_AIR_KG_MOL;
+            let dm_eq = ((p_ambient_pa - p_g) * v_gas
+                / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * cell.temperature_k.max(150.0) * inv_m_amb))
+                .max(0.0);
+            let raw_in = dt_s * rho_amb * g_vol * (p_ambient_pa - p_g);
+            let dm_in = raw_in.min(dm_eq);
+            if dm_in > 0.0 {
+                let dv = dm_in * y_v_amb;
+                let da = dm_in * y_a_amb;
+                cell.m_v += dv;
+                cell.m_a += da;
+                let dh = dv * self.thermo.vapor_enthalpy_janaf_j_kg(t_ambient_k)
+                    + da * (CP_DRY_AIR_J_KG_K * (t_ambient_k - JANAF_REFERENCE_TEMPERATURE_K));
+                cell.total_enthalpy_j += dh;
+                dm_sum += dm_in;
+                dh_sum += dh;
+            }
         }
 
         if cap.evaporation_rate_coeff_per_s > 0.0 && cell.m_w > 0.0 {
@@ -2456,37 +3071,12 @@ impl PorousSolver3d {
         (dm_sum, dh_sum)
     }
 
-    fn apply_face_drip_3d(
-        &self,
-        cell_idx: usize,
-        cell: &mut PorousCellState,
-        area_m2: f64,
-        dx_surf_m: f64,
-        dt_s: f64,
-    ) -> (f64, f64) {
-        let p_exp = self.cell_expulsion_pressure_pa(cell_idx, cell);
-        let cap = &self.material().capillary;
-        if p_exp <= 0.0 || cap.intrinsic_permeability_m2 <= 0.0 || cell.m_w <= 0.0 {
-            return (0.0, 0.0);
-        }
-        let rho_s = self.material().solid_density_kg_m3;
-        let (s_w, s_ice, s_o, s_g) = cell.saturations(rho_s);
-        let (_, _, k_rw, _) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
-        let k_w_perm = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
-        let raw_drip = -dt_s
-            * area_m2
-            * RHO_WATER_KG_M3
-            * (k_rw * k_w_perm / MU_WATER_REF_PA_S)
-            * (p_exp / dx_surf_m.max(1.0e-4));
-        let dm_drip = raw_drip.max(-0.35 * cell.m_w);
-        cell.m_w += dm_drip;
-        let h_w = self.thermo.water_enthalpy_janaf_j_kg(cell.temperature_k);
-        cell.total_enthalpy_j += dm_drip * h_w;
-        (dm_drip, dm_drip * h_w)
-    }
-
-    fn step_local_evaporation_3d(&self, cells: &mut [PorousCellState], dt_s: f64) {
-        let k_evap = self.material().capillary.evaporation_rate_coeff_per_s;
+    fn step_local_evaporation_3d(&self, cells: &mut [PorousCellState], dt_s: f64, do_water: bool) {
+        let k_evap = if do_water {
+            self.material().capillary.evaporation_rate_coeff_per_s
+        } else {
+            0.0
+        };
         let k_etoh = self.material().capillary.ethanol_evap_rate_coeff_per_s;
         if k_evap <= 0.0 && k_etoh <= 0.0 {
             return;
@@ -2696,6 +3286,65 @@ impl PorousSolver3d {
         });
 
         (power, bdry_power, diag_g, edges_g)
+    }
+
+    fn solve_asymmetric_fgmres(
+        &self,
+        diag: &[f64],
+        edges: &[(usize, usize, f64, f64)],
+        rhs: &[f64],
+        stage: &'static str,
+        cx: &Cx<'_>,
+    ) -> Result<(Vec<f64>, usize), PorousError> {
+        cx.checkpoint()?;
+        let op = AsymmetricStencilLinearOp { diag, edges };
+        let inv_diag: Vec<f64> = diag
+            .iter()
+            .map(|&d| if d.abs() > 1.0e-30 { 1.0 / d } else { 1.0 })
+            .collect();
+        let precond = JacobiPrecond {
+            inv_diag: &inv_diag,
+        };
+        let restart = self.step_config.krylov_restart.min(diag.len().max(1));
+        let mut fgmres = FgmresState::new(rhs, restart);
+        let outcome = fgmres.run_cancellable(
+            &op,
+            &precond,
+            rhs,
+            self.step_config.krylov_tol,
+            self.step_config.krylov_max_cycles,
+            cx,
+        );
+        match outcome.progress {
+            SolverRunProgress::Paused => {
+                cx.checkpoint()?;
+                return Err(PorousError::SolverConvergence {
+                    stage,
+                    residual: outcome.report.rel_residual,
+                    tolerance: self.step_config.krylov_tol,
+                });
+            }
+            SolverRunProgress::Complete => {}
+            SolverRunProgress::CallbackPanicked(_)
+            | SolverRunProgress::OperatorFailed(_)
+            | SolverRunProgress::DimensionMismatch { .. } => {
+                return Err(PorousError::SolverConvergence {
+                    stage,
+                    residual: f64::INFINITY,
+                    tolerance: self.step_config.krylov_tol,
+                });
+            }
+        }
+        if !fgmres.x.iter().all(|v| v.is_finite())
+            || outcome.report.rel_residual > (self.step_config.krylov_tol * 1.0e4).max(1.0e-7)
+        {
+            return Err(PorousError::SolverConvergence {
+                stage,
+                residual: outcome.report.rel_residual,
+                tolerance: self.step_config.krylov_tol,
+            });
+        }
+        Ok((fgmres.x, outcome.report.iters))
     }
 
     fn solve_symmetric_fgmres(
@@ -3110,6 +3759,14 @@ impl PorousBody3d {
                 .step_kinetics_all_cells(&mut cells_pre, dt_s, cx)?;
 
         // Step B: interior 3D multiphase mass + direct gas stream inflow + evaporation.
+        let bc_ins = BoundaryCondition3d {
+            x_neg: FaceFluxMode::Insulated,
+            x_pos: FaceFluxMode::Insulated,
+            y_neg: FaceFluxMode::Insulated,
+            y_pos: FaceFluxMode::Insulated,
+            z_neg: FaceFluxMode::Insulated,
+            z_pos: FaceFluxMode::Insulated,
+        };
         if self.solver.material().capillary.intrinsic_permeability_m2 > 0.0
             || self
                 .solver
@@ -3122,6 +3779,8 @@ impl PorousBody3d {
                 &mut cells_pre,
                 &deform_pre,
                 dt_s,
+                bc_ins,
+                true,
                 cx,
             )?;
         }
@@ -3133,7 +3792,8 @@ impl PorousBody3d {
             old.aux_gas_kg,
             dt_s,
         )?;
-        self.solver.step_local_evaporation_3d(&mut cells_pre, dt_s);
+        self.solver
+            .step_local_evaporation_3d(&mut cells_pre, dt_s, true);
         for (idx, cell) in cells_pre.iter_mut().enumerate() {
             if idx.is_multiple_of(CANCEL_TILE_STRIDE) {
                 cx.checkpoint()?;
@@ -4975,8 +5635,9 @@ struct BoundaryFace3d {
 
 #[derive(Clone, Copy)]
 struct CellTransport3d {
+    s_w: f64,
+    s_e: f64,
     p_g: f64,
-    p_c: f64,
     p_exp: f64,
     k_rw: f64,
     k_rg: f64,
@@ -4988,7 +5649,6 @@ struct CellTransport3d {
     y_v: f64,
     y_co2: f64,
     y_etoh: f64,
-    x_w: f64,
     rho_s_bulk: f64,
 }
 
@@ -4998,6 +5658,78 @@ struct ThermalSolveOut3d {
     residual: f64,
     newton_iters: usize,
     krylov_iters: usize,
+}
+
+struct AsymmetricStencilLinearOp<'a> {
+    diag: &'a [f64],
+    /// `(u, v, w_uv, w_vu)` where row `u` subtracts `w_uv * x[v]` and row `v` subtracts `w_vu * x[u]`.
+    edges: &'a [(usize, usize, f64, f64)],
+}
+
+impl LinearOp for AsymmetricStencilLinearOp<'_> {
+    fn n(&self) -> usize {
+        self.diag.len()
+    }
+
+    fn apply(&self, x: &[f64], y: &mut [f64]) {
+        for (i, slot) in y.iter_mut().enumerate() {
+            *slot = self.diag[i] * x[i];
+        }
+        for &(u, v, w_uv, w_vu) in self.edges {
+            y[u] -= w_uv * x[v];
+            y[v] -= w_vu * x[u];
+        }
+    }
+
+    fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
+        for (i, slot) in y.iter_mut().enumerate() {
+            *slot = self.diag[i] * x[i];
+        }
+        for &(u, v, w_uv, w_vu) in self.edges {
+            y[u] -= w_vu * x[v];
+            y[v] -= w_uv * x[u];
+        }
+    }
+
+    fn apply_controlled(
+        &self,
+        x: &[f64],
+        y: &mut [f64],
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<(), OperatorApplyError> {
+        let n = self.diag.len();
+        if x.len() != n {
+            return Err(OperatorApplyError::DimensionMismatch {
+                buffer: "input",
+                expected: n,
+                actual: x.len(),
+            });
+        }
+        if y.len() != n {
+            return Err(OperatorApplyError::DimensionMismatch {
+                buffer: "output",
+                expected: n,
+                actual: y.len(),
+            });
+        }
+        if cancelled() {
+            return Err(OperatorApplyError::Interrupted);
+        }
+        for (i, slot) in y.iter_mut().enumerate() {
+            *slot = self.diag[i] * x[i];
+        }
+        for (idx, &(u, v, w_uv, w_vu)) in self.edges.iter().enumerate() {
+            if idx.is_multiple_of(64) && cancelled() {
+                return Err(OperatorApplyError::Interrupted);
+            }
+            y[u] -= w_uv * x[v];
+            y[v] -= w_vu * x[u];
+        }
+        if cancelled() {
+            return Err(OperatorApplyError::Interrupted);
+        }
+        Ok(())
+    }
 }
 
 struct StencilLinearOp<'a> {
