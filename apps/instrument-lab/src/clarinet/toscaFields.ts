@@ -59,21 +59,31 @@ function sheet(cols:number,rows:number,width:number,depth:number,height:number,t
   geom.boundingSphere=new T.Sphere(new T.Vector3(),Math.hypot(width/2,depth/2,height));
   const dx=width/(cols-1),dy=depth/(rows-1);
   function fill(value:(i:number,j:number,k:number)=>number){
+    // PlaneGeometry stores plain Float32 triples for positions and normals, pairs for UVs.
+    const positions=pos.array,normals=normal.array,uvs=uv.array;
     for(let j=0,k=0;j<rows;j++)for(let i=0;i<cols;i++,k++){
       const p=value(i,j,k);
       const level=clamp(time?p/2600:Math.asinh(p/p0)/extent,-1,1);
-      pos.setZ(k,height*level);
+      positions[3*k+2]=height*level;
       const grid=time?(i%8===0||j%6===0):(i%10===0||j%10===0);
-      uv.setXY(k,.5+.5*level,grid?.75:.25);
+      uvs[2*k]=.5+.5*level;
+      uvs[2*k+1]=grid?.75:.25;
     }
     // Analytic graph normals from the same slopes, one pass, no face list
     // traversal or temporary vectors at each 6 kHz probe replay step.
-    for(let j=0,k=0;j<rows;j++)for(let i=0;i<cols;i++,k++){
-      const l=+(i>0),r=+(i<cols-1),a=+(j>0),b=+(j<rows-1);
-      const x=(pos.getZ(k-l)-pos.getZ(k+r))/(dx*(l+r));
-      const y=(pos.getZ(k+b*cols)-pos.getZ(k-a*cols))/(dy*(a+b));
-      const inv=1/Math.sqrt(1+x*x+y*y);
-      normal.setXYZ(k,x*inv,y*inv,inv);
+    const stride=3*cols;
+    for(let j=0,z=2;j<rows;j++){
+      const a=+(j>0),b=+(j<rows-1);
+      const above=a*stride,below=b*stride,span=dy*(a+b);
+      for(let i=0;i<cols;i++,z+=3){
+        const l=+(i>0),r=+(i<cols-1);
+        const x=(positions[z-3*l]!-positions[z+3*r]!)/(dx*(l+r));
+        const y=(positions[z+below]!-positions[z-above]!)/span;
+        const inv=1/Math.sqrt(1+x*x+y*y);
+        normals[z-2]=x*inv;
+        normals[z-1]=y*inv;
+        normals[z]=inv;
+      }
     }
     pos.needsUpdate=normal.needsUpdate=uv.needsUpdate=true;
   }
