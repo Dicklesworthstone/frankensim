@@ -305,7 +305,8 @@ function gridMap(meta:Metadata){
     amp[k]=r<.023?0:1.20410543*rate/(4*Math.PI*r);
     delay[k]=r*rate/343.233814;
   }
-  return {image,ctx,data,width,height,amp,delay,toX,toY};
+  const values=new Float32Array(width*height);
+  return {image,ctx,data,width,height,amp,delay,toX,toY,values,dx};
 }
 function layout(w:number,h:number,width:number,height:number){
   const ruler=w>650?Math.min(226,w*.27):0;
@@ -320,10 +321,11 @@ export function position(e:MouseEvent){
   const u=Math.floor((e.offsetX-left)/z),v=Math.floor((e.offsetY-top)/z);
   if(u>=0&&v>=0&&u<width&&v<height)return u+v*width;
 }
-export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
+// The two views share the same spatial samples, observation point and
+// invalid-history mask. Keep the signed pressure before display mapping.
+export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
   kernel??=gridMap(meta);
-  const {image,ctx,data,width,height,amp,delay,toX,toY}=kernel;
-  const {c,w,h,line,label,dot}=canvas('physics');
+  const {width,height,amp,delay,toX,toY,values,dx}=kernel;
   const v=lens.channels.slice(51,69);
   const theta=angles[ear]!*Math.PI/180;
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
@@ -345,6 +347,17 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
       if(n===index)terms[j]=pressure;
     }
     if(n===index){total=p;arrived=valid;}
+    values[n]=valid?p:NaN;
+  }
+  return {values,width,height,dx,originX:toX(0),originY:toY(0),terms,total,arrived,index,isolated,ear,angles,point};
+}
+export type Radiation=ReturnType<typeof soundField>;
+export function radiation(field:Radiation,meta:Metadata){
+  const {image,ctx,data,toX,toY}=kernel!;
+  const {width,height,values,terms,total,arrived,index,isolated,ear,angles,point}=field;
+  const {c,w,h,line,label,dot}=canvas('physics');
+  for(let n=0;n<values.length;n++){
+    const p=values[n]!,valid=Number.isFinite(p);
     const u=valid?Math.min(1,Math.sqrt(Math.abs(p)/.6)):0;
     const t=n*4;
     data.data[t]=valid?10+(p<0?24:245)*u:44;

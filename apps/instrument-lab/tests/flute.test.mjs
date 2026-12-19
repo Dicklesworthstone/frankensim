@@ -4,7 +4,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { plateMode } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
+
+test('G1. The 3D clamped cover preserves the mean and effective mass from fs-duct',()=>{
+  assert.equal(plateMode(1),0);
+  assert.equal(plateMode(0),3);
+  const n=4096;
+  let mean=0,square=0;
+  for(let j=0;j<n;j++){
+    const r=(j+.5)/n,shape=plateMode(r);
+    mean+=shape*2*r/n;
+    square+=shape*shape*2*r/n;
+  }
+  assert.ok(Math.abs(mean-1)<1e-7);
+  assert.ok(Math.abs(square-9/5)<1e-7);
+});
 
 test('G1. A travelling pulse, its reflection and a rigid end',()=>{
   assert.deepEqual(splitWave(50,.125,400),[50,0]);

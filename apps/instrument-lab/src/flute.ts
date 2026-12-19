@@ -2,7 +2,7 @@ import './flute.css';
 import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { stage } from './fluteStage';
-import { travelling, wavePoint, playerRoll } from './flutePlots';
+import { travelling, wavePoint, playerRoll, soundField } from './flutePlots';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
 const press=(b:HTMLElement,v:boolean)=>b.setAttribute('aria-pressed',String(v));
@@ -52,6 +52,7 @@ async function start(){
   let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
   let station=12;
   let focus=0,airflow=true;
+  let cutJet=true,cutBore=true,relief=true,compareCovers=false;
   let lens:Lens|undefined, zoom=0,step=count/2,phase=3,slow=false,hover=-1,solo=-1;
   const jetMode=()=>view===2&&!!lens;
   const probeIndex=()=>jetMode()?4*step+phase:step;
@@ -80,16 +81,16 @@ async function start(){
     [15,0,'The bass returns','Listen for the line below the broken chords.'],
     [17,1,'The first cadence','The long E leaves the fingers still as the air continues to pulse.',.475,.33],
     [20,0,'The return','The opening comes back with lighter touches of the tongue.'],
-    [23,3,'Pressure nodes','Each narrow waist marks a place where the pressure changes very little.'],
+    [23,3,'Pressure nodes','Each dark band marks a place where the pressure changes very little.'],
     [26,1,'Cross fingerings','For the highest notes the player closes some holes beyond the first open one.',.408,.255],
     [30,2,'The tongue','A break in the stream separates two notes. A continuous stream binds them.'],
     [33,0,'A second route','The running line approaches the cadence again. This time it carries on.'],
     [38,1,'The second ending','Follow the sudden drop from the high notes to the low E.',.281,.508],
-    [41,3,'The air column','Pressure moves inside the flute. The spikes show flow out of the openings.'],
+    [41,3,'The air column','Listen for the change of register. The mint stems show how much air oscillates at each opening.'],
     [45,0,'An answering line','Listen for the lower voice as it interrupts the rising figures.'],
     [48,1,'The right hand','The pads seal their chimneys one by one. Look for the dark ring of air under each cup.',.52,.38],
     [51,2,'The returning wave','The bore pushes back on the jet. The edge turns that motion into another pressure pulse.'],
-    [54,3,'Another register','Watch for a second bulge of pressure as the melody leaps upward.'],
+    [54,3,'Another register','Watch for a second bright band of pressure as the melody leaps upward.'],
     [57,1,'The descent','The lower register brings the foot joint back into play.',.27,.54],
     [61,0,'The last ascent','The player keeps the air moving as the arpeggios climb.'],
     [65,3,'High A','Count the pressure lobes that survive as the last note fades.'],
@@ -104,7 +105,7 @@ async function start(){
     el('bill').style.display=i===0?'block':'none';
     el('scene-title').textContent=title;
     el('scene-caption').textContent=caption;
-    el('legend').textContent=angle===3?'RMS pressure · 0 to 400 Pa':'';
+    el('legend').textContent=angle===3?'RMS pressure · 0 to 400 Pa · height ×3':'';
     return {angle,from,to,phase:motion.matches?.5:u*u*(3-2*u)};
   }
   const options=bars.map((index,j)=>{
@@ -218,11 +219,17 @@ async function start(){
     el('hint').hidden=!!zoom;
     el('hint').textContent=view===9?'Click the line to seek':view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
       view===2?'Drag to orbit the lip plate':'Drag to rotate · Click a key';
-    for(const id of ['stage','camera','overlay','renderer'])el(id).hidden=view>3;
-    el('physics').hidden=view<4;
+    const plates=view===7&&compareCovers&&!!other;
+    const scene3d=view<4||view===4&&relief||plates;
+    if(plates)el('hint').textContent='Drag to rotate · Choose a vent below';
+    for(const id of ['stage','camera','overlay','renderer'])el(id).hidden=!scene3d;
+    el('physics').hidden=scene3d;
     el('feedback').hidden=view!==0||focus!==0;
     el('angles3d').hidden=view!==0;
     el('air').hidden=view!==0&&view!==1;
+    el('section').hidden=(view<2||view>4)&&view!==7;
+    el('section').textContent=view===7?(compareCovers?'Wall traces':'3D covers'):
+      view===4?(relief?'Flat map':'3D pressure'):view===2?(cutJet?'Show lip plate':'Cut through jet'):(cutBore?'Pressure envelope':'Cut through bore');
     group('angles3d',focus);
     press(button('air'),airflow);
     el('solo').hidden=view!==4;
@@ -230,25 +237,29 @@ async function start(){
     el('solo').textContent=solo<0?'All openings':solo===0?'Mouth only':'Vent '+(solo-1);
     el('legend').textContent=[
       '', '', '',
-      lens?'Blue  −420 Pa     ·     Amber  +420 Pa':'RMS pressure   0 — 400 Pa    ·    Spikes show flow',
-      'Direct pressure   −0.6 to +0.6 Pa   ·   Grey precedes capture',
+      (lens?'Blue  −420 Pa   ·   Amber  +420 Pa':'RMS pressure   0 — 400 Pa')+(cutBore?'   ·   Height ×3':'   ·   Spikes show flow'),
+      relief?'±0.6 Pa   ·   Grey precedes capture':'Direct pressure   −0.6 to +0.6 Pa   ·   Grey precedes capture',
       'Positive bore power enters the tube','',
       '1 nm is one billionth of a metre',
       '', '',
     ][view]!;
     el('caption').textContent=[
       !airflow?'Orbit the flute or select a close-up. Turn on Airflow to trace the pressure inside and see which openings carry the sound.':
-      'The amber contour traces pressure inside the bore. The plumes show flow through the vents. '+(lens?'Mint points out, blue points in.':'Both show RMS over 8.33 ms. Select Slow motion for signed flow.'),
+      'The contour traces pressure along the bore. '+(lens?'Mint arrows point out and blue arrows point in.':'Mint stems show flow at the mouth, foot and vents. Both readings are RMS over 8.33 ms. Choose Slow motion for direction.'),
       'These cups pivot with the pad commands. A wide opening need not carry much flow. Select Vent flow and compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
       lens?'Next split stops as the centre of the jet crosses the knife. Step back once to see which side it came from. The jet moves every 5.21 µs. The other probes describe the enclosing audio sample.':
         'The lip slot sends air towards the sharp edge. The ribbon spans the deflections recorded over 8.33 ms. Choose Slow motion to follow a single disturbance along the jet.',
+      cutBore&&lens?'Amber marks compression and blue marks rarefaction. Follow the white arrows through a pressure node. Click a vent to read velocity and instantaneous power at the nearest station. Positive power travels toward the foot.':
+      cutBore&&!take.meta.study?'The dark bands are pressure nodes. Compare them with the open cups and the mint flow markers. Choose Slow motion to see which way the air moves through a node.':
       lens?'Blue marks rarefaction and amber marks compression. Where the colour reverses, look for a narrow waist that stays put as air moves.'+(take.meta.study?' Count these pressure nodes at each 700 Pa hold.':''):
         take.meta.study?'White follows the current pressure envelope. Compare the gold and green curves at the two holds. The second has a new waist near 160 mm. Click the chart to measure a vent.':
         'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent to compare RMS pressure here with the signed sample on the probe.',
-      'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
+      relief?'Height shows direct pressure on a horizontal plane. Click a peak or trough. The blue and amber bars add the negative and positive contributions at that point. Look for a quiet spot where two large contributions cancel.':
+        'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
       'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. The bars average this capture.',
       'Each bright ridge is a frequency reaching the microphone. Follow the lowest ridge and its multiples. Click to seek. The colour spans −77 to −10 dBFS in a 2,048-sample Hann window.',
       large.disabled?'The vent stays open, so the air inside never presses on this cover. Try cover 4 to find a bend.':
+      plates?'The rims stay fixed. Each centre moves three times as far as the mean bend on Wall traces. Find peak flexure to compare the two metals at one instant. The dashed line shows the resting diameter.':
         'At the line, compare the two tube walls. Below, a closed cover bends like a tiny drumhead. Choose a pair and find its strongest bend. The curves and bars are sampled at 120 Hz.',
       'Time runs down both maps. Amber marks compression and blue marks rarefaction. The arrows follow air velocity. Click a stripe to stop at that place and instant.',
       'Mint notes lie below D5. Amber notes lie above the break. Watch for dips in pressure as the tongue touches. A mint peak shows air drawn in during a rest.',
@@ -295,7 +306,15 @@ async function start(){
       if(peak>1e-6)vent=f.flow.slice(2).findIndex(v=>Math.abs(v)===peak);
     }
     const shot=concert?direct(s):undefined;
-    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow);
+    const channel=sound.numberOfChannels===1?0:ear;
+    const map=view===4&&lens&&!concert?soundField(lens,step,m,m.mics[mic]!.angles,channel,solo,point):undefined;
+    let covers;
+    if(view===7&&compareCovers&&other){
+      const ag=take.gold?other:take,au=take.gold?take:other;
+      covers={radius:m.holes[vent]![1]!,silver:ag.shell(f.index)[33+vent]!,gold:au.shell(f.index)[33+vent]!};
+    }
+    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow,
+      view===2?cutJet:cutBore,!!source||slow,relief?map:undefined,covers);
     if(concert){
       el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
       return;
@@ -331,14 +350,13 @@ async function start(){
       signed(track[ix]!*(pa?1:1e6),0)+(pa?' Pa':' mL/s');
     scope('response',track,ix,[.00055,225,900,.0004][choice]!);
     const audio=lens?closeAudio:liveAudio;
-    const channel=sound.numberOfChannels===1?0:ear;
     sound.copyFromChannel(audio,channel,first);
     el('pressure').textContent=signed((audio[sample]??0)*1000*m.fullScale,0)+' mPa';
     scope('sound',audio,sample,.4);
-    if(view===4&&lens)radiation(lens,step,m,m.mics[mic]!.angles,channel,solo,point);
+    if(map&&!relief)radiation(map,m);
     if(view===5&&lens)work(lens,step);
     if(view===6)spectrum(sound,channel,s,hover);
-    if(view===7)walls(take,other,f.index,vent);
+    if(view===7&&!covers)walls(take,other,f.index,vent);
     if(view===8&&lens)travelling(m,f,lens,step,station,take.gold);
     if(view===9){
       playerRoll(take,s,from,end,n);
@@ -516,6 +534,13 @@ async function start(){
   buttons('#views').forEach((b,i)=>b.onclick=()=>choose(i));
   buttons('#angles3d').forEach((b,i)=>b.onclick=()=>{focus=i;refresh(true);});
   button('air').onclick=()=>{airflow=!airflow;refresh();};
+  button('section').onclick=()=>{
+    if(view===2)cutJet=!cutJet;
+    if(view===3)cutBore=!cutBore;
+    if(view===4)relief=!relief;
+    if(view===7)compareCovers=!compareCovers;
+    refresh(true);
+  };
   buttons('#zoom').forEach((b,i)=>b.onclick=()=>void inspect(i,false).catch(err));
   button('slow').onclick=()=>{
     if(!lens)void inspect(2,true).catch(err);
@@ -537,6 +562,7 @@ async function start(){
   button('pin').onclick=()=>{point=undefined;refresh();};
   probe.onchange=()=>refresh();
   el('stage').addEventListener('inspect',e=>selectVent((e as CustomEvent<number>).detail));
+  el('stage').addEventListener('listen-at',e=>{point=(e as CustomEvent<number>).detail;refresh();});
   el('home').onclick=()=>refresh(true);
   el('feedback').onclick=()=>{
     view=2;
@@ -630,10 +656,19 @@ async function start(){
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
       go((a+end)/2000,false);
-      vent=b.dataset.at==='19'&&b.dataset.view==='1'?8:6;automatic=false;
       const target=Number(b.dataset.view);
+      vent=target===7?3:b.dataset.at==='19'&&target===1?8:6;
+      automatic=false;
+      if(target===7)compareCovers=true;
+      if(target===2)cutJet=true;
+      if(target===3)cutBore=true;
+      if(target===4)relief=true;
       choose(target);
-      if(target===2)void inspect(1,true).catch(err);
+      if('split' in b.dataset){
+        await inspect(2,false);
+        if(view===2&&lens)button('split-next').click();
+      }else if(target===2)void inspect(1,true).catch(err);
+      if('slow' in b.dataset)void inspect(2,true).catch(err);
       if(target===1)probe.selectedIndex=3;
       refresh();
       el('shell').scrollIntoView({block:'start',behavior:'smooth'});

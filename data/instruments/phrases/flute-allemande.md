@@ -29,9 +29,10 @@ solutions. The browser plays the original lossless tracks at unity.
    Use **Next split** in Jet to go straight to the first tick on the
    other side of the edge. Try one tick back, then **Hear note**.
    A crossing is of the jet centre. Air can flow on both sides at once.
-3. At the long E in bar 19 select **Radiation**, then move the crosshair.
+3. At the long E in bar 19 select **Radiation**, then click a ridge.
    Compare the signed contributions at the same instant. Large terms can
-   nearly cancel. Select one of the 16 openings or isolate the mouth.
+   nearly cancel. **Flat map** keeps the same point and shows the terms
+   individually on a wide screen. Pick a vent or isolate the mouth.
    Play to hear the same passage with reflections. Switch to cold air to
    hear a complete new solve under identical gestures. **Direct** keeps
    both stereo capsules where they are and excludes every reflected path.
@@ -39,6 +40,8 @@ solutions. The browser plays the original lossless tracks at unity.
    Compare a loop in the low register, then the last note. **Compare walls**
    puts both flutes on the same scale. Select cover 4 and **Find peak
    flexure**. The vertical line above locates that vent on the tube.
+   **3D covers** shows both metals at this instant. Sight across the
+   rims, then use **Wall traces** to compare the mean displacements.
    Switch metals at the frozen instant. An open vent transfers no pressure
    to its cover in this model. The foot stays open throughout.
 
@@ -244,14 +247,14 @@ the pressure computation.
 | View | Origin and limits |
 | --- | --- |
 | Flute and keys | Interpolated player controls and 16 actual vent positions. Mechanism and pad angles illustrate the commanded openings. At musical speed the selected vent carries the largest RMS flow among the vents in automatic mode. |
-| Jet | Auvray growth and transport evaluated at 13 stations inside the solve, with the last checked against the labium probe. In the section, brightness illustrates the Bickley profile. The fraction uses its integral. The musical-speed ribbon only spans the range of measured edge excursions. |
-| Bore | 129 axial samples in real time. Radius grows with the square root of pressure RMS over 8.33 ms, or absolute instantaneous pressure in the microscope. Radius is a visual scale. See Walls for actual displacement. |
-| Radiation | Retarded monopoles from signed aperture flows. The map omits wall and air losses. Grey means the required emission time precedes the window. The crosshair is a direct-field probe. It does not move a microphone in the recording. |
+| Jet | Auvray growth and transport evaluated at 13 stations inside the solve, with the last checked against the labium probe. The transverse section shows the Bickley profile. The split fraction uses its integral. At musical speed the lines fan out from the lip slot to the minimum, midpoint and maximum of the recorded edge positions. The bar averages 80 fractions using the exposure's slot. **Show lip plate** restores the exterior. |
+| Bore | Longitudinal section, height ×3. The same axial pressure colours the entire section at each station. Real time shows 129 RMS values over 8.33 ms. A capture uses 33 signed stations with linear interpolation between them. At the nearest station the power estimate is pressure times velocity times local area, positive towards the foot. **Pressure envelope** uses a separate radius proportional to the square root of pressure magnitude plus a fixed baseline. See Walls for actual displacement. |
+| Radiation | The relief and flat map share 288 × 172 retarded monopole samples from signed aperture flows. The calculation omits wall and air losses and excludes a source closer than 23 mm. Grey means the required emission time precedes the window. The crosshair is a direct-field probe. It does not move a microphone in the recording. |
 | Power | Five signed inlet work rates integrated over four solver substeps each. Aperture inertia and the radiation load can return stored energy. Separation dissipates energy. The bars average all 1,152 intervals. |
 | Waves | Local forward and backward pressure estimates (p ± ρcu)/2. Inspect an axial position in the space-time map. A taper or a branch complicates this local plane-wave interpretation. These are bore waves, not separately recorded sound tracks. |
 | Player | Compare the phrasing of a repeated bar or find the next intake. The pressure and key movements are input gestures. Outward lip flow during inspiration comes from the separate airway. |
 | Spectrum | 2,048-point Hann transforms of the selected decoded channel. Bin spacing is 23.44 Hz. L and R only change analysis. |
-| Walls | Signed displacement at 33 bore stations and 16 key covers on the first sample of each exposure. Dashed silver and solid gold share an axis. The peak search uses those samples only. |
+| Walls | Signed displacement at 33 bore stations and 16 key covers on the first sample of each exposure. Dashed silver and solid gold share an axis. The peak search uses those samples only. The 3D view multiplies mean cover flexure by the clamped plate shape 3(1 − ρ²)² from fs-duct, where ρ is distance from the centre divided by radius. Both plates magnify displacement by 100,000. |
 | Air and listener switches | Four independent whole-piece runs, each through the same four microphone positions. Both register studies use warm air. |
 
 The 120 Hz stream uses per-channel signed 16-bit scales. The live jet,
@@ -277,6 +280,32 @@ unquantized float32 knots just as the solver does. Slow motion runs at
 One step elsewhere is a 48 kHz sample.
 
 
+## Reading the 3D views
+
+At playing speed, a round-ended stem represents RMS volume flow.
+Inside a capture, each arrow points with the signed volume flow.
+The mouth and vents use the local vertical axis. The foot uses the
+tube axis. Length follows a square root for visibility. The symbols sit
+above the hardware and indicate port quantities. The solver does not
+resolve exterior streamlines. White arrows along the bore show particle
+velocity, which can point against the direction of acoustic power.
+
+In Radiation the height above the display plane and the colour both
+use the square root of absolute direct pressure, saturating at 0.6 Pa.
+The plane is drawn 25 cm below the flute so the instrument stays visible.
+The microphone position, sample delays and probe calculations stay in
+the physical plane through the axis. The two bars sum positive and
+negative terms separately, before colour mapping. Add their signed
+readings to recover the probe pressure up to rounding.
+
+The scene uses the local FrankenThreeD WebGPU renderer, Cinematic preset,
+an authored studio environment, one shadow-casting key light, two fills
+and material roughness maps. Changing the metal reuses the meshes.
+**Refine still** asks the renderer to finish lighting the paused scene
+and accumulate 16 samples. Camera motion or playback cancels that work.
+Ordinary pauses have a shorter limit. The labelled WebGL fallback uses
+the same geometry and field samples without the WebGPU refinement pass.
+
 ## Playback and cost
 
 Keep `local/` with the 4.2 MiB double-click launcher. The hosted page uses
@@ -301,28 +330,30 @@ images are computed once per open capture.
 A switch schedules stop and start on the same audio clock 256 samples
 ahead. While a replacement loads, the old player keeps going. No
 crossfade is inserted. In a stereo Web Audio capture of the rebuilt
-performance, gold began at sample 131,584 and silver returned at
-260,608. Against the matching decoded FLAC samples over all 413,696
+performance, gold began at sample 131,840 and silver returned at
+260,096. Against the matching decoded FLAC samples over all 413,696
 frames, the maximum difference was 9.90 × 10⁻⁶ of full scale at zero lag.
 
 Local observations, Apple M5 Ultra, headless Chrome with Metal WebGPU,
 FrankenThreeD Cinematic, 2.2 s of browser animation callbacks per view.
 Each column is one launch. The narrow case is a touch viewport at 2×
 on the same Mac. Both start playback as soon as enabled and switch
-metals six times and gases four times. The desktop case uses the final
-launcher. The narrow case preceded only the embedded concert height fix.
+metals six times and gases four times. Both use the standalone launcher
+with 3D radiation enabled. The retained memory below follows collection.
+Before collection V8 reported 637 and 875 MB respectively.
 
 | Observation | 1440 × 960 | 390 × 844 |
 | --- | ---: | ---: |
-| Play enabled, ms | 615 | 576 |
-| Stage ready, ms | 1,413 | 1,411 |
-| Flute p95 callback interval, ms | 21.5 | 17.8 |
-| Flute longest interval, ms | 38.0 | 18.7 |
-| Spectrum p95 callback interval, ms | 21.5 | 17.6 |
-| Field p95 callback interval, ms | 21.1 | 17.8 |
-| First metal switch including two frames, ms | 66 | 250 |
-| First gas switch including two frames, ms | 304 | 269 |
-| V8 used heap plus backing store after collection, MB | 182 | 182 |
+| Play enabled, ms | 510 | 521 |
+| Stage ready, ms | 1,567 | 1,516 |
+| Flute p95 callback interval, ms | 17.1 | 18.9 |
+| Flute longest interval, ms | 37.6 | 19.5 |
+| Spectrum p95 callback interval, ms | 17.0 | 19.0 |
+| Field p95 callback interval, ms | 19.6 | 18.6 |
+| Field longest interval, ms | 61.4 | 50.8 |
+| First metal switch including two frames, ms | 67 | 264 |
+| First gas switch including two frames, ms | 264 | 270 |
+| V8 used heap plus backing store after collection, MB | 189 | 189 |
 
 These observations measure browser callbacks. They cannot establish GPU
 frame presentation time, physical phone performance, remote loading time

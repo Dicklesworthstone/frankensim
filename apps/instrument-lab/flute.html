@@ -90,6 +90,7 @@
         </div>
         <button id="slow" aria-pressed="false">Slow motion</button>
         <button id="air" aria-pressed="true">Airflow</button>
+        <button id="section" hidden>Cut through bore</button>
         <button id="solo" hidden>All openings</button>
         <button id="pin" hidden>Back to mic</button>
         <button id="strongest" hidden>Find peak flexure</button>
@@ -97,6 +98,7 @@
         <button id="inhale" hidden>Next breath</button>
         <button id="split-next" hidden>Next split</button>
         <button id="hear-note" hidden>Hear note</button>
+        <button id="refine" title="Finish lighting probes and refine this paused view" hidden>Refine still</button>
         <div class="micro" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="1151" value="576"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
         <span class="hint" id="hint">Drag to rotate · Click a key</span>
       </div>
@@ -143,6 +145,9 @@
     <button data-at="1" data-index="7" data-view="9"><small>01 · PHRASING</small><strong>Two voices, one player</strong>Listen for the bass A between the high notes. Compare the second pass.</button>
     <button data-at="12" data-view="8"><small>12 · REFLECTION</small><strong>Against the stream</strong>Trace a stripe of pressure to the foot and back. Freeze it where the two waves meet.</button>
     <button data-at="19" data-index="5" data-view="1"><small>19 · TRILL</small><strong>A flick of two cups</strong>Play through the cadence. Follow the G and E vents as the right hand rocks.</button>
+    <button data-at="12" data-view="7"><small>12 · METAL</small><strong>Silver beside gold</strong>Look across cover 4 on the low D. Find its largest bend and compare the two centres.</button>
+    <button data-at="47" data-index="8" data-view="3" data-slow><small>47 · NODES</small><strong>Air in motion</strong>Freeze the final A. Do the fastest arrows coincide with the brightest bands of pressure?</button>
+    <button data-at="1" data-view="2" data-split><small>01 · TIMING</small><strong>Just past the knife</strong>Step back one tick. See how much of the stream still enters when its centre clears the edge.</button>
   </nav>
 </section>
 </main>
@@ -156,6 +161,11 @@
   <p>The air column sets most of the pitch. The tube expands a little under pressure. A closed cover bends farther. Try <b>Walls</b> and pause on the low D in bar 12. Both flutes play the same gesture, at the same instant, with the same microphone calibration. The traces show displacements in nanometres. The effect on sound can be hard to hear.</p>
   <p>Switch from a pure silver reference to 14K yellow gold throughout the instrument. Both use 0.40 mm sheet. The displayed mass is the tube before drilling and fitting keys. PX0314 supplies the gold density. Elastic constants are estimates and both metals assume a resonance quality factor of 1,000. The tube, stub, chimneys and covers flex against the gas. All fittings change finish. Key travel stays prescribed, seals remain ideal and the model omits bending of the entire frame and direct sound from the walls.</p>
   <h3>Follow a note</h3>
+  <p>In <b>Jet</b>, follow the white centreline. At playing speed the lines bound the recorded edge positions. Inside a capture the dots show the 13 computed positions and the two fine lines mark one jet half-width either side. The split bar integrates the air speed above and below the edge. It describes the supply from the player. The air at the mouth can oscillate in either direction.</p>
+  <p>In <b>Bore</b>, the section magnifies height threefold. Colour shows pressure. At playing speed each mint stem grows with the square root of RMS volume flow. Inside a capture, arrows point with the moving air. Select a vent. Multiplying the pressure by air speed along the tube and cross-sectional area gives the instantaneous acoustic power there. A negative reading means energy is travelling back towards the player.</p>
+  <p>In <b>Radiation</b>, compare the relief and flat map. Blue troughs and amber ridges show the sign of pressure. Height compresses the scale by a square root, up to 0.6 Pa. The entire surface is lowered to reveal the flute. Pick any point to compare the waves arriving there. The probe stays put when you change views.</p>
+  <p>In <b>Walls</b>, choose <b>3D covers</b>. Both models use the same clamped circular plate shape. The bending is enlarged 100,000 times. A 10 nm mean deflection produces 30 nm at the centre, so the picture shows a 3 mm rise.</p>
+  <p>On WebGPU, pause and choose <b>Refine still</b> to finish the room lighting and accumulate 16 samples. Dragging or playing cancels the refinement.</p>
   <p>In <b>Player</b>, the line jumps between low notes in mint and high notes in amber. Bach can make you hear two parts even though the flute plays one note at a time. Watch the pressure dip as the tongue interrupts the air. A green hill marks a breath drawn in through the mouth. Click anywhere on the plot to begin there.</p>
   <p>In <b>Waves</b>, each row is a snapshot along the tube. Time runs down. In a straight pipe a rightward wave has pressure equal to air velocity times the acoustic impedance ρc. A returning wave has the opposite sign. Add and subtract ρc times the measured velocity from the pressure, then halve each result to separate the two. Near vents and the taper this is a local estimate. Both panels share a square-root colour scale. The section exaggerates height and key travel.</p>
   <p>In Jet split, read left to right for the fraction flowing above the edge, and up for outward acoustic flow. The curve closes on itself when a note settles. A big loop indicates a delay between the two signals. At musical speed it uses the slot at the start of the exposure. Click it to see the same relationship using the moving slot at each instant.</p>

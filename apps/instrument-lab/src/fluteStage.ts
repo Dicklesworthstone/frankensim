@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { fluteModel } from './fluteModel';
+import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
+import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
 import type { Exposure, Metadata } from './fluteTrace';
 
@@ -35,9 +37,14 @@ function atelier(){
 
 type Surface={
   setDrawingBufferSize(w:number,h:number,dpr:number):void;
+  setRenderScale(scale:number):number;
+  getRenderScale():number;
+  shadowMap:T.WebGLRenderer['shadowMap'];
   renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>;
   init():Promise<void>;
-  info:{f3d:{idle?:{reason:string;samples:number};visualPreset?:{gi?:{capturedProbes:number;probeCount:number}}}};
+  info:{f3d:{idle?:{reason:string;samples:number};visualPreset?:{
+    gi?:{capturedProbes:number;probeCount:number};depthFormat?:string;shaderF16?:boolean;
+  }}};
   dispose():void;
   onDeviceLost:(info:{message:string})=>void;
 };
@@ -87,6 +94,17 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9]] as const){
     const lamp=new T.DirectionalLight(color,power);
     lamp.position.set(x,y,z);
+    if(x===-1){
+      // A single solar key selects the three-cascade directional route.
+      // Bound the fallback's orthographic map to the moving rack, in metres.
+      lamp.castShadow=true;
+      lamp.shadow.mapSize.set(2048,2048);
+      Object.assign(lamp.shadow.camera,{left:-.58,right:.58,bottom:-.44,top:.44,near:.98,far:2.45});
+      lamp.shadow.camera.updateProjectionMatrix();
+      lamp.shadow.normalBias=.00012;
+      lamp.shadow.bias=-.000055;
+      lamp.shadow.radius=3;
+    }
     scene.add(lamp);
   }
   const label=document.querySelector<HTMLElement>('#renderer')!;
@@ -94,11 +112,15 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   let gpu:Surface|undefined,gl:T.WebGLRenderer|undefined;
   let canvas=root.querySelector('canvas')!;
   let mode=0,queued=false,dirty=false,active=6,frame=initial;
+  let revision=0;
   let material=meta.metal.card;
   model.material(material==='gold-14k-px0314');
   let holds:number[][]|undefined;
+  let field:Radiation|undefined,relief:ReturnType<typeof pressureRelief>|undefined;
+  let covers:Covers|undefined,plates:ReturnType<typeof platePair>|undefined;
+  const visible=()=>mode<4||!!field||!!covers;
   let shot:Shot|undefined;
-  let closeup=0,showAir=true;
+  let closeup=0,showAir=true,section=true,live=false,backlog=0;
   let lastW=0,lastH=0,lastDpr=0;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
@@ -111,42 +133,78 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       lastW=w;lastH=h;lastDpr=ratio;
     }
   }
-  let settle=0;
+  const refine=document.querySelector<HTMLButtonElement>('#refine')!;
+  let settle=0,extra=0;
+  function endRefinement(){
+    if(!extra)return;
+    extra=0;
+    refine.textContent='Refine still';
+    label.textContent=canvas.dataset.renderer??'';
+  }
+  refine.onclick=()=>{
+    if(extra){endRefinement();window.clearTimeout(settle);return;}
+    if(!gpu||live||!visible())return;
+    extra=640; // at most one grid sweep plus exposure and still accumulation
+    refine.textContent='Stop refining';
+    render();
+  };
   const passes=64; // room probes may still be finishing before the 16 still samples
   function render(remaining=passes){
     window.clearTimeout(settle);
-    if(!root.clientWidth||mode>3)return;
+    if(!root.clientWidth||!visible())return;
     dirty=true;
     if(queued)return;
     queued=true;
     requestAnimationFrame(async()=>{
-      if(mode>3||!root.clientWidth){queued=dirty=false;return;}
-      const card=material;
+      if(!visible()||!root.clientWidth){queued=dirty=false;return;}
+      const card=material,submitted=revision,angle=mode;
       dirty=false;
       try{
         annotate();
         if(gpu){
           const device=gpu;
+          // Keep UI and output at native resolution. Only reduce the
+          // internal colour/depth targets after sustained missed frames.
+          if(!live)backlog=0;
+          const scale=backlog>=6?.8:1;
+          if(device.getRenderScale()!==scale)device.setRenderScale(scale);
+          const started=performance.now();
           await device.renderAsync(scene,camera);
           if(device!==gpu)return;
+          if(live&&backlog<6)backlog=dirty&&performance.now()-started>37?backlog+1:0;
           const idle=gpu.info.f3d.idle;
           if(idle){
-            const gi=gpu.info.f3d.visualPreset?.gi;
+            const preset=gpu.info.f3d.visualPreset,gi=preset?.gi;
+            canvas.dataset.scale=String(gpu.getRenderScale());
+            if(preset?.depthFormat)canvas.dataset.depth=preset.depthFormat;
+            if(preset?.shaderF16!==undefined)canvas.dataset.f16=String(preset.shaderF16);
             if(gi)canvas.dataset.probes=gi.capturedProbes+'/'+gi.probeCount;
             canvas.dataset.refinement=idle.reason;
             canvas.dataset.samples=String(idle.samples);
-            // Let playback fill a cold probe grid. Avoid spending hundreds
-            // of frames on lighting at rest. Finish the temporal samples
-            // once the room is stable. Interaction cancels the tail.
+            // Key changes repeatedly invalidate the nearest probes.
+            // Bound normal pauses; only sweep the entire grid on request.
             const cold=gi&&gi.capturedProbes<gi.probeCount;
-            if(!dirty&&remaining>(cold?passes-8:0)&&mode<=3&&['scene-changed','probe-gi-updating','auto-exposure-adapting',
-              'accumulating','converging-final-sample'].includes(idle.reason))
-              settle=window.setTimeout(()=>render(remaining-1),remaining===passes?100:0);
+            const more=['scene-changed','probe-gi-updating','auto-exposure-adapting',
+              'accumulating','converging-final-sample'].includes(idle.reason);
+            if(extra){
+              if(!more||extra===1)endRefinement();
+              else if(extra--%8===0)label.textContent=cold?'Lighting · '+canvas.dataset.probes:
+                'Refining · '+idle.samples+' / 16';
+            }
+            if(!dirty&&!live&&more&&visible()&&(extra||remaining>(cold?passes-12:0)))
+              settle=window.setTimeout(()=>render(remaining-1),remaining===passes&&!extra?100:0);
           }
         }
         else gl?.render(scene,camera);
-        if(card===material){canvas.dataset.card=card;canvas.style.visibility='';}
+        // A shader can finish compiling after the next shot was selected.
+        // Film capture waits for the submitted revision, not the playhead.
+        if(card===material&&angle===mode){
+          canvas.dataset.card=card;
+          canvas.dataset.presented=String(submitted);
+          canvas.style.visibility='';
+        }
       }catch(e){
+        endRefinement();
         // A lost session can reject a frame before onDeviceLost fires.
         if((e as {code?:string})?.code==='GPU_CANVAS_DEVICE_LOST')recover();
         else warning.textContent=String(e);
@@ -195,6 +253,52 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       c.font='500 '+(w<530?10:11)+'px ui-monospace, monospace';
       c.fillStyle=color;c.textAlign=align;c.fillText(str,x,y);c.textAlign='left';
     };
+    if(covers){
+      const radius=covers.radius;
+      const screen=(x:number,y:number)=>{
+        const p=new T.Vector3(x,y,0).project(camera);
+        return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
+      };
+      const left=screen(-radius,0)[0]<screen(radius,0)[0];
+      for(const side of [-1,1]){
+        const x=side*1.23*radius,mean=side<0?covers.silver:covers.gold;
+        const color=side<0?'#bbdefa':amber;
+        const [a,b]=screen(x-radius,0),[e,d]=screen(x+radius,0);
+        c.setLineDash([4,4]);line(a,b,e,d,'#eff5ff9f');c.setLineDash([]);
+        c.beginPath();
+        for(let k=-48;k<=48;k++)c.lineTo(...screen(x+k*radius/48,mean*magnification*plateMode(k/48)));
+        c.strokeStyle=color;c.lineWidth=1.8;c.stroke();
+        const centre=screen(x,3*mean*magnification);
+        tag([...centre],(side<0?'Silver':'14K')+'  ·  '+(3e9*mean).toFixed(2)+' nm',left===(side>0),true,color);
+      }
+      text('Cover '+(active+1)+'   ·   Ø '+(radius*2000).toFixed(1)+' mm    ·    centre ×100,000',w/2,h-49,mint,'center');
+      return;
+    }
+    if(field&&relief){
+      const {arrived,total,terms,point,index,isolated,ear,angles}=field;
+      const screen=relief.point(index).project(camera);
+      const a=(screen.x+1)*w/2,b=(1-screen.y)*h/2;
+      const where=point===undefined?angles[ear]+'°':'Probe';
+      const value=arrived?Math.round(total*1000)+' mPa':'Before capture';
+      tag([a,b],where+'  ·  '+value,a>w/2,true,mint);
+      const parts=isolated===-1?'18 openings':isolated===0?'Mouth':('Vent '+(isolated-1));
+      // Signed contributions at the same retarded instant. Summing their
+      // magnitudes would erase destructive interference.
+      let plus=0,minus=0;
+      for(const q of terms){if(q>0)plus+=q;else minus+=q;}
+      const r=Math.min(166,w*.4),mid=w/2;
+      if(arrived){
+        const gain=r/Math.max(.05,plus,-minus);
+        line(mid-r,h-47,mid+r,h-47,'#8cabb763',2);
+        line(mid+gain*minus,h-47,mid,h-47,blue,4);
+        line(mid,h-47,mid+gain*plus,h-47,amber,4);
+        line(mid,h-52,mid,h-42,'white');
+        text(Math.round(1000*minus)+' mPa',mid-r,h-58,blue);
+        text(parts,mid,h-58,'white','center');
+        text('+'+Math.round(1000*plus)+' mPa',mid+r,h-58,amber,'right');
+      }
+      return;
+    }
     if(mode<2){
       if(shot||!showAir)return;
       // Use the projected normal so the overlays rotate with the tube.
@@ -206,7 +310,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         const field=frame.jet?frame.wave:frame.rms;
         const points=field.map((p,i)=>{
           const u=project(meta.length*i*1000/meta.cells,0,0);
-          const height=Math.min(h*.23,Math.sqrt(Math.abs(p))*h*.0046);
+          const height=(p<0?-1:1)*Math.min(h*.23,Math.sqrt(Math.abs(p))*h*.0046);
           return [u[0]!+nx*height,u[1]!+ny*height] as const;
         });
         c.beginPath();
@@ -214,29 +318,6 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         c.strokeStyle='#ffcd7ccc';c.lineWidth=1.55;c.stroke();
         c.lineTo(end[0]!,end[1]!);c.lineTo(start[0]!,start[1]!);
         c.closePath();c.fillStyle='#ffbc531b';c.fill();
-      }
-      for(let i=0;i<meta.holes.length;i++){
-        const q=frame.flow[2+i]!;
-        if(Math.abs(q)<1e-8)continue;
-        const [a,b]=project(meta.holes[i]![0]!*1000,14+frame.keys[i]!*3,0) as [number,number];
-        if(a<0||b<0||a>w||b>h)continue;
-        const length=Math.min(h*.32,Math.sqrt(Math.abs(q)*1e6)*(mode===1?10:5));
-        const color=q>0?mint:blue;
-        const radius=Math.max(3,Math.min(w*.017,length*.18));
-        c.save();c.translate(a,b);c.rotate(angle);
-        const ramp=c.createLinearGradient(0,0,0,-length);
-        ramp.addColorStop(0,color+'9e');ramp.addColorStop(1,color+'00');
-        c.fillStyle=ramp;c.beginPath();c.moveTo(-2,0);
-        c.quadraticCurveTo(-radius*.4,-length*.66,-radius,-length);
-        c.lineTo(radius,-length);c.quadraticCurveTo(radius*.4,-length*.66,2,0);c.fill();
-        line(0,0,0,-length,color+'cc',1.25);
-        if(frame.jet){
-          const tip=q>0?-length:0;
-          for(const d of [-1,1])line(0,tip,4*d,tip+Math.sign(q)*7,color,1.6);
-        }else{
-          c.beginPath();c.arc(0,-length,2.25,0,Math.PI*2);c.fillStyle=color;c.fill();
-        }
-        c.restore();
       }
       if(mode===0)tag(project(0,14,0),frame.intake>.05?'Inhale  ·  '+frame.intake.toFixed(1)+' L/s':
         'Jet  ·  '+frame.speed.toFixed(1)+' m/s',false,true,amber);
@@ -250,14 +331,25 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     }
     if(mode===2){
       const lip=frame.reach*1000-4.937;
-      const lp=project(0,13.68-.037*lip*lip-frame.offset*1000,lip);
-      const edge=project(0,12.78,-4.937);
+      const origin=1000*(meta.bore[0]!+meta.metal.gauge)+5.0323-.22;
+      const startY=origin-.037*lip*lip-frame.offset*1000;
+      const edgeYmm=origin-.037*4.937**2;
+      const lp=project(0,startY,lip);
+      const edge=project(0,edgeYmm,-4.937);
       const right=lp[0]!>edge[0]!;
       // Keep opposing leaders above the section. Anchor each end to
       // its projection even after the viewer has turned the camera.
       if(w>460){
         tag(lp,'Lip slot  ·  '+(1000*frame.height).toFixed(2)+' mm',right,true,amber);
-        tag(edge,'Edge',!right,true,blue);
+        tag(edge,'Knife edge',!right,true,blue);
+      }
+      if(section&&frame.speed>0&&frame.jet){
+        for(let j=0;j<=12;j++){
+          const u=j/12,y=T.MathUtils.lerp(startY,edgeYmm-1000*frame.offset,u)+1000*frame.jet[j]!;
+          const [a,b]=project(.042,y,lip-u*1000*frame.reach) as [number,number];
+          c.beginPath();c.arc(a,b,j===12?3.4:2,0,2*Math.PI);
+          c.fillStyle=j===12?amber:'#c6ffff';c.fill();
+        }
       }
       const wide=Math.min(414,w-24),tall=Math.min(134,h*.33);
       const x=13,y=h-tall-12,l=x+24,r=x+wide-75,base=y+tall*.54;
@@ -277,6 +369,23 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       line(r,edgeY,r+52,edgeY-9,amber,1.6);
       line(l, Y(-frame.height/2),l,Y(frame.height/2),amber,3);
       const b=.4*frame.height;
+      if(section&&w>645&&frame.speed>0){
+        // At musical speed the slot belongs to the exposure and the
+        // 80 observations are evenly spaced in time, not in z.
+        let fraction=0;
+        const upper=(eta:number)=>.5*(1+Math.tanh((eta-frame.offset)/b));
+        if(frame.jet)fraction=upper(frame.jet[12]!);
+        else for(const eta of frame.eta)fraction+=upper(eta)/frame.eta.length;
+        const left=x+wide+20,right=w-24,mid=(left+right)/2,low=h-49;
+        c.fillStyle='#071219ef';c.beginPath();c.roundRect(left-7,low-59,right-left+14,88,8);c.fill();
+        text(frame.jet?'Air at the edge':'Mean split · 8.33 ms',mid,low-37,'#f8fbf9','center');
+        const split=left+fraction*(right-left);
+        line(left,low-15,split,low-15,mint,6);
+        line(split,low-15,right,low-15,blue,6);
+        line(split,low-22,split,low-8,'white',1);
+        text(Math.round(100*fraction)+'% above',left,low+12,mint);
+        text((100-Math.round(100*fraction))+'% in',right,low+12,blue,'right');
+      }
       if(frame.jet){
         // Integral of the Bickley velocity across the knife edge.
         // These fractions are convective supply, not acoustic port flow.
@@ -310,7 +419,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       const left=26,right=w-26;
       const x=(s:number)=>left+(right-left)*s/meta.length;
       const bottom=h-43,top=h-Math.min(143,h*.31);
-      const range=signed?Math.ceil(Math.max(1000,...frame.wave.map(Math.abs))/100)*100:700;
+      const range=signed?Math.ceil(Math.max(420,...frame.wave.map(Math.abs))/100)*100:700;
       const y=(p:number)=>signed?(bottom+top)/2-p*(bottom-top)/(2*range):bottom-p*(bottom-top)/range;
       const curve=(data:number[],color:string,thick:number)=>{
         c.strokeStyle=color;c.lineWidth=thick;c.beginPath();
@@ -324,7 +433,18 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       // The microscope records every fourth station. Probe the same
       // station as the pressure trace, even between two recorded nodes.
       const node=signed?4*Math.round(probe*32/meta.length):Math.round(probe*meta.cells/meta.length);
-      if(!shot)tag(project(probe*1e3,0,0),'Vent '+(active+1)+'  ·  '+Math.round(probe*1e3)+' mm',false,true,mint);
+      if(!shot){
+        const flow=frame.flow[2+active]!*1e6;
+        tag(project(probe*1e3,section?12:0,0),'Vent '+(active+1)+'  ·  '+Math.round(flow)+' mL/s',false,true,mint);
+        if(frame.velocity&&section){
+          const velocity=frame.velocity[node/4]!;
+          // Instantaneous local acoustic power, evaluated at the same
+          // physical probe as u. The sign can reverse within one cycle.
+          const mw=1000*live[node]!*velocity*Math.PI*meta.bore[node]!**2;
+          text('@ '+Math.round(meta.length*1000*node/meta.cells)+' mm   '+velocity.toFixed(2)+' m/s    '+
+            mw.toFixed(2)+' mW',w-17,side?top-31:69,blue,'right');
+        }
+      }
       for(let i=0;i<=6;i++){
         const u=x(.1*i);
         line(u,top,u,bottom,'#b2ced338');
@@ -354,11 +474,32 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     }
   }
   function home(){
-    if(!root.clientWidth||mode>3)return;
+    if(!root.clientWidth||!visible())return;
+    if(covers){
+      salon.visible=false;
+      const distance=covers.radius*5.25/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.4,camera.aspect));
+      camera.position.set(.075,.69,1).setLength(distance);
+      camera.up.set(0,1,0);camera.lookAt(0,0,0);
+      if(controls){controls.target.set(0,0,0);controls.update();}
+      return;
+    }
+    if(field){
+      salon.visible=false;
+      model.body.position.set(0,0,0);
+      model.body.rotation.x=.28;
+      rack.rotation.z=0;
+      const focus=new T.Vector3(.23,-.22,-.78);
+      const distance=Math.max(2.04,3.42/camera.aspect)/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2));
+      camera.position.set(.24,.87,1).setLength(distance).add(focus);
+      camera.up.set(0,1,0);
+      camera.lookAt(focus);
+      if(controls){controls.target.copy(focus);controls.update();}
+      return;
+    }
     const cameras:[number,number,number,number,number,number][]=[
       [.299+.068*Math.min(2.6,camera.aspect),.535,.30,1.14,.79,.12],
       [meta.holes[active]![0]!, .147,.14,1,.32,.17],
-      [0,.050,-.10,.78,-.57,.52],[.321,.718,0,0,0,.04],
+      [0,.050,-.10,.78,-.57,.52],[.321,.77,0,0,0,.04],
     ];
     let [center,extent,tilt,spin,yaw,y]=cameras[mode]!;
     if(mode===0&&!shot&&closeup){
@@ -385,18 +526,30 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       }
       if(mode===2){yaw=.36*u-.43;spin=.7+.27*u;extent=.058-.008*u;}
     }
-    salon.visible=mode!==3;
+    const mouth=section&&mode===2,cut=section&&mode===3;
+    if(mouth){
+      tilt=spin=0;extent=.023;
+      yaw=.12+(.5-(shot?.phase??.5))*.26;
+      y=.09;
+    }
+    if(cut){yaw=shot?.phase===undefined?.045:.16-.28*shot.phase;y=.12;}
+    salon.visible=mode!==3&&!mouth;
     model.body.position.set(-center,0,0);
     model.body.rotation.x=spin;
     rack.rotation.z=tilt*Math.min(2,1.94/camera.aspect);
-    const focus=mode===2?new T.Vector3(0,camera.aspect<1.45?.002:.006,0):mode===1?new T.Vector3(0,.005,.006):
-      new T.Vector3(0,mode===3?-.006:0,0);
+    const focus=mouth?new T.Vector3(0,.010,-.001):
+      mode===2?new T.Vector3(0,camera.aspect<1.45?.002:.006,0):mode===1?new T.Vector3(0,.005,.006):
+      new T.Vector3(0,cut?-.035:mode===3?-.006:0,0);
     const distance=extent/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.7,camera.aspect));
-    camera.position.set(yaw,y,1).setLength(distance).add(focus);
+    camera.position.set(mouth?1:yaw,y,mouth?yaw:1).setLength(distance).add(focus);
     camera.up.set(0,1,0);
     camera.lookAt(focus);
     if(controls&&!shot){controls.target.copy(focus);controls.update();}
   }
+  const shadows=(renderer:Surface|T.WebGLRenderer)=>{
+    renderer.shadowMap.enabled=true;
+    renderer.shadowMap.type=T.PCFShadowMap;
+  };
   model.update(initial,mode);
   size();
   home();
@@ -409,6 +562,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       firstAdapter:{gpu:api,adapter},maxDraws:384,idleRefine:true,idleMaxSamples:16,
     });
     gpu=new Cinematic({canvas,alpha:true,antialias:true});
+    shadows(gpu);
     await gpu.init();
     size();
     await gpu.renderAsync(scene,camera);
@@ -425,6 +579,8 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     catch(e){warning.textContent='Lost graphics device. Reload to retry. '+e;}
   }
   function fallback(){
+    endRefinement();
+    refine.hidden=true;
     gpu?.dispose();
     gpu=undefined;
     const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
@@ -432,6 +588,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     canvas=fresh;
     lastW=0;
     gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
+    shadows(gl);
     gl.toneMapping=T.AgXToneMapping;
     gl.toneMappingExposure=1.24;
     size();
@@ -440,39 +597,57 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     delete canvas.dataset.refinement;
     delete canvas.dataset.samples;
     delete canvas.dataset.probes;
+    delete canvas.dataset.depth;
+    delete canvas.dataset.scale;
+    delete canvas.dataset.f16;
     delete canvas.dataset.card;
     canvas.addEventListener('webglcontextlost',()=>warning.textContent='Graphics interrupted');
     canvas.addEventListener('webglcontextrestored',()=>{warning.textContent='';render();});
   }
-  new ResizeObserver(()=>{if(root.clientWidth){size();home();render();}}).observe(root);
+  new ResizeObserver(()=>{endRefinement();if(root.clientWidth){size();home();render();}}).observe(root);
   const ray=new T.Raycaster();
   let origin=[0,0];
   function attach(){
     canvas.dataset.renderer=label.textContent!;
     controls=new OrbitControls(camera,canvas);
-    controls.minDistance=.023;
-    controls.maxDistance=2.7;
+    controls.minDistance=.004;
+    controls.maxDistance=15;
     controls.zoomToCursor=true;
-    controls.addEventListener('change',()=>render());
+    controls.addEventListener('change',()=>{endRefinement();render();});
     canvas.addEventListener('pointerdown',e=>{origin=[e.clientX,e.clientY];});
     canvas.addEventListener('pointerup',select);
   }
   attach();
   function select(e:PointerEvent){
-    if(mode===2||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
+    if(mode===2||covers||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
     const box=canvas.getBoundingClientRect();
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,1-2*(e.clientY-box.top)/box.height),camera);
+    if(field&&relief){
+      const index=relief.pick(ray);
+      if(index!==undefined)root.dispatchEvent(new CustomEvent('listen-at',{detail:index}));
+      return;
+    }
     if(mode===3){
-      const target=(e.clientX-box.left-26)/(box.width-52)*meta.length;
+      let target=(e.clientX-box.left-26)/(box.width-52)*meta.length;
+      if(e.clientY-box.top<box.height-Math.min(143,box.height*.31)-16){
+        // The graph has a fixed horizontal scale. The instrument can be
+        // panned, rotated and magnified independently above it.
+        const axis=new T.Vector3();
+        ray.ray.distanceSqToSegment(model.body.localToWorld(new T.Vector3()),
+          model.body.localToWorld(new T.Vector3(meta.length*1000,0,0)),undefined,axis);
+        target=model.body.worldToLocal(axis).x/1000;
+      }
       const distances=meta.holes.map(p=>Math.abs(p[0]!-target));
       root.dispatchEvent(new CustomEvent('inspect',{detail:distances.indexOf(Math.min(...distances))}));
       return;
     }
-    ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,1-2*(e.clientY-box.top)/box.height),camera);
     const hit=ray.intersectObjects(model.cups.map(k=>k.pivot),true)[0];
     if(hit)root.dispatchEvent(new CustomEvent('inspect',{detail:model.cups.findIndex(k=>k.pivot===hit.object.parent)}));
   }
-  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true)=>{
-    closeup=focus;showAir=air;
+  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true,cut=true,playing=false,map?:Radiation,comparison?:Covers)=>{
+    endRefinement();
+    closeup=focus;showAir=air;live=playing;
+    section=film?true:cut;
     frame=next;
     if(material!==card){
       material=card;
@@ -484,13 +659,30 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     holds=pair;
     const move=active!==key&&view===1;
     active=key;
-    const switched=view!==mode;
+    const switched=view!==mode||!!comparison!==!!covers||!!field!==!!map;
     mode=view;
-    if(view>3)return;
+    covers=comparison;
+    if(covers){
+      if(!plates){plates=platePair();scene.add(plates.group);}
+      plates.paint(covers);
+    }
+    if(plates)plates.group.visible=!!covers;
+    rack.visible=!covers;
+    field=map;
+    if(field){
+      if(!relief){relief=pressureRelief(field);scene.add(relief.mesh);}
+      relief.update(field);
+    }
+    if(relief)relief.mesh.visible=!!field;
+    refine.hidden=!gpu||live||!visible()||!!shot;
+    if(!visible())return;
     if(switched||reset||move||change)size();
     if(switched||reset||move||change||shot)home();
     if(zoom!==1){camera.position.sub(controls.target).multiplyScalar(zoom).add(controls.target);controls.update();}
-    model.update(frame,mode);
+    if(switched)canvas.style.visibility='hidden';
+    if(!covers)model.update(frame,mode,section,showAir&&!shot);
+    canvas.dataset.revision=String(++revision);
+    canvas.dataset.section=String(section&&(mode===2||mode===3));
     canvas.dataset.frame=String(frame.index);
     render();
   };

@@ -1,17 +1,34 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Exposure, Metadata } from './fluteTrace';
+import { airVectors, pressureSlice, sectionShell } from './fluteSection';
 
 // Work in millimetres in the workshop. Transform to metres once on exit.
 const pi=Math.PI, v=(x:number,y:number,z:number)=>new T.Vector3(x,y,z);
 const alloy=(color:number,roughness:number,metalness=1)=>
   new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
 
+// Fine concentric tool marks on the turned metal. Restrict the variation
+// to microfacet roughness. Mip filtering flattens it at concert distance.
+function turned(){
+  const size=256,data=new Uint8Array(size*size*4);
+  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
+    const a=2*pi*i/size,b=2*pi*j/size;
+    const r=209+24*Math.sin(81*b+.45*Math.cos(3*a))+12*Math.sin(39*b+a)+8*Math.sin(71*a-29*b);
+    data.set([255,r,255,255],4*(j*size+i));
+  }
+  const map=new T.DataTexture(data,size,size);
+  map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
+  map.generateMipmaps=map.needsUpdate=true;
+  return map;
+}
+
 export function fluteModel(meta:Metadata) {
   const body=new T.Group(), tube=new T.Group(), action=new T.Group();
   body.scale.setScalar(.001);
   body.add(tube,action);
-  const silver=alloy(0xe1e5e8,.115), satin=alloy(0xb3b4b3,.23), gilt=alloy(0xe2ad60,.2);
+  const silver=alloy(0xe1e5e8,.145), satin=alloy(0xb3b4b3,.3), gilt=alloy(0xe2ad60,.25);
+  silver.roughnessMap=satin.roughnessMap=turned();
   const etched=alloy(0x826339,.35);
   const recess=alloy(0x252123,.5,.25), leather=alloy(0xad7544,.67,.03);
   // Keep the mesh batches and pipelines alive. All solid parts, including
@@ -148,6 +165,9 @@ export function fluteModel(meta:Metadata) {
   }
   ring(silver,length,10,.55);
   finish(tube);
+  const {longitudinal,transverse}=sectionShell(tube,meta,bore,satin);
+  const pressure=pressureSlice(meta),flow=airVectors(meta);
+  body.add(longitudinal,transverse,pressure.slice,flow.group);
   // Drawn silver posts, swivelling barrels, springs and key stops.
   // Mechanism stations are illustrative. The sealing faces are centred
   // on the actual acoustic ports, including the two high trill vents.
@@ -193,6 +213,9 @@ export function fluteModel(meta:Metadata) {
     ball(satin,518-i*4,14,z,2.7,1.89,2.75);
   }
   finish(action);
+  // Leave the near-side thumb mechanism off the section, where it would
+  // obscure both the gas and the location of the vents.
+  const posts=action.children.slice();
   const cups=holes.map(({x,r,h},i)=>{
     const pivot=new T.Group();
     const z=i===2||i===12?11.5:-11.7, y=bore(x)+h+.08;
@@ -247,6 +270,9 @@ export function fluteModel(meta:Metadata) {
     action.add(pivot);
     return {pivot,z};
   });
+  for(const group of [tube,action,longitudinal,transverse])group.traverse(o=>{
+    if(o instanceof T.Mesh)o.castShadow=o.receiveShadow=true;
+  });
   // The jet has a finite thickness. Pencil through the Bickley profile at
   // thirteen stations, from -2b to +2b. All nine strips share one draw.
   const layers=Array.from({length:9},()=>new T.PlaneGeometry(1,1,12,8));
@@ -259,6 +285,26 @@ export function fluteModel(meta:Metadata) {
   veil.geometry.setAttribute('color',dye);
   veil.frustumCulled=false;
   body.add(veil,lips);
+  // On the meridian look into a slice of the jet. Draw its continuous
+  // Bickley profile in one pass instead of looking along nine sheets.
+  const profile=new T.PlaneGeometry(1,1,12,32);
+  const ink=new T.BufferAttribute(new Float32Array(13*33*4),4);
+  profile.setAttribute('color',ink);
+  const crossJet=new T.Mesh(profile,new T.MeshBasicMaterial({
+    vertexColors:true,transparent:true,depthWrite:false,side:T.DoubleSide,
+  }));
+  crossJet.frustumCulled=false;
+  body.add(crossJet);
+  // Highlight equal-speed contours, the centreline and the two observed
+  // bounds at real time. Restrict all three strokes to the flight.
+  const traces=Array.from({length:3},()=>new T.PlaneGeometry(1,1,12,1));
+  const lines=mergeGeometries(traces);
+  traces.forEach(g=>g.dispose());
+  const stroke=new T.Mesh(lines,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
+  const strokeColor=new T.BufferAttribute(new Float32Array(78*3),3);
+  lines.setAttribute('color',strokeColor);
+  stroke.frustumCulled=false;
+  body.add(stroke);
   // Centred pressure envelope. Radius uses a fixed, labelled visual scale.
   const column=new T.Mesh(new T.CylinderGeometry(1,1,length,32,meta.cells,true).rotateZ(pi/2),
     new T.MeshStandardMaterial({vertexColors:true,roughness:.32,side:T.DoubleSide}));
@@ -282,22 +328,59 @@ export function fluteModel(meta:Metadata) {
     body.add(s);
     return s;
   });
-  function update(f:Exposure,mode:number){
+  function update(f:Exposure,mode:number,section=false,air=true){
     cups.forEach(({pivot,z},i)=>{pivot.rotation.x=Math.sign(z)*.31*f.keys[i]!;});
-    tube.visible=mode!==3;
-    action.visible=mode!==3;
-    column.visible=mode===3;
-    veil.visible=lips.visible=mode===2&&f.speed>0;
-    if(veil.visible){
+    const cut=mode===3&&section,mouth=mode===2&&section;
+    body.scale.y=cut?.003:.001;
+    tube.visible=mode!==3&&!mouth;
+    longitudinal.visible=pressure.slice.visible=cut;
+    transverse.visible=mouth;
+    action.visible=(mode!==3||cut)&&!mouth;
+    for(const mesh of posts)mesh.visible=!cut;
+    column.visible=mode===3&&!cut;
+    if(cut)pressure.paint(f);
+    flow.group.visible=cut||(mode<2&&air);
+    if(flow.group.visible)flow.update(f,mode,cut);
+    lips.visible=mode===2&&f.speed>0;
+    veil.visible=lips.visible&&!mouth;
+    crossJet.visible=lips.visible&&mouth;
+    stroke.visible=crossJet.visible;
+    if(lips.visible){
       const lipY=bore(0)+.4+all[0]!.h-.22-f.offset*1000;
       const start=f.reach*1000-4.937;
-      lips.position.set(0,lipY-.037*start*start,start);
-      lips.scale.set(f.span*1000,f.height*1000,.12);
+      lips.position.set(mouth?-f.span*250:0,lipY-.037*start*start,start);
+      lips.scale.set(f.span*(mouth?500:1000),f.height*1000,.12);
       const low=Math.min(...f.eta),high=Math.max(...f.eta);
       // The reference plane runs from the slot to the sharp edge, not
       // along the surface of the lip plate. Both lie above the aperture.
       const inletY=lipY-.037*start*start,edgeY=lipY-.037*4.937**2;
-      for(let j=0;j<sheetPos.count;j++){
+      if(mouth){
+        const p=profile.getAttribute('position');
+        for(let j=0;j<p.count;j++){
+          const s=(j%13)/12,u=(16-Math.floor(j/13))/6;
+          const b=.4*f.height;
+          const dy=f.jet?f.jet[j%13]!+b*u:s*T.MathUtils.lerp(low,high,.5+u*3/16)+b*u;
+          const y=T.MathUtils.lerp(inletY,edgeY,s)+dy*1000;
+          p.setXYZ(j,.025,y,start-s*1000*f.reach);
+          const weight=1/Math.cosh(u)**2;
+          const above=dy>f.offset;
+          ink.setXYZW(j,.008+.09*weight,above?.8:.18+.28*weight,above?.54:1,
+            f.jet?.9*weight:.08+.57*weight);
+        }
+        p.needsUpdate=ink.needsUpdate=true;
+        const trail=lines.getAttribute('position');
+        for(let i=0;i<trail.count;i++){
+          const k=i%13,s=k/12,which=Math.floor(i/26)-1;
+          const a=which===0;
+          const eta=f.jet?f.jet[k]!+which*.4*f.height:
+            s*(which<0?low:which>0?high:(high+low)*.5);
+          const r=((i%26<13)?1:-1)*(a?.039:.018);
+          trail.setXYZ(i,.042,T.MathUtils.lerp(inletY,edgeY,s)+eta*1000+r,start-s*f.reach*1000);
+          if(a)strokeColor.setXYZ(i,1,2,1.8);
+          else strokeColor.setXYZ(i,.03,which<0?.37:1,which<0?1:.58);
+        }
+        trail.needsUpdate=strokeColor.needsUpdate=true;
+      }else for(let j=0;j<sheetPos.count;j++){
         const s=(j%13)/12, t=(Math.floor(j/13)%9)/8-.5;
         const section=(Math.floor(j/(13*9))-4)/2;
         const dy=f.jet?f.jet[j%13]!:s*T.MathUtils.lerp(low,high,.5+section*.25);
@@ -307,9 +390,9 @@ export function fluteModel(meta:Metadata) {
         const weight=1/Math.cosh(section)**2;
         dye.setXYZW(j,.06+.45*(t*2)**6,.48+.52*weight,.52+.48*s,weight);
       }
-      sheetPos.needsUpdate=dye.needsUpdate=true;
+      if(!mouth)sheetPos.needsUpdate=dye.needsUpdate=true;
     }
-    if(mode!==3){
+    if(!column.visible){
       if(stations[0]!.visible)for(const mesh of [...streams,...stations])mesh.visible=false;
       return;
     }
@@ -317,16 +400,16 @@ export function fluteModel(meta:Metadata) {
     streams.forEach((s,i)=>{
       const station=stations[i]!;
       station.visible=mode===3;
-      const r=radius(Math.round(s.position.x/length*meta.cells))+1;
+      const r=radius(Math.round(station.position.x/length*meta.cells))+1;
       station.scale.setScalar(r);
       const q=f.flow[i]!;
       s.visible=mode===3&&Math.abs(q)>0;
       s.scale.y=Math.abs(q)*160000;
-      s.rotation.z=q<0?pi:0;
+      s.rotation.z=(q<0?pi:0)-(i===1?pi/2:0);
       s.material.color.setHex(q<0?0x7bdfff:0xffdc97);
-      s.position.y=r+s.scale.y/2;
+      if(i===1){s.position.x=length+s.scale.y/2;s.position.y=0;}
+      else s.position.y=r+s.scale.y/2;
     });
-    if(mode!==3)return;
     for(let i=0;i<pos.count;i++){
       const j=Math.round((rest[3*i]!/length+.5)*meta.cells);
       const a=f.rms[j]!, rad=radius(j);
