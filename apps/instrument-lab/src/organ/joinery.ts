@@ -78,8 +78,26 @@ export function buildCase(scene:T.Group,take:Instrument) {
     bone=finish(0xffeac8,.03,.29), red=finish(0x8b1c1a);
   oak.map=wood;lead.map=tin;
   const parts=new Map<T.Material,T.BufferGeometry[]>();
+  function addPart(m:T.Material,g:T.BufferGeometry) {
+    const a=parts.get(m)??[];a.push(g);parts.set(m,a);
+  }
   function place(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
-    const a=parts.get(m)??[];a.push(g.translate(x,y,z));parts.set(m,a);
+    addPart(m,g.translate(x,y,z));
+  }
+  // Static copies are only read by the final merge. Translation renormalizes
+  // normals with the same matrix at every offset, even for a zero offset.
+  const shift=new T.Matrix4(),translatedNormals=new WeakMap<T.BufferGeometry,T.BufferAttribute>();
+  function placeCopy(m:T.Material,shape:T.BufferGeometry,x:number,y:number,z:number) {
+    const position=shape.getAttribute("position").clone().applyMatrix4(shift.makeTranslation(x,y,z));
+    let normal=translatedNormals.get(shape);
+    if(!normal){
+      normal=shape.getAttribute("normal").clone().applyNormalMatrix(new T.Matrix3().getNormalMatrix(shift));
+      translatedNormals.set(shape,normal);
+    }
+    const copy=new T.BufferGeometry().setIndex(shape.index);
+    // Preserve the source order, including UV before normal on lathes.
+    copy.attributes={...shape.attributes,position,normal};
+    addPart(m,copy);
   }
   const boxes=new Map<string,RoundedBoxGeometry>();
   function box(m:Finish,x:number,y:number,z:number,w:number,h:number,d:number){
@@ -90,8 +108,7 @@ export function buildCase(scene:T.Group,take:Instrument) {
       shape=new RoundedBoxGeometry(w,h,d,1,radius);
       boxes.set(key,shape);
     }
-    // place translates in place. Cloning a RoundedBoxGeometry rebuilds it.
-    place(m,new T.BufferGeometry().copy(shape),x,y,z);
+    placeCopy(m,shape,x,y,z);
   }
   function bar(m:Finish,x:number,y:number,z:number,r:number,h:number,rt=r) {
     place(m,new T.CylinderGeometry(rt,r,h,32),x,y,z);
@@ -118,7 +135,7 @@ export function buildCase(scene:T.Group,take:Instrument) {
       shape=scaled.clone().rotateZ(a);
       beads.set(key,shape);
     }
-    place(m,shape.clone(),x,y,z);
+    placeCopy(m,shape,x,y,z);
   }
   function cord(m:Finish,r:number,points:T.Vector3[],steps=20){
     place(m,new T.TubeGeometry(new T.CatmullRomCurve3(points),steps,r,12,false));
@@ -184,11 +201,11 @@ export function buildCase(scene:T.Group,take:Instrument) {
     const h=top-base;
     box(ebony,x,(base+top)/2,z-.18,.15,h-.031,.31);
     bar(oak,x,(base+top)/2,z,.081,h-.022,.066);
-    // All twelve ribs have the same taper. Copy before place translates each one.
+    // All twelve ribs have the same taper.
     const rib=new T.CylinderGeometry(.008,.012,h-.28,32);
     for(let j=0;j<12;j++){
       const a=tau*j/12;
-      place(j%3?walnut:shade,new T.BufferGeometry().copy(rib),
+      placeCopy(j%3?walnut:shade,rib,
         x+.071*Math.sin(a),(base+top)/2,z+.071*Math.cos(a));
     }
     for(const s of [1,-1]){
@@ -371,9 +388,9 @@ export function buildCase(scene:T.Group,take:Instrument) {
     // cannot see daylight between the narrow collar and the barrel.
     const collar=new T.LatheGeometry([new T.Vector2(.99*r,-.04*r),new T.Vector2(1.026*r,-.029*r),
       new T.Vector2(1.026*r,.029*r),new T.Vector2(.99*r,.04*r)],64);
-    // Translate independent copies first, then taper the original for the foot.
+    // Tapering the original changes only its own positions and normals.
     for(const u of [y+cut/2+1.395*r,y+l-.12*r])
-      place(lip,new T.BufferGeometry().copy(collar),x,u,z);
+      placeCopy(lip,collar,x,u,z);
     const taper=1-.785*.4*r/h;
     place(lip,collar.scale(taper,1,taper),x,y-cut/2-.4*r,z);
     box(lip,x,y+cut/2+wall,z+chord,w,2*wall,2.6*wall);
