@@ -442,11 +442,27 @@ export function nameplate(mid: number, metal: boolean) {
   const mask = c.getImageData(0, 0, 2560, 512),
     p = mask.data;
   const map = finishPainting(c, 16, new ImageData(p.slice(), mask.width, mask.height));
-  for (let i = 0; i < p.length; i += 4) {
-    const leaf = T.MathUtils.smoothstep(p[i]! - p[i + 2]!, 47, 129);
-    p[i] = 0.73 * p[i + 1]! + 98 * leaf;
-    p[i + 1] = 104 - 35 * leaf;
-    p[i + 2] = 8 + 208 * leaf;
+  // Smoothstep saturates outside these 83 red-minus-blue rows. Round
+  // through clamped bytes before copying whole pixels in native byte order.
+  const low = 47,
+    high = 129;
+  const table = new Uint32Array((high - low + 1) * 256);
+  const rgba = new Uint8ClampedArray(table.buffer);
+  for (let d = low; d <= high; d++) {
+    const leaf = T.MathUtils.smoothstep(d, low, high);
+    for (let green = 0; green < 256; green++) {
+      const i = ((d - low) * 256 + green) * 4;
+      rgba[i] = 0.73 * green + 98 * leaf;
+      rgba[i + 1] = 104 - 35 * leaf;
+      rgba[i + 2] = 8 + 208 * leaf;
+      rgba[i + 3] = 255; // The lake under the artwork is opaque.
+    }
+  }
+  const pixels = new Uint32Array(p.buffer, p.byteOffset, p.length / 4);
+  for (let j = 0; j < pixels.length; j++) {
+    const i = j * 4;
+    const d = Math.max(low, Math.min(high, p[i]! - p[i + 2]!));
+    pixels[j] = table[(d - low) * 256 + p[i + 1]!]!;
   }
   const { normalMap, relief } = engraving(c, mask, 0.85);
   const porcelain = new T.MeshPhysicalMaterial({
