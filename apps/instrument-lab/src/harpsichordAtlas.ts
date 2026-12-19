@@ -89,14 +89,21 @@ function port(t: Take, p: Probes, f: number, j: number, k: number) {
   const a = p.port[((f % 1440) * t.wires.length + j) * 3 + k] ?? 0;
   return k === 2 ? (a / 16000) ** 2 : 1e6 * square(a / 80000);
 }
-function cell(d: Readout, f: number, j: number) {
+function cellOffset(d: Readout, f: number) {
+  const { take: t, p } = d;
+  if (f < 0 || f >= p.field.length / (2 * t.wires.length)) return undefined;
+  return (f % 1440) * (d.view === "air" ? t.volumes : t.nodes.length);
+}
+function decodeCell(d: Readout, offset: number | undefined, j: number) {
+  if (offset === undefined) return 0;
   const { take: t, p, layer } = d;
-  if (f < 0 || f >= p.field.length / (2 * t.wires.length)) return 0;
-  f %= 1440;
   if (d.view === "air")
-    return (p.air[2 * (f * t.volumes + t.airMap[j]!) + Number(layer === "rms")] ?? 0) / 500;
-  if (layer === "signed") return 100 * square((p.motion[f * t.nodes.length + j] ?? 0) / 127);
-  return 25 * ((p.board[f * t.nodes.length + j] ?? 0) / 255) ** 2;
+    return (p.air[2 * (offset + t.airMap[j]!) + Number(layer === "rms")] ?? 0) / 500;
+  if (layer === "signed") return 100 * square((p.motion[offset + j] ?? 0) / 127);
+  return 25 * ((p.board[offset + j] ?? 0) / 255) ** 2;
+}
+function cell(d: Readout, f: number, j: number) {
+  return decodeCell(d, cellOffset(d, f), j);
 }
 const fieldRange = (d: Readout) =>
   d.view === "air" ? (d.layer === "signed" ? 12 : 8) : d.layer === "signed" ? 20 : 14;
@@ -106,34 +113,36 @@ export function mapCells(d: Readout, codes: Int16Array, split?: CrossSection) {
   const limit = fieldRange(other);
   let peak = 0,
     max = -1;
-  const span = fieldRange(d);
+  const span = fieldRange(d),
+    offset = cellOffset(d, d.frame),
+    otherOffset = split ? cellOffset(other, d.frame) : undefined,
+    top = d.view === "field",
+    rms = d.layer === "rms";
+  // Negative codes select the diverging map, with zero centred at -128.
+  const encode = (x: number) =>
+    rms ? Math.round(Math.min(1, x) * 255) : -128 - Math.round(127 * clip(x, -1, 1));
   for (let j = 0; j < codes.length; j++) {
-    const v = cell(d, d.frame, j);
+    const v = decodeCell(d, offset, j);
     if (Math.abs(v) > max) {
       max = Math.abs(v);
       peak = j;
     }
-    // Negative codes select the diverging map, with zero centred at -128.
-    const encode = (x: number) =>
-      d.layer === "rms" ? Math.round(Math.min(1, x) * 255) : -128 - Math.round(127 * clip(x, -1, 1));
     codes[j] = encode(v / span);
     if (split) {
-      const opposite = cell(other, d.frame, j);
-      const top = d.view === "field";
+      const opposite = decodeCell(other, otherOffset, j);
       split.height[j] = relief ? (top ? v : opposite) * 0.004 : 0;
       split.board[j] = top ? codes[j]! : encode(opposite / limit);
       split.air[j] = top ? encode(opposite / limit) : codes[j]!;
     }
   }
   if (d.node < 0) d.node = peak;
-  const a = d.view === "air",
-    rms = d.layer === "rms";
+  const a = d.view === "air";
   const unit = a ? " Pa" : " mm/s";
   text(
     "observed",
     (a ? "Volume " + (d.take.airMap[d.node]! + 1) : "Cell " + (d.node + 1)) + (rms ? " · RMS" : " · instant"),
   );
-  text("quantity", cell(d, d.frame, d.node).toFixed(2) + unit);
+  text("quantity", decodeCell(d, offset, d.node).toFixed(2) + unit);
   text("scale", (rms ? "0 … " : "±") + span + unit);
   el("scale").classList.toggle("signed", !rms);
 }
