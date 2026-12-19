@@ -11,6 +11,35 @@ type Trial=Awaited<ReturnType<typeof tryRoll>>;
 export function workshop(context:()=>AudioContext){
   const get=(id:string)=>document.getElementById(id)!;
   const dialog=get("workshop") as HTMLDialogElement;
+  // Explorer grows the frame to the full height of the score. A native
+  // modal centres in that frame, often above the visible part of the page.
+  const host=window.frameElement;
+  function reveal(){
+    if(!host||!dialog.open)return;
+    const outer=host.ownerDocument.defaultView!;
+    let top=0;
+    for(const bar of host.ownerDocument.querySelectorAll("header.site,nav.tabs")){
+      const style=outer.getComputedStyle(bar);
+      if(style.position==="sticky"||style.position==="fixed")
+        top=Math.max(top,(parseFloat(style.top)||0)+bar.getBoundingClientRect().height);
+    }
+    const available=outer.innerHeight-top;
+    dialog.style.maxHeight="min(94dvh, "+Math.max(120,available-20)+"px)";
+    const box=dialog.getBoundingClientRect();
+    const y=host.getBoundingClientRect().top+box.top;
+    if(y<top+6||y+box.height>outer.innerHeight-6)
+      outer.scrollBy({top:y-top-(available-box.height)/2,behavior:"instant"});
+  }
+  if(host){
+    new ResizeObserver(reveal).observe(dialog);
+    // The host sets the frame's height after the new score layout is
+    // measured. Its second resize moves the modal even at a fixed height.
+    window.addEventListener("resize",reveal);
+    const outer=host.ownerDocument.defaultView!;
+    const detach=()=>outer.removeEventListener("resize",reveal);
+    dialog.addEventListener("close",detach);
+    window.addEventListener("pagehide",detach);
+  }
   const canvas=get("comparison") as HTMLCanvasElement;
   const message=get("difference");
   const button=(id:string)=>get(id) as HTMLButtonElement;
@@ -135,6 +164,7 @@ export function workshop(context:()=>AudioContext){
     a=record;
     const note=a.notes.find(n=>n.bar===1)!;
     first=note.start-375;length=note.end-note.start;
-    dialog.showModal();update();
+    dialog.showModal();update();reveal();
+    host?.ownerDocument.defaultView?.addEventListener("resize",reveal);
   }};
 }

@@ -11,6 +11,13 @@ const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||"playwright
 const phone=engine==="webkit";
 const server=createServer((req,res)=>{
   const name=new URL(req.url,"http://localhost").pathname;
+  if(name==="/embed"){
+    res.setHeader("Content-Type","text/html");
+    return res.end(`<!doctype html><link rel="icon" href="data:,"><style>
+      body{margin:0}nav{position:sticky;top:0;height:108px;background:black;z-index:1}
+      iframe{display:block;width:100%;border:0;margin:250px 0 100vh}
+      </style><nav class="tabs">Studio</nav><iframe id="tin-whistle-studio" src="/"></iframe>`);
+  }
   const path=resolve(dir,"."+(name==="/"?"/index.html":name));
   if(!path.startsWith(resolve(dir)+sep)||!existsSync(path))return res.writeHead(404).end();
   const types={".js":"text/javascript",".css":"text/css",".html":"text/html"};
@@ -323,6 +330,39 @@ try{
     await click("retry");await ready("concert");
     assert.equal(await page.locator("#play").isEnabled(),true);
     assert.deepEqual(errors,[]);
+  }
+  // Open from below the fold. In Explorer the frame is the height of
+  // the whole study, so centring within the frame can hide Roll behind
+  // the sticky family tabs even though the button is visible to the child.
+  if(!remote||new URL(url).hostname==="frankensim.org"){
+    await page.goto(new URL(remote?"../#/f/tin-whistle/studio":"/embed",url).href,
+      {waitUntil:"domcontentloaded"});
+    const embedded=page.frameLocator("#tin-whistle-studio");
+    await embedded.locator("body[data-ready=yes]").waitFor({timeout:60000});
+    const shape=embedded.locator("#shape");
+    await shape.evaluate(b=>b.scrollIntoView({block:"center",behavior:"instant"}));
+    await shape.click();
+    await embedded.locator("#as-edited:enabled").waitFor();
+    const fits=()=>page.waitForFunction(()=>{
+      const frame=document.querySelector("#tin-whistle-studio");
+      const box=frame.contentDocument.querySelector("#workshop").getBoundingClientRect();
+      const y=frame.getBoundingClientRect().top+box.top;
+      return box.height>0&&y>=document.querySelector("nav.tabs").getBoundingClientRect().bottom-1&&
+        y+box.height<=innerHeight+1;
+    },null,{timeout:6000});
+    await fits();
+    await embedded.locator('[data-mode="pair"]').click();
+    await embedded.locator("#as-edited:enabled").waitFor();
+    await page.screenshot({path:prefix+"-embedded.png"});
+    await page.setViewportSize({width:320,height:568});
+    await fits();
+    await embedded.locator('[data-mode="lift"]').click();
+    await embedded.locator("#as-edited:enabled").waitFor();
+    await fits();
+    await embedded.locator("#done").click();
+    await embedded.locator("#workshop").waitFor({state:"hidden"});
+    assert.deepEqual(errors,[]);
+    console.log("PASS embedded workshop");
   }
   console.log("PASS",engine,expected);
 }finally{await browser?.close();server.close();}
