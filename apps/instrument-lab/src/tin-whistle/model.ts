@@ -1,17 +1,24 @@
 import * as T from "three";
-import {finish} from "./brass.ts";
+import {finish,turnedMetal} from "./brass.ts";
 
 const surface=(color:number,metalness:number,roughness:number)=>
   new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
 
 // Millimetres. The polar interval carved out at each axial station is the
 // intersection of the drill and the cylinder, separately for ID and OD.
-export function tube(g:Float32Array, section:boolean) {
+export function tube(g:Float32Array, section:boolean, seated=false) {
   const mm=(i:number)=>1000*g[i]!;
-  const positions:number[]=[],normals:number[]=[],indices:number[]=[],shades:number[]=[];
+  const positions:number[]=[],normals:number[]=[],indices:number[]=[],shades:number[]=[],uv:number[]=[];
+  const geo=new T.BufferGeometry();
+  let start=0;
+  function finishSurface(material:number){
+    geo.addGroup(start,indices.length-start,material);
+    start=indices.length;
+  }
   let light=.53;
-  function vertex(x:number,y:number,z:number,nx:number,ny:number,nz:number) {
+  function vertex(x:number,y:number,z:number,nx:number,ny:number,nz:number,v=0) {
     normals.push(nx,ny,nz);
+    uv.push(x/(2*Math.PI*ro),v);
     shades.push(light,light,light);
     return positions.push(x,y,z)/3-1;
   }
@@ -53,10 +60,12 @@ export function tube(g:Float32Array, section:boolean) {
     }
   }
   stations.push({x:mm(8),gap:0,dx:0,dz:0});
+  finishSurface(0); // Drilled returns
   const sides=section?112:224;
+  const shoulder=mm(27)+mm(13);
   for(const radius of [ri,ro]) {
     // Baked occlusion inside the dark tube. The lip keeps its metal finish.
-    light=radius===ri?.016:1;
+    light=radius===ri?.052:1;
     const sign=radius===ri?-1:1;
     const trim=radius===ro?bevel:0;
     for(const [k,{x,gap,dx,dz}] of stations.entries()) {
@@ -64,15 +73,21 @@ export function tube(g:Float32Array, section:boolean) {
       for(let j=0;j<=sides;j++) {
         const angle=section?Math.PI+(Math.PI-edge)*j/sides:edge+(2*Math.PI-2*edge)*j/sides;
         const y=Math.cos(angle), z=Math.sin(angle);
-        const v=vertex(x+trim*dx,radius*y,radius*z,0,sign*y,sign*z);
+        // The head mesh owns the socket wall. In the assembly the
+        // tube's outside starts at the shoulder, its inside at the
+        // insertion stop. Keep the full length on the section faces.
+        const axial=seated&&sign>0&&k===0?shoulder:x+trim*dx;
+        const v=vertex(axial,radius*y,radius*z,0,sign*y,sign*z,angle/(2*Math.PI));
         if(j && k) {
           if(sign>0) quad(v-sides-2,v-sides-1,v,v-1);
           else quad(v-1,v,v-sides-1,v-sides-2);
         }
       }
     }
+    finishSurface(sign>0?1:2);
   }
-  for(const x of [mm(27),mm(8)]) for(let j=0;j<=sides;j++) {
+  // The other side of the buried end ring is the head's stop face.
+  for(const x of seated?[mm(8)]:[mm(27),mm(8)]) for(let j=0;j<=sides;j++) {
     const a=(section?Math.PI:2*Math.PI)*j/sides;
     const y=Math.cos(a), z=(section?-1:1)*Math.sin(a);
     const v=vertex(x,ri*y,ri*z,x===mm(8)?1:-1,0,0);
@@ -89,7 +104,8 @@ export function tube(g:Float32Array, section:boolean) {
       prev=v;
     }
   }
-  const geo=new T.BufferGeometry();
+  finishSurface(0);
+  geo.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
   geo.setAttribute("color",new T.Float32BufferAttribute(shades,3));
   geo.setAttribute("position",new T.Float32BufferAttribute(positions,3));
   geo.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
@@ -193,12 +209,36 @@ export function pressureRelief(length:number){
 }
 
 export type View="whistle"|"column"|"edge"|"holes"|"radiation";
+
+// The outside is polished, while the cut left by the mill inside the
+// pocket scatters light. Index a linear material lookup using the facing
+// and depth at the surface. This keeps the lip sharp even in 14K and keeps
+// mirror reflections off the internal planes at grazing incidence.
+function headFinish(){
+  const data=new Uint8Array(256*4);
+  for(let i=0;i<256;i++){
+    const polish=i/255;
+    data[i*4]=Math.round(255*(.12+.88*polish));
+    data[i*4+1]=Math.round(255*(.84-.64*polish));
+    data[i*4+2]=data[i*4+3]=255;
+  }
+  const lookup=new T.DataTexture(data,256,1);
+  lookup.minFilter=lookup.magFilter=T.LinearFilter;
+  lookup.needsUpdate=true;
+  return lookup;
+}
 export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const mm=(i:number)=>1000*g[i]!;
   const brass=engraved?surface(0xebac4d,.955,.185):surface(0xe8af51,.96,.22);
   brass.vertexColors=true;
+  const barrel=engraved?turnedMetal():brass;
+  if(engraved)barrel.color.copy(brass.color);
+  const lining=brass.clone();
+  lining.roughness=.79;
+  const finishMap=engraved?headFinish():null;
   const polymer=new T.MeshPhysicalMaterial({side:T.DoubleSide,color:engraved?0x055141:0x07503e,
-    metalness:engraved?.09:.05,roughness:engraved?.205:.29,clearcoat:engraved?.42:0,clearcoatRoughness:.13});
+    metalness:engraved?.09:.05,roughness:engraved?1:.29,clearcoat:engraved?.42:0,clearcoatRoughness:.13,
+    roughnessMap:finishMap,clearcoatMap:finishMap,aoMap:finishMap});
   polymer.vertexColors=true;
   const shell=new T.Group(), section=new T.Group();
   let offset=0;
@@ -213,6 +253,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     head.computeVertexNormals();
     const position=head.getAttribute("position"), normal=head.getAttribute("normal");
     const shade=new T.BufferAttribute(new Float32Array(v),3);
+    const polish=new T.BufferAttribute(new Float32Array(2*v/3),2);
     const half=mm(19)/2,lipX=-Math.sin(g[23]!),lipY=Math.cos(g[23]!),slope=-lipX/lipY;
     // Slope of the upstream pocket floor in the Clare head-solid.
     const rise=1.05625,run=1/Math.hypot(1,rise);
@@ -223,6 +264,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
       const y=position.getY(i),z=position.getZ(i);
       if(group===section&&Math.abs(z)<.001&&normal.getZ(i)>.95){
         normal.setXYZ(i,0,0,1);
+        polish.setXY(i,.61,.5);
         shade.setXYZ(i,1.4,1.4,1.4);
         continue;
       }
@@ -241,11 +283,15 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
       const r=Math.hypot(y,z),radial=y*normal.getY(i)+z*normal.getZ(i);
       const depth=T.MathUtils.smoothstep(r,mm(9)-1.5,mm(9)+1.5);
       const facing=T.MathUtils.smoothstep(radial,-2,2);
-      const level=.13+.87*depth*facing;
+      const exterior=T.MathUtils.smoothstep(r,mm(10),mm(10)+1.3)*facing;
+      polish.setXY(i,exterior,.5);
+      const level=.22+.78*depth*facing;
       shade.setXYZ(i,level,level,level);
     }
     head.setAttribute("color",shade);
-    for(const piece of [new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass)]){
+    head.setAttribute("uv",polish);
+    const stock=new T.Mesh(tube(g,group===section,true),[brass,barrel,lining]);
+    for(const piece of [new T.Mesh(head,polymer),stock]){
       if(group===shell&&piece.geometry===head)mouthpiece=piece;
       piece.castShadow=piece.receiveShadow=engraved;
       group.add(piece);
@@ -312,9 +358,12 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     bands?.(gold);
     brass.color.setHex(gold?0xffcf52:0xebac4d);
     brass.metalness=gold?.99:.955; brass.roughness=gold?.145:.185;
+    barrel.color.copy(brass.color);barrel.metalness=brass.metalness;
+    barrel.roughness=gold?.24:.29;
+    lining.color.copy(brass.color);lining.metalness=brass.metalness;
     polymer.color.setHex(gold?0xffca4a:0x055141);
     polymer.clearcoat=gold?0:.42;
-    polymer.metalness=gold?.975:.09; polymer.roughness=gold?.17:.205;
+    polymer.metalness=gold?.975:.09; polymer.roughness=gold?.88:1;
   }
   return {group,display,material,relief,mouthpiece:mouthpiece!};
 }

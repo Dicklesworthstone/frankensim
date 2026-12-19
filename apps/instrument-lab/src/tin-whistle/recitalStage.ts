@@ -11,6 +11,9 @@ type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap">
 const subpixels=[[1,-3],[-1,3],[5,1],[-5,-1],[-3,-5],[3,5],[7,-7],[-7,7]] as const;
 const stillSamples=subpixels.length;
 const warmup=8;
+// CAD, cutaway and probe coordinates are mm. Lighting and the cinematic
+// renderer's distance-dependent effects operate in metres.
+const metresPerMm=.001;
 // The cinematic canvas uses a single HDR sample per pixel before its
 // temporal resolve. Give the silhouette spatial coverage even while the
 // camera moves. Bound the attachments for expanded views and phones.
@@ -33,14 +36,15 @@ function studio() {
     // Soft main light, broken reflections from vertical panels and a
     // narrow line along the rolled lip. Reflections turn with the body.
     const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
-    const top=box(.68,.26)*(2.3+4*Math.cos(longitude)**2)*(1-.67*slat);
-    const key=box(.11,.049)*2.2+box(1.28,.08)*5+box(.36,.17)*slat*4.2;
-    const floor=box(-.61,.22)*1.8*(1-.8*slat);
-    const rim=box(-1.3,.066)*6;
+    const top=box(.70,.235)*(2.4+4*Math.cos(longitude)**2)*(1-.58*slat);
+    const key=box(.11,.058)*3.6+box(1.28,.075)*6+box(.36,.17)*slat*3.5;
+    const floor=box(-.61,.21)*1.25*(1-.7*slat);
+    const rim=box(-1.3,.068)*7;
+    const bounce=box(-.27,.118)*(.8+.48*Math.sin(longitude+.4));
     const i=4*(y*w+x);
-    pixels[i]=T.DataUtils.toHalfFloat(.08+top+key+floor*.34+rim);
-    pixels[i+1]=T.DataUtils.toHalfFloat(.10+.97*top+key+.82*floor+.65*rim);
-    pixels[i+2]=T.DataUtils.toHalfFloat(.12+.86*top+key+.83*floor+.4*rim);
+    pixels[i]=T.DataUtils.toHalfFloat(.055+top+key+floor*.53+rim+bounce);
+    pixels[i+1]=T.DataUtils.toHalfFloat(.07+.97*top+key+.72*floor+.65*rim+.62*bounce);
+    pixels[i+2]=T.DataUtils.toHalfFloat(.095+.86*top+key+.96*floor+.4*rim+.31*bounce);
     pixels[i+3]=T.DataUtils.toHalfFloat(1);
   }
   const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
@@ -52,25 +56,25 @@ function studio() {
 export type Inset=(ink:CanvasRenderingContext2D,p:(x:number,y:number)=>readonly [number,number],
   w:number,h:number,view:View,row:Float32Array,home:boolean)=>void;
 export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer,inset?:Inset,initialGold=false) {
-  const scene=new T.Scene(), camera=new T.PerspectiveCamera(24,1,.1,3000);
+  const scene=new T.Scene(), camera=new T.PerspectiveCamera(24,1,.001,3);
   scene.environment=studio();
   scene.environmentIntensity=.48;
   const soft=new T.DirectionalLight(0xffefd3,1.85);
-  soft.position.set(-200,400,300);
+  soft.position.set(-.2,.4,.3);
   soft.castShadow=!!inset;
   // The moving covers invalidate the shadow pass. Budget it at the
   // physical width of the portrait on a narrow display.
   const resolution=host.clientWidth<600?1024:2048;
   soft.shadow.mapSize.set(resolution,resolution);
-  Object.assign(soft.shadow.camera,{left:-190,right:190,bottom:-190,top:190,near:160,far:920});
+  Object.assign(soft.shadow.camera,{left:-.19,right:.19,bottom:-.19,top:.19,near:.16,far:.92});
   soft.shadow.camera.updateProjectionMatrix();
-  soft.shadow.normalBias=.08;soft.shadow.bias=-.00009;soft.shadow.radius=4;
+  soft.shadow.normalBias=.08*metresPerMm;soft.shadow.bias=-.00009;soft.shadow.radius=4;
   const back=new T.DirectionalLight(0x94eeea,3);
   back.position.set(2,1,-3);
   scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
   // The E-flat card uniformly scales every length of the D card. One
   // copy of the solid and the cutaway fits the renderer history budget.
-  // Keep the camera and probe coordinates in the actual instrument's mm.
+  // Lay out the model and probes in the actual instrument's mm.
   const master=geometry,group=new T.Group();
   const {group:solid,display,material,relief,mouthpiece}=model(master,heads,!!inset);
   const clip=new T.Matrix4(),frustum=new T.Frustum();
@@ -83,7 +87,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   let changed=0;
   const pivot=new T.Group();
   pivot.add(group);
-  scene.add(pivot);
+  const drawing=new T.Group();
+  drawing.scale.setScalar(metresPerMm);
+  drawing.add(pivot);
+  scene.add(drawing);
   let view:View="whistle",roll=0,yaw=0,zoom=1,pose=0;
   let width=0,height=0,density=0;
   let busy=false,dirty=false,refine=0,failed=false;
@@ -204,6 +211,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const start=mm(27)+mm(13)-mm(14),len=mm(8)-start;
     camera.aspect=w/h;
     const edge=view==="edge",holes=view==="holes",intact=view==="whistle"||holes;
+    // In the macro section light through the window. A raking shadow
+    // from the roof otherwise cuts across the jet like a second blade.
+    if(edge)soft.position.set(0,.4,.09);
+    else soft.position.set(-.2,.4,.3);
     const map=view==="radiation";
     const close=view==="whistle"&&pose!==0;
     const span=close?[0,72,100,92][pose]!*mm(8)/267.3:
@@ -214,9 +225,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       const height=Math.max(span/camera.aspect,fit)/solid.scale.x;
       relief.mesh.scale.set(1,height,height);
     }
-    camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
-    camera.near=Math.max(1,camera.position.z-340);
-    camera.far=camera.position.z+340;
+    const distance=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
+    camera.position.z=distance*metresPerMm;
+    camera.near=Math.max(1,distance-340)*metresPerMm;
+    camera.far=(distance+340)*metresPerMm;
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
     if(close)group.position.x=-[0,(start+mm(13)+mm(27))*.5,mm(44),mm(8)-.13*len][pose]!;
@@ -225,7 +237,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     pivot.rotation.set((close?.84:intact||map?1.12:0)+roll,turn+yaw,angle,"ZYX");
     // Recenter between the projected ends, accounting for the nearer foot.
     const half=holes?(mm(28)-mm(48))/2:len/2;
-    const foreshortening=half*Math.sin(.13)/camera.position.z;
+    const foreshortening=half*Math.sin(.13)/distance;
     pivot.position.set(intact?-half*foreshortening*Math.cos(tilt):0,
       intact?-half*foreshortening*Math.sin(tilt):0,0);
     if(close)pivot.position.set(0,0,0);

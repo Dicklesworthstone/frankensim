@@ -171,6 +171,35 @@ try{
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
     if(l==="edge"){
+      // The desktop side view includes the sloping floor to the left
+      // of the windway. Read the resolved canvas beneath the labels.
+      if(!phone){
+        const bands=await page.locator("#stage canvas").evaluate(canvas=>{
+          const {width:w,height:h}=canvas;
+          const scale=Math.min(w/14,h/10);
+          const rgb=canvas.getContext("2d").getImageData(0,0,w,h).data;
+          let worst=0;
+          for(let i=0;i<24;i++){
+            const depth=1.75+i*.045;
+            const y=Math.round(h/2+scale*depth);
+            // Stay within the flat face as it recedes from the cut.
+            const left=Math.round(w/2+scale*(depth-10.95));
+            const right=Math.round(w/2+scale*(depth-9.62));
+            if(left<0||right>=w||y>=h)throw Error("Pocket outside the frame");
+            let jumps=0,last=NaN;
+            for(let x=left;x<right;x++){
+              const k=4*(w*y+x);
+              const value=(rgb[k]+2*rgb[k+1]+rgb[k+2])/4;
+              if(Math.abs(last-value)>5)jumps++;
+              last=value;
+            }
+            worst=Math.max(worst,jumps);
+          }
+          return worst;
+        });
+        console.log("Pocket brightness jumps per row",bands);
+        assert.ok(bands<=4,"Repeated bands on the pocket floor");
+      }
       const sample=j=>page.waitForFunction(n=>+document.body.dataset.sample===n&&
         document.body.dataset.precision==="48000",j);
       await page.evaluate(()=>{

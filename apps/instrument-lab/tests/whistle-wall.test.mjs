@@ -9,8 +9,8 @@ import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {wallAt} from "../src/tin-whistle/studyArchive.ts";
 import {capsule,copyPressure} from "../src/tin-whistle/listening.ts";
-import {Vector3} from "three";
-import {tube} from "../src/tin-whistle/model.ts";
+import {LinearMipmapLinearFilter,RepeatWrapping,TangentSpaceNormalMap,Vector3} from "three";
+import {model,tube} from "../src/tin-whistle/model.ts";
 import {heads} from "../src/tin-whistle/head.mjs";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
@@ -141,6 +141,39 @@ test("drills, both rims and cut edges face their specified material normals",()=
   }
 });
 
+test("the socket owns the buried wall and stop while the bore and section stay full length",()=>{
+  for(const stock of [g,player(specimen(template,1,true)).geometry])for(const section of [false,true]){
+    const stop=1000*stock[27],shoulder=stop+1000*stock[13],foot=1000*stock[8];
+    const mesh=tube(stock,section,true);
+    const {position:p,normal:n,uv}=mesh.attributes;
+    let rails=0,ends=0;
+    for(const {start,count,materialIndex:surface} of mesh.groups){
+      let lo=Infinity,hi=-Infinity;
+      for(let i=start;i<start+count;i++){
+        const j=mesh.index.getX(i),x=p.getX(j);
+        lo=Math.min(lo,x);hi=Math.max(hi,x);
+        if(n.getX(j)===-1&&Math.abs(x-stop)<.001)assert.fail("Duplicate stop face");
+        if(n.getX(j)===1&&Math.abs(x-foot)<.001)ends++;
+        if(surface===0&&n.getZ(j)===1&&Math.abs(x-stop)<.001)rails++;
+        if(surface===1){
+          near(uv.getX(j),x/(2000*Math.PI*stock[10]),1e-6);
+          const angle=uv.getY(j)*2*Math.PI;
+          if(Math.abs(Math.sin(angle)-n.getZ(j))>1e-6||Math.abs(Math.cos(angle)-n.getY(j))>1e-6)
+            assert.fail("Polish does not follow the circumference");
+        }
+      }
+      if(surface===1||surface===2){
+        near(lo,surface===1?shoulder:stop,1e-6);
+        near(hi,foot,1e-6);
+      }
+    }
+    assert.deepEqual(mesh.groups.map(s=>s.materialIndex),[0,2,1,0]);
+    assert.equal(rails>0,section);
+    assert.ok(ends>0);
+    mesh.dispose();
+  }
+});
+
 test("polishing six outer lips preserves the bore and joins each drill tangentially",()=>{
   const mesh=tube(g,false),{position:p,normal:n}=mesh.attributes;
   const mm=i=>1000*g[i],ri=mm(9),ro=mm(10),round=(ro-ri)*.36;
@@ -193,6 +226,44 @@ test("the median cut and the ramp meet along a sharp, continuous edge",()=>{
     edges.set(key,(edges.get(key)??0)+1);
   }
   assert.ok([...edges.values()].filter(n=>n>=2).length>=45);
+
+  // Inspect the real surface nets in both views, including the milled
+  // pocket that previously showed bands under the moving reflection.
+  const body=model(geometry,mesh.buffer.slice(mesh.byteOffset,mesh.byteOffset+mesh.length),true);
+  for(const view of body.group.children){
+    const [head,tube]=view.children;
+    const {position:p,uv,normal:n}=head.geometry.attributes;
+    const {roughnessMap:lookup}=head.material;
+    let pocket=0,collar=0;
+    for(let i=0;i<p.count;i++){
+      const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+      if(x> -5&&x< -4.5&&Math.abs(y+6.1+1.05625*(x+start))<.025&&z<-.1&&z> -4){
+        assert.equal(uv.getX(i),0);
+        near(n.getX(i),1.05625/Math.hypot(1.05625,1),1e-6);
+        pocket++;
+      }
+      if(x>20&&x<21&&Math.hypot(y,z)>8.49&&z<-.1){
+        assert.equal(uv.getX(i),1);
+        collar++;
+      }
+    }
+    assert.ok(pocket>200&&collar>200);
+    const [,barrel,lining]=tube.material;
+    assert.equal(barrel.normalMapType,TangentSpaceNormalMap);
+    assert.deepEqual(barrel.normalScale.toArray(),[1,1]);
+    for(const map of [barrel.normalMap,barrel.roughnessMap]){
+      assert.equal(map.generateMipmaps,true);
+      assert.equal(map.minFilter,LinearMipmapLinearFilter);
+      assert.equal(map.wrapS,RepeatWrapping);
+      assert.equal(map.wrapT,RepeatWrapping);
+    }
+    for(const gold of [true,false]){
+      body.material(gold);
+      const k=head.material.roughness/255;
+      assert.ok(k*lookup.image.data[1]>.65&&k*lookup.image.data.at(-3)<.25);
+      assert.ok(lining.roughness>.65&&barrel.roughness<.30);
+    }
+  }
 });
 
 test("mesh predictors preserve signed zeros, arbitrary floats and decreasing indices",()=>{

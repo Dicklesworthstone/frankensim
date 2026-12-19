@@ -1,6 +1,42 @@
 import * as T from "three";
 import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 
+// A square of turned stock, unwrapped at the outside circumference.
+// Pair tangent normals with roughness at unit normal scale so FrankenThreeD
+// can transfer subpixel normal variance into the roughness mip chain.
+export function turnedMetal(){
+  const size=512;
+  const normals=new Uint8Array(4*size*size),finish=new Uint8Array(normals.length);
+  for(let j=0;j<size;j++){
+    const a=2*Math.PI*j/size;
+    for(let i=0;i<size;i++){
+      const u=2*Math.PI*i/size;
+      const p=4*(i+size*j);
+      // Fine transverse tool marks and much slower variations in polish.
+      // Integral frequencies make both the seam and the axial repeats tile.
+      const grain=Math.sin(131*u+.8*Math.sin(3*a))+.55*Math.cos(79*u-2*a);
+      const slope=.006*grain+.003*Math.sin(29*u+3*a);
+      const dull=.48+.13*Math.sin(5*u+2*a)+.042*grain+.08*Math.sin(11*a-3*u);
+      normals[p]=Math.round(127.5*(1+slope));
+      normals[p+1]=128;normals[p+2]=normals[p+3]=255;
+      finish[p]=finish[p+2]=finish[p+3]=255;
+      finish[p+1]=Math.round(255*(.46+.46*dull));
+    }
+  }
+  function tile(data:Uint8Array<ArrayBuffer>){
+    const map=new T.DataTexture(data,size,size);
+    map.wrapS=map.wrapT=T.RepeatWrapping;
+    map.generateMipmaps=true;
+    map.minFilter=T.LinearMipmapLinearFilter;
+    map.magFilter=T.LinearFilter;
+    map.anisotropy=8;
+    map.needsUpdate=true;
+    return map;
+  }
+  return new T.MeshStandardMaterial({metalness:.955,roughness:.29,vertexColors:true,
+    normalMap:tile(normals),roughnessMap:tile(finish)});
+}
+
 // Illustrated surface trim, always outside the acoustic domain. Put it on
 // the whole instrument alone so the section stays true to the solid model.
 export function finish(shell:T.Group,g:Float32Array){
@@ -25,7 +61,7 @@ export function finish(shell:T.Group,g:Float32Array){
   for(const sign of [-1,1]){
     const points=[];
     for(let k=0;k<180;k++){
-      const a=2*Math.PI*k/180,r=ro+scale*(.052+sign*.046*Math.cos(6*a));
+      const a=2*Math.PI*k/180,r=ro+scale*(.139+sign*.108*Math.cos(6*a));
       points.push(new T.Vector3(collar+scale*(12+sign*2.6*Math.sin(6*a)),
         r*Math.cos(a),r*Math.sin(a)));
     }
@@ -37,7 +73,7 @@ export function finish(shell:T.Group,g:Float32Array){
   for(const x of [19,42])for(const phase of [0,Math.PI]){
     const points=Array.from({length:240},(_,k)=>{
       const angle=k*Math.PI/120,cycle=angle*9+phase;
-      const r=ro+scale*(.08+.062*Math.cos(cycle));
+      const r=ro+scale*(.113+.094*Math.cos(cycle));
       return new T.Vector3(collar+scale*(x+1.1*Math.sin(cycle)),
         r*Math.cos(angle),r*Math.sin(angle));
     });

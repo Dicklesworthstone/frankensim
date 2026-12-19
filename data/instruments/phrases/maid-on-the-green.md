@@ -396,6 +396,20 @@ wall thickness. This polish, the engraving and the reflection pattern
 are for display only. The inside opening and the section retain the
 device dimensions.
 
+At the joint, the head mesh supplies the wall of the socket and the
+insertion stop. The outside of the assembled tube starts at the shoulder.
+Its inside and the two cut faces extend all the way to the stop, 24.5 mm
+inside the D head. This gives each contact surface a single owner.
+
+The model and probes share a millimetre coordinate system. A single
+transform converts the assembly to metres for lighting and projection.
+The barrel unwraps around its circumference. A repeating pair of normal
+and roughness maps lets FrankenThreeD account for fine tool marks in the
+roughness of lower mip levels. The head uses surface orientation and
+depth to vary the polish continuously from the milled pocket to the
+outside. The close section is lit through the window so the shadow of
+the roof stays clear of the jet.
+
 FrankenThreeD renders the metal against a 1024 × 512 environment with
 soft shadows and specular antialiasing. The moving view targets twice
 the display resolution in each direction, up to four pixels per CSS
