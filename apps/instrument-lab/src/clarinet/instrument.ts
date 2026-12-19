@@ -327,7 +327,15 @@ function drilled(outer:number[][],wells:{x:number;a:number;edge:number;lip:T.Buf
   const g=new T.LatheGeometry(stations,turns,seam).rotateZ(-Math.PI/2);
   const p=g.getAttribute("position"),n=g.getAttribute("normal"),uv=g.getAttribute("uv");
   for(let i=0;i<p.count;i++)uv.setXY(i,seam/tau+uv.getX(i),(p.getX(i)-start)/length);
-  const vertices=Array.from(p.array),normals=Array.from(n.array),coords=Array.from(uv.array);
+  // Each well adds one rim without its duplicate closing vertex.
+  const total=p.count+wells.length*facets;
+  const vertices=new T.BufferAttribute(new Float32Array(3*total),3);
+  const normals=new T.BufferAttribute(new Float32Array(3*total),3);
+  const coords=new T.BufferAttribute(new Float32Array(2*total),2);
+  vertices.array.set(p.array);
+  normals.array.set(n.array);
+  coords.array.set(uv.array);
+  let next=p.count;
   const skip=new Uint8Array(p.count),faces:number[]=[];
   for(const {x,a,edge,lip} of wells){
     const half=edge+.66;
@@ -345,15 +353,16 @@ function drilled(outer:number[][],wells:{x:number;a:number;edge:number;lip:T.Buf
       }
     }
     perimeter.sort((a,b)=>a.angle-b.angle);
-    const first=vertices.length/3,segments=facets;
+    const first=next,segments=facets;
     for(let i=lip.count-segments-1;i<lip.count-1;i++){
       const u=lip.getX(i),y=lip.getY(i),z=lip.getZ(i),r=Math.hypot(y,z);
       const k=outer.findIndex(s=>s[0]!>u),l=outer[k-1]!,b=outer[k]!;
       const slope=(b[1]!-l[1]!)/(b[0]!-l[0]!),norm=1/Math.hypot(1,slope);
       const phi=-a-Math.asin((y*Math.cos(a)-z*Math.sin(a))/r);
-      vertices.push(u,y,z);
-      normals.push(-slope*norm,y*norm/r,z*norm/r);
-      coords.push(phi/tau,(u-start)/length);
+      vertices.setXYZ(next,u,y,z);
+      normals.setXYZ(next,-slope*norm,y*norm/r,z*norm/r);
+      coords.setXY(next,phi/tau,(u-start)/length);
+      next++;
     }
     // Walk both loops counterclockwise in the tangent plane. Advancing
     // the nearer midpoint keeps the triangles short around each corner.
@@ -373,9 +382,9 @@ function drilled(outer:number[][],wells:{x:number;a:number;edge:number;lip:T.Buf
     const k=i*count+j;
     if(!skip[k])faces.push(k,k+count,k+1,k+count+1,k+1,k+count);
   }
-  g.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
-  g.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
-  g.setAttribute("uv",new T.Float32BufferAttribute(coords,2));
+  g.setAttribute("position",vertices);
+  g.setAttribute("normal",normals);
+  g.setAttribute("uv",coords);
   g.setIndex(faces);
   return g;
 }
