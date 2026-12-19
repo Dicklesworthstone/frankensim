@@ -33,7 +33,8 @@ export function pitch({f,sweep,action}:Frame) {
   });
   const avg=p.reduce((s,v)=>s+v,0)/p.length;
   for(let k=0;k<p.length;k++)p[k]=p[k]!-avg;
-  if(p.reduce((s,v)=>s+v*v,0)<p.length*50**2)return 0;
+  const energy=p.reduce((s,v)=>s+v*v,0);
+  if(energy<p.length*50**2)return 0;
   const r=[];
   for(let j=0;j<=51;j++){
     let aa=0,bb=0,ab=0;
@@ -44,7 +45,17 @@ export function pitch({f,sweep,action}:Frame) {
     r.push(ab/Math.sqrt(aa*bb));
   }
   for(let j=5;j<51;j++)if(r[j]!>.84 && r[j]!>r[j-1]! && r[j]!>=r[j+1]!){
-    return 6000/(j+.5*(r[j+1]!-r[j-1]!)/(2*r[j]!-r[j-1]!-r[j+1]!));
+    const period=j+.5*(r[j+1]!-r[j-1]!)/(2*r[j]!-r[j-1]!-r[j+1]!);
+    // Two modes can nearly repeat together at a pitch neither carries.
+    // Require 5% of the inlet mean square in the candidate fundamental
+    // (Hann coherent gain 1/2). This guards the label only.
+    let re=0,im=0;
+    for(let k=0;k<p.length;k++){
+      const a=2*Math.PI*k/period;
+      const v=p[k]!*(1-Math.cos(2*Math.PI*k/p.length));
+      re+=v*Math.cos(a);im+=v*Math.sin(a);
+    }
+    return 2*(re*re+im*im)>=.05*p.length*energy?6000/period:0;
   }
   return 0;
 }
@@ -75,7 +86,7 @@ export function gauges(b:Frame){
   const k=(i:number)=>Math.max(0,last-95+i);
   const tick=Math.floor(f/b.interval);
   const past=(i:number,j:number)=>fields[Math.max(0,tick-119+i)]![j]!;
-  const num=(x:number,d=0)=>x.toFixed(d);
+  const num=(x:number,d=0)=>(Math.abs(x)<.5*10**(-d)?0:x).toFixed(d);
   const inlet=()=>line(gauge(1,"Bore entrance",num(row[1]!)+" Pa","±2.5 kPa  ·  last 16 ms"),96,mint,
     i=>.5+(action[k(i)*5]!-sweep[k(i)*3]!)/5000);
   const sound=()=>{
@@ -86,7 +97,16 @@ export function gauges(b:Frame){
     line(gauge(2,"Listener",num(Math.sqrt(power/n)*1000)+" mPa RMS","±2.5 Pa  ·  left / mono  ·  24 ms"),
       n,rose,i=>.5+p(i)/5);
   };
-  if(view==="player"){
+  if(view==="work"){
+    const j=(i:number)=>Math.max(0,last-143+i);
+    const tip=(i:number)=>sweep[3*j(i)+2]!;
+    const tongue=(i:number)=>-action[5*j(i)+3]!*1000;
+    const p=(i:number)=>action[5*j(i)]!-sweep[3*j(i)]!;
+    line(gauge(0,"Tongue load",num(tongue(143),2)+" mN","0–200 mN  ·  √ scale  ·  last 24 ms"),
+      144,gold,i=>Math.sqrt(Math.max(0,tongue(i))/200));
+    line(gauge(1,"Reed tip",num(tip(143)*1e6)+" µm","0–500 µm  ·  last 24 ms"),144,mint,i=>tip(i)/.0005);
+    line(gauge(2,"Bore entrance",num(p(143))+" Pa","±2.5 kPa  ·  last 24 ms"),144,rose,i=>.5+p(i)/5000);
+  }else if(view==="player"){
     line(gauge(0,"Glottal flow",num(row[THROAT+2]!*1e6)+" mL/s","±400 mL/s   ·   2.5 s"),
       120,gold,i=>.5+past(i,THROAT+2)*1250);
     const p=(i:number)=>action[5*k(i)]!;
@@ -348,4 +368,69 @@ export function airway(b:Frame,point:Point){
   g.fillStyle="#efe8dd99";g.fillRect(x(pick),mid-.16*h,1,b.moment>=0?Y+H-mid+.16*h:h*.32);
   marker(g,x(pick),mid-h*.14*clamp(p(pick)/500,-1,1));
   caption(c,"From glottis to reed","Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa  ·  Aw");
+}
+
+// Four conjugate pairs at the mouthpiece. The beam sweeps its own
+// volume as it flexes. Its sign matters even when the slit is closed.
+function portPowers(action:Float32Array,sweep:Float32Array,i:number,p:Float64Array) {
+  const mouth=action[5*i]!, drop=sweep[3*i]!, jet=sweep[3*i+1]!, swept=action[5*i+1]!;
+  p[0]=mouth*(jet+swept);
+  p[1]=(mouth-drop)*(jet+swept);
+  p[2]=drop*jet;
+  p[3]=drop*swept;
+}
+const hz=RATE/8;
+export function contactHistory(action:Float32Array,sweep:Float32Array){
+  const work=new Float64Array((1+action.length/5)*4), touches:number[]=[];
+  const p=new Float64Array(4);
+  for(let i=0;i<action.length/5;i++){
+    if(action[5*i+3]!==0 && (i===0 || action[5*i-2]===0))touches.push(i);
+    portPowers(action,sweep,i,p);
+    for(let j=0;j<4;j++)work[4*i+4+j]=work[4*i+j]!+p[j]!/hz;
+  }
+  return {work,touches};
+}
+export const span=144;
+export function workStart(at:number,total:number){
+  return clamp(at-span/2,0,total-span);
+}
+export function workPlot(b:Frame,work:Float64Array,average:number){
+  const c=plot("lab"),{g,w,h}=c,at=Math.floor(b.f/8),n=b.action.length/5;
+  const first=workStart(at,n),x=(i:number)=>18+(i-first)*(w-36)/(span-1);
+  const row=(h-104)/4,read=(j:number,i:number)=>work[4*(i+1)+j]!;
+  const mean=(j:number,i:number)=>{
+    const start=Math.max(0,i-average+1);
+    return 1000*hz*(read(j,i)-read(j,start-1))/(i-start+1);
+  };
+  const values=["From mouth","Into bore","Into jet","Into reed"];
+  const colors=[gold,mint,"#ffa993","#cba5fc"];
+  const signed=(v:number)=>Math.abs(v)<.005?"0.00":(v>0?"+":"")+v.toFixed(2);
+  caption(c,"Where the breath goes",(at/hz).toFixed(5)+" s   /   "+(average===1?"One sample":average/6+" ms mean")+"   /   Work so far");
+  for(let j=0;j<4;j++){
+    const y=71+j*row, zero=y+16+.8*(row-21),color=colors[j]!;
+    const level=(i:number)=>zero-(row-21)*mean(j,i)/1125;
+    g.textAlign="left";g.fillStyle=color;
+    g.font="500 13px Inter, sans-serif";g.fillText(values[j]!,18,y+10);
+    g.font="11px Jet,monospace";g.textAlign="right";
+    g.fillText(signed(mean(j,at))+" mW",w*.62,y+10);
+    g.fillStyle=paper;g.fillText(read(j,at).toFixed(4)+" J",w-18,y+10);
+    g.fillStyle="#ffffff0b";g.fillRect(18,y+15,w-36,row-19);
+    g.fillStyle="#ffffff32";g.fillRect(18,zero,w-36,1);
+    for(let i=first;i<first+span;i++)if(i%12===0)g.fillRect(x(i),y+15,1,row-19);
+    g.save();g.beginPath();g.rect(18,y+15,w-36,row-19);g.clip();
+    g.beginPath();g.moveTo(18,zero);
+    for(let i=first;i<first+span;i++)g.lineTo(x(i),level(i));
+    g.lineTo(w-18,zero);g.fillStyle=color+"35";g.fill();
+    g.save();g.beginPath();g.rect(18,zero,w-36,row);g.clip();
+    g.beginPath();g.moveTo(18,zero);
+    for(let i=first;i<first+span;i++)g.lineTo(x(i),level(i));
+    g.lineTo(w-18,zero);g.fillStyle="#469cff99";g.fill();g.restore();
+    g.beginPath();
+    for(let i=first;i<first+span;i++)g.lineTo(x(i),level(i));
+    g.strokeStyle=color;g.lineWidth=1.4;g.stroke();g.restore();
+    g.fillStyle=paper;g.fillRect(x(at),y+15,1,row-19);
+    marker(g,x(at),level(at));
+  }
+  g.fillStyle=paper;g.textAlign="left";
+  g.fillText("24 ms   →   Grid 2 ms   /   +900 to −225 mW",18,h-15,w-36);
 }

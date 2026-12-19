@@ -37,6 +37,22 @@ def check(folder):
         raise ValueError("Failed to detect a reversed reed port")
     print(folder, "sampled mouth, bore, jet, reed work (J)", work.sum(axis=1))
 
+    # Reconstruct the quantities in Power from the independent inlet
+    # channel and the original trace. Test sign reversals over a cycle.
+    tongue = action[:, 3] != 0
+    starts = np.flatnonzero(tongue & ~np.r_[False, tongue[:-1]])
+    assert len(starts) == 29
+    assert starts[17:19].tolist() == [46461*6, 47020*6]
+    mouth, inlet = action[:, 0].astype(float), trace[:, 1].astype(float)
+    jet, swept = trace[:, 3].astype(float), action[:, 1].astype(float)
+    bore = inlet*(jet+swept)
+    power = np.array([mouth*(jet+swept), bore, (mouth-inlet)*jet, (mouth-inlet)*swept])
+    print("Whole take, sampled port work (J)", power.sum(axis=1)/6000)
+    assert np.any(bore < 0) and np.mean(bore) > 0
+    sample = starts[18]
+    print("47.020 s, instant and 24 ms bore power (mW)",
+          bore[sample]*1000, bore[sample-143:sample+1].mean()*1000)
+
     part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
     notes = [line.split("\t") for line in part.read_text().splitlines()[1:]]
     times = [int(n[0])/1000 for n in notes]+[82.4]

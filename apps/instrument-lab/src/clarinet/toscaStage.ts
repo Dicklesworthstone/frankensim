@@ -308,6 +308,10 @@ export async function stage(profile:Geometry) {
         g.lineTo(x-Math.sin(pivot.rotation.z)*displacement,y-Math.cos(pivot.rotation.z)*displacement);
       }
       g.strokeStyle="#fff3d8";g.lineWidth=1.7;g.stroke();
+    }else if(view==="body" && detail==="full"){
+      const vent=profile.holes[23]!;
+      tag(points[23]!,"Vent · "+(row[KEYS+23]!*vent.rise*1000).toFixed(2)+" mm",true,"#8ce6da");
+      if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
       else tag(new T.Vector3(model.tip+47,11,0),"Ligature",true);

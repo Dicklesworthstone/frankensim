@@ -2,7 +2,7 @@ import "./tosca.css";
 import { Engine, WIDTH, STRIDE, RATE, type Geometry } from "./engine";
 import { stage } from "./toscaStage";
 import { fingers, laboratory, type Lab, type Data, vent } from "./toscaPhysics";
-import { airway, gauges, history, pitch, plot, resonances, soundscape, type Frame } from "./toscaPlots";
+import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, span, workPlot, workStart, type Frame } from "./toscaPlots";
 
 declare const __TOSCA__: {
   score:{frame:number;end:number;written:string;concert:string;attack:string}[];
@@ -18,7 +18,7 @@ const tell=(text:string)=>get("status").textContent=text;
 const frame=window.frameElement as HTMLIFrameElement|null;
 const press=(b:HTMLElement,value:boolean)=>b.setAttribute("aria-pressed",String(value));
 const time=(seconds:number)=>Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
-const views=["body","keys","tip","section","flow","wave","response","spectrum","player"];
+const views=["body","keys","tip","section","flow","wave","response","spectrum","player","work"];
 const moments=["Opening","The break","High A","Reattack","Soft entry","Last note"];
 const mark=(n:string)=>n.replace("#","♯").replace("b","♭");
 moment.disabled=true;
@@ -54,7 +54,9 @@ async function read(t:Data,key:string,n:number){
 async function probes(t:Data){
   const [field,sweep,action]=await Promise.all([read(t,"field",(rows+starts.length*burst)*width),
     read(t,"sweep",frames/STRIDE*3),read(t,"action",frames/STRIDE*5)]);
-  return {fields:Array.from({length:field.length/width},(_,k)=>field.subarray(k*width,(k+1)*width)),sweep,action};
+  let log:ReturnType<typeof contactHistory>|undefined;
+  const contacts=()=>log??=contactHistory(action,sweep);
+  return {fields:Array.from({length:field.length/width},(_,k)=>field.subarray(k*width,(k+1)*width)),sweep,action,contacts};
 }
 async function listen(t:Data,key:string){
   const names=key==="salon"?["left","right"]:key==="holes"?["broad","bell"]:[key];
@@ -86,12 +88,21 @@ const phraseNames=["Dolcissimo","Sostenendo","Ascent","Return","Crescendo","Sten
 const phraseAt=(s:number)=>Math.min(phrases.length-2,phrases.filter(v=>v<=s).length-1);
 let loopStart=0,loopEnd=duration;
 let speed=1;
+let average=1;
+let watchFrom=-1,watchClock=0;
+function watch(on:boolean){
+  watchFrom=on?currentProbe():-1;
+  watchClock=performance.now();
+  const b=get("watch");
+  if(b){b.textContent=on?"Freeze":"Follow 1/200×";press(b,on);}
+}
 function now(){
   if(!voice)return paused;
   const t=(ctx!.currentTime-origin)*speed;
   return again && t>=loopEnd?loopStart+(t-loopStart)%(loopEnd-loopStart):Math.min(duration,t);
 }
 function pause(){
+  watch(false);
   paused=now();
   if(voice){voice.onended=null;voice.stop();voice.disconnect();voice=undefined;}
   play.setAttribute("aria-label","Play");
@@ -100,6 +111,7 @@ function pause(){
 }
 function start(stopAt?:number){
   if(!ctx||!heard)return;
+  watch(false);
   frame?.dispatchEvent(new Event("studio-play"));
   if(paused>=duration)paused=0;
   voice=ctx.createBufferSource();
@@ -215,6 +227,7 @@ const chapters=[
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"The peaks show how strongly each bore resists a pulse of flow. The thicker line follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Warmer colours mark larger pressure amplitudes. The white line follows playback."],
   ["The player’s airway","The air on the player’s side of the reed vibrates too. Point inside the airway to read local pressure. In slow motion, watch one crest travel across the rows.",2.67,"The Aw model has 44 sections. Their widths show equivalent diameters. Colour and the white curve show fluctuations about the breath, ±500 Pa. The gold rule marks the reed. In real time the traces below show mouth and bore pressure from −3 to +4 kPa."],
+  ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.49,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
 // Direct the cameras at events in the part. This list never sets the
@@ -231,6 +244,7 @@ const cuts=[
   [36.2,"player","full","Two air columns","The air in the player’s mouth also moves. The vibrating reed feels the pressure difference between mouth and bore."],
   [41.75,"spectrum","full","Overtones","Watch the bright horizontal lines move together. Each touch of the tongue interrupts the stack."],
   [45.75,"tip","full","Three more touches","The player brushes the reed on one breath. The loop plots jet flow against pressure drop during each cycle."],
+  [47.46,"work","full","What keeps it singing?","The tongue interrupts the reed again. Watch the power at the bore alternate in sign. Even a fast return of energy can leave a small net gain over a cycle."],
   [49.35,"body","full","Letting go","Listen for the pressure to ease, then the silence before the last ascent."],
   [54.62,"keys","full","One fingering","The first repeated notes use the same keys. Watch the lift stay steady while the tongue and breath separate the attacks."],
   [58.75,"section","full","At the lip of the bell","Pressure can be small at a wide opening even when air is moving through it."],
@@ -268,6 +282,23 @@ function touring(on:boolean){
 guide.onclick=()=>touring(!guided);
 function manual(){if(guided)touring(false);}
 
+function inspectProbe(i:number){
+  manual();
+  pause();
+  jump(Math.min(frames-STRIDE,Math.max(0,i*STRIDE))/rate);
+}
+function currentProbe(){
+  const f=frozen?starts[moment.selectedIndex]!+phase.valueAsNumber*STRIDE:Math.round(now()*rate);
+  return Math.floor(Math.min(frames-1,f)/STRIDE);
+}
+function touch(direction:number){
+  if(!readings)return;
+  const {touches}=readings.contacts();
+  if(!touches.length)return;
+  const k=currentProbe();
+  const i=direction>0?touches.find(t=>t>k)??touches[0]!:touches.filter(t=>t<k).at(-1)??touches.at(-1)!;
+  inspectProbe(i);
+}
 function updateTools(){
   const tools=get("tools");tools.replaceChildren();
   if(guided){configure();
@@ -306,6 +337,19 @@ function updateTools(){
     button("tools","▶ Play it sealed",()=>{unlock();void choose(2,mic,true);});
     button("tools","Follow pitch",()=>{point.x=-1;dirty=true;});
   }
+  if(view==="work"){
+    button("tools","‹ Touch",()=>void touch(-1));
+    button("tools","Touch ›",()=>void touch(1));
+    button("tools","−1 probe",()=>inspectProbe(currentProbe()-1));
+    button("tools","+1 probe",()=>inspectProbe(currentProbe()+1));
+    const follow=button("tools",watchFrom>=0?"Freeze":"Follow 1/200×",()=>{
+      if(watchFrom>=0)watch(false);
+      else{inspectProbe(currentProbe());watch(true);}
+    });
+    follow.id="watch";press(follow,watchFrom>=0);
+    for(const [n,name] of [[1,"Instant"],[6,"1 ms"],[144,"24 ms"]] as const)
+      option(name,average===n,()=>average=n);
+  }
   if(view==="player"||view==="tip")button("tools",view==="tip"?"Inside the player":"Back to the reed",()=>select(view==="tip"?"player":"tip"));
   if(view==="tip"||view==="section"||view==="wave"||view==="player")button("tools","Slow motion",()=>{
     if(frozen){microscope(false);return;}
@@ -319,6 +363,7 @@ function updateTools(){
 function configure(){scene?.select(view,selectedHole,station,detail,labels);}
 function select(id:string){
   if(!profile)return;
+  watch(false);
   view=id;dirty=true;point={x:view==="response"?-1:.5,y:.42};
   const i=views.indexOf(view),[title,text,,hint]=chapters[i]!;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>press(b,b.dataset.view===view));
@@ -338,13 +383,17 @@ const chapterUI=chapters.map(([title,text,t],i)=>{
     if(i===2 || i===3 || i===5 || i===8){moment.selectedIndex=i===3||i===8?0:2;microscope(true);}
     document.querySelector(".workbench")!.scrollIntoView({block:"start"});
   });
-  const label=document.createElement("small");label.textContent=time(t)+"  ·  "+["Opening","Register key","Reed","Pressure","Flow","Wavefront","Resonance","Spectrum","Airway"][i];
+  const label=document.createElement("small");label.textContent=time(t)+"  ·  "+["Opening","Register key","Reed","Pressure","Flow","Wavefront","Resonance","Spectrum","Airway","Power"][i];
   const name=document.createElement("b");name.textContent=title;
   b.append(label,name,document.createTextNode(text.split(/(?<=\D)\. /)[0]!.replace(/\.$/,"")+"."));
   return b;
 });
 get("lab").onpointerdown=get("lab").onpointermove=e=>{
   const r=get("lab").getBoundingClientRect();point={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};dirty=true;
+  if(view==="work" && e.type==="pointerdown" && readings){
+    const idx=Math.round((e.clientX-r.left-18)*(span-1)/(r.width-36));
+    inspectProbe(workStart(currentProbe(),frames/STRIDE)+Math.max(0,Math.min(span-1,idx)));
+  }
 };
 let envelope=new Float32Array(0), previousSignal:Float32Array|undefined;
 function timeline(f:number){
@@ -390,19 +439,24 @@ function timeline(f:number){
 let prior=-1,priorPlane=-1,scan="",curves:Float64Array[]|undefined;
 function paint(){
   if(!readings)return;
+  if(watchFrom>=0){
+    const i=watchFrom+Math.floor((performance.now()-watchClock)*rate/(STRIDE*200000));
+    paused=Math.min(i*STRIDE,frames-STRIDE)/rate;
+    if(i*STRIDE>=frames-STRIDE)watch(false);
+  }
   const m=moment.selectedIndex;
   const at=Math.min(frames-1,Math.max(0,Math.round(now()*rate)));
   if(guided)direct(at/rate);
   const offset=held?phase.valueAsNumber:Math.floor((performance.now()-slowStart)*.03)%burst;
   const display=view==="wave"?Math.floor(at/4000)*4000:at;
   const i=frozen?rows+m*burst+offset:Math.floor(display/interval);
-  const f=frozen?starts[m]!+offset*STRIDE:i*interval;
+  const f=frozen?starts[m]!+offset*STRIDE:view==="work"?at-at%STRIDE:i*interval;
   const row=readings.fields[i]!;
   const diagnostic=views.indexOf(view)>=5;
   if(!diagnostic)void scene?.draw(row).catch(e=>{scene=undefined;tell("3D unavailable. "+String(e));});
-  if(!dirty && prior===i)return;
+  if(!dirty && prior===f)return;
   const changed=dirty;
-  prior=i;dirty=false;
+  prior=f;dirty=false;
   const t=(frozen?f:at)/rate;
   seek.valueAsNumber=t;get("time").textContent=time(t);
   if(guided)get("pauseGuide").textContent=voice?"Pause guide":"Resume guide";
@@ -416,6 +470,7 @@ function paint(){
   const freq=pitch(b);
   get("actual").textContent=freq?Math.round(freq)+" Hz · bore":"";
   gauges(b);
+  if(view==="work")workPlot(b,readings.contacts().work,average);
   if(view==="spectrum")history(b,point);
   if(view==="player")airway(b,point);
   if(view==="wave"){
@@ -448,13 +503,20 @@ async function open(){
   if(!takes.every(t=>t.files.layout===shape))throw Error("Geometry does not match the performance");
   lab=await laboratory(engineHash,load,frames);
   select("body");
-  void stage(profile).then(result=>{scene=result;configure();}).catch(e=>{
+  const opening=stage(profile).then(async result=>{
+    scene=result;configure();
+    const preview=await library[0]!.fields();
+    if(view==="body" && !readings)await result.draw(preview.fields[0]!);
+  }).catch(e=>{
     get("renderer").textContent="3D unavailable · audio and probes only";console.error(e);
   });
   const resize=new ResizeObserver(()=>{dirty=true;});
   resize.observe(get("roll"));resize.observe(get("lab"));resize.observe(get("sensor0"));
   tick();
   await first;
+  // Give the stage a head start through shader compilation. Sound and
+  // the other studies should still open on a stalled graphics driver.
+  await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,2800))]);
   await choose(0,"salon");
   // Load the other solves on demand, keeping the current one audible
   // and its probes in place until the replacement has passed its hashes.

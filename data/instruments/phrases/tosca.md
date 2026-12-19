@@ -2,7 +2,7 @@
 
 The clarinet plays the Act III introduction through rehearsal 12. The concert pitches come from the [NYO-USA 2015 part, p. 2](https://www.tampabaysymphony.org/wp-content/uploads/2021/01/clarinet_excerpts.pdf#page=2). The comparison is [TOSCA – Clarinet Solo](https://www.youtube.com/watch?v=z5YllOleAcA). No recording enters the build.
 
-The default performance uses warm breath and a stereo pair in a modelled salon. **Guided performance** follows 17 score cues. **Resonance** plays the same leap on two instruments and holds the display on the second note. Lift the register pad and the bore oscillates near 560 Hz. Seal it and the same player gets roughly 186 Hz.
+The default performance uses warm breath and a stereo pair in a modelled salon. **Guided performance** follows 18 score cues. **Resonance** plays the same leap on two instruments and holds the display on the second note. Lift the register pad and the bore oscillates near 560 Hz. Seal it and the same player gets roughly 186 Hz.
 
 ## Performance and origins
 
@@ -28,7 +28,15 @@ Regular snapshots retain all 495 scalar probes every 1,000 output frames. Six 18
 
 The Aw view follows 44 oral sections, including the pocket beyond the reed. Its instantaneous bore power uses inlet pressure times the sum of jet and swept flows. A separate WebAssembly instance projects the 25 outlet flows plus incident bell history onto a two-metre plane. Each 384-frame history ends 49 frames past the display time to compensate the receiver delay. The map samples at 12 Hz or 6 kHz under the microscope. It excludes walls and each source within 4 cm. The colour scale compresses magnitudes above 80 mPa and saturates at ±1.5 Pa. This is the low band through 1.4 kHz.
 
-For a held fingering the page sends a unit impulse into two silent copies of the column at 144 kHz, changing only the register bit. Their impedance peaks describe passive resonances. The sounding estimate independently measures periodicity of the played inlet over 32 ms at 6 kHz. Transients and weak fundamentals can give unreliable readings. Neither analysis drives audio. The 3D model uses FrankenThreeD with a WebGL 2 fallback. Its shell, gold inlay, lighting and defocused theatre are illustrative.
+For a held fingering the page sends a unit impulse into two silent copies of the column at 144 kHz, changing only the register bit. Their impedance peaks describe passive resonances. The sounding estimate independently measures periodicity of the played inlet over 32 ms at 6 kHz. During the slur at 68.84 s two lines near 441 and 701 Hz briefly suggest a common period. To avoid labelling a missing fundamental, the display requires a Hann estimate of at least 5% of inlet mean square at the proposed frequency. This is a display heuristic. Transients can still give unreliable readings. Neither analysis drives audio. The 3D model uses FrankenThreeD with a WebGL 2 fallback. Its shell, gold inlay, lighting and defocused theatre are illustrative.
+
+## Follow a reattack
+
+Choose the Power lesson and go forward one touch. At 47.020 s on the warm instrument the tongue force has just become nonzero. The first contact on this repeat comes before the scored attack at 47.050 s. Step by one probe, or follow at 1/200 speed. The four graphs span the same 24 ms. The right-hand plots end at the cursor. Contact navigation reads the first nonzero sample of each continuous tongue loading from the solver. It locates all 29 gestures even though some are too light to stop oscillation.
+
+Call the mouth and inlet pressures P and B, the jet flow Q and the signed swept volume rate S. The player supplies P(Q+S). The bore receives B(Q+S), the jet (P−B)Q and the reed (P−B)S. Blue marks a reversal. On this touch, the instantaneous bore power is −10.46 mW. Over the preceding 24 ms the mean is +54.16 mW. Averaging the pressure and the flow separately would lose their correlation. Each plotted power comes from a simultaneous pair of readings before averaging.
+
+The page sums these products at 6 kHz, including the cursor sample. The warm take gives 13.3378 J at the mouth, 2.6652 J at the inlet, 10.3113 J into the jet and 0.3614 J into the reed. The 494,400 samples sub-sample the nonlinear solve. They can miss fast contact motion. This is a work estimate at a single interface. The six shorter windows also check the reed term against the independent pressure force and effective area.
 
 ## Checks and listening
 
@@ -36,6 +44,7 @@ For a held fingering the page sends a unit impulse into two silent copies of the
 - Warm and dry cover 75 events in 796 overlapping 100 ms windows per receiver at the side and both stereo capsules. The check searches a broad harmonic range and requires agreement within 50 cents. It skips breaths, attacks and releases below 1620 Pa. The sealed take intentionally departs from the score. The opening is identical before the vent command and the next period grows by about a factor of three. Replay matched all 3,955,200 frames at all 25 outlets and both stereo channels on this build.
 - For each take, 5,036 frames match the trace and full-rate outlet samples. Over the six warm excerpts, sampled mouth work was 35.681 mJ, of which 4.724 mJ crossed into the bore, 30.337 mJ went into the jet and 0.620 mJ into the reed. The reverse-sign control fails. This checks sampled interface work only. It does not close a complete energy budget for the column and radiated field.
 - Greater jaw relief let a second oscillation through at the high A. Staggering key groups led to a short squeal on the return at 10.63 s. An Ee tract at the crests changed register on the first climb. The curved portato touches and earlier final breath support kept the repeated notes connected.
+- Backing off during the final descent let the preceding pitch dominate both room microphones at 68.81 s. Supporting the landing while easing the crest fixed that slip but lost some of the high note's weight. The original crest remains.
 - The full performance and passages at 2, 18, 42, 54 and 72 s were compared by ear with the previous render and Granero recording. The crescendos and softer repeats informed the choice. The exposed transitions still have a hard edge, especially on the descent around 69 s. The model omits inhalation and key impacts. Pitch checks do not establish realism.
 
 ## Reproduce from the repository root
