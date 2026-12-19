@@ -474,12 +474,16 @@ export function fluteModel(meta:FluteGeometry) {
           trail.setXYZ(i,.042,T.MathUtils.lerp(inletY,edgeY,s)+y,start-s*f.reach*1000);
         }
         trail.needsUpdate=true;
-      }else for(let j=0;j<sheetPos.count;j++){
-        const s=(j%13)/12,{t,section}=ribbon[Math.floor(j/13)]!;
-        const dy=f.jet?f.jet[j%13]!:s*T.MathUtils.lerp(low,high,.5+section*.25);
-        const z=start-s*1000*f.reach;
-        const normal=section*.4*f.height;
-        sheetPos.setXYZ(j,1000*f.span*t,T.MathUtils.lerp(inletY,edgeY,s)+(dy+normal)*1000,z);
+      }else for(let row=0;row<ribbon.length;row++){
+        const {t,section}=ribbon[row]!;
+        const x=1000*f.span*t,normal=section*.4*f.height;
+        const envelope=f.jet?0:T.MathUtils.lerp(low,high,.5+section*.25);
+        for(let k=0;k<13;k++){
+          const j=row*13+k,s=k/12;
+          const dy=f.jet?f.jet[k]!:s*envelope;
+          const z=start-s*1000*f.reach;
+          sheetPos.setXYZ(j,x,T.MathUtils.lerp(inletY,edgeY,s)+(dy+normal)*1000,z);
+        }
       }
       if(!mouth)sheetPos.needsUpdate=true;
     }
