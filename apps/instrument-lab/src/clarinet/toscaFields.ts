@@ -18,8 +18,11 @@ export function cancellation(map:Float32Array,length:number){
     if(Math.abs(y)<8 && x>=-100*length-8 && x<=8)continue;
     const a=map[k]!,b=map[k+n]!;
     if(a*b>=0)continue;
-    const gain=1-Math.abs(a+b)/(Math.abs(a)+Math.abs(b));
-    const merit=Math.min(Math.abs(a),Math.abs(b))*gain**8;
+    const absA=Math.abs(a),absB=Math.abs(b),weaker=Math.min(absA,absB);
+    // Gain is at most one, so the weaker pressure bounds the merit.
+    if(weaker<=score)continue;
+    const gain=1-Math.abs(a+b)/(absA+absB);
+    const merit=weaker*gain**8;
     if(merit>score){score=merit;best=k;}
   }
   return best;
