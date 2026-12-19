@@ -307,6 +307,13 @@ export function fluteModel(meta:Metadata) {
   }));
   const sheetPos=veil.geometry.getAttribute('position');
   const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*4),4);
+  // The ribbons move, but each vertex keeps its place in the Bickley profile.
+  for(let j=0;j<sheetPos.count;j++){
+    const s=(j%13)/12, t=(Math.floor(j/13)%9)/8-.5;
+    const section=(Math.floor(j/(13*9))-4)/2;
+    const weight=1/Math.cosh(section)**2;
+    dye.setXYZW(j,.06+.45*(t*2)**6,.48+.52*weight,.52+.48*s,weight);
+  }
   veil.geometry.setAttribute('color',dye);
   veil.frustumCulled=false;
   body.add(veil,lips);
@@ -420,10 +427,8 @@ export function fluteModel(meta:Metadata) {
         const z=start-s*1000*f.reach;
         const normal=section*.4*f.height;
         sheetPos.setXYZ(j,1000*f.span*t,T.MathUtils.lerp(inletY,edgeY,s)+(dy+normal)*1000,z);
-        const weight=1/Math.cosh(section)**2;
-        dye.setXYZW(j,.06+.45*(t*2)**6,.48+.52*weight,.52+.48*s,weight);
       }
-      if(!mouth)sheetPos.needsUpdate=dye.needsUpdate=true;
+      if(!mouth)sheetPos.needsUpdate=true;
     }
     if(!column.visible){
       if(stations[0]!.visible)for(const mesh of [...streams,...stations])mesh.visible=false;
