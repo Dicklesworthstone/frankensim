@@ -6,6 +6,19 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_bearing_strings(self):
+        """G0. Both contacts survive rounding, with no phantom contact at lift."""
+        import numpy as np
+        from cello_fields import contact_shares
+        loads = np.array([[0,0,0,0], [0,1,0,0], [0,1,1,0], [0,0,1e-8,1]], dtype="f4")
+        total = loads.sum(axis=1)
+        codes = contact_shares(loads, total)
+        np.testing.assert_array_equal(codes > 0, loads > 0)
+        np.testing.assert_array_equal(codes.sum(axis=1), [0,255,255,255])
+        self.assertLessEqual(abs(int(codes[2,1])-int(codes[2,2])), 1)
+        with self.assertRaisesRegex(ValueError, "played bow"):
+            contact_shares(loads, total[::-1])
+
     def test_probe_contact_states(self):
         """G0. Companding must not invent lift or stick on either edge."""
         import numpy as np

@@ -739,6 +739,8 @@ def run(args):
     path = args.output / "controls.f64"
     write_inputs(path)
     probes = args.output / "probes.f32"
+    if args.shared_bow:
+        settings.extend(["--contact-loads", args.output/"contacts.f32"])
     subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
     export(args, notes, strokes, bow, wires, weight, model)

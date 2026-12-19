@@ -22,16 +22,36 @@
     </div>
     <button id="switch">Open D₃</button>
   </section>
-  <section id="materials" hidden aria-label="Material experiment">
+  <section id="materials" hidden aria-label="Compare performances">
     <button id="material" type="button" aria-pressed="false" disabled>
       <span class="metal-disc" aria-hidden="true">14K</span>
       <span id="material-action">What if the entire cello were made out of gold?</span>
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 6h15l-4-4m5 12H3l4 4"/></svg>
     </button>
+    <button id="shared-bow" type="button" aria-pressed="false" aria-controls="handoff" hidden disabled>
+      <svg width="30" height="24" viewBox="0 0 30 24" stroke="currentColor" fill="none" stroke-width="1.6" aria-hidden="true">
+        <path d="M1 10 29 2M1 13 29 5"/><circle cx="9" cy="15" r="4"/><circle cx="22" cy="11" r="4"/>
+      </svg>
+      Shared bow
+    </button>
     <div aria-live="polite">
       <strong id="specimen">Wood</strong><span id="mode-count"></span>
       <p id="comparison">Experimental · Swap materials at the same point in the Prelude.</p>
     </div>
+  </section>
+  <section id="handoff" aria-label="Shared bow contacts" hidden>
+    <div>
+      <strong>Bow load by string</strong>
+      <div id="loads" aria-live="off">
+        <span data-wire="2"></span><span data-wire="1"></span><span data-wire="0"></span><span data-wire="3"></span>
+      </div>
+    </div>
+    <div class="audition">
+      <select id="crossing" aria-label="Pause where two strings share the bow"></select>
+      <button id="last-touch" type="button" title="Pause on the last probe with load on the outgoing string">Last touch</button>
+      <button id="lead-in" type="button">Hear crossing</button>
+    </div>
+    <p>Choose a crossing to pause on two strings. Green dots mark contact. Use Slow motion to watch the release.</p>
   </section>
   <div class="bench">
     <section class="transport" aria-label="Playback">

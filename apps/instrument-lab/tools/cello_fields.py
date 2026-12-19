@@ -159,12 +159,37 @@ def write_power(dest, take, power):
         power.tofile(out)
 
 
+def contact_shares(loads, total):
+    """C G D A shares at the exact 3 kHz load probes. Zero means separation."""
+    if (loads.shape != (len(total), 4) or not np.isfinite(loads).all() or
+            (loads < 0).any() or not np.allclose(loads.sum(axis=1), total, atol=0, rtol=3e-7)):
+        raise ValueError("String loads do not match the played bow")
+    # At most two strings can bear. Quantize the smaller share and give
+    # the balance to the larger so that occupied rows sum to exactly 255.
+    if np.any(np.count_nonzero(loads, axis=1) > 2):
+        raise ValueError("Expected at most two bearing strings")
+    share = loads / np.where(total > 0, total, 1)[:, None]
+    codes = np.where(loads > 0, np.maximum(1, np.rint(255*share)), 0).astype(int)
+    codes[np.arange(len(total)), loads.argmax(axis=1)] += 255*(total > 0)-codes.sum(axis=1)
+    return codes.astype("u1")
+
+
+def write_contacts(dest, run, take, data):
+    loads = np.fromfile(run/"contacts.f32", "<f4").reshape(-1, 4)
+    shares = contact_shares(loads, data[::16, 1])
+    with (dest/"cello-contacts.bin").open("xb") as out:
+        out.write(b"BOW1"+hashlib.sha256(take).digest())
+        shares.tofile(out)
+
+
 def prelude_field(basis, run, dest, elements):
     for name in ("cello-modes.bin", "cello-air-prelude.bin", "cello-power.bin"):
         if (dest/name).exists():
             raise FileExistsError(dest/name)
     take = (run/"cello-prelude.bin").read_bytes()
     h, codes3, data = prelude_probes(take, np.memmap(run/"probes.f32", "<f4", mode="r"))
+    if "sharedBowOffsetsM" in h:
+        write_contacts(dest, run, take, data)
     power = bridge_power(data)
     rate, stereo = wavfile.read(run/"prelude.wav", mmap=True)
     centre_rate, centre = wavfile.read(run/"centre.wav", mmap=True)

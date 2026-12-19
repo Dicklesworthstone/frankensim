@@ -10,6 +10,7 @@ import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier"
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   signal:ForceSample;
+  shares?:number[];
   links:number[]; index:number; time:number; live:boolean; pair:boolean;
   modes?:PlateModes; solo?:number; glyphs?:boolean;
   moment?:Float64Array; mean?:number[]; rise?:number[]; bridgeSide?:boolean;
@@ -747,9 +748,19 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     parent.add(dot);
     return dot;
   });
-  const points = [2,1,0,3].map(i=>{
+  const wireOrder=[2,1,0,3];
+  const points = wireOrder.map(i=>{
     const [length,,station] = stroke.spans[i]!;
     return notches[i]!.clone().lerp(nuts[i]!, (stroke.bowDistance ?? 0)/(length*station));
+  });
+  // Mark the actual bearing strings independently of the hand angle.
+  const contactDots=points.map(point=>{
+    const dot=new T.Mesh(new T.SphereGeometry(.006,16,12),
+      new T.MeshBasicMaterial({color:0x6ddac1,toneMapped:false}));
+    dot.position.copy(point);
+    dot.visible=false;
+    parent.add(dot);
+    return dot;
   });
   // Use the slope of the actual bridge arc at each notch. At the
   // half-way positions the ribbon touches both adjacent strings.
@@ -816,7 +827,12 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       }
     }
   }
-  function perform(frame:PerformanceFrame) {
+  function perform(frame:PerformanceFrame,shares?:number[]) {
+    contactDots.forEach((dot,i)=>{
+      const share=shares?.[wireOrder[i]!] ?? 0;
+      dot.visible=share>0;
+      dot.scale.setScalar(.4+.6*Math.sqrt(share));
+    });
     const i = Math.min(2,Math.floor(frame.crossing)), j = Math.min(5,Math.floor(frame.crossing*2));
     contact.lerpVectors(points[i]!,points[i+1]!,frame.crossing-i);
     bow.position.copy(contact);
@@ -1358,8 +1374,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     update(position:number,released:boolean,probe:Inspection,frame?:PerformanceFrame) {
       if (lens==="spectrum") return;
       stick.visible=lens!=="modes" && lens!=="power";
-      if (frame) perform(frame);
-      stick.position.x = position;
+      if (frame) perform(frame,stick.visible ? probe.shares : undefined);
+      stick.position.x = position+(frame?.bowOffset ?? 0);
       stick.position.z = released ? (frame ? .004 : .025) : 0;
       const outside=lens==="air";
       if (outside && mapped) map.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");

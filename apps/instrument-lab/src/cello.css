@@ -93,6 +93,29 @@ sub { font-size: .7em; }
 #materials strong { font-size:14px; font-weight:600; }
 #mode-count { font:11px var(--mono); margin-left:12px; color:var(--gold); }
 #comparison { color:var(--dim); font-size:12px; margin-top:2px; }
+#shared-bow:not([hidden]) { display:flex; gap:10px; align-items:center; min-height:46px; color:var(--sea); }
+#shared-bow[aria-pressed=true] { background:#173731; border-color:var(--sea); }
+#handoff:not([hidden]) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:14px 26px; margin-bottom:16px;
+  padding:14px 18px; border:1px solid #365451; border-radius:12px; background:#132323;
+}
+#handoff strong { font-size:13px; font-weight:550; }
+#handoff p { color:var(--dim); font-size:13px; flex:1 1 230px; }
+#loads { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:4px; }
+#loads span {
+  min-width:8ch; color:var(--dim); font:13px var(--mono); padding-bottom:6px;
+  background:linear-gradient(90deg,var(--sea) var(--load),#344746 var(--load)) bottom/100% 3px no-repeat;
+}
+#loads .pressed { color:var(--sea); }
+.audition { display:flex; flex-wrap:wrap; gap:6px; }
+.audition :is(button,select) { min-height:44px; padding-inline:9px; }
+.audition button { color:var(--gold); }
+@media(max-width:520px){
+  #handoff:not([hidden]) { padding:12px; gap:10px; }
+  #handoff>div { width:100%; }
+  #loads span { font-size:12px; min-width:0; }
+  .audition select { flex:1; min-width:130px; }
+}
 @media(max-width:650px) {
   #materials:not([hidden]) { gap:8px; }
   #material { width:100%; }

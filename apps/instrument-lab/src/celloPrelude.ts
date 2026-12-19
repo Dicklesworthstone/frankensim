@@ -6,6 +6,7 @@ type Header = {
   room?:{size:[number,number,number];source:[number,number,number]};
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   audio?:Record<Recording,string>;
+  sharedBowOffsetsM?:number[]; sharedBowRollM?:number[];
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
   weight:{string:number; distance:number; mass:number};
   nut?:[number,number,number][];
@@ -28,6 +29,37 @@ export async function verifyRecording(h:Header, file:Recording, bytes:ArrayBuffe
     throw new Error(file+" belongs to another performance");
 }
 
+// BOW1 contains normal-force shares in native C G D A order. Use only
+// observed simultaneous contact, even when it outlasts the hand gesture.
+export async function readContacts(buffer:ArrayBuffer,take:ArrayBuffer,h:ReturnType<typeof decodePrelude>) {
+  if (buffer.byteLength!==36+4*h.count || new DataView(buffer).getUint32(0)!==0x424f5731 ||
+      h.sharedBowOffsetsM?.length!==4 || h.sharedBowRollM?.length!==3)
+    throw new Error("Invalid bow contact probes");
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",take));
+  const stored=new Uint8Array(buffer,4,32);
+  if (digest.some((b,i)=>b!==stored[i])) throw new Error("Contacts belong to another performance");
+  const data=new Uint8Array(buffer,36);
+  const shares=(sample:number)=>order.map(i=>data[4*sample+i]!/255);
+  const crossings=[];
+  for (const ms of h.transfers ?? []) {
+    // Seek to the most evenly shared sample in each slur. The command
+    // begins 24 ms before the score mark and lasts 36 ms. Include up
+    // to one more sweep while the outgoing string unloads.
+    const pair=h.at(ms*3).stops;
+    if(pair.length!==2)throw new Error("Invalid crossing");
+    const from=pair[0]!.string, to=pair[1]!.string;
+    let best=0, target=0, last=0;
+    for(let i=Math.max(0,(ms-24)*3);i<(ms+48)*3 && i<h.count;i++){
+      const left=data[i*4+order[from]!]!,right=data[i*4+order[to]!]!;
+      if(left)last=i;
+      const overlap=Math.min(left,right);
+      if(overlap>best){best=overlap;target=i;}
+    }
+    if(best)crossings.push({ms,from,to,target,last});
+  }
+  return {shares,crossings};
+}
+
 export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   const raw = new DataView(bytes);
   // BWV6 exports tangential reactions and velocities. BWV8 adds the
@@ -37,6 +69,10 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   if (!ribbon && tag!==0x42575636) throw new Error("Invalid Prelude");
   const size = raw.getUint32(4,true);
   const h:Header = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes,8,size)));
+  const offsets=h.sharedBowOffsetsM;
+  if((offsets || h.sharedBowRollM) && (offsets?.length!==4 || !offsets.every(Number.isFinite) ||
+      h.sharedBowRollM?.length!==3 || !h.sharedBowRollM.every(Number.isFinite)))
+    throw new Error("Invalid bow geometry");
   const tuning=h.tuning ?? open;
   const expected=h.material==="gold-14k-px0314" ? goldOpen : open;
   if (tuning.length!==4 || !tuning.every((pitch,i)=>pitch===expected[i]) ||
@@ -143,8 +179,12 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
       const u = Math.min(1,(next[0]![0]-t)/18);
       crossing += (plane(next)-crossing)*(.5+.5*Math.cos(Math.PI*u));
     }
+    // The shared hand coordinate is referenced to the middle of the
+    // bridge arc. The scene positions the bow relative to the contact.
+    const i=Math.min(2,Math.floor(crossing));
+    const bowOffset=offsets ? offsets[i]!+(crossing-i)*(offsets[i+1]!-offsets[i]!) : 0;
     return {
-      bar:current[4], string:order[current[2]]!, crossing,
+      bar:current[4], string:order[current[2]]!, crossing, bowOffset,
       label:active.map(n=>name(n[3])).join("·") || (t < h.notes[0]![0] ? name(current[3]) : "—"),
       stops:held.map(n=>({string:order[n[2]]!, ratio:2**((tuning[n[2]]!-n[3])/12)})),
     };

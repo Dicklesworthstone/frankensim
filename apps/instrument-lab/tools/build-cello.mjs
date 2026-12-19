@@ -13,8 +13,10 @@ for (const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin"])
   accessSync(resolve(root,"src",name));
 for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-stroke.bin","cello-air-prelude.bin","cello-modes.bin","cello-power.bin"])
   accessSync(resolve(root,"src/cello-performance",name));
-for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-bridge.bin","cello-modes.bin","cello-power.bin"])
-  accessSync(resolve(root,"src/cello-performance/gold",name));
+for (const folder of ["gold","shared"])
+  for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-modes.bin","cello-power.bin",
+                      folder==="gold" ? "cello-bridge.bin" : "cello-contacts.bin"])
+    accessSync(resolve(root,"src/cello-performance",folder,name));
 // Keep the original signed samples and scales. Include the extra second
 // on either side used by Spectrum, plus the centred FFT and travel delays.
 const pages=[];
@@ -26,7 +28,8 @@ function emit(name,bytes){
   return "./"+file;
 }
 mkdirSync(resolve(outDir,"assets"),{recursive:true});
-const pageIndex=["","gold/"].map(folder=>{
+const pageIndex={};
+for(const folder of ["","gold","shared"]){
   const source=readFileSync(resolve(root,"src/cello-performance",folder,"cello-air-prelude.bin"));
   const base=8+source.readUInt32LE(4);
   const meta=JSON.parse(source.toString("utf8",8,base));
@@ -46,8 +49,8 @@ const pageIndex=["","gold/"].map(folder=>{
     bytes.writeUInt32LE(header.length,4);
     urls.push(emit("pressure",bytes));
   }
-  return {step,urls,compressed,byteLength:take.byteLength};
-});
+  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength};
+}
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",
   define:{__CELLO_PAGES__:JSON.stringify(pageIndex)},
