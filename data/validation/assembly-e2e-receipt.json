@@ -4,18 +4,18 @@
   "run": {
     "script": "scripts/e2e/assemblies.sh",
     "binary_provenance": "cargo-build-head",
-    "binary_sha256": "68062287fa467a3b473ff241fadf3b9d3c6d01c6564b74a6007396a47d6e7098",
-    "head_sha": "1a9fbbfc477e16b72ecf123c187f85091effb17b",
-    "producer_merkle_root": "371854759dc69585aa9d7abc2171ba440001ce63fc5d876b96753a1074a753ee",
+    "binary_sha256": "1fa4046a1e559b13b65f590a1fb054a95349968a1ed34fb933295ddefa7742bf",
+    "head_sha": "1d27d55c1fa6fbb8949185cc82dfddb31d425625",
+    "producer_merkle_root": "2f7a20ee011e92b2d239a04d6d958dc2f2908179cce515e90c925258d9a15af4",
     "host": "Darwin-arm64",
-    "recorded_utc": "2026-12-18T18:29:04Z"
+    "recorded_utc": "2026-12-19T01:14:27Z"
   },
   "stages": [
     {
       "capability": "coupled.declarative-assembly",
       "stage": "assembly-gallery",
       "status": "executed",
-      "plan_or_run_hash": "a613d13d40ec8e6fc37b5d21ec45464356ee7f13a78b1714e29a208a524412fa"
+      "plan_or_run_hash": "4f7d7f18d762f27ca799b4de370acb51b7cda96178a06f576f61d6b18523e877"
     }
   ]
 }
