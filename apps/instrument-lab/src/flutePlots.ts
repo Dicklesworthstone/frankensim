@@ -284,8 +284,9 @@ export function ladder(meta:Metadata,t:number){
   label('Lips',x(124),h-8,blue,'center');
 }
 
-// Moving the cursor within an immutable capture leaves its power scale and means unchanged.
-const powerStats=new WeakMap<Lens,{cap:number;mean:number[]}>();
+// Keep only the latest layout of the five traces per immutable capture.
+type PowerTraces={w:number;h:number;paths:Path2D[]};
+const powerStats=new WeakMap<Lens,{cap:number;mean:number[];traces?:PowerTraces}>();
 export function work(lens:Lens,i:number){
   const {w,h,c,line,label,dot}=canvas('physics');
   const names=['Into bore','From jet','Riser inertia','Radiation load','Separation'];
@@ -302,14 +303,21 @@ export function work(lens:Lens,i:number){
   const {cap,mean}=stats;
   const y=(p:number)=>.56*endY-p/cap*.33*endY;
   const x=(j:number)=>l+(r-l)*j/(count-1);
+  if(stats.traces?.w!==w||stats.traces.h!==h){
+    const paths=a.map((v,k)=>{
+      const path=new Path2D();
+      v.forEach((p,j)=>path.lineTo(x(j),y(k===0?-p:p)));
+      return path;
+    });
+    stats.traces={w,h,paths};
+  }
+  const {paths}=stats.traces;
   for(let k=0;k<=8;k++)line(x(k*(count-1)/8),endY*.2,x(k*(count-1)/8),endY*.95);
   line(l,y(0),r,y(0),'#7b9aac');
   label('Port power  ·  ±'+(1000*cap).toFixed(cap<.001?1:0)+' mW',l,23);
   label('24 ms',r,23,fog,'right');
   a.forEach((v,k)=>{
-    c.beginPath();
-    v.forEach((p,j)=>c.lineTo(x(j),y(k===0?-p:p)));
-    c.lineWidth=k<2?1.6:1;c.strokeStyle=tones[k]!;c.stroke();
+    c.lineWidth=k<2?1.6:1;c.strokeStyle=tones[k]!;c.stroke(paths[k]!);
     dot(x(i),y(k===0?-v[i]!:v[i]!),2.4,tones[k]!);
   });
   line(x(i),32,x(i),endY,'#ffffffa3');
