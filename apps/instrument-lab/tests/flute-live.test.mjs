@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Flutist } from '../src/flutePlayer.mjs';
+import { Flutist, LiveVoice } from '../src/flutePlayer.mjs';
 
 const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
 const module=new WebAssembly.Module(readFileSync(process.env.FLUTE_WASM||
@@ -27,6 +27,29 @@ test('G5. A quick tap speaks and releases, independent of block boundaries and p
     return out;
   }
   assert.deepEqual(tap(128,false),tap(79,true));
+});
+
+test('G5. The last live exposure belongs to the final audio block, even between probe ticks',()=>{
+  const live=new LiveVoice(module,card),reference=voice(),packet=new Float32Array(951);
+  // Release A4 so the decay ends five blocks after a regular exposure.
+  for(let i=0;i<180;i++){
+    if(i===0||i===62){
+      const key=i===0?69:0;
+      live.play({key,breath:1,vibrato:.5});
+      reference.gesture(key,1,.5);
+    }
+    reference.render(128,true);
+    live.fill(packet);
+    assert.deepEqual(packet.subarray(0,256),reference.audio);
+    const idle=packet[950]===1;
+    assert.equal(packet[949],i%6===0||idle?reference.time:0);
+    if(packet[949])assert.deepEqual(packet.subarray(789,949),reference.probes,'probes at block '+i);
+    if(idle){
+      assert.equal(i%6,5);
+      return;
+    }
+  }
+  assert.fail('voice never reached idle');
 });
 
 // First substantial autocorrelation peak of the microphone pressure.

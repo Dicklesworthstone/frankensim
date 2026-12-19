@@ -130,6 +130,7 @@ export class LiveVoice extends Flutist {
     this.sources=new Float32Array(this.x.memory.buffer,this.x.buffer(5),512);
     this.controls=this.input.subarray(127*21);
     this.resting=true;
+    this.remaining=0;
     this.block=0;
   }
   play({key,breath,vibrato,overlap}){
@@ -140,7 +141,9 @@ export class LiveVoice extends Flutist {
     }
   }
   fill(packet){
-    const inspect=this.block++%6===0;
+    // The last decay block publishes an exposure even between regular ticks.
+    // Request its probes before rendering so they match the packet timestamp.
+    const inspect=this.block++%6===0||this.remaining<=128;
     this.render(128,inspect);
     packet.set(this.audio);
     packet.set(this.sources,256);
@@ -148,7 +151,7 @@ export class LiveVoice extends Flutist {
       this.remaining-=128;
       this.resting=this.remaining<=0;
     }
-    if(inspect||this.resting){
+    if(inspect){
       packet.set(this.controls,768);
       packet.set(this.probes,789);
       packet[949]=this.time;
