@@ -387,6 +387,8 @@ mod tests;
 
 /// One shared gas volume for multiple independently retained moving surfaces.
 pub mod shared;
+/// Multi-opening single chamber preserving common compression and zero-frequency counterflow.
+pub mod multi_opening;
 /// Source-gas binding for the original spatial Helmholtz pressure solver.
 #[cfg(feature = "resolved-spatial")]
 pub mod interior;

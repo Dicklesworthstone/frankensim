@@ -88,6 +88,8 @@ mod jet_swing_limit_card;
 mod modal_aperture;
 #[path = "../modal_cavity_impact.rs"]
 mod modal_cavity_impact;
+#[path = "../multi_opening_counterflow.rs"]
+mod multi_opening_counterflow;
 #[path = "../music_render_wind.rs"]
 mod music_render_wind;
 #[path = "../opposed_plate_aperture.rs"]
