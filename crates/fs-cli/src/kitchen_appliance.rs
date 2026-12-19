@@ -50,9 +50,19 @@ use fs_airflow::opening::{
     solve_gosney_olama_infiltration,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_conduction::component::radiosity::{
+    EnclosureRadiosityComponent, RadiosityEvaluation, heat_lamp_enclosure_view_factors,
+    parallel_rectangles_view_factor,
+};
+use fs_conduction::radiation::{ViewFactorEvidence, ViewFactorMatrix, ViewFactorTolerance};
 use fs_convection::{
     CorrelationError, CorrelationId, CorrelationInputs, DomainViolation,
     evaluate as evaluate_convection,
+};
+use fs_em::dielectric_component::{
+    AttenuationModel, DielectricCellSpec, DielectricHeating1dComponent, DielectricHeating1dConfig,
+    DielectricHeating1dState, DielectricHeatingError, FoodDielectricComposition,
+    LayerDielectricSpec, MICROWAVE_2450_MHZ_HZ, PowerModulationMode,
 };
 use fs_em::induction_component::{
     CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
@@ -68,6 +78,7 @@ use fs_gas::burner::{
 pub use fs_gas::burner::{BurnerFuel, BurnerStyle};
 use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
 use fs_material::gas::{GasSpec, GasState};
+use fs_math::det;
 use fs_multiphase::{
     BoilingCurveV1, BoilingEvaluationV1, BoilingFluidKindV1, BoilingRegimeV1, BoilingSurfaceCardV1,
     COOKING_OIL_LAW_ID_V1, LIENHARD_DHIR_FLAT_PLATE_C_CHF_V1, LIQUID_STREAM_WIDTH,
@@ -87,7 +98,9 @@ use fs_thermal::facility::{
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
 
-use crate::kitchen_food::{Boundary, FoodBody, FoodGeometry, FoodSpec, R_VAPOR_J_KG_K, Surface};
+use crate::kitchen_food::{
+    Boundary, FoodBody, FoodGeometry, FoodSpec, FoodStep, R_VAPOR_J_KG_K, Surface,
+};
 
 /// Result type of this module: errors are plain messages naming the quantity that failed.
 pub type ApplianceResult<T> = Result<T, String>;
@@ -2057,6 +2070,692 @@ impl BoilingVesselRun {
             }
         }
         Err("boiling vessel did not accept a step after 8 shortenings".to_owned())
+    }
+}
+
+/// Configuration for an overhead IR heat lamp or top-browning salamander coupled to a food pan
+/// through a 3-surface, 2-band kitchen IR enclosure (`EnclosureRadiosityComponent::two_band_kitchen_ir`,
+/// `frankensim-jm0o9.3.5`). Always ungraded (`basis: "ungraded"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatLampSpec {
+    /// Width of aligned lamp and food pan footprint [m].
+    pub width_m: f64,
+    /// Length of aligned lamp and food pan footprint [m].
+    pub length_m: f64,
+    /// Vertical mounting height from food pan face to emitter [m].
+    pub mounting_height_m: f64,
+    /// Enclosing pass/hood cavity surface area [m^2].
+    pub cavity_area_m2: f64,
+    /// Emitter surface temperature [K].
+    pub lamp_temp_k: f64,
+    /// Surrounding pass/hood cavity temperature [K].
+    pub cavity_temp_k: f64,
+    /// Near-IR (`0.2..3.0 um`) emissivities `[lamp, food_pan, cavity]`.
+    pub near_ir_emissivities: [f64; 3],
+    /// Far-IR (`3.0..150.0 um`) emissivities `[lamp, food_pan, cavity]`.
+    pub far_ir_emissivities: [f64; 3],
+    /// True ambient room air temperature around the food [K].
+    pub room_k: f64,
+    /// True ambient room relative humidity in `[0, 1]`.
+    pub room_rh: f64,
+    /// Convective film coefficient at the food face [W/(m^2 K)] (Chilton-Colburn vapour transfer
+    /// uses this convective film alone, never modified by radiative flux).
+    pub h_conv_w_m2_k: f64,
+    /// Ambient total pressure [Pa].
+    pub p_pa: f64,
+}
+
+impl HeatLampSpec {
+    /// Standard overhead pass IR heat lamp (`0.30 m x 0.60 m` footprint, `1050 K` emitter) at
+    /// `mounting_height_m` above the food pan.
+    #[must_use]
+    pub const fn pass_heat_lamp(mounting_height_m: f64) -> Self {
+        Self {
+            width_m: 0.30,
+            length_m: 0.60,
+            mounting_height_m,
+            cavity_area_m2: 2.0,
+            lamp_temp_k: 1_050.0,
+            cavity_temp_k: 300.15,
+            near_ir_emissivities: [0.90, 0.85, 0.30],
+            far_ir_emissivities: [0.90, 0.92, 0.25],
+            room_k: 300.15,
+            room_rh: 0.45,
+            h_conv_w_m2_k: 12.0,
+            p_pa: SEA_LEVEL_PRESSURE_PA,
+        }
+    }
+
+    /// Overhead top-browning salamander (`0.30 m x 0.60 m` footprint, `1250 K` ceramic IR emitter)
+    /// at `mounting_height_m` above the food pan.
+    #[must_use]
+    pub const fn salamander(mounting_height_m: f64) -> Self {
+        Self {
+            width_m: 0.30,
+            length_m: 0.60,
+            mounting_height_m,
+            cavity_area_m2: 1.5,
+            lamp_temp_k: 1_250.0,
+            cavity_temp_k: 340.15,
+            near_ir_emissivities: [0.92, 0.85, 0.35],
+            far_ir_emissivities: [0.92, 0.92, 0.30],
+            room_k: 325.15,
+            room_rh: 0.35,
+            h_conv_w_m2_k: 14.0,
+            p_pa: SEA_LEVEL_PRESSURE_PA,
+        }
+    }
+}
+
+/// Instantaneous 2-band kitchen IR enclosure solution for [`HeatLampRun`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeatLampIrradiance {
+    /// Analytical diffuse view factor from lamp to food pan (`F_{12}`).
+    pub view_factor_lamp_to_food: f64,
+    /// Net absorbed radiative sensible heat flux at the food face [W/m^2] (positive into food).
+    pub absorbed_flux_w_m2: f64,
+    /// Net absorbed radiative power across the food pan footprint [W] (positive into food).
+    pub absorbed_power_w: f64,
+    /// Net outward radiative heat leaving the emitter [W].
+    pub lamp_net_heat_w: f64,
+    /// Net outward radiative heat leaving the cavity shell [W].
+    pub cavity_net_heat_w: f64,
+    /// Enclosure total heat closure residual `sum_i Q_i` [W].
+    pub enclosure_closure_w: f64,
+}
+
+/// One coupled step of [`HeatLampRun`] over a [`FoodBody`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeatLampStep {
+    /// Grade basis label (`"ungraded"`).
+    pub basis: &'static str,
+    /// Resolved 2-band kitchen IR enclosure irradiance for this step.
+    pub irradiance: HeatLampIrradiance,
+    /// Porous food step driven by `Surface::AirWithIrradiance`.
+    pub food_step: FoodStep,
+    /// True ambient air temperature seen by convective and vapour transfer [K].
+    pub room_k: f64,
+    /// True ambient relative humidity seen by vapour transfer.
+    pub room_rh: f64,
+    /// Convective film coefficient driving both convection and Chilton-Colburn `h_m` [W/(m^2 K)].
+    pub h_conv_w_m2_k: f64,
+}
+
+/// Overhead IR heat lamp or salamander backed by `fs-conduction`'s 3-surface 2-band
+/// [`EnclosureRadiosityComponent`] (`frankensim-jm0o9.3.5`).
+///
+/// Couples absorbed radiative sensible heat flux directly to `fs-porous` via
+/// [`Surface::AirWithIrradiance`] (`FaceFluxMode::Convective::q_rad_w_m2`) so true air
+/// temperature, ambient vapour pressure, and Chilton-Colburn `h_m` remain unchanged.
+pub struct HeatLampRun {
+    spec: HeatLampSpec,
+    view_factor_lamp_to_food: f64,
+    enclosure: EnclosureRadiosityComponent,
+}
+
+impl HeatLampRun {
+    /// Construct a validated 3-surface, 2-band kitchen IR heat-lamp / salamander enclosure.
+    ///
+    /// # Errors
+    /// Invalid geometry, mounting height, emissivities, or ambient air state.
+    pub fn new(spec: HeatLampSpec) -> ApplianceResult<Self> {
+        if !(spec.room_k.is_finite() && spec.room_k > 0.0) {
+            return Err(format!("heat lamp room_k must be positive, got {}", spec.room_k));
+        }
+        if !(spec.room_rh.is_finite() && (0.0..=1.0).contains(&spec.room_rh)) {
+            return Err(format!(
+                "heat lamp room_rh must be in [0, 1], got {}",
+                spec.room_rh
+            ));
+        }
+        if !(spec.h_conv_w_m2_k.is_finite() && spec.h_conv_w_m2_k >= 0.0) {
+            return Err(format!(
+                "heat lamp h_conv_w_m2_k must be non-negative, got {}",
+                spec.h_conv_w_m2_k
+            ));
+        }
+        if !(spec.p_pa.is_finite() && spec.p_pa > 0.0) {
+            return Err(format!("heat lamp p_pa must be positive, got {}", spec.p_pa));
+        }
+        let f12 = parallel_rectangles_view_factor(
+            spec.width_m,
+            spec.length_m,
+            spec.mounting_height_m,
+        )
+        .map_err(|e| format!("heat lamp view factor: {e:?}"))?;
+        let vf = heat_lamp_enclosure_view_factors(
+            spec.width_m,
+            spec.length_m,
+            spec.mounting_height_m,
+            spec.cavity_area_m2,
+        )
+        .map_err(|e| format!("heat lamp enclosure view factors: {e:?}"))?;
+        let enclosure = EnclosureRadiosityComponent::two_band_kitchen_ir(
+            vf,
+            &["lamp", "food_pan", "cavity"],
+            spec.near_ir_emissivities.to_vec(),
+            spec.far_ir_emissivities.to_vec(),
+            false,
+        )
+        .map_err(|e| format!("heat lamp radiosity component: {e:?}"))?;
+        Ok(Self {
+            spec,
+            view_factor_lamp_to_food: f12,
+            enclosure,
+        })
+    }
+
+    /// Always `"ungraded"` (`basis: ungraded`, `frankensim-jm0o9.3.5`).
+    #[must_use]
+    pub const fn basis(&self) -> &'static str {
+        "ungraded"
+    }
+
+    /// Borrow the underlying spec.
+    #[must_use]
+    pub const fn spec(&self) -> &HeatLampSpec {
+        &self.spec
+    }
+
+    /// Analytical view factor from lamp to food pan (`F_{12}`).
+    #[must_use]
+    pub const fn view_factor_lamp_to_food(&self) -> f64 {
+        self.view_factor_lamp_to_food
+    }
+
+    /// Evaluate the 2-band radiosity enclosure at food surface temperature `food_surface_k` [K].
+    ///
+    /// # Errors
+    /// Radiosity solver refusal or non-positive temperature.
+    pub fn irradiance_at_surface_k(
+        &self,
+        food_surface_k: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<HeatLampIrradiance> {
+        let temps = [self.spec.lamp_temp_k, food_surface_k, self.spec.cavity_temp_k];
+        match self
+            .enclosure
+            .evaluate_direct(cx, &temps, false)
+            .map_err(|e| format!("heat lamp radiosity solve: {e:?}"))?
+        {
+            RadiosityEvaluation::Spectral(sol) => Ok(HeatLampIrradiance {
+                view_factor_lamp_to_food: self.view_factor_lamp_to_food,
+                absorbed_flux_w_m2: -sol.net_outward_flux_w_m2[1],
+                absorbed_power_w: -sol.net_outward_heat_w[1],
+                lamp_net_heat_w: sol.net_outward_heat_w[0],
+                cavity_net_heat_w: sol.net_outward_heat_w[2],
+                enclosure_closure_w: sol.enclosure_energy_closure_w,
+            }),
+            RadiosityEvaluation::Gray(_) => {
+                Err("heat lamp radiosity returned unexpected gray evaluation".to_owned())
+            }
+        }
+    }
+
+    /// Advance `food` by `dt_s` under the heat lamp or salamander, coupling absorbed radiative
+    /// flux through [`Surface::AirWithIrradiance`] while leaving ambient air temperature, ambient
+    /// vapour partial pressure, and convective mass-transfer coefficient untouched.
+    ///
+    /// # Errors
+    /// Radiosity or porous food step refusal.
+    pub fn step_food(
+        &self,
+        food: &mut FoodBody,
+        dt_s: f64,
+        inner_surface: Surface,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<HeatLampStep> {
+        let irradiance = self.irradiance_at_surface_k(food.surface_k(), cx)?;
+        let boundary = Boundary {
+            inner: inner_surface,
+            outer: Surface::AirWithIrradiance {
+                t_k: self.spec.room_k,
+                rh: self.spec.room_rh,
+                h_w_m2_k: self.spec.h_conv_w_m2_k,
+                q_rad_w_m2: irradiance.absorbed_flux_w_m2,
+            },
+            p_pa: self.spec.p_pa,
+        };
+        let food_step = food.step(dt_s, boundary, cx)?;
+        Ok(HeatLampStep {
+            basis: self.basis(),
+            irradiance,
+            food_step,
+            room_k: self.spec.room_k,
+            room_rh: self.spec.room_rh,
+            h_conv_w_m2_k: self.spec.h_conv_w_m2_k,
+        })
+    }
+}
+
+/// Solve station mean radiant temperature `T_mrt` [K] at a standing cookline workstation using a
+/// strictly reciprocal 3-surface gray diffuse [`EnclosureRadiosityComponent`] (`[cookline_source,
+/// worker_globe, room_walls]`, `frankensim-jm0o9.3.5`).
+///
+/// The hot cooking surface carries `radiant_power_w` over `source_area_m2` above the room shell at
+/// `air_k`; the worker globe (`150 mm` ISO 7243 sphere, area `pi * 0.15^2`) views the hot source
+/// with diffuse view factor `view_factor_worker_to_source`. Returns
+/// `T_mrt = (G_worker / sigma)^(1/4)` directly from the solved enclosure irradiation `G_worker`
+/// (`T_mrt == air_k` identically when `radiant_power_w == 0`).
+///
+/// # Errors
+/// Refuses invalid geometry, view factors violating enclosure closure, or non-physical inputs.
+#[allow(clippy::too_many_arguments)]
+pub fn station_mrt_from_radiosity_k(
+    air_k: f64,
+    radiant_power_w: f64,
+    source_area_m2: f64,
+    view_factor_worker_to_source: f64,
+    source_emissivity: f64,
+    wall_area_m2: f64,
+    wall_emissivity: f64,
+    cx: &Cx<'_>,
+) -> ApplianceResult<f64> {
+    if !(air_k.is_finite() && air_k > 0.0) {
+        return Err(format!("station MRT air_k must be positive, got {air_k}"));
+    }
+    if !(radiant_power_w.is_finite() && radiant_power_w >= 0.0) {
+        return Err(format!(
+            "station MRT radiant_power_w must be non-negative, got {radiant_power_w}"
+        ));
+    }
+    if !(source_area_m2.is_finite() && source_area_m2 > 0.0) {
+        return Err(format!(
+            "station MRT source_area_m2 must be positive, got {source_area_m2}"
+        ));
+    }
+    if !(view_factor_worker_to_source.is_finite()
+        && (0.0..1.0).contains(&view_factor_worker_to_source))
+    {
+        return Err(format!(
+            "station MRT view_factor_worker_to_source must be in [0, 1), got {view_factor_worker_to_source}"
+        ));
+    }
+    if !(source_emissivity.is_finite() && source_emissivity > 0.0 && source_emissivity <= 1.0) {
+        return Err(format!(
+            "station MRT source_emissivity must be in (0, 1], got {source_emissivity}"
+        ));
+    }
+    if !(wall_area_m2.is_finite() && wall_area_m2 > 0.0) {
+        return Err(format!(
+            "station MRT wall_area_m2 must be positive, got {wall_area_m2}"
+        ));
+    }
+    if !(wall_emissivity.is_finite() && wall_emissivity > 0.0 && wall_emissivity <= 1.0) {
+        return Err(format!(
+            "station MRT wall_emissivity must be in (0, 1], got {wall_emissivity}"
+        ));
+    }
+
+    // ISO 7243 standard 150 mm black globe probe (matte black emissivity 0.95).
+    let a_worker = PI * 0.15 * 0.15;
+    let worker_emissivity = 0.95_f64;
+    let f10 = view_factor_worker_to_source;
+    let f01 = (a_worker / source_area_m2) * f10;
+    if f01 >= 1.0 {
+        return Err(format!(
+            "station MRT reciprocal view factor F_01 = {f01:.4} >= 1.0"
+        ));
+    }
+    let f02 = 1.0 - f01;
+    let f12 = 1.0 - f10;
+    let f20 = (source_area_m2 / wall_area_m2) * f02;
+    let f21 = (a_worker / wall_area_m2) * f12;
+    let f22 = 1.0 - f20 - f21;
+    if f22 < 0.0 {
+        return Err(format!(
+            "station MRT wall_area_m2 ({wall_area_m2}) too small to close 3-surface enclosure (F_22 = {f22:.4})"
+        ));
+    }
+
+    let vf = ViewFactorMatrix::admit(
+        vec![source_area_m2, a_worker, wall_area_m2],
+        vec![
+            vec![0.0, f01, f02],
+            vec![f10, 0.0, f12],
+            vec![f20, f21, f22],
+        ],
+        ViewFactorEvidence::Analytic {
+            geometry: "cookline-station-3-surface-mrt-v1".to_owned(),
+        },
+        ViewFactorTolerance::default(),
+    )
+    .map_err(|e| format!("station MRT view factor admission: {e:?}"))?;
+
+    let comp = EnclosureRadiosityComponent::gray(
+        vf,
+        &["cookline", "worker_globe", "room_walls"],
+        vec![source_emissivity, worker_emissivity, wall_emissivity],
+        false,
+    )
+    .map_err(|e| format!("station MRT radiosity component: {e:?}"))?;
+
+    let air2 = air_k * air_k;
+    let t_source_k = if radiant_power_w == 0.0 {
+        air_k
+    } else {
+        let excess_eb = radiant_power_w / (source_emissivity * source_area_m2);
+        let t4 = air2 * air2 + excess_eb / SIGMA_W_M2_K4;
+        det::sqrt(det::sqrt(t4))
+    };
+
+    match comp
+        .evaluate_direct(cx, &[t_source_k, air_k, air_k], false)
+        .map_err(|e| format!("station MRT radiosity solve: {e:?}"))?
+    {
+        RadiosityEvaluation::Gray(sol) => {
+            let g_worker = sol.report.irradiation_w_m2[1];
+            if !(g_worker.is_finite() && g_worker > 0.0) {
+                return Err(format!("station MRT non-positive worker irradiation {g_worker}"));
+            }
+            Ok(det::sqrt(det::sqrt(g_worker / SIGMA_W_M2_K4)))
+        }
+        RadiosityEvaluation::Spectral(_) => {
+            Err("station MRT radiosity returned unexpected spectral evaluation".to_owned())
+        }
+    }
+}
+
+/// Structured error from [`MicrowaveRun`], preserving fail-closed 1D model-form
+/// [`DielectricHeatingError::EdgeFocusRefusal`] for native 3D cavity escalation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MicrowaveError {
+    /// 1D plane-wave / Lambert-Beer model-form refusal (`L_edge / D_p < 4.0`): escalate to
+    /// native 3D cavity EM solve (`KM3.2`).
+    EdgeFocusRefusal {
+        /// Minimum lateral tray dimension `L_edge` [m].
+        edge_length_m: f64,
+        /// Effective 1D power penetration depth `D_p` [m].
+        penetration_depth_m: f64,
+        /// Observed ratio `L_edge / D_p`.
+        ratio: f64,
+        /// Minimum required ratio (`4.0`).
+        min_required_ratio: f64,
+    },
+    /// Any other configuration, EM solver, or porous food refusal.
+    Message(String),
+}
+
+impl std::fmt::Display for MicrowaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EdgeFocusRefusal {
+                edge_length_m,
+                penetration_depth_m,
+                ratio,
+                min_required_ratio,
+            } => write!(
+                f,
+                "1D microwave edge-focus refusal: L_edge={edge_length_m:.4} m, \
+                 D_p={penetration_depth_m:.4} m, L_edge/D_p={ratio:.3} < {min_required_ratio:.1}; \
+                 escalate to native 3D cavity solve"
+            ),
+            Self::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for MicrowaveError {}
+
+/// Commercial microwave oven configuration backed by [`DielectricHeating1dComponent`]
+/// (`frankensim-jm0o9.3.5`). Always ungraded (`basis: "ungraded"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MicrowaveSpec {
+    /// Rated maximum electrical input power [W].
+    pub rated_power_w: f64,
+    /// RMS electrical supply voltage [V].
+    pub supply_v: f64,
+    /// Operating microwave ISM frequency [Hz] (default `2.45e9`).
+    pub frequency_hz: f64,
+    /// Magnetron + power-supply RF conversion efficiency in `(0, 1]`.
+    pub magnetron_efficiency: f64,
+    /// Inverter continuous vs periodic magnetron duty-cycle modulation.
+    pub modulation: PowerModulationMode,
+    /// 1D electromagnetic attenuation model.
+    pub attenuation_model: AttenuationModel,
+    /// Lateral food tray length `L_x` [m].
+    pub tray_length_m: f64,
+    /// Lateral food tray width `L_y` [m].
+    pub tray_width_m: f64,
+    /// Temperature- and composition-dependent food dielectric law.
+    pub composition: FoodDielectricComposition,
+    /// Microwave cavity air temperature [K].
+    pub cavity_air_k: f64,
+    /// Microwave cavity relative humidity in `[0, 1]`.
+    pub cavity_rh: f64,
+    /// Cavity air convective heat-transfer coefficient [W/(m^2 K)].
+    pub cavity_h_w_m2_k: f64,
+    /// Ambient total pressure [Pa].
+    pub p_pa: f64,
+}
+
+impl MicrowaveSpec {
+    /// Commercial `1800 W`, `2.45 GHz` inverter microwave with a `0.24 m x 0.18 m` tray.
+    #[must_use]
+    pub const fn commercial_1800w(composition: FoodDielectricComposition) -> Self {
+        Self {
+            rated_power_w: 1_800.0,
+            supply_v: 208.0,
+            frequency_hz: MICROWAVE_2450_MHZ_HZ,
+            magnetron_efficiency: 0.65,
+            modulation: PowerModulationMode::InverterContinuous,
+            attenuation_model: AttenuationModel::CoherentPlaneWave,
+            tray_length_m: 0.24,
+            tray_width_m: 0.18,
+            composition,
+            cavity_air_k: 300.15,
+            cavity_rh: 0.50,
+            cavity_h_w_m2_k: 10.0,
+            p_pa: SEA_LEVEL_PRESSURE_PA,
+        }
+    }
+}
+
+/// One coupled dielectric-EM + porous-food step of [`MicrowaveRun`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MicrowaveStep {
+    /// Grade basis label (`"ungraded"`).
+    pub basis: &'static str,
+    /// Electrical input power drawn from supply [W].
+    pub electric_power_w: f64,
+    /// Total RF power absorbed across all food cells [W].
+    pub food_absorbed_w: f64,
+    /// Magnetron + unabsorbed cavity waste heat rejected to kitchen room air [W].
+    pub ambient_loss_w: f64,
+    /// Step-averaged RF active fraction in `[0, 1]`.
+    pub rf_active_fraction: f64,
+    /// Effective 1D power penetration depth `D_p,eff` [m].
+    pub effective_penetration_depth_m: f64,
+    /// Relative EM energy closure `|P_elec - (P_food + P_amb)| / max(P_elec, 1)`.
+    pub em_energy_closure_rel: f64,
+    /// Relative coupled system energy closure `(E_elec - (dH_food - Q_face - H_stream + E_amb)) / max(E_elec, 1)`.
+    pub coupled_energy_closure_rel: f64,
+    /// Underlying porous food step with `volumetric_heat_w` populated from EM layer absorption.
+    pub food_step: FoodStep,
+}
+
+/// Commercial microwave oven coupling `fs-em`'s [`DielectricHeating1dComponent`] into
+/// `fs-porous`'s per-cell `volumetric_heat_w` (`frankensim-jm0o9.3.5`).
+///
+/// Ungraded capability (`basis: "ungraded"`). Refuses narrow trays (`L_edge / D_p < 4.0`)
+/// fail-closed via [`MicrowaveError::EdgeFocusRefusal`].
+pub struct MicrowaveRun {
+    spec: MicrowaveSpec,
+    component: DielectricHeating1dComponent,
+    /// Current dielectric component state.
+    pub state: DielectricHeating1dState,
+    inputs: Vec<f64>,
+    outputs: Vec<f64>,
+}
+
+impl MicrowaveRun {
+    /// Construct a 1D microwave oven coupled to `food`'s depth discretization (mapping `food`'s
+    /// outer incident cell `n - 1` to EM layer `0` down to inner cell `0` at EM layer `n - 1`).
+    ///
+    /// # Errors
+    /// Invalid configuration, non-positive supply voltage, or incompatible food discretization.
+    pub fn new(spec: MicrowaveSpec, food: &FoodBody) -> Result<Self, MicrowaveError> {
+        if !(spec.supply_v.is_finite() && spec.supply_v > 0.0) {
+            return Err(MicrowaveError::Message(format!(
+                "microwave supply_v must be positive, got {}",
+                spec.supply_v
+            )));
+        }
+        let volumes: Vec<f64> = food.state().cells.iter().map(|c| c.volume_m3).collect();
+        let faces = food.solver().geometry().face_coords_from_volumes(&volumes);
+        let n = volumes.len();
+        if faces.len() != n + 1 || n == 0 {
+            return Err(MicrowaveError::Message(
+                "microwave food body has invalid depth discretization".to_owned(),
+            ));
+        }
+        // DielectricHeating1dComponent orders layers from top incident face (0) downward (n - 1);
+        // FoodBody orders cells from floor/centre (0) outward to the exposed top face (n - 1).
+        let mut cells = Vec::with_capacity(n);
+        for k in 0..n {
+            let food_idx = n - 1 - k;
+            let dz = faces[food_idx + 1] - faces[food_idx];
+            cells.push(DielectricCellSpec {
+                thickness_m: dz,
+                dielectric: LayerDielectricSpec::FoodComposition(spec.composition),
+            });
+        }
+        let cfg = DielectricHeating1dConfig {
+            rated_power_w: spec.rated_power_w,
+            frequency_hz: spec.frequency_hz,
+            magnetron_efficiency: spec.magnetron_efficiency,
+            modulation: spec.modulation,
+            attenuation_model: spec.attenuation_model,
+            tray_length_m: spec.tray_length_m,
+            tray_width_m: spec.tray_width_m,
+            cells,
+        };
+        let component = DielectricHeating1dComponent::new(cfg)
+            .map_err(|e| MicrowaveError::Message(format!("microwave component: {e}")))?;
+        Ok(Self {
+            spec,
+            component,
+            state: DielectricHeating1dState::new(),
+            inputs: vec![0.0; n + 4],
+            outputs: vec![0.0; n + 3],
+        })
+    }
+
+    /// Always `"ungraded"` (`basis: ungraded`, `frankensim-jm0o9.3.5`).
+    #[must_use]
+    pub const fn basis(&self) -> &'static str {
+        "ungraded"
+    }
+
+    /// Borrow the underlying [`DielectricHeating1dComponent`].
+    #[must_use]
+    pub const fn component(&self) -> &DielectricHeating1dComponent {
+        &self.component
+    }
+
+    /// Advance the microwave and `food` by `dt_s`, feeding per-layer absorbed EM power into
+    /// `fs-porous`'s `volumetric_heat_w` and reporting magnetron + unabsorbed cavity waste heat
+    /// to room air.
+    ///
+    /// # Errors
+    /// [`MicrowaveError::EdgeFocusRefusal`] when `L_edge / D_p < 4.0`, or [`MicrowaveError::Message`]
+    /// on invalid inputs or food solver refusal.
+    pub fn step(
+        &mut self,
+        food: &mut FoodBody,
+        dt_s: f64,
+        power_command_w: f64,
+        duty_fraction: f64,
+        inner_surface: Surface,
+        cx: &Cx<'_>,
+    ) -> Result<MicrowaveStep, MicrowaveError> {
+        let n = self.component.config().cells.len();
+        if food.state().cells.len() != n {
+            return Err(MicrowaveError::Message(format!(
+                "microwave cell count ({n}) != food cell count ({})",
+                food.state().cells.len()
+            )));
+        }
+        self.inputs[0] = self.spec.supply_v;
+        self.inputs[1] = power_command_w;
+        self.inputs[2] = duty_fraction;
+        for k in 0..n {
+            self.inputs[3 + k] = food.state().cells[n - 1 - k].temperature_k;
+        }
+        self.inputs[3 + n] = self.spec.cavity_air_k;
+
+        let mut next_state = self.state.clone();
+        self.component
+            .propose(
+                &self.state,
+                dt_s,
+                &self.inputs,
+                &mut next_state,
+                &mut self.outputs,
+                cx,
+            )
+            .map_err(|e| match e {
+                DielectricHeatingError::EdgeFocusRefusal {
+                    edge_length_m,
+                    penetration_depth_m,
+                    ratio,
+                    min_required_ratio,
+                } => MicrowaveError::EdgeFocusRefusal {
+                    edge_length_m,
+                    penetration_depth_m,
+                    ratio,
+                    min_required_ratio,
+                },
+                other => MicrowaveError::Message(format!("microwave propose: {other}")),
+            })?;
+
+        let electric_power_w = self.spec.supply_v * self.outputs[0];
+        let ambient_loss_w = -self.outputs[1 + n];
+        let rf_active_fraction = self.outputs[2 + n];
+        let scale = food.scale();
+        let mut piece_vol_w = vec![0.0_f64; n];
+        for (i, slot) in piece_vol_w.iter_mut().enumerate() {
+            let em_layer = n - 1 - i;
+            *slot = (-self.outputs[1 + em_layer]) / scale;
+        }
+        let food_absorbed_w = next_state.last_food_power_w;
+        let h_before_j = food.enthalpy_j();
+        let boundary = Boundary {
+            inner: inner_surface,
+            outer: Surface::Air {
+                t_k: self.spec.cavity_air_k,
+                rh: self.spec.cavity_rh,
+                h_w_m2_k: self.spec.cavity_h_w_m2_k,
+            },
+            p_pa: self.spec.p_pa,
+        };
+        let food_step = food
+            .step_with_volumetric_heat(dt_s, boundary, Some(&piece_vol_w), cx)
+            .map_err(MicrowaveError::Message)?;
+        let h_after_j = food.enthalpy_j();
+        self.state = next_state;
+
+        let e_elec_j = electric_power_w * dt_s;
+        let e_food_j = food_absorbed_w * dt_s;
+        let e_amb_j = ambient_loss_w * dt_s;
+        let denom = e_elec_j.abs().max(1.0);
+        let em_energy_closure_rel = (e_elec_j - (e_food_j + e_amb_j)).abs() / denom;
+        let dh_food_j = h_after_j - h_before_j;
+        let coupled_residual_j =
+            e_elec_j + food_step.heat_in_j + food_step.stream_enthalpy_in_j - (dh_food_j + e_amb_j);
+        let coupled_energy_closure_rel = coupled_residual_j.abs() / denom;
+
+        Ok(MicrowaveStep {
+            basis: self.basis(),
+            electric_power_w,
+            food_absorbed_w,
+            ambient_loss_w,
+            rf_active_fraction,
+            effective_penetration_depth_m: self.state.last_effective_dp_m,
+            em_energy_closure_rel,
+            coupled_energy_closure_rel,
+            food_step,
+        })
     }
 }
 
@@ -11062,6 +11761,310 @@ mod tests {
             fault.step(10.0, spec.setpoint_k, cx).expect("latched step");
             assert!(fault.high_limit_tripped());
             assert_eq!(fault.trace().totals.electric_kwh, 0.0);
+        });
+    }
+
+    /// frankensim-jm0o9.3.5: heat-lamp mounting-height ordering (10 in vs 16 in) matches the
+    /// `fs-conduction` radiosity oracle, irradiance-only changes shift face heat flux while
+    /// keeping ambient air T, ambient vapour pressure, and `h_m` byte-identical, and outputs are
+    /// explicitly ungraded.
+    #[test]
+    fn heat_lamp_10in_vs_16in_ordering_and_irradiance_leaves_air_and_vapor_state_byte_identical() {
+        let lamp_10 =
+            HeatLampRun::new(HeatLampSpec::pass_heat_lamp(10.0 * INCH_M)).expect("10 in lamp");
+        let lamp_16 =
+            HeatLampRun::new(HeatLampSpec::pass_heat_lamp(16.0 * INCH_M)).expect("16 in lamp");
+        let salamander =
+            HeatLampRun::new(HeatLampSpec::salamander(10.0 * INCH_M)).expect("salamander");
+        assert_eq!(lamp_10.basis(), "ungraded");
+        assert_eq!(lamp_16.basis(), "ungraded");
+        assert_eq!(salamander.basis(), "ungraded");
+        assert_eq!(
+            basis_for("heat-lamp", "griddles-charbroilers-and-salamanders"),
+            "ungraded"
+        );
+        assert_eq!(
+            basis_for("salamander-top-browning", "griddles-charbroilers-and-salamanders"),
+            "ungraded"
+        );
+
+        // 1. Mounting-height ordering against fs-conduction::component::radiosity oracle.
+        assert!(
+            lamp_10.view_factor_lamp_to_food() > 1.6 * lamp_16.view_factor_lamp_to_food(),
+            "10 in F12 ({:.4}) must exceed 1.6x 16 in F12 ({:.4})",
+            lamp_10.view_factor_lamp_to_food(),
+            lamp_16.view_factor_lamp_to_food()
+        );
+
+        let card = crate::kitchen_food::FoodCard::parse(
+            "beef-ribeye-steak",
+            crate::kitchen_food::embedded_food_card("beef-ribeye-steak")
+                .expect("embedded beef card"),
+        )
+        .expect("parse beef card");
+        let piece_area = 0.30 * 0.60;
+        let food_spec = FoodSpec {
+            card,
+            family: crate::kitchen_food::ClosureFamily::Muscle,
+            geometry: FoodGeometry::Slab {
+                thickness_m: 0.025,
+                area_m2: piece_area,
+                both_faces: false,
+            },
+            n_cells: 10,
+        };
+        let make_food = || FoodBody::new(&food_spec, 338.15, 1.5).expect("pan food body");
+
+        with_cx(9_350, |cx| {
+            let irr_10 = lamp_10
+                .irradiance_at_surface_k(338.15, cx)
+                .expect("10 in irradiance");
+            let irr_16 = lamp_16
+                .irradiance_at_surface_k(338.15, cx)
+                .expect("16 in irradiance");
+            assert!(
+                irr_10.absorbed_power_w > 1.25 * irr_16.absorbed_power_w,
+                "10 in ({:.1} W) must exceed 1.25x 16 in ({:.1} W)",
+                irr_10.absorbed_power_w,
+                irr_16.absorbed_power_w
+            );
+            assert!(
+                irr_10.enclosure_closure_w.abs() < 1.0e-11 * irr_10.lamp_net_heat_w.abs(),
+                "10 in radiosity closure {:.3e}",
+                irr_10.enclosure_closure_w
+            );
+
+            // 2. Coupled food steps: 10 in heats food surface strictly warmer than 16 in.
+            let mut food_10 = make_food();
+            let mut food_16 = make_food();
+            for _ in 0..30 {
+                let s10 = lamp_10
+                    .step_food(&mut food_10, 5.0, Surface::Insulated, cx)
+                    .expect("10 in food step");
+                let s16 = lamp_16
+                    .step_food(&mut food_16, 5.0, Surface::Insulated, cx)
+                    .expect("16 in food step");
+                assert_eq!(s10.basis, "ungraded");
+                assert_eq!(s16.basis, "ungraded");
+                assert!(s10.food_step.enthalpy_defect < 1.0e-9);
+                assert!(s16.food_step.enthalpy_defect < 1.0e-9);
+            }
+            assert!(
+                food_10.surface_k() > food_16.surface_k(),
+                "10 in surface {:.2} K must exceed 16 in surface {:.2} K",
+                food_10.surface_k(),
+                food_16.surface_k()
+            );
+
+            // 3. Fixed food surface state: irradiance-only change alters face heat flux by the
+            //    expected amount and leaves ambient air T, ambient vapour pressure, and h_m
+            //    byte-identical.
+            let base_food = make_food();
+            let s_low = Surface::AirWithIrradiance {
+                t_k: 300.15,
+                rh: 0.45,
+                h_w_m2_k: 12.0,
+                q_rad_w_m2: irr_16.absorbed_flux_w_m2,
+            };
+            let s_high = Surface::AirWithIrradiance {
+                t_k: 300.15,
+                rh: 0.45,
+                h_w_m2_k: 12.0,
+                q_rad_w_m2: irr_10.absorbed_flux_w_m2,
+            };
+            let m_low = base_food
+                .resolved_face_mode(s_low, SEA_LEVEL_PRESSURE_PA)
+                .expect("low mode");
+            let m_high = base_food
+                .resolved_face_mode(s_high, SEA_LEVEL_PRESSURE_PA)
+                .expect("high mode");
+            match (m_low, m_high) {
+                (
+                    fs_porous::solver1d::FaceFluxMode::Convective {
+                        h_conv_w_m2_k: hc0,
+                        t_ambient_k: ta0,
+                        h_mass_m_s: hm0,
+                        p_vapor_ambient_pa: pv0,
+                        q_rad_w_m2: qr0,
+                        ..
+                    },
+                    fs_porous::solver1d::FaceFluxMode::Convective {
+                        h_conv_w_m2_k: hc1,
+                        t_ambient_k: ta1,
+                        h_mass_m_s: hm1,
+                        p_vapor_ambient_pa: pv1,
+                        q_rad_w_m2: qr1,
+                        ..
+                    },
+                ) => {
+                    assert_eq!(hc0.to_bits(), hc1.to_bits());
+                    assert_eq!(ta0.to_bits(), ta1.to_bits());
+                    assert_eq!(hm0.to_bits(), hm1.to_bits());
+                    assert_eq!(pv0.to_bits(), pv1.to_bits());
+                    assert!(qr1 > 1.25 * qr0);
+                }
+                other => panic!("expected Convective face modes, got {other:?}"),
+            }
+
+            let mut f_low = base_food.clone();
+            let mut f_high = base_food;
+            let dt = 1.0e-3;
+            let st_low = f_low
+                .step(
+                    dt,
+                    Boundary {
+                        inner: Surface::Insulated,
+                        outer: s_low,
+                        p_pa: SEA_LEVEL_PRESSURE_PA,
+                    },
+                    cx,
+                )
+                .expect("low step");
+            let st_high = f_high
+                .step(
+                    dt,
+                    Boundary {
+                        inner: Surface::Insulated,
+                        outer: s_high,
+                        p_pa: SEA_LEVEL_PRESSURE_PA,
+                    },
+                    cx,
+                )
+                .expect("high step");
+            let outer_cell = f_low.state().cells.last().unwrap();
+            let vols: Vec<f64> = f_low.state().cells.iter().map(|c| c.volume_m3).collect();
+            let faces = f_low.solver().geometry().face_coords_from_volumes(&vols);
+            let n = vols.len();
+            let dx_face = 0.5 * (faces[n] - faces[n - 1]);
+            let k_cell = f_low
+                .solver()
+                .cell_thermal_conductivity_w_m_k(outer_cell, outer_cell.temperature_k);
+            let g_int = k_cell / dx_face;
+            let dq_rad = irr_10.absorbed_flux_w_m2 - irr_16.absorbed_flux_w_m2;
+            let expected_dq =
+                dt * f_low.scale() * piece_area * dq_rad * (g_int / (12.0 + g_int));
+            let observed_dq = st_high.outer_heat_in_j - st_low.outer_heat_in_j;
+            assert!(
+                ((observed_dq - expected_dq) / expected_dq).abs() < 2.0e-2,
+                "irradiance-only heat flux delta: observed {observed_dq:.6} J vs expected {expected_dq:.6} J"
+            );
+
+            // 4. Station MRT radiosity solver returns exact air_k at zero radiant power and rises
+            //    strictly monotonically with radiant emission.
+            let mrt_zero =
+                station_mrt_from_radiosity_k(300.0, 0.0, 1.653, 0.04, 0.85, 60.0, 0.90, cx)
+                    .expect("zero rad MRT");
+            assert!((mrt_zero - 300.0).abs() < 1.0e-9);
+            let mrt_hot =
+                station_mrt_from_radiosity_k(300.0, 6_000.0, 1.653, 0.04, 0.85, 60.0, 0.90, cx)
+                    .expect("hot rad MRT");
+            assert!(mrt_hot > mrt_zero + 5.0);
+        });
+    }
+
+    /// frankensim-jm0o9.3.5: commercial microwave feeds `DielectricHeating1dComponent` into
+    /// `fs-porous::volumetric_heat_w`, reports magnetron waste heat to room air, closes energy to
+    /// `< 1e-9`, refuses narrow trays via `EdgeFocusRefusal`, and carries `basis: "ungraded"`.
+    #[test]
+    fn microwave_dielectric_couples_into_porous_volumetric_heat_closes_energy_and_refuses_edge_focus()
+    {
+        let card = crate::kitchen_food::FoodCard::parse(
+            "beef-ribeye-steak",
+            crate::kitchen_food::embedded_food_card("beef-ribeye-steak")
+                .expect("embedded beef card"),
+        )
+        .expect("parse beef card");
+        let comp = FoodDielectricComposition {
+            water_mass_fraction: 0.72,
+            salt_mass_fraction: 0.012,
+            freezing_temp_k: 271.5,
+            mushy_half_width_k: 1.5,
+        };
+        let mw_spec = MicrowaveSpec::commercial_1800w(comp);
+        let food_spec = FoodSpec {
+            card: card.clone(),
+            family: crate::kitchen_food::ClosureFamily::Muscle,
+            geometry: FoodGeometry::Slab {
+                thickness_m: 0.025,
+                area_m2: mw_spec.tray_length_m * mw_spec.tray_width_m,
+                both_faces: false,
+            },
+            n_cells: 8,
+        };
+        let mut food = FoodBody::new(&food_spec, 293.15, 1.1).expect("tray food");
+        let mut mw = MicrowaveRun::new(mw_spec.clone(), &food).expect("microwave run");
+        assert_eq!(mw.basis(), "ungraded");
+        assert_eq!(
+            basis_for("microwave", "commercial-ovens-and-steamers"),
+            "ungraded"
+        );
+
+        with_cx(9_351, |cx| {
+            let t0 = food.volume_mean_k();
+            let mut total_elec_j = 0.0;
+            let mut total_food_abs_j = 0.0;
+            let mut total_amb_loss_j = 0.0;
+            for _ in 0..20 {
+                let step = mw
+                    .step(&mut food, 2.0, 1_800.0, 1.0, Surface::Insulated, cx)
+                    .expect("microwave step");
+                assert_eq!(step.basis, "ungraded");
+                assert!(
+                    step.em_energy_closure_rel < 1.0e-12,
+                    "EM closure {:.3e}",
+                    step.em_energy_closure_rel
+                );
+                assert!(
+                    step.coupled_energy_closure_rel < 1.0e-9,
+                    "coupled microwave closure {:.3e}",
+                    step.coupled_energy_closure_rel
+                );
+                assert!(step.food_absorbed_w > 400.0);
+                // Magnetron inefficiency (1 - 0.65) * 1800 = 630 W minimum room waste heat.
+                assert!(
+                    step.ambient_loss_w >= 630.0 - 1.0e-6,
+                    "magnetron waste heat {:.2} W",
+                    step.ambient_loss_w
+                );
+                total_elec_j += step.electric_power_w * 2.0;
+                total_food_abs_j += step.food_absorbed_w * 2.0;
+                total_amb_loss_j += step.ambient_loss_w * 2.0;
+            }
+            assert!(
+                food.volume_mean_k() > t0 + 5.0,
+                "40 s at 1800 W must heat food substantially ({t0:.2} -> {:.2} K)",
+                food.volume_mean_k()
+            );
+            assert!(
+                (total_elec_j - (total_food_abs_j + total_amb_loss_j)).abs() / total_elec_j
+                    < 1.0e-12
+            );
+
+            // Narrow tray (20 mm wide) violates L_edge / D_p >= 4.0 and must fail closed with
+            // EdgeFocusRefusal demanding native 3D cavity escalation.
+            let mut narrow_spec = mw_spec;
+            narrow_spec.tray_width_m = 0.020;
+            let narrow_food_spec = FoodSpec {
+                card,
+                family: crate::kitchen_food::ClosureFamily::Muscle,
+                geometry: FoodGeometry::Slab {
+                    thickness_m: 0.025,
+                    area_m2: narrow_spec.tray_length_m * narrow_spec.tray_width_m,
+                    both_faces: false,
+                },
+                n_cells: 8,
+            };
+            let mut narrow_food =
+                FoodBody::new(&narrow_food_spec, 293.15, 0.2).expect("narrow food");
+            let mut narrow_mw =
+                MicrowaveRun::new(narrow_spec, &narrow_food).expect("narrow microwave");
+            let err = narrow_mw
+                .step(&mut narrow_food, 1.0, 1_800.0, 1.0, Surface::Insulated, cx)
+                .expect_err("narrow tray must trigger EdgeFocusRefusal");
+            assert!(
+                matches!(err, MicrowaveError::EdgeFocusRefusal { ratio, min_required_ratio, .. } if ratio < min_required_ratio),
+                "expected EdgeFocusRefusal, got {err:?}"
+            );
         });
     }
 }

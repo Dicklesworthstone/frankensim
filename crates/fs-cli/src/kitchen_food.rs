@@ -564,6 +564,21 @@ pub enum Surface {
         /// Linearized radiative coefficient [W/(m^2 K)] driving heat transfer only.
         h_rad_w_m2_k: f64,
     },
+    /// Moist air at `t_k` and relative humidity `rh` plus an absorbed radiative sensible heat flux
+    /// `q_rad_w_m2` [W/m^2] at the face (positive into the food), as produced by a multi-body
+    /// radiosity enclosure (`EnclosureRadiosityComponent`): enters the face thermal balance and
+    /// face temperature reconstruction while keeping ambient air temperature, ambient vapour
+    /// partial pressure, and Chilton-Colburn `h_m` on the true air state.
+    AirWithIrradiance {
+        /// True ambient air temperature [K].
+        t_k: f64,
+        /// True ambient relative humidity in [0, 1].
+        rh: f64,
+        /// Convective film coefficient [W/(m^2 K)] driving both heat and vapour transfer.
+        h_w_m2_k: f64,
+        /// Absorbed radiative sensible heat flux [W/m^2] (positive into the food).
+        q_rad_w_m2: f64,
+    },
     /// Saturated steam-air at `t_k` (relative humidity 1, vapour pressure capped at the total
     /// pressure): condensation onto a colder surface.
     Steam {
@@ -682,6 +697,7 @@ impl Skin {
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 luikov_mass_transfer,
+                q_rad_w_m2,
             } if h_mass_m_s > 0.0 => FaceFluxMode::Convective {
                 h_conv_w_m2_k,
                 t_ambient_k,
@@ -691,6 +707,7 @@ impl Skin {
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 luikov_mass_transfer,
+                q_rad_w_m2,
             },
             other => other,
         }
@@ -1151,6 +1168,23 @@ impl FoodBody {
         self.state.max_fda_danger_zone_s()
     }
 
+    /// Resolve `surface` into the porous solver's [`FaceFluxMode`] at total pressure `p_pa`
+    /// (for a non-headspace surface), applying the food body's skin permeance when present.
+    ///
+    /// # Errors
+    /// Invalid surface humidity, non-finite radiative flux, or out-of-range air properties.
+    pub fn resolved_face_mode(
+        &self,
+        surface: Surface,
+        p_pa: f64,
+    ) -> FoodResult<FaceFluxMode> {
+        let mode = self.face(surface, p_pa, 0.0)?;
+        Ok(match self.skin {
+            Some(skin) => skin.through(mode, self.surface_k()),
+            None => mode,
+        })
+    }
+
     fn face(&self, surface: Surface, p_pa: f64, vapor_box_pa: f64) -> FoodResult<FaceFluxMode> {
         Ok(match surface {
             Surface::Insulated => FaceFluxMode::Insulated,
@@ -1163,6 +1197,7 @@ impl FoodBody {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: FRY_OIL_FILM_CONDUCTANCE_M_PER_PA_S,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             Surface::Air { t_k, rh, h_w_m2_k } => {
                 if !(0.0..=1.0).contains(&rh) {
@@ -1177,6 +1212,7 @@ impl FoodBody {
                     surface_oil_film: false,
                     oil_transfer_conductance_m_per_pa_s: 0.0,
                     luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
                 }
             }
             Surface::AirWithRadiation {
@@ -1197,6 +1233,31 @@ impl FoodBody {
                     surface_oil_film: false,
                     oil_transfer_conductance_m_per_pa_s: 0.0,
                     luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
+                }
+            }
+            Surface::AirWithIrradiance {
+                t_k,
+                rh,
+                h_w_m2_k,
+                q_rad_w_m2,
+            } => {
+                if !(0.0..=1.0).contains(&rh) {
+                    return Err(format!("relative humidity {rh} is not in [0, 1]"));
+                }
+                if !q_rad_w_m2.is_finite() {
+                    return Err(format!("absorbed radiative flux {q_rad_w_m2} must be finite"));
+                }
+                FaceFluxMode::Convective {
+                    h_conv_w_m2_k: h_w_m2_k,
+                    t_ambient_k: t_k,
+                    h_mass_m_s: chilton_colburn_h_m(h_w_m2_k, t_k, p_pa)?,
+                    p_vapor_ambient_pa: rh * saturation_vapor_pressure_water_pa(t_k),
+                    p_ambient_pa: p_pa,
+                    surface_oil_film: false,
+                    oil_transfer_conductance_m_per_pa_s: 0.0,
+                    luikov_mass_transfer: None,
+                    q_rad_w_m2,
                 }
             }
             Surface::Drain { t_k, rh, h_w_m2_k } => {
@@ -1212,6 +1273,7 @@ impl FoodBody {
                     surface_oil_film: true,
                     oil_transfer_conductance_m_per_pa_s: FRY_OIL_FILM_CONDUCTANCE_M_PER_PA_S,
                     luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
                 }
             }
             Surface::Steam { t_k, h_w_m2_k } => FaceFluxMode::Convective {
@@ -1223,6 +1285,7 @@ impl FoodBody {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             Surface::Contact { t_k, h_c_w_m2_k } => FaceFluxMode::Convective {
                 h_conv_w_m2_k: h_c_w_m2_k,
@@ -1233,6 +1296,7 @@ impl FoodBody {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             // The fat film opens the face to venting; zero film conductance keeps it out.
             Surface::Griddle { t_k, h_c_w_m2_k } => FaceFluxMode::Convective {
@@ -1244,6 +1308,7 @@ impl FoodBody {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             Surface::Headspace { t_k, h_w_m2_k, .. } => FaceFluxMode::Convective {
                 h_conv_w_m2_k: h_w_m2_k,
@@ -1254,6 +1319,7 @@ impl FoodBody {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         })
     }

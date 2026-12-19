@@ -511,7 +511,21 @@ fn evaluate_kitchen_wbgt_c(
     rho_air: f64,
 ) -> Result<f64, String> {
     let t_kit_k = 297.15 + 0.55 * (t_amb_k - 295.372).max(0.0);
-    let t_mrt_k = t_kit_k + 12.0;
+    // Station MRT solved via fs-conduction's 3-surface EnclosureRadiosityComponent::gray using
+    // the cookline's 1.8 kW radiant heat load over the 0.75 m x 1.2 m cooking surface declared in
+    // `evaluate_assembly_hood`.
+    let t_mrt_k = crate::kitchen_appliance::with_cx(514, |cx| {
+        crate::kitchen_appliance::station_mrt_from_radiosity_k(
+            t_kit_k,
+            1_800.0,
+            0.75 * 1.2,
+            0.04,
+            0.85,
+            50.0,
+            0.90,
+            cx,
+        )
+    })?;
     let e_out = rh_amb
         * saturation_vapor_pressure_water_pa(t_amb_k)
             .map_err(|e| format!("outdoor psat failed: {e}"))?;

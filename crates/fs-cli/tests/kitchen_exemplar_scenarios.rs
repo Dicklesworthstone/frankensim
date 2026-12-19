@@ -312,6 +312,7 @@ fn scenario_1_mall_qsr_lunch_burst_e2e_and_fryer_post_lift_oil_uptake() {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..90 {
@@ -336,6 +337,7 @@ fn scenario_1_mall_qsr_lunch_burst_e2e_and_fryer_post_lift_oil_uptake() {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..30 {

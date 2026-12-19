@@ -766,6 +766,7 @@ fn planted_negative_wave2b_edge_focus_carrier_sog_and_oem_refusals() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         },
     };
     with_cx(9212, |cx| {
@@ -913,6 +914,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut max_m_def = 0.0_f64;
@@ -978,6 +980,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         },
     };
     with_cx(9226, |cx| {
@@ -1011,6 +1014,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         },
     };
     with_cx(9222, |cx| {
@@ -1099,6 +1103,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         with_cx(9223, |cx| {
@@ -1147,6 +1152,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             outer: FaceFluxMode::Convective {
                 h_conv_w_m2_k: 42.0,
@@ -1157,6 +1163,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         with_cx(9224, |cx| {
@@ -1239,6 +1246,7 @@ fn oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut t_reach_75c = None;
@@ -1463,6 +1471,7 @@ fn oracle_2_kx_mw_01_iec60705_moisture_pumping_and_thawing() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         },
     };
     let mut peak_internal_pg = STANDARD_ATMOSPHERE_PA;
@@ -1661,6 +1670,7 @@ fn oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut cum_sug = 0.0;
@@ -1739,6 +1749,7 @@ fn oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let steps = hours * 6; // 600 s steps
@@ -1812,6 +1823,7 @@ fn oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         },
     };
     with_cx(9243, |cx| {
@@ -1856,6 +1868,7 @@ fn oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         with_cx(9244, |cx| {
@@ -2229,6 +2242,7 @@ fn oracle_5_kx_hold_01b_carrier_crispness_v2_vented_vs_sealed() {
                         surface_oil_film: false,
                         oil_transfer_conductance_m_per_pa_s: 0.0,
                         luikov_mass_transfer: None,
+                        q_rad_w_m2: 0.0,
                     },
                 };
                 let (next, rec) = fry_solver
@@ -2343,6 +2357,7 @@ fn oracle_6_kx_sv_01b_sous_vide_v2_hydrolysis_and_purge() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let steps = (duration_s / dt_s) as usize;
@@ -2506,6 +2521,7 @@ fn oracle_7_kx_toast_01b_conveyor_toaster_porous_crust_v2() {
                         surface_oil_film: false,
                         oil_transfer_conductance_m_per_pa_s: 0.0,
                         luikov_mass_transfer: None,
+                        q_rad_w_m2: 0.0,
                     },
                 };
                 let (next, rec) = toast_solver
@@ -2675,6 +2691,7 @@ fn oracle_8_kx_airfry_01b_air_fryer_porous_crust_v2() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut saw_100c_plateau = false;

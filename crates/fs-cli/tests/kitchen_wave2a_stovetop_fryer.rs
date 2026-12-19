@@ -1161,6 +1161,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
                         surface_oil_film: false,
                         oil_transfer_conductance_m_per_pa_s: 0.0,
                         luikov_mass_transfer: None,
+                        q_rad_w_m2: 0.0,
                     },
                     outer: FaceFluxMode::Convective {
                         h_conv_w_m2_k: 950.0,
@@ -1171,6 +1172,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
                         surface_oil_film: false,
                         oil_transfer_conductance_m_per_pa_s: 0.0,
                         luikov_mass_transfer: None,
+                        q_rad_w_m2: 0.0,
                     },
                 };
                 let (next, rec) = solver
@@ -1381,6 +1383,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         // Up to 12 min: the sear ends at the 52 C core (about 8 min for 32 mm on two 220 C
@@ -1410,6 +1413,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..84 {
@@ -1831,6 +1835,7 @@ fn oracle_5_kx_griddle_01_astm_f1275_and_charbroiler() {
                     surface_oil_film: false,
                     oil_transfer_conductance_m_per_pa_s: 0.0,
                     luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
                 },
                 outer: FaceFluxMode::Convective {
                     h_conv_w_m2_k: 1_100.0,
@@ -1841,6 +1846,7 @@ fn oracle_5_kx_griddle_01_astm_f1275_and_charbroiler() {
                     surface_oil_film: false,
                     oil_transfer_conductance_m_per_pa_s: 0.0,
                     luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
                 },
             };
             let (next_p, rec) = patty_solver
@@ -2039,6 +2045,7 @@ fn oracle_6_kx_fryer_01_astm_f1361_f2144_and_ul197() {
                             surface_oil_film: true,
                             oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                             luikov_mass_transfer: None,
+                            q_rad_w_m2: 0.0,
                         },
                     };
                     let (next_f, rec_f) = fry_solver
@@ -2161,6 +2168,7 @@ fn oracle_6_kx_fryer_01_astm_f1361_f2144_and_ul197() {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..90 {
@@ -2185,6 +2193,7 @@ fn oracle_6_kx_fryer_01_astm_f1361_f2144_and_ul197() {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..60 {

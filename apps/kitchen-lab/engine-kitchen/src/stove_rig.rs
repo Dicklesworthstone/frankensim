@@ -846,6 +846,7 @@ impl StoveRig {
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.0e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             outer: FaceFluxMode::Convective {
                 h_conv_w_m2_k: 16.0,
@@ -856,6 +857,7 @@ impl StoveRig {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let (q_into_steak_w, mass_def, enth_def) = match self

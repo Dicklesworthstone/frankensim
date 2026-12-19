@@ -535,6 +535,7 @@ impl ColdChainRig {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let (single_pan_load_w, mass_def, enth_def) =

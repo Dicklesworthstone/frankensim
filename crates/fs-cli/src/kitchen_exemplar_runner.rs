@@ -2861,17 +2861,33 @@ pub fn run_causal_falsifier_fine_dining_gas_vs_induction()
     )
     .map_err(|e| format!("induction hood: {e}"))?;
 
-    // Room air & MRT shift proportionally to total_room_heat_load_w / (m_dot_vent * c_p)
+    // Room air shifts with sensible load; station MRT is solved via fs-conduction's 3-surface
+    // EnclosureRadiosityComponent::gray (cookline deck, ISO 7243 worker globe, room shell).
     let room_vent_cap_w_k = 1_850.0_f64;
+    let cookline_area_m2 = 1.45 * 1.14;
+    let worker_view_factor = 0.04;
     let sensor = |hood: &HoodCaptureSolution| {
         let air_k = t_supply_k + hood.total_room_heat_load_w / room_vent_cap_w_k;
-        let mrt_k = air_k + hood.room_radiant_power_w / 1_100.0;
+        let mrt_k = crate::kitchen_appliance::with_cx(2_868, |cx| {
+            crate::kitchen_appliance::station_mrt_from_radiosity_k(
+                air_k,
+                hood.room_radiant_power_w,
+                cookline_area_m2,
+                worker_view_factor,
+                0.85,
+                60.0,
+                0.90,
+                cx,
+            )
+        })
+        .map_err(|e| format!("station MRT radiosity: {e}"))?;
         WbgtInputs::new(t_supply_k, supply_rh, mrt_k, 0.22)
             .after_sensible_heating(air_k)
             .and_then(solve_indoor_wbgt)
+            .map_err(|e| format!("wbgt: {e}"))
     };
-    let gas_wbgt = sensor(&gas_hood).map_err(|e| format!("gas wbgt: {e}"))?;
-    let induction_wbgt = sensor(&induction_hood).map_err(|e| format!("induction wbgt: {e}"))?;
+    let gas_wbgt = sensor(&gas_hood)?;
+    let induction_wbgt = sensor(&induction_hood)?;
 
     Ok(FineDiningGasVsInductionResult {
         gas_burner_point: gas_pt,

@@ -29,6 +29,7 @@ fs-airflow = { path = "../../../crates/fs-airflow", features = ["component"] }
 fs-alloc = { path = "../../../crates/fs-alloc" }
 fs-archive = { path = "../../../crates/fs-archive" }
 fs-blake3 = { path = "../../../crates/fs-blake3" }
+fs-conduction = { path = "../../../crates/fs-conduction", features = ["component"] }
 fs-convection = { path = "../../../crates/fs-convection" }
 fs-em = { path = "../../../crates/fs-em", features = ["component"] }
 fs-evidence = { path = "../../../crates/fs-evidence" }
