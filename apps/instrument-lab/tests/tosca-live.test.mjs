@@ -5,7 +5,8 @@ import {instrument} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate} from "../tools/tosca.mjs";
 
 const wasm=new WebAssembly.Module(readFileSync(new URL("../src/clarinet/wind.wasm",import.meta.url)));
-const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k));
+const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
+  JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+width);
 const hz=[370,392,440,466,494,554,587,659,698,740,784,880];
@@ -49,4 +50,46 @@ test("G2 · each live fingering speaks from rest and through a connected scale",
     assert.ok(!voice.active());
     assert.ok(page.subarray(0,512).every(x=>Math.abs(x)<1e-5));
   }
+});
+
+test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
+  const voice=make(),room=voice.room();
+  assert.ok(room.length>2*rate/10 && room.every(Number.isFinite));
+  assert.notDeepEqual(room.subarray(0,room.length/2),room.subarray(room.length/2));
+  const block=new Float32Array(2*256+width),audio=new Float32Array(256*36);
+  const pitches="C C# D D# E F F# G G# A A# B".split(" ");
+  for(const midi of [...Array.from({length:33},(_,i)=>50+i),57,79,59,73,62,73,69,81,50]){
+    const concert=pitches[midi%12]+(Math.floor(midi/12)-1);
+    const note=notes.findIndex(n=>n.concert===concert);
+    assert.ok(note>=0,concert);
+    voice.play({note,breath:3000});
+    for(let i=0;i<audio.length;i+=256){
+      assert.equal(voice.render(block.buffer,256,true),false);
+      audio.set(block.subarray(0,256),i);
+    }
+    assert.ok(block.every(Number.isFinite));
+    assert.ok(block.subarray(256,512).some(s=>s!==0));
+    const hz=strongest(audio.subarray(4800));
+    assert.ok(Math.abs(hz-440*2**((midi-69)/12))<12,concert+" sounded at "+hz);
+  }
+});
+
+test("G3 · a quick tap speaks and buffered and direct synthesis are sample-identical",()=>{
+  const a=make(),b=make(),chunk=new Float32Array(256+width),stereo=new Float32Array(1024+width);
+  for(const voice of [a,b]){
+    voice.play({note:0,breath:2400});
+    voice.play({note:-1});
+  }
+  let peak=0;
+  for(let k=0;k<52 && a.active();k++){
+    a.render(stereo.buffer,512,true);
+    for(let i=0;i<512;i+=128){
+      b.render(chunk,128,true,i===384);
+      assert.deepEqual(stereo.subarray(i,i+128),chunk.subarray(0,128));
+      assert.deepEqual(stereo.subarray(512+i,640+i),chunk.subarray(128,256));
+    }
+    assert.deepEqual(stereo.subarray(1024),chunk.subarray(256));
+    for(const value of stereo.subarray(0,512))peak=Math.max(peak,Math.abs(value));
+  }
+  assert.ok(peak>.005 && !a.active() && !b.active());
 });

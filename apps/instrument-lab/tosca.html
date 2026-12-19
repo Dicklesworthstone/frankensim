@@ -10,7 +10,7 @@
 <header>
   <div><div class="eyebrow">Giacomo Puccini <i>✦</i> Tosca <i>·</i> Act III</div>
     <h1>E lucevan le stelle</h1>
-    <a id="performLive" href="?play">Play the clarinet <span>Keyboard · mouse · touch</span></a></div>
+    <a id="performLive" href="?play">Play the clarinet <span>Live synth · keyboard · mouse · touch</span></a></div>
   <div class="experiments">
   <button id="gold" aria-pressed="false" disabled aria-controls="alloy">
     <span class="seal" aria-hidden="true">14K</span>
@@ -22,13 +22,23 @@
 </header>
 <section id="studio" hidden aria-label="Play live">
  <div>
+  <div id="ranges" role="group" aria-label="Keyboard layout">
+   <button aria-pressed="true" aria-keyshortcuts="0">Tosca</button>
+   <button aria-pressed="false" aria-keyshortcuts="1">Low</button>
+   <button aria-pressed="false" aria-keyshortcuts="2">Middle</button>
+   <button aria-pressed="false" aria-keyshortcuts="3">High</button>
+   <span id="extent"></span>
+  </div>
   <div id="keybed" role="group" aria-label="Concert pitches"></div>
-  <p>Hold a key or slide across notes. Overlap two to slur. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
+  <p id="keyGuide">Hold or slide to play. Overlap notes to slur. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
  </div>
  <div class="breathPanel">
-  <div><b id="fingering">—</b><span id="liveStatus" role="status">Opening the instrument…</span></div>
+  <div><b id="fingering">—</b><span id="liveStatus" role="status">Opening the instrument…</span><a id="latency" hidden></a></div>
   <label>Breath <input type="range" min="2100" max="3000" step="25" value="2400" id="breath"><output id="breathValue">2.40 kPa</output></label>
-  <div><button id="retouch">Tongue · Space</button><span id="reedNow"></span></div>
+  <label>Room <input type="range" min="0" max="100" value="45" id="room"><output id="roomValue">45%</output></label>
+  <div><button id="retouch" aria-keyshortcuts="Space">Tongue · Space</button><button id="vibrato" aria-pressed="false" aria-keyshortcuts="V">Vibrato · V</button><button id="midi" hidden aria-pressed="false">MIDI</button></div>
+  <span id="reedNow">Reed at rest</span>
+  <span id="midiStatus" role="status" hidden></span>
  </div>
 </section>
 <section class="player" aria-label="Listen to the performance">

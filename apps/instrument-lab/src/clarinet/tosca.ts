@@ -337,7 +337,7 @@ function jump(t:number){
   void move(Math.min(duration,Math.max(0,t)),playing);
 }
 function unlock(){
-  ctx??=new AudioContext({sampleRate:rate});
+  ctx??=new AudioContext({sampleRate:rate,latencyHint:"interactive"});
   void ctx.resume().catch(()=>{pause();tell("Audio was blocked. Press play to retry.");});
 }
 play.onclick=()=>{

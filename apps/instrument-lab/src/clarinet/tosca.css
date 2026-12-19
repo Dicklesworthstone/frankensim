@@ -350,13 +350,31 @@ h3{color:#f8eddc;font-weight:500}
 #keybed button[aria-pressed=true]{background:var(--mint);box-shadow:0 1px #1a7368;color:#0d2627;transform:translateY(2px)}
 #keybed b{font:italic 490 21px Fraunces,serif}
 #keybed kbd{font:12px Jet,monospace;opacity:.8}
+#ranges{display:flex;gap:5px;align-items:center;margin-bottom:10px}
+#ranges button{min-height:33px;padding:5px 10px;font-size:12px}
+#extent{margin-left:auto;color:var(--honey);font:12px Jet,monospace}
+#keybed.piano{grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}
+#keybed.piano button{
+ grid-row:1;min-height:142px;justify-content:flex-end;flex-direction:column;gap:2px;
+ background:linear-gradient(#b9a88e,#fff8df 63%,#efdcbb);box-shadow:0 3px #ac8861;color:#38252a}
+#keybed.piano button.sharp{
+ grid-row:1;align-self:start;position:relative;z-index:1;left:64%;width:76%;min-height:78px;
+ background:linear-gradient(#21191f,#47363d 90%,#251e25);box-shadow:0 4px 0 #100c0f,0 6px 7px #110f1370;color:#ffe1aa}
+#keybed.piano.high{grid-template-columns:repeat(8,minmax(0,1fr)) .5fr}
+#keybed.piano button[aria-pressed=true]{background:var(--mint);box-shadow:0 1px #1a7368;color:#0d2627}
+#keybed.piano b{font-size:18px}
+#keybed.piano .sharp b{font-size:15px}
 #studio p,.breathPanel{font-size:12px;color:#d5c8c4}
 #studio p{margin-top:12px}
 #studio strong{color:var(--honey);font-family:Jet,monospace;white-space:nowrap}
 .breathPanel,.breathPanel>div{display:flex;align-items:center;gap:10px}
 .breathPanel{align-items:stretch;flex-direction:column;justify-content:center}
 .breathPanel label{color:inherit}
-#breath{min-width:50px;flex:1;accent-color:var(--mint)}
+#studio label input{min-width:50px;flex:1;accent-color:var(--mint)}
+#studio output{min-width:66px;text-align:right;color:var(--mint);font:12px Jet,monospace}
+.breathPanel>div{flex-wrap:wrap}
+#midiStatus{color:var(--honey)}
+#latency{color:var(--mint);text-underline-offset:3px;margin-left:auto}
 #fingering{min-width:65px;font:italic 30px Fraunces,serif;color:var(--honey)}
 #reedNow,#breathValue{font:12px Jet,monospace;color:var(--mint)}
 @media(min-width:761px){
@@ -366,6 +384,13 @@ h3{color:#f8eddc;font-weight:500}
  #studio{grid-template-columns:1fr;padding:11px;gap:8px}
  #keybed button{flex-direction:column;gap:3px;padding:5px 1px}
  #keybed b{font-size:18px}
+ #ranges{gap:3px}
+ #ranges button{padding:5px 7px}
+ #extent{font-size:10px}
+ #keybed.piano .sharp b{font-size:12px}
+ #keybed.piano button.sharp{left:59%;width:90%}
+ .breathPanel>div{gap:5px}
+ .breathPanel button{font-size:12px;padding-inline:8px}
  .breathPanel{gap:4px}
  .playingLive .stage{min-height:285px}
 }
