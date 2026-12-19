@@ -8,6 +8,8 @@ import type { Take } from "./take";
 export const colours = ["#c2acff", "#73dfca", "#ffc677"];
 type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose" | "shadowMap">;
 type GPU = Renderer & {
+  backend:{device:GPUDevice};
+  info:{f3d:{idle?:{reason:string};nativeDrawCalls?:number}};
   init(): Promise<void>;
   renderAsync(scene:T.Scene, camera:T.Camera):Promise<void>;
   onDeviceLost:(info:{message:string})=>void;
@@ -19,6 +21,48 @@ const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).
 // Fetch the renderer concurrently with the score and listening position.
 const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
 device?.catch(()=>{}); // stage() reports the actual fallback once it has a canvas
+
+// The temporal path uses one coverage sample per internal pixel, including when
+// antialias is true. Integrate nine subpixel positions on the same device
+// before compositing the labels. Avoid readback and browser canvas scaling.
+function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanvasElement){
+  const src=source.getContext("webgpu") as GPUCanvasContext;
+  const dst=display.getContext("webgpu") as GPUCanvasContext;
+  const config=src.getConfiguration?.();
+  const format=config?.format??navigator.gpu.getPreferredCanvasFormat();
+  dst.configure({device,format,colorSpace:config?.colorSpace,alphaMode:"opaque"});
+  const module=device.createShaderModule({code:`
+    @group(0) @binding(0) var colour:texture_2d<f32>;
+    @group(0) @binding(1) var bilinear:sampler;
+    struct Vertex { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+    @vertex fn cover(@builtin(vertex_index) i:u32)->Vertex {
+      let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
+      return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p);
+    }
+    @fragment fn integrate(v:Vertex)->@location(0) vec4f {
+      let stepUV=fwidth(v.uv)/3.0;
+      var sum=vec3f(0);
+      for(var y=-1;y<=1;y++){
+        for(var x=-1;x<=1;x++){
+          let rgb=textureSampleLevel(colour,bilinear,v.uv+vec2f(f32(x),f32(y))*stepUV,0).rgb;
+          sum+=rgb*rgb;
+        }
+      }
+      return vec4f(sqrt(sum/9.0),1);
+    }`});
+  const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
+    fragment:{module,entryPoint:"integrate",targets:[{format}]}});
+  const sampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
+  return ()=>{
+    const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+      {binding:0,resource:src.getCurrentTexture().createView()},{binding:1,resource:sampler}]});
+    const encoder=device.createCommandEncoder();
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:dst.getCurrentTexture().createView(),
+      loadOp:"clear",storeOp:"store"}]});
+    pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.draw(3);pass.end();
+    device.queue.submit([encoder.finish()]);
+  };
+}
 
 // A small HDR reflection environment. Tall pale windows, brass bounce from
 // the gallery rail and a dark ceiling give polished tin its longitudinal lines.
@@ -59,10 +103,10 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
-  scene.environmentIntensity=.41;
-  const camera=new T.PerspectiveCamera(36,1,.015,60);
+  scene.environmentIntensity=.52;
+  const camera=new T.PerspectiveCamera(36,1,.04,48);
   scene.add(new T.HemisphereLight(0xd1e3ff,0x784025,.17));
-  const keyLight=new T.DirectionalLight(0xffe6c4,2.65);
+  const keyLight=new T.DirectionalLight(0xffe6c4,2.25);
   keyLight.position.set(-5,8,4);
   keyLight.target.position.set(0,2.4,0);
   keyLight.castShadow=true;
@@ -70,9 +114,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   shadow.mapSize.set(2048,2048);
   Object.assign(shadow.camera,{left:-4.6,right:4.6,bottom:-4.7,top:4.7,near:.2,far:17});
   shadow.camera.updateProjectionMatrix();
-  shadow.normalBias=.003;
-  shadow.bias=-.00012;
-  shadow.radius=3;
+  shadow.normalBias=.006;
+  shadow.bias=-.00028;
+  shadow.radius=2;
   scene.add(keyLight,keyLight.target);
   for(const [x,y,z,p,c] of [[5,1,3,.54,0xb4dcff],[0,6,-2,2.8,0xffbc75],[-4,-1,-3,1.1,0x90c7ff]] as const) {
     const light=new T.DirectionalLight(c,p);
@@ -80,7 +124,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   const bank=new T.Group(), lab=new T.Group();
   scene.add(bank,lab);
-  const {tubes:pipes,keys,knobs,setGold,bodies,illuminate,upload}=buildCase(bank,take);
+  const {tubes:pipes,keys,knobs,plaque,setGold,bodies,illuminate,upload}=buildCase(bank,take);
   bank.traverse(child=>{
     if(child instanceof T.Mesh)child.castShadow=child.receiveShadow=true;
   });
@@ -130,6 +174,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       if(nearest>=0)onStop(nearest);
       return;
     }
+    if(currentLens==="organ"&&ray.intersectObject(plaque,true).length){
+      home(view===10?0:10);return;
+    }
     const hit=ray.intersectObjects(bodies,false)[0];
     if(hit?.face){
       const geometry=(hit.object as T.Mesh).geometry;
@@ -174,18 +221,36 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   };
   let orbit=controlsFor();
   let renderer:Renderer;
+  let resolve:(()=>void)|undefined;
+  let refine=0;
   let busy=false, dirty=true, view=0, missed=false;
   function resize() {
     const w=canvas.clientWidth,h=canvas.clientHeight;
-    camera.aspect=w/h; camera.updateProjectionMatrix();
-    const ratio=Math.min(2,Math.max(window.devicePixelRatio,1.5));
-    renderer.setDrawingBufferSize(w,h,ratio);
+    if(!w||!h)return;
+    camera.aspect=w/h;camera.updateProjectionMatrix();
+    const ceiling=Math.min(Math.sqrt(3.6e6/(w*h)),4096/Math.max(w,h));
+    const density=Math.min(T.MathUtils.clamp(devicePixelRatio,1,3),ceiling);
+    const ratio=Math.min(Math.max(1.5,density),ceiling);
+    if(resolve){
+      canvas.width=Math.round(w*density);
+      canvas.height=Math.round(h*density);
+    }
+    const scale=resolve?Math.min(Math.max(2.25,2*density),ceiling):ratio;
+    renderer.setDrawingBufferSize(w,h,scale);
     overlay.width=paint.width=Math.round(w*ratio);
     overlay.height=paint.height=Math.round(h*ratio);
     dirty=true;wake();
   }
   function home(next=0) {
     view=next;
+    canvas.dataset.framing=String(view);
+    document.getElementById("maker")!.setAttribute("aria-pressed",String(view===10));
+    if(view===10){
+      orbit.target.copy(plaque.position);orbit.target.z+=.05;
+      const dist=Math.max(.91,1.74/camera.aspect)/(2*Math.tan(camera.fov*Math.PI/360));
+      camera.position.copy(orbit.target).add(new T.Vector3(.058,.084,1).multiplyScalar(dist));
+      orbit.update();dirty=true;wake();return;
+    }
     // Negative views follow a single lip. Use the same mouth coordinates
     // as the acoustic sources, including when a resize rebuilds the shot.
     if(view<0){
@@ -197,8 +262,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       orbit.update();dirty=true;wake();return;
     }
     const x=[0,1.75,-1.75,0,1.75,-1.75,0,0,0,1.75][view]!;
-    const y=[2.42,2.52,2.59,3.45,1.73,1.73,.815,currentLens==="work"?.18:0,3.58,2.37][view]!;
-    const span=[6.04,1.46,1.57,2.2,.72,.72,1.86,currentLens==="bore"?4.6:currentLens==="jet"?4.3:3.94,2.4,.72][view]!;
+    const y=[2.29,2.52,2.59,3.45,1.73,1.73,.815,currentLens==="work"?.18:0,3.58,2.37][view]!;
+    const span=[6.36,1.46,1.57,2.2,.72,.72,1.86,currentLens==="bore"?4.6:currentLens==="jet"?4.3:3.94,2.4,.72][view]!;
     const width=[9.55,2.34,2.34,8.53,1.54,1.54,2.30,
       currentLens==="air"?4.8:currentLens==="bore"?3.6:2.76,8.53,1.98][view]!;
     const dist=Math.max(span,width/camera.aspect)/(2*Math.tan(camera.fov*Math.PI/360));
@@ -222,6 +287,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   function fallback(reason:unknown) {
     console.warn("Organ WebGPU unavailable",reason);
+    resolve=undefined;refine=0;
     orbit.dispose();
     const next=canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.replaceWith(next);canvas=next;
@@ -236,17 +302,35 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     const [adapter,factory,three]=await device;
     if (!adapter) throw Error("No WebGPU adapter");
     const Render=factory.createWebGPURendererClass(three,{
-      firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",maxDraws:144,idleRefine:true,idleMaxSamples:12,
+      firstAdapter:{gpu,adapter},visualPreset:"studio",visualStaging:"none",
+      autoIbl:"none",agxLook:"punchy",maxDraws:192,renderScale:1,idleRefine:true,idleMaxSamples:12,
     });
-    const r = new Render({canvas,antialias:true});
-    await r.init();configure(r);
+    const source=document.createElement("canvas");
+    const r = new Render({canvas:source,antialias:true});
+    await r.init();
+    resolve=resolveFrame(r.backend.device,source,canvas);
+    configure(r);
     await r.renderAsync(scene,camera);
+    resolve();
     label.textContent="FrankenThreeD · WebGPU";
     r.onDeviceLost=info=>{if(renderer===r)fallback(info.message);};
   } catch(e) { fallback(e); }
   const monitor = new ResizeObserver(()=>{resize();home(view);});
   monitor.observe(canvas.parentElement!);
+  function submit(present?:()=>void){
+    const gpu=renderer as GPU;
+    busy=true;
+    gpu.renderAsync(scene,camera).then(()=>{
+      if(renderer!==gpu)return;
+      resolve?.();
+      if(gpu.info.f3d.idle?.reason==="converged-reuse")refine=0;
+      present?.();
+    }).catch(fallback).finally(()=>{
+      busy=false;
+      if(missed||dirty||refine)wake();
+      missed=false;
+    });
+  }
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
                 selected:number,lens:Lens,row:number,mic:string,active:Take,moment?:Display) {
@@ -257,7 +341,12 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       home(moment?7:keysView?6:0);
     }
     const frame=moment?.frame??Math.floor(t*100+1e-9);
-    if(!dirty&&frame===last&&canvas.getAttribute("aria-busy")!=="true")return;
+    if(!dirty&&frame===last&&canvas.getAttribute("aria-busy")!=="true"){
+      // Give the temporal pass a full stationary sequence without
+      // touching the performance clock or invalidating the field texture.
+      if(refine>0){refine--;submit();}
+      return;
+    }
     const version=active.take;
     if(material!==(active.stock==="gold")){
       material=active.stock==="gold";
@@ -266,6 +355,10 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     last=frame;dirty=false;
     lab.visible=!!moment;bank.visible=!moment;
     scene.background=moment?backdrop:theatre;
+    // Keep the depth interval tight on the facade, but still allow
+    // approaching an individual lip within a few centimetres.
+    camera.near=T.MathUtils.clamp(orbit.getDistance()*.06,.012,1);
+    camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     pen.setTransform(1,0,0,1,0,0);pen.globalAlpha=1;
     pen.clearRect(0,0,overlay.width,overlay.height);
@@ -290,10 +383,10 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       });
       upload();
       keys.forEach(k=>k.press(keyboard.has(k.key)));
-      if(field&&!keysView&&!supply)pressures(reading);
+      if(field&&!keysView&&!supply&&view!==10)pressures(reading);
       pen.globalAlpha=1;
       pen.scale(overlay.width/w,overlay.height/h);
-      if(!keysView){
+      if(!keysView&&view!==10){
         if(supply){
           // Schematic key-to-mouth connections. Both endpoints belong to
           // the assembly. Only the solved wind demand sets ribbon width.
@@ -349,7 +442,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
           const bass=best[2]!;
           if(bass>=0)drawTag(bass,2,h*.55,pipes[bass]!.x>=0);
         }
-      }else {
+      }else if(keysView){
         if(pulled){
           for(const i of pulled){
             point.copy(knobs[i]!.position);point.z+=.05;point.project(camera);
@@ -389,15 +482,11 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       if(canvas.getAttribute("aria-busy")!=="false")canvas.setAttribute("aria-busy","false");
     };
     if ("renderAsync" in renderer) {
-      busy=true;
-      (renderer as GPU).renderAsync(scene,camera).then(present).catch(fallback).finally(()=>{
-        busy=false;
-        if(missed||dirty)wake();
-        missed=false;
-      });
+      refine=12;
+      submit(present);
     } else {renderer.render(scene,camera);present();}
   }
-  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;wake();},
+  return {draw,home,zoom,maker(){home(view===10?0:10);},reset(){home(view);},refresh(){dirty=true;wake();},
     framePipe(i:number){home(-1-i);},
     follow(i:number){if(view<0)home(i<0?0:-1-i);}};
 }

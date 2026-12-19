@@ -34,18 +34,25 @@ export function chapel(group:T.Group) {
   }
   g.restore();
   const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;
-  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0x96bbee,emissiveMap:tex,emissiveIntensity:.082,envMapIntensity:.08});
+  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xa1c1ff,emissiveMap:tex,emissiveIntensity:.135,envMapIntensity:.08});
   const batch=new Map<T.Material,T.BufferGeometry[]>();
   function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
     const members=batch.get(mat)??[];
     members.push(geo.translate(x,y,z));batch.set(mat,members);
   }
   // Recess the glass between stone piers, clear of the reflecting tin.
-  const recess=new T.MeshBasicMaterial({color:0x06111c});
+  const recess=new T.MeshBasicMaterial({color:0x030810});
   part(new T.BoxGeometry(24,17,.2),recess,0,5,-2.93);
   for(let i=-5;i<=5;i++){
     const x=i*2.12;
-    if(i%2!==0)part(new T.PlaneGeometry(1.42,6.6),stained,x,3.65,-2.79);
+    if(i%2!==0){
+      part(new T.PlaneGeometry(1.42,6.6),stained,x,3.65,-2.79);
+      part(new T.BoxGeometry(1.7,.105,.43),dark,x,.32,-2.57);
+      for(const side of [-1,1]){
+        part(new T.CylinderGeometry(.031,.04,5.27,16),bronze,x+.70*side,2.99,-2.73);
+        part(new T.BoxGeometry(.12,5.6,.22),dark,x+.78*side,2.82,-2.69);
+      }
+    }
     for(const s of [-1,1]) {
       part(new T.CylinderGeometry(.102,.164,7,16),dark,x+s*.98,3.5,-2.43);
       part(new T.CylinderGeometry(.019,.025,7,12),bronze,x+s*.93,3.5,-2.31);
@@ -55,10 +62,24 @@ export function chapel(group:T.Group) {
     }
   }
   // Broad, quiet foreground with the shadow of the projecting gallery.
-  const mat=new T.MeshStandardMaterial({color:0x1f1412,roughness:.72,envMapIntensity:.16});
+  const mat=new T.MeshStandardMaterial({color:0x160f11,roughness:.48,envMapIntensity:.18});
   const floor=new T.MeshStandardMaterial({color:0x090809,roughness:.84,envMapIntensity:.14});
   part(new T.BoxGeometry(24,.21,26),floor,0,-.132,2);
-  for(let i=-21;i<=21;i++)part(new T.BoxGeometry(.562,.025,26),mat,i*.57,-.031,2);
+  // A faint, stretched reflection of each stained window on the oak.
+  // Use one set of world-space UVs across the boards, including the gaps.
+  const reflection=new T.CanvasTexture(canvas);
+  reflection.wrapS=reflection.wrapT=T.MirroredRepeatWrapping;
+  reflection.colorSpace=T.SRGBColorSpace;reflection.anisotropy=8;
+  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.034;mat.emissiveMap=reflection;
+  for(let i=-21;i<=21;i++){
+    const board=new T.BoxGeometry(.562,.025,26);
+    const pos=board.getAttribute("position"),uv=board.getAttribute("uv");
+    for(let j=0;j<pos.count;j++){
+      const z=pos.getZ(j)+2;
+      uv.setXY(j,(pos.getX(j)+i*.57+.15*z)/4.24,-z/8.7);
+    }
+    part(board,mat,i*.57,-.031,2);
+  }
   part(new T.BoxGeometry(8.57,.105,1.85),floor,0,.012,.25);
   part(new T.BoxGeometry(8.58,.016,.048),bronze,0,.024,1.194);
   for(const [surface,geometries] of batch){

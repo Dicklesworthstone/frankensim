@@ -90,6 +90,12 @@ try {
   await page.locator("#seek").evaluate(el=>{el.value="21.15";el.dispatchEvent(new Event("input"));});
   await shot("organ");
   assert.equal(await page.innerText("#step"),"21.15 s");
+  await page.click("#maker");
+  await page.waitForSelector('#organ[data-framing="10"]');
+  await shot("maker");
+  assert.equal(await page.innerText("#step"),"21.15 s");
+  assert.equal(await page.getAttribute("#maker","aria-pressed"),"true");
+  await page.click("#home");
   await page.click("#recital");
   await page.waitForFunction(()=>document.querySelector("#organ").clientWidth>innerWidth*.95);
   await shot("recital");
@@ -110,7 +116,7 @@ try {
   await page.waitForTimeout(240);
   const rect=await page.locator("#organ").boundingBox();
   // A sight line can pass between neighbouring pipes.
-  for(const [u,v] of [[.51,.634],[.49,.55],[.52,.5],[.48,.445],[.50,.385],[.51,.33],[.50,.26]]){
+  for(const [u,v] of [[.51,.33],[.50,.26],[.52,.39],[.48,.415],[.50,.385]]){
     await page.mouse.click(rect.x+rect.width*u,rect.y+rect.height*v);
     if(await page.isVisible("#attack"))break;
   }
@@ -240,6 +246,12 @@ try {
     }else if(lens==="spectrum")await page.waitForSelector("#spectrum:visible");
     else await page.waitForSelector('#organ[data-ready="'+lens+'"][aria-busy=false]');
   }
+  await page.click("#maker");
+  await page.waitForSelector('#maker[aria-pressed="true"]');
+  assert.deepEqual(await transport(),running);
+  await page.click("#maker");
+  await page.waitForSelector('#organ[data-framing="0"]');
+  assert.deepEqual(await transport(),running);
   await page.evaluate(()=>{
     for(const name of ["air","work","jet","organ","bore","jet"])
       document.querySelector('[data-lens="'+name+'"]').click();

@@ -518,6 +518,7 @@ function selectRank(){
 }
 rank.onclick=()=>{row=nextRow();last=-1;selectRank();};
 el("home").onclick=()=>{pin(-1);void view("organ");scene?.home();};
+el("maker").onclick=()=>scene?.maker();
 el("field").onclick=()=>{
   signed=!signed;
   el("field").setAttribute("aria-pressed",String(signed));
@@ -662,6 +663,7 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   document.querySelector<HTMLElement>(".probe")!.hidden=demo;
   el("pin").hidden=next!=="organ"&&next!=="keys";
   el("field").hidden=next!=="organ";
+  el("maker").hidden=next!=="organ";
   el("home").hidden=studying();
   el("key").textContent=demo?
     ({jet:"25 jet sites · SI geometry",bore:"Blue −  0  + Gold · 460 Pa",work:"Bore exchange · 2 ms",air:"Direct wave · 2 sources"} as Record<string,string>)[next]!:

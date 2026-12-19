@@ -115,7 +115,9 @@ export function microscope(world:T.Group) {
       add(new T.CylinderGeometry(r*.2,r*.19,r,20),brass,x,h/2+r*.59);
     }
     add(new T.CylinderGeometry(r,r*.31,1.48*r,40,1,true),tin,x,-h/2-r*1.25);
-    const slices=band(new T.CylinderGeometry(r*.97,r*.97,h/64*1.015,26),64);
+    // Exactly adjacent, open bands. Overlapping sidewalls used to put
+    // two different pressure colours at the same depth on every seam.
+    const slices=band(new T.CylinderGeometry(r*.97,r*.97,h/64,48,1,true),64);
     const arrows=band(new T.ConeGeometry(Math.min(r*.165,h*.018),1,8),16);
     const matrix=new T.Matrix4();
     for(let j=0;j<64;j++)slices.place(j,matrix.makeTranslation(x,h*((j+.5)/64-.5),0));
@@ -401,7 +403,7 @@ export function microscope(world:T.Group) {
     const speed=Math.sqrt(1.4*287.05*take.kelvin);
     const tube=add(new T.CylinderGeometry(r/l,r/l,1,36,1,true),barrel,0,0);
     for(const s of [-1,1])add(new T.TorusGeometry(r/l,.012,7,36).rotateX(Math.PI/2),brass,0,s*.5);
-    if(stopped)add(new T.CylinderGeometry(r/l,r/l,.07,36),oak,0,.5);
+    if(stopped)add(new T.CylinderGeometry(r/l*1.08,r/l*1.08,.07,36),oak,0,.5);
     // The overview resolves signed source flow, not retarded pressure.
     // Draw two fans of outward / inward arrows at the actual ports.
     if(m.live){

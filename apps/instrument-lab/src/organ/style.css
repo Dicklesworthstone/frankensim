@@ -29,6 +29,13 @@ article{position:relative;min-height:clamp(462px,51vh,690px);background:#0e191a}
 #organ:active{cursor:grabbing}
 .topline,.legend{position:absolute;width:100%;padding:14px;pointer-events:none}
 .topline button,.legend span{pointer-events:auto;background:#091214e8;font:11px Jet,monospace}
+.topline{gap:6px}
+#maker{margin-right:auto}
+#organ[data-framing="10"]~#pin,#organ[data-framing="10"]~.legend #key,#organ[data-framing="10"]~.topline #field{display:none}
+@media(max-width:370px){
+ .topline{gap:3px;flex-wrap:wrap}
+ .topline button:is(#home,#field,#maker){font-size:9px;padding:5px 3px}
+}
 .legend{bottom:0;gap:2px}
 .legend span{padding:5px 7px;border-radius:4px}
 .inspector{display:flex;flex-direction:column;justify-content:space-between;padding:21px;border-left:1px solid var(--edge)}

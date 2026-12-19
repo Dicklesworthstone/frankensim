@@ -1,6 +1,7 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {Take} from "./take";
+import {makerPlate} from "./makerPlate";
 
 const tau=2*Math.PI;
 type Finish=T.MeshStandardMaterial;
@@ -28,7 +29,7 @@ function grain() {
   }
   const surface=(pixels:Uint8Array<ArrayBuffer>)=>{
     const t=new T.DataTexture(pixels,512,512);
-    t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+    t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;t.anisotropy=8;
     t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.needsUpdate=true;
     return t;
   };
@@ -37,8 +38,8 @@ function grain() {
 
 export function buildCase(scene:T.Group,take:Take) {
   const {wood,tin}=grain();
-  const walnut=finish(0x391715),oak=finish(0x773819,.07,.33),ebony=finish(0x140e0d),
-    blue=finish(0x071c28,.14,.28),deep=finish(0x06090e),gold=finish(0xe2a44a,.81,.24),
+  const walnut=finish(0x361414),oak=finish(0x683019,.07,.38),ebony=finish(0x110c0e),
+    deep=finish(0x06090e),gold=finish(0xd99a3d,.84,.29),
     shade=finish(0x78481c,.66),glint=finish(0xffdf90,.64,.25),
     lead=finish(0x5f7179,.9,.29),lip=finish(0xe6cc94,.77,.25),
     bone=finish(0xffeac8,.03,.29), red=finish(0x8b1c1a);
@@ -51,16 +52,16 @@ export function buildCase(scene:T.Group,take:Take) {
     place(m,new T.BoxGeometry(w,h,d),x,y,z);
   }
   function bar(m:Finish,x:number,y:number,z:number,r:number,h:number,rt=r) {
-    place(m,new T.CylinderGeometry(rt,r,h,16),x,y,z);
+    place(m,new T.CylinderGeometry(rt,r,h,32),x,y,z);
   }
   function turned(m:Finish,x:number,y:number,z:number,profile:number[][]){
-    place(m,new T.LatheGeometry(profile.map(p=>new T.Vector2(p[0]!,p[1]!)),20),x,y,z);
+    place(m,new T.LatheGeometry(profile.map(p=>new T.Vector2(p[0]!,p[1]!)),36),x,y,z);
   }
   function bead(m:Finish,x:number,y:number,z:number,r:number,h=r,a=0) {
-    place(m,new T.SphereGeometry(1,10,7).scale(r,h,r).rotateZ(a),x,y,z);
+    place(m,new T.SphereGeometry(1,16,10).scale(r,h,r).rotateZ(a),x,y,z);
   }
   function cord(m:Finish,r:number,points:T.Vector3[],steps=20){
-    place(m,new T.TubeGeometry(new T.CatmullRomCurve3(points),steps,r,6,false));
+    place(m,new T.TubeGeometry(new T.CatmullRomCurve3(points),steps,r,10,false));
   }
   function strip(x:number,y:number,z:number,w:number,d:number) {
     box(walnut,x,y,z,w,.124,d);
@@ -101,8 +102,9 @@ export function buildCase(scene:T.Group,take:Take) {
     place(walnut,new T.ExtrudeGeometry(frame,{depth:.012,bevelSize:.024,
       bevelThickness:.019,bevelSegments:3}),x,y,z+.123);
     for(const s of [-1,1]){
-      box(shade,x+s*a,y,z+.153,.012,2*b,.012);
-      box(shade,x,y+s*b,z+.153,2*a,.012,.012);
+      box(shade,x+s*a,y,z+.155,.012,2*b-.012,.012);
+      box(shade,x,y+s*b,z+.155,2*a+.012,.012,.012);
+      if(x===0)continue; // The maker's plate fills the middle panel.
       const reach=Math.min(a,b);
       scroll(x+s*.014,y+b*.55,z+.16,reach*.83,s);
       scroll(x+s*(a-.024),y-b*.57,z+.16,reach*.64,-s);
@@ -125,10 +127,13 @@ export function buildCase(scene:T.Group,take:Take) {
     bead(glint,x,top+.281,z,.023);
   }
   function chest(x:number,w:number,z:number,base:number,top:number,arch:number) {
-    box(deep,x,(base+top)/2,-.52,w,top-base,.11);
+    // The side towers project in front of the recessed flats. Step
+    // their lining and uprights forward too, including at the returns.
+    const back=-.55+.15*z;
+    box(deep,x,(base+top)/2,back,w,top-base,.11);
     const span=w/2;
     for(let j=0;j<Math.round(w/.084);j++){
-      box(j%2?walnut:ebony,x-span+.052+j*.084,(base+top)/2,-.423,.035,top-base,.055);
+      box(j%2?walnut:ebony,x-span+.052+j*.084,(base+top)/2,back+.08,.035,top-base,.055);
     }
     strip(x,base,z-.29,w+.10,.66);
     for(const s of [-1,1])column(x+s*span,base,top,z+.055);
@@ -165,7 +170,10 @@ export function buildCase(scene:T.Group,take:Take) {
     for(const y of [2.55,3.01])scroll(s*3.93,y,.105,.66,s);
   }
   chest(0,1.596,.633,2.551,4.079,.459);
-  panel(0,2.107,.28,1.52,.643);
+  panel(0,2.107,.28,1.61,.643);
+  const plaque=makerPlate();
+  plaque.position.set(0,2.107,.435);
+  scene.add(plaque);
   strip(0,1.697,.14,1.79,.84);
   for(const s of [-1,1])column(s*.908,.18,1.68,.491);
   // UV0 still follows the brushed grain. UV1 reads a single texel
@@ -178,7 +186,7 @@ export function buildCase(scene:T.Group,take:Take) {
   radiance.minFilter=radiance.magFilter=T.NearestFilter;
   radiance.needsUpdate=true;
   const shells=[false,true].map(foot=>{
-    const body=finish(foot?0xb6b9b7:0xe4e8e8,.89,.208);
+    const body=finish(foot?0xb6b9b7:0xe4e8e8,.89,.246);
     body.map=tin;
     body.emissive.setHex(0xffffff);body.emissiveMap=radiance;
     return {body,geometries:[] as T.BufferGeometry[]};
@@ -202,23 +210,33 @@ export function buildCase(scene:T.Group,take:Take) {
     });
     glow[4*i+3]=T.DataUtils.toHalfFloat(1);
     // A dark interior, open at the top unless the solve uses a rigid cap.
-    bar(deep,x,y+l*.5-wall,z,r-wall,l);
-    place(lip,new T.RingGeometry(r-wall,r,32).rotateX(-Math.PI/2),x,y+l,z);
+    // An open bore should show its inner surface rather than a black
+    // disc flush with the rim. Keep the lining behind the mouth slit.
+    const lining=new T.CylinderGeometry(r-wall,r-wall,l+cut/2,40,1,true);
+    lining.scale(-1,1,1);
+    lining.computeVertexNormals();
+    place(deep,lining,x,y+(l-cut/2)*.5,z);
+    place(deep,new T.CircleGeometry(r-wall,40).rotateX(-Math.PI/2),x,y-cut/2,z);
+    place(lip,new T.RingGeometry(r-wall,r,40).rotateX(-Math.PI/2),x,y+l,z);
     if(stopped){
       bar(lead,x,y+l+.04*r,z,r*1.08,.18*r);
       bar(oak,x,y+l+.52*r,z,.165*r,.93*r);
       bead(gold,x,y+l+1.01*r,z,.22*r);
     }
-    for(const u of [y-cut/2-.048*r,y+cut/2+1.395*r,y+l-.12*r]){
-      place(lip,new T.CylinderGeometry(r*1.025,r*1.025,.077*r,32,1,true),x,u,z);
-    }
+    // Roll the edges back into the tube so that an oblique view
+    // cannot see daylight between the narrow collar and the barrel.
+    const collar=[new T.Vector2(.99*r,-.04*r),new T.Vector2(1.026*r,-.029*r),
+      new T.Vector2(1.026*r,.029*r),new T.Vector2(.99*r,.04*r)];
+    for(const u of [y-cut/2-.048*r,y+cut/2+1.395*r,y+l-.12*r])
+      place(lip,new T.LatheGeometry(collar,40),x,u,z);
     const patina=new T.Shape();
     patina.moveTo(-w/2,0);patina.lineTo(-w/2,r*.62);patina.lineTo(0,r*1.31);
     patina.lineTo(w/2,r*.62);patina.lineTo(w/2,0);patina.closePath();
     // The cut-up bridges a chord of the cylinder. Fold the two ears back
     // to the edges of that chord so the mouth has depth even in profile.
     const chord=r*Math.cos(arc);
-    place(lead,new T.ExtrudeGeometry(patina,{depth:.05*r,bevelEnabled:false}),x,y+cut/2,z+r);
+    place(lead,new T.ExtrudeGeometry(patina,{depth:.04*r,bevelSize:.023*r,
+      bevelThickness:.017*r,bevelSegments:2}),x,y+cut/2,z+r);
     box(lip,x,y+cut/2,z+r*1.043,w,.07*r,.12*r);
     for(const side of [-1,1])
       box(lead,x+side*w/2,y,z+(r+chord)/2,wall,cut+.14*r,r-chord+wall);
@@ -271,12 +289,20 @@ export function buildCase(scene:T.Group,take:Take) {
     label.position.z=.049;knob.add(label);
   }
   box(ebony,0,.95,.575,1.676,1.37,.426);
+  // The pedalboard is carried on two runners with a brass-capped heel rail.
+  for(const s of [-1,1]){
+    box(walnut,.467*s,.152,1.115,.082,.17,.775);
+    box(ebony,.632*s,.209,1.125,.056,.126,.825);
+    box(gold,.632*s,.272,1.122,.032,.009,.793);
+  }
+  box(walnut,0,.153,1.51,1.32,.115,.075);
+  box(gold,0,.185,1.548,1.294,.012,.009);
   box(walnut,0,.85,.833,1.74,.139,.626);
   box(gold,0,.878,1.143,1.704,.012,.015);
   for(const s of [-1,1]){
     box(oak,s*.65,1.276,.8,.343,.73,.08);
-    for(const side of [-1,1])box(gold,s*.65+side*.149,1.276,.848,.007,.691,.012);
-    for(const side of [-1,1])box(gold,s*.65,1.276+side*.345,.848,.304,.007,.012);
+    for(const side of [-1,1])box(gold,s*.65+side*.149,1.276,.848,.007,.683,.012);
+    for(const side of [-1,1])box(gold,s*.65,1.276+side*.345,.848,.305,.007,.012);
     drawstop(s===1?0:1,s*.65,1.305);
     drawstop(s===1?3:4,s*.65,1.438);
     if(s===1)drawstop(6,s*.65,1.568);
@@ -336,7 +362,25 @@ export function buildCase(scene:T.Group,take:Take) {
       for(const s of [-1,1])box(walnut,s*.473,1.058-.096*d,1.04+.119*d,.056,.095,.313);
     }
   }
-  for(let j=-2;j<=2;j++)box(walnut,j*.182,1.432,.87,.04,.366,.041);
+  // Pierced music desk. Leave the felt and both rows of keys in view.
+  for(const s of [-1,1]){
+    box(walnut,s*.413,1.46,.87,.044,.297,.045);
+    scroll(s*.371,1.45,.894,.247,-s);
+    for(let j=1;j<=4;j++){
+      const a=j*.206;
+      const x=s*.255*Math.sin(a),y=.255*Math.cos(a);
+      place(j%2?gold:oak,new T.BoxGeometry(.015,.178,.026).rotateZ(-s*a),x*.65,1.322+y*.65,.866);
+      bead(glint,x,1.322+y,.875,.012);
+    }
+  }
+  bead(gold,0,1.398,.893,.029,.085);
+  bead(glint,0,1.492,.891,.015);
+  place(gold,new T.CylinderGeometry(.088,.088,.037,40).rotateX(Math.PI/2),0,1.319,.869);
+  const fan=Array.from({length:33},(_,i)=>{
+    const a=(i-16)*.054;
+    return new T.Vector3(.262*Math.sin(a),1.322+.262*Math.cos(a),.862);
+  });
+  cord(oak,.013,fan,32);
   strip(0,1.254,.902,.945,.14);
   box(gold,0,1.60,.86,.916,.026,.048);
   for(const [mat,geoms] of parts) {
@@ -345,11 +389,11 @@ export function buildCase(scene:T.Group,take:Take) {
     const mesh=mergeGeometries(geoms.every(g=>g.index)?geoms:geoms.map(g=>g.index?g.toNonIndexed():g));
     scene.add(new T.Mesh(mesh,mat));
   }
-  return {tubes,keys,knobs,bodies,illuminate,upload:()=>{radiance.needsUpdate=true;},
+  return {tubes,keys,knobs,plaque,bodies,illuminate,upload:()=>{radiance.needsUpdate=true;},
     setGold:(on:boolean)=>{
       const barrel=shells[0]!.body;
       barrel.color.setHex(on?0xffcf62:0xe4e8e8);
-      barrel.roughness=on?.178:.208;
+      barrel.roughness=on?.218:.246;
       barrel.metalness=on?.96:.89;
     }};
 }
