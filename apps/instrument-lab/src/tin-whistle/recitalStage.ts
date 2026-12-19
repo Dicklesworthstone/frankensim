@@ -45,7 +45,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const back=new T.DirectionalLight(0x94eeea,3);
   back.position.set(2,1,-3);
   scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
-  let {group,display}=model(geometry,heads,!!inset);
+  let {group,display,material}=model(geometry,heads,!!inset);
+  // Reuse each of the two surveyed sizes across gas and material changes.
+  const sizes=new Map([[geometry[8]!,{group,display,material}]]);
+  let changed=0;
   const pivot=new T.Group();
   pivot.add(group);
   scene.add(pivot);
@@ -199,6 +202,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   async function draw() {
     if(busy || (!dirty && refine<=0)) return;
     busy=true;
+    const generation=changed;
     dirty=false;
     frame();
     try {
@@ -209,6 +213,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       recover("WebGPU frame failed");
     } finally {
       busy=false;
+      if(changed===generation)canvas.style.visibility="";
       if(dirty || (refine>0 && --refine>0)) requestAnimationFrame(draw);
     }
   }
@@ -246,17 +251,26 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     request();
   };
   return {adjust,replace(next:Float32Array,head:ArrayBuffer){
-    const fresh=model(next,head,!!inset);
+    const size=next[8]!;
+    if(!sizes.has(size))sizes.set(size,model(next,head,!!inset));
     pivot.remove(group);
-    group.traverse(child=>{
-      if(child instanceof T.Mesh){child.geometry.dispose();child.material.dispose();}
-    });
-    geometry=next;group=fresh.group;display=fresh.display;
+    geometry=next;({group,display,material}=sizes.get(size)!);
     pivot.add(group);snapshot=undefined;
     adjust(0);
+  },metal(gold:boolean){
+    changed++;
+    canvas.style.visibility="hidden";
+    ink.clearRect(0,0,width,height);
+    material(gold);snapshot=undefined;request();
   },show(next:View,row:Float32Array) {
+    const same=next===view&&!!snapshot;
     if(next!==view) { view=next; adjust(0); }
+    // Only the annotation layer moves here. Keep the converged WebGPU
+    // surface intact until a camera, size, cover or material changes.
+    const still=same&&(view==="whistle"||view==="radiation"||
+      (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
+    if(still&&width&&height){overlay(width,height);return;}
     display(view,row);
     request();
   }};

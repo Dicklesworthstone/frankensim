@@ -1,4 +1,5 @@
 import * as T from "three";
+import {mergeGeometries} from "three/addons/utils/BufferGeometryUtils.js";
 
 // Illustrated surface trim, always outside the acoustic domain. Put it on
 // the whole instrument alone so the section stays true to the solid model.
@@ -7,9 +8,11 @@ export function finish(shell:T.Group,g:Float32Array){
   const gold=new T.MeshStandardMaterial({color:0xffc56b,metalness:.92,roughness:.19});
   const patina=new T.MeshStandardMaterial({color:0x532910,metalness:.8,roughness:.32});
   const resin=new T.MeshStandardMaterial({color:0x074138,metalness:.09,roughness:.23});
+  // Bake the rigid ornaments into three draws, with no tessellation loss.
+  const detail=new Map<T.Material,T.BufferGeometry[]>([[gold,[]],[patina,[]],[resin,[]]]);
   function stripe(x:number,r:number,thickness:number,m:T.Material){
-    const band=new T.Mesh(new T.TorusGeometry(r,scale*thickness,12,96),m);
-    band.rotation.y=Math.PI/2;band.position.x=x;shell.add(band);
+    const band=new T.TorusGeometry(r,scale*thickness,12,96);
+    detail.get(m)!.push(band.rotateY(Math.PI/2).translate(x,0,0));
   }
   for(const dx of [1.45,6.2,9.7])stripe(collar-dx*scale,8.5*scale,.16,resin);
   for(const dx of [3.1,4.35])stripe(collar-dx*scale,8.51*scale,.17,gold);
@@ -27,7 +30,7 @@ export function finish(shell:T.Group,g:Float32Array){
         r*Math.cos(a),r*Math.sin(a)));
     }
     const curve=new T.CatmullRomCurve3(points,true);
-    shell.add(new T.Mesh(new T.TubeGeometry(curve,288,scale*.094,8,true),patina));
+    detail.get(patina)!.push(new T.TubeGeometry(curve,288,scale*.094,8,true));
   }
   // Highlight the drilled edge along the actual cylinder intersection.
   for(let i=0;i<6;i++){
@@ -36,7 +39,14 @@ export function finish(shell:T.Group,g:Float32Array){
       const a=2*Math.PI*k/80,z=r*Math.sin(a);
       return new T.Vector3(x+r*Math.cos(a),Math.sqrt(ro*ro-z*z),z);
     }),true);
-    shell.add(new T.Mesh(new T.TubeGeometry(ring,96,.045*scale,8,true),gold));
+    detail.get(gold)!.push(new T.TubeGeometry(ring,96,.045*scale,8,true));
   }
   stripe(g[8]!*1000-.04,ro-.035,.052,gold);
+  for(const [paint,parts] of detail)shell.add(new T.Mesh(mergeGeometries(parts),paint));
+  return (alloy:boolean)=>{
+    gold.color.setHex(alloy?0xffdf81:0xffc56b);
+    patina.color.setHex(alloy?0x986115:0x532910);
+    resin.color.setHex(alloy?0xda992b:0x074138);
+    resin.metalness=alloy?.97:.09;
+  };
 }

@@ -3,15 +3,33 @@ import {verify} from "./archive.ts";
 
 type FileRef={sha:string;path:string;length:number};
 export type Body="concert"|"clare"|"cool"|"sweep";
+import {meshBytes} from "./meshBytes.ts";
+
+type Stock={card:string;rho:number;E:number;nu:number};
+type Wall={aurum:boolean;grams:number;balance:number;headG:number;tubeG:number;
+  free:number;nose:number;socket:{area:number};area:number;ringHz:number;head:Stock;tube:Stock};
+type Chunk={state:FileRef;pair:FileRef|null;pressure:string;fields:string};
 type Manifest={
-  id:Body;digest:string;n:number;notes:Note[];geometry:number[];
-  source:{key:string;solver:string;commands:string};
+  id:string;body:Body;digest:string;n:number;notes:Note[];geometry:number[];peakPa:number;
+  source:{key:string;solver:string;commands:string;wall:Wall};
   room:null|{first:number;images:number;peak:number};
-  head:FileRef;mic:FileRef;fields:FileRef;energy:FileRef;pair:FileRef[];pages:FileRef[];
+  head:FileRef;meshTag:string;wasm:FileRef;overview:FileRef;near:string;rays:FileRef[];pages:Chunk[];
 };
-declare const __AIR_BOOK__:Record<Body,Manifest>;
+declare const __AIR_BOOK__:Record<string,Manifest>;
 declare const __AIR_ROOT__:string;
-export const book=(id:Body)=>__AIR_BOOK__[id];
+export const book=(body:Body,gold=false)=>{
+  const b=__AIR_BOOK__[(gold?"gold-":"")+body]!;
+  if(!b||b.source.wall.aurum!==gold||b.body!==body)throw Error("Wrong material");
+  return b;
+};
+// Apply the same local load to the two cross sections. This diagnostic
+// uses the active pressure field, not the pressure in the alternate take.
+export function wallAt(g:Float32Array,wall:Wall,probe:number,pa:number){
+  const x=g[8]!*probe/110;
+  const region=x<g[27]!?"head":x<g[27]!+g[13]!?"socket":"tube";
+  const area=region==="head"?wall.nose:region==="tube"?wall.free:wall.socket.area;
+  return {region,nm:pa*area*g[9]!*5e8};
+}
 
 export async function readBound(file:FileRef,digest:string,raw:ArrayBuffer){
   await verify({sha256:file.sha,bytes:file.length,url:file.path},raw);
@@ -39,68 +57,116 @@ async function load(file:FileRef,digest:string){
   const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"));
   return readBound(file,digest,await new Response(stream).arrayBuffer());
 }
-export function loadHead(id:Body){
-  const b=book(id);
-  return load(b.head,b.digest);
-}
-export async function openTake(id:Body,onChecked?:(bytes:number)=>void) {
-  const b=book(id);
-  const fetchArray=async(f:FileRef)=>{
-    const data=new Float32Array(await load(f,b.digest));
-    onChecked?.(f.length);
+const models=new Map<string,Promise<ArrayBuffer>>();
+export function loadHead(b:Manifest){
+  if(!models.has(b.meshTag))models.set(b.meshTag,load(b.head,b.meshTag).then(async bytes=>{
+    const data=meshBytes(bytes,true);
+    await verify({bytes:data.byteLength,url:b.head.path,sha256:b.meshTag},data);
     return data;
+  }));
+  return models.get(b.meshTag)!;
+}
+
+type Result={rows:Float32Array;mic:Float32Array;rms:Float32Array};
+type Task={accept:(r:Result)=>void;fail:(reason:Error)=>void};
+let worker:Worker,serial=0,engine:Promise<WebAssembly.Module>|undefined;
+const jobs=new Map<number,Task>();
+export function useWorker(w:Worker){
+  worker=w;
+  worker.onmessage=({data})=>{
+    const entry=jobs.get(data.job);
+    if(!entry)return;
+    jobs.delete(data.job);
+    if(data.error)entry.fail(Error(data.error));else entry.accept(data);
   };
-  const [mic,fields,energy,pair]=await Promise.all([fetchArray(b.mic),fetchArray(b.fields),
-    fetchArray(b.energy),Promise.all(b.pair.map(fetchArray))]);
+  worker.onerror=e=>{
+    for(const j of jobs.values())j.fail(Error(e.message||"Pressure worker unavailable"));
+    jobs.clear();
+  };
+}
+async function solve(b:Manifest,k:number){
+  const p=b.pages[k]!;
+  engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+  const [raw,wasm]=await Promise.all([load(p.state,b.digest),engine]);
+  const job=serial++,n=Math.min(375,b.n-k*375);
+  return new Promise<Result>((accept,fail)=>{
+    jobs.set(job,{accept,fail});
+    worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near},[raw]);
+  });
+}
+
+export async function openTake(b:Manifest){
+  const data=new Float32Array(await load(b.overview,b.digest));
   const count=b.n*128;
-  if(!mic||!fields||!energy||mic.length!==count||fields.length!==b.n*166||
-    energy.length!==b.n*150||pair.length!==(b.room?2:0)||pair.some(a=>a.length!==count))
-    throw Error("Incompatible clock");
-  for(let j=0;j<b.n;j++)if(mic[j*128]!==fields[j*166+164])throw Error("Wrong listener");
-  const cache=new Map<number,Float32Array>();
-  const pending=new Map<number,Promise<void>>();
-  const rms=energy.subarray(0,b.n*111),watts=energy.subarray(b.n*111,b.n*117);
-  const polar=energy.subarray(b.n*117,b.n*134),edge=energy.subarray(b.n*134);
-  for(let j=0;j<b.n;j++)if(edge[j*16]!==fields[j*166+10])throw Error("Wrong edge trace");
-  const sample=(frame:number)=>{
-    const k=Math.max(0,Math.min(b.n*16-1,Math.round(frame)));
-    const page=cache.get(Math.floor(k/6000));
-    if(page) return page.subarray(k%6000*166,(k%6000+1)*166);
-    if(k%16===0)return fields.subarray(k/16*166,(k/16+1)*166);
-    return undefined;
-  };
-  function page(k:number):Promise<void>{
-    if(cache.has(k)||k<0||k>=b.pages.length)return Promise.resolve();
-    const existing=pending.get(k);
-    if(existing)return existing;
-    const task=fetchArray(b.pages[k]!).then(a=>{
-      const rows=Math.min(6000,b.n*16-k*6000);
-      if(a.length!==rows*(b.room?183:166))throw Error("Truncated microscope");
-      for(let i=0;i<rows;i++){
-        if(a[166*i+164]!==mic[(k*6000+i)*8])throw Error("Microphone mismatch");
-        if(a[166*i+10]!==edge[k*6000+i])throw Error("Edge force mismatch");
-      }
-      cache.set(k,a);
-      if(cache.size>5)cache.delete(cache.keys().next().value!);
-    }).finally(()=>pending.delete(k));
-    pending.set(k,task);
+  if(data.length!==b.n*14+(b.room?0:count))throw Error("Incompatible overview");
+  const summary=data.subarray(0,b.n*8),watts=data.subarray(b.n*8,b.n*14);
+  const mic=b.room?new Float32Array(count):data.subarray(b.n*14);
+  const history=new Map<number,Result>();
+  const arcs=new Map<number,Float32Array>();
+  const ears=new Map<number,Float32Array>();
+  const pending=new Map<string,Promise<void>>();
+  // Cache a small moving window of 6 kHz rows. The audio and high
+  // resolution field come from the same independently verified second.
+  async function once(key:string,create:()=>Promise<void>){
+    let task=pending.get(key);
+    if(!task){
+      task=create().finally(()=>pending.delete(key));
+      pending.set(key,task);
+    }
     return task;
+  }
+  function keep<T>(map:Map<number,T>,k:number,r:T,max=5){
+    map.delete(k);map.set(k,r);
+    if(map.size>max)map.delete(map.keys().next().value!);
+  }
+  const valid=(k:number)=>k>=0&&k<b.pages.length;
+  function page(k:number){
+    if(!valid(k)||history.has(k))return Promise.resolve();
+    return once("f"+k,async()=>{
+      const info=await solve(b,k);
+      mic.set(info.mic,k*48000);
+      keep(history,k,info);
+    });
+  }
+  function stereo(k:number){
+    if(!valid(k)||!b.room||ears.has(k))return Promise.resolve();
+    return once("s"+k,async()=>{
+      const pair=new Float32Array(await load(b.pages[k]!.pair!,b.digest));
+      if(pair.length!==2*Math.min(48000,count-48000*k))throw Error("Stereo clock mismatch");
+      keep(ears,k,pair,7);
+    });
+  }
+  function radiation(k:number){
+    if(!valid(k)||!b.room||arcs.has(k))return Promise.resolve();
+    return once("r"+k,async()=>{
+      const a=new Float32Array(await load(b.rays[k]!,b.digest));
+      if(a.length!==Math.min(375,b.n-k*375)*17*17)throw Error("Wavefront clock mismatch");
+      keep(arcs,k,a,4);
+    });
+  }
+  function sample(frame:number){
+    const t=Math.max(0,Math.min(b.n*16-1,Math.round(frame)));
+    return history.get(Math.floor(t/6000))?.rows.subarray(t%6000*166,(t%6000+1)*166);
+  }
+  function pressure(j:number,side:number){
+    if(j<0||j>=count)return 0;
+    if(side<0||!b.room)return mic[j]!;
+    const pair=ears.get(Math.floor(j/48000));
+    return pair?pair[2*(j%48000)+side]!:NaN;
   }
   function ray(frame:number,j:number){
     if(frame<0||frame>=b.n*16||!b.room)return 0;
     const k=Math.floor(frame/6000);
-    const data=cache.get(k);
-    return data?.[Math.min(6000,b.n*16-k*6000)*166+17*(frame%6000)+j]??NaN;
+    return arcs.get(k)?.[(Math.min(375,b.n-k*375)+frame%6000)*17+j]??NaN;
   }
-  return {...b,g:Float32Array.from(b.geometry),count,mic,pair,fields,polar,rms,watts,edge,sample,page,ray,
-    hasPage:(k:number)=>cache.has(k),
-    duration:count/48000,
-    // The two files are consecutive halves of the interleaved pair.
-    pressure:(j:number,side:number)=>{
-      if(j<0||j>=count)return 0;
-      if(side<0||!pair.length)return mic[j]!;
-      const offset=j*2+side;
-      return pair[Number(offset>=count)]![offset%count]!;
-    }};
+  return {...b,id:b.body,g:Float32Array.from(b.geometry),count,summary,watts,mic,
+    page,stereo,radiation,ray,pressure,sample,duration:count/48000,
+    inFlight:(k:number,side:number,space:boolean)=>pending.has("f"+k)||
+      (side===0&&pending.has("s"+k))||(space&&pending.has("r"+k)),
+    hasPage:(k:number)=>!valid(k)||history.has(k),
+    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side===0?ears.has(k):history.has(k)),
+    hasRays:(k:number)=>!valid(k)||arcs.has(k),
+    rms:(k:number,i:number)=>history.get(Math.floor(k/375))?.rms[k%375*111+i]??0,
+    polar:(k:number,i:number)=>arcs.get(Math.floor(k/375))?.[17*(k%375)+i]??0};
 }
 export type Recording=Awaited<ReturnType<typeof openTake>>;

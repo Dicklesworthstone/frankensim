@@ -102,7 +102,7 @@ export function directivity(p:Pen,a:Recording,k:number){
   const values=Array.from({length:17},(_,j)=>{
     let sum=0;
     const lo=Math.max(0,k-4),hi=Math.min(k+5,a.n);
-    for(let t=lo;t<hi;t++)sum+=a.polar[t*17+j]!**2;
+    for(let t=lo;t<hi;t++)sum+=a.polar(t,j)**2;
     return Math.sqrt(sum/(hi-lo));
   });
   const top=Math.max(.005,...values);
@@ -133,7 +133,7 @@ export function climbPlot(p:Pen,a:Recording,k:number){
   let history=measured.get(a);
   if(!history){
     history=[];
-    for(let i=150;i<2800;i+=5)history.push([a.fields[166*i]!,pitch(a.mic,128*i),i]);
+    for(let i=150;i<2800;i+=5)history.push([a.summary[8*i]!,pitch(a.mic,128*i),i]);
     measured.set(a,history);
   }
   const x=(v:number)=>39+(w-70)*(v-120)/960;
@@ -149,7 +149,7 @@ export function climbPlot(p:Pen,a:Recording,k:number){
   for(const [v,f,t] of history){
     if(f!>650&&f!<1850)dot(x(v!),y(f!),1.85,t!<1440?gold:mint);
   }
-  const v=a.fields[k*166]!,f=pitch(a.mic,k*128);
+  const v=a.summary[k*8]!,f=pitch(a.mic,k*128);
   if(v>=120)line(x(v),25,x(v),h-25,milk);
   if(v>=120&&f>650&&f<1850){dot(x(v),y(f),7,milk);dot(x(v),y(f),4,"#152328");}
 }

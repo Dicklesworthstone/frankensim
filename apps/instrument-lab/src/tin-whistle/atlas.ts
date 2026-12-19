@@ -7,14 +7,14 @@ type Pen=ReturnType<typeof paper>;
 const N=2048;
 const cos=Float64Array.from({length:N},(_,i)=>Math.cos(-2*Math.PI*i/N));
 const sin=cos.map((_,i)=>Math.sin(-2*Math.PI*i/N));
+const reverse=new Uint16Array(N);
+for(let i=1;i<N;i++)reverse[i]=(reverse[i>>1]!>>1)|((i&1)*(N>>1));
+// Synchronous scratch space. Each column consumes its magnitudes before
+// the next transform. No frame allocations for the three FFT vectors.
+const re=new Float64Array(N),im=new Float64Array(N),mag=new Float32Array(N/2);
 function transform(a:Recording,index:number,side:number){
-  const re=new Float64Array(N),im=new Float64Array(N);
-  for(let i=0,j=0;i<N;i++){
-    re[j]=.5*(1-cos[i]!)*a.pressure(index+i-N/2,side);
-    let bit=N>>1;
-    while(bit && (j&bit)){j^=bit;bit>>=1;}
-    j^=bit;
-  }
+  im.fill(0);
+  for(let i=0;i<N;i++)re[reverse[i]!]=.5*(1-cos[i]!)*a.pressure(index+i-N/2,side);
   for(let step=2;step<=N;step*=2) for(let i=0;i<N;i+=step){
     for(let k=0;k<step/2;k++){
       const u=i+k,v=u+step/2,j=k*N/step;
@@ -23,7 +23,8 @@ function transform(a:Recording,index:number,side:number){
       re[u]=re[u]!+x;im[u]=im[u]!+y;
     }
   }
-  return Float32Array.from({length:N/2},(_,j)=>4*Math.hypot(re[j]!,im[j]!)/N);
+  for(let j=0;j<=513;j++)mag[j]=4*Math.sqrt(re[j]!**2+im[j]!**2)/N;
+  return mag;
 }
 const ampDb=(v:number)=>20*Math.log10(Math.max(v,1e-6));
 const logHz=(part:number)=>400*30**part;
@@ -33,26 +34,33 @@ const scale=Array.from({length:256},(_,i)=>{
   return stops[k]!.map((v,j)=>Math.round(v+(u-k)*(stops[k+1]![j]!-v)));
 });
 export function waterfall(a:Recording){
-  const cached=new Map<number,Uint8ClampedArray>();
+  const cached=new Map<number,Uint32Array>();
   const tape=document.createElement("canvas");
   const nx=277,ny=196;
   tape.width=nx;tape.height=ny;
   const g=tape.getContext("2d")!,data=g.createImageData(nx,ny);
+  const pixels=new Uint32Array(data.data.buffer),blank=new Uint32Array(ny);
+  const bins=Float64Array.from({length:ny},(_,j)=>logHz(1-j/(ny-1))*N/48000);
+  const complete=(sample:number,side:number)=>a.hasAudio(Math.floor((sample-N/2)/48000),side)
+    &&a.hasAudio(Math.floor((sample+N/2-1)/48000),side);
   function column(i:number,side:number){
     const key=i*3+side;
     const old=cached.get(key);
     if(old)return old;
+    // Do not cache a zero or NaN column while a neighbour is in flight.
+    if(!complete(i*240,side))return blank;
     const f=transform(a,i*240,side);
     const col=new Uint8ClampedArray(ny*4);
     for(let j=0;j<ny;j++){
-      const t=logHz(1-j/(ny-1))*N/48000,k=Math.floor(t);
+      const t=bins[j]!,k=Math.floor(t);
       const db=ampDb((k+1-t)*f[k]!+(t-k)*f[k+1]!);
       col.set(scale[Math.round(clamp((db+75)/75)*255)]!,4*j);
       col[4*j+3]=255;
     }
-    cached.set(key,col);
+    const rgba=new Uint32Array(col.buffer);
+    cached.set(key,rgba);
     if(cached.size>900)cached.delete(cached.keys().next().value!);
-    return col;
+    return rgba;
   }
   return (p:Pen,sample:number,side:number,pick:number)=>{
     const {c,w,h,label,line}=p;
@@ -61,10 +69,7 @@ export function waterfall(a:Recording){
     for(let i=0;i<nx;i++){
       const n=j+i-138;
       const col=column(n,side);
-      for(let k=0;k<ny;k++){
-        const off=(nx*k+i)*4;
-        for(let l=0;l<4;l++)data.data[off+l]=col[4*k+l]!;
-      }
+      for(let k=0;k<ny;k++)pixels[nx*k+i]=col[k]!;
     }
     g.putImageData(data,0,0);
     c.drawImage(tape,x,y,width,height);
@@ -73,6 +78,7 @@ export function waterfall(a:Recording){
       line(x,row(hz),x+width,row(hz));
       label(hz>=1000?hz/1000+"k":""+hz,x-6,row(hz),muted,"right");
     }
+    if(!complete(sample,side))return;
     const f=transform(a,sample,side);
     let peak=17;
     for(let i=18;i<=512;i++)if(f[i]!>f[peak]!)peak=i;
@@ -96,7 +102,7 @@ export function fingers(p:Pen,a:Recording,k:number){
     for(let i=0;i<301;i++){
       const b=k-150+i;
       if(b<0||b>=a.n)continue;
-      const coverage=1-a.fields[b*166+157-j]!;
+      const coverage=1-a.summary[b*8+6-j]!;
       c.fillStyle=(j<3?gold:mint)+(coverage<.001?"12":"84");
       c.fillRect(left+width*i/301,y-step*.34,width/301+.5,step*.68);
       if(coverage>.001){
@@ -124,11 +130,11 @@ export function shape(p:Pen,a:Recording,k:number,frame:number,probe:number){
   for(let j=0;j<6;j++){
     const i=a.g[28+4*j]!/a.g[8]!*110;
     line(x(i),31,x(i),h-25);
-    label(String(6-j),x(i),h-13,a.fields[k*166+152+j]!>.5?mint:muted,"center");
+    label(String(6-j),x(i),h-13,a.summary[k*8+1+j]!>.5?mint:muted,"center");
   }
   line(12,mid,w-14,mid);
   for(const sign of [-1,1]){
-    trace(p,111,i=>[x(i),y(sign*a.rms[k*111+i]!)],blue+"bb",1.5);
+    trace(p,111,i=>[x(i),y(sign*a.rms(k,i))],blue+"bb",1.5);
     c.lineTo(x(110),mid);c.lineTo(x(0),mid);
     c.fillStyle=blue+"19";c.fill();
   }

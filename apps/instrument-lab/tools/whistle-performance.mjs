@@ -10,19 +10,24 @@ import {plan,observe,ratio,specimen,centre} from "../src/tin-whistle/concert.ts"
 import {tick,ticksPerSecond} from "../src/tin-whistle/jig.ts";
 
 const [dir,id,command="probes"]=process.argv.slice(2);
-const edition="15";
+import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
+const edition="16";
 const types=["concert","clare","cool","sweep"];
-if(!dir||!types.includes(id))throw Error("Give an output directory and one of "+types);
+const gold=id?.startsWith("gold-"),body=gold?id.slice(5):id;
+if(!dir||!types.includes(body))throw Error("Give an output directory and one of "+types);
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=s=>readFileSync(resolve(root,s));
 const dest=resolve(dir,id);
-const scale=id==="clare"?1:ratio;
-const card=specimen(read("../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString(),scale,true);
+const scale=body==="clare"?1:ratio;
+const template=specimen(read("../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString(),scale,true);
 const wasm=read("src/tin-whistle/aeroacoustic.wasm");
 const module=new WebAssembly.Module(wasm);
-const voice=point=>instrument(module,observe(card,point),id==="cool"?"ambient":"breath");
+const original=instrument(module,template,"breath");
+const wall=assembly(original.geometry,inventory(template,original.geometry),gold);
+const card=loadWall(template,wall.area,body==="cool");
+const voice=point=>instrument(module,observe(card,point),"breath");
 const v=voice(centre);
-const {notes,controls}=plan(v.keys,id==="sweep"?"climb":"jig",scale);
+const {notes,controls}=plan(v.keys,body==="sweep"?"climb":"jig",scale);
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const write=(f,b)=>writeFileSync(resolve(dest,f),b,{flag:"wx"});
 const load=f=>readFileSync(resolve(dest,f));
@@ -38,7 +43,7 @@ const rays=Array.from({length:count},(_,i)=>{
 const theta=24*Math.PI/180;
 const pair=[-85,85].map(x=>[centre[0]+x*Math.cos(theta),centre[1],centre[2]+x*Math.sin(theta)]);
 const identity={id,edition,scale,rate:48000,steps:controls.length,card:hash(card),
-  commands:hash(JSON.stringify(controls)),solver:hash(wasm),rays,pair};
+  commands:hash(JSON.stringify(controls)),solver:hash(wasm),rays,pair,wall};
 const key=hash(JSON.stringify(identity));
 function mic(at){
   const d=voice(at);
@@ -67,7 +72,10 @@ if(command==="probes"){
   const page=new Float32Array(rows*columns);
   const envelope=new Float32Array(controls.length*111);
   let first=0;
+  write("commands.json",JSON.stringify(controls));
+  write("near.fsim",observe(card,centre));
   for(const [i,c] of controls.entries()){
+    if(i===first)write("state"+first/ticksPerSecond,v.snapshot());
     const b=v.step(c);
     if(!b.every(Number.isFinite)||b[0]!==b[tick+164])throw Error("Broken solver packet");
     direct.set(b.subarray(0,tick),i*tick);

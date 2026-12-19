@@ -4,21 +4,24 @@ import type {Note} from "./jig.ts";
 const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10};
 export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElement){
   const bars=a.notes.filter(n=>n.beat===0);
-  const peaks=new Float32Array(a.n);
-  for(let i=0;i<a.n;i++){
-    let sum=0;
-    for(let k=i*128;k<(i+1)*128;k++)sum+=a.mic[k]!**2;
-    peaks[i]=Math.sqrt(sum/128);
-  }
+  let peaks=new Float32Array(0);
   function draw(t:number,note:Note,room:boolean){
     const {w,h,c,line,label}=paper(wave);
     const sweep=a.id==="sweep";
     const bands=Math.floor(w/2);
+    if(peaks.length!==bands){
+      peaks=new Float32Array(bands);
+      for(let i=0;i<bands;i++){
+        let amp=0;
+        for(let j=Math.floor(i*a.n/bands);j<(i+1)*a.n/bands;j++)amp=Math.max(amp,a.summary[8*j+7]!);
+        peaks[i]=clamp(amp*1.3,.025,1);
+      }
+    }
+    c.fillStyle=gold;
+    const split=Math.ceil(bands*t/a.duration);
     for(let i=0;i<bands;i++){
-      let amp=0;
-      for(let j=Math.floor(i*a.n/bands);j<(i+1)*a.n/bands;j++)amp=Math.max(amp,peaks[j]!);
-      const y=clamp(amp*1.3,.025,1)*(h-8)/2;
-      c.fillStyle=i<bands*t/a.duration?gold:"#88b6b3";
+      const y=peaks[i]!*(h-8)/2;
+      if(i===split)c.fillStyle="#88b6b3";
       c.fillRect(i*2,h/2-y,1.35,2*y);
     }
     for(let i=1;i<bars.length;i+=8){
@@ -32,7 +35,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
     const x=(i:number)=>p.w*(i-from)/span;
     if(sweep){
       for(let j=0;j<p.w;j++){
-        const i=Math.floor(j*a.n/p.w),y=p.h*a.fields[i*166]!/1100;
+        const i=Math.floor(j*a.n/p.w),y=p.h*a.summary[i*8]!/1100;
         p.line(j,p.h,j,p.h-y,i<1450?gold:mint);
       }
     }else for(const n of a.notes){

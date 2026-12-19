@@ -122,7 +122,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     group.add(new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass));
   }
   if(offset!==heads.byteLength) throw Error("Unexpected mesh data");
-  if(engraved)finish(shell,g);
+  const bands=engraved?finish(shell,g):undefined;
   const bore=strip(111),jet=strip(25);
   section.add(bore.mesh,jet.mesh);
   const group=new T.Group();
@@ -173,5 +173,13 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
       jet.mesh.geometry.computeBoundingSphere();
     }
   }
-  return {group,display};
+  function material(gold:boolean){
+    if(!engraved)return;
+    bands?.(gold);
+    brass.color.setHex(gold?0xffcf52:0xebac4d);
+    brass.metalness=gold?.99:.955; brass.roughness=gold?.145:.185;
+    polymer.color.setHex(gold?0xffca4a:0x055141);
+    polymer.metalness=gold?.975:.09; polymer.roughness=gold?.17:.205;
+  }
+  return {group,display,material};
 }

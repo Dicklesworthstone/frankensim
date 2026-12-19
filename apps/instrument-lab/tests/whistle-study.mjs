@@ -49,7 +49,9 @@ try{
     AudioBufferSourceNode.prototype.start=function(...args){
       const b=this.buffer;
       const entry={rate:b.sampleRate,channels:b.numberOfChannels,n:b.length,
-        direct:this.direct,pitch:this.playbackRate.value,offset:args[1],loop:this.loop};
+        direct:this.direct,pitch:this.playbackRate.value,offset:args[1],start:args[0],length:args[2],
+        body:document.body.dataset.body,gold:document.body.dataset.gold,
+        loop:document.getElementById("loop").getAttribute("aria-pressed")==="true"};
       window.played.push(entry);
       Promise.all(Array.from({length:b.numberOfChannels},async(_,i)=>{
         const sum=await crypto.subtle.digest("SHA-256",b.getChannelData(i));
@@ -62,7 +64,8 @@ try{
   const click=id=>page.locator("#"+id).click();
   const lens=view=>page.locator('[data-view="'+view+'"]').click();
   async function shot(id){
-    await page.waitForTimeout(360);
+    await page.waitForFunction(()=>document.getElementById("precise").textContent.includes("ms"));
+    await page.waitForTimeout(420);
     assert.equal(await page.locator("#stage canvas").getAttribute("data-renderer"),expected);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     await page.screenshot({path:prefix+"-"+id+".png",fullPage:true});
@@ -73,20 +76,50 @@ try{
   await click("play");
   await page.waitForFunction(()=>Number(document.body.dataset.frame)>13000);
   assert.equal(await page.locator("#progress").evaluate(p=>p.value),100);
-  assert.equal(transfers.length,1,"Do not stream the microscope to play the jig");
+  const seconds=await page.evaluate(()=>Math.floor(+document.body.dataset.frame/6000));
+  assert.ok(transfers.length<=seconds+2,"No eager archive or duplicate checkpoint transfers");
   await click("play");
+  const at=async()=>Number(await page.locator("body").getAttribute("data-frame"));
+  const before=await at();
+  async function switchTo(id,gold){
+    await click("material");await ready(id);
+    assert.equal(await page.locator("#material").getAttribute("aria-pressed"),String(gold));
+    assert.match(await page.innerText("#stock"),gold?/14K/:/Brass/);
+  }
+  await switchTo("concert",true);
+  assert.equal(await at(),before);
+  assert.match(await page.innerText("#mass"),/111\.2 g/);
+  await shot("gold");
   await click("turn");await shot("fingers");
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
+    if(l==="column"){
+      for(const [i,name] of ["head","socket","tube"].entries()){
+        await page.locator("#actions button").nth(i).click();
+        await page.waitForFunction(n=>document.getElementById("region").textContent==="At the "+n,name);
+        const [ordinary,gold]=await page.locator("#flexure output").evaluateAll(
+          group=>group.map(e=>Number.parseFloat(e.textContent)));
+        assert.ok(name==="tube"?gold>ordinary:ordinary>gold,"Unexpected compliance at "+name);
+        if(i===0){
+          await switchTo("concert",false);
+          assert.equal(await page.innerText("#region"),"At the head");
+          await switchTo("concert",true);
+        }
+      }
+    }
   }
-  const at=async()=>Number(await page.locator("body").getAttribute("data-frame"));
   const f=await at();
   await click("next");await page.waitForFunction(k=>Number(document.body.dataset.frame)===k,f+1);
   await click("back");await page.waitForFunction(k=>Number(document.body.dataset.frame)===k,f);
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
   await click("height");
+  await page.waitForFunction(()=>document.getElementById("bar").value==="19");
   await click("loop");await click("play");
+  await page.waitForTimeout(550);
+  await switchTo("concert",false);
+  assert.equal(await page.locator("#loop").getAttribute("aria-pressed"),"true");
+  assert.equal(await page.locator("#play").getAttribute("aria-label"),"Pause");
   await page.waitForTimeout(1400);await click("play");
   assert.equal(await page.locator("#bar").inputValue(),"19");
   await page.selectOption("#listener","-1");
@@ -96,8 +129,11 @@ try{
     await page.selectOption("#instrument",id);await ready(id);
     await click("play");await page.waitForTimeout(250);await click("play");
     await shot(id);
+    await switchTo(id,true);
+    await switchTo(id,false);
   }
   await click("sweep");await ready("sweep");
+  await switchTo("sweep",true);
   for(const [j,hz] of [[0,860],[1,1657]]){
     await page.locator("#actions button").nth(j).click();
     await shot("sweep"+j);
@@ -105,14 +141,31 @@ try{
     console.log(v);
     assert.ok(Math.abs(Number(v.match(/(\d+) Hz/)[1])-hz)<25);
   }
+  await switchTo("sweep",false);
   await click("sweep");await ready("clare");
+  // Seek across the entire piece faster than the device can replay it.
+  const count=transfers.length;
+  await page.evaluate(()=>{
+    const seek=document.getElementById("seek");
+    for(let i=0;i<=54;i++){
+      seek.value=String(i*6000+1200);
+      seek.dispatchEvent(new Event("input"));
+    }
+    seek.dispatchEvent(new Event("change"));
+  });
+  await page.waitForFunction(()=>Number(document.body.dataset.frame)===325200);
+  assert.ok(transfers.length-count<=3,"Scrubbing must coalesce");
   await page.waitForFunction(()=>window.played.every(e=>e.sha));
   const events=await page.evaluate(()=>window.played);
-  console.log(JSON.stringify(events));
-  assert.equal(events.length,5);
-  assert.ok(events.every(e=>e.rate===48000&&e.pitch===1&&e.n===2763648&&e.direct));
-  assert.ok(events[1].loop&&events[2].channels===1);
-  assert.equal(new Set(events.map(e=>e.sha[0])).size,4);
+  console.log(events.length,"buffers",transfers.length,"checkpoints");
+  assert.ok(events.length>=6);
+  assert.ok(events.every(e=>e.rate===48000&&e.pitch===1&&e.n<=48000&&e.direct&&
+    e.offset>=0&&e.length>0&&(e.length+e.offset)*48000<=e.n+.001));
+  assert.equal(events[1].start-events[0].start,1);
+  assert.equal(events[2].start-events[1].start,1);
+  for(const gold of ["true","false"])assert.ok(events.some(e=>e.loop&&e.gold===gold));
+  assert.ok(events.some(e=>e.channels===1));
+  assert.ok(new Set(events.map(e=>e.sha[0])).size>=4);
   assert.deepEqual(errors,[]);
   if(!remote&&!phone){
     await page.route("**/part0-*.bin",async r=>{

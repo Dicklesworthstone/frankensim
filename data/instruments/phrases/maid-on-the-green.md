@@ -1,6 +1,6 @@
 # Maid on the Green · A tin whistle in two registers
 
-[Play the jig](https://frankensim.org/instrument-tests/tin-whistle/) · [Explore the family](https://frankensim.org/instrument-tests/#/f/tin-whistle/studio) · [Hear Mary Bergin](https://www.youtube.com/watch?v=rdJYbOkbetQ)
+[Play the jig](https://frankensim.org/instrument-tests/tin-whistle/) · [Start in 14K gold](https://frankensim.org/instrument-tests/tin-whistle/?gold) · [Explore the family](https://frankensim.org/instrument-tests/#/f/tin-whistle/studio) · [Hear Mary Bergin](https://www.youtube.com/watch?v=rdJYbOkbetQ)
 
 ## Follow one breath
 
@@ -26,6 +26,52 @@ at rest.
 | In **Radiation** watch a crest leave the inner circle. | The sound has already travelled a metre at the inner circle. The coloured field continues it outwards. The instrument inside is enlarged to show orientation. Compare the polar plots on two notes. The open holes and foot do not all arrive in phase. |
 | Choose **High run**, loop bar 19 and open **Spectrum**. | Follow the moving fundamental with the pointer. Compare it with the spacing of the other bright lines. Change from warm E♭ to warm D at the same passage. Listen for the step down. Then compare warm and dry E♭. |
 | Change **Listener** between the timber hall and the near microphone. | Listen to the space between the first call and the pickup. The near microphone is in free air. The hall computes a different direct pressure at each capsule as well as paths via the walls. |
+
+### What if the whole whistle were made of 14K gold?
+
+Loop the opening roll. Switch materials without stopping. Check the
+triangle under the tube and the weight above the player. The head alone
+now weighs more than twice as much as the entire original instrument.
+The window, labium, windway, collar and drilled tube all keep their shape.
+The switch works in the warm E♭, dry E♭, full-size D and octave experiment.
+
+| Model | Head | Drilled tube | Total | Balance from window |
+| --- | ---: | ---: | ---: | ---: |
+| E♭, polymer and brass | 8.30 g | 21.52 g | 29.83 g | 93.67 mm |
+| E♭, all 14K | 76.83 g | 34.33 g | 111.16 g | 40.68 mm |
+
+Try **Bore → Head**, then **Socket**, then **Tube**. Each pair of bars asks
+how much the inner radius of each candidate wall would change under the
+*same* local pressure. The bars share a scale within the pair. Use the
+numbers in nanometres to compare different positions. The load is the
+root mean square of 16 instantaneous pressure samples from the current
+instrument. The gold head flexes less than the polymer. Farther along,
+the thin gold tube flexes more than brass. The air is so much easier to
+compress than either solid that the audible difference is small.
+
+The [wall calculation](../../../apps/instrument-lab/tools/whistle-wall.mjs)
+reads the same [PX 0314 material card](../../matdb/seed-v1/gold-14k-px0314/properties.tsv)
+as the cello. Density is 13,600 kg/m³. Young’s modulus of 80 GPa and
+Poisson’s ratio of 0.35 are estimates. The standard tube uses
+[C26000](../../matdb/seed-v1/brass-cartridge-c26000-mil-hdbk-698a/properties.tsv).
+[Unplasticised PVC](../../matdb/seed-v1/iplex-pvc-u-pipe-engineering-reference/properties.tsv)
+stands in for the head plastic. The model integrates the same signed
+solid used for the display on a 0.125 mm grid, subtracts the curved
+intersections of all six drills from the tube, and sums axial first
+moments. The decorative finish contributes no mass.
+
+An open thick cylinder under internal pressure has fractional area
+change per pascal C = 2[(b² + a²)/(b² − a²) + ν]/E for inner and outer
+radii a and b. In the socket the two cylinders meet at the same radial
+displacement and contact pressure. A length average over the head, socket
+and exposed tube gives 4.355 × 10⁻¹⁰ Pa⁻¹ for the original and
+4.755 × 10⁻¹⁰ Pa⁻¹ for gold. Inside the duct the solver uses
+1/K_eff = 1/K_air + C. The air outside is unchanged. Replaying the
+identical player commands produces fresh pressure and force histories,
+including all microphone paths. The local bars use the three separate
+compliances before averaging. These are quasi-static estimates. This
+model omits structural waves, edge flexure and heat transfer to the
+instrument or the hands.
 
 ### Why the same fingering can sound an octave apart
 
@@ -101,9 +147,9 @@ leap connected. The recorded upper attacks still have more air around them.
 | Head geometry | [The specimen builder](../../../apps/instrument-lab/src/tin-whistle/concert.ts) lowers the D windway by 148 µm from the initial estimate. The alternative 0.203 mm edge offset is a documented geometry hypothesis. Both the cut in the head and the fluid volume move. The labium stays fixed. A geometry test checks the separating floor. |
 | Size | Scale every length on the modified D by 2^(−1/12) for the E♭ experiment, including hole positions, drill sizes, wall, flue, jet path and offset. Keep angles, gas and observation points fixed. Transposition is an expectation for a similar tube. The microphone has to demonstrate it. |
 | Air | For both warm tubes, air enters warm and humid at 34 °C and falls to 27 °C at the foot. The dry E♭ uses the 20 °C exterior gas throughout. Its commands match the warm E♭ byte for byte. The D has the same score and gesture times. Its slot area changes the pressure split at the mouth. |
-| Excitation and bore | The same Rust/WebAssembly device as the interactive whistle lab integrates a developing windway, a convected sheet jet with edge, vortex and turbulence forces, a window air plug, and a viscothermal duct with moving side branches. There are 110 cells along the bore. The duct is one-dimensional and the shell is rigid. |
+| Excitation and bore | The same Rust/WebAssembly device as the interactive whistle lab integrates a developing windway, a convected sheet jet with edge, vortex and turbulence forces, a window air plug, and a viscothermal duct with moving side branches. There are 110 cells along the bore. The duct is one-dimensional and includes the mean area compliance of the walls. |
 | Receiver | The free-air microphone sits at (−150, 410, 245) mm in instrument coordinates. The origin is at the window, with positive x towards the foot. The 17 cm horizontal stereo pair straddles that position. The tube points down 24°. The window, six finger holes and foot each have their own path and flight time. |
-| Room | An illustrative 7.2 × 10.8 × 4.5 m hall. The window is at (3.1, 3.4, 1.56) m. Surface treatments and air propagation use [the shared room laws](../../../apps/instrument-lab/tools/room_boundary.py). The wall treatments, orientation and microphone placement are assumptions. We have no survey of the recording space. |
+| Room | An illustrative 7.2 × 10.8 × 4.5 m hall. The window is at (3.1, 3.4, 1.56) m. Perforated panels cover 68% of the two side walls. Surface treatments and air propagation use [the shared room laws](../../../apps/instrument-lab/tools/room_boundary.py). The wall treatments, orientation and microphone placement are assumptions. We have no survey of the recording space. |
 | Surface and light | The displayed head is sampled from the scaled solid. The drilled wall follows the dimensions of the current device. Reflections on the brass, assembly details, the backdrop and finger indicators are illustrations. |
 
 ### Work at the window
@@ -153,30 +199,53 @@ near field inside it.
 
 ### What is saved
 
-Each full performance lasts 57.576 s. The simulation takes four internal
-steps per 48 kHz sample. The browser replays the solved performance. Moving
-the camera, changing tabs and choosing probes do not rerun the physics.
-The octave exercise is a separate continuous solve.
+Each performance lasts 57.576 s. Four device steps produce each 48 kHz
+sample. For the octave study the device runs continuously for nine seconds.
+Each instrument and gas combination has a separate original and gold solve.
 
-| Clock | Stored evidence |
+| Clock | Evidence |
 | --- | --- |
-| 375 Hz | 21,591 control intervals per jig. The summary includes the first complete row of every interval, axial RMS pressures, signed power averages and directional RMS pressures. |
-| 6 kHz | 345,456 simultaneous rows of 166 floats per jig, including 111 axial pressures, 25 jet positions, the opening and flow at each hole, the window forces and the direct microphone. Pages also carry the signed pressure on the 17 rays. The overview carries every edge-force sample. |
-| 48 kHz | 2,763,648 samples per microphone. The stereo tracks and free-air track are alternatives. Sound pressure divided by 2.5 Pa goes to a unit-rate audio buffer. No recording, equalisation, pitch adjustment, gain matching, splice or added effects enter this path. |
+| 375 Hz | 21,591 control intervals per jig. The overview carries inlet pressure, six covers, microphone RMS and six signed work averages. |
+| 6 kHz | 345,456 simultaneous rows of 166 floats per jig. These include 111 axial pressures, 25 jet positions, opening and flow at each hole, window forces and direct microphone pressure. The radiation view also uses 17 signed pressures at one metre. |
+| 48 kHz | 2,763,648 samples per microphone. The stereo tracks and the near track are alternatives. Sound pressure divided by 2.5 Pa goes to unit-rate buffers. No recorded sound, equalisation, pitch adjustment, gain matching, splice or added effects enter this path. |
 
-A 6 kHz view cannot resolve frequencies above 3 kHz unambiguously. A
-display refreshing a few dozen times per second can also make the motion
-appear to run backwards. Step the view to study the signs. The spectrum
-uses the full audio clock. Its Hann window contains 2,048 samples.
+A 6 kHz view cannot resolve frequencies above 3 kHz unambiguously. Display
+refresh can also make motion appear to run backwards. Step the view to
+study the signs. Spectrum uses the full audio clock and a 2,048-sample
+Hann window.
 
-For a normal play-through in **Whistle** the page uses the command clock
-for the portrait and the full edge and pressure traces for the scopes.
-Pausing or asking for a detailed view brings in the relevant one-second
-pages. A five-page cache bounds the microscope history. The opening set
-of compressed performance data is about 63.5 MB. Following every page of
-one performance uses about 287 MB. SHA-256 checks cover every decompressed
-file. Each bears the performance digest. A stale force, microphone or
-geometry must fail verification.
+### Replaying a second without losing the preceding phrase
+
+The [worker](../../../apps/instrument-lab/src/tin-whistle/fieldWorker.ts)
+restores the device's WebAssembly memory as it stood on the original
+timeline. It advances the exact binary commands for the requested second.
+The near microphone and all field rows must match the saved SHA-256 values
+before display. Seeking does not restart the jet. Replaying every second
+in reverse page order matched all 2,180,736 rows and every near sample in
+the eight solves, including the short page at each ending. The room pair
+and directional measurements travel separately. The Web Audio scheduler
+queues contiguous buffers by integer sample position, with at least 1.6 s
+of lookahead when data is available. An underrun pauses the playhead
+until the missing data arrives.
+
+Up to two performances stay available for switching. Each retains five
+seconds of full fields, seven of stereo and four of radiation. There is
+one mesh download per size and one device module. The whole view reuses
+the converged 3D image while updating the measurement overlay. Moving
+the camera or changing the material redraws the surface. The scene uses
+three draws for all decorative bands. The spectrum reuses the FFT arrays
+and caches only complete columns.
+
+The web build measured 303.0 MB across all eight performances. A cold
+localhost opening requested 7.21 MB including code and geometry. In one
+1360 × 965 Chromium WebGPU run it was ready in 946 ms. After startup
+the seven 1.6 s observation windows each averaged 60 animation callbacks
+per second. The first material change took 377 ms and two returns took
+61 and 65 ms. At 390 × 844 WebKit was ready in 1,274 ms and averaged
+58–61 callbacks per second. The first change took 510 ms and returns
+took 9 and 40 ms. The initial load still includes GPU setup and long
+frames. These host timings cover the two test browsers. Network and
+physical phone performance may differ.
 
 ### Measurements and listening
 
@@ -189,24 +258,29 @@ compare it with the written note, transposition and A4 = 440 Hz.
 
 | Measurement over 347 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents | 23.46 | 23.46 | 23.46 |
-| Warm D, worst absolute spectral error in cents | 24.73 | 23.00 | 23.00 |
-| Dry E♭, worst absolute spectral error in cents | 61.59 | 59.91 | 59.91 |
-| Warm E♭, lag estimates within 45 cents | 345 | 341 | 347 |
-| Warm E♭, spectral estimates within 45 cents | 347 | 347 | 347 |
+| Warm E♭, worst absolute spectral error in cents, either material | 23.46 | 25.10 | 23.46 |
+| Warm D, worst absolute spectral error in cents, either material | 24.73 | 23.00 | 23.00 |
+| Dry E♭, worst absolute spectral error in cents, either material | 63.26 | 59.91 | 59.91 |
+| Warm E♭, raw lag estimates within 45 cents, each material | 346 | 341 | 347 |
+| Warm E♭, spectral estimates within 45 cents, each material | 347 | 347 | 347 |
 
-The dry experiment drops the median by about 38 cents. The two estimators
-disagree on some short notes in the hall. A reflected note can dominate
-the longer lags. Neither measure grades the onset, the ornament or how
-much a performance moves a listener.
+The dry experiment drops the median by about 38 cents. A reflected
+note can dominate the longer lags. One dry-gold G in bar 53 also
+favours a triple period on the near microphone in the raw lag test.
+The spectral peak at 1,629 Hz and a second, tapered correlation place
+it 34 and 32 cents below the warm pitch respectively. The test reports
+the raw outlier separately. The estimators cannot grade the quality of
+an attack or the phrasing of a roll.
 
-The opening stereo placement 64 cm broadside made three right-channel
-centres hard to resolve. Moving the pair to the player side restored the
-attacks without changing the internal fields. Two shuffled listening
-comparisons used the 11.5 seconds from 14.9 s. A constant gain per excerpt
-matched loudness for comparison only. The full performances were also
-heard at fixed scale. The published take uses the closer pair. Its maximum
-absolute pressure is 1.481 Pa.
+Placing the pair 64 cm broadside obscured three right-channel centres.
+The closer pair on the player side gave a clearer attack. Comparing
+that position with a central platform and then with more panel coverage
+on the side walls exposed a strong reflection over the short D at
+50.315 s. The lined hall retained the ringing upper notes and resolved
+the D in both ears. The warm E♭ pair peaks at 1.449 Pa in the standard
+build and 1.443 Pa in gold. The acoustic difference was much harder to
+pick out than the change in mass. Bergin's recording has more audible
+breath between notes and more variation at the onset of high notes.
 
 ## Reproduce the studio
 
@@ -222,21 +296,22 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 MKL_NUM
 export PYTHONPATH="$PWD/tools"
 OUT=$(mktemp -d "${BIG_SCRATCH:-${TMPDIR:-/tmp}}/whistle.XXXXXXXX")
 mkdir "$OUT/solves"
-for id in concert clare cool sweep
+for id in concert gold-concert clare gold-clare cool gold-cool sweep gold-sweep
 do
   timeout -k 5s 120s node tools/whistle-performance.mjs "$OUT/solves" "$id"
-  if [ "$id" != sweep ]
+  if [ "${id#gold-}" != sweep ]
   then
     timeout -k 5s 1500s node tools/whistle-performance.mjs "$OUT/solves" "$id" 0
-    timeout -k 5s 180s python3 -BP tools/radiation_surface.py "$OUT/solves/$id" timber
+    timeout -k 5s 180s python3 -BP tools/radiation_surface.py "$OUT/solves/$id" lined
   fi
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/3a305023ea2de6ae75f7c3b9866fefb2fa087fe4b175cf27deb4ffc324a409cf"
+export WHISTLE_LIBRARY="$CACHE/f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207"
 timeout -k 5s 240s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
-node --test tests/whistle.test.mjs tests/whistle-air.test.mjs
+node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
+node --test tests/whistle.test.mjs tests/whistle-air.test.mjs tests/whistle-wall.test.mjs
 node_modules/.bin/tsc --noEmit
 node tools/build-whistle.mjs "$OUT/page"
 node tests/whistle-study.mjs "$OUT/page" chromium "$OUT/desktop"
@@ -247,7 +322,14 @@ node tests/whistle-study.mjs "$OUT/page" fallback "$OUT/webgl"
 Serve the page over HTTPS or localhost. The tests use a local Playwright
 installation or `PLAYWRIGHT_PATH`. They silence playback at the test sink.
 The WebKit test uses a narrow viewport. It cannot establish physical phone
-performance.
+performance. To test a served version at STUDIO_URL, run the following
+with Chromium. The worklet records both channels before sending silence
+to the output and compares every frame to the stored pressure.
+
+```sh
+node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" concert
+node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" gold-concert
+```
 
 The Explorer publisher looks for the reviewed manifest in this cache by
 default. Set `WHISTLE_LIBRARY` to use another location. For a second
@@ -266,9 +348,11 @@ digest. Investigate that difference before publishing.
 | --- | --- |
 | Device WebAssembly | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
 | Warm E♭ controls | `e0c490a81fda9b387f38263b670af21d90addbc1d0f1391b29bdee2f2f220a5b` |
-| Warm E♭ performance | `abfe038f37f3b5a90766a523f8c3f9625cb534434cd6f1f8cea670db67d8daa1` |
-| Interleaved stereo float32, Pa / 2.5 | `b67e81a35637affacd5fca2575fd233e5aac4b758ce3891816e2edd7be0fb9be` |
-| Web library manifest | `3a305023ea2de6ae75f7c3b9866fefb2fa087fe4b175cf27deb4ffc324a409cf` |
+| Warm E♭ performance | `4124fd83759a528a6a4613b93453f866b12475a37eaf0627dbb113bb0c8852a2` |
+| Gold E♭ performance | `bb5ed40f5588edf1583e196e92b80aa0164604d5ae1901da51b20ec9a032ab8a` |
+| Standard interleaved stereo float32, Pa / 2.5 | `18e7418b5b4136a1d74dcb5fe97c08483be89adec44e102560f97012c5c48c3b` |
+| Gold interleaved stereo float32, Pa / 2.5 | `22ceaf512cac89af5fb237795176ce4bda30156bb437ed08f78cbff12cd47218` |
+| Web library manifest | `f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207` |
 
 ## Earlier free-air control
 

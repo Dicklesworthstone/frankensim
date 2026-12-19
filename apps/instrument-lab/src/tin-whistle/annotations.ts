@@ -36,8 +36,9 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
     if(view==="whistle"){
       const tip=point(0,mm(25));
       const pos=point(mm(8)*.29,0);
-      call(tip,w*.17,h*.51,"Jet  "+row[2]!.toFixed(1)+" m/s",gold);
-      call(pos,w*.4,h*.20,compact?"Brass":(mm(11)).toFixed(2)+" mm brass wall",milk);
+      call(tip,w*.17,h*(compact?.635:.55),"Jet  "+row[2]!.toFixed(1)+" m/s",gold);
+      const material=a.source.wall.aurum?"14K gold":"Brass";
+      call(pos,w*.4,h*.20,compact?material:(mm(11)).toFixed(2)+" mm · "+material,milk);
       const y=h*.34;
       for(let j=0;j<6;j++){
         const [x1,y1]=point(mm(28+(5-j)*4),mm(10));
@@ -48,6 +49,11 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
         bead(x,y,(r-1.4)*Math.sqrt(clamp(1-row[157-j]!)),mint);
       }
       text(compact?"Closed = filled":"Finger coverage  ·  filled is shut",w*.714,y-26,mint);
+      const [bx,by]=point(a.source.wall.balance,0);
+      const dy=compact?12:23;
+      c.beginPath();c.moveTo(bx,by+dy);c.lineTo(bx-6,by+dy+10);c.lineTo(bx+6,by+dy+10);
+      c.closePath();c.fillStyle=milk;c.fill();
+      text("Balance",bx,by+dy+21,milk);
       const f=point(mm(8),0);
       call(f,w*.62,h*(compact?.77:.845),"Foot  "+(row[15]!*1e6).toFixed(1)+" mL/s",blue);
     }else if(view==="holes"){
@@ -71,7 +77,7 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       for(const sign of [1,-1]){
         c.beginPath();c.moveTo(ax(0),base);
         for(let i=0;i<111;i++)
-          c.lineTo(ax(i),base+sign*scale*a.rms[111*k+i]!);
+          c.lineTo(ax(i),base+sign*scale*a.rms(k,i));
         c.lineTo(ax(110),base);c.fillStyle=blue+"3d";c.fill();
       }
       c.beginPath();

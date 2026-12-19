@@ -1,6 +1,6 @@
 import {pitch,scope,gold,mint,blue,rose,clamp,paper,energyPlot,directivity,climbPlot} from "./observatory.ts";
 import {shape,orbit,waterfall,fingers} from "./atlas.ts";
-import type {Recording} from "./studyArchive.ts";
+import {book,wallAt,type Recording} from "./studyArchive.ts";
 import type {View} from "./model.ts";
 
 export type Lens=Exclude<View,"radiation">|"work"|"space"|"spectrum"|"sweep";
@@ -22,7 +22,7 @@ const lessons:Record<Lens,Lesson>={
     description:"Sound in the bore nudges the jet sideways. That bend travels to the labium and changes the force on the window. The loop below pairs the jet tip with the returning flow.",
     signals:[jet]},
   column:{title:"Where pressure barely changes",scale:"111 points",
-    description:"A small pressure swing marks a pressure node. Compare the gold instant with the blue envelope over 2.67 ms. Move the probe along the graph and watch the trace change.",
+    description:"The gold line shows one instant. The blue envelope shows pressure over 2.67 ms. Below, apply that same pressure to both walls and compare the estimated change in radius.",
     signals:[local]},
   work:{title:"Who pushes whom?",scale:"24 ms",
     description:"Force times air velocity gives power. Green adds energy to the window air. Orange takes it away. The edge can do both during a cycle. Vortices only take energy away.",
@@ -39,11 +39,28 @@ const lessons:Record<Lens,Lesson>={
 };
 export const cameraFor=(lens:Lens):View=>lens==="work"?"edge":lens==="space"?"radiation":lens==="spectrum"?"whistle":lens==="sweep"?"column":lens;
 const get=(id:string)=>document.getElementById(id)!;
-export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void){
+export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void,
+  focus={probe:38,hole:4}){
   const diagram=get("diagram") as HTMLCanvasElement;
   const actions=get("actions");
   const heat=waterfall(a);
-  let lens:Lens="whistle",probe=38,pick=-1,hole=4;
+  const stock=[book(a.id).source.wall,book(a.id,true).source.wall];
+  const flex=Array.from(get("flexure").querySelectorAll(".flex-row"),el=>({
+    bar:el.querySelector("i")!,value:el.querySelector("output")!,
+  }));
+  function flexure(k:number){
+    const pa=a.rms(k,probe);
+    const local=stock.map(w=>wallAt(a.g,w,probe,pa));
+    const region=local[0]!.region,largest=Math.max(...local.map(r=>r.nm));
+    get("region").textContent="At the "+region;
+    get("ordinary").textContent=region==="head"?"Polymer":region==="socket"?"Both layers":"Brass";
+    flex.forEach(({bar,value},i)=>{
+      const nm=local[i]!.nm;
+      bar.style.width=(largest?100*nm/largest:0)+"%";
+      value.textContent=nm.toFixed(3)+" nm";
+    });
+  }
+  let lens:Lens="whistle",probe=focus.probe,pick=-1,hole=focus.hole;
   const rows=Array.from({length:3},()=>{
     const root=document.createElement("div");root.className="scope";
     root.innerHTML='<div class="name"><span></span><output></output></div><div class="signal"><canvas></canvas></div><div class="scale"><span></span><span></span></div>';
@@ -58,6 +75,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     lens=next;
     const lesson=lessons[lens];
     get("measure").hidden=next==="whistle";
+    get("flexure").hidden=next!=="column";
     get("chapter").textContent=({whistle:"01 · The player",holes:"02 · Articulation",edge:"03 · Feedback",column:"04 · Resonance",work:"05 · Energy",space:"06 · Direction",spectrum:"07 · Sound",sweep:"Experiment · Memory"})[lens];
     get("lesson").textContent=lesson.title;
     get("span").textContent=lesson.scale;
@@ -68,6 +86,10 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       button("← Falling",()=>seek(2176/375));
       button("Jump up",()=>seek(2.28));
       button("Jump down",()=>seek(6.2));
+    }
+    if(next==="column"){
+      for(const [label,index] of [["Head",2],["Socket",7],["Tube",38]] as const)
+        button(label,()=>{probe=index;change();});
     }
     if(next==="holes")for(let i=1;i<=6;i++){
       const b=button((i<=3?"L":"R")+(1+(i-1)%3),()=>{hole=i;show("holes");change();});
@@ -90,7 +112,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     switch(lens){
       case "sweep":climbPlot(p,a,k);break;
       case "holes":fingers(p,a,k);break;
-      case "column":shape(p,a,k,frame,probe);break;
+      case "column":shape(p,a,k,frame,probe);flexure(k);break;
       case "edge":orbit(p,a,frame);break;
       case "work":energyPlot(p,a,k);break;
       case "space":directivity(p,a,k);break;
@@ -118,8 +140,8 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       const values=Array.from({length:2*half+1},(_,v)=>{
         const d=v-half;
         if(id===-1)return factor*a.pressure(j+d,side);
-        if(id===10)return factor*(a.edge[frame+d]??0);
-        const sample=a.sample(slow?(k+d)*16:frame+d);
+        if(slow)return factor*a.summary[8*clamp(k+d,0,a.n-1)]!;
+        const sample=a.sample(frame+d);
         if(!sample)return NaN;
         return factor*sample[id]!*(lens==="work"?sample[6]!/(a.g[19]!*a.g[20]!):1);
       });
@@ -134,5 +156,5 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       scope(r.canvas,values,color,limit);
     }
   }
-  return {show,draw,probe:()=>probe};
+  return {show,draw,probe:()=>probe,focus:()=>({probe,hole})};
 }

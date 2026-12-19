@@ -1,10 +1,12 @@
 import "./study.css";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
-import {openTake,loadHead,book,type Body,type Recording} from "./studyArchive.ts";
+import {openTake,loadHead,book,useWorker,type Body,type Recording} from "./studyArchive.ts";
+import FieldWorker from "./fieldWorker.ts?worker&inline";
+import {listen} from "./listening.ts";
 import {instruction,cameraFor,type Lens} from "./lessons.ts";
 import {scoreView} from "./scoreView.ts";
-import {fullScalePa} from "./take.ts";
+useWorker(new FieldWorker());
 import {clamp} from "./observatory.ts";
 
 const el=(id:string)=>document.getElementById(id)!;
@@ -21,38 +23,20 @@ let a:Recording|undefined,scene:Awaited<ReturnType<typeof stage>>|undefined;
 let teacher:ReturnType<typeof instruction>,score:ReturnType<typeof scoreView>;
 let locate=(fraction:number)=>fraction;
 let lens:Lens="whistle",frame=0,k=0,guide=true,loop=false,slow=false,wide=false;
-let time=0,zero=0,from=0,stamp=0,saved=0,cue=true;
-let ctx:AudioContext|undefined,source:AudioBufferSourceNode|undefined,buffer:AudioBuffer|undefined;
+let time=0,from=0,stamp=0,saved=0,cue=true;
+let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
 let loading=false,bad=false,waiting="",requestId=0,barIndex=0;
-let fetching=false,needed:number[]=[];
-let intent=0;
-async function fieldQueue(){
-  if(fetching)return;
-  fetching=true;
-  try{
-    while(needed.length&&a&&!bad){
-      const current:Recording=a;
-      const index=needed.shift()!;
-      try{await current.page(index);}
-      catch(reason){if(current===a&&!loading)throw reason;}
-      if(current===a)schedule();
-    }
-  }catch(reason){error(reason);}
-  finally{fetching=false;}
-}
+let gold=false,intent=0,scrubTimer=0,resumeDrag=false;
 let loopEnd=0,loopStart=0;
 const side=()=>a?.room?Number(receiver.value):-1;
 const position=()=>{
-  if(source&&ctx){
-    const t=from+Math.max(0,ctx.currentTime-zero);
-    return loop&&t>=loopEnd?loopStart+(t-loopEnd)%(loopEnd-loopStart):t;
-  }
+  if(source)return source.position();
   if(slow)return from+Math.max(0,performance.now()-stamp)/200000;
   return time;
 };
 function stop(){
   time=Math.min(position(),a?.duration??0);
-  if(source){source.onended=null;source.stop();source.disconnect();source=undefined;}
+  source?.stop();source=undefined;
   slow=false;
   btn("play").classList.remove("active");
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
@@ -72,28 +56,32 @@ const inset:Inset=(...args)=>{
   if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work")(...args);
 };
 function render(){
-  if(!a||loading||bad)return;
+  if(!a||bad)return;
   time=clamp(position(),0,a.duration);
   if(slow&&time>=a.duration)stop();
   const t=cue?.075:time;
   const exact=clamp(Math.round(t*6000),0,a.n*16-1);
   const second=Math.floor(exact/6000);
-  // The overview needs the fingers at the command clock, plus the complete
-  // edge trace and microphones. Reserve the 166-channel stream for the
-  // microscope, paused frames and views that actually use those channels.
-  const overview=!!source&&(lens==="whistle"||lens==="spectrum"||lens==="sweep");
-  const left=exact%6000<110,right=exact%6000>=5928||!!source||slow;
-  const key=[a.id,second,overview,left,right].join(":");
-  if(waiting!==key){
+  const span=lens==="spectrum"?4300:110;
+  const left=exact%6000<span,right=exact%6000>=6000-span||!!source||slow;
+  const key=[a.digest,second,lens,side(),left,right].join(":");
+  const available=a.hasPage(second)&&a.hasAudio(second,side())&&(lens!=="space"||a.hasRays(second));
+  if(waiting!==key||(!available&&!a.inFlight(second,side(),lens==="space"))){
     waiting=key;
-    needed=overview?[]:[second,...left?[second-1]:[],...right?[second+1]:[]];
-    void fieldQueue();
+    const current=a,ear=side(),space=lens==="space";
+    for(const i of [second,...left?[second-1]:[],...right?[second+1]:[]]){
+      void prepare(current,i,ear,space).then(()=>{
+        if(a===current)schedule();
+      }).catch(e=>{if(a===current)error(e);});
+    }
   }
-  const available=a.hasPage(second);
-  // When a seek outruns a page, the packet's first complete row remains
-  // valid. Freeze microscopic stepping until the requested row is present.
-  if(!available&&slow){from=time=exact/6000;stamp=performance.now()+16;}
-  frame=available&&!overview?exact:Math.floor(exact/16)*16;
+  if(!available){
+    if(slow){from=time=exact/6000;stamp=performance.now()+16;}
+    write("precise","Solving field…");
+    if(source||slow)schedule();
+    return;
+  }
+  frame=exact;
   k=Math.floor(frame/16);
   const row=a.sample(frame)!;
   let current=a.notes.length-1;
@@ -103,9 +91,9 @@ function render(){
   bar.value=String(note.bar);
   write("symbol",a.id==="sweep"?"G":k>=note.end?"—":note.name);
   write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":note.gesture);
-  write("precise",cue?"Preview · 75 ms":!available&&!overview?"Loading field…":(frame/6).toFixed(3)+" ms");
+  write("precise",cue?"Preview · 75 ms":(frame/6).toFixed(3)+" ms");
   write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
-  seek.value=String(Math.round(time*6000));
+  if(!scrubTimer)seek.value=String(Math.round(time*6000));
   locate=score.draw(t,note,side()===0);
   teacher.draw(frame,k,side());
   scene?.show(cameraFor(lens),row);
@@ -119,35 +107,19 @@ function start(){
   if(ctx.sampleRate!==48000)return error("This audio device did not accept 48 kHz.");
   void ctx.resume().catch(error);
   cue=false;
-  if(!buffer){
-    const channels=side()===0?2:1;
-    buffer=ctx.createBuffer(channels,a.count,48000);
-    for(let h=0;h<channels;h++){
-      const channel=buffer.getChannelData(h);
-      const receiver=channels===1?-1:h;
-      for(let j=0;j<a.count;j++)channel[j]=a.pressure(j,receiver)/fullScalePa;
-    }
-  }
-  const b=ctx.createBufferSource();
-  b.buffer=buffer;
-  b.connect(ctx.destination);
-  b.onended=()=>{
-    if(source!==b)return;
-    source=undefined;time=a?.duration??0;b.disconnect();stop();schedule();
-  };
-  if(loop){
-    if(time>=loopEnd||time<loopStart)time=loopStart;
-    b.loop=true;b.loopStart=loopStart;b.loopEnd=loopEnd;
-  }
+  if(loop&&(time>=loopEnd||time<loopStart))time=loopStart;
   window.frameElement?.dispatchEvent(new Event("studio-play"));
   btn("play").setAttribute("aria-label","Pause");
-  from=time;zero=ctx.currentTime;
-  b.start(zero,time);source=b;
+  source=listen(ctx,a,side(),time,loop?[loopStart,loopEnd]:null,()=>{
+    stop();time=a?.duration??0;schedule();
+  },error,starved=>{if(!loading)write("status",starved?"Waiting for verified audio…":"");});
   btn("play").classList.add("active");write("play","Pause");schedule();
 }
 function play(){
   if(!a||loading||bad)return;
-  if(source){stop();schedule();return;}
+  // Commit the last audio frame before exposing the paused controls.
+  // An immediate A/B switch must see the same cursor as the microscope.
+  if(source){stop();render();return;}
   stop();start();
 }
 function unloop(){loop=false;toggle("loop",false);}
@@ -171,7 +143,7 @@ function show(next:Lens){
   else hint({
     whistle:"Two calls, then a jig in 6/8. Listen for the little catch in the first long G.",
     holes:"A filled disc means a hole is shut. Pick a finger on the graph to check its flow.",
-    column:"Point along the profile. A pressure node stays quiet while the air on each side changes sign.",
+    column:"Try Head, then Tube. Gold stiffens the head but the thin gold tube flexes more than brass. Each pair of bars shares a scale.",
     edge:"Pause and use 1/200 to see a bend travel from the windway to the edge.",
     work:"Watch the dipole arrow reverse. The sign of work also depends on the direction of the flow.",
     space:"Use 1/200 to follow a pulse. The whistle inside the ring is enlarged to show its orientation.",
@@ -199,51 +171,105 @@ function describe(r:Recording){
     mm(19).toFixed(2)+" mm. The exit height is "+mm(17).toFixed(2)+" mm.");
   write("digest",r.digest);
   write("acoustics",r.room?"The stereo pair spans 17 cm on the player’s side, centred 50 cm from the window. Each ear receives a direct field and "+
-    r.room.images.toLocaleString("en-US")+" image paths in a 7.2 × 10.8 × 4.5 m room. Switch to free air for a single microphone at the midpoint.":"The breath study uses the near microphone alone.");
+    r.room.images.toLocaleString("en-US")+" image paths in a 7.2 × 10.8 × 4.5 m hall. Perforated panels cover 68% of each side wall. Switch to free air for a single microphone at the midpoint.":"The breath study uses the near microphone alone.");
 }
-async function choose(id:Body){
+// Keep the last pair hot for immediate A/B comparisons. Shared head
+// geometry and the WebAssembly module are loaded just once per size.
+const records=new Map<string,Promise<Recording>>();
+function record(m:ReturnType<typeof book>){
+  let value=records.get(m.digest);
+  if(!value){
+    value=openTake(m);
+    records.set(m.digest,value);
+    void value.catch(()=>{if(records.get(m.digest)===value)records.delete(m.digest);});
+    for(const digest of records.keys()){
+      if(records.size<=2)break;
+      if(digest!==a?.digest&&digest!==m.digest)records.delete(digest);
+    }
+  }
+  return value;
+}
+async function prepare(r:Recording,i:number,ear:number,space:boolean){
+  await Promise.all([r.page(i),ear===0?r.stereo(i):null,space?r.radiation(i):null]);
+}
+function metalInfo(r:Recording){
+  const w=r.source.wall;
+  const g=(v:number)=>v.toFixed(1)+" g";
+  const normal=book(r.id,false).source.wall,other=book(r.id,true).source.wall;
+  document.body.dataset.gold=String(gold);toggle("material",gold);
+  write("material-action",gold?"Return to the brass whistle and polymer head":"What if the entire whistle were made of 14K gold?");
+  write("stock",gold?"14K yellow gold":"Brass & polymer");
+  write("mass",g(w.grams)+"  ·  "+(other.grams/normal.grams).toFixed(1)+"× the mass in gold");
+  write("result",gold?"Balance moves "+(normal.balance-other.balance).toFixed(1)+" mm toward the mouth. Try Bore.":
+    "Same fingers, same breath. The walls flex differently.");
+  const start=r.g[27]!+r.g[13]!-r.g[14]!;
+  const beam=el("balance").style;
+  beam.setProperty("--fulcrum",100*(w.balance*.001-start)/(r.g[8]!-start)+"%");
+  beam.setProperty("--head-length",100*r.g[14]!/(r.g[8]!-start)+"%");
+  write("moment","Balance  ·  "+w.balance.toFixed(1)+" mm from window");
+  write("metal-detail","The model puts "+g(w.headG)+" in the head and "+g(w.tubeG)+" in the tube. "+
+    "Switching to gold brings the balance point "+(normal.balance-other.balance).toFixed(1)+" mm closer to the mouth. "+
+    "At 1 kPa the free tube expands radially by about "+(w.free*r.g[9]!*5e11).toFixed(2)+" nm. "+
+    "The material switch keeps the same score, six covers and pressure commands.");
+}
+let savedBody:Body="concert",savedSide="0";
+async function choose(id:Body,aurum=gold){
   if(loading)return;
-  const resume=!!source;
-  stop();unloop();
+  const sweep=id==="sweep",entering=sweep&&a?.id!=="sweep",leaving=!sweep&&a?.id==="sweep";
+  if(entering&&a){savedBody=a.id;savedSide=receiver.value;saved=position();}
+  if(entering||leaving){stop();unloop();cue=false;}
   const token=++intent;
-  if(id==="sweep"){saved=time;time=0;cue=false;}
-  else if(a?.id==="sweep"){time=saved;cue=false;}
-  loading=true;bad=false;waiting="";buffer=undefined;needed=[];
+  loading=true;bad=false;
+  const m=book(id,aurum);
+  const ear=sweep?-1:Number(leaving?savedSide:receiver.value);
   document.body.dataset.ready="loading";
   write("status","Checking the performance and its field recordings…");
   for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
   try{
-    const m=book(id);
-    const second=Math.min(Math.floor(time),m.pages.length-1);
-    const total=[m.head,m.mic,m.fields,m.energy,...m.pair,m.pages[second]!].reduce((n,f)=>n+f.length,0);
     const progress=el("progress") as HTMLProgressElement;
     el("stage").setAttribute("aria-busy","true");
-    let done=0;
-    function checked(bytes:number){
-      if(!loading||bad||token!==intent)return;
-      const percent=Math.round(100*(done+=bytes)/total);
-      progress.value=percent;
-      write("loadingText","Verified "+percent+"%");
-    }
-    checked(0);
-    const head=loadHead(id).then(async data=>{
-      checked(m.head.length);
+    progress.value=0;write("loadingText",aurum?"Solving gold…":"Preparing…");
+    const head=loadHead(m).then(async data=>{
       const geometry=Float32Array.from(m.geometry);
       if(!scene){
         try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset);}
         catch{write("renderer","3D unavailable · traces active");}
-      }else if(a?.geometry[8]!==m.geometry[8])scene.replace(geometry,data);
+      }
+      return data;
     });
-    const [r]=await Promise.all([openTake(id,checked),head]);
-    await r.page(second);
+    const loaded=record(m).then(async r=>{
+      // The old recording keeps playing while the target loads. Prime
+      // both sides of a boundary so the change cannot land on stale data.
+      const t=entering?0:leaving?saved:position();
+      const s=Math.min(Math.floor(t),r.pages.length-1);
+      const space=lens==="space"&&!sweep;
+      const tasks=[prepare(r,s,ear,space)];
+      if(source||t-s>.28)tasks.push(prepare(r,s+1,ear,space));
+      if(s>0&&t-s<.72)tasks.push(prepare(r,s-1,ear,space));
+      if(source&&loop)tasks.push(prepare(r,Math.floor(loopStart),ear,space));
+      await Promise.all(tasks);
+      return r;
+    });
+    const [r,data]=await Promise.all([loaded,head]);
+    const resume=!!source&&token===intent;
+    const wasSlow=slow;
+    stop();
+    if(entering)time=0;
+    if(leaving)time=saved;
+    const s=Math.min(Math.floor(time),r.pages.length-1);
+    if(!r.hasPage(s)||!r.hasAudio(s,ear))await prepare(r,s,ear,lens==="space"&&!sweep);
+    if(a?.geometry[8]!==m.geometry[8]&&a)scene?.replace(r.g,data);
+    scene?.metal(aurum);
+    a=r;gold=aurum;waiting="";
+    records.delete(m.digest);records.set(m.digest,loaded);
+    while(records.size>2)records.delete(records.keys().next().value!);
+    progress.value=100;
     el("stage").setAttribute("aria-busy","false");
-    a=r;
     score=scoreView(a,el("wave") as HTMLCanvasElement,roll);
-    bar.replaceChildren(...score.bars.map(n=>new Option(n.bar?"Bar "+n.bar:id==="sweep"?"Sweep":"Call",String(n.bar))));
-    teacher=instruction(a,jump,schedule);
+    bar.replaceChildren(...score.bars.map(n=>new Option(n.bar?"Bar "+n.bar:sweep?"Sweep":"Call",String(n.bar))));
+    teacher=instruction(a,jump,schedule,teacher?.focus());
     seek.max=String(a.n*16-1);
-    const sweep=id==="sweep";
-    show(sweep?"sweep":lens==="sweep"?"whistle":lens);
+    show(sweep&&entering?"sweep":lens==="sweep"&&!sweep?"whistle":lens);
     write("sweep",sweep?"Return to the jig":"One breath, two octaves ↗");
     for(const b of document.querySelectorAll("button,select,input"))b.removeAttribute("disabled");
     for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
@@ -252,28 +278,36 @@ async function choose(id:Body){
       receiver.value="-1";driver.value="concert";
       hint("Try Rising and Falling. The pressure is almost identical. Count the bulges in blue, then press Play.");
     }else{
-      driver.value=id;
-      hint(id==="cool"?"The fingers and breath commands are unchanged. Can you hear the tuning shift?":
-        id==="clare"?"The tube and windway are longer. Listen to the same run one semitone lower.":
-        "Two calls, then a jig in 6/8. Listen for the little catch in the first long G.");
+      receiver.value=String(ear);driver.value=id;
+      if(id==="cool")hint("The fingers and breath commands are unchanged. Can you hear the tuning shift?");
+      else if(id==="clare")hint("The tube and windway are longer. Listen to the same run one semitone lower.");
     }
-    describe(r);
+    describe(r);metalInfo(r);
     write("status","");loading=false;
     document.body.dataset.ready="yes";
     document.body.dataset.body=id;
     render();
-    if(resume&&!sweep&&token===intent)start();
+    if(resume&&token===intent)start();
+    else if(wasSlow){from=time;stamp=performance.now();slow=true;toggle("crawl",true);schedule();}
   }catch(e){loading=false;error(e);}
 }
-let savedBody:Body="concert",savedSide="0";
-btn("sweep").onclick=()=>{
-  if(a?.id==="sweep"){receiver.value=savedSide;void choose(savedBody);}
-  else if(a){savedBody=a.id;savedSide=receiver.value;void choose("sweep");}
-};
+// Start the counterfactual only on explicit interest. A speculative
+// network failure must never stop a verified take already playing.
+async function primeMetal(){
+  const current=a;
+  if(!current||loading||bad)return;
+  const r=await record(book(current.id,!gold));
+  if(current!==a||loading)return;
+  const s=Math.min(Math.floor(position()),r.pages.length-1);
+  await prepare(r,s,side(),lens==="space");
+}
+btn("material").onpointerenter=btn("material").onfocus=()=>{void primeMetal().catch(()=>{});};
+btn("material").onclick=()=>{if(a)void choose(a.id,!gold);};
+btn("sweep").onclick=()=>void choose(a?.id==="sweep"?savedBody:"sweep");
 driver.onchange=()=>void choose(driver.value as Body);
 receiver.onchange=()=>{
   const active=!!source;
-  stop();buffer=undefined;
+  stop();waiting="";
   if(active)start();
   schedule();
 };
@@ -301,7 +335,22 @@ btn("crawl").onclick=()=>{
   }
   schedule();
 };
-seek.oninput=()=>jump(+seek.value/6000);
+// A pointer drag can traverse all 58 checkpoints in a fraction of a
+// second. Coalesce intermediate requests and commit on release.
+function commitDrag(){
+  if(!scrubTimer)return;
+  clearTimeout(scrubTimer);scrubTimer=0;
+  const playAgain=resumeDrag;resumeDrag=false;
+  jump(+seek.value/6000);
+  if(playAgain&&!source)start();
+}
+seek.oninput=()=>{
+  resumeDrag||=!!source;
+  stop();
+  clearTimeout(scrubTimer);
+  scrubTimer=window.setTimeout(commitDrag,90);
+};
+seek.onchange=commitDrag;
 roll.onclick=e=>jump(locate((e.clientX-roll.getBoundingClientRect().left)/roll.clientWidth));
 for(const b of views)b.onclick=()=>{
   const next=b.dataset.view as Lens;
@@ -331,7 +380,7 @@ window.addEventListener("keydown",e=>{
   }
   if(e.key==="."||e.key===",")step(e.key==="."?1:-1);
 });
-const pauseFromOutside=()=>{intent++;stop();schedule();};
+const pauseFromOutside=()=>{intent++;resumeDrag=false;stop();schedule();};
 window.addEventListener("pagehide",pauseFromOutside);
 const host=window.frameElement as HTMLElement|null;
 if(host){
@@ -344,4 +393,4 @@ if(host){
 }
 new ResizeObserver(schedule).observe(el("stage"));
 window.addEventListener("resize",schedule);
-void choose("concert");
+void choose("concert",new URLSearchParams(location.search).has("gold"));

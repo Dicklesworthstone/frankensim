@@ -21,6 +21,21 @@
       <div><label for="listener">Listener</label><select id="listener"><option value="0">Timber hall · stereo</option><option value="-1">Near the player</option></select></div>
     </div>
   </header>
+  <section id="materials" aria-label="Material experiment">
+    <button id="material" type="button" aria-pressed="false" disabled>
+      <span class="metal-disc" aria-hidden="true">14K</span>
+      <span id="material-action">What if the entire whistle were made of 14K gold?</span>
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path d="M3 8h17l-5-5m6 13H4l5 5"/></svg>
+    </button>
+    <div id="alloy-info">
+      <div><strong id="stock">Brass &amp; polymer</strong><span id="mass"></span></div>
+      <p id="result">Same fingers, same breath. The walls flex differently.</p>
+    </div>
+    <div id="balance">
+      <div class="beam"><i></i></div>
+      <span id="moment">Balance from the window</span>
+    </div>
+  </section>
   <section class="desk" aria-label="Whistle studio">
     <div class="transport">
       <button id="play" disabled>Play</button>
@@ -78,6 +93,11 @@
         <div id="measure"><canvas id="diagram"></canvas></div>
         <div id="actions"></div>
         <div id="scopes"></div>
+        <div id="flexure" hidden>
+          <div class="scale"><span id="region"></span><span>Radial RMS · 2.67 ms</span></div>
+          <div class="flex-row"><span id="ordinary"></span><div><i></i></div><output></output></div>
+          <div class="flex-row"><span>14K gold</span><div><i></i></div><output></output></div>
+        </div>
       </aside>
     </div>
     <div class="cue">
@@ -103,6 +123,11 @@
         <p>Drag to rotate. Double-click to reset. Space plays or pauses. Comma and period move by one field sample. Use the bar selector and Loop to hear a passage again.</p></section>
         <section><h3>Listening positions</h3><p id="acoustics"></p><p>Both paths use a fixed scale of 2.5 Pa per full-scale sample. The polar diagram assumes symmetry around the bore axis. The hall uses a one-way pressure boundary and approximate wall impedances. No room pressure returns to the whistle.</p>
         <small>Performance SHA-256</small><code id="digest"></code></section>
+        <section><h3>What changes in gold?</h3>
+        <p id="metal-detail"></p><p>The head includes the mouthpiece, windway, lip and collar. The gold tube includes the six drilled openings. The head shape comes from the same solid used for the display. The standard head uses PVC as a proxy for the plastic.</p></section>
+        <section><h3>Why so little change in sound?</h3>
+        <p>The air is far easier to compress than either wall. We calculate how the head, socket and bare tube expand under pressure and include their combined flexibility in the bore. The instrument and microphones run again at the same scale. Temperature, geometry and playing stay fixed.</p>
+        <p>The 14K density comes from PX 0314. Elastic properties are estimates. The model omits wall resonances, heat exchange with the hands and flexing of the lip.</p></section>
       </article>
     </details>
     <a href="https://www.youtube.com/watch?v=rdJYbOkbetQ" target="_blank" rel="noopener">Hear Mary Bergin’s recording ↗</a>

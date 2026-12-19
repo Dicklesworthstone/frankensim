@@ -4,13 +4,12 @@ Usage from apps/instrument-lab with NumPy and SciPy installed
     PYTHONPATH=tools python3 -B tests/whistle_rooms.py SOLVES WEB_LIBRARY
 """
 import gzip
-from hmac import compare_digest
 import json
 import sys
+from hmac import compare_digest
 from pathlib import Path
 
 import numpy as np
-
 from radiation_surface import FS, digest, incident, inputs, observe
 
 NOTES = dict(zip(("F♯5","G5","A5","B5","D6","E6","F♯6","G6","A6","B6"),
@@ -72,28 +71,47 @@ def centres(samples, notes, transpose, estimator=fundamental):
 def check(solves, library):
     manifest = json.loads((library/"library.json").read_bytes())
     errors = {}
-    for name in ("concert", "cool", "clare", "sweep"):
-        b = manifest[name]
-        folder = solves/name
+    for key, b in manifest.items():
+        name = b["body"]
+        folder = solves/key
+        require(b["id"] == key and name == key.removeprefix("gold-"), "Mixed material")
+        gold = key.startswith("gold-")
+        wall = b["source"]["wall"]
+        require(gold == wall["aurum"], "Wrong alloy flag")
+        for part in ("head", "tube"):
+            require((wall[part]["card"] == "gold-14k-px0314") == gold, "Partial material")
+        if gold:
+            reference = manifest[name]
+            for field in ("score", "commands", "solver", "geometry", "pair", "rays"):
+                require(reference["source"][field] == b["source"][field], "Mismatched base")
+            require(wall["grams"] > reference["source"]["wall"]["grams"], "Mass")
+            require(wall["balance"] < reference["source"]["wall"]["balance"], "Moment")
+            require(wall["hoopRatio"]*b["peakPa"] < wall["tube"]["proof"], "Hoop stress")
 
-        def read(f):
+        def read(f, expected=("AIR1"+b["digest"]).encode()):
             raw = gzip.decompress((library/f["path"]).read_bytes())
             require(len(raw) == f["length"] and compare_digest(digest(raw), f["sha"]), "Corrupt file")
-            require(compare_digest(raw[:68], ("AIR1"+b["digest"]).encode()), "Mixed geometry")
+            require(compare_digest(raw[:68], expected), "Mixed geometry")
             return raw[68:]
 
-        mic = read(b["mic"])
-        packed = b"".join(map(read, b["pair"]))
-        key = digest((folder/"geometry").read_bytes()+mic+read(b["fields"])+
-                     (folder/"envelope").read_bytes()+packed)
-        require(compare_digest(key, b["digest"]), "Wrong digest")
-        require(mic == (folder/"direct").read_bytes(), "Direct pressure mismatch")
+        mic = (folder/"direct").read_bytes()
+        packed = b"".join(read(p["pair"]) for p in b["pages"] if p["pair"])
+        total = digest((folder/"geometry").read_bytes()+mic+(folder/"frames").read_bytes()+
+                       (folder/"envelope").read_bytes()+packed)
+        require(compare_digest(total, b["digest"]), "Wrong digest")
+        summary = np.frombuffer(read(b["overview"]),"<f4")
+        n = b["n"]
+        live = np.fromfile(folder/"frames","<f4").reshape(n,166)
+        overview = summary[:n*8].reshape(n,8)
+        require(np.array_equal(overview[:,:7],live[:,[0,152,153,154,155,156,157]]), "Wrong overview")
+        if not b["room"]:
+            require(summary[n*14:].tobytes() == mic, "Wrong sweep")
         pressure = np.frombuffer(mic, "<f4")
         source = b["source"]
         if b["room"]:
             info, pair, rays = inputs(folder)
             require(info == source, "Wrong source")
-            actual, paths, first = observe("timber", source, pair, rays)
+            actual, paths, first = observe("lined", source, pair, rays)
             require(actual.tobytes() == packed, "Room replay differs")
             require(paths == 27774 and first > 0, "Bad direct path exclusion")
             require(not np.array_equal(actual[:,0], actual[:,1]), "Mono pair")
@@ -103,34 +121,55 @@ def check(solves, library):
                 samples = pressure if side=="near" else actual[:,j]
                 lag = centres(samples, b["notes"], name!="clare")
                 result = centres(samples, b["notes"], name!="clare", harmonic)
-                errors[name,side] = result
+                errors[key,side] = result
                 # Keep the original diagnostic, including its subharmonic failures.
-                print(name, side, len(result), "lag within 45 cents", sum(abs(lag)<=45),
+                print(key, side, len(result), "lag within 45 cents", sum(abs(lag)<=45),
                       "spectral within 45", sum(abs(result)<=45),
                       "median", round(float(np.median(result)),2), "worst", round(max(abs(result)),2),flush=True)
                 if side=="near":
-                    require(max(abs(lag)) < 100,"Source pitch or register")
-        energy = np.frombuffer(read(b["energy"]), "<f4")
-        require(len(energy) == b["n"]*150, "Wrong display clock")
-        edge = energy[b["n"]*134:]
-        for i, f in enumerate(b["pages"]):
-            raw = read(f)
+                    # Preserve the original raw-lag gate on the original bodies.
+                    # Sharp transients at a window edge can bias the strongest
+                    # period towards a multiple. Check *all* centres a second
+                    # time with a tapered autocorrelation, including cold gold.
+                    if not gold:
+                        require(max(abs(lag)) < 100, "Source pitch or register")
+                    tapered = centres(samples, b["notes"], name!="clare",
+                                      lambda x: fundamental(np.hanning(len(x))*x))
+                    require(max(abs(tapered)) < 100, "Tapered source period")
+                    require(max(abs(result)) < 100, "Source spectrum")
+                    if gold:
+                        require(max(abs(result-errors[name,side])) < 15, "Material register change")
+                    for j in np.flatnonzero(abs(lag) >= 100):
+                        print(key, "raw lag outlier", int(j), "cents", lag[j],
+                              "tapered", tapered[j], "spectral", result[j], flush=True)
+        for i, p in enumerate(b["pages"]):
+            state = read(p["state"])
+            offset = int.from_bytes(state[:4], "little")
+            require(state[4:offset] == (folder/("state"+str(i))).read_bytes(), "Changed device")
+            require(len(state)-offset == min(n-375*i,375)*17, "Command count")
             fields = (folder/("page"+str(i))).read_bytes()
-            require(raw[:len(fields)] == fields, "Different microscope page")
-            measured = np.frombuffer(fields,"<f4").reshape(-1,166)[:,10]
-            require(np.array_equal(measured, edge[i*6000:(i+1)*6000]), "Wrong edge force")
+            require(compare_digest(digest(fields),p["fields"]), "Different microscope page")
+            samples = mic[4*i*FS:4*(i+1)*FS]
+            require(compare_digest(digest(samples),p["pressure"]), "Different microphone")
             if b["room"]:
-                arc = np.frombuffer(raw[len(fields):], "<f4").reshape(-1,17)
+                raw = np.frombuffer(read(b["rays"][i]), "<f4").reshape(-1,17)
+                polar, arc = np.split(raw,[len(samples)//512])
                 for j, ray in enumerate(rays):
-                    require(np.array_equal(ray[i*FS:(i+1)*FS:8], arc[:,j]), "Wrong angle")
+                    x = ray[i*FS:(i+1)*FS]
+                    require(np.array_equal(x[::8], arc[:,j]), "Wrong angle")
+                    rms = np.sqrt(np.mean(x.astype("f8").reshape(-1,128)**2,axis=1))
+                    require(np.allclose(rms,polar[:,j],rtol=1e-6,atol=1e-10),"Wrong polar level")
         if name=="sweep":
             pitches = [fundamental(pressure[i*128-520:i*128+520]) for i in (731,2176)]
             require(1.8 < pitches[1]/pitches[0] < 2.1, "Register memory absent")
+    require(len(manifest)==8, "Missing material or body")
     for side in ("left","right","near"):
-        d = errors["concert",side]
-        require(len(d)==347 and max(abs(d)) < 100, "Check every pitch and octave")
-        require(abs(np.median(errors["clare",side]-d)) < 15, "Expected a semitone")
-        require(-55 < np.median(errors["cool",side]-d) < -25, "Cooling perturbation")
+        for prefix in ("","gold-"):
+            d = errors[prefix+"concert",side]
+            require(len(d)==347 and max(abs(d))<45, "Check every pitch and octave")
+            require(max(abs(errors[prefix+"clare",side]))<45, "D tuning")
+            require(abs(np.median(errors[prefix+"clare",side]-d)) < 15, "Expected a semitone")
+            require(-55 < np.median(errors[prefix+"cool",side]-d) < -25, "Cooling perturbation")
     t = np.arange(4000)/FS
     for hz in (440, 880, 1760):
         signal = .45*np.sin(2*np.pi*t*hz) + np.sin(6*np.pi*t*hz)

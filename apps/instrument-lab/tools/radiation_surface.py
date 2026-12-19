@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import oaconvolve
 from room_boundary import air_propagation, cavity_paths, diffuse_wall, vented_panel
+from scipy.signal import oaconvolve
 
 FS = 48000
 C = np.sqrt(141855 / 1.204)
@@ -23,6 +23,7 @@ C = np.sqrt(141855 / 1.204)
 VENUES = {
     "parlour": ([5.3, 6.8, 3.15], [2.12, 2.33, 1.47], .35, 21),
     "timber": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .12, 27),
+    "lined": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .68, 27),
     "studio": ([4.5, 5.2, 3.1], [2.3, 1.93, 1.5], .68, 20),
 }
 ANGLE = np.deg2rad(24)
@@ -130,8 +131,8 @@ def emit(folder, venue):
         raise ValueError("Invalid pressure or exceeded calibration")
     with (folder/venue).open("xb") as f:
         output.tofile(f)
-    record = dict(key=info["key"], pressure=digest(output), peak=float(peak),
-                  images=count, first=delay, room=VENUES[venue])
+    record = {"key": info["key"], "pressure": digest(output), "peak": float(peak),
+              "images": count, "first": delay, "room": VENUES[venue]}
     with (folder/(venue+".json")).open("x", encoding="utf-8") as f:
         json.dump(record, f)
     print(venue, record, flush=True)

@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 
 export function assertIdentity(expected,src,solver){
   const {id,edition,scale,rate,steps,card,commands,rays,pair}=src;
-  const identity={id,edition,scale,rate,steps,card,commands,solver,rays,pair};
+  const identity={id,edition,scale,rate,steps,card,commands,solver,rays,pair,wall:src.wall};
   if(id!==expected||rate!==48000||solver!==src.solver||!Number.isInteger(steps)||steps<1||
     rays.length!==17||pair.length!==2||src.key!==createHash("sha256").update(JSON.stringify(identity)).digest("hex"))
     throw Error("Wrong instrument, clock or device");

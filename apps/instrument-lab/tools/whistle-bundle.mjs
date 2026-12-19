@@ -11,10 +11,13 @@ import {createHash} from "node:crypto";
 import {gzipSync,gunzipSync} from "node:zlib";
 import {heads} from "../src/tin-whistle/head.mjs";
 import {validatePage,assertIdentity} from "./whistle-check.mjs";
+import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
+import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
+import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="3a305023ea2de6ae75f7c3b9866fefb2fa087fe4b175cf27deb4ffc324a409cf";
+const reviewed="f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -39,7 +42,12 @@ const floats=b=>new Float32Array(b.buffer,b.byteOffset,b.byteLength/4);
 const bytes=a=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
 const json=b=>JSON.parse(b.toString("utf8"));
 
+const common=new Map();
+const wasm=readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"));
+const template=readFileSync(resolve(root,"../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"),"utf8");
+const bodies=["concert","clare","cool","sweep"];
 function pack(id) {
+  const gold=id.startsWith("gold-"),body=gold?id.slice(5):id;
   const get=f=>read(id+"/"+f);
   const src=json(get("source.json"));
   assertIdentity(id,src,hash(readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"))));
@@ -59,14 +67,21 @@ function pack(id) {
   if(g.length!==52||frames.length!==n*664||envelope.length!==n*444||direct.length!==n*512)
     throw Error("Wrong clock or layout");
   const live=floats(frames),mic=floats(direct);
-  const room=id==="sweep"?null:json(get("timber.json"));
+  const size=body==="clare"?1:ratio;
+  const base=specimen(template,size,true);
+  const wall=assembly(g,inventory(base,g),gold);
+  if(JSON.stringify(wall)!==JSON.stringify(src.wall)||card!==loadWall(base,wall.area,body==="cool"))
+    throw Error("Wrong wall, medium or solid");
+  const near=get("near.fsim").toString();
+  if(near!==observe(card,centre))throw Error("Wrong observer");
+  const room=body==="sweep"?null:json(get("lined.json"));
   if(room && room.key!==src.key)throw Error("Mixed listener");
-  const stereo=room?checked("timber",room.pressure):null;
+  const stereo=room?checked("lined",room.pressure):null;
   if(stereo && (stereo.length!==n*1024||!floats(stereo).every(x=>Math.abs(x)<2.5)))
     throw Error("Bad pair");
   const digest=hash(Buffer.concat([geometry,direct,frames,envelope,...stereo?[stereo]:[]]));
-  function asset(tag,data) {
-    const raw=Buffer.concat([Buffer.from("AIR1"+digest),data]);
+  function asset(tag,data,binding=digest) {
+    const raw=Buffer.concat([Buffer.from("AIR1"+binding),data]);
     const sha=hash(raw);
     const zipped=gzipSync(raw,{level:2});
     if(transport==="web"){
@@ -91,17 +106,31 @@ function pack(id) {
   const pages=[],h=createHash("sha256");
   const rms=floats(envelope);
   const stats=new Float32Array(n*6);
-  // Keep the visible oscilloscope at 6 kHz throughout normal playback.
-  // Streaming all 166 channels is reserved for close study.
-  const edge=new Float32Array(n*16);
+  const commands=json(checked("commands.json",src.commands));
+  if(commands.length!==n)throw Error("Player clock changed");
+  const summary=new Float32Array(n*8);
+  let peakPa=0;
   for(let first=0;first<n;first+=375){
     const index=first/375;
-    const data=get("page"+index);
-    const a=floats(data);
-    validatePage({a,first,live,mic,rms,g,stats,dry:id==="cool"});
-    for(let j=0;j<a.length/166;j++)edge[first*16+j]=a[j*166+10];
-    const surface=boundary.subarray(first*16*17,(first+375)*16*17);
-    pages.push(asset("part"+index,Buffer.concat([data,bytes(surface)])));
+    const data=get("page"+index),a=floats(data);
+    validatePage({a,first,live,mic,rms,g,stats,dry:body==="cool"});
+    const ticks=Math.min(375,n-first);
+    const mem=get("state"+index),offset=4+mem.length;
+    const state=Buffer.alloc(offset+17*ticks);
+    state.writeUInt32LE(offset);mem.copy(state,4);
+    for(let j=0;j<ticks;j++){
+      const t=first+j,c=commands[t],pos=offset+17*j;
+      state[pos]=c.mask;state.writeDoubleLE(c.pa,pos+1);state.writeDoubleLE(c.tongue,pos+9);
+      summary[t*8]=live[t*166];
+      for(let i=0;i<6;i++)summary[t*8+i+1]=live[t*166+i+152];
+      let power=0;
+      for(let k=0;k<128;k++)power+=mic[t*128+k]**2;
+      summary[t*8+7]=Math.sqrt(power/128);
+    }
+    for(let j=0;j<a.length;j+=166)for(let p=16;p<127;p++)peakPa=Math.max(peakPa,Math.abs(a[j+p]));
+    const pressure=hash(direct.subarray(first*512,(first+ticks)*512));
+    const pair=stereo?asset("ears"+index,stereo.subarray(first*1024,(first+ticks)*1024)):null;
+    pages.push({state:asset("part"+index,state),pressure,fields:hash(data),pair});
     for(let j=164;j<a.length;j+=166)a[j]=0;
     h.update(data);
   }
@@ -121,15 +150,30 @@ function pack(id) {
       }
     }
   }
-  const result={id,digest,n,notes,room,pages,geometry:[...g],source:src,
-    head:asset("mesh",heads(card,g)),mic:asset("near",direct),
-    fields:asset("view",frames),energy:asset("energy",Buffer.concat([envelope,bytes(stats),bytes(polar),bytes(edge)])),
-    pair:stereo?Array.from({length:2},(_,k)=>asset("pair"+k,stereo.subarray(k*n*512,(k+1)*n*512))):[]};
+  if(gold&&wall.hoopRatio*peakPa>=wall.tube.proof)throw Error("Exceeded hoop proof stress");
+  if(!common.has(size)){
+    const mesh=heads(base,g),meshTag=hash(mesh);
+    const compressed=meshBytes(Uint8Array.from(mesh).buffer,false);
+    if(hash(new Uint8Array(meshBytes(compressed.slice(0),true)))!==meshTag)throw Error("Lossy mesh");
+    common.set(size,{meshTag,head:asset("mesh",new Uint8Array(compressed),meshTag)});
+  }
+  if(!common.has("device"))common.set("device",asset("device",wasm,src.solver));
+  const rays=room?pages.map((_,j)=>asset("rays"+j,Buffer.concat([
+    bytes(polar.subarray(j*375*17,(j+1)*375*17)),bytes(boundary.subarray(j*6000*17,(j+1)*6000*17))]))):[];
+  const overview=asset("overview",Buffer.concat([bytes(summary),bytes(stats),...room?[]:[direct]]));
   console.log(id,digest,pages.length,"pages");
-  return result;
+  return {id,body,digest,n,notes,room,pages,geometry:[...g],source:src,...common.get(size),
+    wasm:common.get("device"),near,overview,rays,peakPa};
 }
 if(mode==="pack"){
-  const records=Object.fromEntries(["concert","clare","cool","sweep"].map(id=>[id,pack(id)]));
+  const records={};
+  for(const body of bodies){
+    const first=records[body]=pack(body),gold=records["gold-"+body]=pack("gold-"+body);
+    for(const key of ["commands","score","solver","geometry"])
+      if(first.source[key]!==gold.source[key])throw Error("Gold comparison changed "+key);
+    if(first.source.fields===gold.source.fields||first.source.pcm===gold.source.pcm)
+      throw Error("No wall response");
+  }
   if(records.concert.source.commands!==records.cool.source.commands)throw Error("Player changed with gas");
   if(records.concert.source.score!==records.clare.source.score)throw Error("Player schedule changed with body");
   emit("library.json",JSON.stringify(records));
@@ -142,11 +186,13 @@ if(mode==="pack"){
   const library=json(manifest);
   const path=transport==="web"?"./assets/air/":relative(dest,resolve(input)).replaceAll("\\","/")+"/";
   if(transport==="web")for(const take of Object.values(library)){
-    for(const file of [take.head,take.mic,take.fields,take.energy,...take.pair,...take.pages]){
+    for(const file of [take.head,take.wasm,take.overview,...take.rays,...take.pages.flatMap(p=>[p.state,...p.pair?[p.pair]:[]])]){
+      if(emitted.includes("assets/air/"+file.path))continue;
+      const binding=file===take.head?take.meshTag:file===take.wasm?take.source.solver:take.digest;
       if(!file.path.endsWith(".bin"))throw Error("Expected a binary pressure archive");
       const packed=read(file.path);
       const bytes=gunzipSync(packed,{maxOutputLength:file.length});
-      if(bytes.length!==file.length||hash(bytes)!==file.sha||bytes.subarray(4,68).toString()!==take.digest)
+      if(bytes.length!==file.length||hash(bytes)!==file.sha||bytes.subarray(4,68).toString()!==binding)
         throw Error("Wrong archive for "+file.path);
       emit("assets/air/"+file.path,packed);
     }
