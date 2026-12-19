@@ -5,18 +5,18 @@ Agents keep committing to local main while a commit is being compiled. Pushing a
 moving tip means later commits simply wait for the next run, and nothing unverified reaches the remote.
 
     scripts/land_main.py --lane DIR [--rev REV] [--check ARGS]... [--test ARGS]... [--allow-shrink PATH]...
-                         [--manifest NAME] [--dry-run]
+                         [--manifest NAME [--trailer LINE]] [--dry-run]
 
 DIR is a private folder outside the repository. It holds the pinned sibling projects (scripts/ci/checkout_constellation.sh
 puts them there) and gets a `frankensim` checkout of the commit: a separate repository without branches that borrows this
 one's objects. Never point two runs at one DIR.
 
 Steps, stopping at the first failure:
-  0. With --manifest NAME: the source manifest pins every tracked file, so any commit makes it stale. Regenerate it for the
-     tip of local main, commit that locally as NAME's work, and land that commit. Takes the place of --rev.
   1. REV (default: local main) must descend from origin main and be on local main.
   2. No tracked text file may lose more than 20 % of its bytes, and none may be removed, unless --allow-shrink names it.
-  3. xtask policy checks on the clean checkout.
+  3. xtask policy checks on the clean checkout. With --manifest NAME, REV is the tip of local main, and a commit signed NAME
+     is put on top of it first. It refreshes the files derived from the rest of the tree, which any new commit makes stale:
+     the source manifest, the test-file inventory and the README's test counts. --trailer adds a last line to its message.
   4. cargo check --locked: touched crates with --all-targets, everything in the workspace that depends on them with
      --lib --bins, touched packages and cargo scripts outside the workspace, then each --check. Feature-gated targets need a
      --check, e.g. "-p fs-render --features tracer --all-targets". So do standalone packages that only use a touched crate.
@@ -40,10 +40,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 STEP_SECONDS = 55 * 60
-POLICY = (
-    "source-manifest docs claims layers deps contracts unsafe maturity schemas state-charters apps enumeration standalone-locks"
-).split()
+POLICY = "docs claims layers deps contracts unsafe maturity schemas state-charters apps enumeration standalone-locks".split()
 MANIFEST = ("frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json")
+DERIVED = (*MANIFEST, "doc-facts-inventory.json", "README.md")
+README_TEST_COUNTS = (
+    r"(badge/tests-)\d+(%20tracked)",
+    r"(\| Tracked crate integration-test files \| )\d+( \|)",
+    r"(\| Tests \| )\d+( Rust files)",
+)
 WHOLE_WORKSPACE = {"Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"}
 
 
@@ -114,28 +118,54 @@ def checkout(lane, rev):
     return tree
 
 
-def commit_manifest(lane, name):
-    """Commit a regenerated source manifest on top of local main. Returns the new commit, or the tip if it was current."""
-    git("fetch", "-q", "origin", "main")
-    tip = git("rev-parse", "refs/heads/main").strip()
+def count_tests(tree):
+    """Bring the test-file inventory and the README's three counts up to date. A new crate still needs a person."""
+    inventory = tree / "doc-facts-inventory.json"
+    facts = json.loads(inventory.read_text())
+    tests = sorted(p for p in git("ls-files", "crates", cwd=tree).splitlines() if re.fullmatch(r"crates/fs-[^/]+/tests/.+\.rs", p))
+    if facts["integration_tests"] == tests:
+        return
+    facts["integration_tests"] = tests
+    inventory.write_text(json.dumps(facts, indent=2, ensure_ascii=False) + "\n")
+    readme = (tree / "README.md").read_text()
+    for pattern in README_TEST_COUNTS:
+        readme, hits = re.subn(pattern, rf"\g<1>{len(tests)}\g<2>", readme)
+        if hits != 1:
+            raise Refused(f"README.md: {hits} matches for {pattern}, expected 1")
+    (tree / "README.md").write_text(readme)
+
+
+def commit_derived(lane, tip, name, trailer):
+    """Check TIP, then commit its refreshed derived files on top of it on local main. Returns the new commit, or TIP if
+    nothing was stale."""
     tree = checkout(lane, tip)
-    cargo(tree, new_logs(lane, tip), "manifest", "run", "-q", "--locked", "--offline", "-j", "2", "-p", "xtask", "--", "generate-source-manifest")
-    changed = git("diff", "--name-only", cwd=tree).split()
+    logs = new_logs(lane, tip)
+    try:
+        count_tests(tree)
+        git("add", *DERIVED, cwd=tree)
+        for check in POLICY:
+            xtask(tree, logs, f"check-{check}")
+        xtask(tree, logs, "generate-source-manifest")
+        changed = git("diff", "--name-only", "HEAD", cwd=tree).split()
+        if not set(changed) <= set(DERIVED):
+            raise Refused(f"generate-source-manifest changed other files: {changed}")
+        contents = {path: (tree / path).read_bytes() for path in changed}
+        blobs = {path: git("hash-object", "-w", "--no-filters", str(tree / path)).strip() for path in changed}
+    finally:
+        git("checkout", "-q", "HEAD", "--", *DERIVED, cwd=tree)  # leave the lane clean for the next run
     if not changed:
         return tip
-    if not set(changed) <= set(MANIFEST):
-        raise Refused(f"generate-source-manifest changed other files: {changed}")
     private = {**os.environ, "GIT_INDEX_FILE": str(lane / "commit.index")}
     git("read-tree", tip, env=private)
-    blobs = {path: git("hash-object", "-w", "--no-filters", str(tree / path)).strip() for path in changed}
-    contents = {path: (tree / path).read_bytes() for path in changed}
-    git("checkout", "-q", "--", *changed, cwd=tree)  # leave the lane clean even if the commit below loses a race
     for path, blob in blobs.items():
         git("update-index", "--cacheinfo", f"100644,{blob},{path}", env=private)
     count = git("rev-list", "--count", f"refs/remotes/origin/main..{tip}").strip()
-    message = f"Regenerate the source manifest for {count} local commits\n\nUp to {tip[:10]}. No other file changes.\n\nWork by {name}.\n"
+    message = f"Refresh the derived files for {count} local commits\n\nUp to {tip[:10]}: {', '.join(changed)}.\n\nWork by {name}.\n"
+    if trailer:
+        message += f"\n{trailer}\n"
     new = git("commit-tree", git("write-tree", env=private).strip(), "-p", tip, "-m", message).strip()
-    git("update-ref", "refs/heads/main", new, tip)  # fails if somebody committed meanwhile
+    if git("update-ref", "refs/heads/main", new, tip, check=False):
+        raise Refused("somebody committed on local main meanwhile; run this again")
     for path, blob in blobs.items():
         # The commit bypassed the shared index and working tree. Refresh both, unless somebody changed the file there.
         old = git("rev-parse", f"{tip}:{path}").strip()
@@ -144,7 +174,7 @@ def commit_manifest(lane, name):
         if git("ls-files", "-s", "--", path).split()[1:2] == [old]:
             if git("update-index", "--cacheinfo", f"100644,{blob},{path}", check=False):
                 print(f"WARNING: the shared index is busy; run `git reset -q -- {path}` or the next commit reverts it")
-    print(f"committed the source manifest on local main: {new[:10]}")
+    print(f"committed the derived files on local main: {new[:10]}")
     return new
 
 
@@ -171,6 +201,10 @@ def cargo(tree, logs, name, *args):
         raise Refused(f"{name} failed ({code}), see {log}\n  " + "\n  ".join(shown[:20]))
     print(f"   ok, {time.monotonic() - began:.0f} s", flush=True)
     return text
+
+
+def xtask(tree, logs, command):
+    cargo(tree, logs, command, "run", "-q", "--locked", "--offline", "-j", "2", "-p", "xtask", "--", command)
 
 
 def lock_changes(base, rev):
@@ -231,16 +265,20 @@ def packages(names):
 
 
 def land(args, row):
-    base, rev = resolve(commit_manifest(args.lane, args.manifest) if args.manifest else args.rev, args.base)
+    base, rev = resolve(args.rev, args.base)
     row.update(base=base, rev=rev)
+    refuse_shrinks(base, rev, changes(base, rev), set(args.allow_shrink))
+    if args.manifest:
+        rev = commit_derived(args.lane, rev, args.manifest, args.trailer)
+        row.update(rev=rev)
     changed = changes(base, rev)
     print(f"{base[:10]} -> {rev[:10]}: {git('rev-list', '--count', f'{base}..{rev}').strip()} commits, {len(changed)} files")
-    refuse_shrinks(base, rev, changed, set(args.allow_shrink))
     tree = checkout(args.lane, rev)
     logs = new_logs(args.lane, rev)
 
-    for check in POLICY:
-        cargo(tree, logs, f"check-{check}", "run", "-q", "--locked", "--offline", "-j", "2", "-p", "xtask", "--", f"check-{check}")
+    for check in () if args.manifest else POLICY:  # commit_derived ran these on the same files
+        xtask(tree, logs, f"check-{check}")
+    xtask(tree, logs, "check-source-manifest")
     touched, dependents, standalone = touched_crates(tree, changed, base, rev)
     row.update(touched=touched, dependents=len(dependents), standalone=standalone)
     check = ("check", "--locked", "--offline", "-j", "2", "--keep-going")
@@ -280,11 +318,14 @@ def main():
     parser.add_argument("--check", action="append", default=[], metavar="ARGS")
     parser.add_argument("--test", action="append", default=[], metavar="ARGS")
     parser.add_argument("--allow-shrink", action="append", default=[], metavar="PATH")
-    parser.add_argument("--manifest", metavar="NAME", help="commit a regenerated source manifest first, signed NAME")
+    parser.add_argument("--manifest", metavar="NAME", help="commit the refreshed derived files first, signed NAME")
+    parser.add_argument("--trailer", metavar="LINE", help="last line of that commit's message, e.g. Co-Authored-By: ...")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.base and not args.dry_run:
         parser.error("--base needs --dry-run")
+    if args.manifest and (args.dry_run or args.rev != parser.get_default("rev")):
+        parser.error("--manifest commits on local main, so it takes neither --rev nor --dry-run")
     args.lane = args.lane.resolve()
     if args.lane.is_relative_to(REPO):
         parser.error("--lane must be outside the repository")
