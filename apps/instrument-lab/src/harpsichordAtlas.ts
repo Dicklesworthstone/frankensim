@@ -1271,7 +1271,7 @@ function transform(data: Float32Array, sample: number, bins: number) {
     im = fftImaginary;
   im.fill(0); // Bit reversal overwrites every real slot below.
   for (let i = 0; i < N; i++) re[reverse[i]!] = (data[sample + i - N / 2] ?? 0) * windowing[i]!;
-  for (let stride = 1; stride < N; stride *= 2) {
+  for (let stride = 1; stride < N / 2; stride *= 2) {
     const a = -Math.PI / stride,
       cs = Math.cos(a),
       sn = Math.sin(a);
@@ -1289,6 +1289,21 @@ function transform(data: Float32Array, sample: number, bins: number) {
       }
       [x, y] = [x * cs - y * sn, x * sn + y * cs];
     }
+  }
+  // The last stage has one pair per k. Only its lower output feeds the
+  // requested bins, even for the full positive spectrum (bins = N / 2).
+  const a = -Math.PI / (N / 2),
+    cs = Math.cos(a),
+    sn = Math.sin(a);
+  let x = 1,
+    y = 0;
+  for (let k = 0; k < bins; k++) {
+    const v = k + N / 2,
+      b = re[v]! * x - im[v]! * y,
+      q = re[v]! * y + im[v]! * x;
+    re[k] = re[k]! + b;
+    im[k] = im[k]! + q;
+    [x, y] = [x * cs - y * sn, x * sn + y * cs];
   }
   // 2 Pa FS, positive side ×2, Hann coherent gain 1/2.
   for (let j = 0; j < bins; j++) re[j] = (Math.hypot(re[j]!, im[j]!) * 8) / N;
