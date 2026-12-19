@@ -10,6 +10,43 @@ import { score, warm, ambient, frames, rate, interval, starts, burst, width,
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
 
+// Share crawlers read the initial HTML. Keep the canonical link stable and
+// give each illustration a fresh URL only when its bytes change.
+export function sharePage(html,emit){
+  const url="https://frankensim.org/clarinet/";
+  const title="Puccini’s Tosca · Clarinet in 3D | FrankenSim";
+  const description="Hear “E lucevan le stelle” on a simulated clarinet. Watch the reed in slow motion, follow pressure waves through the bore and try a clarinet made of 14K gold.";
+  const alt="Puccini’s Tosca, E lucevan le stelle. A blackwood clarinet and golden waves above Rome at night, with a waveform from the simulated performance.";
+  function card(name,height){
+    const png=read(resolve(root,"share/clarinet"),name+".png");
+    if(png.length<33 || png.toString("hex",0,8)!=="89504e470d0a1a0a" ||
+      png.toString("ascii",12,16)!=="IHDR" || png.readUInt32BE(16)!==1200 || png.readUInt32BE(20)!==height)
+      throw Error(`Expected a 1200×${height} PNG for ${name}`);
+    const file=name+"-"+hash(png).slice(0,12)+".png";
+    emit(file,png);
+    return url+file;
+  }
+  if(!html.includes("</head>"))throw Error("Missing Tosca page head");
+  return html.replace("</head>",`<link rel="canonical" href="${url}">
+<meta name="description" content="${description}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="FrankenSim">
+<meta property="og:url" content="${url}">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+<meta property="og:image" content="${card("opengraph-image",630)}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="${alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
+<meta name="twitter:image" content="${card("twitter-image",600)}">
+<meta name="twitter:image:alt" content="${alt}">
+</head>`);
+}
+
 export function verify(take, flags, receipt, parent) {
   const {signature:sourceDigest}=take; // Public hash of the player, score and engine.
   if(take.flags!==flags || sourceDigest!==parentFor(flags) || take.frames!==frames ||
@@ -194,8 +231,10 @@ async function publishLocal(warmDir,dryDir,outDir) {
     mkdirSync(dirname(path),{recursive:true});
     writeFileSync(path,content,{flag:"wx"});
   }
-  for(const item of result.output)
-    emit(item.fileName==="tosca.html"?"index.html":item.fileName,item.type==="chunk"?item.code:item.source);
+  for(const item of result.output){
+    if(item.fileName==="tosca.html")emit("index.html",sharePage(String(item.source),emit));
+    else emit(item.fileName,item.type==="chunk"?item.code:item.source);
+  }
   for(const [id,blob] of data) emit(id+".f32",blob);
   emit("franken_threed-LICENSE.txt",read(root,"../../../franken_threed/LICENSE"));
   console.log(JSON.stringify(files));

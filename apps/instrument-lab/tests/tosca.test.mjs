@@ -1,7 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ambient, controls, frames, hash, solid, thin, gold, rate, score, signature, solve, warm, width } from "../tools/tosca.mjs";
-import { bounds, packets, verify } from "../tools/tosca-build.mjs";
+import { bounds, packets, sharePage, verify } from "../tools/tosca-build.mjs";
+import clarinet from "../cloudflare/clarinet.mjs";
+
+test("Tosca share links resolve to the player and both illustrated previews",()=>{
+  const url="https://frankensim.org/clarinet/";
+  const alias=clarinet.fetch(new Request(url.slice(0,-1)+"?utm_source=concert"));
+  assert.equal(alias.headers.get("location"),url+"?utm_source=concert");
+  const files=new Map();
+  const head=sharePage("<head></head>",(name,data)=>files.set(name,data));
+  assert.ok(head.includes(`<link rel="canonical" href="${url}">`));
+  assert.ok(head.includes(`property="og:url" content="${url}"`));
+  assert.ok(head.includes('name="twitter:card" content="summary_large_image"'));
+  assert.equal(files.size,2);
+  for(const [tag,height] of [["og:image",630],["twitter:image",600]]){
+    const src=head.match(new RegExp(`"${tag}" content="([^"]+)"`))[1];
+    const png=files.get(src.slice(url.length));
+    assert.equal(png.readUInt32BE(16),1200);
+    assert.equal(png.readUInt32BE(20),height);
+    assert.ok(src.startsWith(url) && src.endsWith(hash(png).slice(0,12)+".png"));
+  }
+});
 
 function run(flags,notes=score,sealed=false,alloyControl=false) {
   const length=rate*4, signal=new Float32Array(length);
