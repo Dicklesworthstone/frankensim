@@ -11,11 +11,14 @@ const alloy=(color:number,roughness:number,metalness=1)=>
 // Fine concentric tool marks on the turned metal. Restrict the variation
 // to microfacet roughness. Mip filtering flattens it at concert distance.
 function turned(){
-  const size=256,data=new Uint8Array(size*size*4);
-  for(let j=0;j<size;j++)for(let i=0;i<size;i++){
-    const a=2*pi*i/size,b=2*pi*j/size;
-    const r=209+24*Math.sin(81*b+.45*Math.cos(3*a))+12*Math.sin(39*b+a)+8*Math.sin(71*a-29*b);
-    data.set([255,r,255,255],4*(j*size+i));
+  const size=256,data=new Uint8Array(size*size*4).fill(255);
+  // Only green varies. Each column shares the same tool mark phase.
+  for(let i=0;i<size;i++){
+    const a=2*pi*i/size,phase=.45*Math.cos(3*a);
+    for(let j=0;j<size;j++){
+      const b=2*pi*j/size;
+      data[4*(j*size+i)+1]=209+24*Math.sin(81*b+phase)+12*Math.sin(39*b+a)+8*Math.sin(71*a-29*b);
+    }
   }
   const map=new T.DataTexture(data,size,size);
   map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
