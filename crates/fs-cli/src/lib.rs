@@ -44,6 +44,7 @@ pub mod kitchen_porous3d;
 pub mod kitchen_run;
 mod kitchen_run_cli;
 pub mod kitchen_rush;
+pub mod kitchen_service;
 pub mod kitchen_spatial;
 pub mod kitchen_uq;
 pub mod kitchen_vent;
@@ -159,6 +160,7 @@ enum Command {
     KitchenMotion(Vec<OsString>),
     KitchenRun(Vec<OsString>),
     KitchenRush(Vec<OsString>),
+    KitchenService(Vec<OsString>),
     KitchenWhatif(Vec<OsString>),
     KitchenOpt(Vec<OsString>),
     KitchenSpatial(Vec<OsString>),
@@ -379,6 +381,11 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::KitchenRush(arguments) => {
             workflow_ledger::drive_physics_verb("kitchen-rush", &arguments, mode, |fwd| {
                 kitchen_rush::run(fwd, mode == OutputMode::Json)
+            })
+        }
+        Command::KitchenService(arguments) => {
+            workflow_ledger::drive_physics_verb("kitchen-service", &arguments, mode, |fwd| {
+                kitchen_service::run(fwd, mode == OutputMode::Json)
             })
         }
         Command::KitchenWhatif(arguments) => {
@@ -875,6 +882,9 @@ fn parse_args(
         }
         [verb, rest @ ..] if verb == "kitchen-run" => Some(Command::KitchenRun(rest.to_vec())),
         [verb, rest @ ..] if verb == "kitchen-rush" => Some(Command::KitchenRush(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-service" => {
+            Some(Command::KitchenService(rest.to_vec()))
+        }
         [verb, rest @ ..] if verb == "kitchen-whatif" => {
             Some(Command::KitchenWhatif(rest.to_vec()))
         }
