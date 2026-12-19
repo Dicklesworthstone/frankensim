@@ -1,0 +1,24 @@
+// From apps/instrument-lab, build into a fresh directory and deploy its parent.
+// node tools/organ_build.mjs dist/organ-site/organ WARM COLD GOLD TIN
+// wrangler deploy --config cloudflare/organ.jsonc
+{
+  "name": "frankensim-organ",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./organ.mjs",
+  "services": [
+    { "binding": "SITE", "service": "frankensim-site" }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/organ-site",
+    "run_worker_first": ["/organ"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    // Match the query on /organ?gold=1 too. Forward lookalikes to the site.
+    { "pattern": "frankensim.org/organ*", "zone_name": "frankensim.org" }
+  ]
+}

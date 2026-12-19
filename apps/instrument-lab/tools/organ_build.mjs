@@ -135,12 +135,29 @@ const {output}=await build({
 });
 assert.ok(output.some(o=>o.type==="chunk" && Object.keys(o.modules)
   .some(f=>f.endsWith("/franken_threed/tools/ingest/three_renderer.mjs"))),"franken_threed missing");
+// The standalone studio and Explorer use the same static document. Give the
+// social crawlers absolute, content-addressed URLs before any scripts run.
+let page=output.find(o=>o.fileName==="organ.html")?.source;
+assert.equal(typeof page,"string");
+mkdirSync(resolve(outDir,"share"),{recursive:true});
+for(const [name,height] of [["opengraph-image",630],["twitter-image",600]]){
+  const png=readFileSync(resolve(root,"share/organ",name+".png"));
+  assert.equal(png.toString("hex",0,8),"89504e470d0a1a0a");
+  assert.equal(png.readUInt32BE(16),1200);
+  assert.equal(png.readUInt32BE(20),height);
+  const file="share/"+name+"-"+digest(png).slice(0,16)+".png";
+  const src="share/"+name+".png";
+  assert.ok(page.includes("https://frankensim.org/organ/"+src));
+  page=page.replace(src,file);
+  writeFileSync(resolve(outDir,file),png);
+  files.push(file);
+}
 for(const o of output) {
   const name=o.fileName==="organ.html"?"index.html":o.fileName;
   files.push(name);
   const file=resolve(outDir,name);
   mkdirSync(dirname(file),{recursive:true});
-  writeFileSync(file,o.type==="chunk"?o.code:o.source);
+  writeFileSync(file,o.fileName==="organ.html"?page:o.type==="chunk"?o.code:o.source);
 }
 copyFileSync(resolve(root,"../../../franken_threed/LICENSE"),resolve(outDir,"LICENSE.txt"));
 console.log(JSON.stringify([...files,"LICENSE.txt"]));
