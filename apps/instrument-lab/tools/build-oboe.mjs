@@ -51,13 +51,23 @@ if (extra[3]) {
   const trial = JSON.parse(readFileSync(resolve(dir, "index.json")));
   for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "dances", "score"])
     assert.deepEqual(trial[field], data[field], "Mismatched reed study " + field);
-  // Only articulation may change on the common score clock. The cutaway
-  // needs its own inlet, but the socket, body and all outlets must match.
+  // All bar lines stay aligned. The soaked player spends the breath
+  // before Corrente 54 on the preceding twelve sixteenths instead.
   assert.equal(trial.notes.length, data.notes.length);
+  const timing = [];
   trial.notes.forEach((n, i) => {
-    assert.deepEqual(n.slice(0, 5), data.notes[i].slice(0, 5));
+    const original = data.notes[i];
+    assert.deepEqual(n.slice(2, 5), original.slice(2, 5));
     assert.equal(typeof n[5], "boolean");
+    if (n[0] !== original[0] || n[1] !== original[1]) {
+      assert(n[4] === 2 && n[3] === 53, "Unexpected change to the performance clock");
+      assert.equal(n[0], original[0] + timing.length * 960);
+      assert.equal(n[1], original[1] + 960);
+      assert.equal(n[0] + n[1], trial.notes[i + 1][0]);
+      timing.push([i, n[0], n[1]]);
+    }
   });
+  assert(timing.length === 0 || timing.length === 12);
   assert.deepEqual(trial.geometry.holes, data.geometry.holes);
   assert.equal(trial.geometry.bore.length, 31);
   assert.deepEqual(trial.geometry.bore.slice(17), data.geometry.bore.slice(3));
@@ -66,6 +76,7 @@ if (extra[3]) {
   assert.equal(take.gas, "soaked");
   take.bore = trial.geometry.bore;
   take.joined = trial.notes.map((n) => n[5]);
+  if (timing.length) take.timing = timing;
   data.takes.push(take);
   sources.set(take, dir);
 }

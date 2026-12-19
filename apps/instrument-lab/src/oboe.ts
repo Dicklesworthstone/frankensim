@@ -23,7 +23,7 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[] };
+type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][] };
 type Index = {
   rate: number;
   fs: number;
@@ -47,7 +47,7 @@ if (host && new URLSearchParams(location.search).has("embed")) {
 
 declare const __OBOE__: Index;
 const recital = __OBOE__;
-const { step, notes, dances, takes, studies, geometry } = recital;
+const { step, dances, takes, studies, geometry } = recital;
 const play = el<HTMLButtonElement>("play"),
   seek = el<HTMLInputElement>("seek");
 const venue = el<HTMLSelectElement>("room"),
@@ -146,6 +146,18 @@ const cache = new Map<string, Promise<Float32Array>>();
 let display: Float32Array | undefined,
   onPage = -1;
 const pageAt = (t: number) => Math.min(Math.floor(t / step), Math.ceil(seconds / step) - 1);
+// Preserve the original clock for the three identical-input material
+// studies. A player's timing applies to the roll, staff and note seeks.
+const schedules = takes.map(({ timing }) => {
+  if (!timing) return recital.notes;
+  const adjusted = recital.notes.slice();
+  for (const [i, start, duration] of timing) {
+    const [, , pitch, bar, dance, joined] = recital.notes[i]!;
+    adjusted[i] = [start, duration, pitch, bar, dance, joined];
+  }
+  return adjusted;
+});
+let notes = schedules[gas]!;
 const bars = notes
   .filter((n, i) => !i || n[3] !== notes[i - 1]![3] || n[4] !== notes[i - 1]![4])
   .map((n) => {
@@ -217,7 +229,11 @@ async function fetchPage(hashes: string[], size: number, seat: number) {
   }
   write(fields, 2 * rate, stride - 2 * rate);
   write(audio, 0, (seat === 4 ? 2 : 1) * rate);
-  if (!values.every(Number.isFinite)) throw Error("Damaged performance data");
+  // Nearly a million floats per page. Keep the integrity check in the
+  // typed loop instead of invoking a callback for every sample.
+  for (let i = 0; i < values.length; i++) {
+    if (!Number.isFinite(values[i])) throw Error("Damaged performance data");
+  }
   return values;
 }
 const chart = performanceChart(),
@@ -330,7 +346,11 @@ function enqueue(data: Float32Array, page: number, at: number) {
   const ratio = Number(speed.value);
   node.playbackRate.value = ratio;
   const planned = queue.at(-1)?.until ?? 0;
-  const when = planned > ctx.currentTime ? planned : ctx.currentTime + 0.055;
+  // A 1/128 s tick is exactly representable and spans 375 samples at
+  // 48 kHz. Otherwise WebKit can interpolate even a whole-frame start.
+  // Align only a fresh start. Rounding queued pages would open gaps.
+  const clock = ctx.currentTime;
+  const when = planned > clock ? planned : Math.ceil((clock + 0.055) * 128) / 128;
   node.start(when, at - page * step, end - at);
   queue.push({ when, until: when + (end - at) / ratio, at, end, speed: ratio, page, data });
 }
@@ -749,14 +769,14 @@ function paint() {
   // note. When inspecting, follow the aperture through the score as well.
   const { p } = frame,
     t = second + frame.time;
-  if (view === "player") chart.render(commands.get(take().commands), p, t, seconds, span);
+  cursorTime = inspecting ? t : time;
+  if (view === "player") chart.render(commands.get(take().commands), p, cursorTime, t, seconds, span);
   else if (view === "bore") {
     stage?.draw(view, p, variant(), tap, inspecting && peaks ? frame.window : undefined);
     el("extremes").textContent = inspecting ? "20 ms peaks" : "Inspect peaks";
     pressed(el("extremes"), inspecting && peaks);
   } else if (view !== "field" && view !== "waves") stage?.draw(view, p, variant());
   comparisonAt(t, p);
-  cursorTime = inspecting ? t : time;
   const k = bench.render(frame, mode, view, pin, Number(harmonic.value), isolate, tap, onPage * step, cursorTime);
   if (view === "instrument") {
     el("overlay").hidden = pin < 0;
@@ -818,7 +838,11 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   el("console").setAttribute("data-loading","");
   study = newStudy;
   if (study) trial = index;
-  else gas = index;
+  else {
+    gas = index;
+    notes = schedules[gas]!;
+    score.follow(notes);
+  }
   seconds = study ? 4 : recital.seconds;
   el("total").textContent = study ? "4 s" : stamp(seconds);
   for (const k of ["dances", "score", "gas", "focus", "bars"]) el(k).hidden = study;
@@ -839,7 +863,7 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   pressed(el("study"), study);
   repeat.textContent = study ? "Loop" : "Loop bar";
   summarize();
-  void start(at, run, frame, animate);
+  return start(at, run, frame, animate);
 }
 function setRepeat(on: boolean) {
   repeatBar = on;
@@ -848,14 +872,22 @@ function setRepeat(on: boolean) {
 function jumpBar(i: number) {
   void start(bars[Math.max(0, Math.min(bars.length - 1, i))]!.start, running());
 }
-function playPassage(at: number, camera: string, scopeName: string, player = gas) {
+function playPassage(at: number, camera: string, scopeName: string, player = gas, run = true) {
   setRepeat(false);
   speed.value = "1";
   choose(camera);
   scope(scopeName);
   zoomScore(true);
-  alternate(false, player, at, true);
-  play.focus({ preventScroll: true });
+  const ready = alternate(false, player, at, run);
+  if (run) play.focus({ preventScroll: true });
+  else {
+    // The canvas is hidden while the new page is being verified.
+    const own = token, from = document.activeElement;
+    void ready.then(() => {
+      if (own === token && document.activeElement === from && display)
+        el("player").focus({ preventScroll: true });
+    });
+  }
   el("choices").scrollIntoView({ block: "start" });
 }
 function init() {
@@ -874,13 +906,30 @@ function init() {
       document.querySelector<HTMLButtonElement>('[data-gas="5"]')!.hidden = false;
       document.querySelector<HTMLButtonElement>('[data-phrase="5"]')!.hidden = false;
       el("soakedGuide").hidden = false;
-      const listen = (note: Note) => () => {
+      const listen = (note: Note, player = 5) => () => {
         comparing = false;
         buttons("span")[0]!.click();
-        playPassage(note[0] / rate, "player", "tone", 5);
+        playPassage(note[0] / rate, "player", "tone", player);
       };
       el("heldA").onclick = listen(notes.filter(([, , m, , dance]) => m === 69 && dance === 3).at(-1)!);
       el("echo").onclick = listen(notes.find(([, , , bar, dance]) => dance === 4 && bar === 39)!);
+      if (takes[5]?.timing) {
+        const entrance = notes.find(([, , , bar, dance]) => dance === 2 && bar === 53)!;
+        el("breathGuide").hidden = false;
+        el("opening").onclick = listen(notes[0]!);
+        const leaps = notes.filter((n, i) =>
+          n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && notes[i - 1]?.[2] === 76);
+        ["firstSlur", "secondSlur"].forEach((id, i) => {
+          el(id).onclick = () => {
+            comparing = false;
+            el("scale").querySelector<HTMLButtonElement>('[data-span=".2"]')!.click();
+            playPassage(leaps[i]![0] / rate, "player", "tone", 5, false);
+          };
+        });
+        el("breathe").onclick = listen(entrance, 4);
+        el("carry").onclick = listen(entrance);
+        el("reply").onclick = listen(notes.find(([, , , bar, dance]) => dance === 3 && bar === 31)!);
+      }
       el<HTMLSelectElement>("nativeTake").add(new Option("Soaked reed"));
     }
   }

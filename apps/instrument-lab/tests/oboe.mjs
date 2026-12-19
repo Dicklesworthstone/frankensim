@@ -108,6 +108,7 @@ try {
       parseFloat(document.querySelector("#stamp").textContent) > 1.5,
   );
   const [a, b] = await page.evaluate(() => buffers.map((x) => x.args));
+  assert(Number.isInteger(a[0] * 128), "First source may interpolate whole frames in WebKit");
   assert(Math.abs(b[0] - a[0] - 4) < 1e-6);
   if (line) await page.click("#play");
   const hash = index.takes[0].pages[0];
@@ -523,13 +524,15 @@ try {
       const start = index.dances[2][1] / 48000;
       const phrasePage = Math.floor(start / index.step);
       const pairs = [[index, 0, folder], [alt, 4, line]];
+      const leaps = soaked && trial.notes.filter((n, i, all) =>
+        n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && all[i - 1]?.[2] === 76);
       if (soaked) {
         assert.equal(trial.geometry.bore.length, 31);
         // G3. Check overblown low notes, the lower branch under high A
         // and the weak B flat, Cs and held F sharps in earlier runs.
         for (const [at, midi, tolerance = 75] of [
           [53.700, 66], [78.741, 63], [175.325, 93], [210.957, 87, 50], [240.253, 82], [242.578, 66],
-          [244.159, 84], [284.814, 84], [339.335, 67], [421.038, 66], [446.394, 66],
+          [244.159, 84], [284.974, 84], [339.335, 67], [421.038, 66], [446.394, 66],
           // Two detached C sharps fell more than half a semitone flat
           // before the breath change in the Bourrée.
           [494.303, 73, 50], [495.563, 73, 50],
@@ -564,6 +567,22 @@ try {
         const ratio = power(720, 772) / power(772, 840);
         assert(ratio < 0.1, "Competing line on G4, relative power " + ratio);
         console.log("PASS sustained G4, lower band", (10 * Math.log10(ratio)).toFixed(1), "dB");
+        // G3. The first two slurred fourths used to fall to 124 and
+        // 163 mPa as the lip moved ahead of the fingers. Check 10 ms
+        // windows on both sides, including the page's first second seam.
+        assert.equal(leaps.length, 2);
+        const floors = leaps.map(([t]) => {
+          let floor = Infinity;
+          for (let f = t - 2400; f < t + 2400; f += 480) {
+            let square = 0;
+            for (let i = f; i < f + 480; i++)
+              square += opening.readFloatLE(4 * (Math.floor(i / 48000) * stride + i % 48000)) ** 2;
+            floor = Math.min(floor, Math.sqrt(square / 480));
+          }
+          return floor;
+        });
+        assert(floors.every(x => x > 0.3), "Opening E–A slur lost support");
+        console.log("PASS opening slurs, minimum 10 ms RMS in mPa", floors.map(x => Math.round(x * 1000)));
         // The old attack on the first low A briefly favoured an unrelated
         // 827 Hz mode. Listen 10–45 ms after the tongue releases.
         const bass = trial.notes.find(([, , m]) => m === 69);
@@ -699,6 +718,94 @@ try {
         console.log("PASS Bourrée echo", level.toFixed(1), "dB");
         await page.click("#play");
         await snap("echo");
+        // G3. At 285.55 s one player is breathing, the other still
+        // playing D. Both must reach the B on the same sample.
+        const first = index.notes.findIndex(n => n[3] === 53 && n[4] === 2);
+        assert(first >= 0);
+        for (let i = first; i < first + 12; i++) {
+          const [t, d, ...score] = index.notes[i];
+          assert.deepEqual(trial.notes[i], [t + (i - first) * 960, d + 960, ...score]);
+        }
+        const last = first + 11;
+        assert.equal(trial.notes[last][0] + trial.notes[last][1], index.notes[last + 1][0]);
+        assert.deepEqual(trial.notes[last + 1], index.notes[last + 1]);
+        const reply = await page.evaluate(() => buffers.length);
+        await page.click("#reply");
+        await page.waitForFunction(i => buffers.length >= i + 2, reply);
+        const phrases = [31, 32].map(bar => trial.notes.filter(n => n[3] === bar && n[4] === 3));
+        assert.deepEqual(phrases.map(p => p.map(n => n[2])), [[74,84,83,86,80,81], [72,84,83,86,80,81]]);
+        const response = await page.evaluate(([n, phrases]) => {
+          const size = 48000 * 4, first = phrases[0][0][0];
+          if (Math.round(buffers[n].args[1] * 48000) !== first % size) throw Error("Wrong Sarabande bar");
+          const [call, answer] = phrases.map(notes => {
+            let sum = 0, frames = 0;
+            // Exclude the two different bass notes from this comparison.
+            for (const [start, duration] of notes.slice(1)) {
+              for (let i = start; i < start + duration; i++)
+                sum += buffers[n + Math.floor(i / size) - Math.floor(first / size)].samples[i % size] ** 2;
+              frames += duration;
+            }
+            return sum / frames;
+          });
+          return 10 * Math.log10(answer / call);
+        }, [reply, phrases]);
+        assert(Number.isFinite(response) && response < -2, "Sarabande high line needs a quieter answer");
+        console.log("PASS Sarabande upper answer", response.toFixed(1), "dB");
+        await page.click("#play");
+        const levels = [];
+        for (const [control, written, clock] of [["breathe", "Breath", index], ["carry", "D5", trial]]) {
+          const n = await page.evaluate(() => buffers.length);
+          await page.click("#" + control);
+          await page.waitForFunction(i => buffers.length >= i + 2, n);
+          await page.click("#play");
+          const [offset, energy] = await page.evaluate(i => {
+            // The second scheduled page starts at 284 s.
+            const part = buffers[i + 1].samples.subarray(72000, 75360);
+            return [buffers[i].args[1], part.reduce((s, x) => s + x * x, 0)];
+          }, n);
+          assert.equal(Math.round(offset * 48000), index.notes[first][0] % (4 * 48000));
+          levels.push(energy);
+          await page.click("#focus");
+          await page.waitForFunction(() => Number(document.querySelector("#seek").max) === 557);
+          await page.locator("#seek").fill("285.55");
+          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "285.55000 s");
+          assert.equal(await page.textContent("#score .written"), written);
+          assert.equal((await page.textContent("#note")).split(" · ")[0], written === "Breath" ? "Rest" : written);
+          await snap(control);
+          const next = await page.evaluate(() => buffers.length);
+          await page.locator("#score canvas").press("Enter");
+          await page.waitForFunction(i => buffers.length > i, next);
+          const jumped = await page.evaluate(i => buffers[i].args[1], next);
+          assert.equal(Math.round(jumped * 48000), clock.notes[last][0] % (4 * 48000));
+          await page.click("#play");
+        }
+        assert(levels[1] > levels[0], "Missing sustained D at the breath");
+        console.log("PASS Corrente breath, sustained D, both score clocks and note seeks");
+        await page.click("#opening");
+        await page.waitForFunction(() => document.querySelector("#play").getAttribute("aria-label") === "Pause");
+        for (const [i, id] of ["firstSlur", "secondSlur"].entries()) {
+          await page.click("#" + id);
+          const at = leaps[i][0] / 48000;
+          // The score and the command cursor seek by sample. The probe
+          // readout names the last available 60 Hz measurement.
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
+            (Math.floor(leaps[i][0] / 800) / 60).toFixed(5) + " s");
+          assert(Math.abs(Number(await page.inputValue("#seek")) - at) <= 0.0005);
+          assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+          assert.equal(await page.getAttribute('[data-span=".2"]', "aria-pressed"), "true");
+          assert.equal(await page.textContent("#score .written"), "A5");
+          assert.equal(await page.evaluate(() => document.activeElement.id), "player");
+          if (!i) await snap("slur");
+          // A click on the white line must stay at this note, within
+          // one pointer pixel plus half a slider step. At the first leap
+          // using the preceding probe for the chart lost over 6 ms.
+          const player = page.locator("#player");
+          const width = await player.evaluate(e => e.clientWidth - 28);
+          await player.click({ position: { x: 14 + width * 0.36, y: 48 } });
+          await page.waitForFunction(() => !document.querySelector("#load").textContent);
+          assert(Math.abs(Number(await page.inputValue("#seek")) - at) <= 0.2 / width + 0.0005);
+        }
+        console.log("PASS both opening slurs, command cursor and sampled response clocks");
       }
       console.log("PASS", pairs.length, "Sarabande gestures at the same frame and seat");
     }

@@ -263,6 +263,15 @@ def schedule(soaked=False):
                 cursor += 0.21
             beginning = not i or bar != notes[-1][3]
             breath = RESTS[j].get(bar, 0) if beginning else 0
+            if soaked and j == 2 and bar == 54 and beginning:
+                # Carry the last D into the B without taking a breath.
+                # Give that time back to the twelve sixteenths of bar 53.
+                # The next downbeat stays in place for every player.
+                extra = round(breath * RATE / 12)
+                for step, note in enumerate(notes[-12:]):
+                    assert note[3:5] == [53, 2]
+                    note[0] += step * extra
+                    note[1] += extra
             cursor += breath
             bpm = mark(j, bar + beat / meter, 1)
             length = float(row["duration"]) * 60 / bpm
@@ -627,14 +636,18 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
                     pressure *= 1.08
                     height *= 0.96
                     support += 0.62
-                if j == 2 and b in (53, 54) and m in (79, 84):
+                if j == 2 and b in (53, 54, 55) and m in (79, 81, 84):
                     # Keep the upper voice singing over the detached bass.
                     # As the wind eases before the leap down, close the jaw
                     # by half the fractional fall from the attack pressure.
                     # Use the command only, never the measured pressure.
                     if not attack_pressure:
                         attack_pressure = pressure
-                    height *= 1 - 0.5 * max(0, 1 - pressure / attack_pressure)
+                    fall = max(0, attack_pressure - pressure)
+                    height *= 1 - 0.5 * fall / attack_pressure
+                    # Keep some wind under each descent until the key
+                    # change. An early release can silence the upper note.
+                    pressure += 0.3 * fall
                 if rising:
                     # Prepare lip support over the last 50 ms of a leap.
                     # The fingers still move on their own clock. The lip
@@ -642,6 +655,13 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
                     remaining = (end - clock) / RATE
                     advance = max(0, 1 - remaining / 0.050)
                     support += 1.3 * advance * max(0, other[3] - support)
+                    if j == 1 and b == 1 and m == 76 and track[i + 1][2] == 81 and advance:
+                        # Slur the two opening E–A fourths. Moving the lip
+                        # all the way before the fingers kills the E early.
+                        # Stay halfway back toward its light support while
+                        # bringing the breath up under the change.
+                        support = 0.5 * (support + 0.08)
+                        pressure += 1200 * advance
             pads = k
             if soaked and j == 1 and m == 69 and i and track[i - 1][2] == 76 and clock < t + 0.015 * RATE:
                 # Vent the two B-flat holes while releasing the tongue.
@@ -649,6 +669,11 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
                 pads |= (1 << 8) | (1 << 9)
                 pressure *= 0.85
                 height *= 0.85
+            if soaked and j == 3 and b == 32 and m >= 80:
+                # Echo the high phrase over a different bass. Bring the
+                # jaw in with the wind so the high D still speaks.
+                pressure *= 0.79
+                height *= 0.79
             if soaked and j == 4 and b in (41, 42):
                 # Echo the preceding descent. Back off the wind and close
                 # the jaw together, keeping more support under the bass.

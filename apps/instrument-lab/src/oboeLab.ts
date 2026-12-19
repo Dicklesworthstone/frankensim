@@ -949,6 +949,7 @@ export function performanceChart() {
     table: Float64Array | undefined,
     p: Float32Array,
     time: number,
+    probeTime: number,
     duration: number,
     zoom: number,
   ) {
@@ -975,7 +976,13 @@ export function performanceChart() {
     const from = lower(left),
       now = lower(time),
       to = lower(left + span);
-    text(c, 14, 26, w < 490 ? "GESTURES" : "PLAYER INPUTS   /   WHITE MARKS SHOW THE RESPONSE", pale, 11);
+    // A key command can fall between measured frames. Draw the dots
+    // at their sample time, even when paused exactly on a note boundary.
+    // The span controls occupy the upper right of the canvas.
+    const at = time.toFixed(5) + " s";
+    const title = w < 320 ? at : w < 580 ? "GESTURES · " + at
+      : "PLAYER INPUTS · " + at + "   /   WHITE DOTS SHOW THE RESPONSE";
+    text(c, 14, 26, title, pale, 11);
     const first = 42,
       dy = (h - first - 30) / 5;
     const lanes = [
@@ -1019,7 +1026,7 @@ export function performanceChart() {
       c.fillStyle = color + "1e";
       c.fill();
       rule(c, cursor, top + 19, cursor, base, pale);
-      if (marker !== undefined) dot(c, cursor, y(marker), 3.2, pale);
+      if (marker !== undefined) dot(c, x(probeTime), y(marker), 3.2, pale);
     }
     const top = first + 4 * dy;
     text(c, 14, top + 13, "Fingers", pale, w < 440 ? 15 : 18, "left", true);

@@ -215,10 +215,24 @@
         <button data-phrase="5" hidden>▶ Soaked reed</button>
       </div>
       <div id="soakedGuide" hidden>
-        <p>Try Soaked reed on the same A. In Keys, watch hole 17 open as the A rises to B. In Cutaway, follow the channel to a narrowing 28 mm from the tip. Its shape comes from a cast. The model accounts for friction along the flattened walls and uses soaked cane strips to estimate blade stiffness and mass.</p>
+        <p>Try Soaked reed on the same A. In Keys, watch hole 17 open as the A rises to B. In Cutaway, follow the channel to a narrowing 28 mm from the tip. A cast gives its shape, including the 2.5 mm² inlet where the jet expands just past the slit. The model accounts for friction along the flattened walls and uses soaked cane strips to estimate blade stiffness and mass.</p>
         <h3>One note, one breath</h3>
         <p>Stay with the last A of the Sarabande. Watch the player roll the lip forward on each pulse of breath. The fingers stay put. Compare the lip movement above with the power entering the bore and the sound at the microphone below. Switch to Cantabile to hear the earlier gesture.</p>
         <button id="heldA">▶ Hear the sustained A</button>
+        <div id="breathGuide" hidden>
+          <h3>How do you connect two notes?</h3>
+          <p>Listen to the two leaps from E to A in the opening bar. Pause on either change to see 200 milliseconds of the player’s movements. The lip starts moving ahead of the fingers. Follow the pink tongue trace. Does it touch the reed between those notes?</p>
+          <button id="opening">▶ Hear the slurs</button>
+          <button id="firstSlur">Inspect first leap</button>
+          <button id="secondSlur">Inspect second leap</button>
+          <h3>Where can you take a breath?</h3>
+          <p>In bar 53 of the Corrente, listen to the high notes fall back to D. Cantabile pauses for a breath before bar 54. On Soaked reed the player spends those 240 milliseconds on the twelve notes and carries the air right through. Watch the breath trace above the score. Both players reach bar 54 together.</p>
+          <button id="breathe">▶ With a breath</button>
+          <button id="carry">▶ Play through</button>
+          <h3>One oboe, two voices</h3>
+          <p>In the Sarabande, listen for a low D followed by five high notes. The bass steps down to C and the same five notes return more quietly. Watch the breath and the unloaded gap fall together on the high answer. In Tone, compare the power entering the bore with the pressure at your seat.</p>
+          <button id="reply">▶ Hear both voices</button>
+        </div>
         <h3>How does the player make an echo?</h3>
         <p>Listen for the high run in the Bourrée and its quieter answer after the breath. Watch the top two traces in Player. As the wind eases, the jaw narrows the gap between the blades. Follow the pink tongue strokes to see where the player separates the notes. Compare both runs at the same microphone.</p>
         <button id="echo">▶ Hear the Bourrée echo</button>
@@ -241,7 +255,7 @@
       <p>Forces uses positive for opening. A force does work when the blades move with it. Power uses the products at all 288 integration steps in each millisecond. The jet also loses energy and the blades store and release it. The three traces are selected transfers, so their sum need not vanish.</p>
     </details>
     <details><summary>How does the player shape the phrase?</summary>
-      <p>Try Player at the last bar of the Allemande. The four curves are instructions to an oboist model. Actual breath pressure and the unloaded opening follow them at limited rates. The white markers show where the simulated breath, lip setting and support have reached at the displayed instant. The tongue presses on the blades before an attack. Zoom to 200 ms to see why a slur needs no fresh tongue stroke.</p>
+      <p>Try Player at the last bar of the Allemande. The four curves are instructions to an oboist model. The line follows the score clock. Breath pressure and the unloaded opening follow the commands at limited rates. The white dots show the last measured breath, opening and lip support at the probe time shown below. Pause between captures and the dots sit just left of the line. The tongue presses on the blades before an attack. Zoom to 200 ms to see why a slur needs no fresh tongue stroke.</p>
       <p>Support 0 and 1 are the softer and firmer loads on the reed card. Above 1, each additional unit advances an estimated clamp by a millimetre along the cane. This shortens the vibrating blade. Its mass and area fall and its stiffness rises. Watch the support trace on the high A at the end of the Allemande. The clamp moves as the player rolls the lips.</p>
       <p>Choose Cycle and Inspect. The top curve follows opening against the force of the air. On a gold segment, force and motion have the same sign and the air drives the blade. On a teal segment, the blade gives energy back. The second curve shows how the jet can slow even as pressure rises, because the aperture is closing.</p>
     </details>

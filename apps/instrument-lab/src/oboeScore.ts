@@ -337,7 +337,15 @@ const marks: Record<string,string> = {
 
 export function createScore(host: HTMLElement, notes: readonly Note[], seek: (seconds:number)=>void,
   joined: (i:number)=>boolean|undefined) {
-  const systems=engrave(notes);
+  let systems=engrave(notes);
+  const pages = new Map([[notes, systems]]);
+  function follow(next: readonly Note[]) {
+    if (next === notes) return;
+    notes = next;
+    systems = pages.get(next) ?? engrave(next);
+    pages.set(next, systems);
+    down = target = undefined;
+  }
   const strip=document.createElement("div");
   strip.className="oboe-score";
   const line=document.createElement("div");
@@ -456,5 +464,5 @@ export function createScore(host: HTMLElement, notes: readonly Note[], seek: (se
   };
   new ResizeObserver(()=>draw(seconds)).observe(canvas);
   draw(0);
-  return {draw};
+  return {draw, follow};
 }
