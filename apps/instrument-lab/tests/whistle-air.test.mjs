@@ -50,6 +50,15 @@ test("the 4 ms surface preserves the station order, sign and time of all 25 slic
     if(p< -100){negative=true;assert.ok(rgb.getX(j)<rgb.getZ(j));}
   }
   assert.ok(positive&&negative);
+  const checkNormals=()=>{
+    const reference=mesh.geometry.clone();
+    reference.computeVertexNormals();
+    const bytes=geometry=>new Uint8Array(geometry.getAttribute("normal").array.buffer);
+    assert.deepEqual(bytes(mesh.geometry),bytes(reference));
+  };
+  checkNormals();
+  update(age=>samples[age+1]);
+  checkNormals();
   update(age=>age===23?undefined:samples[age]);
   assert.equal(mesh.visible,false);
   update(age=>samples[age]);update();

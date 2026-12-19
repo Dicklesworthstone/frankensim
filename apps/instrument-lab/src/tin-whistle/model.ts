@@ -235,7 +235,16 @@ export function pressureRelief(length:number){
       }
     }
     position.needsUpdate=true;color.needsUpdate=true;
-    surface.computeVertexNormals();surface.computeBoundingSphere();mesh.visible=true;
+    let normal=surface.getAttribute("normal");
+    if(!normal||normal.count!==position.count){
+      normal=new T.BufferAttribute(new Float32Array(position.count*3),3);
+      surface.setAttribute("normal",normal);
+    }
+    const normals=normal.array as Float32Array;
+    normals.fill(0);
+    indexedNormals(position.array as Float32Array,surface.index!.array as Uint16Array,normals);
+    normal.needsUpdate=true;
+    surface.computeBoundingSphere();mesh.visible=true;
   }
   return {mesh,update};
 }
