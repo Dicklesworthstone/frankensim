@@ -363,7 +363,10 @@ fn large_group_keeps_original_energy_cap_and_explicit_allocation_limits() {
     ));
     assert!(matches!(
         solve_frictional_contacts(&contacts, &w, FrictionalContactConfig::default(), || false),
-        Err(FrictionalContactError::Invalid(_))
+        Err(FrictionalContactError::ContactBudgetExceeded {
+            demand: 24,
+            budget: 21
+        })
     ));
     let mut config = controls(n);
     config.matrix.max_variables = 64;
