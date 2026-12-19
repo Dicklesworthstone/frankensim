@@ -552,6 +552,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-ga",
+ "fs-material",
  "fs-math",
  "fs-mbd",
  "fs-ports",
