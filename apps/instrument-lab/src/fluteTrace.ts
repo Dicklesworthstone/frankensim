@@ -180,7 +180,9 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   }
   const shell=(index:number)=>{
     const from=(index+1)*width-49;
-    return Array.from({length:49},(_,j)=>reader.getInt16(start+2*(from+j),true)*meta.scale[width-49+j]!);
+    const values=new Array<number>(49);
+    for(let j=0;j<values.length;j++)values[j]=reader.getInt16(start+2*(from+j),true)*meta.scale[width-49+j]!;
+    return values;
   };
   const peaks=new Map<number,number|null>();
   function peak(vent:number){
