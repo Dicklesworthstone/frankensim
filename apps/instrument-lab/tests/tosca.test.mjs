@@ -41,7 +41,10 @@ test("G1/G3/G5 · opening fifth, two pasts, gas perturbation and bit replay",()=
   assert.notEqual(hash(other.attack),hash(a.attack));
   const first=s=>hz(s.signal.subarray(2.6*rate,3*rate));
   const second=s=>hz(s.signal.subarray(3.6*rate,4*rate));
-  assert.ok(Math.abs(first(a)-369.994)<10 && Math.abs(second(a)-554.365)<16);
+  // The opening fifth should speak in tune without using a target to
+  // select a correlation peak. A register-only check let C# run sharp.
+  for(const [actual,expected] of [[first(a),369.994],[second(a),554.365]])
+    assert.ok(Math.abs(1200*Math.log2(actual/expected))<12,String(actual));
   assert.ok(Math.abs(second(other)-second(a))<1);
   const blocked=run(warm,score,true);
   assert.equal(hash(a.signal.subarray(0,3308*48)),hash(blocked.signal.subarray(0,3308*48)));
@@ -86,6 +89,18 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.deepEqual(score.slice(24,27).map(n=>n.concert),["G5","A5","G5"]);
   assert.equal(at(23575).index,score[25].index);
   assert.equal(at(82400).q,0);
+  // Tongue events split sample spans. Neither the ramp endpoints nor
+  // the pre-attack movement of the jaw should jump across those splits.
+  assert.ok(at(3300).a>at(3250).a && at(3300).index===score[0].index);
+  for(const [i,e] of events.entries()){
+    assert.ok(e.a>=.0004 && e.b>=.0004 && e.a<=.00065 && e.b<=.00065);
+    if(!i)continue;
+    const prev=events[i-1];
+    if(Math.floor(e.at/1200)===Math.floor(prev.at/1200)){
+      assert.equal(e.a,prev.a);
+      assert.equal(e.b,prev.b);
+    }else assert.equal(e.a,prev.b);
+  }
 });
 
 test("G3 · refuse a different room parent, air card or probe clock",()=>{

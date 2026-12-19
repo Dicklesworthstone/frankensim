@@ -154,12 +154,12 @@ async function publishLocal(warmDir,dryDir,outDir) {
   // The third complete performance has the same controls, with the
   // register vent mechanically sealed for the entire piece.
   const takes=[
-    take(warmDir,warm,false,"b82b62f884df3feb08b95740e94f87efa24dea01261bf67dd71dfbf4825fea5c","4f99e19e19f0e438fe214da11034cca7b0fd4cbe6d3dcfd37e7c205f122e20da"),
-    take(dryDir,ambient,false,"aaf6a256b917085d7fa3d3065b6f20641502570ddb5e37f7ce8ce1ca195edd9e","92b382e5201d0fc2528f972c669d64532e436bbde97dcf1962b420fbbbeda543"),
-    take(resolve(warmDir,"sealed"),warm,true,"e85e9054c5c1378e9569841a230f9c1c2760fd141f42659085ff57b20bbb97e8","71ec729a35f27cd4f4e5eb52416b39b6184f2815635368a5932d86832a0b01ae"),
-    take(resolve(warmDir,"cell"),gold,false,"b478c519120d81b91c8e58dc93ffa3ff5b2b90e714509296640f03a31d7c3c3a","67800ff1dbb9b6b78bf825847a5ca242bf95d06d33eac1ff6911fe652c8f5f6e"),
-    take(resolve(warmDir,"plate"),solid,false,"fa09df1722bfe539efac84ebab9b3faa7ca70715179699cbf8c0e1fd575fa8e4","304fdd33a77efeeffae61da1615a418e36c1e1af99b13433347c85be9ebd2b20"),
-    take(resolve(warmDir,"foil"),thin,false,"747f3bd07eb265946605769571f3584f7283a4d388d631e32a9faa493d111208","292892c471bc6701d326b221131ba021512b6d861b32425cb45988b19ce7da38"),
+    take(warmDir,warm,false,"203c10f87f511b1ee6782bd726f56c08b731156a1e324b59076fd96e66143144","080c8249d1ce2b5dbf73607b4e04b950fea97a8c150d96352e146eeda6872b59"),
+    take(dryDir,ambient,false,"2ea9bbb8f8c0e1248d46cb77f3a538e5e35cc1daaaad435f1ddc06ce8540f941","8166298e509631439d88ea851807f07a46655e8245c3280d2283cfe2c63f3dea"),
+    take(resolve(warmDir,"sealed"),warm,true,"10a0187b8b4ea1cb32da890450bfee878782afc896567cbca91660c8da46a0e9","67c2f25761ed4f4eb496c128701bff3c1f9a1195f803a8d9d37144878b229658"),
+    take(resolve(warmDir,"cell"),gold,false,"d3e063ae46abb53904ac25584d18b19db340003e417dd58b9a9a01024de15d21","df358b9c986c338548df2c24ce3ee6f24d4d50d560d597620dfc0ec80e222543"),
+    take(resolve(warmDir,"plate"),solid,false,"0d814c9ea0f5db3e17523314e29938aa4a04c4e9941d24f800b12475e8420eab","68129548237ac61fed2b8618386324850760c44d1d434d1c6b1ac535c1473004"),
+    take(resolve(warmDir,"foil"),thin,false,"8f3d408edc63956d614d90aaac4ea2bcc5ad2c3135edc3049858430e661f5702","fffb038ddc2225b475d95860876324f97b710c36a81c567bea0057212847556c"),
   ];
   if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
   // Leave the breaths blank instead of extending a score bar to the

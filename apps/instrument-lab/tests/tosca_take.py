@@ -120,12 +120,12 @@ def check(folder):
                     raise ValueError(("Unexpected sealed register", name, t))
             print(name, "sealed first leap verified")
             continue
-        count = 0
+        errors = []
         for i, (_, written, _) in enumerate(notes):
             pitch = "C D EF G A B".index(written[0])+12*int(written[-1])
             midi = pitch+9+int("#" in written)-int("b" in written)
             target = 440*2**((midi-69)/12)
-            before = count
+            before = len(errors)
             for dt in np.arange(.05, times[i+1]-times[i]-.116, .075):
                 t = times[i]+dt
                 # Skip releases and breaths, never skip an entire note.
@@ -135,12 +135,20 @@ def check(folder):
                 spectrum = abs(np.fft.rfft((x-x.mean())*np.hanning(4800), 48000))
                 k = np.arange(100, 1400)
                 hz = k[np.argmax(spectrum[k]+.35*spectrum[2*k]+.29*spectrum[3*k])]
-                if x.std() < 1e-4 or abs(1200*np.log2(hz/target)) > 50:
+                error = abs(1200*np.log2(hz/target))
+                if x.std() < 1e-4 or error > 50:
                     raise ValueError((name, written, t, hz, target))
-                count += 1
-            if before == count:
+                errors.append(error)
+            if before == len(errors):
                 raise ValueError(("No sustained window", i, written))
-        print(name, len(notes), "events", count, "windows")
+        # G1. A half-semitone catches register errors but misses a whole
+        # phrase riding sharp. Only the warm player rehearses this setup.
+        median, p90, worst = np.percentile(errors, [50, 90, 100])
+        print(name, len(notes), "events", len(errors), "windows, absolute cents",
+              np.round([median, p90, worst], 2))
+        if cut == 0 and not record["flags"] & 8:
+            if median > 5 or p90 > 10 or worst > 25:
+                raise ValueError(("Warm intonation", name, median, p90, worst))
 
 
 if __name__ == "__main__":

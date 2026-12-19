@@ -143,7 +143,35 @@ function inflection(ms){
   }
   return 0;
 }
-function opening(ms) {
+// Rehearsed unloaded tip openings (µm) at 1900, 2350 and 3000 Pa.
+// Each column comes from isolated reed cycles, before playing the score.
+// The counterfactual instruments keep the same player's gestures.
+const seats = new Map(Object.entries({
+  "F#4":[450,400,400], G4:[450,400,400], A4:[425,450,450],
+  "A#4":[550,600,600], B4:[550,600,600], "C#5":[575,600,600],
+  D5:[525,575,550], E5:[425,425,425], F5:[500,550,525],
+  "F#5":[400,400,400], G5:[400,425,400], A5:[400,400,400],
+}));
+// Let the jaw lead the fingers by two 25 ms control steps and finish
+// two steps after the change. The same curve serves attacks and slurs.
+function posture(notes,ms,p){
+  function seat(n){
+    const setting=seats.get(fingerings[n.index]);
+    if(!setting)return 400;
+    const [lo,mid,hi]=setting;
+    return p<2350?lo+(mid-lo)*Math.max(0,(p-1900)/450):
+      mid+(hi-mid)*Math.min(1,(p-2350)/650);
+  }
+  let rest=seat(notes[0]);
+  for(let i=1;i<notes.length;i++){
+    const dt=ms-notes[i].frame/48;
+    if(dt<=-50)break;
+    if(dt<50)return rest+(seat(notes[i])-rest)*(.5+.5*Math.sin(Math.PI*dt/100));
+    rest=seat(notes[i]);
+  }
+  return rest;
+}
+function opening(ms,notes) {
   const j=Math.max(1,give.findIndex(([t])=>t>=ms));
   const [a,x]=give[j-1],[b,y]=give[j];
   const arc=x+(y-x)*(.5-.5*Math.cos(Math.PI*(ms-a)/(b-a)));
@@ -153,7 +181,11 @@ function opening(ms) {
   // of the static closure above mezzo forte (12.4 MPa/m reference).
   const p=pressure(ms), engaged=Math.min(1,p/1800);
   const relief=Math.max(0,p-2500)/12.4;
-  return Math.min(650,400+Math.max(0,10+load+relief+arc+inflection(ms))*engaged)/1e6;
+  // The longer posture already carries part of the yielding movement.
+  // Keep a quarter of the expressive excursion around one 25 µm step.
+  const gesture=load+relief+arc+inflection(ms);
+  const jaw=posture(notes,ms,p)+.25*(gesture-25);
+  return Math.min(650,400+Math.max(0,jaw-400)*engaged)/1e6;
 }
 // Preparation times are separate from tongue clearance. The repeated notes
 // use successive MIPCAT tongue-contact lengths read on P5 and P6. The brush
@@ -198,7 +230,7 @@ export function controls(notes, release) {
     tongue = e.tongue ?? tongue;
     const ms = Math.floor(e.at/period)*25;
     const p=pressure(ms), q=pressure(ms+25);
-    return { at:e.at, index, tongue, p, q, a:opening(ms), b:opening(ms+25) };
+    return { at:e.at, index, tongue, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
   });
 }
 
