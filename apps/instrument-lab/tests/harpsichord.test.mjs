@@ -81,12 +81,32 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
     assert.equal(t.assets.seat.channels, 1);
     assert.equal(t.assets.direct.channels, 1);
     assert.ok(t.assets.modes && t.assets["cycle-0"] && t.assets["wave-0"]);
-    for (const field of ["cycle", "wave", "jack"]) {
+    for (const field of ["cycle", "wave", "jack", "edge", "flight"]) {
       const chunks = Object.keys(t.assets).filter((n) => n.startsWith(field + "-"));
       assert.equal(chunks.length, Math.ceil(t.escapes.length / 64));
     }
-    assert.equal(t.events.length, 1078);
-    assert.equal(t.escapes.length, 2156);
+    assert.equal(t.events.length, 1048);
+    assert.equal(t.escapes.length, 2096);
+    assert.equal(
+      Object.keys(t.assets).filter((k) => k.startsWith("rays-")).length,
+      Math.ceil(Math.floor((t.rate * t.seconds) / 800) / 480),
+    );
+    // Both traces start four milliseconds before the FIRST slip.
+    // Check both sides of every measured release after quantisation.
+    for (let first = 0; first < t.escapes.length; first += 64) {
+      const edge = gunzipSync(await read(t.assets["edge-" + first / 64].file));
+      const stop = Math.min(first + 64, t.escapes.length);
+      assert.equal(edge.length, (stop - first) * 512 * 8 * 2);
+      for (let j = first; j < stop; j++) {
+        const release = t.escapes[j][0];
+        const k = 192 + release - Math.min(release, t.escapes[j ^ 1][0]);
+        assert.ok(k >= 192 && k < 512);
+        const offset = ((j - first) * 512 + k) * 16;
+        assert.ok(edge.readInt16LE(offset - 16 + 10) > 0);
+        assert.equal(edge.readInt16LE(offset + 10), 0);
+        assert.equal(edge.readInt16LE(offset + 12), 0);
+      }
+    }
     assert.equal(t.wires.length, 112);
     for (const asset of Object.values(t.assets)) {
       assert.equal(asset.take, t.id);
@@ -209,6 +229,47 @@ for (const engine of ["chromium", "webkit"]) {
       const choose = (v) => click('button[data-view="' + v + '"]');
       const waitChart = async (t) =>
         page.waitForFunction((id) => document.querySelector("#chart").dataset.take === id, t.id);
+      // Pin a late ornament, crossing both the stroke and time page rings.
+      const turn = a.events.findIndex((e) => e.playBar === 29 && e.key === 70);
+      assert.ok(turn > 96);
+      assert.equal(await page.locator("#passage option").count(), 9);
+      await page.locator("#passage").selectOption(String(turn));
+      const clock = async (n) =>
+        page.waitForFunction((t) => +document.querySelector("#detail").dataset.clock === t, n);
+      const load = async () => Number(await page.locator("#detail").getAttribute("data-load"));
+      const back = a.escapes[turn * 2][0],
+        front = a.escapes[turn * 2 + 1][0];
+      await clock(back - 1);
+      assert.ok((await load()) > 0);
+      await click("#escaped");
+      await clock(back);
+      assert.equal(await load(), 0);
+      await page.locator("#rank").selectOption("1");
+      await page.waitForFunction(
+        (id) => +document.querySelector("#detail").dataset.event === id,
+        turn * 2 + 1,
+      );
+      assert.equal(+(await page.locator("#detail").getAttribute("data-clock")), back);
+      await click("#touching");
+      await clock(front - 1);
+      assert.ok((await load()) > 0);
+      await click("#pathNext");
+      await page.waitForSelector('[data-view="wire"][aria-pressed="true"]');
+      await choose("sound");
+      await click("#reflection");
+      await page.waitForSelector("#stage:not([aria-busy]) #detail[data-sample]");
+      await page.locator("#micro").evaluate((e) => {
+        e.value = "400";
+        e.dispatchEvent(new Event("input"));
+      });
+      await clock(Math.min(back, front) + 400);
+      await click("#audition");
+      await page.waitForSelector('#play[aria-label="Pause"]');
+      await page.waitForSelector('#play[aria-label="Play"]');
+      assert.equal(await page.locator("#holdKey").getAttribute("aria-pressed"), "true");
+      await click("#resumeScore");
+      await choose("release");
+      await page.locator("#rank").selectOption("0");
       await click("#experiment");
       await waitChart(a);
       assert.match(await page.locator("#pairName").innerText(), /^A3 /);
@@ -244,6 +305,12 @@ for (const engine of ["chromium", "webkit"]) {
       await click("[data-layer=signed]");
       await click("#openCase");
       await page.waitForFunction(() => document.querySelector("#scale").textContent.includes("±12"));
+      await click("#raw");
+      await click("#relief");
+      await page.waitForFunction(() =>
+        document.querySelector("#explain").textContent.includes("colour shows"),
+      );
+      await click("#relief");
       if (gold) {
         const where = await page.locator("#seek").inputValue();
         await click("#alloy");
@@ -390,11 +457,18 @@ for (const engine of ["chromium", "webkit"]) {
           await page.locator("#bar").selectOption("0");
           await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "0");
           await page.locator("#return").click();
-          // A3 is held 56,818 ticks. The first 8 kHz sample after key up
-          // is two 48 kHz steps late. The default return sample is No. 240.
-          await page.waitForFunction(() => document.querySelector("#moment").textContent === "30.042 ms");
+          // The opening A3 runs from step 15,024 to 67,142. The first
+          // 8 kHz sample after key up is four steps late. Show sample 240.
+          await page.waitForFunction(() => document.querySelector("#moment").textContent === "30.083 ms");
           await page.locator("#next").click();
           await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "2");
+          assert.equal(await page.locator("#spread").innerText(), "Front first · 0.04 ms apart");
+          // Gold's first simultaneous release is now the A3 in bar 7.
+          await page.locator("#seek").evaluate((slider) => {
+            slider.value = "29.2";
+            slider.dispatchEvent(new Event("input"));
+          });
+          await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "190");
           assert.match(await page.locator("#spread").innerText(), /Together/);
           await page.locator("#play").click();
           await page.waitForFunction(

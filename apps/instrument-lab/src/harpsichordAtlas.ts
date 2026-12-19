@@ -77,6 +77,7 @@ export type Readout = {
   rank: number;
   micro: number;
   returning: boolean;
+  paths: boolean;
 };
 function energy(t: Take, p: Probes, f: number, j: number) {
   const n = t.wires.length;
@@ -99,6 +100,7 @@ function cell(d: Readout, f: number, j: number) {
 const fieldRange = (d: Readout) =>
   d.view === "air" ? (d.layer === "signed" ? 12 : 8) : d.layer === "signed" ? 20 : 14;
 export function mapCells(d: Readout, codes: Int16Array, split?: CrossSection) {
+  const relief = split && enabled("relief");
   const other: Readout = { ...d, view: d.view === "field" ? "air" : "field" };
   const limit = fieldRange(other);
   let peak = 0,
@@ -117,7 +119,7 @@ export function mapCells(d: Readout, codes: Int16Array, split?: CrossSection) {
     if (split) {
       const opposite = cell(other, d.frame, j);
       const top = d.view === "field";
-      split.height[j] = (top ? v : opposite) * 0.004;
+      split.height[j] = relief ? (top ? v : opposite) * 0.004 : 0;
       split.board[j] = top ? codes[j]! : encode(opposite / limit);
       split.air[j] = top ? encode(opposite / limit) : codes[j]!;
     }
@@ -197,7 +199,92 @@ export function scopes(d: Readout) {
   const board = view === "field",
     air = view === "air";
   text("stamp", (d.s < t.events[0]!.on ? "Preview" : "Bar " + e.bar) + " · " + noteName);
-  if (view === "cycle") {
+  if (view === "release") {
+    const force = (r: number) => (k: number) => edge(d, r, k, 5);
+    const tension = (r: number) => (k: number) => 1000 * edge(d, r, k, 7);
+    trace(
+      0,
+      "Quill force",
+      force(d.rank)(d.micro).toFixed(3) + " N",
+      "Upward · back / front · 10.67 ms",
+      512,
+      d.micro,
+      1,
+      force(0),
+      gold,
+      false,
+      force(1),
+    );
+    trace(
+      1,
+      "Extra tension",
+      tension(d.rank)(d.micro).toFixed(1) + " mN",
+      "Stretch of both wires · back / front",
+      512,
+      d.micro,
+      Math.max(1, edgePeak(d, 7) * 1100),
+      tension(0),
+      gold,
+      false,
+      tension(1),
+    );
+  } else if (view === "sound" && d.paths) {
+    const inc = (i: number) => atMic(d, i, 0),
+      reflected = (i: number) => atMic(d, i, 1);
+    trace(
+      0,
+      "Direct path",
+      fmt(1000 * inc(d.micro)) + " mPa",
+      "Close microphone · without walls",
+      769,
+      d.micro,
+      0.45,
+      inc,
+      gold,
+      true,
+    );
+    trace(
+      1,
+      "From the lid",
+      fmt(1000 * reflected(d.micro)) + " mPa",
+      "Same point · specular paths only",
+      769,
+      d.micro,
+      0.45,
+      reflected,
+      mint,
+      true,
+    );
+  } else if (view === "sound") {
+    const history = (k: number) => (i: number) => rms(d, f + i - 48, k);
+    trace(
+      0,
+      "Outgoing",
+      rms(d, f, 0).toFixed(1) + " mPa",
+      "Open side / spine · RMS at 1 m",
+      97,
+      48,
+      100,
+      history(0),
+      gold,
+      false,
+      history(4),
+    );
+    trace(
+      1,
+      "At the keys",
+      rms(d, f, 14).toFixed(1) + " mPa",
+      "Seated / close · RMS over 16.7 ms",
+      97,
+      48,
+      115,
+      history(14),
+      mint,
+      false,
+      history(9),
+      blue,
+    );
+  } else if (view === "cycle") {
     const { lift, roll, power } = atBridge(d);
     trace(
       0,
@@ -335,7 +422,7 @@ export function scopes(d: Readout) {
       force(1),
     );
   }
-  if (view === "cycle" || view === "modes") {
+  if (view === "cycle" || view === "modes" || view === "release" || view === "sound") {
     // Both readouts are tied to the selection above.
   } else if (air) {
     const flux: Sample = (i) => (p.breath[2 * (f + i - 48)] ?? 0) * 1e6;
@@ -383,7 +470,14 @@ export function scopes(d: Readout) {
       gold,
     );
   }
-  const centre = view === "cycle" ? t.escapes[ix + d.rank]![0] + d.micro : Math.round(d.s * t.rate);
+  const centre =
+    view === "cycle"
+      ? t.escapes[ix + d.rank]![0] + d.micro
+      : view === "release"
+        ? Math.min(a[0], b[0]) + d.micro - 192
+        : view === "sound" && d.paths
+          ? Math.min(a[0], b[0]) + d.micro
+          : Math.round(d.s * t.rate);
   const channel = (ch: number) => {
     const samples = audio.getChannelData(ch);
     return (i: number) => 2 * (samples[centre - 576 + i] ?? 0);
@@ -395,7 +489,7 @@ export function scopes(d: Readout) {
     fmt(1000 * channel(0)(576), 1) + " mPa",
     stereo
       ? "Chamber · left / right   /   24 ms"
-      : (document.body.dataset.mic === "seat" ? "Keyboard" : "Direct · 1.05 m") + "   /   24 ms",
+      : (document.body.dataset.mic === "seat" ? "Keyboard" : "Close · 46 cm high") + "   /   24 ms",
     1153,
     576,
     0.42,
@@ -407,12 +501,402 @@ export function scopes(d: Readout) {
   );
   text(
     "frameNumber",
-    view === "cycle"
-      ? "Step " + d.micro + " / 768"
+    view === "cycle" || view === "release" || (view === "sound" && d.paths)
+      ? "Step " + d.micro + (view === "release" ? " / 511" : " / 768")
       : "Frame " + (f + 1).toLocaleString() + " / " + Math.floor((t.rate * t.seconds) / 800).toLocaleString(),
   );
 }
 type Point = { x: number; y: number; z: number };
+const enabled = (name: string) => el(name).getAttribute("aria-pressed") === "true";
+const scale = [2000, 4000, 4000, 4000, 4000, 20000, 40000, 10000];
+// Millimetres, N. Both rows use the SAME time origin, 192 samples
+// before the earlier release, even when release order flips.
+function edge(d: Readout, row: number, i: number, channel: number) {
+  return d.p.edge[(((2 * d.index + row) % 192) * 512 + i) * 8 + channel]! / scale[channel]!;
+}
+function edgePeak(d: Readout, channel: number) {
+  let m = 0;
+  for (let i = 0; i < 512; i++) m = Math.max(m, edge(d, 0, i, channel), edge(d, 1, i, channel));
+  return m;
+}
+function atMic(d: Readout, i: number, component: number) {
+  return d.p.flight[((d.index % 96) * 769 + i) * 2 + component]! / 16384;
+}
+// A cross-section through y = 320 mm. The geometry is a ray example
+// from one location. Only the graph below it is the summed field.
+function rayPaths(c: Pen, w: number, h: number, d: Readout) {
+  const { card } = d.take;
+  const compact = w < 535;
+  const alpha = card.lid_rad,
+    co = Math.cos(alpha),
+    si = Math.sin(alpha),
+    z = card.hinge_m;
+  const x = 0.29,
+    a = 0.51,
+    b = 0.46;
+  const f = x * si + z * co,
+    g = a * si - (b - z) * co;
+  const ix = x - 2 * f * si,
+    iz = 2 * f * co;
+  const hit = ix + ((a - ix) * f) / (f + g),
+    elev = iz + ((b - iz) * f) / (f + g);
+  const r0 = Math.hypot(x - a, b),
+    r1 = Math.hypot(ix - a, b - iz);
+  const base = h * 0.51,
+    unit = Math.min((base - 23) / 0.82, (w * 0.84) / 0.85);
+  const X = (u: number) => w * (compact ? 0.41 : 0.32) + (u - 0.32) * unit;
+  const Y = (v: number) => base - v * unit;
+  const plank = (x: number, y: number, u: number, v: number) => {
+    line(c, X(x), Y(y), X(u), Y(v), "#5b3b22", 9);
+    line(c, X(x), Y(y), X(u), Y(v), "#dbab66", 5);
+    line(c, X(x), Y(y) - 2, X(u), Y(v) - 2, white, 1);
+  };
+  // Slice the same bent edge as the construction, including the shortened alloy.
+  let width = (d.take.wires.length / 2 + 5) * card.pitch_m;
+  for (let i = 2; i < d.take.wires.length; i += 2) {
+    const left = d.take.wires[i - 2]!,
+      right = d.take.wires[i]!;
+    if (right.length + card.tail_margin_m >= 0.32) continue;
+    width =
+      left.x +
+      ((right.x - left.x) * (0.32 - card.tail_margin_m - left.length)) / (right.length - left.length);
+    break;
+  }
+  plank(0, 0, width, 0);
+  plank(0, 0, 0, z);
+  plank(0, z, width * co, z + width * si);
+  const ray = (s: number, t: number, u: number, v: number, color: string) => {
+    line(c, X(s), Y(t), X(u), Y(v), color, 1.6);
+    arrow(c, X(s), Y(t), (u - s) * unit * 0.58, (t - v) * unit * 0.58, color, 1.6);
+  };
+  ray(x, 0, a, b, gold);
+  ray(x, 0, hit, elev, mint);
+  ray(hit, elev, a, b, mint);
+  dot(c, X(hit), Y(elev), 4, white);
+  dot(c, X(x), Y(0), 5, gold);
+  dot(c, X(a), Y(b), 10, blue + "39");
+  dot(c, X(a), Y(b), 5, blue);
+  // Distance covered since the earlier release. Illustrate a pulse
+  // leaving this example point, not the arrival of the whole field.
+  const travel = (343 * d.micro) / d.take.rate;
+  const marker = (x0: number, y0: number, x1: number, y1: number, dist: number, color: string) => {
+    const fraction = dist / Math.hypot(x1 - x0, y1 - y0);
+    if (fraction < 0 || fraction > 1) return;
+    const px = X(x0 + fraction * (x1 - x0)),
+      py = Y(y0 + fraction * (y1 - y0));
+    dot(c, px, py, 7, color + "50");
+    dot(c, px, py, 3, white);
+  };
+  marker(x, 0, a, b, travel, gold);
+  marker(x, 0, hit, elev, travel, mint);
+  marker(hit, elev, a, b, travel - Math.hypot(hit - x, elev), mint);
+  label(c, X(a) + 11, Y(b) + 4, "Mic", blue, 11);
+  const align = compact ? w - 2 : w * 0.94;
+  label(c, align, 14, "Close · 46 cm high", white, compact ? 10 : 12, "right");
+  label(c, align, 33, "Direct  " + ((r0 * 1000) / 343).toFixed(2) + " ms", gold, compact ? 10 : 12, "right");
+  label(c, align, 49, "Via lid " + ((r1 * 1000) / 343).toFixed(2) + " ms", mint, compact ? 10 : 12, "right");
+  label(c, 3, 14, compact ? "One ray pair" : "Example ray pair", fog, 11);
+  const mid = h * 0.775,
+    amplitude = h * 0.166,
+    mark = d.micro;
+  const inc = (i: number) => atMic(d, i, 0),
+    via = (i: number) => atMic(d, i, 1);
+  const sum = (i: number) => inc(i) + via(i);
+  let peak = 0.0001;
+  for (let i = 0; i <= 768; i++) peak = Math.max(peak, Math.abs(inc(i)), Math.abs(via(i)), Math.abs(sum(i)));
+  const sign = inc(mark) * via(mark);
+  label(
+    c,
+    2,
+    base + 19,
+    sign === 0 ? "All cells · sum" : sign < 0 ? "Partial cancellation" : "Reinforcement",
+    white,
+    11,
+  );
+  label(c, w - 2, base + 19, fmt(sum(mark) * 1000) + " mPa", white, 11, "right");
+  const xAt = (i: number) => 5 + ((w - 10) * i) / 768;
+  line(c, 0, mid, w, mid, grid);
+  for (let i = 0; i <= 16; i += 2) {
+    const p = xAt(i * 48);
+    line(c, p, mid - amplitude, p, mid + amplitude, grid);
+    label(c, p, h - 2, i === 16 ? "16 ms" : String(i), fog, 10, i === 16 ? "right" : "center");
+  }
+  // At each sample shade opposing path signs. A rising reflected
+  // pressure can reduce the magnitude at the microphone.
+  c.fillStyle = blue + "1e";
+  for (let i = 0; i < 768; i++)
+    if (inc(i) * via(i) < 0) c.fillRect(xAt(i), mid - amplitude, (w - 10) / 768, 2 * amplitude);
+  for (const [read, color] of [
+    [inc, gold],
+    [via, mint],
+    [sum, white],
+  ] as const) {
+    const yAt = (i: number) => mid - (amplitude * read(i)) / peak;
+    c.beginPath();
+    for (let i = 0; i <= 768; i++) c.lineTo(xAt(i), yAt(i));
+    c.strokeStyle = color;
+    c.lineWidth = read === sum ? 1.7 : 1.1;
+    c.stroke();
+    dot(c, xAt(mark), yAt(mark), 2.8, color);
+  }
+  line(c, xAt(mark), mid - amplitude, xAt(mark), mid + amplitude, white);
+}
+
+export function radiation(canvas: HTMLCanvasElement, d: Readout) {
+  const { ctx: c, w, h } = canvas2d(canvas);
+  if (!w || !h) return;
+  if (d.paths) {
+    rayPaths(c, w, h, d);
+    canvas.dataset.clock = String(
+      Math.min(d.take.escapes[2 * d.index]![0], d.take.escapes[2 * d.index + 1]![0]) + d.micro,
+    );
+    return;
+  }
+  const compact = w < 510,
+    cx = compact ? w / 2 : w * 0.36,
+    cy = h * 0.5;
+  const r = Math.min(h * 0.385, w * (compact ? 0.34 : 0.244));
+  const time = d.frame,
+    history = enabled("echoes") ? 24 : 1;
+  const frame = clip(time, -1, Math.floor(d.take.seconds * 60) - 1);
+  // Fixed pressure scale. A radial band represents a time window, not a
+  // wave speed or a scattering model between sampled directions.
+  const shade = (pressure: number) => clip(Math.sqrt(pressure / 100), 0, 1);
+  const ring = (j: number) => r * (0.31 + (0.69 * j) / history);
+  const wedge = Math.PI / 4;
+  for (let i = 0; i < 8; i++) {
+    const a = -i * wedge,
+      angle = wedge * 0.476;
+    for (let n = history - 1; n >= 0; n--) {
+      const pa = rms(d, frame - n, i),
+        intensity = shade(pa);
+      const inner = ring(n),
+        outer = ring(n + 1);
+      c.beginPath();
+      c.arc(cx, cy, outer, a - angle, a + angle);
+      c.arc(cx, cy, inner, a + angle, a - angle, true);
+      c.closePath();
+      c.fillStyle = "rgba(79,205,195," + (0.035 + 0.86 * intensity) + ")";
+      c.fill();
+      if (n === 0 || n % 6 === 0) {
+        c.beginPath();
+        c.arc(cx, cy, inner, a - angle, a + angle);
+        c.strokeStyle = "#acfff54d";
+        c.lineWidth = 1;
+        c.stroke();
+      }
+    }
+    const live = rms(d, frame, i),
+      ux = Math.cos(a),
+      uy = Math.sin(a);
+    const length = r * (0.31 + 0.69 * shade(live));
+    if (live)
+      arrow(
+        c,
+        cx + ux * 0.31 * r,
+        cy + uy * 0.31 * r,
+        ux * (length - r * 0.31),
+        uy * (length - r * 0.31),
+        gold,
+        2,
+      );
+    label(c, cx + (r + 17) * ux, cy + (r + 12) * uy + 4, live.toFixed(1), white, compact ? 10 : 12, "center");
+  }
+  const up = rms(d, frame, 8);
+  dot(c, cx, cy, 0.29 * r, ink);
+  dot(c, cx, cy, 0.29 * r * shade(up), "#ffc4756e");
+  label(c, cx, cy - 4, "↑", gold, 12, "center");
+  label(c, cx, cy + 11, up.toFixed(1), white, 11, "center");
+  label(c, 2, 12, "mPa RMS", mint, 11);
+  label(c, 2, h - 3, "Spine ←", fog, 10);
+  label(c, w - 2, h - 3, "→ Open side", fog, 10, "right");
+  if (compact) {
+    label(c, w - 2, 12, "Tail ↑", fog, 10, "right");
+    return;
+  }
+  const x0 = w * 0.714,
+    ww = w - x0 - 6;
+  label(c, x0, 18, "TAIL ↑", fog, 11);
+  for (const [j, title, k, color] of [
+    [0, "Close", 9, gold],
+    [1, "Chamber L", 12, blue],
+    [2, "At the keys", 14, mint],
+  ] as const) {
+    const y = h * (0.18 + j * 0.265);
+    label(c, x0, y, title, color, 11);
+    label(c, w - 5, y + 16, rms(d, frame, k).toFixed(2) + " mPa", white, 11, "right");
+    const b = y + 0.205 * h;
+    line(c, x0, b, x0 + ww, b, grid);
+    c.beginPath();
+    for (let n = 0; n < 48; n++)
+      c.lineTo(x0 + (ww * n) / 47, b - h * 0.128 * shade(rms(d, frame - 47 + n, k)));
+    c.strokeStyle = color;
+    c.lineWidth = 1.4;
+    c.stroke();
+  }
+  label(c, x0, h - 3, "0.8 s", fog, 10);
+}
+function rms(d: Readout, frame: number, k: number) {
+  if (frame < 0 || frame >= d.p.field.length / (2 * d.take.wires.length)) return 0;
+  return 1000 * (d.p.rays[(frame % 1440) * 15 + k]! / 20000) ** 2;
+}
+function arrow(c: Pen, x: number, y: number, dx: number, dy: number, color: string, width = 2) {
+  const n = Math.hypot(dx, dy);
+  if (n < 1) return;
+  const u = dx / n,
+    v = dy / n,
+    a = Math.min(n * 0.68, 5 + width);
+  line(c, x, y, x + dx, y + dy, color, width);
+  c.fillStyle = color;
+  c.beginPath();
+  c.moveTo(x + dx + u, y + dy + v);
+  c.lineTo(x + dx - a * u + a * 0.54 * v, y + dy - a * v - a * 0.54 * u);
+  c.lineTo(x + dx - a * u - a * 0.54 * v, y + dy - a * v + a * 0.54 * u);
+  c.closePath();
+  c.fill();
+}
+
+export function release(canvas: HTMLCanvasElement, d: Readout) {
+  const { ctx: c, w, h } = canvas2d(canvas);
+  if (!w || !h) return;
+  const { take: t, index, micro: k } = d;
+  const e = t.events[index]!,
+    j = (e.key - t.card.first_key) * 2;
+  const origin = Math.min(t.escapes[2 * index]![0], t.escapes[2 * index + 1]![0]);
+  const wide = w > 510,
+    plotH = clip(0.235 * h, 40, 90),
+    bottom = h - plotH - 26,
+    mid = bottom * 0.52;
+  const px = Math.min((w * 0.5 - 18) / 8.7, (bottom - 38) / 4.9);
+  const peak = Math.max(0.001, edgePeak(d, 5));
+  const X = (i: number) => 8 + ((w - 16) * i) / 511;
+  const Y = (f: number) => h - 19 - (plotH * f) / peak;
+  for (let i = 0; i < 512; i += 48) {
+    line(c, X(i), bottom + 4, X(i), h - 17, grid);
+    if (wide || i % 96 === 0)
+      label(c, X(i), h - 3, i / 48 - 4 + (i === 480 ? " ms" : ""), fog, 10, i === 0 ? "left" : "center");
+  }
+  line(c, 0, Y(0), w, Y(0), grid);
+  for (const r of [0, 1]) {
+    const color = r ? mint : gold,
+      wire = t.wires[j + r]!,
+      base = (r * w) / 2;
+    const read = (n: number, i = k) => edge(d, r, i, n);
+    const slip = 192 + t.escapes[2 * index + r]![0] - origin;
+    const height = read(0) - 1000 * wire.clearance,
+      bend = read(3),
+      load = read(5),
+      side = read(6);
+    const length = t.card.leaf_length_m * 1000,
+      reach = length - wire.overlap * 1000;
+    const ox = base + w * 0.25 - px * 3.05,
+      oy = mid + 0.69 * px,
+      root = oy - height * px;
+    const cx = ox + (reach + read(2)) * px,
+      cy = oy - read(1) * px;
+    const state = k >= slip ? "Free" : load > 0 ? "Loaded" : "Rising";
+    c.save();
+    c.beginPath();
+    c.rect(base + 3, 1, w / 2 - 6, bottom - 3);
+    c.clip();
+    c.fillStyle = color + (r === d.rank ? "10" : "05");
+    c.fillRect(base, 0, w / 2, bottom);
+    for (let u = -1; u <= 8; u++) line(c, ox + u * px, 25, ox + u * px, bottom - 20, grid);
+    for (let y = -2; y < 4; y++)
+      if (oy - y * px > 25 && oy - y * px < bottom - 20)
+        line(c, base + 5, oy - y * px, base + w / 2 - 5, oy - y * px, y === 0 ? "#aec9d360" : grid);
+    label(c, base + 10, 16, (r ? "Front" : "Back") + " 8′", color, wide ? 13 : 11);
+    label(c, base + w / 2 - 10, 16, state, white, wide ? 13 : 11, "right");
+    c.save();
+    if (r === 1) {
+      // The second jack faces the first. The saved lateral coordinate
+      // is local to the leaf, so reflect the geometry and forces together.
+      c.translate(2 * base + w / 2, 0);
+      c.scale(-1, 1);
+    }
+    const body = c.createLinearGradient(ox - px, 0, ox, 0);
+    body.addColorStop(0, "#37251b");
+    body.addColorStop(0.56, "#d8a259");
+    body.addColorStop(0.74, "#fce2a1");
+    body.addColorStop(1, "#84532c");
+    c.fillStyle = body;
+    c.fillRect(ox - px, root - px * 0.44, px, bottom - root + px * 0.44);
+    line(c, ox - px * 0.5, root - 0.4 * px, ox - px * 0.5, bottom, "#72401c", 1.4);
+    dot(c, ox - px * 0.5, root, px * 0.16, ink);
+    dot(c, ox - px * 0.5, root, px * 0.11, white);
+    // Euler–Bernoulli point-load deflection and its foreshortening
+    // integral. A free tongue has no solved flyback. Omit its outline.
+    if (k < slip) {
+      const a = reach + read(2),
+        station = read(4);
+      const tipSlope = (1.5 * bend) / a,
+        tail = Math.max(0, length - station);
+      c.beginPath();
+      for (let n = 0; n <= 32; n++) {
+        const u = n / 32;
+        const shorten = ((9 * bend * bend) / (8 * a)) * ((4 * u ** 3) / 3 - u ** 4 + u ** 5 / 5);
+        c.lineTo(ox + px * (u * station - shorten), root + (px * bend * u * u * (3 - u)) / 2);
+      }
+      c.lineTo(
+        cx + (px * tail) / Math.hypot(1, tipSlope),
+        root + px * (bend + (tail * tipSlope) / Math.hypot(1, tipSlope)),
+      );
+      c.strokeStyle = "#603e29";
+      c.lineWidth = Math.max(3, wire.thickness * 1000 * px);
+      c.stroke();
+      c.strokeStyle = color;
+      c.lineWidth = Math.max(1.5, c.lineWidth * 0.72);
+      c.stroke();
+    }
+    if (enabled("history")) {
+      c.beginPath();
+      for (let n = Math.max(0, k - 145); n <= k; n++)
+        c.lineTo(ox + (reach + read(2, n)) * px, oy - read(1, n) * px);
+      c.strokeStyle = color + "aa";
+      c.lineWidth = 1.8;
+      c.stroke();
+      for (let n = k - 12; n >= Math.max(0, k - 145); n -= 12)
+        dot(c, ox + (reach + read(2, n)) * px, oy - read(1, n) * px, 1.7, color + "bd");
+    }
+    const radius = Math.max(2.8, wire.diameter * 500 * px);
+    dot(c, cx, cy, radius * 2.5, color + "18");
+    dot(c, cx, cy, radius + 1.4, ink);
+    dot(c, cx, cy, radius, color);
+    dot(c, cx - radius * 0.26, cy - radius * 0.29, radius * 0.42, white);
+    if (enabled("vectors")) {
+      const unit = Math.min(px * 1.45, (cy - 25) * 0.84) / peak;
+      arrow(c, cx, cy, 0, -unit * load, color);
+      arrow(c, cx, cy, unit * side, 0, blue);
+    }
+    c.restore();
+    if (enabled("vectors") && wide && load > 0)
+      label(c, base + w * 0.25, 34, load.toFixed(3) + " N ↑", color, 11, "center");
+    c.fillStyle = "#101b20";
+    c.fillRect(base, bottom - 21, w / 2, 21);
+    label(
+      c,
+      base + w * 0.25,
+      bottom - 6,
+      k >= slip
+        ? "Released +" + (k - slip) + " steps"
+        : (wide ? "Tip remaining  " : "") + (1000 * (length - read(4))).toFixed(1) + " µm",
+      color,
+      wide ? 12 : 10,
+      "center",
+    );
+    c.restore();
+    line(c, X(slip), bottom + 4, X(slip), Y(0), color + "82", 1);
+    c.beginPath();
+    for (let n = 0; n < 512; n++) c.lineTo(X(n), Y(read(5, n)));
+    c.lineWidth = r === d.rank ? 2 : 1.35;
+    c.strokeStyle = color;
+    c.stroke();
+    dot(c, X(k), Y(load), 3.4, color);
+  }
+  line(c, X(k), bottom, X(k), Y(0) + 3, white, 1.4);
+  canvas.dataset.clock = String(origin + k - 192);
+  canvas.dataset.load = String(edge(d, d.rank, k, 5));
+}
 type Project = (x: number, y: number, z: number) => Point;
 export function labels(d: Readout, project: Project, on: boolean, shot: string, split?: CrossSection) {
   const { take: t, p, frame: f, index, view } = d,
@@ -421,7 +905,32 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
     compact = w < 550;
   const key = (e.key - t.card.first_key) * 2,
     wire = t.wires[key]!;
-  if (!on || !w || !h) return;
+  if (!w || !h || el("model").style.visibility === "hidden") return;
+  if ((view === "field" || view === "air") && enabled("raw")) {
+    const air = new Map<number, [number, number, number]>();
+    c.fillStyle = "#e1f5ff85";
+    for (const [j, [u, v]] of t.nodes.entries()) {
+      const x = u * t.card.mesh,
+        z = -v * t.card.mesh;
+      if (split || view === "field") {
+        const q = project(x, split ? boardY + split.height[j]! : 0, z);
+        if (Math.abs(q.z) <= 1) c.fillRect(q.x - 0.75, q.y - 0.75, 1.5, 1.5);
+      }
+      if (split || view === "air") {
+        const id = t.airMap[j]!,
+          a = air.get(id) ?? [0, 0, 0];
+        a[0] += x;
+        a[1] += z;
+        a[2]++;
+        air.set(id, a);
+      }
+    }
+    for (const [x, z, n] of air.values()) {
+      const a = project(x / n, split ? cavityY : 0, z / n);
+      if (Math.abs(a.z) <= 1) dot(c, a.x, a.y, 2, white);
+    }
+  }
+  if (!on && view !== "bridge") return;
   function pin(point: Point, tx: number, ty: number, title: string, subtitle: string, col: string) {
     if (Math.abs(point.z) > 1 || point.x < 0 || point.x > w || point.y < 0 || point.y > h) return;
     const fs = compact ? 9 : 11;
@@ -480,6 +989,42 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
     return;
   }
   if (view === "bridge") {
+    const arrows = enabled("arrows");
+    if (enabled("powerHistory")) {
+      const begin = d.node < 0 ? 0 : (d.node - t.card.first_key) * 2;
+      const end = d.node < 0 ? t.wires.length : begin + 2;
+      // Each exported power is a signed window mean. Summing over
+      // the two ports and multiplying by dt gives net work in µJ.
+      const history = new Float64Array(48);
+      let peak = 0,
+        work = 0;
+      for (let n = 0; n < history.length; n++) {
+        let sum = 0;
+        for (let j = begin; j < end; j++) sum += port(t, p, f + n - 47, j, 0) + port(t, p, f + n - 47, j, 1);
+        history[n] = sum;
+        peak = Math.max(peak, Math.abs(sum));
+        work += sum / 60;
+      }
+      const x = 10,
+        y = h - 33,
+        step = compact ? 2.9 : 4.9;
+      c.fillStyle = "#081315ee";
+      c.fillRect(x - 4, y - 42, step * 48 + 8, 67);
+      label(
+        c,
+        x,
+        y - 29,
+        (d.node < 0 ? "All" : note(d.node)) + " · " + fmt(work, 1) + " µJ / 0.8 s",
+        white,
+        compact ? 9 : 11,
+      );
+      line(c, x, y, x + 48 * step, y, grid);
+      if (peak)
+        history.forEach((value, n) => {
+          c.fillStyle = value >= 0 ? gold : blue;
+          c.fillRect(x + n * step, y, step - 0.55, (-21 * value) / peak);
+        });
+    }
     let gain = 0,
       loss = 0,
       plus = 0,
@@ -490,6 +1035,16 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
       const r = clip(Math.sqrt(Math.abs(value)) * 0.67, 1.4, 19);
       const pt = project(a.x, t.card.bridge_height_m, -a.length);
       const col = value === 0 ? fog : value > 0 ? gold : blue;
+      if (arrows && value && (r > 3 || d.node === a.key)) {
+        const nut = project(a.x, t.card.bridge_height_m, 0);
+        const angle = Math.atan2(nut.y - pt.y, nut.x - pt.x);
+        const u = Math.cos(angle),
+          v = Math.sin(angle),
+          length = Math.min(48, 9 + 2 * r);
+        const start = r + 3 + (value > 0 ? length : 0),
+          delta = value > 0 ? -length : length;
+        arrow(c, pt.x + u * start, pt.y + v * start, u * delta, v * delta, col, 1.6);
+      }
       if (d.node === a.key) {
         c.strokeStyle = white;
         c.lineWidth = 1;
@@ -509,6 +1064,7 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
       dot(c, pt.x, pt.y, r, ink);
       dot(c, pt.x, pt.y, r * 0.8, col);
     }
+    if (!on) return;
     if (d.node >= 0) {
       const j = (d.node - t.card.first_key) * 2;
       for (const r of [0, 1]) {
@@ -542,7 +1098,7 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
     }
     return;
   }
-  if (view === "case" && shot !== "full") {
+  if (view === "case" && shot !== "full" && shot !== "desk") {
     if (shot === "rose")
       pin(
         project(0.223, 0.003, -(t.card.vent_y ?? 0.553)),

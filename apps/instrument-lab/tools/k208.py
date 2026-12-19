@@ -2,6 +2,7 @@
 import argparse
 import gzip
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
@@ -17,7 +18,11 @@ RIBS = [[y, .035, end, .009, .011] for y, end in
 
 
 def read(path):
-    return [s.split() for s in path.read_text().splitlines() if s and not s.startswith('#')]
+    return rows_of(path.read_text())
+
+
+def rows_of(text):
+    return [s.split() for s in text.splitlines() if s and not s.startswith('#')]
 
 
 def scalar(pack, name, unit):
@@ -76,27 +81,27 @@ def cantabile():
     # Quarter lengths (seconds). Rounded listening landmarks from the Ross
     # performance inform the pulse, never a pitch, amplitude or decay.
     pulse = [
-        (1.33,1.22,1.12,1.10), (1.17,1.09,1.08,1.14),
+        (1.22,1.06,1.21,1.15), (1.11,1.07,1.20,1.23),
         (1.11,1.03,1.11,1.21), (1.12,1.07,1.12,1.10),
         (1.34,1.33,1.25,1.30), (1.04,1.13,1.09,1.06),
         (1.06,1.08,1.18,1.18), (1.63,1.54,1.22,1.42),
         (1.12,1.15,1.08,1.09), (1.11,1.20,1.28,1.13),
         (1.14,1.03,1.07,1.60), (1.26,1.10,1.14,1.19),
-        (1.44,1.14,1.34,2.13), (1.45,1.40,1.52,1.59),
-        (1.39,1.31,1.14,1.24), (1.16,1.08,1.09,1.21),
+        (1.39,1.08,1.21,2.61), (1.45,1.40,1.52,1.43),
+        (1.32,1.14,1.26,1.29), (1.16,1.08,1.09,1.21),
         (1.17,1.10,1.16,1.28), (1.17,1.12,1.12,1.06),
         (1.60,1.25,1.30,1.33), (1.07,1.18,1.09,1.15),
         (1.10,1.16,1.19,1.13), (1.61,1.52,1.23,1.39),
         (1.09,1.18,1.05,1.12), (1.14,1.31,1.47,1.24),
         (1.14,1.03,1.08,1.61), (1.31,1.09,1.13,1.22),
-        (1.24,1.13,1.42,2.01), (1.09,1.04,1.01,1.14),
-        (1.23,1.55,1.60,1.14), (1.14,1.01,1.04,1.12),
+        (1.24,1.13,1.42,2.07), (1.09,1.04,1.01,2.26),
+        (1.08,1.04,1.12,1.04), (1.14,1.01,1.04,1.12),
         (1.08,.96,.99,1.12), (1.10,1.11,1.04,1.06),
         (1.05,1.07,1.09,1.18), (1.20,1.08,1.07,1.43),
         (1.30,1.15,1.08,1.16), (1.10,1.14,1.16,1.52),
         (2.09,2.24,1.63,1.19), (1.16,1.13,1.18,1.40),
-        (2.10,2.79,1.45,1.04),
-        (1.32,1.46,1.87,1.22), (1.27,1.17,1.13,1.19),
+        (2.10,2.79,1.45,2.22),
+        (1.18,1.08,1.29,1.16), (1.27,1.17,1.13,1.19),
         (1.07,1.01,.99,1.06), (1.17,1.14,1.14,1.15),
         (1.21,1.18,1.24,1.27), (1.33,1.09,1.32,1.25),
         (1.35,1.32,1.13,1.26), (1.11,1.13,1.07,1.36),
@@ -159,7 +164,7 @@ def cantabile():
             u += lean*math.sin(math.pi*u) + (.021 if beat%2 else .012)*math.sin(2*math.pi*u)
         return beats[i] + u*(beats[i+1]-beats[i])
 
-    prior, result = {}, []
+    result = []
     notes = [list(map(int,row)) for row in read(SCORE)]
     assert len(notes)==1078 and notes==sorted(notes)
     for tick, end, key, hand in notes:
@@ -212,15 +217,145 @@ def cantabile():
             if local%384>=288:
                 rise += .003
             hold = length + (.024 if bar==15 else .012)
+        # Keep the engraved clock as the common reference even when an
+        # ornament crosses a beat. Realise the turns below as gestures.
+        if not hand and ((bar==13 and beat==3) or (bar==15 and 757<=local<1152)
+                         or (bar==25 and 360<=local<768)):
+            continue
         t = clock(tick)+delay
+        if not hand and bar==1:
+            # Ross 5.4–10.1 and 74.1–79.2. F sharp is an appoggiatura
+            # OVER the new bass. The two last notes lead to D.
+            offsets = ([.036,1.36,2.60,3.18,4.52,4.80] if again else
+                       [.067,1.26,2.48,2.96,4.17,4.41])
+            index = [0,384,724,768,1344,1440].index(local)
+            t = beats[4*j]+offsets[index]
+            hold = (offsets+[sum(pulse[j])])[index+1]-offsets[index]+(.076 if index<3 else .018)
+        if not hand and bar==2:
+            # 11.76, 12.01, 12.76. Lean into the upper neighbour each
+            # time, letting the two resolutions arrive after the off-beat.
+            offsets = [.052,.570,1.69,1.95,2.72,2.98,3.92]
+            index = [0,192,532,576,916,960,1344].index(local)
+            t = beats[4*j] + offsets[index] + (.064 if again and index in (2,4) else 0.)
+            hold = beats[4*j]+(offsets+[sum(pulse[j])])[index+1]-t+.045
+        if hand and bar==13 and beat==3:
+            t = beats[4*j+3] + ([0,.095,.162,.226] if again else [0,.127,.217,.331])[roll]
+            hold = pulse[j][beat] - (t-beats[4*j+3]) - (.37 if again else .19)
+        if bar==14:
+            t = beats[4*j]+([.0,.066,.14] if again else [.0,.058,.157])[roll if hand else 2]
+            hold = (3.22 if again else 1.87) - (t-beats[4*j])
+        if not hand and bar==15 and local==384:
+            hold = pulse[j][1]+.105
+        if hand and bar==15 and local==0:
+            hold = pulse[j][0] + (.23 if again else .13)
+        if hand and bar in (3,4,6,7,8,9,10,11,12,17,18,19,20,21,22):
+            # Dwell on the low finger, letting the top of the chord
+            # lift earlier. Anticipate big changes of position.
+            direction = 1 if (beat+int(again))%2==0 else -1
+            t += roll*((.033 if beat==0 else .022)+direction*.012)
+            hold += (.098 if not roll else -.076) - (.066 if beat==3 else 0.)
+        if bar in (5,8,23) and beat==0:
+            t += (.09 if again else .067) * (roll if hand else 1)
+        if not hand and bar in (4,7,11,12,13,16,17,18,19,20,21,22,24) and not trill:
+            # The high strand is played by different fingers from the
+            # intervening notes. Hold it across a leap, not across an
+            # unrelated harmony. See the finger reach check below.
+            slot = local%384//96
+            if 72<=key and end-tick<=96:
+                hold += (.229 if again else .17) if key>=77 else .066
+            if end-tick<=96:
+                t += ([.009,.019,-.026,-.039] if again else [.016,.038,-.003,-.018])[slot]
+            if bar in (17,18,19) and key>=77:
+                t += .044 if beat<2 else .018
+                hold = min(hold,.54 if again else .63)
+        if bar in (6,7,8,9,10,16,20,21) and not hand and local%384==0 and not trill:
+            t += (.041,.011,.052,-.005)[beat] * (-.6 if again else 1)
+        if bar in (4,5,12,14,22,24) and local>=1344 and not trill:
+            hold = min(hold,beats[4*j+4]-t-(.096 if again else .053))
+        # Light fingertips returning to the same key need not start
+        # from as high as the hand coming down onto a chord.
+        rise += (.002 if roll else 0.) + (-.003 if again and beat<=1 else .001)
+        if not hand and key>=77:
+            rise += .003 if beat in (0,2) else -.004
+        result.append(dict(key=key,hand=hand,tick=tick,bar=bar,playBar=j+1,on=t,
+                           off=t+max(.041,hold),rise=min(.040,rise)))
+    ornaments(result, beats, written)
+    return seat_fingers(result)
+
+
+def ornaments(result, beats, written):
+    """Alternative readings, in the player's layer only. See k208.md."""
+    def play(j,beat,dt,key,hold,rise,hand=0,tag='turn'):
+        t = beats[j*4+beat]+dt
+        k = min(383,round(384*dt/(beats[j*4+beat+1]-beats[j*4+beat])))
+        result.append(dict(key=key,hand=hand,tick=j*1536+beat*384+k,
+                           bar=written[j],playBar=j+1,on=t,off=t+hold,rise=rise,gesture=tag))
+
+    # 70.48–74.15. An improvised descent back into the opening tonic,
+    # absent at the second cadence. The step onto A doubles the octave.
+    for dt,key,hold,rise in [(2.13,54,.74,.038),(2.91,52,.90,.035),(3.84,50,.37,.026),
+                              (4.18,49,1.09,.032),(5.34,47,.37,.027)]:
+        b = next(i for i in range(4) if beats[53+i]-beats[52]>dt)
+        play(13,b,dt-(beats[52+b]-beats[52]),key,hold,rise,1,'descent')
+    play(14,0,0.,45,1.17,.034,1,'descent')
+
+    # 65.74 and 136.8. Unroll the lower hand *before* the double
+    # shake. Alternate pairs with a changing lead finger.
+    for j,offsets in [(12,[.45,.634,.761,.864,.952,1.054,1.137,1.241,1.333,1.432,1.559,1.687,1.86,2.154]),
+                      (26,[.30,.476,.610,.705,.792,.869,.958,1.04,1.122,1.212,1.300,1.429,1.571,1.787])]:
+        for i,at in enumerate(offsets):
+            keys = [(64,68),(63,66)][i%2] if i<12 else [(64,),(66,)][i-12]
+            length = (offsets[i+1] if i+1<len(offsets) else beats[j*4+4]-beats[j*4+3])-at
+            for r,key in enumerate(keys):
+                lead = r if i%2==0 else 1-r
+                play(j,3,at+lead*(.019 if i<3 else .009),key,length+.031,
+                     (.034 if i in (0,12) else .022)+.002*lead)
+
+    # 145.77 and 202.5. Lower neighbour (A sharp), then trill up
+    # from B. No double strike on B as it settles onto the next beat.
+    for j,offsets in [(28,[.144,.309,.450,.569,.657,.750,.834,.936]),
+                      (39,[.095,.247,.395,.526,.624,.709,.791,.881,.975,1.087])]:
+        for i,at in enumerate(offsets[:-1]):
+            play(j,2,at,70 if i==0 else (71 if i%2 else 73),
+                 offsets[i+1]-at+.026,.029 if i<2 else .021)
+        anchor = next(q for q in result if q['playBar']==j+1 and q['hand']==0 and q['tick']%1536==1152)
+        anchor['on']=beats[4*j+2]+offsets[-1]
+        anchor['gesture']='turn'
+
+    # 193.4 and 255.4. The final suspension grows longer on return.
+    # Leave more space at the start of the repeat, then accelerate into
+    # the turn, separate its two last notes, wait for the octave.
+    for j,offsets in [(38,[.016,.42,.59,.759,.91,1.053,1.182,1.304,1.411,1.53,1.644,1.739,1.876,2.189]),
+                      (49,[.032,.32,.557,.765,.937,1.104,1.26,1.414,1.555,1.692,1.822,1.99,2.15,2.302,2.477,3.131])]:
+        keys = [71,69]+[71,73]*((len(offsets)-4)//2)+[69,71]
+        for i,(at,key) in enumerate(zip(offsets,keys)):
+            end = offsets[i+1] if i+1<len(keys) else beats[4*j+2]-beats[4*j+1]-.094
+            play(j,1,at,key,end-at+(.018 if i<2 else .047),.035 if i<2 or i>=len(keys)-2 else .024)
+
+
+def seat_fingers(result):
+    """Enforce same-key returns across both voices and release overholds
+    that would require spanning more than an octave or a sixth finger."""
+    prior, hands = {}, [[],[]]
+    for e in sorted(result,key=lambda x:x['on']):
+        key = e['key']
         prev = prior.get(key)
-        if prev is not None:
-            t=max(t,prev['on']+max(.041,prev['rise']+.003)+.051)
-            prev['off']=min(prev['off'],t-.051)
-        event = dict(key=key,hand=hand,tick=tick,bar=bar,playBar=j+1,on=t,
-                     off=t+max(.041,hold),rise=rise)
-        prior[key]=event
-        result.append(event)
+        if prev:
+            e['on'] = max(e['on'],prev['on']+max(.041,prev['rise']+.003)+.051)
+            prev['off'] = min(prev['off'],e['on']-.051)
+        prior[key] = e
+        e['off'] = max(e['off'],e['on']+max(.041,e['rise']+.003))
+        held = hands[e['hand']]
+        held[:] = [q for q in held if q['off']>e['on']]
+        while len(held)>=5 or any(abs(q['key']-key)>12 for q in held):
+            distant=[q for q in held if abs(q['key']-key)>12]
+            q = (distant or held)[0]
+            q['off']=max(q['on']+max(.041,q['rise']+.003),e['on']-.024)
+            held.remove(q)
+        held.append(e)
+    for e in result:
+        down=[q['key'] for q in result if q['hand']==e['hand'] and q['on']<=e['on']<q['off']]
+        assert len(down)<=5 and max(down)-min(down)<=12 and len(set(down))==len(down)
     return sorted(result,key=lambda e:e['on']),max(x['off'] for x in result)+3.
 
 
@@ -305,11 +440,17 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
             if metal:
                 h = p['leaf_thickness_m']
                 thickness = (h+(p['leaf_tip_m']-h)*fraction)*(p['second_ratio'] if rank else 1.)
+            arm = p['pivot_to_nut_m']+pluck
+            lift = p['travel_m']*(arm-rank*p['register_gap_m'])/arm
+            # Regulate the two quill edges level at half dip. The key
+            # moves them different distances before and after that point.
+            base = p['clearance_m']+.5*(lift-p['travel_m'])
             wires.append(dict(key=key, x=x, overlap=p['overlap_m']*diameter/.00029,
+                              lift=lift,
                               thickness=thickness,
                               length=length, diameter=diameter, mu=mu, ei=ei, tension=tension,
                               brass=brass, pluck=pluck-rank*p['register_gap_m'],
-                              clearance=p['clearance_m']+rank*p['stagger_m']))
+                              clearance=base+rank*p['stagger_m']))
     notes, seconds = performance(study)
     p['bridge_ei'] = 0. if flexible else p['bridge_modulus_pa']*p['bridge_width_m']*p['bridge_height_m']**3/12
     out.mkdir(parents=True, exist_ok=True)
@@ -328,6 +469,7 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
         if metal:
             print('mechanism',*(p[k] for k in ('rho','el','eta','follower_kg','vent_y',
                   'leaf_thickness_m','leaf_tip_m','second_ratio','proof_pa')), file=f)
+        print('geometry',*(p[k] for k in ('pivot_to_nut_m','hinge_m','overhang_m','lid_rad')),file=f)
     with (out/'layout.json').open('x') as f:
         json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=ribs,
                        seconds=seconds), f, separators=(',',':'))
@@ -341,24 +483,32 @@ def verified(directory):
     files = {'layout.json','assembly.txt','pressure.f32','action.f32',
              'escapes.tsv','frames.f32','nodes.tsv','air.f32','exchange.f32',
              'shapes.f32','radiation.f32','chamber.f32',
-             'cycles.f32','player.f32','chamber-seat.f32','dry.f64'}
-    signed = {name: sha for sha, name in read(directory/'take.sha256')}
-    if signed.keys() != files:
+             'cycles.f32','player.f32','chamber-seat.f32','dry.f64','echo.f32','contact.f32'}
+    manifest = (directory/'take.sha256').read_bytes()
+    rows = rows_of(manifest.decode())
+    signed = {name: sha for sha, name in rows}
+    if signed.keys() != files or len(rows) != len(files):
         raise ValueError('incomplete solve')
+    # Keep exactly the bytes that passed verification. Reopening 1.7 GB
+    # per performance from removable storage also risks mixing two solves
+    # if the path changes between verification and quantisation.
+    data = {}
     for name, sha in signed.items():
-        if digest((directory/name).read_bytes()) != sha:
+        blob = (directory/name).read_bytes()
+        if digest(blob) != sha:
             raise ValueError(f'{directory}/{name} belongs to another solve')
-    return digest((directory/'take.sha256').read_bytes())
+        if name != 'player.f32':  # already propagated to chamber-seat
+            data[name] = blob
+    return digest(manifest), data
 
 
-def wavefronts(directory, info, total):
+def wavefronts(raw, info, total):
     """Undo both moving-end lifts on 49 spatial stations of each string.
 
     The first 16 ms at 2 kHz is an inspection of saved positions. There
     is no interpolation from key travel and no audio reconstruction.
     """
     import numpy as np
-    raw = np.fromfile(directory/'shapes.f32','<f4')
     cursor = 0
     wave = np.zeros((total,33,2,49),'<i2')
     valid = np.zeros((total,33),bool)
@@ -416,7 +566,7 @@ def harmonics(info, pcm, channels):
     return values
 
 
-def dry_modes(directory, signed):
+def dry_modes(directory, signed, data):
     """Mass-orthogonal analysis of actual velocity snapshots.
 
     The dry plate includes the stiffness and inertia of the bridge and
@@ -426,7 +576,7 @@ def dry_modes(directory, signed):
     import numpy as np
     from scipy.linalg import eigh
     size = signed.shape[1]
-    raw = np.fromfile(directory/'dry.f64','<f8').reshape(size+1,size)
+    raw = np.frombuffer(data,'<f8').reshape(size+1,size)
     mass = raw[0]
     stiffness = raw[1:]
     assert np.all(mass>0) and np.allclose(stiffness,stiffness.T,rtol=1e-11,atol=1e-7)
@@ -455,16 +605,18 @@ def dry_modes(directory, signed):
 def package(directory, target):
     """One pressure calibration and one set of display units for both materials."""
     import numpy as np
-    take = verified(directory)
-    info = json.loads((directory/'layout.json').read_text())
-    info.update(id=take, assets={}, nodes=np.loadtxt(directory/'nodes.tsv',dtype=int).tolist())
-    n, count, size = map(int, (directory/'assembly.txt').read_text().splitlines()[0].split())
+    take, inputs = verified(directory)
+    def samples(name):
+        return np.frombuffer(inputs.pop(name+'.f32'),'<f4')
+    info = json.loads(inputs.pop('layout.json'))
+    info.update(id=take, assets={}, nodes=np.loadtxt(io.BytesIO(inputs.pop('nodes.tsv')),dtype=int).tolist())
+    n, count, size = map(int, inputs.pop('assembly.txt').splitlines()[0].split())
     ranks = info['card']['ranks']
     if ranks != 2:
         raise ValueError('The comparison view requires both 8-foot registers')
     assert count == len(info['events'])*ranks and n == len(info['wires'])
     assert size == round(info['seconds']*RATE)
-    slips = sorted(read(directory/'escapes.tsv'),key=lambda s:int(s[0]))
+    slips = sorted(rows_of(inputs.pop('escapes.tsv').decode()),key=lambda s:int(s[0]))
     assert len(slips) == count
     info['escapes'] = []
     for index, row in enumerate(slips):
@@ -478,7 +630,7 @@ def package(directory, target):
     # independent of all 1,962 plate cells. Page boundaries never cut audio.
     def publish(key, data, rows=None):
         if rows is not None:
-            block = 64 if key in ('jack','wave','cycle') else 480
+            block = 64 if key in ('jack','wave','cycle','edge','flight') else 480
             assert len(data)%rows==0
             stride=len(data)//rows
             for i in range(0,rows,block):
@@ -492,11 +644,12 @@ def package(directory, target):
             stream.write(data)
         info['assets'][key] = dict(file=name,sha=sha,take=take,decoded=decoded)
 
-    pressure = np.memmap(directory/'radiation.f32','<f4','r').reshape(size,12)
-    direct = np.fromfile(directory/'pressure.f32','<f4').reshape(size,2)
+    pressure = samples('radiation').reshape(size,12)
+    direct = samples('pressure').reshape(size,2)
     assert np.array_equal(direct,pressure[:,1:3])
-    room = np.fromfile(directory/'chamber.f32','<f4').reshape(size,2)
-    seat = np.fromfile(directory/'chamber-seat.f32','<f4')
+    del direct
+    room = samples('chamber').reshape(size,2)
+    seat = samples('chamber-seat')
     assert seat.size==size
     for key, mic in [('direct',pressure[:,0]), ('room',room), ('seat',seat)]:
         channels = 2 if mic.ndim==2 else 1
@@ -520,7 +673,7 @@ def package(directory, target):
 
     # Trailing 800-sample windows. Jack height is linear, stored energy
     # and board speed use fixed square-root bins. Zero stays zero.
-    frames = np.fromfile(directory/'frames.f32','<f4').reshape(size//800,3*n+len(info['nodes']))
+    frames = samples('frames').reshape(size//800,3*n+len(info['nodes']))
     assert np.isfinite(frames).all()
     fields = np.concatenate((frames[:,:3*n:3]/info['card']['travel_m'],
                              np.sqrt(frames[:,1:3*n:3]/.001),
@@ -534,7 +687,7 @@ def package(directory, target):
     cells = {}
     info['airMap'] = [cells.setdefault(((x-1)//4,(y-1)//4),len(cells)) for x,y in info['nodes']]
     info['volumes'] = len(cells)
-    air = np.fromfile(directory/'air.f32','<f4').reshape(size//800,2+2*len(cells))
+    air = samples('air').reshape(size//800,2+2*len(cells))
     assert np.isfinite(air).all()
     # Signed fixed point on the pressure map. Keep flux and work in SI.
     publish('breath',air[:,:2].tobytes())
@@ -543,8 +696,47 @@ def package(directory, target):
         if not np.isfinite(scaled).all() or abs(scaled).max()>=32768:
             raise ValueError(f'{name} out of range')
         publish(name,scaled.astype('<i2').tobytes(),len(values))
+    # The same sample clock on both sides of a key. Keep the last
+    # four milliseconds before the earlier escape, then another 320
+    # samples including both unloads. Never infer a slip from a graph.
+    release = np.array([e[0] for e in info['escapes']]).reshape(-1,2)
+    first = release.min(axis=1)
+    on = np.array([round(e['on']*RATE) for e in info['events']])
+    assert (release.max(axis=1)-first).max()<320
+    contact = samples('contact').reshape(-1,10)
+    ids = contact[:,0].astype('i4')
+    step = contact[:,1].astype('i4')-(first-on)[ids//2]+192
+    mask = (step>=0)&(step<512)
+    at = ids[mask]*512+step[mask]
+    assert len(at)==count*512 and np.all(np.bincount(at)==1)
+    edge = np.empty((count*512,8),'<f4')
+    edge[at] = contact[mask,2:]
+    edge = edge.reshape(count,512,8)
+    free = release.ravel()-np.repeat(first,2)+192
+    assert (edge[np.arange(count),free-1,5]>0).all()
+    assert not np.any(edge[np.arange(count),free,5:7])
+    quantize('edge',edge,[2e6,4e6,4e6,4e6,4e6,20000,40000,10000])
+
+    # Positive pressure reflection on a rigid lid can still cancel a
+    # direct wave. Retain both signed contributions at the close mic.
+    # A row per *key*, indexed twice as wide as a per-jack page.
+    echo = samples('echo').reshape(size,3)
+    when = first[:,None]+np.arange(769)
+    flight = np.stack((pressure[when,0]-echo[when,0],echo[when,0]),axis=-1)
+    quantize('flight',flight.reshape(count,769),16384)
+    # One common scale for nine outgoing sectors, the near sum and
+    # both component pressures, chamber L/R and the player's seat.
+    # Integrate after summing signed pressures, never sum the RMS.
+    field = np.empty((len(frames),15),'<f4')
+    for i in range(0,len(field),120):
+        span = slice(800*i,800*min(i+120,len(field)))
+        wave = np.column_stack((pressure[span,3:],pressure[span,0],echo[span,0],
+                                pressure[span,0]-echo[span,0],room[span],seat[span]))
+        field[i:i+120] = np.sqrt(np.mean(wave.reshape(-1,800,15)**2,axis=1,dtype=float))
+    quantize('rays',np.sqrt(field),20000)
+    del contact,ids,step,mask,edge,flight,echo,when,pressure,room,seat
     quantize('air',air[:,2:],500)
-    exchange=np.fromfile(directory/'exchange.f32','<f4').reshape(frames.shape)
+    exchange=samples('exchange').reshape(frames.shape)
     # Signed square roots preserve the sign of power reversals and the
     # common scale across instruments. Autoscaling is confined to drawing.
     power=exchange[:,:3*n].reshape(-1,n,3)
@@ -552,17 +744,17 @@ def package(directory, target):
     info['work'] = float(power[:,:,:2].sum(dtype=float)/60)
     quantize('port',np.sign(power)*np.sqrt(abs(power)),[80000,80000,16000])
     signed=exchange[:,3*n:]
-    info['frequencies'], shapes = dry_modes(directory,signed)
+    info['frequencies'], shapes = dry_modes(directory,signed,inputs.pop('dry.f64'))
     publish('modes',shapes)
     # Signed velocity snapshots at t = 800, 1600, ... . Split for hosting.
     motion=np.clip(np.sign(signed)*np.sqrt(abs(signed)/.10),-1,1)
     publish('motion',np.rint(motion*127).astype('i1').tobytes(),len(signed))
-    wave=wavefronts(directory,info,count)
+    wave=wavefronts(samples('shapes'),info,count)
     publish('wave',wave.tobytes(),count)
 
     # Two collocated components of force and velocity at every bridge
     # landing. One 16 ms interval per slip, including both endpoints.
-    cycle = np.fromfile(directory/'cycles.f32','<f4').reshape(-1,6)
+    cycle = samples('cycles').reshape(-1,6)
     slot = cycle[:,0].astype(int)*769+cycle[:,1].astype(int)
     assert len(slot)==count*769 and np.all((cycle[:,1]>=0)&(cycle[:,1]<=768))
     assert np.array_equal(np.bincount(slot),np.ones(count*769,dtype=int))
@@ -572,7 +764,8 @@ def package(directory, target):
 
     # Slip is usually over inside one video frame. Keep a separate
     # 8 kHz strip from every jack including the one-way return.
-    trace = np.fromfile(directory/'action.f32','<f4').reshape(-1,9)
+    trace = samples('action').reshape(-1,9)
+    assert not inputs
     assert np.isfinite(trace).all()
     ids = trace[:,0].astype(int)
     ticks = trace[:,1].astype(int)

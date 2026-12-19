@@ -214,7 +214,62 @@ function lacquer(side: boolean, metal: boolean) {
   });
 }
 
-export function decoration(root: T.Group, side: T.Vector2[], width: number, ratio = 1) {
+// Sweep one continuous moulding. At each station the two adjacent faces
+// end in exactly the same mitre plane, including at the spine and tail.
+// Offsets are measured normal to each segment, not along its bisector.
+export function moulding(path: T.Vector2[], profile: [number, number][], closed = false) {
+  const n = path.length;
+  const direction = (i: number) => {
+    const d = path[(i + 1) % n]!.clone().sub(path[i]!).normalize();
+    return new T.Vector2(-d.y, d.x);
+  };
+  const mitres = path.map((_, i) => {
+    if (!closed && i === 0) return direction(0);
+    if (!closed && i === n - 1) return direction(n - 2);
+    const a = direction((i + n - 1) % n),
+      b = direction(i);
+    const bisector = a.add(b);
+    return bisector.divideScalar(bisector.dot(b));
+  });
+  const vertices: number[] = [],
+    uv: number[] = [];
+  const vertex = (i: number, k: number, distance: number) => {
+    const [r, y] = profile[k]!,
+      a = path[i]!,
+      m = mitres[i]!;
+    vertices.push(a.x + m.x * r, y, -a.y - m.y * r);
+    uv.push(distance / 0.982, 1 - k / (profile.length - 1));
+  };
+  let s = 0;
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const j = (i + 1) % n,
+      end = s + path[i]!.distanceTo(path[j]!);
+    for (let k = 1; k < profile.length; k++) {
+      vertex(i, k - 1, s);
+      vertex(j, k - 1, end);
+      vertex(i, k, s);
+      vertex(i, k, s);
+      vertex(j, k - 1, end);
+      vertex(j, k, end);
+    }
+    s = end;
+  }
+  const g = new T.BufferGeometry();
+  g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+  g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+  g.computeVertexNormals();
+  return g;
+}
+
+export const floorY = -0.817;
+export function decoration(
+  root: T.Group,
+  side: T.Vector2[],
+  width: number,
+  card: { scale_ratio?: number; lid_rad: number; hinge_m: number },
+  caseWood: T.Material,
+) {
+  const ratio = card.scale_ratio ?? 1;
   const metal = ratio !== 1;
   const goldLeaf = new T.MeshStandardMaterial({ color: gold, metalness: 0.61, roughness: 0.27 });
   const patina = new T.MeshStandardMaterial({ color: 0x885022, metalness: 0.56, roughness: 0.38 });
@@ -232,6 +287,19 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number, rati
   function bead(r: number, t: number, m: T.Material, x: number, y: number, z: number) {
     add(new T.TorusGeometry(r, t, 6, 28).rotateX(Math.PI / 2), m, x, y, z);
   }
+  // The case sits in a separate underframe, with a rail below the keybed.
+  const yAt = (y: number) => -0.129 + (y + 0.129) * ((-floorY - 0.129) / 0.498);
+  const leg = metal ? goldLeaf : caseWood;
+  add(new T.BoxGeometry(width - 0.068, 0.049, 0.038), leg, width / 2, -0.155, 0.219);
+  add(new T.BoxGeometry(width - 0.06, 0.003, 0.041), goldLeaf, width / 2, -0.174, 0.219);
+  add(new T.BoxGeometry(0.036, 0.044, 0.35), leg, width - 0.05, -0.154, 0.047);
+  add(
+    new T.BoxGeometry(0.036, 0.044, 0.219 + 1.386 * ratio),
+    leg,
+    0.045,
+    -0.154,
+    (0.219 - 1.386 * ratio) / 2,
+  );
   // Tapered legs with parting beads, neck mouldings and longitudinal flutes.
   for (const [x, z] of [
     [0.043, 0.219],
@@ -261,10 +329,10 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number, rati
     ];
     add(
       new T.LatheGeometry(
-        profile.map((p) => new T.Vector2(...p)),
+        profile.map(([r, y]) => new T.Vector2(r! * 1.1, yAt(y!))),
         36,
       ),
-      goldLeaf,
+      leg,
       x,
       0,
       z,
@@ -278,74 +346,72 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number, rati
       [-0.194, 0.036],
       [-0.157, 0.043],
     ] as const) {
-      bead(r, 0.0025, patina, x, y, z);
-      bead(r, 0.002, goldLeaf, x, y + 0.003, z);
+      bead(r * 1.1, 0.0025, patina, x, yAt(y), z);
+      bead(r * 1.1, 0.002, goldLeaf, x, yAt(y) + 0.004, z);
     }
     for (let i = 0; i < 16; i++) {
       const a = (2 * Math.PI * i) / 16;
       add(
-        new T.CylinderGeometry(0.0032, 0.0019, 0.281, 5).rotateX(0.033).rotateY(a),
-        patina,
-        x + 0.017 * Math.sin(a),
-        -0.401,
-        z + 0.017 * Math.cos(a),
+        new T.CylinderGeometry(0.0018, 0.0011, yAt(-0.26) - yAt(-0.542), 6).rotateX(0.03).rotateY(a),
+        i % 2 ? leg : patina,
+        x + 0.0187 * Math.sin(a),
+        yAt(-0.401),
+        z + 0.0187 * Math.cos(a),
       );
       add(
         new T.SphereGeometry(0.007, 8, 6).scale(0.89, 2.5, 0.89),
         goldLeaf,
-        x + 0.036 * Math.sin(a),
-        -0.177,
-        z + 0.036 * Math.cos(a),
+        x + 0.041 * Math.sin(a),
+        yAt(-0.177),
+        z + 0.041 * Math.cos(a),
       );
     }
   }
-  // Continuous fascia with distance-based UVs. Transverse depth is positive
-  // from the keyboard into the case. Join normals follow the curved rim.
-  const vertices: number[] = [],
-    uv: number[] = [],
-    faces: number[] = [];
-  let arc = 0;
-  for (let j = 0; j < side.length; j++) {
-    const a = side[Math.max(0, j - 1)]!,
-      b = side[j]!,
-      c = side[Math.min(side.length - 1, j + 1)]!;
-    const d = c.clone().sub(a).normalize();
-    arc += a.distanceTo(b);
-    for (const t of [0, 1]) {
-      vertices.push(b.x - d.y * 0.012, -0.107 + t * 0.156, -b.y - d.x * 0.012);
-      uv.push(arc / 0.982, t);
-    }
-    const k = 2 * j;
-    if (k) faces.push(k - 2, k, k - 1, k - 1, k, k + 1);
-    if (j === 0) continue;
-    const mid = a.clone().lerp(b, 0.5),
-      angle = Math.atan2(b.x - a.x, a.y - b.y);
-    for (const [y, w, h, m] of [
-      [-0.145, 0.053, 0.039, patina],
-      [-0.131, 0.056, 0.008, goldLeaf],
-      [-0.159, 0.056, 0.009, goldLeaf],
-      [0.055, 0.031, 0.004, goldLeaf],
-    ] as const)
-      add(new T.BoxGeometry(w, h, b.distanceTo(a) + 0.003).rotateY(angle), m, mid.x, y, -mid.y);
-    const piecesN = Math.ceil(b.distanceTo(a) / 0.011);
-    for (let i = 0; i < piecesN; i++) {
-      const p = a.clone().lerp(b, i / piecesN);
-      add(new T.SphereGeometry(0.0048, 6, 4), goldLeaf, p.x - d.y * 0.026, -0.146, -p.y - d.x * 0.026);
-    }
-  }
-  const fascia = new T.BufferGeometry();
-  fascia.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
-  fascia.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
-  fascia.setIndex(faces);
-  fascia.computeVertexNormals();
+  // A single skin from liner to lip to painted frieze to the stand.
+  // The frieze itself is the wall, with no second wall behind it.
+  const trim = (material: T.Material, ...profile: [number, number][]) =>
+    add(moulding(side, profile), material, 0, 0, 0);
+  trim(caseWood, [-0.009, -0.111], [-0.009, 0.051], [-0.011, 0.054], [-0.011, 0.058]);
+  trim(
+    goldLeaf,
+    [-0.011, 0.058],
+    [-0.009, 0.06],
+    [0.012, 0.06],
+    [0.014, 0.058],
+    [0.014, 0.055],
+    [0.01, 0.052],
+  );
+  trim(caseWood, [0.01, 0.052], [0.01, 0.047], [0.012, 0.045]);
+  trim(goldLeaf, [0.012, 0.045], [0.012, 0.043], [0.009, 0.042]);
+  const fascia = moulding(side, [
+    [0.009, 0.042],
+    [0.009, -0.101],
+  ]);
   const finish = lacquer(true, metal);
   finish.map!.wrapS = T.RepeatWrapping;
-  root.add(new T.Mesh(fascia, finish));
+  add(fascia, finish, 0, 0, 0);
+  trim(goldLeaf, [0.009, -0.101], [0.012, -0.103], [0.012, -0.105], [0.009, -0.106]);
+  trim(caseWood, [0.009, -0.106], [0.009, -0.113], [0.016, -0.12]);
+  trim(goldLeaf, [0.016, -0.12], [0.018, -0.122], [0.018, -0.126], [0.015, -0.129], [0, -0.13]);
+  trim(
+    leg,
+    [-0.018, -0.131],
+    [0.012, -0.131],
+    [0.015, -0.136],
+    [0.015, -0.163],
+    [0.012, -0.168],
+    [-0.018, -0.168],
+    [-0.018, -0.131],
+  );
+  for (const x of [0, width]) {
+    add(new T.BoxGeometry(0.019, 0.189, 0.003), caseWood, x, -0.035, -side[0]!.y + 0.0015);
+    add(new T.BoxGeometry(0.021, 0.005, 0.004), goldLeaf, x, 0.057, -side[0]!.y + 0.002);
+  }
   // Hinge, crown and two bands of gilding on the inner face.
   const lid = new T.Group();
-  lid.rotation.z = 1.015;
-  lid.position.y = 0.069;
-  const length = side[1]!.y + 0.262;
+  lid.rotation.z = card.lid_rad ?? 1.015;
+  lid.position.y = card.hinge_m ?? 0.069;
+  const length = side[1]!.y - side[0]!.y;
   const panelShape = new T.Shape(side);
   const shell = new T.Mesh(
     new T.ExtrudeGeometry(panelShape, { depth: 0.014, bevelEnabled: false }).rotateX(-Math.PI / 2),
@@ -354,27 +420,40 @@ export function decoration(root: T.Group, side: T.Vector2[], width: number, rati
   shell.castShadow = true;
   const art = new T.ShapeGeometry(panelShape),
     tex = art.getAttribute("uv");
-  for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) + 0.262) / length, tex.getX(i) / width);
+  for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) - side[0]!.y) / length, tex.getX(i) / width);
   const painting = new T.Mesh(art.rotateX(-Math.PI / 2), lacquer(false, metal));
   painting.position.y = -0.001;
   lid.add(shell, painting);
-  const rails: T.BufferGeometry[] = [];
-  const outline = side.concat([side[0]!]);
-  for (let i = 1; i < outline.length; i++) {
-    const a = outline[i - 1]!,
-      b = outline[i]!;
-    const bar = new T.Mesh(new T.BoxGeometry(0.018, 0.022, a.distanceTo(b) + 0.003), goldLeaf);
-    bar.rotation.y = Math.atan2(b.x - a.x, a.y - b.y);
-    bar.position.set((a.x + b.x) / 2, 0.005, -(a.y + b.y) / 2);
-    bar.updateMatrix();
-    rails.push(bar.geometry.applyMatrix4(bar.matrix));
-  }
-  lid.add(new T.Mesh(mergeGeometries(rails), goldLeaf));
+  lid.add(
+    new T.Mesh(
+      moulding(
+        side,
+        [
+          [-0.008, 0.014],
+          [-0.006, 0.016],
+          [0.003, 0.016],
+          [0.006, 0.013],
+          [0.006, -0.001],
+          [0.004, -0.004],
+          [-0.002, -0.005],
+          [-0.005, -0.003],
+          [-0.012, -0.003],
+          [-0.014, -0.001],
+        ],
+        true,
+      ),
+      goldLeaf,
+    ),
+  );
   for (const z of [0.208, -0.18, -0.87 * ratio, -1.297 * ratio]) {
     add(new T.CylinderGeometry(0.007, 0.007, 0.039, 16).rotateX(Math.PI / 2), goldLeaf, 0, 0.066, z);
   }
   const lower = v(width - 0.035, 0.057, 0.036),
-    upper = v(0.73 * Math.cos(lid.rotation.z), 0.068 + 0.73 * Math.sin(lid.rotation.z), 0.036);
+    upper = v(
+      0.73 * Math.cos(lid.rotation.z),
+      lid.position.y - 0.001 + 0.73 * Math.sin(lid.rotation.z),
+      0.036,
+    );
   const shaft = new T.Mesh(new T.CylinderGeometry(0.004, 0.007, lower.distanceTo(upper), 16), patina);
   shaft.quaternion.setFromUnitVectors(v(0, 1, 0), upper.clone().sub(lower).normalize());
   shaft.position.lerpVectors(lower, upper, 0.5);
@@ -532,17 +611,22 @@ export function platform(root: T.Scene, width: number) {
     b.fillStyle = "#503927";
     b.fillRect(0, y + 1, 4096, 2);
   }
+  // Keep the wall in the penumbra. The lacquer and pale wood should
+  // catch the eye before the sconces do, especially at playing distance.
   const surround = new T.Mesh(
     new T.CylinderGeometry(2.78, 2.78, 3.35, 96, 1, true),
-    new T.MeshBasicMaterial({ map: finishPainting(b, 8), side: T.BackSide }),
+    new T.MeshBasicMaterial({ map: finishPainting(b, 8), color: 0x645348, side: T.BackSide }),
   );
-  surround.position.set(0.43, 1.044, -0.51);
+  surround.position.set(0.43, floorY + 1.673, -0.51);
   const stage = new T.Group();
   stage.add(surround);
   root.add(stage);
-  const floor = new T.Mesh(new T.PlaneGeometry(6, 6), new T.MeshBasicMaterial({ map: finishPainting(c, 8) }));
+  const floor = new T.Mesh(
+    new T.PlaneGeometry(6, 6),
+    new T.MeshBasicMaterial({ map: finishPainting(c, 8), color: 0xb5a19c }),
+  );
   floor.rotation.x = -Math.PI / 2;
-  floor.position.set(0.43, -0.629, -0.51);
+  floor.position.set(0.43, floorY, -0.51);
   floor.receiveShadow = true;
   stage.add(floor);
   return stage;

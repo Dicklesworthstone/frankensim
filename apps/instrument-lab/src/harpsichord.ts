@@ -10,6 +10,8 @@ import {
   scopes,
   wave,
   cycle,
+  release,
+  radiation,
   modes,
   pickPattern,
   labels,
@@ -31,6 +33,7 @@ type Asset = {
   outline: number[];
 };
 type Stroke = {
+  gesture?: string;
   key: number;
   hand: number;
   tick: number;
@@ -60,6 +63,9 @@ export type Probes = {
   wanted: Map<string, string>;
   pending: Set<string>;
   cycle: Int16Array;
+  rays: Int16Array;
+  edge: Int16Array;
+  flight: Int16Array;
   field: Uint8Array;
   jack: Int16Array;
   wave: Int16Array;
@@ -165,6 +171,9 @@ async function loadProbes(t: Take): Promise<Probes> {
     motion: new Int8Array(0),
     modes: new Float32Array(0),
     cycle: new Int16Array(0),
+    edge: new Int16Array(0),
+    rays: new Int16Array(0),
+    flight: new Int16Array(0),
     jack: new Int16Array(0),
     wave: new Int16Array(0),
     air: new Int16Array(0),
@@ -186,7 +195,8 @@ function measurements(frame: number, event: number) {
   let available = true;
   const frames = Math.floor(Math.round(t.seconds * t.rate) / 800);
   function need(
-    key: "port" | "board" | "motion" | "air" | "wave" | "jack" | "cycle" | "modes",
+    key:
+      "port" | "board" | "motion" | "air" | "wave" | "jack" | "cycle" | "modes" | "edge" | "rays" | "flight",
     width: number,
     stroke = false,
   ) {
@@ -240,7 +250,7 @@ function measurements(frame: number, event: number) {
     !concert &&
     (view === "bridge" ||
       view === "field" ||
-      (view === "case" && showLabels && shot === "full" && frame >= 0))
+      (view === "case" && showLabels && (shot === "full" || shot === "desk") && frame >= 0))
   )
     need("port", 3 * t.wires.length);
   if (view === "air" || view === "field") {
@@ -250,6 +260,11 @@ function measurements(frame: number, event: number) {
   if (view === "jack") need("jack", 705 * 5, true);
   if (view === "wire") need("wave", 33 * 2 * 49, true);
   if (view === "cycle") need("cycle", 769 * 4, true);
+  if (view === "release") need("edge", 512 * 8, true);
+  if (view === "sound") {
+    if (paths) need("flight", 769, true);
+    else need("rays", 15);
+  }
   if (view === "modes") need("modes", 24);
   return available;
 }
@@ -371,6 +386,8 @@ function describe() {
   cutawayCaption();
 }
 function storyFor(v: View) {
+  if (v === "sound" && paths)
+    return "Watch an example pulse take two routes at 343 m/s. Below, all cells contribute. Blue bands mark opposing pressures. Scrub across one and see how the reflected wave changes the sum. The separate pressure scope follows your selected listener.";
   if (!take) return descriptions[v][1];
   if (v === "air")
     return (
@@ -527,12 +544,30 @@ let partial = 1,
   loop = false,
   selected = -1,
   layer: Layer = "rms",
-  shot: "full" | "rose" | "pluck" | "lid" = "full",
+  shot: "full" | "desk" | "rose" | "pluck" | "lid" = "desk",
   band = 0,
   showLabels = true;
 let starts = [0],
   loopBar = 0;
 let split: CrossSection | undefined;
+let paths = false;
+let previewUntil = 0;
+const path: View[] = ["release", "wire", "cycle", "bridge", "field", "air", "sound", "spectrum"];
+const pathNames = [
+  "last touch",
+  "string",
+  "bridge force",
+  "power",
+  "board",
+  "case air",
+  "listener",
+  "spectrum",
+];
+const microscope = (v: View) => ["jack", "release", "sound", "wire", "cycle"].includes(v);
+const sampleView = () => view === "release" || view === "cycle" || (view === "sound" && paths);
+const active = (id: string) => el(id).getAttribute("aria-pressed") === "true";
+const earlierSlip = (i: number) => Math.min(take.escapes[2 * i]![0], take.escapes[2 * i + 1]![0]);
+const slipMark = (i: number) => 192 + take.escapes[2 * i + Number(rank.value)]![0] - earlierSlip(i);
 let codes = new Int16Array(),
   envelope = new Float32Array();
 const now = () => {
@@ -540,7 +575,7 @@ const now = () => {
   const raw = (context.currentTime - origin) * rate;
   const a = starts[loopBar]!,
     b = starts[loopBar + 1]!;
-  return loop && raw >= b ? a + ((raw - a) % (b - a)) : clamp(raw, take.seconds);
+  return source.loop && raw >= b ? a + ((raw - a) % (b - a)) : clamp(raw, take.seconds);
 };
 const barAt = (s: number) => {
   const i = starts.findIndex((b) => b > s);
@@ -574,7 +609,7 @@ function start() {
   }
   slow = 0;
   manual = false;
-  pinned = false;
+  pinned = previewUntil > 0;
   if (position >= take.seconds) position = 0;
   source = context.createBufferSource();
   source.buffer = buffer;
@@ -582,18 +617,30 @@ function start() {
   rate = speed();
   source.playbackRate.value = rate;
   loopBar = barAt(position);
-  source.loop = loop;
-  if (loop) {
+  source.loop = loop && !previewUntil;
+  if (source.loop) {
     source.loopStart = starts[loopBar]!;
     source.loopEnd = starts[loopBar + 1]!;
   }
   origin = context.currentTime - position / rate;
   source.onended = () => {
     stop();
-    position = take.seconds;
+    if (previewUntil) {
+      previewUntil = 0;
+      focus(inspectIndex);
+      if (
+        view === "bridge" ||
+        view === "air" ||
+        view === "field" ||
+        view === "spectrum" ||
+        (view === "sound" && !paths)
+      )
+        position += 0.08;
+    } else position = take.seconds;
     wake();
   };
-  source.start(0, position);
+  if (previewUntil > position) source.start(0, position, previewUntil - position);
+  else source.start(0, position);
   wake();
   playState(true);
 }
@@ -601,6 +648,7 @@ function move(t: number) {
   if (!ready) return;
   const playing = !!source || waitingForSound;
   stop();
+  previewUntil = 0;
   slow = 0;
   manual = false;
   pinned = false;
@@ -611,8 +659,10 @@ function move(t: number) {
 }
 function toggle() {
   if (!ready) return;
-  if (source || waitingForSound) stop();
-  else {
+  if (source || waitingForSound) {
+    stop();
+    previewUntil = 0;
+  } else {
     void context.resume();
     start();
   }
@@ -630,6 +680,14 @@ const descriptions: Record<View, [string, string]> = {
     "Stroke microscope · Samples every 0.125 ms",
     "The tip bends until the wire slides over its edge. Compare the solid force curve with the dashed one for its partner. Choose Return to follow the falling jack. The model bypasses the tip on the way down.",
   ],
+  release: [
+    "Last touch → First free · Each step is 20.83 µs",
+    "Both jacks share one key and one clock. The wire slides along a shortening quill until contact ends. Arrows show the two force components at the wire. Compare their fall with the tension that remains in the ringing string.",
+  ],
+  sound: [
+    "Nine directions · Each ring is one 16.7 ms pressure window",
+    "Look along the rim from the player’s seat. Eight spokes sample the outgoing wave above the horizon. The centre points straight up. The lid screens some directions and sends a second wave into others. Open Lid paths to see the waves add at the close microphone.",
+  ],
   wire: [
     "After release · 49 positions · Vertical scale enlarged",
     "The bend travels to both ends and reflects. Each dot comes from the wire’s transverse modes and moving endpoints. Faint curves show earlier shapes. A half millisecond separates snapshots, so fast partials may look slower.",
@@ -644,7 +702,7 @@ const descriptions: Record<View, [string, string]> = {
   ],
   bridge: [
     "Gold into the board · Blue back into a wire · 16.7 ms mean",
-    "Each disc sits at a bridge contact. The pair of strings pull in opposite lateral directions. Their combined power includes both vertical motion and rocking. Select a pair to hold both readings, or follow the largest delivery and return.",
+    "Follow the arrows. Gold carries power into the board, blue back to a string. The bars show the last 0.8 seconds of net power, with the signed work above. Select a key to isolate its pair. Both lift and roll contribute.",
   ],
   field: [
     "Select a point to hold its trace · RMS or signed velocity",
@@ -668,10 +726,14 @@ const descriptions: Record<View, [string, string]> = {
   ],
 };
 function cutawayCaption() {
+  el("relief").hidden = !split;
   el("openCase").setAttribute("aria-pressed", String(!!split));
   if (!split) return;
   el("explain").textContent =
-    "Above, height plots board speed at 4 mm per mm/s. Below, pressure colours the air volumes. The ribs and bridge sit between them for orientation. Select a point on the " +
+    (active("relief")
+      ? "Above, height plots board velocity at 4 mm per mm/s. "
+      : "Above, colour shows board velocity. ") +
+    "Below, pressure colours the air volumes. The ribs and bridge sit between them for orientation. Select a point on the " +
     (view === "air" ? "lower" : "upper") +
     " map to read both at that location.";
 }
@@ -692,6 +754,8 @@ function pick(v: View) {
   view = v;
   delete detail.dataset.event;
   delete detail.dataset.sample;
+  delete detail.dataset.clock;
+  delete detail.dataset.load;
   slow = 0;
   manual = false;
   selected = -1;
@@ -699,22 +763,32 @@ function pick(v: View) {
   el("space").hidden = v !== "jack";
   el("inspect").classList.toggle("macro", v === "jack" && macro);
   detail.hidden = v === "jack" && macro;
-  const microView = v === "jack" || v === "wire" || v === "cycle",
+  const microView = microscope(v),
     field = v === "field" || v === "air";
   if (microView && ready && !pinned) inspectIndex = eventAt(now());
   for (const b of document.querySelectorAll<HTMLButtonElement>("#views button"))
     b.setAttribute("aria-pressed", String(b.dataset.view === v));
   el("inspect").hidden = !microView;
   el("target").hidden = v !== "bridge";
-  watch.value = "-1";
+  if (v === "bridge" && pinned) selected = take.events[inspectIndex]!.key;
+  watch.value = String(selected);
   el("modeTools").hidden = v !== "modes";
-  el("tickAhead").hidden = el("tickBack").hidden = v !== "cycle";
+  el("tickAhead").hidden = el("tickBack").hidden = !sampleView();
+  el("snap").hidden = v !== "release";
+  el("listener").hidden = v !== "sound";
+  rank.hidden = v === "sound";
+  el("scrub").hidden = v === "sound" && !paths;
+  el("echoes").hidden = paths;
+  el("directions").setAttribute("aria-pressed", String(!paths));
+  el("reflection").setAttribute("aria-pressed", String(paths));
+  for (const id of ["powerHistory", "arrows"]) el(id).hidden = v !== "bridge";
+  el("raw").hidden = el("relief").hidden = !field;
   el("pairTools").hidden = v !== "pair";
   el("analysis").hidden = v !== "pair" && v !== "touch" && v !== "spectrum" && v !== "modes";
   el("return").hidden = v !== "jack";
   returning = false;
   el("return").setAttribute("aria-pressed", "false");
-  micro.max = v === "cycle" ? "768" : v === "wire" ? "32" : "320";
+  micro.max = v === "release" ? "511" : sampleView() ? "768" : v === "wire" ? "32" : "320";
   el("followBand").hidden = v !== "spectrum";
   for (const id of ["model", "pins", "stagefoot", "renderer", "reading", "annotate"])
     el(id).hidden = diagram(v);
@@ -723,6 +797,9 @@ function pick(v: View) {
   const [guide] = descriptions[v];
   el("legend").textContent = guide;
   el("explain").textContent = storyFor(v);
+  if (v === "sound" && paths) {
+    el("legend").textContent = "Close mic · First 16 ms after the earlier slip · 48 kHz";
+  }
   if (v === "jack" && macro) {
     el("model").hidden = el("renderer").hidden = false;
     el("model").style.visibility = "hidden";
@@ -737,7 +814,7 @@ function pick(v: View) {
     el("model").style.visibility = "hidden";
     stage?.select(view);
     stage?.open(!!split);
-    aim("full");
+    aim("desk");
     refreshLayer();
   }
   last = -1;
@@ -762,7 +839,7 @@ async function change(listen = false) {
   const entry = selectedEntry();
   const receiver = mic.value;
   const request =
-    listen || !!source || waitingForSound || position > 0 || view === "spectrum" || view === "cycle";
+    listen || !!source || waitingForSound || position > 0 || view === "spectrum" || sampleView();
   message.classList.toggle("busy", !!take);
   message.textContent = take
     ? listen
@@ -799,6 +876,12 @@ async function change(listen = false) {
     }
     if (take !== target) {
       counterpart = undefined;
+      if (pinned && view === "release" && !resume) {
+        // The last-contact clock is relative to this take. A new
+        // voicing can change which of the two quills leaves first.
+        slow = 0;
+        manual = false;
+      }
       probes?.wanted.clear();
       if (view === "field" || view === "air") selected = -1;
       if (split) split = sectionBuffers(target.nodes.length);
@@ -982,18 +1065,22 @@ function inspect(index: number, s: number) {
       : (spread > 0 ? "Back" : "Front") + " first · " + Math.abs(spread).toFixed(2) + " ms apart";
   el("difference").textContent = "Bar " + event.bar + " · " + (event.hand ? "Lower" : "Upper") + " part";
   const string = view === "wire",
-    sampled = view === "cycle",
+    sampled = sampleView(),
+    snap = view === "release",
+    origin = view === "sound" ? Math.min(front, back) : release,
     tick = Math.floor(s * take.rate + 1e-6),
-    max = sampled ? 768 : string ? 32 : returning ? 383 : 320;
+    max = snap ? 511 : sampled ? 768 : string ? 32 : returning ? 383 : 320;
   if (!manual)
     micro.value = String(
-      sampled
-        ? clamp(tick - release, 768)
-        : string
-          ? clamp(Math.floor((tick - release) / 24), 32)
-          : returning
-            ? 240
-            : Math.max(0, Math.ceil(elapsed * 8) - 1),
+      snap
+        ? slipMark(index) - 1
+        : sampled
+          ? clamp(tick - origin, 768)
+          : string
+            ? clamp(Math.floor((tick - release) / 24), 32)
+            : returning
+              ? 240
+              : Math.max(0, Math.ceil(elapsed * 8) - 1),
     );
   if (slow) {
     // Start at the first displayed sample, even on a cold audio or probe load.
@@ -1008,7 +1095,7 @@ function inspect(index: number, s: number) {
   // Return samples stay on the six-step grid anchored at key down.
   const held = Math.round(event.off * take.rate) - Math.round(event.on * take.rate);
   const phase = returning ? (6 - (held % 6)) % 6 : 0;
-  const ms = (i * (sampled ? 1 : string ? 24 : 6) + phase) / 48;
+  const ms = (i * (sampled ? 1 : string ? 24 : 6) + phase - (snap ? 192 : 0)) / 48;
   el("moment").textContent = ms.toFixed(sampled || returning ? 3 : 2) + " ms";
   el("microhint").textContent =
     "Stroke " +
@@ -1018,19 +1105,23 @@ function inspect(index: number, s: number) {
       ? (sampled ? "1/400" : string ? "1/100" : "1/40") + " speed · Sound paused"
       : manual
         ? "Sample held · Sound paused"
-        : sampled
-          ? "After slip · 48 kHz"
-          : string
-            ? "From release"
-            : returning
-              ? "Return"
-              : s < event.on
-                ? "First stroke preview"
-                : "At slip · 1 mm grid");
+        : snap
+          ? "Last loaded sample · 48 kHz"
+          : sampled
+            ? "After slip · 48 kHz"
+            : string
+              ? "From release"
+              : returning
+                ? "Return"
+                : s < event.on
+                  ? "First stroke preview"
+                  : "At slip · 1 mm grid");
   detail.dataset.event = String(id);
   detail.dataset.sample = String(i);
   detail.dataset.take = take.id;
-  if (string || sampled) return;
+  if (view === "sound" && !paths)
+    el("microhint").textContent = "1 m equivalent · Elevation 20.5° · Sector history, newest inside";
+  if (string || sampled || view === "sound") return;
   const read = (j: number, p = i) => probes.jack[base + p * 5 + j]!;
   const travel = read(0) / 2000,
     y = read(1) / 2000,
@@ -1299,7 +1390,7 @@ function frame() {
   if (document.hidden) return;
   if (source || slow > 0) wake();
   if (ready && buffer) {
-    const useSound = position > 0 || view === "spectrum" || view === "cycle";
+    const useSound = position > 0 || view === "spectrum" || sampleView();
     if (!recording && useSound) {
       if (!loading) void change(true);
       // Data arrival or render completion schedules the next paused frame.
@@ -1352,7 +1443,8 @@ function frame() {
     }
     if (!manual && !pinned) inspectIndex = i;
     const index = Math.max(0, inspectIndex);
-    const microView = view === "jack" || view === "wire" || view === "cycle";
+    updateTrail(index);
+    const microView = microscope(view);
     if (view === "pair" && !counterpart) {
       el("stage").setAttribute("aria-busy", "true");
       void pairScore(take);
@@ -1378,7 +1470,10 @@ function frame() {
       rank: +rank.value,
       micro: +micro.value,
       returning,
+      paths,
     };
+    if (view === "release") release(detail, d);
+    if (view === "sound") radiation(detail, d);
     if (view === "wire") wave(detail, d);
     if (view === "cycle") cycle(detail, d);
     if (view === "modes") {
@@ -1396,7 +1491,7 @@ function frame() {
       else {
         const n = take.wires.length,
           o = f * 2 * n,
-          key = view === "bridge" && selected >= 0 ? selected : take.events[i]!.key;
+          key = view === "bridge" && selected >= 0 ? selected : take.events[d.index]!.key;
         const j = (key - take.card.first_key) * 2;
         const energy = (k: number) => 1000 * ((probes.field[o + n + k] ?? 0) / 255) ** 2;
         const started = s >= take.events[0]!.on;
@@ -1426,7 +1521,7 @@ function frame() {
         Math.abs(f - shown) < 480
       ) {
         const time = (shown + 1) / 60;
-        const old = { ...d, s: time, index: eventAt(time), frame: shown, node: selected };
+        const old = { ...d, s: time, index: pinned ? index : eventAt(time), frame: shown, node: selected };
         if (view === "field" || view === "air") mapCells(old, codes, split);
         labels(old, stage.project, showLabels && model.style.visibility !== "hidden", shot, split);
         if (view === "field" || view === "air") mapCells(d, codes, split);
@@ -1442,6 +1537,123 @@ function focus(i: number) {
   move(take.escapes[2 * i + Number(rank.value)]![0] / take.rate);
   inspectIndex = i;
   pinned = true;
+  if (view === "bridge") {
+    selected = take.events[i]!.key;
+    watch.value = String(selected);
+  }
+  wake();
+}
+function updateTrail(i: number) {
+  if (concert) return;
+  const e = take.events[i]!,
+    pos = path.indexOf(view);
+  const pinnedName = note(e.key) + " · " + (i + 1);
+  write("holdKey", pinned ? "◆ " + pinnedName : "Trace " + note(e.key) + " →");
+  write("audition", previewUntil ? "■ Stop" : "▶ Hear attack");
+  write(
+    "trailTitle",
+    pinned
+      ? (e.gesture === "descent" ? "Return bass" : e.gesture === "turn" ? "Ornament" : "Bar " + e.bar) +
+          " · " +
+          (e.hand ? "Left" : "Right") +
+          " hand"
+      : "Choose a note in the score, then follow its two strings.",
+  );
+  if (el("path").hidden === pinned) {
+    el("path").hidden = !pinned;
+    el("holdKey").setAttribute("aria-pressed", String(pinned));
+  }
+  if (pinned) write("pathNext", "Next · " + pathNames[(pos + 1) % path.length] + " ›");
+}
+function follow(i: number, v: View) {
+  focus(i);
+  if (v === "sound") paths = false;
+  pick(v);
+  if (v === "bridge" || v === "air" || v === "field" || v === "sound" || v === "spectrum") {
+    // Let the first packet reach the support and the receiver.
+    position += v === "spectrum" ? 0.145 : 0.056;
+  }
+  if (v === "wire" || v === "cycle") {
+    manual = true;
+    micro.value = "0";
+    slow = -1;
+  }
+  last = -1;
+  wake();
+}
+function installTrail(t: Take) {
+  if (concert || !t.assets["edge-0"]) {
+    for (const v of ["release", "sound"])
+      el("views").querySelector<HTMLButtonElement>('[data-view="' + v + '"]')!.hidden = true;
+    return;
+  }
+  el("trail").hidden = false;
+  const passage = el<HTMLSelectElement>("passage");
+  const stops: [string, number, number, View][] = [
+    ["Opening · bass A", 1, 57, "release"],
+    ["Lean on F♯", 1, 78, "pair"],
+    ["First suspension", 6, 71, "bridge"],
+    ["Double trill", 13, 68, "cycle"],
+    ["Bass into the repeat", 14, 54, "keys"],
+    ["The lower neighbour", 29, 70, "release"],
+    ["A high reply", 31, 79, "sound"],
+    ["Final octave", 50, 45, "spectrum"],
+  ];
+  const moments = new Map<string, [number, View]>();
+  for (const [title, bar, key, v] of stops) {
+    const j = t.events.findIndex(
+      (e) => e.playBar === bar && e.key === key && (bar !== 13 || e.gesture === "turn"),
+    );
+    if (j < 0 || (v === "pair" && !catalog.some((c) => c.stagger))) continue;
+    moments.set(String(j), [j, v]);
+    passage.add(new Option(title, String(j)));
+  }
+  const current = () => (pinned || manual ? inspectIndex : eventAt(now()));
+  passage.onchange = () => {
+    const s = moments.get(passage.value);
+    if (s && ready) follow(...s);
+    passage.value = "";
+  };
+  el("holdKey").onclick = () => {
+    if (ready) follow(current(), "release");
+  };
+  const advance = (n: number) => {
+    if (!ready) return;
+    const j = path.indexOf(view);
+    follow(current(), path[j < 0 ? (n < 0 ? path.length - 1 : 0) : (j + n + path.length) % path.length]!);
+  };
+  el("pathBack").onclick = () => advance(-1);
+  el("pathNext").onclick = () => advance(1);
+  el("resumeScore").onclick = () => {
+    if (!ready) return;
+    if (previewUntil) {
+      stop();
+      previewUntil = 0;
+    }
+    if (view === "bridge") {
+      selected = -1;
+      watch.value = "-1";
+    }
+    pinned = manual = false;
+    slow = 0;
+    last = -1;
+  };
+  el("audition").onclick = () => {
+    if (!ready) return;
+    if (previewUntil) {
+      stop();
+      previewUntil = 0;
+      focus(inspectIndex);
+      return;
+    }
+    const i = current(),
+      e = take.events[i]!;
+    focus(i);
+    position = Math.max(0, e.on - 0.095);
+    previewUntil = Math.min(take.seconds, e.on + Math.max(1.12, Math.min(2.5, e.off - e.on + 0.23)));
+    void context.resume();
+    start();
+  };
 }
 let longest = 0;
 function connect(t: Take) {
@@ -1484,6 +1696,7 @@ function connect(t: Take) {
   mode.onchange = () => track(+mode.value);
   el("topMode").onclick = () => track(modeIndex < 0 ? +mode.value : -1);
   const adjustable = catalog.some((c) => c.stagger);
+  installTrail(t);
   const hasGold = catalog.some((c) => c.wood === metalName);
   el("metals").hidden = el("alloyStudy").hidden = !hasGold;
   const option = new Option("14K yellow gold", "gold");
@@ -1510,7 +1723,7 @@ function connect(t: Take) {
       .catch(() => {}); // a speculative read must not interrupt playback
   };
   if (concert) {
-    for (const v of ["bridge", "cycle", "wire", "field", "air"]) {
+    for (const v of ["bridge", "cycle", "wire", "field", "air", "release", "sound"]) {
       const tab = document.querySelector<HTMLButtonElement>('button[data-view="' + v + '"]');
       if (tab) tab.hidden = true;
     }
@@ -1540,7 +1753,7 @@ function connect(t: Take) {
     el("run").before(
       Object.assign(document.createElement("p"), {
         textContent:
-          "Concert edition · Level quills, stereo chamber recordings at 160 kb/s. The full studio has lossless playback, three listening positions, both woods, two quill settings and six more views.",
+          "Concert edition · Level quills, stereo chamber recordings at 160 kb/s. The full studio has lossless playback, three listening positions, both woods, two quill settings and eight more views.",
       }),
     );
   }
@@ -1603,6 +1816,11 @@ function connect(t: Take) {
   ] as const)
     el(id).onclick = () => {
       if (!ready) return;
+      if (sampleView()) {
+        freezeSample();
+        micro.value = String(+micro.value + k);
+        return;
+      }
       stop();
       move((Math.floor(position * 60 + 1e-6) + k) / 60);
     };
@@ -1743,7 +1961,7 @@ async function init() {
       el<HTMLButtonElement>("space").disabled = false;
       if (take) stage.activate(take);
       stage.select(view);
-      if (view === "case" && shot !== "full") stage.aim(shot);
+      if (view === "case") stage.aim(shot);
       if (split) stage.open(true);
       wake();
     })
@@ -1804,23 +2022,42 @@ async function init() {
       move(now() + (e.key === "ArrowLeft" ? -5 : 5));
     }
   });
-  const freeze = () => {
-    stop();
-    manual = true;
-    slow = 0;
-  };
+  const freeze = freezeSample;
+  for (const id of ["vectors", "history", "echoes", "arrows", "powerHistory", "raw", "relief"])
+    el(id).onclick = () => {
+      el(id).setAttribute("aria-pressed", String(!active(id)));
+      if (id === "relief") {
+        stage?.invalidate();
+        cutawayCaption();
+      }
+      last = -1;
+    };
+  for (const id of ["directions", "reflection"])
+    el(id).onclick = () => {
+      paths = id === "reflection";
+      pick("sound");
+      if (paths && ready && !source) {
+        manual = true;
+        micro.value = "0";
+        slow = -1;
+      }
+    };
+  for (const [id, offset] of [
+    ["touching", -1],
+    ["escaped", 0],
+  ] as const)
+    el(id).onclick = () => {
+      if (!ready) return;
+      freeze();
+      micro.value = String(slipMark(inspectIndex) + offset);
+    };
   for (const [button, direction] of [
     ["previous", -1],
     ["next", 1],
   ] as const)
     el(button).onclick = () => {
       if (!ready) return;
-      stop();
-      slow = 0;
-      manual = false;
-      pinned = true;
-      inspectIndex = clamp(inspectIndex + direction, take.events.length - 1);
-      position = take.escapes[2 * inspectIndex + Number(rank.value)]![0] / take.rate;
+      focus(clamp(inspectIndex + direction, take.events.length - 1));
     };
   for (const [item, step] of [
     ["tickAhead", 1],
@@ -1848,6 +2085,7 @@ async function init() {
     slow = -1;
   };
   rank.onchange = () => {
+    if (view === "release" && manual) return;
     manual = false;
     slow = 0;
   };
@@ -1861,6 +2099,14 @@ async function init() {
   frame();
   await change();
   await rendering;
+}
+function freezeSample() {
+  stop();
+  previewUntil = 0;
+  manual = true;
+  slow = 0;
+  pinned = true;
+  last = -1;
 }
 el("method").onclick = el("about").onclick = () => openNotes();
 init().catch(fail);

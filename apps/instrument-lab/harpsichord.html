@@ -65,7 +65,7 @@
             ><select id="mic">
               <option value="room">Chamber · Stereo</option>
               <option value="seat">Keyboard</option>
-              <option value="direct">1.05 m · Direct</option>
+              <option value="direct">Close · With lid</option>
             </select></label
           >
         </div>
@@ -121,12 +121,26 @@
           <div id="position"><strong id="chord"></strong><span id="part">First strain</span></div>
         </div>
         <div id="message" role="status">Opening the score…</div>
+        <div id="trail" hidden aria-label="Follow one note">
+          <button id="holdKey" type="button" aria-pressed="false">Trace A3</button>
+          <select id="passage" aria-label="Choose a listening study">
+            <option value="">At the playhead</option>
+          </select>
+          <button id="audition" type="button">▶ Hear attack</button>
+          <span id="trailTitle"></span>
+          <div id="path" role="group" aria-label="Trace the selected key" hidden>
+            <button id="pathBack" aria-label="Previous stage">‹</button>
+            <button id="pathNext"></button>
+            <button id="resumeScore">Release pin</button>
+          </div>
+        </div>
         <div class="bench">
           <section id="viewer">
             <div id="views" role="group" aria-label="View">
               <button data-view="case" aria-pressed="true">Instrument</button>
               <button data-view="keys" aria-pressed="false">Keys</button>
               <button data-view="jack" aria-pressed="false">Pluck</button>
+              <button data-view="release" aria-pressed="false">Release</button>
               <button data-view="pair" aria-pressed="false">Unison</button>
               <button data-view="wire" aria-pressed="false">String</button>
               <button data-view="bridge" aria-pressed="false">Bridge</button>
@@ -134,6 +148,7 @@
               <button data-view="field" aria-pressed="false">Board</button>
               <button data-view="modes" aria-pressed="false">Modes</button>
               <button data-view="air" aria-pressed="false">Air</button>
+              <button data-view="sound" aria-pressed="false">Sound</button>
               <button data-view="spectrum" aria-pressed="false">Spectrum</button>
               <button data-view="touch" aria-pressed="false">Touch</button>
             </div>
@@ -154,9 +169,9 @@
                   ><button id="reset" title="Reset camera" aria-label="Reset view">⟲</button>
                 </div>
                 <div id="lenses">
-                  <button data-shot="full" aria-pressed="true">Full</button
-                  ><button data-shot="lid">Painting</button><button data-shot="rose">Rose</button
-                  ><button data-shot="pluck">Jacks</button>
+                  <button data-shot="desk" aria-pressed="true">Console</button
+                  ><button data-shot="full">Full</button><button data-shot="lid">Painting</button
+                  ><button data-shot="rose">Rose</button><button data-shot="pluck">Jacks</button>
                 </div>
                 <div id="layers">
                   <button id="openCase" aria-pressed="false">Cutaway</button>
@@ -205,7 +220,18 @@
                   aria-label="Section through jack and wire with plectrum force trace"
                 ></canvas>
                 <div id="pair"><span id="spread"></span><span id="difference"></span></div>
-                <div class="row">
+                <div id="snap" class="row" hidden>
+                  <button id="touching">Last touch</button>
+                  <button id="escaped">First free</button>
+                  <button id="vectors" aria-pressed="true">Forces</button>
+                  <button id="history" aria-pressed="true">Trail</button>
+                </div>
+                <div id="listener" class="row" hidden>
+                  <button id="directions" aria-pressed="true">Radiation</button>
+                  <button id="reflection" aria-pressed="false">Lid paths</button>
+                  <button id="echoes" aria-pressed="true">History</button>
+                </div>
+                <div class="row" id="scrub">
                   <button id="replay">Slow replay</button>
                   <button id="tickBack" hidden aria-label="Previous sample">−</button>
                   <input type="range" min="0" max="320" id="micro" aria-label="Time in stroke" />
@@ -218,6 +244,10 @@
             <div id="caption">
               <div>
                 <button id="annotate" aria-pressed="true">Labels</button>
+                <button id="powerHistory" aria-pressed="true" hidden>Power</button>
+                <button id="arrows" aria-pressed="true" hidden>Direction</button>
+                <button id="raw" aria-pressed="false" hidden>Mesh</button>
+                <button id="relief" aria-pressed="true" hidden>Relief</button>
                 <span id="legend">Drag to orbit · Shift-drag to pan · Pinch to zoom</span>
               </div>
               <p id="explain"></p>
@@ -388,8 +418,9 @@
       <p>
         The room calculation sends the same outgoing field along paths reflected by the walls, floor and
         ceiling, with air absorption. In the chamber two microphones sit 21 cm apart. At the keyboard a single
-        listener sits behind the keys. The direct microphone is 1.05 m above the board. Each choice plays the
-        computed pressure at 48 kHz with 2 Pa at full scale. The listening speed control also changes pitch.
+        listener sits behind the keys. The close microphone sits 46 cm above the board and hears direct and
+        lid-reflected paths without the walls. Each choice plays the computed pressure at 48 kHz with 2 Pa at
+        full scale. The listening speed control also changes pitch.
       </p>
       <section id="alloyStudy" hidden>
         <h2 tabindex="-1" id="whyScale">Can you string a harpsichord in gold?</h2>
@@ -440,16 +471,17 @@
       </section>
       <h2>What remains approximate</h2>
       <p>
-        This instrument takes its proportions from the Taskin catalogue. The painted landscape, stand,
-        casework, jack bodies and lever linkage are illustrative. The board has six modelled ribs. The
-        exterior walls and raised lid do not vibrate or scatter the sound. The wire display enlarges fine
-        lines for legibility. The wire section uses the actual diameter with a two-pixel minimum radius.
+        The string plan determines the bent side. The painting, stand, key profiles and jack carvings are
+        illustrative. Key rotation uses the sampled back jack as a proxy. Use Release for measured motion at
+        the quill. The board has six modelled ribs. The rigid lid reflects and screens rays. We omit lid
+        vibration, edge diffraction and scattering from case furniture. Bright halos enlarge the sounding
+        wires. The wire section uses the actual diameter with a minimum radius for legibility.
       </p>
       <p>
         The quill bends quasistatically. A follower loses contact with the descending key under gravity. A
-        point damper returns gradually. We omit action knocks and the tongue pivot. The grid and the one-layer
-        cavity limit the short waves they can resolve. The room has no feedback into the case. The slow-motion
-        plots sample the solution at discrete instants, so rapid motion can appear to reverse.
+        point damper returns gradually. The upper stop can move. We omit tongue recontact. The grid and the
+        one-layer cavity limit the short waves they can resolve. The room has no feedback into the case. The
+        slow-motion plots sample the solution at discrete instants, so rapid motion can appear to reverse.
       </p>
       <p>
         For the case, keys and board, each frame spans the previous 16.7 ms. RMS shows typical magnitude over

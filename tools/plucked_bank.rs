@@ -39,7 +39,15 @@ struct Follower {
     speed: f64,
 }
 impl Follower {
-    fn advance(&mut self, cam: f64, rate: f64, top: f64, reaction: f64, mass: f64) {
+    fn advance(
+        &mut self,
+        cam: f64,
+        rate: f64,
+        top: f64,
+        top_rate: f64,
+        reaction: f64,
+        mass: f64,
+    ) -> f64 {
         assert!(mass > 0.);
         const K: f64 = 6000.;
         const DRAG: f64 = 6.;
@@ -51,9 +59,10 @@ impl Follower {
             }
         };
         let push = pad(cam + mass * 9.80665 / K - self.height, rate - self.speed);
-        let stop = pad(self.height - top, self.speed);
+        let stop = pad(self.height - top, self.speed - top_rate);
         self.speed += DT * ((push - stop - reaction) / mass - 9.80665);
         self.height += DT * self.speed;
+        stop
     }
 }
 
@@ -120,9 +129,13 @@ struct Map {
     w2: f64,
     beta: f64,
     shape: f64,
+    k2_mu: f64,
 }
 
 struct Span {
+    compliance_inv: f64,
+    inv_length: f64,
+    extra: f64,
     maps: Vec<Map>,
     q: [Vec<f64>; 2],
     v: [Vec<f64>; 2],
@@ -193,6 +206,7 @@ impl Span {
                     w2: model.modes()[i].angular_frequency_rad_s.powi(2),
                     beta: beta[i],
                     shape: shapes[i],
+                    k2_mu: (PI * (i + 1) as f64 / l).powi(2) / mu,
                 }
             })
             .collect();
@@ -208,6 +222,9 @@ impl Span {
         assert!(grid.mass[foot] > 0. && grid.mass[foot - 1] > 0.);
         Self {
             maps,
+            compliance_inv: 16. * ei / (d * d * l),
+            inv_length: 1. / l,
+            extra: 0.,
             q: [vec![0.; n], vec![0.; n]],
             v: [vec![0.; n], vec![0.; n]],
             near_lift: 1. - at - shapes_at_nut(&pad, &beta),
@@ -238,7 +255,22 @@ impl Span {
             }
     }
 
-    // U = T (b-a)²/(2L) + sum w²(q - beta b - |beta| a)²/2.
+    // Leading arc length excess, 1/2 integral of both squared slopes.
+    // In the mass-normalised sine basis the affine part is orthogonal.
+    // Quasistatic axial compliance EA/L, with A/I = 16/d².
+    fn extension(&self, ends: [f64; 2]) -> f64 {
+        let mut s = self.inv_length * ((ends[0] - self.near).powi(2) + ends[1] * ends[1]);
+        for ((m, &a), &b) in self.maps.iter().zip(&self.q[0]).zip(&self.q[1]) {
+            let x = a - m.beta * ends[0] - m.beta.abs() * self.near;
+            let y = b - m.beta * ends[1];
+            s += m.k2_mu * (x * x + y * y);
+        }
+        s / 2.
+    }
+    // U = T (b-a)²/(2L) + sum w²(q - beta b - |beta| a)²/2
+    //   + EA extension²/(2L). Split off the nonlinear potential as a
+    // kick to both ports before the damped linear step. Holding this
+    // restoring force for the entire step pumps energy into high modes.
     // The derivative wrt b is applied back at the very same support.
     fn step(&mut self, axis: usize, b: f64, force: f64, damped: bool) -> f64 {
         let q = &mut self.q[axis];
@@ -247,14 +279,17 @@ impl Span {
             self.pad.apply::<f64>(v, &mut [], 0.);
         }
         let a = if axis == 0 { self.near } else { 0. };
-        let mut reaction = self.lift * force - self.k_static * (b - a);
-        let mut near = self.near_lift * force + self.k_static * (b - a);
+        let line = self.k_static + self.extra * self.inv_length;
+        let mut reaction = self.lift * force - line * (b - a);
+        let mut near = self.near_lift * force + line * (b - a);
         for ((m, q), v) in self.maps.iter().zip(q).zip(v) {
             let offset = m.beta * b + m.beta.abs() * a;
+            let stretch = self.extra * m.k2_mu * (*q - offset);
+            *v -= DT * stretch;
             let f = m.w2 * offset + m.shape * force;
             let next = m.qq * *q + m.qv * *v + m.bq * f;
             *v = m.vq * *q + m.vv * *v + m.bv * f;
-            let pull = m.w2 * m.beta * (0.5 * (*q + next) - offset);
+            let pull = m.w2 * m.beta * (0.5 * (*q + next) - offset) + stretch * m.beta;
             reaction += pull;
             if axis == 0 {
                 near += if m.beta > 0. { pull } else { -pull };
@@ -268,7 +303,11 @@ impl Span {
     }
 
     fn energy(&self, ends: [f64; 2]) -> f64 {
-        let mut e = 0.;
+        let mut e = if self.extra == 0. {
+            0.
+        } else {
+            self.extension(ends).powi(2) * self.compliance_inv
+        };
         for (axis, b) in ends.into_iter().enumerate() {
             let a = if axis == 0 { self.near } else { 0. };
             e += self.k_static * (b - a).powi(2);
@@ -296,12 +335,18 @@ struct Rail {
 }
 impl Rail {
     const WIDTH: f64 = 0.094;
-    fn new(g: &mut Grid, wires: &[[f64; 8]], p: &[f64; 25], rail: [f64; 3]) -> Self {
+    fn new(
+        g: &mut Grid,
+        wires: &[[f64; 8]],
+        p: &[f64; 25],
+        rail: [f64; 3],
+        width: f64,
+        h: f64,
+    ) -> Self {
         let len = wires.last().unwrap()[0] + 3. * p[2];
         let [rho, e, loss] = rail;
-        let h = 0.038_f64;
-        let mass = rho * h * Self::WIDTH;
-        let stiffness = e * Self::WIDTH * h.powi(3) / 12.;
+        let mass = rho * h * width;
+        let stiffness = e * width * h.powi(3) / 12.;
         let mut modes = Vec::new();
         for id in 1..128 {
             let k = PI * id as f64 / len;
@@ -345,6 +390,9 @@ impl Rail {
     }
     fn height(&self, i: usize) -> f64 {
         self.shape[i].iter().zip(&self.q).map(|(s, q)| s * q).sum()
+    }
+    fn speed(&self, i: usize) -> f64 {
+        self.shape[i].iter().zip(&self.v).map(|(s, v)| s * v).sum()
     }
     fn apply(&mut self, i: usize, force: f64) {
         for (f, s) in self.force.iter_mut().zip(&self.shape[i]) {
@@ -703,15 +751,102 @@ fn floats(f: &mut impl Write, vals: &[f64]) {
     }
 }
 
+// A finite plane, hinged parallel to y. Coordinates along its surface
+// are u (away from the hinge) and y. Knots describe the curved end.
+struct Panel {
+    hinge: f64,
+    front: f64,
+    end: Vec<(f64, f64)>,
+    sin: f64,
+    cos: f64,
+}
+impl Panel {
+    fn covers(&self, x: f64, y: f64) -> bool {
+        let u = x / self.cos;
+        y >= self.front
+            && self.end.windows(2).any(|ab| {
+                let [(a, h), (b, k)] = [ab[0], ab[1]];
+                a <= u && u <= b && y <= h + (k - h) * (u - a) / (b - a)
+            })
+    }
+
+    // The projected incident segment either hits a rigid patch, misses
+    // the edge, or lies in its shadow. A far direction uses parallel rays
+    // to a reference wavefront. No diffraction or elastic lid response.
+    fn paths(
+        &self,
+        x: f64,
+        y: f64,
+        [a, b, z]: [f64; 3],
+        far: bool,
+        direct: f64,
+    ) -> (bool, Option<f64>) {
+        let f = x * self.sin + self.hinge * self.cos;
+        let g = a * self.sin - z * self.cos + if far { 0. } else { self.hinge * self.cos };
+        if g <= 0. {
+            if far && g == 0. {
+                return (true, None);
+            }
+            let (dx, dy, t) = if far {
+                (a, b, -f / g)
+            } else {
+                (a - x, b - y, f / (f - g))
+            };
+            return (!self.covers(x + dx * t, y + dy * t), None);
+        }
+        let ix = x - 2. * f * self.sin;
+        let iz = 2. * f * self.cos;
+        let (dx, dy, t, r) = if far {
+            (a, b, f / g, direct + 2. * f * g)
+        } else {
+            (
+                a - ix,
+                b - y,
+                f / (f + g),
+                (a - ix).hypot(b - y).hypot(z - iz),
+            )
+        };
+        (true, self.covers(ix + dx * t, y + dy * t).then_some(r))
+    }
+}
+
+#[test]
+fn g1_finite_panel_image_time_and_shadow() {
+    let (sin, cos) = (PI / 4.).sin_cos();
+    let panel = Panel {
+        hinge: 0.,
+        front: 0.,
+        end: vec![(0., 2.), (2., 1.)],
+        sin,
+        cos,
+    };
+    // Mirror of (1,0.5,0) in z=x is (0,0.5,1).
+    let (open, image) = panel.paths(1., 0.5, [2., 0.5, 1.], false, 2_f64.sqrt());
+    assert!(open && (image.unwrap() - 2.).abs() < 1e-12);
+    assert_eq!(panel.paths(1., 0.5, [0., 0., 1.], true, 1.), (false, None));
+    assert_eq!(panel.paths(1., 1.9, [0., 0., 1.], true, 1.), (true, None));
+    assert_eq!(panel.paths(1., -0.5, [1., 0., 0.], true, 1.), (true, None));
+    assert!((panel.paths(1., 0.5, [1., 0., 0.], true, 1.).1.unwrap() - 2.).abs() < 1e-12);
+}
+
 // The room consumes outgoing angular samples of normal acceleration,
 // never one of the three listener tracks. Cells radiate into a baffled
 // half-space. Far channels are referenced to the wavefront at 1 m.
 struct Aperture {
     paths: Vec<(usize, [(usize, f64, f64); 13])>,
     delay: Box<[[f64; 512]; 13]>,
+    images: [Vec<(usize, usize, f64, f64)>; 13],
+    echo: Box<[[f64; 512]; 13]>,
 }
 impl Aperture {
-    fn new(g: &Grid, p: &[f64; 25], wires: &[[f64; 8]], rail: Option<&Rail>) -> Self {
+    fn new(
+        g: &Grid,
+        p: &[f64; 25],
+        wires: &[[f64; 8]],
+        beams: [Option<&Rail>; 2],
+        side: bool,
+        panel: Option<Panel>,
+    ) -> Self {
         let mut sources: Vec<_> = g
             .cells
             .iter()
@@ -721,7 +856,8 @@ impl Aperture {
                 (i, x, y, g.h * g.h)
             })
             .collect();
-        if let Some(beam) = rail {
+        for (row, beam) in beams.into_iter().enumerate() {
+            let Some(beam) = beam else { continue };
             for (j, w) in wires.iter().enumerate() {
                 let left = if j == 0 {
                     0.
@@ -736,24 +872,25 @@ impl Aperture {
                 sources.push((
                     beam.start + j,
                     w[0],
-                    -0.5 * Rail::WIDTH,
-                    (right - left) * Rail::WIDTH,
+                    if row == 0 { -0.5 * Rail::WIDTH } else { w[6] },
+                    (right - left) * if row == 0 { Rail::WIDTH } else { STOP_WIDTH },
                 ));
             }
         }
+        let mut images: [Vec<_>; 13] = std::array::from_fn(|_| Vec::new());
         let paths = sources
             .into_iter()
             .map(|(i, x, y, area)| {
                 let rays = std::array::from_fn(|k| {
-                    let (travel, range) = if k == 12 {
-                        // Direct point between a seated player's ears.
-                        let d = (0.41 - x).hypot(-0.67 - y).hypot(0.53);
-                        (d, d)
+                    let far = (3..12).contains(&k);
+                    let receiver = if k == 12 {
+                        [0.41, -0.67, 0.53]
                     } else if k < 3 {
-                        let [a, b, z]: [f64; 3] =
-                            [[0.29, 0.38, 1.05], [0.185, 0.28, 1.58], [0.395, 0.28, 1.58]][k];
-                        let r = (a - x).hypot(b - y).hypot(z);
-                        (r, r)
+                        if side {
+                            [[0.51, 0.32, 0.46], [1.40, 0.255, 0.72], [1.40, 0.465, 0.72]][k]
+                        } else {
+                            [[0.29, 0.38, 1.05], [0.185, 0.28, 1.58], [0.395, 0.28, 1.58]][k]
+                        }
                     } else {
                         let phi = TAU * (k - 3) as f64 / 8.;
                         let horiz = if k == 11 {
@@ -761,15 +898,35 @@ impl Aperture {
                         } else {
                             (1. - 0.35_f64.powi(2)).sqrt()
                         };
-                        (
-                            1. - horiz * ((x - 0.29) * phi.cos() + (y - 0.55) * phi.sin()),
-                            1.,
-                        )
+                        [
+                            horiz * phi.cos(),
+                            horiz * phi.sin(),
+                            if k == 11 { 1. } else { 0.35 },
+                        ]
                     };
-                    let t = travel / (p[23] * DT);
-                    assert!((0.0..511.).contains(&t));
-                    let scale = area * p[22] / (TAU * range);
-                    (t as usize, scale * (1. - t.fract()), scale * t.fract())
+                    let [a, b, z] = receiver;
+                    let travel = if far {
+                        1. - (a * (x - 0.29) + b * (y - 0.55))
+                    } else {
+                        (a - x).hypot(b - y).hypot(z)
+                    };
+                    let kernel = |distance: f64| {
+                        let t = distance / (p[23] * DT);
+                        assert!((0.0..511.).contains(&t));
+                        let scale = area * p[22] / (TAU * if far { 1. } else { distance });
+                        (t as usize, scale * (1. - t.fract()), scale * t.fract())
+                    };
+                    if let Some(lid) = &panel {
+                        let (open, image) = lid.paths(x, y, receiver, far, travel);
+                        if !open {
+                            return (0, 0., 0.);
+                        }
+                        if let Some(distance) = image {
+                            let (dt, l, r) = kernel(distance);
+                            images[k].push((i, dt, l, r));
+                        }
+                    }
+                    kernel(travel)
                 });
                 (i, rays)
             })
@@ -777,9 +934,11 @@ impl Aperture {
         Self {
             paths,
             delay: Box::new([[0.; 512]; 13]),
+            images,
+            echo: Box::new([[0.; 512]; 13]),
         }
     }
-    fn push(&mut self, g: &Grid, t: usize) -> [f64; 13] {
+    fn push(&mut self, g: &Grid, t: usize) -> ([f64; 13], [f64; 13]) {
         for (i, rays) in &self.paths {
             let a = g.f[*i];
             for (buf, &(k, b, c)) in self.delay.iter_mut().zip(rays) {
@@ -787,7 +946,18 @@ impl Aperture {
                 buf[(t + k + 1) & 511] += a * c;
             }
         }
-        std::array::from_fn(|i| std::mem::take(&mut self.delay[i][t & 511]))
+        for (buf, paths) in self.echo.iter_mut().zip(&self.images) {
+            for &(i, k, b, c) in paths {
+                let a = g.f[i];
+                buf[(t + k) & 511] += a * b;
+                buf[(t + k + 1) & 511] += a * c;
+            }
+        }
+        let echo = std::array::from_fn(|i| std::mem::take(&mut self.echo[i][t & 511]));
+        (
+            std::array::from_fn(|i| std::mem::take(&mut self.delay[i][t & 511]) + echo[i]),
+            echo,
+        )
     }
 }
 
@@ -798,15 +968,29 @@ fn front_register(x: f64, first: f64, pitch: f64) -> bool {
     (key - key.round()).abs() > 1e-10
 }
 
+const STOP_WIDTH: f64 = 0.028;
 fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
+    let (text, geometry) =
+        input
+            .split_once("\ngeometry ")
+            .map_or((input.as_str(), None), |(body, line)| {
+                let spec: [f64; 4] = line
+                    .split_whitespace()
+                    .map(|s| s.parse().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("pivot, hinge, overhang, angle");
+                assert!(spec.iter().all(|&a| a.is_finite() && a > 0.) && spec[3] < PI / 2.);
+                (body, Some(spec))
+            });
     // Optional builder's row keeps older bench assemblies byte-compatible.
     // Plank rho, E and loss, follower mass, vent ordinate, leaf gauges at
     // the extremes, thickness ratio on the second register and proof stress.
     // Default plank is sugar maple (FPL GTR-282 and Ono 1996).
-    let (assembly, mechanism) = input.split_once("\nmechanism ").map_or(
+    let (assembly, mechanism) = text.split_once("\nmechanism ").map_or(
         (
-            input.as_str(),
+            text,
             [
                 705.6,
                 13.86e9,
@@ -892,9 +1076,15 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             COMPLETE.to_owned()
         }
     });
+    let mut options = options;
+    if geometry.is_some() && env::args().nth(3).is_none() {
+        options.push_str(",pivot,side,panel,stretch,stop");
+    }
     for token in options.split(',').filter(|s| !s.is_empty()) {
         assert!(
-            COMPLETE.split(',').any(|k| k == token),
+            COMPLETE.split(',').any(|k| k == token)
+                || (geometry.is_some()
+                    && matches!(token, "pivot" | "side" | "panel" | "stretch" | "stop")),
             "unknown trial option {token}"
         );
     }
@@ -963,8 +1153,64 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         Vec::new()
     };
     let mut observer = Observer::new(&grid, &p);
-    let mut rail = run("rail").then(|| Rail::new(&mut grid, &wires, &p, [rho, young, loss]));
-    let mut aperture = run("rays").then(|| Aperture::new(&grid, &p, &wires, rail.as_ref()));
+    let mut rail = run("rail").then(|| {
+        Rail::new(
+            &mut grid,
+            &wires,
+            &p,
+            [rho, young, loss],
+            Rail::WIDTH,
+            0.038,
+        )
+    });
+    let mut stop = run("stop")
+        .then(|| Rail::new(&mut grid, &wires, &p, [rho, young, loss], STOP_WIDTH, 0.024));
+    let stretch = run("stretch");
+    let travel: Vec<_> = wires
+        .iter()
+        .enumerate()
+        .map(|(j, w)| {
+            if run("pivot") && front(w) {
+                let pivot = geometry.unwrap()[0];
+                assert!(j > 0 && !front(&wires[j - 1]));
+                p[18] * (pivot + w[6]) / (pivot + wires[j - 1][6])
+            } else {
+                p[18]
+            }
+        })
+        .collect();
+    let panel = run("panel").then(|| {
+        let [_, hinge, overhang, angle] = geometry.unwrap();
+        let (sin, cos) = angle.sin_cos();
+        let last = wires.last().unwrap();
+        let mut end = vec![(0., wires[0][1] + p[4])];
+        end.extend(
+            wires
+                .iter()
+                .filter(|w| !front(w))
+                .map(|w| (w[0], w[1] + p[4])),
+        );
+        end.push(((end.len() + 4) as f64 * p[2], last[1] + p[4]));
+        Panel {
+            hinge,
+            front: -overhang,
+            end,
+            sin,
+            cos,
+        }
+    });
+    let mut aperture = run("rays").then(|| {
+        Aperture::new(
+            &grid,
+            &p,
+            &wires,
+            [rail.as_ref(), stop.as_ref()],
+            run("side"),
+            panel,
+        )
+    });
+    let mut incident = file(dir, "contact.f32");
+    let mut echoes = file(dir, "echo.f32");
     let mut radiation = file(dir, "radiation.f32");
     let mut exchange = file(dir, "exchange.f32");
     let mut player = file(dir, "player.f32");
@@ -1005,6 +1251,8 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         })
         .collect();
     let mut peak_stress = 0.0_f64;
+    let mut peak_wire = 0.0_f64;
+    let stress: Vec<_> = wires.iter().map(|w| 4. / (PI * w[2] * w[2])).collect();
     let arm = p[3] / grid.h;
     let mut sound = file(dir, "pressure.f32");
     let mut frames = file(dir, "frames.f32");
@@ -1048,13 +1296,19 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                 [grid.q[i], arm * (grid.q[i] - grid.q[i - 1])]
             };
             let mut height = 0.;
+            if stretch {
+                span.extra = span.extension(ends) * span.compliance_inv;
+            }
+            if stretch {
+                peak_wire = peak_wire.max((wires[idx][5] + span.extra) * stress[idx]);
+            }
             let mut load = [0.; 2];
             if let Some(e) = span.stroke {
                 let leaf = picks[idx];
                 height = if fall {
                     followers[idx].height
                 } else {
-                    e.motion(t) * p[18]
+                    e.motion(t) * travel[idx]
                 };
                 let pos = [span.position(0, ends[0]), span.position(1, ends[1])];
                 let contact = if span.passed {
@@ -1075,16 +1329,40 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                         stress
                     );
                 }
-                let cam = e.motion(t) * p[18];
-                let next_cam = e.motion(t + 1) * p[18];
+                if probes && t - e.on <= 1920 {
+                    floats(
+                        &mut incident,
+                        &[
+                            e.index as f64,
+                            (t - e.on) as f64,
+                            height,
+                            pos[0],
+                            pos[1],
+                            contact.bend,
+                            contact.station,
+                            load[0],
+                            load[1],
+                            span.extra,
+                        ],
+                    );
+                }
+                let cam = e.motion(t) * travel[idx];
+                let next_cam = e.motion(t + 1) * travel[idx];
                 let end_height = if fall {
-                    followers[idx].advance(
+                    let (cap, speed) = stop
+                        .as_ref()
+                        .map_or((0., 0.), |s| (s.height(idx), s.speed(idx)));
+                    let pressure = followers[idx].advance(
                         cam,
                         (next_cam - cam) / DT,
-                        p[18],
+                        p[18] + cap,
+                        speed,
                         load[0],
                         follower_mass,
                     );
+                    if let Some(s) = &mut stop {
+                        s.apply(idx, pressure);
+                    }
                     followers[idx].height
                 } else {
                     next_cam
@@ -1163,6 +1441,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             }
             let mut side = span.step(1, ends[1], load[1], damped);
             if let Some(tail) = tails.get_mut(idx) {
+                if stretch {
+                    tail.extra = tail.extension(ends) * tail.compliance_inv;
+                }
                 normal += tail.step(0, ends[0], 0., false);
                 side += tail.step(1, ends[1], 0., false);
             }
@@ -1189,6 +1470,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         grid.step();
         if let Some(r) = &mut rail {
             r.advance(&mut grid);
+        }
+        if let Some(s) = &mut stop {
+            s.advance(&mut grid);
         }
         if probes {
             assert!(foot);
@@ -1229,7 +1513,10 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             }
         }
         let [direct, reflected] = if let Some(capsules) = &mut aperture {
-            let field = capsules.push(&grid, t);
+            let (field, echo) = capsules.push(&grid, t);
+            if probes {
+                floats(&mut echoes, &echo[..3]);
+            }
             floats(&mut radiation, &field[..12]);
             floats(&mut player, &field[12..]);
             [field[1], field[2]]
@@ -1250,6 +1537,10 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         }
     }
     eprintln!("peak leaf root bending stress {peak_stress} Pa");
+    if stretch {
+        eprintln!("peak speaking wire axial stress {peak_wire} Pa");
+        assert!(peak_wire < proof);
+    }
     if limit >= duration {
         assert_eq!(releases, count);
     }
@@ -1265,6 +1556,8 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         &mut shapes,
         &mut cycles,
         &mut player,
+        &mut incident,
+        &mut echoes,
     ] {
         f.flush().unwrap();
     }
@@ -1345,6 +1638,30 @@ mod battery {
     }
 
     #[test]
+    fn g1_arc_length_and_g3_polarization() {
+        let (mut wire, _, _) = fixture();
+        let span = 0.405;
+        let mass = span * 0.000417;
+        let amplitude = 0.00045;
+        let expected = (PI * amplitude).powi(2) / (4. * span);
+        wire.q[0][0] = amplitude * (mass / 2_f64).sqrt();
+        assert!((wire.extension([0.; 2]) - expected).abs() < 1e-18);
+        wire.q[1][0] = wire.q[0][0];
+        assert!((wire.extension([0.; 2]) - 2. * expected).abs() < 1e-18);
+        // A sustained deflection must not grow under a restoring force.
+        wire.extra = wire.extension([0.; 2]) * wire.compliance_inv;
+        let initial = wire.energy([0.; 2]);
+        for _ in 0..24000 {
+            wire.extra = wire.extension([0.; 2]) * wire.compliance_inv;
+            for axis in 0..2 {
+                wire.step(axis, 0., 0., false);
+            }
+            assert!(wire.energy([0.; 2]) <= initial * 1.001);
+        }
+        assert!(wire.energy([0.; 2]) < initial && wire.q[0] == wire.q[1]);
+    }
+
+    #[test]
     fn g1_free_flight_after_losing_support() {
         let mut jack = Follower {
             height: 0.006,
@@ -1352,13 +1669,13 @@ mod battery {
         };
         let duration = 0.020;
         for _ in 0..(duration * RATE as f64) as usize {
-            jack.advance(0., 0., 0.007, 0., 0.004);
+            jack.advance(0., 0., 0.007, 0., 0., 0.004);
         }
         let exact = 0.006 - 9.80665 * duration * duration / 2.;
         assert!((jack.height - exact).abs() < 9.81 * duration * DT);
         assert!((jack.speed + 9.80665 * duration).abs() < 1e-11);
         for _ in 0..2400 {
-            jack.advance(0., 0., 0.007, 0., 0.004);
+            jack.advance(0., 0., 0.007, 0., 0., 0.004);
         }
         assert!(jack.height.abs() < 1e-7);
     }

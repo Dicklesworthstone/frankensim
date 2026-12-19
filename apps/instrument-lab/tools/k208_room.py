@@ -1,6 +1,6 @@
 """Stereo receivers for a baffled source. No track is fed to a wall.
 
-The inputs are the three unreflected Rayleigh integrals and nine outgoing
+The inputs are three lid-aware point pressures and nine outgoing
 far-field quadratures of surface acceleration from plucked_bank.rs.
 """
 import argparse
@@ -37,7 +37,7 @@ def images(room, offset, order, seat=False):
     cells = np.array([(i, j, k) for i in range(-order, order + 1)
                       for j in range(abs(i)-order, order-abs(i)+1)
                       for k in range(order+1-abs(i)-abs(j)) if i or j or k])
-    mic = np.add(source, [.12, -1.22, .53] if seat else [offset, -.27, 1.58])
+    mic = np.add(source, [.12, -1.22, .53] if seat else [1.11, -.19+offset, .72])
     point = cells * size + np.where(cells % 2, size - mic, mic) - source
     return cells, point
 

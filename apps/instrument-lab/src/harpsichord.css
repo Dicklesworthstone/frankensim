@@ -1434,16 +1434,44 @@ body[data-concert] .heading::after {
   padding-inline: 9px;
   min-width: 30px;
 }
+#trail,
+#path {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#trail {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--text);
+}
+#trailTitle {
+  margin-left: 6px;
+}
+#trail button,
+#trail select {
+  min-height: 31px;
+  font-size: 12px;
+  padding: 5px 9px;
+}
+#holdKey,
+#pathNext {
+  color: var(--gold);
+}
+#path {
+  margin-left: auto;
+}
 #views {
   display: grid;
-  grid-template-columns: 1.45fr repeat(9, 1fr) 1.28fr 1fr;
+  grid-template-columns: 1.55fr repeat(11, 1fr) 1.36fr 1fr;
 }
 #views button {
   min-width: 0;
 }
-@media (max-width: 1220px) {
+@media (max-width: 1280px) {
   #views {
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(7, minmax(0, 1fr));
   }
   #views button:first-child {
     grid-column: auto;
@@ -1453,11 +1481,34 @@ body[data-concert] .heading::after {
   }
 }
 @media (max-width: 625px) {
+  #trailTitle {
+    display: none;
+  }
+  #trail,
+  #path {
+    gap: 4px;
+  }
+  #path {
+    width: 100%;
+  }
+  #pathNext {
+    flex: 1;
+  }
+  #trail select {
+    min-width: 0;
+    width: 0;
+    flex: 1;
+  }
+  #trail button,
+  #trail select {
+    font-size: 11px;
+    padding: 5px;
+  }
   #views {
-    grid-template-columns: 1.46fr 0.83fr 0.84fr 1fr 0.86fr 0.95fr;
+    grid-template-columns: 1.55fr 0.81fr 0.88fr 1.16fr 0.96fr 0.99fr 0.98fr;
   }
   #views button {
-    font-size: clamp(9px, 2.84vw, 11.3px);
+    font-size: clamp(8px, 2.48vw, 11.3px);
     padding: 3px 0;
   }
   #views button[data-view="spectrum"] {

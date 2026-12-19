@@ -2,12 +2,14 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-import { decoration, platform, finishPainting } from "./harpsichordMarquetry";
+import { decoration, platform, finishPainting, moulding, floorY } from "./harpsichordMarquetry";
 export type View =
   | "case"
   | "keys"
   | "field"
   | "jack"
+  | "release"
+  | "sound"
   | "wire"
   | "air"
   | "bridge"
@@ -18,7 +20,7 @@ export type View =
   | "modes";
 export type Layer = "rms" | "signed";
 export const diagram = (v: View) =>
-  ["jack", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
+  ["jack", "release", "sound", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
 export type Wire = {
   x: number;
   key: number;
@@ -30,6 +32,7 @@ export type Wire = {
   tension: number;
   brass: boolean;
   clearance: number;
+  lift: number;
 };
 export type Layout = {
   ribs: [number, number, number, number, number][];
@@ -42,9 +45,14 @@ export type Layout = {
     vent_y?: number;
     proof_pa?: number;
     pitch_m: number;
+    lid_rad: number;
+    hinge_m: number;
+    overhang_m: number;
+    pivot_to_nut_m: number;
     tail_margin_m: number;
     travel_m: number;
     bridge_height_m: number;
+    board_h_m: number;
     bridge_width_m: number;
     ranks: number;
     first_key: number;
@@ -103,7 +111,7 @@ function heatMap(width: number, height: number) {
 
 // A hand-painted floral border on narrow planks. Only the small panel
 // between the nut and the bridge changes its finish in the wood comparison.
-function grain(cedar: boolean) {
+function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
   const c = canvas(1024, 2048);
   let seed = 208;
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -162,6 +170,31 @@ function grain(cedar: boolean) {
   blossom(137, 532, 0.72);
   blossom(153, 893, 0.65);
   blossom(611, 1649, 0.75);
+  // Ambient occlusion follows the actual plan. Lay the shadows into
+  // the wood finish, never into a measured field or the wire traces.
+  c.save();
+  c.translate(0, 2048);
+  c.scale(1024 / side.at(-1)!.x, -2048 / side[1]!.y);
+  const seam = (points: T.Vector2[], width: number, color: string) => {
+    c.beginPath();
+    for (const p of points) c.lineTo(p.x, p.y);
+    c.lineWidth = width;
+    c.strokeStyle = color;
+    c.stroke();
+  };
+  const bridge = wires.map((w) => new T.Vector2(w.x, w.length));
+  for (const r of [0.11, 0.066, 0.038, 0.026]) {
+    seam(side, r, "#230e002b");
+    seam(bridge, r * 0.42, "#1e0c002e");
+  }
+  for (const w of wires) {
+    const a = c.createRadialGradient(w.x, w.pluck, 0.001, w.x, w.pluck, 0.012);
+    a.addColorStop(0, "#1d0a00cb");
+    a.addColorStop(1, "#170a0000");
+    c.fillStyle = a;
+    c.fillRect(w.x - 0.012, w.pluck - 0.012, 0.024, 0.024);
+  }
+  c.restore();
   return finishPainting(c, 8);
 }
 
@@ -410,18 +443,15 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   }
   const cyl = (m: T.Material, x: number, y: number, z: number, r: number, h: number, r2 = r) =>
     piece(new T.CylinderGeometry(r, r2, h, 16), m, x, y, z);
-  function line(m: T.Material, a: T.Vector3, b: T.Vector3, w: number, h: number) {
-    const p = a.clone().lerp(b, 0.5);
-    box(m, p.x, p.y, p.z, w, h, a.distanceTo(b) + w * 0.23, Math.atan2(b.x - a.x, b.z - a.z));
-  }
   const width = (keyCount + 5) * card.pitch_m,
     margin = card.tail_margin_m;
   const high = wires[wires.length - 1]!,
     low = wires[0]!;
-  const side: T.Vector2[] = [new T.Vector2(0, -0.262), new T.Vector2(0, low.length + margin)];
+  const overhang = card.overhang_m ?? 0.262;
+  const side: T.Vector2[] = [new T.Vector2(0, -overhang), new T.Vector2(0, low.length + margin)];
   for (let i = 0; i < wires.length; i += ranks)
     side.push(new T.Vector2(wires[i]!.x, wires[i]!.length + margin));
-  side.push(new T.Vector2(width, high.length + margin), new T.Vector2(width, -0.262));
+  side.push(new T.Vector2(width, high.length + margin), new T.Vector2(width, -overhang));
   const floorShape = new T.Shape(side);
   function slab(shape: T.Shape, top: number, h: number, m: T.Material) {
     piece(
@@ -433,13 +463,28 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     );
   }
   slab(floorShape, -0.111, 0.019, shade);
-  const board = new T.ShapeGeometry(new T.Shape(side.map((p) => new T.Vector2(p.x, Math.max(0, p.y)))));
+  const outline = new T.Shape(side.map((p) => new T.Vector2(p.x, Math.max(0, p.y))));
+  // Solver cells cover the full planform. Only the cabinet has a pierced rose.
+  const fieldBoard = new T.ShapeGeometry(outline).rotateX(-Math.PI / 2);
+  const rx = 0.223,
+    rz = -(card.vent_y ?? 0.553);
+  const hole = new T.Path();
+  hole.absarc(rx, -rz, 0.06, 0, Math.PI * 2, false);
+  outline.holes.push(hole);
+  const board = new T.ShapeGeometry(outline, 48);
+  piece(
+    new T.CylinderGeometry(0.06, 0.06, card.board_h_m, 96, 1, true).scale(-1, 1, 1),
+    satin,
+    rx,
+    -card.board_h_m / 2,
+    rz,
+  );
   const uv = board.getAttribute("uv");
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / width, uv.getY(i) / (low.length + margin));
   const skins: T.DataTexture[] = [];
   const finish = (wood: string) => {
     const cedar = wood.startsWith("cedar");
-    return (skins[Number(cedar)] ??= grain(cedar));
+    return (skins[Number(cedar)] ??= grain(cedar, side, wires));
   };
   const varnish = metal
     ? engravedBoard(width, low.length + margin, card.vent_y!)
@@ -451,7 +496,6 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   // over the field shifts the probe by up to half a cell at each rim.
   const nx = Math.max(...layout.nodes.map(([x]) => x)) + 2,
     ny = Math.max(...layout.nodes.map(([, y]) => y)) + 2;
-  const fieldBoard = plate.geometry.clone();
   const fieldUV = fieldBoard.getAttribute("uv");
   const positions = fieldBoard.getAttribute("position");
   for (let i = 0; i < positions.count; i++) {
@@ -470,30 +514,16 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       .convertLinearToSRGB()
       .multiplyScalar(255);
   });
-  for (let i = 1; i < side.length; i++) {
-    const a = side[i - 1]!,
-      b = side[i]!;
-    for (const [y, h, w, m] of [
-      [-0.037, 0.191, 0.021, jade],
-      [-0.117, 0.012, 0.029, oldGold],
-      [-0.1, 0.003, 0.024, gold],
-      [0.057, 0.006, 0.026, gold],
-      [0.05, 0.006, 0.024, oldGold],
-      [0.035, 0.003, 0.022, gold],
-      [-0.128, 0.005, 0.027, gold],
-    ] as const)
-      line(m, v(a.x, y, -a.y), v(b.x, y, -b.y), w, h);
-  }
-  const showLid = decoration(root, side, width, card.scale_ratio);
+  const showLid = decoration(root, side, width, card, jade);
 
   // Keywell, liners, nameboard, wrest plank and nut.
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
   box(maple, mid, 0.001, 0.047, width - 0.022, 0.009, 0.094);
-  box(red, mid, -0.014, 0.104, width, 0.13, 0.026);
-  for (const y of [0.051, 0.04, -0.04, -0.047]) box(gold, mid, y, 0.119, width, 0.003, 0.006);
-  box(oldGold, mid, 0, 0.12, 0.324, 0.054, 0.006);
-  box(ivory, mid, 0, 0.124, 0.312, 0.044, 0.004);
+  box(jade, mid, 0.012, 0.104, width - 0.02, 0.08, 0.026);
+  for (const y of [0.05, 0.044, -0.026]) box(gold, mid, y, 0.119, width - 0.02, 0.002, 0.004);
+  box(oldGold, mid, 0.01, 0.12, 0.244, 0.039, 0.006);
+  box(ivory, mid, 0.01, 0.124, 0.238, 0.035, 0.004);
   const label = canvas(1024, 144);
   label.fillStyle = metal ? "#edbf58" : "#ffe5ac";
   label.fillRect(0, 0, 1024, 144);
@@ -502,33 +532,55 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   label.textAlign = "center";
   label.fillText(metal ? "✦    A U    ·    5 8 5    ✦" : "✦   F R A N K E N S I M   ✦", 512, 94);
   const plaque = new T.Mesh(
-    new T.PlaneGeometry(0.302, 0.042),
+    new T.PlaneGeometry(0.232, 0.032),
     new T.MeshBasicMaterial({ map: finishPainting(label) }),
   );
-  plaque.position.set(mid, 0, 0.127);
+  plaque.position.set(mid, 0.01, 0.1262);
   root.add(plaque);
-  box(ebony, mid, 0.007, 0, width, 0.013, 0.009);
-  box(red, mid, -0.05, 0.139, width, 0.016, 0.016);
-  box(jade, mid, -0.105, 0.257, width, 0.047, 0.019);
-  for (const y of [-0.125, -0.089, -0.077]) box(gold, mid, y, 0.266, width, 0.005, 0.008);
+  box(ebony, mid, 0.006, 0, width - 0.022, 0.012, 0.008);
+  box(red, mid, -0.035, 0.119, width - 0.079, 0.015, 0.004);
+  box(jade, mid, -0.099, 0.254, width - 0.02, 0.053, 0.016);
+  for (const y of [-0.121, -0.081, -0.075]) box(gold, mid, y, 0.263, width - 0.02, 0.002, 0.003);
   for (const x of [0.023, width - 0.023]) {
-    box(jade, x, -0.055, 0.186, 0.037, 0.124, 0.153);
-    box(gold, x, 0.01, 0.187, 0.038, 0.006, 0.154);
-    for (let i = 0; i < 5; i++) cyl(oldGold, x, 0.016, 0.139 + i * 0.024, 0.006, 0.006);
+    piece(new RoundedBoxGeometry(0.036, 0.116, 0.149, 3, 0.003), jade, x, -0.052, 0.186);
+    piece(new RoundedBoxGeometry(0.038, 0.003, 0.15, 2, 0.001), gold, x, 0.0075, 0.186);
+    piece(new RoundedBoxGeometry(0.032, 0.006, 0.146, 3, 0.0025), satin, x, 0.012, 0.186);
   }
   const sharp = (i: number) => [1, 3, 6, 8, 10].includes(i % 12);
   const step = (width - 0.085) / wires.filter((w, i) => i % ranks === 0 && !sharp(w.key)).length;
   const keys: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>[] = [];
-  // Two profiles cover the entire keyboard. Move keys that are lit
-  // into their own draw only while they need individual emissive colour.
-  const resting = [false, true].map((black) => {
-    const profile = new RoundedBoxGeometry(
-      black ? 0.011 : step - 0.001,
-      black ? 0.021 : 0.025,
-      black ? 0.077 : 0.135,
-      2,
-      0.0016,
-    );
+  // Each natural has a full head and a tail mortised around its neighbours.
+  // Build in key-local coordinates with the balance pin as rotation centre.
+  const pivot = card.pivot_to_nut_m ?? 0.142;
+  const resting = [0, 1, 2, 3, 4].map((kind) => {
+    const black = kind === 4;
+    const half = step / 2 - 0.00085;
+    const l = -half + (kind & 1 ? 0.0056 : 0),
+      r = half - (kind & 2 ? 0.0056 : 0);
+    const shape = new T.Shape();
+    shape.moveTo(l, pivot - 0.122);
+    shape.lineTo(r, pivot - 0.122);
+    if (kind & 2) {
+      shape.lineTo(r, pivot - 0.204);
+      shape.lineTo(half, pivot - 0.204);
+    }
+    shape.lineTo(half, pivot - 0.257);
+    shape.lineTo(-half, pivot - 0.257);
+    if (kind & 1) {
+      shape.lineTo(-half, pivot - 0.204);
+      shape.lineTo(l, pivot - 0.204);
+    }
+    shape.closePath();
+    const profile = black
+      ? new RoundedBoxGeometry(0.0103, 0.026, 0.076, 3, 0.0015).translate(0, 0.007, 0.163 - pivot)
+      : new T.ExtrudeGeometry(shape, {
+          depth: 0.019,
+          bevelSize: 0.00038,
+          bevelThickness: 0.00045,
+          bevelSegments: 2,
+        })
+          .rotateX(-Math.PI / 2)
+          .translate(0, -0.0095, 0);
     const bank = new T.InstancedMesh(profile, black ? ivory : ebony, keyCount);
     bank.castShadow = bank.receiveShadow = true;
     bank.frustumCulled = false;
@@ -542,26 +594,26 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     const black = sharp(wires[i * ranks]!.key);
     const x = cursor + (black ? 0 : step / 2);
     if (!black) cursor += step;
-    const bank = resting[Number(black)]!;
+    const bank =
+      resting[
+        black
+          ? 4
+          : Number(i > 0 && sharp(wires[(i - 1) * ranks]!.key)) +
+            2 * Number(i + 1 < keyCount && sharp(wires[(i + 1) * ranks]!.key))
+      ]!;
     const mesh = new T.Mesh(bank.geometry, bank.material.clone());
-    mesh.position.set(x, black ? -0.035 : -0.056, black ? 0.162 : 0.191);
+    mesh.position.set(x, -0.0535, pivot);
     mesh.castShadow = mesh.receiveShadow = true;
-    mesh.userData.y = mesh.position.y;
     mesh.userData.bank = bank;
     mesh.updateMatrix();
     mesh.visible = false;
     bank.setMatrixAt(bank.count++, mesh.matrix);
     keys.push(mesh);
     root.add(mesh);
-    if (!black) {
-      box(maple, x, -0.075, 0.252, step - 0.001, 0.012, 0.013);
-      box(gold, x, -0.07, 0.26, step - 0.003, 0.001, 0.002);
-    }
   }
+  for (const bank of resting) bank.visible = bank.count > 0;
   // The gilded rose and its two concentric filigree rings.
-  const rx = 0.223,
-    rz = -(card.vent_y ?? 0.553);
-  cyl(dark, rx, 0.0007, rz, 0.065, 0.001);
+  cyl(dark, rx, -0.1105, rz, 0.08, 0.001);
   for (const r of [0.067, 0.062, 0.053, 0.023, 0.011])
     piece(new T.TorusGeometry(r, 0.0018, 6, 64).rotateX(-Math.PI / 2), gold, rx, 0.002, rz);
   for (let j = 0; j < 18; j++) {
@@ -575,8 +627,36 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       a,
     );
   }
-  const bridge = (w: Wire) => v(w.x, card.bridge_height_m / 2, -w.length);
-  const wires3: T.Mesh<T.BoxGeometry, T.MeshStandardMaterial>[] = [];
+  const spine = wires.map((w) => new T.Vector2(w.x, w.length));
+  const b = card.bridge_width_m / 2,
+    h = card.bridge_height_m;
+  piece(
+    moulding(spine, [
+      [-b, 0],
+      [-b, h * 0.72],
+      [-0.002, h - 0.001],
+      [0.002, h - 0.001],
+      [b, h * 0.72],
+      [b, 0],
+    ]),
+    maple,
+    0,
+    0,
+    0,
+  );
+  piece(
+    moulding(spine, [
+      [-0.002, h - 0.001],
+      [-0.001, h],
+      [0.001, h],
+      [0.002, h - 0.001],
+    ]),
+    dark,
+    0,
+    0,
+    0,
+  );
+  const wires3: T.Mesh<T.CylinderGeometry, T.MeshStandardMaterial>[] = [];
 
   // Illustrative hardwood tongue, brass pivot, tongue spring and cloth flag.
   // Merge the coloured details per follower so each travels as one unit.
@@ -609,8 +689,15 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       0,
       0xf0c780,
     );
-    carve(new T.BoxGeometry(0.006, 0.0044, 0.0012), 0.00248, 0.00252, -0.0026, 0x72201b);
-    carve(new T.BoxGeometry(0.003, 0.0011, 0.00135), 0.00425, 0.00048, -0.0026, 0x2b2420);
+    carve(
+      new T.BoxGeometry(card.leaf_length_m, card.leaf_thickness_m, card.leaf_width_m),
+      card.leaf_length_m / 2,
+      -card.leaf_thickness_m / 2,
+      0,
+      0xf8e0ba,
+    );
+    carve(new T.BoxGeometry(0.007, 0.0044, 0.0012), 0.0031, 0.0046, -0.0026, 0x72201b);
+    carve(new T.BoxGeometry(0.003, 0.0011, 0.00135), 0.0055, 0.0021, -0.0026, 0x2b2420);
     carve(new T.BoxGeometry(0.00032, 0.013, 0.00042), -0.00177, 0.001, 0, 0xeab353);
     return mergeGeometries(carved);
   };
@@ -623,14 +710,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     root.add(bank);
     return bank;
   });
-  const lift = new Uint8Array(wires.length);
   for (const [i, w] of wires.entries()) {
-    if (i % ranks === 0 && i) {
-      const a = bridge(wires[i - ranks]!),
-        b = bridge(w);
-      line(maple, a, b, card.bridge_width_m, card.bridge_height_m);
-      line(dark, a.add(v(0, 0.006, 0)), b.add(v(0, 0.006, 0)), 0.004, 0.001);
-    }
     const pin = 0.027 + 0.015 * (i % 4);
     const tone = stationary[Number(w.brass)]!;
     const zEnd = -w.length - 0.072;
@@ -638,10 +718,25 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     box(steel, w.x, 0.024, pin, 0.003, 0.005, 0.004);
     cyl(oldGold, w.x, 0.006, zEnd, 0.0016, 0.012);
     cyl(gold, w.x, 0.011, -w.length, 0.0012, 0.009);
-    const radius = Math.min(0.00066, w.diameter * 1.55);
-    box(tone, w.x, 0.012, (pin + zEnd) / 2, radius, radius, pin - zEnd);
-    const wire = new T.Mesh(new T.BoxGeometry(0.00158, 0.00072, w.length), tone.clone());
-    wire.position.set(w.x, 0.013, -w.length / 2);
+    const radius = w.diameter / 2;
+    const strand = (z0: number, y0: number, z1: number, y1: number) => {
+      const length = Math.hypot(z1 - z0, y1 - y0);
+      piece(
+        new T.CylinderGeometry(radius, radius, length, 6, 1, true).rotateX(Math.atan2(z1 - z0, y1 - y0)),
+        tone,
+        w.x,
+        (y0 + y1) / 2,
+        (z0 + z1) / 2,
+      );
+    };
+    strand(pin, 0.009, 0, h + radius);
+    strand(0, h + radius, -w.length, h + radius);
+    strand(-w.length, h + radius, zEnd, 0.006);
+    const wire = new T.Mesh(
+      new T.CylinderGeometry(0.00075, 0.00075, w.length, 8, 1, true).rotateX(Math.PI / 2),
+      tone.clone(),
+    );
+    wire.position.set(w.x, h + radius, -w.length / 2);
     wire.visible = false;
     root.add(wire);
     wires3.push(wire);
@@ -650,7 +745,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       Math.floor(i / ranks),
       new T.Matrix4().makeTranslation(
         w.x + (i % ranks ? 1 : -1) * (card.leaf_length_m - w.overlap),
-        0.012,
+        h - w.clearance,
         -w.pluck,
       ),
     );
@@ -673,7 +768,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     new T.MeshBasicMaterial({ map: finishPainting(shadow), transparent: true, depthWrite: false }),
   );
   shadePlane.rotation.x = -Math.PI / 2;
-  shadePlane.position.set(0.35, -0.626, -0.51);
+  shadePlane.position.set(0.35, floorY + 0.002, -0.51);
   root.add(shadePlane);
   const signed = Array.from({ length: 255 }, (_, i) => {
     const base = new T.Color(0x0b1927);
@@ -721,13 +816,14 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         wire.visible = a > 0 && !field;
         // Keep faint sympathetic motion narrow at this scale. The
         // energy channel still carries its full quantised value.
-        wire.scale.x = Math.min(1, a * 6);
+        wire.scale.x = wire.scale.y = Math.min(1, wires[j]!.diameter / 0.0015 + 0.05 + a * 6);
         wire.material.color.setScalar(0.15 * a);
         wire.material.emissive.setHex(wires[j]!.key >= 60 ? 0xff9e33 : 0x1bdbc0);
         wire.material.emissiveIntensity = 6 * a;
-        if (lift[j] !== read(j)) {
-          lift[j] = read(j);
-          jacks[j % ranks]!.instanceMatrix.array[16 * i + 13] = 0.012 + (card.travel_m * read(j)) / 255;
+        const follower = jacks[j % ranks]!.instanceMatrix.array;
+        const height = Math.fround(h - take.wires[j]!.clearance + (card.travel_m * read(j)) / 255);
+        if (follower[16 * i + 13] !== height) {
+          follower[16 * i + 13] = height;
           moved = true;
         }
       }
@@ -736,7 +832,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       if (lit !== key.visible) keyboardDirty = true;
       key.visible = lit;
       if (!lit) continue;
-      key.position.y = key.userData.y - (card.travel_m * read(i * ranks)) / 255;
+      key.rotation.x = Math.atan2((card.travel_m * read(i * ranks)) / 255, pivot + wires[i * ranks]!.pluck);
       key.material.emissive.setHex(wires[i * ranks]!.key >= 60 ? 0xff871e : 0x0ec6ac);
       key.material.emissiveIntensity = 2.5 * Math.sqrt(energy);
     }
@@ -745,11 +841,14 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       for (const key of keys) {
         if (key.visible) continue;
         const bank: T.InstancedMesh = key.userData.bank;
-        key.position.y = key.userData.y;
+        key.rotation.x = 0;
         key.updateMatrix();
         bank.setMatrixAt(bank.count++, key.matrix);
       }
-      for (const bank of resting) bank.instanceMatrix.needsUpdate = true;
+      for (const bank of resting) {
+        bank.visible = bank.count > 0;
+        bank.instanceMatrix.needsUpdate = true;
+      }
     }
     if (moved) for (const bank of jacks) bank.instanceMatrix.needsUpdate = true;
     if (field) {
@@ -925,7 +1024,7 @@ export async function createStage(
   const scene = new T.Scene();
   scene.environment = studio();
   scene.environmentIntensity = 0.38;
-  const camera = new T.PerspectiveCamera(32, 1, 0.004, 18);
+  const camera = new T.PerspectiveCamera(32, 1, 0.012, 18);
   const floor = platform(scene, (layout.wires.length / layout.card.ranks + 5) * layout.card.pitch_m);
   // Cedar and spruce share a scale. Retain at most two geometries and
   // a single room. Construct the pluck microscope only on first use.
@@ -966,13 +1065,13 @@ export async function createStage(
     scene.add(light);
     return light;
   };
-  const key = lamp(v(-1.6, 3, 1.2), 0xffebca, 1.67);
+  const key = lamp(v(1.4, 3, 1.2), 0xffebca, 1.85);
   key.castShadow = true;
   Object.assign(key.shadow.camera, { left: -1.9, right: 1.9, top: 1.9, bottom: -1.9, near: 0.15, far: 7 });
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.normalBias = 0.001;
-  lamp(v(1.8, 1, -3.2), 0xc4e8ff, 1.43);
-  lamp(v(2, 0.5, 2), 0xffe0be, 0.54);
+  lamp(v(1.8, 1, -3.2), 0xc4e8ff, 1.12);
+  lamp(v(-2, 0.5, 2), 0xffe0be, 0.38);
 
   let driver: GPUDriver | T.WebGLRenderer;
   let el = surface;
@@ -987,7 +1086,7 @@ export async function createStage(
     lastId = "",
     refine = 0;
   const pan = v(0, 0, 0);
-  let lens: "full" | "rose" | "pluck" | "lid" = "full",
+  let lens: "full" | "desk" | "rose" | "pluck" | "lid" = "desk",
     opened = false;
   const pose = () => {
     const w = el.clientWidth,
@@ -997,11 +1096,12 @@ export async function createStage(
     const ratio = layout.card.scale_ratio ?? 1;
     const shots = {
       action: [v(0.185, 0.103, 0), 0.252, 0.167, 1.54, 1.25],
-      full: [v(0.34, -0.096, -0.47 * ratio), 1.065, 0.333, 0.91 + 1.41 * ratio, 1.8 + 0.21 * ratio],
+      full: [v(0.345, -0.161, -0.47 * ratio), 1.1, 0.215, 0.85 + 1.31 * ratio, 1.955 + 0.16 * ratio],
+      desk: [v(0.41, 0.037, -0.264 * ratio), 0.97, 0.419, 0.92 + 0.99 * ratio, 0.99 + 0.189 * ratio],
       keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
       field: [v(0.4, 0, -0.66 * ratio), 1.569, 1.56, 0.47 + 1.57 * ratio, 1.11],
       cut: [v(0.365, -0.014, -0.68 * ratio), 1.43, 0.425, 0.61 + 1.35 * ratio, 1.28],
-      bridge: [v(0.365, 0, -0.682 * ratio), 1.36, 1.13, 0.51 + 1.39 * ratio, 1.101],
+      bridge: [v(0.404, 0, -0.724 * ratio), 1.52, 1.21, 0.565 + 1.47 * ratio, 1.178],
       rose: [v(0.223, 0.004, -(layout.card.vent_y ?? 0.553)), 0.86, 0.96, 0.42, 0.29],
       pluck: [v(0.394, 0.019, -0.059 * ratio), 0.32, 0.674, 0.34, 0.161],
       lid: [v(0.15, 0.285, -0.526 * ratio), 1.465, 0.17, 0.54 + 1.44 * ratio, 0.89],
@@ -1199,7 +1299,7 @@ export async function createStage(
   }
   function select(next: View) {
     pan.setScalar(0);
-    if (view !== next) lens = "full";
+    if (view !== next) lens = "desk";
     view = next;
     yaw = alt = 0;
     dolly = 1;
