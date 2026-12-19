@@ -899,6 +899,25 @@ export function release(canvas: HTMLCanvasElement, d: Readout) {
   canvas.dataset.load = String(edge(d, d.rank, k, 5));
 }
 type Project = (x: number, y: number, z: number) => Point;
+// The mesh and volume assignment are fixed for a take. Project these
+// centers anew each frame so the camera and section can move independently.
+const cavityCenters = new WeakMap<Take, [number, number][]>();
+function volumeCenters(t: Take) {
+  const cached = cavityCenters.get(t);
+  if (cached) return cached;
+  const air = new Map<number, [number, number, number]>();
+  for (const [j, [u, v]] of t.nodes.entries()) {
+    const id = t.airMap[j]!,
+      a = air.get(id) ?? [0, 0, 0];
+    a[0] += u * t.card.mesh;
+    a[1] += -v * t.card.mesh;
+    a[2]++;
+    air.set(id, a);
+  }
+  const centers = Array.from(air.values(), ([x, z, n]): [number, number] => [x / n, z / n]);
+  cavityCenters.set(t, centers);
+  return centers;
+}
 export function labels(d: Readout, project: Project, on: boolean, shot: string, split?: CrossSection) {
   const { take: t, p, frame: f, index, view } = d,
     e = t.events[index]!;
@@ -908,27 +927,20 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
     wire = t.wires[key]!;
   if (!w || !h || el("model").style.visibility === "hidden") return;
   if ((view === "field" || view === "air") && enabled("raw")) {
-    const air = new Map<number, [number, number, number]>();
     c.fillStyle = "#e1f5ff85";
-    for (const [j, [u, v]] of t.nodes.entries()) {
-      const x = u * t.card.mesh,
-        z = -v * t.card.mesh;
-      if (split || view === "field") {
+    if (split || view === "field") {
+      for (const [j, [u, v]] of t.nodes.entries()) {
+        const x = u * t.card.mesh,
+          z = -v * t.card.mesh;
         const q = project(x, split ? boardY + split.height[j]! : 0, z);
         if (Math.abs(q.z) <= 1) c.fillRect(q.x - 0.75, q.y - 0.75, 1.5, 1.5);
       }
-      if (split || view === "air") {
-        const id = t.airMap[j]!,
-          a = air.get(id) ?? [0, 0, 0];
-        a[0] += x;
-        a[1] += z;
-        a[2]++;
-        air.set(id, a);
-      }
     }
-    for (const [x, z, n] of air.values()) {
-      const a = project(x / n, split ? cavityY : 0, z / n);
-      if (Math.abs(a.z) <= 1) dot(c, a.x, a.y, 2, white);
+    if (split || view === "air") {
+      for (const [x, z] of volumeCenters(t)) {
+        const a = project(x, split ? cavityY : 0, z);
+        if (Math.abs(a.z) <= 1) dot(c, a.x, a.y, 2, white);
+      }
     }
   }
   if (!on && view !== "bridge") return;
