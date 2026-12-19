@@ -1,6 +1,6 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type {Take} from "./take";
+import type {Instrument} from "./take";
 import {makerPlate} from "./makerPlate";
 
 const tau=2*Math.PI;
@@ -36,7 +36,7 @@ function grain() {
   return {wood:surface(wood),tin:surface(tin)};
 }
 
-export function buildCase(scene:T.Group,take:Take) {
+export function buildCase(scene:T.Group,take:Instrument) {
   const {wood,tin}=grain();
   const walnut=finish(0x361414),oak=finish(0x683019,.07,.38),ebony=finish(0x110c0e),
     deep=finish(0x06090e),gold=finish(0xd99a3d,.84,.29),
@@ -132,8 +132,9 @@ export function buildCase(scene:T.Group,take:Take) {
     const back=-.55+.15*z;
     box(deep,x,(base+top)/2,back,w,top-base,.11);
     const span=w/2;
-    for(let j=0;j<Math.round(w/.084);j++){
-      box(j%2?walnut:ebony,x-span+.052+j*.084,(base+top)/2,back+.08,.035,top-base,.055);
+    const count=Math.floor(w/.084);
+    for(let j=0;j<count;j++){
+      box(j%2?walnut:ebony,x-span+(j+.5)*w/count,(base+top)/2,back+.08,.035,top-base-.024,.055);
     }
     strip(x,base,z-.29,w+.10,.66);
     for(const s of [-1,1])column(x+s*span,base,top,z+.055);
@@ -186,7 +187,7 @@ export function buildCase(scene:T.Group,take:Take) {
   radiance.minFilter=radiance.magFilter=T.NearestFilter;
   radiance.needsUpdate=true;
   const shells=[false,true].map(foot=>{
-    const body=finish(foot?0xb6b9b7:0xe4e8e8,.89,.246);
+    const body=finish(foot?0xb6b9b7:0xe4e8e8,.89,.28);
     body.map=tin;
     body.emissive.setHex(0xffffff);body.emissiveMap=radiance;
     return {body,geometries:[] as T.BufferGeometry[]};
@@ -197,11 +198,17 @@ export function buildCase(scene:T.Group,take:Take) {
     const footBase=stopped||rank===5?(Math.abs(x)<1?2.65:2.45):rank===3||rank===4?1.49:2.08;
     const h=y-cut/2-footBase;
     const arc=Math.asin(w/(2*r));
+    // Split at the actual two lip corners. Use the same vertex rings on
+    // both sides of each joint. Independent 32/36/40-gons left bright
+    // slivers along the cone and around the cut-up in a raking view.
+    const sector=(front:boolean,bottom:number,height:number,mid:number)=>
+      new T.CylinderGeometry(r,bottom,height,front?10:48,1,true,
+        front?-arc:arc,front?2*arc:tau-2*arc).translate(0,mid,0);
     const skin=mergeGeometries([
-      new T.CylinderGeometry(r,r,l-cut/2,40,1,true).translate(0,(l+cut/2)/2,0),
-      new T.CylinderGeometry(r,r,cut,36,1,true,arc,tau-2*arc)
+      sector(false,r,l+cut/2,(l-cut/2)/2),
+      sector(true,r,l-cut/2,(l+cut/2)/2)
     ]);
-    const foot=new T.CylinderGeometry(r,.215*r,h,32,1,true).translate(0,-cut/2-h/2,0);
+    const foot=mergeGeometries([false,true].map(front=>sector(front,.215*r,h,-cut/2-h/2)));
     [skin,foot].forEach((part,index)=>{
       const uv=new Float32Array(part.getAttribute("position").count*2);
       for(let j=0;j<uv.length;j+=2){uv[j]=(i+.5)/take.keys.length;uv[j+1]=.5;}
@@ -212,12 +219,18 @@ export function buildCase(scene:T.Group,take:Take) {
     // A dark interior, open at the top unless the solve uses a rigid cap.
     // An open bore should show its inner surface rather than a black
     // disc flush with the rim. Keep the lining behind the mouth slit.
-    const lining=new T.CylinderGeometry(r-wall,r-wall,l+cut/2,40,1,true);
+    const lining=new T.CylinderGeometry(r-wall,r-wall,l+cut/2,64,1,true);
     lining.scale(-1,1,1);
     lining.computeVertexNormals();
     place(deep,lining,x,y+(l-cut/2)*.5,z);
-    place(deep,new T.CircleGeometry(r-wall,40).rotateX(-Math.PI/2),x,y-cut/2,z);
-    place(lip,new T.RingGeometry(r-wall,r,40).rotateX(-Math.PI/2),x,y+l,z);
+    place(deep,new T.CircleGeometry(r-wall,64).rotateX(-Math.PI/2),x,y-cut/2,z);
+    if(!stopped){
+      // Roll over the top edge and return down the inside of the bore.
+      const roll=[new T.Vector2(r*.994,-wall),new T.Vector2(r*1.006,-.3*wall),
+        new T.Vector2(r-.2*wall,0),new T.Vector2(r-.8*wall,0),
+        new T.Vector2(r-1.04*wall,-.3*wall),new T.Vector2(r-1.04*wall,-wall)];
+      place(lip,new T.LatheGeometry(roll,64),x,y+l,z);
+    }
     if(stopped){
       bar(lead,x,y+l+.04*r,z,r*1.08,.18*r);
       bar(oak,x,y+l+.52*r,z,.165*r,.93*r);
@@ -228,7 +241,7 @@ export function buildCase(scene:T.Group,take:Take) {
     const collar=[new T.Vector2(.99*r,-.04*r),new T.Vector2(1.026*r,-.029*r),
       new T.Vector2(1.026*r,.029*r),new T.Vector2(.99*r,.04*r)];
     for(const u of [y-cut/2-.048*r,y+cut/2+1.395*r,y+l-.12*r])
-      place(lip,new T.LatheGeometry(collar,40),x,u,z);
+      place(lip,new T.LatheGeometry(collar,64),x,u,z);
     const patina=new T.Shape();
     patina.moveTo(-w/2,0);patina.lineTo(-w/2,r*.62);patina.lineTo(0,r*1.31);
     patina.lineTo(w/2,r*.62);patina.lineTo(w/2,0);patina.closePath();
@@ -301,14 +314,16 @@ export function buildCase(scene:T.Group,take:Take) {
   box(gold,0,.878,1.143,1.704,.012,.015);
   for(const s of [-1,1]){
     box(oak,s*.65,1.276,.8,.343,.73,.08);
-    for(const side of [-1,1])box(gold,s*.65+side*.149,1.276,.848,.007,.683,.012);
-    for(const side of [-1,1])box(gold,s*.65,1.276+side*.345,.848,.305,.007,.012);
+    // Raised crosspieces meet recessed stiles, including at the joint
+    // with the horizontal divider between pedal and manual.
+    for(const side of [-1,1])box(gold,s*.65+side*.149,1.276,.844,.007,.68,.013);
+    for(const side of [-1,1])box(gold,s*.65,1.276+side*.345,.847,.305,.012,.016);
     drawstop(s===1?0:1,s*.65,1.305);
     drawstop(s===1?3:4,s*.65,1.438);
     if(s===1)drawstop(6,s*.65,1.568);
     else scroll(-.74,1.58,.855,.18,1);
     drawstop(s===1?5:2,s*.65,1.058);
-    box(shade,s*.65,1.184,.848,.3,.018,.015);
+    box(shade,s*.65,1.184,.848,.288,.018,.018);
   }
   // Travel is an illustration of the key commands. No model of hand force.
   for(let d=0;d<3;d++) {
@@ -316,39 +331,59 @@ export function buildCase(scene:T.Group,take:Take) {
     const black=(n:number)=>[1,3,6,8,10].includes(n%12);
     const total=Array.from({length:n},(_,j)=>j+first).filter(k=>!black(k)).length;
     let white=0;
-    // Six banks of identical key blanks. A sounding key leaves its bank
-    // and uses its own emissive mesh only for the duration of the stroke.
+    // Cut each natural around its neighbouring sharps, leaving clearance
+    // for independent travel. Bevel the fronts to catch the window light.
+    function blank(m:number){
+      const sharp=black(m);
+      const half=width*(sharp?.29:.463);
+      const len=ped?(sharp?.34:.756):(sharp?.157:.25);
+      const bevel=ped?.0016:.00072;
+      const shoulder=len/2-(ped?.352:.165);
+      const inset=width*.166;
+      const shape=new T.Shape();
+      shape.moveTo(-half,-len/2);shape.lineTo(half,-len/2);
+      if(!sharp&&m<first+n-1&&black(m+1)){
+        shape.lineTo(half,shoulder);shape.lineTo(inset,shoulder);shape.lineTo(inset,len/2);
+      }else shape.lineTo(half,len/2);
+      if(!sharp&&m>first&&black(m-1)){
+        shape.lineTo(-inset,len/2);shape.lineTo(-inset,shoulder);shape.lineTo(-half,shoulder);
+      }else shape.lineTo(-half,len/2);
+      shape.closePath();
+      const depth=sharp?.032:.033;
+      return new T.ExtrudeGeometry(shape,{depth,bevelSize:bevel,bevelThickness:bevel,bevelSegments:2})
+        .rotateX(-Math.PI/2).translate(0,-depth/2,0);
+    }
+    const blanks=Array.from({length:n},(_,j)=>blank(first+j));
     const groups=[false,true].map(sharp=>{
-      const geometry=new T.BoxGeometry(width*(sharp?.6:.95),sharp?.034:.035,
-        ped?(sharp?.34:.756):(sharp?.157:.25));
       const surface=ped?sharp?walnut:oak:sharp?ebony:bone;
       const pressed=surface.clone();
       pressed.emissive.set(["#c2acff","#73dfca","#ffc677"][d]!);
-      pressed.emissiveIntensity=1.4;
-      const batch=mergeGeometries(Array.from({length:sharp?n-total:total},()=>geometry));
+      pressed.emissiveIntensity=1.1;
+      const batch=mergeGeometries(blanks.filter((_,j)=>black(j+first)===sharp));
       const mesh=new T.Mesh(batch,surface);
       mesh.frustumCulled=false;
       scene.add(mesh);
-      return {points:batch.getAttribute("position"),geometry,pressed,next:0};
+      return {points:batch.getAttribute("position"),pressed,next:0};
     });
     for(let m=first;m<first+n;m++){
       const sharp=black(m),x=width*(white+(sharp?0:.5)-total/2);
       if(!sharp)white++;
       const y=(ped?.254:1.069-.096*d)+(sharp?.028:0);
       const z=ped?(sharp?.917:1.127):1.036+.119*d-(sharp?.048:0);
-      const bank=groups[Number(sharp)]!,slot=bank.next++;
-      const shape=bank.geometry.getAttribute("position");
+      const bank=groups[Number(sharp)]!,start=bank.next;
+      const geometry=blanks[m-first]!,shape=geometry.getAttribute("position");
+      bank.next+=shape.count;
       function placeKey(down:boolean) {
         const points=bank.points;
         for(let j=0;j<shape.count;j++){
-          const i=slot*shape.count+j;
+          const i=start+j;
           if(down)points.setXYZ(i,x,y,z);
           else points.setXYZ(i,x+shape.getX(j),y+shape.getY(j),z+shape.getZ(j));
         }
         points.needsUpdate=true;
       }
       placeKey(false);
-      const mesh=new T.Mesh(bank.geometry,bank.pressed);
+      const mesh=new T.Mesh(geometry,bank.pressed);
       mesh.position.set(x,y-.014,z);
       mesh.visible=false;scene.add(mesh);
       keys.push({position:mesh.position,key:String(m+d*128),division:d,press(on){
@@ -393,7 +428,7 @@ export function buildCase(scene:T.Group,take:Take) {
     setGold:(on:boolean)=>{
       const barrel=shells[0]!.body;
       barrel.color.setHex(on?0xffcf62:0xe4e8e8);
-      barrel.roughness=on?.218:.246;
+      barrel.roughness=on?.25:.28;
       barrel.metalness=on?.96:.89;
     }};
 }

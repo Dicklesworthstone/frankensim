@@ -13,6 +13,10 @@ export interface Take {
   capped:string[];
   episodes:Record<string,[number,number,string]>;
 }
+export type Instrument=Pick<Take,"keys"|"bank"|"positions"|"capped"|"rate">;
+// Follow the foot via the continuously drawn 4′ flute. At the cadence
+// the stopped 8′ closes while the pedalboard still has one note to play.
+export const keyPipe=(k:string)=>+k>=256&&+k<384?String(+k+384):k;
 declare const __ORGAN__:Record<string,{meta:string;overview:string;audio:Record<string,string>;rms:Record<string,number>}>;
 export function compare(room:string){
   const baseline=__ORGAN__.tin!.rms[room]!,gold=__ORGAN__.gold!.rms[room]!;
@@ -161,10 +165,12 @@ function measureWind({take,forEachFlow}:Data){
       watts[k]!+=q*p;
     });
     if(+key>=384)return;
-    const notes=take.events[key]!;
+    const pipe=keyPipe(key);
+    const source=pipe===key?i:take.keys.indexOf(pipe);
+    const notes=take.events[pipe]!;
     for(let j=0;j<notes.length;j+=2){
       const k=Math.floor(notes[j]!/480);
-      (entrances[k]??=[]).push(i);
+      (entrances[k]??=[]).push(source);
       // A second division must hold through the entire comparison.
       for(let f=k+1;f*480+2400<=notes[j+1]!;f++)(held[f]??=[]).push(d);
     }
@@ -176,10 +182,10 @@ function measureWind({take,forEachFlow}:Data){
     // When a foot and finger arrive together, follow the division that
     // actually adds the most wind, independent of the pipe ordering.
     const increase=(i:number)=>{
-      const row=voices[Math.floor(+take.keys[i]!/128)]!;
+      const row=voices[Math.floor(+take.keys[i]!/128)%3]!;
       return row[k+5]!-row[k]!;
     };
-    const i=ids.filter(i=>held[k]?.some(d=>d!==Math.floor(+take.keys[i]!/128)))
+    const i=ids.filter(i=>held[k]?.some(d=>d!==Math.floor(+take.keys[i]!/128)%3))
       .sort((a,b)=>increase(b)-increase(a))[0];
     if(i!==undefined){start=k;pipe=i;rise=delta;}
   });

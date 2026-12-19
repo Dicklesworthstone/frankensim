@@ -1,6 +1,6 @@
 import "./style.css";
 import { stage, colours,stopIds,soundingRanks } from "./stage";
-import { performanceData, listen, compare, compareWall, opening, wind, type Take } from "./take";
+import { performanceData, listen, compare, compareWall, opening, wind, keyPipe, type Take } from "./take";
 import {bankOf,liveFrame,names,pitch,stops,type Lens} from "./study";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
@@ -128,7 +128,7 @@ function score(t:Take) {
     const min=+keys[0]!, range=+keys.at(-1)!-min;
     c.fillStyle=colours[rank]!;
     for(const k of keys){
-      const notes=t.events[k]!;
+      const notes=t.events[keyPipe(k)]!;
       for(let j=0;j<notes.length;j+=2)
         c.fillRect(roll.width*notes[j]!/t.count,h*(rank+1)-5-(h-7)*(+k-min)/range,
           Math.max(1,(notes[j+1]!-notes[j]!)*roll.width/t.count-.4),3);
@@ -817,7 +817,11 @@ document.querySelectorAll<HTMLButtonElement>("[data-guide]").forEach(b=>b.onclic
   await ctx.resume();
   document.querySelector("main")!.scrollIntoView({block:"start"});
   pin(-1);void view("keys");pause();clearRepeat();
-  offset=({left:0,right:6,pedal:3.05,loft:167} as Record<string,number>)[which]!;
+  // Follow the part named by the guide, even after a different stop was
+  // inspected. Only the 4′ flute speaks on the final pedal E-flat.
+  const [time,part,bank]=({left:[0,1,0],right:[6,0,0],pedal:[3.05,2,0],
+    loft:[167,2,1]} as Record<string,[number,number,number]>)[which]!;
+  offset=time;focus=part;row=bank;updateRank();
   room.value=which;resume=true;await select();scene?.home(6);
 });
 async function hearStop(index:number){

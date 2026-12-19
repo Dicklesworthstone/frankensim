@@ -367,8 +367,15 @@ try {
   await page.waitForSelector('#play[aria-label="Pause"]');
   await page.click("#play");
   assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
+  await page.click('[data-guide="loft"]');
+  await page.waitForSelector('#play[aria-label="Pause"]');
+  await page.waitForSelector('#voices button:last-child[aria-pressed="true"]');
+  assert.match(await page.innerText("#rank"),/^4′/);
+  await page.click("#play");
   await page.click('[data-guide="right"]');
   await page.waitForSelector('#play[aria-label="Pause"]');
+  await page.waitForSelector('#voices button:first-child[aria-pressed="true"]');
+  assert.match(await page.innerText("#rank"),/^8′/);
   assert.equal(await page.inputValue("#room"),"right");
   await page.click("#play");
   await page.locator("main > details:last-child summary").click();

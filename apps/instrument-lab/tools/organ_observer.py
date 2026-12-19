@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.signal import oaconvolve, resample_poly
 
-from organ import RATE, score, boundary, frame, inspection, ports, stock, sheet_text
+from organ import PERFORMANCE_FRAMES, RATE, score, boundary, frame, inspection, ports, stock, sheet_text
 from room_boundary import air_propagation, diffuse_wall, paths
 
 FULL_SCALE_PA = 2.
@@ -165,7 +165,8 @@ def export(folder, dest, rooms, read_ports=ports, pending_run=None):
     if (not run["complete"] or run["rate"] != RATE or
             run["events"] != {str(k): v for k, v in score().items()} or
             set(run["bank"]) != set(run["events"]) or
-            run["count"] != RATE*(math.ceil(max(e[-1] for e in run["events"].values())/RATE)+4)):
+            run["count"] != PERFORMANCE_FRAMES or
+            max(e[-1] for e in run["events"].values()) + 4*RATE > run["count"]):
         raise ValueError("Requires the entire BWV 525/I performance")
     sheet = stock(run.get("stock","rigid"))
     if sheet != run.get("sheet"):

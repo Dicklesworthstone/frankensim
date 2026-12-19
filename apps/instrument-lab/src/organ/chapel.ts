@@ -33,15 +33,19 @@ export function chapel(group:T.Group) {
     circle(256,y,29,"#fff4c6",25);
   }
   g.restore();
-  const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;
-  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xa1c1ff,emissiveMap:tex,emissiveIntensity:.135,envMapIntensity:.08});
+  const vignette=g.createLinearGradient(0,0,0,2048);
+  vignette.addColorStop(0,"#04081014");vignette.addColorStop(.35,"#12234a00");
+  vignette.addColorStop(.72,"#09193355");vignette.addColorStop(1,"#040917d9");
+  g.fillStyle=vignette;g.fillRect(0,0,512,2048);
+  const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=8;
+  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xbad6ff,emissiveMap:tex,emissiveIntensity:.34,envMapIntensity:.08});
   const batch=new Map<T.Material,T.BufferGeometry[]>();
   function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
     const members=batch.get(mat)??[];
     members.push(geo.translate(x,y,z));batch.set(mat,members);
   }
   // Recess the glass between stone piers, clear of the reflecting tin.
-  const recess=new T.MeshBasicMaterial({color:0x030810});
+  const recess=new T.MeshBasicMaterial({color:0x091527});
   part(new T.BoxGeometry(24,17,.2),recess,0,5,-2.93);
   for(let i=-5;i<=5;i++){
     const x=i*2.12;
@@ -53,35 +57,52 @@ export function chapel(group:T.Group) {
         part(new T.BoxGeometry(.12,5.6,.22),dark,x+.78*side,2.82,-2.69);
       }
     }
+    // A single pier between adjacent bays. The overlapping pairs had
+    // coincident caps and dark seams along the shafts.
+    const pier=x+1.06;
+    part(new T.CylinderGeometry(.132,.17,7,32),dark,pier,3.5,-2.43);
+    for(const y of [.22,5.28]){
+      part(new T.CylinderGeometry(.208,.19,.22,32),dark,pier,y,-2.43);
+      part(new T.CylinderGeometry(.21,.21,.026,32),bronze,pier,y+.08,-2.43);
+    }
     for(const s of [-1,1]) {
-      part(new T.CylinderGeometry(.102,.164,7,16),dark,x+s*.98,3.5,-2.43);
-      part(new T.CylinderGeometry(.019,.025,7,12),bronze,x+s*.93,3.5,-2.31);
+      part(new T.CylinderGeometry(.019,.025,5.1,16),bronze,pier+s*.098,2.76,-2.30);
       const arc=new T.QuadraticBezierCurve3(new T.Vector3(x+s*.8,5.35,-2.64),
         new T.Vector3(x+s*.81,6.31,-2.64),new T.Vector3(x,6.94,-2.64));
       part(new T.TubeGeometry(arc,32,.027,6),bronze,0,0,0);
     }
   }
   // Broad, quiet foreground with the shadow of the projecting gallery.
-  const mat=new T.MeshStandardMaterial({color:0x160f11,roughness:.48,envMapIntensity:.18});
-  const floor=new T.MeshStandardMaterial({color:0x090809,roughness:.84,envMapIntensity:.14});
+  const mat=new T.MeshStandardMaterial({color:0x211b22,roughness:.64,metalness:.83,envMapIntensity:.16});
+  const floor=new T.MeshStandardMaterial({color:0x080608,roughness:.84,envMapIntensity:.05});
   part(new T.BoxGeometry(24,.21,26),floor,0,-.132,2);
   // A faint, stretched reflection of each stained window on the oak.
   // Use one set of world-space UVs across the boards, including the gaps.
   const reflection=new T.CanvasTexture(canvas);
   reflection.wrapS=reflection.wrapT=T.MirroredRepeatWrapping;
   reflection.colorSpace=T.SRGBColorSpace;reflection.anisotropy=8;
-  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.034;mat.emissiveMap=reflection;
+  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.085;mat.emissiveMap=reflection;
   for(let i=-21;i<=21;i++){
-    const board=new T.BoxGeometry(.562,.025,26);
+    const board=new T.BoxGeometry(.567,.025,25.9);
     const pos=board.getAttribute("position"),uv=board.getAttribute("uv");
     for(let j=0;j<pos.count;j++){
       const z=pos.getZ(j)+2;
       uv.setXY(j,(pos.getX(j)+i*.57+.15*z)/4.24,-z/8.7);
     }
-    part(board,mat,i*.57,-.031,2);
+    part(board,mat,i*.57,-.016,2);
   }
   part(new T.BoxGeometry(8.57,.105,1.85),floor,0,.012,.25);
   part(new T.BoxGeometry(8.58,.016,.048),bronze,0,.024,1.194);
+  // A soft contact footprint under the projecting case and pedal board.
+  // It is fixed to the floor, independent of the view and playing time.
+  const shade=document.createElement("canvas");
+  shade.width=512;shade.height=128;
+  const pen=shade.getContext("2d")!;
+  pen.filter="blur(12px)";pen.fillStyle="#01040ce0";
+  pen.fillRect(45,30,422,55);pen.fillRect(218,74,76,22);
+  const shadeMap=new T.CanvasTexture(shade);
+  const under=new T.MeshBasicMaterial({map:shadeMap,transparent:true,depthWrite:false});
+  part(new T.PlaneGeometry(10.7,5).rotateX(-Math.PI/2),under,0,.002,.25);
   for(const [surface,geometries] of batch){
     const mesh=new T.Mesh(mergeGeometries(geometries),surface);
     mesh.receiveShadow=surface!==stained;

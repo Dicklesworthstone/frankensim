@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#081313">
+  <title>Play the pipe organ · FrankenSim</title>
+  <link rel="canonical" href="https://frankensim.org/organ/play/">
+  <meta property="og:url" content="https://frankensim.org/organ/play/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Play the pipe organ · FrankenSim">
+  <meta property="og:description" content="Play the manual and pedal, watch the keys move and see the pressure wave inside each pipe.">
+  <meta property="og:image" content="https://frankensim.org/organ/share/opengraph-image.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://frankensim.org/organ/share/twitter-image.png">
+  <link rel="icon" href="data:,">
+  <meta name="description" content="Play chords on a simulated pipe organ. Watch the wind excite the air column in real time, from a computer keyboard or touchscreen.">
+</head>
+<body>
+<main>
+  <header>
+    <div><div class="eyebrow">FrankenSim &nbsp; / &nbsp; The console</div>
+      <h1>Play the <i>pipe organ</i></h1></div>
+    <a href="../">Hear Bach’s recital ↗</a>
+  </header>
+  <section class="hall" aria-label="Instrument">
+    <article>
+      <canvas id="organ" data-take="live" data-lens="organ" aria-label="Drag to orbit. Tap a pipe to frame its mouth."></canvas>
+      <nav aria-label="Camera">
+        <button id="whole">Organ</button><button id="keys">Keys</button>
+        <button id="lip">Mouth</button><button id="maker">Maker</button>
+      </nav>
+      <small id="renderer">Lighting the gallery…</small>
+    </article>
+    <section class="meter" aria-label="Live pressure">
+      <div class="eyebrow">Inside the pipe</div>
+      <h2 id="notes">Ready</h2>
+      <div class="readout"><span id="probe">Bore centre</span><output id="rms">0 Pa RMS</output></div>
+      <svg viewBox="0 0 300 106" role="img" aria-label="Instantaneous pressure along the air column, plus or minus 300 pascals">
+        <path stroke="#334749" fill="none" d="M1 1H299V105H1Z M1 53H299 M75 1V105M150 1V105M225 1V105"/>
+        <path id="profile" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M1 53H299"/>
+      </svg>
+      <div class="readout scale"><span>Mouth</span><span>±300 Pa</span><span id="end">Open top</span></div>
+      <button id="field" disabled aria-pressed="false" aria-controls="organ"><span>Show pressure in pipes</span><b>−</b><b>+</b></button>
+      <p>Hold a note. The moving line samples pressure at 17 places along the pipe. Release it and watch the air keep moving.</p>
+    </section>
+  </section>
+  <section class="console" aria-label="Play">
+    <div class="controls">
+      <div role="group" aria-label="Keyboard range"><button id="manual" aria-pressed="true">Manual 8′</button>
+        <button id="pedal" aria-pressed="false">Pedal 8′</button></div>
+      <span id="status" role="status">Preparing pipes…</span>
+      <button id="release">Release all <kbd>Esc</kbd></button>
+    </div>
+    <div id="board" role="group" aria-label="Organ keyboard"></div>
+    <p>Press the letters on the keys, or slide across them with a mouse or touch. Hold up to four notes together. Use <kbd>1</kbd> and <kbd>2</kbd> to switch ranges while you play.</p>
+  </section>
+  <details>
+    <summary>How these pipes sound</summary>
+    <p>Your keys control the wind to 30 pipes from the recital. WebAssembly computes the air jet, its interaction with the lip and waves in the bore on the audio thread. The lower manual runs from C4 to D5. The stopped pedal runs from C3 to D4. Both use rigid walls and independent wind at 20 °C.</p>
+    <p>Show pressure in pipes to see the same 17 points as the graph, in every sounding pipe at once. Blue is below atmospheric pressure, orange above. Look near the top of a stopped pipe, then an open one. The snapshots arrive about 31 times a second, too slowly to track individual cycles.</p>
+    <p>The two openings of each open pipe radiate to a receiver one metre away. The combined sound travels through a shared stereo room calculated when you open this page. All notes are generated as you play. The drawing includes the other ranks for context.</p>
+  </details>
+</main>
+<script type="module" src="./src/organ/live.ts"></script>
+</body>
+</html>

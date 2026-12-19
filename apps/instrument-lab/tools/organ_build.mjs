@@ -5,11 +5,12 @@ import {dirname,resolve} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import {gunzipSync,gzipSync} from "node:zlib";
-import {constants,readFileSync,writeFileSync,mkdirSync,copyFileSync} from "node:fs";
+import {readFileSync,writeFileSync,mkdirSync,copyFileSync} from "node:fs";
 import assert from "node:assert/strict";
+import {buildConsole,shareImages} from "./organ_live_build.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
-const [outDir,warm,cold,gold,tin]=process.argv.slice(2).map(f=>resolve(f));
+const [outDir,warm,cold,gold,tin,wasm]=process.argv.slice(2).map(f=>resolve(f));
 assert.ok(outDir && warm && cold && gold && tin, "Expected output plus warm, cold, gold and tin export directories");
 const digest=b=>createHash("sha256").update(b).digest("hex");
 const index={};
@@ -17,10 +18,12 @@ const files=[];
 // Compare the decoded PCM at the same pressure calibration in each
 // position. No need to keep two decoded stereo performances in memory
 // just to show the result on a phone.
-function rms(path) {
-  const pcm=execFileSync("ffmpeg",["-v","error","-nostdin","-threads","1","-i",path,
-    "-f","s16le","-"],{maxBuffer:36_000_000,timeout:15000});
-  assert.ok(pcm.length===8736000*(/direct|chamber/.test(path.split("/").pop())?2:4));
+function rms(name,input) {
+  // Decode the bytes just verified. Reading the new file back while the
+  // volume flushes the preceding pressure maps can stall the decoder.
+  const pcm=execFileSync("ffmpeg",["-v","error","-nostdin","-threads","1","-i","pipe:0",
+    "-f","s16le","-"],{input,maxBuffer:36_000_000,timeout:30000});
+  assert.ok(pcm.length===8736000*(/direct|chamber/.test(name)?2:4));
   let total=0;
   for(let j=0;j<pcm.length;j+=2)total+=pcm.readInt16LE(j)**2;
   return Math.sqrt(2*total/pcm.length)/16384;
@@ -89,7 +92,13 @@ for(const [id,dir] of Object.entries({warm,cold,gold,tin})) {
   for(const key of take.keys) {
     const rank=Math.floor(+key/128);
     assert.ok(rank<=6 && rank>=0 && take.capped.includes(key)===(rank===2));
-    assert.deepEqual(take.events[key],take.events[+key%384]);
+    const strokes=take.events[key],base=take.events[+key%384];
+    if(key==="679" && strokes.length!==base.length){
+      // The stopped pedal sits out just the final E-flat.
+      assert.deepEqual(strokes.slice(0,-2),base);
+      assert.equal(strokes.at(-2),8297280);
+      assert.ok(strokes.at(-1)>strokes.at(-2) && strokes.at(-1)<take.count);
+    }else assert.deepEqual(strokes,base);
     const [a,b,sha]=take.episodes[key];
     const file="p"+key+".bin";
     const bytes=readFileSync(resolve(dir,file));
@@ -105,7 +114,7 @@ for(const [id,dir] of Object.entries({warm,cold,gold,tin})) {
     }
     assert.equal(page.subarray(0,32).toString("hex"),take.take);
     assert.ok(take.events[key].some((f,j)=>j%2===0 && f>=a && f<b));
-    copyFileSync(resolve(dir,file),resolve(dest,file),constants.COPYFILE_FICLONE);
+    writeFileSync(resolve(dest,file),bytes);
     files.push(id+"/"+file);
   }
   for(const name of ["direct","chamber","nave","loft","right","left","pedal","foundation","octaves",
@@ -122,8 +131,8 @@ for(const [id,dir] of Object.entries({warm,cold,gold,tin})) {
       writeFileSync(resolve(dest,"overview.bin"),sparse);
       files.push(id+"/overview.bin");
     } else assert.equal(digest(data),take.audio[name]);
-    copyFileSync(resolve(dir,file),resolve(dest,file),constants.COPYFILE_FICLONE);
-    if(name!=="fields" && id!=="cold")index[id].rms[name]=rms(resolve(dest,file));
+    writeFileSync(resolve(dest,file),data);
+    if(name!=="fields" && id!=="cold")index[id].rms[name]=rms(name,data);
     files.push(id+"/"+file);
   }
 }
@@ -139,18 +148,11 @@ assert.ok(output.some(o=>o.type==="chunk" && Object.keys(o.modules)
 // social crawlers absolute, content-addressed URLs before any scripts run.
 let page=output.find(o=>o.fileName==="organ.html")?.source;
 assert.equal(typeof page,"string");
-mkdirSync(resolve(outDir,"share"),{recursive:true});
-for(const [name,height] of [["opengraph-image",630],["twitter-image",600]]){
-  const png=readFileSync(resolve(root,"share/organ",name+".png"));
-  assert.equal(png.toString("hex",0,8),"89504e470d0a1a0a");
-  assert.equal(png.readUInt32BE(16),1200);
-  assert.equal(png.readUInt32BE(20),height);
-  const file="share/"+name+"-"+digest(png).slice(0,16)+".png";
-  const src="share/"+name+".png";
+const cards=shareImages(outDir);
+files.push(...cards.values());
+for(const [src,file] of cards){
   assert.ok(page.includes("https://frankensim.org/organ/"+src));
   page=page.replace(src,file);
-  writeFileSync(resolve(outDir,file),png);
-  files.push(file);
 }
 for(const o of output) {
   const name=o.fileName==="organ.html"?"index.html":o.fileName;
@@ -160,4 +162,5 @@ for(const o of output) {
   writeFileSync(file,o.fileName==="organ.html"?page:o.type==="chunk"?o.code:o.source);
 }
 copyFileSync(resolve(root,"../../../franken_threed/LICENSE"),resolve(outDir,"LICENSE.txt"));
+if(wasm)files.push(...await buildConsole(outDir,warm,wasm,cards));
 console.log(JSON.stringify([...files,"LICENSE.txt"]));

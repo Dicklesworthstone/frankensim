@@ -15,6 +15,8 @@ from pathlib import Path
 import numpy as np
 
 RATE = 48000
+# Keep the complete room decay and the same playback span in all four takes.
+PERFORMANCE_FRAMES = 182 * RATE
 SCORE = Path(__file__).resolve().parents[3] / "data/instruments/phrases/bwv525.tsv"
 TEMPO = [(0, 80), (226, 75), (227.5, 70), (228.5, 65), (229, 60), (229.5, 55), (229.75, 50)]
 # Recording clock in centiseconds. Marie-Claire Alain, 5IEdxxGA8Nk,
@@ -35,7 +37,7 @@ PULSES = [
     13471, 13543, 13617, 13690,  13758, 13831, 13903, 13974,  14048, 14123, 14198, 14270,  14344, 14414, 14490, 14562,
     14635, 14707, 14781, 14855,  14924, 14995, 15070, 15141,  15214, 15286, 15359, 15434,  15507, 15582, 15655, 15732,
     15805, 15880, 15954, 16033,  16102, 16182, 16253, 16325,  16397, 16472, 16546, 16622,  16696, 16770, 16846, 16917,
-    16992, 17063, 17135, 17213,  17295, 17383, 17505, 17623,  17733, 17839, 17945,
+    16992, 17063, 17135, 17213,  17295, 17383, 17505, 17642,  17724, 17806, 17888,
 ]
 
 
@@ -44,7 +46,9 @@ def beat_time():
     # towards the straight subdivision to reject score-follower jitter.
     # Join with a shared slope at the beat, including the final ritardando.
     t = (np.array(PULSES, dtype=float)-PULSES[0])/100
-    for j in range(0, 232, 4):
+    # Leave the last approach intact. The long dissonance before the
+    # resolution at beat 231 is followed by a much shorter final hold.
+    for j in range(0, 228, 4):
         t[j+1:j+4] = .5*(t[j+1:j+4]+np.linspace(t[j], t[j+4], 5)[1:4])
     intervals = np.diff(t)
     slope = np.r_[intervals[0], .5*(intervals[1:]+intervals[:-1]), intervals[-1]]
@@ -91,14 +95,28 @@ def relief(tick, d, key, ticks, following):
     nxt, landing = following
     gap = next(row[d+1] for row in reversed(TOUCH) if row[0]<=bar)
     leap = abs(landing-key)
-    # Keep scales under the fingers, lift for a jump. The second
-    # quaver of a rising broken chord is light, the destination long.
+    # In the manuals the leaping eighths are a separate gesture,
+    # almost half a step of air, with the second lighter. Do not
+    # shorten the running sixteenths or slow bass by the same amount.
+    if ticks == 188 and d != 2:
+        if bar in (1, 22, 37):
+            first = .56 if bar == 1 else .49
+            return first if tick % 384 == 0 else first + .04
+        if bar == 58:
+            return .36 if leap else .42
+        return .36 + .5*gap + .04*(leap > 2) + .05*(tick % 384 == 192)
+    if ticks == 92 and d == 2:
+        # Three quick touches under a held subject. Leave wind for
+        # the octave pipe to speak before the foot comes off.
+        return .16 if nxt % 384 else .23
+    if ticks == 380 and d != 2 and leap:
+        return gap + .08
+    if ticks == 380 and d == 2 and bar in (1, 22, 37):
+        return .12
     if leap>2:
         gap += .075
     if nxt%384==0:
         gap += .045
-    if d!=2 and tick%384==192 and ticks==188 and landing>key+1:
-        gap += .14
     if ticks>=380:
         gap *= .60
     if ticks==92 and leap<=2 and nxt%384 and d!=2:
@@ -122,6 +140,14 @@ def score(articulated=True):
         raise ValueError("Check score against BWV 525/I source")
     events = {}
     rows = [tuple(map(int, line.split())) for line in SCORE.read_text().splitlines()[1:]]
+    # Lean into the weak sixteenth only within a running pair. Neither
+    # a grace nor the note that comes out of a turn can be advanced.
+    runs = {(t, d) for t, d, _, length in rows if length == 92 and d != 2}
+    def touch_frame(t, d):
+        if t < 228*384 and t % 192 == 96 and (t, d) in runs and (t-96, d) in runs:
+            return frame(t - (7, 9)[d])
+        return frame(t)
+
     following = {}
     after = {}
     for tick, d, key, _ in reversed(rows):
@@ -131,7 +157,11 @@ def score(articulated=True):
         # Retain graces and the written tie at the cadence.
         on, off = frame(tick, articulated), frame(tick+ticks, articulated)
         if articulated and ticks >= 92 and tick < 230*384:
-            span = frame(tick+ticks+4)-on
+            # Both ends use the played subdivision. When a turn follows
+            # keep its written onset, even off the beat.
+            on = touch_frame(tick, division)
+            end = tick+ticks+4
+            span = touch_frame(end, division)-on
             gap = relief(tick, division, key, ticks, after[tick, division])
             off = on + round(span*(1-gap))
         elif articulated and tick+ticks == 234*384-4:
@@ -150,6 +180,13 @@ def score(articulated=True):
     held = list(events.items())
     events.update({i+384: e for i,e in held})
     events.update({i+768: e for i,e in held if i < 128})
+    if articulated:
+        # The registrant sends in the stopped 8' during the lift before
+        # the final pedal E-flat. The 4' flute follows the foot throughout.
+        bass = 2*128 + 39
+        if events[bass][-2] != frame(230*384):
+            raise ValueError("Check the final pedal entrance")
+        events[bass] = events[bass][:-2]
     return events
 
 
@@ -392,7 +429,7 @@ def main():
         card, f = bank[str(i)]
         if card[1:] != blank(i)[1:] or abs(1200*math.log2(f/hz(i))) >= 1:
             raise ValueError(f"Unverified pipe card {i}")
-    count = RATE*(args.seconds or math.ceil(max(e[-1] for e in events.values())/RATE)+4)
+    count = RATE*args.seconds if args.seconds else PERFORMANCE_FRAMES
     for card, _ in bank.values():
         card[9] = args.kelvin
     extra = dict(stock=args.stock,sheet=sheet) if sheet else {}

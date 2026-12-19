@@ -1,4 +1,4 @@
-import type {Take} from "./take";
+import {keyPipe,type Take} from "./take";
 import {bankOf,pitch} from "./study";
 import {colours} from "./stage";
 
@@ -48,7 +48,7 @@ export function phrase(follow:(index:number,t:number)=>void) {
     take.keys.forEach((key,i)=>{
       const d=bankOf(key);
       if(d>2)return;
-      const e=take.events[key]!;
+      const e=take.events[keyPipe(key)]!;
       for(let j=0;j<e.length;j+=2){
         const on=e[j]!,off=e[j+1]!,x=at(on),end=at(off);
         if(end<start||x>w)continue;
@@ -56,7 +56,8 @@ export function phrase(follow:(index:number,t:number)=>void) {
         const y=22+(d+1)*lane-10-frac*(lane-20);
         const pressed=on<=now&&now<off;
         const width=Math.max(1.5,end-x);
-        hits.push({i,t:on/take.rate,x,y,w:width});
+        const pipe=d===2&&j>=take.events[key]!.length?take.keys.indexOf(keyPipe(key)):i;
+        hits.push({i:pipe,t:on/take.rate,x,y,w:width});
         ctx.globalAlpha=pressed?1:now>=off?.42:.77;
         ctx.fillStyle=colours[d]!;ctx.beginPath();ctx.roundRect(x,y-7,width,14,3);ctx.fill();
         ctx.fillStyle="#0a1720";

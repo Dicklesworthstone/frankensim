@@ -3,13 +3,12 @@ import {buildCase} from "./joinery";
 import {chapel} from "./chapel";
 import {microscope,leader,pitch,stops,type Lens,type Display} from "./study";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { Take } from "./take";
+import {keyPipe,type Instrument,type Take} from "./take";
 
 export const colours = ["#c2acff", "#73dfca", "#ffc677"];
-type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose" | "shadowMap">;
+type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose" | "shadowMap" | "toneMapping" | "toneMappingExposure">;
 type GPU = Renderer & {
   backend:{device:GPUDevice};
-  info:{f3d:{idle?:{reason:string};nativeDrawCalls?:number}};
   init(): Promise<void>;
   renderAsync(scene:T.Scene, camera:T.Camera):Promise<void>;
   onDeviceLost:(info:{message:string})=>void;
@@ -22,9 +21,9 @@ const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).
 const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
 device?.catch(()=>{}); // stage() reports the actual fallback once it has a canvas
 
-// The temporal path uses one coverage sample per internal pixel, including when
-// antialias is true. Integrate nine subpixel positions on the same device
-// before compositing the labels. Avoid readback and browser canvas scaling.
+// Resolve the multisampled colour at presentation density.
+// Four bilinear footprints filter the metal highlights as well as coverage.
+// Sample in a single frame so orbit and pipe emission never share history.
 function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanvasElement){
   const src=source.getContext("webgpu") as GPUCanvasContext;
   const dst=display.getContext("webgpu") as GPUCanvasContext;
@@ -40,15 +39,13 @@ function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanv
       return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p);
     }
     @fragment fn integrate(v:Vertex)->@location(0) vec4f {
-      let stepUV=fwidth(v.uv)/3.0;
-      var sum=vec3f(0);
-      for(var y=-1;y<=1;y++){
-        for(var x=-1;x<=1;x++){
-          let rgb=textureSampleLevel(colour,bilinear,v.uv+vec2f(f32(x),f32(y))*stepUV,0).rgb;
-          sum+=rgb*rgb;
-        }
-      }
-      return vec4f(sqrt(sum/9.0),1);
+      let d=fwidth(v.uv)*0.25;
+      let e=vec2f(d.x,-d.y);
+      let a=textureSampleLevel(colour,bilinear,v.uv+d,0).rgb;
+      let b=textureSampleLevel(colour,bilinear,v.uv-d,0).rgb;
+      let c=textureSampleLevel(colour,bilinear,v.uv+e,0).rgb;
+      let f=textureSampleLevel(colour,bilinear,v.uv-e,0).rgb;
+      return vec4f(sqrt((a*a+b*b+c*c+f*f)*0.25),1);
     }`});
   const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
     fragment:{module,entryPoint:"integrate",targets:[{format}]}});
@@ -98,14 +95,15 @@ export function soundingRanks(mic:string){
   const single=stopIds.indexOf(mic);
   return single>=0?[single]:auditions[mic];
 }
-export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLElement,
+type Assembly=Instrument & Partial<Pick<Take,"stock"|"events">>;
+export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLElement,
                             onPick:(i:number)=>void,onStop:(i:number)=>void,wake:()=>void) {
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
-  scene.environmentIntensity=.52;
+  scene.environmentIntensity=.43;
   const camera=new T.PerspectiveCamera(36,1,.04,48);
-  scene.add(new T.HemisphereLight(0xd1e3ff,0x784025,.17));
+  scene.add(new T.HemisphereLight(0xd1e3ff,0x784025,.12));
   const keyLight=new T.DirectionalLight(0xffe6c4,2.25);
   keyLight.position.set(-5,8,4);
   keyLight.target.position.set(0,2.4,0);
@@ -118,7 +116,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   shadow.bias=-.00028;
   shadow.radius=2;
   scene.add(keyLight,keyLight.target);
-  for(const [x,y,z,p,c] of [[5,1,3,.54,0xb4dcff],[0,6,-2,2.8,0xffbc75],[-4,-1,-3,1.1,0x90c7ff]] as const) {
+  for(const [x,y,z,p,c] of [[5,1,3,.44,0xb4dcff],[0,4,-4,1.65,0xffbc75],[-4,-1,-3,1.1,0x90c7ff]] as const) {
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z);scene.add(light);
   }
@@ -139,7 +137,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   const theatre=new T.Color(0x071018);
   let currentLens="organ";
   const keyboard=new Set<string>();
-  const live=take.keys.map(k=>+k<384?take.events[k]:undefined);
+  const live=take.keys.map(k=>+k<384?take.events?.[keyPipe(k)]:undefined);
+  const bass=take.events?.["295"],flute=take.events?.["679"];
+  const retire=bass&&flute&&bass.length<flute.length?flute.at(-2)!/take.rate:Infinity;
   function downAt(events:number[],frame:number) {
     let a=0,b=events.length;
     while(a<b){
@@ -195,21 +195,32 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   const point=new T.Vector3();
   // Transparent cutaway in signed mode. Project the actual axial
   // sample sites through the current camera, including roll and zoom.
-  function pressures(read:(i:number,col:number)=>number) {
+  function pressures(read:(i:number,col:number)=>number,concert:boolean) {
     const w=overlay.width,h=overlay.height;
     pen.clearRect(0,0,w,h);
     camera.updateMatrixWorld();
     pipes.forEach(({x,y,z,l,r,position},i)=>{
       if(read(i,7)===0)return;
       const radius=r*h/(2*Math.tan(camera.fov*Math.PI/360)*camera.position.distanceTo(position));
+      if(!concert){
+        // Dark backing keeps a narrow column legible on polished metal.
+        pen.globalAlpha=.82;pen.strokeStyle="#08151a";pen.lineCap="round";
+        pen.lineWidth=Math.max(6,radius*1.64);
+        pen.beginPath();
+        for(const height of [y,y+l]){
+          point.set(x,height,z).project(camera);
+          if(Math.abs(point.z)<=1)pen.lineTo((point.x+1)*w/2,(1-point.y)*h/2);
+        }
+        pen.stroke();
+      }
       for(let j=0;j<=16;j++){
         point.set(x,y+j*l/16,z).project(camera);
         if(Math.abs(point.z)>1)continue;
         const p=read(i,8+j);
         pen.fillStyle=p<0?"#379aff":"#ff5138";
-        pen.globalAlpha=Math.min(1,Math.abs(p)/250);
+        pen.globalAlpha=Math.min(1,concert?Math.abs(p)/250:Math.sqrt(Math.abs(p)/110));
         pen.beginPath();
-        pen.arc((point.x+1)*w/2,(1-point.y)*h/2,Math.max(1.5,radius*.76),0,2*Math.PI);
+        pen.arc((point.x+1)*w/2,(1-point.y)*h/2,Math.max(concert?1.5:2.4,radius*.76),0,2*Math.PI);
         pen.fill();
       }
     });
@@ -222,7 +233,6 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   let orbit=controlsFor();
   let renderer:Renderer;
   let resolve:(()=>void)|undefined;
-  let refine=0;
   let busy=false, dirty=true, view=0, missed=false;
   function resize() {
     const w=canvas.clientWidth,h=canvas.clientHeight;
@@ -235,13 +245,14 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       canvas.width=Math.round(w*density);
       canvas.height=Math.round(h*density);
     }
-    const scale=resolve?Math.min(Math.max(2.25,2*density),ceiling):ratio;
+    const scale=resolve?Math.min(Math.max(2,1.5*density),ceiling):ratio;
     renderer.setDrawingBufferSize(w,h,scale);
     overlay.width=paint.width=Math.round(w*ratio);
     overlay.height=paint.height=Math.round(h*ratio);
     dirty=true;wake();
   }
-  function home(next=0) {
+  function home(next=0,lens=currentLens) {
+    currentLens=lens;
     view=next;
     canvas.dataset.framing=String(view);
     document.getElementById("maker")!.setAttribute("aria-pressed",String(view===10));
@@ -287,13 +298,13 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   function fallback(reason:unknown) {
     console.warn("Organ WebGPU unavailable",reason);
-    resolve=undefined;refine=0;
+    resolve=undefined;
     orbit.dispose();
     const next=canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.replaceWith(next);canvas=next;
     orbit=controlsFor();
     const gl=new T.WebGLRenderer({canvas,antialias:true});
-    gl.toneMapping=T.AgXToneMapping;
+    gl.toneMapping=T.ACESFilmicToneMapping;
     configure(gl);
     label.textContent="WebGL 2 fallback";
   }
@@ -302,11 +313,15 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     const [adapter,factory,three]=await device;
     if (!adapter) throw Error("No WebGPU adapter");
     const Render=factory.createWebGPURendererClass(three,{
-      firstAdapter:{gpu,adapter},visualPreset:"studio",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",maxDraws:192,renderScale:1,idleRefine:true,idleMaxSamples:12,
+      // Keep authored lighting, projected shadows and 4x coverage. This
+      // path applies normal-variance specular AA, multi-scatter and horizon
+      // occlusion without a temporal history or an automatic exposure change.
+      firstAdapter:{gpu,adapter},visualPreset:"parity",surfaceLighting:true,maxDraws:192,
     });
     const source=document.createElement("canvas");
     const r = new Render({canvas:source,antialias:true});
+    r.toneMapping=T.ACESFilmicToneMapping;
+    r.toneMappingExposure=1;
     await r.init();
     resolve=resolveFrame(r.backend.device,source,canvas);
     configure(r);
@@ -323,17 +338,20 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     gpu.renderAsync(scene,camera).then(()=>{
       if(renderer!==gpu)return;
       resolve?.();
-      if(gpu.info.f3d.idle?.reason==="converged-reuse")refine=0;
       present?.();
+      // A submitted command buffer is not a completed frame. Coalesce
+      // incoming probes until the device has consumed the current targets.
+      return gpu.backend.device.queue.onSubmittedWorkDone();
     }).catch(fallback).finally(()=>{
       busy=false;
-      if(missed||dirty||refine)wake();
+      if(missed||dirty)wake();
       missed=false;
     });
   }
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
-                selected:number,lens:Lens,row:number,mic:string,active:Take,moment?:Display) {
+                selected:number,lens:Lens,row:number,mic:string,active:Pick<Take,"take"|"stock">,
+                moment?:Display,pressed?:ReadonlySet<string>) {
     if(busy){missed=true;return;}
     const keysView=lens==="keys",supply=lens==="wind";
     if(currentLens!==lens){
@@ -342,9 +360,6 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     }
     const frame=moment?.frame??Math.floor(t*100+1e-9);
     if(!dirty&&frame===last&&canvas.getAttribute("aria-busy")!=="true"){
-      // Give the temporal pass a full stationary sequence without
-      // touching the performance clock or invalidating the field texture.
-      if(refine>0){refine--;submit();}
       return;
     }
     const version=active.take;
@@ -371,19 +386,19 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       keyboard.clear();
       const pulled=soundingRanks(mic);
       knobs.forEach((knob,i)=>{
-        knob.position.z=(!pulled||pulled.includes(i)) ? .978 : .905;
+        knob.position.z=(!pulled||pulled.includes(i)) && (i!==2||t<retire) ? .978 : .905;
       });
       const best=[-1,-1,-1], power=[0,0,0];
       pipes.forEach((_,i)=>{
         const k=take.keys[i]!, amp=supply?1000*reading(i,2):reading(i,7),d=divisions[i]!;
         const events=live[i];
-        if(events&&downAt(events,t*take.rate))keyboard.add(k);
+        if(pressed?pressed.has(k):events&&downAt(events,t*take.rate))keyboard.add(k);
         illuminate(i,ink[d]!,(supply?Math.min(1.9,amp*2):field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0));
         if(Math.floor(+k/384)===(row===2&&d!==0?0:row)&&amp>power[d]!){power[d]=amp;best[d]=i;}
       });
       upload();
       keys.forEach(k=>k.press(keyboard.has(k.key)));
-      if(field&&!keysView&&!supply&&view!==10)pressures(reading);
+      if(field&&!keysView&&!supply&&view!==10)pressures(reading,!pressed);
       pen.globalAlpha=1;
       pen.scale(overlay.width/w,overlay.height/h);
       if(!keysView&&view!==10){
@@ -482,11 +497,11 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       if(canvas.getAttribute("aria-busy")!=="false")canvas.setAttribute("aria-busy","false");
     };
     if ("renderAsync" in renderer) {
-      refine=12;
       submit(present);
     } else {renderer.render(scene,camera);present();}
   }
-  return {draw,home,zoom,maker(){home(view===10?0:10);},reset(){home(view);},refresh(){dirty=true;wake();},
-    framePipe(i:number){home(-1-i);},
+  return {draw,home,zoom,maker(lens=currentLens){home(view===10?0:10,lens);},
+    reset(){home(view);},refresh(){dirty=true;wake();},
+    framePipe(i:number,lens=currentLens){home(-1-i,lens);},
     follow(i:number){if(view<0)home(i<0?0:-1-i);}};
 }

@@ -1,0 +1,163 @@
+// node tests/organ-live.mjs OUTPUT_PARENT chromium|webkit OUTPUT_PREFIX [public URL]
+import assert from "node:assert/strict";
+import {createRequire} from "node:module";
+import {writeFileSync} from "node:fs";
+import {preview} from "vite";
+const [outDir,engine,prefix,url]=process.argv.slice(2);
+const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
+const phone=engine==="webkit";
+const server=url?null:await preview({configFile:false,publicDir:false,logLevel:"error",
+  build:{outDir},preview:{host:"127.0.0.1",port:0,open:false}});
+let browser;
+try{
+  browser=await pw[engine].launch({headless:true,executablePath:phone?process.env.WEBKIT_BIN:process.env.CHROME_BIN,
+    args:phone?[]:["--mute-audio","--enable-unsafe-webgpu","--use-angle=metal","--renderer-process-limit=1"]});
+  const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1320,height:910},
+    hasTouch:true,userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  const errors=[],downloads=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  page.on("request",req=>downloads.push(req.url()));
+  page.on("console",m=>{if(["error","warning"].includes(m.type()))console.log(m.text().slice(0,190));});
+  // Record the real post-room left channel. Silence only the test sink.
+  // Collect on the audio thread so screenshots cannot interrupt the capture.
+  await page.addInitScript(()=>{
+    window.coverage=new Set();
+    if(window.GPUDevice){
+      const make=GPUDevice.prototype.createTexture;
+      GPUDevice.prototype.createTexture=function(desc){
+        const tex=make.call(this,desc);
+        if(tex.width>=300&&tex.height>=200)coverage.add(tex.format+"×"+tex.sampleCount);
+        return tex;
+      };
+    }
+    const add=Worklet.prototype.addModule,connect=AudioNode.prototype.connect;
+    const tap=new Blob([`class Probe extends AudioWorkletProcessor{
+      process(inputs){
+        const x=inputs[0][0];
+        if(x)this.port.postMessage(x);
+        return true;
+      }
+    }
+    registerProcessor("probe",Probe)`],{type:"text/javascript"});
+    Worklet.prototype.addModule=async function(...args){
+      await add.call(this,URL.createObjectURL(tap));
+      return add.apply(this,args);
+    };
+    window.samples=[];
+    window.dry=[];
+    window.AudioWorkletNode=class extends AudioWorkletNode{
+      constructor(...args){
+        super(...args);
+        if(args[1]==="organ-bank")window.bank=args[2].processorOptions;
+      }
+    };
+    AudioNode.prototype.connect=function(target,...args){
+      if(target instanceof ConvolverNode && this instanceof AudioWorkletNode){
+        const probe=new AudioWorkletNode(this.context,"probe");
+        probe.port.onmessage=({data})=>{if(dry.length||data.some(Boolean))dry.push(...data);};
+        connect.call(this,probe);
+        connect.call(probe,this.context.destination);
+        window.probe=probe;
+      }
+      if(target===this.context.destination && this instanceof ConvolverNode){
+        const rec=new AudioWorkletNode(this.context,"probe");
+        rec.port.onmessage=({data})=>{if(samples.length<48000*25)samples.push(...data);};
+        connect.call(rec,target);
+        window.rec=rec;
+        return connect.call(this,rec);
+      }
+      return connect.call(this,target,...args);
+    };
+  });
+  page.setDefaultTimeout(30000);
+  await page.goto(url||"http://127.0.0.1:"+server.httpServer.address().port+"/organ/play/");
+  await page.waitForSelector("#board button:enabled");
+  await page.waitForSelector('#organ[data-ready="organ"]');
+  const shot=s=>page.screenshot({path:prefix+s+".png"});
+  const held=()=>page.locator('#board [aria-pressed="true"]').count();
+  const down=async chars=>{for(const c of chars)await page.keyboard.down(c);};
+  const up=async chars=>{for(const c of chars)await page.keyboard.up(c);};
+  console.log(await page.textContent("#renderer"));
+  const targets=await page.evaluate(()=>[...coverage]);
+  console.log("Render targets",targets.join(", "));
+  if(targets.length)assert.ok(targets.some(t=>/^(bgra|rgba).*×4$/.test(t)));
+  await down("a");
+  await page.waitForFunction(()=>dry.length>=24000);
+  // G5. Verify the first 500 ms of C4 against an independent instance
+  // of the same binary. Only the fixed 2 Pa full scale precedes the room.
+  assert.equal(await page.evaluate(()=>{
+    probe.port.onmessage=null;
+    const e=new WebAssembly.Instance(bank.module).exports;
+    const [id,card]=bank.pipes[0];
+    new Float64Array(e.memory.buffer,e.buffer(0),13).set(card);
+    if(id!==188||!e.add_pipe(id))throw Error("Expected C4");
+    e.press(0,true);
+    const y=new Float32Array(e.memory.buffer,e.buffer(1),128);
+    // The probe discards entire silent quanta while waiting for the key,
+    // including any whole blocks of flight time to the microphone.
+    for(let j=0,skipped=0;j<24000;){
+      if(!e.render(128))throw Error("Invalid reference pressure");
+      if(!j&&!y.some(Boolean)&&skipped++<4)continue;
+      for(let i=0;i<128&&j+i<24000;i++)if(dry[j+i]!==y[i]/2)return j+i;
+      j+=128;
+    }
+    return -1;
+  }),-1,"first differing pressure sample");
+  console.log("C4 matched 24000 dry solver samples");
+  await down("dg");
+  await page.waitForFunction(()=>parseFloat(document.querySelector("#rms").textContent)>10);
+  assert.equal(await held(),3);
+  await shot("chord");
+  await page.click("#keys");
+  await page.waitForSelector('#organ[data-ready="keys"]');
+  await shot("keys");
+  await page.click("#field");
+  await page.waitForSelector('#organ[data-ready="organ"][data-framing="2"]');
+  assert.equal(await held(),3);
+  assert.equal(await page.getAttribute("#field","aria-pressed"),"true");
+  await shot("pressure");
+  await page.click("#field");
+  await page.waitForFunction(()=>samples.length>48000);
+  await up("adg");
+  for(const c of "asdfghjk"){await down(c);await page.waitForTimeout(155);await up(c);}
+  await page.keyboard.press("2");
+  await down("a");await page.keyboard.press("1");await down("dgh");
+  await page.waitForTimeout(600);
+  await page.click("#lip");
+  await page.waitForSelector('#organ[data-framing^="-"][data-ready="organ"]');
+  await shot("lip");
+  await up("adgh");
+  await page.waitForTimeout(1350);
+  const data=await page.evaluate(()=>{
+    const pcm=new Int16Array(samples.map(v=>Math.max(-32768,Math.min(32767,32768*v))));
+    const bytes=new Uint8Array(pcm.buffer);
+    let raw="";
+    for(let j=0;j<bytes.length;j+=16000)raw+=String.fromCharCode(...bytes.subarray(j,j+16000));
+    return {pcm:btoa(raw),peak:samples.reduce((p,v)=>Math.max(p,Math.abs(v)),0),
+      scroll:document.documentElement.scrollWidth-innerWidth};
+  });
+  const pcm=Buffer.from(data.pcm,"base64");
+  writeFileSync(prefix+".raw",pcm);
+  assert.equal(data.scroll,0);
+  assert.ok(data.peak>.01 && data.peak<1);
+  console.log(pcm.length/2,"samples, peak",data.peak);
+  assert.ok(!downloads.some(u=>/\.(flac|bin|wav)|take\.json/.test(u)));
+  const rect=await page.locator("#board").boundingBox();
+  const x=i=>rect.x+(i+.5)*rect.width/9,y=rect.y+.8*rect.height;
+  await down("a");await page.mouse.move(x(0),y);await page.mouse.down();
+  await up("a");assert.equal(await held(),1);
+  await page.mouse.move(x(2),y);
+  assert.equal(await page.locator('#board [aria-pressed="true"] span').textContent(),"E4");
+  await page.mouse.up();assert.equal(await held(),0);
+  await page.waitForTimeout(1600);
+  await page.evaluate(()=>{samples.length=0;});
+  await page.touchscreen.tap(x(1),y);assert.equal(await held(),0);
+  await page.waitForFunction(()=>samples.some(v=>Math.abs(v)>.001));
+  await down("wety");
+  assert.equal((await page.locator("#board").boundingBox()).y,rect.y);
+  await up("wety");
+  await down("asdfg");assert.equal(await held(),4);
+  await page.keyboard.press("Escape");assert.equal(await held(),0);await up("asdfg");
+  assert.deepEqual(errors,[]);
+  console.log("Keyboard, shared contact, slide, touch and release passed");
+}finally{await browser?.close();await server?.close();}

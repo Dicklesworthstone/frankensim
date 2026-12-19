@@ -14,6 +14,7 @@ h1,h2,strong{font:400 clamp(29px,3.5vw,57px)/1.09 Fraunces,Georgia,serif;letter-
 i{font-weight:300;color:var(--gold)}
 .byline{font-size:15px;color:#ced9d5}
 .byline span{padding:0 7px;color:var(--gold)}
+.console-link{display:inline-block;color:var(--gold);margin-top:11px;font-weight:550;text-underline-offset:4px}
 select,button{font:500 13px Inter,sans-serif;border:1px solid var(--edge);border-radius:7px;background:#122225;color:var(--ivory);cursor:pointer;padding:10px 13px}
 select{display:block;width:100%;margin-top:7px;padding-right:22px}
 button:hover,select:hover,button[aria-pressed=true]{color:var(--gold);border-color:var(--gold)}

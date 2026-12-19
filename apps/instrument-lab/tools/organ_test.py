@@ -57,7 +57,7 @@ def check_performance(folder, meta, dest=None, pending_run=None, read_ports=port
     else:
         export(folder,dest,["chamber","nave"],checked,pending_run)
     for d,cents in enumerate(errors):
-        assert len(cents)==[633,632,328,633,632,328,633][d]
+        assert len(cents)==[633,632,327,633,632,328,633][d]
         print(d, sum(x<=50 for x in cents), "of", len(cents),
               "within half a semitone, median / max cents", np.median(cents),max(cents),flush=True)
         yield max(cents)
@@ -92,12 +92,26 @@ def check_player_and_span(bank):
         on = frame(tick)
         off = events[key][events[key].index(on)+1]
         return 1 - (off-on)/(frame(tick+192)-on)
-    assert abs(gap(191, 0) - .235) < 1e-4
-    assert abs(gap(70, 84*384) - .195) < 1e-4
-    assert [events[k][-1] for k in (295,195,75)] == [
-        round(s*RATE) for s in (177.06125,177.1275,177.26)]
+    assert abs(gap(191, 0) - .56) < 1e-4
+    assert abs(gap(70, 84*384) - .49) < 1e-4
+    # G3. The lower hand leans inside a running pair, never across
+    # the turn in bar two. The two feet share one monophonic line.
+    assert frame(1824-9) in events[200][::2]
+    assert frame(2208) in events[196][::2]
+    for rank, count in [(0,633), (1,632), (5,328)]:
+        line = sorted((a,b) for k,e in events.items() if k//128 == rank
+                      for a,b in zip(e[::2],e[1::2]))
+        assert len(line) == count
+        assert all(b <= c for (_,b),(c,_) in zip(line,line[1:]))
+    assert [events[k][-1] for k in (679,195,75)] == [
+        round(s*RATE) for s in (176.53625,176.5875,176.69)]
+    assert events[679][-2] == frame(230*384)
+    assert all(e[-1] < events[679][-2] for k,e in events.items() if k//128 == 2)
     for key, strokes in events.items():
-        assert strokes == events[key%384]
+        if key == 679:
+            assert strokes[:-2] == events[295]
+        else:
+            assert strokes == events[key%384]
         assert all(a < b for a,b in zip(strokes,strokes[1:]))
     # G0/G3. Integrate the covariance independently across pairs of strips.
     # A narrow slit span is coherent. Two wider spans lose coherence.
