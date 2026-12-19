@@ -6,8 +6,10 @@ import unittest
 import numpy as np
 from scipy.io import wavfile
 
-from violin import BRIDGE, MESH, RATE, bow, instrument, shell
-from violin_player import RING_MS, score, events, perform
+from violin import BRIDGE, MESH, RATE, bow, instrument, shell, hands as plan
+from cello_alloy import yellow_gold
+from violin_frame import Fittings
+from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform
 from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
@@ -61,6 +63,37 @@ class Chaconne(unittest.TestCase):
         for i, j in [(0, 2), (0, 3), (1, 3)]:
             self.assertFalse(np.any(hands[:, i, 3]*hands[:, j, 3]))
 
+    def test_alloy(self):
+        """G3. Retuning changes the stops, preserving all the score pitches."""
+        metal = yellow_gold()
+        wood, air, _ = instrument(True)
+        wires, other, sections = instrument(metal=metal)
+        np.testing.assert_allclose(wires[:, 1], wood[:, 1], rtol=1e-12)
+        self.assertTrue(np.all(np.any(air != other, axis=1)))
+        for i, (name, radius) in enumerate(sections):
+            self.assertEqual(name, "gold-14k-px0314")
+            area = np.pi*radius**2
+            self.assertAlmostEqual(wires[i, 2]/area, metal.density)
+            self.assertLess(wires[i, 1]/area, metal.proof)
+            if i >= 2:
+                with self.assertRaisesRegex(ValueError, "MPa"):
+                    metal.wire(wires[i, 0], 2*radius, OPEN[i], .036)
+        frame = Fittings(MESH.table.parent, metal=metal)
+        for material in [frame.maple, frame.spruce, frame.board]:
+            self.assertEqual(material, (metal.young, metal.shear, metal.density, metal.loss))
+        with self.assertRaises(ValueError):
+            instrument(True, metal=metal)
+        x, wood_controls, bars, expected = plan(wood, 257, 1., None)
+        y, control, clock, actual = plan(wires, 257, 1., metal)
+        np.testing.assert_array_equal(control[:, :, 2:], wood_controls[:, :, 2:])
+        self.assertNotEqual(control[600, 2, 0], wood_controls[600, 2, 0])
+        np.testing.assert_array_equal(bars, clock)
+        np.testing.assert_array_equal(x, y)
+        self.assertEqual([(a, z, i, stop+OPEN[i]) for a, z, i, stop in expected],
+                         [(a, z, i, stop+GOLD_OPEN[i]) for a, z, i, stop in actual])
+        self.assertTrue(np.all(wires[:, 0]*control[:, :, 0].min(axis=0) > wires[:, 6]+bow(wires)[1][0]/2))
+        self.assertLessEqual(control[:, :, 3].sum(axis=1).max(), 2.3+1e-12)
+
     def test_station_events(self):
         """G0. Carry grip, slip and lift even below the plot resolution."""
         loads = np.array([[0., 0, 0, 0], [.2, .3, .3, 0], [0, 0, 0, .7], [.5, 0, 0, 0]])
@@ -99,7 +132,7 @@ class Chaconne(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("VIOLIN_TAKE"), "supply the completed mechanical solve")
     def test_decoded_performance(self):
-        """G3. Inspect actual contacts, open A after the roll, and free decay."""
+        """G3. Inspect actual contacts, A after the roll, and free decay."""
         src = Path(os.environ["VIOLIN_TAKE"])
         hands = np.load(src/"hands.npz")
         load = np.memmap(src/"contact.bin", "<f4", "r").reshape(-1, 4)
@@ -136,7 +169,21 @@ class Chaconne(unittest.TestCase):
         self.assertGreater(stopped["load"][0], stopped["load"][1])
         self.assertGreater(opened["load"][1], opened["load"][0])
         self.assertEqual(free["load"], [0., 0.])
-        self.assertGreater(free["rms"][1], free["rms"][0])
+        gold = hands["notes"][2, 3] == OPEN[2]-GOLD_OPEN[2]
+        if gold:
+            # The detuned A needs a stopped finger. Confirm the two
+            # sources in the forces, independent of the hall transfer.
+            np.testing.assert_array_equal(np.fromfile(src/"drive.bin", "<f8", 40, offset=6*8)
+                                          .reshape(4, 10), instrument(metal=yellow_gold())[0])
+            for k, hz in [(4, 349), (5, 440)]:
+                force = ports[RATE:RATE*3//2, k].astype(float)
+                spectrum = abs(np.fft.rfft((force-force.mean())*np.hanning(len(force))))
+                self.assertLess(abs(2*(spectrum[20:].argmax()+20)-hz), 12)
+            for k in (0, 1):
+                self.assertGreater(free["rms"][k], 0)
+                self.assertLess(free["rms"][k], (stopped, opened)[k]["rms"][k])
+        else:
+            self.assertGreater(free["rms"][1], free["rms"][0])
         lo, hi = np.array(free["envelope"][1]).T
         self.assertAlmostEqual(hi.max(), frames[-1][:, 2].max(), places=5)
         self.assertAlmostEqual(lo.min(), frames[-1][:, 2].min(), places=5)
@@ -147,7 +194,8 @@ class Chaconne(unittest.TestCase):
         for hz in (349, 440):
             band = slice((hz-30)//2, (hz+30)//2)
             self.assertLess(abs(2*(band.start+peaks[band].argmax())-hz), 12)
-            self.assertGreater(peaks[band].max(), .025*peaks.max())
+            if not gold:
+                self.assertGreater(peaks[band].max(), .025*peaks.max())
         self.assertGreater(np.linalg.norm(a), 100*np.linalg.norm(pressure[-len(a):]))
 
 

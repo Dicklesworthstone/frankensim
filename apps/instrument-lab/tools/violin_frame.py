@@ -10,12 +10,17 @@ BLOCKS = ((.081, .034, .014), (-.256, .031, .011))
 
 
 class Fittings:
-    def __init__(self, source, *, rim=True, held=True):
+    def __init__(self, source, *, rim=True, held=True, metal=None):
         self.source = source
         self.rim, self.held = rim, held
         self.patches = {(s, z): [] for s in ("top", "back") for z, _, _ in BLOCKS}
-        self.maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
-        self.spruce = timber("violin-spruce-norway-viala2020-shell")
+        self.metal = metal
+        if metal is None:
+            self.maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
+            self.spruce = timber("violin-spruce-norway-viala2020-shell")
+            self.board = 14.1e9, self.maple[1], 1210., self.maple[3]
+        else:
+            self.maple = self.spruce = self.board = (metal.young, metal.shear, metal.density, metal.loss)
         self.volumes = {s[0]: float(s[1])*1e-9 for s in
                         (r.split() for r in (source/"part-volumes.tsv").read_text().splitlines()[2:])}
 
@@ -79,8 +84,7 @@ class Fittings:
             p = line(z)
             tie = arm(p-frame.nodes[root]) @ frame.ties[root] if z == .09 else None
             line_nodes.append(frame.node(p, tie))
-        ebony = 14.1e9, self.maple[1], 1210., self.maple[3]
-        for rows, name, material in [(board, "fingerboard", ebony), (neck, "neck", self.maple)]:
+        for rows, name, material in [(board, "fingerboard", self.board), (neck, "neck", self.maple)]:
             pieces = []
             for i, z in enumerate(.5*(stations[1:]+stations[:-1])):
                 if (name == "neck" and z < .09) or (name == "fingerboard" and z > .22284):

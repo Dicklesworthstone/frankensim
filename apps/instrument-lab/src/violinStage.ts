@@ -1,10 +1,11 @@
 import * as T from "three";
+import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import {plate, varnish, bowModel, recitalStage} from "./luthier";
 import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
 import {rose,wavefront} from "./violinRadiation";
-import {type Meta, type Field, names, palette, volumeFlow} from "./violinReplay";
+import {type Meta, type Field, names, palette, pairAngle, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
 import neck from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/neck-sections.tsv?raw";
 import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/fingerboard-sections.tsv?raw";
@@ -129,6 +130,34 @@ function interior(parent:T.Group,m:T.Material){
   block.position.set(0,.081,-.007);
 }
 
+// Rigid groups only. Preserve the material, UVs, normal transforms and
+// full triangle count. The four moving wires and gauge-dependent tails
+// must remain separate. Never merge the measurement meshes.
+function batch(group:T.Group,movable:T.Mesh[]=[]){
+  const groups=new Map<string,T.Mesh[]>();
+  for(const obj of group.children){
+    if(!(obj instanceof T.Mesh)||obj.children.length||movable.includes(obj)||
+       Array.isArray(obj.material)||obj.material.transparent)continue;
+    const geo=obj.geometry;
+    const id=[obj.material.uuid,obj.castShadow,obj.receiveShadow,!!geo.index,
+      ...Object.keys(geo.attributes).sort()].join("/");
+    const items=groups.get(id)??[];
+    items.push(obj);groups.set(id,items);
+  }
+  for(const meshes of groups.values()){
+    if(meshes.length<2)continue;
+    const geometry=mergeGeometries(meshes.map(obj=>{
+      obj.updateMatrix();return obj.geometry.clone().applyMatrix4(obj.matrix);
+    }));
+    if(!geometry)continue;
+    const first=meshes[0]!;
+    const single=object(group,geometry,first.material as T.Material);
+    single.castShadow=first.castShadow;
+    single.receiveShadow=first.receiveShadow;
+    group.remove(...meshes);
+  }
+}
+
 function violin(m:Meta){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
   const structure=new T.Group();group.add(structure);
@@ -222,13 +251,9 @@ function violin(m:Meta){
     object(fittings,new T.TubeGeometry(new T.CatmullRomCurve3(gut),24,.0009,9,false),ebony);
   }
   const nuts=m.nut.map(vec),bridge=m.bridge.map(vec);
-  const contact=bridge.map((pt,i)=>pt.clone().lerp(nuts[i]!,m.station[i]!/pt.distanceTo(nuts[i]!)));
-  // cello_shell.bow_axes in stage coordinates (+z points out of the top).
-  const plane=contact.slice(1).map((p,i)=>Math.atan2(p.z-contact[i]!.z,p.x-contact[i]!.x));
-  const [a,b,c]=plane as [number,number,number];
-  const axes=[3*a-b,a+b,b+c,3*c-b].map(t=>new V(Math.cos(t/2),0,Math.sin(t/2)));
-  const arc=[0];
-  for(let i=1;i<4;i++)arc.push(arc[i-1]!+Math.hypot(contact[i]!.x-contact[i-1]!.x,contact[i]!.z-contact[i-1]!.z));
+  const contact=bridge.map(pt=>pt.clone()),axes=bridge.map(()=>new V()),arc=[0];
+  const pairs=bridge.slice(1).map(()=>new V());
+  const afterlength:T.Mesh[]=[];
   rod(headstock,nuts[0]!.clone().add(new V(-.004,0,0)),nuts[3]!.clone().add(new V(.004,0,0)),.002,ebony);
   const strings=bridge.map((b,i)=>{
     const j=[0,2,3,1][i]!, y=.234+j*.015, dir=i<2?-1:1, z=[-.012,-.015,-.026,-.034][j]!;
@@ -244,18 +269,94 @@ function violin(m:Meta){
       y+.00318*Math.sin(k*Math.PI/14),z+.00318*Math.cos(k*Math.PI/14)));
     object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(coil),84,.00043,7,false),gold);
     const tail=new V((i-1.5)*.0095,-.161,.036);
-    rod(fittings,tail,b,m.radii[i]!,silver);
+    afterlength.push(rod(fittings,tail,b,m.radii[i]!,silver));
     rod(fittings,tail,b.clone().lerp(tail,.68),.00066,new T.MeshStandardMaterial({color:[0x992713,0x472e94,0x294096,0xa27b2a][i]!}));
     const pin=object(fittings,new T.SphereGeometry(.0016),gold);pin.position.copy(tail);
     const ring=object(fittings,new T.TorusGeometry(.0021,.00036,8,32),silver);ring.position.copy(tail);
     return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
   });
+  batch(headstock);batch(fittings,afterlength);batch(inner);batch(structure);
+  // The bow and scientific overlays keep their own materials. Share
+  // finishes and geometry across takes, including every interior part.
+  const surfaces:{part:T.Mesh;original:T.MeshStandardMaterial;alloy:T.MeshStandardMaterial;
+    woodGeometry:T.BufferGeometry;goldGeometry:T.BufferGeometry}[]=[];
+  const finishes=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>();
+  for(const root of [front,back,fittings,headstock,structure,inner,wires])root.traverse(part=>{
+    if(!(part instanceof T.Mesh)||!(part.material instanceof T.MeshStandardMaterial))return;
+    const original=part.material;
+    let alloy=finishes.get(original);
+    if(!alloy){
+      const brushed=original===ebony, recessed=original===lining;
+      const polished=original===gold||original===silver;
+      // A dark brushed board, satin edge work and polished plates
+      // catch different widths of the same gallery reflection.
+      alloy=new T.MeshStandardMaterial({
+        color:recessed?0x925622:brushed?0xc38b3e:0xffce72,
+        roughness:recessed?.54:brushed?.34:polished?.116:original===pale?.27:.166,
+        metalness:.98,side:original.side,envMapIntensity:1.32,vertexColors:original.vertexColors
+      });
+      finishes.set(original,alloy);
+    }
+    const woodGeometry=part.geometry as T.BufferGeometry;
+    let goldGeometry=woodGeometry;
+    const colors=woodGeometry.getAttribute("color");
+    if(original.vertexColors&&colors){
+      // In luthier.plate the two channels contain visibility times
+      // (1−.66 glaze) and (1−.88 glaze). Eliminate the glaze exactly.
+      // The lip instead has discrete bands. Retain its recessed lines.
+      const metalColors=new T.BufferAttribute(new Float32Array(colors.count*3),3);
+      for(let k=0;k<colors.count;k++){
+        const r=colors.getX(k),g=colors.getY(k);
+        const visibility=original.map?T.MathUtils.clamp(4*r-3*g,0,1):
+          r<.013?.16:.47+.53*Math.sqrt(r);
+        metalColors.setXYZ(k,visibility,visibility,visibility);
+      }
+      goldGeometry=new T.BufferGeometry();
+      goldGeometry.setIndex(woodGeometry.index);
+      for(const key of Object.keys(woodGeometry.attributes))
+        goldGeometry.setAttribute(key,key==="color"?metalColors:woodGeometry.getAttribute(key));
+    }
+    surfaces.push({part,original,alloy,woodGeometry,goldGeometry});
+  });
+  function release(){
+    for(const [wood,metal] of finishes){wood.map?.dispose();wood.dispose();metal.dispose()}
+    for(const s of surfaces)if(s.woodGeometry!==s.goldGeometry)
+      (s.part.geometry===s.woodGeometry?s.goldGeometry:s.woodGeometry).dispose();
+  }
   const markers=bridge.map((_,i)=>object(wires,new T.SphereGeometry(.00235,20,14),
     new T.MeshBasicMaterial({color:palette[i]!})));
   const touches=contact.map(pt=>{
     const dot=object(wires,new T.SphereGeometry(.002,20,12),new T.MeshBasicMaterial({color:0x77ecdc}));
     dot.position.copy(pt);return dot;
   });
+  let installed:Meta|undefined;
+  function fit(meta:Meta){
+    if(installed?.material!==meta.material||!installed)
+      for(const {part,original,alloy,woodGeometry,goldGeometry} of surfaces){
+        part.material=meta.material?alloy:original;
+        part.geometry=meta.material?goldGeometry:woodGeometry;
+      }
+    installed=meta;
+    // The alloy changes bow station as well as gauge. Reconstruct all
+    // four contact points and local axes exactly as cello_shell.bow_axes.
+    for(let i=0;i<4;i++){
+      const pt=bridge[i]!,nut=nuts[i]!,ratio=meta.radii[i]!/m.radii[i]!;
+      strings[i]!.scale.set(ratio,1,ratio);
+      afterlength[i]!.scale.set(ratio,1,ratio);
+      contact[i]!.copy(pt).lerp(nut,meta.station[i]!/pt.distanceTo(nut));
+      touches[i]!.position.copy(contact[i]!);
+    }
+    const plane=contact.slice(1).map((p,i)=>Math.atan2(p.z-contact[i]!.z,p.x-contact[i]!.x));
+    const [a,b,c]=plane as [number,number,number];
+    [3*a-b,a+b,b+c,3*c-b].forEach((t,i)=>axes[i]!.set(Math.cos(t/2),0,Math.sin(t/2)));
+    for(let i=1;i<4;i++){
+      const dx=contact[i]!.x-contact[i-1]!.x,dz=contact[i]!.z-contact[i-1]!.z;
+      arc[i]=arc[i-1]!+Math.hypot(dx,dz);
+      const angle=pairAngle(dx,dz,meta.radii[i-1]!,meta.radii[i]!);
+      pairs[i-1]!.set(Math.cos(angle),0,Math.sin(angle));
+    }
+  }
+  fit(m);
   const flow=bridge.map(pt=>{
     const arrow=new T.Group();
     const material=new T.MeshBasicMaterial();
@@ -266,7 +367,7 @@ function violin(m:Meta){
     group.add(arrow);
     return {arrow,shaft,head,material};
   });
-  bowModel(stick,m.hair,ebony,silver);
+  bowModel(stick,m.hair,ebony,silver);batch(stick);
   // Keep the pearl highlight in the same franken_threed scene path.
   stick.traverse(child=>{
     if(child instanceof T.Mesh&&child.material instanceof T.MeshPhysicalMaterial)
@@ -275,10 +376,11 @@ function violin(m:Meta){
   const teal=new T.Color(0x2edbc3),amber=new T.Color(0xff8234),zero=new T.Color(0x102332);
   const tint=new T.Color();
   function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
+    if(installed!==field.meta)fit(field.meta);
     const cut=view===3, heat=view===2, inspect=view===4;
     inner.visible=cut;
     const frame=options.frame;
-    const result=flexure.update(field,frame,options.gain,options.wire,options.coordinates);
+    const result=inspect||view<2?flexure.update(field,frame,options.gain,options.wire,options.coordinates):undefined;
     const cycle=field.scope.cycle;
     waves.mesh.visible=view===6&&!!cycle;
     radiation.group.visible=view===6&&!cycle;
@@ -294,18 +396,32 @@ function violin(m:Meta){
     const weights=r.subarray(6,10);
     let load=0, center=0;
     weights.forEach((value,i)=>{load+=value;center+=i*value});
-    const index=load>0?center/load:1.5;
+    const at=2*(field.first+frame);
+    // A sub-frame lift may occur inside a loaded 10 ms frame. Fall
+    // back to that frame's centre, never the middle of the bridge.
+    if(!load&&!field.carry[at+1]){
+      for(let k=0;k<4;k++){
+        const mean=field.frames[frame*30+6+k]!;
+        center+=k*mean;load+=mean;
+      }
+    }
+    const index=load>0?Math.min(3,center/load):field.carry[at]!/85;
     const lo=Math.min(2,Math.floor(index)), frac=index-lo;
     const pt=contact[lo]!.clone().lerp(contact[lo+1]!,frac);
     // The hair coordinate increases from the frog towards the tip (-X).
-    const tangent=(i:number)=>contact[Math.min(3,i+1)]!.clone().sub(contact[Math.max(0,i-1)]!).normalize();
-    const axis=weights[lo]!>0 && weights[lo+1]!>0?
-      contact[lo+1]!.clone().sub(contact[lo]!).normalize():
-      tangent(lo).lerp(tangent(lo+1),frac).normalize();
+    const axis=weights[lo]!>0&&weights[lo+1]!>0?pairs[lo]!:
+      axes[lo]!.clone().lerp(axes[lo+1]!,frac).normalize();
+    // Bring the underside of luthier.bowModel's ribbon to the wire
+    // surface. A single G or E uses the extrapolated outer tangent.
+    const normal=new V(-axis.z,0,axis.x);
+    let surface=-Infinity;
+    for(let i=0;i<4;i++)surface=Math.max(surface,normal.dot(contact[i]!)+field.meta.radii[i]!);
+    const underside=.00075-.00021-.00006;
+    const clearance=load?0:.0005*field.carry[at+1]!;
+    pt.addScaledVector(normal,surface-normal.dot(pt)-underside+clearance);
     stick.quaternion.setFromUnitVectors(new V(1,0,0),axis);
     const offset=arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac);
     stick.position.copy(pt).addScaledVector(axis,r[0]!+offset);
-    if(!load)stick.position.z+=.005;
     for(let i=0;i<4;i++){
       // Signed power, instantaneous in a cycle and averaged in the overview.
       // Positive power points into the body. Length saturates at 40 mm.
@@ -322,7 +438,6 @@ function violin(m:Meta){
       dot.scale.setScalar(Math.sqrt(weights[i]!));
       marker.visible=(view===5||options.arrows&&view<2)&&r[i+2]!<.9999;
       marker.position.copy(bridge[i]!).lerp(nuts[i]!,r[i+2]!);
-      strings[i]!.scale.set(field.meta.radii[i]!/m.radii[i]!,1,field.meta.radii[i]!/m.radii[i]!);
     }
     if(heat){
       grid.visible=options.wire;
@@ -337,11 +452,11 @@ function violin(m:Meta){
       for(const p of probes.values())p.v=speeds[p.i]!;
       colors.needsUpdate=true;
     }
-    return {...result,air:radiation.reading()};
+    return {strain:result,air:radiation.reading()};
   }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,flexure,bridge,contact,markers,post:centre("soundpost"),
+  return {group,pose,release,flexure,bridge,contact,markers,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
@@ -352,8 +467,11 @@ type RendererAPI={createWebGPURendererClass(t:typeof import("three/webgpu"),opt:
 const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
 export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElement,refresh:()=>void){
+  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
+  const initialAdapter=requestAdapter();
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.001,28);
-  const {group,pose,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const {group,pose,release,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -372,6 +490,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   const ceiling=object(room,new T.PlaneGeometry(width,length),new T.MeshBasicMaterial({color:0x101622}));
   ceiling.position.set(width/2-sx!,height-sz!,length/2-sy!);
   ceiling.rotation.x=Math.PI/2;ceiling.castShadow=false;
+  batch(room);
   scene.add(room);scene.environment=galleryLight();scene.environmentIntensity=.43;
   const hud=document.querySelector<HTMLCanvasElement>("#hud")!;
   const miniature=document.querySelector<HTMLCanvasElement>("#miniature")!.getContext("2d")!;
@@ -389,30 +508,55 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   const controls=new OrbitControls(camera,canvas);
   controls.minDistance=.024;controls.maxDistance=2.3;
   controls.zoomToCursor=true;
-  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
-  const adapter=await gpu?.requestAdapter().catch(()=>null);
-  if(adapter && load){
-    const [api,web]=await Promise.all([load(),import("three/webgpu")]);
+  let busy=false,queued=false,current=0,dead=false,still=0,pending=0,recovering=false;
+  let objects=0;
+  scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line)objects++});
+  // Size per-pipeline storage from the entire scene, counting even
+  // mutually exclusive objects. Keep room for back faces and passes.
+  const capacity=2**Math.ceil(Math.log2(2*objects));
+  canvas.dataset.drawBudget=objects+"/"+capacity;
+  async function install(adapter:unknown){
+    const [api,web]=await Promise.all([load!(),import("three/webgpu")]);
     const Cinema=api.createWebGPURendererClass(web,{visualPreset:"cinematic",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:384,
+      autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:capacity,
       firstAdapter:{gpu,adapter},dof:{focusDistance:.84,fStop:13,focalLengthMm:55,maxCocPx:2}});
     const device=new Cinema({canvas,alpha:true,antialias:true});
     await device.init();
-    device.onDeviceLost=()=>{status.textContent="Graphics device lost. Reload to restore 3D."};
+    if(dead){device.dispose();return}
+    device.shadowMap.enabled=true;
+    device.onDeviceLost=()=>{
+      if(dead||recovering||device!==renderer)return;
+      recovering=true;cancelAnimationFrame(pending);
+      status.textContent="Restoring WebGPU…";
+      void (async()=>{
+        const next=await requestAdapter();
+        if(!next)throw Error("Adapter unavailable");
+        await install(next);
+        device.dispose();
+        recovering=false;
+        if(!dead){resize();refresh()}
+      })().catch(e=>{
+        status.textContent="Unable to restore 3D. Audio and probes remain active.";
+        console.error(e);
+      });
+    };
     renderer=cinematic=device;
     status.textContent="Preparing WebGPU scene…";
+  }
+  const adapter=await initialAdapter;
+  if(adapter&&load){
+    await install(adapter);
   }else{
     const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     fallback.toneMapping=T.ACESFilmicToneMapping;
+    fallback.shadowMap.enabled=true;
     fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=fallback;
     status.textContent="WebGL fallback · WebGPU unavailable";
   }
-  renderer.shadowMap.enabled=true;
-  let busy=false,queued=false,current=0,dead=false,still=0,pending=0;
   let drawOverlay=()=>{};
   async function draw(refine=false){
-    if(dead)return;
+    if(dead||recovering)return;
     if(!refine){still=0;cancelAnimationFrame(pending)}
     if(busy){queued=true;return}
     busy=true;
@@ -422,7 +566,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       if(cinematic){
         const {idle,visualPreset}=cinematic.info.f3d;
         if(visualPreset.name!=="cinematic")throw Error("Cinematic renderer unavailable");
-        status.textContent="FrankenThreeD · WebGPU · Cinematic";
+        if(status.textContent!=="FrankenThreeD · WebGPU · Cinematic")status.textContent="FrankenThreeD · WebGPU · Cinematic";
         canvas.dataset.preset=visualPreset.name;
         canvas.dataset.idle=idle?.reason??"unavailable";
         canvas.dataset.samples=String(idle?.samples??0);
@@ -436,8 +580,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
             if(!document.hidden&&canvas.checkVisibility({visibilityProperty:true}))void draw(true);
           });
       }
-      canvas.dataset.renderer=status.textContent!;
-      canvas.dataset.ready="yes";
+      if(canvas.dataset.renderer!==status.textContent)canvas.dataset.renderer=status.textContent!;
+      if(!canvas.dataset.ready)canvas.dataset.ready="yes";
       drawOverlay();
     }catch(e){status.textContent="3D render failed. Reload to retry.";console.error(e)}
     finally{busy=false;if(queued){queued=false;void draw()}}
@@ -475,7 +619,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     }
     if(camera.aspect<.84&&view===2)size=.50;
     camera.position.copy(controls.target).addScaledVector(direction.normalize(),size/.574);
-    controls.update();void draw();
+    if(!controls.update())void draw();
   }
   function resize(){
     const w=canvas.clientWidth,h=canvas.clientHeight;
@@ -487,7 +631,9 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     camera.aspect=w/h;camera.updateProjectionMatrix();reset();
   }
   controls.addEventListener("change",()=>void draw());
-  const observer=new ResizeObserver(resize);observer.observe(canvas);resize();
+  // ResizeObserver sends an initial size. A second synchronous resize
+  // would allocate two sets of full-resolution render targets.
+  const observer=new ResizeObserver(resize);observer.observe(canvas);
   function overlay(field:Field,r:Float32Array,opt:Display,mode:number){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     ctx.clearRect(0,0,w,h);
@@ -646,12 +792,14 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     controls.update();
   },dispose(){
     dead=true;cancelAnimationFrame(pending);observer.disconnect();controls.dispose();renderer.dispose();
-    scene.environment?.dispose();
+    release();scene.environment?.dispose();
     scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line){
       child.geometry.dispose();
       for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
     }});
   },show(field:Field,r:Float32Array,view:number,mode:number,opt:Display){
+    const material=field.meta.material??"wood";
+    if(canvas.dataset.material!==material)canvas.dataset.material=material;
     const result=pose(field,r,view,mode,opt);
     if(view===0||view===1)flexure.thumbnail(miniature);
     drawOverlay=()=>overlay(field,r,opt,mode);

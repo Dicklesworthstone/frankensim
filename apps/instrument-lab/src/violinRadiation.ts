@@ -77,17 +77,20 @@ export function rose(meta:Meta){
   const stem=new T.Mesh(new T.CylinderGeometry(.0008,.0008,1,9),dot.material);
   const pole=new T.Vector3(0,1,0);
   group.add(dot,stem);
-  const weights=new Float64Array(meta.modes);
+  let weights=new Float64Array(meta.modes);
   let sum=0,high=-1,focus=0;
   function update(f:Field,i:number,mode:number){
     sum=0;high=-1;
-    for(let k=0;k<meta.modes;k++){
+    const count=f.meta.modes;
+    if(weights.length!==count)weights=new Float64Array(count);
+    for(let k=0;k<count;k++){
       const w=mode<0||mode===k?energy(f,i,k):0;
       weights[k]=w;sum+=w;
     }
     for(const [j,p] of rays.entries()){
       let mw=0;
-      for(let k=0;k<meta.modes;k++)mw+=weights[k]!*f.directivity[j*meta.modes+k]!;
+      if(mode>=0)mw=sum*f.directivity[j*count+mode]!;
+      else for(let k=0;k<count;k++)mw+=weights[k]!*f.directivity[j*count+k]!;
       // A single mode's pattern is relative to that mode's own mean
       // power. Keep the absolute mW visible even when the mode is faint.
       const scale=mode<0?mw:sum>0?.24*mw/sum:0;
@@ -125,7 +128,7 @@ export function resonances(){
       block.width=end-start;block.height=m.modes;
       for(let i=start;i<end;i++){
         for(let k=0;k<m.modes;k++){
-          pixels.fillStyle=heat[compress(energy(f,i,k)*14)]!;
+          pixels.fillStyle=heat[compress(energy(f,i-f.first,k)*14)]!;
           pixels.fillRect(i-start,m.modes-1-k,1,1);
         }
       }
@@ -141,7 +144,7 @@ export function resonances(){
       ctx.fillStyle="#adc7cd";
       ctx.fillText(Math.round(m.frequencies[k]!)+" Hz",left-9,Math.max(16,Math.min(height-16,y(k))));
     }
-    const x=left+span*(frame-start)/(end-start);
+    const x=left+span*(frame+f.first-start)/(end-start);
     ctx.fillStyle="#fafffc";ctx.fillRect(x,top,2,h);
     if(mode>=0)ctx.fillRect(left,y(mode),span,1);
     let strongest=0;

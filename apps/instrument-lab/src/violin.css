@@ -9,7 +9,47 @@ body{margin:0;background:#0a1014;color:var(--paper);font:15px/1.45 "Inter Variab
 main{max-width:1880px;margin:auto;padding:0 clamp(16px,3.2vw,72px)}
 header,footer,.head,.brand,.console,nav,.micro,.tools,.material{display:flex;align-items:center}
 header,footer,.head,.micro{justify-content:space-between}
-header{height:68px;border-bottom:1px solid var(--line)}
+header{min-height:68px;border-bottom:1px solid var(--line);gap:10px}
+#gold{display:flex;align-items:center;justify-content:center;gap:11px;border:1px solid #b08950;
+  border-radius:30px;padding:5px 18px 5px 6px;color:#ffe2a5;background:linear-gradient(115deg,#382717,#241e16);
+  box-shadow:inset 0 1px #ffe59326;font-weight:550}
+#gold span{color:inherit}
+#gold:hover{border-color:#ffda86;filter:brightness(1.12)}
+#gold[aria-pressed=true]{background:linear-gradient(112deg,#f2c775,#ffebbc,#efb95c);color:#362513}
+#gold .coin{display:grid;place-items:center;width:32px;height:32px;flex:none;color:#694013;
+  font:650 13px "Fraunces Variable",Georgia,serif;border-radius:50%;border:1px solid #ffdf91;
+  background:linear-gradient(138deg,#c58127,#ffefaf 43%,#e1a749 76%,#ffda72);
+  box-shadow:inset 0 0 0 2px #ffdf934d,inset 0 0 0 3px #84561970,0 2px 4px #0004}
+#alloy{display:grid;align-content:center;gap:6px}
+#alloy a,#return{font-size:14px;font-weight:600;color:#ffda8b}
+#metalData{font:11px var(--mono);color:var(--dim)}
+#experiment{display:grid;grid-template-columns:1fr 1.18fr 1fr;gap:24px 3.5%;padding:30px 0;
+  border-block:1px solid #e7c68152;scroll-margin:16px}
+#experiment p:not(.caps){color:var(--dim);font-size:14px;margin:12px 0 0;line-height:1.62}
+#experiment strong{color:#ffdd97;font-weight:550}
+#comparison{margin:12px 0;display:grid;grid-template-columns:1fr auto auto auto;gap:9px;font:12px var(--mono)}
+#comparison span:nth-child(4n+1){text-align:left}
+#comparison span{text-align:right}
+#comparison span:nth-child(-n+4){color:var(--dim)}
+#comparison span:nth-child(n+13){color:#ffdb87}
+#balance{grid-column:1/-1;display:grid;gap:8px;padding-top:16px;border-top:1px solid var(--line)}
+#balance>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#balance .caps{margin-right:auto;text-transform:none}
+#balance button{padding:0 12px;border-radius:6px;color:var(--cool);border:1px solid currentColor}
+#balance #playGold{color:#ffda8b}
+#energy,#compareBar{grid-row:2;grid-column:1;width:100%;min-width:0;height:100px}
+#compareBar{opacity:0;cursor:crosshair;margin:0}
+#balance:focus-within #energy{outline:1px solid var(--cool)}
+#pair{font:12px var(--mono)}
+#experiment #balance p{margin:0;font-size:13px}
+#scene[aria-busy=true] :is(#model,#hud,#inset,#waterfall,aside),
+body:has(#scene[aria-busy=true]) :is(#voices,#cyclePanel,#sounding){visibility:hidden}
+#scene[aria-busy=true] .stage::after{content:"Loading this bar…";position:absolute;inset:45% 0 auto;text-align:center;color:var(--dim)}
+@media(max-width:1040px){
+  #experiment{grid-template-columns:1fr 1fr;gap:16px}
+  .head{flex-wrap:wrap}
+  header .brand i,header .brand span{display:none}
+}
 .brand{gap:12px;font-size:18px;font-weight:620;letter-spacing:-.035em}
 .brand svg,.caps,header button span,a{color:var(--amber)}
 .brand i{font-weight:300;color:#73827d}
@@ -66,7 +106,23 @@ nav button:hover,.micro button:hover,#angle button:hover,.lens button:hover,#pin
 .cycleCharts canvas{width:100%;height:clamp(116px,12vw,210px);display:block;background:#0d1619;border-radius:5px;margin-top:9px}
 #exchange{cursor:crosshair}
 #cycleLesson{color:var(--dim);font-size:14px;line-height:1.5;margin:10px 0 2px}
+#bands{padding-top:16px;margin-top:16px;border-top:1px solid var(--line)}
+#bands h3{margin:0 auto 0 0;font-size:22px}
+#bands button{font:12px var(--mono);border-color:currentColor}
+#notchPeak{color:var(--cool)}#seatPeak{color:var(--amber)}
+#bandMaterial{color:var(--paper)}
+#bandPlot{display:grid;min-width:0;margin:12px 0 8px;background:#0d1619;border-radius:5px}
+#frequency,#partials{width:100%;min-width:0;grid-area:1/1;height:176px;margin:0}
+#frequency{cursor:crosshair;opacity:0}
+#bandPlot:focus-within{outline:1px solid var(--cool)}
+#bin{display:block;font:13px/1.65 var(--mono)}
+#bands p{font-size:14px;color:var(--dim);line-height:1.5;margin:6px 0 0}
 @media(max-width:740px){
+  #bands h3{flex-basis:100%}
+  #bands button{font-size:11px;flex:auto;padding:0 4px}
+  #bands #bandMaterial{flex-basis:100%}
+  #bin{font-size:12px}
+  #frequency,#partials{height:154px}
   .cycleCharts{grid-template-columns:100%;gap:12px}
   .cycleLine{gap:6px}
   .cycleLine label{width:100%;justify-content:space-between}
@@ -111,6 +167,12 @@ h2{font-size:32px;margin:6px 0 8px}
 .console{border-block:1px solid var(--line);min-height:90px;gap:clamp(12px,1.7vw,34px);padding:10px 0}
 #play{flex:none;background:var(--amber);color:#111617;border-radius:50%;width:60px;height:60px;display:grid;place-items:center}
 #play:hover{background:#ffdc9f}
+#play[aria-busy=true]{background:transparent;border:2px solid #f6bd7344;border-top-color:var(--amber)}
+#play[aria-busy=true] svg{visibility:hidden}
+@media(prefers-reduced-motion:no-preference){
+  #play[aria-busy=true]{animation:read-audio .85s linear infinite}
+  @keyframes read-audio{to{transform:rotate(360deg)}}
+}
 #play svg{fill:currentColor;width:27px}
 #clock{font-variant-numeric:tabular-nums;white-space:nowrap}
 #now{font-size:20px;font-weight:500}
@@ -209,7 +271,15 @@ main:has(#expand[aria-pressed=true]) #lab{grid-column:2;grid-row:1/5}
   h3{grid-column:1/-1}
 }
 @media(max-width:680px){
-  header{height:51px}.brand{font-size:16px;gap:6px}.brand i,.brand span{display:none}
+  header{flex-wrap:wrap;padding-block:3px 10px;gap:3px}
+  #gold{order:1;flex-basis:100%;padding:5px 7px;gap:7px;font-size:clamp(11px,3vw,13px)}
+  #gold .coin{width:28px;height:28px;font-size:11px}
+  #experiment{grid-template-columns:1fr;gap:8px}
+  #balance .caps{flex-basis:100%}
+  #balance button{flex:1}
+  #alloy a{font-size:12px}#metalData{font-size:10px;line-height:1.4}
+  #comparison{font-size:11px;gap:6px}
+  .brand{font-size:16px;gap:6px}.brand i,.brand span{display:none}
   .head{padding:14px 0 10px;gap:12px}
   h1{font-size:clamp(32px,9.7vw,46px)}.caps{font-size:10px;letter-spacing:.11em}
   .choices{display:grid;width:100%;grid-template-columns:minmax(0,1.14fr) minmax(0,1fr);gap:8px}

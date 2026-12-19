@@ -4,18 +4,22 @@ import * as T from "three";
 // Linear half-float radiance. Only illumination, no baked instrument.
 export function galleryLight(){
   const w=768,h=384,pixels=new Uint16Array(w*h*4);
+  // Each super-Gaussian is separable. Keep the original HDR resolution
+  // without doing all the trigonometry for every texel on first paint.
+  const band=(centre:number,width:number)=>Float64Array.from({length:w},(_,i)=>{
+    const az=2*Math.PI*((i+.5)/w-.5)-centre;
+    return Math.exp(-((Math.atan2(Math.sin(az),Math.cos(az))/width)**8));
+  });
+  const key=band(2.64,.11),edge=band(2.4,.035),ceiling=band(-1.42,1.13);
+  const window=band(.23,.36),line=band(-.68,.047),rim=band(-2.05,.14);
   for(let j=0;j<h;j++){
     const el=Math.PI*((j+.5)/h-.5);
+    const strip=(y:number,d:number)=>Math.exp(-(((el-y)/d)**8));
+    const a=strip(.35,.52),b=strip(1.05,.12),floor=.52*Math.max(0,-Math.sin(el));
+    const c=strip(.18,.68),d=strip(.08,.71),e=strip(.58,.42);
     for(let i=0;i<w;i++){
-      const az=2*Math.PI*((i+.5)/w-.5);
-      const panel=(a:number,b:number,x:number,y:number)=>{
-        const d=Math.atan2(Math.sin(az-a),Math.cos(az-a));
-        return Math.exp(-((d/x)**8+((el-b)/y)**8));
-      };
-      const tungsten=9*panel(2.64,.35,.11,.52)+5*panel(2.4,.35,.035,.52)
-        +2.3*panel(-1.42,1.05,1.13,.12)+.52*Math.max(0,-Math.sin(el));
-      const sky=5*panel(.23,.18,.36,.68)+3*panel(-.68,.08,.047,.71)
-        +2*panel(-2.05,.58,.14,.42)+.076;
+      const tungsten=9*key[i]!*a+5*edge[i]!*a+2.3*ceiling[i]!*b+floor;
+      const sky=5*window[i]!*c+3*line[i]!*d+2*rim[i]!*e+.076;
       const k=(j*w+i)*4;
       pixels[k]=T.DataUtils.toHalfFloat(tungsten+.69*sky);
       pixels[k+1]=T.DataUtils.toHalfFloat(.72*tungsten+.82*sky);

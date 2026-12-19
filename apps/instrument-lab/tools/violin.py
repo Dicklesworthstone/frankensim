@@ -12,7 +12,8 @@ from scipy.io import wavfile
 import cello_shell as shell
 from cello_prelude import DATA, cylinder_impedance, hair_card
 from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths
-from violin_player import OPEN, perform
+from violin_player import OPEN, GOLD_OPEN, perform
+from cello_alloy import yellow_gold, shielded_effusivity
 from violin_frame import Fittings
 
 RATE = 96000
@@ -30,11 +31,17 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def instrument(steel=False, station=.026):
+# The dispersive precursor on the solid gold G must resolve between
+# bridge and near edge of the hair. 26 mm fails the transit DC check.
+def instrument(steel=False, station=None, metal=None):
+    if station is None:
+        station = .028 if metal is not None else .026
+    if steel and metal is not None:
+        raise ValueError("A solid gold violin cannot have a steel E")
     description = DATA/"instruments/descriptions/violin/cannone-h6-bow-hair.material-strings"
     sections = [(line.split()[1].split(".")[0], float(line.split()[3]))
                 for line in description.read_text().splitlines() if line.startswith("string ")]
-    if steel:
+    if steel or metal is not None:
         sections[-1] = ("violin-string-super-sensitive-e-pickering1985-music-wire-section", .000132)
     lengths = np.linalg.norm(NUT-BRIDGE, axis=1)
     omega = np.arange(1, 512)*2*np.pi*RATE/1024
@@ -52,16 +59,28 @@ def instrument(steel=False, station=.026):
         twist = np.sqrt(c["shear_modulus"]/c["density"])
         q = c["shear_modulus"]/(c["kelvin_voigt_shear_viscosity"]
                                 * c["shear_viscosity_constant_loss_reference_omega"])
-        wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
+        if metal is None:
+            wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
+        else:
+            # Draw each wire to keep the steel-E setup's static preload.
+            # T = a A - b A² for area A. Use the smaller, flexible root.
+            hz = 440*2**((GOLD_OPEN[i]-69)/12)
+            a = metal.density*(2*length*hz)**2
+            b = metal.young*np.pi/(4*length**2)
+            area = 2*tension/(a+np.sqrt(a*a-4*b*tension))
+            r = np.sqrt(area/np.pi)
+            wires.append(metal.wire(length, 2*r, GOLD_OPEN[i], station))
+            sections[i] = ("gold-14k-px0314", r)
+            mu = wires[-1][2]
         fluid[i, 1:] = cylinder_impedance(r, omega, shell.RHO, shell.AIR_VISCOSITY)/(2*mu)
     return np.array(wires), fluid, sections
 
 
-def assembly(basis, wires, elements, observation):
+def assembly(basis, wires, elements, observation, metal=None):
     if not elements:
         raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
-    return shell.modes(basis, wires, elements, matched=True, mesh=MESH,
-                       fixtures=Fittings(G), observation=observation)
+    return shell.modes(basis, wires, elements, metal, matched=True, mesh=MESH,
+                       fixtures=Fittings(G, metal=metal), observation=observation)
 
 
 def bow(wires):
@@ -78,17 +97,26 @@ def bow(wires):
     return axial, [c["violin_bow_ribbon_width"], mass], transverse, arc[-1]/2-arc
 
 
-def solve(out, binary, wires, fluid, body, bars, pressure):
-    # Reuse exactly the hand forces planned on the wound set. A material
-    # comparison must not quietly re-plan pressure from the new impedance.
-    player_wires, _, _ = instrument(station=wires[0, 6])
-    position, controls, clock, notes = perform(player_wires, bars, pressure)
+def hands(wires, bars, pressure, metal):
+    # Keep the same right-hand motion and force plan on all three
+    # instruments. The gold player's left hand compensates for retuning.
+    if metal is None:
+        return perform(instrument(station=wires[0, 6])[0], bars, pressure)
+    position, controls, clock, notes = perform(wires, bars, pressure, GOLD_OPEN)
+    controls[:, :, 3] = perform(instrument()[0], bars, pressure)[1][:, :, 3]
+    return position, controls, clock, notes
+
+
+def solve(out, binary, wires, fluid, body, bars, pressure, metal=None):
+    position, controls, clock, notes = hands(wires, bars, pressure, metal)
     axial, ribbon, transverse, offsets = bow(wires)
     with (out/"drive.bin").open("xb") as f:
         for row in ([len(position)-1, len(body)], axial, [.055], wires, body,
                     np.column_stack((position, controls.reshape(len(position), 16))), ribbon):
             np.asarray(row, dtype="<f8").tofile(f)
         fluid.tofile(f)
+        if metal is not None:
+            np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
         np.array(transverse, dtype="<f8").tofile(f)
     np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes)
     print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
@@ -201,15 +229,45 @@ def listen(out, model, order, seat=0):
     print("G0 bridge replay max error m/s", np.max(abs(replay-probe[:, 11])))
     np.testing.assert_allclose(replay, probe[:, 11], atol=2e-6)
     green = receiver(model, order, seat)
-    pressure = np.zeros(count+green.shape[1]-1)
+    # The alloy's longest impulse spans over a minute. Partition it
+    # exactly at tile boundaries so each transform is used once per
+    # input block. Accumulate in the frequency domain across all eight
+    # ports and perform a single inverse FFT per output block.
+    block_size = 4*RATE
+    long = green.shape[1] > 2*block_size
+    if long:
+        parts = (min(count, green.shape[1])+block_size-1)//block_size
+        kernels = np.empty((8, parts, block_size+1), np.complex128)
+        for i, h in enumerate(green):
+            for k in range(parts):
+                kernels[i, k] = fft.rfft(h[k*block_size:(k+1)*block_size], 2*block_size)
+        del green
+        pending = np.zeros((parts, block_size+1), np.complex128)
+        scratch = np.empty(block_size+1, np.complex128)
+        pressure = np.zeros(count+2*block_size)
+    else:
+        pressure = np.zeros(count+green.shape[1]-1)
     work = 0.
-    for j in range(0, count, 4*RATE):
-        block = np.fromfile(out/"ports.bin", "<f4", 4*RATE*29, offset=j*29*4).reshape(-1, 29)
+    for j in range(0, count, block_size):
+        block = np.fromfile(out/"ports.bin", "<f4", block_size*29, offset=j*29*4).reshape(-1, 29)
         forces = -block[:, 3:11].astype(float)
         work += np.sum(forces*block[:, 11:19])/RATE
-        for force, h in zip(forces.T, green, strict=True):
-            wave = signal.oaconvolve(force, h)
-            pressure[j:j+len(wave)] += wave
+        if long:
+            index = j//block_size
+            for force, kernel in zip(forces.T, kernels, strict=True):
+                incoming = fft.rfft(force, 2*block_size)
+                for k, part in enumerate(kernel):
+                    if j+k*block_size >= count:
+                        break
+                    np.multiply(part, incoming, out=scratch)
+                    pending[(index+k) % parts] += scratch
+            current = pending[index % parts]
+            pressure[j:j+2*block_size] += fft.irfft(current)
+            current.fill(0)
+        else:
+            for force, h in zip(forces.T, green, strict=True):
+                wave = signal.oaconvolve(force, h)
+                pressure[j:j+len(wave)] += wave
     print("work J", work, "peak Pa", np.max(abs(pressure)))
     if not np.isfinite(pressure).all() or work <= 0:
         raise ValueError("invalid shell work or microphone range")
@@ -224,21 +282,23 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--solver", type=Path)
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
-    p.add_argument("--station", type=float, default=.026, help="bow station from bridge, m")
+    p.add_argument("--station", type=float, help="bow station from bridge, m (wood .026, gold .028)")
     p.add_argument("--bars", type=int, default=257)
     p.add_argument("--pressure", type=float, default=1.)
     p.add_argument("--steel", action="store_true")
+    p.add_argument("--gold", action="store_true")
     p.add_argument("--room", type=int, choices=[0, 1, 2, 3, 4, 32])
     args = p.parse_args()
     if not 1 <= args.bars <= 257 or not 0 < args.pressure <= 2:
         p.error("Expected bars 1–257 and a positive pressure multiplier up to 2")
     if not args.solver and args.room is None:
         p.error("Choose --solver or --room")
-    wires, fluid, sections = instrument(args.steel, args.station)
-    model = assembly(args.basis, wires, args.elements, {})
+    metal = yellow_gold() if args.gold else None
+    wires, fluid, sections = instrument(args.steel, args.station, metal)
+    model = assembly(args.basis, wires, args.elements, {}, metal)
     if args.solver:
         args.out.mkdir()
-        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure)
+        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal)
     if args.room is not None:
         wave = listen(args.out, model, args.room)
         with (args.out/f"room{args.room}.wav").open("xb") as f:

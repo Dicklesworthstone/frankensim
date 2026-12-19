@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL("../",import.meta.url));
 const folder = process.argv.includes("--folder");
 const portable = folder || process.argv.includes("--portable");
 const family = process.argv.find(a=>a.startsWith("--explorer="))?.slice("--explorer=".length);
-const [out, wound, solid] = process.argv.slice(2).filter(arg=>!arg.startsWith("--"));
+const [out, wound, solid, alloy] = process.argv.slice(2).filter(arg=>!arg.startsWith("--"));
 if(family && (portable||!solid))throw Error("Explorer requires both complete takes and separate assets");
 const digest = data => createHash("sha256").update(data).digest("hex");
 const geo = resolve(root,"../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026");
@@ -40,8 +40,79 @@ function chunks(data, size, zip=false){
   }
   return blocks;
 }
+// Keep only static shapes, a load envelope and the score in the initial
+// download. Group the time-major arrays in pairs of bars. A 10 ms window
+// straddling a page boundary belongs to both, including the free decay.
+function split(bytes,m,offset){
+  const n=Math.ceil(m.samples/960),r=m.modes;
+  const frame=offset+m.vertices*48;
+  const bridge=frame+n*120,q=bridge+m.nodes*r*12,slip=q+n*r;
+  const directions=slip+n*96,levels=directions+m.directions.length*r*4;
+  const peaks=Buffer.alloc(475*4);
+  for(let k=0;k<475;k++){
+    let peak=0;
+    for(let j=Math.floor(k*n/475);j<Math.ceil((k+1)*n/475);j++){
+      const a=frame+j*120+24;
+      peak=Math.max(peak,bytes.readFloatLE(a)+bytes.readFloatLE(a+4)+bytes.readFloatLE(a+8)+bytes.readFloatLE(a+12));
+    }
+    peaks.writeFloatLE(peak,4*k);
+  }
+  // The normal load gives no bow plane during a lift. Carry between the
+  // nearest loaded frames across page boundaries. These two display bytes
+  // never change a contact flag, a force, the hand path or the recording.
+  const carry=Buffer.alloc(2*n);
+  let last=-1,previous=0;
+  for(let j=0;j<=n;j++){
+    let sum=0,moment=0;
+    if(j<n){
+      for(let k=0;k<4;k++){
+        const load=bytes.readFloatLE(frame+j*120+24+k*4);
+        sum+=load;moment+=load*k;
+      }
+      if(!sum)continue;
+    }
+    const next=sum?moment/sum:previous;
+    for(let i=last+1;i<j;i++){
+      const u=(i-last)/(j-last);
+      const centre=last<0?next:previous+(next-previous)*u*u*(3-2*u);
+      const gap=Math.min(last<0?Infinity:i-last,j===n?Infinity:j-i);
+      carry[2*i]=Math.round(85*centre);
+      carry[2*i+1]=Math.min(10,gap);
+    }
+    previous=next;last=j;
+  }
+  const scene=Buffer.concat([bytes.subarray(0,frame),bytes.subarray(bridge,q),bytes.subarray(directions,levels),peaks,carry]);
+  const detail=[];
+  for(let b=0;b<m.bars.length-1;b+=2){
+    const from=Math.floor(m.bars[b]/10),to=b+2>=m.bars.length-1?n:Math.ceil(m.bars[b+2]/10);
+    const region=(origin,width)=>bytes.subarray(origin+from*width,origin+to*width);
+    const part=Buffer.concat([region(frame,120),region(q,r),region(slip,96),region(levels,r)]);
+    detail.push({...asset(gzipSync(part,{level:3})),length:part.length});
+  }
+  // Reconstruct per-bar energy from the same window means used for
+  // Resonances. Split a straddling window by duration, including the
+  // last partial window and free decay. mW × seconds gives mJ.
+  const energy=Array(m.bars.length-1).fill(0);
+  for(let j=0,b=0;j<n;j++){
+    let watts=0;
+    for(let k=0;k<r;k++)watts+=m.watts[k]*(bytes[levels+j*r+k]/255)**4;
+    const end=Math.min((j+1)*10,m.samples/96);
+    for(let t=j*10;t<end;){
+      if(b+1<energy.length && t>=m.bars[b+1])b++;
+      const stop=b+1===energy.length?end:Math.min(end,m.bars[b+1]);
+      energy[b]+=(stop-t)*watts;
+      t=stop;
+    }
+  }
+  if(!energy.every(v=>v>0)||!(Math.abs(energy.reduce((a,b)=>a+b,0)/(1000*m.radiated)-1)<.01))
+    throw Error("Bar energies do not reproduce radiated work");
+  return {field:{...asset(gzipSync(scene,{level:3})),length:scene.length},detail,energy};
+}
+const wood=[55,62,69,76],gold=[55,62,64,66];
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const voices=m=>m.notes.map(([a,b,k,stop])=>[a,b,k,(m.tuning??wood)[k]+stop]);
 let first;
-const catalog = (solid ? [wound,solid] : [wound]).map((folder,i)=>{
+const catalog = [wound,solid,alloy].filter(Boolean).map((folder,i)=>{
   const audio=readFileSync(resolve(folder,"take.flac")), bytes=readFileSync(resolve(folder,"field.bin"));
   const offset=8+bytes.readUInt32LE(4);
   const m=JSON.parse(bytes.toString("utf8",8,offset));
@@ -54,18 +125,22 @@ const catalog = (solid ? [wound,solid] : [wound]).map((folder,i)=>{
        (n+3840>m.bars[bar]*96 && !(bar===257 && n>=m.bars[257]*96))) ||
      m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
      scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*16 ||
-     m.geometry!==shell || m.score!==score || m.steel!==Boolean(i) || m.rate!==96000 ||
+     m.geometry!==shell || m.score!==score || m.steel!==(i===1) || m.rate!==96000 ||
+     (i===2 ? m.material!=="gold-14k-px0314" || !same(m.tuning,gold) ||
+       m.stressMPa?.length!==4 || !m.stressMPa.every(p=>p>0&&p<m.proofMPa) ||
+       !(m.plateKg>0&&m.density>0) : m.material || !same(m.tuning??wood,wood)) ||
      (solid && m.bars.length!==258) || m.samples!==96*(m.bars.at(-1)+5000) ||
      bytes.length!==offset+m.vertices*48+m.nodes*m.modes*12+m.modes*m.directions.length*4+
        (216+2*m.modes)*Math.ceil(m.samples/960))
     throw Error("Invalid or mismatched violin performance");
-  if(first && (first.basis!==m.basis || first.order!==m.order || first.drive===m.drive ||
-     first.scale!==m.scale || first.box===m.box || first.gallery===m.gallery || JSON.stringify(first.cycles)!==JSON.stringify(m.cycles) || first.contacts===m.contacts ||
-     JSON.stringify(first.notes)!==JSON.stringify(m.notes) ||
-     !first.hands || m.hands!==first.hands || first.audio===m.audio || first.ports===m.ports ||
-     JSON.stringify(first.bars)!==JSON.stringify(m.bars))) throw Error("Incompatible comparison");
+  if(first && (["basis","order","scale","room","seats","source","cycles","nut","bridge","bars",
+    "directions","hull","vertices","nodes","hair"].some(k=>!same(first[k],m[k])) ||
+    ["drive","box","gallery","contacts","audio","ports"].some(k=>first[k]===m[k]) ||
+    !same(voices(first),voices(m)) || !m.hands || !first.hands ||
+    (i===1 ? m.hands!==first.hands : m.hands===first.hands)))
+    throw Error("Incompatible comparison");
   first=m;
-  return {field:chunks(bytes,12<<20,true),hash:digest(bytes),
+  return {...split(bytes,m,offset),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
     blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,
     cycles:chunks(cycles,windowBytes,true),pages:chunks(scope.subarray(32),6000*16*8,true)};
 });
@@ -103,7 +178,7 @@ if(family){
   const doc=JSON.parse(readFileSync(resolve(family),"utf8"));
   if(doc.id!=="violin")throw Error("Expected the Explorer violin document");
   doc.studio={label:"Chaconne",heading:"Violin in motion",height:1570,
-    title:"Bach’s Chaconne on Il Cannone, with bow, bridge and hall probes"};
+    title:alloy?"Bach’s Chaconne on Il Cannone in wood and 14K gold":"Bach’s Chaconne on Il Cannone, with bow, bridge and hall probes"};
   mkdirSync(resolve(out,"data/family"),{recursive:true});
   writeFileSync(resolve(out,"data/family/violin.json"),JSON.stringify(doc),{flag:"wx"});
 }

@@ -13,8 +13,9 @@ from scipy.io import wavfile
 from scipy.spatial import ConvexHull
 
 from violin import (BRIDGE, NUT, MESH, RATE, ROOM, SOURCE, SEATS, FULL_SCALE,
-                    assembly, bow, digest, instrument, listen, shell)
-from violin_player import SCORE, perform
+                    assembly, bow, digest, hands as plan, instrument, listen, shell)
+from cello_alloy import yellow_gold, shielded_effusivity
+from violin_player import SCORE, GOLD_OPEN
 
 FRAME = RATE//100
 MODES = 12
@@ -282,11 +283,12 @@ def probes(src, body, samples, microphones, bars):
     return frames, slip, q, scope, mean_square, edges, snapshots, histories
 
 
-def export(basis, src, dest, steel, elements):
+def export(basis, src, dest, steel, elements, gold=False):
     order = 32
     observation = {}
-    wires, _, sections = instrument(steel)
-    model = assembly(basis, wires, elements, observation)
+    metal = yellow_gold() if gold else None
+    wires, _, sections = instrument(steel, metal=metal)
+    model = assembly(basis, wires, elements, observation, metal)
     body, _, flux, neck, _ = model
     hands = np.load(src/"hands.npz")
     if (src/"normal-support.txt").read_text().strip() != "rigid fingerboard":
@@ -301,7 +303,9 @@ def export(basis, src, dest, steel, elements):
     np.testing.assert_array_equal(rows[:, 1:].reshape(control.shape), control)
     # Notes and beats drive the visual score. A different fingering or
     # player revision on the same clock would still play in sync.
-    x, gestures, clock, events = perform(instrument()[0], len(hands["bars"])-1)
+    if gold:
+        np.testing.assert_array_equal(drive[-11:-7], np.full(4, shielded_effusivity(metal)))
+    x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal)
     for actual, expected in zip((position, control, hands["bars"], hands["notes"]),
                                 (x, gestures, clock, events), strict=True):
         np.testing.assert_array_equal(actual, expected)
@@ -385,6 +389,15 @@ def export(basis, src, dest, steel, elements):
                 samples=samples, rate=RATE, vertices=len(shape), slipPeak=peak,
                 nut=NUT.tolist(), bridge=BRIDGE.tolist(), station=wires[:, 6].tolist(),
                 hair=bow(wires)[1][0], radii=[s[1] for s in sections], steel=steel, order=order)
+    if gold:
+        # Compare a specific pair of measured volumes. Avoid claiming a
+        # mass for unsegmented fittings or treating shell quadrature as CT.
+        plates = sum(float(row.split()[1]) for row in
+                     (MESH.table.parent/"part-volumes.tsv").read_text().splitlines()[2:]
+                     if row.split()[0] in {"top-plate", "back-plate"})*1e-9
+        meta.update(material=sections[0][0], tuning=GOLD_OPEN, density=metal.density,
+                    plateKg=metal.density*plates, proofMPa=metal.proof/1e6,
+                    stressMPa=(metal.density*wires[:, 1]/wires[:, 2]/1e6).tolist())
     data = json.dumps(meta).encode()
     data += b" "*(-len(data) % 4)
     with (dest/"field.bin").open("xb") as out:
@@ -412,6 +425,7 @@ if __name__ == "__main__":
     for name in ("basis", "src", "dest"):
         p.add_argument(name, type=Path)
     p.add_argument("--steel", action="store_true")
+    p.add_argument("--gold", action="store_true")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     args = p.parse_args()
-    export(args.basis, args.src, args.dest, args.steel, args.elements)
+    export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold)

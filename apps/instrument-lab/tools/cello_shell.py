@@ -518,9 +518,9 @@ def player_supports(xyz, flux):
 def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False,
             mesh=DEFAULT, fixtures=None, observation=None):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
-    if mesh is not DEFAULT and (metal or lined or (elements and fixtures is None)):
+    if mesh is not DEFAULT and (lined or (elements and fixtures is None)):
         raise ValueError("The accessory frame requires its own specimen geometry")
-    if fixtures is not None and (not elements or metal or lined):
+    if fixtures is not None and (not elements or getattr(fixtures, "metal", None) != metal or lined):
         raise ValueError("A specimen frame needs its own sections and a beam integrator")
     wet, vectors = basis(path, mesh)
     source = mesh.table.read_bytes()

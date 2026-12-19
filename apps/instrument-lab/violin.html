@@ -12,13 +12,22 @@
 <main>
 <header>
   <span class="brand"><svg width="34" height="28" viewBox="0 0 34 28" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 14h4l4-9 6 19 6-21 5 18 3-7h4"/></svg>FrankenSim <i>/</i> <span>Instrument Lab</span></span>
+  <button id="gold" type="button" hidden disabled aria-pressed="false" aria-controls="alloy" aria-label="What if the entire violin were made of 14K gold?">
+    <span class="coin" aria-hidden="true">14K</span>
+    <span id="action">What if the entire violin were made of 14K gold?</span>
+  </button>
   <button id="about">About the model <span>↗</span></button>
 </header>
-<section class="studio" aria-label="Interactive violin">
+<section id="scene" class="studio" aria-label="Interactive violin">
   <div class="head">
     <div><p class="caps">J. S. Bach &nbsp;·&nbsp; Partita II for solo violin &nbsp;·&nbsp; BWV 1004</p>
     <h1>Chaconne <em>in D minor</em></h1></div>
-    <div class="choices"><label class="material">E string
+    <div class="choices">
+    <div id="alloy" hidden>
+      <a href="#experiment">14K gold · G3 D4 E4 F♯4 ↓</a>
+      <span id="metalData"></span>
+    </div>
+    <label class="material">E string
       <select id="setup" disabled><option>Dominant · wound</option><option>Super Sensitive · solid</option></select>
     </label><label class="material">Listen from
     <select id="seat" disabled><option>Front row · 2.1 m</option><option>Gallery · 6.0 m</option><option>Side box · 3.8 m</option></select>
@@ -75,6 +84,20 @@
       <div><p class="caps">Power in both directions · <output id="instant"></output></p><canvas width="1200" height="234" id="exchange"></canvas></div>
     </div>
     <p id="cycleLesson">Pin a string, then follow the dot. When force and velocity point the same way, the string feeds the bridge. When they oppose, stored energy flows back. The shaded plot includes the inward motion too.</p>
+    <div id="bands">
+      <div class="cycleLine">
+        <h3>What reaches your seat?</h3>
+        <button id="bandMaterial" hidden></button>
+        <button id="notchPeak" title="Inspect the strongest bin in the sideways bridge force"></button>
+        <button id="seatPeak" title="Inspect the strongest bin in the microphone pressure"></button>
+      </div>
+      <div id="bandPlot">
+        <canvas id="partials" width="1600" height="320" aria-hidden="true"></canvas>
+        <input id="frequency" type="range" min="25" max="5000" step="25" value="300" aria-label="Frequency at the bridge and the microphone in Hz">
+      </div>
+      <output id="bin" for="frequency"></output>
+      <p>Choose either peak or drag across the plot. The upper bars show sideways force at one notch. Below, the microphone hears all four strings, the body and reflections from earlier notes. A strong overtone can outweigh the played pitch. Each grid step is a tenfold change in amplitude. The 40 ms window gives 25 Hz spacing.</p>
+    </div>
   </section>
   <aside>
     <div class="reading">
@@ -92,7 +115,7 @@
     <div id="scale" hidden>Inward <span></span> Outward<br>Half colour at 1.65 mm/s
       <label>Plate contribution<select id="mode"><option value="-1">All 12 modes</option></select></label>
       <div class="flows"><span>F-holes</span><output id="airflow"></output>
-        <span>Wood</span><output id="wallflow"></output>
+        <span id="wallLabel">Wood</span><output id="wallflow"></output>
         <span>Net outward</span><output id="netflow"></output></div>
     </div>
     <div id="lab">
@@ -136,6 +159,32 @@
   <canvas id="voices" width="2100" height="192" aria-label="Performed notes by string in the current bar. Click to seek."></canvas>
   <div id="sounding"><p class="caps">At the bow</p><output id="chord"></output><span id="travel"></span></div>
 </section>
+<section id="experiment" hidden aria-labelledby="question">
+  <div>
+    <p class="caps">14K yellow gold · PX 0314</p>
+    <h2 id="question">Can you tune it?</h2>
+    <p>Try the opening chord. Pin A and watch Fingering while you switch materials. On wood the A rings open. On gold the player must stop it five semitones higher. Both times the score reads A4.</p>
+  </div>
+  <div>
+    <p>At the same length and pitch, a solid wire needs nearly the same stress whatever its thickness. A gold E at 659 Hz would need about 2,590 MPa. The cold-worked alloy’s proof stress is 900 MPa. Even the A would exceed it.</p>
+    <p>We tune the top two wires down to E4 and F♯4, draw all four to preserve the solid-E setup’s tension, and move the stops. G, D, A and E still label the four positions. Their working stresses are <strong id="stress"></strong>, from bass to treble.</p>
+  </div>
+  <div>
+    <p class="caps">Same score · same pressure scale</p>
+    <div id="comparison"></div>
+    <p>Compare the lowest resonance, total radiated energy and peak pressure sampled at 6 kHz at your seat. Try the last D, then listen after the bow lifts.</p>
+    <button id="return">Try the opening chord ↑</button>
+  </div>
+  <div id="balance">
+    <div><span class="caps">Energy radiated per bar · mJ</span>
+      <button id="playWood">Play wood</button><button id="playGold">Play gold</button>
+    </div>
+    <canvas id="energy" width="2200" height="180" aria-hidden="true"></canvas>
+    <input id="compareBar" type="range" min="1" max="257" value="1" step="1" aria-label="Comparison bar">
+    <output id="pair"></output>
+    <p>The two curves share a logarithmic scale. Each grid step is a tenfold change. Select a bar and use either button to replay it from the same beat. The estimate sums each mode’s power over time, including the final ring in bar 257.</p>
+  </div>
+</section>
 <section id="unison" hidden aria-labelledby="unisonTitle">
   <div>
     <p class="caps">An experiment &nbsp; / &nbsp; Bars 91 &amp; 257</p>
@@ -165,13 +214,13 @@
     <p>The bow alternately grips the string and slips over it. In Bow contact, amber follows the bridge edge of the hair and blue follows the fingerboard edge on the most heavily loaded string. The temperature is the mean rise of the two rosin films. Find slip searches one second ahead for a change from grip to slip at either point on the same string. Step back one sample to see which point held. A lifted edge can move without exerting friction. Next crossing looks up to four seconds ahead for a new string taking the most load. Both searches stop at the edge of a cycle study. Hear ±½ s plays the surrounding moment at the chosen speed and returns you to this sample. The pin selects a bridge notch. The slip probes always follow the most loaded string.</p></article>
   <article><h3>What bends</h3>
     <p>The bridge feels a force along the bow and a second force into the violin. The bright curve shows the first, the thin blue curve the second. Power is their dot product with the two corresponding velocities. A negative value means the body returns energy to a string.</p>
-    <p>Bridge strain shows the principal in-plane strain with the largest magnitude on each triangle. One microstrain (µε) means one millionth of the original length. Orange stretches and cyan compresses. Flex multiplies displacement only. The pinned notch receives a sideways force in gold and an inward force in cyan. The white arrow shows their sum. The arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the wood. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
+    <p>Bridge strain shows the principal in-plane strain with the largest magnitude on each triangle. One microstrain (µε) means one millionth of the original length. Orange stretches and cyan compresses. Flex multiplies displacement only. The pinned notch receives a sideways force in gold and an inward force in cyan. The white arrow shows their sum. The arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the plates. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
   <article><h3>Two clocks</h3>
     <p>Audio runs at 96,000 samples per second. Slow motion pauses the sound and walks the 6,000 probe samples per second at 1/100 speed. Cycle study jumps to the nearest of 21 moments with a 40 ms close-up. Each step there is one solver sample, about 10.4 µs. Run at 1/400 speed to watch the bridge flex and the plate velocity reverse. Curves show instantaneous samples and can miss or alias rapid changes. The room diagram shows direct sound and four side-wall reflections. All three seats hear the full hall calculation.</p>
     <p>In Cycle study, the bridge strain, plate velocities, edge states, rosin temperatures and notch power follow every sample. The four normal loads hold for 16 samples and the hand pose updates every 10 ms. In the overview, the geometry updates every 10 ms. Force, power and temperature meters average that window. The slip inset keeps the most extreme signed value per ten solver steps. Changing playback speed lowers pitch. Switching seat or string keeps the time and gain.</p></article>
   <article><h3>Where sound goes</h3>
     <p>Think of 128 listeners at equal distances on a sphere. Radiation gives each a point. Longer rays mean more energy heads that way. The brightest ray marks the largest value. The readout compares that direction with the average over the sphere. All modes use one power scale. Selecting a single mode shows its directional pattern relative to its own mean, so even faint modes can be compared. The readout retains the absolute power. At silence the surface disappears.</p>
-    <p>Each row of Resonances shows the power radiated by a body mode over 10 ms. The rows rise in frequency. The colour scale runs from dark blue through green to amber, with the same mapping for every bar and both string sets. Select one to inspect its contribution in Radiation. The solver adds the power from individual modes independently. Interference between modes and the reflected sound in the room are absent from these two views. The microphones include both.</p></article>
+    <p>Each row of Resonances shows the power radiated by a body mode over 10 ms. The rows rise in frequency. The colour scale runs from dark blue through green to amber, with the same mapping for every bar and material. Select one to inspect its contribution in Radiation. The solver adds the power from individual modes independently. Interference between modes and the reflected sound in the room are absent from these two views. The microphones include both.</p></article>
 </details>
 <footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a><a id="save" download="Chaconne.flac" hidden>Download FLAC ↓</a></footer>
 <dialog id="info">
@@ -180,6 +229,7 @@
   <h2>From horsehair to air</h2>
   <p>One continuous offline simulation plays Bach’s Chaconne. The fingers set speaking lengths. Bow motion and pressure drive two contact strips, thermal rosin friction, string bending and twist. Eight bridge forces excite a shell coupled to its cavity and sound holes. The microphone receives the resulting pressure in a modeled hall.</p>
   <p>Switching the E string recalls a separate solve with the same gestures. The wound and solid sections come from Pickering’s 1985 measurements. Both use one playback scale of <span id="calibration"></span> Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
+  <p id="goldMethod" hidden>The 14K experiment changes every modeled solid of the instrument, including the bridge, soundpost, neck, blocks, linings and all four wires. The shell modes are recalculated in a reduced displacement basis from the wood model. The bow, hair, rosin, supports, air, hall, timing and microphone scale stay fixed. The player keeps the right-hand force plan and adjusts the stops, bowing 28 mm from the bridge instead of 26 mm to resolve wave travel on the gold G. The same assumptions about support apply even under the added weight. The <a href="https://pxgroup.com/sites/default/files/0314.pdf">PX 0314</a> card supplies density and strength. Elastic properties, thermal properties, damping and surface finish are estimates. This experiment does not establish structural safety or human playability.</p>
   <p>Each 10 ms window reports mean load, mean temperature rise at two rosin stations or signed bridge power. Slip shows the largest signed excursion per ten samples on the most loaded string’s fingerboard-side contact. The plate map samples the lowest 12 modes at each window start. Open Cycle study to resolve individual vibrations. In Radiation, Cycle study shows the outgoing wave in a plane across the bridge. The instrument is enlarged eightfold relative to the rings. Forty-eight signed rays sum all modes coherently at a one-metre far-field reference. The diagram uses inverse distance and flight time beyond it. It omits the near field and walls. Outside Cycle study, Radiation and Resonances use 10 ms average powers instead.</p>
   <p>The research model of Paganini’s <em>Il Cannone</em> couples the scanned shell to beams representing the neck, board, scroll, blocks and linings. Its bridge map reconstructs the motion of all 281 points from the retained modes. It omits bending strain across the thickness. The varnish, scroll carving, hardware, tailpiece, room finishes and bow pose are illustrative. The player, jaw and shoulder contact, finger loss, hair tension and room are assumptions. The fingerboard acts as a rigid stop in the direction of bow pressure. The shell basis ends at 5 kHz, which limits the model’s upper harmonics.</p>
   <p>The <a href="https://www.youtube.com/watch?v=VfwVim0EybY">Perlman recording</a> is a listening reference. All sound comes from the simulation. The tempo, chord rolls and arpeggios are an independent interpretation.</p>

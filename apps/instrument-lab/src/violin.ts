@@ -1,8 +1,8 @@
 import {start} from "./violinStage";
-import {barEnd,catalog,field,recording,palette,names,volumeFlow,type Field} from "./violinReplay";
-import {compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
+import {barEnd,catalog,field,recording,palette,names,volumeFlow,type Field,type Cycle} from "./violinReplay";
+import {bandInspector,compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
 import {resonances,powerText} from "./violinRadiation";
-type Take=Field & {player:HTMLAudioElement;seats:HTMLAudioElement[]};
+type Take=Field & {player:HTMLAudioElement;variant:number;mic:number};
 const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const setup=el<HTMLSelectElement>("setup"), jump=el<HTMLSelectElement>("jump");
 const scrub=el<HTMLInputElement>("time"), play=el<HTMLButtonElement>("play");
@@ -11,18 +11,26 @@ const seek=el<HTMLCanvasElement>("envelope"), trace=el<HTMLCanvasElement>("trace
 const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>("#views button"));
 const mode=el<HTMLSelectElement>("mode");
 const partial=el<HTMLSelectElement>("partial"),map=resonances();
+const bands=bandInspector();
 const seat=el<HTMLSelectElement>("seat"),speed=el<HTMLSelectElement>("speed");
+const compareBar=el<HTMLInputElement>("compareBar");
+const woodLoop=el<HTMLButtonElement>("playWood"),goldLoop=el<HTMLButtonElement>("playGold");
 const measureNo=el<HTMLSelectElement>("measureNo"),span=el<HTMLSelectElement>("span");
 const pin=Array.from(document.querySelectorAll<HTMLButtonElement>("#pin button"));
 const pressed=(id:string)=>el(id).getAttribute("aria-pressed")==="true";
 const press=(id:string,on:boolean)=>el(id).setAttribute("aria-pressed",String(on));
-const takes:Take[]=[];
-// Preserve the exporter indices. A single study only has the wound E.
-const primary=catalog.length===2?1:0;
+const gold=el<HTMLButtonElement>("gold");
+const bandMaterial=el<HTMLButtonElement>("bandMaterial");
+const primary=catalog.length>=2?1:0;
+const initialVariant=catalog[2]&&new URLSearchParams(location.search).get("gold")==="1"?2:primary;
+const fields=new Map<number,Field>();
+const tracks=new Map<number,HTMLAudioElement>();
+let closed=false;
+let swapping=false;
 const views=[
   ["Guarneri del Gesù  ·  1743","Il Cannone","Follow the bow as it rolls across the strings. Each meter shows the force the hair applies to one string.","Bow force · N"],
   ["Hair and rosin","Stick & slip","Each edge can let go separately. Find a slip, step back one probe and compare the two curves. The dots follow the string carrying the most load.","Rosin rise · °C"],
-  ["12 lowest modes","The soundboard","Where does the air move? Try mode 4 and find the peak flow in this bar. Compare the two openings with the moving wood. The sound keeps every mode.","Bridge power · mW"],
+  ["12 lowest modes","The soundboard","Where does the air move? Try mode 4 and find the peak flow in this bar. Compare the two openings with the moving plates. The sound keeps every mode.","Bridge power · mW"],
   ["Beneath the spruce","Bar & post","The bass bar runs under the low strings. The short post couples the plates. Mint arrows show power entering the bridge, amber arrows show power returning to the strings.","Bridge power · mW"],
   ["281 nodes · 440 triangles","The bridge","Click a triangle to follow its principal strain. Click again to follow the peak. Orange stretches, cyan compresses.","Bridge power · mW"],
   ["The left hand","Speaking length","A shorter length between finger and bridge raises the note. Watch a stop rock along the string during vibrato.","Speaking length · mm"],
@@ -83,19 +91,95 @@ const lines=Array.from("GDAE",key=>{
 });
 const time=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
 
-async function load(i:number){
-  const f=await field(i,()=>{if(take?.meta===f.meta)paint(true)},failed);
-  if(i===primary){
-    f.scope.focus(0);
-    void start(canvas,f.meta,el("renderer"),()=>paint(true)).then(model=>{
-      stage=model;paint(true);
-    }).catch(e=>{
-      console.error(e);el("renderer").textContent="3D unavailable · audio and probes active";
-    });
+// Paused exploration needs verified probes, not a complete FLAC.
+// The same audio element holds the requested offset until metadata lands.
+// Never let a stale download set the active seat, clock or download link.
+const prepared=new WeakSet<HTMLAudioElement>();
+const reading=new WeakMap<HTMLAudioElement,{stop:AbortController;done:Promise<void>}>();
+function prepare({variant,mic,meta,player}:Take){
+  if(prepared.has(player))return Promise.resolve();
+  const pending=reading.get(player);
+  if(pending)return pending.done;
+  const stop=new AbortController();
+  const done=recording(variant,mic,meta,player,stop.signal).then(()=>{
+    stop.signal.throwIfAborted();
+    prepared.add(player);
+  }).catch(e=>{
+    if(!stop.signal.aborted){
+      const url=player.src;
+      player.onerror=player.onloadedmetadata=null;
+      player.removeAttribute("src");player.load();if(url)URL.revokeObjectURL(url);
+    }
+    throw e;
+  }).finally(()=>reading.delete(player));
+  reading.set(player,{stop,done});
+  return done;
+}
+function arm(){
+  const {player,variant,mic}=take,ready=prepared.has(player);
+  play.disabled=!ready;
+  play.setAttribute("aria-busy",String(!ready));
+  el<HTMLButtonElement>("hear").disabled=woodLoop.disabled=goldLoop.disabled=!ready||swapping;
+  save.hidden=!ready;
+  if(ready){
+    if(!swapping)status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
+    save.href=player.src;
+    save.download="Chaconne-"+["wound","steel","14K-gold"][variant]+["","-gallery","-box"][mic]+".flac";
+    return;
   }
-  const player=await recording(i,0,f.meta);
-  attach(player);
-  takes[i]={...f,player,seats:[player]};
+  save.removeAttribute("href");
+  status.textContent="Loading audio · explore the violin while you wait";
+  play.setAttribute("aria-label","Loading audio");
+  void prepare(take).then(()=>{
+    if(closed||player!==take.player)return;
+    if(stoppedProbe>=0)player.currentTime=stoppedProbe/take.scope.rate;
+    player.playbackRate=Number(speed.value);
+    symbol();arm();
+  }).catch(e=>{
+    if(closed||player!==take.player)return;
+    play.disabled=false;play.setAttribute("aria-busy","false");
+    play.setAttribute("aria-label","Retry audio");
+    status.textContent=String(e)+" · Press play to retry";
+  });
+}
+function release(player:HTMLAudioElement){
+  reading.get(player)?.stop.abort();
+  const url=player.src;
+  player.onplay=player.onpause=player.onended=player.onseeked=player.onerror=null;
+  player.pause();player.removeAttribute("src");player.load();if(url)URL.revokeObjectURL(url);
+}
+async function load(i:number,mic:number):Promise<Take>{
+  let f=fields.get(i);
+  if(!f){
+    f=await field(i,()=>{if(take?.variant===i)paint(true)},failed,bar);
+    fields.set(i,f);
+  }
+  f.detail.focus((bar-1)>>1);
+  if(take&&i!==take.variant)f.scope.focus(sample<0?take.player.currentTime:sample/take.scope.rate);
+  const key=i*3+mic;
+  let player=tracks.get(key);
+  if(!player){
+    player=new Audio();
+    if(!take){
+      f.scope.focus(0);
+      void start(canvas,f.meta,el("renderer"),()=>paint(true)).then(model=>{
+        if(closed){model.dispose();return}
+        stage=model;paint(true);
+      }).catch(e=>{
+        console.error(e);el("renderer").textContent="3D unavailable · audio and probes active";
+      });
+    }
+    attach(player);
+  }
+  return {...f,player,variant:i,mic};
+}
+function remember({variant,mic,player}:Take){
+  const key=variant*3+mic;
+  tracks.delete(key);tracks.set(key,player);
+  if(tracks.size>2){
+    const oldest=tracks.keys().next().value!;
+    release(tracks.get(oldest)!);tracks.delete(oldest);
+  }
 }
 function attach(player:HTMLAudioElement){
   player.preservesPitch=false;
@@ -111,19 +195,46 @@ function symbol(){
   const paused=take.player.paused;
   play.setAttribute("aria-label",paused?"Play":"Pause");
   el("glyph").setAttribute("d",paused?"M7 4v20l17-10z":"M6 4h6v20H6zM16 4h6v20h-6z");
+  comparisonLabels();
+}
+function comparisonLabels(){
+  const live=take&&!take.player.paused&&pressed("loop");
+  woodLoop.textContent=live&&take.variant!==2?"Pause wood":"Loop wood";
+  goldLoop.textContent=live&&take.variant===2?"Pause gold":"Loop gold";
+}
+let plotted=-1;
+function compareEnergy(){
+  if(el("experiment").hidden||plotted===bar*2+setup.selectedIndex)return;
+  plotted=bar*2+setup.selectedIndex;
+  const wood=catalog[setup.selectedIndex]!.energy,metal=catalog[2]!.energy;
+  const c=el<HTMLCanvasElement>("energy").getContext("2d")!;
+  // Keep the cursor and a one-bar peak visible even on a narrow phone.
+  const target=Math.max(1,Math.round(c.canvas.clientWidth*2));
+  if(target!==c.canvas.width)c.canvas.width=target;
+  const {width:w,height:h}=c.canvas;
+  const low=Math.floor(Math.log10(Math.min(...wood,...metal))),high=Math.ceil(Math.log10(Math.max(...wood,...metal)));
+  const x=(i:number)=>4+(w-8)*i/(wood.length-1);
+  const y=(log:number)=>6+(h-12)*(high-log)/(high-low);
+  compareBar.value=String(bar);
+  c.clearRect(0,0,w,h);
+  c.fillStyle="#94adad55";
+  for(let k=low;k<=high;k++)c.fillRect(0,y(k),w,1);
+  for(const [values,ink] of [[wood,"#79dbc8"],[metal,"#ffda8b"]] as const){
+    c.strokeStyle=ink;c.lineWidth=3;c.beginPath();
+    values.forEach((v,i)=>c.lineTo(x(i),y(Math.log10(v))));
+    c.stroke();
+  }
+  c.fillStyle="#fff";c.fillRect(x(bar-1)-1,0,3,h);
+  const a=wood[bar-1]!,b=metal[bar-1]!;
+  el("pair").textContent="Bar "+bar+" · Wood ("+(setup.selectedIndex?"solid":"wound")+" E) "+a.toPrecision(3)+
+    " mJ · Gold "+b.toPrecision(3)+" mJ · "+(10*Math.log10(b/a)).toFixed(1)+" dB relative to wood";
 }
 function plot(){
   const g=seek.getContext("2d")!,{width:w,height:h}=seek;
-  const {frames}=take;
   g.clearRect(0,0,w,h);
-  g.fillStyle="#7fb5ae";
+  g.fillStyle=take.meta.material?"#dfb76a":"#7fb5ae";
   for(let k=0;k<w;k+=4){
-    let load=0;
-    const end=Math.ceil((k+4)*frames.length/(30*w));
-    for(let j=Math.floor(k*frames.length/(30*w));j<end;j++){
-      const at=30*j+6;
-      load=Math.max(load,frames[at]!+frames[at+1]!+frames[at+2]!+frames[at+3]!);
-    }
+    const load=take.envelope[k/4]!;
     const size=Math.max(2,h*Math.tanh(load/1.8));
     g.fillRect(k,(h-size)/2,3,size);
   }
@@ -156,7 +267,6 @@ function paint(force=false){
   const clock=slow?slowTime:paused&&stoppedProbe>=0?stoppedProbe/rate:take.player.currentTime;
   const preview=initial&&!slow&&paused&&clock===0;
   const duration=take.meta.samples/take.meta.rate,t=preview?.19:Math.min(duration,clock);
-  const i=Math.min(Math.floor(t*100+1e-6),take.frames.length/30-1);
   const at=Math.min(Math.floor(t*rate+1e-5),Math.floor(duration*rate)-1);
   if(!cycle&&!audition&&pressed("loop")&&t>=barEnd(take.meta,loopAt)/1000){
     const ended=take.player.ended;
@@ -165,8 +275,21 @@ function paint(force=false){
     return;
   }
   if(force || at!==sample){
-    sample=at;
+    const next=take.meta.bars.findIndex(n=>n>1000*t+1e-5);
+    bar=next<0?take.meta.bars.length-1:Math.max(1,next);
     take.scope.focus(t);
+    const page=take.detail.focus((bar-1)>>1);
+    if(!page){
+      // Don't label the previous frame with a new sample or bar while
+      // a random seek is in flight. The page callback resumes painting.
+      el("scene").setAttribute("aria-busy","true");
+      sample=-1;
+      return;
+    }
+    if(take.frames!==page.frames)Object.assign(take,page);
+    el("scene").removeAttribute("aria-busy");
+    sample=at;
+    const i=Math.min(Math.floor(t*100+1e-6)-take.first,take.frames.length/30-1);
     const base=take.frames.subarray(i*30,i*30+30);
     const pose=cycle?.pose(sample,base);
     const row=pose?.row??base;
@@ -178,21 +301,22 @@ function paint(force=false){
     if(result){
       if(view===6)el("explain").textContent=cycle?"Direct pressure · 1–3.6 m · enlarged violin":result.air.sum>0?
         powerText(result.air.sum)+" · strongest ray "+(result.air.high/result.air.sum).toFixed(2)+"× mean":"No radiated power";
-      el("strain").textContent=Math.abs(result.peak).toFixed(1)+" µε  ↗";
-      if(view===4)el("explain").textContent=(result.locked?"Pinned":"Peak")+" · triangle "+(result.id+1)+" · "+result.value.toFixed(2)+" µε";
+      const s=result.strain;
+      if(s&&view<2)el("strain").textContent=Math.abs(s.peak).toFixed(1)+" µε  ↗";
+      if(s&&view===4)el("explain").textContent=(s.locked?"Pinned":"Peak")+" · triangle "+(s.id+1)+" · "+s.value.toFixed(2)+" µε";
     }
-    const next=take.meta.bars.findIndex(n=>n>1000*t+1e-5);
-    bar=next<0?take.meta.bars.length-1:Math.max(1,next);
     el("bar").textContent=preview?"Preview · 190 ms":"Bar "+bar;el("now").textContent=time(clock);
     scrub.value=String(clock);el("cursor").style.left=(100*clock/duration)+"%";
     scrub.setAttribute("aria-valuetext",time(t)+", bar "+bar);
     measureNo.value=String(bar);lesson(bar);
+    compareEnergy();
     score(take,bar,t,row[1]!,k,pressed("draw"));
     if(view===7)map.update(take,i,bar,Number(partial.value));
-    scopes(take,sample,k,seat.selectedIndex,view,Number(span.value));
+    scopes(take,sample,k,take.mic,view,Number(span.value));
     if(cycle){
       phase.value=String(sample-cycle.start);
       exchange(take,sample,k);
+      bands(take,k,take.mic);
     }
     lines.forEach(({line,fill,number},k)=>{
       const length=Math.hypot(...take.meta.bridge[k]!.map((x,j)=>x-take.meta.nut[k]![j]!));
@@ -230,10 +354,18 @@ function paint(force=false){
     last=now;paint();
   });
 }
-function chooseView(i:number){
+function chooseView(i:number,redraw=true){
   if(i===7)leaveCycle();
   view=i;buttons.forEach((b,k)=>b.setAttribute("aria-pressed",String(i===k)));
   ["label","title","description","measure"].forEach((id,j)=>el(id).textContent=views[i]![j]!);
+  if(take.meta.material){
+    if(i===0){
+      el("label").textContent="Material experiment · 14K";
+      el("title").textContent="Il Cannone in gold";
+      el("description").textContent="The plates alone weigh "+take.meta.plateKg!.toFixed(2)+" kg. Follow the same chord on heavier strings. The A and E positions now need a finger to reach their usual pitches.";
+    }
+    if(i===3)el("label").textContent="Beneath the gold plate";
+  }
   el("cross").hidden=el("release").hidden=el("sliding").hidden=i!==1;
   el("hear").hidden=i!==1&&i!==5;
   el("compareD").hidden=i!==5||!take.meta.unisons?.length;
@@ -252,7 +384,7 @@ function chooseView(i:number){
     "Amber · bridge side     Blue · nut side","Orange · outward     Mint · inward",
     "Mint · into bridge     Amber · back to string","","Coloured dots mark stopped strings","",
     "Select a band to inspect its radiation"][i]!;
-  paint(true);
+  if(redraw)paint(true);
 }
 function stopSlow(){
   if(pressed("slow")){
@@ -279,12 +411,48 @@ function seekTo(t:number,restart=true){
 }
 function failed(e:unknown){status.textContent=String(e);console.error(e)}
 function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;take.player.play().catch(failed)}
-function select(i:number){
-  const studyIndex=take?.scope.cycle?moments.selectedIndex:-1,offset=Number(phase.value);
-  leaveCycle();
-  const t=pressed("slow")?slowTime:stoppedProbe>=0?stoppedProbe/6000:take?.player.currentTime??0, playing=take && !take.player.paused;
+function modes(menu:HTMLSelectElement,frequencies:number[]){
+  const previous=menu.selectedIndex;
+  menu.length=1;
+  frequencies.forEach((hz,i)=>menu.add(new Option("Mode "+(i+1)+" · "+hz.toFixed(1)+" Hz",String(i))));
+  menu.selectedIndex=previous<menu.length?previous:0;
+}
+function select(next:Take,cycle?:Cycle){
+  const {variant:i,mic,meta}=next;
+  const changed=take?.meta!==meta;
+  const t=pressed("slow")?slowTime:stoppedProbe>=0?stoppedProbe/take.scope.rate:take?.player.currentTime??0;
+  const playing=take&&!take.player.paused;
+  request++;
+  if(take)take.scope.cycle=undefined;
+  next.scope.cycle=cycle;
   take?.player.pause();
-  take=takes[i]!;take.player=take.seats[seat.selectedIndex]!;
+  take=next;
+  remember(next);
+  seat.selectedIndex=mic;
+  const metal=i===2;
+  press("gold",metal);
+  el("alloy").hidden=!metal;
+  if(catalog[2]){
+    const grid=el("comparison");
+    const rows=["Violin","Hz","mJ","Pa"];
+    catalog.forEach((entry,j)=>rows.push(["Wound","Solid","14K gold"][j]!,entry.lowest.toFixed(1),
+      (1000*entry.joules).toFixed(2),entry.peaks[mic]!.toFixed(3)));
+    grid.replaceChildren(...rows.map(value=>{
+      const cell=document.createElement("span");cell.textContent=value;return cell;
+    }));
+    el("goldMethod").hidden=false;
+    if(metal)el("experiment").hidden=false;
+  }
+  el("wallLabel").textContent=metal?"Gold":"Wood";
+  setup.parentElement!.hidden=metal;
+  if(changed){
+    modes(mode,meta.hz);modes(partial,meta.frequencies);
+    if(metal){
+      el("metalData").textContent=meta.modes+" modes · "+meta.frequencies[0]!.toFixed(1)+" Hz lowest · "+
+        (1000*meta.radiated).toFixed(2)+" mJ radiated";
+      el("stress").textContent=meta.stressMPa!.map(v=>Math.round(v)).join(" / ")+" MPa";
+    }
+  }
   compareD(take.meta,(index,k)=>{
     pin[k+1]!.click();
     chooseView(5);
@@ -292,19 +460,74 @@ function select(i:number){
     canvas.scrollIntoView({block:"center"});
   });
   take.player.playbackRate=Number(speed.value);
-  if(!initial)seekTo(t);else paint(true);
+  if(cycle)highlightStudy(moments.selectedIndex);
+  if(changed)chooseView(view,false);
+  if(!initial)seekTo(t,false);else paint(true);
   plot();symbol();
-  plan(take.meta,seat.selectedIndex);
-  save.href=take.player.src;save.download="Chaconne-"+(i?"steel":"wound")+["","-gallery","-box"][seat.selectedIndex]+".flac";save.hidden=false;
-  if(studyIndex>=0)void study(studyIndex,offset);
+  plan(meta,mic);
+  arm();
   if(playing)playTake();
+}
+function available(){
+  seat.disabled=false;setup.disabled=catalog.length<2||take.variant===2;
+  gold.disabled=false;press("gold",take.variant===2);
+  bandMaterial.disabled=false;
+  bandMaterial.textContent=take.variant===2?"14K gold → Wood":"Wood → 14K gold";
+  gold.removeAttribute("aria-busy");
+  el("action").textContent=take.variant===2?"Return to the wood violin":"What if the entire violin were made of 14K gold?";
+  if(prepared.has(take.player))status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
+}
+async function change(i:number,mic:number,playAfter=false){
+  if(swapping)return;
+  swapping=true;
+  bandMaterial.disabled=true;
+  seat.disabled=setup.disabled=gold.disabled=true;
+  woodLoop.disabled=goldLoop.disabled=true;
+  gold.setAttribute("aria-busy","true");
+  const message=i===2?"Loading the gold violin…":"Loading the wood violin…";
+  status.textContent=el("action").textContent=message;
+  let next:Take|undefined;
+  try{
+    // Keep playback running during a cold read. Sample the clock at
+    // handoff, so seeking or pausing during that read is respected.
+    next=await load(i,mic);
+    // A loop or an active handoff must keep the old clock running until
+    // the new player can actually sound. Paused browsing needn't wait.
+    if(playAfter||!take.player.paused)await prepare(next);
+    // The two materials have different mode counts. Resolve the right
+    // 40 ms window before switching the clock, even if the user steps
+    // or selects another window while the new recording loads.
+    let cycle:Cycle|undefined;
+    while(take.scope.cycle&&!closed){
+      const active=take.scope.cycle;
+      const loaded=take.variant===i?active:await next.scope.magnify(moments.selectedIndex);
+      if(active===take.scope.cycle){cycle=loaded;break}
+    }
+    if(!take.player.paused&&!prepared.has(next.player))await prepare(next);
+    if(closed){release(next.player);return}
+    select(next,cycle);available();
+  }catch(e){
+    if(next&&!tracks.has(i*3+mic))release(next.player);
+    seat.selectedIndex=take.mic;
+    if(take.variant!==2)setup.selectedIndex=take.variant;
+    available();failed(e);
+  }finally{
+    swapping=false;
+    woodLoop.disabled=goldLoop.disabled=el<HTMLButtonElement>("hear").disabled=!prepared.has(take.player);
+  }
 }
 async function main(){
   const info=el<HTMLDialogElement>("info");
   el("about").onclick=()=>info.showModal();el("close").onclick=()=>info.close();
   setup.selectedIndex=primary;
-  await load(primary);
-  const {meta}=takes[primary]!,duration=meta.samples/meta.rate;
+  bandMaterial.hidden=gold.hidden=!catalog[2];
+  bandMaterial.onclick=()=>gold.click();
+  el("return").onclick=()=>{
+    chooseView(5);pin[3]!.click();seekTo(0);
+    canvas.scrollIntoView({block:"center"});
+  };
+  const first=await load(initialVariant,0);
+  const {meta}=first,duration=meta.samples/meta.rate;
   lesson=tour(meta,(b,v)=>{chooseView(v);seekTo(meta.bars[b-1]!/1000);canvas.scrollIntoView({block:"center"})});
   el("calibration").textContent=String(meta.scale);
   for(let i=1;i<meta.bars.length;i++)measureNo.add(new Option("Bar "+i,String(i)));
@@ -313,7 +536,7 @@ async function main(){
     moments.add(new Option(name+" · "+time(n/96000)+"."+String(Math.floor(n/96)%1000).padStart(3,"0"),String(i)));
   });
   el("compareD").onclick=()=>el("unison").scrollIntoView({block:"center"});
-  select(primary);chooseView(0);
+  select(first);
   el("focusCycle").onclick=()=>{
     if(take.scope.cycle){leaveCycle();paint(true);return}
     const now=sample*16;
@@ -332,8 +555,6 @@ async function main(){
   el("crawl").onclick=()=>el("slow").click();
   el("earlier").onclick=()=>el("prev").click();
   el("later").onclick=()=>el("next").click();
-  meta.hz.forEach((hz,i)=>mode.add(new Option("Mode "+(i+1)+" · "+hz.toFixed(1)+" Hz",String(i))));
-  meta.frequencies.forEach((hz,i)=>partial.add(new Option("Mode "+(i+1)+" · "+hz.toFixed(1)+" Hz",String(i))));
   partial.onchange=()=>paint(true);
   el("overtones").onclick=e=>{
     const hit=map.hit(e);
@@ -349,14 +570,15 @@ async function main(){
     const start=Math.ceil(meta.bars[bar-1]!/10),end=Math.ceil(barEnd(meta,bar)/10);
     let best=start,peak=-1;
     for(let i=start;i<end;i++){
-      const row=take.frames.subarray(i*30,i*30+30);
+      const j=i-take.first;
+      const row=take.frames.subarray(j*30,j*30+30);
       const value=Math.abs(volumeFlow(take.meta,row,Number(mode.value)).air);
       if(value>peak){peak=value;best=i}
     }
     seekTo(best/100);
   };
   el("end").textContent=" / "+time(duration);
-  scrub.max=String(duration);scrub.disabled=play.disabled=false;
+  scrub.max=String(duration);scrub.disabled=false;
   scrub.oninput=()=>seekTo(Number(scrub.value));
   jump.add(new Option("Passages",""));
   for(const [b,name] of chapters){
@@ -378,7 +600,7 @@ async function main(){
   el("inset").onclick=()=>chooseView(4);
   span.onchange=()=>paint(true);
   speed.onchange=()=>take.player.playbackRate=Number(speed.value);
-  el("loop").onclick=()=>{press("loop",!pressed("loop"));loopAt=bar};
+  el("loop").onclick=()=>{press("loop",!pressed("loop"));loopAt=bar;comparisonLabels()};
   el("slow").onclick=()=>{
     if(pressed("slow"))stopSlow();
     else{
@@ -416,6 +638,21 @@ async function main(){
   el("home").onclick=()=>stage?.reset();
   const goto=(b:number)=>seekTo(meta.bars[Math.max(0,Math.min(b-1,meta.bars.length-2))]!/1000);
   measureNo.onchange=()=>goto(Number(measureNo.value));
+  if(catalog[2])new ResizeObserver(()=>{
+    plotted=-1;compareEnergy();
+  }).observe(el("energy"));
+  compareBar.oninput=()=>{leaveCycle();goto(Number(compareBar.value))};
+  for(const button of [woodLoop,goldLoop])button.onclick=async()=>{
+    const target=button===woodLoop?setup.selectedIndex:2;
+    if(target===take.variant&&!take.player.paused&&pressed("loop")){
+      take.player.pause();return;
+    }
+    const b=bar;
+    take.player.pause();stopSlow();leaveCycle();
+    if(target!==take.variant)await change(target,take.mic,true);
+    if(target!==take.variant||document.hidden)return;
+    press("loop",true);goto(b);playTake();
+  };
   el("previous").onclick=()=>goto(bar-1);el("following").onclick=()=>goto(bar+1);
   for(const id of ["notes","draw"])el(id).onclick=()=>{
     press("notes",id==="notes");press("draw",id==="draw");
@@ -436,13 +673,18 @@ async function main(){
       else seekTo((sample+d)/6000);
     };
   }
-  play.onclick=()=>{audition=undefined;take.player.paused?playTake():take.player.pause()};
+  play.onclick=()=>{
+    if(!prepared.has(take.player)){arm();return}
+    audition=undefined;take.player.paused?playTake():take.player.pause();
+  };
   const pause=()=>{audition=undefined;stopSlow();take.player.pause()};
   document.addEventListener("visibilitychange",()=>{if(document.hidden)pause();else paint(true)});
   window.addEventListener("pagehide",e=>{
     pause();if(e.persisted)return;
     stage?.dispose();
-    for(const t of takes){if(!t)continue;t.scope.dispose();for(const p of t.seats)URL.revokeObjectURL(p.src)}
+    closed=true;
+    for(const f of fields.values()){f.scope.dispose();f.detail.dispose()}
+    for(const player of tracks.values())release(player);
   });
   if(window.frameElement){
     const parent=window.frameElement as HTMLElement;
@@ -456,16 +698,9 @@ async function main(){
     if(e.target===document.body&&!info.open&&e.key==="ArrowRight")goto(bar+1);
     if(e.target===document.body&&!info.open&&e.key==="ArrowLeft")goto(bar-1);
   });
-  status.textContent=catalog.length===1?"Single take · 96 kHz":"96 kHz · Loading alternate E string…";
-  if(catalog.length===2){
-    await load(1-primary);setup.disabled=false;
-    setup.onchange=()=>select(setup.selectedIndex);
-  }
-  status.textContent="Loading the hall microphones…";
-  for(const s of [1,2])for(const [i,t] of takes.entries()){
-    const audio=await recording(i,s,t.meta);attach(audio);t.seats.push(audio);
-  }
-  seat.disabled=false;seat.onchange=()=>select(setup.selectedIndex);
-  status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
+  setup.onchange=()=>void change(setup.selectedIndex,take.mic);
+  seat.onchange=()=>void change(take.variant,seat.selectedIndex);
+  gold.onclick=()=>void change(take.variant===2?setup.selectedIndex:2,take.mic);
+  available();
 }
 main().catch(failed);

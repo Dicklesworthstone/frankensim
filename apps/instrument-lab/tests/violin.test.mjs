@@ -2,8 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {Vector3} from "three";
 import {flex} from "../src/violinBridge.ts";
-import {barEnd,Cycle,Probes,unpackContact,releases,volumeFlow} from "../src/violinReplay.ts";
+import {barEnd,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle} from "../src/violinReplay.ts";
+
+test("G1. Both wires in a double stop touch the same hair plane, even with different gauges",()=>{
+  for(const [dx,dz,r,s] of [[.01075,-.00356,.0003405,.000132],[.01123,.00277,.0002496,.0001649]]){
+    const angle=pairAngle(dx,dz,r,s);
+    assert.ok(Math.abs(dz*Math.cos(angle)-dx*Math.sin(angle)+s-r)<1e-15);
+  }
+});
 import {rose} from "../src/violinRadiation.ts";
+
+test("G0. Adjacent pages share the crossing pose and only the final page includes decay",()=>{
+  const m={bars:[0,2105,5371,8500],modes:3,samples:13500*96};
+  const first=detailPage(m,0,new ArrayBuffer(538*222));
+  const n=1350-537,bytes=new ArrayBuffer(n*222);
+  new Float32Array(bytes,0,1)[0]=.125;
+  const raw=new Uint8Array(bytes);
+  raw[n*120]=255;raw[n*123]=254;raw[n*219]=240;
+  const last=detailPage(m,1,bytes);
+  assert.equal(first.frames.length/30-1,last.first);
+  assert.deepEqual([last.frames[0],last.q[0],last.slip[0],last.levels[0]],[.125,-1,-2,240]);
+  assert.equal(last.first+last.frames.length/30,1350);
+  assert.throws(()=>detailPage(m,1,bytes.slice(1)),/page/);
+});
 
 test("G0. Only the last bar's plots include the unbowed response",()=>{
   const m={bars:[0,2600,6000],samples:11*96000,rate:96000};
@@ -31,6 +52,23 @@ test("G0. One solver step keeps phase, power sign and pressure flight together",
   assert.throws(()=>new Cycle(m,0,raw.subarray(0,base)),/window/);
 });
 
+test("G1. A cycle separates calibrated notch and seat lines without DC or cursor dependence",()=>{
+  const raw=new Float32Array(3840*44+4608*48);
+  for(let i=0;i<3840;i++){
+    const angle=2*Math.PI*i/3840;
+    raw[i*44+2]=1+.23*Math.sin(12*angle+.3);
+    raw[i*44+12]=.035*Math.cos(59*angle)+.01*Math.sin(200*angle);
+  }
+  const cycle=new Cycle({cycles:[[91,29449920]],modes:0},0,raw);
+  const force=cycle.spectrum(2),mic=cycle.spectrum(12);
+  assert.equal(force,cycle.spectrum(2));
+  assert.equal(force.indexOf(Math.max(...force)),11);
+  assert.ok(Math.abs(force[11]-.23)<1e-7&&Math.abs(force[12]-.115)<1e-7);
+  assert.ok(force[0]<1e-7&&force[58]<1e-7);
+  assert.ok(Math.abs(mic[58]-.035)<1e-8&&Math.abs(mic[199]-.01)<1e-8);
+  assert.ok(cycle.spectrum(14).every(v=>v===0));
+});
+
 test("G1. An affine displacement has the same principal strain at any display gain",()=>{
   const points=[new Vector3(1,0,0),new Vector3(3,0,1),new Vector3(2,0,4)];
   const bridge=flex(points,[0,1,2]);
@@ -54,13 +92,29 @@ test("G0. Grip gives way on the same ribbon, never across a lift or a change of 
 });
 
 test("G0. Crossing search distinguishes a lift, a reattack and a new string",()=>{
-  const probes=new Probes();
+  const probes=new Probes({pages:[]});
   const raw=new Float32Array(3840*44+4608*48);
   [37,0,37,38,0,53].forEach((tag,i)=>raw[44*i+15]=tag);
   probes.cycle=new Cycle({cycles:[[1,0]],modes:0},0,raw);
   assert.deepEqual(probes.nextCrossing(0),{from:1,to:2,at:5});
   assert.equal(probes.nextCrossing(5),undefined);
   assert.equal(probes.nextRelease(0),3);
+});
+
+test("G3. A rapid scrub skips obsolete downloads and keeps just the final neighbourhood",async()=>{
+  const reads=[],shown=[];
+  const pages=new PageWindow(129,async i=>{reads.push(i);return i},k=>shown.push(k),assert.fail);
+  for(let i=0;i<129;i++)pages.focus(i);
+  assert.deepEqual(reads,[0,1]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(reads,[0,1,128,127]);
+  assert.deepEqual(shown,[128,127]);
+  assert.equal(pages.get(1),undefined);
+  assert.equal(pages.focus(128),128);
+  pages.focus(39);pages.dispose();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(shown,[128,127]);
+  assert.equal(pages.get(128),undefined);
 });
 
 test("G1. A closed volume cancels signed flow even with unequal apertures",()=>{
@@ -85,4 +139,7 @@ test("G0. Directional power averages to the sum of individual modal powers",()=>
   assert.deepEqual(plot.reading(),{sum:1,high:4,focus:0});
   plot.update(f,1,-1);
   assert.equal(plot.group.visible,false);
+  // A new material can have a different modal count on the same rays.
+  plot.update({meta:{...meta,modes:1},levels:[255],directivity:[0,0,0,4]},0,-1);
+  assert.deepEqual(plot.reading(),{sum:1,high:4,focus:3});
 });

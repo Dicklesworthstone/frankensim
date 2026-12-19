@@ -1,23 +1,23 @@
-import {barEnd,type Field,type Meta,names,noteName,open,palette} from "./violinReplay";
+import {barEnd,type Cycle,type Field,type Meta,names,noteName,open,palette} from "./violinReplay";
 
 const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
 export const lessons:[number,string,string,number][]=[
-  [1,"A chord in motion","Watch the bow start on G and D, then roll onto D and A. The middle string holds F while two different strings take turns carrying the outer voices. Listen for the second A played with a stopped finger.",1],
+  [1,"A chord in motion","Watch the bow start on G and D, then roll onto D and A. The middle string holds F while two different strings take turns carrying the outer voices. Listen for the second A on the D string. On gold, both As need a finger.",1],
   [29,"Eight notes, one draw","The second beat begins a long slur. Follow the changing stops while the bow keeps moving in the same direction. The finger shortens the speaking length to raise the pitch.",5],
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],
   [85,"Inside the run","Groups of four quick notes share a bow. Follow the pressure through a string crossing and step across the transfer between the two strings.",1],
   [89,"An open D between two voices","Bach sets a low F and a high A around a recurring open D. Pin D and watch the same string take the bow twice in each four-note figure.",0],
   [91,"The two Ds","The F and E on the lowest string descend to D. The next D comes from the open string beside it. Compare the speaking lengths and listen to the change of colour.",5],
   [121,"A sweep across the bridge","A short bass note opens a long rushing figure. Follow the changing sign of strain at a bridge waist as the treble carries the line.",4],
-  [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. Switch the E string between repeats. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
+  [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. On the wood violin, switch the E string between repeats. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
   [133,"D major","The return to D changes colour with F sharp. Look for a region of the top plate moving in the opposite direction to its neighbour. Isolate a mode to find a line of very little movement.",2],
   [157,"A climbing line","As the stops climb, look for a band that brightens and fades. Select it, then orbit the violin to find a direction where that resonance radiates less strongly.",7],
   [177,"The chorale","The same bow can excite two notes. Compare the forces on neighbouring notches. A string with no pressure from the hair can still move through its connection to the bridge.",4],
   [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
   [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
-  [249,"The return","After a brief space the opening harmony returns. Toggle the E string during the next bar. Both instruments follow the same bow and finger movements.",1],
+  [249,"The return","After a brief space the opening harmony returns. Compare the two wood setups during the next bar. Both follow the same bow and finger movements.",1],
   [257,"One last D","The final D is stopped on the lowest string. Pin G and compare the lifting bow with the pressure still reaching the listener. The other strings, the body and the room continue to ring.",3]
 ];
 
@@ -79,6 +79,11 @@ export function tour(m:Meta,go:(bar:number,view:number)=>void){
   };
 }
 
+// Cache the intersecting notes and bow plot for the current measure.
+// Chords can have overlapping release times, including across a barline.
+let cached:Field|undefined,measure=-1;
+let notes:Meta["notes"]=[];
+let plot:HTMLCanvasElement|undefined;
 export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:boolean){
   const m=f.meta;
   const c=context("voices");
@@ -87,6 +92,11 @@ export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:bo
   const {width:w,height:h}=c.canvas;
   c.clearRect(0,0,w,h);
   const start=m.bars[bar-1]!,stop=barEnd(m,bar);
+  if(cached!==f||measure!==bar){
+    cached=f;measure=bar;
+    notes=m.notes.filter(([a,b])=>b>start&&a<stop);
+    plot=undefined;
+  }
   const pad=draw?101:57;
   const x=(ms:number)=>pad+(w-pad-3)*(ms-start)/(stop-start);
   const y=(i:number)=>h*(3.5-i)/4;
@@ -97,11 +107,9 @@ export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:bo
     c.fillStyle="#ffffff20";c.fillRect(57,y(i),w,i===chosen?3:1);
   }
   const chord=[];
-  for(const [a,b,i,finger] of m.notes){
-    if(b<=start)continue;
-    if(a>=stop)break;
+  for(const [a,b,i,finger] of notes){
     const current=a<=t*1000&&t*1000<b;
-    const ink=palette[i]!,label=noteName(open[i]!+finger);
+    const ink=palette[i]!,label=noteName((m.tuning??open)[i]!+finger);
     if(current)chord.push(label);
     if(draw)continue;
     const left=x(Math.max(start,a)),width=x(Math.min(stop,b))-left;
@@ -120,20 +128,26 @@ export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:bo
       c.fillStyle="#c8d6d8";c.fillText(text,3,Math.max(14,Math.min(h-14,yy)));
       c.fillStyle="#bccdcc38";c.fillRect(pad,yy,w-pad,1.5);
     }
-    c.beginPath();
-    for(let i=Math.floor(start/10);i*10<stop;i++){
-      const at=i*30,left=x(Math.max(start,i*10)),right=x(Math.min(stop,i*10+10));
-      c.lineTo(left,pos(f.frames[at]!));
-      let base=bottom;
-      for(let k=0;k<4;k++){
-        const height=f.frames[at+6+k]!*(bottom-low-31)/3;
-        c.fillStyle=palette[k]!;
-        c.fillRect(left,base-height,right-left+.3,height);
-        base-=height;
+    if(!plot||plot.width!==w){
+      plot=document.createElement("canvas");
+      plot.width=w;plot.height=h;
+      const g=plot.getContext("2d")!;
+      g.beginPath();
+      for(let i=Math.floor(start/10);i*10<stop;i++){
+        const at=(i-f.first)*30,left=x(Math.max(start,i*10)),right=x(Math.min(stop,i*10+10));
+        g.lineTo(left,pos(f.frames[at]!));
+        let base=bottom;
+        for(let k=0;k<4;k++){
+          const height=f.frames[at+6+k]!*(bottom-low-31)/3;
+          g.fillStyle=palette[k]!;
+          g.fillRect(left,base-height,right-left+.3,height);
+          base-=height;
+        }
       }
+      g.lineWidth=3.5;g.strokeStyle="#ffd89c";g.stroke();
     }
-    c.lineWidth=3.5;c.strokeStyle="#ffd89c";c.stroke();
-    const at=30*Math.min(f.frames.length/30-1,Math.floor(t*100+1e-6));
+    c.drawImage(plot,0,0);
+    const at=30*Math.min(f.frames.length/30-1,Math.floor(t*100+1e-6)-f.first);
     const distance=f.frames[at]!,load=f.frames[at+6]!+f.frames[at+7]!+f.frames[at+8]!+f.frames[at+9]!;
     reading="\n"+(distance*100).toFixed(1)+" cm · "+load.toFixed(2)+" N";
     c.fillStyle="#ffe5b7";c.beginPath();c.arc(x(Math.min(stop,t*1000)),pos(distance),7,0,Math.PI*2);c.fill();
@@ -170,6 +184,11 @@ export function plan(m:Meta,seat:number){
   byId("arrival").textContent=dist.toFixed(2)+" m direct path · "+(1000*dist/343).toFixed(1)+" ms at 343 m/s";
 }
 
+// Keep the full-rate curves in sample coordinates for each window.
+// Move the origin under the cursor instead of retracing thousands of
+// points at each step. There is no filter or interpolation of the data.
+const traces=new WeakMap<Cycle,Map<number,Path2D>>();
+
 export function scopes(f:Field,sample:number,k:number,seat:number,view:number,width:number){
   const hair=view===1;
   if(f.scope.cycle)width*=16;
@@ -188,13 +207,31 @@ export function scopes(f:Field,sample:number,k:number,seat:number,view:number,wi
     for(const ch of [b,a]){
       if(ch<0)continue;
       c.strokeStyle=ch===a?colour:"#8ea9d4";c.lineWidth=ch===a?2.8:1.4;
-      c.beginPath();
-      for(let u=-width/2;u<=width/2;u++){
-        const value=f.scope.read(sample+u,ch);
-        if(Number.isFinite(value))c.lineTo(w*(.5+u/width),h*(.5-.46*Math.tanh(value/range)));
-        else c.moveTo(w*(.5+u/width),h/2);
+      const cycle=f.scope.cycle;
+      if(cycle){
+        let paths=traces.get(cycle);
+        if(!paths){paths=new Map();traces.set(cycle,paths)}
+        let path=paths.get(ch);
+        if(!path){
+          path=new Path2D();
+          for(let i=cycle.start;i<cycle.end;i++)
+            path.lineTo(i-cycle.start,h*(.5-.46*Math.tanh(cycle.read(i,ch)/range)));
+          paths.set(ch,path);
+        }
+        // All scope canvases have the same height. Apply the scale to
+        // the path, leaving the stroke width in device pixels.
+        const segment=new Path2D();
+        segment.addPath(path,{a:w/width,e:w*(.5-(sample-cycle.start)/width)});
+        c.stroke(segment);
+      }else{
+        c.beginPath();
+        for(let u=-width/2;u<=width/2;u++){
+          const value=f.scope.read(sample+u,ch);
+          if(Number.isFinite(value))c.lineTo(w*(.5+u/width),h*(.5-.46*Math.tanh(value/range)));
+          else c.moveTo(w*(.5+u/width),h/2);
+        }
+        c.stroke();
       }
-      c.stroke();
       if(Number.isFinite(sampled(ch))){
         c.fillStyle=c.strokeStyle;c.beginPath();c.arc(w/2,h*(.5-.46*Math.tanh(sampled(ch)/range)),5,0,Math.PI*2);c.fill();
       }
@@ -205,6 +242,8 @@ export function scopes(f:Field,sample:number,k:number,seat:number,view:number,wi
   byId("index").textContent=f.scope.cycle?"Sample "+sample.toLocaleString("en-US")+"  ·  96 kHz":
     "Probe "+sample.toLocaleString("en-US")+"  ·  6 kHz";
 }
+
+let backdrop:{cycle:Cycle;k:number;image:HTMLCanvasElement}|undefined;
 
 // Force vs conjugate velocity over the preceding 8 ms, with two-axis
 // power over the entire 40 ms window. Physical axes shared by both takes.
@@ -223,7 +262,7 @@ export function exchange(f:Field,n:number,k:number){
   }
   const rw=Math.round(234*right.canvas.clientWidth/Math.max(1,right.canvas.clientHeight));
   if(rw>100&&right.canvas.width!==rw)right.canvas.width=rw;
-  grid(left);grid(right);
+  grid(left);
   const {width:w,height:h}=left.canvas;
   left.fillStyle="#79e8d30c";left.fillRect(w/2,0,w/2,h/2);left.fillRect(0,h/2,w/2,h/2);
   left.fillStyle="#adc3c6";left.fillText("↑ mm/s",w/2+8,24);left.fillText("N →",w-54,h/2-9);
@@ -238,22 +277,94 @@ export function exchange(f:Field,n:number,k:number){
   left.globalAlpha=1;dot(left,x(n),y(n));
   const magnification=cycle.end-cycle.start,scale=right.canvas.width/(magnification-1);
   const power=(i:number)=>1000*(cycle.read(i,k+1)*cycle.read(i,k+16)+cycle.read(i,k+5)*cycle.read(i,k+20));
-  let energy=0;
-  for(let i=cycle.start;i<cycle.end;i++){
-    const p=power(i);
-    energy+=p*1000/f.meta.rate;
-    right.fillStyle=p>0?"#79e8d380":"#ffbe7278";
-    right.fillRect((i-cycle.start)*scale,h/2,1,-h*.32*Math.tanh(p/8));
+  // Only the marker moves at 1/400 speed. Preserve every signed sample
+  // and integration step in the backdrop until a selection changes.
+  if(backdrop?.cycle!==cycle||backdrop.k!==k||backdrop.image.width!==right.canvas.width){
+    const image=document.createElement("canvas");
+    image.width=right.canvas.width;image.height=h;
+    const g=image.getContext("2d")!;
+    grid(g);
+    let energy=0;
+    for(let i=cycle.start;i<cycle.end;i++){
+      const p=power(i);
+      energy+=p*1000/f.meta.rate;
+      g.fillStyle=p>0?"#79e8d380":"#ffbe7278";
+      g.fillRect((i-cycle.start)*scale,h/2,1,-h*.32*Math.tanh(p/8));
+    }
+    g.font="500 21px 'Inter Variable', sans-serif";
+    g.fillStyle=mint;g.fillText("Into the body",12,30);
+    g.fillStyle=amber;g.fillText("Back to the string",12,h-10);
+    g.fillStyle="#c4d9da";g.textAlign="right";
+    g.fillText("40 ms net  "+energy.toFixed(2)+" µJ",g.canvas.width-12,30);
+    g.textAlign="left";
+    backdrop={cycle,k,image};
   }
+  right.clearRect(0,0,right.canvas.width,h);
+  right.drawImage(backdrop.image,0,0);
   const cursor=scale*(n-cycle.start);
   right.fillStyle="#f9f5e7";right.fillRect(cursor,0,2,h);
   dot(right,cursor,h/2-h*.32*Math.tanh(power(n)/8));
-  right.font="500 21px 'Inter Variable', sans-serif";
-  right.fillStyle=mint;right.fillText("Into the body",12,30);
-  right.fillStyle=amber;right.fillText("Back to the string",12,h-10);
-  right.fillStyle="#c4d9da";right.textAlign="right";
-  right.fillText("40 ms net  "+energy.toFixed(2)+" µJ",right.canvas.width-12,30);
-  right.textAlign="left";
   byId("instant").textContent=names[k]+" · "+power(n).toFixed(2)+" mW";
   byId("elapsed").textContent=((n-cycle.start)/96).toFixed(3)+" ms";
+}
+
+// Plot both spectra at the same frequencies, with absolute scales in
+// their own units. Changes in microphone or material preserve the cursor.
+export function bandInspector(){
+  const canvas=context("partials"),range=byId("frequency") as HTMLInputElement;
+  let force:Float64Array|undefined,pressure:Float64Array|undefined;
+  let string=-1,mic=-1;
+  const buttons=[byId("notchPeak"),byId("seatPeak")] as HTMLButtonElement[];
+  const ink=["#79dbc8","#f6bd73"];
+  function draw(){
+    if(!force||!pressure||!canvas.canvas.clientWidth)return;
+    const w=canvas.canvas.width=2*canvas.canvas.clientWidth,h=canvas.canvas.height=2*canvas.canvas.clientHeight;
+    const x=(hz:number)=>16+(w-32)*(hz-25)/4975;
+    const step=(h/2-25)/5,base=h/2;
+    canvas.fillStyle="#afc4bd35";
+    for(let i=-5;i<=5;i++)canvas.fillRect(0,base+i*step,w,1);
+    canvas.font="20px 'JetBrains Mono', monospace";
+    for(let i=0;i<=5;i++){
+      canvas.fillStyle="#afc4bd35";
+      const p=x(i?i*1000:25);
+      canvas.fillRect(p,25,1,h-50);
+      canvas.textAlign=i===0?"left":i===5?"right":"center";
+      canvas.fillStyle="#adc3c6";
+      canvas.fillText(i?i+" kHz":"25 Hz",p,h-4);
+    }
+    const hz=Number(range.value),j=hz/25-1;
+    for(const [side,bands] of [force,pressure].entries()){
+      const dir=side?1:-1;
+      canvas.fillStyle=ink[side]!;
+      const width=Math.max(2,(w-32)/199*.76);
+      bands.forEach((amp,i)=>{
+        const size=step*Math.max(0,Math.min(5,4+Math.log10(amp)));
+        canvas.fillRect(x(25*(i+1))-width/2,base,width,dir*size);
+      });
+      canvas.textAlign=side?"right":"left";
+      canvas.fillText(side?"↓ pressure · Pa":"↑ force · N",side?w-12:12,19);
+    }
+    canvas.fillStyle="#fffadc";canvas.fillRect(x(hz)-1.5,24,3,h-48);
+    const value=(v:number)=>v===0?"0":(1000*v).toPrecision(3);
+    const label=hz+" Hz · "+names[string]+" notch "+value(force[j]!)+" mN · "+
+      ["Front","Gallery","Box"][mic]+" "+value(pressure[j]!)+" mPa";
+    byId("bin").textContent=label;
+    range.setAttribute("aria-valuetext",label);
+  }
+  range.oninput=draw;
+  new ResizeObserver(draw).observe(canvas.canvas);
+  return (f:Field,k:number,seat:number)=>{
+    const cycle=f.scope.cycle!;
+    const a=cycle.spectrum(1+k),b=cycle.spectrum(12+seat);
+    if(force===a&&pressure===b)return;
+    force=a;pressure=b;string=k;mic=seat;
+    [a,b].forEach((bands,i)=>{
+      const peak=Math.max(...bands),hz=(bands.indexOf(peak)+1)*25;
+      const button=buttons[i]!;
+      button.disabled=peak===0;
+      button.textContent=(i?"Seat":names[k]+" notch")+(peak?" · "+hz+" Hz":" · silent");
+      button.onclick=()=>{range.value=String(hz);draw()};
+    });
+    draw();
+  };
 }

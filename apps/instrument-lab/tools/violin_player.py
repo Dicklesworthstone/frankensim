@@ -6,6 +6,8 @@ import numpy as np
 
 SCORE = Path(__file__).resolve().parents[3]/"data/instruments/phrases/bwv1004.tsv"
 OPEN = (55, 62, 69, 76)
+# The two highest open pitches would break solid PX 0314 wires.
+GOLD_OPEN = (55, 62, 64, 66)
 # The stopped final D leaves the open D free to ring sympathetically.
 # Continue integrating the same assembly after the hand has let go.
 RING_MS = 5000
@@ -244,7 +246,7 @@ def distribute(draws):
     return x
 
 
-def perform(wires, last_bar=257, pressure=1.):
+def perform(wires, last_bar=257, pressure=1., tuning=OPEN):
     bar, _, speed = PHRASES.T
     clock = tempo(last_bar)
     bars = clock[2*np.maximum(0, 72*np.arange(last_bar+1)-24)]
@@ -282,7 +284,9 @@ def perform(wires, last_bar=257, pressure=1.):
         for j, stop in enumerate(stops):
             start = a if j < 2 else a+roll+(j-2)*roll//2
             finish = z if j >= len(stops)-2 else a+roll+j*roll//2
-            notes.append((start, finish, i+j, stop))
+            # Keep the string choice and the score. Move the fingertip
+            # by the open-pitch difference before planning the pressure.
+            notes.append((start, finish, i+j, stop+OPEN[i+j]-tuning[i+j]))
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     velocity = np.zeros(duration+1)

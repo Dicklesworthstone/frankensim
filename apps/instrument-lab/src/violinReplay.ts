@@ -1,6 +1,7 @@
 // Read-only views of a paired mechanical and acoustic solve.
 type Asset={url:string;sha:string;length?:number};
-type Source={field:Asset[];hash:string;blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[]};
+type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
+  lowest:number;joules:number;peaks:number[];energy:number[]};
 declare const __VIOLIN__:Source[];
 export const catalog:Source[]=typeof __VIOLIN__==="undefined"?[]:__VIOLIN__;
 export const names=["G","D","A","E"];
@@ -18,19 +19,24 @@ export function volumeFlow(m:Meta,row:Float32Array,mode:number){
 export type Note=[number,number,number,number];
 type Flow={holes:{point:number[];flow:number[]}[];top:number[];back:number[];rib:number[]};
 type Unison={index:number;load:number[];rms:number[];envelope:[number,number][][]};
-export type Meta={volume:Flow;nut:number[][];bridge:number[][];station:number[];radii:number[];hair:number;
+export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;plateKg?:number;proofMPa?:number;stressMPa?:number[];volume:Flow;nut:number[][];bridge:number[][];station:number[];radii:number[];hair:number;
   samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;unisons?:Unison[];
   gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
   source:[number,number,number];seats:number[][];steel:boolean;scale:number};
-export type Field={meta:Meta;shape:Float32Array;frames:Float32Array;slip:Int8Array;
-  bridge:Float32Array;q:Int8Array;scope:Probes;directivity:Float32Array;levels:Uint8Array};
+type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};
+export type Field=Detail & {meta:Meta;shape:Float32Array;envelope:Float32Array;detail:PageWindow<Detail>;
+  bridge:Float32Array;scope:Probes;directivity:Float32Array;carry:Uint8Array};
 export const noteName=(midi:number)=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][midi%12]!+(Math.floor(midi/12)-1);
 export const decode=(code:number,scale:number)=>code*Math.abs(code)*scale/16129;
+// The common upper tangent to two cylindrical strings. Project their
+// centres into the bow plane, then account for unequal wire radii.
+export function pairAngle(dx:number,dz:number,left:number,right:number){
+  return Math.atan2(dz,dx)+Math.asin((right-left)/Math.hypot(dx,dz));
+}
 // Keep the free response on the final bar's timelines. Its notated
 // endpoint remains in bars for locating the actual lift.
 export const barEnd=(m:Meta,bar:number)=>bar===m.bars.length-1?1000*m.samples/m.rate:m.bars[bar]!;
-function buffer(view:Uint8Array){return view.buffer as ArrayBuffer}
 async function sha(data:ArrayBuffer){
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
 }
@@ -46,17 +52,23 @@ async function localPart(url:string){
     });
   }finally{script.remove()}
 }
-async function bytes(asset:Asset,retain=false){
+async function bytes(asset:Asset,retain=false,signal?:AbortSignal){
   const inline=document.getElementById(asset.sha);
   let data:ArrayBuffer;
   if(inline||asset.url.endsWith(".js")){
-    const raw=atob(inline?inline.textContent!:await localPart(asset.url));
-    const u=new Uint8Array(raw.length);
-    for(let i=0;i<raw.length;i++)u[i]=raw.charCodeAt(i);
-    data=u.buffer;
+    const encoded=inline?inline.textContent!:await localPart(asset.url);
+    signal?.throwIfAborted();
+    const native=(Uint8Array as typeof Uint8Array & {fromBase64?:(s:string)=>Uint8Array}).fromBase64;
+    if(native)data=native(encoded).buffer as ArrayBuffer;
+    else{
+      const raw=atob(encoded);
+      const u=new Uint8Array(raw.length);
+      for(let i=0;i<raw.length;i++)u[i]=raw.charCodeAt(i);
+      data=u.buffer;
+    }
     if(inline&&!retain)inline.textContent="";
   }else{
-    const response=await fetch(asset.url);
+    const response=await fetch(asset.url,{signal});
     if(!response.ok)throw Error("Missing performance data");
     data=await response.arrayBuffer();
   }
@@ -86,6 +98,7 @@ export class Cycle{
   readonly start:number;
   readonly end:number;
   private data:Float32Array;
+  private spectra=new Map<number,Float64Array>();
   constructor(meta:Meta,index:number,data:Float32Array){
     this.start=meta.cycles[index]![1];this.end=this.start+3840;
     this.stride=44+meta.modes;
@@ -94,6 +107,33 @@ export class Cycle{
   }
   read(n:number,c:number){
     return n<this.start||n>=this.end?NaN:this.data[(n-this.start)*this.stride+c]!;
+  }
+  // The whole 40 ms window is invariant while the cursor steps. Compute
+  // only the requested force or pressure channel, from raw solver samples.
+  spectrum(channel:number){
+    let bands=this.spectra.get(channel);
+    if(bands)return bands;
+    const n=this.end-this.start,step=2*Math.PI/n;
+    const x=new Float64Array(n);
+    let mean=0;
+    for(let i=0;i<n;i++)mean+=this.data[i*this.stride+channel]!;
+    mean/=n;
+    for(let i=0;i<n;i++)
+      x[i]=(this.data[i*this.stride+channel]!-mean)*(.5-.5*Math.cos(step*i));
+    // Goertzel at each 25 Hz bin through 5 kHz. Double the one-sided
+    // amplitudes and divide by the periodic Hann coherent sum n/2.
+    bands=new Float64Array(200);
+    for(let k=1;k<=bands.length;k++){
+      const c=2*Math.cos(step*k);
+      let a=0,b=0;
+      for(let i=0;i<n;i++){
+        const y=x[i]!+c*a-b;
+        b=a;a=y;
+      }
+      bands[k-1]=4/n*Math.sqrt(Math.max(0,a*a+b*b-c*a*b));
+    }
+    this.spectra.set(channel,bands);
+    return bands;
   }
   pressure(n:number,ray:number,radius:number){
     // 48 one-metre far-field rays. Propagate radially in free air,
@@ -115,6 +155,56 @@ export class Cycle{
     return {row,q:a.subarray(44)};
   }
 }
+// A fast drag can traverse the entire movement in one network round
+// trip. Never enqueue the intervening bars. Two reads can be in flight
+// per stream, with the current page first at every completion.
+export class PageWindow<T>{
+  private current=-1;
+  private cache=new Map<number,T>();
+  private pending=new Set<number>();
+  private failed=new Set<number>();
+  private count:number;
+  private load:(index:number)=>Promise<T>;
+  private ready:(index:number,current:number)=>void;
+  private error:(e:unknown)=>void;
+  constructor(count:number,load:(index:number)=>Promise<T>,ready:(index:number,current:number)=>void,error:(e:unknown)=>void){
+    this.count=count;this.load=load;this.ready=ready;this.error=error;
+  }
+  get(index:number){return this.cache.get(index)}
+  async prime(index:number){
+    const value=await this.load(index);
+    this.cache.set(index,value);this.focus(index);
+    return value;
+  }
+  focus(index:number){
+    if(this.current!==index){
+      this.current=index;
+      for(const k of this.cache.keys())if(Math.abs(k-index)>1)this.cache.delete(k);
+      this.failed.clear();
+      this.fill();
+    }
+    return this.get(index);
+  }
+  private fill(){
+    if(this.current<0)return;
+    for(const k of [this.current,this.current+1,this.current-1]){
+      if(this.pending.size>=2)break;
+      if(k<0||k>=this.count||this.pending.has(k)||this.cache.has(k)||this.failed.has(k))continue;
+      this.pending.add(k);
+      void this.load(k).then(value=>{
+        if(this.current>=0&&Math.abs(k-this.current)<=1){
+          this.cache.set(k,value);
+          this.ready(k,this.current);
+        }
+      }).catch(e=>{
+        if(this.current>=0&&Math.abs(k-this.current)<=1){
+          this.failed.add(k);this.error(e);
+        }
+      }).finally(()=>{this.pending.delete(k);this.fill()});
+    }
+  }
+  dispose(){this.current=-1;this.cache.clear()}
+}
 export class Probes{
   cycle?:Cycle;
   get rate(){return this.cycle?96000:6000}
@@ -122,31 +212,16 @@ export class Probes{
     const data=await bytes(this.source.cycles[index]!,true);
     return new Cycle(this.meta,index,new Float32Array(data));
   }
-  private loaded=new Map<number,Int8Array>();
-  private pending=new Set<number>();
-  private page=0;
-  private active=true;
+  private loaded:PageWindow<Int8Array>;
   private source:Source;
   private meta:Meta;
-  private ready:()=>void;
-  private error:(e:unknown)=>void;
   constructor(source:Source,meta:Meta,ready:()=>void,error:(e:unknown)=>void){
-    this.source=source;this.meta=meta;this.ready=ready;this.error=error;
+    this.source=source;this.meta=meta;
+    this.loaded=new PageWindow(source.pages.length,
+      async index=>new Int8Array(await bytes(source.pages[index]!,true)),ready,error);
   }
   focus(time:number){
-    this.page=Math.min(this.source.pages.length-1,Math.floor(time/8));
-    for(const k of this.loaded.keys())if(Math.abs(k-this.page)>1)this.loaded.delete(k);
-    for(const index of [this.page,this.page+1,this.page-1]){
-      const page=this.source.pages[index];
-      if(!page||this.loaded.has(index)||this.pending.has(index))continue;
-      this.pending.add(index);
-      void bytes(page,true).then(data=>{
-        if(this.active&&Math.abs(index-this.page)<=1){
-          this.loaded.set(index,new Int8Array(data));
-          this.ready();
-        }
-      }).catch(this.error).finally(()=>this.pending.delete(index));
-    }
+    this.loaded.focus(Math.min(this.source.pages.length-1,Math.floor(time/8)));
   }
   read(sample:number,channel:number){
     if(this.cycle)return this.cycle.read(sample,channel);
@@ -185,36 +260,48 @@ export class Probes{
       from=state.owner;
     }
   }
-  dispose(){this.active=false;this.loaded.clear()}
+  dispose(){this.loaded.dispose()}
 }
 
-export async function field(index:number,ready:()=>void,error:(e:unknown)=>void):Promise<Field>{
+// The two-bar pages contain every 100 Hz pose, 9.6 kHz slip extrema
+// (96 values per pose) and all modal coordinates and energies. Keep the
+// two neighbours for reverse steps, loops and uninterrupted playback.
+export function detailPage(m:Meta,index:number,data:ArrayBuffer):Detail{
+  const first=Math.floor(m.bars[index*2]!/10);
+  const end=index*2+2>=m.bars.length-1?Math.ceil(m.samples/960):Math.ceil(m.bars[index*2+2]!/10);
+  const n=end-first;
+  if(!(n>0)||data.byteLength!==n*(216+2*m.modes))throw Error("Invalid two-bar page");
+  const frames=new Float32Array(data,0,n*30);
+  const q=new Int8Array(data,frames.byteLength,n*m.modes);
+  const slip=new Int8Array(data,q.byteOffset+q.byteLength,96*n);
+  const levels=new Uint8Array(data,slip.byteOffset+slip.byteLength,n*m.modes);
+  if(!frames.every(Number.isFinite))throw Error("Invalid hand position");
+  return {first,frames,q,slip,levels};
+}
+export async function field(index:number,ready:()=>void,error:(e:unknown)=>void,bar=1):Promise<Field>{
   const src=catalog[index]!;
-  const all=new Uint8Array(src.field.reduce((n,p)=>n+p.length!,0));
-  let at=0;
-  for(const block of src.field){all.set(new Uint8Array(await bytes(block)),at);at+=block.length!}
-  const data=buffer(all),offset=8+new DataView(data).getUint32(4,true);
-  if(await sha(data)!==src.hash)throw Error("Mixed scene and probe pages");
+  const data=await bytes(src.field),offset=8+new DataView(data).getUint32(4,true);
   const m:Meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,offset-8)));
   if(m.audio!==src.audio||m.gallery!==src.gallery||m.box!==src.box)throw Error("These probes belong to another take");
-  const n=Math.ceil(m.samples/960);
   const shape=new Float32Array(data,offset,12*m.vertices);
-  const frames=new Float32Array(data,shape.byteOffset+shape.byteLength,n*30);
-  const bridge=new Float32Array(data,frames.byteOffset+frames.byteLength,m.modes*m.nodes*3);
-  const q=new Int8Array(data,bridge.byteOffset+bridge.byteLength,n*m.modes);
-  const slip=new Int8Array(data,q.byteOffset+q.byteLength,96*n);
-  // The preceding signed-byte modal array need not be word-aligned.
-  const start=slip.byteOffset+slip.byteLength, end=start+4*m.modes*m.directions.length;
-  const directivity=new Float32Array(data.slice(start,end));
-  const levels=new Uint8Array(data,end);
-  if(levels.length!==m.modes*n||!frames.every(Number.isFinite)||!bridge.every(Number.isFinite)||
-    !directivity.every(Number.isFinite))throw Error("Invalid probe clock");
-  return {meta:m,shape,frames,bridge,q,slip,directivity,levels,scope:new Probes(src,m,ready,error)};
+  const bridge=new Float32Array(data,shape.byteOffset+shape.byteLength,m.modes*m.nodes*3);
+  const directivity=new Float32Array(data,bridge.byteOffset+bridge.byteLength,m.modes*m.directions.length);
+  const envelope=new Float32Array(data,directivity.byteOffset+directivity.byteLength,475);
+  const carry=new Uint8Array(data,envelope.byteOffset+envelope.byteLength);
+  if(carry.length!==2*Math.ceil(m.samples/960)||!bridge.every(Number.isFinite)||!directivity.every(Number.isFinite))
+    throw Error("Invalid static geometry");
+  const detail=new PageWindow(src.detail.length,
+    async k=>detailPage(m,k,await bytes(src.detail[k]!,true)),
+    (k,current)=>{if(k===current)ready()},error);
+  const scope=new Probes(src,m,ready,error);
+  const page=await detail.prime((bar-1)>>1);
+  return {meta:m,shape,bridge,directivity,envelope,carry,scope,detail,...page};
 }
-export async function recording(index:number,seat:number,m:Meta){
+export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal){
   const chunks:Blob[]=[];
   for(const block of catalog[index]!.blocks[seat]!){
-    const data=await bytes(block);
+    signal.throwIfAborted();
+    const data=await bytes(block,true,signal);
     if(!chunks.length){
       // WebKit can round the apparent duration up to the final frame
       // after metadata loads. STREAMINFO is the exact solver clock.
@@ -225,13 +312,14 @@ export async function recording(index:number,seat:number,m:Meta){
     }
     chunks.push(new Blob([data]));
   }
-  const player=new Audio();
+  signal.throwIfAborted();
   player.preload="auto";
   await new Promise<void>((resolve,reject)=>{
+    signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
     player.onloadedmetadata=()=>Number.isFinite(player.duration)&&player.duration>0?
       resolve():reject(Error("Unavailable audio clock"));
     player.onerror=()=>reject(Error("FLAC playback unavailable"));
     player.src=URL.createObjectURL(new Blob(chunks,{type:"audio/flac"}));
   });
-  return player;
+  player.onerror=player.onloadedmetadata=null;
 }
