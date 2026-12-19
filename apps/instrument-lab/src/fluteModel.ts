@@ -400,7 +400,8 @@ export function fluteModel(meta:FluteGeometry) {
   const pos=column.geometry.getAttribute('position'), rest=pos.array.slice();
   const colors=new T.BufferAttribute(new Float32Array(pos.count*3),3);
   column.geometry.setAttribute('color',colors);
-  const hot=new T.Color(0xff8430), cool=new T.Color(0x1696bb), c=new T.Color();
+  const hot=new T.Color(0xff8430), cool=new T.Color(0x1696bb);
+  const neutral=new T.Color(0x193040), c=new T.Color();
   // Reference hoops mark the physical stations even when a pad is shut.
   const stations=[0,length,...holes.map(h=>h.x)].map(x=>{
     const hoop=new T.Mesh(new T.TorusGeometry(1,.019,6,48).rotateY(pi/2),
@@ -505,7 +506,7 @@ export function fluteModel(meta:FluteGeometry) {
       const a=f.rms[j]!, rad=radius(j);
       pos.setY(i,rest[i*3+1]!*rad);
       pos.setZ(i,rest[i*3+2]!*rad);
-      if(f.jet)c.setHex(0x193040).lerp(f.wave[j]!<0?cool:hot,Math.min(1,Math.sqrt(Math.abs(f.wave[j]!)/420)));
+      if(f.jet)c.copy(neutral).lerp(f.wave[j]!<0?cool:hot,Math.min(1,Math.sqrt(Math.abs(f.wave[j]!)/420)));
       else c.copy(cool).lerp(hot,T.MathUtils.clamp(a/400,0,1));
       colors.setXYZ(i,c.r,c.g,c.b);
     }
