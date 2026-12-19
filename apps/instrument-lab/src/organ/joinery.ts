@@ -51,9 +51,17 @@ export function buildCase(scene:T.Group,take:Instrument) {
   function place(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
     const a=parts.get(m)??[];a.push(g.translate(x,y,z));parts.set(m,a);
   }
+  const boxes=new Map<string,RoundedBoxGeometry>();
   function box(m:Finish,x:number,y:number,z:number,w:number,h:number,d:number){
-    const radius=Math.min(.012,.23*Math.min(w,h,d));
-    place(m,new RoundedBoxGeometry(w,h,d,1,radius),x,y,z);
+    const key=`${w},${h},${d}`;
+    let shape=boxes.get(key);
+    if(!shape){
+      const radius=Math.min(.012,.23*Math.min(w,h,d));
+      shape=new RoundedBoxGeometry(w,h,d,1,radius);
+      boxes.set(key,shape);
+    }
+    // place translates in place. Cloning a RoundedBoxGeometry rebuilds it.
+    place(m,new T.BufferGeometry().copy(shape),x,y,z);
   }
   function bar(m:Finish,x:number,y:number,z:number,r:number,h:number,rt=r) {
     place(m,new T.CylinderGeometry(rt,r,h,32),x,y,z);
