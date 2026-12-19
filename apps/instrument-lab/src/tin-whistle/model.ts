@@ -8,38 +8,71 @@ const surface=(color:number,metalness:number,roughness:number)=>
 // intersection of the drill and the cylinder, separately for ID and OD.
 export function tube(g:Float32Array, section:boolean, seated=false) {
   const mm=(i:number)=>1000*g[i]!;
-  const positions:number[]=[],normals:number[]=[],indices:number[]=[],shades:number[]=[],uv:number[]=[];
   const geo=new T.BufferGeometry();
-  let start=0;
-  function finishSurface(material:number){
-    geo.addGroup(start,indices.length-start,material);
-    start=indices.length;
-  }
-  let light=.53;
-  function vertex(x:number,y:number,z:number,nx:number,ny:number,nz:number,v=0) {
-    normals.push(nx,ny,nz);
-    uv.push(x/(2*Math.PI*ro),v);
-    shades.push(light,light,light);
-    return positions.push(x,y,z)/3-1;
-  }
-  function quad(a:number,b:number,c:number,d:number,reverse=false) {
-    if(reverse) indices.push(a,c,b,c,a,d);
-    else indices.push(a,b,c,c,d,a);
-  }
   const ro=mm(10),ri=mm(9);
   // The visible polish rounds only the exterior corner. The drill at
   // the bore and the engineering section keep the exact card dimensions.
   const bevel=section?0:(ro-ri)*.36,steps=section?0:8;
-  const halves=96,stations=[{x:mm(27),gap:0,dx:0,dz:0}];
-  for(let i=5;i>=0;i--) {
+  const holes=6,halves=96,sides=section?112:224,signs=section?[-1]:[-1,1];
+  const ends=seated?[mm(8)]:[mm(27),mm(8)];
+  const stations=[{x:mm(27),gap:0,dx:0,dz:0}];
+  for(let i=holes-1;i>=0;i--) {
+    const center=mm(28+4*i),r=mm(29+4*i);
+    for(let k=0;k<=halves;k++) {
+      const a=Math.PI*k/halves,dx=-Math.cos(a),dz=k===halves?0:Math.sin(a);
+      stations.push({x:center+r*dx,gap:r*dz,dx,dz});
+    }
+  }
+  stations.push({x:mm(8),gap:0,dx:0,dz:0});
+
+  // Size drilled returns, two cylinders and end rings before filling them.
+  const returns=holes*signs.length;
+  let vertices=returns*(halves+1)*(steps+2)+2*(stations.length+ends.length)*(sides+1);
+  let quads=returns*halves*(steps+1)+(2*(stations.length-1)+ends.length)*sides;
+  const cutAway=(sign:number,gap:number)=>sign>0 && gap>1e-6;
+  if(section) for(const sign of [-1,1]) {
+    let adjacent=false;
+    for(const {gap} of stations) {
+      if(cutAway(sign,gap)) { adjacent=false; continue; }
+      vertices+=2;
+      if(adjacent) quads++;
+      adjacent=true;
+    }
+  }
+  const uv=new T.Float32BufferAttribute(vertices*2,2);
+  const shades=new T.Float32BufferAttribute(vertices*3,3);
+  const positions=new T.Float32BufferAttribute(vertices*3,3);
+  const normals=new T.Float32BufferAttribute(vertices*3,3);
+  // Even the cutaway has over 130k cylinder vertices.
+  const index=new T.Uint32BufferAttribute(quads*6,1),indices=index.array;
+  let start=0,nextIndex=0,nextVertex=0;
+  function finishSurface(material:number){
+    geo.addGroup(start,nextIndex-start,material);
+    start=nextIndex;
+  }
+  let light=.53;
+  function vertex(x:number,y:number,z:number,nx:number,ny:number,nz:number,v=0) {
+    normals.setXYZ(nextVertex,nx,ny,nz);
+    uv.setXY(nextVertex,x/(2*Math.PI*ro),v);
+    shades.setXYZ(nextVertex,light,light,light);
+    positions.setXYZ(nextVertex,x,y,z);
+    return nextVertex++;
+  }
+  function quad(a:number,b:number,c:number,d:number,reverse=false) {
+    indices[nextIndex++]=a;
+    indices[nextIndex++]=reverse?c:b;
+    indices[nextIndex++]=reverse?b:c;
+    indices[nextIndex++]=c;
+    indices[nextIndex++]=reverse?a:d;
+    indices[nextIndex++]=reverse?d:a;
+  }
+  for(let i=holes-1,station=1;i>=0;i--) {
     const center=mm(28+4*i),r=mm(29+4*i);
     let prev:number[]=[];
     for(let k=0;k<=halves;k++) {
-      const a=Math.PI*k/halves,dx=-Math.cos(a),dz=k===halves?0:Math.sin(a);
-      const x=center+r*dx,gap=r*dz;
-      stations.push({x,gap,dx,dz});
+      const {x,gap,dx,dz}=stations[station++]!;
       const loop=[];
-      for(const sign of section?[-1]:[-1,1]){
+      for(const sign of signs){
         light=.14;
         loop.push(vertex(x,Math.sqrt(ri*ri-gap*gap),sign*gap,-dx,0,-sign*dz));
         // Parameterise the return by a quarter circle below the curved
@@ -59,9 +92,7 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
       prev=loop;
     }
   }
-  stations.push({x:mm(8),gap:0,dx:0,dz:0});
   finishSurface(0); // Drilled returns
-  const sides=section?112:224;
   const shoulder=mm(27)+mm(13);
   for(const radius of [ri,ro]) {
     // Baked occlusion inside the dark tube. The lip keeps its metal finish.
@@ -87,7 +118,7 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
     finishSurface(sign>0?1:2);
   }
   // The other side of the buried end ring is the head's stop face.
-  for(const x of seated?[mm(8)]:[mm(27),mm(8)]) for(let j=0;j<=sides;j++) {
+  for(const x of ends) for(let j=0;j<=sides;j++) {
     const a=(section?Math.PI:2*Math.PI)*j/sides;
     const y=Math.cos(a), z=(section?-1:1)*Math.sin(a);
     const v=vertex(x,ri*y,ri*z,x===mm(8)?1:-1,0,0);
@@ -97,7 +128,7 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
   if(section) for(const sign of [-1,1]) {
     let prev=-1;
     for(const {x,gap} of stations) {
-      if(sign>0 && gap>1e-6) { prev=-1; continue; }
+      if(cutAway(sign,gap)) { prev=-1; continue; }
       const v=vertex(x,sign*ri,0,0,0,1);
       vertex(x,sign*ro,0,0,0,1);
       if(prev!==-1) quad(prev,prev+1,v+1,v,sign>0);
@@ -105,11 +136,12 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
     }
   }
   finishSurface(0);
-  geo.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
-  geo.setAttribute("color",new T.Float32BufferAttribute(shades,3));
-  geo.setAttribute("position",new T.Float32BufferAttribute(positions,3));
-  geo.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
-  geo.setIndex(indices);
+  if(nextVertex!==vertices || nextIndex!==indices.length) throw new Error("Tube mesh size mismatch");
+  geo.setAttribute("uv",uv);
+  geo.setAttribute("color",shades);
+  geo.setAttribute("position",positions);
+  geo.setAttribute("normal",normals);
+  geo.setIndex(index);
   return geo;
 }
 
