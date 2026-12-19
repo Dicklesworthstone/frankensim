@@ -128,12 +128,12 @@ export function fluteModel(meta:FluteGeometry) {
       .setAttribute('uv',new T.BufferAttribute(new Float32Array(count*2),2));
   }
   // Annular sheets with real openings, including a curved lip plate.
-  function sheet(m:T.Material,n:number,rows:number,point:(a:number,f:number)=>T.Vector3,
+  function sheet(m:T.Material,n:number,rows:number,point:(a:number,f:number,i:number)=>T.Vector3,
     skin?:'inside'|'outside') {
     const g=skin?skinGrid(n,rows,skin==='outside'):new T.PlaneGeometry(1,1,n,rows);
     const p=g.getAttribute('position');
     for(let j=0;j<=rows;j++)for(let i=0;i<=n;i++){
-      const t=point(2*pi*i/n,j/rows);
+      const t=point(2*pi*i/n,j/rows,i);
       p.setXYZ(j*(n+1)+i,t.x,t.y,t.z);
     }
     if(skin){
@@ -172,6 +172,9 @@ export function fluteModel(meta:FluteGeometry) {
   const holes=meta.holes.map(([x,r,h])=>({x:x!*1000,r:r!*1000,h:h!*1000}));
   const all=[{x:0,r:5.9244,h:5.0323},...holes];
   const wall=meta.metal.gauge*1000,plate=lipPlate(bore(0),wall);
+  // The first row of each shoulder sets both endpoints of every ruling
+  // in (x, angle), including a separate column for each side of the seam.
+  const rulings=new Float64Array(4*(segments+1));
   for(const [j,{x,r,h}] of all.entries()){
     const left=j?(x+all[j-1]!.x)/2:-meta.stub*1000;
     const right=j===all.length-1?length:(x+all[j+1]!.x)/2;
@@ -184,14 +187,19 @@ export function fluteModel(meta:FluteGeometry) {
       const surface=side?'inside':'outside';
       // Match all four corners and both end arcs exactly. Casting rays
       // from the hole misses the corners of long, narrow strips.
-      sheet(side?recess:silver,segments,j?6:shoulderRows,(a,f)=>{
-        const c=Math.cos(a),s=Math.sin(a),margin=side?0:.45;
-        const start=j?v(x+(r+margin)*c,0,(r+margin)*s):rim(a);
-        const along=T.MathUtils.clamp(4*Math.atan2(c,Math.abs(s))/pi,-1,1);
-        const endX=x+(c>=0?right-x:x-left)*along;
-        const endAngle=T.MathUtils.clamp(2*Math.atan2(s,Math.abs(c)),-pi/2,pi/2);
-        const u=T.MathUtils.lerp(start.x,endX,f);
-        const theta=T.MathUtils.lerp(Math.asin(start.z/skin(start.x)),endAngle,f);
+      sheet(side?recess:silver,segments,j?6:shoulderRows,(a,f,i)=>{
+        const k=4*i;
+        if(f===0){
+          const c=Math.cos(a),s=Math.sin(a),margin=side?0:.45;
+          const start=j?v(x+(r+margin)*c,0,(r+margin)*s):rim(a);
+          const along=T.MathUtils.clamp(4*Math.atan2(c,Math.abs(s))/pi,-1,1);
+          rulings[k]=start.x;
+          rulings[k+1]=x+(c>=0?right-x:x-left)*along;
+          rulings[k+2]=Math.asin(start.z/skin(start.x));
+          rulings[k+3]=T.MathUtils.clamp(2*Math.atan2(s,Math.abs(c)),-pi/2,pi/2);
+        }
+        const u=T.MathUtils.lerp(rulings[k]!,rulings[k+1]!,f);
+        const theta=T.MathUtils.lerp(rulings[k+2]!,rulings[k+3]!,f);
         const radius=skin(u);
         return v(u,radius*Math.cos(theta),radius*Math.sin(theta));
       },surface);
