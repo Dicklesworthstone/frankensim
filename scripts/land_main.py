@@ -2,8 +2,8 @@
 """Compile one commit of local main, then push exactly that commit to origin (bead frankensim-rc-1109-root-3gc12.1.3).
 
 Agents keep committing to local main while a commit is being compiled. Pushing a named, verified commit instead of the
-moving tip means later commits simply wait for the next run. Only this script moves origin master, so master is the last
-commit that passed: a run checks everything since then, including what somebody pushed to main directly.
+moving tip means later commits simply wait for the next run. A run checks everything since the last commit that passed in
+DIR, including what somebody pushed to origin directly.
 
     scripts/land_main.py --lane DIR [--rev REV] [--check ARGS]... [--test ARGS]... [--allow-shrink PATH]...
                          [--manifest NAME [--trailer LINE]] [--dry-run]
@@ -13,7 +13,7 @@ puts them there) and gets a `frankensim` checkout of the commit: a separate repo
 one's objects. Never point two runs at one DIR.
 
 Steps, stopping at the first failure:
-  1. REV (default: local main) must be on local main, descend from origin master, and not have split from origin main.
+  1. REV (default: local main) must be on local main and not have split from origin main or its legacy mirror.
   2. No tracked text file may lose more than 20 % of its bytes, and none may be removed, unless --allow-shrink names it.
   3. With --manifest NAME, REV is the tip of local main, and a commit signed NAME is put on top of it first. It refreshes
      the files derived from the rest of the tree, which any new commit makes stale: the source manifest, the test-file
@@ -24,8 +24,8 @@ Steps, stopping at the first failure:
      Cargo.lock changed), then each --check. Feature-gated targets need a --check, e.g. "-p fs-render --features tracer
      --all-targets". So do standalone packages that only use a touched crate.
   5. Each --test, e.g. "-p fs-airflow --test reversing_opening_port". A test command that runs no test fails.
-  6. Push REV to origin main, unless main already contains it, and to master, fast-forward only. --dry-run stops before
-     this.
+  6. Push REV to origin main and its legacy mirror, fast-forward only, leaving out a branch that already contains it.
+     --dry-run stops before this.
 
 One JSON line per run goes to DIR/landings.jsonl. Jobs are capped at 2 and each command at 55 minutes (AGENTS.md RULE 1.1).
 On a machine where cargo is the rch shim, set RCH_SHIM_LOCAL_IDE=1 to build locally.
@@ -76,26 +76,36 @@ def contains(newer, older):
     return git("merge-base", "--is-ancestor", older, newer, check=False) == 0
 
 
-def on_origin_main(rev):
-    """Whether origin main already contains REV. Refuses if the two have split."""
+def behind(rev):
+    """The origin branches that do not contain REV yet. Refuses if one has split from it."""
     git("fetch", "-q", "origin", "main", "master")
-    if contains("refs/remotes/origin/main", rev):
-        return True
-    if not contains(rev, "refs/remotes/origin/main"):
-        raise Refused(f"origin main and {rev} have split; this script only fast-forwards")
-    return False
+    branches = [b for b in ("main", "master") if not contains(f"refs/remotes/origin/{b}", rev)]
+    for branch in branches:
+        if not contains(rev, f"refs/remotes/origin/{branch}"):
+            raise Refused(f"origin {branch} and {rev} have split; this script only fast-forwards")
+    return branches
 
 
-def resolve(rev, base):
+def last_landed(lane, rev):
+    """The last ancestor of REV that passed in this lane, or origin main in a new lane."""
+    log = lane / "landings.jsonl"
+    for line in reversed(log.read_text().splitlines() if log.exists() else []):
+        row = json.loads(line)
+        if row["verdict"] == "pushed" and contains(rev, row["rev"]):
+            return row["rev"]
+    return "refs/remotes/origin/main"
+
+
+def resolve(rev, base, lane):
     rev = git("rev-parse", "--verify", f"{rev}^{{commit}}").strip()
     if base is None:
-        on_origin_main(rev)
-        base = "refs/remotes/origin/master"
+        behind(rev)
+        base = last_landed(lane, rev)
         if not contains("refs/heads/main", rev):
             raise Refused(f"{rev} is not on local main")
     base = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
     if base == rev:
-        raise Refused(f"nothing to land: {rev} was verified before")
+        raise Refused(f"nothing to land since {rev}")
     if not contains(rev, base):
         raise Refused(f"{base} is not an ancestor of {rev}; this script only fast-forwards")
     return base, rev
@@ -159,7 +169,7 @@ def count_tests(tree):
     (tree / "README.md").write_text(readme)
 
 
-def commit_derived(lane, tip, name, trailer):
+def commit_derived(lane, base, tip, name, trailer):
     """Commit TIP's refreshed derived files on top of it on local main. Returns the new commit, or TIP if nothing was
     stale."""
     tree = checkout(lane, tip)
@@ -186,7 +196,7 @@ def commit_derived(lane, tip, name, trailer):
     git("read-tree", tip, env=private)
     for path, blob in blobs.items():
         git("update-index", "--cacheinfo", f"100644,{blob},{path}", env=private)
-    count = git("rev-list", "--count", f"refs/remotes/origin/master..{tip}").strip()
+    count = git("rev-list", "--count", f"{base}..{tip}").strip()
     message = f"Refresh the derived files for {count} commits\n\nUp to {tip[:10]}: {', '.join(changed)}.\n\nWork by {name}.\n"
     if trailer:
         message += f"\n{trailer}\n"
@@ -317,13 +327,13 @@ def packages(names):
 
 def land(args, row):
     for attempts_left in reversed(range(MANIFEST_ATTEMPTS)):
-        base, rev = resolve(args.rev, args.base)
+        base, rev = resolve(args.rev, args.base, args.lane)
         row.update(base=base, rev=rev)
         refuse_shrinks(base, rev, changes(base, rev), set(args.allow_shrink))
         if not args.manifest:
             break
         try:
-            rev = commit_derived(args.lane, rev, args.manifest, args.trailer)
+            rev = commit_derived(args.lane, base, rev, args.manifest, args.trailer)
             row.update(rev=rev)
             break
         except Moved:
@@ -362,11 +372,13 @@ def land(args, row):
     if args.dry_run:
         print("verified, not pushed (--dry-run)")
         return "verified"
-    branches = ("master",) if on_origin_main(rev) else ("main", "master")
-    git("push", "origin", *(f"{rev}:refs/heads/{branch}" for branch in branches))
-    git("fetch", "-q", ".", f"{rev}:refs/heads/master")  # the local mirror, fast-forward only
+    branches = behind(rev)
+    if branches:
+        git("push", "origin", *(f"{rev}:refs/heads/{branch}" for branch in branches))
+    if not contains("refs/heads/master", rev):
+        git("fetch", "-q", ".", f"{rev}:refs/heads/master")  # the local mirror, fast-forward only
     waiting = git("rev-list", "--count", f"{rev}..refs/heads/main").strip()
-    print(f"pushed {rev} to {' and '.join(branches)}; {waiting} newer local commits wait for the next run")
+    print(f"{rev} passed; pushed to: {', '.join(branches) or 'none, origin had it'}; {waiting} newer local commits")
     return "pushed"
 
 
@@ -374,7 +386,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lane", type=Path, required=True, metavar="DIR")
     parser.add_argument("--rev", default="refs/heads/main")
-    parser.add_argument("--base", help="compare with this commit instead of origin main (needs --dry-run)")
+    parser.add_argument("--base", help="compare with this commit instead of the last landed one (needs --dry-run)")
     parser.add_argument("--check", action="append", default=[], metavar="ARGS")
     parser.add_argument("--test", action="append", default=[], metavar="ARGS")
     parser.add_argument("--allow-shrink", action="append", default=[], metavar="PATH")
