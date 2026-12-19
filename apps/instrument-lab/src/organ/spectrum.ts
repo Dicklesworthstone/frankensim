@@ -80,12 +80,16 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     }
     const data=history;
     const anchor=Math.floor(frame/hop);
-    // Reuse the finished pixels. Only the incoming row needs two FFTs
-    // and a logarithmic colour conversion during ordinary playback.
-    const added=anchor<previous?rows:Math.min(rows,anchor-previous);
+    // Row j measures hop anchor-j. On rewind, shift the overlap up and
+    // clear the exposed tail so rows before the recording stay blank.
+    const delta=anchor-previous,added=Math.min(rows,Math.abs(delta));
+    const first=delta<0?rows-added:0;
     if(added===rows)data.data.fill(0);
-    else if(added)data.data.copyWithin(4*width*added,0);
-    for(let j=0;j<added;j++){
+    else if(delta<0){
+      data.data.copyWithin(0,4*width*added);
+      data.data.fill(0,4*width*first);
+    }else if(added)data.data.copyWithin(4*width*added,0);
+    for(let j=first;j<first+added;j++){
       const k=anchor-j;
       if(k<0)break;
       const trace=channels.map(c=>pressureBands(c,k*hop));
