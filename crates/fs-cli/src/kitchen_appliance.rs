@@ -241,7 +241,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1496-heavy-load",
         reference: "f1496-electric-convection-oven-15kw-5-pan-heavy-load",
         verdict: "outside",
-        error: 1.063_776_659e1,
+        error: 1.195_078_443e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -249,7 +249,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-convection-heavy-load",
         verdict: "outside",
-        error: 1.590_772_499e1,
+        error: 1.751_846_789e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -257,7 +257,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f2861-heavy-load",
         reference: "f2861-electric-combi-22kw-12-pan-steam-heavy-load",
         verdict: "outside",
-        error: 2.458_340_591e1,
+        error: 2.513_407_823e1,
         error_unit: "kg/h",
     },
     GradedMetric {
@@ -289,7 +289,7 @@ pub const GRADED: &[GradedMetric] = &[
         metric: "astm-f1275-heavy-load",
         reference: "f1275-electric-griddle-11kw-36in-heavy-load",
         verdict: "outside",
-        error: 4.953_431_621,
+        error: 8.627_138_261,
         error_unit: "kg/h",
     },
     GradedMetric {

@@ -38,13 +38,13 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.028661729140903758,
-      "cooking_efficiency_pct": 74.71102321395495
+      "production_rate_kg_s": 0.028508764609131088,
+      "cooking_efficiency_pct": 74.59192988192501
     }
   },
   "conservation": {
-    "energy_residual_rel": 4.53591472224794e-14,
-    "mass_residual_rel": 1.5780755809382078e-16,
+    "energy_residual_rel": 5.0024190252612505e-14,
+    "mass_residual_rel": 3.15112008959165e-15,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
   },
@@ -58,7 +58,7 @@
       "loose_bound": 6.43
     }
   },
-  "render_git_sha": "8ed7bf13baed489fba23db2942f1076fd013b1c5",
+  "render_git_sha": "5a9dfa7b95afc2e644bf508390d96f58a1e19e2b",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheres at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
@@ -80,20 +80,20 @@
       "pans_cp_j_kg_k": 496.0,
       "pans_m2": 4.962311542762965,
       "preheat_s": 67.09455265782029,
-      "cook_s": 1491.0,
-      "cook_electric_j": 14472750.39268423,
-      "cavity_low_k": 331.3794002372367,
-      "model_heat_to_food_j": 11652586.516512545,
-      "model_heat_to_pans_j": 537660.1349231788,
+      "cook_s": 1499.0,
+      "cook_electric_j": 14495857.55817292,
+      "cavity_low_k": 331.38411715456095,
+      "model_heat_to_food_j": 11663257.288057195,
+      "model_heat_to_pans_j": 536962.6668606289,
       "astm_energy_to_food_and_pans_j_kg": 253020.50921441935,
-      "food_mass_change": 0.014279489798600942,
+      "food_mass_change": 0.01605180349170343,
       "measured_food_mass_change": 0.009330886508638947,
-      "water_in_kg": 5.628237521881427,
-      "max_step_defect_rel": 3.3263261833529367e-12,
-      "max_food_enthalpy_defect": 5.017464369713919e-16,
+      "water_in_kg": 5.637223555102422,
+      "max_step_defect_rel": 3.067274909647844e-12,
+      "max_food_enthalpy_defect": 5.309677787707969e-16,
       "site_pressure_pa": 99559.67079683281,
       "heat_up_k_s": 0.4928719822336843,
-      "steam_out_kg": [0.6102288294968097, 0.1343741723573905, 2.268124278961394e-15, 4.880696752119712, 0.002937767907514141]
+      "steam_out_kg": [0.685968013858171, 0.13521300677358447, 1.6493271197679239e-15, 4.80579556334858, 0.01024697112206728]
     }
   },
   "notes": [

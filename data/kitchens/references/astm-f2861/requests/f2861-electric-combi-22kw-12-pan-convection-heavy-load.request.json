@@ -38,12 +38,12 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.013716482443096829,
-      "cooking_efficiency_pct": 79.70105709229236
+      "production_rate_kg_s": 0.013269053861874505,
+      "cooking_efficiency_pct": 77.40277829884394
     }
   },
   "conservation": {
-    "energy_residual_rel": 7.367060756149617e-15,
+    "energy_residual_rel": 7.344900639174422e-15,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
@@ -58,7 +58,7 @@
       "loose_bound": 8.200000000000001
     }
   },
-  "render_git_sha": "8ed7bf13baed489fba23db2942f1076fd013b1c5",
+  "render_git_sha": "5a9dfa7b95afc2e644bf508390d96f58a1e19e2b",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheroids at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
@@ -80,17 +80,17 @@
       "pans_cp_j_kg_k": 496.0,
       "pans_m2": 3.7160955244733973,
       "preheat_s": 313.0,
-      "cook_s": 2847.0,
-      "cook_electric_j": 25245549.932940427,
-      "cavity_low_k": 437.57842811364554,
-      "model_heat_to_food_j": 21348870.860753804,
-      "model_heat_to_pans_j": 897308.7830280106,
+      "cook_s": 2943.0,
+      "cook_electric_j": 25995152.380229928,
+      "cavity_low_k": 437.57781054886266,
+      "model_heat_to_food_j": 22011410.024394136,
+      "model_heat_to_pans_j": 897423.6415458161,
       "astm_energy_to_food_and_pans_j_kg": 515250.82759982505,
-      "food_mass_change": -0.11766294867045812,
+      "food_mass_change": -0.12529813247586385,
       "measured_food_mass_change": -0.11044755586562434,
       "water_in_kg": 0.0,
       "max_step_defect_rel": 2.563731301563721e-13,
-      "max_food_enthalpy_defect": 6.638369248781485e-16,
+      "max_food_enthalpy_defect": 7.096367967803876e-16,
       "site_pressure_pa": 99559.67079683281,
       "piece_aspect": 2.2,
       "heat_up_k_s": 0.4928719822336843,

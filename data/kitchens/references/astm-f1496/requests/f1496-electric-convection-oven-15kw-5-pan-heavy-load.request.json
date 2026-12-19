@@ -19,7 +19,7 @@
     "mass_kg": 32.782254560824995,
     "specific_heat_j_per_kg_k": 3516.912,
     "const_h_w_per_m2_k": 27.5,
-    "surface_area_m2": 2.802173928262941,
+    "surface_area_m2": 2.802173928262942,
     "fldt_carrier_phi": 1.0,
     "fldt_decay_k_per_s": 0.0,
     "fldt_base_duration_s": 0.0,
@@ -37,12 +37,12 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.011402523325504347,
-      "cooking_efficiency_pct": 80.85972797585343
+      "production_rate_kg_s": 0.011037796148425925,
+      "cooking_efficiency_pct": 78.430105393966
     }
   },
   "conservation": {
-    "energy_residual_rel": 1.3344601720624983e-15,
+    "energy_residual_rel": 2.2882617714675904e-15,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
@@ -57,7 +57,7 @@
       "loose_bound": 7.6000000000000005
     }
   },
-  "render_git_sha": "7b39a509e3a847cc6e4e0f04006fa5742c3f8098",
+  "render_git_sha": "5a9dfa7b95afc2e644bf508390d96f58a1e19e2b",
   "model": {
     "component": "fs-cli kitchen_appliance Oven: one cavity node (air, liner, racks, fan) with a wall conductance to the room and a thermostat, in steam mode a generator and the saturated cavity's held, condensing, leaked, vented and drained steam by IF97; the pans one lumped node; the load one F1 food body of potato spheroids at the cavity's apparent coefficient, 1 s steps",
     "assumptions": [
@@ -79,17 +79,17 @@
       "pans_cp_j_kg_k": 900.0,
       "pans_m2": 2.7572094171200625,
       "preheat_s": 362.0,
-      "cook_s": 2875.0,
-      "cook_electric_j": 22274201.15172101,
-      "cavity_low_k": 437.8766599582922,
-      "model_heat_to_food_j": 17598040.491898086,
-      "model_heat_to_pans_j": 1013970.9009022929,
+      "cook_s": 2970.0,
+      "cook_electric_j": 22964215.55167473,
+      "cavity_low_k": 437.8754278760202,
+      "model_heat_to_food_j": 18132879.75694719,
+      "model_heat_to_pans_j": 1014205.3858854136,
       "astm_energy_to_food_and_pans_j_kg": 549408.7792728909,
-      "food_mass_change": -0.11408301550089273,
+      "food_mass_change": -0.12144010071591949,
       "measured_food_mass_change": -0.12401186496460345,
       "water_in_kg": 0.0,
       "max_step_defect_rel": 6.866085929183163e-13,
-      "max_food_enthalpy_defect": 7.005864898526469e-16,
+      "max_food_enthalpy_defect": 8.304439855448479e-16,
       "site_pressure_pa": 99559.67079683281,
       "piece_aspect": 2.2,
       "steam_out_kg": [0.0, 0.0, 0.0, 0.0, 0.0]

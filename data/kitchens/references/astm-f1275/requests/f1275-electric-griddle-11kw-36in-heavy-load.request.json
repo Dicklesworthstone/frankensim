@@ -37,12 +37,12 @@
   },
   "candidate": {
     "scalars": {
-      "production_rate_kg_s": 0.0037731601574044287,
-      "cooking_efficiency_pct": 76.76117271031015
+      "production_rate_kg_s": 0.0027526860906885763,
+      "cooking_efficiency_pct": 70.3288555443329
     }
   },
   "conservation": {
-    "energy_residual_rel": 4.308686442819701e-16,
+    "energy_residual_rel": 9.724702208345399e-16,
     "mass_residual_rel": 0.0,
     "elemental_residual_rel": null,
     "kq0_limit": 1e-9
@@ -57,7 +57,7 @@
       "loose_bound": 7.45
     }
   },
-  "render_git_sha": "c077314d04251a2f57fa0e5c7e25a7cc518652f9",
+  "render_git_sha": "5a9dfa7b95afc2e644bf508390d96f58a1e19e2b",
   "model": {
     "component": "fs-cli kitchen_appliance Griddle: the steel plate in cells across its width and depth and two layers through its thickness, one element and thermostat per zone, natural convection and radiation from the cooking surface, a chassis conductance, and F1 food bodies on the plate through a contact boundary, 1 s steps",
     "assumptions": [
@@ -79,15 +79,15 @@
       "contact_w_m2_k": 300.0,
       "water_loss_end": 0.44683432741265366,
       "preheat_s": 878.630007168052,
-      "test_s": 4351.0,
-      "test_electric_j": 23573000.000000004,
+      "test_s": 5964.0,
+      "test_electric_j": 25729000.000000004,
       "test_food_kg": 16.41701984486667,
-      "model_heat_to_food_j": 18871458.36176687,
+      "model_heat_to_food_j": 19253214.82758023,
       "astm_energy_to_food_j_kg": 1102204.3838644316,
-      "mean_cook_s": 695.1666666666666,
+      "mean_cook_s": 964.0,
       "mean_recovery_s": 0.0,
       "max_step_defect_rel": 7.378744831369049e-11,
-      "max_food_enthalpy_defect": 6.25814021126633e-16,
+      "max_food_enthalpy_defect": 6.449622905418213e-16,
       "site_pressure_pa": 99559.67079683281
     }
   },
