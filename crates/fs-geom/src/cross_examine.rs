@@ -4204,7 +4204,7 @@ fn rigorous_trace_interval(
             }
         }
         NumericalKind::Enclosure => {
-            let (lo, hi) = cert.enclosure?;
+            let (lo, hi) = (cert.lo, cert.hi);
             if lo.is_finite() && hi.is_finite() && lo <= hi {
                 Some(Interval::new(lo, hi))
             } else {

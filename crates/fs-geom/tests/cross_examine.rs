@@ -13,12 +13,11 @@ use fs_geom::{
     CrossingOrientation, DefectKind, LocalToGlobalTheoremStatus, MaterialId, MaterialSides,
     MultiplicityBound, OrientedBoundaryMesh, OrientedSurfacePatch, OrientedTriangle, Point3,
     RaySegment, SheafComplex, SheafVerdict, TraceStepClaim, TrimmedPlanarPatch,
-    TrimmedSphericalPatch, Vec3, WindingClassification, WindingExpectation, WindingProbe,
+    TrimmedSphericalPatch, Vec3, WindingClassification, WindingProbe,
     audit_mesh_topology, compute_interval_winding, cross_examine_chart_rays,
     cross_examine_mesh_rays, cross_examine_mesh_winding, cross_examine_sheaf_certificate,
     cross_examine_trimmed_patches, validate_outside_ray_samples,
 };
-use fs_ivl::Interval;
 
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new();
@@ -164,9 +163,10 @@ struct InvertedSphereChart {
 impl Chart for InvertedSphereChart {
     fn eval(&self, x: Point3, cx: &Cx<'_>) -> ChartSample {
         let s = self.inner.eval(x, cx);
-        let err = match s.error.enclosure {
-            Some((lo, hi)) => NumericalCertificate::enclosure(-hi, -lo),
-            None => NumericalCertificate::no_claim(),
+        let err = match s.error.kind {
+            NumericalKind::Exact => NumericalCertificate::exact(-s.signed_distance),
+            NumericalKind::Enclosure => NumericalCertificate::enclosure(-s.error.hi, -s.error.lo),
+            NumericalKind::Estimate | NumericalKind::NoClaim => NumericalCertificate::no_claim(),
         };
         ChartSample {
             signed_distance: -s.signed_distance,
@@ -666,8 +666,10 @@ fn g2_analytic_charts_and_even_multiplicity_grazing_tangency() {
 
         // Uncertified `LyingSphereChart` (`TraceStepClaim::NoClaim`) -> Unknown, never Corroborated!
         let liar = LyingSphereChart {
-            center: Point3::new(0.0, 0.0, 0.0),
-            radius: 1.0,
+            sphere: SphereChart {
+                center: Point3::new(0.0, 0.0, 0.0),
+                radius: 1.0,
+            },
             bias: 0.25,
         };
         let lr = cross_examine_chart_rays(&[&liar], &s_ray, &cfg, cx).expect("liar ok");
@@ -868,8 +870,9 @@ fn e2e_sheaf_cross_examination_corroborates_clean_and_falsifies_seeded_pass() {
 
     with_cx(|cx| {
         // Real production sheaf build -> SheafVerdict::Pass!
-        let sheaf = SheafComplex::build(&[&box_chart_a, &box_chart_b], cx).expect("sheaf build");
-        let (sheaf_verdict, _ev) = sheaf.watertightness(1.0e-3);
+        let sheaf =
+            SheafComplex::from_charts(&[&box_chart_a, &box_chart_b], cx).expect("sheaf build");
+        let sheaf_verdict = sheaf.watertightness(1.0e-3).value;
         assert!(
             matches!(sheaf_verdict, SheafVerdict::Pass { .. }),
             "identical box charts should pass sheaf check, got {sheaf_verdict:?}"
@@ -1108,7 +1111,7 @@ fn g4_g5_cancellation_hostile_inputs_budgets_and_deterministic_replay() {
 
     // 1. Pre-cancelled Cx returns Err(Cancelled) with zero partial publication!
     let cancelled_gate = CancelGate::new();
-    cancelled_gate.cancel();
+    cancelled_gate.request();
     with_gate_cx(&cancelled_gate, |cx| {
         assert!(matches!(
             cross_examine_mesh_rays(&cube, &ray, &cfg, cx),
