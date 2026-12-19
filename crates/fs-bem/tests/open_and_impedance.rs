@@ -790,8 +790,8 @@ mod impedance_sphere_series {
                     TOL,
                     start,
                     &format!(
-                        ",\"rule\":\"triangle-near\",\"ka\":{ka},\"beta\":[{},{}],\"panels\":{n}",
-                        beta.re, beta.im
+                        ",\"rule\":\"triangle-near\",\"ka\":{ka},\"beta\":[{},{}],\"panels\":{n},\"iterations\":{},\"rel_residual\":{}",
+                        beta.re, beta.im, report.iters, report.rel_residual
                     ),
                 );
                 assert!(scatter.absorbed_power_w >= -1e-10);

@@ -1799,9 +1799,15 @@ unchanged pressure/velocity arithmetic. Closed Robin geometry requires retained
 outward, conforming closed triangles; topology admission reuses `near_field`.
 The dense row pair and LU are the existing owner; `.109` supplies FMM/GMRES,
 preconditioning, original-equation residuals, cancellation/checkpoints and work
-receipts. `solve_radiation_bc_auto` selects it above 8192 panels. Preconditioning
-continues to use the rigid near blocks; it does not replace the Robin operator
-or its residual. Plane-wave scattering supplies the incident Robin datum to
+receipts. `solve_radiation_bc_auto` selects it above 8192 panels. For local Robin
+admittances (`Admittance::Local` with nonzero `beta`), same-leaf block-Jacobi
+right-preconditioner blocks are assembled from `A_ij + i*k*beta_j*B_ij` (`S`
+from the near rule's table when present and `D'` from its centroid adjoint
+entries, matching `B`); zero admittance (`Rigid` or all-zero `beta`) remains
+bitwise identical to the rigid path, and nonlocal `BoundaryOperator` laws keep
+the rigid near blocks because their near coupling is caller-owned. In all cases
+preconditioning never replaces the Robin operator or its recomputed residual.
+Plane-wave scattering supplies the incident Robin datum to
 the same equation; wall absorption uses the total incident+scattered pressure,
 while the outgoing field remains the scattered trace. Reported surface work is
 not an independent far-field accuracy certificate. The inherited dense solve

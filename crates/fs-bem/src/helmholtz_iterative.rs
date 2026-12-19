@@ -832,9 +832,15 @@ fn stamp_directional(mut stamp: u64, options: Option<&DirectionalOptions>) -> u6
 }
 
 impl<'a> IterativeRadiation<'a> {
-    /// Robin extension of this same FMM/GMRES owner. The original A-block
-    /// Jacobi inverse remains a right preconditioner; the recomputed residual
-    /// is always that of A+ik*B*beta, including both BM rows.
+    /// Robin extension of this same FMM/GMRES owner. For local admittances
+    /// (`Admittance::Local`), near-field block-Jacobi right-preconditioner
+    /// blocks are built from the same-leaf entries of `A + i*k*B*diag(beta)`
+    /// (`S` from the near rule's table when present and `D'` from its centroid
+    /// adjoint entries, as `B` is applied). Zero admittance (`Rigid` or
+    /// all-zero `beta`) uses the rigid path bitwise unchanged, and nonlocal
+    /// `BoundaryOperator` laws keep the rigid `A`-block preconditioner because
+    /// their near structure is caller-owned. The recomputed residual is always
+    /// that of `A + i*k*B*beta`, including both Burton-Miller rows.
     pub fn prepare_bc(
         surface: &'a SpherePanels,
         k: f64,
@@ -844,6 +850,7 @@ impl<'a> IterativeRadiation<'a> {
         admittance: super::bc::Admittance<'a>,
         gate: &CancelGate,
     ) -> Result<Self, IterativeError> {
+        let started = Instant::now();
         poll(gate)?;
         // The explicit rigid law already belongs to the Neumann operator.
         if formulation == Formulation::PlainCbie
@@ -855,12 +862,180 @@ impl<'a> IterativeRadiation<'a> {
         }
         admittance.validate(surface.areas().len())?;
         super::bc::validate_closed(surface)?;
-        let mut out = Self::prepare(surface, k, medium, formulation, options, gate)?;
-        if !admittance.is_zero() {
-            out.stamp = (out.stamp ^ admittance.stamp()).wrapping_mul(0x100000001b3);
-            out.admittance = Some(admittance);
+        if admittance.is_zero() {
+            return Self::prepare(surface, k, medium, formulation, options, gate);
         }
+        let mut out = match admittance {
+            super::bc::Admittance::Local { beta, .. } => {
+                // Build the layer owner once without inverting A-only blocks
+                // before the actual A + i*k*B*diag(beta) blocks are factored.
+                let mut setup_options = options.clone();
+                setup_options.precond = Preconditioner::None;
+                let mut op =
+                    Self::prepare(surface, k, medium, formulation, &setup_options, gate)?;
+                op.prepare_weighted_blocks(None, beta, options.precond, gate)?;
+                op.options.precond = options.precond;
+                op.setup_s = started.elapsed().as_secs_f64();
+                op
+            }
+            super::bc::Admittance::NonLocal { .. } => {
+                // Nonlocal BoundaryOperator laws keep the rigid near blocks:
+                // their near coupling belongs to the caller-supplied operator.
+                Self::prepare(surface, k, medium, formulation, options, gate)?
+            }
+            super::bc::Admittance::Rigid => unreachable!("zero admittance handled above"),
+        };
+        out.stamp = (out.stamp ^ admittance.stamp()).wrapping_mul(0x100000001b3);
+        out.admittance = Some(admittance);
         Ok(out)
+    }
+
+    /// Build same-leaf block-Jacobi right-preconditioner inverses for the
+    /// weighted Burton-Miller operator `A * diag(a) + i*k*B * diag(b)`.
+    /// When `pressure_coeff` is `None`, `a_j = 1` (the standard local Robin
+    /// operator `A + i*k*B*diag(beta)`).
+    pub(crate) fn prepare_weighted_blocks(
+        &mut self,
+        pressure_coeff: Option<&[C64]>,
+        flow_coeff: &[C64],
+        preconditioner: Preconditioner,
+        gate: &CancelGate,
+    ) -> Result<(), IterativeError> {
+        let Preconditioner::NearFieldBlockJacobi { max_block_panels } = preconditioner else {
+            return Ok(());
+        };
+        let n = self.surface.areas().len();
+        if flow_coeff.len() != n || pressure_coeff.is_some_and(|a| a.len() != n) {
+            return Err(IterativeError::Invalid {
+                what: "weighted near-field block coefficients must match panel count",
+            });
+        }
+        let groups: Vec<Vec<usize>> = match &self.layers {
+            Layers::BurtonMiller { double, .. } => double
+                .near_field_blocks()
+                .flat_map(|leaf| leaf.chunks(max_block_panels).map(<[usize]>::to_vec))
+                .collect(),
+            Layers::BurtonMillerCloud(cloud) => {
+                CloudPartition::new(&cloud.double, n, cloud.weights.len())
+                    .leaf_blocks(n, max_block_panels)
+            }
+            Layers::PlainCbie(_) => {
+                return Err(IterativeError::Invalid {
+                    what: "weighted Robin preconditioner requires Burton-Miller",
+                });
+            }
+        };
+        let near_entries = groups
+            .iter()
+            .try_fold(self.near_entries, |count, group| {
+                group
+                    .len()
+                    .checked_mul(group.len())
+                    .and_then(|size| count.checked_add(size))
+            })
+            .ok_or(IterativeError::Invalid {
+                what: "weighted near-field extent overflow",
+            })?;
+        if near_entries > self.options.max_near_entries {
+            return Err(IterativeError::NearFieldBudget {
+                required_entries: near_entries,
+                maximum_entries: self.options.max_near_entries,
+            });
+        }
+        let ik = C64::new(0.0, self.k);
+        for indices in groups {
+            poll(gate)?;
+            let m = indices.len();
+            let mut matrix = vec![C64::ZERO; m * m];
+            for (row, &i) in indices.iter().enumerate() {
+                poll(gate)?;
+                for (column, &j) in indices.iter().enumerate() {
+                    let (left, right) = self.near_pair(i, j)?;
+                    let a_term = match pressure_coeff {
+                        Some(a) => left * a[j],
+                        None => left,
+                    };
+                    matrix[row * m + column] = a_term + ik * right * flow_coeff[j];
+                }
+            }
+            if matrix.iter().any(|&z| !finite(z)) {
+                return Err(IterativeError::Invalid {
+                    what: "nonfinite weighted near-field block",
+                });
+            }
+            let inverse =
+                lu_complex(&matrix, m).map_err(|_| IterativeError::SingularNearBlock {
+                    block: self.blocks.len(),
+                })?;
+            self.blocks.push(NearBlock { indices, inverse });
+        }
+        self.near_entries = near_entries;
+        self.stamp = (self.stamp ^ max_block_panels as u64).wrapping_mul(0x100000001b3);
+        poll(gate)
+    }
+
+    // Same-leaf entries of (A_ij, B_ij) matching the Burton-Miller operator's
+    // self closures, direct-interaction kernels, and near-rule table rows.
+    pub(crate) fn near_pair(&self, i: usize, j: usize) -> Result<(C64, C64), IterativeError> {
+        let surface = self.surface;
+        match &self.layers {
+            Layers::BurtonMiller {
+                diagonal_a,
+                diagonal_b,
+                near,
+                ..
+            } => {
+                let (mut a, mut b) = if i == j {
+                    (diagonal_a[i], diagonal_b[i])
+                } else {
+                    let (s, d, dp, h) = kernels(
+                        self.k,
+                        surface.centroids()[i],
+                        surface.normals()[i],
+                        surface.centroids()[j],
+                        surface.normals()[j],
+                    );
+                    (
+                        (d + self.alpha * h).scale(surface.areas()[j]),
+                        (s + self.alpha * dp).scale(surface.areas()[j]),
+                    )
+                };
+                if let Some(table) = near {
+                    a = a
+                        + table.get(i, j, NearOperator::Double).unwrap_or(C64::ZERO)
+                        + self.alpha
+                            * table
+                                .get(i, j, NearOperator::Hypersingular)
+                                .unwrap_or(C64::ZERO);
+                    b = b + table.get(i, j, NearOperator::Single).unwrap_or(C64::ZERO);
+                }
+                Ok((a, b))
+            }
+            Layers::BurtonMillerCloud(cloud) => {
+                if i == j {
+                    return Ok((cloud.diagonal_a[i], cloud.diagonal_b[i]));
+                }
+                let entry = |kind| {
+                    cloud.table.get(i, j, kind).ok_or(IterativeError::Invalid {
+                        what: "near table lacks a same-leaf panel",
+                    })
+                };
+                let (_, _, dp, _) = kernels(
+                    self.k,
+                    surface.centroids()[i],
+                    surface.normals()[i],
+                    surface.centroids()[j],
+                    surface.normals()[j],
+                );
+                Ok((
+                    entry(NearOperator::Double)? + self.alpha * entry(NearOperator::Hypersingular)?,
+                    entry(NearOperator::Single)? + self.alpha * dp.scale(surface.areas()[j]),
+                ))
+            }
+            Layers::PlainCbie(_) => Err(IterativeError::Invalid {
+                what: "weighted near entries require Burton-Miller",
+            }),
+        }
     }
     /// Prepare without allocating any N-by-N matrix. Near blocks are explicitly
     /// bounded, and FMM keeps its original coefficient/translation/P2P budgets.
@@ -3314,6 +3489,306 @@ mod gcro_dr_recycle_tests {
                 .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
             assert!(err / scale < 1e-6, "multi-RHS drift {}", err / scale);
         }
+    }
+
+    #[test]
+    fn robin_preconditioner_uses_a_plus_ik_beta_b_blocks_across_rules_and_keeps_nonlocal_rigid() {
+        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
+        let n = surface.areas().len();
+        let medium = Medium::air();
+        let rho_c = medium.density * medium.sound_speed;
+        let k = 2.0;
+        let beta = C64::new(2.0, 1.0);
+        let beta_vec = vec![beta; n];
+        let law = super::super::bc::Admittance::Local {
+            beta: &beta_vec,
+            declared_active: false,
+        };
+        let drive = vec![C64::ONE; n];
+        let varied_drive: Vec<C64> = surface
+            .centroids()
+            .iter()
+            .map(|c| {
+                C64::new(
+                    1.0 + 0.6 * c[0] - 0.4 * c[1] + 0.3 * c[2] * c[2],
+                    0.5 * c[2] - 0.3 * c[0] * c[1],
+                )
+            })
+            .collect();
+        let gate = CancelGate::new_clock_free();
+        let rigid_oracle = C64::new(k * k, -k).scale(1.0 / (1.0 + k * k));
+        let oracle = (rigid_oracle / (C64::ONE + beta * rigid_oracle)).scale(rho_c);
+
+        for rule in [
+            PanelRule::Centroid,
+            PanelRule::TriangleNear { max_pairs: 1 << 20 },
+            PanelRule::Triangle { max_pairs: 1 << 20 },
+        ] {
+            let options = IterativeOptions {
+                tol: 1e-9,
+                restart: 40,
+                max_iters: 240,
+                fmm_order: 4,
+                // `Triangle` clusters seven quadrature points per panel, and
+                // its leaves must span CBIE_MIN_LEAF_RADII panel radii.
+                leaf_capacity: match rule {
+                    PanelRule::Triangle { .. } => 512,
+                    _ => 32,
+                },
+                panel_rule: rule,
+                precond: Preconditioner::NearFieldBlockJacobi {
+                    max_block_panels: 32,
+                },
+                ..IterativeOptions::default()
+            };
+            let op_robin = IterativeRadiation::prepare_bc(
+                &surface,
+                k,
+                medium,
+                Formulation::BurtonMiller,
+                &options,
+                law,
+                &gate,
+            )
+            .unwrap();
+            let mut op_rigid_blocks = IterativeRadiation::prepare(
+                &surface,
+                k,
+                medium,
+                Formulation::BurtonMiller,
+                &options,
+                &gate,
+            )
+            .unwrap();
+            assert_eq!(op_robin.near_entries, op_rigid_blocks.near_entries);
+            op_rigid_blocks.stamp =
+                (op_rigid_blocks.stamp ^ law.stamp()).wrapping_mul(0x100000001b3);
+            op_rigid_blocks.admittance = Some(law);
+
+            // Analytic l=0 pulsating sphere check.
+            let mut st_robin = op_robin.start(&drive, &gate).unwrap();
+            let rep_robin = op_robin.advance(&mut st_robin, 240, &gate).unwrap();
+            assert!(rep_robin.converged_euclidean());
+            let (sol_robin, _, _) = op_robin.finish(&st_robin).unwrap();
+
+            let mut st_rigid = op_rigid_blocks.start(&drive, &gate).unwrap();
+            let rep_rigid = op_rigid_blocks.advance(&mut st_rigid, 240, &gate).unwrap();
+            assert!(rep_rigid.converged_euclidean());
+            let (sol_rigid, _, _) = op_rigid_blocks.finish(&st_rigid).unwrap();
+
+            let mean_p = sol_robin
+                .pressure
+                .iter()
+                .zip(surface.areas())
+                .fold(C64::ZERO, |acc, (&p, &a)| acc + p.scale(a))
+                .scale(1.0 / surface.areas().iter().sum::<f64>());
+            let rel_err = (mean_p - oracle).abs() / oracle.abs();
+            assert!(rel_err < 0.05, "rule {rule:?}: rel_err={rel_err}");
+            let max_diff = sol_robin
+                .pressure
+                .iter()
+                .zip(&sol_rigid.pressure)
+                .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+            assert!(
+                max_diff / oracle.abs() < 1e-6,
+                "rule {rule:?}: preconditioned solutions diverged by {}",
+                max_diff / oracle.abs()
+            );
+
+            // Multi-mode drive: Robin A + ik*beta*B blocks strictly reduce GMRES iterations.
+            let mut st_var_robin = op_robin.start(&varied_drive, &gate).unwrap();
+            let rep_var_robin = op_robin.advance(&mut st_var_robin, 240, &gate).unwrap();
+            assert!(rep_var_robin.converged_euclidean());
+            let (sol_var_robin, _, _) = op_robin.finish(&st_var_robin).unwrap();
+
+            let mut st_var_rigid = op_rigid_blocks.start(&varied_drive, &gate).unwrap();
+            let rep_var_rigid = op_rigid_blocks.advance(&mut st_var_rigid, 240, &gate).unwrap();
+            assert!(rep_var_rigid.converged_euclidean());
+            let (sol_var_rigid, _, _) = op_rigid_blocks.finish(&st_var_rigid).unwrap();
+
+            println!(
+                "rule {rule:?}: {} iterations with Robin blocks, {} with rigid blocks",
+                rep_var_robin.iters, rep_var_rigid.iters
+            );
+            assert!(
+                rep_var_robin.iters < rep_var_rigid.iters,
+                "rule {rule:?}: Robin preconditioner ({}) should beat rigid blocks ({})",
+                rep_var_robin.iters,
+                rep_var_rigid.iters
+            );
+            let var_scale = sol_var_robin
+                .pressure
+                .iter()
+                .fold(0.0_f64, |m, p| m.max(p.abs()))
+                .max(1e-30);
+            let var_diff = sol_var_robin
+                .pressure
+                .iter()
+                .zip(&sol_var_rigid.pressure)
+                .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+            assert!(
+                var_diff / var_scale < 1e-6,
+                "rule {rule:?}: varied-drive preconditioned solutions diverged by {}",
+                var_diff / var_scale
+            );
+        }
+
+        // Nonlocal BoundaryOperator laws keep the rigid A-blocks explicitly.
+        struct ScaleOp(usize, C64);
+        impl super::super::bc::BoundaryOperator for ScaleOp {
+            fn len(&self) -> usize {
+                self.0
+            }
+            fn fingerprint(&self) -> u64 {
+                0xA110_C001
+            }
+            fn apply(&self, pressure: &[C64], output: &mut [C64]) -> Result<(), HelmholtzError> {
+                for (o, &p) in output.iter_mut().zip(pressure) {
+                    *o = self.1 * p;
+                }
+                Ok(())
+            }
+        }
+        let nl = ScaleOp(n, beta);
+        let options = IterativeOptions {
+            tol: 1e-9,
+            restart: 40,
+            max_iters: 200,
+            fmm_order: 4,
+            leaf_capacity: 32,
+            ..IterativeOptions::default()
+        };
+        let op_rigid = IterativeRadiation::prepare(
+            &surface,
+            k,
+            medium,
+            Formulation::BurtonMiller,
+            &options,
+            &gate,
+        )
+        .unwrap();
+        let op_nonlocal = IterativeRadiation::prepare_bc(
+            &surface,
+            k,
+            medium,
+            Formulation::BurtonMiller,
+            &options,
+            super::super::bc::Admittance::NonLocal {
+                operator: &nl,
+                declared_active: false,
+            },
+            &gate,
+        )
+        .unwrap();
+        assert_eq!(op_nonlocal.blocks.len(), op_rigid.blocks.len());
+        for (a, b) in op_nonlocal.blocks.iter().zip(&op_rigid.blocks) {
+            assert_eq!(a.indices, b.indices);
+            let mut x_a = vec![C64::ONE; a.indices.len()];
+            let mut x_b = x_a.clone();
+            a.inverse.solve(&mut x_a);
+            b.inverse.solve(&mut x_b);
+            assert_eq!(x_a, x_b);
+        }
+    }
+
+    #[test]
+    fn robin_preconditioner_planted_double_beta_converges_and_differs_bitwise() {
+        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
+        let n = surface.areas().len();
+        let medium = Medium::air();
+        let k = 1.5;
+        let beta = C64::new(1.0, 0.5);
+        let beta_vec = vec![beta; n];
+        let double_beta: Vec<C64> = beta_vec.iter().map(|&b| b.scale(2.0)).collect();
+        let law = super::super::bc::Admittance::Local {
+            beta: &beta_vec,
+            declared_active: false,
+        };
+        let drive: Vec<C64> = surface
+            .centroids()
+            .iter()
+            .map(|c| C64::new(1.0 + 0.3 * c[0], -0.2 * c[2]))
+            .collect();
+        let gate = CancelGate::new_clock_free();
+        let options = IterativeOptions {
+            tol: 1e-8,
+            restart: 40,
+            max_iters: 240,
+            fmm_order: 4,
+            leaf_capacity: 32,
+            panel_rule: PanelRule::TriangleNear { max_pairs: 1 << 20 },
+            precond: Preconditioner::NearFieldBlockJacobi {
+                max_block_panels: 32,
+            },
+            ..IterativeOptions::default()
+        };
+
+        let op_exact = IterativeRadiation::prepare_bc(
+            &surface,
+            k,
+            medium,
+            Formulation::BurtonMiller,
+            &options,
+            law,
+            &gate,
+        )
+        .unwrap();
+
+        let mut setup_none = options.clone();
+        setup_none.precond = Preconditioner::None;
+        let mut op_planted = IterativeRadiation::prepare(
+            &surface,
+            k,
+            medium,
+            Formulation::BurtonMiller,
+            &setup_none,
+            &gate,
+        )
+        .unwrap();
+        op_planted
+            .prepare_weighted_blocks(None, &double_beta, options.precond, &gate)
+            .unwrap();
+        op_planted.options.precond = options.precond;
+        op_planted.stamp = (op_planted.stamp ^ law.stamp()).wrapping_mul(0x100000001b3);
+        op_planted.admittance = Some(law);
+
+        let mut st_exact = op_exact.start(&drive, &gate).unwrap();
+        let rep_exact = op_exact.advance(&mut st_exact, 240, &gate).unwrap();
+        assert!(rep_exact.converged_euclidean());
+        let (sol_exact, _, _) = op_exact.finish(&st_exact).unwrap();
+
+        let mut st_planted = op_planted.start(&drive, &gate).unwrap();
+        let rep_planted = op_planted.advance(&mut st_planted, 240, &gate).unwrap();
+        assert!(rep_planted.converged_euclidean());
+        let (sol_planted, _, _) = op_planted.finish(&st_planted).unwrap();
+
+        // Both solve the exact same Robin operator to within tolerance...
+        let scale = sol_exact
+            .pressure
+            .iter()
+            .fold(0.0_f64, |m, p| m.max(p.abs()))
+            .max(1e-30);
+        let max_diff = sol_exact
+            .pressure
+            .iter()
+            .zip(&sol_planted.pressure)
+            .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+        assert!(
+            max_diff / scale < 1e-6,
+            "planted 2*beta preconditioner must converge to same operator: drift={}",
+            max_diff / scale
+        );
+        // ...but must NOT be bitwise equal, proving the preconditioner blocks
+        // genuinely differ and participate in the Krylov trajectory.
+        let bitwise_equal = sol_exact
+            .pressure
+            .iter()
+            .zip(&sol_planted.pressure)
+            .all(|(a, b)| a.re.to_bits() == b.re.to_bits() && a.im.to_bits() == b.im.to_bits());
+        assert!(
+            !bitwise_equal,
+            "planted 2*beta preconditioner must not be bitwise equal to exact beta build"
+        );
     }
 }
 

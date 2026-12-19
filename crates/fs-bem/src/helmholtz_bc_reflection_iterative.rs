@@ -146,9 +146,8 @@ impl<'a> PreparedIterativeReflectionBoundary<'a> {
             setup_options.precond = Preconditioner::None;
             let mut operator =
                 IterativeRadiation::prepare(surface, k, medium, formulation, &setup_options, gate)?;
-            prepare_blocks(
-                &mut operator,
-                &pressure_coefficient,
+            operator.prepare_weighted_blocks(
+                Some(&pressure_coefficient),
                 &flow_coefficient,
                 options.precond,
                 gate,
@@ -483,136 +482,6 @@ impl<'a> PreparedIterativeReflectionBoundary<'a> {
 
 fn invalid(what: &'static str) -> IterativeError {
     IterativeError::Invalid { what }
-}
-
-fn prepare_blocks(
-    operator: &mut IterativeRadiation<'_>,
-    a: &[C64],
-    b: &[C64],
-    preconditioner: Preconditioner,
-    gate: &CancelGate,
-) -> Result<(), IterativeError> {
-    let Preconditioner::NearFieldBlockJacobi { max_block_panels } = preconditioner else {
-        return Ok(());
-    };
-    let n = operator.surface.areas().len();
-    let groups: Vec<Vec<usize>> = match &operator.layers {
-        Layers::BurtonMiller { double, .. } => double
-            .near_field_blocks()
-            .flat_map(|leaf| leaf.chunks(max_block_panels).map(<[usize]>::to_vec))
-            .collect(),
-        Layers::BurtonMillerCloud(cloud) => {
-            CloudPartition::new(&cloud.double, n, cloud.weights.len())
-                .leaf_blocks(n, max_block_panels)
-        }
-        Layers::PlainCbie(_) => {
-            return Err(invalid("reflection preconditioner requires Burton-Miller"));
-        }
-    };
-    let near_entries = groups
-        .iter()
-        .try_fold(operator.near_entries, |count, group| {
-            group
-                .len()
-                .checked_mul(group.len())
-                .and_then(|size| count.checked_add(size))
-        })
-        .ok_or_else(|| invalid("reflection near-field extent overflow"))?;
-    if near_entries > operator.options.max_near_entries {
-        return Err(IterativeError::NearFieldBudget {
-            required_entries: near_entries,
-            maximum_entries: operator.options.max_near_entries,
-        });
-    }
-    for indices in groups {
-        poll(gate)?;
-        let m = indices.len();
-        let mut matrix = vec![C64::ZERO; m * m];
-        for (row, &i) in indices.iter().enumerate() {
-            poll(gate)?;
-            for (column, &j) in indices.iter().enumerate() {
-                let (left, right) = near_pair(operator, i, j)?;
-                matrix[row * m + column] = left * a[j] + C64::new(0.0, operator.k) * right * b[j];
-            }
-        }
-        if matrix.iter().any(|&z| !finite(z)) {
-            return Err(invalid("nonfinite transformed near-field block"));
-        }
-        let inverse = lu_complex(&matrix, m).map_err(|_| IterativeError::SingularNearBlock {
-            block: operator.blocks.len(),
-        })?;
-        operator.blocks.push(NearBlock { indices, inverse });
-    }
-    operator.near_entries = near_entries;
-    operator.stamp = (operator.stamp ^ max_block_panels as u64).wrapping_mul(0x100000001b3);
-    poll(gate)
-}
-
-// Entries are needed only within the same bounded FMM leaf groups. These
-// are the original operator's self closures and direct-interaction rows.
-fn near_pair(
-    operator: &IterativeRadiation<'_>,
-    i: usize,
-    j: usize,
-) -> Result<(C64, C64), IterativeError> {
-    let surface = operator.surface;
-    match &operator.layers {
-        Layers::BurtonMiller {
-            diagonal_a,
-            diagonal_b,
-            near,
-            ..
-        } => {
-            let (mut a, mut b) = if i == j {
-                (diagonal_a[i], diagonal_b[i])
-            } else {
-                let (s, d, dp, h) = kernels(
-                    operator.k,
-                    surface.centroids()[i],
-                    surface.normals()[i],
-                    surface.centroids()[j],
-                    surface.normals()[j],
-                );
-                (
-                    (d + operator.alpha * h).scale(surface.areas()[j]),
-                    (s + operator.alpha * dp).scale(surface.areas()[j]),
-                )
-            };
-            if let Some(table) = near {
-                a = a
-                    + table.get(i, j, NearOperator::Double).unwrap_or(C64::ZERO)
-                    + operator.alpha
-                        * table
-                            .get(i, j, NearOperator::Hypersingular)
-                            .unwrap_or(C64::ZERO);
-                b = b + table.get(i, j, NearOperator::Single).unwrap_or(C64::ZERO);
-            }
-            Ok((a, b))
-        }
-        Layers::BurtonMillerCloud(cloud) => {
-            if i == j {
-                return Ok((cloud.diagonal_a[i], cloud.diagonal_b[i]));
-            }
-            let entry = |kind| {
-                cloud
-                    .table
-                    .get(i, j, kind)
-                    .ok_or_else(|| invalid("reflection near table lacks a same-leaf panel"))
-            };
-            let (_, _, dp, _) = kernels(
-                operator.k,
-                surface.centroids()[i],
-                surface.normals()[i],
-                surface.centroids()[j],
-                surface.normals()[j],
-            );
-            Ok((
-                entry(NearOperator::Double)? + operator.alpha * entry(NearOperator::Hypersingular)?,
-                entry(NearOperator::Single)? + operator.alpha * dp.scale(surface.areas()[j]),
-            ))
-        }
-        Layers::PlainCbie(_) => Err(invalid("reflection near entries require Burton-Miller")),
-    }
 }
 
 #[cfg(test)]

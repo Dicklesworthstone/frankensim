@@ -1,7 +1,8 @@
 //! Reusable Robin source solves through the original FMM/GMRES owner.
 //! Preparation is shared; every RHS retains its own admitted original-equation
 //! residual and resource receipt. No full boundary matrix or alternate kernel
-//! is built; the original bounded near-field preconditioner blocks remain.
+//! is built; local admittances precondition with same-leaf `A + i*k*beta*B`
+//! near blocks, while zero/nonlocal admittances retain rigid `A` blocks.
 use super::*;
 use fs_solver::krylov::SolveReport;
 
