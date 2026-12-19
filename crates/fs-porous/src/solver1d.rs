@@ -674,6 +674,11 @@ pub struct CapillaryClosureSpec {
     pub gas_tortuosity: f64,
     /// Supplemental capillary moisture diffusivity [m^2/s] for bound-water redistribution.
     pub bound_water_diffusivity_m2_s: f64,
+    /// Saturation exponent `p >= 0` modulating liquid bound-water diffusivity as
+    /// `D_bw(S_e) = D_bw * S_e^p` with harmonic face averaging. `0` is constant
+    /// diffusivity; `p > 0` shuts off liquid wicking into a desiccated crust so
+    /// moisture crosses a dry crust as vapour through the pores (INRAE crust model).
+    pub bound_water_moisture_exponent: f64,
     /// Exponent of the liquid relative permeability `k_rw = S_e^m`: 3 for a capillary medium
     /// (plant tissue, crumb), whose liquid paths close as it dries; 0 for a protein hydrogel
     /// (muscle), whose water moves through the swollen network at a permeability drying does not
@@ -706,6 +711,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 15.0,
             gas_tortuosity: 0.5,
             bound_water_diffusivity_m2_s: 1.5e-9,
+            bound_water_moisture_exponent: 2.0,
             liquid_relperm_exponent: 0.0,
         }
     }
@@ -726,6 +732,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 15.0,
             gas_tortuosity: 0.6,
             bound_water_diffusivity_m2_s: 2.5e-9,
+            bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
         }
     }
@@ -746,6 +753,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 30.0,
             gas_tortuosity: 0.65,
             bound_water_diffusivity_m2_s: 2.0e-9,
+            bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
         }
     }
@@ -765,6 +773,7 @@ impl CapillaryClosureSpec {
             ethanol_evap_rate_coeff_per_s: 0.0,
             gas_tortuosity: 0.5,
             bound_water_diffusivity_m2_s: 0.0,
+            bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
         }
     }
@@ -829,6 +838,10 @@ impl CapillaryClosureSpec {
         check_nonneg(
             "capillary.bound_water_diffusivity_m2_s",
             self.bound_water_diffusivity_m2_s,
+        )?;
+        check_nonneg(
+            "capillary.bound_water_moisture_exponent",
+            self.bound_water_moisture_exponent,
         )?;
         check_nonneg(
             "capillary.liquid_relperm_exponent",
@@ -2638,26 +2651,60 @@ impl PorousSolver1d {
         // otherwise by explicit Darcy flow (step 2) and face venting (step 3).
         let boiling = self.boiling_regime(cells, bc);
 
-        // 2. Conservative multiphase Darcy + capillary + Fickian interior transport.
+        // 2. Conservative multiphase Darcy + implicit capillary/bound-water + implicit expulsion.
+        //    When evaporation or open-face vapor transfer is active, interior Fickian water-vapor
+        //    diffusion, local water phase change, and open-face vapor exchange are solved together
+        //    in step 3b (`step_implicit_vapor_and_evaporation`).
+        let do_implicit_vapor = self.material.capillary.evaporation_rate_coeff_per_s > 0.0
+            || matches!(bc.inner, FaceFluxMode::Convective { h_mass_m_s, .. } if h_mass_m_s > 0.0)
+            || matches!(bc.outer, FaceFluxMode::Convective { h_mass_m_s, .. } if h_mass_m_s > 0.0);
         if self.material.capillary.intrinsic_permeability_m2 > 0.0
             || self.material.capillary.bound_water_diffusivity_m2_s > 0.0
         {
-            self.step_interior_multiphase_fluxes(cells, dt_s, !boiling, scratch)?;
+            let (exp_drip_m, exp_drip_h) = self.step_interior_multiphase_fluxes(
+                cells,
+                dt_s,
+                bc,
+                !boiling,
+                !do_implicit_vapor,
+                scratch,
+            )?;
+            bdry_mass_in += exp_drip_m;
+            bdry_enthalpy_in += exp_drip_h;
         }
 
-        // 3. Convective boundary mass transfer (vapor/gas venting + post-fry oil imbibition).
-        let (conv_m, conv_h, films) =
-            self.step_convective_mass_boundaries(cells, &scratch.faces, dt_s, bc, !boiling);
+        // 3. Coupled implicit Fickian vapor diffusion + local water phase change + open-face
+        //    convective vapor exchange (when active), followed by remaining boundary mass
+        //    transfers (CO2/EtOH exchange, Darcy gas venting/air inflow, post-fry oil imbibition).
+        let mut films = [None, None];
+        if do_implicit_vapor {
+            let (vap_m, vap_h, vap_films) =
+                self.step_implicit_vapor_and_evaporation(cells, dt_s, bc, scratch)?;
+            bdry_mass_in += vap_m;
+            bdry_enthalpy_in += vap_h;
+            films = vap_films;
+        }
+        let (conv_m, conv_h, conv_films) = self.step_convective_mass_boundaries(
+            cells,
+            &scratch.faces,
+            dt_s,
+            bc,
+            !boiling,
+            !do_implicit_vapor,
+        );
         bdry_mass_in += conv_m;
         bdry_enthalpy_in += conv_h;
+        if !do_implicit_vapor {
+            films = conv_films;
+        }
 
         // 4. Direct fs-ports stream inflows on outer cell.
         let (stream_m, stream_h) = apply_direct_streams(cells, dt_s, direct_streams)?;
         bdry_mass_in += stream_m;
         bdry_enthalpy_in += stream_h;
 
-        // 5. Local implicit non-equilibrium water & ethanol evaporation (H_i strictly constant).
-        self.step_local_evaporation(cells, dt_s);
+        // 5. Local implicit non-equilibrium ethanol (and fallback water) evaporation (H_i constant).
+        self.step_local_evaporation(cells, dt_s, !do_implicit_vapor);
 
         // 6. Refresh cell temperatures to match post-mass enthalpies before conduction.
         for cell in cells.iter_mut() {
@@ -2860,25 +2907,29 @@ impl PorousSolver1d {
         (bdry_m, bdry_h)
     }
 
-    /// Interior transport: liquid by capillary suction, expulsion and bound-water diffusion
-    /// (explicit) and by gas pressure (implicit, [`Self::gas_driven_liquid_kg_into`]); gas species by
-    /// binary diffusion and, when `darcy_gas`, by Darcy flow (in the boiling regime the gas
-    /// field is solved implicitly instead).
+    /// Interior transport: liquid by implicit capillary suction + moisture-dependent bound-water
+    /// diffusion, implicit Biot/Flory-Rehner expulsion (with open-face drip), and implicit
+    /// gas-pressure-driven flow; gas species by binary diffusion and, when `darcy_gas`, by Darcy
+    /// flow (in the boiling regime the gas field is solved implicitly instead).
     fn step_interior_multiphase_fluxes(
         &self,
         cells: &mut [PorousCellState],
         dt_s: f64,
+        bc: BoundaryCondition1d,
         darcy_gas: bool,
+        explicit_vapor_diffusion: bool,
         scratch: &mut PorousScratch1d,
-    ) -> Result<(), PorousError> {
+    ) -> Result<(f64, f64), PorousError> {
         let n = cells.len();
         if n < 2 {
-            return Ok(());
+            return Ok((0.0, 0.0));
         }
         self.sample_cell_transport_into(cells, &mut scratch.snaps);
         let cap = &self.material.capillary;
         let nf = n - 1;
         self.gas_driven_liquid_kg_into(cells, dt_s, scratch)?;
+        self.implicit_liquid_diff_cap_into(cells, dt_s, scratch)?;
+        let face_drip = self.implicit_expulsion_drip_into(cells, dt_s, bc, scratch)?;
         scratch.dm_w.resize(nf, 0.0);
         scratch.dm_w.fill(0.0);
         scratch.dm_v.resize(nf, 0.0);
@@ -2895,6 +2946,8 @@ impl PorousSolver1d {
         let centers = &scratch.centers;
         let snaps = &scratch.snaps;
         let dm_w_pg_faces = &scratch.dm_w_pg;
+        let dm_w_dc_faces = &scratch.dm_w_diff_cap;
+        let dm_w_exp_faces = &scratch.dm_w_exp;
         let dm_w = &mut scratch.dm_w;
         let dm_v = &mut scratch.dm_v;
         let dm_a = &mut scratch.dm_a;
@@ -2909,47 +2962,7 @@ impl PorousSolver1d {
             let sl = snaps[i];
             let sr = snaps[i + 1];
 
-            let krw_f = 0.5 * (sl.k_rw + sr.k_rw);
-            let k_w_perm = k_perm * cap.liquid_permeability_factor;
-            let k_w_mob = area * RHO_WATER_KG_M3 * (krw_f * k_w_perm / MU_WATER_REF_PA_S) / dist;
-            let q_w_suction = k_w_mob * (sr.p_c - sl.p_c);
-            let q_w_exp = -k_w_mob * (sr.p_exp - sl.p_exp);
-            let rho_sb = 0.5 * (sl.rho_s_bulk + sr.rho_s_bulk);
-            let q_w_diff =
-                -area * rho_sb * cap.bound_water_diffusivity_m2_s * (sr.x_w - sl.x_w) / dist;
-
-            // Continuous discrete maximum-principle limiters: capillary suction + bound-water
-            // diffusion relax strictly down saturation differences (bounded by 0.40 * |dm_eq|,
-            // vanishing smoothly at dm_eq = 0); gas-pressure-driven flow comes from the
-            // implicit solve and needs no limiter.
-            let rho_s = self.material.solid_density_kg_m3;
-            let cap_l =
-                (cells[i].porosity(rho_s) * cells[i].volume_m3 * RHO_WATER_KG_M3).max(1.0e-15);
-            let cap_r = (cells[i + 1].porosity(rho_s) * cells[i + 1].volume_m3 * RHO_WATER_KG_M3)
-                .max(1.0e-15);
-            let s_avg = (cells[i].m_w + cells[i + 1].m_w) / (cap_l + cap_r);
-            let dm_eq = cells[i].m_w - s_avg * cap_l;
-            let lim_suction = 0.40 * dm_eq.abs();
-            let dm_w_suction = (dt_s * (q_w_suction + q_w_diff)).clamp(-lim_suction, lim_suction);
-            let dm_w_cap = dm_w_suction + dm_w_pg_faces[i];
-
-            // Biot poroelastic expulsion flux: bounded strictly by donor mobile water and
-            // excess undrained volume so saturated muscle drains smoothly without checkerboarding.
-            let mut dm_w_exp = dt_s * q_w_exp;
-            if dm_w_exp > 0.0 {
-                let v_ex_l = (cells[i].volume_m3
-                    - self.cell_denaturation_target_volume_m3(i, &cells[i]))
-                .max(0.0);
-                let lim = (0.45 * v_ex_l * RHO_WATER_KG_M3).min(0.30 * cells[i].m_w);
-                dm_w_exp = dm_w_exp.min(lim);
-            } else if dm_w_exp < 0.0 {
-                let v_ex_r = (cells[i + 1].volume_m3
-                    - self.cell_denaturation_target_volume_m3(i + 1, &cells[i + 1]))
-                .max(0.0);
-                let lim = (0.45 * v_ex_r * RHO_WATER_KG_M3).min(0.30 * cells[i + 1].m_w);
-                dm_w_exp = dm_w_exp.max(-lim);
-            }
-            dm_w[i] = dm_w_cap + dm_w_exp;
+            dm_w[i] = dm_w_dc_faces[i] + dm_w_pg_faces[i] + dm_w_exp_faces[i];
 
             let krg_f = 0.5 * (sl.k_rg + sr.k_rg);
             let rho_gf = 0.5 * (sl.rho_g + sr.rho_g);
@@ -2975,7 +2988,11 @@ impl PorousSolver1d {
             let lim_jv = 0.40 * m_g_eff * (sl.y_v - sr.y_v).abs();
             let lim_jco2 = 0.40 * m_g_eff * (sl.y_co2 - sr.y_co2).abs();
             let lim_jetoh = 0.40 * m_g_eff * (sl.y_etoh - sr.y_etoh).abs();
-            let dm_j_v = (dt_s * j_v).clamp(-lim_jv, lim_jv);
+            let dm_j_v = if explicit_vapor_diffusion {
+                (dt_s * j_v).clamp(-lim_jv, lim_jv)
+            } else {
+                0.0
+            };
             let dm_j_co2 = (dt_s * j_co2).clamp(-lim_jco2, lim_jco2);
             let dm_j_etoh = (dt_s * j_etoh).clamp(-lim_jetoh, lim_jetoh);
             let dm_j_air = -(dm_j_v + dm_j_co2 + dm_j_etoh);
@@ -3046,6 +3063,11 @@ impl PorousSolver1d {
             |c| c.m_o,
         );
 
+        let mut m_w_before_faces = [0.0_f64; 2];
+        m_w_before_faces[0] = cells[0].m_w;
+        m_w_before_faces[1] = cells[n - 1].m_w;
+        let p_exp_faces = [scratch.snaps[0].p_exp, scratch.snaps[n - 1].p_exp];
+
         self.apply_interior_species_divergence(
             cells,
             &scratch.dm_w,
@@ -3055,7 +3077,310 @@ impl PorousSolver1d {
             &scratch.dm_etoh_v,
             &scratch.dm_o,
         );
+
+        // Apply implicit open-face expulsion drip after interior liquid redistribution so
+        // through-flow from interior cells reaches the face without cell-width throttling.
+        // If a surface cell is already desiccated (`p_exp == 0`), only the juice that flowed
+        // into it during this step passes through as drip (preserving its bound water and
+        // never re-wetting the dry crust).
+        let (mut drip_m, mut drip_h) = (0.0, 0.0);
+        for (slot, idx, raw_out_kg) in [(0, 0, face_drip[0]), (1, n - 1, face_drip[1])] {
+            if raw_out_kg > 0.0 && cells[idx].m_w > 0.0 {
+                let cap_out = if p_exp_faces[slot] > 0.0 {
+                    0.85 * cells[idx].m_w
+                } else {
+                    (cells[idx].m_w - m_w_before_faces[slot]).max(0.0)
+                };
+                let dm_out = raw_out_kg.min(cap_out);
+                if dm_out > 0.0 {
+                    cells[idx].m_w = (cells[idx].m_w - dm_out).max(0.0);
+                    let dh = -dm_out * self.water_enthalpy_janaf_j_kg(cells[idx].temperature_k);
+                    cells[idx].total_enthalpy_j += dh;
+                    drip_m -= dm_out;
+                    drip_h += dh;
+                }
+            }
+        }
+        Ok((drip_m, drip_h))
+    }
+
+    /// Implicit conservative M-matrix solve for interior capillary suction and moisture-dependent
+    /// bound-water diffusion.
+    ///
+    /// Capillary suction always uses Corey cubic relative permeability `k_{rw,cap} = S_e^3` with
+    /// distance-weighted harmonic face resistance so `D_cap(S_e) -> 0` cleanly in a desiccated
+    /// crust (eliminating the `S_e -> 0` capillary singularity when `liquid_relperm_exponent == 0`
+    /// is used for saturated hydrogel expulsion). Bound-water diffusivity is modulated as
+    /// `D_bw * S_e^{bound_water_moisture_exponent}` with harmonic face resistance.
+    fn implicit_liquid_diff_cap_into(
+        &self,
+        cells: &[PorousCellState],
+        dt_s: f64,
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(), PorousError> {
+        let n = cells.len();
+        let nf = n - 1;
+        scratch.dm_w_diff_cap.resize(nf, 0.0);
+        scratch.dm_w_diff_cap.fill(0.0);
+        let cap = &self.material.capillary;
+        let k_w_perm = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        let has_cap = k_w_perm > 0.0 && cap.van_genuchten_p0_pa > 0.0;
+        let has_bw = cap.bound_water_diffusivity_m2_s > 0.0;
+        if !has_cap && !has_bw {
+            return Ok(());
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        scratch.alpha_plus.resize(nf, 0.0);
+        scratch.alpha_minus.resize(nf, 0.0);
+        let mut any_cond = false;
+        for i in 0..nf {
+            let area = self.geometry.face_area_m2(scratch.faces[i + 1]);
+            let d_l = (scratch.faces[i + 1] - scratch.centers[i]).max(1.0e-12);
+            let d_r = (scratch.centers[i + 1] - scratch.faces[i + 1]).max(1.0e-12);
+            let sl = scratch.snaps[i];
+            let sr = scratch.snaps[i + 1];
+
+            let dist = d_l + d_r;
+            let g_cap = if has_cap {
+                let dsw = (sl.s_w - sr.s_w).abs();
+                let dse = (sl.s_e - sr.s_e).abs();
+                if dsw > 1.0e-12 && dse > 1.0e-12 {
+                    // Exact Kirchhoff potential difference across [s_lo, s_hi]:
+                    //   Delta Phi_cap = int_{s_lo}^{s_hi} u^3 (-dP_c/du) du
+                    //                 = s_lo^3 P_c(s_lo) - s_hi^3 P_c(s_hi)
+                    //                   + 3 * int_{s_lo}^{s_hi} u^2 P_c(u) du
+                    // Evaluated with 2-point Gauss-Legendre quadrature. This is finite and
+                    // singularity-free as s_lo -> 0 (vanishing as s_hi^{3 - 1/(nm)}), avoids
+                    // harmonic deadlocking when a dry crust rehydrates during rest, and vanishes
+                    // identically across dry-dry faces.
+                    let (s_lo, s_hi) = if sl.s_e <= sr.s_e {
+                        (sl.s_e, sr.s_e)
+                    } else {
+                        (sr.s_e, sl.s_e)
+                    };
+                    let pc_of_se = |se: f64| -> f64 {
+                        if se <= 1.0e-12 || se >= 1.0 - 1.0e-12 {
+                            return 0.0;
+                        }
+                        let m_vg = 1.0 - 1.0 / cap.van_genuchten_n;
+                        let inv_m = 1.0 / m_vg.max(1.0e-6);
+                        let term = (pow(se, -inv_m) - 1.0).max(0.0);
+                        cap.van_genuchten_p0_pa * pow(term, 1.0 / cap.van_genuchten_n)
+                    };
+                    let mid = 0.5 * (s_lo + s_hi);
+                    let half = 0.5 * (s_hi - s_lo);
+                    let gp = 0.577_350_269_189_625_8 * half;
+                    let u1 = (mid - gp).max(1.0e-9);
+                    let u2 = (mid + gp).max(1.0e-9);
+                    let bdry_lo = if s_lo > 1.0e-9 {
+                        s_lo * s_lo * s_lo * pc_of_se(s_lo)
+                    } else {
+                        0.0
+                    };
+                    let bdry_hi = s_hi * s_hi * s_hi * pc_of_se(s_hi);
+                    let quad = 3.0
+                        * half
+                        * (u1 * u1 * pc_of_se(u1) + u2 * u2 * pc_of_se(u2));
+                    let dphi = (bdry_lo - bdry_hi + quad).max(0.0);
+                    area * RHO_WATER_KG_M3 * (k_w_perm / MU_WATER_REF_PA_S) * (dphi / dsw) / dist
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
+            let g_bw = if has_bw {
+                let p_bw = cap.bound_water_moisture_exponent;
+                // Exact Kirchhoff integral average of S_e^p over [s_l, s_r]:
+                // (s_l^{p+1} - s_r^{p+1}) / ((p+1) * (s_l - s_r)).
+                let f_kirch = if p_bw == 0.0 {
+                    1.0
+                } else if (sl.s_e - sr.s_e).abs() < 1.0e-9 {
+                    pow(0.5 * (sl.s_e + sr.s_e), p_bw)
+                } else {
+                    let pp1 = p_bw + 1.0;
+                    ((pow(sl.s_e, pp1) - pow(sr.s_e, pp1)) / (pp1 * (sl.s_e - sr.s_e))).max(0.0)
+                };
+                let rho_s_f = 2.0 * sl.rho_s_bulk * sr.rho_s_bulk
+                    / (sl.rho_s_bulk + sr.rho_s_bulk).max(1.0e-15);
+                area * rho_s_f * cap.bound_water_diffusivity_m2_s * f_kirch / dist
+            } else {
+                0.0
+            };
+
+            let cap_l =
+                (cells[i].porosity(rho_s) * cells[i].volume_m3 * RHO_WATER_KG_M3).max(1.0e-15);
+            let cap_r = (cells[i + 1].porosity(rho_s) * cells[i + 1].volume_m3 * RHO_WATER_KG_M3)
+                .max(1.0e-15);
+            let m_dry_l = cells[i].total_dry_solid_kg().max(1.0e-15);
+            let m_dry_r = cells[i + 1].total_dry_solid_kg().max(1.0e-15);
+            let ap = g_cap / cap_l + g_bw / m_dry_l;
+            let am = g_cap / cap_r + g_bw / m_dry_r;
+            scratch.alpha_plus[i] = ap;
+            scratch.alpha_minus[i] = am;
+            if ap > 0.0 || am > 0.0 {
+                any_cond = true;
+            }
+        }
+        if !any_cond {
+            return Ok(());
+        }
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.b.resize(n, 1.0);
+        scratch.b.fill(1.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        for i in 0..n {
+            let mut diag = 1.0;
+            if i > 0 {
+                scratch.a[i] = -dt_s * scratch.alpha_plus[i - 1];
+                diag += dt_s * scratch.alpha_minus[i - 1];
+            }
+            if i + 1 < n {
+                scratch.c[i] = -dt_s * scratch.alpha_minus[i];
+                diag += dt_s * scratch.alpha_plus[i];
+            }
+            scratch.b[i] = diag;
+            scratch.rhs[i] = cells[i].m_w;
+        }
+        solve_tridiagonal_into(
+            &scratch.a,
+            &scratch.b,
+            &scratch.c,
+            &scratch.rhs,
+            &mut scratch.tri_c,
+            &mut scratch.tri_d,
+            &mut scratch.tri_x,
+        )?;
+        for i in 0..nf {
+            scratch.dm_w_diff_cap[i] = dt_s
+                * (scratch.alpha_plus[i] * scratch.tri_x[i]
+                    - scratch.alpha_minus[i] * scratch.tri_x[i + 1]);
+        }
         Ok(())
+    }
+
+    /// Implicit Biot/Flory-Rehner denaturation expulsion solve for interior liquid transport and
+    /// open-face drip loss `[inner_drip_out_kg, outer_drip_out_kg]`.
+    fn implicit_expulsion_drip_into(
+        &self,
+        cells: &[PorousCellState],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        scratch: &mut PorousScratch1d,
+    ) -> Result<[f64; 2], PorousError> {
+        let n = cells.len();
+        let nf = n - 1;
+        scratch.dm_w_exp.resize(nf, 0.0);
+        scratch.dm_w_exp.fill(0.0);
+        let cap = &self.material.capillary;
+        let scale = cap.expulsion_pressure_scale_pa;
+        let k_w_perm = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        if scale <= 0.0 || k_w_perm <= 0.0 || !scratch.snaps.iter().any(|s| s.p_exp > 0.0) {
+            return Ok([0.0, 0.0]);
+        }
+        let min_gas_frac = self
+            .material
+            .initial_gas_volume_fraction
+            .clamp(GAS_SATURATION_FLOOR, 0.05);
+        // Positive hydrostatic denaturation pressure squeezes free juice through macro-channels
+        // using the card's `k_rw` attenuated by crust desiccation `(0.20 + 0.80 * S_e^2)`: wet
+        // tissue (`S_e ~ 0.9`) retains ~85% of full permeability, while a case-hardened crust
+        // (`S_e -> 0`) narrows macro-channels to 20% rather than sealing completely.
+        // Cells not actively squeezing (`p_exp == 0`, e.g. desiccated surface crust or cold core)
+        // act as incompressible zero-storage Darcy conduits (`cap_dt = 0`) so expelled juice
+        // passes straight out open faces as pan drippings without soaking the dry crust.
+        let exp_k_rw = |s: CellTransportSnapshot| -> f64 {
+            s.k_rw * (0.20 + 0.80 * s.s_e * s.s_e)
+        };
+        scratch.lam.clear();
+        for i in 0..nf {
+            let area = self.geometry.face_area_m2(scratch.faces[i + 1]);
+            let d_l = (scratch.faces[i + 1] - scratch.centers[i]).max(1.0e-12);
+            let d_r = (scratch.centers[i + 1] - scratch.faces[i + 1]).max(1.0e-12);
+            let k_l = exp_k_rw(scratch.snaps[i]);
+            let k_r = exp_k_rw(scratch.snaps[i + 1]);
+            let r_harm = d_l / k_l.max(1.0e-30) + d_r / k_r.max(1.0e-30);
+            let tau = if r_harm.is_finite() && r_harm > 0.0 {
+                area * RHO_WATER_KG_M3 * (k_w_perm / MU_WATER_REF_PA_S) / r_harm
+            } else {
+                0.0
+            };
+            scratch.lam.push(tau);
+        }
+        let mut tau_face = [0.0_f64; 2];
+        for (slot, idx, mode, face_r) in [
+            (0, 0, bc.inner, scratch.faces[0]),
+            (1, n - 1, bc.outer, scratch.faces[n]),
+        ] {
+            if matches!(mode, FaceFluxMode::Convective { .. }) {
+                let area = self.geometry.face_area_m2(face_r);
+                if area > 0.0 {
+                    let d_face = (face_r - scratch.centers[idx]).abs().max(1.0e-5);
+                    tau_face[slot] = area
+                        * RHO_WATER_KG_M3
+                        * (exp_k_rw(scratch.snaps[idx]) * k_w_perm / MU_WATER_REF_PA_S)
+                        / d_face;
+                }
+            }
+        }
+        if tau_face[0] <= 0.0 && tau_face[1] <= 0.0 {
+            return Ok([0.0, 0.0]);
+        }
+        scratch.a.resize(n, 0.0);
+        scratch.a.fill(0.0);
+        scratch.b.resize(n, 1.0);
+        scratch.b.fill(1.0);
+        scratch.c.resize(n, 0.0);
+        scratch.c.fill(0.0);
+        scratch.rhs.resize(n, 0.0);
+        scratch.rhs.fill(0.0);
+        for i in 0..n {
+            let p0 = scratch.snaps[i].p_exp;
+            let cap_dt = if p0 > 0.0 {
+                let v_eq = self
+                    .cell_denaturation_target_volume_m3(i, &cells[i])
+                    .max(1.0e-18);
+                let c_exp = v_eq * (1.0 - min_gas_frac) * RHO_WATER_KG_M3 / (3.0 * scale);
+                c_exp / dt_s
+            } else {
+                0.0
+            };
+            let lo = if i > 0 { scratch.lam[i - 1] } else { 0.0 };
+            let hi = if i + 1 < n { scratch.lam[i] } else { 0.0 };
+            let tf = (if i == 0 { tau_face[0] } else { 0.0 })
+                + (if i + 1 == n { tau_face[1] } else { 0.0 });
+            let diag = cap_dt + lo + hi + tf;
+            if diag > 0.0 {
+                scratch.a[i] = -lo / diag;
+                scratch.b[i] = 1.0;
+                scratch.c[i] = -hi / diag;
+                scratch.rhs[i] = cap_dt * p0 / diag;
+            } else {
+                scratch.b[i] = 1.0;
+                scratch.rhs[i] = 0.0;
+            }
+        }
+        solve_tridiagonal_into(
+            &scratch.a,
+            &scratch.b,
+            &scratch.c,
+            &scratch.rhs,
+            &mut scratch.tri_c,
+            &mut scratch.tri_d,
+            &mut scratch.tri_x,
+        )?;
+        for i in 0..nf {
+            scratch.dm_w_exp[i] =
+                scratch.lam[i] * (scratch.tri_x[i] - scratch.tri_x[i + 1]) * dt_s;
+        }
+        Ok([
+            (tau_face[0] * scratch.tri_x[0] * dt_s).max(0.0),
+            (tau_face[1] * scratch.tri_x[n - 1] * dt_s).max(0.0),
+        ])
     }
 
     fn gas_driven_liquid_kg_into(
@@ -3086,17 +3411,23 @@ impl PorousSolver1d {
                 .push(v_cond * min_gas_frac / (1.0 - min_gas_frac));
         }
         let k_w = cap.intrinsic_permeability_m2 * cap.liquid_permeability_factor;
+        let eff_k_rw = |s: CellTransportSnapshot| -> f64 {
+            s.k_rw.min(s.s_e * s.s_e * s.s_e)
+        };
         scratch.lam.clear();
         for i in 0..n - 1 {
-            let dist = (scratch.centers[i + 1] - scratch.centers[i]).max(1.0e-12);
-            scratch.lam.push(
-                self.geometry.face_area_m2(scratch.faces[i + 1])
-                    * 0.5
-                    * (scratch.snaps[i].k_rw + scratch.snaps[i + 1].k_rw)
-                    * k_w
-                    / MU_WATER_REF_PA_S
-                    / dist,
-            );
+            let d_l = (scratch.faces[i + 1] - scratch.centers[i]).max(1.0e-12);
+            let d_r = (scratch.centers[i + 1] - scratch.faces[i + 1]).max(1.0e-12);
+            let k_l = eff_k_rw(scratch.snaps[i]);
+            let k_r = eff_k_rw(scratch.snaps[i + 1]);
+            let r_harm = d_l / k_l.max(1.0e-30) + d_r / k_r.max(1.0e-30);
+            let lam_i = if r_harm.is_finite() && r_harm > 0.0 {
+                self.geometry.face_area_m2(scratch.faces[i + 1]) * (k_w / MU_WATER_REF_PA_S)
+                    / r_harm
+            } else {
+                0.0
+            };
+            scratch.lam.push(lam_i);
         }
         scratch.dm_w_pg.resize(n - 1, 0.0);
         if k_w <= 0.0 || scratch.lam.iter().all(|&l| l <= 0.0) {
@@ -3155,14 +3486,15 @@ impl PorousSolver1d {
         for (idx, c) in cells.iter().enumerate() {
             let phi = c.porosity(rho_s);
             let (s_w, s_ice, s_o, s_g) = c.saturations(rho_s);
-            let (_, p_c, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+            let (s_e, _, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
             let (p_g, _, _, _) = c.gas_pressures_pa(rho_s);
             let p_exp = self.cell_expulsion_pressure_pa(idx, c);
             let m_gas = (c.m_v + c.m_a + c.m_co2 + c.m_etoh_v).max(1.0e-18);
             let v_gas = (phi * s_g * c.volume_m3).max(1.0e-18);
             snaps.push(CellTransportSnapshot {
+                s_w,
+                s_e,
                 p_g,
-                p_c,
                 p_exp,
                 k_rw,
                 k_rg,
@@ -3174,7 +3506,6 @@ impl PorousSolver1d {
                 y_v: c.m_v / m_gas,
                 y_co2: c.m_co2 / m_gas,
                 y_etoh: c.m_etoh_v / m_gas,
-                x_w: c.dry_basis_water(),
                 rho_s_bulk: c.total_dry_solid_kg() / c.volume_m3,
             });
         }
@@ -3261,6 +3592,360 @@ impl PorousSolver1d {
         }
     }
 
+    /// Coupled implicit M-matrix solve for interior Fickian water-vapor diffusion through porous
+    /// media, Clausius-Clapeyron-damped local non-equilibrium evaporation, and open-face
+    /// convective vapor exchange (with condensate film runoff when condensing past pore capacity).
+    ///
+    /// Solving `p_v[0..n]` implicitly across the whole column allows water vapor evaporated at a
+    /// subsurface wet-dry front to diffuse smoothly across one or many sub-millimetre dry crust
+    /// cells in a single step without explicit CFL throttling, while preserving exact discrete
+    /// mass conservation, non-negative `m_w` and `m_v`, and First-Law enthalpy closure.
+    #[allow(clippy::too_many_lines)]
+    fn step_implicit_vapor_and_evaporation(
+        &self,
+        cells: &mut [PorousCellState],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        scratch: &mut PorousScratch1d,
+    ) -> Result<(f64, f64, [Option<(f64, f64)>; 2]), PorousError> {
+        let n = cells.len();
+        if n == 0 {
+            return Ok((0.0, 0.0, [None, None]));
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        let cap = &self.material.capillary;
+        let k_evap = cap.evaporation_rate_coeff_per_s;
+
+        // Interior harmonic Fickian vapor diffusion conductances g_v [kg/(s Pa)].
+        // Bulk cells use Bruggeman gas-phase connectivity `m = phi * S_g^2 * tau * D_v`, so wet
+        // cores (`S_g <= 0.15`) resist sub-boiling vapor short-circuiting. At a receding wet-dry
+        // front (wet cell facing a gas-percolating dry neighbor), the liquid meniscus sits at
+        // `(1 - S_e) * d` behind the shared face rather than at the center of the wet cell,
+        // eliminating finite-volume cell-width throttling on coarse vs fine grids.
+        let nf = n.saturating_sub(1);
+        scratch.tau.clear();
+        for i in 0..nf {
+            let area = self.geometry.face_area_m2(scratch.faces[i + 1]);
+            let d_l = (scratch.faces[i + 1] - scratch.centers[i]).max(1.0e-12);
+            let d_r = (scratch.centers[i + 1] - scratch.faces[i + 1]).max(1.0e-12);
+            let phi_l = cells[i].porosity(rho_s);
+            let phi_r = cells[i + 1].porosity(rho_s);
+            let (sw_l, sice_l, so_l, sg_l) = cells[i].saturations(rho_s);
+            let (sw_r, sice_r, so_r, sg_r) = cells[i + 1].saturations(rho_s);
+            let (se_l, _, _, _) = cap.evaluate_four_phase(sw_l, sice_l, so_l, sg_l);
+            let (se_r, _, _, _) = cap.evaluate_four_phase(sw_r, sice_r, so_r, sg_r);
+            let t_f = 0.5 * (cells[i].temperature_k + cells[i + 1].temperature_k).max(150.0);
+            let half_res = |d: f64, phi_s: f64, sg_s: f64, se_s: f64, sg_other: f64| -> f64 {
+                let m_self = phi_s * (sg_s * sg_s) * cap.gas_tortuosity * D_VAPOR_AIR_REF_M2_S;
+                let r_bulk = if m_self > 1.0e-30 {
+                    d / m_self
+                } else {
+                    f64::INFINITY
+                };
+                let perc_other = ((sg_other - 0.15).max(0.0) / 0.35).min(1.0);
+                if perc_other > 0.0 && se_s > 0.0 {
+                    let m_open = (phi_s
+                        * (sg_other * sg_other)
+                        * cap.gas_tortuosity
+                        * D_VAPOR_AIR_REF_M2_S)
+                        .max(m_self);
+                    let r_front = if m_open > 1.0e-30 {
+                        (1.0 - se_s) * d / m_open
+                    } else {
+                        f64::INFINITY
+                    };
+                    (1.0 - perc_other) * r_bulk + perc_other * r_bulk.min(r_front)
+                } else {
+                    r_bulk
+                }
+            };
+            let r_tot = half_res(d_l, phi_l, sg_l, se_l, sg_r)
+                + half_res(d_r, phi_r, sg_r, se_r, sg_l);
+            let g_v = if r_tot.is_finite() && r_tot > 0.0 {
+                area * (MOLAR_MASS_H2O_KG_MOL / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_f)) / r_tot
+            } else {
+                0.0
+            };
+            scratch.tau.push(g_v);
+        }
+
+        // Open-face convective vapor conductances g_face [kg/(s Pa)] and ambient vapor pressures.
+        let mut g_face_orig = [0.0_f64; 2];
+        let mut g_face_active = [0.0_f64; 2];
+        let mut p_amb_face = [0.0_f64; 2];
+        let mut t_amb_face = [298.15_f64; 2];
+        let mut area_face = [0.0_f64; 2];
+        let mut max_cond_face = [0.0_f64; 2];
+        let mut face_condensing_film = [false; 2];
+        let mut face_raw_cond_kg = [0.0_f64; 2];
+        for (slot, idx, mode, face_r) in [
+            (0, 0, bc.inner, scratch.faces[0]),
+            (1, n - 1, bc.outer, scratch.faces[n]),
+        ] {
+            if let FaceFluxMode::Convective {
+                h_mass_m_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                ..
+            } = mode
+                && h_mass_m_s > 0.0
+            {
+                let area = self.geometry.face_area_m2(face_r);
+                if area > 0.0 {
+                    let t_film = 0.5 * (cells[idx].temperature_k + t_ambient_k).max(150.0);
+                    let gf = area * h_mass_m_s * MOLAR_MASS_H2O_KG_MOL
+                        / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film);
+                    let phi = cells[idx].porosity(rho_s);
+                    let (_, _, _, s_g) = cells[idx].saturations(rho_s);
+                    let max_cond = (0.25
+                        * phi
+                        * (s_g - GAS_SATURATION_FLOOR).max(0.0)
+                        * cells[idx].volume_m3
+                        * RHO_WATER_KG_M3)
+                        .max(0.0);
+                    g_face_orig[slot] = gf;
+                    g_face_active[slot] = gf;
+                    p_amb_face[slot] = p_vapor_ambient_pa;
+                    t_amb_face[slot] = t_ambient_k;
+                    area_face[slot] = area;
+                    max_cond_face[slot] = max_cond;
+                }
+            }
+        }
+
+        // Cell vapor capacitances c_v = V_gas * M_w / (R T) [kg/Pa], starting partial pressures,
+        // equilibrium vapor pressures, and local phase-equilibrium evaporation conductances.
+        // In wet tissue (s_w > 0), liquid equilibrates locally with pore vapor across the wetted
+        // pore surface and open convective face, damped on the thermal penetration depth so
+        // thin crust cells never overshoot wet-bulb temperature or throttle evaporation by dx.
+        scratch.c_gas.clear();
+        scratch.p0.clear();
+        scratch.p_out.clear(); // reuse for p_v_eq[i]
+        scratch.v_floor.clear(); // reuse for g_evap_eff[i] [kg/(s Pa)]
+        scratch.lam.clear(); // reuse for g_cond_cap[i] [kg/(s Pa)] (bounded sorption)
+        scratch.limit_masses.clear(); // reuse for max_evap_kg[i]
+        scratch.limit_out.clear(); // reuse for fixed_evap_rate[i] [kg/s] (NaN => linear)
+        for (i, cell) in cells.iter().enumerate() {
+            let phi = cell.porosity(rho_s);
+            let (_, _, _, s_g) = cell.saturations(rho_s);
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let t_k = cell.temperature_k.max(150.0);
+            let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_k;
+            let c_v = (v_gas * MOLAR_MASS_H2O_KG_MOL / rt).max(1.0e-30);
+            let p_v0 = cell.m_v / c_v;
+            let aw = self.cell_water_activity(cell);
+            let p_v_eq = aw * saturation_vapor_pressure_water_pa(t_k);
+            // Bounded single-cell vapor relaxation rate `<= c_v / dt` matching
+            // `step_local_evaporation`: applies to dry glassy sorption/condensation so an
+            // empty dry crust cannot act as an infinite vapor vacuum sink.
+            let g_pore = if k_evap > 0.0 {
+                (k_evap * c_v) / (1.0 + dt_s * k_evap)
+            } else {
+                0.0
+            };
+            let g_evap = if k_evap > 0.0 && cell.m_w > 0.0 {
+                // Smoothly hand off evaporation to `step_implicit_gas_and_boiling` as a wet cell
+                // reaches its atmospheric boiling point (`p_v_eq -> p_atm`, air fraction `y_a -> 0`),
+                // preventing double-counted vapor escape and artificial core depressurization in
+                // boiling zones (e.g. air frying and high-heat searing).
+                let p_atm = self.material.ambient_pressure_pa.max(1.0);
+                let sub_boil = ((p_atm - p_v_eq) / (0.05 * p_atm)).clamp(0.0, 1.0);
+                let g_open_face = (if i == 0 { g_face_orig[0] } else { 0.0 })
+                    + (if i + 1 == n { g_face_orig[1] } else { 0.0 });
+                // Evaporation from liquid water draws from the dense liquid phase across the
+                // total pore volume (`phi * V`) plus open-face area; natural slowdown as the
+                // crust desiccates comes from the GAB isotherm (`a_w(X_w) -> 0`) and its exact
+                // sorption Jacobian `dp_{v,eq}/dm_w` together with thermal-penetration damping.
+                let g_pore_evap =
+                    sub_boil * k_evap * (phi * cell.volume_m3 * MOLAR_MASS_H2O_KG_MOL / rt);
+                let g_raw = g_pore.max(g_pore_evap) + sub_boil * 50.0 * g_open_face;
+                let h_fg = (self.vapor_enthalpy_janaf_j_kg(t_k)
+                    - self.water_enthalpy_janaf_j_kg(t_k))
+                .max(2.0e6);
+                let c_cell = self.cell_heat_capacity_j_k(cell, t_k).max(1.0e-12);
+                let k_th = self.cell_thermal_conductivity_w_m_k(cell, t_k);
+                let rho_cp = (c_cell / cell.volume_m3.max(1.0e-18)).max(1.0e5);
+                let l_th = sqrt((k_th / rho_cp * dt_s).max(1.0e-12));
+                let a_mid = 0.5
+                    * (self.geometry.face_area_m2(scratch.faces[i])
+                        + self.geometry.face_area_m2(scratch.faces[i + 1]));
+                let c_eff = c_cell.max(rho_cp * a_mid * l_th);
+                let dp_dt = p_v_eq * (MOLAR_MASS_H2O_KG_MOL * h_fg) / (rt * t_k);
+                let x_w = cell.dry_basis_water();
+                let dx_probe = (0.05 * x_w).max(1.0e-4);
+                let mut probe = *cell;
+                let m_dry = cell.total_dry_solid_kg().max(1.0e-15);
+                probe.m_w = (x_w + dx_probe) * m_dry;
+                let aw_hi = self.cell_water_activity(&probe);
+                let daw_dx = ((aw_hi - aw) / dx_probe).max(0.0);
+                let dp_dmw = saturation_vapor_pressure_water_pa(t_k) * daw_dx / m_dry;
+                g_raw / (1.0 + dt_s * g_raw * ((h_fg / c_eff) * dp_dt + dp_dmw))
+            } else {
+                0.0
+            };
+            scratch.c_gas.push(c_v);
+            scratch.p0.push(p_v0);
+            scratch.p_out.push(p_v_eq);
+            scratch.v_floor.push(g_evap);
+            scratch.lam.push(g_pore);
+            scratch.limit_masses.push(0.85 * cell.m_w);
+            scratch.limit_out.push(f64::NAN);
+        }
+
+        scratch.a.resize(n, 0.0);
+        scratch.b.resize(n, 1.0);
+        scratch.c.resize(n, 0.0);
+        scratch.rhs.resize(n, 0.0);
+
+        // Solve linear M-matrix; iterate at most 6 times to enforce liquid depletion caps (m_w >= 0),
+        // bounded dry-pore condensation/adsorption, and open-face condensation film runoff.
+        for _iter in 0..6 {
+            for i in 0..n {
+                let c_dt = scratch.c_gas[i] / dt_s;
+                let lo = if i > 0 { scratch.tau[i - 1] } else { 0.0 };
+                let hi = if i + 1 < n { scratch.tau[i] } else { 0.0 };
+                let (gf, gf_pamb) = {
+                    let mut g = 0.0;
+                    let mut gp = 0.0;
+                    if i == 0 {
+                        g += g_face_active[0];
+                        gp += g_face_active[0] * p_amb_face[0];
+                    }
+                    if i + 1 == n {
+                        g += g_face_active[1];
+                        gp += g_face_active[1] * p_amb_face[1];
+                    }
+                    (g, gp)
+                };
+                let (ge, ge_rhs) = if scratch.limit_out[i].is_nan() {
+                    (scratch.v_floor[i], scratch.v_floor[i] * scratch.p_out[i])
+                } else {
+                    (0.0, scratch.limit_out[i])
+                };
+                let diag = (c_dt + lo + hi + gf + ge).max(f64::MIN_POSITIVE);
+                scratch.a[i] = -lo / diag;
+                scratch.b[i] = 1.0;
+                scratch.c[i] = -hi / diag;
+                scratch.rhs[i] = (c_dt * scratch.p0[i] + gf_pamb + ge_rhs) / diag;
+            }
+            solve_tridiagonal_into(
+                &scratch.a,
+                &scratch.b,
+                &scratch.c,
+                &scratch.rhs,
+                &mut scratch.tri_c,
+                &mut scratch.tri_d,
+                &mut scratch.tri_x,
+            )?;
+
+            let mut changed = false;
+            for i in 0..n {
+                if scratch.limit_out[i].is_nan() && scratch.v_floor[i] > 0.0 {
+                    let dm_evap = dt_s * scratch.v_floor[i] * (scratch.p_out[i] - scratch.tri_x[i]);
+                    if dm_evap > scratch.limit_masses[i] {
+                        scratch.limit_out[i] = scratch.limit_masses[i] / dt_s;
+                        changed = true;
+                    } else if dm_evap < 0.0 && scratch.v_floor[i] > scratch.lam[i] {
+                        // Internal condensation/adsorption uses bounded single-cell relaxation.
+                        scratch.v_floor[i] = scratch.lam[i];
+                        changed = true;
+                    }
+                }
+            }
+            for (slot, idx) in [(0, 0), (1, n - 1)] {
+                if g_face_active[slot] > 0.0 {
+                    let dm_in =
+                        dt_s * g_face_active[slot] * (p_amb_face[slot] - scratch.tri_x[idx]);
+                    if dm_in > 0.0 {
+                        let raw_cond = dt_s
+                            * g_face_orig[slot]
+                            * (p_amb_face[slot] - scratch.p_out[idx]).max(0.0);
+                        face_condensing_film[slot] = true;
+                        face_raw_cond_kg[slot] = raw_cond.max(dm_in);
+                        g_face_active[slot] = 0.0;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        // Apply exact conservative interior vapor diffusion fluxes (with upwind vapor enthalpy).
+        for i in 0..nf {
+            let dm = dt_s * scratch.tau[i] * (scratch.tri_x[i] - scratch.tri_x[i + 1]);
+            let t_l = cells[i].temperature_k;
+            let t_r = cells[i + 1].temperature_k;
+            let (left, right) = cells.split_at_mut(i + 1);
+            let cl = &mut left[i];
+            let cr = &mut right[0];
+            let h_up = if dm >= 0.0 {
+                self.vapor_enthalpy_janaf_j_kg(t_l)
+            } else {
+                self.vapor_enthalpy_janaf_j_kg(t_r)
+            };
+            cl.m_v -= dm;
+            cr.m_v += dm;
+            cl.total_enthalpy_j -= dm * h_up;
+            cr.total_enthalpy_j += dm * h_up;
+        }
+
+        // Apply local phase change (m_w <-> m_v at strictly constant cell total enthalpy H_i).
+        for i in 0..n {
+            let dm_evap = if scratch.limit_out[i].is_nan() {
+                dt_s * scratch.v_floor[i] * (scratch.p_out[i] - scratch.tri_x[i])
+            } else {
+                scratch.limit_out[i] * dt_s
+            };
+            let dm_clamped = dm_evap.clamp(-cells[i].m_v.max(0.0), cells[i].m_w);
+            cells[i].m_w = (cells[i].m_w - dm_clamped).max(0.0);
+            cells[i].m_v = (cells[i].m_v + dm_clamped).max(0.0);
+        }
+
+        // Apply open-face vapor exchange (evaporation out of m_v, or condensation into m_w + film).
+        let (mut bdry_m, mut bdry_h) = (0.0, 0.0);
+        let mut films = [None, None];
+        for (slot, idx) in [(0, 0), (1, n - 1)] {
+            if face_condensing_film[slot] {
+                let raw_dm_v = face_raw_cond_kg[slot];
+                let dm_v = raw_dm_v.min(max_cond_face[slot]);
+                films[slot] = self.condensate_film(
+                    &cells[idx],
+                    (raw_dm_v - dm_v).max(0.0),
+                    area_face[slot],
+                    dt_s,
+                    t_amb_face[slot],
+                    p_amb_face[slot],
+                );
+                cells[idx].m_w += dm_v;
+                let dh = dm_v * self.vapor_enthalpy_janaf_j_kg(t_amb_face[slot]);
+                cells[idx].total_enthalpy_j += dh;
+                bdry_m += dm_v;
+                bdry_h += dh;
+            } else if g_face_active[slot] > 0.0 {
+                let dm_in = dt_s * g_face_active[slot] * (p_amb_face[slot] - scratch.tri_x[idx]);
+                if dm_in < 0.0 {
+                    let take_v = (-dm_in).min(cells[idx].m_v);
+                    cells[idx].m_v = (cells[idx].m_v - take_v).max(0.0);
+                    let take_w = ((-dm_in) - take_v).min(cells[idx].m_w);
+                    cells[idx].m_w = (cells[idx].m_w - take_w).max(0.0);
+                    let actual_in = -(take_v + take_w);
+                    let dh = actual_in * self.vapor_enthalpy_janaf_j_kg(cells[idx].temperature_k);
+                    cells[idx].total_enthalpy_j += dh;
+                    bdry_m += actual_in;
+                    bdry_h += dh;
+                }
+            }
+        }
+        for cell in cells.iter_mut() {
+            if cell.m_v < 0.0 && cell.m_v > -1.0e-18 {
+                cell.m_v = 0.0;
+            }
+        }
+        Ok((bdry_m, bdry_h, films))
+    }
+
     /// Mass across the open faces: vapour exchange with the surroundings, drip, oil uptake and,
     /// when `vent_gas`, pore gas venting (in the boiling regime the implicit gas step vents).
     /// Returns the mass and stream enthalpy in, and the inner and outer faces' condensate films
@@ -3272,6 +3957,7 @@ impl PorousSolver1d {
         dt_s: f64,
         bc: BoundaryCondition1d,
         vent_gas: bool,
+        do_water_vapor_exchange: bool,
     ) -> (f64, f64, [Option<(f64, f64)>; 2]) {
         let mut tot_m = 0.0;
         let mut tot_h = 0.0;
@@ -3300,6 +3986,7 @@ impl PorousSolver1d {
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 vent_gas,
+                do_water_vapor_exchange,
             );
             tot_m += m;
             tot_h += h;
@@ -3328,6 +4015,7 @@ impl PorousSolver1d {
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 vent_gas,
+                do_water_vapor_exchange,
             );
             tot_m += m;
             tot_h += h;
@@ -3350,6 +4038,7 @@ impl PorousSolver1d {
         surface_oil_film: bool,
         oil_conductance_m_per_pa_s: f64,
         vent_gas: bool,
+        do_water_vapor_exchange: bool,
     ) -> (f64, f64, Option<(f64, f64)>) {
         if area_m2 <= 0.0 {
             return (0.0, 0.0, None);
@@ -3363,54 +4052,53 @@ impl PorousSolver1d {
         let mut film = None;
 
         // 1. Convective vapor exchange (positive INTO cell; bounded so m_v + m_w >= 0).
-        //    Thermodynamic surface vapor pressure is strictly a_w * P_sat(T) (excess pore
-        //    gas overpressure is vented separately by Darcy bulk gas venting below).
+        //    When `do_water_vapor_exchange` is false, water vapor was already solved implicitly
+        //    in `step_implicit_vapor_and_evaporation` alongside pore diffusion and evaporation.
         if h_mass_m_s > 0.0 {
-            let aw = self.cell_water_activity(cell);
-            let p_v_surf = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
-            let raw_dm_v = dt_s
-                * area_m2
-                * h_mass_m_s
-                * (p_vapor_ambient_pa - p_v_surf)
-                * MOLAR_MASS_H2O_KG_MOL
-                / rt;
-            // Evaporative flux can draw from cell vapor + mobile surface water;
-            // condensation cannot overfill the surface cell's open gas pore volume.
-            let max_out = 0.85 * (cell.m_v + cell.m_w);
-            let phi = cell.porosity(rho_s);
-            let (_, _, _, s_g) = cell.saturations(rho_s);
-            let max_condense = (0.25
-                * phi
-                * (s_g - GAS_SATURATION_FLOOR).max(0.0)
-                * cell.volume_m3
-                * RHO_WATER_KG_M3)
-                .max(0.0);
-            let dm_v = raw_dm_v.clamp(-max_out, max_condense);
-            // What the pores cannot take still condenses, gives up its heat and runs off.
-            film = self.condensate_film(
-                cell,
-                raw_dm_v - dm_v.max(0.0),
-                area_m2,
-                dt_s,
-                t_ambient_k,
-                p_vapor_ambient_pa,
-            );
-            if dm_v >= 0.0 {
-                cell.m_w += dm_v; // condensation wets surface
-            } else {
-                let take_v = (-dm_v).min(cell.m_v);
-                cell.m_v -= take_v;
-                let take_w = ((-dm_v) - take_v).min(cell.m_w);
-                cell.m_w -= take_w;
+            if do_water_vapor_exchange {
+                let aw = self.cell_water_activity(cell);
+                let p_v_surf = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
+                let raw_dm_v = dt_s
+                    * area_m2
+                    * h_mass_m_s
+                    * (p_vapor_ambient_pa - p_v_surf)
+                    * MOLAR_MASS_H2O_KG_MOL
+                    / rt;
+                let max_out = 0.85 * (cell.m_v + cell.m_w);
+                let phi = cell.porosity(rho_s);
+                let (_, _, _, s_g) = cell.saturations(rho_s);
+                let max_condense = (0.25
+                    * phi
+                    * (s_g - GAS_SATURATION_FLOOR).max(0.0)
+                    * cell.volume_m3
+                    * RHO_WATER_KG_M3)
+                    .max(0.0);
+                let dm_v = raw_dm_v.clamp(-max_out, max_condense);
+                film = self.condensate_film(
+                    cell,
+                    raw_dm_v - dm_v.max(0.0),
+                    area_m2,
+                    dt_s,
+                    t_ambient_k,
+                    p_vapor_ambient_pa,
+                );
+                if dm_v >= 0.0 {
+                    cell.m_w += dm_v; // condensation wets surface
+                } else {
+                    let take_v = (-dm_v).min(cell.m_v);
+                    cell.m_v -= take_v;
+                    let take_w = ((-dm_v) - take_v).min(cell.m_w);
+                    cell.m_w -= take_w;
+                }
+                let h_v_stream = if dm_v >= 0.0 {
+                    self.vapor_enthalpy_janaf_j_kg(t_ambient_k)
+                } else {
+                    self.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
+                };
+                cell.total_enthalpy_j += dm_v * h_v_stream;
+                dm_sum += dm_v;
+                dh_sum += dm_v * h_v_stream;
             }
-            let h_v_stream = if dm_v >= 0.0 {
-                self.vapor_enthalpy_janaf_j_kg(t_ambient_k)
-            } else {
-                self.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
-            };
-            cell.total_enthalpy_j += dm_v * h_v_stream;
-            dm_sum += dm_v;
-            dh_sum += dm_v * h_v_stream;
 
             // Ethanol vapor venting to kitchen_gas_v1::C2H5OH.
             if cell.m_etoh_v > 0.0 && p_etoh > 0.0 {
@@ -3440,19 +4128,28 @@ impl PorousSolver1d {
             }
         }
 
-        // 2. Pressure-driven Darcy bulk gas venting & superheated boiling escape on open faces
-        //    (active whenever boundary is open to gas or frying oil, i.e., h_mass > 0 or oil film).
-        if vent_gas && (h_mass_m_s > 0.0 || surface_oil_film) {
-            let (dm_vent, dh_vent) =
-                self.apply_face_gas_pressure_venting(cell, area_m2, dt_s, p_ambient_pa);
+        // 2. Pressure-driven Darcy bulk gas exchange & superheated boiling escape on open faces
+        //    (venting when P_g > P_ambient; ambient air inflow into oil-free dry pores when
+        //    P_g < P_ambient so drying crusts do not drop into a vacuum).
+        let allow_air_inflow = !surface_oil_film && h_mass_m_s > 0.0;
+        if (vent_gas && (h_mass_m_s > 0.0 || surface_oil_film)) || allow_air_inflow {
+            let (dm_vent, dh_vent) = self.apply_face_gas_pressure_venting(
+                cell,
+                area_m2,
+                dt_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                vent_gas && (h_mass_m_s > 0.0 || surface_oil_film),
+                allow_air_inflow,
+            );
             dm_sum += dm_vent;
             dh_sum += dh_vent;
         }
 
-        // 3. Denaturation drip-loss expulsion of free water + 4. Post-fry oil imbibition.
-        let (dm_drip, dh_drip) = self.apply_face_drip_expulsion(cell_idx, cell, area_m2, dt_s);
-        dm_sum += dm_drip;
-        dh_sum += dh_drip;
+        // 3. Denaturation drip-loss expulsion is solved implicitly in
+        //    `step_interior_multiphase_fluxes`; keep cell_idx used only for post-fry oil below.
+        let _ = cell_idx;
 
         if surface_oil_film && oil_conductance_m_per_pa_s > 0.0 {
             let (p_g_now, _, _, _) = cell.gas_pressures_pa(rho_s);
@@ -3484,12 +4181,17 @@ impl PorousSolver1d {
         area_m2 * (k_rg_surf * cap.intrinsic_permeability_m2 / MU_GAS_REF_PA_S) / dr_surf
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_face_gas_pressure_venting(
         &self,
         cell: &mut PorousCellState,
         area_m2: f64,
         dt_s: f64,
+        t_ambient_k: f64,
+        p_vapor_ambient_pa: f64,
         p_ambient_pa: f64,
+        allow_vent_out: bool,
+        allow_air_inflow: bool,
     ) -> (f64, f64) {
         let cap = &self.material.capillary;
         if cap.intrinsic_permeability_m2 <= 0.0 {
@@ -3502,10 +4204,11 @@ impl PorousSolver1d {
         let mut dm_sum = 0.0;
         let mut dh_sum = 0.0;
 
-        // A. Darcy bulk gas venting whenever pore gas pressure exceeds ambient (P_g > P_ambient).
+        // A. Darcy bulk gas exchange: vent out when P_g > P_ambient; draw ambient air in on
+        //    unsealed dry-air faces when P_g < P_ambient so drying pores stay near P_ambient.
         let (p_g, _, _, _) = cell.gas_pressures_pa(rho_s);
         let m_gas = cell.m_v + cell.m_a + cell.m_co2 + cell.m_etoh_v;
-        if p_g > p_ambient_pa && m_gas > 1.0e-18 {
+        if allow_vent_out && p_g > p_ambient_pa && m_gas > 1.0e-18 {
             let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
             let rho_g = m_gas / v_gas;
             let raw_out = dt_s * rho_g * g_vol * (p_g - p_ambient_pa);
@@ -3528,12 +4231,40 @@ impl PorousSolver1d {
             cell.total_enthalpy_j += dh;
             dm_sum -= dm_out;
             dh_sum += dh;
+        } else if allow_air_inflow && p_g < p_ambient_pa && p_ambient_pa > 0.0 {
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let p_v_amb = p_vapor_ambient_pa.clamp(0.0, p_ambient_pa);
+            let p_a_amb = (p_ambient_pa - p_v_amb).max(0.0);
+            let rt_amb = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_ambient_k.max(150.0);
+            let rho_v_amb = p_v_amb * MOLAR_MASS_H2O_KG_MOL / rt_amb;
+            let rho_a_amb = p_a_amb * MOLAR_MASS_AIR_KG_MOL / rt_amb;
+            let rho_amb = (rho_v_amb + rho_a_amb).max(1.0e-12);
+            let y_v_amb = rho_v_amb / rho_amb;
+            let y_a_amb = 1.0 - y_v_amb;
+            // Effective molar mass of incoming ambient gas to bound exact pressure equilibration.
+            let inv_m_amb = y_v_amb / MOLAR_MASS_H2O_KG_MOL + y_a_amb / MOLAR_MASS_AIR_KG_MOL;
+            let dm_eq = ((p_ambient_pa - p_g) * v_gas
+                / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * cell.temperature_k.max(150.0) * inv_m_amb))
+                .max(0.0);
+            let raw_in = dt_s * rho_amb * g_vol * (p_ambient_pa - p_g);
+            let dm_in = raw_in.min(dm_eq);
+            if dm_in > 0.0 {
+                let dv = dm_in * y_v_amb;
+                let da = dm_in * y_a_amb;
+                cell.m_v += dv;
+                cell.m_a += da;
+                let dh = dv * self.vapor_enthalpy_janaf_j_kg(t_ambient_k)
+                    + da * (CP_DRY_AIR_J_KG_K * (t_ambient_k - JANAF_REFERENCE_TEMPERATURE_K));
+                cell.total_enthalpy_j += dh;
+                dm_sum += dm_in;
+                dh_sum += dh;
+            }
         }
 
         // B. Superheated Darcy boiling escape when a_w * P_sat(T) > P_ambient (e.g. deep frying):
         //    continuous liquid->vapor escape throttled in series by evaporation kinetics, Darcy
         //    permeability, and Clausius-Clapeyron superheat enthalpy above local boiling point.
-        if cap.evaporation_rate_coeff_per_s > 0.0 && cell.m_w > 0.0 {
+        if allow_vent_out && cap.evaporation_rate_coeff_per_s > 0.0 && cell.m_w > 0.0 {
             let aw = self.cell_water_activity(cell);
             let p_v_eq = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
             if p_v_eq > p_ambient_pa {
@@ -3570,41 +4301,6 @@ impl PorousSolver1d {
         (dm_sum, dh_sum)
     }
 
-    fn apply_face_drip_expulsion(
-        &self,
-        cell_idx: usize,
-        cell: &mut PorousCellState,
-        area_m2: f64,
-        dt_s: f64,
-    ) -> (f64, f64) {
-        let rho_s = self.material.solid_density_kg_m3;
-        let p_exp = self.cell_expulsion_pressure_pa(cell_idx, cell);
-        if p_exp <= 0.0
-            || self.material.capillary.intrinsic_permeability_m2 <= 0.0
-            || cell.m_w <= 0.0
-        {
-            return (0.0, 0.0);
-        }
-        let (s_w, s_ice, s_o, s_g) = cell.saturations(rho_s);
-        let (_, _, k_rw, _) = self
-            .material
-            .capillary
-            .evaluate_four_phase(s_w, s_ice, s_o, s_g);
-        let dr_surf = (cell.volume_m3 / area_m2).max(1.0e-4);
-        let k_w_perm = self.material.capillary.intrinsic_permeability_m2
-            * self.material.capillary.liquid_permeability_factor;
-        let raw_drip = -dt_s
-            * area_m2
-            * RHO_WATER_KG_M3
-            * (k_rw * k_w_perm / MU_WATER_REF_PA_S)
-            * (p_exp / dr_surf);
-        let dm_drip = raw_drip.max(-0.35 * cell.m_w);
-        cell.m_w += dm_drip;
-        let h_w = self.water_enthalpy_janaf_j_kg(cell.temperature_k);
-        cell.total_enthalpy_j += dm_drip * h_w;
-        (dm_drip, dm_drip * h_w)
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn apply_face_oil_imbibition(
         &self,
@@ -3637,8 +4333,17 @@ impl PorousSolver1d {
         (dm_o, dm_o * h_o)
     }
 
-    fn step_local_evaporation(&self, cells: &mut [PorousCellState], dt_s: f64) {
-        let k_evap = self.material.capillary.evaporation_rate_coeff_per_s;
+    fn step_local_evaporation(
+        &self,
+        cells: &mut [PorousCellState],
+        dt_s: f64,
+        do_water: bool,
+    ) {
+        let k_evap = if do_water {
+            self.material.capillary.evaporation_rate_coeff_per_s
+        } else {
+            0.0
+        };
         let k_etoh = self.material.capillary.ethanol_evap_rate_coeff_per_s;
         if k_evap <= 0.0 && k_etoh <= 0.0 {
             return;
@@ -4472,6 +5177,10 @@ pub(crate) struct PorousScratch1d {
     dm_etoh_v: Vec<f64>,
     dm_o: Vec<f64>,
     dm_w_pg: Vec<f64>,
+    dm_w_diff_cap: Vec<f64>,
+    dm_w_exp: Vec<f64>,
+    alpha_plus: Vec<f64>,
+    alpha_minus: Vec<f64>,
     v_floor: Vec<f64>,
     lam: Vec<f64>,
     limit_masses: Vec<f64>,
@@ -4501,8 +5210,9 @@ pub(crate) struct PorousScratch1d {
 
 #[derive(Debug, Clone, Copy)]
 struct CellTransportSnapshot {
+    s_w: f64,
+    s_e: f64,
     p_g: f64,
-    p_c: f64,
     p_exp: f64,
     k_rw: f64,
     k_rg: f64,
@@ -4514,7 +5224,6 @@ struct CellTransportSnapshot {
     y_v: f64,
     y_co2: f64,
     y_etoh: f64,
-    x_w: f64,
     rho_s_bulk: f64,
 }
 

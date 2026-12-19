@@ -2000,3 +2000,226 @@ fn convective_face_q_rad_w_m2_is_bit_identical_at_zero_and_conserves_enthalpy() 
         );
     });
 }
+
+#[test]
+fn hzfis18_roasting_crust_and_yield_grid_convergence() {
+    with_cx(|cx| {
+        let chilton_h_m = |h_w_m2_k: f64, t_k: f64| -> f64 {
+            // Ideal dry air at 1 atm, Le ~ 0.85 for H2O-air.
+            let rho = 101_325.0 * 0.028_964_7 / (8.314_462_618 * t_k);
+            let cp = 1_015.0;
+            h_w_m2_k / (rho * cp) * 0.85_f64.powf(-2.0 / 3.0)
+        };
+
+        let run_case = |geom: Geometry1d,
+                        n_cells: usize,
+                        mat: PorousMaterialSpec,
+                        t_init_c: f64,
+                        t_oven_c: f64,
+                        h_conv: f64,
+                        rh: f64,
+                        duration_s: f64,
+                        dt_s: f64,
+                        stop_core_c: Option<f64>| {
+            mat.validate().expect("valid mat");
+            let solver = PorousSolver1d::new(
+                geom,
+                n_cells,
+                mat,
+                StepConfig1d {
+                    theta: 1.0,
+                    ..StepConfig1d::default()
+                },
+            )
+            .expect("solver")
+            .with_graded_cells(None, Some(2.5e-4))
+            .expect("graded");
+            let mut st = solver
+                .initial_uniform_state(273.15 + t_init_c, 0.0)
+                .expect("init");
+            let t_oven_k = 273.15 + t_oven_c;
+            let h_m = chilton_h_m(h_conv, t_oven_k);
+            let p_v_amb = (rh * saturation_vapor_pressure_water_pa(t_oven_k.min(372.8)))
+                .min(0.95 * STANDARD_ATMOSPHERE_PA);
+            let bc = BoundaryCondition1d {
+                inner: FaceFluxMode::Insulated,
+                outer: FaceFluxMode::Convective {
+                    h_conv_w_m2_k: h_conv,
+                    t_ambient_k: t_oven_k,
+                    h_mass_m_s: h_m,
+                    p_vapor_ambient_pa: p_v_amb,
+                    p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                    surface_oil_film: false,
+                    oil_transfer_conductance_m_per_pa_s: 0.0,
+                    luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
+                },
+            };
+            let steps = (duration_s / dt_s).round() as usize;
+            for _ in 1..=steps {
+                let (next, rec) = solver
+                    .advance_step(&st, dt_s, bc, None, cx)
+                    .expect("step");
+                assert!(
+                    rec.mass_conservation_defect < 1.0e-9,
+                    "mass defect {}",
+                    rec.mass_conservation_defect
+                );
+                assert!(
+                    rec.enthalpy_conservation_defect < 1.0e-9,
+                    "enthalpy defect {}",
+                    rec.enthalpy_conservation_defect
+                );
+                st = next;
+                if let Some(target_c) = stop_core_c
+                    && st.cells[0].temperature_k >= 273.15 + target_c
+                {
+                    break;
+                }
+            }
+            let yield_frac = st.total_mass_kg() / st.initial_mass_kg;
+            let surf = st.cells.last().expect("surface cell");
+            let rho_s = solver.material().solid_density_kg_m3;
+            let phi_s = surf.porosity(rho_s);
+            let (pg_s, _, _, _) = surf.gas_pressures_pa(rho_s);
+            (yield_frac, phi_s, pg_s, surf.kinetics.maillard)
+        };
+
+        // 1. Feyissa 40x40x54 mm pork loin at 175 C, h = 33.4 W/(m^2 K), 35 min:
+        //    measured target keeps ~0.70 (acceptance 0.68-0.75), grid-converged 16 vs 64 cells
+        //    and time-step converged dt = 5 s vs 1 s, with open crust porosity and atmospheric P_g.
+        let pork_shells = Geometry1d::Shells {
+            radius_m: 3.0 * (0.04 * 0.04 * 0.054) / (2.0 * (0.04 * 0.04 + 2.0 * 0.04 * 0.054)),
+            area_m2: 2.0 * (0.04 * 0.04 + 2.0 * 0.04 * 0.054),
+            volume_m3: 0.04 * 0.04 * 0.054,
+        };
+        let (y16, phi16, pg16, _) = run_case(
+            pork_shells,
+            16,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            175.0,
+            33.4,
+            0.05,
+            2_100.0,
+            5.0,
+            None,
+        );
+        let (y64, phi64, pg64, _) = run_case(
+            pork_shells,
+            64,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            175.0,
+            33.4,
+            0.05,
+            2_100.0,
+            5.0,
+            None,
+        );
+        let (y64_dt1, _, pg64_dt1, _) = run_case(
+            pork_shells,
+            64,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            175.0,
+            33.4,
+            0.05,
+            2_100.0,
+            1.0,
+            None,
+        );
+        assert!(
+            (0.68..=0.75).contains(&y16) && (0.68..=0.75).contains(&y64),
+            "Feyissa 35 min pork loin yield must lie in 0.68-0.75: n16={y16:.4}, n64={y64:.4}"
+        );
+        assert!(
+            (y16 - y64).abs() < 0.015 && (y64 - y64_dt1).abs() < 0.015,
+            "Feyissa yield must be grid- and step-converged: n16={y16:.4}, n64={y64:.4}, dt1={y64_dt1:.4}"
+        );
+        assert!(
+            phi16 > 0.50 && phi64 > 0.50,
+            "dried crust must remain porous (no sealed skin): phi16={phi16:.3}, phi64={phi64:.3}"
+        );
+        for pg in [pg16, pg64, pg64_dt1] {
+            assert!(
+                (pg - STANDARD_ATMOSPHERE_PA).abs() < 5_000.0,
+                "open-face crust gas pressure must stay near atmospheric (no vacuum/MPa trap), got {pg:.1} Pa"
+            );
+        }
+
+        // 2. Sirloin roast 90x220 mm cylinder: dry 177 C to 63 C core (0.75-0.82 + browning)
+        //    vs 100 C steam to 66 C core (~0.83-0.90, strictly above dry).
+        let sirloin_cyl = Geometry1d::Cylinder {
+            radius_m: 0.045,
+            length_m: 0.220,
+        };
+        let (y_sirloin_dry, _, pg_sirloin_dry, brown_sirloin_dry) = run_case(
+            sirloin_cyl,
+            16,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            177.0,
+            27.5,
+            0.05,
+            10_800.0,
+            10.0,
+            Some(63.0),
+        );
+        let (y_sirloin_steam, _, pg_sirloin_steam, _) = run_case(
+            sirloin_cyl,
+            16,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            100.0,
+            450.0,
+            0.99,
+            10_800.0,
+            10.0,
+            Some(66.0),
+        );
+        assert!(
+            (0.75..=0.82).contains(&y_sirloin_dry),
+            "sirloin dry roast yield must lie in 0.75-0.82, got {y_sirloin_dry:.4}"
+        );
+        assert!(
+            brown_sirloin_dry > 0.30,
+            "sirloin dry roast must form a browned crust, got {brown_sirloin_dry:.3}"
+        );
+        assert!(
+            (0.83..=0.90).contains(&y_sirloin_steam) && y_sirloin_steam > y_sirloin_dry + 0.05,
+            "sirloin steam yield ({y_sirloin_steam:.4}) must lie in 0.83-0.90 and exceed dry ({y_sirloin_dry:.4}) by >5%"
+        );
+        assert!(
+            (pg_sirloin_dry - STANDARD_ATMOSPHERE_PA).abs() < 5_000.0
+                && (pg_sirloin_steam - STANDARD_ATMOSPHERE_PA).abs() < 5_000.0,
+            "sirloin surface P_g must stay near atmospheric: dry={pg_sirloin_dry:.1}, steam={pg_sirloin_steam:.1}"
+        );
+
+        // 3. Chicken breast 22 mm slab at 230 C to 75 C core: realistic roast yield (0.74-0.84).
+        let chicken_slab = Geometry1d::Slab {
+            area_m2: 0.075 * 0.170,
+            thickness_m: 0.011,
+        };
+        let (y_chicken, _, pg_chicken, _) = run_case(
+            chicken_slab,
+            16,
+            PorousMaterialSpec::lean_beef().expect("lean_beef"),
+            4.0,
+            230.0,
+            27.5,
+            0.05,
+            3_600.0,
+            10.0,
+            Some(75.0),
+        );
+        assert!(
+            (0.74..=0.84).contains(&y_chicken),
+            "22 mm chicken breast roast yield must lie in 0.74-0.84, got {y_chicken:.4}"
+        );
+        assert!(
+            (pg_chicken - STANDARD_ATMOSPHERE_PA).abs() < 5_000.0,
+            "chicken surface P_g must stay near atmospheric, got {pg_chicken:.1}"
+        );
+    });
+}
