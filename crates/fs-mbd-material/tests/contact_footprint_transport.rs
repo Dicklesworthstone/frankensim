@@ -126,11 +126,12 @@ fn g0_insulated_returning_belt_exact_heat_and_elastic_storage_conservation() {
     let belt_speed = 0.8; // m/s => 2.4 m travel over 3.0 s (>2 full belt revolutions!)
     let dt = 0.025;
     let steps = 120usize;
+    let normal_line_load = 1_600.0; // N/m => 480 N total normal load across 0.30 m (32 kPa)
     let footprint = [ContactFootprintSegment {
         segment_id: 1,
         x_min_m: 0.25,
         x_max_m: 0.55,
-        normal_line_load_n_per_m: 400.0, // 120 N total normal load across 0.30 m
+        normal_line_load_n_per_m: normal_line_load,
         lateral_slip_velocity_mps: 0.0,
     }];
 
@@ -181,7 +182,8 @@ fn g0_insulated_returning_belt_exact_heat_and_elastic_storage_conservation() {
 
     // Total mechanical work should be substantial and match ~mu_k * N * v * T.
     let w_total = sim.cumulative_mechanical_work_j();
-    let expected_gross_slide_work = 0.30 * 120.0 * belt_speed * (steps as f64 * dt);
+    let expected_gross_slide_work =
+        0.30 * (normal_line_load * 0.30) * belt_speed * (steps as f64 * dt);
     assert!(
         (w_total - expected_gross_slide_work).abs() / expected_gross_slide_work < 0.03,
         "mechanical work {w_total:.3} J should track steady gross-slide work {expected_gross_slide_work:.3} J"
@@ -589,11 +591,14 @@ fn g2_reversal_on_fresh_vs_heated_surface_and_repeated_strokes() {
 
     let dt = 0.02;
     let v_fwd = 0.75; // m/s
+    // 20 kN/m across 0.25 m × 0.05 m = 0.40 MPa industrial brake/clutch contact pressure
+    // (generates ~1.5 kW frictional heating so the 4 mm track warms ~10 K in 0.8 s,
+    // producing >10% thermal fade without saturating the 0.35 floor clamp).
     let seg_heated_zone = [ContactFootprintSegment {
         segment_id: 1,
         x_min_m: 0.20,
         x_max_m: 0.45,
-        normal_line_load_n_per_m: 600.0,
+        normal_line_load_n_per_m: 20_000.0,
         lateral_slip_velocity_mps: 0.0,
     }];
 

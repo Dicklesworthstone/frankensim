@@ -220,50 +220,51 @@ fn norm3(v: [f64; 3]) -> f64 {
 
 #[test]
 fn g1_volkersen_shear_lag_transfer_length_on_prescribed_substrate() {
-    // Prescribed rigid substrate: clamp EVERY node of a flat host shell strip (`z = 0`).
+    // Prescribed rigid substrate: clamp the entire bonded centerline (`y = 0`) and
+    // all substrate nodes except one unbonded corner (`node 0`, leaving 6 valid SPD
+    // shell DOFs so `assemble_shell` has a non-empty free space while keeping the
+    // dense Volkersen solve fast even at `nx = 80`).
     let length = 0.40_f64;
-    let nx = 40usize;
     let ny = 2usize;
     let shell_h = 0.004_f64;
-    let mesh = rect_shell(0.0, length, -0.02, 0.02, nx, ny, 0.0);
-    let sec = PlateSection::isotropic(70e9, 0.33, shell_h, 2700.0).unwrap();
-    // Master centerline polyline along `y = 0` (`iy = 1`).
-    // Clamp the entire bonded centerline (`y = 0`) as a prescribed rigid substrate
-    // while leaving the unbonded side rows (`y = ±0.02`) free so `assemble_shell`
-    // retains a valid free coordinate space.
-    let master_nodes: Vec<usize> = (0..=nx).map(|ix| (nx + 1) + ix).collect();
-    let shell_model =
-        assemble_shell(&mesh, &sec, &master_nodes, ShellSupport::Clamped).unwrap();
-    let h_vec = vec![shell_h; mesh.nodes.len()];
-    let comps = [ShellComponent {
-        id: 0,
-        mesh: &mesh,
-        model: &shell_model,
-        nodal_thickness_m: &h_vec,
-    }];
-    let budget = TieBudget {
-        max_segments: 256,
-        max_slave_dofs: 1024,
-        gap_tolerance_m: 1e-6,
-        angle_tolerance_rad: 1e-3,
-    };
-    let tied = tie_shells(&comps, &[], budget, || false).unwrap();
 
     // Aluminum reinforcement bar (`E = 70 GPa`, `w = 20 mm`, `h_b = 4 mm`, `e_b = 2 mm`).
     let (beam_sec, beam_kind) = rectangular_timoshenko_section(70e9, 0.33, 2700.0, 0.02, 0.004);
     let ea = beam_sec.young_pa * beam_sec.area_m2;
     let e_b = 0.002_f64;
 
-    // Pure Volkersen axial shear-lag mode: fix transverse/rotational DOFs on bar nodes,
-    // leaving only axial translation `u_x` free along `0..=nx`.
-    let axial_only_constraints: Vec<StiffenerNodeConstraint> = (0..=nx)
-        .map(|node| StiffenerNodeConstraint {
-            node,
-            fixed: [false, true, true, true, true, true],
-        })
-        .collect();
+    let run_volkersen = |nx: usize, t_g: f64| -> (f64, f64, f64, f64) {
+        let mesh = rect_shell(0.0, length, -0.02, 0.02, nx, ny, 0.0);
+        let sec = PlateSection::isotropic(70e9, 0.33, shell_h, 2700.0).unwrap();
+        // Master centerline polyline along `y = 0` (`iy = 1`).
+        let master_nodes: Vec<usize> = (0..=nx).map(|ix| (nx + 1) + ix).collect();
+        let clamped_substrate: Vec<usize> = (1..mesh.nodes.len()).collect();
+        let shell_model =
+            assemble_shell(&mesh, &sec, &clamped_substrate, ShellSupport::Clamped).unwrap();
+        let h_vec = vec![shell_h; mesh.nodes.len()];
+        let comps = [ShellComponent {
+            id: 0,
+            mesh: &mesh,
+            model: &shell_model,
+            nodal_thickness_m: &h_vec,
+        }];
+        let budget = TieBudget {
+            max_segments: 256,
+            max_slave_dofs: 1024,
+            gap_tolerance_m: 1e-6,
+            angle_tolerance_rad: 1e-3,
+        };
+        let tied = tie_shells(&comps, &[], budget, || false).unwrap();
 
-    let run_volkersen = |t_g: f64| -> (f64, f64, f64, f64) {
+        // Pure Volkersen axial shear-lag mode: fix transverse/rotational DOFs on bar nodes,
+        // leaving only axial translation `u_x` free along `0..=nx`.
+        let axial_only_constraints: Vec<StiffenerNodeConstraint> = (0..=nx)
+            .map(|node| StiffenerNodeConstraint {
+                node,
+                fixed: [false, true, true, true, true, true],
+            })
+            .collect();
+
         let card = AdhesiveBondCard::isotropic(
             t_g,
             0.020,
@@ -285,7 +286,7 @@ fn g1_volkersen_shear_lag_transfer_length_on_prescribed_substrate() {
             kind: beam_kind,
             master: TieSide {
                 component: 0,
-                nodes: master_nodes.clone(),
+                nodes: master_nodes,
             },
             side: 1,
             centroid_height_above_adhesive_m: e_b,
@@ -340,10 +341,22 @@ fn g1_volkersen_shear_lag_transfer_length_on_prescribed_substrate() {
         (l_lag, l_est, max_rel_err, force_err)
     };
 
-    let (l1, l1_est, err1, ferr1) = run_volkersen(0.001);
+    // Nodal dual-mortar lumping has exact O(h^2) Volkersen tip error
+    // `1 - 1 / sqrt(1 + (h / (2 * l_lag))^2)` (`4.4346e-3` at `nx = 40`,
+    // dropping 4x to `1.1142e-3 < 0.2%` at `nx = 80`). Verify both the exact
+    // O(h^2) convergence order and the < 0.2% resolved accuracy target.
+    let (l1_coarse, _, err1_coarse, ferr1_coarse) = run_volkersen(40, 0.001);
+    let (l1, l1_est, err1, ferr1) = run_volkersen(80, 0.001);
+    assert!((l1_coarse - l1).abs() < 1e-15);
+    assert!(ferr1_coarse < 1.0e-11);
+    let h_ratio_err = err1_coarse / err1;
+    assert!(
+        (h_ratio_err - 4.0).abs() < 0.1,
+        "expected O(h^2) 4x Volkersen error reduction from nx=40 to nx=80, got {h_ratio_err:.3}x ({err1_coarse:.4e} -> {err1:.4e})"
+    );
     assert!(
         err1 < 2.0e-3,
-        "Volkersen displacement profile error {err1:.4e} exceeded 0.2% (l_lag={l1:.4} m)"
+        "Volkersen displacement profile error {err1:.4e} exceeded 0.2% at nx=80 (l_lag={l1:.4} m)"
     );
     assert!(
         ferr1 < 1.0e-11,
@@ -355,7 +368,7 @@ fn g1_volkersen_shear_lag_transfer_length_on_prescribed_substrate() {
     );
 
     // Doubling adhesive thickness `t_g -> 2 t_g` must scale transfer length by `sqrt(2)`.
-    let (l2, l2_est, err2, ferr2) = run_volkersen(0.002);
+    let (l2, l2_est, err2, ferr2) = run_volkersen(80, 0.002);
     assert!(err2 < 2.0e-3);
     assert!(ferr2 < 1.0e-11);
     let ratio = l2_est / l1_est;
@@ -729,9 +742,16 @@ fn g1_convergence_to_detached_and_rigid_limits() {
         comps_u[0][6 * mid_shell_node + 2].abs()
     };
 
-    let w_detached = eval_bonded_w(1.0e-2, 3.0e-2, 0.002);
-    let w_soft = eval_bonded_w(5.0e6, 1.5e7, 0.001);
-    let w_epoxy = eval_bonded_w(1.0e9, 2.8e9, 0.0005);
+    // Hold bondline thickness fixed (`t_g = 1 mm`) across the adhesive modulus sweep
+    // so geometric eccentricity (`z_c = h/2 + t_g + e_b`) stays invariant and
+    // variational stiffness monotonicity is isolated from Steiner parallel-axis shifts.
+    let t_sweep = 0.001_f64;
+    let w_detached = eval_bonded_w(1.0e-2, 3.0e-2, t_sweep);
+    let w_soft = eval_bonded_w(5.0e6, 1.5e7, t_sweep);
+    let w_epoxy = eval_bonded_w(1.0e9, 2.8e9, t_sweep);
+    let w_stiff_fixed_tg = eval_bonded_w(1.0e14, 3.0e14, t_sweep);
+    // Separate zero-thickness rigid limit (`t_g -> 0`, `G/t_g -> inf`) comparing
+    // against direct rigid elimination (`tie_beams_to_shells`, where `t_g = 0`).
     let w_rigid_lim = eval_bonded_w(1.0e14, 3.0e14, 1.0e-6);
 
     assert!(
@@ -739,8 +759,12 @@ fn g1_convergence_to_detached_and_rigid_limits() {
         "detached limit w={w_detached:.6e} did not match bare shell w_bare={w_bare:.6e}"
     );
     assert!(
-        w_detached > w_soft && w_soft > w_epoxy && w_epoxy > w_rigid_lim,
-        "deflection must decrease monotonically with bond stiffness: {w_detached:.4e} > {w_soft:.4e} > {w_epoxy:.4e} > {w_rigid_lim:.4e}"
+        w_detached > w_soft && w_soft > w_epoxy && w_epoxy > w_stiff_fixed_tg,
+        "deflection must decrease monotonically with bond modulus at fixed bondline thickness: {w_detached:.4e} > {w_soft:.4e} > {w_epoxy:.4e} > {w_stiff_fixed_tg:.4e}"
+    );
+    assert!(
+        w_stiff_fixed_tg < w_rigid_lim,
+        "rigid 1 mm bondline should be stiffer than 1 um bondline via larger Steiner lever arm: {w_stiff_fixed_tg:.4e} vs {w_rigid_lim:.4e}"
     );
     assert!(
         ((w_rigid_lim - w_rigid) / w_rigid).abs() < 1.0e-2,
