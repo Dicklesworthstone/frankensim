@@ -137,6 +137,9 @@ article{min-height:clamp(490px,54vh,710px);isolation:isolate}
 .inspector{padding:15px 19px;justify-content:flex-start;min-width:0}
 #voices{margin:11px 0 14px}
 #voices button{padding:6px 3px}
+/* Reserve the full line even for natural notes. A taller fallback glyph for
+   ♭ or ♯ would resize the shared Wind row and reset the camera mid-phrase. */
+#voices b{line-height:1.5;white-space:nowrap}
 #voices.compact :is(b,em){display:none}
 #voices.compact button{display:block;padding:10px 3px}
 #focus{color:inherit;text-transform:uppercase;letter-spacing:inherit}

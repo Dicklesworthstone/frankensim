@@ -179,6 +179,23 @@ try {
   });
   await page.waitForFunction(t=>+document.querySelector("#seek").value===t,rowTime);
   await page.click('[data-lens="wind"]');
+  // G3. The opening E-flat and the natural notes that follow must occupy
+  // the same space. Resizing the stage also resets the listener's orbit.
+  await page.waitForSelector('#organ[data-ready="wind"][aria-busy=false]');
+  const windFrame=async seconds=>{
+    await page.locator("#seek").evaluate((el,t)=>{
+      el.value=String(t);el.dispatchEvent(new Event("input"));
+    },seconds);
+    await page.waitForFunction(t=>parseFloat(document.querySelector("#step").textContent)===t,seconds);
+    return page.evaluate(()=>({
+      notes:Array.from(document.querySelectorAll("#voices b"),b=>b.textContent).join(" "),
+      heights:["#organ","#voices"].map(s=>document.querySelector(s).getBoundingClientRect().height)
+    }));
+  };
+  const flat=await windFrame(.4),natural=await windFrame(3);
+  assert.match(flat.notes,/♭/);
+  assert.doesNotMatch(natural.notes,/[♭♯]/);
+  assert.deepEqual(natural.heights,flat.heights,"Wind must keep its framing when the pitch labels change");
   await page.click("#try");
   await page.waitForFunction(()=>document.querySelector("#organ").dataset.ready==="wind"&&
     parseFloat(document.querySelector("#demand").textContent)>0);
