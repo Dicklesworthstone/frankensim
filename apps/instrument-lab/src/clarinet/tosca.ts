@@ -734,6 +734,7 @@ function configure(){
   }
   stageLayout();
   scene?.select(roll?"history":view,selectedHole,station,detail,labels,tilt*.03,source,arrows);
+  if(playingLive && view==="tip")get("guide").textContent="Reed travel ×6 · hold a note, vary breath";
 }
 function select(id:string){
   if(!profile)return;
