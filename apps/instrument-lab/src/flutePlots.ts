@@ -356,7 +356,7 @@ function gridMap(meta:Metadata){
     delay[k]=r*rate/343.233814;
   }
   const values=new Float32Array(width*height);
-  const differences=Array.from({length:18},()=>new Float64Array(count));
+  const differences=new Float64Array(18*count);
   return {image,ctx,data,width,height,amp,delay,toX,toY,values,dx,differences};
 }
 function layout(w:number,h:number,width:number,height:number){
@@ -376,11 +376,11 @@ export function position(e:MouseEvent){
 // invalid-history mask. Keep the signed pressure before display mapping.
 export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
   kernel??=gridMap(meta);
-  const {width,height,amp,delay,toX,toY,values,dx}=kernel;
+  const {width,height,amp,delay,toX,toY,values,dx,differences}=kernel;
   // The live packet holds filtered first differences through the image
   // time. Its spacing changes travel in samples, not the pressure gain.
   const live='rays' in lens;
-  const differences=live?lens.rays(i):kernel.differences;
+  const stride=live?raySamples:count;
   const endSample=live?raySamples-1:i, spacing=live?.2:1;
   const theta=angles[ear]!*Math.PI/180;
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
@@ -394,9 +394,13 @@ export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[]
   }
   // Pixels share signed 48 kHz flow differences. Keep the full precision
   // of the subtraction until each pixel interpolates at its travel time.
-  if(!live)for(let j=first;j<end;j++){
-    const q=lens.channels[51+j]!,d=differences[j]!;
-    for(let b=1;b<count;b++)d[b]=q[b]!-q[b-1]!;
+  if(live){
+    // Pack the short histories once, avoiding a row lookup on every ray.
+    const rays=lens.rays(i);
+    for(let j=first;j<end;j++)differences.set(rays[j]!,j*stride);
+  }else for(let j=first;j<end;j++){
+    const q=lens.channels[51+j]!,offset=j*stride;
+    for(let b=1;b<count;b++)differences[offset+b]=q[b]!-q[b-1]!;
   }
   // Grey pixels have insufficient recorded history.
   for(let n=0;n<width*height;n++){
@@ -406,8 +410,8 @@ export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[]
       if(!amp[k])continue;
       const a=endSample-spacing*delay[k]!,b=Math.floor(a),f=a-b;
       if(b<1){valid=false;break;}
-      const d=differences[j]!;
-      const pressure=amp[k]!*((1-f)*d[b]!+f*d[b+1]!);
+      const t=j*stride+b;
+      const pressure=b+1<stride?amp[k]!*((1-f)*differences[t]!+f*differences[t+1]!):NaN;
       p+=pressure;
       if(n===index)terms[j]=pressure;
     }
