@@ -303,8 +303,14 @@ fn kernel_digest(kernel: &MouthKernel) -> u64 {
     hash
 }
 
-const PRE_CHANGE_DIGEST_BELL_BESSEL: u64 = 0xdc68_0437_c392_7380; // 181 taps
-const PRE_CHANGE_DIGEST_TROMBONE_LOSSLESS: u64 = 0xe87b_7179_13be_4757; // 525 taps
+// Pre-7dcd7e5bc1 pins (tip e667e944f7 / 26073b00ed, 2026-11-11, before fs-la's complex-LU
+// FMA/portable product switched to Kahan's compensated `sum_products` matching `cdad81deeb`):
+//   bell/bessel = 0xdc68_0437_c392_7380 (181 taps)
+//   trombone/lossless = 0xe87b_7179_13be_4757 (525 taps)
+// Re-frozen after 7dcd7e5bc1 (2026-12-01, frankensim-l2hcg), reproduced bit-identically in both
+// debug and release on aarch64-apple (same 181/525 taps, all 9 modal::equivalent accuracy tests ok).
+const PRE_CHANGE_DIGEST_BELL_BESSEL: u64 = 0xe31e_f738_8b1f_4da6; // 181 taps
+const PRE_CHANGE_DIGEST_TROMBONE_LOSSLESS: u64 = 0x273f_5912_d747_7bb2; // 525 taps
 
 #[test]
 fn equal_gases_realize_the_kernel_they_always_did() {

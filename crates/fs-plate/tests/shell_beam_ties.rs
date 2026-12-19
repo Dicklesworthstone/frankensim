@@ -903,7 +903,14 @@ fn fold_matrix(mut acc: u64, a: &fs_sparse::Csr) -> u64 {
 /// `assemble_stiffened_shell`, which the piano boards consume (`crowned_board.rs`, `downbearing.rs`). Frozen
 /// on x86_64 Linux in debug and release alike. It is not a cross-ISA claim: the curved fixture's
 /// coordinates use the platform `sin`.
+#[cfg_attr(all(target_arch = "aarch64", target_os = "macos"), allow(dead_code))]
 const LEGACY_BONDED_PENCIL_GOLDEN: u64 = 0x24de_da52_df52_7693;
+
+/// Companion host pin for `aarch64` macOS (frankensim-l2hcg), where the curved fixture's platform
+/// `f64::sin` produces Apple libSystem rounding while `assemble_stiffened_shell` remains bit-identical
+/// across debug and release builds (`0x1048_66a3_b056_08c0` in both modes on `main`).
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+const LEGACY_BONDED_PENCIL_GOLDEN_AARCH64_MACOS: u64 = 0x1048_66a3_b056_08c0;
 
 #[test]
 fn g3_legacy_bonded_beam_pencil_golden() {
@@ -920,9 +927,13 @@ fn g3_legacy_bonded_beam_pencil_golden() {
             "release"
         }
     );
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    let expected = LEGACY_BONDED_PENCIL_GOLDEN_AARCH64_MACOS;
+    #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+    let expected = LEGACY_BONDED_PENCIL_GOLDEN;
     assert_eq!(
-        acc, LEGACY_BONDED_PENCIL_GOLDEN,
-        "the legacy bonded-beam pencil's bits moved: {acc:#018x} vs {LEGACY_BONDED_PENCIL_GOLDEN:#018x}. This is a golden event \
+        acc, expected,
+        "the legacy bonded-beam pencil's bits moved: {acc:#018x} vs {expected:#018x}. This is a golden event \
          (docs/GOLDEN_POLICY.md): name the semantic change, bump STIFFENED_SHELL_BIT_SEMANTICS_VERSION and re-freeze \
          in debug and release; never re-pin silently. The piano boards consume this pencil."
     );
