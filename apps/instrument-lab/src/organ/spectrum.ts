@@ -10,8 +10,11 @@ const windowPa=cosine.map(x=>(1-x)*4/N); // .5 Hann · 2 Pa full scale · 4/N
 const reverse=new Uint16Array(N);
 for(let i=1;i<N;i++)reverse[i]=(reverse[i>>1]!>>1)|((i&1)*N/2);
 const db=(x:number)=>20*Math.log10(Math.max(1.e-6,x));
+// Only the result escapes this synchronous transform. Bit reversal writes
+// every real slot, so only the imaginary part needs clearing between calls.
+const re=new Float64Array(N),im=new Float64Array(N);
 export function pressureBands(input:Float32Array,frame:number) {
-  const re=new Float64Array(N),im=new Float64Array(N);
+  im.fill(0);
   for(let i=0;i<N;i++)re[reverse[i]!]=(input[frame+i-N/2]??0)*windowPa[i]!;
   for(let n=2;n<=N;n*=2){
     for(let a=0;a<N;a+=n)for(let j=a;j<a+n/2;j++){
