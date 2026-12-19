@@ -344,7 +344,8 @@ function gridMap(meta:Metadata){
     delay[k]=r*rate/343.233814;
   }
   const values=new Float32Array(width*height);
-  return {image,ctx,data,width,height,amp,delay,toX,toY,values,dx};
+  const differences=Array.from({length:18},()=>new Float64Array(count));
+  return {image,ctx,data,width,height,amp,delay,toX,toY,values,dx,differences};
 }
 function layout(w:number,h:number,width:number,height:number){
   const ruler=w>650?Math.min(226,w*.27):0;
@@ -363,7 +364,7 @@ export function position(e:MouseEvent){
 // invalid-history mask. Keep the signed pressure before display mapping.
 export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
   kernel??=gridMap(meta);
-  const {width,height,amp,delay,toX,toY,values,dx}=kernel;
+  const {width,height,amp,delay,toX,toY,values,dx,differences}=kernel;
   const v=lens.channels.slice(51,69);
   const theta=angles[ear]!*Math.PI/180;
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
@@ -375,8 +376,13 @@ export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:
     first=isolated;
     end=Number.isInteger(first)&&first<18?first+1:0;
   }
-  // Backwards differences of the *signed* 48 kHz flow, interpolated
-  // at the travel time. Grey pixels have insufficient recorded history.
+  // Pixels share signed 48 kHz flow differences. Keep the full precision
+  // of the subtraction until each pixel interpolates at its travel time.
+  for(let j=first;j<end;j++){
+    const q=v[j]!,d=differences[j]!;
+    for(let b=1;b<count;b++)d[b]=q[b]!-q[b-1]!;
+  }
+  // Grey pixels have insufficient recorded history.
   for(let n=0;n<width*height;n++){
     let p=0,valid=true;
     for(let j=first;j<end;j++){
@@ -384,8 +390,8 @@ export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:
       if(!amp[k])continue;
       const a=i-delay[k]!,b=Math.floor(a),f=a-b;
       if(b<1){valid=false;break;}
-      const q=v[j]!;
-      const pressure=amp[k]!*((1-f)*(q[b]!-q[b-1]!)+f*(q[b+1]!-q[b]!));
+      const d=differences[j]!;
+      const pressure=amp[k]!*((1-f)*d[b]!+f*d[b+1]!);
       p+=pressure;
       if(n===index)terms[j]=pressure;
     }
