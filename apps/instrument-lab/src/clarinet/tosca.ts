@@ -321,6 +321,12 @@ async function move(t:number,playing:boolean,inspect=false){
   if(!active)return;
   const ticket=++pending,n=numberAt(t);
   pause();
+  // Commit the cursor before the fetch. A second contact, note step or
+  // material switch must start from the position the listener just chose.
+  // paint() waits for the matching pressure page before reading its probes.
+  paused=t;
+  seek.valueAsNumber=t;
+  get("time").textContent=time(t);
   resumeSeek=playing;
   try{
     if(n!==active.n){
@@ -330,7 +336,7 @@ async function move(t:number,playing:boolean,inspect=false){
       mount(page);
     }
     pendingState(false);status();
-    paused=t;invalidate();
+    invalidate();
     if(inspect){
       frozen=true;
       phase.valueAsNumber=0;slowStart=performance.now();
@@ -479,6 +485,7 @@ function manual(){if(guided)touring(false);}
 
 function inspectProbe(i:number){
   manual();
+  resumeSeek=false;
   pause();
   jump(Math.min(frames-STRIDE,Math.max(0,i*STRIDE))/rate);
 }
