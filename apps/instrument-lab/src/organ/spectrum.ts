@@ -16,9 +16,11 @@ const re=new Float64Array(N),im=new Float64Array(N);
 export function pressureBands(input:Float32Array,frame:number) {
   im.fill(0);
   for(let i=0;i<N;i++)re[reverse[i]!]=(input[frame+i-N/2]??0)*windowPa[i]!;
-  for(let n=2;n<=N;n*=2){
-    for(let a=0;a<N;a+=n)for(let j=a;j<a+n/2;j++){
-      const k=j+n/2,phase=(j-a)*N/n;
+  // Each doubling of the butterfly width halves the exact phase step N/n.
+  for(let n=2,stride=N>>1;n<=N;n*=2,stride>>=1){
+    const half=n>>1;
+    for(let a=0;a<N;a+=n)for(let j=a,phase=0;j<a+half;j++,phase+=stride){
+      const k=j+half;
       const real=re[k]!*cosine[phase]!-im[k]!*sine[phase]!;
       const imag=re[k]!*sine[phase]!+im[k]!*cosine[phase]!;
       re[k]=re[j]!-real;im[k]=im[j]!-imag;
