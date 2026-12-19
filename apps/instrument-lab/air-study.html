@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b151a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M1 12H5L8 3L12 21L16 6L19 12H23' fill='none' stroke='%2377e5cd' stroke-width='2'/%3E%3C/svg%3E">
+<title>Maid on the Green · The tin whistle · FrankenSim</title>
+<script type="module" src="./src/tin-whistle/study.ts"></script>
+</head>
+<body>
+<main>
+  <header>
+    <div class="identity">
+      <div class="kicker"><svg width="25" height="20" viewBox="0 0 25 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M0 10h5L8 2l4 16 4-13 2 5h7"/></svg>FrankenSim <span> / </span> Tin whistle</div>
+      <h1>Maid <i>on the</i> Green</h1>
+    </div>
+    <div class="choices">
+      <div><label for="instrument">Instrument</label>
+      <select id="instrument"><option value="concert">E♭ · Warm breath</option><option value="clare">D · Warm breath</option><option value="cool">E♭ · Dry air</option></select></div>
+      <div><label for="listener">Listener</label><select id="listener"><option value="0">Timber hall · stereo</option><option value="-1">Near the player</option></select></div>
+    </div>
+  </header>
+  <section class="desk" aria-label="Whistle studio">
+    <div class="transport">
+      <button id="play" disabled>Play</button>
+      <div class="rail">
+        <canvas id="wave"></canvas>
+        <div id="loading" role="status">
+          <span id="loadingText">Preparing…</span>
+          <progress id="progress" aria-label="Verified performance data" max="100" value="0"></progress>
+        </div>
+        <input type="range" aria-label="Seek in performance" min="0" max="1" step="1" value="0" id="seek">
+      </div>
+      <output id="clock">0:00 / 0:58</output>
+      <button id="loop" aria-pressed="false" title="Repeat this bar">Loop</button>
+    </div>
+    <div class="score">
+      <div class="cluster"><button id="before" aria-label="Previous bar">‹</button><select aria-label="Jump to bar" id="bar"></select><button id="after" aria-label="Next bar">›</button></div>
+      <canvas id="roll" aria-label="Score in D fingerings. Select a note to seek"></canvas>
+      <div class="read"><strong id="symbol">D6</strong><span id="gesture">Call</span></div>
+    </div>
+    <div class="layout">
+      <section class="bench">
+        <nav id="views" aria-label="Explore the simulation">
+          <button data-view="whistle" aria-pressed="true">Whistle</button>
+          <button data-view="holes">Fingers</button>
+          <button data-view="edge">Jet</button>
+          <button data-view="column">Bore</button>
+          <button data-view="work">Power</button>
+          <button data-view="space">Radiation</button>
+          <button data-view="spectrum">Spectrum</button>
+        </nav>
+        <div class="scene">
+          <div class="timber"></div>
+          <div id="stage" tabindex="0" role="img" aria-label="Rotate the simulated tin whistle with arrow keys or drag"></div>
+          <canvas id="trace"></canvas>
+          <div class="camera"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Recenter">↺</button></div>
+          <button id="guide" aria-pressed="true">Labels</button>
+          <div id="context">Preparing instrument…</div>
+          <div id="renderer"></div>
+        </div>
+        <div class="slow">
+          <small>Microscope</small>
+          <div class="cluster">
+            <button id="back" aria-label="Previous field sample">−1</button>
+            <button id="crawl" aria-pressed="false" title="Slow silent motion">▷ 1/200</button>
+            <button id="next" aria-label="Next field sample">+1</button>
+          </div>
+          <output id="precise"></output>
+          <button id="expand" aria-pressed="false" title="Expand the 3D view">Expand</button>
+        </div>
+      </section>
+      <aside>
+        <div class="mini"><small id="chapter">01 · The player</small><small id="span">24 ms</small></div>
+        <h2 id="lesson">A column of air</h2>
+        <p id="explain"></p>
+        <div id="measure"><canvas id="diagram"></canvas></div>
+        <div id="actions"></div>
+        <div id="scopes"></div>
+      </aside>
+    </div>
+    <div class="cue">
+      <div><small>Listening guide</small><p id="hint">Loading the performance…</p></div>
+      <div class="links">
+        <button id="call">Opening</button>
+        <button id="turn">Long roll</button>
+        <button id="height">High run</button>
+        <button id="sweep">One breath, two octaves <span>↗</span></button>
+      </div>
+    </div>
+  </section>
+  <div role="status" id="status"></div>
+  <footer>
+    <details>
+      <summary>Inside this performance</summary>
+      <article>
+        <section><h3>The music</h3><p>Two turns of a traditional Irish double jig in 6/8. Listen for the clipped call, the pickup and the different ways the player separates repeated notes. The score names fingerings on a D whistle. On the smaller E♭ instrument they sound a semitone higher. The jig ends here on a held G. The recording goes into another tune.</p>
+        <p>This is an interpretation of the phrasing in Mary Bergin’s performance. No recording drives the jet or the loudspeakers. The solver receives pressure and six finger commands.</p></section>
+        <section><h3>The instrument</h3><p id="dimensions"></p><p>The tapered head, flue position and gas conditions are estimates. The alternative offset is 0.203 mm on the D. The E♭ is a scale experiment using the same proportions. Neither identifies Bergin’s own whistle. The finish, finger discs and backdrop are illustrations.</p>
+        <p>Switch to dry air for the same controls with a different density and sound speed inside the bore. Listen for a shift in tuning or a register that resists speaking.</p></section>
+        <section><h3>Reading the traces</h3><p>The clock follows the 48 kHz pressure recording. Slow motion is silent. Each step advances eight sound samples. A bore profile contains 111 values at the same instant. The jet is a 25-point centre line with symbolic thickness. The window work plot covers six forces on the air in the opening. It cannot account for all energy in the instrument.</p>
+        <p>Drag to rotate. Double-click to reset. Space plays or pauses. Comma and period move by one field sample. Use the bar selector and Loop to hear a passage again.</p></section>
+        <section><h3>Listening positions</h3><p id="acoustics"></p><p>Both paths use a fixed scale of 2.5 Pa per full-scale sample. The polar diagram assumes symmetry around the bore axis. The hall uses a one-way pressure boundary and approximate wall impedances. No room pressure returns to the whistle.</p>
+        <small>Performance SHA-256</small><code id="digest"></code></section>
+      </article>
+    </details>
+    <a href="https://www.youtube.com/watch?v=rdJYbOkbetQ" target="_blank" rel="noopener">Hear Mary Bergin’s recording ↗</a>
+  </footer>
+</main>
+</body>
+</html>

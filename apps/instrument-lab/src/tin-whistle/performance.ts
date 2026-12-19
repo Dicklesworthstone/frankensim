@@ -3,7 +3,8 @@ import {rate,tick,ticksPerSecond} from "./jig.ts";
 import {columns,type Variant} from "./take.ts";
 import {decode,verify,unpack,type Take,type Program} from "./archive.ts";
 import {stage} from "./recitalStage.ts";
-import type {View} from "./model.ts";
+import type {View as CameraView} from "./model.ts";
+type View=Exclude<CameraView,"radiation">;
 
 declare const __WHISTLE__:Program;
 const program=__WHISTLE__;

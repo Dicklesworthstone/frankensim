@@ -1,0 +1,138 @@
+import {pitch,scope,gold,mint,blue,rose,clamp,paper,energyPlot,directivity,climbPlot} from "./observatory.ts";
+import {shape,orbit,waterfall,fingers} from "./atlas.ts";
+import type {Recording} from "./studyArchive.ts";
+import type {View} from "./model.ts";
+
+export type Lens=Exclude<View,"radiation">|"work"|"space"|"spectrum"|"sweep";
+type Channel=[string,number,number,string,string,number];
+type Lesson={title:string;description:string;scale:string;signals:Channel[]};
+const sound:Channel=["Sound pressure",-1,1000,"mPa",blue,2];
+const wind:Channel=["Mouth pressure",0,1,"Pa",gold,1];
+const drive:Channel=["Edge force",10,1000,"mN",mint,1];
+const jet:Channel=["Jet tip",7,1000,"mm",gold,2];
+const local:Channel=["Bore pressure",16,1,"Pa",gold,1];
+const lessons:Record<Lens,Lesson>={
+  whistle:{title:"How breath becomes a note",scale:"Live traces",
+    description:"The player blows into a narrow windway. The jet swings across a sharp edge and pushes air in the window. Follow one push from the mouth to the listener.",
+    signals:[wind,drive,sound]},
+  holes:{title:"A roll in six fingers",scale:"800 ms",
+    description:"An upper finger lifts for a cut. A lower one taps for a strike. The two interruptions divide a single long note. Read from the left index finger down to the right ring finger.",
+    signals:[["Flow at hole 4",160,1e6,"mL/s",mint,1]]},
+  edge:{title:"The edge feeds back",scale:"12 ms",
+    description:"Sound in the bore nudges the jet sideways. That bend travels to the labium and changes the force on the window. The loop below pairs the jet tip with the returning flow.",
+    signals:[jet]},
+  column:{title:"Where pressure barely changes",scale:"111 points",
+    description:"A small pressure swing marks a pressure node. Compare the gold instant with the blue envelope over 2.67 ms. Move the probe along the graph and watch the trace change.",
+    signals:[local]},
+  work:{title:"Who pushes whom?",scale:"24 ms",
+    description:"Force times air velocity gives power. Green adds energy to the window air. Orange takes it away. The edge can do both during a cycle. Vortices only take energy away.",
+    signals:[["Vortex work",11,1000,"mW",rose,3]]},
+  space:{title:"Where does the sound go?",scale:"24 ms",
+    description:"Watch pressure spread from the one-metre ring in slow motion. Gold means compression, blue means rarefaction. Below, 17 receivers reveal the strongest directions as the open holes and foot interfere.",
+    signals:[sound]},
+  spectrum:{title:"The colour of a note",scale:"1.38 s",
+    description:"A moving ridge is a changing pitch. Fainter parallel ridges are overtones. A short vertical streak can reveal a tongue or finger attack. Point at a frequency to measure it.",
+    signals:[sound]},
+  sweep:{title:"One breath, two octaves",scale:"9 seconds",
+    description:"Hold three holes open. Raise the breath pressure, then ease back. The note jumps up and stays high past the pressure where it first jumped. Compare the two passes near 566 Pa.",
+    signals:[wind]},
+};
+export const cameraFor=(lens:Lens):View=>lens==="work"?"edge":lens==="space"?"radiation":lens==="spectrum"?"whistle":lens==="sweep"?"column":lens;
+const get=(id:string)=>document.getElementById(id)!;
+export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void){
+  const diagram=get("diagram") as HTMLCanvasElement;
+  const actions=get("actions");
+  const heat=waterfall(a);
+  let lens:Lens="whistle",probe=38,pick=-1,hole=4;
+  const rows=Array.from({length:3},()=>{
+    const root=document.createElement("div");root.className="scope";
+    root.innerHTML='<div class="name"><span></span><output></output></div><div class="signal"><canvas></canvas></div><div class="scale"><span></span><span></span></div>';
+    return {root,canvas:root.querySelector("canvas")!,name:root.querySelector(".name span")!,
+      value:root.querySelector("output")!,caption:root.querySelector(".scale span")!,unit:root.querySelector(".scale span:last-child")!};
+  });
+  get("scopes").replaceChildren(...rows.map(r=>r.root));
+  function button(title:string,action:()=>void){
+    const b=document.createElement("button");b.textContent=title;b.onclick=action;actions.append(b);return b;
+  }
+  function show(next:Lens){
+    lens=next;
+    const lesson=lessons[lens];
+    get("measure").hidden=next==="whistle";
+    get("chapter").textContent=({whistle:"01 · The player",holes:"02 · Articulation",edge:"03 · Feedback",column:"04 · Resonance",work:"05 · Energy",space:"06 · Direction",spectrum:"07 · Sound",sweep:"Experiment · Memory"})[lens];
+    get("lesson").textContent=lesson.title;
+    get("span").textContent=lesson.scale;
+    get("explain").textContent=lesson.description;
+    actions.replaceChildren();
+    if(next==="sweep"){
+      button("Rising →",()=>seek(731/375));
+      button("← Falling",()=>seek(2176/375));
+      button("Jump up",()=>seek(2.28));
+      button("Jump down",()=>seek(6.2));
+    }
+    if(next==="holes")for(let i=1;i<=6;i++){
+      const b=button((i<=3?"L":"R")+(1+(i-1)%3),()=>{hole=i;show("holes");change();});
+      b.setAttribute("aria-pressed",String(i===hole));
+    }
+    rows.forEach((r,j)=>{r.root.hidden=j>=lesson.signals.length;});
+    diagram.style.cursor=next==="spectrum"||next==="column"?"crosshair":"default";
+  }
+  diagram.onpointermove=diagram.onpointerdown=e=>{
+    const rect=diagram.getBoundingClientRect();
+    if(lens==="spectrum")pick=clamp((e.clientY-rect.top-28)/(rect.height-53));
+    else if(lens==="column")probe=Math.round(clamp((e.clientX-rect.left-12)/(rect.width-26))*110);
+    else return;
+    change();
+  };
+  diagram.onpointerleave=()=>{if(pick>=0){pick=-1;change();}};
+  function draw(frame:number,k:number,side:number){
+    const p=paper(diagram);
+    const j=frame*8;
+    switch(lens){
+      case "sweep":climbPlot(p,a,k);break;
+      case "holes":fingers(p,a,k);break;
+      case "column":shape(p,a,k,frame,probe);break;
+      case "edge":orbit(p,a,frame);break;
+      case "work":energyPlot(p,a,k);break;
+      case "space":directivity(p,a,k);break;
+      case "spectrum":heat(p,j,side,pick);break;
+    }
+    const row=a.sample(frame);
+    const hz=pitch(a.mic,j);
+    const reading=hz?Math.round(hz)+" Hz":"No stable pitch";
+    const tags:Record<Lens,string>={
+      whistle:reading+"  ·  drag to rotate",
+      edge:"Jet centre  ·  six earlier profiles",
+      column:"Pressure  ·  blue −1 kPa   gold +1 kPa",
+      work:"Signed dipole force  ·  9 px/mN, capped",
+      holes:"Flow out in mL/s  ·  area open below",
+      space:"Free field  ·  ±0.4 Pa  ·  6 kHz",
+      spectrum:(side===0?"Left capsule":"Near microphone")+"  ·  −75 to 0 dB",
+      sweep:(row?row[0]!.toFixed(1)+" Pa  ·  ":"")+reading,
+    };
+    get("context").textContent=tags[lens];
+    for(const [i,[name,index,factor,unit,color,digits]] of lessons[lens].signals.entries()){
+      const r=rows[i]!;
+      const id=lens==="column"?16+probe:lens==="holes"?164-hole:index;
+      const slow=id===0;
+      const half=slow?90:id===-1?576:72;
+      const values=Array.from({length:2*half+1},(_,v)=>{
+        const d=v-half;
+        if(id===-1)return factor*a.pressure(j+d,side);
+        if(id===10)return factor*(a.edge[frame+d]??0);
+        const sample=a.sample(slow?(k+d)*16:frame+d);
+        if(!sample)return NaN;
+        return factor*sample[id]!*(lens==="work"?sample[6]!/(a.g[19]!*a.g[20]!):1);
+      });
+      let max=1e-5;
+      for(const v of values)if(Number.isFinite(v))max=Math.max(max,Math.abs(v));
+      const limit=slow?1200:Math.max(.001,Math.ceil(max*10)/10);
+      r.value.style.color=color;
+      r.value.textContent=Number.isFinite(values[half])?values[half]!.toFixed(digits)+" "+unit:"…";
+      r.name.textContent=lens==="holes"?"Flow at hole "+hole:name;
+      r.caption.textContent=slow?"480 ms · breath":id===-1?"24 ms · "+(side<0?"near":"left"):"24 ms · 6 kHz";
+      r.unit.textContent="±"+Number(limit.toFixed(3))+" "+unit;
+      scope(r.canvas,values,color,limit);
+    }
+  }
+  return {show,draw,probe:()=>probe};
+}

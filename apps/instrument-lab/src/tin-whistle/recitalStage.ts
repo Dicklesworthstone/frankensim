@@ -34,7 +34,9 @@ function studio() {
   return env;
 }
 
-export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer) {
+export type Inset=(ink:CanvasRenderingContext2D,p:(x:number,y:number)=>readonly [number,number],
+  w:number,h:number,view:View,row:Float32Array,home:boolean)=>void;
+export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer,inset?:Inset) {
   const scene=new T.Scene(), camera=new T.PerspectiveCamera(24,1,.1,3000);
   scene.environment=studio();
   scene.environmentIntensity=.48;
@@ -43,7 +45,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const back=new T.DirectionalLight(0x94eeea,3);
   back.position.set(2,1,-3);
   scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
-  const {group,display}=model(geometry,heads);
+  let {group,display}=model(geometry,heads,!!inset);
   const pivot=new T.Group();
   pivot.add(group);
   scene.add(pivot);
@@ -71,6 +73,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       const p=new T.Vector3(x,y,0).applyMatrix4(group.matrixWorld).project(camera);
       return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
     };
+    if(inset){inset(ink,point,w,h,view,row,!roll&&!yaw&&zoom===1);return;}
     const small=w<660;
     ink.font=(small?"10":"12")+"px JetBrains Mono, monospace";
     ink.fillStyle="#e4f9ec";
@@ -139,14 +142,15 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const start=mm(27)+mm(13)-mm(14),len=mm(8)-start;
     camera.aspect=w/h;
     const edge=view==="edge",holes=view==="holes",solid=view==="whistle"||holes;
-    const span=edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
-    const tilt=solid?-Math.min(.63,(holes?.31:.54)/camera.aspect):0;
+    const map=view==="radiation";
+    const span=map?Math.max(len*1.8,len*2.15*camera.aspect):edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
+    const tilt=solid?-Math.min(inset?.80:.63,(holes?.31:inset?.65:.54)/camera.aspect):0;
     const fit=(holes?28:24)+Math.sin(-tilt)*(holes?121:len);
     camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
     camera.far=Math.max(1000,camera.position.z+400);
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
-    pivot.rotation.set((solid?1.12:0)+roll,(solid?-.13:0)+yaw,tilt,"ZYX");
+    pivot.rotation.set((solid||map?1.12:0)+roll,(solid?-.13:0)+yaw,tilt,"ZYX");
     // Recenter between the projected ends, accounting for the nearer foot.
     const half=holes?(mm(28)-mm(48))/2:len/2;
     const foreshortening=half*Math.sin(.13)/camera.position.z;
@@ -241,7 +245,16 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     else yaw+=e.key==="ArrowRight"?.1:-.1;
     request();
   };
-  return {adjust,show(next:View,row:Float32Array) {
+  return {adjust,replace(next:Float32Array,head:ArrayBuffer){
+    const fresh=model(next,head,!!inset);
+    pivot.remove(group);
+    group.traverse(child=>{
+      if(child instanceof T.Mesh){child.geometry.dispose();child.material.dispose();}
+    });
+    geometry=next;group=fresh.group;display=fresh.display;
+    pivot.add(group);snapshot=undefined;
+    adjust(0);
+  },show(next:View,row:Float32Array) {
     if(next!==view) { view=next; adjust(0); }
     snapshot=row;
     display(view,row);

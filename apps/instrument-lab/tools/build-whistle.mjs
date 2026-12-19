@@ -1,5 +1,5 @@
-// Usage: node tools/build-whistle.mjs OUT. A new complete solve for each
-// medium. Only the Rust device, its description and the player are inputs.
+// node tools/build-whistle.mjs OUT publishes the reviewed performance.
+// Add --control for the earlier free-field experiment from a fresh solve.
 import {build} from "vite";
 import {fileURLToPath} from "node:url";
 import {dirname,resolve} from "node:path";
@@ -10,6 +10,12 @@ import {heads} from "../src/tin-whistle/head.mjs";
 import {instrument,performanceCard,solve} from "../src/tin-whistle/take.ts";
 import {score,player} from "../src/tin-whistle/jig.ts";
 
+if(!process.argv[2]||process.argv.length>4||(process.argv[3]&&process.argv[3]!=="--control"))
+  throw Error("Usage: node tools/build-whistle.mjs OUT [--control]");
+if(process.argv[3]==="--control")await original();
+else await import("./whistle-bundle.mjs");
+
+async function original(){
 const root=fileURLToPath(new URL("../",import.meta.url));
 const outDir=resolve(process.argv[2]);
 const files=[];
@@ -59,3 +65,4 @@ for(const item of bundle.output) emit(item.fileName==="whistle.html"?"index.html
 emit("franken_threed-LICENSE.txt",readFileSync(resolve(root,"../../../franken_threed/LICENSE")));
 emit("favicon.svg",readFileSync(resolve(root,"public/favicon.svg")));
 console.log(JSON.stringify(files));
+}

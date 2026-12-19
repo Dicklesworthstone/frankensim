@@ -1,4 +1,5 @@
 import * as T from "three";
+import {finish} from "./brass.ts";
 
 const surface=(color:number,metalness:number,roughness:number)=>
   new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
@@ -91,12 +92,12 @@ function strip(count:number) {
   return {mesh,pos,rgb};
 }
 
-export type View="whistle"|"column"|"edge"|"holes";
-export function model(g:Float32Array,heads:ArrayBuffer) {
+export type View="whistle"|"column"|"edge"|"holes"|"radiation";
+export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const mm=(i:number)=>1000*g[i]!;
-  const brass=surface(0xe8af51,.96,.22);
+  const brass=engraved?surface(0xebac4d,.955,.185):surface(0xe8af51,.96,.22);
   brass.vertexColors=true;
-  const polymer=surface(0x07503e,.05,.29);
+  const polymer=engraved?surface(0x055141,.09,.205):surface(0x07503e,.05,.29);
   polymer.vertexColors=true;
   const shell=new T.Group(), section=new T.Group();
   let offset=0;
@@ -121,6 +122,7 @@ export function model(g:Float32Array,heads:ArrayBuffer) {
     group.add(new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass));
   }
   if(offset!==heads.byteLength) throw Error("Unexpected mesh data");
+  if(engraved)finish(shell,g);
   const bore=strip(111),jet=strip(25);
   section.add(bore.mesh,jet.mesh);
   const group=new T.Group();
