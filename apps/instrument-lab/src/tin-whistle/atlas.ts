@@ -85,6 +85,10 @@ export function waterfall(a:Recording){
     const idx=pick>=0?Math.round(logHz(1-pick)*N/48000):peak;
     const hz=idx*48000/N;
     line(x+width/2,y,x+width/2,y+height,milk+"bb");
+    if(pick<0&&ampDb(f[peak]!)< -75){
+      label("Below display range",x,11,muted);
+      return;
+    }
     line(x,row(hz),x+width,row(hz),gold);
     p.dot(x+width/2,row(hz),3,milk);
     label((pick>=0?"Probe ":"Peak ")+Math.round(hz)+" Hz",x,11,milk);
@@ -115,7 +119,7 @@ export function fingers(p:Pen,a:Recording,k:number){
     if(Math.abs(n.start-k)>150)continue;
     const x=left+width*(.5+(n.start-k)/300);
     line(x,15,x,h-25,"#10252cb5");
-    if(n.beat===0)label("Bar "+n.bar,x,7,milk);
+    if(n.beat===0)label(n.bar?"Bar "+n.bar:"Call",x,7,milk);
   }
   const now=left+width/2;
   line(now,12,now,h-19,"#051014",3);line(now,12,now,h-19,milk,1.4);
@@ -130,7 +134,7 @@ export function shape(p:Pen,a:Recording,k:number,frame:number,probe:number){
   for(let j=0;j<6;j++){
     const i=a.g[28+4*j]!/a.g[8]!*110;
     line(x(i),31,x(i),h-25);
-    label(String(6-j),x(i),h-13,a.summary[k*8+1+j]!>.5?mint:muted,"center");
+    label(String(6-j),x(i),h-13,row&&row[152+j]!>.5?mint:muted,"center");
   }
   line(12,mid,w-14,mid);
   for(const sign of [-1,1]){

@@ -1,7 +1,7 @@
 import "./study.css";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
-import {openTake,loadHead,book,useWorker,type Body,type Recording} from "./studyArchive.ts";
+import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
 import FieldWorker from "./fieldWorker.ts?worker&inline";
 import {listen,capsule} from "./listening.ts";
 import {instruction,cameraFor,type Lens} from "./lessons.ts";
@@ -22,7 +22,7 @@ const clock=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2
 let a:Recording|undefined,scene:Awaited<ReturnType<typeof stage>>|undefined;
 let teacher:ReturnType<typeof instruction>,score:ReturnType<typeof scoreView>;
 let locate=(fraction:number)=>fraction;
-let lens:Lens="whistle",frame=0,k=0,guide=true,loop=false,slow=false,wide=false;
+let lens:Lens="whistle",frame=0,guide=true,loop=false,slow=false,wide=false;
 let time=0,from=0,stamp=0,saved=0,cue=true;
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
 let loading=false,bad=false,waiting="",requestId=0;
@@ -42,12 +42,15 @@ function stop(){
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
 }
 function error(reason:unknown){
-  bad=true;stop();
+  bad=true;intent++;stop();
+  for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
+  btn("retry").hidden=false;btn("retry").disabled=false;
   write("status","Playback stopped. "+(reason instanceof Error?reason.message:String(reason)));
-  document.body.dataset.ready="error";btn("play").disabled=true;
+  document.body.dataset.ready="error";
   el("stage").setAttribute("aria-busy","false");write("loadingText","Load failed");
   write("context","Check the message below the studio.");
 }
+btn("retry").onclick=()=>location.reload();
 function schedule(){
   if(requestId)return;
   requestId=requestAnimationFrame(()=>{requestId=0;render();});
@@ -62,6 +65,7 @@ function render(){
   const t=cue?.075:time;
   const exact=clamp(Math.round(t*6000),0,a.n*16-1);
   const second=Math.floor(exact/6000);
+  a.focus(second);
   const span=lens==="spectrum"?4300:110;
   const left=exact%6000<span,right=exact%6000>=6000-span||!!source||slow;
   const key=[a.digest,second,lens,side(),left,right].join(":");
@@ -72,9 +76,26 @@ function render(){
     for(const i of [second,...left?[second-1]:[],...right?[second+1]:[]]){
       void prepare(current,i,ear,space).then(()=>{
         if(a===current)schedule();
-      }).catch(e=>{if(a===current)error(e);});
+      }).catch(e=>{
+        // Abandoned seeks and speculative lookahead cannot invalidate
+        // verified audio. Retry a failed neighbour when it becomes current.
+        if(a===current&&waiting===key&&i===second)error(e);
+      });
     }
   }
+  // Follow the requested cursor immediately using the verified score.
+  // Do not pair an old field with the new score while a page is pending.
+  document.body.toggleAttribute("data-solving",!available);
+  const k=Math.floor(exact/16);
+  let current=a.notes.length-1;
+  while(current>0&&a.notes[current]!.start>k)current--;
+  const note=a.notes[current]!;
+  if(bar.value!==String(note.bar))bar.value=String(note.bar);
+  write("symbol",a.id==="sweep"?"G":k>=note.end?"—":note.name);
+  write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":performedGesture(note,a.summary));
+  write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
+  if(!scrubTimer)seek.value=String(Math.round(time*6000));
+  locate=score.draw(t,note,side()>=0);
   if(!available){
     if(slow){from=time=exact/6000;stamp=performance.now()+16;}
     write("precise","Solving field…");
@@ -82,18 +103,8 @@ function render(){
     return;
   }
   frame=exact;
-  k=Math.floor(frame/16);
   const row=a.sample(frame)!;
-  let current=a.notes.length-1;
-  while(current>0&&a.notes[current]!.start>k)current--;
-  const note=a.notes[current]!;
-  if(bar.value!==String(note.bar))bar.value=String(note.bar);
-  write("symbol",a.id==="sweep"?"G":k>=note.end?"—":note.name);
-  write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":note.gesture);
   write("precise",cue?"Preview · 75 ms":(frame/6).toFixed(3)+" ms");
-  write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
-  if(!scrubTimer)seek.value=String(Math.round(time*6000));
-  locate=score.draw(t,note,side()>=0);
   teacher.draw(frame,k,capsule(side()));
   scene?.show(cameraFor(lens),row);
   document.body.dataset.frame=String(frame);
@@ -102,31 +113,35 @@ function render(){
 function start(){
   if(!a||bad||loading)return;
   if(time>=a.duration)time=0;
-  ctx??=new AudioContext({sampleRate:48000});
-  if(ctx.sampleRate!==48000)return error("This audio device did not accept 48 kHz.");
-  void ctx.resume().catch(error);
+  try{
+    ctx??=new AudioContext({sampleRate:48000});
+    if(ctx.sampleRate!==48000)return error("This audio device did not accept 48 kHz.");
+    void ctx.resume().catch(e=>{if(source===session)error(e);});
+  }catch(e){error(e);return;}
   cue=false;
   if(loop&&(time>=loopEnd||time<loopStart))time=loopStart;
   window.frameElement?.dispatchEvent(new Event("studio-play"));
   btn("play").setAttribute("aria-label","Pause");
-  source=listen(ctx,a,side(),time,loop?[loopStart,loopEnd]:null,()=>{
+  const session=listen(ctx,a,side(),time,loop?[loopStart,loopEnd]:null,()=>{
     stop();time=a?.duration??0;schedule();
   },error,starved=>{if(!loading)write("status",starved?"Waiting for verified audio…":"");});
+  source=session;
   btn("play").classList.add("active");write("play","Pause");schedule();
 }
 function play(){
-  if(!a||loading||bad)return;
+  if(!a||bad)return;
+  if(loading){if(source)pausePlayback();return;}
   // Commit the last audio frame before exposing the paused controls.
   // An immediate A/B switch must see the same cursor as the microscope.
   if(source){stop();render();return;}
   stop();start();
 }
 function unloop(){loop=false;toggle("loop",false);}
-function jump(t:number,keep=false){
+function jump(t:number){
   if(!a||loading||bad)return;
   const resume=!!source;
-  stop();cue=false;
-  if(!keep)unloop();
+  stop();cue=false;waiting="";
+  unloop();
   time=clamp(t,0,a.duration);
   if(resume)start();
   schedule();
@@ -141,7 +156,7 @@ function show(next:Lens){
   if(a?.id==="sweep")hint("Choose Octaves, then Rising and Falling. At almost the same pressure, count the blue bulges.");
   else hint({
     whistle:"Two calls, then a jig in 6/8. Listen for the little catch in the first long G.",
-    holes:"A filled disc means a hole is shut. Pick a finger on the graph to check its flow.",
+    holes:"A filled disc means a hole is shut. Pick a finger below the graph to check its flow.",
     column:"Try Head, then Tube. Gold stiffens the head but the thin gold tube flexes more than brass. Each pair of bars shares a scale.",
     edge:"Pause and use 1/200 to see a bend travel from the windway to the edge.",
     work:"Watch the dipole arrow reverse. The sign of work also depends on the direction of the flow.",
@@ -158,7 +173,7 @@ function barJump(i:number){
 }
 function step(direction:number){
   if(!a||loading||bad)return;
-  const start=cue?frame:Math.round(position()*6000);
+  const start=cue?frame:Math.min(a.n*16-1,Math.round(position()*6000));
   stop();unloop();cue=false;
   time=clamp(start+direction,0,a.n*16-1)/6000;schedule();
 }
@@ -213,7 +228,8 @@ function metalInfo(r:Recording){
 }
 let savedBody:Body="concert",savedSide="0";
 async function choose(id:Body,aurum=gold){
-  if(loading)return;
+  if(loading||bad)return;
+  commitDrag();
   const sweep=id==="sweep",entering=sweep&&a?.id!=="sweep",leaving=!sweep&&a?.id==="sweep";
   if(entering&&a){savedBody=a.id;savedSide=receiver.value;saved=position();}
   if(entering||leaving){stop();unloop();cue=false;}
@@ -224,6 +240,8 @@ async function choose(id:Body,aurum=gold){
   document.body.dataset.ready="loading";
   write("status","Checking the performance and its field recordings…");
   for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
+  // The current take remains audible while loading. Pause must still work.
+  btn("play").disabled=!source;
   try{
     const progress=el("progress") as HTMLProgressElement;
     el("stage").setAttribute("aria-busy","true");
@@ -248,6 +266,7 @@ async function choose(id:Body,aurum=gold){
       return r;
     });
     const [r]=await Promise.all([loaded,head]);
+    if(bad)return;
     const resume=!!source&&token===intent;
     const wasSlow=slow;
     stop();
@@ -255,6 +274,7 @@ async function choose(id:Body,aurum=gold){
     if(leaving)time=saved;
     const s=Math.min(Math.floor(time),r.pages.length-1);
     if(!r.hasPage(s)||!r.hasAudio(s,ear))await prepare(r,s,ear,lens==="space"&&!sweep);
+    if(bad)return;
     if(a?.geometry[8]!==m.geometry[8])scene?.resizeBody(r.g);
     scene?.metal(aurum);
     a=r;gold=aurum;waiting="";
@@ -285,7 +305,7 @@ async function choose(id:Body,aurum=gold){
     document.body.dataset.body=id;
     render();
     if(resume&&token===intent)start();
-    else if(wasSlow){from=time;stamp=performance.now();slow=true;toggle("crawl",true);schedule();}
+    else if(wasSlow&&token===intent){from=time;stamp=performance.now();slow=true;toggle("crawl",true);schedule();}
   }catch(e){loading=false;error(e);}
 }
 // Start the counterfactual only on explicit interest. A speculative
@@ -372,18 +392,22 @@ btn("expand").onclick=()=>{
   write("expand",wide?"Restore":"Expand");schedule();
 };
 window.addEventListener("keydown",e=>{
-  if(e.metaKey||e.altKey||e.ctrlKey||loading||bad)return;
+  if(e.metaKey||e.altKey||e.ctrlKey||bad||(e.repeat&&e.code==="Space"))return;
   if(e.code==="Space"&&!(e.target as HTMLElement)?.matches("button,select,input,summary,a")){
     e.preventDefault();play();
   }
   if(e.key==="."||e.key===",")step(e.key==="."?1:-1);
 });
-const pauseFromOutside=()=>{intent++;resumeDrag=false;stop();schedule();};
-window.addEventListener("pagehide",pauseFromOutside);
+function pausePlayback(){
+  intent++;resumeDrag=false;stop();
+  if(loading)btn("play").disabled=true;
+  schedule();
+}
+window.addEventListener("pagehide",pausePlayback);
 const host=window.frameElement as HTMLElement|null;
 if(host){
   host.title="Maid on the Green · E♭ and D tin whistles with live air and force traces";
-  host.addEventListener("studio-pause",pauseFromOutside);
+  host.addEventListener("studio-pause",pausePlayback);
   const main=document.querySelector("main")!;
   new ResizeObserver(()=>{
     host.style.height=Math.ceil(main.getBoundingClientRect().height+2)+"px";

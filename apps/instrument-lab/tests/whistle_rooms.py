@@ -114,6 +114,14 @@ def check(solves, library):
             actual, paths, first = observe("lined", source, pair, rays)
             require(actual.tobytes() == packed, "Room replay differs")
             require(paths == 27774 and first > 0, "Bad direct path exclusion")
+            require(paths == b["room"]["images"] and first == b["room"]["first"], "Stale room metadata")
+            if key == "concert":
+                # The earlier arrival belongs to the right capsule for this seat.
+                # Reversing both inputs must preserve the delay and swap only L/R.
+                reverse = dict(source, pair=source["pair"][::-1])
+                swapped, count, delay = observe("lined", reverse, pair[::-1], rays)
+                require(count == paths and delay == first, "Order-dependent first reflection")
+                require(np.array_equal(swapped, actual[:, ::-1]), "Reversed capsules disagree")
             require(not np.array_equal(actual[:,0], actual[:,1]), "Mono pair")
             require(not np.array_equal(rays[0], rays[-1]), "No angular structure")
             require(np.max(abs(actual)) < 2.5, "Full scale exceeded")

@@ -15,6 +15,11 @@ const edition="16";
 const types=["concert","clare","cool","sweep"];
 const gold=id?.startsWith("gold-"),body=gold?id.slice(5):id;
 if(!dir||!types.includes(body))throw Error("Give an output directory and one of "+types);
+const count=17;
+const start=Number(command),end=Number(process.argv[5]??count+2);
+if(command==="probes"?process.argv.length>5:
+    process.argv.length>6||!command.trim()||!Number.isInteger(start)||!Number.isInteger(end)||
+    start<0||start>=end||end>count+2)throw Error("Invalid range");
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=s=>readFileSync(resolve(root,s));
 const dest=resolve(dir,id);
@@ -32,7 +37,6 @@ const hash=b=>createHash("sha256").update(b).digest("hex");
 const write=(f,b)=>writeFileSync(resolve(dest,f),b,{flag:"wx"});
 const load=f=>readFileSync(resolve(dest,f));
 const samples=controls.length*tick;
-const count=17;
 const rays=Array.from({length:count},(_,i)=>{
   const x=2*i/(count-1)-1;
   return [x*1000,1000*Math.sqrt(1-x*x),0];
@@ -106,8 +110,6 @@ if(command==="probes"){
   source=JSON.parse(load("source.json"));
   if(source.key!==key)throw Error("Mixed cards, player or device");
   const list=[...pair,...rays];
-  const start=Number(command),end=Number(process.argv[5]??list.length);
-  if(!Number.isInteger(start)||start<0||start>=end||end>list.length)throw Error("Invalid range");
   for(let k=start;k<end;k++){
     const wave=mic(list[k]);
     write("ray"+k,wave);

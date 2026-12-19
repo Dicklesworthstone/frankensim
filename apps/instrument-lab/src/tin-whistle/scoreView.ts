@@ -27,7 +27,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
     for(let i=1;i<bars.length;i+=8){
       const x=bars[i]!.start*w/a.n;
       line(x,0,x,h,"#08151bcc",2);
-      if(w>510)label((i%32===1||i%32===9?"A":"B")+(i>32?"₂":"₁"),x+4,6,milk);
+      if(w>510)label(bars[i]!.part[0]+(i>32?"₂":"₁")+(i%16===9?"′":""),x+4,6,milk);
     }
     line(t/a.duration*w,0,t/a.duration*w,h,milk,2);
     const p=paper(roll),span=sweep?a.n:p.w<280?360:900;
@@ -42,10 +42,11 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       const left=x(n.start),right=x(n.end);
       if(right<0||left>p.w)continue;
       if(n.beat===0||n.beat===3)p.line(left,0,left,p.h,n.beat?"#fff1":"#fff3");
-      const color=n===note?gold:n.gesture==="slur"?"#749696":mint;
+      const active=n===note&&t*375<n.end;
+      const color=active?gold:n.gesture==="slur"?"#749696":mint;
       const y=p.h-7-(height[n.name]??0)*(p.h-14)/10;
-      p.c.shadowBlur=n===note?8:0;p.c.shadowColor=gold;
-      p.line(left+2,y,Math.max(left+2,right-3),y,color,n===note?4:3);
+      p.c.shadowBlur=active?8:0;p.c.shadowColor=gold;
+      p.line(left+2,y,Math.max(left+2,right-3),y,color,active?4:3);
       p.c.shadowBlur=0;
       if(n.beat===0&&n.bar&&p.w>480)p.label(String(n.bar),left+3,n.name.endsWith("6")?p.h-6:6,muted,"left",9);
     }

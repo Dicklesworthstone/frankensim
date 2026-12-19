@@ -185,6 +185,7 @@ h2,h3 {font:485 26px/1.12 Fraunces,serif;letter-spacing:-.03em}
 #sweep {background:#f8c57f;color:#102529;font-weight:650}
 #sweep span {margin-left:4px}
 #status:not(:empty) {padding:12px;font:13px var(--mono);color:var(--gold)}
+body[data-solving] :is(#stage,#trace,#measure,#flexure,#scopes,#context) {visibility:hidden}
 footer {align-items:baseline;gap:20px;padding:18px 2px;color:var(--muted)}
 footer a {white-space:nowrap}
 article {display:grid;grid-template-columns:1fr 1fr;gap:26px;padding:24px 0}
@@ -230,9 +231,10 @@ details,article section {min-width:0}
   #play:before {margin-right:6px}
   #clock {font-size:10px}
   #roll {height:38px}
-  .read {width:39px}
+  .read {width:44px;flex-direction:column;gap:1px}
   .read strong {font-size:15px}
-  #gesture,.slow small {display:none}
+  #gesture {font-size:9px;letter-spacing:0}
+  .slow small {display:none}
   #bar {width:79px;padding:0 1px}
   #before,#after {width:26px}
   nav {flex-wrap:wrap;padding:5px}

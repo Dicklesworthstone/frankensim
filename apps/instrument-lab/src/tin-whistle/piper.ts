@@ -118,6 +118,8 @@ export function playLine(notes:Note[],scale:number):Command[]{
     const cut=m+1;
     const tap=again&&answer || (j===3 && n.name==="A6" && long);
     const attack=first || down && !repeated && (!octave || phraseStart);
+    // Edition 16 stores repeated attacks under the written cut sign.
+    // The studio resolves the actual cut or strike from the moving valve.
     n.gesture=roll?"roll":repeated?"cut":tap?"strike":first?"breath":attack?"tongue":"slur";
     masks.fill(m,s,e);
     // The chord of the hand is not a rigid key. Leave small time

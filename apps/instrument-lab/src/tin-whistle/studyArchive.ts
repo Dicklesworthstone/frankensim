@@ -39,8 +39,11 @@ export async function readBound(file:FileRef,digest:string,raw:ArrayBuffer){
 }
 async function load(file:FileRef,digest:string){
   if(file.path.endsWith(".bin")){
-    let response=await fetch(__AIR_ROOT__+file.path);
-    if(!response.ok)response=await fetch(__AIR_ROOT__+file.path,{cache:"reload"});
+    // Bound both the headers and the streamed body. Otherwise a stalled
+    // request can keep every instrument control disabled indefinitely.
+    const signal=AbortSignal.timeout(90000);
+    let response=await fetch(__AIR_ROOT__+file.path,{signal});
+    if(!response.ok)response=await fetch(__AIR_ROOT__+file.path,{signal,cache:"reload"});
     if(!response.ok||!response.body)throw Error("Missing pressure data "+response.status);
     const body=response.body.pipeThrough(new DecompressionStream("gzip"));
     return readBound(file,digest,await new Response(body).arrayBuffer());
@@ -70,6 +73,7 @@ export function loadHead(b:Manifest){
 type Result={rows:Float32Array;mic:Float32Array;rms:Float32Array};
 type Task={accept:(r:Result)=>void;fail:(reason:Error)=>void};
 let worker:Worker,serial=0,engine:Promise<WebAssembly.Module>|undefined;
+let workerFailure:Error|undefined;
 const jobs=new Map<number,Task>();
 export function useWorker(w:Worker){
   worker=w;
@@ -79,20 +83,35 @@ export function useWorker(w:Worker){
     jobs.delete(data.job);
     if(data.error)entry.fail(Error(data.error));else entry.accept(data);
   };
-  worker.onerror=e=>{
-    for(const j of jobs.values())j.fail(Error(e.message||"Pressure worker unavailable"));
+  function failed(message:string){
+    workerFailure=Error(message||"Pressure worker unavailable");
+    for(const j of jobs.values())j.fail(workerFailure);
     jobs.clear();
-  };
+  }
+  worker.onerror=e=>failed(e.message);
+  worker.onmessageerror=()=>failed("Unreadable pressure worker response");
 }
 async function solve(b:Manifest,k:number){
   const p=b.pages[k]!;
   engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
   const [raw,wasm]=await Promise.all([load(p.state,b.digest),engine]);
+  if(workerFailure)throw workerFailure;
   const job=serial++,n=Math.min(375,b.n-k*375);
   return new Promise<Result>((accept,fail)=>{
     jobs.set(job,{accept,fail});
-    worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near},[raw]);
+    try{
+      worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near},[raw]);
+    }catch(e){jobs.delete(job);fail(e);}
   });
+}
+
+// The archived score groups repeated attacks under "cut". At tick four
+// of the attack the finger has settled but the shortest flick is still
+// held. A closed normally open hole means a strike, even on a repeat.
+export function performedGesture(n:Note,summary:Float32Array){
+  if(n.gesture!=="cut"||!n.mask)return n.gesture;
+  const lower=Math.floor(Math.log2(n.mask));
+  return summary[(n.start+4)*8+1+lower]!<.5?"strike":"cut";
 }
 
 export async function openTake(b:Manifest){
@@ -101,6 +120,9 @@ export async function openTake(b:Manifest){
   if(data.length!==b.n*14+(b.room?0:count))throw Error("Incompatible overview");
   const summary=data.subarray(0,b.n*8),watts=data.subarray(b.n*8,b.n*14);
   const mic=b.room?new Float32Array(count):data.subarray(b.n*14);
+  // Pressure lives in a contiguous array, even after the much larger
+  // microscope rows are evicted. Remember which seconds have been verified.
+  const verified=new Uint8Array(b.pages.length);
   const history=new Map<number,Result>();
   const arcs=new Map<number,Float32Array>();
   const ears=new Map<number,Float32Array>();
@@ -115,9 +137,13 @@ export async function openTake(b:Manifest){
     }
     return task;
   }
+  let visible=0;
   function keep<T>(map:Map<number,T>,k:number,r:T,max=5){
-    map.delete(k);map.set(k,r);
-    if(map.size>max)map.delete(map.keys().next().value!);
+    map.set(k,r);
+    if(map.size<=max)return;
+    // A slow request from a previous seek must not evict the current
+    // frame or either side of a scope, even while playback is paused.
+    for(const old of map.keys())if(Math.abs(old-visible)>1){map.delete(old);break;}
   }
   const valid=(k:number)=>k>=0&&k<b.pages.length;
   function page(k:number){
@@ -125,6 +151,7 @@ export async function openTake(b:Manifest){
     return once("f"+k,async()=>{
       const info=await solve(b,k);
       mic.set(info.mic,k*48000);
+      verified[k]=1;
       keep(history,k,info);
     });
   }
@@ -150,7 +177,8 @@ export async function openTake(b:Manifest){
   }
   function pressure(j:number,side:number){
     if(j<0||j>=count)return 0;
-    if(side<0||!b.room)return mic[j]!;
+    if(!b.room)return mic[j]!;
+    if(side<0)return verified[Math.floor(j/48000)]?mic[j]!:NaN;
     const pair=ears.get(Math.floor(j/48000));
     return pair?pair[2*(j%48000)+side]!:NaN;
   }
@@ -161,11 +189,12 @@ export async function openTake(b:Manifest){
   }
   return {...b,id:b.body,g:Float32Array.from(b.geometry),count,summary,watts,mic,
     page,stereo,radiation,ray,pressure,sample,duration:count/48000,
+    focus:(k:number)=>{visible=k;},
     inFlight:(k:number,side:number,space:boolean)=>pending.has("f"+k)||
       (side>=0&&pending.has("s"+k))||(space&&pending.has("r"+k)),
     hasPage:(k:number)=>!valid(k)||history.has(k),
     pairAt:(k:number)=>ears.get(k),
-    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side>=0?ears.has(k):history.has(k)),
+    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side>=0?ears.has(k):verified[k]===1),
     hasRays:(k:number)=>!valid(k)||arcs.has(k),
     rms:(k:number,i:number)=>history.get(Math.floor(k/375))?.rms[k%375*111+i]??0,
     polar:(k:number,i:number)=>arcs.get(Math.floor(k/375))?.[17*(k%375)+i]??0};

@@ -12,6 +12,8 @@ export const capsule=(ear:number)=>ear===0?0:ear<0?-1:ear-1;
 // the sample loop. There is no conversion between physical listeners.
 export function copyPressure(out:Float32Array,offset:number,src:Float32Array,
   channel:number,first:number,n:number){
+  if(![first,offset,n].every(Number.isSafeInteger)||![-1,0,1].includes(channel))
+    throw Error("Invalid receiver interval");
   const stride=channel<0?1:2;
   let read=first*stride+Math.max(0,channel);
   if(n<1||first<0||offset<0||offset+n>out.length||read+(n-1)*stride>=src.length)
@@ -26,13 +28,19 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
   let index=begin,stopped=false,waiting=false,complete=false;
   let cursor=0,zero=0,origin=begin;
   const scheduled=new Set<AudioBufferSourceNode>();
+  let starved=false;
+  function report(value:boolean){
+    if(starved===value)return;
+    starved=value;
+    onWait(value);
+  }
   function position(){
     if(!zero)return origin/rate;
     const current=origin+Math.max(0,Math.min(cursor,samples(ctx.currentTime))-zero);
     return (repeat&&current>=end?restart+(current-end)%(end-restart):current)/rate;
   }
   function stop(){
-    stopped=true;clearInterval(timer);
+    stopped=true;clearInterval(timer);report(false);
     for(const node of scheduled){node.onended=null;node.stop();node.disconnect();}
     scheduled.clear();
   }
@@ -49,7 +57,7 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
       const k=Math.floor(source/rate),first=source%rate;
       const count=Math.min(n-write,rate-first,end-source);
       if(!a.hasAudio(k,ear)){
-        if(cursor<=samples(ctx.currentTime))onWait(true);
+        if(cursor<=samples(ctx.currentTime))report(true);
         if(ear>=0)await a.stereo(k);else await a.page(k);
         if(stopped)return;
       }
@@ -63,7 +71,13 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
     return out;
   }
   async function pump(){
-    if(waiting||stopped||complete)return;
+    if(stopped||complete)return;
+    // A request started during lookahead may outlast the scheduled sound.
+    // The timer must keep checking the device clock while it is in flight.
+    if(waiting){
+      if(cursor<=samples(ctx.currentTime))report(true);
+      return;
+    }
     waiting=true;
     try{
       while(!stopped&&cursor-samples(ctx.currentTime)<rate*1.6){
@@ -85,7 +99,7 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
           origin=index;cursor=zero=Math.ceil((now+256)/375)*375;
         }
         node.start(cursor/rate);
-        onWait(false);
+        report(false);
         scheduled.add(node);
         index+=block.length;
         cursor=repeat?Infinity:cursor+block.length;

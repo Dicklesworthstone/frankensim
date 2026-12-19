@@ -109,9 +109,13 @@ def incident(venue, point, n):
 def observe(venue, info, pair, outgoing):
     # Integrate linear boundary terms. The direct microphone is never
     # propagated through a room. It enters the sum once at the listener.
+    if len(info["pair"]) != 2 or len(pair) != 2:
+        raise ValueError("Expected two capsules")
     result = []
+    first = np.inf
     for position, direct in zip(info["pair"], pair, strict=True):
-        boundary, paths, first = incident(venue, position, len(outgoing))
+        boundary, paths, arrival = incident(venue, position, len(outgoing))
+        first = min(first, arrival)
         x = np.zeros(len(direct)+boundary.shape[1]-1)
         for ray, propagator in zip(outgoing, boundary, strict=True):
             x += oaconvolve(ray, propagator)
@@ -139,5 +143,7 @@ def emit(folder, venue):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 3 or any(name not in VENUES for name in sys.argv[2:]):
+        raise SystemExit("Expected SOLVE VENUE [VENUE ...]")
     for choice in sys.argv[2:]:
         emit(Path(sys.argv[1]), choice)

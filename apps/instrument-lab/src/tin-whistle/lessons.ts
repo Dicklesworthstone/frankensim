@@ -84,8 +84,9 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     if(next==="sweep"){
       button("Rising →",()=>seek(731/375));
       button("← Falling",()=>seek(2176/375));
-      button("Jump up",()=>seek(2.28));
-      button("Jump down",()=>seek(6.2));
+      // Leave a short audible lead-in on both sides of the transition.
+      button("Before jump ↑",()=>seek(2.28));
+      button("Before jump ↓",()=>seek(6.06));
     }
     if(next==="column"){
       for(const [label,index] of [["Head",2],["Socket",7],["Tube",38]] as const)
@@ -119,10 +120,14 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       case "spectrum":heat(p,j,side,pick);break;
     }
     const row=a.sample(frame);
-    const hz=pitch(a.mic,j);
+    // Pitch is measured at the instrument, independently of the hall.
+    // A cold seek can straddle two checkpoints. Wait for the whole lag window.
+    const measure=lens==="whistle"||lens==="sweep";
+    const ready=a.hasAudio(Math.floor((j-432)/48000),-1)&&a.hasAudio(Math.floor((j+541)/48000),-1);
+    const hz=measure&&ready?pitch(a.mic,j):0;
     const reading=hz?Math.round(hz)+" Hz":"No stable pitch";
     const tags:Record<Lens,string>={
-      whistle:reading+"  ·  drag to rotate",
+      whistle:"Near mic  ·  "+(ready?reading:"…")+"  ·  drag to rotate",
       edge:"Jet centre  ·  six earlier profiles",
       column:"Pressure  ·  blue −1 kPa   gold +1 kPa",
       work:"Signed dipole force  ·  9 px/mN, capped",
@@ -140,14 +145,18 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       const values=Array.from({length:2*half+1},(_,v)=>{
         const d=v-half;
         if(id===-1)return factor*a.pressure(j+d,side);
-        if(slow)return factor*a.summary[8*clamp(k+d,0,a.n-1)]!;
+        if(slow){
+          // The surrounding 480 ms use the packet overview. Its first
+          // sample can differ from the selected instant during an attack.
+          return factor*(d===0&&row?row[0]!:a.summary[8*clamp(k+d,0,a.n-1)]!);
+        }
         const sample=a.sample(frame+d);
         if(!sample)return NaN;
         return factor*sample[id]!*(lens==="work"?sample[6]!/(a.g[19]!*a.g[20]!):1);
       });
       let max=1e-5;
       for(const v of values)if(Number.isFinite(v))max=Math.max(max,Math.abs(v));
-      const limit=slow?1200:Math.max(.001,Math.ceil(max*10)/10);
+      const limit=slow?Math.max(1500,Math.ceil(max/100)*100):Math.max(.001,Math.ceil(max*10)/10);
       r.value.style.color=color;
       r.value.textContent=Number.isFinite(values[half])?values[half]!.toFixed(digits)+" "+unit:"…";
       r.name.textContent=lens==="holes"?"Flow at hole "+hole:name;

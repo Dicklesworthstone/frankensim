@@ -15,8 +15,9 @@ export function tube(g:Float32Array, section:boolean) {
     shades.push(light,light,light);
     return positions.push(x,y,z)/3-1;
   }
-  function quad(a:number,b:number,c:number,d:number) {
-    indices.push(a,b,c,c,d,a);
+  function quad(a:number,b:number,c:number,d:number,reverse=false) {
+    if(reverse) indices.push(a,c,b,c,a,d);
+    else indices.push(a,b,c,c,d,a);
   }
   const ro=mm(10),ri=mm(9);
   const stations=[{x:mm(27),gap:0}];
@@ -31,7 +32,8 @@ export function tube(g:Float32Array, section:boolean) {
         loop.push(vertex(x,Math.sqrt(radius*radius-gap*gap),sign*gap,
           Math.cos(a),0,-sign*Math.sin(a)));
       }
-      for(let j=0;k>0 && j<loop.length;j+=2) quad(prev[j]!,prev[j+1]!,loop[j+1]!,loop[j]!);
+      // Mirroring the drill across z also reverses its winding.
+      for(let j=0;k>0 && j<loop.length;j+=2) quad(prev[j]!,prev[j+1]!,loop[j+1]!,loop[j]!,j===0);
       prev=loop;
     }
   }
@@ -59,7 +61,7 @@ export function tube(g:Float32Array, section:boolean) {
     const y=Math.cos(a), z=(section?-1:1)*Math.sin(a);
     const v=vertex(x,ri*y,ri*z,x===mm(8)?1:-1,0,0);
     vertex(x,ro*y,ro*z,x===mm(8)?1:-1,0,0);
-    if(j) quad(v-2,v-1,v+1,v);
+    if(j) quad(v-2,v-1,v+1,v,section===(x===mm(8)));
   }
   if(section) for(const sign of [-1,1]) {
     let prev=-1;
@@ -67,7 +69,7 @@ export function tube(g:Float32Array, section:boolean) {
       if(sign>0 && gap>1e-6) { prev=-1; continue; }
       const v=vertex(x,sign*ri,0,0,0,1);
       vertex(x,sign*ro,0,0,0,1);
-      if(prev!==-1) quad(prev,prev+1,v+1,v);
+      if(prev!==-1) quad(prev,prev+1,v+1,v,sign>0);
       prev=v;
     }
   }

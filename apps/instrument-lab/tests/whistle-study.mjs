@@ -197,6 +197,60 @@ try{
   assert.ok(new Set(events.map(e=>e.sha[0])).size>=4);
   assert.deepEqual(errors,[]);
   if(!remote&&!phone){
+    const waitAt=frame=>page.waitForFunction(j=>+document.body.dataset.frame===j,frame);
+    const seekTo=frame=>page.evaluate(j=>{
+      const s=document.getElementById("seek");s.value=String(j);
+      s.dispatchEvent(new Event("input"));s.dispatchEvent(new Event("change"));
+    },frame);
+    // Keep requests in flight until the user has changed their mind.
+    // No arbitrary network timing assumptions about the test machine.
+    async function hold(pattern,breakPage=false){
+      const gate=Promise.withResolvers(),done=Promise.withResolvers();
+      const handler=async route=>{
+        await gate.promise;
+        if(breakPage)await route.fulfill({body:"truncated"});
+        else await route.continue();
+        done.resolve();
+      };
+      await page.route(pattern,handler);
+      return {hit:page.waitForRequest(pattern,{timeout:12000}),release:async()=>{
+        gate.resolve();await done.promise;await page.unroute(pattern,handler);
+      }};
+    }
+    await page.reload({waitUntil:"domcontentloaded"});await ready("concert");
+    const late=await hold("**/concert/ears1-*.bin");
+    await click("play");await late.hit;
+    await page.waitForFunction(()=>document.getElementById("status").textContent.includes("Waiting"));
+    // The score stops at the first unplayed sample. The microscope
+    // deliberately withholds that instant until its receiver is present.
+    await page.waitForFunction(()=>document.getElementById("seek").value==="6000");
+    assert.equal(await page.inputValue("#seek"),"6000");
+    assert.equal(await page.isVisible("#scopes"),false);
+    await late.release();
+    await page.waitForFunction(()=>+document.body.dataset.frame>6500);
+    assert.equal(await page.innerText("#status"),"");
+    const gold=await hold("**/gold-concert/overview-*.bin");
+    await page.evaluate(()=>document.getElementById("material").click());
+    await gold.hit;
+    assert.equal(await page.locator("#play").isEnabled(),true);
+    await click("play");
+    await gold.release();
+    await ready("concert");
+    assert.equal(await page.getAttribute("#material","aria-pressed"),"true");
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    const abandoned=await hold("**/gold-concert/part41-*.bin",true);
+    await seekTo(41*6000+900);await abandoned.hit;
+    await page.waitForSelector("body[data-solving]");
+    assert.equal(await page.innerText("#clock"),"0:41 / 0:58");
+    assert.equal(await page.isVisible("#scopes"),false);
+    await seekTo(4379*16);await waitAt(4379*16);
+    await abandoned.release();
+    assert.equal(await page.textContent("#gesture"),"strike");
+    await seekTo(4329*16);await waitAt(4329*16);
+    assert.equal(await page.textContent("#gesture"),"cut");
+    assert.equal(await page.isVisible("#scopes"),true);
+    assert.equal(await page.getAttribute("body","data-ready"),"yes");
+    console.log("PASS delayed receiver, pause in gold switch, stale seek, articulation");
     await page.route("**/part0-*.bin",async r=>{
       const reply=await r.fetch();
       const z=await import("node:zlib"),raw=z.gunzipSync(await reply.body());
@@ -207,6 +261,10 @@ try{
     await page.waitForSelector("body[data-ready=error]");
     assert.match(await page.locator("#status").textContent(),/digest/);
     assert.equal(await page.locator("#play").isDisabled(),true);
+    await page.unroute("**/part0-*.bin");
+    await click("retry");await ready("concert");
+    assert.equal(await page.locator("#play").isEnabled(),true);
+    assert.deepEqual(errors,[]);
   }
   console.log("PASS",engine,expected);
 }finally{await browser?.close();server.close();}

@@ -218,8 +218,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     busy=true;
     const generation=changed;
     dirty=false;
-    frame();
     try {
+      frame();
       if("renderAsync" in renderer) await renderer.renderAsync(scene,camera);
       else { renderer.render(scene,camera); refine=0; }
     } catch(e) {

@@ -12,6 +12,8 @@ import {gzipSync,gunzipSync} from "node:zlib";
 import {heads} from "../src/tin-whistle/head.mjs";
 import {validatePage,assertIdentity} from "./whistle-check.mjs";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
+import {instrument} from "../src/tin-whistle/take.ts";
+import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
 import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
@@ -23,7 +25,8 @@ const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
 if(publish&&!existsSync(resolve(input,"library.json")))
   throw Error("Missing reviewed whistle performance. Set WHISTLE_LIBRARY or follow data/instruments/phrases/maid-on-the-green.md to regenerate it.");
-if(!["pack","page"].includes(mode)||!input||!output)throw Error("Expected pack|page INPUT OUTPUT");
+if(!["pack","page"].includes(mode)||!input||!output||!["web","local"].includes(transport)||process.argv.length>6)
+  throw Error("Expected pack|page INPUT OUTPUT [local|web]");
 const dest=resolve(output);
 mkdirSync(dest,{recursive:Boolean(publish)});
 const emitted=[];
@@ -38,7 +41,10 @@ const emit=(f,b)=>{
   emitted.push(f);
 };
 const hash=b=>createHash("sha256").update(b).digest("hex");
-const floats=b=>new Float32Array(b.buffer,b.byteOffset,b.byteLength/4);
+const floats=b=>{
+  if(b.byteLength%4)throw Error("Incomplete float");
+  return new Float32Array(b.buffer,b.byteOffset,b.byteLength/4);
+};
 const bytes=a=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
 const json=b=>JSON.parse(b.toString("utf8"));
 
@@ -50,7 +56,9 @@ function pack(id) {
   const gold=id.startsWith("gold-"),body=gold?id.slice(5):id;
   const get=f=>read(id+"/"+f);
   const src=json(get("source.json"));
-  assertIdentity(id,src,hash(readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"))));
+  const size=body==="clare"?1:ratio;
+  assertIdentity(id,src,hash(wasm));
+  if(src.scale!==size)throw Error("Wrong body scale");
   function checked(f,sha){
     const b=get(f);
     if(hash(b)!==sha) throw Error("Source mismatch "+id+"/"+f);
@@ -67,13 +75,14 @@ function pack(id) {
   if(g.length!==52||frames.length!==n*664||envelope.length!==n*444||direct.length!==n*512)
     throw Error("Wrong clock or layout");
   const live=floats(frames),mic=floats(direct);
-  const size=body==="clare"?1:ratio;
   const base=specimen(template,size,true);
   const wall=assembly(g,inventory(base,g),gold);
   if(JSON.stringify(wall)!==JSON.stringify(src.wall)||card!==loadWall(base,wall.area,body==="cool"))
     throw Error("Wrong wall, medium or solid");
   const near=get("near.fsim").toString();
   if(near!==observe(card,centre))throw Error("Wrong observer");
+  const voice=instrument(new WebAssembly.Module(wasm),near,"breath");
+  if(!bytes(voice.geometry).equals(geometry))throw Error("Wrong device geometry");
   const room=body==="sweep"?null:json(get("lined.json"));
   if(room && room.key!==src.key)throw Error("Mixed listener");
   const stereo=room?checked("lined",room.pressure):null;
@@ -97,12 +106,7 @@ function pack(id) {
   }
   // Retain signed samples at the full probe clock for the expanding field.
   const boundary=new Float32Array(room?n*16*17:0);
-  if(room)for(let j=0;j<17;j++){
-    const [key,sha]=get("ray"+(j+2)+".id").toString().split(" ");
-    if(key!==src.key)throw Error("Wrong surface");
-    const ray=floats(checked("ray"+(j+2),sha));
-    for(let t=0;t<n*16;t++)boundary[17*t+j]=ray[t*8];
-  }
+  // Fill the boundary and the polar RMS in one pass over each checked ray.
   const pages=[],h=createHash("sha256");
   const rms=floats(envelope);
   const stats=new Float32Array(n*6);
@@ -128,7 +132,13 @@ function pack(id) {
       summary[t*8+7]=Math.sqrt(power/128);
     }
     for(let j=0;j<a.length;j+=166)for(let p=16;p<127;p++)peakPa=Math.max(peakPa,Math.abs(a[j+p]));
-    const pressure=hash(direct.subarray(first*512,(first+ticks)*512));
+    // A digest of the payload alone would bless a stale checkpoint.
+    // Reconstruct it before serialising, including the final partial page.
+    const livePressure=direct.subarray(first*512,(first+ticks)*512);
+    const replay=resume(voice,state,ticks);
+    if(!bytes(replay.mic).equals(livePressure)||!bytes(replay.rows).equals(data))
+      throw Error("Checkpoint disagrees with solve "+id+"/"+index);
+    const pressure=hash(livePressure);
     const pair=stereo?asset("ears"+index,stereo.subarray(first*1024,(first+ticks)*1024)):null;
     pages.push({state:asset("part"+index,state),pressure,fields:hash(data),pair});
     for(let j=164;j<a.length;j+=166)a[j]=0;
@@ -143,6 +153,7 @@ function pack(id) {
       if(key!==src.key)throw Error("Mixed surface");
       const ray=floats(checked(file,sha));
       if(ray.length!==mic.length||!ray.every(Number.isFinite))throw Error("Invalid ray");
+      for(let t=0;t<n*16;t++)boundary[17*t+j]=ray[t*8];
       for(let i=0;i<n;i++){
         let e=0;
         for(let k=i*128;k<(i+1)*128;k++)e+=ray[k]**2;
@@ -185,14 +196,19 @@ if(mode==="pack"){
     throw Error("Unrecognised performance archive");
   const library=json(manifest);
   const path=transport==="web"?"./assets/air/":relative(dest,resolve(input)).replaceAll("\\","/")+"/";
-  if(transport==="web")for(const take of Object.values(library)){
+  for(const take of Object.values(library)){
     for(const file of [take.head,take.wasm,take.overview,...take.rays,...take.pages.flatMap(p=>[p.state,...p.pair?[p.pair]:[]])]){
+      if(transport==="local"){
+        if(!file.path.endsWith(".js")||!existsSync(resolve(input,file.path)))
+          throw Error("Expected local script archive for "+file.path);
+        continue;
+      }
       if(emitted.includes("assets/air/"+file.path))continue;
       const binding=file===take.head?take.meshTag:file===take.wasm?take.source.solver:take.digest;
       if(!file.path.endsWith(".bin"))throw Error("Expected a binary pressure archive");
       const packed=read(file.path);
       const bytes=gunzipSync(packed,{maxOutputLength:file.length});
-      if(bytes.length!==file.length||hash(bytes)!==file.sha||bytes.subarray(4,68).toString()!==binding)
+      if(bytes.length!==file.length||hash(bytes)!==file.sha||bytes.subarray(0,68).toString()!=="AIR1"+binding)
         throw Error("Wrong archive for "+file.path);
       emit("assets/air/"+file.path,packed);
     }

@@ -9,6 +9,8 @@ import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {wallAt} from "../src/tin-whistle/studyArchive.ts";
 import {capsule,copyPressure} from "../src/tin-whistle/listening.ts";
+import {Vector3} from "three";
+import {tube} from "../src/tin-whistle/model.ts";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
@@ -36,6 +38,7 @@ test("Lamé cylinder and a bonded sleeve with identical stock agree at any seam"
 });
 
 test("all six holes, socket and solid head contribute to the mass and first moment",()=>{
+  for(const spacing of [NaN,0,-1,Infinity])assert.throws(()=>inventory(body,g,spacing),/spacing/);
   const fine=inventory(body,g,.1);
   near(fine.head,volume.head,.001);
   near(fine.headX,volume.headX,.01);
@@ -115,6 +118,26 @@ test("stereo, both solo capsules and the near mic use one pressure calibration",
   copyPressure(out,0,pair,capsule(-1),2,3);
   assert.deepEqual(out,pair.slice(2,5).map(v=>v/2.5));
   assert.throws(()=>copyPressure(out,0,pair,1,2,2));
+  assert.throws(()=>copyPressure(out,0,pair,2,0,1));
+  assert.throws(()=>copyPressure(out,0,pair,0,NaN,1));
+});
+
+test("drills, both rims and cut edges face their specified material normals",()=>{
+  for(const section of [false,true]){
+    const mesh=tube(g,section);
+    const {position,normal}=mesh.attributes;
+    const a=new Vector3(),b=new Vector3(),c=new Vector3(),n=new Vector3();
+    for(let i=0;i<mesh.index.count;i+=3){
+      const [u,v,w]=[0,1,2].map(k=>mesh.index.getX(i+k));
+      a.fromBufferAttribute(position,u);
+      b.fromBufferAttribute(position,v).sub(a);
+      c.fromBufferAttribute(position,w).sub(a);
+      const face=b.cross(c);
+      for(const j of [u,v,w])if(!(face.dot(n.fromBufferAttribute(normal,j))>0))
+        assert.fail("Inverted or flat triangle "+i/3+" in "+(section?"section":"shell"));
+    }
+    mesh.dispose();
+  }
 });
 
 test("mesh predictors preserve signed zeros, arbitrary floats and decreasing indices",()=>{

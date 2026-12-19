@@ -49,7 +49,8 @@ function projection(width:number,height:number){
 }
 let grid:ReturnType<typeof projection>|undefined;
 export function wavefront(c:CanvasRenderingContext2D,a:Recording,t:number,w:number,h:number,guide:boolean){
-  const scale=Math.min(1,640/w,420/h),width=Math.round(w*scale),height=Math.round(h*scale);
+  if(!(w>0&&h>0))return;
+  const scale=Math.min(1,640/w,420/h),width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
   if(!grid||grid.width!==width||grid.height!==height)grid=projection(width,height);
   c.drawImage(grid.draw(a,t),0,0,w,h);
   if(!guide)return;

@@ -8,7 +8,9 @@ import {mouthPressure} from "../src/tin-whistle/piper.ts";
 import {instrument,solve} from "../src/tin-whistle/take.ts";
 import {pitch} from "../src/tin-whistle/observatory.ts";
 import {coordinates} from "../src/tin-whistle/wavefront.ts";
-import {readBound} from "../src/tin-whistle/studyArchive.ts";
+import {readBound,performedGesture} from "../src/tin-whistle/studyArchive.ts";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {headField} from "../src/tin-whistle/head.mjs";
 import {validatePage} from "../tools/whistle-check.mjs";
 
@@ -50,6 +52,29 @@ test("the player anticipates the turn and deliberately changes the second circui
   assert.equal(mouthPressure(350,0,11.84,1.132),0);
   const open=[1,4,12,40,110].map(v=>mouthPressure(350,v,11.84,1.132));
   assert.ok(open.every((p,i)=>p<350 && (i===0||p>open[i-1])));
+});
+
+test("repeat names follow actual valve movement, including the five lower strikes",()=>{
+  const {fields}=solve(voice(),controls.slice(0,12100));
+  const summary=new Float32Array(12100*8);
+  for(let i=0;i<12100;i++)summary.set(fields.subarray(166*i+152,166*i+158),8*i+1);
+  const strikes=[];
+  for(const n of notes.filter(n=>n.gesture==="cut"&&n.start<12060)){
+    const gesture=performedGesture(n,summary);
+    const mask=controls[n.start+4].mask;
+    assert.equal(gesture,mask<n.mask?"strike":"cut");
+    if(gesture==="strike")strikes.push([n.bar,n.beat]);
+  }
+  assert.deepEqual(strikes,[[12,3],[12,4],[13,2],[25,2],[36,3]]);
+});
+
+test("invalid receiver ranges fail before opening a solve or writing a ray",()=>{
+  const command=fileURLToPath(new URL("../tools/whistle-performance.mjs",import.meta.url));
+  for(const args of [["0","NaN"],["2","2.5"],["2","2"],["-1"],["18","20"],["probes","1"]]){
+    const result=spawnSync(process.execPath,[command,command,"concert",...args],{encoding:"utf8"});
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Error: Invalid range/);
+  }
 });
 
 test("same fingers and nearly the same pressure, different histories and octaves",()=>{

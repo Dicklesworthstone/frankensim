@@ -99,9 +99,13 @@ export function energyPlot(p:Pen,a:Recording,k:number){
 export function directivity(p:Pen,a:Recording,k:number){
   const {w,h,c,line,label,dot}=p;
   const r=Math.min(.39*h,.34*w),x=w*.5,y=h*.5;
+  const lo=Math.max(0,k-4),hi=Math.min(k+5,a.n);
+  if(!a.hasRays(Math.floor(lo/375))||!a.hasRays(Math.floor((hi-1)/375))){
+    label("Waiting for the full 24 ms window",x,y,muted,"center");
+    return;
+  }
   const values=Array.from({length:17},(_,j)=>{
     let sum=0;
-    const lo=Math.max(0,k-4),hi=Math.min(k+5,a.n);
     for(let t=lo;t<hi;t++)sum+=a.polar(t,j)**2;
     return Math.sqrt(sum/(hi-lo));
   });

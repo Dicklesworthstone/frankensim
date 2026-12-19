@@ -43,6 +43,7 @@ export function jacket(inner,outer,a,b,c){
 // the signed solid. For each drill integrate its curved wall intersection
 // by horizontal chords, retaining the axial first moment.
 export function inventory(card,g,spacing=.125){
+  if(!Number.isFinite(spacing)||spacing<=0)throw Error("Invalid voxel spacing");
   const a=g[9]*1e3,b=g[10]*1e3,c=(g[9]+g[21])*1e3;
   const x0=g[27]*1e3,collar=(g[27]+g[13])*1e3,L=g[8]*1e3;
   let tube=Math.PI*(b*b-a*a)*(L-x0),tubeMoment=tube*(L+x0)/2;

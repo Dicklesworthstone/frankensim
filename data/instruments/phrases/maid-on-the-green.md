@@ -118,8 +118,11 @@ instrument in the video.
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 changes pitches and repetitions before placing the eight strains on the
 375 Hz command clock. There are 347 events. Their lead gestures comprise
-216 slurs, 52 cuts, 28 tongues, 20 strikes, 15 rolls, 11 breath entries and
-5 turns. One event can contain several movements. The finger offsets reach
+216 slurs, 47 cuts, 28 tongues, 25 strikes, 15 rolls, 11 breath entries and
+5 turns. The archived score groups five repeated attacks in bars 12, 13,
+25 and 36 with the cuts. The studio checks the actual opening of the lower
+hole during each interruption. A finger closing that hole makes a strike.
+One event can contain several movements. The finger offsets reach
 two command intervals either side of a beat. The covers have their own
 response time in the instrument.
 
@@ -127,8 +130,11 @@ The player prepares an interval five ticks ahead. Two first-order responses,
 8 and 6 ms, advance respiratory effort. A prescribed changing constriction
 in series with an approximate windway divides that pressure between the
 tongue and the mouth of the device. It uses the slot area, a 0.68 discharge
-coefficient, estimated inlet losses and a developing-flow estimate. These
-are playing assumptions. The simulated windway then evolves under the
+coefficient, estimated inlet losses and a developing-flow estimate. The
+pressure split uses the D windway length and mean height for both models,
+scaling the exit area for the smaller instrument. This approximate player
+uses the same inlet density for both air settings so the dry comparison
+holds the commands fixed. The simulated windway then evolves under the
 delivered pressure. Only the six-hole mask and inlet pressure vary. The
 separate tongue input stays zero. No measured pitch steers the instrument.
 
@@ -220,7 +226,9 @@ The [worker](../../../apps/instrument-lab/src/tin-whistle/fieldWorker.ts)
 restores the device's WebAssembly memory as it stood on the original
 timeline. It advances the exact binary commands for the requested second.
 The near microphone and all field rows must match the saved SHA-256 values
-before display. Seeking does not restart the jet. Replaying every second
+before display. The packer checks the same replay against the original
+microphone and field bytes before emitting a checkpoint. Seeking does
+not restart the jet. Replaying every second
 in reverse page order matched all 2,180,736 rows and every near sample in
 the eight solves, including the short page at each ending. The room pair
 and directional measurements travel separately. The Web Audio scheduler
@@ -237,7 +245,10 @@ The last sample of the bar is followed immediately by the first. There
 is no crossfade. A hard cut through a sustained note can be audible.
 
 Up to two performances stay available for switching. Each retains five
-seconds of full fields, seven of stereo and four of radiation. There is
+seconds of full fields, seven of stereo and four of radiation. Verified
+near-microphone samples stay in a continuous array for that performance.
+The portrait estimates pitch from this microphone. The sound trace and
+spectrum follow the selected listener. There is
 one device module and one mesh download. The two material settings
 share both the intact body and the cutaway. The mesh comes from
 the full D solid sampled at 0.15 mm. The E♭ card scales every length in
