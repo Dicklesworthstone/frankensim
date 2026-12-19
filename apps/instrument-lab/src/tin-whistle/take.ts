@@ -48,7 +48,7 @@ export function instrument(module:WebAssembly.Module, text:string, variant:Varia
     if (!offset) throw Error("Solver refused controls");
     return new Float32Array(device.memory.buffer,offset,tick+columns*tick/8);
   }
-  return {geometry,keys,step,
+  return {geometry,keys,step,edge,turbulence,
     // The device's entire mutable state resides in this instance. A
     // checkpoint is portable only between identical card and module bytes.
     snapshot:()=>new Uint8Array(device.memory.buffer).slice(),

@@ -3,6 +3,7 @@ import {hall} from "./hall.ts";
 import {inspector,overlays} from "./inspector.ts";
 import {workshop} from "./workshop.ts";
 import {breathLab} from "./breathLab.ts";
+import {playable} from "./playable.ts";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
@@ -41,6 +42,15 @@ let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
 const context=()=>ctx??=new AudioContext({sampleRate:48000});
 const lab=workshop(context);
 const breath=breathLab(context,schedule);
+const live=playable(context,()=>{
+  if(a)schedule();
+  else void choose("concert",query.has("gold"));
+});
+btn("play-live").onclick=()=>{
+  if(!a||loading||bad)return;
+  pausePlayback();
+  void live.open(a,Promise.resolve(scene));
+};
 btn("breathe").onclick=()=>{
   if(!a||!scene||loading||bad)return;
   pausePlayback();breath.open(a,scene);
@@ -66,7 +76,7 @@ function stop(){
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
 }
 function error(reason:unknown){
-  bad=true;intent++;stop();lab.close();breath.close();
+  bad=true;intent++;stop();lab.close();breath.close();live.close();
   for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
   btn("retry").hidden=false;btn("retry").disabled=false;
   write("status","Playback stopped. "+(reason instanceof Error?reason.message:String(reason)));
@@ -80,11 +90,12 @@ function schedule(){
   requestId=requestAnimationFrame(()=>{requestId=0;render();});
 }
 const inset:Inset=(...args)=>{
+  if(live.active())return;
   if(breath.active())return breath.inset(...args);
   if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work",controls,sample,side())(...args);
 };
 function render(){
-  if(!a||bad||breath.active())return;
+  if(!a||bad||breath.active()||live.active())return;
   time=clamp(position(),0,a.duration);
   if(slow&&time>=a.duration)stop();
   const t=cue?.075:time;
@@ -280,6 +291,16 @@ function metalInfo(r:Recording){
     "The material switch keeps the same score, six covers and pressure commands.");
 }
 let savedBody:Body="concert",savedSide="0";
+let drawing:Promise<typeof scene>|undefined;
+function prepareScene(aurum:boolean){
+  const original=book("clare");
+  return drawing??=loadHead(original).then(async data=>{
+    try{
+      scene=await stage(el("stage"),el("renderer"),Float32Array.from(original.geometry),data,inset,aurum);
+      return scene;
+    }catch{write("renderer","3D unavailable · traces active");return undefined;}
+  });
+}
 async function choose(id:Body,aurum=gold){
   if(loading||bad)return;
   commitDrag();
@@ -299,12 +320,7 @@ async function choose(id:Body,aurum=gold){
     const progress=el("progress") as HTMLProgressElement;
     el("stage").setAttribute("aria-busy","true");
     progress.value=0;write("loadingText",aurum?"Solving gold…":"Preparing…");
-    const original=book("clare");
-    const head=scene?null:loadHead(original).then(async data=>{
-      const geometry=Float32Array.from(original.geometry);
-      try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset,aurum);}
-      catch{write("renderer","3D unavailable · traces active");}
-    });
+    const head=prepareScene(aurum);
     const loaded=record(m).then(async r=>{
       // The old recording keeps playing while the target loads. Prime
       // both sides of a boundary so the change cannot land on stale data.
@@ -454,7 +470,7 @@ btn("expand").onclick=()=>{
   write("expand",wide?"Restore":"Expand");schedule();
 };
 window.addEventListener("keydown",e=>{
-  if(lab.active()||breath.active())return;
+  if(lab.active()||breath.active()||live.active())return;
   if(e.metaKey||e.altKey||e.ctrlKey||bad||(e.repeat&&e.code==="Space"))return;
   if(e.code==="Space"&&!(e.target as HTMLElement)?.matches("button,select,input,summary,a")){
     e.preventDefault();play();
@@ -462,7 +478,7 @@ window.addEventListener("keydown",e=>{
   if(e.key==="."||e.key===",")step(e.key==="."?1:-1);
 });
 function pausePlayback(){
-  lab.close();breath.close();
+  lab.close();breath.close();live.close();
   intent++;resumeDrag=false;stop();
   if(loading)btn("play").disabled=true;
   schedule();
@@ -480,7 +496,12 @@ if(host){
 new ResizeObserver(schedule).observe(el("stage"));
 window.addEventListener("resize",schedule);
 const query=new URLSearchParams(location.search);
-void choose("concert",query.has("gold")).then(()=>{
+if(query.has("live")){
+  // The direct instrument loads only the solver and the mesh. No performance
+  // page, audio file or score checkpoint is needed to make the first sound.
+  const aurum=query.has("gold");
+  void live.open(book("clare",aurum),prepareScene(aurum).catch(()=>undefined));
+}else void choose("concert",query.has("gold")).then(()=>{
   if(!bad&&a&&scene&&query.has("breath")){
     const value=query.get("breath");
     breath.open(a,scene,value==="26"?26:value==="58"?58:0);

@@ -15,6 +15,7 @@
       <div class="kicker"><svg width="25" height="20" viewBox="0 0 25 20" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><path d="M0 10h5L8 2l4 16 4-13 2 5h7"/></svg>FrankenSim <span> / </span> Tin whistle</div>
       <h1>Maid <i>on the</i> Green</h1>
     </div>
+    <button id="play-live" type="button" aria-haspopup="dialog" disabled>Play it yourself</button>
     <div class="choices">
       <div><label for="instrument">Instrument</label>
       <select id="instrument"><option value="concert">E♭ · Warm breath</option><option value="clare">D · Warm breath</option><option value="cool">E♭ · Dry air</option></select></div>
@@ -228,6 +229,35 @@
       <p id="arrival-info"></p>
     </section>
   </div>
+</dialog>
+<dialog id="live" aria-labelledby="live-title">
+  <div class="name">
+    <div><small id="live-card">Live whistle</small><h2 id="live-title">Play the whistle</h2></div>
+    <button id="live-exit" autofocus>Back to the jig</button>
+  </div>
+  <div class="scene" id="live-scene">
+    <div id="live-lenses" role="group" aria-label="Live view">
+      <button data-live-view="holes" aria-pressed="true">Fingers</button>
+      <button data-live-view="column" aria-pressed="false">Bore</button>
+      <button data-live-view="edge" aria-pressed="false">Jet</button>
+    </div>
+    <span id="live-reading">Preparing…</span>
+  </div>
+  <div id="live-meter">
+    <div id="live-holes" aria-label="Hole openings from head to foot"></div>
+    <canvas id="live-wave" aria-label="Last 21 milliseconds at the near microphone"></canvas>
+    <span id="live-pitch">— Hz</span>
+  </div>
+  <div id="live-keys" role="group" aria-label="Hold a key to play">
+    <div id="high-keys"></div><div id="low-keys"></div>
+  </div>
+  <div id="live-controls">
+    <label>Breath <input id="live-pressure" type="range" min="80" max="120" value="100" aria-label="Breath effort in percent"><output id="effort">100%</output></label>
+    <button id="live-cut">Cut <kbd>C</kbd></button>
+    <button id="live-tongue">Tongue <kbd>Space</kbd></button>
+  </div>
+  <p id="live-help" role="status">Building the instrument…</p>
+  <p class="player-note">Drag across notes or overlap keys to slur. Use ↑ ↓ to change breath. The dots show the holes opening from head to foot.</p>
 </dialog>
 </body>
 </html>

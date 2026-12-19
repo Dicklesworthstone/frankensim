@@ -127,10 +127,12 @@ export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
     catch(e){jobs.delete(job);fail(e);}
   });
 }
+export function solver(b:Manifest){
+  return engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+}
 async function solve(b:Manifest,k:number,detail=false){
   const p=b.pages[k]!;
-  engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
-  const [raw,wasm,sensor]=await Promise.all([load(p.state,b.digest),engine,detail?sensorFor(b):undefined]);
+  const [raw,wasm,sensor]=await Promise.all([load(p.state,b.digest),solver(b),detail?sensorFor(b):undefined]);
   if(workerFailure)throw workerFailure;
   const job=serial++,n=Math.min(375,b.n-k*375);
   return new Promise<Result>((accept,fail)=>{

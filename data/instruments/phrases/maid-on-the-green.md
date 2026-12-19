@@ -2,6 +2,40 @@
 
 [Play the jig](https://frankensim.org/tin-whistle/) · [Start in 14K gold](https://frankensim.org/tin-whistle/?gold) · [Explore the family](https://frankensim.org/instrument-tests/#/f/tin-whistle/studio) · [Hear Mary Bergin](https://www.youtube.com/watch?v=rdJYbOkbetQ)
 
+## Play the whistle yourself
+
+[Open the live D whistle](https://frankensim.org/tin-whistle/?live) or
+[try the gold body](https://frankensim.org/tin-whistle/?live&gold).
+For E♭, select the instrument in the jig and choose **Play it yourself**.
+Try **A S D F G F D S**. Hold the next key before releasing the last one
+to slur, or drag a finger across the pads. On a held G, try **C** for a
+finger cut and **Space** for a tongue stroke. Listen for the difference
+at the attack and watch **Fingers** and **Jet** as you play.
+
+| Control | What changes |
+|---|---|
+| A S D F G H J K | Low D through the next D, including F♯ and C♯ |
+| Q W E R T Y | Upper D through B. The first key duplicates K for easy runs. |
+| ↑ ↓ or Breath | Player pressure from 80% to 120% of the nominal effort |
+| Cut | Briefly lift a finger, or close a hole on the highest fingerings and vented D |
+| Tongue | Interrupt the air for seven control blocks |
+
+The [live player](../../../apps/instrument-lab/src/tin-whistle/playable.worklet.js)
+runs a continuous WebAssembly device on the audio thread. Every block of
+128 samples advances the jet, the six covers and the air column. The output
+is the free-field near microphone at 48 kHz with the same 2.5 Pa full scale
+as the recital. Direct launch needs the solver and the head mesh for the
+view. It never loads a performance to supply notes. The waveform shows
+1,024 microphone samples and the readout estimates pitch from that signal.
+The view uses the last simultaneous field in the block.
+
+The player builds pressure in about 8 ms. On detached upper A and B it
+holds the tongue closed longer. B begins on the A fingering for 56 ms
+before the finger lifts. A quick tap gives the jet at least 64 ms to
+speak (about 91 ms for that B). A new note can interrupt immediately.
+Releasing the last key lets the column ring down for 640 ms. The pitch
+and register can change with pressure and the preceding fingering.
+
 ## Follow one breath
 
 Play the two opening calls. When the jig starts, choose **Long roll** and **Loop**.
@@ -522,6 +556,9 @@ WHISTLE_SITE="$OUT/page" node --test tests/whistle-share.test.mjs
 node tests/whistle-study.mjs "$OUT/page" chromium "$OUT/desktop"
 node tests/whistle-study.mjs "$OUT/page" webkit "$OUT/mobile"
 node tests/whistle-study.mjs "$OUT/page" fallback "$OUT/webgl"
+node --test tests/whistle-worklet.test.mjs
+node tests/whistle-playable.mjs "$OUT/page" chromium "$OUT/keys"
+node tests/whistle-playable.mjs "$OUT/page" webkit "$OUT/touch"
 ```
 
 Serve the page over HTTPS or localhost. The tests use a local Playwright
