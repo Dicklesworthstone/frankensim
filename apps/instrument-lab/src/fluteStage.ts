@@ -4,10 +4,10 @@ import { fluteModel } from './fluteModel';
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
+import { film as resolveFilm } from './clarinet/toscaOptics';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 
-// Reflections are essential on a cylinder. Two long warm boxes, a window
-// with mullions, a dark flag and a cool horizon in linear scene radiance.
+// Match the WebGPU softbox rig on WebGL with a linear HDR panorama.
 function atelier(){
   const width=1024,height=512,texels=new Uint16Array(4*width*height);
   // The soft boxes are separable. Evaluate the same light profiles at
@@ -26,7 +26,7 @@ function atelier(){
   const half=(v:number)=>T.DataUtils.toHalfFloat(Math.max(.006,v));
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const amber=a[x]!*A[y]!*5+b[x]!*B[y]!*4+strip[y]!*key[x]!*3.8;
-    const blue=f[x]!*F[y]!*(x%44<4?.16:3)+g[x]!*G[y]!*2+strip[y]!*rim[x]!*5+edge[y]!*1.6;
+    const blue=f[x]!*F[y]!*2.2+g[x]!*G[y]!*2+strip[y]!*rim[x]!*5+edge[y]!*1.6;
     const soft=horizon[y]!+ripple[x]!,i=4*(y*width+x);
     texels[i]=half(soft+amber+blue*.55);
     texels[i+1]=half(soft+amber*.89+blue*.8);
@@ -35,12 +35,14 @@ function atelier(){
   }
   const tex=new T.DataTexture(texels,width,height,T.RGBAFormat,T.HalfFloatType);
   tex.mapping=T.EquirectangularReflectionMapping;
+  tex.magFilter=tex.minFilter=T.LinearFilter;
   tex.colorSpace=T.LinearSRGBColorSpace;
   tex.needsUpdate=true;
   return tex;
 }
 
 type Surface={
+  backend:{device:GPUDevice};
   setDrawingBufferSize(w:number,h:number,dpr:number):void;
   setRenderScale(scale:number):number;
   getRenderScale():number;
@@ -65,12 +67,24 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const pending=api?.requestAdapter().catch(()=>null);
   const scene=new T.Scene();
   const camera=new T.PerspectiveCamera(29,1,.001,24);
+  // Keep submillimetre joints distinct at recital distance without
+  // clipping the lip plate when orbiting a few millimetres from the cut.
+  const focusPoint=new T.Vector3();
+  function depthRange(){
+    const distance=camera.position.distanceTo(shot?focusPoint:controls?.target??focusPoint);
+    const near=T.MathUtils.clamp(distance*.065,.0001,.16);
+    if(camera.near!==near){
+      camera.near=near;
+      camera.updateProjectionMatrix();
+    }
+  }
   const model=fluteModel(meta);
   const salon=recitalStage({size:[11.6,16.7,7.8],source:[4.8,4.6,1.56]});
   salon.rotation.y=.30;
   salon.traverse(obj=>{
     if(!(obj instanceof T.Mesh))return;
-    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.57,.70,.94);
+    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.41,.47,.58);
+    else obj.material.color.setRGB(.08,.13,.19);
     // A CanvasTexture is potentially live and blocks idle accumulation.
     // Both room paintings are finished. Freeze the original sRGB texels
     // once per shared material, including orientation and mip filtering.
@@ -78,7 +92,25 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     if(paint instanceof T.CanvasTexture){
       const bitmap=paint.image as HTMLCanvasElement;
       const {width,height}=bitmap;
-      const rgba=bitmap.getContext('2d')!.getImageData(0,0,width,height).data;
+      // Defocus only the distant architecture. Overscan the painting
+      // so the blur kernel has neighbours even at the room boundaries.
+      const layer=document.createElement('canvas');
+      layer.width=width;layer.height=height;
+      const c=layer.getContext('2d')!;
+      c.filter=obj.material.isMeshBasicMaterial?'blur(11px)':'blur(6px)';
+      c.drawImage(bitmap,-60,-60,width+120,height+120);
+      c.filter='none';
+      if(obj.material.isMeshBasicMaterial){
+        // Warm pools around the six brass sconces in each bay.
+        for(let i=0;i<6;i++){
+          const x=(i+.5)*(width+120)/6-60,y=.71*(height+120)-60;
+          const glow=c.createRadialGradient(x,y,0,x,y,144);
+          glow.addColorStop(0,'#ffd69570');glow.addColorStop(.24,'#ff903731');
+          glow.addColorStop(1,'#ff8a3100');
+          c.fillStyle=glow;c.fillRect(x-144,y-144,288,288);
+        }
+      }
+      const rgba=c.getImageData(0,0,width,height).data;
       const map=new T.DataTexture(new Uint8Array(rgba.buffer),width,height);
       map.flipY=paint.flipY;
       map.colorSpace=paint.colorSpace;
@@ -94,11 +126,10 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const rack=new T.Group();
   rack.add(model.body);
   scene.add(rack,salon);
-  scene.environment=atelier();
-  scene.environmentIntensity=1.5;
-  scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.85));
-  for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9],
-    [.65,.36,1,0xdaf3ff,1.05]] as const){
+  scene.environmentIntensity=1.2;
+  scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.28));
+  for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.65],[0,1,-1,0x96ceff,1.45],
+    [.66,.28,1,0xffdfb2,.7]] as const){
     const lamp=new T.DirectionalLight(color,power);
     lamp.position.set(x,y,z);
     if(x===-1){
@@ -118,6 +149,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const warning=document.querySelector<HTMLElement>('#scene-error')!;
   let gpu:Surface|undefined,gl:T.WebGLRenderer|undefined;
   let canvas=root.querySelector('canvas')!;
+  let present:ReturnType<typeof resolveFilm>|undefined;
   let mode=0,queued=false,dirty=false,active=6,frame=initial;
   let revision=0;
   let material=meta.metal.card;
@@ -132,14 +164,23 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
     if(!w||!h)return;
-    // Supersample fine edges on small stages, cap the extra work on large screens.
-    const ratio=Math.min(2,Math.max(1,Math.sqrt(2400000/(w*h))));
-    if(lastW===w&&lastH===h&&lastDpr===ratio)return;
+    // Resolve the supersampled WebGPU frame to physical screen pixels.
+    // Browser bilinear scaling can miss a key rim between sample points.
+    // Bound the full HDR stack, including when the stage is expanded.
+    const density=T.MathUtils.clamp(window.devicePixelRatio,1,4);
+    if(lastW===w&&lastH===h&&lastDpr===density)return;
+    const budget=w<610?2400000:3200000;
+    const ratio=Math.min(present?Math.max(3,2*density):2*density,
+      Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
+    if(present){
+      canvas.width=Math.round(w*Math.min(density,ratio));
+      canvas.height=Math.round(h*Math.min(density,ratio));
+    }
     camera.aspect=w/h;
     camera.updateProjectionMatrix();
     if(gpu||gl){
       (gpu??gl)!.setDrawingBufferSize(w,h,ratio);
-      lastW=w;lastH=h;lastDpr=ratio;
+      lastW=w;lastH=h;lastDpr=density;
     }
   }
   const refine=document.querySelector<HTMLButtonElement>('#refine')!;
@@ -169,6 +210,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       const card=material,submitted=revision,angle=mode;
       dirty=false;
       try{
+        depthRange();
         annotate();
         if(gpu){
           const device=gpu;
@@ -182,6 +224,9 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
           const started=performance.now();
           await device.renderAsync(scene,camera);
           if(device!==gpu)return;
+          // Cinematic owns temporal history. Resolve only this exposure
+          // so fast keys and jet changes never inherit an old silhouette.
+          present?.();
           if(live&&!timed){
             const elapsed=performance.now()-started;
             if(dirty&&elapsed>37)backlog=Math.min(12,backlog+1);
@@ -238,9 +283,12 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       return [(1+p.x)*w/2,(1-p.y)*h/2];
     };
     const overlay=document.querySelector<HTMLCanvasElement>('#overlay')!;
-    if(overlay.width!==w*2||overlay.height!==h*2){overlay.width=w*2;overlay.height=h*2;}
+    const density=Math.min(3,Math.max(2,window.devicePixelRatio),Math.sqrt(4100000/(w*h)));
+    const width=Math.round(w*density),height=Math.round(h*density);
+    if(overlay.width!==width||overlay.height!==height){overlay.width=width;overlay.height=height;}
     const c=overlay.getContext('2d')!;
-    c.setTransform(2,0,0,2,0,0);
+    c.setTransform(width/w,0,0,height/h,0,0);
+    c.lineJoin=c.lineCap='round';
     c.clearRect(0,0,w,h);
     c.lineWidth=1;
     function tag(point:number[],label:string,right:boolean,top:boolean,tone:string){
@@ -254,7 +302,9 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       c.fillStyle=tone;
       c.beginPath();c.arc(a,b,2.7,0,Math.PI*2);c.fill();
       c.beginPath();c.arc(a,b,6.4,0,Math.PI*2);c.stroke();
-      c.beginPath();c.moveTo(a,b);c.lineTo((a+joint)/2,y+14);c.lineTo(joint,y+14);c.stroke();
+      c.beginPath();c.moveTo(a,b);c.lineTo((a+joint)/2,y+14);c.lineTo(joint,y+14);
+      c.strokeStyle='#04101988';c.lineWidth=2.25;c.stroke();
+      c.strokeStyle=tone;c.lineWidth=1;c.stroke();
       c.fillStyle='#09151dee';c.beginPath();c.roundRect(x,y,tw,28,6);c.fill();
       c.fillStyle=tone;c.fillText(label,x+11,y+18);
     }
@@ -548,13 +598,14 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       y=.09;
     }
     if(cut){yaw=shot?.phase===undefined?.045:.16-.28*shot.phase;y=.12;}
-    salon.visible=mode!==3&&!mouth;
+    salon.visible=mode<2;
     model.body.position.set(-center,0,0);
     model.body.rotation.x=spin;
     rack.rotation.z=tilt*Math.min(2,1.94/camera.aspect);
     const focus=mouth?new T.Vector3(0,.010,-.001):
       mode===2?new T.Vector3(0,camera.aspect<1.45?.002:.006,0):mode===1?new T.Vector3(0,.005,.006):
       new T.Vector3(0,cut?-.035:mode===3?-.006:0,0);
+    focusPoint.copy(focus);
     const distance=extent/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.7,camera.aspect));
     camera.position.set(mouth?1:yaw,y,mouth?yaw:1).setLength(distance).add(focus);
     camera.up.set(0,1,0);
@@ -568,20 +619,26 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   model.update(initial,mode);
   size();
   home();
+  depthRange();
   try{
     const adapter=await pending;
     if(!adapter||!rendererFactory)throw Error('WebGPU unavailable');
     const [factory,three]=await Promise.all([rendererFactory(),import('three/webgpu')]);
     const Cinematic=factory.createWebGPURendererClass(three,{
-      visualPreset:'cinematic',visualStaging:'none',autoIbl:'none',agxLook:'punchy',
+      // Use FrankenThreeD's filtered lighting rig. A Three panorama selects
+      // the node path for the entire scene, bypassing temporal AA and PCSS.
+      visualPreset:'cinematic',visualStaging:'none',autoIbl:'studio-softbox',agxLook:'punchy',
       adaptiveGovernor:{targetFrameMs:22,minDwellFrames:48},
       firstAdapter:{gpu:api,adapter},maxDraws:384,idleRefine:true,idleMaxSamples:16,
     });
-    gpu=new Cinematic({canvas,alpha:true,antialias:true});
+    const source=document.createElement('canvas');
+    gpu=new Cinematic({canvas:source,alpha:true,antialias:true});
     shadows(gpu);
     await gpu.init();
+    present=resolveFilm(gpu.backend.device,source,canvas);
     size();
     await gpu.renderAsync(scene,camera);
+    present();
     gpu.onDeviceLost=recover;
     label.textContent='FrankenThreeD · WebGPU · Cinematic';
   }catch(e){
@@ -597,16 +654,18 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   function fallback(){
     endRefinement();
     refine.hidden=true;
+    present=undefined;
     gpu?.dispose();
     gpu=undefined;
     const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.replaceWith(fresh);
     canvas=fresh;
     lastW=0;
+    scene.environment=atelier();
     gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     shadows(gl);
     gl.toneMapping=T.AgXToneMapping;
-    gl.toneMappingExposure=1.24;
+    gl.toneMappingExposure=.91;
     size();
     gl.render(scene,camera);
     label.textContent='WebGL 2 · fallback';

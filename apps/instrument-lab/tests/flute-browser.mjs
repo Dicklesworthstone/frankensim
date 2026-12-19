@@ -46,6 +46,22 @@ try{
       const before=await position(),initial=await picture();
       await page.waitForFunction(t=>document.querySelector('#seek').valueAsNumber>t+.14,before,{timeout:4000});
       assert.ok(await picture()!==initial,'Frozen '+await view.textContent());
+      if(await page.isVisible('#stage')){
+        // A native node can silently bypass temporal AA, shadow cascades
+        // and still accumulation while the preset label stays unchanged.
+        const surface=page.locator('#stage canvas');
+        await page.waitForFunction(()=>{
+          const c=document.querySelector('#stage canvas');
+          return c.dataset.presented&&c.style.visibility!=='hidden';
+        });
+        const state=await surface.evaluate(c=>({...c.dataset,w:c.width,h:c.height,
+          cssW:c.clientWidth,cssH:c.clientHeight}));
+        assert.ok(state.w>=state.cssW&&state.h>=state.cssH);
+        if(state.renderer.includes('FrankenThreeD')){
+          assert.ok(state.refinement&&state.refinement!=='node-frame',state.refinement);
+          assert.equal(state.depth,'depth32float');
+        }else assert.match(state.renderer,/WebGL 2/);
+      }
       assert.equal(await page.getAttribute('#play','aria-label'),'Pause');
       assert.deepEqual(await page.evaluate(()=>[track.context.state,...calls]),['running','start']);
       assert.deepEqual(captures,[]);

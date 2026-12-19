@@ -7,12 +7,13 @@ export const note=(m:number,bar:number)=>bar===16&&m===70?'A♯4':bar===42&&m===
 
 function canvas(id:string){
   const node=el<HTMLCanvasElement>(id),w=node.clientWidth,h=node.clientHeight;
-  const d=Math.max(1.5,Math.min(2,devicePixelRatio));
+  const d=Math.min(Math.max(2,devicePixelRatio),3,Math.sqrt(4100000/Math.max(1,w*h)));
   if(node.width!==Math.round(w*d)||node.height!==Math.round(h*d)){
     node.width=Math.round(w*d);node.height=Math.round(h*d);
   }
   const c=node.getContext('2d')!;
-  c.setTransform(d,0,0,d,0,0);
+  c.setTransform(node.width/(w||1),0,0,node.height/(h||1),0,0);
+  c.lineJoin='round';
   c.clearRect(0,0,w,h);
   c.font='11px ui-monospace, monospace';c.textBaseline='middle';
   const line=(x:number,y:number,a:number,b:number,col=grid,width=1)=>{

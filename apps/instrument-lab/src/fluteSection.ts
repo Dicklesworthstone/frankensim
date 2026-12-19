@@ -6,7 +6,7 @@ import type { Radiation } from './flutePlots';
 // The chimney is the inner rim of the plate. The underside starts on
 // the outside of that chimney, 0.45 mm along each radial ruling.
 export const plateRows=36;
-export const shoulderRows=32,bellyRows=48;
+export const shoulderRows=32,bellyRows=96;
 export function lipPlate(radius:number,wall:number){
   const top=radius+wall+5.0323-.22;
   return (angle:number,u:number,under=false)=>{
@@ -91,11 +91,11 @@ export function sectionShell(tube:T.Group,meta:FluteGeometry,bore:(x:number)=>nu
   let start=-meta.stub*1000;
   for(const [at,radius,height] of [[0,.0059244,.0050323],...meta.holes]){
     const x=at!*1000,r=radius!*1000,h=height!*1000;
-    strip(start,x-r,1);
+    strip(start,x-r-.45,1);
     for(const d of [-1,1]){
       forms.push(new T.PlaneGeometry(.45,h).translate(x+d*(r+.225),bore(x)+h/2,0));
     }
-    start=x+r;
+    start=x+r+.45;
   }
   strip(start,length,1);
   longitudinal.add(new T.Mesh(mergeGeometries(forms),face));
@@ -153,7 +153,7 @@ export function airVectors(meta:FluteGeometry){
   const arrows=new T.InstancedMesh(arrow,new T.MeshStandardMaterial({roughness:.5}),51);
   const sticks=new T.InstancedMesh(new T.CylinderGeometry(.4,1,1,16).translate(0,.5,0),
     new T.MeshStandardMaterial({color:0x23a588,emissive:0x064731,roughness:.4}),18);
-  const beads=new T.InstancedMesh(new T.SphereGeometry(1,12,8),
+  const beads=new T.InstancedMesh(new T.SphereGeometry(1,32,20),
     new T.MeshStandardMaterial({color:0xaffff0,emissive:0x64ddcd}),18);
   const group=new T.Group();
   group.add(sticks,beads,arrows);
@@ -277,33 +277,67 @@ export const plateMode=(rho:number)=>3*(1-rho*rho)**2;
 export const magnification=100000;
 export type Covers={radius:number;silver:number;gold:number};
 
+// Engrave the metal itself. A second mesh held microns above a polished
+// face both flickers at distance and throws a false shadow in close-up.
+// The vertical texture coordinate follows the material radius (1 - rho).
+export function engraving(scrolls:boolean){
+  const w=scrolls?2048:1,h=512;
+  const rgba=new Uint8Array(4*w*h).fill(255);
+  function cut(i:number,j:number,coverage:number){
+    const k=4*(j*w+(i+w)%w);
+    const level=Math.round(255-203*T.MathUtils.clamp(coverage,0,1));
+    if(level<rgba[k]!)rgba[k]=rgba[k+1]=rgba[k+2]=level;
+  }
+  for(const r of scrolls?[.084,.884,.934]:[.25,.50,.75]){
+    const y=(1-r)*h-.5;
+    for(let j=Math.floor(y)-3;j<=y+3;j++)
+      for(let i=0;i<w;i++)cut(i,j,2.2-Math.abs(j-y));
+  }
+  if(scrolls){
+    // Four mirrored, tapering spirals. Stamp at sub-texel spacing so
+    // the tangent of a turn never collapses to a zero-width triangle.
+    for(let n=0;n<=4096;n++){
+      const t=n/4096,a=t*3.7*Math.PI;
+      const x=(.31+.38*t*Math.sin(a))*w/(2*Math.PI),y=(.47-.25*t*Math.cos(a))*h;
+      for(let j=Math.floor(y)-3;j<=y+3;j++)for(let i=Math.floor(x)-3;i<=x+3;i++){
+        const amount=1.35+1.55*Math.sin(t*Math.PI)-Math.hypot(i-x,j-y);
+        if(amount>0)for(const axis of [0,w/2]){
+          cut(axis+i,j,amount);cut(axis-i-1,j,amount);
+        }
+      }
+    }
+  }
+  const map=new T.DataTexture(rgba,w,h);
+  map.magFilter=T.LinearFilter;map.minFilter=T.LinearMipmapLinearFilter;
+  map.wrapS=T.RepeatWrapping;
+  map.anisotropy=8;
+  map.generateMipmaps=map.needsUpdate=true;
+  return map;
+}
+
 export function platePair(){
+  const map=engraving(false);
   const group=new T.Group();
   const discs=[0xd2e2f0,0xffb948].map((color,i)=>{
     const g=new T.RingGeometry(0,1,128,48).rotateX(-Math.PI/2);
-    const p=g.getAttribute('position'),normal=g.getAttribute('normal');
+    const p=g.getAttribute('position'),normal=g.getAttribute('normal'),uv=g.getAttribute('uv');
     const radial=new Float32Array(p.count),shape=new Float32Array(p.count);
     const grad=new Float32Array(p.count);
     for(let j=0;j<p.count;j++){
       const r=radial[j]=Math.floor(j/129)/48;
+      uv.setXY(j,.5,1-r);
       shape[j]=plateMode(r);
       grad[j]=-12*(1-r*r);
     }
     const face=new T.MeshStandardMaterial({color,metalness:1,roughness:.21,side:T.DoubleSide});
-    const disc=new T.Mesh(g,face);
+    const ruled=face.clone();
+    ruled.map=map;
+    const disc=new T.Mesh(g,ruled);
     disc.frustumCulled=false;
-    const rim=new T.Mesh(new T.TorusGeometry(1.042,.037,16,128).rotateX(Math.PI/2),face);
+    const rim=new T.Mesh(new T.TorusGeometry(1.037,.037,24,128).rotateX(Math.PI/2),face);
     const frame=new T.Group();
     frame.add(disc,rim);
     group.add(frame);
-    // Three fine scribed circles follow material points. The radii
-    // stay fixed as the local slopes change the studio reflections.
-    const rings=[.25,.5,.75].map(r=>{
-      const mark=new T.Mesh(new T.TorusGeometry(r,.003,6,96).rotateX(Math.PI/2),
-        new T.MeshStandardMaterial({color,metalness:.8,roughness:.48}));
-      frame.add(mark);
-      return {mark,r};
-    });
     function update(c:Covers){
       const shift=(i?c.gold:c.silver)*magnification/c.radius;
       frame.scale.setScalar(c.radius);
@@ -314,7 +348,6 @@ export function platePair(){
         normal.setXYZ(j,-a*p.getX(j)*inv,inv,-a*p.getZ(j)*inv);
         p.setY(j,shift*shape[j]!);
       }
-      for(const {mark,r} of rings)mark.position.y=shift*plateMode(r);
       p.needsUpdate=normal.needsUpdate=true;
     }
     return update;

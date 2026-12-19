@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { Raycaster, Vector3 } from 'three';
 import { fluteModel } from '../src/fluteModel.ts';
-import { plateMode } from '../src/fluteSection.ts';
+import { lipPlate, plateMode, platePair } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
 
 test('G1. The 3D clamped cover preserves the mean and effective mass from fs-duct',()=>{
@@ -21,6 +21,19 @@ test('G1. The 3D clamped cover preserves the mean and effective mass from fs-duc
   }
   assert.ok(Math.abs(mean-1)<1e-7);
   assert.ok(Math.abs(square-9/5)<1e-7);
+});
+
+test('G0. The scribed circles belong to the moving cover, without extra faces',()=>{
+  const pair=platePair(),radius=.007;
+  for(const silver of [0,1e-9,-1e-9]){
+    pair.paint({radius,silver,gold:-silver});
+    pair.group.updateMatrixWorld(true);
+    for(const side of [-1,1])for(const r of [.25,.5,.75]){
+      const x=radius*(1.23*side+r*Math.cos(.67)),z=radius*r*Math.sin(.67);
+      const ray=new Raycaster(new Vector3(x,.01,z),new Vector3(0,-1,0));
+      assert.equal(ray.intersectObject(pair.group,true).length,1);
+    }
+  }
 });
 
 test('G1. A travelling pulse, its reflection and a rigid end',()=>{
@@ -69,6 +82,12 @@ test('G0. Jet has one surface at the plate rim, cut wall and converging air trac
   for(const a of [.37,1.7,2.5,3.34,4.41,5.79]){
     const x=5.9244*Math.cos(a),z=4.937*Math.sin(a);
     assert.equal(hits([0,top-.000037*z*z-.00032,0],[x,0,z],.001*Math.hypot(x,z)+.0001),1);
+  }
+  // Trace through the three chased lines, stopping before the underside.
+  const plate=lipPlate(meta.bore[0]*1000,meta.metal.gauge*1000);
+  for(const radius of [.084,.884,.934]){
+    const {x,y,z}=plate(.343,radius);
+    assert.equal(hits([x*.001,(y+.1)*.001,z*.001],[0,-1,0],.00025),1);
   }
   model.update({...f,speed:0},2,true);
   model.body.updateMatrixWorld(true);
