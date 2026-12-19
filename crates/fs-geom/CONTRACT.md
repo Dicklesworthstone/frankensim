@@ -1803,3 +1803,55 @@ imported geometry (`fs_io::admit_representation`, which re-exports it) and
 generated parts (`fs_mesh::solid_parts`) declare the same type. It has no
 default: every consumer takes `Option<ReferenceState>` and refuses `None`.
 `name()` is the stable receipt label. The move added no dependency edge.
+
+## Oriented-intersection and winding cross-examiner (`cross_examine` module, `frankensim-sj31i.45`)
+
+- **Purpose:** Provides algorithmically and evidentially independent topology
+  and orientation cross-examination for oriented boundary meshes
+  (`OrientedBoundaryMesh`), implicit charts (`&dyn Chart`), trimmed parametric
+  patches (`OrientedSurfacePatch`), and audited `SheafVerdict`s.
+- **Anti-laundering separation:** `validate_outside_ray_samples` and
+  `OutsideRaySampleReport` remain input/replay telemetry only and have no
+  conversion into any type, verdict, or certificate in `cross_examine`.
+- **Oracles and theorems:**
+  - `audit_mesh_topology` checks combinatorial oriented half-edge closure
+    (`∂₂M = 0`), exact non-degeneracy (`projection_axis`), and exact embeddedness
+    (`intersect_indexed`), localizing open edges, flipped-face seams, non-manifold
+    edges, coincident double sheets, and self-intersections.
+  - `cross_examine_mesh_rays` evaluates exact Shewchuk `orient3d`/`orient2d`
+    oriented ray crossings (`Entering` = `-1`, `Exiting` = `+1`), catching
+    orientation reversals, missing sheets, coincident sheets, and multi-material
+    side mismatches while classifying exact edge/vertex/coplanar/endpoint hits
+    as `CrossExaminerVerdict::Unknown`.
+  - `compute_interval_winding` and `cross_examine_mesh_winding` enclose the
+    Van Oosterom–Strackee solid angle strictly in outward-rounded `fs_ivl::Interval`
+    arithmetic via `fs_ivl::angle::atan2_upper_half_plane` (no libm `atan2` ULP
+    assumption). Any enclosure strictly between consecutive integers proves
+    `∂M ≠ 0` (`MissingSheetOrOpenBoundary`).
+  - `cross_examine_chart_rays` runs coverage-complete Lipschitz interval
+    subdivision with `Chart::trace_normal_neighborhood` monotonicity pruning
+    and multiplicity certification; charts with `TraceStepClaim::NoClaim` or
+    non-rigorous enclosures, and grazing/even-multiplicity tangencies, yield
+    `Unknown` instead of guessing zero crossings.
+  - `cross_examine_trimmed_patches` uses 2D Krawczyk interval Newton +
+    asymmetric UV subdivision on `OrientedSurfacePatch`, classifying trim-curve
+    hits, grazing rays, and singular Jacobians as `Unknown` and trim-sliver
+    leaks as `Falsified(TrimSliverOrGap)`.
+  - `cross_examine_sheaf_certificate` consumes only the audited `SheafVerdict`
+    and admitted source geometry (never `SheafComplex` samples, candidate cells,
+    or residuals) and emits an `IndependenceAuditRecord` (`reuses_sheaf_samples
+    == false`, `reuses_sheaf_candidate_cells == false`,
+    `reuses_sheaf_residuals == false`) plus `to_diagnostic_jsonl()`.
+- **No-claim boundaries:**
+  - Coordinates outside `|x| <= CROSS_EXAMINER_MAX_COORDINATE` (`1e75`) or
+    non-finite inputs refuse before exact predicates execute so Shewchuk
+    predicates never overflow or panic.
+  - Finite ray/point probes prove only `ProvedOnAdmittedProbeSetOnly`, never
+    global continuum watertightness. Only closed, embedded oriented polyhedral
+    meshes (`audit_mesh_topology` + rays/winding) claim
+    `ProvedGlobalPolyhedralBoundary`.
+  - `LocalToGlobalTheoremStatus::ConjecturalCoverBridge` explicitly sets
+    `is_default_authority = false` and never promotes probe compatibility to
+    continuum descent authority prior to `sj31i.44.2`/`44.3`.
+  - `Cx` cancellation aborts with `CrossExamineError::Cancelled` and publishes
+    no partial verdict; budget exhaustion yields `CrossExaminerVerdict::Unknown`.

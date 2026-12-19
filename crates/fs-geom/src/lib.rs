@@ -37,6 +37,8 @@ use fs_exec::Cx;
 use surface::{SurfaceAreaDensity, SurfaceAreaError, SurfaceAreaSample};
 
 mod convert;
+/// Authentic certified oriented-intersection and interval-winding cross-examiner.
+pub mod cross_examine;
 #[cfg(feature = "derived-geometry")]
 pub mod derived;
 #[cfg(feature = "derived-geometry")]
@@ -61,6 +63,23 @@ pub mod sheaf_repair;
 pub mod surface;
 
 pub use convert::{Convert, ConvertDiag, ErrBudget, SagittaEnclosure, SampledSdf};
+pub use cross_examine::{
+    AmbiguityReason, AmbiguityWitness, CROSS_EXAMINER_DEFAULT_MAX_CHART_EVALS,
+    CROSS_EXAMINER_DEFAULT_MAX_DEPTH, CROSS_EXAMINER_DEFAULT_MAX_PREDICATE_CALLS,
+    CROSS_EXAMINER_DEFAULT_MAX_SOLID_ANGLE_TERMS, CROSS_EXAMINER_DEFAULT_MAX_SUBDIVISIONS,
+    CROSS_EXAMINER_DEFAULT_MAX_WITNESSES, CROSS_EXAMINER_MAX_COORDINATE,
+    CROSS_EXAMINER_VERIFIER_ID, CROSS_EXAMINER_VERIFIER_VERSION, CrossExaminationBudget,
+    CrossExaminationConfig, CrossExaminationReport, CrossExaminationTheorem, CrossExaminationWork,
+    CrossExamineError, CrossExaminerVerdict, CrossingOrientation, DefectKind, DefectWitness,
+    IndependenceAuditRecord, IntervalWindingSample, LocalToGlobalTheoremStatus, MaterialId,
+    MaterialSides, MeshTopologyAudit, MultiplicityBound, OracleAlgorithm, OrientedBoundaryMesh,
+    OrientedCrossing, OrientedSurfacePatch, OrientedTriangle, PatchBoxEnclosure, RaySegment,
+    RepresentationKind, SourcePresentationId, TrimBoxStatus, TrimmedPlanarPatch,
+    TrimmedSphericalPatch, WindingClassification, WindingExpectation, WindingProbe,
+    audit_mesh_topology, compute_interval_winding, cross_examine_chart_rays,
+    cross_examine_mesh_rays, cross_examine_mesh_winding, cross_examine_sheaf_certificate,
+    cross_examine_trimmed_patches,
+};
 pub use ident::{EntityId, IdTransform, IdentityMap};
 pub use reference_state::ReferenceState;
 pub use region::{
