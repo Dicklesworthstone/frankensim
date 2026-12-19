@@ -476,6 +476,7 @@ fn calibrate_oven(
     record: &JsonValue,
     differential_k: f64,
     food_h_w_m2_k: f64,
+    food_face_split: Option<OvenFoodFaceSplit>,
     water_in_k: f64,
 ) -> Result<OvenSpec, String> {
     let n = |path: &str| rec_num(record, path);
@@ -535,7 +536,7 @@ fn calibrate_oven(
         ua_w_k,
         heat_up_k_s,
         food_h_w_m2_k,
-        food_face_split: None,
+        food_face_split,
         steam: None,
     };
     if combination {
@@ -574,7 +575,12 @@ fn calibrate_oven(
     Ok(spec)
 }
 
-fn parse_oven(v: &JsonValue, starts: &[&Path], food_h_w_m2_k: f64) -> Result<OvenPlan, String> {
+fn parse_oven(
+    v: &JsonValue,
+    starts: &[&Path],
+    food_h_w_m2_k: f64,
+    food_face_split: Option<OvenFoodFaceSplit>,
+) -> Result<OvenPlan, String> {
     let p = "oven";
     let m = obj_of(v, p)?;
     let record = str_in(m, "astm_record", p)?;
@@ -584,6 +590,7 @@ fn parse_oven(v: &JsonValue, starts: &[&Path], food_h_w_m2_k: f64) -> Result<Ove
         &rec,
         num_in(m, "differential_k", p, 0.1, 20.0)?,
         food_h_w_m2_k,
+        food_face_split,
         c_to_k(num_in(m, "water_in_c", p, 1.0, 50.0)?),
     )
     .map_err(|e| format!("oven record {record}: {e}"))?;
@@ -791,7 +798,7 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
         None => (None, None),
     };
     let oven = field(m, "oven")
-        .map(|ov| parse_oven(ov, &starts, cavity_h_w_m2_k))
+        .map(|ov| parse_oven(ov, &starts, cavity_h_w_m2_k, food_face_split))
         .transpose()?;
     let current = parse_current(field(m, "current").ok_or("current is required")?)?;
     let search = parse_search(field(m, "search").ok_or("search is required")?)?;
@@ -1475,11 +1482,20 @@ fn cook_yield_report(
             ),
         ])
     });
+    let basis_label = if r.food_face_split.is_some() {
+        format!(
+            "{} (convection-split-ungraded: forced-convection sphere correlation and two-surface \
+             gray radiation are outside the graded oven envelope)",
+            basis_for("cook-yield", "")
+        )
+    } else {
+        basis_for("cook-yield", COOK_YIELD_FAMILY)
+    };
     let report = object(vec![
         ("schema", text(COOK_YIELD_SCHEMA)),
         ("authority", text(KITCHEN_RUN_AUTHORITY)),
         ("evidence_color", text("Estimated")),
-        ("basis", text(&basis_for("cook-yield", COOK_YIELD_FAMILY))),
+        ("basis", text(&basis_label)),
         ("model", text("porous")),
         ("request_blake3", text(request_digest)),
         ("assumptions", strings(ASSUMPTIONS)),
@@ -1815,6 +1831,40 @@ mod tests {
             evaluate_current(&req, &mut Defects::default()).expect("split cook-yield evaluates");
         let outcome = eval.outcome.expect("split cook-yield reached pull");
         assert!(outcome.cook_s > 0.0);
+
+        // Combining `oven` with `food_face_split` wires the split into the calibrated `OvenSpec`
+        // and explicitly marks the report basis as `ungraded (convection-split-ungraded: ...)`.
+        let with_oven_src = breasts(
+            r#"{"stages":[{"mode":"dry","set_c":190}],"pull_core_c":74,"rest_min":0}"#,
+            ONE_DRY,
+            r#""oven":{"astm_record":"astm-f1496/f1496-electric-convection-oven-15kw-5-pan","differential_k":2,"water_in_c":15,"idle_before_load_min":5},"#,
+        )
+        .replace(
+            r#""cavity_h_w_m2_k":27.5"#,
+            r#""food_face_split":{"air_speed_m_s":1.5,"liner_card":"cookware-ss304","liner_seasoned":false}"#,
+        );
+        let oven_req =
+            parse_request(&with_oven_src, here()).expect("split cook-yield request with oven");
+        let calibrated_split = oven_req
+            .oven
+            .as_ref()
+            .expect("oven present")
+            .spec
+            .food_face_split
+            .expect("calibrated OvenSpec carries food_face_split");
+        assert_eq!(calibrated_split, split);
+        let (report, _) = cook_yield_report(&oven_req, "test-split-digest").expect("report");
+        let basis = match &report {
+            JsonValue::Object(map) => match map.get("basis") {
+                Some(JsonValue::String(s)) => s.as_str(),
+                other => panic!("unexpected basis value: {other:?}"),
+            },
+            other => panic!("unexpected report root: {other:?}"),
+        };
+        assert!(
+            basis.starts_with("ungraded") && basis.contains("convection-split-ungraded"),
+            "split cook-yield report must declare ungraded basis, got: {basis}"
+        );
 
         // Giving both `cavity_h_w_m2_k` and `food_face_split` must be refused.
         let both_src = base.replace(
