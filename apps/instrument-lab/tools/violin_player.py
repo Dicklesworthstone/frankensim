@@ -6,6 +6,9 @@ import numpy as np
 
 SCORE = Path(__file__).resolve().parents[3]/"data/instruments/phrases/bwv1004.tsv"
 OPEN = (55, 62, 69, 76)
+# The stopped final D leaves the open D free to ring sympathetically.
+# Continue integrating the same assembly after the hand has let go.
+RING_MS = 5000
 # Phrases: score bar, quarter notes/minute and intended draw speed (m/s).
 # Performance choices. No reference or receiver signal enters this module.
 PHRASES = np.array([
@@ -96,6 +99,28 @@ def events():
             if (89, 24) <= (bar, t) < (121, 0) or (201, 0) <= (bar, t) < (208, 24):
                 chord = sorted(set(k for u, k, n in notes if u <= t < u+n))
                 pattern = arpeggio(chord)
+                if (bar, t) == (91, 0):
+                    # The edition has d,2 in the middle part and d2 in
+                    # the bass. MIDI merges their unison. Keep the F-E-D
+                    # descent on G distinct from the returning open D.
+                    pattern = [(62, 0), (62, 1), (77, 2), (62, 1)]
+                if (bar, t) == (201, 0):
+                    # Hold the bass before springing up to F sharp.
+                    yield bar, 0, 15, [62], True, 1
+                    yield bar, 15, 6, [78], False, 2
+                    yield bar, 21, 3, [62], True, 1
+                    continue
+                if bar >= 201 and end-t == 24 and len(chord) >= 3:
+                    # Rock from bass pair to treble pair, touching one
+                    # string on the return. Keep the quicker single notes
+                    # where Bach changes harmony within a beat.
+                    first, _ = fingering(chord, 1)
+                    for j, rank in enumerate((0, 1, len(chord)-2, len(chord)-3)):
+                        if j % 2 == 0:
+                            yield bar, t+6*j, 6, chord[rank:rank+2], True, None
+                        else:
+                            yield bar, t+6*j, 6, [chord[rank]], False, first+rank
+                    continue
                 for i, u in enumerate(range(t, end, 3)):
                     key, plane = pattern[i % len(pattern)]
                     yield bar, u, 3, [key], u % 6 == 0, plane
@@ -114,7 +139,7 @@ def events():
                 continue
             # Use the fourth finger to sing the echo of the open A/E.
             # Keep the closing D on the G string through the fermata.
-            plane = 0 if bar == 257 else None
+            plane = 0 if bar == 257 or (bar, t) == (256, 60) else None
             if keys in ([69], [76]) and t == 60 and bar in (1, 2, 5, 6, 126, 249, 250):
                 plane = OPEN.index(keys[0])-1
             yield bar, t, n, keys, not any(a < t < b for a, b in SLURS.get(bar, ())), plane
@@ -162,8 +187,24 @@ def tempo(last_bar):
                               (252, 1, .18), (256, 1.8, .44)]:
         inside = bar == b
         pulse[inside] *= 1+amount*ease((q[inside]-3+beats)/beats)
+    # Carry the run up into the arpeggio in a single breath. Give the
+    # first of the two closing Ds time to speak before bowing it again.
+    pulse[(bar >= 85) & (bar <= 88)] *= .85
+    # Give the paired strokes momentum through the major variation.
+    pulse[(bar >= 202) & (bar <= 207)] *= .91
+    pulse[(bar == 256) & (q >= 2.5)] *= 1.64
     period = 60000/np.interp(bar+q/3, PHRASES[:, 0], PHRASES[:, 1])
-    return np.rint(np.r_[0, np.cumsum(period*pulse/48)]).astype(int)
+    clock = np.rint(np.r_[0, np.cumsum(period*pulse/48)]).astype(int)
+    # Let the first arpeggio gather speed in two-bar waves. Save
+    # enough time for the turn without shifting the next downbeat.
+    for b in range(89, min(121, last_bar), 2):
+        start = 2*(72*(b-1)-24)
+        pair = clock[start:start+289]
+        v = np.arange(288)/288
+        arc = .074*np.cos(2*np.pi*v)+.048*np.sin(4*np.pi*v+.37*b)
+        dt = np.diff(pair)*(1+arc+.041*np.cos(12*np.pi*v-.45))
+        pair[1:] = np.rint(pair[0]+np.cumsum(dt)*(pair[-1]-pair[0])/dt.sum())
+    return clock
 
 
 def distribute(draws):
@@ -207,7 +248,7 @@ def perform(wires, last_bar=257, pressure=1.):
     bar, _, speed = PHRASES.T
     clock = tempo(last_bar)
     bars = clock[2*np.maximum(0, 72*np.arange(last_bar+1)-24)]
-    duration = int(clock[-1]+1800)
+    duration = int(clock[-1]+RING_MS)
     strokes, notes = [], []
     previous = 1
     for b, t, n, keys, change, plane in events():
@@ -228,7 +269,7 @@ def perform(wires, last_bar=257, pressure=1.):
                 # With the left hand high on G and A, the long, open
                 # D in between them offers considerably more resistance.
                 # Spend more of the return stroke singing the top note.
-                accent = (.83, 1.25, .77, 1.07)[t//6 % 4]
+                accent = ((.90, 1.28, .8, 1.17) if b <= 96 else (.83, 1.25, .77, 1.07))[t//6 % 4]
             strokes.append([a, z, v*accent*contour, len(keys), b, t])
         else:
             strokes[-1][1] = z
@@ -257,8 +298,11 @@ def perform(wires, last_bar=257, pressure=1.):
         # In the first arpeggio the bass and open D are under one bow,
         # the high note and open D under the next. Carry the bow through
         # the high stop before easing the wrist over the open pedal.
-        if 89 <= b <= 96 and voices == 1 and t % 12 == 6:
-            shape *= 1+.69*np.cos(np.pi*u/n)
+        if 89 <= b <= 96 and voices == 1:
+            shape *= .72 + (1.20 if t % 12 else .65)*np.cos(np.pi*u/n*.85)**2*ease(1-u/n)
+            shape *= 1-.57*ease((u/n-.34)/.22)
+        if 85 <= b <= 88:
+            shape *= 1+.36*(u/n-.5)
         if voices >= 3:
             # Open the chord on the bass, then carry the same draw over
             # the crown. Save a second impulse for the arrival on top.
@@ -266,7 +310,7 @@ def perform(wires, last_bar=257, pressure=1.):
             shape *= (1+.68*np.exp(-((u-.43*rock)/(.38*rock))**2)
                       +.84*np.exp(-((u-1.58*rock)/(.34*rock))**2))
         if b == 257:
-            shape *= .25+1.8*(1-u/n)**1.5
+            shape *= .70+1.25*(1-u/n)**2+.35*np.cos(2*np.pi*u/n)
         draws.append(shape*v)
     turns = distribute(draws)
     for (a, z, *_), shape, dx in zip(strokes, draws, np.diff(turns), strict=True):
@@ -292,12 +336,15 @@ def perform(wires, last_bar=257, pressure=1.):
                 row[a:release, 1] *= .989
                 if release < until and until-release > 10:
                     row[release-55:release, 1] *= 1-.98*ease(np.arange(55)/36)
-                if z-a > 225:
+                running = bars[min(84, last_bar)] <= a < bars[min(96, last_bar)]
+                if z-a > (120 if running else 225):
                     u = np.arange(z-a)
                     # A single rocking wrist. Fixed physical excursion
                     # shrinks in high positions. Let the vibrato bloom
                     # behind the attack and narrow on the release.
-                    rock = .0044*ratio**.6*ease((u-24)/144)*ease((z-a-u)/102)
+                    envelope = (ease((u-16)/min(144, .38*(z-a)))*ease((z-a-u)/min(102, .34*(z-a)))
+                                if running else ease((u-24)/144)*ease((z-a-u)/102))
+                    rock = .0044*ratio**.6*envelope
                     phase = 5.7*(u+a)/1000-.29*np.cos((u+a)/740)
                     row[a:z, 0] += rock*np.sin(2*np.pi*phase)/length
             u = np.arange(z-a)

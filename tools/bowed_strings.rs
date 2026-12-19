@@ -1511,8 +1511,17 @@ fn main() -> io::Result<()> {
         .collect();
     let mut contacts = if args.next_if(|a| a == "--contact-loads").is_some() {
         let path = args.next().expect("contact probe file");
+        let edges = if args.next_if(|a| a == "--edge-states").is_some() {
+            let path = args.next().expect("edge history file");
+            Some(BufWriter::new(File::create_new(path)?))
+        } else {
+            None
+        };
         assert!(args.next().is_none());
-        Some(BufWriter::new(File::create_new(path)?))
+        Some(ContactHistory {
+            loads: BufWriter::new(File::create_new(path)?),
+            edges,
+        })
     } else if let Some(option) = args.next() {
         assert_eq!(option, "--rehearse");
         rehearse(&controls, strings.to_vec(), body, shared, &mut out)?;
@@ -1530,8 +1539,11 @@ fn main() -> io::Result<()> {
         contacts.as_mut(),
     )?
     .0;
-    if let Some(mut contacts) = contacts {
-        contacts.flush()?;
+    if let Some(mut history) = contacts {
+        history.loads.flush()?;
+        if let Some(ref mut edges) = history.edges {
+            edges.flush()?;
+        }
     }
     // For each prewarped midpoint mode the excess of input work over
     // dissipation is nonnegative stored energy (scaled by its time warp).
@@ -1600,6 +1612,24 @@ fn rehearse(
     Ok(())
 }
 
+struct ContactHistory {
+    loads: BufWriter<File>,
+    edges: Option<BufWriter<File>>,
+}
+
+// Label the exact two contact regimes before any f32 conversion or
+// decimation. A released edge may move with nonzero relative velocity.
+fn edge_tag(k: usize, loads: [f64; 2], slips: [f64; 2]) -> u8 {
+    let state = |i: usize| {
+        if loads[i] == 0. {
+            0
+        } else {
+            1 + u8::from(slips[i] != 0.)
+        }
+    };
+    ((1 + k as u8) << 4) | state(0) | (state(1) << 2)
+}
+
 fn play(
     controls: &[Gesture],
     factor: f64,
@@ -1607,7 +1637,7 @@ fn play(
     body: &mut Body,
     mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
-    mut contacts: Option<&mut BufWriter<File>>,
+    mut contacts: Option<&mut ContactHistory>,
 ) -> io::Result<(f64, f64)> {
     let split =
         strings[4].independent.is_some() || shared.as_ref().is_some_and(|b| b.far.is_some());
@@ -1637,6 +1667,7 @@ fn play(
             let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
+            let mut tag = 0;
             // Condense the four normal ports before evaluating slip.
             let position = x + t * (next - x);
             let controls = std::array::from_fn(|k| {
@@ -1652,7 +1683,9 @@ fn play(
                 && let Some(writer) = contacts.as_mut()
             {
                 for [near, far] in reactions {
-                    writer.write_all(&((near + far) as f32).to_le_bytes())?;
+                    writer
+                        .loads
+                        .write_all(&((near + far) as f32).to_le_bytes())?;
                 }
             }
             let draw = match shared.as_deref_mut() {
@@ -1693,6 +1726,7 @@ fn play(
                     row[0] += force;
                     row[1] += load;
                     if load > largest {
+                        tag = edge_tag(k, reactions[k], [near_slip, slip]);
                         row[2] = slip;
                         row[27] = near_slip;
                         // The most loaded string supplies both slip probes.
@@ -1712,6 +1746,9 @@ fn play(
                 row[3 + PORTS + i] = bridge[i];
                 s.from_bridge.push(bridge[i] - incoming[i]);
                 s.send(bridge[i] - tail[i]);
+            }
+            if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
+                edges.write_all(&[tag])?;
             }
             if let Some(writer) = out.as_mut() {
                 for &x in &row[..28 + usize::from(split)] {
@@ -1735,6 +1772,13 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_loaded_slip_is_distinct_from_flight_and_sub_float_motion() {
+        assert_eq!(edge_tag(3, [0., 1.], [1., 0.]), 0x44);
+        assert_eq!(edge_tag(1, [1., 2.], [1e-90, 0.]), 0x26);
+        assert_eq!(edge_tag(0, [2., 1.], [0., -0.2]), 0x19);
+    }
 
     #[test]
     fn g0_short_torsion_return_is_causal_and_passive() {

@@ -3,7 +3,7 @@ import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
 import {plate, varnish, bowModel, recitalStage} from "./luthier";
 import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
-import {rose} from "./violinRadiation";
+import {rose,wavefront} from "./violinRadiation";
 import {type Meta, type Field, names, palette, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
 import neck from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/neck-sections.tsv?raw";
@@ -11,7 +11,7 @@ import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarn
 import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/linings-sections.tsv?raw";
 import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
-export type Display={arrows:boolean;wire:boolean;gain:number;string:number;sample:number};
+export type Display={arrows:boolean;wire:boolean;gain:number;string:number;sample:number;frame:number;coordinates?:Float32Array};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
@@ -155,12 +155,20 @@ function violin(m:Meta){
   const flexure=flex(wooden.vertices,wooden.faces);
   const radiation=rose(m);
   radiation.group.position.set(0,-.106,.021);
-  group.add(radiation.group);
+  const waves=wavefront();
+  group.add(radiation.group,waves.mesh);
   group.add(flexure.mesh);
   const panels:T.Vector3[]=[],indices:number[]=[];
+  // Pick one actual vertex per 26 mm square on each plate. Shared seams
+  // already have the area-weighted velocities of both patches.
+  const probes=new Map<string,{i:number;normal:T.Vector3;v:number}>();
   for(const p of parts){
     if(p.name.startsWith("top-") || p.name.startsWith("back-")){
       const start=panels.length;
+      p.vertices.forEach(({x,y},i)=>{
+        const cell=[p.name.split("-")[0],Math.round(x/.026),Math.round(y/.026)].join("/");
+        if(!probes.has(cell))probes.set(cell,{i:start+i,normal:p.normals[i]!,v:0});
+      });
       panels.push(...p.vertices);
       indices.push(...p.faces.map(i=>i+start));
     }else object(structure,solid(p),p.name==="rib"?maple:pale);
@@ -171,6 +179,10 @@ function violin(m:Meta){
   const colors=new T.BufferAttribute(new Float32Array(3*panels.length),3);
   skin.setAttribute("color",colors);
   object(map,skin,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
+  const grid=new T.LineSegments(new T.WireframeGeometry(skin),
+    new T.LineBasicMaterial({color:0xdff7ff,transparent:true,opacity:.13,depthWrite:false}));
+  map.add(grid);
+  const speeds=new Float32Array(panels.length);
   const headstock=new T.Group(); group.add(headstock);
   const stock=sections(neck);
   object(headstock,loft(stock.filter(p=>p[0]!<=225)),maple);
@@ -211,6 +223,10 @@ function violin(m:Meta){
   }
   const nuts=m.nut.map(vec),bridge=m.bridge.map(vec);
   const contact=bridge.map((pt,i)=>pt.clone().lerp(nuts[i]!,m.station[i]!/pt.distanceTo(nuts[i]!)));
+  // cello_shell.bow_axes in stage coordinates (+z points out of the top).
+  const plane=contact.slice(1).map((p,i)=>Math.atan2(p.z-contact[i]!.z,p.x-contact[i]!.x));
+  const [a,b,c]=plane as [number,number,number];
+  const axes=[3*a-b,a+b,b+c,3*c-b].map(t=>new V(Math.cos(t/2),0,Math.sin(t/2)));
   const arc=[0];
   for(let i=1;i<4;i++)arc.push(arc[i-1]!+Math.hypot(contact[i]!.x-contact[i-1]!.x,contact[i]!.z-contact[i-1]!.z));
   rod(headstock,nuts[0]!.clone().add(new V(-.004,0,0)),nuts[3]!.clone().add(new V(.004,0,0)),.002,ebony);
@@ -261,10 +277,15 @@ function violin(m:Meta){
   function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
     const cut=view===3, heat=view===2, inspect=view===4;
     inner.visible=cut;
-    const frame=r.byteOffset-field.frames.byteOffset;
-    const result=flexure.update(field,frame/120,options.gain,options.wire);
-    radiation.group.visible=view===6;
-    if(view===6)radiation.update(field,frame/120,mode);
+    const frame=options.frame;
+    const result=flexure.update(field,frame,options.gain,options.wire,options.coordinates);
+    const cycle=field.scope.cycle;
+    waves.mesh.visible=view===6&&!!cycle;
+    radiation.group.visible=view===6&&!cycle;
+    if(view===6){
+      if(cycle)waves.update(cycle,options.sample);
+      else radiation.update(field,frame,mode);
+    }
     flexure.mesh.visible=inspect;structure.visible=headstock.visible=!inspect;
     wires.visible=!inspect&&!heat&&!cut;
     lining.color.setHex(cut?0x613421:0x100806);
@@ -286,7 +307,7 @@ function violin(m:Meta){
     stick.position.copy(pt).addScaledVector(axis,r[0]!+offset);
     if(!load)stick.position.z+=.005;
     for(let i=0;i<4;i++){
-      // Signed mean work per second, not instantaneous force vectors.
+      // Signed power, instantaneous in a cycle and averaged in the overview.
       // Positive power points into the body. Length saturates at 40 mm.
       const {arrow,shaft,head,material}=flow[i]!;
       const power=r[10+i]!,span=.04*Math.tanh(Math.abs(power)/.002);
@@ -304,13 +325,16 @@ function violin(m:Meta){
       strings[i]!.scale.set(field.meta.radii[i]!/m.radii[i]!,1,field.meta.radii[i]!/m.radii[i]!);
     }
     if(heat){
+      grid.visible=options.wire;
       for(let i=0;i<panels.length;i++){
         let v=0;
         if(mode>=0)v=field.shape[i*12+mode]!*r[18+mode]!;
         else for(let k=0;k<12;k++)v+=field.shape[i*12+k]!*r[18+k]!;
+        speeds[i]=v;
         tint.copy(zero).lerp(v<0?teal:amber,Math.tanh(Math.abs(v)/.003));
         colors.setXYZ(i,tint.r,tint.g,tint.b);
       }
+      for(const p of probes.values())p.v=speeds[p.i]!;
       colors.needsUpdate=true;
     }
     return {...result,air:radiation.reading()};
@@ -318,7 +342,7 @@ function violin(m:Meta){
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
   return {group,pose,flexure,bridge,contact,markers,post:centre("soundpost"),
-    bar:centre("bass-bar"),radiation};
+    bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
 type CanvasRenderer=Pick<T.WebGLRenderer,"setDrawingBufferSize"|"render"|"dispose"|"shadowMap">;
@@ -329,7 +353,7 @@ const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_th
 
 export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElement,refresh:()=>void){
   const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.001,28);
-  const {group,pose,flexure,bridge,contact,markers,post,bar,radiation}=violin(meta);scene.add(group);
+  const {group,pose,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -439,7 +463,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       controls.target.set(.062,-.004,.034);
     }
     if(view===6){
-      size=Math.max(.89,.9/camera.aspect);
+      size=Math.max(.94,1.01/camera.aspect);
       controls.target.set(0,-.068,.021).applyEuler(group.rotation);
       direction=new V(.32,-.63,.8);
     }
@@ -473,6 +497,16 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       return [(1+q.x)*w/2,(1-q.y)*h/2] as const;
     };
     const k=opt.string,ink=palette[k]!;
+    function arrow(start:T.Vector3,end:T.Vector3,colour:string,width:number){
+      const [x,y]=project(start),[u,v]=project(end);
+      const d=Math.hypot(u-x,v-y);
+      if(d<2.5)return;
+      const head=Math.min(d*.5,4*width),dx=head*(u-x)/d,dy=head*(v-y)/d;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);
+      ctx.lineTo(u-dx+.55*dy,v-dy-.55*dx);ctx.moveTo(u,v);ctx.lineTo(u-dx-.55*dy,v-dy+.55*dx);
+      ctx.lineWidth=width+1.5;ctx.strokeStyle="#09121aba";ctx.stroke();
+      ctx.lineWidth=width;ctx.strokeStyle=colour;ctx.stroke();
+    }
     const callout=(p:T.Vector3,label:string,detail:string,colour:string,right:boolean,ty:number)=>{
       const [x,y]=project(p);
       if(x<0||x>w||y<0||y>h)return;
@@ -497,6 +531,15 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     if(current===2){
       const {flows}=volumeFlow(field.meta,r,mode);
       const facing=new V(0,0,1).applyQuaternion(group.quaternion).dot(camera.position)>0;
+      if(opt.arrows){
+        const eye=group.worldToLocal(camera.position.clone());
+        for(const {i,normal,v} of probes.values()){
+          const start=panels[i]!;
+          if(facing!==(normal.z>0)||normal.dot(eye.clone().sub(start))<=0)continue;
+          const end=start.clone().addScaledVector(normal,.032*Math.tanh(v/.003));
+          arrow(start,end,v<0?"#c9fffe":"#ffedbd",1.35);
+        }
+      }
       if(facing)field.meta.volume.holes.forEach((hole,i)=>{
         const v=flows[i]!;
         callout(vec(hole.point),v.toFixed(1)+" mL/s",v===0?"Still":v<0?"Air in":"Air out",
@@ -511,6 +554,17 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       return;
     }
     if(current===4){
+      const x=field.scope.read(opt.sample,k+1),y=field.scope.read(opt.sample,k+5);
+      if(opt.arrows&&Number.isFinite(x+y)){
+        const axis=axes[k]!,inward=new V(axis.z,0,-axis.x);
+        const norm=Math.hypot(x,y);
+        const scale=.012*Math.tanh(norm/.6)/Math.max(norm,1e-12);
+        const origin=bridge[k]!,elbow=origin.clone().addScaledVector(axis,scale*x);
+        const end=elbow.clone().addScaledVector(inward,scale*y);
+        arrow(origin,elbow,"#ffd080",1.7);
+        arrow(elbow,end,"#82f6f1",1.7);
+        arrow(origin,end,"#fffdf6",2.4);
+      }
       for(let j=0;j<4;j++){
         const [x,y]=project(bridge[j]!);
         if(x<14||x>w-14||y<17||y>h-30)continue;
@@ -521,6 +575,16 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       return;
     }
     if(current===6){
+      const c=field.scope.cycle;
+      if(c){
+        for(const j of [9,39]){
+          const a=j*Math.PI/24,d=j===9?2:3;
+          const p=c.pressure(opt.sample,j,d);
+          const loc=new V(d*.125*Math.sin(a),-.106-.042*Math.tanh(p/.23),.021+d*.125*Math.cos(a));
+          callout(loc,(p*1000).toFixed(1)+" mPa",d+" m · direct",p<0?"#73ede2":"#ffc087",j===9,j===9?Math.max(h*.43,w<540?194:220):h*.73);
+        }
+        return;
+      }
       const {sum,high}=radiation.reading();
       if(sum)callout(radiation.dot.position.clone().add(radiation.group.position),"Strongest ray",
         (1000*high/(4*Math.PI)).toFixed(2)+" µW/sr","#ffca8a",false,h*.19);
@@ -560,7 +624,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     const sign=bx<w/2?1:-1;
     ctx.strokeStyle="#ffda91";ctx.beginPath();
     for(let j=0;j<=144;j++){
-      const v=field.scope.read(opt.sample-j,k+1);
+      const v=field.scope.read(opt.sample-j*(field.scope.cycle?4:1),k+1);
       if(Number.isFinite(v))ctx.lineTo(bx+sign*j*w*.0015,by-27*v);
     }
     ctx.stroke();

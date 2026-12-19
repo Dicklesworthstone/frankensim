@@ -1,6 +1,6 @@
 // Read-only views of a paired mechanical and acoustic solve.
 type Asset={url:string;sha:string;length?:number};
-type Source={field:Asset[];hash:string;blocks:Asset[][];audio:string;gallery:string;pages:Asset[]};
+type Source={field:Asset[];hash:string;blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[]};
 declare const __VIOLIN__:Source[];
 export const catalog:Source[]=typeof __VIOLIN__==="undefined"?[]:__VIOLIN__;
 export const names=["G","D","A","E"];
@@ -17,15 +17,19 @@ export function volumeFlow(m:Meta,row:Float32Array,mode:number){
 }
 export type Note=[number,number,number,number];
 type Flow={holes:{point:number[];flow:number[]}[];top:number[];back:number[];rib:number[]};
+type Unison={index:number;load:number[];rms:number[];envelope:[number,number][][]};
 export type Meta={volume:Flow;nut:number[][];bridge:number[][];station:number[];radii:number[];hair:number;
-  samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;
-  gallery:string;notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
+  samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;unisons?:Unison[];
+  gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
   source:[number,number,number];seats:number[][];steel:boolean;scale:number};
 export type Field={meta:Meta;shape:Float32Array;frames:Float32Array;slip:Int8Array;
   bridge:Float32Array;q:Int8Array;scope:Probes;directivity:Float32Array;levels:Uint8Array};
 export const noteName=(midi:number)=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][midi%12]!+(Math.floor(midi/12)-1);
 export const decode=(code:number,scale:number)=>code*Math.abs(code)*scale/16129;
+// Keep the free response on the final bar's timelines. Its notated
+// endpoint remains in bars for locating the actual lift.
+export const barEnd=(m:Meta,bar:number)=>bar===m.bars.length-1?1000*m.samples/m.rate:m.bars[bar]!;
 function buffer(view:Uint8Array){return view.buffer as ArrayBuffer}
 async function sha(data:ArrayBuffer){
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
@@ -74,7 +78,50 @@ export function releases(a:Contact,b:Contact){
   return a.owner===b.owner&&b.owner>=0&&(
     (a.near===1&&b.near===2)||(a.far===1&&b.far===2));
 }
+// Each close-up contains 40 ms of simultaneous force, port velocity,
+// signed slip, acoustic pressure, contact state and modal motion. One
+// index always means one solver sample while the close-up is active.
+export class Cycle{
+  readonly stride:number;
+  readonly start:number;
+  readonly end:number;
+  private data:Float32Array;
+  constructor(meta:Meta,index:number,data:Float32Array){
+    this.start=meta.cycles[index]![1];this.end=this.start+3840;
+    this.stride=44+meta.modes;
+    if(data.length!==3840*this.stride+4608*48||!data.every(Number.isFinite))throw Error("Invalid cycle window");
+    this.data=data;
+  }
+  read(n:number,c:number){
+    return n<this.start||n>=this.end?NaN:this.data[(n-this.start)*this.stride+c]!;
+  }
+  pressure(n:number,ray:number,radius:number){
+    // 48 one-metre far-field rays. Propagate radially in free air,
+    // delaying before division by r. No wall returns in this view.
+    const t=768+n-this.start-(radius-1)*96000/343;
+    const i=Math.floor(t),j=this.stride*3840+48*i+ray;
+    const a=this.data[j]!;
+    return (a+(t-i)*((this.data[j+48]??a)-a))/radius;
+  }
+  pose(n:number,r:Float32Array){
+    const at=(n-this.start)*this.stride;
+    const a=this.data.subarray(at,at+this.stride);
+    // Leave the 10 ms hand position intact. The normal loads hold the
+    // last 6 kHz reading. Work rate uses both simultaneous port pairs.
+    const row=r.slice();
+    row.set(a.subarray(40,44),6);
+    for(let k=0;k<4;k++)row[10+k]=a[1+k]!*a[16+k]!+a[5+k]!*a[20+k]!;
+    row.set(a.subarray(24,40),14);
+    return {row,q:a.subarray(44)};
+  }
+}
 export class Probes{
+  cycle?:Cycle;
+  get rate(){return this.cycle?96000:6000}
+  async magnify(index:number){
+    const data=await bytes(this.source.cycles[index]!,true);
+    return new Cycle(this.meta,index,new Float32Array(data));
+  }
   private loaded=new Map<number,Int8Array>();
   private pending=new Set<number>();
   private page=0;
@@ -102,13 +149,18 @@ export class Probes{
     }
   }
   read(sample:number,channel:number){
+    if(this.cycle)return this.cycle.read(sample,channel);
     if(sample<0||sample>=this.meta.samples/16)return NaN;
     const p=this.loaded.get(Math.floor(sample/48000));
-    return p?decode(p[15*(sample%48000)+channel]!,this.meta.limits[channel]!):NaN;
+    return p?decode(p[16*(sample%48000)+channel]!,this.meta.limits[channel]!):NaN;
   }
   contact(sample:number){
+    if(this.cycle){
+      const tag=this.cycle.read(sample,15);
+      return Number.isFinite(tag)?unpackContact(tag):undefined;
+    }
     const page=this.loaded.get(Math.floor(sample/48000));
-    const code=page?.[15*(sample%48000)+14];
+    const code=page?.[16*(sample%48000)+15];
     return code===undefined?undefined:unpackContact(code);
   }
   nextRelease(sample:number){
@@ -118,6 +170,19 @@ export class Probes{
       if(!b)return;
       if(releases(a,b))return i;
       a=b;
+    }
+  }
+  nextCrossing(sample:number){
+    let from=this.contact(sample)?.owner??-1;
+    // Ignore a lift and re-attack on the same string. An empty probe
+    // page is a hard boundary, never an inferred change of bearing.
+    const limit=this.cycle?.end??sample+4*this.rate+1;
+    for(let i=sample+1;i<limit;i++){
+      const state=this.contact(i);
+      if(!state)return;
+      if(state.owner<0)continue;
+      if(from>=0&&state.owner!==from)return {from,to:state.owner,at:i};
+      from=state.owner;
     }
   }
   dispose(){this.active=false;this.loaded.clear()}
@@ -131,7 +196,7 @@ export async function field(index:number,ready:()=>void,error:(e:unknown)=>void)
   const data=buffer(all),offset=8+new DataView(data).getUint32(4,true);
   if(await sha(data)!==src.hash)throw Error("Mixed scene and probe pages");
   const m:Meta=JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,offset-8)));
-  if(m.audio!==src.audio||m.gallery!==src.gallery)throw Error("These probes belong to another take");
+  if(m.audio!==src.audio||m.gallery!==src.gallery||m.box!==src.box)throw Error("These probes belong to another take");
   const n=Math.ceil(m.samples/960);
   const shape=new Float32Array(data,offset,12*m.vertices);
   const frames=new Float32Array(data,shape.byteOffset+shape.byteLength,n*30);

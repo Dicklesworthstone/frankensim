@@ -95,17 +95,20 @@ def solve(out, binary, wires, fluid, body, bars, pressure):
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
     subprocess.run([binary, out/"drive.bin", out/"ports.bin", "--shared-bow", *map(str, offsets),
-                    "--roll", *map(str, roll), "--board", "--contact-loads", out/"contact.bin"],
+                    "--roll", *map(str, roll), "--board", "--contact-loads", out/"contact.bin",
+                    "--edge-states", out/"edges.bin"],
                    check=True, timeout=3200)
     if (out/"ports.bin").stat().st_size != (len(position)-1)*96*29*4:
         raise ValueError("unexpected probe clock or strip count")
+    if (out/"edges.bin").stat().st_size != (len(position)-1)*96:
+        raise ValueError("unexpected contact state clock")
     with (out/"normal-support.txt").open("x") as f:
         print("rigid fingerboard", file=f)
 
 
 ROOM = [9.6, 14.7, 6.2]
 SOURCE = [4.3, 4.7, 1.48]
-SEATS = [[3.7, 6.6, 2.24], [6.75, 10.2, 1.28]]
+SEATS = [[3.7, 6.6, 2.24], [6.75, 10.2, 1.28], [7.28, 6.38, 3.1]]
 
 
 def hall(model, order, seat=0):

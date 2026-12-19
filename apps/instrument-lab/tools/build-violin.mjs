@@ -46,22 +46,28 @@ const catalog = (solid ? [wound,solid] : [wound]).map((folder,i)=>{
   const offset=8+bytes.readUInt32LE(4);
   const m=JSON.parse(bytes.toString("utf8",8,offset));
   const gallery=readFileSync(resolve(folder,"gallery.flac")),scope=readFileSync(resolve(folder,"scope.bin"));
-  if(bytes.toString("ascii",0,4)!=="VIO4" || m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
-     scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*15 ||
+  const box=readFileSync(resolve(folder,"box.flac")),cycles=readFileSync(resolve(folder,"cycles.bin"));
+  const windowBytes=(3840*(44+m.modes)+4608*48)*4;
+  if(bytes.toString("ascii",0,4)!=="VIO5" || digest(box)!==m.box || digest(cycles)!==m.windows ||
+     m.seats.length!==3 || m.limits.length!==15 || cycles.length!==windowBytes*m.cycles.length ||
+     m.cycles.some(([bar,n])=>n<0 || n%3840 || n+3840>m.samples || n/96<m.bars[bar-1] ||
+       (n+3840>m.bars[bar]*96 && !(bar===257 && n>=m.bars[257]*96))) ||
+     m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
+     scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*16 ||
      m.geometry!==shell || m.score!==score || m.steel!==Boolean(i) || m.rate!==96000 ||
-     (solid && m.bars.length!==258) || m.samples!==96*(m.bars.at(-1)+1800) ||
+     (solid && m.bars.length!==258) || m.samples!==96*(m.bars.at(-1)+5000) ||
      bytes.length!==offset+m.vertices*48+m.nodes*m.modes*12+m.modes*m.directions.length*4+
        (216+2*m.modes)*Math.ceil(m.samples/960))
     throw Error("Invalid or mismatched violin performance");
   if(first && (first.basis!==m.basis || first.order!==m.order || first.drive===m.drive ||
-     first.scale!==m.scale || first.gallery===m.gallery || first.contacts===m.contacts ||
+     first.scale!==m.scale || first.box===m.box || first.gallery===m.gallery || JSON.stringify(first.cycles)!==JSON.stringify(m.cycles) || first.contacts===m.contacts ||
      JSON.stringify(first.notes)!==JSON.stringify(m.notes) ||
      !first.hands || m.hands!==first.hands || first.audio===m.audio || first.ports===m.ports ||
      JSON.stringify(first.bars)!==JSON.stringify(m.bars))) throw Error("Incompatible comparison");
   first=m;
   return {field:chunks(bytes,12<<20,true),hash:digest(bytes),
-    blocks:[chunks(audio,16<<20),chunks(gallery,16<<20)],audio:m.audio,gallery:m.gallery,
-    pages:chunks(scope.subarray(32),6000*15*8,true)};
+    blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,
+    cycles:chunks(cycles,windowBytes,true),pages:chunks(scope.subarray(32),6000*16*8,true)};
 });
 const bundle = await build({root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
   define:{__VIOLIN__:JSON.stringify(catalog)},

@@ -85,7 +85,79 @@ def edge_states(load, share, near, far):
     return np.where(active, 16*(1+owner)+code(share > 0, near)+4*code(share < 1, far), 0)
 
 
-def probes(src, body, samples, microphones):
+# Fractions of a measure choose observation times only. The windows
+# are short enough to store every state at native precision on a phone.
+CLOSEUPS = [(1, .07), (1, .40), (2, .05), (4, .37), (29, .52), (73, .85),
+            (85, .33), (86, .82), (89, .11), (91, .030), (91, .072),
+            (121, .44), (133, .17), (157, .38),
+            (177, .43), (201, .42), (209, .55), (241, .62), (249, .075), (257, .28)]
+WINDOW = 4*FRAME
+
+
+def cycle_starts(bars):
+    out = []
+    for bar, fraction in CLOSEUPS:
+        if bar < len(bars):
+            a, b = bars[bar-1:bar+1]
+            start = int((a+(b-a)*fraction)//40)*WINDOW
+            out.append((bar, start))
+    if len(bars) == 258:
+        # The player has released the final D and lifted the bow.
+        out.append((257, int((bars[-1]+300)//40)*WINDOW))
+    return out
+
+
+def unisons(bars, snapshots):
+    """The G and D notches at two unison notes and in the free decay."""
+    if len(bars) != 258:
+        return []
+    studies = []
+    for i, (bar, n) in enumerate(cycle_starts(bars)):
+        if bar != 91 and n < bars[-1]*96:
+            continue
+        entry = snapshots[i]
+        # Same columns as the live scope, before byte coding. Preserve
+        # extrema within every ten samples for the two thumbnail plots.
+        force = entry[:, 1:3].astype(float)
+        cells = force.reshape(-1, 10, 2)
+        envelope = np.stack((cells.min(axis=1), cells.max(axis=1)), axis=2)
+        studies.append(dict(index=i, load=entry[:, 40:42].mean(axis=0, dtype=float).tolist(),
+                            rms=np.sqrt((force**2).mean(axis=0)).tolist(),
+                            envelope=envelope.transpose(1, 0, 2).round(6).tolist()))
+    return studies
+
+
+def wavefronts(model, histories):
+    """Coherent, outgoing pressure on a circle transverse to the neck.
+
+    Use the same signed propagation as the hall, before wall returns.
+    The one-metre far-field reference carries its physical time of flight.
+    Keep eight extra ms so the display can evaluate distances to 3.6 m.
+    """
+    from scipy import fft
+    n = 2*WINDOW
+    waves = np.empty((len(histories), WINDOW+768, 48), "<f4")
+    # Only the last 48 ms of the circular convolution are used. Require
+    # enough prehistory that wrap-around cannot enter those samples.
+    acc = RATE*np.diff(histories, axis=1, prepend=0.)
+    spectra = fft.rfft(acc, axis=1)
+    for j in range(48):
+        a = j*np.pi/24
+        h = shell.propagation(model, np.array([np.sin(a), -np.cos(a), 0.]), far=True, rate=RATE)
+        if len(h) > WINDOW-768:
+            raise ValueError("insufficient wavefront history")
+        signal_hz = np.einsum("ijk,jk->ij", spectra, fft.rfft(h, n, axis=0))
+        waves[:, :, j] = fft.irfft(signal_hz, axis=1)[:, WINDOW-768:]
+        if j == 0:
+            first = sum(signal.oaconvolve(x, y)[WINDOW-768:n]
+                        for x, y in zip(acc[0].T, h.T, strict=True))
+            np.testing.assert_allclose(waves[0, :, 0], first, rtol=1e-6, atol=1e-8)
+    if not np.isfinite(waves).all():
+        raise ValueError("nonfinite pressure field")
+    return waves
+
+
+def probes(src, body, samples, microphones, bars):
     n = (samples+FRAME-1)//FRAME
     frames = np.zeros((n, 18+MODES), "<f4")
     slip = np.zeros((n, FRAME//10), "<f4")
@@ -93,8 +165,15 @@ def probes(src, body, samples, microphones):
     mean_square = np.empty_like(q)
     # Every sixteenth solver point, synchronous across all channels.
     # Traction, 4 transverse + 4 inward reactions on the bridge, two
-    # slip velocities, near share and two actual microphone pressures.
-    scope = np.zeros((samples//16, 14), "<f4")
+    # slip velocities, near share and three actual microphone pressures.
+    scope = np.zeros((samples//16, 15), "<f4")
+    tags = np.memmap(src/"edges.bin", "u1", "r")
+    if len(tags) != samples:
+        raise ValueError("edge clock mismatch")
+    cycles = cycle_starts(bars)
+    snapshots = np.empty((len(cycles), WINDOW, 44+len(body)), "<f4")
+    histories = np.empty((len(cycles), 2*WINDOW, len(body)))
+    prior_tile = np.zeros((WINDOW, len(body)))
     edges = np.zeros(samples//16, "u1")
     omega, loss = body[:, :2].T
     w = omega/RATE
@@ -120,8 +199,27 @@ def probes(src, body, samples, microphones):
                 raw[::16, 0], forces[::16], raw[::16, 27], raw[::16, 2],
                 np.where(raw[::16, 1] > 0, raw[::16, 28], -1.),
                 *(mic[base:base+count:16]*FULL_SCALE for mic in microphones)))
-            edges[base//16:(base+count)//16] = edge_states(
-                load, raw[::16, 28], raw[::16, 27], raw[::16, 2])
+            exact = tags[base:base+count:16]
+            edges[base//16:(base+count)//16] = exact
+            # A tie may round differently when the larger load is
+            # narrowed to f32. Check the edge states independently.
+            expected = edge_states(load, raw[::16, 28], raw[::16, 27], raw[::16, 2])
+            np.testing.assert_array_equal(exact & 15, expected & 15)
+            windows = []
+            for snapshot, history, (_, start) in zip(snapshots, histories, cycles, strict=True):
+                if base <= start < base+count:
+                    assert start+WINDOW <= base+count
+                    local = slice(start-base, start-base+WINDOW)
+                    windows.append((snapshot, history, local))
+                    r = raw[local]
+                    snapshot[:, :28] = np.column_stack((
+                        r[:, 0], forces[local], r[:, 27], r[:, 2],
+                        np.where(r[:, 1] > 0, r[:, 28], -1.),
+                        *(m[start:start+WINDOW]*FULL_SCALE for m in microphones),
+                        tags[start:start+WINDOW], r[:, 11:19], (r[:, 19:23]+r[:, 23:27])/2))
+                    # Four normal loads are sampled at 6 kHz even here.
+                    p = (start-base)//16
+                    snapshot[:, 40:44] = np.repeat(load[p:p+WINDOW//16], 16, axis=0)
             widths = np.full(size, FRAME)
             widths[-1] -= size*FRAME-count
 
@@ -156,6 +254,18 @@ def probes(src, body, samples, microphones):
                 mean_square[j:j+size, i] = np.add.reduceat(
                     speed**2, np.arange(size)*FRAME)/widths
                 q[j:j+size, i] = step[i]*(y[::FRAME]+2*prior+older)
+                for snapshot, history, span in windows:
+                    history[WINDOW:, i] = speed[span]
+                    history[:WINDOW, i] = (prior_tile[:, i] if span.start == 0
+                                            else speed[span.start-WINDOW:span.start])
+                    if i < MODES:
+                        snapshot[:, 28+i] = speed[span]
+                    # Include the two samples before the window. Its
+                    # first frame has the entire prior motion behind it.
+                    segment = np.r_[last[i], y][span.start:span.stop+2]
+                    snapshot[:, 44+i] = step[i]*(segment[2:]+2*segment[1:-1]+segment[:-2])
+                if len(speed) >= WINDOW:
+                    prior_tile[:, i] = speed[-WINDOW:]
                 last[i] = y[-2:]
             target[:, 18:] = velocity[:, :MODES]
             error = max(error, abs(velocity @ body[:, 2:]-raw[::FRAME, 11:19]).max())
@@ -164,7 +274,12 @@ def probes(src, body, samples, microphones):
     print("8-port velocity replay error m/s", error)
     if error > 2e-6:
         raise ValueError("modal reconstruction does not replay the bridge")
-    return frames, slip, q, scope, mean_square, edges
+    for snapshot, (_, start) in zip(snapshots, cycles, strict=True):
+        first = start//FRAME
+        np.testing.assert_array_equal(snapshot[::FRAME, 44:], q[first:first+4])
+        np.testing.assert_array_equal(snapshot[::FRAME, 28:40], frames[first:first+4, 18:])
+        np.testing.assert_array_equal(snapshot[::16, :15], scope[start//16:(start+WINDOW)//16])
+    return frames, slip, q, scope, mean_square, edges, snapshots, histories
 
 
 def export(basis, src, dest, steel, elements):
@@ -195,8 +310,8 @@ def export(basis, src, dest, steel, elements):
     # agree. A fresh export can start directly from the mechanical solve.
     microphones, files = [], []
     dest.mkdir()
-    for seat, name in enumerate(("take", "gallery")):
-        wave = src/("room32.wav" if not seat else "gallery.wav")
+    for seat, name in enumerate(("take", "gallery", "box")):
+        wave = src/("room32.wav" if not seat else name+".wav")
         audio = listen(src, model, order, seat)
         if audio.shape != (samples,):
             raise ValueError("pressure clock mismatch")
@@ -215,7 +330,13 @@ def export(basis, src, dest, steel, elements):
                         "-i", wave, "-c:a", "flac", "-sample_fmt", "s16",
                         "-threads", "1", flac], check=True, timeout=180)
         files.append(digest(flac))
-    frames, slip, q, scope, mean_square, edges = probes(src, body, samples, microphones)
+    frames, slip, q, scope, mean_square, edges, cycles, histories = probes(
+        src, body, samples, microphones, hands["bars"])
+    with (dest/"cycles.bin").open("xb") as f:
+        for snapshot, wave in zip(cycles, wavefronts(model, histories), strict=True):
+            snapshot.tofile(f)
+            wave.tofile(f)
+    del histories
     frames[:, 0] = position[:-1:10]
     frames[:, 1] = control[:-1:10, 0, 2]
     frames[:, 2:6] = control[:-1:10, :, 0]
@@ -247,7 +368,10 @@ def export(basis, src, dest, steel, elements):
     recovered = (levels/255.)**4*peak_watts
     if abs(widths @ recovered.sum(axis=1)/RATE-energy) > .01*energy:
         raise ValueError("excessive energy error in radiation display")
-    meta = dict(audio=files[0], gallery=files[1], geometry=digest(MESH.table), basis=digest(basis),
+    meta = dict(audio=files[0], gallery=files[1], box=files[2],
+                cycles=cycle_starts(hands["bars"]), windows=digest(dest/"cycles.bin"),
+                unisons=unisons(hands["bars"], cycles),
+                edges=digest(src/"edges.bin"), geometry=digest(MESH.table), basis=digest(basis),
                 board=True, volume=volume_motion(flux, neck),
                 directions=direction.tolist(), hull=ConvexHull(direction).simplices.tolist(),
                 watts=peak_watts.tolist(), frequencies=(body[:, 0]/(2*np.pi)).tolist(),
@@ -264,7 +388,7 @@ def export(basis, src, dest, steel, elements):
     data = json.dumps(meta).encode()
     data += b" "*(-len(data) % 4)
     with (dest/"field.bin").open("xb") as out:
-        out.write(b"VIO4"+struct.pack("<I", len(data))+data)
+        out.write(b"VIO5"+struct.pack("<I", len(data))+data)
         shape.astype("<f4").tofile(out)
         frames.tofile(out)
         bridge.astype("<f4").tofile(out)
@@ -274,7 +398,7 @@ def export(basis, src, dest, steel, elements):
         levels.tofile(out)
     with (dest/"scope.bin").open("xb") as out:
         out.write(hashlib.sha256((dest/"field.bin").read_bytes()).digest())
-        # Append one unsigned state byte to each 14-channel record.
+        # Append one unsigned state byte to each 15-channel record.
         for j in range(0, len(edges), 48000):
             stop = j+48000
             codes = encode(scope[j:stop], limits).view("u1")

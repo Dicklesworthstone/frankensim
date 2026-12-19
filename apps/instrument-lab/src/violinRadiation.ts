@@ -1,5 +1,41 @@
 import * as T from "three";
-import type {Field,Meta} from "./violinReplay";
+import {barEnd,type Cycle,type Field,type Meta} from "./violinReplay.ts";
+
+// Diagram in the transverse plane. The ring scale is independent of the
+// central specimen, which is enlarged to keep the violin legible.
+export function wavefront(){
+  const steps=156,rays=48,count=(steps+1)*rays;
+  const geometry=new T.BufferGeometry();
+  const xyz=new T.BufferAttribute(new Float32Array(3*count),3);
+  const colour=new T.BufferAttribute(new Float32Array(3*count),3);
+  const cells:number[]=[];
+  for(let i=0;i<=steps;i++)for(let j=0;j<rays;j++){
+    const radius=.125*(1+2.6*i/steps);
+    const a=2*Math.PI*j/rays,k=i*rays+j,next=i*rays+(j+1)%rays;
+    xyz.setXYZ(k,radius*Math.sin(a),0,radius*Math.cos(a));
+    if(i>0)cells.push(k-rays,k,next,next,next-rays,k-rays);
+  }
+  geometry.setIndex(cells);geometry.setAttribute("position",xyz);geometry.setAttribute("color",colour);
+  const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,toneMapped:false}));
+  mesh.frustumCulled=false;mesh.visible=false;
+  mesh.position.set(0,-.106,.021);
+  const contour=new T.Color("#fff1ce");
+  const tint=new T.Color(),blue=new T.Color("#47ddd9"),red=new T.Color("#ff9964"),black=new T.Color("#0d1c34");
+  function update(cycle:Cycle,n:number){
+    for(let i=0;i<=steps;i++)for(let j=0;j<rays;j++){
+      const p=cycle.pressure(n,j,1+2.6*i/steps);
+      const v=Math.tanh(p/.23),k=i*rays+j;
+      xyz.setY(k,-.042*v);
+      tint.copy(black).lerp(v>=0?red:blue,Math.abs(v));
+      // Paint distance contours on the displaced surface so a trough
+      // cannot hide them below a stationary line at zero pressure.
+      if(i===0||i===60||i===120||i===steps)tint.lerp(contour,.45);
+      colour.setXYZ(k,tint.r,tint.g,tint.b);
+    }
+    xyz.needsUpdate=colour.needsUpdate=true;
+  }
+  return {mesh,update};
+}
 
 const colour=(t:number)=>new T.Color("#122438").lerp(new T.Color("#50dfca"),Math.min(1,t*1.6))
   .lerp(new T.Color("#ffac52"),Math.max(0,t*2.5-1.5));
@@ -84,7 +120,7 @@ export function resonances(){
   let last:Field|undefined,first=-1,limit=-1;
   function update(f:Field,frame:number,bar:number,mode:number){
     const m=f.meta;
-    const start=Math.floor(m.bars[bar-1]!/10),end=Math.ceil(m.bars[bar]!/10);
+    const start=Math.floor(m.bars[bar-1]!/10),end=Math.ceil(barEnd(m,bar)/10);
     if(f!==last||first!==start||end!==limit){
       block.width=end-start;block.height=m.modes;
       for(let i=start;i<end;i++){

@@ -7,8 +7,8 @@ import numpy as np
 from scipy.io import wavfile
 
 from violin import BRIDGE, MESH, RATE, bow, instrument, shell
-from violin_player import score, events, perform
-from violin_fields import edge_states, encode
+from violin_player import RING_MS, score, events, perform
+from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
 class Chaconne(unittest.TestCase):
@@ -24,13 +24,27 @@ class Chaconne(unittest.TestCase):
                 self.assertTrue(any(t <= u < t+n and k in ks for u, ks in emitted), (b, t, k))
         self.assertEqual([ks for b, u, _, ks, *_ in played if b == 89 and 24 <= u < 36],
                          [[65], [62], [81], [62]])
+        self.assertEqual([(ks, i) for b, u, _, ks, _, i in played if b == 91 and u < 12],
+                         [([62], 0), ([62], 1), ([77], 2), ([62], 1)])
+        self.assertEqual([ks for b, u, _, ks, *_ in played if b == 202 and u < 24],
+                         [[59, 62], [62], [71, 78], [62]])
 
     def test_one_ribbon(self):
         """G0. All driven points fit on the same bow and straddle at most one gap."""
         wires, _, _ = instrument()
         x, hands, bars, notes = perform(wires)
         axial, _, _, offsets = bow(wires)
-        self.assertEqual(len(notes), 3704)
+        self.assertEqual(len(notes), 3667)
+        self.assertEqual([row[2:] for row in notes[-2:]], [(0, 7), (0, 7)])
+        self.assertGreater(notes[-2][1]-notes[-2][0], 1800)
+        self.assertTrue(12000 < bars[88]-bars[84] < 13000)
+        windows = cycle_starts(bars)
+        self.assertEqual(len(windows), 21)
+        for bar, n in windows[:-1]:
+            self.assertEqual(n % 3840, 0)
+            self.assertTrue(96*bars[bar-1] <= n < n+3840 <= 96*bars[bar])
+        self.assertEqual(windows[-1][0], 257)
+        self.assertTrue(96*bars[-1] < windows[-1][1] < 96*(bars[-1]+301))
         self.assertLessEqual(hands[:, :, 3].sum(axis=1).max(), 2.3+1e-12)
         # The opening holds F under A and then echoes A on D.
         self.assertTrue(np.all(hands[300:1600, 1:3, 3] > 0))
@@ -40,7 +54,7 @@ class Chaconne(unittest.TestCase):
         self.assertTrue(np.all(run*run[0] > 0))
         self.assertGreater(x.min()+offsets.min(), 0)
         self.assertLess(x.max()+offsets.max(), axial[-1])
-        self.assertEqual(len(x), bars[-1]+1801)
+        self.assertEqual(len(x), bars[-1]+RING_MS+1)
         np.testing.assert_allclose(np.diff(x)*1000, hands[1:, 0, 2], atol=1e-12)
         self.assertLessEqual(abs(hands[:, :, 2]).max(), .8)
         self.assertTrue(np.all((hands[:, :, 0] > 0) & (hands[:, :, 0] <= 1)))
@@ -92,15 +106,40 @@ class Chaconne(unittest.TestCase):
         rate, pressure = wavfile.read(src/"room32.wav", mmap=True)
         self.assertEqual(rate, RATE)
         self.assertEqual(len(pressure), len(load)*16)
-        self.assertEqual(len(pressure), (hands["bars"][-1]+1800)*96)
-        self.assertEqual(len(hands["notes"]), 3704)
+        self.assertEqual(len(pressure), (hands["bars"][-1]+RING_MS)*96)
+        self.assertTrue(np.all(load[-RING_MS*6:] == 0.))
+        self.assertEqual(len(hands["notes"]), 3667)
         gallery_rate, gallery = wavfile.read(src/"gallery.wav", mmap=True)
         self.assertEqual(gallery_rate, rate)
         self.assertEqual(gallery.shape, pressure.shape)
-        for mic in (pressure, gallery):
+        box_rate, box = wavfile.read(src/"box.wav", mmap=True)
+        self.assertEqual(box_rate, rate)
+        self.assertEqual(box.shape, pressure.shape)
+        tags = np.memmap(src/"edges.bin", "u1", "r")
+        self.assertEqual(len(tags), len(pressure))
+        np.testing.assert_array_equal(tags[::16] > 0, load.max(axis=1) > 0)
+        self.assertFalse(np.array_equal(box[:rate], pressure[:rate]))
+        for mic in (pressure, gallery, box):
             self.assertLess(float(mic.max()), 1)
             self.assertGreater(float(mic.min()), -1)
         self.assertFalse(np.array_equal(gallery[:rate], pressure[:rate]))
+        # Unison vs sympathetic response. The bow excites G, then D.
+        # In the coda neither carries bow pressure but D still moves.
+        ports = np.memmap(src/"ports.bin", "<f4", "r").reshape(-1, 29)
+        frames = []
+        for _, n in cycle_starts(hands["bars"]):
+            f = np.zeros((3840, 44), "<f4")
+            f[:, 1:3] = -ports[n:n+3840, 3:5]
+            f[:, 40:44] = load[n//16:n//16+240].repeat(16, axis=0)
+            frames.append(f)
+        stopped, opened, free = unisons(hands["bars"], frames)
+        self.assertGreater(stopped["load"][0], stopped["load"][1])
+        self.assertGreater(opened["load"][1], opened["load"][0])
+        self.assertEqual(free["load"], [0., 0.])
+        self.assertGreater(free["rms"][1], free["rms"][0])
+        lo, hi = np.array(free["envelope"][1]).T
+        self.assertAlmostEqual(hi.max(), frames[-1][:, 2].max(), places=5)
+        self.assertAlmostEqual(lo.min(), frames[-1][:, 2].min(), places=5)
         for a, b, i, _ in hands["notes"]:
             self.assertGreater(load[a*6:b*6, i].mean(), 0)
         a = pressure[RATE:RATE*3//2]

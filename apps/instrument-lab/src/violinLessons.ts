@@ -1,4 +1,4 @@
-import {type Field,type Meta,names,noteName,open,palette} from "./violinReplay";
+import {barEnd,type Field,type Meta,names,noteName,open,palette} from "./violinReplay";
 
 const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
@@ -8,16 +8,54 @@ export const lessons:[number,string,string,number][]=[
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],
   [85,"Inside the run","Groups of four quick notes share a bow. Follow the pressure through a string crossing and step across the transfer between the two strings.",1],
   [89,"An open D between two voices","Bach sets a low F and a high A around a recurring open D. Pin D and watch the same string take the bow twice in each four-note figure.",0],
+  [91,"The two Ds","The F and E on the lowest string descend to D. The next D comes from the open string beside it. Compare the speaking lengths and listen to the change of colour.",5],
   [121,"A sweep across the bridge","A short bass note opens a long rushing figure. Follow the changing sign of strain at a bridge waist as the treble carries the line.",4],
+  [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. Switch the E string between repeats. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
   [133,"D major","The return to D changes colour with F sharp. Look for a region of the top plate moving in the opposite direction to its neighbour. Isolate a mode to find a line of very little movement.",2],
   [157,"A climbing line","As the stops climb, look for a band that brightens and fades. Select it, then orbit the violin to find a direction where that resonance radiates less strongly.",7],
   [177,"The chorale","The same bow can excite two notes. Compare the forces on neighbouring notches. A string with no pressure from the hair can still move through its connection to the bridge.",4],
-  [201,"Arpeggio II","In the second extended arpeggio the shifting chords cross the bridge repeatedly. Watch the arrows beneath the top. A reversal means energy is flowing back into the string.",3],
+  [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
   [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
   [249,"The return","After a brief space the opening harmony returns. Toggle the E string during the next bar. Both instruments follow the same bow and finger movements.",1],
   [257,"One last D","The final D is stopped on the lowest string. Pin G and compare the lifting bow with the pressure still reaching the listener. The other strings, the body and the room continue to ring.",3]
 ];
+
+// Two simultaneous port measurements. All six strips share the same
+// saturating force axis. The RMS and bearing are raw channel statistics.
+export function compareD(m:Meta,inspect:(window:number,string:number)=>void){
+  const set=byId("comparisons");
+  set.replaceChildren();
+  const data=m.unisons??[];
+  byId("unison").hidden=data.length!==3;
+  for(const [j,study] of data.entries()){
+    const button=document.createElement("button"),label=document.createElement("b");
+    label.textContent=["Stopped on G","Open D","After the last lift"][j]!;
+    button.append(label);
+    button.dataset.window=String(study.index);
+    for(const [k,series] of study.envelope.entries()){
+      const text=document.createElement("span"),force=document.createElement("output");
+      const wave=document.createElement("canvas"),ink=palette[k]!;
+      text.style.color=ink;
+      force.textContent=(1000*study.rms[k]!).toFixed(1)+" mN RMS";
+      text.append(names[k]+" · "+study.load[k]!.toFixed(2)+" N bow",force);
+      wave.width=2*series.length;wave.height=126;
+      wave.setAttribute("aria-hidden","true");
+      const c=wave.getContext("2d")!;
+      c.fillStyle="#82959c55";c.fillRect(0,62,wave.width,2);
+      const y=(f:number)=>63-61*Math.tanh(f/.28);
+      c.strokeStyle=ink;c.fillStyle=ink;c.lineWidth=2;
+      c.beginPath();
+      for(const [i,[lo,hi]] of series.entries()){
+        c.lineTo(i*2,y((lo+hi)/2));
+        c.fillRect(i*2,y(hi),2,Math.max(1,y(lo)-y(hi)));
+      }
+      c.stroke();button.append(text,wave);
+    }
+    button.onclick=()=>inspect(study.index,j===0?0:1);
+    set.append(button);
+  }
+}
 
 export function tour(m:Meta,go:(bar:number,view:number)=>void){
   const valid=lessons.filter(([bar])=>bar<m.bars.length);
@@ -41,17 +79,20 @@ export function tour(m:Meta,go:(bar:number,view:number)=>void){
   };
 }
 
-export function score(m:Meta,bar:number,t:number,v:number,chosen:number){
+export function score(f:Field,bar:number,t:number,v:number,chosen:number,draw:boolean){
+  const m=f.meta;
   const c=context("voices");
   const width=Math.max(740,Math.round(2*c.canvas.clientWidth));
   if(c.canvas.width!==width)c.canvas.width=width;
   const {width:w,height:h}=c.canvas;
   c.clearRect(0,0,w,h);
-  const start=m.bars[bar-1]!,stop=m.bars[bar]!;
-  const x=(ms:number)=>57+(w-60)*(ms-start)/(stop-start);
+  const start=m.bars[bar-1]!,stop=barEnd(m,bar);
+  const pad=draw?101:57;
+  const x=(ms:number)=>pad+(w-pad-3)*(ms-start)/(stop-start);
   const y=(i:number)=>h*(3.5-i)/4;
   c.textBaseline="middle";c.font="500 27px 'Inter Variable',sans-serif";
   for(let i=0;i<4;i++){
+    if(draw)continue;
     c.fillStyle=palette[i]!;c.fillText(names[i]!,10,y(i));
     c.fillStyle="#ffffff20";c.fillRect(57,y(i),w,i===chosen?3:1);
   }
@@ -62,6 +103,7 @@ export function score(m:Meta,bar:number,t:number,v:number,chosen:number){
     const current=a<=t*1000&&t*1000<b;
     const ink=palette[i]!,label=noteName(open[i]!+finger);
     if(current)chord.push(label);
+    if(draw)continue;
     const left=x(Math.max(start,a)),width=x(Math.min(stop,b))-left;
     c.fillStyle=ink+(current?"ff":"56");
     c.beginPath();c.roundRect(left,y(i)-19,Math.max(width-4,3),38,6);c.fill();
@@ -69,9 +111,36 @@ export function score(m:Meta,bar:number,t:number,v:number,chosen:number){
       c.fillStyle=current?"#0a141b":"#ffffff";c.fillText(label,left+9,y(i)+1);
     }
   }
+  let reading="";
+  if(draw){
+    const low=88,top=8,bottom=h-3;
+    const pos=(m:number)=>low-(low-top)*m/.65;
+    c.font="500 23px 'Inter Variable',sans-serif";
+    for(const [text,yy] of [["Tip",top],["Frog",low],["3 N",low+31],["0 N",bottom]] as const){
+      c.fillStyle="#c8d6d8";c.fillText(text,3,Math.max(14,Math.min(h-14,yy)));
+      c.fillStyle="#bccdcc38";c.fillRect(pad,yy,w-pad,1.5);
+    }
+    c.beginPath();
+    for(let i=Math.floor(start/10);i*10<stop;i++){
+      const at=i*30,left=x(Math.max(start,i*10)),right=x(Math.min(stop,i*10+10));
+      c.lineTo(left,pos(f.frames[at]!));
+      let base=bottom;
+      for(let k=0;k<4;k++){
+        const height=f.frames[at+6+k]!*(bottom-low-31)/3;
+        c.fillStyle=palette[k]!;
+        c.fillRect(left,base-height,right-left+.3,height);
+        base-=height;
+      }
+    }
+    c.lineWidth=3.5;c.strokeStyle="#ffd89c";c.stroke();
+    const at=30*Math.min(f.frames.length/30-1,Math.floor(t*100+1e-6));
+    const distance=f.frames[at]!,load=f.frames[at+6]!+f.frames[at+7]!+f.frames[at+8]!+f.frames[at+9]!;
+    reading="\n"+(distance*100).toFixed(1)+" cm · "+load.toFixed(2)+" N";
+    c.fillStyle="#ffe5b7";c.beginPath();c.arc(x(Math.min(stop,t*1000)),pos(distance),7,0,Math.PI*2);c.fill();
+  }
   c.fillStyle="#fff6d8";c.fillRect(x(Math.min(stop,t*1000)),1,3,h);
   byId("chord").textContent=chord.join("  ·  ")||"Rest";
-  byId("travel").textContent=Math.abs(v)<.001?"Bow at rest":(v<0?"←  ":"→  ")+Math.abs(v*100).toFixed(1)+" cm/s";
+  byId("travel").textContent=(Math.abs(v)<.001?"Bow at rest":(v<0?"←  ":"→  ")+Math.abs(v*100).toFixed(1)+" cm/s")+reading;
 }
 
 export function plan(m:Meta,seat:number){
@@ -95,7 +164,7 @@ export function plan(m:Meta,seat:number){
   for(const [i,p] of [m.source,...m.seats].entries()){
     c.fillStyle=i===0?"#ffbf71":i===seat+1?"#7bedd3":"#89989d";
     c.beginPath();c.arc(x(p[1]!),y(p[0]!),8,0,Math.PI*2);c.fill();
-    c.fillText(["Violin","Front","Gallery"][i]!,x(p[1]!)-23,y(p[0]!)+(i? -20:36));
+    c.fillText(["Violin","Front","Gallery","Box"][i]!,x(p[1]!)-23,y(p[0]!)+(i? -20:36));
   }
   const dist=Math.hypot(mx-sx,my-sy,mz-sz);
   byId("arrival").textContent=dist.toFixed(2)+" m direct path · "+(1000*dist/343).toFixed(1)+" ms at 343 m/s";
@@ -103,6 +172,7 @@ export function plan(m:Meta,seat:number){
 
 export function scopes(f:Field,sample:number,k:number,seat:number,view:number,width:number){
   const hair=view===1;
+  if(f.scope.cycle)width*=16;
   byId("scopeTitle").textContent=hair?"Slip · both edges":"Bow traction";
   byId("reaction").textContent=names[k]+" · across / inward";
   const rows:[number,number,number,string,string][]=[
@@ -132,5 +202,58 @@ export function scopes(f:Field,sample:number,k:number,seat:number,view:number,wi
     byId("value"+(j+1)).textContent=Number.isFinite(sampled(a))?
       [sampled(a),...(b<0?[]:[sampled(b)])].map(v=>v.toFixed(3)).join(" / ")+" "+unit:"…";
   }
-  byId("index").textContent="Probe "+sample.toLocaleString("en-US")+"  ·  6 kHz";
+  byId("index").textContent=f.scope.cycle?"Sample "+sample.toLocaleString("en-US")+"  ·  96 kHz":
+    "Probe "+sample.toLocaleString("en-US")+"  ·  6 kHz";
+}
+
+// Force vs conjugate velocity over the preceding 8 ms, with two-axis
+// power over the entire 40 ms window. Physical axes shared by both takes.
+export function exchange(f:Field,n:number,k:number){
+  const cycle=f.scope.cycle!;
+  const left=context("orbit"),right=context("exchange");
+  const mint="#79e8d3",amber="#ffc078",dim="#435960";
+  function grid(c:CanvasRenderingContext2D){
+    const {width:w,height:h}=c.canvas;
+    c.clearRect(0,0,w,h);c.fillStyle=dim;
+    c.fillRect(0,h/2,w,1);c.fillRect(w/2,0,1,h);
+    c.font="500 21px 'Inter Variable', sans-serif";
+  }
+  function dot(c:CanvasRenderingContext2D,x:number,y:number){
+    c.fillStyle="#fffadc";c.beginPath();c.arc(x,y,6,0,Math.PI*2);c.fill();
+  }
+  const rw=Math.round(234*right.canvas.clientWidth/Math.max(1,right.canvas.clientHeight));
+  if(rw>100&&right.canvas.width!==rw)right.canvas.width=rw;
+  grid(left);grid(right);
+  const {width:w,height:h}=left.canvas;
+  left.fillStyle="#79e8d30c";left.fillRect(w/2,0,w/2,h/2);left.fillRect(0,h/2,w/2,h/2);
+  left.fillStyle="#adc3c6";left.fillText("↑ mm/s",w/2+8,24);left.fillText("N →",w-54,h/2-9);
+  left.lineWidth=2.2;
+  const x=(i:number)=>w*(.5+.48*Math.tanh(cycle.read(i,1+k)/.45));
+  const y=(i:number)=>h*(.5-.44*Math.tanh(cycle.read(i,16+k)/.028));
+  for(let i=Math.max(cycle.start+1,n-768);i<=n;i++){
+    left.globalAlpha=1-.92*(n-i)/768;
+    left.strokeStyle=cycle.read(i,1+k)*cycle.read(i,16+k)>0?mint:amber;
+    left.beginPath();left.moveTo(x(i-1),y(i-1));left.lineTo(x(i),y(i));left.stroke();
+  }
+  left.globalAlpha=1;dot(left,x(n),y(n));
+  const magnification=cycle.end-cycle.start,scale=right.canvas.width/(magnification-1);
+  const power=(i:number)=>1000*(cycle.read(i,k+1)*cycle.read(i,k+16)+cycle.read(i,k+5)*cycle.read(i,k+20));
+  let energy=0;
+  for(let i=cycle.start;i<cycle.end;i++){
+    const p=power(i);
+    energy+=p*1000/f.meta.rate;
+    right.fillStyle=p>0?"#79e8d380":"#ffbe7278";
+    right.fillRect((i-cycle.start)*scale,h/2,1,-h*.32*Math.tanh(p/8));
+  }
+  const cursor=scale*(n-cycle.start);
+  right.fillStyle="#f9f5e7";right.fillRect(cursor,0,2,h);
+  dot(right,cursor,h/2-h*.32*Math.tanh(power(n)/8));
+  right.font="500 21px 'Inter Variable', sans-serif";
+  right.fillStyle=mint;right.fillText("Into the body",12,30);
+  right.fillStyle=amber;right.fillText("Back to the string",12,h-10);
+  right.fillStyle="#c4d9da";right.textAlign="right";
+  right.fillText("40 ms net  "+energy.toFixed(2)+" µJ",right.canvas.width-12,30);
+  right.textAlign="left";
+  byId("instant").textContent=names[k]+" · "+power(n).toFixed(2)+" mW";
+  byId("elapsed").textContent=((n-cycle.start)/96).toFixed(3)+" ms";
 }

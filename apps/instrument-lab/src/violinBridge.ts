@@ -28,13 +28,13 @@ export function flex(vertices:T.Vector3[],faces:number[]){
   const outline=new T.Line(new T.BufferGeometry().setFromPoints(Array.from({length:4},()=>new T.Vector3())),
     new T.LineBasicMaterial({color:0xffefcf,depthTest:false}));
   outline.frustumCulled=false;outline.renderOrder=5;mesh.add(outline);
-  function update(f:Field,frame:number,gain:number,wire:boolean){
+  function update(f:Field,frame:number,gain:number,wire:boolean,coordinates?:Float32Array){
     if(f.meta.nodes!==count)throw Error("Bridge mesh mismatch");
     lines.visible=wire;
     delta.fill(0);
     const stride=3*count;
     for(let k=0;k<f.meta.modes;k++){
-      const q=decode(f.q[frame*f.meta.modes+k]!,f.meta.qscale[k]!);
+      const q=coordinates?.[k]??decode(f.q[frame*f.meta.modes+k]!,f.meta.qscale[k]!);
       if(!q)continue;
       for(let j=0;j<stride;j++)delta[j]=delta[j]!+q*f.bridge[stride*k+j]!;
     }
