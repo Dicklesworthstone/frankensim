@@ -131,8 +131,11 @@ export function pressureSlice(meta:FluteGeometry){
       else if(u<.25)c.copy(dusk).lerp(sea,4*u);
       else if(u<.8)c.copy(sea).lerp(sun,(u-.25)/.55);
       else c.copy(sun).lerp(white,(u-.8)*5);
-      for(let s=0;s<=rows;s++)colors.setXYZ(j+s*(n+1),c.r,c.g,c.b);
+      colors.setXYZ(j,c.r,c.g,c.b);
     }
+    // Every row has the same pressure. Double the painted RGB span each copy.
+    const rgb=colors.array;
+    for(let filled=3*(n+1);filled<rgb.length;filled*=2)rgb.copyWithin(filled,0,filled);
     colors.needsUpdate=true;
   }
   return {slice,paint};
