@@ -8,7 +8,8 @@
   "preview_urls": false,
   "main": "./clarinet.mjs",
   "services": [
-    { "binding": "SITE", "service": "frankensim-site" }
+    { "binding": "SITE", "service": "frankensim-site" },
+    { "binding": "EXPLORER", "service": "frankensim-instrument-tests" }
   ],
   "assets": {
     "binding": "ASSETS",
@@ -19,6 +20,7 @@
   },
   "routes": [
     // Include query strings on the bare alias. Pass unrelated paths through.
-    { "pattern": "frankensim.org/clarinet*", "zone_name": "frankensim.org" }
+    { "pattern": "frankensim.org/clarinet*", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/instrument-tests/clarinet/*", "zone_name": "frankensim.org" }
   ]
 }

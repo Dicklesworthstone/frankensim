@@ -4,6 +4,17 @@ import { ambient, controls, frames, hash, solid, thin, gold, rate, score, signat
 import { bounds, packets, sharePage, verify } from "../tools/tosca-build.mjs";
 import clarinet from "../cloudflare/clarinet.mjs";
 
+test("Explorer opens the current Tosca player and keeps old asset URLs working",()=>{
+  const studio="https://frankensim.org/instrument-tests/clarinet/";
+  for(const page of ["?embed","index.html?play&embed",""]){
+    const response=clarinet.fetch(new Request(studio+page));
+    assert.equal(response.status,307);
+    assert.equal(response.headers.get("location"),"https://frankensim.org/clarinet/"+page.replace("index.html",""));
+  }
+  const asset=new Request(studio+"assets/tosca.js");
+  assert.equal(clarinet.fetch(asset,{EXPLORER:{fetch:r=>r}}),asset);
+});
+
 test("Tosca share links resolve to the player and both illustrated previews",()=>{
   const url="https://frankensim.org/clarinet/";
   const alias=clarinet.fetch(new Request(url.slice(0,-1)+"?utm_source=concert"));
