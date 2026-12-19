@@ -182,8 +182,11 @@ When this directory is a git repository, the default branch is `main`.
 
 ## RULE 2: NO GIT BRANCHES. NO GIT WORKTREES. EVER.
 
-`main` is the one and only branch. There is no "temporary" branch, no per-agent
-branch, no per-task branch, and no scratch worktree.
+**Never create or use a linked Git worktree for any reason.** Work only in
+the canonical FrankenSim checkout on `main`. This applies to every agent,
+script, build, test and recovery operation. If a tool creates worktrees
+automatically, choose a mode that runs in this checkout or use another tool.
+The legacy mirror is read-only except for explicit fast-forwards from `main`.
 
 > **Owner reinforcement (2026-12-07):** All legacy linked worktrees were
 > audited, verified to contain zero unmerged novel code, and removed so only
@@ -212,7 +215,7 @@ branch, no per-task branch, and no scratch worktree.
 - `git branch <anything-other-than-main>`
 - `git checkout -b <foo>` or `git switch -c <foo>`
 - `git worktree add ...`
-- Pushing non-main refs to `origin`
+- Pushing non-main refs to `origin` except for the explicitly requested mirror
 - Creating pull requests or draft PRs from feature branches
 - Working in scratch clones at paths like `/tmp/frankensim-*`,
   `/data/projects/frankensim-*`, or `~/projects/frankensim-*` to isolate work
