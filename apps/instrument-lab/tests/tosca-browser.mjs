@@ -111,7 +111,7 @@ try {
       await tool("Unroll 30 ms");
       const full=await reading("30 ms window");
       // G1. Independent Hann peak on the last 192 inlet samples at
-      // 22.088667 s in the Sospiro performance is 875.0 Hz.
+      // 22.088667 s in the Dolce performance is 875.0 Hz.
       assert.match(await page.textContent("#actual"),/^875 Hz · bore$/);
       await tool("Magnify 5 ms");
       const zoom=await reading("5 ms window");
@@ -137,7 +137,7 @@ try {
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes \+316\.7 +Bell \+74\.3/);
+      assert.match(side,/Holes \+7\.6 +Bell \+56\.8/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -148,6 +148,8 @@ try {
       assert.equal(Number(await page.inputValue("#phase")),58);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
       await view("player");
+      await page.selectOption("#moment",{index:1});
+      await page.waitForFunction(()=>document.querySelector("#lab").ariaLabel?.startsWith("Mid · short tube"));
       for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
         await tool(label);
         await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);

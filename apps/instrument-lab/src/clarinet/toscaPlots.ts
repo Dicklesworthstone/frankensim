@@ -548,7 +548,9 @@ export function airway(b:Frame,point:Point){
   marker(g,x(pick),mid-h*.14*clamp(p(pick)/600,-1,1));
   // The two tract states evolve separately. The probe supplies the
   // dominant one, with the squared transformer coefficient as its weight.
-  const vowel=pocket?(row[AIRWAY]===5?"Ee":"Aw"):row[AIRWAY]===8?"High · short tube":"High",weight=row[AIRWAY+1]!;
+  const vowel=pocket?(row[AIRWAY]===5?"Ee":"Aw"):
+    row[AIRWAY]===7?"Mid · short tube":row[AIRWAY]===8?"High · short tube":"High";
+  const weight=row[AIRWAY+1]!;
   const title=vowel+" · from glottis to reed"+(weight<1?"  ("+Math.round(weight*100)+"%)":"");
   const reading="Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa";
   caption(c,title,reading);

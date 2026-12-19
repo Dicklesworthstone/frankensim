@@ -43,12 +43,16 @@ export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 // pressure knots express the singer's accents, preparation and withdrawals.
 // The tongue and pads have their own clocks below.
 const breath = [
-  [0,0],[2210,0],[2510,1650],[2610,1930],[3070,2240],[3270,2040],
-  [3450,2100],[3750,2310],[4090,2230],[4410,2020],[4700,2120],[5140,1880],[5380,1690],
-  [5630,2210],[5940,2360],[6300,2270],[6660,2830],[6920,2680],[7060,2470],
-  [7310,2140],[7480,2080],[7900,1960],[8190,2300],[8910,2960],
-  [9440,2730],[9910,2480],[10480,2010],[10850,1870],[11100,1900],[11500,1960],
-  [12080,2380],[12600,2180],[13350,1910],[13570,1740],[13790,2260],[14440,2420],[15170,2700],
+  // Dolcissimo. Lean into the end of the first C sharp, withdraw on D,
+  // then carry the slurred turn through the high F sharp into E.
+  [0,0],[2210,0],[2510,1710],[2760,1870],[3160,1990],[3270,1770],
+  [3380,2400],[3730,2460],[4080,3030],[4230,2370],[4300,2050],[4440,1940],[4990,1770],[5420,1630],
+  [5510,1830],[5800,2060],[6240,2390],[6380,1900],[6580,2110],[6840,2420],
+  [6910,2210],[7220,2680],[7340,2020],[7500,1810],[7900,1690],[8070,2370],
+  // Ritardando. Release late and keep enough air for the low pickup.
+  [8510,2480],[9380,3060],[9990,2910],[10290,2700],[10465,1640],[10580,1720],
+  [10800,1870],[11160,2180],[11400,2160],[11850,2350],[12520,2650],
+  [13280,1910],[13570,1790],[13850,2190],[14440,2420],[15170,2700],
   [15850,2360],[16500,2440],[17000,2260],[17330,1790],[17500,0],[17600,0],[17930,1880],
   // Let the short D recede before the E. Keep air behind the tongue
   // through the change of fingering, then build into the high A.
@@ -175,8 +179,16 @@ export const seats = new Map(Object.entries({
   G5:   [405,410,410,415,410,405,415],
   A5:   [400,400,400,400,400,400,400],
 }));
+// Two written E tenuti use the Kaburagi A short-tube mid posture.
+// Prepare the new vocal load before the pads arrive. Its 35 ms transition
+// crosses half weight before the 3.320 s pressure sweep begins.
+const midPhrases = new Map([[3320,[3295,4230]], [8025,[8000,10555]]]);
+const midGesture = n => fingerings[n.index]==="C#5" && midPhrases.get(n.frame/48);
 function posture(notes,ms,p){
   function seat(n){
+    // Rehearsed jaw support in µm for the mid posture. Let the lip
+    // yield with the swell, retaining the expressive motion in opening().
+    if(midGesture(n))return 530+Math.max(0,p-2100)*.131;
     const setting=seats.get(fingerings[n.index]);
     if(!setting)return 400;
     const i=support.findIndex(level=>level>=p);
@@ -227,25 +239,32 @@ const lift=[
   [22030,22870,high],[42690,43640,ee],[45690,45870,ee],
   [46650,48290,ee],[65820,67640,high],
 ];
-// Preparation times are separate from tongue clearance. The repeated
-// notes use contact lengths from P5 and P6 in MIPCAT. The brush forces
-// are performance estimates. No reset between notes.
+// Preparation times are separate from tongue clearance. P5 and P6 in
+// MIPCAT inform the repeated notes. On changes of fingering a portato
+// brush lets one pitch go without taking a breath before the next.
 // Keep a breath under each group. Give the sustained G a passing touch,
 // then lean on the first of the three stentate notes. Times in ms,
 // duration in ms and peak force in mN. Ties never get a tongue stroke.
 const touches=new Map([
-  [13615,[29,10]], [27885,[34,16]], [40720,[36,10]],
+  [3320,[27,11]], [4250,[25,11]], [5490,[32,10]], [8025,[27,8]],
+  [13615,[29,10]], [15575,[30,11]], [21975,[38,18]], [27885,[34,16]],
+  [40720,[36,10]], [42510,[30,12]],
   [43775,[22,5]], [47065,[24,6]], [47595,[22,5.5]],
-  [55575,[32,11]], [56090,[29,9]], [60000,[32,11]], [69905,[32,12]],
+  [55575,[32,11]], [56090,[29,9]], [60000,[32,11]],
+  [63940,[33,15]], [64940,[31,13]], [65655,[28,12]], [69905,[32,12]],
 ]);
 export function controls(notes, release) {
   const events = [];
+  for(const note of notes){
+    const span=midGesture(note);
+    if(span)events.push({at:span[0]*48,tract:1072},{at:span[1]*48,tract:aw});
+  }
   let previous;
   for (const {frame, index, attack} of notes) {
     const onset = attack === "breath", same=previous===index;
     const strong=onset || (attack==="tongue" && !same);
-    if (onset || attack === "tenuto" || attack === "tongue") {
-      const touch=same && !onset ? touches.get(frame/48) : undefined;
+    if (onset || attack === "tenuto" || attack === "tongue" || attack === "portato") {
+      const touch=onset ? undefined : touches.get(frame/48);
       const duration=onset ? 180 : touch ? touch[0] : attack==="tongue"?35:17;
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.

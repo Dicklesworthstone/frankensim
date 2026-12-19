@@ -43,8 +43,10 @@ def check(folder):
     starts = np.flatnonzero(tongue & ~np.r_[False, tongue[:-1]])
     # The G tied over the bar has no fourth attack. These are the
     # measured tongue loads for the breath and the two brushes.
-    assert len(starts) == 28
-    assert starts[16:19].tolist() == [46380*6, 47042*6, 47574*6]
+    assert len(starts) == 34
+    assert starts[starts < 11000*6].tolist() == [2330*6, 3294*6, 4226*6, 5459*6, 7999*6]
+    g_starts = starts[(starts >= 46000*6) & (starts < 48330*6)]
+    assert g_starts.tolist() == [46380*6, 47042*6, 47574*6]
     mouth, inlet = action[:, 0].astype(float), trace[:, 1].astype(float)
     jet, swept = trace[:, 3].astype(float), action[:, 1].astype(float)
     bore = inlet*(jet+swept)
@@ -68,7 +70,7 @@ def check(folder):
         at = 20 if j == 3 else 45
         np.testing.assert_array_equal(film[k, at*48:(at+30)*48:8, 14:], s[j*180:(j+1)*180, 333:401])
     assert np.any(bore < 0) and np.mean(bore) > 0
-    sample = starts[17]
+    sample = g_starts[1]
     print("47.042 s, instant and 24 ms bore power (mW)",
           bore[sample]*1000, mean[sample-143:sample+1, 1].mean(dtype=float)*1000)
 
@@ -104,6 +106,18 @@ def check(folder):
         # first quarter of local fundamental strength, 32 ms Hann, 2 ms hop.
         # The time base and comparison points are independent of the score.
         for channel in pair.T:
+            # G2. The opening can have the right onsets but the wrong
+            # accents. Hear the late swell, the D retreat, the slurred
+            # turn growing into the next E and the returning pickup.
+            def level(ms):
+                return channel[ms*48:(ms+100)*48].std()
+
+            assert level(4040) > 1.8*level(2890)
+            assert level(5240) < .7*level(4450)
+            assert level(6730) > 1.4*level(6430)
+            assert level(10100) > 1.8*level(10420)
+            assert level(11010) > 1.6*level(10600)
+            assert level(12300) > 1.7*level(11350)
             for ms, hz, offset in [(19782, 659, 4), (31360, 370, 2), (46528, 784, 0),
                                    (54926, 659, 14), (63372, 440, 24)]:
                 segment = channel[(ms-136)*48:(ms+156)*48]
@@ -147,7 +161,8 @@ def check(folder):
             row = fields[round(ms*48/1000)]
             assert row[240] == 3 and row[242] == 40
             assert np.all(row[243:283] > 0) and np.all(row[283:287] == 0)
-        assert np.all(s[:, 242].reshape(6, 180) == np.array([44, 44, 40, 44, 44, 44])[:, None])
+        assert np.all(s[180:360, 240] == 7)  # Mid, short measurement tube
+        assert np.all(s[:, 242].reshape(6, 180) == np.array([44, 40, 40, 44, 44, 44])[:, None])
     if cut:
         # Check the sampled curvature against the card. The last retained
         # point is 1 mm from the eliminated clamp with a reflected ghost.
@@ -170,12 +185,10 @@ def check(folder):
             print(name, "uncut 14K near extinction")
             continue
         if cut == 2:
-            # Same fingering, different histories. Check the first leap
-            # and the later upper-register return, including channels
-            # where the third harmonic exceeds the fundamental.
-            # The new turn from D at 36 s also falls to the low regime.
-            # Coming from B at 41.38 s puts this fingering back up.
-            for t, expected, tolerance in [(3.6, 209, 3), (36, 210, 3), (41.38, 554.365, 16)]:
+            # Same fingering, different histories. The thin solid blade
+            # starts high and flat, then drops during the second C sharp.
+            for t, expected, tolerance in [(3.6, 526, 3), (9.5, 207, 3),
+                                           (36, 210, 3), (41.38, 554.365, 16)]:
                 x = signal[round(t*48000):round(t*48000)+19200]
                 # Interpolate on a 0.1 Hz grid. A 1 Hz bin rounds the
                 # right microphone to 207 Hz at 36 s, on the boundary.

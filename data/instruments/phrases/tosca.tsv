@@ -2,7 +2,7 @@ onset_ms	written_A	attack
 2510	A4	breath
 3320	E5	tenuto
 4250	F5	tenuto
-5490	G5	slur
+5490	G5	portato
 6380	A5	slur
 6890	G5	slur
 7325	F5	slur
@@ -12,7 +12,7 @@ onset_ms	written_A	attack
 13615	D5	tenuto
 14210	E5	slur
 14820	F5	slur
-15575	Bb4	slur
+15575	Bb4	portato
 16900	Bb4	tie
 17930	Bb4	breath
 18380	C5	slur
@@ -44,7 +44,7 @@ onset_ms	written_A	attack
 40720	D5	tongue
 41295	E5	slur
 41835	F5	slur
-42510	Bb5	slur
+42510	Bb5	portato
 43775	Bb5	tenuto
 45350	Bb5	tie
 46560	Bb5	breath
@@ -61,10 +61,10 @@ onset_ms	written_A	attack
 58555	F5	slur
 60000	F5	tenuto
 63345	C5	breath
-63940	G5	slur
+63940	G5	portato
 64395	Ab5	slur
-64940	Bb5	slur
-65655	C6	slur
+64940	Bb5	portato
+65655	C6	portato
 67750	Bb5	slur
 68220	Ab5	slur
 68480	G5	slur

@@ -122,10 +122,24 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.equal(at(82400).q,0);
   // Tongue events split sample spans. Neither the ramp endpoints nor
   // the pre-attack movement of the jaw should jump across those splits.
-  assert.ok(at(3300).a>at(3250).a && at(3300).index===score[0].index);
+  assert.equal(at(3300).index,score[0].index);
+  assert.equal(at(3300).b,at(3325).a);
+  assert.equal(at(3320).a,at(3300).a);
+  assert.equal(at(3320).b,at(3300).b);
+  // Let written F go, then play the four notes under the rubato
+  // slur with no fresh contact after the initial G.
+  assert.equal(at(5474).tongue,.010);
+  assert.ok(events.filter(e=>e.at>=5490*48 && e.at<7998*48)
+    .every(e=>e.tongue===0 && e.p>1620));
+  for(const [start,end] of [[3295,4230],[8000,10555]]){
+    assert.equal(at(start-1).tract,1024);
+    assert.equal(at(start).tract,1072);
+    assert.equal(at(end-1).tract,1072);
+    assert.equal(at(end).tract,1024);
+  }
   // Hold support right up to the register change. During the tied G
   // the jaw must relax as the pressure falls, without a fresh attack.
-  assert.ok(at(3300).a<.00048 && at(3350).a>.00056);
+  assert.ok(at(3300).a<.00048 && at(3350).a-at(3300).a>.00010);
   assert.ok(at(16900).p<at(16000).p && at(16900).a>at(16000).a);
   assert.equal(at(40684).tongue,0);
   assert.ok(at(40685).tongue>0);
@@ -200,10 +214,9 @@ test("G3/G5 · 14K at three gauges, old voice control and receiver",()=>{
   const recut=run(gold),foil=run(thin),uncut=run(solid);
   const second=s=>hz(s.signal.subarray(3.6*rate,4*rate));
   assert.ok(Math.abs(second(recut)-554.365)<16);
-  // The recut solid blade stays in the low register on this leap.
-  // It reaches the upper note under a different approach at 41.38 s
-  // (checked across the full performance in tosca_take.py).
-  assert.ok(Math.abs(second(foil)-209)<3);
+  // The new tongue posture lets the recut solid blade reach the
+  // upper register, still flat. It falls back at 9.5 s (tosca_take.py).
+  assert.ok(Math.abs(second(foil)-526)<3, String(second(foil)));
   assert.notEqual(hash(recut.signal),hash(foil.signal));
   assert.notEqual(hash(recut.signal),hash(a.signal));
   const energy=s=>s.signal.subarray(2.5*rate).reduce((n,x)=>n+x*x,0);
