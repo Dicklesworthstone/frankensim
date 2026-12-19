@@ -8,10 +8,11 @@ function reflections(context:AudioContext,source:number){
   const order=16, rate=context.sampleRate, speed=343.233814;
   const buffer=context.createBuffer(2,Math.ceil((order+1)*16.7*rate/speed),rate);
   // room_boundary.diffuse_wall for absorption .12 (walls), .10 (floor).
-  function bounce(i:number,mu:number,floor:boolean){
-    const n=Math.abs(i), bottom=floor?Math.floor((n+Number(i<0))/2):0;
-    const r=(y:number)=>(mu-y)/(mu+y);
-    return r(.01710236901719935)**(n-bottom)*r(.013982197392941084)**bottom;
+  const wall=.01710236901719935, ground=.013982197392941084;
+  function bounce(n:number,mu:number,y:number){
+    if(n===0)return 1;
+    const r=(mu-y)/(mu+y);
+    return n===1?r:n===2?r**2:r**n;
   }
   for(const [channel,angle] of [28,34].entries()){
     const ir=buffer.getChannelData(channel);
@@ -22,16 +23,17 @@ function reflections(context:AudioContext,source:number){
     };
     for(let i=-order;i<=order;i++){
       const dx=ray(0,i,1.524*sin)-source;
-      const width=order-Math.abs(i);
+      const nx=Math.abs(i),width=order-nx;
       for(let j=-width;j<=width;j++){
         const dy=ray(1,j,1.524*cos);
-        const height=width-Math.abs(j);
+        const ny=Math.abs(j),height=width-ny;
         for(let k=-height;k<=height;k++){
           if(!i&&!j&&!k)continue;
           const dz=ray(2,k,0),r=Math.hypot(dx,dy,dz);
           const cardioid=.5*(1+((i%2?-dx:dx)*sin+(j%2?-dy:dy)*cos)/r);
-          const gain=1.20410543/(4*Math.PI*r)*cardioid*bounce(i,Math.abs(dx)/r,false)*
-            bounce(j,Math.abs(dy)/r,false)*bounce(k,Math.abs(dz)/r,true);
+          const nz=Math.abs(k),bottom=Math.floor((nz+Number(k<0))/2),mu=Math.abs(dz)/r;
+          const gain=1.20410543/(4*Math.PI*r)*cardioid*bounce(nx,Math.abs(dx)/r,wall)*
+            bounce(ny,Math.abs(dy)/r,wall)*(bounce(nz-bottom,mu,wall)*bounce(bottom,mu,ground));
           const t=r*rate/speed,n=Math.floor(t);
           ir[n]=ir[n]!+gain*(1-(t-n));
           ir[n+1]=ir[n+1]!+gain*(t-n);
