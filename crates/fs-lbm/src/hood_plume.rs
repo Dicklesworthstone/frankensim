@@ -31,6 +31,8 @@
 
 #![warn(missing_docs)]
 
+pub mod f1704;
+
 use core::fmt;
 
 use fs_exec::CancelGate;

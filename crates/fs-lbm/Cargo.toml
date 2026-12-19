@@ -118,6 +118,11 @@ path = "tests/hood_capture_3d.rs"
 required-features = ["hood-lbm"]
 
 [[test]]
+name = "hood_f1704_cfd"
+path = "tests/hood_f1704_cfd.rs"
+required-features = ["hood-lbm"]
+
+[[test]]
 name = "joule_enthalpy_implicit"
 path = "tests/joule_enthalpy_implicit.rs"
 required-features = ["implicit-enthalpy-coupling"]
