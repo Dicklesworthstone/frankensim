@@ -2152,17 +2152,33 @@ The arithmetic model uses `gamma_k = k*EPSILON/(1-k*EPSILON)`, with
 `k = 4*n+8` for each dense residual row. It bounds the sum of the evaluated
 absolute operands: `|x1|+|x0|+|dt|*(sum((|J|+|R|)*|dg|)+|Gu|+|D|)` for a
 differential row; algebraic rows omit the state terms and use factor one.
-When the Gonzalez quotient is active under its existing cancellation guard,
-`gamma_(4*n+8)*(|H0|+|H1|+sum(|dg_i*dx_i|))` is additionally propagated through
-`|dx_i|/sum(dx^2)` and the absolute flow operator. These operands and operation
-counts compute the pointwise floor; neither an observed residual nor a fitted
-noise constant defines it. At a vanishing increment this pointwise model alone
-is insufficient: the best iterate can be `x1=x0`, with no quotient term, while
-every nearby Newton trial amplifies energy-subtraction roundoff.
+The propagated discrete-gradient term models the arithmetic actually evaluated
+by `discrete_gradient`:
+- When `discrete_gradient_rule()` is supplied, or when exact-quadratic storage
+  supplies both `exact_quadratic_matrix()` and `midpoint_energy_remainder()`
+  (the componentwise quadratic mean-gradient path), neither `H(x1)-H(x0)` nor
+  `1/||dx||^2` is evaluated, so no global energy-subtraction term is charged
+  (bead `frankensim-rc-1109-root-3gc12.1.5.1`).
+- When a non-quadratic storage supplies `midpoint_energy_remainder()` without a
+  constitutive rule, `gamma_(4*n+8)*|remainder|` is propagated through
+  `|dx_i|/sum(dx^2)` and the absolute flow operator without subtracting endpoint
+  energies.
+- When raw endpoint-subtraction Gonzalez is active (`discrete_gradient_rule()`
+  and `midpoint_energy_remainder()` are both `None`) under its cancellation
+  guard, `gamma_(4*n+8)*(|H0|+|H1|+sum(|dg_i*dx_i|))` is additionally propagated
+  through `|dx_i|/sum(dx^2)` and the absolute flow operator, and the local
+  attainable-residual envelope below applies on exact quadratic storage.
+These operands and operation counts compute the pointwise floor; neither an
+observed residual nor a fitted noise constant defines it, and the refusal policy
+(refuse explicit budgets below the evaluated floor; raise and record for default
+APIs) is unchanged. At a vanishing increment under raw endpoint subtraction this
+pointwise model alone is insufficient: the best iterate can be `x1=x0`, with no
+quotient term, while every nearby Newton trial amplifies energy-subtraction
+roundoff.
 
 For storage exposing a borrowed exact quadratic matrix through
-`Storage::exact_quadratic_matrix`, and no nonlinear dissipation callback, a local
-attainable-residual envelope also applies. Write `E` for the energy roundoff
+`Storage::exact_quadratic_matrix` without `midpoint_energy_remainder`, and no
+nonlinear dissipation callback, a local attainable-residual envelope also applies. Write `E` for the energy roundoff
 above, `B_i = factor_i*sum_j(|J_ij|+|R_ij|)`, and
 `L_i = 1_(i differential) + B_i*||Q||_inf/2`. Descriptor multiplier efforts
 replace the corresponding `Q` rows with identity rows, so their effort bound

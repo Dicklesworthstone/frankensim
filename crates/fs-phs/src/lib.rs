@@ -2880,8 +2880,9 @@ fn discrete_gradient_into_unchecked(
 
 // Descriptor calls freeze the algebraic tail and restrict the correction and
 // its cancellation guard to the differential prefix. ODE/prepared calls use
-// the complete state and retain exactly the same formula. Return a source
-// remainder used by Gonzalez so the tangent can reuse it at the same iterate.
+// the complete state and retain exactly the same formula. Return the discrete-
+// gradient path actually evaluated so callers can reuse any analytic remainder
+// and match the rounding floor without invoking storage callbacks twice.
 fn discrete_gradient_into_prefix_unchecked(
     storage: &dyn Storage,
     a: &[f64],
@@ -2889,7 +2890,7 @@ fn discrete_gradient_into_prefix_unchecked(
     mid: &mut [f64],
     dg: &mut [f64],
     n_diff: usize,
-) -> Option<f64> {
+) -> newton::EvaluatedDiscreteGradient {
     let n = a.len();
     for i in 0..n {
         mid[i] = f64::midpoint(a[i], b[i]);
@@ -2906,11 +2907,11 @@ fn discrete_gradient_from_midpoint_unchecked(
     mid: &[f64],
     dg: &mut [f64],
     n_diff: usize,
-) -> Option<f64> {
+) -> newton::EvaluatedDiscreteGradient {
     dg.fill(0.0);
     if let Some(rule) = storage.discrete_gradient_rule() {
         rule.evaluate(a, b, mid, dg);
-        return None;
+        return newton::EvaluatedDiscreteGradient::Pointwise;
     }
     storage.gradient(mid, dg);
     // For an exact quadratic storage H(x) = 1/2 x^T Q x, apply the componentwise
@@ -2936,7 +2937,7 @@ fn discrete_gradient_from_midpoint_unchecked(
             }
             *value += correction;
         }
-        return None;
+        return newton::EvaluatedDiscreteGradient::Pointwise;
     }
     let mut dx_norm_sq = 0.0;
     let mut mid_dot = 0.0;
@@ -2961,7 +2962,7 @@ fn discrete_gradient_from_midpoint_unchecked(
                 .fold(f64::MIN_POSITIVE, |acc, &v| acc.max(v.abs()));
             let dx_floor = 1.0e-14 * state_scale;
             if dx_norm_sq <= dx_floor * dx_floor {
-                return None;
+                return newton::EvaluatedDiscreteGradient::RawGonzalez;
             }
             storage.hamiltonian(b) - storage.hamiltonian(a) - mid_dot
         };
@@ -2969,9 +2970,12 @@ fn discrete_gradient_from_midpoint_unchecked(
         for i in 0..n_diff {
             dg[i] += corr * (b[i] - a[i]);
         }
-        exact_remainder
+        exact_remainder.map_or(
+            newton::EvaluatedDiscreteGradient::RawGonzalez,
+            newton::EvaluatedDiscreteGradient::AnalyticRemainder,
+        )
     } else {
-        None
+        newton::EvaluatedDiscreteGradient::RawGonzalez
     }
 }
 

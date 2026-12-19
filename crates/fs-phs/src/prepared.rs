@@ -145,7 +145,7 @@ fn zeroed(len: usize) -> Result<Vec<f64>, PhsError> {
 
 struct ResidualEvaluation {
     norm: f64,
-    exact_remainder: Option<f64>,
+    evaluated_path: crate::newton::EvaluatedDiscreteGradient,
 }
 
 #[allow(clippy::too_many_arguments)]// one residual with explicitly borrowed scratch
@@ -155,7 +155,7 @@ fn residual_into(sys: &PortHamiltonian, x0: &[f64], x: &[f64], gu: &[f64],
     -> Result<ResidualEvaluation, PhsError>
 {
     norm(x)?;
-    let exact_remainder = discrete_gradient_into_prefix_unchecked(
+    let evaluated_path = discrete_gradient_into_prefix_unchecked(
         sys.storage.as_ref(), x0, x, midpoint, effort, x0.len(),
     );
     norm(effort)?;
@@ -172,7 +172,7 @@ fn residual_into(sys: &PortHamiltonian, x0: &[f64], x: &[f64], gu: &[f64],
     }
     Ok(ResidualEvaluation {
         norm: norm(out)?,
-        exact_remainder,
+        evaluated_path,
     })
 }
 
@@ -336,6 +336,7 @@ impl StepWorkspace {
         iterations: usize,
         stagnant: usize,
         nonlinear_dissipation: bool,
+        evaluated_path: crate::newton::EvaluatedDiscreteGradient,
     ) -> Result<SolveCertificate, PhsError> {
         // A large independent coordinate cannot certify a small storage row.
         // Keep the existing global diagnostic, but require BOTH admissions.
@@ -349,7 +350,7 @@ impl StepWorkspace {
                 admit_default_newton_iterate(c)?;
             }
         }
-        let floor = crate::newton::residual_rounding_floor_with_support(
+        let floor = crate::newton::residual_rounding_floor_for_path(
             sys.storage.as_ref(),
             x0,
             &self.x,
@@ -361,6 +362,7 @@ impl StepWorkspace {
             self.n,
             if nonlinear_dissipation { &self.nonlinear_loss } else { &[] },
             self.flow.magnitude_support(),
+            Some(evaluated_path),
         );
         let c = self.solve_budget.unwrap_or_default().certificate(
             NewtonSite::Prepared,
@@ -558,7 +560,7 @@ impl StepWorkspace {
         let mut iterations = 0;
         let target = self.solve_budget.unwrap_or_default().threshold(scale);
         let mut accepted_trial = None;
-        let solver_residual = loop {
+        let (solver_residual, evaluated_path) = loop {
             poll()?;
             let evaluation = match accepted_trial.take() {
                 Some(evaluation) => evaluation,
@@ -583,7 +585,7 @@ impl StepWorkspace {
                 best_quality = quality;
             }
             if rnorm <= target && rows.as_ref().is_none_or(|rows| rows.strict_score <= 1.0) {
-                break rnorm;
+                break (rnorm, evaluation.evaluated_path);
             }
             // Contact onset may first increase the residual. Falling residuals
             // after that are progress even before they beat the entry iterate.
@@ -601,7 +603,7 @@ impl StepWorkspace {
                 let evaluation = residual_into(sys, x0, &self.x, &self.forcing, dt, &self.flow,
                     &mut self.midpoint, &mut self.effort, &mut self.residual,
                     dissipation, &mut self.nonlinear_loss, &mut self.nonlinear_power)?;
-                break evaluation.norm;
+                break (evaluation.norm, evaluation.evaluated_path);
             }
             // An ordinary prepared call can use the exact derivative of its
             // owned rule without requiring an unrelated Hamiltonian Hessian.
@@ -625,7 +627,7 @@ impl StepWorkspace {
                 let unavailable_hessian = |_: &[f64], _: &[f64], _: &mut [f64]| false;
                 let action = hessian.unwrap_or(&unavailable_hessian);
                 self.analytic_jacobian_with_fixed_diagonal(sys, x0, dt, action, dissipation,
-                    evaluation.exact_remainder, fixed_diagonal, &mut poll)?
+                    evaluation.evaluated_path.exact_remainder(), fixed_diagonal, &mut poll)?
             } else {
                 self.clean_jacobian_columns = None;
                 for col in 0..n {
@@ -707,6 +709,7 @@ impl StepWorkspace {
             iterations,
             stagnant,
             dissipation.is_some(),
+            evaluated_path,
         )?;
         let other_loss = if dissipation.is_some() {
             self.nonlinear_power.dissipated_power_w

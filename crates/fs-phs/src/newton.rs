@@ -274,12 +274,40 @@ pub(crate) fn constitutive_row_certificate(
     Ok(Some(result))
 }
 
+/// Discrete-gradient branch actually evaluated for one `(x0, x)` pair, so
+/// prepared callers can compute the rounding floor without re-invoking
+/// `Storage::midpoint_energy_remainder`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum EvaluatedDiscreteGradient {
+    /// Source-owned rule or exact-quadratic componentwise mean gradient.
+    Pointwise,
+    /// Non-quadratic analytic remainder `(remainder / ||dx||^2) * dx`.
+    AnalyticRemainder(f64),
+    /// Raw endpoint-subtraction Gonzalez (`H(x) - H(x0)`), or a zero step on a
+    /// storage that did not opt into `Pointwise`.
+    RawGonzalez,
+}
+
+impl EvaluatedDiscreteGradient {
+    pub(crate) const fn exact_remainder(self) -> Option<f64> {
+        match self {
+            Self::AnalyticRemainder(remainder) => Some(remainder),
+            Self::Pointwise | Self::RawGonzalez => None,
+        }
+    }
+}
+
 /// Arithmetic floor for x1-x0-dt*((J-R)dg+Gu), or unscaled algebraic rows.
-/// Gonzalez's energy-subtraction quotient contributes an additional propagated
-/// envelope when the SAME cancellation guard used by the DG owner is active.
-/// Exact quadratic storage additionally supplies a local attainable-residual
-/// envelope at vanishing increments, where a best-at-entry iterate otherwise
-/// drops the quotient noise encountered by every nearby Newton trial.
+/// Matches the discrete-gradient path actually evaluated in `lib.rs`:
+/// - `discrete_gradient_rule().is_some()` or exact-quadratic storage with
+///   `midpoint_energy_remainder().is_some()` (componentwise mean gradient):
+///   no endpoint-energy subtraction or `1/||dx||^2` quotient is evaluated, so
+///   only the pointwise residual arithmetic floor applies;
+/// - non-quadratic storage with `midpoint_energy_remainder().is_some()`:
+///   propagates `gamma_(4n+8) * |remainder|` through `|dx_i| / ||dx||^2`;
+/// - raw endpoint-subtraction Gonzalez (`midpoint_energy_remainder().is_none()`):
+///   propagates `gamma_(4n+8) * (|H0| + |H1| + sum|g dx|)` under the cancellation
+///   guard, plus the local attainable-residual envelope on exact quadratics.
 /// This does not estimate finite-difference truncation or callback model error.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn residual_rounding_floor(
@@ -294,8 +322,8 @@ pub(crate) fn residual_rounding_floor(
     n_diff: usize,
     additional_flow: &[f64],
 ) -> f64 {
-    residual_rounding_floor_with_support(
-        storage, x0, x, effort, j, r, gu, dt, n_diff, additional_flow, None,
+    residual_rounding_floor_for_path(
+        storage, x0, x, effort, j, r, gu, dt, n_diff, additional_flow, None, None,
     )
 }
 
@@ -313,31 +341,110 @@ pub(crate) fn residual_rounding_floor_with_support(
     additional_flow: &[f64],
     support: Option<(&[usize], &[usize])>,
 ) -> f64 {
+    residual_rounding_floor_for_path(
+        storage,
+        x0,
+        x,
+        effort,
+        j,
+        r,
+        gu,
+        dt,
+        n_diff,
+        additional_flow,
+        support,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn residual_rounding_floor_for_path(
+    storage: &dyn Storage,
+    x0: &[f64],
+    x: &[f64],
+    effort: &[f64],
+    j: &[f64],
+    r: &[f64],
+    gu: &[f64],
+    dt: f64,
+    n_diff: usize,
+    additional_flow: &[f64],
+    support: Option<(&[usize], &[usize])>,
+    evaluated_path: Option<EvaluatedDiscreteGradient>,
+) -> f64 {
     let n = x.len();
-    // A source-owned effort does not subtract total endpoint energies or
-    // divide their rounding envelope by a global increment. Importing that
-    // quotient here would excuse a real local residual beside unrelated bias.
-    let gonzalez = storage.discrete_gradient_rule().is_none();
     // Match the descriptor's differential-only Gonzalez correction. Algebraic
     // efforts enter the flow arithmetic below, never the energy quotient.
-    let state_scale = x0[..n_diff]
+    let length2: f64 = x[..n_diff]
         .iter()
-        .chain(&x[..n_diff])
-        .fold(f64::MIN_POSITIVE, |a, v| a.max(v.abs()));
-    let length2: f64 = x[..n_diff].iter().zip(&x0[..n_diff])
-        .map(|(b, a)| (b - a) * (b - a)).sum();
-    let guard = 1.0e-14 * state_scale;
-    let energy_magnitude = storage.hamiltonian(x0).abs()
-        + storage.hamiltonian(x).abs()
-        + effort[..n_diff]
-            .iter()
-            .zip(x[..n_diff].iter().zip(&x0[..n_diff]))
-            .map(|(g, (b, a))| (g * (b - a)).abs())
-            .sum::<f64>();
-    let energy_floor = if gonzalez {
-        arithmetic_rounding_floor(n.saturating_mul(4).saturating_add(8), energy_magnitude)
-    } else { 0.0 };
-    let propagate = gonzalez && length2 > guard * guard;
+        .zip(&x0[..n_diff])
+        .map(|(b, a)| (b - a) * (b - a))
+        .sum();
+    let path = evaluated_path.unwrap_or_else(|| {
+        if storage.discrete_gradient_rule().is_some() {
+            return EvaluatedDiscreteGradient::Pointwise;
+        }
+        let has_exact_quad = storage
+            .exact_quadratic_matrix()
+            .and_then(|q| crate::exact_quadratic_dim(q, n, n_diff))
+            .is_some();
+        if !has_exact_quad && !(length2 > 0.0 && length2.is_finite()) {
+            return EvaluatedDiscreteGradient::RawGonzalez;
+        }
+        // Compute the exact represented midpoint used by discrete_gradient_into_prefix_unchecked
+        // without heap allocation for ordinary state dimensions (<= 64).
+        let mut stack_mid = [0.0_f64; 64];
+        let mut heap_mid = Vec::new();
+        let mid: &[f64] = if n <= stack_mid.len() {
+            for i in 0..n {
+                stack_mid[i] = f64::midpoint(x0[i], x[i]);
+            }
+            &stack_mid[..n]
+        } else {
+            heap_mid.resize(n, 0.0);
+            for i in 0..n {
+                heap_mid[i] = f64::midpoint(x0[i], x[i]);
+            }
+            &heap_mid
+        };
+        match storage.midpoint_energy_remainder(x0, x, mid) {
+            Some(_) if has_exact_quad => EvaluatedDiscreteGradient::Pointwise,
+            Some(remainder) => EvaluatedDiscreteGradient::AnalyticRemainder(remainder),
+            None => EvaluatedDiscreteGradient::RawGonzalez,
+        }
+    });
+    let raw_gonzalez = matches!(path, EvaluatedDiscreteGradient::RawGonzalez);
+    let (energy_floor, propagate) = match path {
+        EvaluatedDiscreteGradient::RawGonzalez => {
+            let state_scale = x0[..n_diff]
+                .iter()
+                .chain(&x[..n_diff])
+                .fold(f64::MIN_POSITIVE, |a, v| a.max(v.abs()));
+            let guard = 1.0e-14 * state_scale;
+            let energy_magnitude = storage.hamiltonian(x0).abs()
+                + storage.hamiltonian(x).abs()
+                + effort[..n_diff]
+                    .iter()
+                    .zip(x[..n_diff].iter().zip(&x0[..n_diff]))
+                    .map(|(g, (b, a))| (g * (b - a)).abs())
+                    .sum::<f64>();
+            let ef = arithmetic_rounding_floor(
+                n.saturating_mul(4).saturating_add(8),
+                energy_magnitude,
+            );
+            (ef, length2 > guard * guard)
+        }
+        EvaluatedDiscreteGradient::AnalyticRemainder(remainder) => {
+            // Non-quadratic analytic remainder path: discrete_gradient adds
+            // (remainder / ||dx||^2) * dx without subtracting H(x) - H(x0).
+            let ef = arithmetic_rounding_floor(
+                n.saturating_mul(4).saturating_add(8),
+                remainder.abs(),
+            );
+            (ef, length2 > 0.0 && length2.is_finite())
+        }
+        EvaluatedDiscreteGradient::Pointwise => (0.0, false),
+    };
     // Sparse rows cover the union of nonzero J and R entries. Skip a zero
     // operator only when its products are finite zeros in the original sums.
     let support = support.filter(|_| {
@@ -345,11 +452,13 @@ pub(crate) fn residual_rounding_floor_with_support(
             && (!propagate || energy_floor.is_finite() && x[..n_diff].iter().zip(&x0[..n_diff])
                 .all(|(b, a)| ((b - a).abs() / length2).is_finite()))
     });
-    // Only declared exact quadratics establish the midpoint Jacobian here.
-    // A quadratic *part* of a nonlinear law cannot justify this bound.
+    // Only declared exact quadratics using raw endpoint-energy subtraction
+    // establish the local attainable-residual envelope here. A quadratic *part*
+    // of a nonlinear law or a componentwise midpoint-remainder quadratic cannot
+    // trigger or need this bound.
     let quadratic_slope = storage
         .exact_quadratic_matrix()
-        .filter(|matrix| gonzalez && additional_flow.is_empty()
+        .filter(|matrix| raw_gonzalez && additional_flow.is_empty()
             && matrix.len() == n.saturating_mul(n) && n > 0)
         .map(|matrix| {
             let norm = matrix
@@ -418,15 +527,33 @@ pub(crate) fn residual_rounding_floor_with_support(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{QuadraticStorage, discrete_gradient};
+    use crate::{PortHamiltonian, QuadraticStorage, StepWorkspace, discrete_gradient};
+
+    /// Exact quadratic storage WITHOUT `midpoint_energy_remainder`, exercising
+    /// raw endpoint-energy subtraction Gonzalez (`H(x1) - H(x0)`).
+    struct RawQuadratic(QuadraticStorage);
+
+    impl Storage for RawQuadratic {
+        fn hamiltonian(&self, x: &[f64]) -> f64 {
+            self.0.hamiltonian(x)
+        }
+        fn gradient(&self, x: &[f64], out: &mut [f64]) {
+            self.0.gradient(x, out);
+        }
+        fn exact_quadratic_matrix(&self) -> Option<&[f64]> {
+            self.0.exact_quadratic_matrix()
+        }
+    }
 
     #[test]
     fn g0_quadratic_stationary_floor_is_local_and_explicit_requests_stay_strict() {
-        // At this near-stationary lamella state, an unchanged iterate has the
-        // independently known displacement residual dt*p/m. Every nonzero DG
-        // trial reintroduces the ill-conditioned H1-H0 correction.
+        // Under raw endpoint-subtraction Gonzalez (no midpoint_energy_remainder),
+        // an unchanged iterate at this near-stationary lamella state has the
+        // independently known displacement residual dt*p/m, while every nonzero
+        // DG trial reintroduces the ill-conditioned H1-H0 correction.
         let (mass, stiffness, damping, dt) = (3e-6, 120.0, 0.02, 2e-5);
-        let storage = QuadraticStorage::new(vec![stiffness, 0.0, 0.0, 1.0 / mass], 2).unwrap();
+        let storage =
+            RawQuadratic(QuadraticStorage::new(vec![stiffness, 0.0, 0.0, 1.0 / mass], 2).unwrap());
         let initial = [0.03 / stiffness, 1e-14];
         let j = [0.0, 1.0, -1.0, 0.0];
         let r = [0.0, 0.0, 0.0, damping];
@@ -463,5 +590,99 @@ mod tests {
         // the same pointwise arithmetic floor, with no quadratic allowance.
         let far = [initial[0] + 1e-6, initial[1] + 1e-8];
         assert_eq!(floor_at(&far, &[]), floor_at(&far, &[0.0, 0.0]));
+    }
+
+    #[test]
+    fn g0_quadratic_with_midpoint_remainder_admits_explicit_budget_near_stationarity() {
+        // Bead frankensim-rc-1109-root-3gc12.1.5.1: QuadraticStorage supplies
+        // midpoint_energy_remainder and takes the componentwise quadratic mean-
+        // gradient path (never subtracting H(x1) - H(x0) or dividing by ||dx||^2).
+        // Stepping near stationarity with an explicit 1e-12 budget must succeed
+        // instead of refusing with a phantom ~1e-9 endpoint-subtraction floor.
+        let (mass, stiffness, damping, dt) = (3e-6, 120.0, 0.02, 2e-5);
+        let storage = QuadraticStorage::new(vec![stiffness, 0.0, 0.0, 1.0 / mass], 2).unwrap();
+        let sys = PortHamiltonian::new(
+            2,
+            1,
+            vec![0.0, 1.0, -1.0, 0.0],
+            vec![0.0, 0.0, 0.0, damping],
+            vec![0.0, 1.0],
+            Box::new(storage),
+        )
+        .unwrap();
+        let initial = [0.03 / stiffness, 1e-14];
+        let mut work = StepWorkspace::new(&sys).unwrap();
+        work.set_solve_budget(SolveBudget {
+            relative: 1e-12,
+            absolute: 1e-12,
+            max_iterations: 50,
+        })
+        .unwrap();
+        let (mut next, mut y) = ([0.0; 2], [0.0; 1]);
+        let record = work
+            .step_into(&sys, &initial, &[0.03], dt, &mut next, &mut y)
+            .expect("explicit 1e-12 budget on analytic-remainder QuadraticStorage must succeed");
+        let cert = record.solver_certificate.unwrap();
+        assert!(cert.rounding_floor < 1e-13, "unexpected phantom floor: {cert:?}");
+        assert!(cert.residual <= cert.requested_budget, "{cert:?}");
+        assert!(!cert.floor_raised, "{cert:?}");
+
+        // An actually unresolvable explicit budget (0.0) still refuses cleanly.
+        work.set_solve_budget(SolveBudget {
+            relative: 0.0,
+            absolute: 0.0,
+            max_iterations: 50,
+        })
+        .unwrap();
+        assert!(matches!(
+            work.step_into(&sys, &initial, &[0.03], dt, &mut next, &mut y),
+            Err(PhsError::BudgetBelowRoundingFloor { .. })
+        ));
+    }
+
+    #[test]
+    fn g0_nonquadratic_midpoint_remainder_avoids_endpoint_datum_blowup() {
+        // H(x) = 1e12 + x^4 / 4 has analytic midpoint remainder
+        // H(b) - H(a) - m^3 (b - a) = (b - a)^3 * m / 4 (for exact midpoint m = (a+b)/2),
+        // completely independent of the 1e12 energy datum.
+        struct QuarticWithDatum(f64);
+        impl Storage for QuarticWithDatum {
+            fn hamiltonian(&self, x: &[f64]) -> f64 {
+                self.0 + 0.25 * x[0].powi(4)
+            }
+            fn gradient(&self, x: &[f64], out: &mut [f64]) {
+                out[0] = x[0].powi(3);
+            }
+            fn midpoint_energy_remainder(&self, a: &[f64], b: &[f64], mid: &[f64]) -> Option<f64> {
+                let da = a[0] - mid[0];
+                let db = b[0] - mid[0];
+                // Exact quartic difference around represented midpoint:
+                // ((m+db)^4 - (m+da)^4)/4 - m^3*(db - da)
+                // = m^3*(da+db-2*da)? Use factored form without datum:
+                let dx = b[0] - a[0];
+                let sum2 = da * da + da * db + db * db;
+                Some(
+                    mid[0] * mid[0] * mid[0] * (da + db)
+                        + 1.5 * mid[0] * mid[0] * (db * db - da * da)
+                        + mid[0] * dx * sum2
+                        + 0.25 * (db.powi(4) - da.powi(4)),
+                )
+            }
+        }
+        let x0 = [1.0];
+        let x1 = [1.0 + 1e-9];
+        let s0 = QuarticWithDatum(0.0);
+        let s_huge = QuarticWithDatum(1.0e12);
+        let effort0 = discrete_gradient(&s0, &x0, &x1);
+        let effort_huge = discrete_gradient(&s_huge, &x0, &x1);
+        assert_eq!(effort0, effort_huge);
+        let floor0 = residual_rounding_floor(
+            &s0, &x0, &x1, &effort0, &[0.0], &[1.0], &[0.0], 1e-3, 1, &[],
+        );
+        let floor_huge = residual_rounding_floor(
+            &s_huge, &x0, &x1, &effort_huge, &[0.0], &[1.0], &[0.0], 1e-3, 1, &[],
+        );
+        assert_eq!(floor0.to_bits(), floor_huge.to_bits());
+        assert!(floor_huge < 1e-13, "datum polluted remainder floor: {floor_huge:e}");
     }
 }
