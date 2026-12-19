@@ -254,9 +254,10 @@ pub struct Description {
 /// board-rt16.fsb --board-band-hz 2400 --board-reduction pod,32,16,16,8000`):
 /// the certified FE slice of the 16-division Model D board below 2400 Hz projected onto
 /// 32 coordinates, 16 exact low modes plus the 16 leading POD directions of every
-/// key's bridge responses up to 8 kHz, with its full damping matrix. Surface mode shapes are stored in single
-/// precision. Solving that 2400 Hz slice inside the browser would take far
-/// too long at start-up; nothing else about the board is precomputed.
+/// key's transverse and longitudinal bridge responses up to 8 kHz, with its full damping
+/// matrix and per-key geometry-derived axial termination rows (`FSLPBRD2`). Surface mode
+/// shapes are stored in single precision. Solving that 2400 Hz slice inside the browser
+/// would take far too long at start-up; nothing else about the board is precomputed.
 pub const BOARD_BIN: &[u8] = include_bytes!("../data/model-d-board-2400-r32.bin");
 const BOARD_MAGIC: &[u8; 8] = b"FSLPBRD1";
 const BOARD_AXIAL_MAGIC: &[u8; 8] = b"FSLPBRD2";

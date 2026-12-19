@@ -210,11 +210,15 @@ fn a_clone_continues_the_stretching_strings_bit_for_bit() {
     assert_eq!(piano.close_ledger().residual_j.to_bits(), copy.close_ledger().residual_j.to_bits());
 }
 
-/// G0: existing board files keep their original linear interpretation. They
-/// cannot invent a longitudinal bridge port, while `stretch` needs none.
+/// G0: legacy FSLPBRD1 board files keep their original linear interpretation.
+/// They cannot invent a longitudinal bridge port, while `stretch` needs none.
 #[test]
 fn legacy_board_keeps_linear_and_stretch_but_refuses_waves_without_geometry() {
-    let mut desc = Description::embedded().unwrap();
+    let mut legacy_source = Description::embedded().unwrap();
+    legacy_source.bridge_axial_rows.clear();
+    let v1_bytes = legacy_source.board_bytes();
+    assert_eq!(&v1_bytes[..8], b"FSLPBRD1");
+    let mut desc = Description::from_board_bytes(legacy_source.courses, &v1_bytes).unwrap();
     desc.courses.retain(|c| c.midi == 57);
     assert!(desc.bridge_axial_rows.is_empty());
     assert!(LivePiano::new(&desc, config(None)).is_ok());
@@ -222,6 +226,60 @@ fn legacy_board_keeps_linear_and_stretch_but_refuses_waves_without_geometry() {
     let waves = plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05);
     let error = LivePiano::new(&desc, config(Some(waves))).err().unwrap();
     assert!(error.contains("key 57") && error.contains("geometry-derived axial bridge row"), "{error}");
+}
+
+/// G0/G3: the shipped embedded Model D board carries FSLPBRD2 geometry-derived
+/// per-mode axial bridge rows for all 88 keys and runs longitudinal string waves
+/// directly without any authored scalar fallback, closing the energy ledger.
+#[test]
+fn embedded_board_ships_fslpbrd2_axial_rows_and_plays_waves_closing_ledger() {
+    assert_eq!(&fs_live_piano::kernel::BOARD_BIN[..8], b"FSLPBRD2");
+    let mut desc = Description::embedded().unwrap();
+    let r = desc.board.len();
+    assert_eq!(desc.bridge_axial_rows.len(), 88);
+    for midi in 21u8..=108 {
+        let row = desc.bridge_axial_rows.get(&midi).expect("all 88 keys have axial rows");
+        assert_eq!(row.len(), r);
+        assert!(row.iter().all(|v| v.is_finite()));
+    }
+    let a3_row = &desc.bridge_axial_rows[&57];
+    assert!(
+        a3_row.iter().any(|v| v.abs() > 1e-8),
+        "A3 embedded axial bridge row must be non-trivial"
+    );
+    assert!(
+        a3_row
+            .iter()
+            .zip(&desc.board)
+            .any(|(a, mode)| (*a - 0.06 * mode.bridge[36]).abs() > 1e-8),
+        "embedded axial row must come from bridge geometry, not the retired 0.06 scalar"
+    );
+    desc.courses.retain(|c| c.midi == 57);
+    let waves = plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05);
+    let mut with_waves = struck(&desc, Some(waves), 57, 4.5);
+    let mut linear = struck(&desc, None, 57, 4.5);
+    let (mut peak, mut diff) = (0.0_f64, 0.0_f64);
+    for _ in 0..4800 {
+        with_waves.step();
+        linear.step();
+        let vw = with_waves.bridge_velocity(57).unwrap();
+        let vl = linear.bridge_velocity(57).unwrap();
+        peak = peak.max(vw.abs());
+        diff = diff.max((vw - vl).abs());
+    }
+    assert!(
+        diff > 1e-2 * peak,
+        "embedded FSLPBRD2 waves must measurably alter A3 motion: diff/peak={:.3e}",
+        diff / peak.max(1e-30)
+    );
+    assert!(with_waves.take_error().is_none());
+    assert_eq!(with_waves.counters.stretch_out_of_domain, 0);
+    let ledger = with_waves.close_ledger();
+    assert!(
+        ledger.residual_j.abs() < 1e-12 * ledger.input_j,
+        "embedded board waves ledger residual {:e} J",
+        ledger.residual_j
+    );
 }
 
 /// G0/G3: a serialized board carries signed modal axial motion exactly, and
