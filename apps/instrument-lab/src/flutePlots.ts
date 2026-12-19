@@ -542,13 +542,14 @@ function waveMaps(lens:Lens,z:number){
   }
   maps.forEach((map,k)=>{
     const ctx=map.getContext('2d')!,pix=ctx.createImageData(33,count);
-    fields[k]!.forEach((p,i)=>{
-      const a=Math.sqrt(Math.abs(p)/peak),j=4*i;
+    const field=fields[k]!;
+    for(let i=0;i<field.length;i++){
+      const p=field[i]!,a=Math.sqrt(Math.abs(p)/peak),j=4*i;
       pix.data[j]=10+(p>0?245:41)*a;
       pix.data[j+1]=24+(p>0?141:163)*a;
       pix.data[j+2]=37+(p>0?40:217)*a;
       pix.data[j+3]=255;
-    });
+    }
     ctx.putImageData(pix,0,0);
   });
   const entry={maps,peak};
