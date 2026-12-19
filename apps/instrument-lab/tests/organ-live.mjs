@@ -80,7 +80,11 @@ try{
   console.log(await page.textContent("#renderer"));
   const targets=await page.evaluate(()=>[...coverage]);
   console.log("Render targets",targets.join(", "));
-  if(targets.length)assert.ok(targets.some(t=>/^(bgra|rgba).*×4$/.test(t)));
+  if((await page.textContent("#renderer")).includes("WebGPU")){
+    // G3. A colour resolve alone cannot prevent depth fighting on close metalwork.
+    assert.ok(targets.includes("rgba16float×4"));
+    assert.ok(targets.includes("depth32float×4"));
+  }
   await down("a");
   await page.waitForFunction(()=>dry.length>=24000);
   // G5. Verify the first 500 ms of C4 against an independent instance

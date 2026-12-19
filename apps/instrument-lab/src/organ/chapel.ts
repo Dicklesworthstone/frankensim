@@ -13,7 +13,7 @@ export function chapel(group:T.Group) {
   g.beginPath();g.moveTo(18,2032);g.lineTo(18,516);
   g.quadraticCurveTo(16,205,256,26);g.quadraticCurveTo(496,205,494,516);
   g.lineTo(494,2032);g.closePath();g.save();g.clip();
-  const glass=["#216499","#60416e","#a64b3e","#163e75","#30849b","#f6b756","#8baab3","#629db9"];
+  const glass=["#205687","#534076","#9a484a","#183778","#22608c","#df9e52","#779db4","#468bae"];
   for(let y=0;y<50;y++)for(let x=-1;x<7;x++){
     const i=(x+(y%2)*.5)*88, j=y*44;
     g.beginPath();g.moveTo(i,j-41);g.lineTo(i+41,j);g.lineTo(i,j+41);g.lineTo(i-41,j);g.closePath();
@@ -22,20 +22,43 @@ export function chapel(group:T.Group) {
   function circle(x:number,y:number,r:number,c:string,w:number) {
     g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.arc(x,y,r,0,6.29);g.stroke();
   }
-  for(let j=0;j<5;j++){
-    const y=330+j*410;
-    circle(256,y,179,"#08131b",23);circle(256,y,191,"#ffbd62",8);
-    circle(256,y,64,"#e49246",11);
-    for(let i=0;i<10;i++){
-      const a=i*.6283,x=256+112*Math.cos(a),v=y+112*Math.sin(a);
-      circle(x,v,39,"#11212b",14);circle(x,v,35,"#ffe0a3",6);
+  // A single rose at the apex and three lancets. Keep the seams of
+  // the glass quieter than the illuminated pipes in front of it.
+  for(const x of [116,256,396]){
+    const y=x===256?608:690;
+    g.beginPath();g.moveTo(x-65,2048);g.lineTo(x-65,y+159);
+    g.quadraticCurveTo(x-65,y+68,x,y);
+    g.quadraticCurveTo(x+65,y+68,x+65,y+159);g.lineTo(x+65,2048);
+    g.strokeStyle="#090d22";g.lineWidth=30;g.stroke();
+    g.strokeStyle="#ffc26f";g.lineWidth=5;g.stroke();
+    for(let j=0;j<4;j++){
+      const v=y+195+j*320;
+      g.beginPath();g.ellipse(x,v,39,112,0,0,2*Math.PI);
+      g.fillStyle="#205daaac";g.fill();
+      g.strokeStyle="#a7eaff";g.lineWidth=4;g.stroke();
+      circle(x,v,19,"#ffdf8f",16);
     }
-    circle(256,y,29,"#fff4c6",25);
   }
+  circle(256,405,179,"#08131b",23);circle(256,405,191,"#ffbd62",8);
+  for(let i=0;i<12;i++){
+    g.save();g.translate(256,405);g.rotate(i*Math.PI/6);
+    g.beginPath();g.ellipse(0,102,24,64,0,0,Math.PI*2);
+    g.fillStyle=i%2?"#2463b2":"#6ec7ed";g.fill();
+    g.lineWidth=6;g.strokeStyle="#ffdf94";g.stroke();g.restore();
+  }
+  circle(256,405,33,"#fff4c6",23);
+  const light=g.createRadialGradient(256,650,20,256,650,1200);
+  light.addColorStop(0,"#ffdf9a92");light.addColorStop(.36,"#689dfa57");
+  light.addColorStop(.78,"#15447155");light.addColorStop(1,"#0b224100");
+  g.fillStyle=light;g.fillRect(0,0,512,2048);
+  const reveal=g.createLinearGradient(0,0,512,0);
+  reveal.addColorStop(0,"#050b1beb");reveal.addColorStop(.32,"#07102800");
+  reveal.addColorStop(.68,"#07102800");reveal.addColorStop(1,"#050b1beb");
+  g.fillStyle=reveal;g.fillRect(0,0,512,2048);
   g.restore();
   const vignette=g.createLinearGradient(0,0,0,2048);
   vignette.addColorStop(0,"#04081014");vignette.addColorStop(.35,"#12234a00");
-  vignette.addColorStop(.72,"#09193355");vignette.addColorStop(1,"#040917d9");
+  vignette.addColorStop(.65,"#09193373");vignette.addColorStop(1,"#040917ef");
   g.fillStyle=vignette;g.fillRect(0,0,512,2048);
   const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=8;
   const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xbad6ff,emissiveMap:tex,emissiveIntensity:.34,envMapIntensity:.08});
@@ -46,7 +69,7 @@ export function chapel(group:T.Group) {
   }
   // Recess the glass between stone piers, clear of the reflecting tin.
   const recess=new T.MeshBasicMaterial({color:0x091527});
-  part(new T.BoxGeometry(24,17,.2),recess,0,5,-2.93);
+  part(new T.BoxGeometry(25,17,.2),recess,0,5,-2.93);
   for(let i=-5;i<=5;i++){
     const x=i*2.12;
     if(i%2!==0){
@@ -73,15 +96,22 @@ export function chapel(group:T.Group) {
     }
   }
   // Broad, quiet foreground with the shadow of the projecting gallery.
-  const mat=new T.MeshStandardMaterial({color:0x211b22,roughness:.64,metalness:.83,envMapIntensity:.16});
+  const mat=new T.MeshStandardMaterial({color:0x141524,roughness:.61,metalness:.72,envMapIntensity:.11});
   const floor=new T.MeshStandardMaterial({color:0x080608,roughness:.84,envMapIntensity:.05});
   part(new T.BoxGeometry(24,.21,26),floor,0,-.132,2);
   // A faint, stretched reflection of each stained window on the oak.
   // Use one set of world-space UVs across the boards, including the gaps.
-  const reflection=new T.CanvasTexture(canvas);
+  // Diffuse the painted reflection across the satin finish. The fine
+  // leading would otherwise be as distinct underfoot as in the glass.
+  const wash=document.createElement("canvas");
+  wash.width=12;wash.height=24;
+  const brush=wash.getContext("2d")!;
+  brush.imageSmoothingQuality="high";
+  brush.drawImage(canvas,0,0,wash.width,wash.height);
+  const reflection=new T.CanvasTexture(wash);
   reflection.wrapS=reflection.wrapT=T.MirroredRepeatWrapping;
   reflection.colorSpace=T.SRGBColorSpace;reflection.anisotropy=8;
-  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.085;mat.emissiveMap=reflection;
+  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.17;mat.emissiveMap=reflection;
   for(let i=-21;i<=21;i++){
     const board=new T.BoxGeometry(.567,.025,25.9);
     const pos=board.getAttribute("position"),uv=board.getAttribute("uv");

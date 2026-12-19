@@ -58,8 +58,27 @@ export function leader(c:CanvasRenderingContext2D,point:T.Vector3,x:number,y:num
   c.restore();
 }
 
-function tint(v:number) {
-  return new T.Color(0x04101a).lerp(new T.Color(v>0?0xffb246:0x0ac1ff),Math.min(1,Math.abs(v)**.72));
+// Interpolate the signed pressure before applying the nonlinear colour
+// scale. Mixing blue and amber vertices instead made the zero contour
+// follow the triangle diagonals. The second axis fades the field at the rim.
+function radiationColours() {
+  const pixels=new Uint16Array(513*2*4);
+  const edge=new T.Color(.001,.005,.011);
+  for(let i=0;i<=512;i++){
+    const v=(i-256)/256;
+    const tint=new T.Color(0x04101a).lerp(new T.Color(v>0?0xffb246:0x0ac1ff),Math.abs(v)**.72);
+    for(const [j,c] of [edge,tint].entries()){
+      const k=(513*j+i)*4;
+      pixels[k]=T.DataUtils.toHalfFloat(c.r);
+      pixels[k+1]=T.DataUtils.toHalfFloat(c.g);
+      pixels[k+2]=T.DataUtils.toHalfFloat(c.b);
+      pixels[k+3]=T.DataUtils.toHalfFloat(1);
+    }
+  }
+  const map=new T.DataTexture(pixels,513,2,T.RGBAFormat,T.HalfFloatType);
+  map.minFilter=map.magFilter=T.LinearFilter;
+  map.needsUpdate=true;
+  return new T.MeshBasicMaterial({map,side:T.DoubleSide});
 }
 
 export function microscope(world:T.Group) {
@@ -68,7 +87,8 @@ export function microscope(world:T.Group) {
   const oak=new T.MeshStandardMaterial({color:0x8f4628,roughness:.42});
   const lapis=new T.MeshStandardMaterial({color:0x113642,metalness:.5,side:T.DoubleSide});
   const barrel=tin.clone();
-  const applied=[tin,barrel,oak,brass,lapis];
+  const field=radiationColours();
+  const applied:T.Material[]=[tin,barrel,oak,brass,lapis,field];
   let token="",length=1;
   let animate:(m:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>void;
   function add<M extends T.Material>(g:T.BufferGeometry,m:M,x:number,y:number,z=0){
@@ -118,7 +138,8 @@ export function microscope(world:T.Group) {
     // Exactly adjacent, open bands. Overlapping sidewalls used to put
     // two different pressure colours at the same depth on every seam.
     const slices=band(new T.CylinderGeometry(r*.97,r*.97,h/64,48,1,true),64);
-    const arrows=band(new T.ConeGeometry(Math.min(r*.165,h*.018),1,8),16);
+    const arrowRadius=Math.min(r*.165,h*.018);
+    const arrows=band(new T.ConeGeometry(arrowRadius,1,16),16);
     const matrix=new T.Matrix4();
     for(let j=0;j<64;j++)slices.place(j,matrix.makeTranslation(x,h*((j+.5)/64-.5),0));
     for(let j=0;j<16;j++)arrows.paint(j,new T.Color(0xfff5db));
@@ -143,7 +164,7 @@ export function microscope(world:T.Group) {
         const v=ep.at(f,30+j),size=Math.abs(v)>.003?1:0;
         const height=h/16*Math.min(.95,Math.sqrt(Math.abs(v)));
         matrix.makeScale(size*Math.sign(v),size*Math.sign(v)*height,size);
-        matrix.setPosition(x,h*(j/16+.5/cells-.5),r);
+        matrix.setPosition(x,h*(j/16+.5/cells-.5),r+arrowRadius);
         arrows.place(j,matrix);
       }
       arrows.upload(true,false);
@@ -220,7 +241,7 @@ export function microscope(world:T.Group) {
     for(const side of [-1,1]){
       const h=Math.min(channel*unit,.67);
       box(side>0?tin:brass,side*(.43+slit*unit/2),foot-h/2,0,.86,h,d);
-      box(lapis,side*(.53+slit*unit/2),foot-h-.08,0,.68,.16,d);
+      box(lapis,side*(.53+slit*unit/2),foot-h-.075,0,.68,.16,d-.022);
     }
     const bevel=new T.Shape();
     bevel.moveTo(e,line);bevel.lineTo(e+Math.max(.17,unit*wall),line+.39);
@@ -232,7 +253,7 @@ export function microscope(world:T.Group) {
     const sheet=add(jet,skin,0,0,0);
     sheet.frustumCulled=false;
     const fluid=Array.from({length:25},(_,i)=>{
-      const obj=add(new T.SphereGeometry(1,10,7),new T.MeshBasicMaterial({color:0x59d5ed}),0,foot+i*1.78/24,d*.5+.008);
+      const obj=add(new T.SphereGeometry(1,20,12),new T.MeshBasicMaterial({color:0x59d5ed}),0,foot+i*1.78/24,d*.5+.012);
       return obj;
     });
     return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
@@ -433,9 +454,11 @@ export function microscope(world:T.Group) {
     const ep=m.episode;
     const grid=new T.PlaneGeometry(5.4,3.64,188,128);
     const vertices=grid.getAttribute("position");
-    const color=new T.BufferAttribute(new Float32Array(vertices.count*3),3);
-    grid.setAttribute("color",color);
-    add(grid,new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true}),0,0,-.02);
+    const uv=grid.getAttribute("uv");
+    // Keep the full ±.038 relief behind the stopper and the rolled rim.
+    // Only the display offset changes. Retarded distances stay in x,y.
+    const planeZ=-Math.max(1.08*r/l,r/l+.012)-.042;
+    add(grid,field,0,0,planeZ);
     // Both ports lie on x=0. Opposite columns share both delays and
     // the edge fade, so evaluate each pair (or centre vertex) once.
     const width=grid.parameters.widthSegments+1;
@@ -444,7 +467,10 @@ export function microscope(world:T.Group) {
       for(let i=row,j=row+width-1;i<=j;i++,j--){
         const x=vertices.getX(i), y=vertices.getY(i);
         const fade=Math.max(0,Math.min(1,(2.7-Math.abs(x))*2.5,(1.82-Math.abs(y))*3));
-        range.push({i,j,a:Math.hypot(x,y+.5)*l,b:Math.hypot(x,y-.5)*l,alpha:fade*fade*(3-2*fade)});
+        const alpha=fade*fade*(3-2*fade);
+        uv.setY(i,.25+.5*alpha);
+        uv.setY(j,.25+.5*alpha);
+        range.push({i,j,a:Math.hypot(x,y+.5)*l,b:Math.hypot(x,y-.5)*l,alpha});
       }
     }
     const density=101325/(287.05*ep.take.kelvin);
@@ -465,24 +491,22 @@ export function microscope(world:T.Group) {
       const i=k-ep.a;
       return (delta[i]!*(1-u)+delta[i+1]!*u)*factor/Math.max(2*r,d);
     }
-    const palette=Array.from({length:257},(_,j)=>tint((j-128)/128));
     return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       for(const {i,j,a,b,alpha} of range){
         const p=(layer===2?0:pressure(frame,a,mouth))+(!end||layer===1?0:pressure(frame,b,end));
         const v=Math.max(-1,Math.min(1,p*l/.32));
-        const q=palette[Math.round(128+128*v)]!;
-        const red=q.r*alpha+.001*(1-alpha),green=q.g*alpha+.005*(1-alpha),blue=q.b*alpha+.011*(1-alpha);
+        const u=.5+v*(256/513); // ±1 at the end texel centres
         const z=v*.038*alpha;
-        color.setXYZ(i,red,green,blue);
+        uv.setX(i,u);
         vertices.setZ(i,z);
         if(i!==j){
-          color.setXYZ(j,red,green,blue);
+          uv.setX(j,u);
           vertices.setZ(j,z);
         }
       }
-      color.needsUpdate=vertices.needsUpdate=true;
+      uv.needsUpdate=vertices.needsUpdate=true;
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
-      const mic=V(1.18,0,.06).project(cam);
+      const mic=V(1.18,0,planeZ).project(cam);
       const d=Math.hypot(.5,1.18)*l;
       const p=(layer===2?0:pressure(frame,d,mouth))+(!end||layer===1?0:pressure(frame,d,end));
       leader(c,mic,w-12,h*.52,"At "+Math.round(d*100)+" cm",signed(1000*p,1)+" mPa",neg,true);

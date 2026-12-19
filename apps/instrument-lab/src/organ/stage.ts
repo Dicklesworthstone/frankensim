@@ -22,8 +22,10 @@ const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("thr
 device?.catch(()=>{}); // stage() reports the actual fallback once it has a canvas
 
 // Resolve the multisampled colour at presentation density.
-// Four bilinear footprints filter the metal highlights as well as coverage.
-// Sample in a single frame so orbit and pipe emission never share history.
+// MSAA covers silhouettes but a highlight can cross a pipe in less than
+// one pixel. Integrate the display-referred colour under a separable tent
+// in destination pixels, including when the source hits its pixel budget.
+// Stay within this frame so orbit and pipe emission never share history.
 function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanvasElement){
   const src=source.getContext("webgpu") as GPUCanvasContext;
   const dst=display.getContext("webgpu") as GPUCanvasContext;
@@ -38,14 +40,18 @@ function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanv
       let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
       return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p);
     }
+    fn energy(uv:vec2f)->vec3f {
+      let c=textureSampleLevel(colour,bilinear,uv,0).rgb;
+      return c*c;
+    }
+    fn row(uv:vec2f,dx:vec2f)->vec3f {
+      return energy(uv-dx)+2.0*energy(uv)+energy(uv+dx);
+    }
     @fragment fn integrate(v:Vertex)->@location(0) vec4f {
-      let d=fwidth(v.uv)*0.25;
-      let e=vec2f(d.x,-d.y);
-      let a=textureSampleLevel(colour,bilinear,v.uv+d,0).rgb;
-      let b=textureSampleLevel(colour,bilinear,v.uv-d,0).rgb;
-      let c=textureSampleLevel(colour,bilinear,v.uv+e,0).rgb;
-      let f=textureSampleLevel(colour,bilinear,v.uv-e,0).rgb;
-      return vec4f(sqrt((a*a+b*b+c*c+f*f)*0.25),1);
+      let dx=dpdx(v.uv)*0.5;
+      let dy=dpdy(v.uv)*0.5;
+      let sum=row(v.uv-dy,dx)+2.0*row(v.uv,dx)+row(v.uv+dy,dx);
+      return vec4f(sqrt(sum/16.0),1);
     }`});
   const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
     fragment:{module,entryPoint:"integrate",targets:[{format}]}});
@@ -69,16 +75,17 @@ function gallery() {
   for(let i=0;i<512;i++) {
     const x=i/512;
     const light = (c:number,w:number)=>Math.exp(-(((x-c)/w)**2));
-    windows[i]=(light(.065,.015)+light(.31,.022)+light(.8,.013))*5
-      + (light(.385,.006)+light(.71,.005)+light(.57,.007))*9;
-    rail[i]=2.7*light(.18,.066)+1.7*light(.91,.04);
+    // Broad banks of light. Needle-like panes repeat once per barrel,
+    // even on ranks where the entire diameter is below a screen pixel.
+    windows[i]=3.7*light(.31,.072)+4.2*light(.77,.062)+1.35*light(.55,.12);
+    rail[i]=2.45*light(.14,.096)+1.55*light(.93,.056);
   }
   for(let j=0;j<256;j++) {
-    const y=j/256, falloff=Math.exp(-(((y-.5)/.29)**4));
+    const y=j/256, falloff=Math.exp(-(((y-.60)/.28)**2));
     for(let i=0;i<512;i++) {
-      const warm=rail[i]!+.15*(1-y), sky=.04+windows[i]!*falloff;
+      const warm=rail[i]!*(.3+.7*falloff)+.13*(1-y), sky=.09+windows[i]!*falloff;
       const k=(j*512+i)*4;
-      data[k]=sky*.84+warm;data[k+1]=sky*.95+warm*.52;data[k+2]=sky*1.1+warm*.22;data[k+3]=1;
+      data[k]=sky*.77+warm;data[k+1]=sky*.92+warm*.57;data[k+2]=sky*1.16+warm*.28;data[k+3]=1;
     }
   }
   const tex = new T.DataTexture(data,512,256,T.RGBAFormat,T.FloatType);
@@ -122,12 +129,11 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   }
   const bank=new T.Group(), lab=new T.Group();
   scene.add(bank,lab);
-  const {tubes:pipes,keys,knobs,plaque,setGold,bodies,illuminate,upload}=buildCase(bank,take);
+  const {tubes:pipes,keys,knobs,plaque,setPolish,bodies,illuminate,upload}=buildCase(bank,take);
   bank.traverse(child=>{
     if(child instanceof T.Mesh)child.castShadow=child.receiveShadow=true;
   });
-  let material=take.stock==="gold";
-  if(material)setGold(true);
+  setPolish(take.stock==="gold",0);
   const divisions=take.keys.map(k=>Math.floor(+k/128)%3);
   const origins=pipes.map((_,i)=>keys.find(k=>+k.key===+take.keys[i]!%384)?.position);
   const ink=colours.map(c=>new T.Color(c));
@@ -238,14 +244,14 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return;
     camera.aspect=w/h;camera.updateProjectionMatrix();
-    const ceiling=Math.min(Math.sqrt(3.6e6/(w*h)),4096/Math.max(w,h));
+    const ceiling=Math.min(Math.sqrt(4.2e6/(w*h)),4096/Math.max(w,h));
     const density=Math.min(T.MathUtils.clamp(devicePixelRatio,1,3),ceiling);
-    const ratio=Math.min(Math.max(1.5,density),ceiling);
+    const ratio=Math.min(Math.max(2,density),ceiling);
     if(resolve){
       canvas.width=Math.round(w*density);
       canvas.height=Math.round(h*density);
     }
-    const scale=resolve?Math.min(Math.max(2,1.5*density),ceiling):ratio;
+    const scale=resolve?Math.min(Math.max(2.5,1.5*density),ceiling):ratio;
     renderer.setDrawingBufferSize(w,h,scale);
     overlay.width=paint.width=Math.round(w*ratio);
     overlay.height=paint.height=Math.round(h*ratio);
@@ -313,15 +319,16 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     const [adapter,factory,three]=await device;
     if (!adapter) throw Error("No WebGPU adapter");
     const Render=factory.createWebGPURendererClass(three,{
-      // Keep authored lighting, projected shadows and 4x coverage. This
-      // path applies normal-variance specular AA, multi-scatter and horizon
-      // occlusion without a temporal history or an automatic exposure change.
-      firstAdapter:{gpu,adapter},visualPreset:"parity",surfaceLighting:true,maxDraws:192,
+      // Forward Studio keeps 4x coverage, adds reversed floating-point
+      // depth, contact shading and soft shadows without temporal reprojection.
+      firstAdapter:{gpu,adapter},visualPreset:"studio",forwardStudio:true,
+      visualStaging:"none",autoIbl:"none",maxDraws:192,
     });
     const source=document.createElement("canvas");
     const r = new Render({canvas:source,antialias:true});
     r.toneMapping=T.ACESFilmicToneMapping;
-    r.toneMappingExposure=1;
+    // Non-unit exposure locks the Studio meter even while a pipe lights up.
+    r.toneMappingExposure=.94;
     await r.init();
     resolve=resolveFrame(r.backend.device,source,canvas);
     configure(r);
@@ -332,6 +339,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   } catch(e) { fallback(e); }
   const monitor = new ResizeObserver(()=>{resize();home(view);});
   monitor.observe(canvas.parentElement!);
+  let previousFrame:Promise<void>|undefined;
   function submit(present?:()=>void){
     const gpu=renderer as GPU;
     busy=true;
@@ -339,9 +347,14 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
       if(renderer!==gpu)return;
       resolve?.();
       present?.();
-      // A submitted command buffer is not a completed frame. Coalesce
-      // incoming probes until the device has consumed the current targets.
-      return gpu.backend.device.queue.onSubmittedWorkDone();
+      // Only one renderAsync can encode at a time. Let the GPU finish
+      // the previous frame during this one, then wait for that older
+      // fence before encoding another. At most two frames are in flight.
+      const older=previousFrame;
+      previousFrame=gpu.backend.device.queue.onSubmittedWorkDone().catch(error=>{
+        if(renderer===gpu)fallback(error);
+      });
+      return older;
     }).catch(fallback).finally(()=>{
       busy=false;
       if(missed||dirty)wake();
@@ -363,16 +376,13 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
       return;
     }
     const version=active.take;
-    if(material!==(active.stock==="gold")){
-      material=active.stock==="gold";
-      setGold(material);
-    }
     last=frame;dirty=false;
     lab.visible=!!moment;bank.visible=!moment;
     scene.background=moment?backdrop:theatre;
     // Keep the depth interval tight on the facade, but still allow
     // approaching an individual lip within a few centimetres.
-    camera.near=T.MathUtils.clamp(orbit.getDistance()*.06,.012,1);
+    const distance=orbit.getDistance();
+    camera.near=T.MathUtils.clamp(distance*.06,.012,1);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     pen.setTransform(1,0,0,1,0,0);pen.globalAlpha=1;
@@ -383,6 +393,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
       pen.scale(overlay.width/w,overlay.height/h);
       study(moment)(moment,pen,camera);
     } else {
+      setPolish(active.stock==="gold",canvas.height/(2*distance*Math.tan(camera.fov*Math.PI/360)));
       keyboard.clear();
       const pulled=soundingRanks(mic);
       knobs.forEach((knob,i)=>{
