@@ -32,6 +32,12 @@ try {
     // Hash every sample sent directly to the destination. Silence only
     // the test sink to leave the host's audio state untouched.
     window.starts=[];
+    window.stops=0;
+    const stop=AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.stop=function(...args){
+      window.stops++;
+      return stop.apply(this,args);
+    };
     const connect=AudioNode.prototype.connect,start=AudioBufferSourceNode.prototype.start;
     AudioNode.prototype.connect=function(target,...args) {
       if(this instanceof AudioBufferSourceNode && target===this.context.destination) {
@@ -43,7 +49,8 @@ try {
       return connect.call(this,target,...args);
     };
     AudioBufferSourceNode.prototype.start=function(...args) {
-      const item={offset:args[1],direct:this.direct,rate:this.buffer.sampleRate,
+      window.audioClock=this.context;
+      const item={when:args[0],offset:args[1],direct:this.direct,rate:this.buffer.sampleRate,
         repeat:this.loop,from:this.loopStart,to:this.loopEnd,
         samples:this.buffer.length,speed:this.playbackRate.value,channels:this.buffer.numberOfChannels};
       window.starts.push(item);
@@ -193,6 +200,63 @@ try {
     await page.waitForSelector("#loop[aria-busy=false]");
     await page.waitForSelector('#organ[aria-busy=false]');
   };
+  // G3. Cross a bar-loop boundary and change every lens on ONE source.
+  // The presented pipe frame must follow Web Audio, even after a slow GPU frame.
+  await page.click("#again");
+  const bars=JSON.parse(readFileSync(resolve(dir,"warm/take.json"),"utf8")).bars;
+  const end=bars[Number(await page.inputValue("#bars"))+3]/48000;
+  await page.locator("#seek").evaluate((el,t)=>{
+    el.value=String(t);el.dispatchEvent(new Event("input"));
+  },end-.9);
+  await page.click("#play");
+  await page.waitForFunction(()=>window.starts.at(-1).repeat);
+  const transport=()=>page.evaluate(()=>[starts.length,stops,document.querySelector("#play").getAttribute("aria-label"),
+    document.querySelector("#again").getAttribute("aria-pressed"),audioClock.state]);
+  const running=await transport();
+  assert.deepEqual(running.slice(2),["Pause","true","running"]);
+  const live=async lens=>{
+    await page.waitForSelector('#organ[data-ready="'+lens+'"][data-tick][aria-busy=false]');
+    const tick=await page.getAttribute("#organ","data-tick");
+    await page.waitForFunction(previous=>{
+      const {tick,pipe}=document.querySelector("#organ").dataset;
+      const {from,to,when,offset}=starts.at(-1);
+      const expected=from+(audioClock.currentTime-when+offset-from)%(to-from);
+      return pipe&&tick!==previous&&Math.abs(+tick/100-expected)<.15&&
+        Math.abs(parseFloat(document.querySelector("#step").textContent)-expected)<.15;
+    },tick);
+    assert.ok(await page.isHidden("#loop"));
+  };
+  const downloads=[];
+  const record=req=>downloads.push(req.url());
+  page.on("request",record);
+  for(const lens of ["jet","bore","work","air","spectrum","wind","keys","organ"]){
+    await page.click('[data-lens="'+lens+'"]');
+    assert.deepEqual(await transport(),running,lens);
+    if(["jet","bore","work","air"].includes(lens)){
+      await live(lens);
+      await shot("live-"+lens);
+    }else if(lens==="spectrum")await page.waitForSelector("#spectrum:visible");
+    else await page.waitForSelector('#organ[data-ready="'+lens+'"][aria-busy=false]');
+  }
+  await page.evaluate(()=>{
+    for(const name of ["air","work","jet","organ","bore","jet"])
+      document.querySelector('[data-lens="'+name+'"]').click();
+  });
+  await live("jet");
+  assert.deepEqual(await transport(),running);
+  page.off("request",record);
+  assert.deepEqual(downloads.filter(url=>/\.(bin|flac)($|\?)/.test(url)),[]);
+  assert.ok(await page.evaluate(()=>audioClock.currentTime-starts.at(-1).when>.9));
+  console.log("All 8 views plus rapid switches on one uninterrupted looping source");
+  await page.click("#play");
+  await page.click("#study");
+  await ready();
+  await page.click("#play");
+  await live("jet");
+  await page.click("#play");
+  await page.click("#again");
+  await page.click('[data-lens="organ"]');
+  await page.click('[data-at="21"]');
   for(const lens of ["keys","jet","bore","work","air"]){
     await page.click('[data-lens="'+lens+'"]');
     if(lens!=="keys")await ready();
@@ -366,8 +430,17 @@ try {
   for(const take of [gold,original,gold])await loopSwitch(()=>page.click("#gold"),take,"loft");
   assert.match(await page.innerText("#weight"),/\d+\.\d kg/);
   await shot("gold");
-  for(const id of Object.keys(gold.audio).filter(k=>k!=="loft"))
+  for(const id of Object.keys(gold.audio).filter(k=>k!=="loft")){
     await loopSwitch(()=>page.selectOption("#room",id),gold,id);
+    if(id==="larigot"){
+      const solo=await transport();
+      await page.click('[data-lens="bore"]');
+      await live("bore");
+      assert.equal(Math.floor(Number(await page.getAttribute("#organ","data-pipe"))/128),6);
+      await page.click('[data-lens="organ"]');
+      assert.deepEqual(await transport(),solo);
+    }
+  }
   console.log("Matched all",Object.keys(gold.audio).length,"gold recordings inside a four-bar loop");
   await page.click("#play");
   await page.click("#again");

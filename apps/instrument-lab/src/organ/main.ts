@@ -1,7 +1,7 @@
 import "./style.css";
-import { stage, colours,stopIds } from "./stage";
+import { stage, colours,stopIds,soundingRanks } from "./stage";
 import { performanceData, listen, compare, opening, wind, type Take } from "./take";
-import {bankOf,names,pitch,stops,type Lens} from "./study";
+import {bankOf,liveFrame,names,pitch,stops,type Lens} from "./study";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
@@ -19,6 +19,8 @@ const voices=Array.from(document.querySelectorAll<HTMLButtonElement>("#voices bu
 const roll=el("roll") as HTMLCanvasElement;
 const pretty=(s:number)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
 let lens:Lens="organ", selected=0, request=0;
+// A live close-up freezes on Pause until the listener opens a sampled attack.
+let following=false;
 const tabs=Array.from(document.querySelectorAll<HTMLButtonElement>("[data-lens]"));
 const studying=()=>lens!=="organ"&&lens!=="keys"&&lens!=="wind"&&lens!=="spectrum";
 const graph=el("spectrum") as HTMLCanvasElement;
@@ -137,13 +139,19 @@ function score(t:Take) {
 function inspect(t:number) {
   const {take,read}=data;
   const best=[-1,-1,-1], level=[0,0,0], next=[Infinity,Infinity,Infinity];
-  // Follow the strongest sounding pipe, including the release. When the
-  // rank is silent, inspect the next attack (or its last pipe at the end).
+  const pulled=following?soundingRanks(loadedRoom):undefined;
+  const ranks=voices.map((_,d)=>{
+    const wanted=rankFor(d);
+    return pulled&&!pulled.includes(wanted)?pulled.find(r=>r%3===d):wanted;
+  });
+  // A released pipe can ring louder than a new one with a flowing jet.
+  // When the rank is silent, inspect its next attack or its last pipe.
+  const followFlow=lens==="jet"&&following;
   take.keys.forEach((k,i)=>{
     const bank=Math.floor(+k/128);
     const d=bank%3;
-    if(bank!==rankFor(d))return;
-    const p=read(i,7);
+    if(bank!==ranks[d])return;
+    const p=followFlow?read(i,2):read(i,7);
     if(p>level[d]!) {level[d]=p;best[d]=i;}
     else if(!level[d]) {
       const events=take.events[k]!;
@@ -154,11 +162,21 @@ function inspect(t:number) {
   });
   voices.forEach((btn,d)=>{
     btn.querySelector("b")!.textContent=level[d]!>0?pitch(take.keys[best[d]!]!):"–";
-    btn.style.setProperty("--pct",Math.min(100,level[d]!/3)+"%");
+    const rms=best[d]===-1?0:read(best[d]!,7);
+    btn.style.setProperty("--pct",Math.min(100,rms/3)+"%");
     btn.setAttribute("aria-pressed",String(focus===d));
   });
-  const i=pinned>=0?pinned:best[focus]!, key=take.keys[i]!, colour=colours[focus]!;
+  // During a rest in the preferred part, follow a sounding part. Return
+  // automatically when the chosen hand or pedal enters again.
+  let tracked=focus;
+  if(following&&!level[focus]){
+    const peak=Math.max(...level);
+    if(peak)tracked=level.indexOf(peak);
+    else if(best[focus]===-1)tracked=best.findIndex(i=>i>=0);
+  }
+  const i=pinned>=0?pinned:best[tracked]!, key=take.keys[i]!, colour=colours[tracked]!;
   selected=i;
+  el("focus").textContent=following?names[bankOf(key)]!+" · "+pitch(key):studying()?"Inspect a voice":"Follow a voice";
   const [l,r,,slit,reach,lip]=take.bank[key]![0];
   const v=(j:number)=>read(i,j);
   el("note").textContent=pitch(key);
@@ -216,7 +234,7 @@ function draw(){
       if(bars.selectedIndex!==bar)bars.selectedIndex=bar;
       el("needle").style.left=100*p/duration+"%";seek.value=String(p);
     }
-    const moment=motion();
+    const moment=following?liveFrame(data,lens,selected,frame):motion();
     if(lens==="keys"||lens==="wind")keyboardScore(data.take,p);
     if(!studying()||moment)traces(data,p,selected,buffer,!!node||inMotion(),lens==="wind",moment);
     if(weather!==weatherAt(p)){weather=!weather;setLesson();}
@@ -236,16 +254,20 @@ function draw(){
   }
   if(node||inMotion())wake();
 }
+function studyButton(){
+  el("study").hidden=following&&!!node;
+  el("study").textContent=node?"Follow the air jet ↗":"Inspect an attack on this pipe ↗";
+}
 function pause() {
   offset=position();
   if(node){node.onended=null;node.stop();node.disconnect();node=undefined;}
+  studyButton();
   play.disabled=loadingTake();
   play.setAttribute("aria-label","Play");
   play.querySelector("path")!.setAttribute("d","M8 4L28 16 8 28Z");
 }
 function begin() {
   if(node)return;
-  if(studying())void view("organ");
   if(offset>=duration)offset=0;
   if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
   const source=ctx.createBufferSource();
@@ -255,13 +277,16 @@ function begin() {
   start=ctx.currentTime;
   source.onended=()=>{if(node===source){pause();offset=duration;wake();}};
   source.start(start,offset);node=source;
+  // Keep the chosen lens and invalidate any outstanding attack fetch.
+  if(studying()&&!following)void view(lens);
+  else studyButton();
   play.disabled=false;
   wake();
   play.setAttribute("aria-label","Pause");
   play.querySelector("path")!.setAttribute("d","M6 5h7v22H6ZM19 5h7v22h-7Z");
 }
 function jump(t:number){
-  if(studying())void view("organ");
+  if(studying()&&!following)void view("organ");
   const resume=!!node;
   pause();offset=t;
   wake();
@@ -356,7 +381,7 @@ async function select() {
         samples.add(new Option(names[d]+" · "+pitch(k),k));
       }
     }
-    if(studying()){
+    if(studying()&&!following){
       const current=motion();
       const moving=inMotion();
       const opened=view(lens,current?.episode.i??selected,current?.frame,current?.layer);
@@ -375,7 +400,7 @@ async function select() {
       metal=loadedAir==="gold";
       air.value=metal?"warm":loadedAir;room.value=loadedRoom;
       gold.disabled=play.disabled=false;
-      if(!motion()&&studying())void view("organ");
+      if(!following&&!motion()&&studying())void view("organ");
     }else el("retry").hidden=false;
   } finally {
     if(id===ticket){loading=undefined;resume=false;}
@@ -465,6 +490,7 @@ function selectRank(){
   // an entirely different note is sounding on the performance clock.
   updateRank();
   if(!data)return;
+  if(following){pin(-1);setLesson();return;}
   const key=pinned>=0?+data.take.keys[pinned]!:undefined;
   if(studying()&&key!==undefined&&Math.floor(key/128)%3===focus){
     const partner=data.take.keys.indexOf(String(128*rankFor(focus)+key%128));
@@ -549,6 +575,23 @@ const setLesson=()=>{
     q="Does the pipe gain energy overall?";
     body="Clockwise from the top, the dial looks back "+(layer===1?10:24)+" ms. Short blue intervals can sit inside a window with positive average power. The energy counter integrates the sampled exchange since this attack window began.";
   }
+  if(following){
+    if(lens==="jet"){
+      q="Where does the jet meet the lip?";
+      body="Follow the centre of the air sheet from the slit to the lip. Nine points trace how the jet bends. When this voice takes a breath, the view follows another flowing jet.";
+    }else if(lens==="bore"){
+      q="Where does the pressure swing?";
+      body="One key opens several pipes. Compare the pressure along two of them at the same instant. Blue is below atmospheric pressure and gold is above.";
+    }else if(lens==="work"){
+      q="Which way does energy flow?";
+      body="Read clockwise from the top into the past 0.96 s of this pipe. Gold marks power into the bore and blue marks power returned to the mouth. Each bar shows one instant.";
+    }else{
+      q="Which openings move the air?";
+      body="Gold points out of the pipe and blue points in. A stopped pipe can only radiate through its mouth. The microphone below picks up the sound after it travels through the air.";
+    }
+    body+=" The view follows the music in 10 ms steps. Pause to inspect an attack at 48 kHz.";
+    action="Next view →";
+  }
   el("question").textContent=q;el("explain").textContent=body;
   el("try").textContent=action;
 };
@@ -581,8 +624,11 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   if(!data)return;
   const seq=++request;
   lens=next;
-  const demo=studying();
-  if(demo&&page.classList.contains("recital"))expand(false);
+  closeStudy();
+  following=studying()&&(!!node||resume);
+  const demo=studying()&&!following;
+  studyButton();
+  if(studying()&&page.classList.contains("recital"))expand(false);
   el("layers").hidden=true;
   el("excursion").hidden=true;
   graph.hidden=next!=="spectrum";
@@ -591,7 +637,6 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   el("knobHint").hidden=next!=="keys";
   last=-1;
   el("response").hidden=true;
-  el("focus").textContent=demo?"Inspect a voice":"Follow a voice";
   el("voices").classList.toggle("compact",demo);
   const canvas=el("organ");
   canvas.dataset.lens=next;
@@ -601,14 +646,22 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   document.querySelector<HTMLElement>(".probe")!.hidden=demo;
   el("pin").hidden=next!=="organ"&&next!=="keys";
   el("field").hidden=next!=="organ";
-  el("home").hidden=demo;
+  el("home").hidden=studying();
   el("key").textContent=demo?
     ({jet:"25 jet sites · SI geometry",bore:"Blue −  0  + Gold · 460 Pa",work:"Bore exchange · 2 ms",air:"Direct wave · 2 sources"} as Record<string,string>)[next]!:
     lens==="keys"?"Key commands":lens==="wind"?"Key → jet · L/s":signed?"Blue − / red + · Pa":"Colour · bore RMS";
   scene?.refresh();
   wake();
+  // Navigation only changes presentation. The resident whole-score
+  // fields are already on the audio clock, including across bar loops.
+  if(following){
+    pin(-1);
+    el("key").textContent=({jet:"Jet centre · 9 sites",bore:"Blue −  0  + Gold · 460 Pa",
+      work:"Bore power · 0.96 s",air:"Flow · L/s"} as Record<string,string>)[next]!;
+    setLesson();
+    return;
+  }
   if(!demo){
-    closeStudy();
     if(next==="keys"||next==="spectrum")pin(-1);
     el("pin").hidden=next==="spectrum"||next==="keys";
     setLesson();
@@ -616,7 +669,6 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
       canvas.setAttribute("aria-busy","false");
     return;
   }
-  resume=false;pause();closeStudy();
   pin(i);setLesson();inspect(position());
   const take=data.take,k=take.keys[i]!;
   const pair=take.keys.indexOf(String(+k%384+(row===0?384:0)));
@@ -646,7 +698,7 @@ samples.onchange=()=>void view(lens,data.take.keys.indexOf(samples.value),-1,mot
 el("plus").onclick=()=>scene?.zoom(.78);
 el("minus").onclick=()=>scene?.zoom(1.28);
 el("reset").onclick=()=>scene?.reset();
-el("study").onclick=()=>void view("jet");
+el("study").onclick=()=>void view(following?lens:"jet",selected,-1);
 el("leadIn").onclick=async()=>{
   if(loadingTake())return;
   await ctx.resume();
@@ -668,6 +720,10 @@ el("hear").onclick=async()=>{
 };
 el("try").onclick=async()=>{
   if(!data||loadingTake())return;
+  if(following){
+    void view(lens==="jet"?"bore":lens==="bore"?"work":lens==="work"?"air":"jet");
+    return;
+  }
   if(lens==="wind"){
     const {pipe,start}=wind(data);
     if(pipe<0)return;

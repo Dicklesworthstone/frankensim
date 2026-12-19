@@ -1,9 +1,28 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import type {Episode} from "./take";
+import type {Episode,performanceData} from "./take";
 
 export type Lens = "organ"|"keys"|"wind"|"jet"|"bore"|"work"|"air"|"spectrum";
-export type Moment={lens:Lens;episode:Episode;frame:number;companion?:Episode;layer:number};
+export type Moment={lens:Lens;episode:Episode;frame:number;companion?:Episode;layer:number;live?:false};
+type LivePipe=Pick<Episode,"take"|"key"|"i">&{read:(column:number,tick:number)=>number};
+export type LiveFrame={lens:Lens;episode:LivePipe;frame:number;companion?:LivePipe;layer:0;live:true};
+export type Display=Moment|LiveFrame;
+
+// The overview records the END of each 10 ms interval. Tick 0 is rest.
+// Keep its units and columns separate from the high-rate attack clock.
+export function liveFrame({take,read}:Awaited<ReturnType<typeof performanceData>>,
+                          lens:Lens,index:number,frame:number):LiveFrame {
+  const pipe=(i:number):LivePipe=>({i,key:take.keys[i]!,take,read:(col,tick)=>read(i,col,tick-1)});
+  const episode=pipe(index);
+  const pair=lens==="bore"?take.keys.indexOf(String(+episode.key%384+(+episode.key<384?384:0))):-1;
+  return {lens,episode,companion:pair<0?undefined:pipe(pair),frame,layer:0,live:true};
+}
+
+export function powerAt(pipe:LivePipe,k:number){
+  const [,,width,,cut]=pipe.take.bank[pipe.key]![0];
+  const flow=pipe.read(3,k),speed=flow/(width*cut);
+  return {jet:pipe.read(5,k)*speed,loss:-pipe.read(6,k)*speed,bore:-pipe.read(8,k)*flow};
+}
 export const note=(n:number)=>["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][n%12]!+(Math.floor(n/12)-1);
 export const stops=["8′","8′","8′","2′","2′","4′","1⅓′"];
 export const names=["Right · 8′","Left · 8′","Pedal · 8′","Right · 2′","Left · 2′","Pedal · 4′","Right · 1⅓′"];
@@ -50,7 +69,7 @@ export function microscope(world:T.Group) {
   const lapis=new T.MeshStandardMaterial({color:0x113642,metalness:.5,side:T.DoubleSide});
   const applied=[tin,oak,brass,lapis];
   let token="",length=1;
-  let animate:(m:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>void;
+  let animate:(m:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>void;
   function add<M extends T.Material>(g:T.BufferGeometry,m:M,x:number,y:number,z=0){
     const obj=new T.Mesh(g,m);obj.position.set(x,y,z);world.add(obj);return obj;
   }
@@ -83,7 +102,7 @@ export function microscope(world:T.Group) {
         if(colour)rgb.needsUpdate=true;
       }};
   }
-  function pressureColumn(ep:Episode,x:number,h:number,r:number) {
+  function pressureColumn(ep:Episode|LivePipe,x:number,h:number,r:number) {
     const cap=ep.take.capped.includes(ep.key);
     add(new T.CylinderGeometry(r,r,h,48,1,true,Math.PI*.5,Math.PI),tin,x,0);
     for(const s of [-1,1]){
@@ -103,19 +122,20 @@ export function microscope(world:T.Group) {
     const rhoC=101325*Math.sqrt(1.4/(287.05*ep.take.kelvin));
     const cells=ep.take.bank[ep.key]![0][11];
     const cold=new T.Color(0x0ac1ff),warm=new T.Color(0xffb246),colour=new T.Color();
+    const pressure="read" in ep?(f:number,j:number)=>ep.read(8+j,f):(f:number,j:number)=>ep.at(f,13+j);
     return (f:number,layer:number)=>{
       for(let j=0;j<64;j++){
         const k=(j+.5)/4, base=Math.floor(k), t=k-base;
-        const p=ep.at(f,13+base)*(1-t)+ep.at(f,14+base)*t;
+        const p=pressure(f,base)*(1-t)+pressure(f,base+1)*t;
         // Velocity probes live at edge centres, not on pressure nodes.
         const e=Math.max(0,Math.min(15,k-8/cells)),u=Math.floor(e);
-        const velocity=ep.at(f,30+u)*(1-e+u)+ep.at(f,30+Math.min(15,u+1))*(e-u);
+        const velocity="read" in ep?0:ep.at(f,30+u)*(1-e+u)+ep.at(f,30+Math.min(15,u+1))*(e-u);
         const v=(layer===0||layer===3?p:.5*(p+(layer===1?1:-1)*rhoC*velocity))/460;
         slices.paint(j,colour.setHex(0x04101a).lerp(v>0?warm:cold,Math.min(1,Math.abs(v)**.72)));
       }
       slices.upload(false);
-      arrows.mesh.visible=layer===0;
-      if(!arrows.mesh.visible)return;
+      arrows.mesh.visible=layer===0&&!("read" in ep);
+      if(!arrows.mesh.visible||"read" in ep)return;
       for(let j=0;j<16;j++){
         const v=ep.at(f,30+j),size=Math.abs(v)>.003?1:0;
         const height=h/16*Math.min(.95,Math.sqrt(Math.abs(v)));
@@ -126,7 +146,7 @@ export function microscope(world:T.Group) {
       arrows.upload(true,false);
     };
   }
-  function bores(m:Moment) {
+  function bores(m:Display) {
     const ep=m.episode, other=m.companion;
     const l=ep.take.bank[ep.key]![0][0], l2=other?ep.take.bank[other.key]![0][0]:0;
     length=Math.max(l,l2);
@@ -139,13 +159,13 @@ export function microscope(world:T.Group) {
     });
     const peak=Math.max(...tubes.map(t=>t.p.take.walls?.[t.p.key]?.peakM??0));
     const point=new T.Vector3();
-    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+    return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       tubes.forEach(({p,x,h:span,len,radius,draw},i)=>{
         draw(frame,layer);
         // Separate the two profiles from the pressure column so the
         // enlarged inward stroke cannot cross the axis of a small pipe.
-        if(layer===3&&peak>0){
+        if(layer===3&&peak>0&&"at" in p){
           const extent=.15/peak;
           c.save();
           for(const side of [-1,1]){
@@ -174,21 +194,23 @@ export function microscope(world:T.Group) {
         const tip=V(x,span/2).project(cam);
         const right=i>0;
         leader(c,tip,right?w-12:12,right?h*.23:h*.19,tag,pitch(p.key)+" · "+Math.round(len*1000)+" mm",pos,right);
-        if(layer===3){
+        if(layer===3&&"at" in p){
           const d=p.at(frame,79);
           const pt=V(x+(right?1:-1)*(radius+.17+.15*d/peak),0).project(cam);
           leader(c,pt,right?w-12:12,h*(right?.68:.60),"Mid-wall",signed(d*1e9,3)+" nm",mint,right);
           return;
         }
         const pt=V(x,stopped?span/2:0).project(cam);
+        const pressure="read" in p?p.read(stopped?24:16,frame):p.at(frame,stopped?29:21);
         leader(c,pt,right||!other?w-12:12,right?h*.66:h*.59,
-            stopped?"Cap · total":"Mid · total",signed(p.at(frame,stopped?29:21))+" Pa",neg,right||!other);
-        if(!other&&w>415)leader(c,V(x,-span/2).project(cam),12,h*.77,"Mouth flow",signed(1000*p.at(frame,3),2)+" L/s",mint);
+            stopped?"Cap · total":"Mid · total",signed(pressure)+" Pa",neg,right||!other);
+        if(!other&&w>415)leader(c,V(x,-span/2).project(cam),12,h*.77,"Mouth flow",
+          signed(1000*("read" in p?p.read(3,frame):p.at(frame,3)),2)+" L/s",mint);
       });
     };
   }
 
-  function lip(m:Moment) {
+  function lip(m:Display) {
     const ep=m.episode,[,,width,slit,cut,offset,channel,wall]=ep.take.bank[ep.key]![0];
     const unit=1.78/cut, d=Math.min(1.26,width*unit), e=unit*offset;
     const foot=-.89, line=.89;
@@ -210,14 +232,21 @@ export function microscope(world:T.Group) {
       const obj=add(new T.SphereGeometry(1,10,7),new T.MeshBasicMaterial({color:0x59d5ed}),0,foot+i*1.78/24,d*.5+.008);
       return obj;
     });
-    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
-      const at=(j:number)=>ep.at(frame,j);
+    return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      const speed="read" in ep?ep.read(1,frame):ep.at(frame,1);
+      const flow="read" in ep?ep.read(2,frame):ep.at(frame,2);
+      // The full performance stores every third site of the 25-site sheet.
+      const centre=(i:number)=>{
+        if("at" in ep)return ep.at(frame,46+i);
+        const j=Math.floor(i/3),a=ep.read(25+j,frame);
+        return i%3?a+(ep.read(26+j,frame)-a)*(i%3)/3:a;
+      };
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       const p=jet.getAttribute("position");
-      const sounding=at(1)>.02;
+      const sounding=speed>.02;
       sheet.visible=sounding&&layer===0;
       for(let i=0;i<=24;i++){
-        const x=at(46+i)*unit, y=foot+i*1.78/24;
+        const x=centre(i)*unit, y=foot+i*1.78/24;
         for(let k=0;k<=8;k++)p.setXYZ(9*(24-i)+k,x,y,d*(k/8-.5));
         // Ellipses show the Bickley half-width on the cut face.
         const dot=fluid[i]!;
@@ -238,23 +267,24 @@ export function microscope(world:T.Group) {
           c.beginPath();
           for(let i=0;i<=24;i++){
             const b=.45*slit+.08748866*cut*i/24;
-            const pt=V((at(46+i)+j*b/6)*unit,foot+i*1.78/24,d*.5).project(cam);
+            const pt=V((centre(i)+j*b/6)*unit,foot+i*1.78/24,d*.5).project(cam);
             c.lineTo(w*(1+pt.x)*.5,h*(1-pt.y)*.5);
           }
           c.stroke();
         }
         c.restore();
       }
-      leader(c,V(at(70)*unit,line,d*.5).project(cam),12,h*.22,"Jet − lip",signed((at(70)-offset)*1000,2)+" mm",neg);
+      leader(c,V(centre(24)*unit,line,d*.5).project(cam),12,h*.22,"Jet − lip",sounding?signed((centre(24)-offset)*1000,2)+" mm":"Wind off",neg);
       leader(c,V(e,line,d*.5).project(cam),w-12,h*.17,"Upper lip",(offset*1000).toFixed(2)+" mm",pos,true);
-      leader(c,V(0,foot,d*.5).project(cam),12,h*.69,"Flue exit",at(1).toFixed(1)+" m/s",mint);
-      leader(c,V(at(70)*unit,line,d*.5).project(cam),w-12,h*.51,"Enters bore",at(2)>1e-10?(100*at(5)/at(2)).toFixed(1)+"%":"Wind off",pos,true);
+      leader(c,V(0,foot,d*.5).project(cam),12,h*.69,"Flue exit",speed.toFixed(1)+" m/s",mint);
+      leader(c,V(centre(24)*unit,line,d*.5).project(cam),w-12,h*.51,"read" in ep?"Jet flow":"Enters bore",
+        "read" in ep?(1000*flow).toFixed(2)+" L/s":flow>1e-10?(100*ep.at(frame,5)/flow).toFixed(1)+"%":"Wind off",pos,true);
     };
   }
-  function work(m:Moment) {
-    const ep=m.episode;
-    const work=new Float64Array(ep.b-ep.a+1);
-    for(let j=0;j<work.length-1;j++)work[j+1]=work[j]!-ep.at(ep.a+j,8)/ep.take.rate;
+  function work(m:Display) {
+    const work=new Float64Array(m.live?0:m.episode.b-m.episode.a+1);
+    if(!m.live)for(let j=0;j<work.length-1;j++)
+      work[j+1]=work[j]!-m.episode.at(m.episode.a+j,8)/m.episode.take.rate;
     const ring=add(new T.TorusGeometry(.84,.049,12,96),brass,0,.15);
     add(new T.CylinderGeometry(.80,.80,.12,66).rotateX(Math.PI/2),lapis,0,.15);
     const bars=band(new T.BoxGeometry(.037,1,.046),96);
@@ -262,7 +292,8 @@ export function microscope(world:T.Group) {
     const matrix=new T.Matrix4(),size=V(1,1,1);
     const positive=new T.Color(pos),negative=new T.Color(neg);
     const values=new Float64Array(96);
-    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+    return (now:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      const {frame,layer}=now;
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       // Power delivered TO the bore has the opposite sign to the duct
       // force acting on the mouth plug.
@@ -271,12 +302,12 @@ export function microscope(world:T.Group) {
       let peak=1e-10;
       for(let i=0;i<96;i++){
         let v=0;
-        if(turbulent)v=ep.at(frame-i,11);
-        else for(let j=0;j<stride;j++)v-=ep.at(frame-i*stride-j,8);
+        if(now.live)v=powerAt(now.episode,frame-i).bore;
+        else if(turbulent)v=now.episode.at(frame-i,11);
+        else for(let j=0;j<stride;j++)v-=now.episode.at(frame-i*stride-j,8);
         values[i]=v/stride;peak=Math.max(peak,Math.abs(v/stride));
       }
-      const n=frame-ep.a+1;
-      const mean=(work[n]!-work[Math.max(0,n-window)]!)*ep.take.rate/Math.min(n,window);
+      const n=frame-(now.live?0:now.episode.a)+1;
       angle.forEach((a,j)=>{
         const v=values[j]!;
         const length=.005+.485*Math.abs(v)/peak,radius=.86+length/2;
@@ -290,6 +321,17 @@ export function microscope(world:T.Group) {
       ring.updateMatrixWorld();
       const centre=V(0,.15,.13).project(cam);
       const x=w*(centre.x+1)/2,y=h*(1-centre.y)/2;
+      if(now.live){
+        const p=powerAt(now.episode,frame);
+        c.save();c.textAlign="center";c.fillStyle=p.bore>=0?pos:neg;
+        c.font="600 13px system-ui";c.fillText(p.bore>=0?"Into bore":"From bore",x,y-9);
+        c.font="600 16px ui-monospace,monospace";c.fillText(watt(p.bore),x,y+14);c.restore();
+        leader(c,V(0,1.02,.1).project(cam),12,h*.17,"Jet drive",watt(p.jet),mint);
+        leader(c,V(.79,-.29,.1).project(cam),w-12,h*.67,"Vortex loss",watt(p.loss),pos,true);
+        return;
+      }
+      const ep=now.episode;
+      const mean=(work[n]!-work[Math.max(0,n-window)]!)*ep.take.rate/Math.min(n,window);
       if(turbulent){
         const power=values[0]!;
         const card=ep.take.bank[ep.key]![0];
@@ -352,13 +394,40 @@ export function microscope(world:T.Group) {
     };
   }
 
-  function air(m:Moment) {
-    const ep=m.episode;
-    const [l,r]=ep.take.bank[ep.key]![0], stopped=ep.take.capped.includes(ep.key);
-    const speed=Math.sqrt(1.4*287.05*ep.take.kelvin);
+  function air(m:Display) {
+    const {key,take}=m.episode;
+    const [l,r]=take.bank[key]![0], stopped=take.capped.includes(key);
+    const speed=Math.sqrt(1.4*287.05*take.kelvin);
     const tube=add(new T.CylinderGeometry(r/l,r/l,1,36,1,true),tin,0,0);
     for(const s of [-1,1])add(new T.TorusGeometry(r/l,.012,7,36).rotateX(Math.PI/2),brass,0,s*.5);
     if(stopped)add(new T.CylinderGeometry(r/l,r/l,.07,36),oak,0,.5);
+    // The overview resolves signed source flow, not retarded pressure.
+    // Draw two fans of outward / inward arrows at the actual ports.
+    if(m.live){
+      const spokes=band(new T.ConeGeometry(.028,1,8),32);
+      const matrix=new T.Matrix4(),scale=V(1,1,1);
+      const out=new T.Color(pos),into=new T.Color(neg);
+      return ({frame}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+        const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+        for(const side of [0,1]){
+          const y=side-.5,q=1000*m.episode.read(3+side,frame);
+          const extent=Math.min(.72,.66*Math.sqrt(Math.abs(q)));
+          for(let j=0;j<16;j++){
+            const a=(j+.5)*Math.PI/8;
+            const radius=.10+extent/2;
+            if(!q)matrix.makeScale(0,0,0);
+            else matrix.makeRotationZ(a+(q<0?Math.PI:0)).scale(scale.set(1,extent,1))
+              .setPosition(-radius*Math.sin(a),y+radius*Math.cos(a),.06);
+            spokes.place(16*side+j,matrix);
+            spokes.paint(16*side+j,q<0?into:out);
+          }
+          leader(c,V(0,y,.06).project(cam),side?w-12:12,h*(side?.17:.68),
+            side?stopped?"Stopped":"Open end":"Mouth",signed(q,2)+" L/s",q<0?neg:pos,!!side);
+        }
+        spokes.upload();
+      };
+    }
+    const ep=m.episode;
     const grid=new T.PlaneGeometry(5.4,3.64,188,128);
     const vertices=grid.getAttribute("position");
     const color=new T.BufferAttribute(new Float32Array(vertices.count*3),3);
@@ -379,7 +448,7 @@ export function microscope(world:T.Group) {
       return ((ep.at(k+1,col)-ep.at(k-1,col))*(1-u)+(ep.at(k+2,col)-ep.at(k,col))*u)*factor/Math.max(2*r,d);
     }
     const palette=Array.from({length:257},(_,j)=>tint((j-128)/128));
-    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+    return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       for(let i=0;i<range.length;i++){
         const a=range[i]![0]!,b=range[i]![1]!;
         const p=(layer===2?0:pressure(frame,a,3))+(stopped||layer===1?0:pressure(frame,b,4));
@@ -400,8 +469,8 @@ export function microscope(world:T.Group) {
       tube.visible=true;
     };
   }
-  return (m:Moment)=>{
-    const id=m.episode.take.take+m.episode.key+m.lens;
+  return (m:Display)=>{
+    const id=m.episode.take.take+(m.live&&m.lens==="work"?"":m.episode.key)+m.lens+(m.live?"-score":"");
     if(id!==token){
       token=id;
       const metal=!!m.episode.take.sheet;

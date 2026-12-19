@@ -1,5 +1,5 @@
 import {wind,type performanceData} from "./take";
-import {bankOf, names, pitch, type Moment} from "./study";
+import {bankOf, names, pitch, powerAt, type Display} from "./study";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 type Sample=(frame:number)=>number;
@@ -74,12 +74,12 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     visible=!!entry?.isIntersecting;previous="";wake();
   },{rootMargin:"100px"}).observe(el("traceHead").parentElement!);
   let source:WeakRef<AudioBuffer>|undefined;
-  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,supply:boolean,m?:Moment)=>{
+  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,supply:boolean,m?:Display)=>{
     // Skip offscreen animation, but keep the paused plots and their
     // accessible outputs on the same sample as the inspector.
     if(!visible&&advancing)return;
     const index=Math.floor(seconds*100+1e-9);
-    const stamp=[i,supply,m?.lens,m?.layer,m?.frame??index].join("-");
+    const stamp=[i,supply,m?.lens,m?.live,m?.layer,m?.frame??index].join("-");
     const changed=source?.deref()!==buffer;
     if(stamp===previous&&!changed)return;
     if(changed)source=new WeakRef(buffer);
@@ -95,6 +95,35 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       voices.forEach((row,d)=>graphs[d]!(["Right hand","Left hand","Pedal"][d]!,"L/s",
         k=>row[k]!,start,start+200,index,k=>jump(k/100),true,max,tones[(d+2)%3]!));
       el("readHelp").textContent="Each part sums the jets of all its ranks on the same scale. Power at the feet is pressure times flow, summed over the pipes. These readings use the rounded 10 ms probes, even when listening to one stop. Tap a trace to seek.";
+    }else if(m?.live){
+      const {episode:ep,companion}=m;
+      const start=Math.max(0,Math.min(data.take.count/480-199,index-140));
+      const draw=(j:number,label:string,unit:string,sample:Sample)=>
+        graphs[j]!(label,unit,sample,start,start+200,index,k=>jump(k/100));
+      el("period").textContent="2 s · 100 Hz";
+      if(m.lens==="jet"){
+        const lip=ep.take.bank[key]![0][5];
+        draw(0,"Jet past lip","mm",k=>1000*(ep.read(33,k)-lip));
+        draw(1,"Jet flow","L/s",k=>1000*ep.read(2,k));
+        draw(2,"Mouth pressure","Pa",k=>ep.read(8,k));
+      }else if(m.lens==="work"){
+        draw(0,"Jet drive","mW",k=>1000*powerAt(ep,k).jet);
+        draw(1,"Vortex loss","mW",k=>1000*powerAt(ep,k).loss);
+        draw(2,"Into bore","mW",k=>1000*powerAt(ep,k).bore);
+      }else if(m.lens==="bore"){
+        draw(0,"Mouth","Pa",k=>ep.read(8,k));
+        draw(1,"Mid-bore","Pa",k=>ep.read(16,k));
+        if(companion)draw(2,pitch(companion.key)+" mid-bore","Pa",k=>companion.read(16,k));
+        else draw(2,"Far end","Pa",k=>ep.read(24,k));
+      }else{
+        draw(0,"Mouth flow","L/s",k=>1000*ep.read(3,k));
+        draw(1,"End flow","L/s",k=>1000*ep.read(4,k));
+        const audio=buffer.getChannelData(0),near=Math.min(start*480,audio.length-96000);
+        graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
+          k=>2*(audio[k]??0),near,near+96000,Math.round(seconds*48000),k=>jump(k/48000));
+        el("period").textContent="2 s · 100 Hz / mic 48 kHz";
+      }
+      el("readHelp").textContent="Each trace has its own scale. The pipe snapshots are 10 ms apart and miss faster oscillations. Tap to seek or pause and inspect an attack to see individual cycles.";
     }else if(m){
       const {episode:ep,frame,lens}=m;
       const col=(j:number,mult=1)=>(f:number)=>ep.at(f,j)*mult;

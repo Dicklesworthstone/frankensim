@@ -1,7 +1,7 @@
 import * as T from "three";
 import {buildCase} from "./joinery";
 import {chapel} from "./chapel";
-import {microscope,leader,pitch,stops,type Lens,type Moment} from "./study";
+import {microscope,leader,pitch,stops,type Lens,type Display} from "./study";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Take } from "./take";
 
@@ -50,6 +50,10 @@ export const stopIds=["stop0","stop1","stop2","stop3","stop4","flute","larigot"]
 const auditions:Record<string,number[]>={
   right:[0,3,6],left:[1,4],pedal:[2,5],octaves:[3,4],foundation:[0,1,2],trio:[0,1,2,3,4]
 };
+export function soundingRanks(mic:string){
+  const single=stopIds.indexOf(mic);
+  return single>=0?[single]:auditions[mic];
+}
 export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLElement,
                             onPick:(i:number)=>void,onStop:(i:number)=>void,wake:()=>void) {
   const scene = new T.Scene();
@@ -245,7 +249,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   monitor.observe(canvas.parentElement!);
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
-                selected:number,lens:Lens,row:number,mic:string,active:Take,moment?:Moment) {
+                selected:number,lens:Lens,row:number,mic:string,active:Take,moment?:Display) {
     if(busy){missed=true;return;}
     const keysView=lens==="keys",supply=lens==="wind";
     if(currentLens!==lens){
@@ -272,8 +276,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       study(moment)(moment,pen,camera);
     } else {
       keyboard.clear();
-      const single=stopIds.indexOf(mic);
-      const pulled=single>=0?[single]:auditions[mic];
+      const pulled=soundingRanks(mic);
       knobs.forEach((knob,i)=>{
         knob.position.z=(!pulled||pulled.includes(i)) ? .978 : .905;
       });
@@ -376,6 +379,13 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       output.drawImage(paint,0,0);
       canvas.dataset.ready=lens;
       canvas.dataset.shown=version;
+      if(moment?.live){
+        canvas.dataset.tick=String(frame);
+        canvas.dataset.pipe=moment.episode.key;
+      }else{
+        delete canvas.dataset.tick;
+        delete canvas.dataset.pipe;
+      }
       if(canvas.getAttribute("aria-busy")!=="false")canvas.setAttribute("aria-busy","false");
     };
     if ("renderAsync" in renderer) {
