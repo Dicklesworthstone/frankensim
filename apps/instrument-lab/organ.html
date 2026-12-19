@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<meta name="theme-color" content="#0a1416">
+<title>Pipe organ · Bach BWV 525 · FrankenSim</title>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <div class="eyebrow"><svg width="25" height="20" viewBox="0 0 25 20" fill="currentColor" aria-hidden="true"><path d="M1 19V7h3v12zm5 0V4h3v15zm5 0V0h3v19zm5 0V4h3v15zm5 0V7h3v12z"/></svg> FrankenSim &nbsp; / &nbsp; Pipe organ</div>
+    <h1>Organ Sonata No. 1 <i>in E-flat</i></h1>
+    <div class="byline">Johann Sebastian Bach <span>·</span> BWV 525 <span>·</span> I. Allegro</div>
+  </div>
+  <aside>
+    <label>Listener<select id="room"><option value="nave">Church nave</option><option value="chamber">Recital room</option><option value="direct">Direct path</option></select></label>
+    <label>Air temperature<select id="air"><option value="warm">20 °C · tuned</option><option value="cold">0 °C · unretuned</option></select></label>
+  </aside>
+</header>
+<section class="gallery">
+  <article>
+    <canvas id="organ" aria-label="Orbit with a drag, pinch or scroll to zoom into the five ranks"></canvas>
+    <div class="topline"><button id="home">↺ &nbsp;Full organ</button><button id="field" aria-pressed="false">Show signed pressure</button></div>
+    <div id="pin"><span>Tap a pipe to follow it</span><button id="attack" hidden>Next attack →</button><button id="unpin" hidden>Release</button></div>
+    <div class="legend"><span id="key">Colour · bore RMS</span><span id="gpu">Starting 3D…</span></div>
+  </article>
+  <section class="inspector">
+    <div class="cap">Follow a voice <button id="rank" aria-pressed="false">8′ · switch to 2′</button></div>
+    <div id="voices">
+      <button><span>Right hand</span><b></b><em></em></button>
+      <button><span>Left hand</span><b></b><em></em></button>
+      <button><span>Pedal</span><b></b><em></em></button>
+    </div>
+    <div class="probe">
+      <div class="cap">Inside the pipe <span class="stepper"><button id="back" aria-label="Back 10 milliseconds">‹</button><span id="step"></span><button id="next" aria-label="Forward 10 milliseconds">›</button></span></div>
+      <div class="measure"><strong id="note"></strong><span id="size"></span></div>
+      <svg id="plot" viewBox="0 0 300 120" role="img" aria-label="Air jet deflection relative to the lip and signed bore pressure from mouth to open end">
+        <g fill="none" stroke="#47575b">
+          <path d="M3 20V96H77V20M40 20V96M97 20V96H297V20M97 58H297" stroke-dasharray="3 3"/>
+          <path d="M97 20H297M97 96H297M4 96H35M45 96H76"/>
+        </g>
+        <path id="lip" fill="#edc080"/>
+        <path id="jet" stroke-width="3.5" fill="none" stroke-linejoin="round"/>
+        <path id="wave" stroke-width="2" fill-opacity=".17"/>
+        <g fill="#a4b7b8" font-size="10" font-family="monospace">
+          <text x="3" y="12">Jet · mm</text><text x="97" y="12">Bore · Pa</text>
+          <text x="3" y="112">−48</text><text x="58" y="112">+48</text>
+          <text x="97" y="112">Mouth</text><text x="249" y="112">Open end</text>
+          <text x="274" y="12">±500</text>
+        </g>
+      </svg>
+      <dl><div><dt>Foot</dt><dd id="wind"></dd></div><div><dt>Jet force</dt><dd id="force"></dd></div><div><dt>Bore RMS</dt><dd id="rms"></dd></div>
+      <div><dt>Jet speed</dt><dd id="speed"></dd></div><div><dt>Mouth flow</dt><dd id="mouth"></dd></div><div><dt>End flow</dt><dd id="end"></dd></div></dl>
+    </div>
+  </section>
+</section>
+<section class="deck">
+  <div class="transport"><button id="play" aria-label="Play" disabled><svg viewBox="0 0 32 32"><path d="M8 4L28 16 8 28Z"/></svg></button>
+    <div><strong id="elapsed">0:00</strong><small id="duration">3:02</small></div></div>
+  <div class="scroll">
+    <canvas id="roll" aria-hidden="true"></canvas>
+    <span id="needle"></span>
+    <input aria-label="Position in seconds" type="range" min="0" max="182" value="0" step=".01" id="seek">
+  </div>
+</section>
+<footer>
+  <span id="status" role="status">Loading pipe measurements…</span>
+  <div class="jumps"><button data-at="0">Opening</button><button data-at="21">Turn</button><button data-at="96">Answer</button><button data-at="167">Cadence</button></div>
+</footer>
+<details>
+  <summary>About this performance &amp; the physics</summary>
+  <div class="notes">
+    <div><h2>Three voices</h2><p>Two manuals and a pedal rank play 1,593 notes. Both hands also open small pipes two octaves higher, the 2′ stops in front. Select a voice to zoom in. Switch between 8′ and 2′ to inspect either rank. The readout follows its strongest ringing pipe, then previews the next key.</p><p>Drag to orbit, scroll to zoom and click the roll to seek. Tap a pipe to inspect it through release. Next attack jumps to 100 ms before its next opening, wrapping at the end. Space plays or pauses. The roll shows key times. A sounding pipe can linger after release.</p>
+    <p>Score from <a href="https://suzumidi.com/en/bach3.htm" target="_blank" rel="noopener">Kaoru Suzuki</a>. Listening reference by <a href="https://www.youtube.com/watch?v=5IEdxxGA8Nk" target="_blank" rel="noopener">Marie-Claire Alain</a>. This interpretation has its own registration, timing and acoustic.</p></div>
+    <div><h2>From wind to sound</h2><p>Foot pressure drives an air jet against a lip. The jet exchanges flow with an open resonator. The microphone hears the mouth, open end and edge noise at six metres in front of the chest. Switch between direct sound and two model rooms with the same sources.</p>
+    <p>Cool the air to hear the entire score solved again with unchanged pipe lengths. The slower waves lower the pitch. Both takes use the same physical scale, 2 Pa at full scale, with no gain matching or EQ.</p></div>
+    <div><h2>Reading the fields</h2><p>Offline playback. Every 10 ms the display samples nine jet positions and seventeen bore pressures. The gold triangle marks the lip. Colour tracks mid-bore RMS over the last interval. Signed mode projects the seventeen pressures through the metal. Red shows compression and blue shows rarefaction. Both flows are positive outwards.</p>
+    <p>Use the arrows beside the time to step through snapshots. These cannot resolve individual audio cycles. The microphone hears the pipe later, after sound travels.</p>
+    <p>Independent pipes, idealised supply and rectangular rooms. Casework is illustrative. No shared reservoir, structural vibration or reconstruction of the recorded organ. Take <code id="digest"></code>.</p></div>
+  </div>
+</details>
+</main>
+<script type="module" src="./src/organ/main.ts"></script>
+</body></html>

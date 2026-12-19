@@ -142,12 +142,18 @@ HEADERS = f"""/{SITE}/data/audio/*
 """
 
 
+ORGAN_STUDIO = dict(label="BWV 525", heading="Pipe organ in motion", height=1080,
+                    title="Bach’s first organ sonata on five ranks of open flue pipes")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", type=Path, default=DEFAULT_DATA)
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--tosca", nargs=2, type=Path, metavar=("WARM", "DRY"),
                     help="Build the clarinet studio from two verified wind takes")
+    ap.add_argument("--organ", nargs=2, type=Path, metavar=("WARM", "COLD"),
+                    help="Build the organ studio from two BWV 525 exports")
     args = ap.parse_args()
     data, out = args.data, DIST / SITE
     out.mkdir(parents=True, exist_ok=True)
@@ -165,6 +171,11 @@ def main() -> None:
         built = subprocess.check_output(["node", str(builder), *map(str, args.tosca),
                                          str(out / "clarinet")], text=True, timeout=120)
         app_files.extend("clarinet/" + name for name in json.loads(built))
+    if args.organ:
+        builder = APP.parent / "instrument-lab" / "tools" / "organ_build.mjs"
+        built = subprocess.check_output(["node", str(builder), str(out / "organ"),
+                                         *map(str, args.organ)], text=True, timeout=120)
+        app_files.extend("organ/" + name for name in json.loads(built))
     page = (APP / "index.html").read_text()
     marker = '<link rel="preconnect"'
     if marker not in page:
@@ -217,6 +228,8 @@ def main() -> None:
         if args.tosca and rel == Path("family/clarinet.json"):
             doc["studio"] = dict(label="Tosca", heading="Clarinet in motion", height=1180,
                                  title="Puccini’s E lucevan le stelle on a simulated clarinet")
+        if args.organ and rel == Path("family/organ.json"):
+            doc["studio"] = ORGAN_STUDIO
         dst = out / "data" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
