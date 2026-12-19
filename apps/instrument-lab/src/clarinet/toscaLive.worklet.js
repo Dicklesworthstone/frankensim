@@ -1,6 +1,6 @@
 // One continuous warm clarinet. The worker supplies short blocks directly
 // to the audio thread. A slow GPU or a busy page cannot schedule the notes.
-const block=128, width=495, frames=4*block;
+const block=128, width=495, frames=4*block, pages=8;
 const spot=block+16*width+29*block;
 export function instrument({wasm,flags,support,seats,notes}){
   const api=new WebAssembly.Instance(wasm,{}).exports;
@@ -69,7 +69,10 @@ if(typeof registerProcessor==="function"){
     process(_,outputs){
       const audio=outputs[0][0];
       for(let pos=0;pos<audio.length;){
-        if(!this.started && this.queue.length<5)return true;
+        // A view change may occupy the worker soon after the attack.
+        // Bank the whole pool at startup. After an underrun, also let
+        // a short final tail through even if it cannot fill the queue.
+        if(!this.started && this.queue.length<pages && !this.queue.some(p=>p.last))return true;
         const page=this.queue[0];
         if(!page){
           this.started=false;
@@ -95,7 +98,7 @@ if(typeof registerProcessor==="function"){
     const engine=instrument(config),output=config.port;
     // Reserve headroom for scheduling stalls while compiling the 3D
     // views. Never synthesize more than eight pages (85 ms) ahead.
-    const pool=Array.from({length:8},()=>new ArrayBuffer(4*(frames+width)));
+    const pool=Array.from({length:pages},()=>new ArrayBuffer(4*(frames+width)));
     let serial=0;
     function pump(){
       while(pool.length && engine.active()){
