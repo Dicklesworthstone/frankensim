@@ -4,7 +4,7 @@ use fs_plate::{
     shell::{
         ReferenceDensityMoments, ShellMesh, ShellSupport,
         junction::{
-            BeamOnShell, ShellComponent, TieBudget, TieSide,
+            BeamOnShell, BeamSectionClass, ShellComponent, TieBudget, TieSide,
             tie_beams_to_shells_with_reference_inertia,
             tie_prestressed_beams_to_shells_with_reference_inertia, tie_shells,
         },
@@ -544,6 +544,7 @@ fn bonded_and_off_node_shell_consumers_retain_full_section_volume_work() {
         },
         side: 1,
         centroid_height_m: 0.04,
+        section_class: BeamSectionClass::Isotropic,
     }];
     let profiles = [
         [field[0], moment(&patches, 0.4)],

@@ -20,7 +20,8 @@ use fs_plate::shell::bonded_stiffener::{
     AdhesiveBondCard, BondedStiffenerOnShell, StiffenerNodeConstraint, bond_stiffeners_to_shells,
 };
 use fs_plate::shell::junction::{
-    BeamOnShell, RotationCoupling, ShellComponent, TieBudget, TieSide, tie_beams_to_shells,
+    BeamOnShell, BeamSectionClass, RotationCoupling, ShellComponent, TieBudget, TieSide,
+    tie_beams_to_shells,
     tie_shells,
 };
 use fs_plate::shell::stiffened::BeamSection;
@@ -679,6 +680,7 @@ fn g1_convergence_to_detached_and_rigid_limits() {
         },
         side: 1,
         centroid_height_m: e_b,
+        section_class: BeamSectionClass::Isotropic,
     };
     let rigid_tied =
         tie_beams_to_shells(&tied, &comps, &[rigid_beam], budget, || false).unwrap();
@@ -877,6 +879,7 @@ fn g2_curved_panel_with_bonded_stiffener_under_independent_tap() {
             },
             side: 1,
             centroid_height_m: e_b,
+            section_class: BeamSectionClass::Isotropic,
         }],
         budget,
         || false,

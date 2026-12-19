@@ -63,6 +63,7 @@ fn beam(nodes: &[[f64; 3]]) -> BeamOnShell<'_> {
         },
         side: 1,
         centroid_height_m: 0.035,
+        section_class: BeamSectionClass::Isotropic,
     }
 }
 

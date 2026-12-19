@@ -37,6 +37,30 @@
 //!   has no through-thickness compliance (spruce E_T is 4.3 % of E_L). Measured 2026-10-23: the tied
 //!   model is 12 % below the 3-D one. A consumer that needs this local stiffness must not take it from
 //!   the shell tie.
+//!
+//! Brace fixture (`g2_brace_fixture_vs_3d_solid_{ee,oe,eo,oo}`, one test per symmetry class so that each
+//! 3-D ladder fits a lane's time cap): a free quarter-sawn Sitka spruce plate 160 x 100 x 3 mm
+//! (the same pack and orientation) with a 6 x 10 mm spruce brace of the same orientation glued under its
+//! centre line over 120 mm.
+//! - Reference: the all-3-D TET10 model of the same geometry, one quarter per symmetry class (four
+//!   classes of the two mirror planes), plate and brace as one conforming Kuhn mesh, on 4, 6 and 8 element
+//!   layers through the plate. A bound above TOL/3 refuses (an unconverged reference).
+//! - Glued brace: the MITC3+ plate with the brace as TET10 glued to its lower skin by
+//!   `tie_solids_to_shells`, in the same class quarters; the brace's own mesh ladder (1 to 4 cells across
+//!   its 3 mm half-width) and the shell ladder are printed.
+//! - Gate, 1 %: the first ten elastic modes over all classes, each MAC-paired (>= 0.9, printed) on
+//!   mid-surface w. They fall EE 3, OE 2, EO 2 and OO 3 (`g2_brace_first_ten_membership` checks this on the
+//!   coarse 3-D rungs), and each class test gates its own members; EO also gates its fourth mode, where the
+//!   beam tie was +12 %. Each class prints its deviation against frequency up to 4 kHz, with the refusal
+//!   frequency where it first exceeds 1 % or loses its partner.
+//! - These ladders take 1 to 2 hours per class, so they are ignored by default.
+//!   `g2_glued_brace_matches_recorded_3d_frequencies` runs the glued side alone against their recorded 3-D
+//!   frequencies.
+//! - Why a glued solid and not a beam: the centre-line Timoshenko beam tie (`tie_beams_to_shells`) was
+//!   measured 2 % soft from the first mode and +12 % on a torsion-type mode (bead .52, ts1 logs
+//!   20261023T131741Z and 20261023T143902Z). A spruce section is compliant in its own R-T plane (rolling
+//!   shear G_RT = 0.003 E_L), which a rigid-section beam drops, so the beam tie refuses orthotropic
+//!   sections.
 use fs_evidence::ValidityDomain;
 use fs_exec::Cx;
 use fs_matdb::{
@@ -592,7 +616,12 @@ fn refine(base: &[f64], r: usize) -> Vec<f64> {
 /// cell, then `OUTER_CELLS` base cells of sizes (a/2) q^k, with q fitted so they end at `half`. The
 /// post's coordinates are computed the same way on every axis, so the blocks share them bitwise.
 fn quarter_axis(half: f64, r: usize) -> Vec<f64> {
-    let s0 = 0.5 * post_side();
+    graded_axis(0.5 * post_side(), half, r)
+}
+
+/// One quarter axis from 0 to `half` at rung `r`: one base cell of size `s0`, then `OUTER_CELLS` base
+/// cells of sizes s0 q^k with q fitted so they end at `half`; every base cell split into `r`.
+fn graded_axis(s0: f64, half: f64, r: usize) -> Vec<f64> {
     let span = (half - s0) / s0;
     let sum = |q: f64| {
         let (mut total, mut power) = (0.0, 1.0);
@@ -1121,6 +1150,15 @@ const EVEN_EVEN: Class = Class {
 };
 
 impl Class {
+    fn label(self) -> &'static str {
+        match (self.x, self.y) {
+            (Parity::Even, Parity::Even) => "EE",
+            (Parity::Odd, Parity::Even) => "OE",
+            (Parity::Even, Parity::Odd) => "EO",
+            (Parity::Odd, Parity::Odd) => "OO",
+        }
+    }
+
     fn parity(self, axis: usize) -> Parity {
         if axis == 0 { self.x } else { self.y }
     }
@@ -1643,5 +1681,689 @@ fn g2_shell_solid_tie_soundpost_fixture() {
             k_dev.abs() <= TOL,
             "the system stiffness deviates {k_dev:.3e} from the 3-D reference"
         );
+    });
+}
+// ---------------------------------------------------------------------------
+// The brace fixture (g2_brace_fixture_vs_3d_solid)
+// ---------------------------------------------------------------------------
+
+/// Brace fixture: a free quarter-sawn spruce plate 160 x 100 x 3 mm (half-extents; L along x, R along y,
+/// T through the thickness) with a 6 x 10 mm spruce brace of the same orientation glued under its centre
+/// line y = 0 over |x| <= 60 mm.
+const BRACED: [f64; 2] = [0.080, 0.050];
+const BRACE_HALF_LENGTH: f64 = 0.060;
+const BRACE_B: f64 = 0.006;
+const BRACE_H: f64 = 0.010;
+/// Base cells along x under the brace and beyond it, and through the brace's height. Across y the
+/// brace's half-width is one base cell, then `OUTER_CELLS` grow from it.
+const BRACE_X_CELLS: [usize; 2] = [6, 2];
+const BRACE_Z_CELLS: usize = 3;
+/// 3-D rungs: 4, 6 and 8 element layers through the plate.
+const BRACE_RUNGS_3D: [usize; 3] = [2, 3, 4];
+/// The glued brace's own TET10 rungs (1 to 4 cells across its 3 mm half-width), all at the finest
+/// shell rung; the gate uses the last.
+const BRACE_RUNGS_SOLID: [usize; 4] = [1, 2, 3, 4];
+/// The solved band: the ten gated modes, and above them the band in which the refusal frequency is
+/// sought.
+const BRACE_BAND: (f64, f64) = (1.0, 4000.0);
+/// The four symmetry classes of the free braced plate, each with the rigid modes it keeps.
+const CLASSES: [(Class, usize); 4] = [
+    // translation along z
+    (
+        Class {
+            x: Parity::Even,
+            y: Parity::Even,
+        },
+        1,
+    ),
+    // translation along x, rotation about y
+    (
+        Class {
+            x: Parity::Odd,
+            y: Parity::Even,
+        },
+        2,
+    ),
+    // translation along y, rotation about x
+    (
+        Class {
+            x: Parity::Even,
+            y: Parity::Odd,
+        },
+        2,
+    ),
+    // rotation about z
+    (
+        Class {
+            x: Parity::Odd,
+            y: Parity::Odd,
+        },
+        1,
+    ),
+];
+
+fn brace_x_axis(r: usize) -> Vec<f64> {
+    let mut base = cells(0.0, BRACE_HALF_LENGTH, BRACE_X_CELLS[0]);
+    base.extend_from_slice(&cells(BRACE_HALF_LENGTH, BRACED[0], BRACE_X_CELLS[1])[1..]);
+    refine(&base, r)
+}
+
+fn brace_y_axis(r: usize) -> Vec<f64> {
+    graded_axis(0.5 * BRACE_B, BRACED[1], r)
+}
+
+/// One model's modes in one class on one rung.
+struct ClassModes {
+    modes: Vec<Mode>,
+    below: usize,
+    dofs: usize,
+    seconds: f64,
+}
+
+/// The all-3-D quarter of the braced plate in `class`: plate and brace as one conforming Kuhn mesh.
+fn braced_3d(r: usize, class: Class, material: &TetElasticMaterial, cx: &Cx<'_>) -> ClassModes {
+    let started = Instant::now();
+    let (xs, ys) = (brace_x_axis(r), brace_y_axis(r));
+    let skin = -0.5 * H;
+    let mut vertices = Vertices::default();
+    let mut tets = Vec::new();
+    kuhn_block(
+        &xs,
+        &ys,
+        &cells(skin, 0.5 * H, LAYERS * r),
+        &mut vertices,
+        &mut tets,
+    );
+    kuhn_block(
+        &xs[..=BRACE_X_CELLS[0] * r],
+        &ys[..=r],
+        &cells(skin - BRACE_H, skin, BRACE_Z_CELLS * r),
+        &mut vertices,
+        &mut tets,
+    );
+    let samples: Vec<[usize; 2]> = base_points(&xs, &ys, r)
+        .iter()
+        .map(|&[x, y]| [vertices.find([x, y, skin]), vertices.find([x, y, 0.5 * H])])
+        .collect();
+    let (nodes, tets10) = promote_p1_to_p2(&vertices.nodes, &tets, None, cx).expect("P2 mesh");
+    let mut fixed = Vec::new();
+    for (n, p) in nodes.iter().enumerate() {
+        for axis in 0..2 {
+            if p[axis] == 0.0 {
+                fixed.extend(class.fixed_translations(axis).iter().map(|&t| 3 * n + t));
+            }
+        }
+    }
+    fixed.sort_unstable();
+    fixed.dedup();
+    let assembly = QuadraticTetProblem {
+        nodes_m: &nodes,
+        elements: &tets10,
+        materials: TetMaterialField::Uniform(material),
+        fixed_dofs: &fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: TetQuadrature {
+            stiffness_points_per_dir: 3,
+            mass_points_per_dir: 4,
+        },
+    }
+    .assemble(cx)
+    .expect("TET10 assembly");
+    let mut opts = options();
+    opts.ordering = DirectOrdering::NestedDissection(NdOptions {
+        leaf_size: 64,
+        refinement_passes: 4,
+    });
+    let report = slice_window(
+        &assembly.stiffness,
+        &assembly.mass,
+        window(BRACE_BAND),
+        &opts,
+    )
+    .expect("certified 3-D window");
+    let modes = report
+        .modes
+        .iter()
+        .map(|m| {
+            let mut u = vec![0.0; 3 * nodes.len()];
+            for (row, &d) in assembly.free_dofs.iter().enumerate() {
+                u[d] = m.phi[row];
+            }
+            Mode {
+                hz: hz(m),
+                samples: samples
+                    .iter()
+                    .map(|&[a, b]| 0.5 * (u[3 * a + 2] + u[3 * b + 2]))
+                    .collect(),
+            }
+        })
+        .collect();
+    ClassModes {
+        modes,
+        below: report.below_low,
+        dofs: assembly.free_dofs.len(),
+        seconds: started.elapsed().as_secs_f64(),
+    }
+}
+
+/// The braced plate in `class` as an MITC3+ quarter grid at shell rung `r_s`, with the brace as TET10
+/// (the 3-D reference's Kuhn cells at brace rung `r_b`) glued to the plate's lower skin by
+/// `tie_solids_to_shells`. The class removes the vanishing shell coordinates and the brace's untied ones on
+/// the mirror planes; its glued nodes there follow their master nodes, which the same class holds.
+fn braced_glued(
+    r_s: usize,
+    r_b: usize,
+    class: Class,
+    section: &ShearShellSection,
+    material: &TetElasticMaterial,
+    cx: &Cx<'_>,
+) -> (ClassModes, TieReceipt) {
+    let started = Instant::now();
+    let (xs, ys) = (brace_x_axis(r_s), brace_y_axis(r_s));
+    let mesh = shell_quarter(&xs, &ys, 0.0);
+    let shell = mitc_spruce(&mesh, section);
+    let thickness = vec![H; mesh.nodes.len()];
+    let components = [ShellComponent {
+        id: 0,
+        mesh: &mesh,
+        model: &shell,
+        nodal_thickness_m: &thickness,
+    }];
+    let tied = tie_shells(&components, &[], budget(), || false).unwrap();
+    let (bx, by) = (brace_x_axis(r_b), brace_y_axis(r_b));
+    let skin = -0.5 * H;
+    let mut vertices = Vertices::default();
+    let mut tets = Vec::new();
+    kuhn_block(
+        &bx[..=BRACE_X_CELLS[0] * r_b],
+        &by[..=r_b],
+        &cells(skin - BRACE_H, skin, BRACE_Z_CELLS * r_b),
+        &mut vertices,
+        &mut tets,
+    );
+    let (nodes, tets10) = promote_p1_to_p2(&vertices.nodes, &tets, None, cx).expect("P2 brace");
+    let assembly = QuadraticTetProblem {
+        nodes_m: &nodes,
+        elements: &tets10,
+        materials: TetMaterialField::Uniform(material),
+        fixed_dofs: &[],
+        budget: TetAssemblyBudget::standard(),
+        quadrature: TetQuadrature {
+            stiffness_points_per_dir: 3,
+            mass_points_per_dir: 4,
+        },
+    }
+    .assemble(cx)
+    .expect("brace assembly");
+    let mut dof_index = vec![[None; 3]; nodes.len()];
+    for (row, &d) in assembly.free_dofs.iter().enumerate() {
+        dof_index[d / 3][d % 3] = Some(row);
+    }
+    let footprint: Vec<usize> = (0..mesh.tris.len())
+        .filter(|&t| {
+            let c = mesh.tris[t].iter().fold([0.0; 2], |a, &v| {
+                [a[0] + mesh.nodes[v][0] / 3.0, a[1] + mesh.nodes[v][1] / 3.0]
+            });
+            c[0] < BRACE_HALF_LENGTH && c[1] < 0.5 * BRACE_B
+        })
+        .collect();
+    let solid = SolidOnShells {
+        trace: SolidFaceTrace {
+            positions_m: &nodes,
+            dof_index: &dof_index,
+        },
+        k: &assembly.stiffness,
+        m: &assembly.mass,
+        ties: vec![SolidFaceTie {
+            faces: p2_faces(&nodes, &tets10, |p| p[2] == skin),
+            master_component: 0,
+            master_tris: footprint,
+            side: -1,
+        }],
+    };
+    let glued = tie_solids_to_shells(&tied.model, &tied, &components, &[solid], budget(), || {
+        false
+    })
+    .expect("brace glued to the plate");
+    let mut removed = shell_symmetry_coordinates(&tied, &[&mesh], class);
+    for (n, p) in nodes.iter().enumerate() {
+        for axis in 0..2 {
+            if p[axis] != 0.0 {
+                continue;
+            }
+            for &c in class.fixed_translations(axis) {
+                let Some(row) = dof_index[n][c] else {
+                    continue;
+                };
+                // An untied brace coordinate is one appended combined coordinate; a glued one maps
+                // onto shell coordinates only.
+                let mut unit = vec![0.0; assembly.free_dofs.len()];
+                unit[row] = 1.0;
+                let load = glued.project_solid_load(0, &unit).unwrap();
+                removed.extend((glued.shell_free..glued.model.free).filter(|&i| load[i] != 0.0));
+            }
+        }
+    }
+    removed.sort_unstable();
+    removed.dedup();
+    let (k, m, kept) = restrict(&glued.model.k, &glued.model.m, &removed);
+    let report = slice_window(&k, &m, window(BRACE_BAND), &options()).expect("glued window");
+    let mut rows = Vec::new();
+    for i in (0..xs.len()).step_by(r_s) {
+        for j in (0..ys.len()).step_by(r_s) {
+            // In a class odd in x (or y), w vanishes on x = 0 (or y = 0): that coordinate is removed
+            // and its sample is zero, as in the 3-D quarter.
+            let combined = tied.map[0][j * xs.len() + i][2].expect("a free w coordinate");
+            rows.push(kept.binary_search(&combined).ok());
+        }
+    }
+    let modes = report
+        .modes
+        .iter()
+        .map(|mode| Mode {
+            hz: hz(mode),
+            samples: rows
+                .iter()
+                .map(|r| r.map_or(0.0, |r| mode.phi[r]))
+                .collect(),
+        })
+        .collect();
+    (
+        ClassModes {
+            modes,
+            below: report.below_low,
+            dofs: kept.len(),
+            seconds: started.elapsed().as_secs_f64(),
+        },
+        glued.receipt,
+    )
+}
+
+/// `target`'s partner among `other`, with the evidence of the pairing: the MAC of a unique match, or, for
+/// a near-degenerate pair rotated between models, the share of the target in the span of the two
+/// partners (see [`track`]).
+fn partner(target: usize, fine: &[Mode], other: &[Mode]) -> Result<(f64, f64), PairRefusal> {
+    let hz = track(target, fine, other)?;
+    let candidates: Vec<&[f64]> = other.iter().map(|c| c.samples.as_slice()).collect();
+    let evidence = match pair(&fine[target].samples, &candidates) {
+        Ok(k) => mac(&fine[target].samples, &other[k].samples),
+        Err(_) => {
+            let mut best = 0.0_f64;
+            for a in 0..other.len() {
+                for b in a + 1..other.len() {
+                    best = best.max(span_fraction(
+                        &fine[target].samples,
+                        &other[a].samples,
+                        &other[b].samples,
+                    ));
+                }
+            }
+            best
+        }
+    };
+    Ok((hz, evidence))
+}
+
+/// The gated modes of each class, as indices into that class's 3-D modes sorted by frequency, in the
+/// order of [`CLASSES`]. The first ten elastic modes of the braced plate span the classes as EE 3, OE 2,
+/// EO 2 and OO 3: ranks 0 to 9 of the 3-D reference (ts1 20261023T131741Z), checked on the coarse rungs by
+/// `g2_brace_first_ten_membership`. EO also gates its fourth mode, rank 13, where the centre-line beam tie
+/// was +12 %. One test per class keeps each 3-D ladder inside a lane's time cap (ruling 6398).
+const GATED_IN_CLASS: [&[usize]; 4] = [&[0, 1, 2], &[0, 1], &[0, 1, 3], &[0, 1, 2]];
+
+/// How many of the first ten elastic modes each class holds, in the order of [`CLASSES`].
+const FIRST_TEN_PER_CLASS: [usize; 4] = [3, 2, 2, 3];
+
+fn spruce_brace_material(s: &Spruce) -> TetElasticMaterial {
+    TetElasticMaterial::try_from_resolved_orthotropic_state(
+        &s.state,
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        fs_blake3::hash_domain(
+            "org.frankensim.pexfp52.axes.v1",
+            b"braced plate and brace x=L,y=R,z=T",
+        ),
+    )
+    .expect("oriented spruce tensor")
+}
+
+fn braced_plate_section(s: &Spruce) -> ShearShellSection {
+    ShearShellSection::from_orthotropic_solid(
+        s.law.e[0],
+        s.law.e[1],
+        s.law.nu[0],
+        s.law.g[0],
+        s.law.g[2],
+        s.law.g[1],
+        H,
+        s.rho,
+        0.0,
+        KAPPA,
+    )
+    .expect("shear shell section")
+}
+
+/// The 3-D frequencies [Hz] of the gated modes, in the order of [`CLASSES`] and [`GATED_IN_CLASS`], from
+/// the 3-D ladders of `g2_brace_fixture_vs_3d_solid_*` (ts1 logs 20261023T160057Z, 164951Z, 183031Z and
+/// 205927Z). Each ladder's own bound is 2.2e-3 or less.
+const BRACE_3D_HZ: [&[f64]; 4] = [
+    &[407.2811, 838.2054, 1831.3219],
+    &[626.4945, 1842.6668],
+    &[813.1106, 1111.3615, 2619.9078],
+    &[292.6479, 1420.3792, 1848.1632],
+];
+
+/// The default check of the glued brace: solved on the finest shell rung and the coarsest brace rung, its
+/// gated modes stay within 1 % of the recorded 3-D frequencies. Modes are matched by their order in the
+/// class; the ignored tests recompute the 3-D side and pair by MAC.
+#[test]
+fn g2_glued_brace_matches_recorded_3d_frequencies() {
+    let s = spruce();
+    let material = spruce_brace_material(&s);
+    let section = braced_plate_section(&s);
+    with_cx(|cx| {
+        for (slot, (class, rigid)) in CLASSES.iter().enumerate() {
+            let (glued, _) = braced_glued(RUNGS_SHELL[2], 1, *class, &section, &material, cx);
+            assert_eq!(glued.below, *rigid, "{}: rigid modes", class.label());
+            for (&index, &reference) in GATED_IN_CLASS[slot].iter().zip(BRACE_3D_HZ[slot]) {
+                let f = glued.modes[index].hz;
+                let dev = f / reference - 1.0;
+                println!(
+                    "{} mode {index}: glued {f:.3} Hz, recorded 3-D {reference:.3} Hz, {:+.2} %",
+                    class.label(),
+                    100.0 * dev
+                );
+                assert!(
+                    dev.abs() <= TOL,
+                    "{} mode {index}: {f:.3} Hz against {reference:.3} Hz in 3-D",
+                    class.label()
+                );
+            }
+        }
+    });
+}
+
+/// One class of the brace fixture: the 3-D ladder at 4, 6 and 8 layers, the glued brace's own ladder (1 to
+/// 4 cells across its half-width) at the finest shell rung and the shell ladder at the finest brace rung;
+/// every mode in the band printed against frequency, and the class's members of the gated set checked.
+fn brace_class_gate(slot: usize) {
+    let started = Instant::now();
+    let (class, rigid) = CLASSES[slot];
+    let s = spruce();
+    let material = spruce_brace_material(&s);
+    let section = braced_plate_section(&s);
+    println!(
+        "brace, class {}: spruce, rolling shear G_RT {:.4} GPa against G_LR {:.4} and G_LT {:.4} GPa",
+        class.label(),
+        1e-9 * s.law.g[1],
+        1e-9 * s.law.g[0],
+        1e-9 * s.law.g[2]
+    );
+    let finest_shell = RUNGS_SHELL[2];
+    let finest_brace = BRACE_RUNGS_SOLID[3];
+    let (solid, glued_brace, glued_shell) = with_cx(|cx| {
+        let solid: Vec<ClassModes> = BRACE_RUNGS_3D
+            .iter()
+            .map(|&r| braced_3d(r, class, &material, cx))
+            .collect();
+        let glued_brace: Vec<(ClassModes, TieReceipt)> = BRACE_RUNGS_SOLID
+            .iter()
+            .map(|&r_b| braced_glued(finest_shell, r_b, class, &section, &material, cx))
+            .collect();
+        let glued_shell: Vec<(ClassModes, TieReceipt)> = RUNGS_SHELL[..2]
+            .iter()
+            .map(|&r_s| braced_glued(r_s, finest_brace, class, &section, &material, cx))
+            .collect();
+        (solid, glued_brace, glued_shell)
+    });
+    for (r, c) in BRACE_RUNGS_3D.iter().zip(&solid) {
+        println!(
+            "{} 3-D rung {r}: {} free DOF, {} modes, {} below, {:.1} s",
+            class.label(),
+            c.dofs,
+            c.modes.len(),
+            c.below,
+            c.seconds
+        );
+        assert_eq!(
+            c.below,
+            rigid,
+            "{} 3-D rung {r}: rigid modes",
+            class.label()
+        );
+    }
+    let mut max_gap = 0.0_f64;
+    for (label, (c, receipt)) in BRACE_RUNGS_SOLID
+        .iter()
+        .map(|r| format!("shell rung {finest_shell}, brace rung {r}"))
+        .chain(
+            RUNGS_SHELL[..2]
+                .iter()
+                .map(|r| format!("shell rung {r}, brace rung {finest_brace}")),
+        )
+        .zip(glued_brace.iter().chain(&glued_shell))
+    {
+        println!(
+            "{} glued, {label}: {} coordinates, {} modes, {} below, tie gap {:.1e} m, {} eliminated, {:.1} s",
+            class.label(),
+            c.dofs,
+            c.modes.len(),
+            c.below,
+            receipt.max_gap_m,
+            receipt.slave_dofs,
+            c.seconds
+        );
+        assert_eq!(
+            c.below,
+            rigid,
+            "{} glued {label}: rigid modes",
+            class.label()
+        );
+        max_gap = max_gap.max(receipt.max_gap_m);
+    }
+
+    // Every mode in the band against frequency; the gate on the class's members of the gated set; the
+    // class's refusal frequency, where the glued brace first exceeds 1 % (or has no partner), sought up to
+    // the first mode whose 3-D reference is not converged.
+    let gated_in_class = GATED_IN_CLASS[slot];
+    let fine = &solid[2].modes;
+    assert!(
+        fine.len() > *gated_in_class.iter().max().unwrap(),
+        "{}: only {} 3-D modes below {} Hz",
+        class.label(),
+        fine.len(),
+        BRACE_BAND.1
+    );
+    let (mut worst_dev, mut worst_bound, mut weakest_pair) = (0.0_f64, 0.0_f64, 1.0_f64);
+    let mut refusal: Option<f64> = None;
+    let mut converged_to = 0.0_f64;
+    let mut scanning = true;
+    let (mut f_3d, mut f_glued, mut devs) = (Vec::new(), Vec::new(), Vec::new());
+    for (index, mode) in fine.iter().enumerate() {
+        let gated = gated_in_class.contains(&index);
+        let reference: Result<([f64; 3], f64, f64, f64), String> = (|| {
+            let mut f = [0.0; 3];
+            f[2] = mode.hz;
+            for rung in 0..2 {
+                f[rung] = track(index, fine, &solid[rung].modes)
+                    .map_err(|e| format!("untracked on 3-D rung {rung}: {e:?}"))?;
+            }
+            let (order, reference, bound) = ladder(f, BRACE_RUNGS_3D);
+            Ok((f, order, reference, bound))
+        })();
+        let glued: Result<(Vec<f64>, f64), String> = (|| {
+            let mut ladder = Vec::new();
+            let mut evidence = 0.0;
+            for (c, _) in &glued_brace {
+                let (f, e) = partner(index, fine, &c.modes).map_err(|e| format!("{e:?}"))?;
+                ladder.push(f);
+                evidence = e;
+            }
+            Ok((ladder, evidence))
+        })();
+        let shell_ladder: Result<Vec<f64>, String> = glued_shell
+            .iter()
+            .chain(std::iter::once(&glued_brace[3]))
+            .map(|(c, _)| track(index, fine, &c.modes).map_err(|e| format!("{e:?}")))
+            .collect();
+        let converged = match &reference {
+            Ok((_, _, reference, bound)) => bound / reference <= TOL / 3.0,
+            Err(_) => false,
+        };
+        let dev = match (&reference, &glued) {
+            (Ok((_, _, reference, _)), Ok((ladder, _))) => Some(ladder[3] / reference - 1.0),
+            _ => None,
+        };
+        let reference_text = match &reference {
+            Ok((f, order, reference, bound)) => format!(
+                "\"f_3d_rungs\":{},\"order\":{order:.3},\"f_3d\":{reference:.4},\"bound_hz\":{bound:.3e}",
+                json_list(f, 4)
+            ),
+            Err(e) => format!("\"f_3d_finest\":{:.4},\"reference\":\"{e}\"", mode.hz),
+        };
+        let glued_text = match (&glued, &shell_ladder) {
+            (Ok((ladder, evidence)), Ok(shells)) => format!(
+                "\"f_glued_brace_rungs\":{},\"f_glued_shell_rungs\":{},\"pair_mac\":{evidence:.4}",
+                json_list(ladder, 4),
+                json_list(shells, 4)
+            ),
+            (Err(e), _) | (_, Err(e)) => format!("\"f_glued\":\"no partner: {e}\""),
+        };
+        println!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.2-W3\",\"test\":\"g2_brace_fixture_vs_3d_solid\",\"tier\":\"G2\",\"inputs\":{{\"fixture\":\"brace\",\"tie\":\"glued solid (tie_solids_to_shells)\",\"pack\":\"spruce-sitka-fpl-gtr282\",\"class\":\"{}\",\"index_in_class\":{index},\"gated\":{gated}}},\"rungs\":{{\"tet10_layers\":{:?},\"brace_cells_across_half_width\":{BRACE_RUNGS_SOLID:?},\"shell_cells_x\":{:?}}},\"observed\":{{{reference_text},{glued_text},\"dev\":{}}},\"tolerance\":{TOL}}}",
+            class.label(),
+            BRACE_RUNGS_3D.map(|r| LAYERS * r),
+            RUNGS_SHELL.map(|r| (BRACE_X_CELLS[0] + BRACE_X_CELLS[1]) * r),
+            dev.map_or_else(|| "null".to_string(), |d| format!("{d:.3e}"))
+        );
+        if gated {
+            let (_, _, reference, bound) = reference.as_ref().unwrap_or_else(|e| {
+                panic!(
+                    "{} gated mode {index} at {:.2} Hz: refusal, {e}",
+                    class.label(),
+                    mode.hz
+                )
+            });
+            let (ladder, evidence) = glued.as_ref().unwrap_or_else(|e| {
+                panic!(
+                    "{} gated mode {index} at {reference:.2} Hz: refusal, unpaired ({e})",
+                    class.label()
+                )
+            });
+            worst_bound = worst_bound.max(bound / reference);
+            weakest_pair = weakest_pair.min(*evidence);
+            let d = ladder[3] / reference - 1.0;
+            worst_dev = worst_dev.max(d.abs());
+            f_3d.push(*reference);
+            f_glued.push(ladder[3]);
+            devs.push(d);
+        }
+        if scanning {
+            if !converged {
+                scanning = false;
+            } else {
+                let reference = reference.as_ref().map(|r| r.2).unwrap();
+                match dev {
+                    Some(d) if d.abs() <= TOL => converged_to = reference,
+                    _ => {
+                        refusal = Some(reference);
+                        scanning = false;
+                    }
+                }
+            }
+        }
+    }
+    let refusal_text = refusal.map_or_else(
+        || format!("null, \"no_refusal_below_hz\":{converged_to:.1}"),
+        |f| format!("{f:.1}"),
+    );
+    let verdict = worst_bound <= TOL / 3.0 && worst_dev <= TOL && weakest_pair >= MAC_PAIR;
+    println!(
+        "{{\"suite\":\"irp-s1\",\"bead\":\"M1.2-W3\",\"test\":\"g2_brace_fixture_vs_3d_solid\",\"tier\":\"G2\",\"inputs\":{{\"fixture\":\"brace\",\"tie\":\"glued solid (tie_solids_to_shells)\",\"pack\":\"spruce-sitka-fpl-gtr282\",\"class\":\"{}\",\"gated_in_class\":{gated_in_class:?},\"plate_m\":[{},{},{H}],\"brace_m\":[{},{BRACE_B},{BRACE_H}]}},\"rungs\":{{\"tet10_layers\":{:?},\"dofs_3d\":{},\"dofs_glued\":{}}},\"observed\":{{\"f_3d\":{},\"f_glued\":{},\"dev\":{},\"max_abs_dev\":{worst_dev:.3e},\"max_rel_bound_3d\":{worst_bound:.3e},\"weakest_pair_mac\":{weakest_pair:.4},\"tie_gap_m\":{max_gap:.1e},\"refusal_hz\":{refusal_text}}},\"tolerance\":{TOL},\"verdict\":\"{}\",\"elapsed_s\":{:.1}}}",
+        class.label(),
+        2.0 * BRACED[0],
+        2.0 * BRACED[1],
+        2.0 * BRACE_HALF_LENGTH,
+        BRACE_RUNGS_3D.map(|r| LAYERS * r),
+        solid[2].dofs,
+        glued_brace[3].0.dofs,
+        json_list(&f_3d, 4),
+        json_list(&f_glued, 4),
+        json_list(&devs, 5),
+        if verdict { "pass" } else { "fail" },
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        worst_bound <= TOL / 3.0,
+        "{}: 3-D reference unconverged: bound {worst_bound:.3e} > TOL/3",
+        class.label()
+    );
+    assert!(
+        weakest_pair >= MAC_PAIR,
+        "{}: a gated pair's evidence {weakest_pair:.3} < MAC {MAC_PAIR}",
+        class.label()
+    );
+    assert!(
+        worst_dev <= TOL,
+        "{}: a gated mode deviates {worst_dev:.3e} from the 3-D reference",
+        class.label()
+    );
+}
+
+#[test]
+#[ignore = "3-D ladder: 1 to 2 hours in a release build, run one class by name"]
+fn g2_brace_fixture_vs_3d_solid_ee() {
+    brace_class_gate(0);
+}
+
+#[test]
+#[ignore = "3-D ladder: 1 to 2 hours in a release build, run one class by name"]
+fn g2_brace_fixture_vs_3d_solid_oe() {
+    brace_class_gate(1);
+}
+
+#[test]
+#[ignore = "3-D ladder: 1 to 2 hours in a release build, run one class by name"]
+fn g2_brace_fixture_vs_3d_solid_eo() {
+    brace_class_gate(2);
+}
+
+#[test]
+#[ignore = "3-D ladder: 1 to 2 hours in a release build, run one class by name"]
+fn g2_brace_fixture_vs_3d_solid_oo() {
+    brace_class_gate(3);
+}
+
+/// The declared membership of the first ten modes ([`GATED_IN_CLASS`]), checked on the coarse 3-D rungs
+/// (2 and 4 layers): over all four classes, the ten lowest elastic modes fall OO 3, EE 3, OE 2, EO 2.
+#[test]
+#[ignore = "3-D rungs: about 2 minutes in a release build"]
+fn g2_brace_first_ten_membership() {
+    let s = spruce();
+    let material = spruce_brace_material(&s);
+    with_cx(|cx| {
+        for r in [1, 2] {
+            let mut all: Vec<(f64, usize)> = Vec::new();
+            for (slot, (class, _)) in CLASSES.iter().enumerate() {
+                let modes = braced_3d(r, *class, &material, cx).modes;
+                all.extend(modes.iter().map(|m| (m.hz, slot)));
+            }
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut counts = [0usize; 4];
+            for &(_, slot) in all.iter().take(GATED) {
+                counts[slot] += 1;
+            }
+            let ranks: Vec<String> = all
+                .iter()
+                .take(GATED + 1)
+                .map(|&(f, slot)| format!("{}:{f:.1}", CLASSES[slot].0.label()))
+                .collect();
+            println!(
+                "3-D rung {r}: lowest eleven {ranks:?}; first ten per class (EE, OE, EO, OO) {counts:?}"
+            );
+            assert_eq!(
+                counts, FIRST_TEN_PER_CLASS,
+                "3-D rung {r}: the first ten modes are not the declared members"
+            );
+        }
     });
 }

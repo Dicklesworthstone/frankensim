@@ -2868,6 +2868,20 @@ pub struct BeamOnShell<'a> {
     pub side: i8,
     /// Height $e$ [m] of the beam centroid above that skin.
     pub centroid_height_m: f64,
+    /// The section's material class. An orthotropic section is refused.
+    pub section_class: BeamSectionClass,
+}
+
+/// What a beam's cross-section is made of, as far as the tie must know it. The beam's kinematics keep its
+/// section rigid in its own plane. That holds for an isotropic section, but an orthotropic one can be soft
+/// in shear across its own plane: a spruce brace's section shears there at the rolling-shear modulus
+/// G_RT, about 0.003 E_L.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BeamSectionClass {
+    /// Isotropic section material: admitted.
+    Isotropic,
+    /// Orthotropic section material, such as wood: refused by [`tie_beams_to_shells`].
+    Orthotropic,
 }
 
 /// A tied shell pencil with beam chains eliminated onto it by [`tie_beams_to_shells`].
@@ -2920,9 +2934,22 @@ impl BeamTiedShellModel {
 /// so the result stays symmetric and work-conjugate. A master DOF that a support fixes contributes
 /// nothing; a master DOF that a shell tie eliminated contributes through its own coupling row.
 ///
+/// An orthotropic section ([`BeamSectionClass::Orthotropic`]) is refused. Measured on bead pexfp.52's free
+/// braced spruce plate (a 6 x 10 mm brace on a 3 mm quarter-sawn Sitka plate) against an all-3-D TET10
+/// model (ts1 logs 20261023T131741Z and 20261023T143902Z):
+/// - a centre-line Timoshenko brace was about 2 % soft from the first mode, and +12 % on a torsion-type mode;
+/// - stiffening its glued footprint to rigid overshot, by +5.9 %;
+/// - the cause is the section's own compliance in its R-T plane (rolling shear), which a rigid-section beam
+///   drops;
+/// - the same brace glued as a TET10 solid by [`tie_solids_to_shells`] stays within 1 % on the first ten
+///   modes (`g2_brace_fixture_vs_3d_solid_{ee,oe,eo,oo}` in fs-couple's `shell_solid_ties.rs`).
+///
+/// Glue an orthotropic brace as a solid. No admission path exists until a computed comparison admits an
+/// orthotropic beam section.
+///
 /// # Errors
-/// Returns [`PlateError::BadConstraint`] for invalid budget tolerances, a component slice that does
-/// not match `tied`, an invalid beam (fewer than two nodes, non-finite nodes, skin side not +-1,
+/// Returns [`PlateError::BadConstraint`] for an orthotropic beam section, invalid budget tolerances, a
+/// component slice that does not match `tied`, an invalid beam (fewer than two nodes, non-finite nodes, skin side not +-1,
 /// negative or non-finite centroid height, master nodes out of range or repeated), a beam path farther
 /// from its master skin line than `budget.gap_tolerance_m`, or a segment angle above
 /// `budget.angle_tolerance_rad`; [`PlateError::Budget`] when mortar segments or eliminated beam DOFs
@@ -3159,6 +3186,15 @@ fn tie_beams_to_shells_impl(
     {
         return Err(PlateError::BadConstraint {
             what: "components must be the slice the tied model was built from",
+        });
+    }
+    if beams
+        .iter()
+        .any(|b| b.section_class == BeamSectionClass::Orthotropic)
+    {
+        return Err(PlateError::BadConstraint {
+            what: "an orthotropic (wood) beam section is not admitted for the rigid-section beam tie: \
+                   glue the brace as a solid with tie_solids_to_shells",
         });
     }
     let eliminated: BTreeMap<(usize, usize, usize), &[(usize, f64)]> = tied

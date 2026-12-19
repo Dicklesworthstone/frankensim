@@ -1068,6 +1068,15 @@ axial forces in stiffness only. Shell inertia, existing supports and shell ties
 are unchanged. The returned matrices retain the original inventory; resampling
 temperature-dependent current density on frozen geometry is not mass transfer.
 
+`BeamOnShell::section_class` declares the beam's section material, and every beam
+tie refuses an orthotropic one such as wood. The beam keeps its section rigid in
+its own plane, while a spruce brace's section shears there at the rolling-shear
+modulus, about 0.003 of its stiffness along the grain. On a free braced spruce
+plate that made the beam tie 2 % soft at the first mode and 12 % stiff at a
+torsion-type mode against an all-3-D model. The same brace glued as a solid by
+`junction::tie_solids_to_shells` stayed within 1 % on the first ten modes
+(`crates/fs-couple/tests/shell_solid_ties.rs`).
+
 `tests/beam_reference_density.rs` checks independently integrated full spatial
 mass moments, reversed members, static-polynomial kinetic energy in every
 velocity field, finite shear and Rayleigh limits, positive lumped partitions,

@@ -1,6 +1,6 @@
 //! Original graded inventory through 3-D beam fields, chains and shell ties.
 use fs_plate::shell::junction::{
-    BeamOnShell, ShellComponent, TieBudget, TieSide, tie_beams_to_shells,
+    BeamOnShell, BeamSectionClass, ShellComponent, TieBudget, TieSide, tie_beams_to_shells,
     tie_beams_to_shells_with_reference_density,
     tie_prestressed_beams_to_shells_with_reference_density, tie_shells,
 };
@@ -422,6 +422,7 @@ fn native_off_node_shell_ties_transfer_graded_mass_centroid_and_rotary_work() {
         },
         side: 1,
         centroid_height_m: 0.04,
+        section_class: BeamSectionClass::Isotropic,
     }];
     let rho = [[200.0, 800.0], [1200.0, 300.0]];
     let graded = tie_beams_to_shells_with_reference_density(
