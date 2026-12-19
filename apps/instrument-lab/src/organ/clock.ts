@@ -187,14 +187,24 @@ export function paintStrip(){
   el("traceLabel").textContent=col===11?"Turbulence · W":col===8?"Into bore · W":col===79?"Mid-wall · nm":"Mouth flow · L/s";
   trace.setAttribute("aria-label",col===11?"Turbulent power on the plug":col===8?"Power into the bore":col===79?
     "Change of radius at mid-bore during this attack":"Mouth flow around this attack");
-  for(let f=a;f<b;f++)peak=Math.max(peak,Math.abs(episode.at(f,col)));
-  ctx.fillStyle="#081319";ctx.fillRect(0,0,w,h);
+  // The columns partition the attack. Keep their zero-inclusive extrema at
+  // full precision so we can normalize after finding the shared peak.
+  const bounds=new Float64Array(2*w),sign=col===8?-1:1;
+  let f=a;
   for(let j=0;j<w;j++){
+    const end=a+Math.floor((j+1)*(b-a)/w);
     let lo=0,hi=0;
-    for(let f=a+Math.floor(j*(b-a)/w);f<a+Math.floor((j+1)*(b-a)/w);f++){
-      const v=episode.at(f,col)/peak*(col===8?-1:1);
+    for(;f<end;f++){
+      const v=episode.at(f,col);
       lo=Math.min(lo,v);hi=Math.max(hi,v);
     }
+    peak=Math.max(peak,-lo,hi);
+    bounds[2*j]=sign<0?hi:lo;
+    bounds[2*j+1]=sign<0?lo:hi;
+  }
+  ctx.fillStyle="#081319";ctx.fillRect(0,0,w,h);
+  for(let j=0;j<w;j++){
+    const lo=bounds[2*j]!/peak*sign,hi=bounds[2*j+1]!/peak*sign;
     ctx.fillStyle="#ffc778";ctx.fillRect(j,h/2-hi*62,1,hi*62+1);
     ctx.fillStyle="#53bfdf";ctx.fillRect(j,h/2,1,1-lo*62);
   }
