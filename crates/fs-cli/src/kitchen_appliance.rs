@@ -11042,12 +11042,24 @@ mod tests {
             assert!(!normal.high_limit_tripped());
             assert!(normal.trace().totals.electric_kwh > 0.0);
 
-            // Over-temperature fault at 455 F (> 450 F UL 197 limit): trips and cuts heater to 0.
+            // Over-temperature fault at 455 F (> 450 F UL 197 limit) with a stuck-low thermostat
+            // sensor reading 300 F (which would otherwise call for 17 kW heat at a 350 F setpoint):
+            // UL 197 trips, cuts heater power to 0, and stays latched until manual reset.
             let mut fault =
                 FryerRun::new_at(&spec, f_to_k(75.0), f_to_k(455.0), SEA_LEVEL_PRESSURE_PA)
                     .expect("over-temp fryer");
+            fault.sensor_k = f_to_k(300.0);
             fault.switch(true);
-            fault.step(10.0, f_to_k(460.0), cx).expect("over-temp step");
+            fault
+                .step(10.0, spec.setpoint_k, cx)
+                .expect("over-temp step");
+            assert!(fault.high_limit_tripped());
+            assert_eq!(fault.trace().totals.electric_kwh, 0.0);
+            // Cannot reset while oil is still >= 450 F.
+            assert!(fault.reset_high_limit().is_err());
+            // Stays latched even on subsequent steps while sensor still calls for heat.
+            fault.sensor_k = f_to_k(300.0);
+            fault.step(10.0, spec.setpoint_k, cx).expect("latched step");
             assert!(fault.high_limit_tripped());
             assert_eq!(fault.trace().totals.electric_kwh, 0.0);
         });
