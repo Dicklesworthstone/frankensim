@@ -105,6 +105,10 @@ nav button:hover,.micro button:hover,#angle button:hover,.lens button:hover,#pin
 .cycleCharts{display:grid;gap:22px;grid-template-columns:1fr 2fr;margin-top:14px}
 .cycleCharts canvas{width:100%;height:clamp(116px,12vw,210px);display:block;background:#0d1619;border-radius:5px;margin-top:9px}
 #exchange{cursor:crosshair}
+#patch{margin-top:14px}
+#history{width:100%;height:94px;margin-top:9px;display:block;cursor:crosshair;background:#0d1619;border-radius:5px}
+#stretch{color:var(--amber)}
+#squeeze{color:var(--cool)}
 #cycleLesson{color:var(--dim);font-size:14px;line-height:1.5;margin:10px 0 2px}
 #bands{padding-top:16px;margin-top:16px;border-top:1px solid var(--line)}
 #bands h3{margin:0 auto 0 0;font-size:22px}

@@ -12,7 +12,7 @@ import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarn
 import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/linings-sections.tsv?raw";
 import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
-export type Display={arrows:boolean;wire:boolean;gain:number;string:number;sample:number;frame:number;coordinates?:Float32Array};
+export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;coordinates?:Float32Array};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
@@ -200,8 +200,9 @@ function violin(m:Meta){
       });
       panels.push(...p.vertices);
       indices.push(...p.faces.map(i=>i+start));
-    }else object(structure,solid(p),p.name==="rib"?maple:pale);
+    }else if(p!==wooden)object(structure,solid(p),p.name==="rib"?maple:pale);
   }
+  const carved=object(structure,solid(wooden),pale);
   if(panels.length!==m.vertices)throw Error("Plate probe order does not match the violin");
   const skin=new T.BufferGeometry().setFromPoints(panels);
   skin.setIndex(indices);
@@ -275,7 +276,7 @@ function violin(m:Meta){
     const ring=object(fittings,new T.TorusGeometry(.0021,.00036,8,32),silver);ring.position.copy(tail);
     return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
   });
-  batch(headstock);batch(fittings,afterlength);batch(inner);batch(structure);
+  batch(headstock);batch(fittings,afterlength);batch(inner);batch(structure,[carved]);
   // The bow and scientific overlays keep their own materials. Share
   // finishes and geometry across takes, including every interior part.
   const surfaces:{part:T.Mesh;original:T.MeshStandardMaterial;alloy:T.MeshStandardMaterial;
@@ -388,11 +389,13 @@ function violin(m:Meta){
       if(cycle)waves.update(cycle,options.sample);
       else radiation.update(field,frame,mode);
     }
-    flexure.mesh.visible=inspect;structure.visible=headstock.visible=!inspect;
-    wires.visible=!inspect&&!heat&&!cut;
+    const isolated=inspect&&options.isolate;
+    flexure.mesh.visible=inspect;carved.visible=!inspect;
+    structure.visible=headstock.visible=!isolated;
+    wires.visible=!isolated&&!heat&&!cut;
     lining.color.setHex(cut?0x613421:0x100806);
-    front.visible=!inspect&&!cut&&!heat;back.visible=!inspect&&!heat;map.visible=heat;
-    fittings.visible=!inspect&&!cut&&!heat;stick.visible=view===0||view===1;
+    front.visible=!isolated&&!cut&&!heat;back.visible=!isolated&&!heat;map.visible=heat;
+    fittings.visible=!isolated&&!cut&&!heat;stick.visible=view===0||view===1;
     const weights=r.subarray(6,10);
     let load=0, center=0;
     weights.forEach((value,i)=>{load+=value;center+=i*value});
@@ -595,7 +598,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     let size=portrait?(narrow?.73:Math.max(.425,.77/camera.aspect)):close?.135:.464;
     let direction=close?new V(.34,-.94,.48):view===3?new V(.61,-.69,.68):new V(-.24,-.27,1);
     if(view===4){
-      size=Math.max(.054,.068/camera.aspect);direction=new V(0,-1,.001);
+      size=Math.max(.059,.070/camera.aspect);direction=new V(.16,-1,.42);
       controls.target.set(0,-.106,.037);
     }
     if(view===3){
@@ -700,6 +703,27 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       return;
     }
     if(current===4){
+      if(opt.axes){
+        const occupied=new Set<string>();
+        flexure.directions((p,axis,value,focus)=>{
+          const [u,v]=project(p);
+          if(u<0||u>w||v<0||v>h||Math.abs(value)<.005)return;
+          // Cull nearby marks when zooming out. The two principal
+          // directions of the outlined element always get priority.
+          const tile=Math.floor(u/28)+"/"+Math.floor(v/28);
+          if(!focus&&occupied.has(tile))return;
+          occupied.add(tile);
+          const len=(focus?.0036:.0021)*Math.tanh(Math.abs(value)/2);
+          const ink=value<0?"#a4ffff":"#ffdf9d";
+          for(const sign of [-1,1]){
+            const inner=p.clone().addScaledVector(axis,sign*len*.14);
+            const outer=p.clone().addScaledVector(axis,sign*len);
+            const [x,y]=project(outer);
+            if(!focus&&Math.hypot(x-u,y-v)<6)continue;
+            arrow(value>0?inner:outer,value>0?outer:inner,ink,focus?2:1.2);
+          }
+        });
+      }
       const x=field.scope.read(opt.sample,k+1),y=field.scope.read(opt.sample,k+5);
       if(opt.arrows&&Number.isFinite(x+y)){
         const axis=axes[k]!,inward=new V(axis.z,0,-axis.x);
@@ -786,7 +810,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   canvas.addEventListener("dblclick",()=>reset());
   canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();dead=true;status.textContent="Restoring WebGL…"});
   canvas.addEventListener("webglcontextrestored",()=>{dead=false;status.textContent="WebGL fallback";resize()});
-  return {reset,zoom(factor:number){
+  return {reset,history:flexure.history,pinPeak:flexure.pinPeak,zoom(factor:number){
     const d=camera.position.clone().sub(controls.target);
     camera.position.copy(controls.target).add(d.setLength(T.MathUtils.clamp(d.length()*factor,.024,2.3)));
     controls.update();

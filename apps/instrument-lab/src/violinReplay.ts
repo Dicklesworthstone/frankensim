@@ -94,12 +94,14 @@ export function releases(a:Contact,b:Contact){
 // signed slip, acoustic pressure, contact state and modal motion. One
 // index always means one solver sample while the close-up is active.
 export class Cycle{
+  readonly index:number;
   readonly stride:number;
   readonly start:number;
   readonly end:number;
   private data:Float32Array;
   private spectra=new Map<number,Float64Array>();
   constructor(meta:Meta,index:number,data:Float32Array){
+    this.index=index;
     this.start=meta.cycles[index]![1];this.end=this.start+3840;
     this.stride=44+meta.modes;
     if(data.length!==3840*this.stride+4608*48||!data.every(Number.isFinite))throw Error("Invalid cycle window");

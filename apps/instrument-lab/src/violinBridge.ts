@@ -1,5 +1,5 @@
 import * as T from "three";
-import {decode, type Field} from "./violinReplay.ts";
+import {decode, type Cycle, type Field} from "./violinReplay.ts";
 
 // Shell coordinates are (x, inward, length), stage coordinates
 // (x, length, outward). Each triangle has an independent strain
@@ -22,9 +22,45 @@ export function flex(vertices:T.Vector3[],faces:number[]){
   mesh.add(lines);
   const delta=new Float64Array(3*count);
   const strain=new Float64Array(n/3);
+  const minor=new Float64Array(n/3),angle=new Float64Array(n/3);
+  // One large element per 5 mm cell. Keep the choice fixed as the
+  // bridge moves so a change of sign cannot make the arrows jump.
+  const centres=new Map<string,{id:number;area:number}>();
+  for(let i=0;i<n;i+=3){
+    const a=vertices[faces[i]!]!,b=vertices[faces[i+1]!]!,c=vertices[faces[i+2]!]!;
+    const area=Math.abs((b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x));
+    if(!area)throw Error("Degenerate bridge triangle");
+    const cell=Math.round((a.x+b.x+c.x)/.015)+"/"+Math.round((a.z+b.z+c.z)/.015);
+    if((centres.get(cell)?.area??0)<area)centres.set(cell,{id:i/3,area});
+  }
   const cold=new T.Color("#48e4e2"),hot=new T.Color("#ff833b"),zero=new T.Color("#12243f");
   const tint=new T.Color(), gold=new T.Color("#fff4d1");
   let selected=-1, peak=0;
+  // A fixed material line avoids switching axes when the two principal
+  // strains trade places. Project each mode once, then combine at 96 kHz.
+  function history(f:Field,cycle:Cycle,id:number,vertical:boolean){
+    const a=faces[3*id]!,b=faces[3*id+1]!,c=faces[3*id+2]!;
+    const p=vertices[a]!,r=vertices[b]!,s=vertices[c]!;
+    const x=r.x-p.x,y=r.z-p.z,u=s.x-p.x,v=s.z-p.z;
+    const det=x*v-y*u;
+    const factors=new Float64Array(f.meta.modes);
+    for(let k=0;k<factors.length;k++){
+      const j=k*3*count+(vertical?1:0),d=f.bridge[j+3*a]!;
+      const ab=f.bridge[j+3*b]!-d,ac=f.bridge[j+3*c]!-d;
+      // The second shell coordinate points inward.
+      factors[k]=1e6*(vertical?u*ab-x*ac:v*ab-y*ac)/det;
+    }
+    const values=new Float64Array(cycle.end-cycle.start);
+    let low=0,high=0;
+    for(let i=0;i<values.length;i++){
+      let value=0;
+      for(let k=0;k<factors.length;k++)value+=factors[k]!*cycle.read(cycle.start+i,44+k);
+      values[i]=value;
+      if(value<values[low]!)low=i;
+      if(value>values[high]!)high=i;
+    }
+    return {values,low,high};
+  }
   const outline=new T.Line(new T.BufferGeometry().setFromPoints(Array.from({length:4},()=>new T.Vector3())),
     new T.LineBasicMaterial({color:0xffefcf,depthTest:false}));
   outline.frustumCulled=false;outline.renderOrder=5;mesh.add(outline);
@@ -55,8 +91,14 @@ export function flex(vertices:T.Vector3[],faces:number[]){
       const xx=(v*ab-y*ac)/det,zz=(x*dc-u*db)/det;
       const xz=(x*ac-u*ab+v*db-y*dc)/(2*det);
       const mean=(xx+zz)/2,radius=Math.hypot((xx-zz)/2,xz);
-      const value=1e6*(mean+(mean<0?-radius:radius));
+      const signed=mean<0?-radius:radius;
+      const value=1e6*(mean+signed);
       strain[i/3]=value;
+      minor[i/3]=1e6*(mean-signed);
+      // Principal lines are unoriented. atan2 gives twice the angle
+      // of the larger eigenvalue. Swap axes if compression dominates.
+      // An isotropic strain has no distinguished direction.
+      angle[i/3]=radius>1e-12?.5*Math.atan2(2*xz,xx-zz)+(mean<0?Math.PI/2:0):NaN;
       if(Math.abs(value)>Math.abs(strain[peak]!))peak=i/3;
       const w=Math.abs(value);
       tint.copy(zero).lerp(value<0?cold:hot,1-Math.exp(-w/2));
@@ -70,7 +112,24 @@ export function flex(vertices:T.Vector3[],faces:number[]){
       attr.setXYZ(i,xyz.getX(j),xyz.getY(j),xyz.getZ(j));
     }
     attr.needsUpdate=true;
-    return {id,value:strain[id]!,peak:strain[peak]!,locked:selected>=0};
+    return {id,value:strain[id]!,other:minor[id]!,angle:angle[id]!,peak:strain[peak]!,locked:selected>=0};
+  }
+  // Project the material directions from the reference plane at the
+  // displayed centroid. The flex magnifier must not rotate the tensor.
+  function directions(mark:(p:T.Vector3,axis:T.Vector3,value:number,focus:boolean)=>void){
+    const id=selected>=0?selected:peak;
+    const p=new T.Vector3(),axis=new T.Vector3(),v=new T.Vector3();
+    function draw(i:number){
+      const a=angle[i]!;
+      if(!Number.isFinite(a))return;
+      p.set(0,0,0);
+      for(let j=0;j<3;j++)p.add(v.fromBufferAttribute(xyz,3*i+j));
+      p.divideScalar(3);
+      mark(p,axis.set(Math.cos(a),0,Math.sin(a)),strain[i]!,i===id);
+      if(i===id)mark(p,axis.set(-Math.sin(a),0,Math.cos(a)),minor[i]!,true);
+    }
+    for(const cell of centres.values())if(cell.id!==id)draw(cell.id);
+    draw(id);
   }
   function pick(camera:T.Camera,x:number,y:number){
     geo.computeBoundingSphere();
@@ -94,5 +153,6 @@ export function flex(vertices:T.Vector3[],faces:number[]){
       }
     }
   }
-  return {mesh,update,pick,thumbnail};
+  return {mesh,update,pick,thumbnail,directions,history,
+    pinPeak(){selected=selected<0?peak:-1}};
 }

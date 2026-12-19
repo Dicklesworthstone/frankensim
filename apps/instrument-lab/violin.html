@@ -64,6 +64,9 @@
     <button id="cross" hidden>Next crossing</button>
     <button id="hear" hidden>Hear ±½ s</button>
     <button id="compareD" hidden>Compare the Ds ↓</button>
+    <button id="axes" aria-pressed="true" hidden>Strain axes</button>
+    <button id="isolate" aria-pressed="false" hidden>Isolate bridge</button>
+    <button id="pinPeak" hidden>Pin peak</button>
     <button id="mesh" aria-pressed="true" hidden>Mesh</button>
     <button id="bend" aria-pressed="true" hidden>Flex ×100</button>
     <select id="partial" aria-label="Mode for radiation view" hidden><option value="-1">All resonances</option></select>
@@ -78,6 +81,19 @@
       <button id="later" aria-label="Next solver sample">+1</button>
       <output id="elapsed"></output>
       <button id="resume">Exit study</button>
+    </div>
+    <div id="patch" hidden>
+      <div class="cycleLine">
+        <label><span id="patchName"></span>
+          <select id="direction" aria-label="Fixed direction on the bridge">
+            <option>Across the bridge</option><option>Feet to crown</option>
+          </select>
+        </label>
+        <output id="localStrain"></output>
+        <button id="stretch"></button><button id="squeeze"></button>
+        <button id="overlay" aria-pressed="true" hidden title="Toggle the previous instrument on the same scale"></button>
+      </div>
+      <canvas width="1800" height="164" id="history" aria-label="Strain in the fixed direction over 40 milliseconds. Select a time to inspect."></canvas>
     </div>
     <div class="cycleCharts">
       <div><p class="caps">Across the notch · force &amp; velocity</p><canvas width="630" height="234" id="orbit"></canvas></div>
@@ -214,7 +230,9 @@
     <p>The bow alternately grips the string and slips over it. In Bow contact, amber follows the bridge edge of the hair and blue follows the fingerboard edge on the most heavily loaded string. The temperature is the mean rise of the two rosin films. Find slip searches one second ahead for a change from grip to slip at either point on the same string. Step back one sample to see which point held. A lifted edge can move without exerting friction. Next crossing looks up to four seconds ahead for a new string taking the most load. Both searches stop at the edge of a cycle study. Hear ±½ s plays the surrounding moment at the chosen speed and returns you to this sample. The pin selects a bridge notch. The slip probes always follow the most loaded string.</p></article>
   <article><h3>What bends</h3>
     <p>The bridge feels a force along the bow and a second force into the violin. The bright curve shows the first, the thin blue curve the second. Power is their dot product with the two corresponding velocities. A negative value means the body returns energy to a string.</p>
-    <p>Bridge strain shows the principal in-plane strain with the largest magnitude on each triangle. One microstrain (µε) means one millionth of the original length. Orange stretches and cyan compresses. Flex multiplies displacement only. The pinned notch receives a sideways force in gold and an inward force in cyan. The white arrow shows their sum. The arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the plates. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
+    <p>In Bridge strain, pick a triangle near a round hole. A patch can stretch in one direction and shorten across it at the same instant. Paired arrows point apart for extension and together for compression. Colour follows the larger change in magnitude. Read both principal strains below the bridge, strongest first. One microstrain (µε) means a change of one millionth in length. The map represents the middle surface. Flex magnifies only its motion against the stationary violin. Isolate bridge removes the surrounding parts.</p>
+    <p>Try bar 257 on wood with solid E. Open Bridge strain, then Cycle study and Pin peak. The coloured trace follows a fixed direction in that triangle as the principal axes turn. Choose Stretch or Compression to jump to either extreme. Switch to gold. The grey line keeps the previous instrument on the same scale. Toggle it off to enlarge the new trace. Changing triangle, direction or window starts a fresh comparison.</p>
+    <p>Load vectors show sideways force in gold and inward force in cyan at the selected notch. The white arrow shows their sum. The three arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the plates. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
   <article><h3>Two clocks</h3>
     <p>Audio runs at 96,000 samples per second. Slow motion pauses the sound and walks the 6,000 probe samples per second at 1/100 speed. Cycle study jumps to the nearest of 21 moments with a 40 ms close-up. Each step there is one solver sample, about 10.4 µs. Run at 1/400 speed to watch the bridge flex and the plate velocity reverse. Curves show instantaneous samples and can miss or alias rapid changes. The room diagram shows direct sound and four side-wall reflections. All three seats hear the full hall calculation.</p>
     <p>In Cycle study, the bridge strain, plate velocities, edge states, rosin temperatures and notch power follow every sample. The four normal loads hold for 16 samples and the hand pose updates every 10 ms. In the overview, the geometry updates every 10 ms. Force, power and temperature meters average that window. The slip inset keeps the most extreme signed value per ten solver steps. Changing playback speed lowers pitch. Switching seat or string keeps the time and gain.</p></article>

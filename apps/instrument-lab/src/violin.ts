@@ -32,7 +32,7 @@ const views=[
   ["Hair and rosin","Stick & slip","Each edge can let go separately. Find a slip, step back one probe and compare the two curves. The dots follow the string carrying the most load.","Rosin rise · °C"],
   ["12 lowest modes","The soundboard","Where does the air move? Try mode 4 and find the peak flow in this bar. Compare the two openings with the moving plates. The sound keeps every mode.","Bridge power · mW"],
   ["Beneath the spruce","Bar & post","The bass bar runs under the low strings. The short post couples the plates. Mint arrows show power entering the bridge, amber arrows show power returning to the strings.","Bridge power · mW"],
-  ["281 nodes · 440 triangles","The bridge","Click a triangle to follow its principal strain. Click again to follow the peak. Orange stretches, cyan compresses.","Bridge power · mW"],
+  ["281 nodes · 440 triangles","The bridge","Arrows pull apart in stretch and point together in compression. Open Cycle study, pin a triangle and switch materials to compare the same patch.","Bridge power · mW"],
   ["The left hand","Speaking length","A shorter length between finger and bridge raises the note. Watch a stop rock along the string during vibrato.","Speaking length · mm"],
   ["128 directions","Where sound goes","Longer rays carry more power. A gold dot marks the strongest direction. Turn the violin or choose a single resonance to see where its sound travels. Open Cycle study to follow a wave.","Bridge power · mW"],
   ["From low to high","Resonances","One row per body mode, one column per 10 ms. Click a band to see how that mode radiates in space. The complete instrument stays audible.","Bridge power · mW"],
@@ -43,6 +43,52 @@ let take:Take, stage:Awaited<ReturnType<typeof start>>|undefined, view=0, raf=0;
 let initial=true,stoppedProbe=-1,request=0;
 let audition:{time:number;window:number;offset:number}|undefined;
 const phase=el<HTMLInputElement>("phase"),moments=el<HTMLSelectElement>("moments");
+const direction=el<HTMLSelectElement>("direction");
+type Patch={start:number;variant:number;id:number;vertical:boolean;values:Float64Array;low:number;high:number};
+let patch:Patch|undefined,previousPatch:Patch|undefined;
+function showPatch(cycle:Cycle,id:number){
+  if(!stage)return;
+  const vertical=direction.selectedIndex===1,start=cycle.start,variant=take.variant;
+  const same=patch&&patch.start===start&&patch.id===id&&patch.vertical===vertical;
+  if(!patch||!same||patch.variant!==variant){
+    previousPatch=same?patch:undefined;
+    patch={start,variant,id,vertical,...stage.history(take,cycle,id,vertical)};
+    el("patchName").textContent="Triangle "+(id+1);
+    for(const [key,label,v] of [["stretch","Stretch",patch.values[patch.high]!],
+        ["squeeze","Compression",patch.values[patch.low]!]] as const){
+      const button=el<HTMLButtonElement>(key);
+      button.disabled=key==="stretch"?v<=0:v>=0;
+      button.textContent=button.disabled?"No "+label.toLowerCase():label+" "+v.toFixed(3)+" µε";
+    }
+  }
+  const {values,low,high}=patch,n=sample-cycle.start;
+  el("localStrain").textContent=values[n]!.toFixed(3)+" µε";
+  const other=previousPatch;
+  el("overlay").hidden=!other;
+  if(other)el("overlay").textContent="Grey · "+["Wound E","Solid E","14K gold"][other.variant]+
+    " · "+other.values[n]!.toFixed(3)+" µε";
+  const both=other&&pressed("overlay");
+  const c=el<HTMLCanvasElement>("history").getContext("2d")!;
+  const width=Math.max(480,2*c.canvas.clientWidth);
+  if(c.canvas.width!==width)c.canvas.width=width;
+  const w=c.canvas.width,h=c.canvas.height,dx=w/(values.length-1);
+  const peak=Math.max(Math.abs(values[low]!),Math.abs(values[high]!),1e-8,
+    both?Math.abs(other.values[other.low]!):0,both?Math.abs(other.values[other.high]!):0);
+  const scale=.46*h/peak;
+  c.clearRect(0,0,w,h);
+  c.fillStyle="#ffffff47";c.fillRect(0,h/2,w,1);
+  for(let i=1;i<8;i++)c.fillRect(i*w/8,0,1,h);
+  const gradient=c.createLinearGradient(0,0,0,h);
+  gradient.addColorStop(.5,"#ffbb70");gradient.addColorStop(.5,"#80efe7");
+  function line(trace:Float64Array,ink:CanvasGradient|string){
+    c.beginPath();
+    for(let i=0;i<trace.length;i++)c.lineTo(i*dx,h/2-scale*trace[i]!);
+    c.strokeStyle=ink;c.lineWidth=2.5;c.stroke();
+  }
+  if(both)line(other.values,"#bcc2ccae");
+  line(values,gradient);
+  c.fillStyle="#fff";c.fillRect(n*dx-1.5,0,3,h);
+}
 function highlightStudy(index:number){
   for(const b of document.querySelectorAll<HTMLButtonElement>("#comparisons button"))
     b.setAttribute("aria-pressed",String(Number(b.dataset.window)===index));
@@ -52,6 +98,7 @@ function leaveCycle(){
   if(!take?.scope.cycle)return;
   stopSlow();
   take.scope.cycle=undefined;
+  patch=previousPatch=undefined;
   stoppedProbe=Math.round(stoppedProbe/16);
   el("cyclePanel").hidden=true;
   highlightStudy(-1);
@@ -283,7 +330,9 @@ function paint(force=false){
       // Don't label the previous frame with a new sample or bar while
       // a random seek is in flight. The page callback resumes painting.
       el("scene").setAttribute("aria-busy","true");
-      sample=-1;
+      // Keep the requested time for stepping or entering Cycle study
+      // while the previous image is hidden. Page callbacks force a draw.
+      sample=at;
       return;
     }
     if(take.frames!==page.frames)Object.assign(take,page);
@@ -297,13 +346,21 @@ function paint(force=false){
     const state=take.scope.contact(at);
     const k=selected>=0?selected:view===1&&state&&state.owner>=0?state.owner:weights.indexOf(Math.max(...weights));
     const result=view===7?undefined:stage?.show(take,row,view,Number(view===6?partial.value:mode.value),{
-      string:k,arrows:pressed("forces"),wire:pressed("mesh"),gain:pressed("bend")?100:0,sample,frame:i,coordinates:pose?.q});
+      string:k,arrows:pressed("forces"),wire:pressed("mesh"),axes:pressed("axes"),isolate:pressed("isolate"),
+      gain:pressed("bend")?100:0,sample,frame:i,coordinates:pose?.q});
     if(result){
       if(view===6)el("explain").textContent=cycle?"Direct pressure · 1–3.6 m · enlarged violin":result.air.sum>0?
         powerText(result.air.sum)+" · strongest ray "+(result.air.high/result.air.sum).toFixed(2)+"× mean":"No radiated power";
       const s=result.strain;
       if(s&&view<2)el("strain").textContent=Math.abs(s.peak).toFixed(1)+" µε  ↗";
-      if(s&&view===4)el("explain").textContent=(s.locked?"Pinned":"Peak")+" · triangle "+(s.id+1)+" · "+s.value.toFixed(2)+" µε";
+      if(s&&view===4){
+        el("explain").textContent=(s.locked?"Pinned":"Peak")+" · triangle "+(s.id+1)+" · "+
+          s.value.toFixed(2)+" / "+s.other.toFixed(2)+" µε";
+        el("pinPeak").textContent=s.locked?"Follow peak":"Pin peak";
+        el("patch").hidden=!s.locked;
+        if(cycle&&s.locked)showPatch(cycle,s.id);
+        else patch=previousPatch=undefined;
+      }
     }
     el("bar").textContent=preview?"Preview · 190 ms":"Bar "+bar;el("now").textContent=time(clock);
     scrub.value=String(clock);el("cursor").style.left=(100*clock/duration)+"%";
@@ -367,11 +424,13 @@ function chooseView(i:number,redraw=true){
     if(i===3)el("label").textContent="Beneath the gold plate";
   }
   el("cross").hidden=el("release").hidden=el("sliding").hidden=i!==1;
-  el("hear").hidden=i!==1&&i!==5;
+  el("hear").hidden=i!==1&&i!==4&&i!==5;
   el("compareD").hidden=i!==5||!take.meta.unisons?.length;
   el("breath").hidden=el("scale").hidden=i!==2;
   el("angle").hidden=i!==0;el("inset").hidden=i>1;
-  el("bend").hidden=i!==4;el("mesh").hidden=i!==4&&i!==2;
+  el("axes").hidden=el("isolate").hidden=el("bend").hidden=i!==4;el("mesh").hidden=i!==4&&i!==2;
+  el("pinPeak").hidden=i!==4;
+  el("patch").hidden=true;
   if(i===6&&take.scope.cycle){
     el("title").textContent="Pressure waves";
     el("label").textContent="48 directions · outgoing field";
@@ -460,7 +519,10 @@ function select(next:Take,cycle?:Cycle){
     canvas.scrollIntoView({block:"center"});
   });
   take.player.playbackRate=Number(speed.value);
-  if(cycle)highlightStudy(moments.selectedIndex);
+  if(cycle){
+    moments.selectedIndex=cycle.index;
+    highlightStudy(cycle.index);
+  }
   if(changed)chooseView(view,false);
   if(!initial)seekTo(t,false);else paint(true);
   plot();symbol();
@@ -500,7 +562,7 @@ async function change(i:number,mic:number,playAfter=false){
     let cycle:Cycle|undefined;
     while(take.scope.cycle&&!closed){
       const active=take.scope.cycle;
-      const loaded=take.variant===i?active:await next.scope.magnify(moments.selectedIndex);
+      const loaded=take.variant===i?active:await next.scope.magnify(active.index);
       if(active===take.scope.cycle){cycle=loaded;break}
     }
     if(!take.player.paused&&!prepared.has(next.player))await prepare(next);
@@ -551,7 +613,13 @@ async function main(){
     stopSlow();seekTo((c.start+Math.min(3839,Math.max(0,Math.round(v))))/96000);
   };
   phase.oninput=()=>point(Number(phase.value));
-  el("exchange").onclick=e=>{const rect=el("exchange").getBoundingClientRect();point((e.clientX-rect.left)*3839/rect.width)};
+  el("pinPeak").onclick=()=>{stage?.pinPeak();paint(true)};
+  direction.onchange=()=>paint(true);
+  el("stretch").onclick=()=>{if(patch)point(patch.high)};
+  el("squeeze").onclick=()=>{if(patch)point(patch.low)};
+  for(const id of ["exchange","history"])el(id).onclick=e=>{
+    const rect=el(id).getBoundingClientRect();point((e.clientX-rect.left)*3839/rect.width);
+  };
   el("crawl").onclick=()=>el("slow").click();
   el("earlier").onclick=()=>el("prev").click();
   el("later").onclick=()=>el("next").click();
@@ -629,7 +697,7 @@ async function main(){
     audition={time,window,offset};
     playTake();
   };
-  for(const id of ["bend","mesh","forces","expand"])el(id).onclick=()=>{
+  for(const id of ["bend","mesh","forces","expand","axes","isolate","overlay"])el(id).onclick=()=>{
     press(id,!pressed(id));paint(true);
   };
   el("closer").onclick=()=>stage?.zoom(.76);el("farther").onclick=()=>stage?.zoom(1.3);

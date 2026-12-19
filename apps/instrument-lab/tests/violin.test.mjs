@@ -73,14 +73,44 @@ test("G1. An affine displacement has the same principal strain at any display ga
   const points=[new Vector3(1,0,0),new Vector3(3,0,1),new Vector3(2,0,4)];
   const bridge=flex(points,[0,1,2]);
   const field={meta:{modes:1,nodes:3,qscale:[1e-6]},q:new Int8Array([127,-127])};
-  for(const [ux,uz,shear,expected] of [[3,0,0,3],[0,-5,0,-5],[3,-3,4,5]]){
+  for(const [ux,uz,shear,expected] of [[3,0,0,3],[0,-5,0,-5],[3,-3,4,5],[0,0,4,4],[0,0,0,0],[2,2,0,2]]){
     // Shell components are (x,-z,y). Include a rigid translation and spin.
     field.bridge=points.flatMap(({x,z})=>[2+ux*x+(shear-2)*z,5-uz*z-(shear+2)*x,1]);
     for(const gain of [0,100]){
-      const strain=bridge.update(field,0,gain,true).value;
+      const {value:strain,other}=bridge.update(field,0,gain,true);
       assert.ok(Math.abs(Math.abs(strain)-Math.abs(expected))<1e-10);
+      assert.ok(Math.abs(strain+other-ux-uz)<1e-10);
+      assert.ok(Math.abs(strain*other-ux*uz+shear*shear)<1e-10);
+      let count=0;
+      bridge.directions((_,{x,z},v,focus)=>{
+        assert.ok(focus&&Math.abs(Math.hypot(x,z)-1)<1e-10);
+        assert.ok(Math.abs(ux*x+shear*z-v*x)<1e-10);
+        assert.ok(Math.abs(shear*x+uz*z-v*z)<1e-10);
+        count++;
+      });
+      assert.equal(count,ux===uz&&!shear?0:2);
       if(!shear)assert.ok(Math.abs(bridge.update(field,1,gain,false).value+expected)<1e-10);
     }
+  }
+});
+
+test("G1. A pinned bridge patch follows fixed material lines through a reversal",()=>{
+  const points=[new Vector3(1,0,0),new Vector3(3,0,1),new Vector3(2,0,4)];
+  const bridge=flex(points,[0,2,1]);
+  const meta={modes:2,nodes:3,cycles:[[1,9000]]};
+  const field={meta,bridge:[...points.flatMap(({x,z})=>[3*x+z,5*z+x,0]),
+                            ...points.flatMap(({x,z})=>[x,2*z,0])]};
+  const raw=new Float32Array(3840*46+4608*48);
+  raw.set([1e-6,-1e-6],44);raw.set([-2e-6,1e-6],3839*46+44);
+  const cycle=new Cycle(meta,0,raw);
+  bridge.update(field,0,1,false,cycle.pose(9000,new Float32Array(30)).q);
+  bridge.pinPeak();
+  const pin=bridge.update(field,0,100,true,cycle.pose(12839,new Float32Array(30)).q);
+  assert.ok(pin.locked);
+  for(const [vertical,first,last] of [[false,2,-5],[true,-3,8]]){
+    const {values,low,high}=bridge.history(field,cycle,pin.id,vertical);
+    assert.ok(Math.abs(values[0]-first)<1e-6&&Math.abs(values[3839]-last)<1e-6);
+    assert.deepEqual([low,high],vertical?[0,3839]:[3839,0]);
   }
 });
 
