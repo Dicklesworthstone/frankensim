@@ -624,6 +624,35 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
     across = axis.clone(),
     front = axis.clone(),
     eye = axis.clone();
+  // Three's two passes for packed XYZ without morph targets. Read the stored
+  // Float32 values so sorting and picking see the same bounds as the renderer.
+  function updateWireBounds() {
+    const vertices = position.array;
+    let minX = Infinity, minY = Infinity, minZ = Infinity,
+      maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < vertices.length; i += 3) {
+      const x = vertices[i]!, y = vertices[i + 1]!, z = vertices[i + 2]!;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      minZ = Math.min(minZ, z);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+      maxZ = Math.max(maxZ, z);
+    }
+    const sphere = (geometry.boundingSphere ??= new T.Sphere());
+    const center = sphere.center;
+    if (vertices.length === 0) center.set(0, 0, 0);
+    else center.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+    let radiusSq = 0;
+    for (let i = 0; i < vertices.length; i += 3) {
+      const dx = center.x - vertices[i]!,
+        dy = center.y - vertices[i + 1]!,
+        dz = center.z - vertices[i + 2]!;
+      radiusSq = Math.max(radiusSq, dx * dx + dy * dy + dz * dz);
+    }
+    sphere.radius = Math.sqrt(radiusSq);
+    if (Number.isNaN(sphere.radius)) geometry.computeBoundingSphere(); // Preserve Three's diagnostic.
+  }
   let revision = -1;
   return (
     camera: T.PerspectiveCamera,
@@ -689,7 +718,7 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
     if (changed) glow.needsUpdate = true;
     if (revision !== rev) {
       position.needsUpdate = normal.needsUpdate = colour.needsUpdate = true;
-      geometry.computeBoundingSphere();
+      updateWireBounds();
       revision = rev;
     }
   };
