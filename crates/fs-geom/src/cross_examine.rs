@@ -3646,13 +3646,39 @@ fn subdivide_chart_ray(
         }
 
         // Subdivide further if depth & width allow.
+        // Never bisect directly through a point whose rigorous enclosure contains
+        // zero (e.g., an exact dyadic transverse root at `t = 3/16` or `1/2`):
+        // if `0 ∈ f_mid`, shift the split point asymmetrically off the root so a
+        // simple transverse root remains strictly interior with opposite-sign
+        // endpoints, while an even-multiplicity tangency stays strictly trapped.
         let can_split = depth < budget.max_depth
             && (t_hi - t_lo) > budget.min_parameter_width
             && t_mid > t_lo
             && t_mid < t_hi;
         if can_split {
-            stack.push((t_mid, t_hi, depth + 1));
-            stack.push((t_lo, t_mid, depth + 1));
+            let t_split = if !f_mid.contains_zero() {
+                t_mid
+            } else {
+                let t_a = t_lo + 0.4875 * (t_hi - t_lo);
+                let p_a = ray_point(ray, t_a);
+                let s_a = eval_chart_checked(chart_index, chart, p_a, work, cx)?;
+                if t_a > t_lo
+                    && t_a < t_hi
+                    && rigorous_trace_interval(chart, p_a, &s_a, cx)
+                        .is_some_and(|iv| !iv.contains_zero())
+                {
+                    t_a
+                } else {
+                    let t_b = t_lo + 0.5625 * (t_hi - t_lo);
+                    if t_b > t_lo && t_b < t_hi {
+                        t_b
+                    } else {
+                        t_mid
+                    }
+                }
+            };
+            stack.push((t_split, t_hi, depth + 1));
+            stack.push((t_lo, t_split, depth + 1));
             continue;
         }
 

@@ -157,13 +157,18 @@ fn g1_steady_dg_orifice_limit_and_vanishing_amplitude_linear_limit() {
         "steady state must match exact Bernoulli/DG orifice law: {dp_from_orifice_law:.8} vs {dp_steady}"
     );
 
-    // (b) Vanishing-amplitude limit: tiny harmonic pressure (excursion ~ 1e-4 D_h)
+    // (b) Vanishing-amplitude limit: tiny harmonic pressure (stroke ~ 3e-6 D_h)
     // matches exact linear aperture impedance Z(omega) = R_visc + i*omega*M_port!
     let freq_hz = 120.0;
     let omega = 2.0 * PI * freq_hz;
     let z_lin = spec.linear_impedance_at_hz(freq_hz).expect("Z(omega)");
     let z_mag = (z_lin[0] * z_lin[0] + z_lin[1] * z_lin[1]).sqrt();
     let dp_tiny = 1.0e-3; // 1 mPa -> tiny acoustic amplitude
+    // The port starts at rest. Lead the pressure by arg Z so the steady flow
+    // also passes through zero at t = 0. Any other phase adds an offset that
+    // decays only at R_visc / M_port = 1.9 1/s; a pure sine start still peaks
+    // at 1.93 times the steady amplitude after four cycles.
+    let lead = z_lin[1].atan2(z_lin[0]);
     let mut tiny_sep = ReversingOpeningPort::new(spec).expect("tiny sep");
     let mut tiny_lin = ReversingOpeningPort::new(ReversingOpeningSpec {
         separation_enabled: false,
@@ -178,7 +183,7 @@ fn g1_steady_dg_orifice_limit_and_vanishing_amplitude_linear_limit() {
     let mut total_d_sep = 0.0_f64;
     for k in 0..720usize {
         let t = (k as f64 + 0.5) * dt;
-        let dp = dp_tiny * (omega * t).sin();
+        let dp = dp_tiny * (omega * t + lead).sin();
         let rs = tiny_sep.step(dp, dt).expect("tiny sep step");
         let rl = tiny_lin.step(dp, dt).expect("tiny lin step");
         if k >= 480 {
@@ -204,8 +209,8 @@ fn g1_steady_dg_orifice_limit_and_vanishing_amplitude_linear_limit() {
     );
 }
 
-/// G1/G2: Piston + control volume + finite vent across low, ~0.33 D_h, and high
-/// excursion amplitudes verifies exact First-Law energy closure, Helmholtz
+/// G1/G2: Piston + control volume + finite vent from a 0.02 D_h stroke to more
+/// than one D_h verifies exact First-Law energy closure, Helmholtz
 /// resonance recovery, and monotonic nonlinear separation damping!
 #[test]
 fn g1_piston_cavity_vent_energy_closure_and_amplitude_dependent_damping() {
@@ -233,13 +238,13 @@ fn g1_piston_cavity_vent_energy_closure_and_amplitude_dependent_damping() {
     let f_h = sys_probe.linear_helmholtz_frequency_hz();
     assert!(f_h > 50.0 && f_h < 300.0, "physical Helmholtz resonance: {f_h:.2} Hz");
 
-    // Drive right at the linear Helmholtz resonance at 3 increasing piston amplitudes.
+    // Drive right at the linear Helmholtz resonance at 4 increasing piston amplitudes.
     let mut rms_ratio_sep_over_lin = Vec::new();
     let mut max_excursions_dh = Vec::new();
     let dt = 1.0 / (f_h * 80.0);
     let n_steps = 800usize; // 10 cycles
 
-    for &q_amp in &[5.0e-5_f64, 5.0e-4, 4.0e-3] {
+    for &q_amp in &[5.0e-6_f64, 5.0e-5, 5.0e-4, 4.0e-3] {
         let mut s_sep = PistonCavityVentSystem::new(cavity, vent_sep).expect("sep sys");
         let mut s_lin = PistonCavityVentSystem::new(cavity, vent_lin).expect("lin sys");
         let mut sum_p2_sep = 0.0;
@@ -275,13 +280,14 @@ fn g1_piston_cavity_vent_energy_closure_and_amplitude_dependent_damping() {
     }
 
     // Nonlinear separation damps resonant cavity RMS pressure more strongly at larger excursions!
+    // The gate grows as stroke^2 and the loss as gate * |Q|, so the first rung
+    // (a tenth of the second) must sit within 1e-3 of the linear port.
+    assert!(max_excursions_dh.is_sorted_by(|a, b| a < b));
     assert!(
-        max_excursions_dh[0] < max_excursions_dh[1] && max_excursions_dh[1] < max_excursions_dh[2]
-    );
-    assert!(
-        rms_ratio_sep_over_lin[0] > 0.99
-            && rms_ratio_sep_over_lin[1] < rms_ratio_sep_over_lin[0]
-            && rms_ratio_sep_over_lin[2] < rms_ratio_sep_over_lin[1] * 0.85,
+        max_excursions_dh[0] < 0.05
+            && rms_ratio_sep_over_lin[0] > 0.999
+            && rms_ratio_sep_over_lin.is_sorted_by(|a, b| a > b)
+            && rms_ratio_sep_over_lin[3] < rms_ratio_sep_over_lin[2] * 0.85,
         "RMS cavity pressure ratio (sep/lin) must stay ~1 at tiny amplitude and drop strongly at large excursion: {rms_ratio_sep_over_lin:?} (excursions_dh={max_excursions_dh:?})"
     );
 }
