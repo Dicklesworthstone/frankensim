@@ -1387,11 +1387,17 @@ fn main() -> io::Result<()> {
             )
         })
         .collect();
-    if let Some(option) = args.next() {
+    let mut contacts = if args.next_if(|a| a == "--contact-loads").is_some() {
+        let path = args.next().expect("contact probe file");
+        assert!(args.next().is_none());
+        Some(BufWriter::new(File::create_new(path)?))
+    } else if let Some(option) = args.next() {
         assert_eq!(option, "--rehearse");
         rehearse(&controls, strings.to_vec(), body, shared, &mut out)?;
         return out.flush();
-    }
+    } else {
+        None
+    };
     let work = play(
         &controls,
         1.,
@@ -1399,8 +1405,12 @@ fn main() -> io::Result<()> {
         &mut body,
         shared.as_mut(),
         Some(&mut out),
+        contacts.as_mut(),
     )?
     .0;
+    if let Some(mut contacts) = contacts {
+        contacts.flush()?;
+    }
     // For each prewarped midpoint mode the excess of input work over
     // dissipation is nonnegative stored energy (scaled by its time warp).
     let loss = body.dissipated();
@@ -1443,6 +1453,7 @@ fn rehearse(
                 &mut shell,
                 bow.as_mut(),
                 None,
+                None,
             )?;
             attempts += 1;
             if lock > score {
@@ -1474,6 +1485,7 @@ fn play(
     body: &mut Body,
     mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
+    mut contacts: Option<&mut BufWriter<File>>,
 ) -> io::Result<(f64, f64)> {
     let split = strings[4].independent.is_some();
     let mut grips: [Grip; 4] = Default::default();
@@ -1511,6 +1523,15 @@ fn play(
                 Some(bow) => bow.press(&mut strings[4..], controls, position),
                 None => std::array::from_fn(|k| strings[4 + k].press(controls[k], position)),
             };
+            // Sample the solved reactions on the display clock, including
+            // any string still bearing after its hand drive reached zero.
+            if step % 16 == 0
+                && let Some(writer) = contacts.as_mut()
+            {
+                for [near, far] in reactions {
+                    writer.write_all(&((near + far) as f32).to_le_bytes())?;
+                }
+            }
             let draw = match shared.as_deref_mut() {
                 Some(bow) if bow.axial.is_some() => {
                     Some(bow.draw(&mut strings[..4], controls, position, reactions)?)
