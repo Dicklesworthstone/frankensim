@@ -506,11 +506,18 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
       for(let y=0;y<H;y++){
         const k=bins[y]!,z=Math.floor(k);
         const amp=a[z]!+(k-z)*(a[z+1]!-a[z]!);
-        const u=Math.min(1,Math.max(0,(20*Math.log10(amp+1e-7)+77)/67));
         const p=4*(W*y+j);
-        pixels.data[p]=7+248*u**3;
-        pixels.data[p+1]=16+238*u;
-        pixels.data[p+2]=31+130*Math.sin(Math.PI*u);
+        // Below −77.07 dB even after adding 1e-7, the color clamps to u=0.
+        if(amp<.00014){
+          pixels.data[p]=7;
+          pixels.data[p+1]=16;
+          pixels.data[p+2]=31;
+        }else{
+          const u=Math.min(1,Math.max(0,(20*Math.log10(amp+1e-7)+77)/67));
+          pixels.data[p]=7+248*u**3;
+          pixels.data[p+1]=16+238*u;
+          pixels.data[p+2]=31+130*Math.sin(Math.PI*u);
+        }
         pixels.data[p+3]=255;
       }
     }
