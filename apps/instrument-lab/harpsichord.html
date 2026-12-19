@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="theme-color" content="#071214" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-24 -24 48 48'%3E%3Ccircle r='23' fill='%23071214'/%3E%3Cg fill='none' stroke='%23f7c981' stroke-width='2'%3E%3Ccircle r='20'/%3E%3Cellipse rx='6' ry='18'/%3E%3Cellipse rx='6' ry='18' transform='rotate(60)'/%3E%3Cellipse rx='6' ry='18' transform='rotate(-60)'/%3E%3C/g%3E%3C/svg%3E" />
     <title>Harpsichord · Scarlatti K. 208 — FrankenSim</title>
     <meta
       name="description"
@@ -35,99 +36,329 @@
       </nav>
     </header>
     <main>
-      <section id="panel">
-        <div class="heading">
-          <div class="eyebrow"><i></i> Domenico Scarlatti</div>
-          <h1>Harpsichord</h1>
-          <div class="piece">Sonata in A major <span>·</span> K. 208</div>
-          <div class="tempo">Adagio e cantabile</div>
-        </div>
-        <div id="views" role="group" aria-label="View">
-          <button data-view="case" aria-pressed="true"><small>01</small>Instrument</button>
-          <button data-view="keys" aria-pressed="false"><small>02</small>Keyboard</button>
-          <button data-view="field" aria-pressed="false"><small>03</small>Soundboard</button>
-          <button data-view="jack" aria-pressed="false"><small>04</small>Inside a pluck</button>
+      <section class="heading">
+        <h1>Harpsichord<span>.</span></h1>
+        <div class="piece">
+          <div class="eyebrow">Domenico Scarlatti &nbsp; / &nbsp; K. 208</div>
+          Sonata in A major <em>Adagio e cantabile</em>
         </div>
         <div id="choices">
-          <label
-            >Soundboard<select id="wood">
+          <label id="offset"
+            ><span>Front quill</span>
+            <select id="voicing" aria-label="Front quill height">
+              <option value="0">Level</option>
+              <option value="1">↓ 0.66 mm</option>
+            </select>
+          </label>
+          <label id="material"
+            ><span>Soundboard</span>
+            <select id="wood">
               <option value="0">Sitka spruce</option>
               <option value="1">Western red cedar</option>
-            </select></label
-          >
+            </select>
+          </label>
           <label
-            >Microphone<select id="mic">
-              <option value="room">Recital room</option>
-              <option value="direct">Direct field</option>
+            ><span>Listen from</span
+            ><select id="mic">
+              <option value="room">Chamber · Stereo</option>
+              <option value="seat">Keyboard</option>
+              <option value="direct">1.05 m · Direct</option>
             </select></label
           >
         </div>
       </section>
-      <section id="stage" aria-label="Harpsichord visualization">
-        <canvas
-          id="model"
-          aria-label="Drag to rotate, scroll to zoom. Use the four view buttons for fixed angles."
-        ></canvas>
-        <div id="renderer" role="status">Preparing the instrument…</div>
-        <div id="reading"><span id="observed">Two 8′ registers</span><b id="quantity">112 strings</b></div>
-        <div id="stagefoot">
-          <span id="legend">Drag to orbit · Scroll to zoom</span><button id="reset">Reset view</button>
-        </div>
-        <div id="inspect" hidden>
-          <div class="row">
-            <button id="previous" aria-label="Previous stroke">‹</button><strong id="pitch"></strong
-            ><button id="next" aria-label="Next stroke">›</button
-            ><select aria-label="Register" id="rank">
-              <option value="0">Back 8′</option>
-              <option value="1">Front 8′</option>
-            </select>
-            <button id="return" aria-pressed="false">Return</button>
+      <section id="desk" aria-label="Performance">
+        <section id="transport">
+          <button id="play" disabled aria-label="Play" title="Play or pause (space)">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
+              <path d="M6 3v18l15-9z" /></svg
+            ><span>Play</span>
+          </button>
+          <div id="clock"><output id="time">0:00</output> / <span id="duration">–:––</span></div>
+          <div id="roll">
+            <canvas id="score" aria-hidden="true"></canvas
+            ><input
+              type="range"
+              min="0"
+              max="1"
+              step="0.001"
+              value="0"
+              id="seek"
+              aria-label="Position in sonata"
+            />
           </div>
-          <canvas id="detail" aria-label="Section through jack and wire with plectrum force trace"></canvas>
-          <div id="pair"><span id="spread"></span><span id="difference"></span></div>
-          <div class="row">
-            <button id="replay">Slow replay</button>
-            <input type="range" min="0" max="320" id="micro" aria-label="Time in stroke" />
-            <output id="moment"></output>
+          <select
+            id="speed"
+            aria-label="Playback speed, also changes pitch"
+            title="Slower playback lowers the pitch"
+          >
+            <option value="1">1×</option>
+            <option value=".5">½×</option>
+            <option value=".25">¼×</option>
+            <option value=".125">⅛×</option>
+          </select>
+          <button id="loop" aria-pressed="false" title="Repeat this bar">↻ Bar</button>
+        </section>
+        <div id="lower">
+          <div id="bars">
+            <button id="earlier" aria-label="Previous bar">‹</button
+            ><select id="bar" aria-label="Go to bar"></select
+            ><button id="later" aria-label="Next bar">›</button>
           </div>
-          <div id="microhint">Last stroke · Move the slider to freeze the mechanism</div>
+          <canvas id="phrase" aria-label="Nearby notes in both parts. Select one to inspect it."></canvas>
+          <div id="position"><strong id="chord"></strong><span id="part">First strain</span></div>
         </div>
+        <div id="message" role="status">Opening the score…</div>
+        <div class="bench">
+          <section id="viewer">
+            <div id="views" role="group" aria-label="View">
+              <button data-view="case" aria-pressed="true">Instrument</button>
+              <button data-view="keys" aria-pressed="false">Keys</button>
+              <button data-view="jack" aria-pressed="false">Pluck</button>
+              <button data-view="pair" aria-pressed="false">Unison</button>
+              <button data-view="wire" aria-pressed="false">String</button>
+              <button data-view="bridge" aria-pressed="false">Bridge</button>
+              <button data-view="cycle" aria-pressed="false">Cycle</button>
+              <button data-view="field" aria-pressed="false">Board</button>
+              <button data-view="modes" aria-pressed="false">Modes</button>
+              <button data-view="air" aria-pressed="false">Air</button>
+              <button data-view="spectrum" aria-pressed="false">Spectrum</button>
+              <button data-view="touch" aria-pressed="false">Touch</button>
+            </div>
+            <div id="stage" aria-label="Harpsichord visualization">
+              <canvas
+                id="model"
+                aria-label="Drag to turn, shift-drag to pan, pinch or scroll to zoom"
+              ></canvas>
+              <canvas id="pins" aria-hidden="true"></canvas>
+              <div id="renderer" role="status">Preparing the instrument…</div>
+              <div id="reading">
+                <span id="observed">Two 8′ registers</span><b id="quantity">112 strings</b>
+              </div>
+              <div id="stagefoot">
+                <div id="zoom">
+                  <button id="closer" aria-label="Zoom in">+</button
+                  ><button id="away" aria-label="Zoom out">−</button
+                  ><button id="reset" title="Reset camera" aria-label="Reset view">⟲</button>
+                </div>
+                <div id="lenses">
+                  <button data-shot="full" aria-pressed="true">Full</button
+                  ><button data-shot="lid">Painting</button><button data-shot="rose">Rose</button
+                  ><button data-shot="pluck">Jacks</button>
+                </div>
+                <div id="layers">
+                  <button id="openCase" aria-pressed="false">Cutaway</button>
+                  <button data-layer="rms" aria-pressed="true">RMS</button
+                  ><button data-layer="signed">Signed</button>
+                  <button id="hot" aria-pressed="true">Follow peak</button>
+                </div>
+                <div id="scale"></div>
+                <label id="target" hidden
+                  >Bridge pair
+                  <select id="watch">
+                    <option value="-1">Last played</option>
+                  </select></label
+                >
+              </div>
+              <div id="analysis" hidden>
+                <canvas id="chart" aria-label="Select a spectral frequency or key stroke"></canvas>
+                <div class="row">
+                  <span id="chartLegend"></span><button id="followBand">Track note</button>
+                </div>
+                <div class="row" id="modeTools" hidden>
+                  <select id="mode" aria-label="Dry board shape"></select>
+                  <button id="topMode" aria-pressed="false">Follow strongest</button>
+                </div>
+                <div id="pairTools" class="row" hidden>
+                  <button id="pairPrev" aria-label="Previous key">‹</button>
+                  <span id="pairName"></span>
+                  <button id="pairNext" aria-label="Next key">›</button>
+                  <button id="pairPlay">From this key</button>
+                  <button id="pairSwap">Swap setting</button>
+                </div>
+              </div>
+              <div id="inspect" hidden>
+                <div class="row">
+                  <button id="previous" aria-label="Previous stroke">‹</button><strong id="pitch"></strong
+                  ><button id="next" aria-label="Next stroke">›</button
+                  ><select aria-label="Register" id="rank">
+                    <option value="0">Back 8′</option>
+                    <option value="1">Front 8′</option>
+                  </select>
+                  <button id="space" aria-pressed="false" disabled>3D</button>
+                  <button id="return" aria-pressed="false">Return</button>
+                </div>
+                <canvas
+                  id="detail"
+                  aria-label="Section through jack and wire with plectrum force trace"
+                ></canvas>
+                <div id="pair"><span id="spread"></span><span id="difference"></span></div>
+                <div class="row">
+                  <button id="replay">Slow replay</button>
+                  <button id="tickBack" hidden aria-label="Previous sample">−</button>
+                  <input type="range" min="0" max="320" id="micro" aria-label="Time in stroke" />
+                  <button id="tickAhead" hidden aria-label="Next sample">+</button>
+                  <output id="moment"></output>
+                </div>
+                <div id="microhint">Last stroke · Move the slider to freeze the mechanism</div>
+              </div>
+            </div>
+            <div id="caption">
+              <div>
+                <button id="annotate" aria-pressed="true">Labels</button>
+                <span id="legend">Drag to orbit · Shift-drag to pan · Pinch to zoom</span>
+              </div>
+              <p id="explain"></p>
+            </div>
+          </section>
+          <aside aria-label="Live measurements">
+            <div class="instrument">
+              <span id="scopeTitle">Inside the sound</span><span id="stamp"></span>
+            </div>
+            <div class="scope">
+              <h3><span id="head0">Quill force</span><output id="val0"></output></h3>
+              <canvas id="plot0"></canvas>
+              <div id="hint0"></div>
+            </div>
+            <div class="scope">
+              <h3><span id="head1">String energy</span><output id="val1"></output></h3>
+              <canvas id="plot1"></canvas>
+              <div id="hint1"></div>
+            </div>
+            <div class="scope">
+              <h3><span id="head2">Pressure</span><output id="val2"></output></h3>
+              <canvas id="plot2"></canvas>
+              <div id="hint2"></div>
+            </div>
+            <div id="step">
+              <button aria-label="Step back one probe frame" id="back">−1</button
+              ><span id="frameNumber"></span
+              ><button aria-label="Step forward one probe frame" id="forward">+1</button>
+            </div>
+          </aside>
+        </div>
+        <div id="jumps" aria-label="Jump to passage"></div>
+      </section>
+      <section id="lessons">
+        <div class="instrument">
+          <span>Listening studies</span
+          ><span>2 × 8′ &nbsp; / &nbsp; A4 = 440 Hz &nbsp; / &nbsp; Equal temperament</span>
+        </div>
+        <button id="experiment" data-lesson="pair">
+          <svg width="96" height="60" viewBox="0 0 96 60" aria-hidden="true">
+            <g fill="none" stroke-width="2">
+              <path d="M0 30Q12 -7 24 30T48 30T72 30T96 30" stroke="#ffc576" />
+              <path d="M0 30Q12 67 24 30T48 30T72 30T96 30" stroke="#63e4cf" />
+            </g>
+          </svg>
+          <span
+            ><strong>What can 0.66 mm do to a note?</strong> Hear the same octave with one quill a little
+            lower. Follow the two releases around a pitch cycle and compare the sound at the microphone.</span
+          >
+          <b>Try the unison study ↗</b>
+        </button>
+        <section id="phrasing" hidden>
+          <div class="interpretation">
+            <small id="barTitle">The two readings</small>
+            <h2 id="listening"></h2>
+            <p id="readingNote"></p>
+            <div><button id="readOne">▶ First time</button> <button id="readTwo">▶ Repeat</button></div>
+          </div>
+          <div class="rolls">
+            <canvas id="firstRoll" aria-label="First pass, time in seconds"></canvas>
+            <canvas id="secondRoll" aria-label="Repeated bar at the same time scale"></canvas>
+            <p id="attackInfo">Select a note to compare the two attacks.</p>
+          </div>
+        </section>
+        <div id="studies">
+          <button data-lesson="wire">
+            <small>01 &nbsp; THE OCTAVE</small><strong>Watch a wave return ↗</strong>Follow the first bass A
+            as its bend travels away from the quill. Step to the A above and compare how far the crest goes in
+            the same time.
+          </button>
+          <button data-lesson="bridge">
+            <small>02 &nbsp; THE SUSPENSION</small><strong>Can the bridge play a string? ↗</strong>Blue marks
+            the moments when the soundboard gives energy back. Step through the overlap and find a blue return
+            beside a gold delivery.
+          </button>
+          <button data-lesson="touch">
+            <small>03 &nbsp; THE TRILL</small><strong>How much can touch change? ↗</strong>Compare the short
+            strokes of the double trill with the long opening notes. Select points for the same key and
+            compare both quills at release.
+          </button>
+        </div>
+        <details>
+          <summary>What changes when you swap the wood?</summary>
+          <p>
+            Loop a bar, then switch the soundboard above. Both instruments play the same keys, down to the
+            sample. The lighter cedar changes the inertia of the plate. The stiffness along and across its
+            grain and its internal losses change too. Watch where the board moves fastest, then compare the
+            microphone traces at the same frame.
+          </p>
+          <div id="comparison"></div>
+        </details>
+        <details>
+          <summary>Why can two strings at the same pitch sound different?</summary>
+          <p>
+            The two quills lift neighbouring strings at different distances from the nut. Lowering the front
+            quill means the jack has to travel further before the tip meets the wire. The delay depends on key
+            speed, bending and the motion already in each string.
+          </p>
+          <p>
+            In Unison the hands mark release times on a clock turning at the selected frequency. Half a turn
+            separates opposite phases of a sine wave. Try the second harmonic and a half turn becomes a full
+            turn. This is a timing guide. Real strings also start with different shapes, exchange energy with
+            the board and radiate in different directions.
+          </p>
+          <p>
+            The bars measure pressure at the nominal harmonics in the first 150 ms from the earlier release.
+            The window contains the whole ensemble of ringing strings. It includes any other key played in
+            that time. Select a harmonic to see its pressure and the corresponding timing difference on both
+            instruments.
+          </p>
+        </details>
+        <details>
+          <summary>How to read the measurements</summary>
+          <p>
+            Gold follows the back 8′ and mint follows the front one in paired traces. Each jack lifts a
+            separate string at a different point along its length. The force plot freezes the most recent
+            stroke, even after the sound has moved on. The string plot shows energy still stored in each wire,
+            including motion left by earlier strokes.
+          </p>
+          <p>
+            The second and third plots follow the playhead. Pressure below zero means the air is momentarily
+            thinner than at rest. The centre line marks the current instant. The room microphone shows left
+            and right separately. Slowing playback lowers the pitch too. Use −1 and +1 to step in silence by
+            one 60 Hz display frame.
+          </p>
+          <p>
+            Gold notes are the upper part in the scrolling score. Mint notes are the lower part. Tap a note to
+            pause at its pluck. Use the arrows in Pluck and String to separate the attacks in a broken chord.
+            The passage names below the instrument jump to landmarks in the two repeated strains.
+          </p>
+        </details>
+        <details>
+          <summary>How this performance was made</summary>
+          <p>
+            Listen beside
+            <a href="https://www.youtube.com/watch?v=4sKVbZTb6oI" target="_blank" rel="noopener"
+              >Scott Ross’s K. 208 ↗</a
+            >. Ross’s phrasing guided the pulse and the waits at cadences. All the sound here comes from a
+            physical simulation. The rests between notes, the spreading of chords and the rubato in the
+            repeats are an independent reading of the score.
+          </p>
+          <button id="method">Open the model and sources</button>
+        </details>
       </section>
     </main>
-    <footer>
-      <div id="transport">
-        <button id="play" disabled aria-label="Play" title="Play or pause (space)">
-          <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M6 3v18l15-9z" /></svg>
-        </button>
-        <div id="clock"><output id="time">0:00</output> <span id="duration"></span></div>
-        <div id="roll">
-          <canvas id="score" aria-hidden="true"></canvas
-          ><input
-            type="range"
-            min="0"
-            max="1"
-            step="0.001"
-            value="0"
-            id="seek"
-            aria-label="Position in sonata"
-          />
-        </div>
-        <div id="position"><strong id="bar">Bar 1</strong><span id="part">First strain</span></div>
-      </div>
-      <div id="lower">
-        <div id="jumps" aria-label="Jump to passage"></div>
-        <div id="summary">A4 = 440 Hz · Equal temperament · 2 × 8′</div>
-      </div>
-      <div id="message" role="status">Loading performance…</div>
-    </footer>
     <dialog id="notes">
       <form method="dialog"><button>Close ×</button></form>
       <div class="eyebrow">FrankenSim / K. 208</div>
       <h2>What you hear</h2>
       <p>
         Scarlatti’s two strains, each repeated. Gold and turquoise marks on the timeline show the upper and
-        lower parts. Follow a note into <b>Inside a pluck</b> to see its last recorded stroke at one fortieth
-        speed, with the audio clock paused.
+        lower parts. Follow a note into <b>Pluck</b> to see its last recorded stroke at one fortieth speed,
+        with the audio clock paused.
       </p>
       <p>
         The player prescribes key travel. Each jack bends an acetal tongue tip against a moving wire. The
@@ -137,28 +368,34 @@
         return, the tip pivots out of the way in a real instrument. Here the model bypasses that contact.
       </p>
       <p>
-        A Rust solve carries the two transverse motions of 112 stiff strings through a common bridge and
-        orthotropic plate. The soundboard view shows the root mean square speed over the previous 16.7 ms. Key
-        colour shows the sum of the two strings’ stored energies. The case decoration and lever linkage are
-        illustrative.
+        A Rust solve carries two transverse motions of 112 stiff strings and their short lengths behind the
+        bridge. The tuning plank flexes, the bridge rocks and the ribbed plate drives a shallow layer of air
+        beneath it. The air pushes back. Flow through the pierced rose and the motion of the board radiate
+        together. The bridge plot reports work per second over each 800-sample interval.
       </p>
       <p>
-        Choose a different wood to hear the same keys played on a newly solved board. Each performance runs
-        continuously from rest. The direct microphone integrates the board accelerations at their travel
-        times. The room adds wall paths in a 6 × 8 m space. Both play unprocessed mono pressure at 48 kHz,
-        with 2 Pa at full scale.
+        The room calculation sends the same outgoing field along paths reflected by the walls, floor and
+        ceiling, with air absorption. In the chamber two microphones sit 21 cm apart. At the keyboard a single
+        listener sits behind the keys. The direct microphone is 1.05 m above the board. Each choice plays the
+        computed pressure at 48 kHz with 2 Pa at full scale. The listening speed control also changes pitch.
       </p>
       <h2>What remains approximate</h2>
       <p>
-        The trills are more even than in Ross’s performance and the room decays sooner. The display enlarges
-        wire thickness by up to 3.5× for legibility. Coloured strands indicate stored energy. The miniature
-        stroke view uses the wire’s actual diameter with a minimum radius of two screen pixels.
+        This instrument takes its proportions from the Taskin catalogue. The painted landscape, stand,
+        casework, jack bodies and lever linkage are illustrative. The board has six modelled ribs. The
+        exterior walls and raised lid do not vibrate or scatter the sound. The wire display enlarges fine
+        lines for legibility. The wire section uses the actual diameter with a two-pixel minimum radius.
       </p>
       <p>
-        This is an experimental instrument. The return bypasses the wire, the quill is quasistatic and the
-        damper is a point drag. The model omits moving case walls, a resonant air cavity, action knocks and
-        feedback from the room. Distant wall paths use five outgoing directions. The stiffened board is a
-        finite grid, so the upper partials depend on its spacing.
+        The quill bends quasistatically. A follower loses contact with the descending key under gravity. A
+        point damper returns gradually. We omit action knocks and the tongue pivot. The grid and the one-layer
+        cavity limit the short waves they can resolve. The room has no feedback into the case. The slow-motion
+        plots sample the solution at discrete instants, so rapid motion can appear to reverse.
+      </p>
+      <p>
+        For the case, keys and board, each frame spans the previous 16.7 ms. RMS shows typical magnitude over
+        that window. Signed maps show the instant at its end. The colours clip at the ends of their labelled
+        scales. The maps discard the wires above the board for clarity. The two boards use identical scales.
       </p>
       <p id="run"></p>
       <h2>Sources</h2>
@@ -166,8 +403,8 @@
         <a href="https://www.youtube.com/watch?v=4sKVbZTb6oI" target="_blank" rel="noopener"
           >Scott Ross’s recording ↗</a
         >
-        is a listening reference. The timing is independently played and the pitch differs. No recording
-        samples enter this instrument.
+        is a listening reference. The player has its own timing and the pitch differs. No recording samples
+        enter this instrument.
       </p>
       <p>
         Lengths, gauges and back pluck positions follow the

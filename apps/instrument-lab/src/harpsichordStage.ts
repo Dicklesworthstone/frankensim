@@ -2,17 +2,37 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-export type View = "case" | "keys" | "field" | "jack";
+import { decoration, platform } from "./harpsichordMarquetry";
+export type View =
+  | "case"
+  | "keys"
+  | "field"
+  | "jack"
+  | "wire"
+  | "air"
+  | "bridge"
+  | "spectrum"
+  | "touch"
+  | "pair"
+  | "cycle"
+  | "modes";
+export type Layer = "rms" | "signed";
+export const diagram = (v: View) =>
+  ["jack", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
 export type Wire = {
   x: number;
   key: number;
   length: number;
   pluck: number;
   diameter: number;
+  overlap: number;
+  thickness: number;
+  tension: number;
   brass: boolean;
   clearance: number;
 };
 export type Layout = {
+  ribs: [number, number, number, number, number][];
   wires: Wire[];
   nodes: [number, number][];
   wood: string;
@@ -25,8 +45,11 @@ export type Layout = {
     bridge_width_m: number;
     ranks: number;
     first_key: number;
+    stagger_m: number;
+    concert_hz: number;
     leaf_length_m: number;
     overlap_m: number;
+    leaf_width_m: number;
     leaf_thickness_m: number;
     rho: number;
     el: number;
@@ -156,14 +179,141 @@ function studio() {
   return map;
 }
 
+export type CrossSection = {
+  board: Int16Array;
+  air: Int16Array;
+  height: Float32Array;
+};
+export const boardY = 0.255,
+  cavityY = -0.21;
+// Exploded section on the native solver grid. The upper relief encodes
+// velocity. The lower map is piecewise constant over the pressure volumes.
+// Both layers are schematic offsets from z=0. Neither drives the solve.
+function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour: (code: number) => T.Color) {
+  const { nodes, wires, card } = layout,
+    h = card.mesh;
+  const root = new T.Group();
+  scene.add(root);
+  root.visible = false;
+  const lookup = new Int32Array(nx * ny).fill(-1);
+  const pos = new T.BufferAttribute(new Float32Array(nodes.length * 3), 3);
+  const uv = new T.BufferAttribute(new Float32Array(nodes.length * 2), 2);
+  const triangles: number[] = [];
+  nodes.forEach(([x, y], k) => {
+    lookup[y * nx + x] = k;
+    pos.setXYZ(k, x * h, 0, -y * h);
+    uv.setXY(k, (x + 0.5) / nx, (y + 0.5) / ny);
+  });
+  for (let y = 0; y < ny - 1; y++)
+    for (let x = 0; x < nx - 1; x++) {
+      const i = y * nx + x,
+        a = lookup[i]!,
+        b = lookup[i + 1]!,
+        c = lookup[i + nx]!,
+        d = lookup[i + nx + 1]!;
+      if (a >= 0 && b >= 0 && c >= 0) triangles.push(a, b, c);
+      if (d >= 0 && c >= 0 && b >= 0) triangles.push(b, d, c);
+    }
+  const plate = new T.BufferGeometry();
+  plate.setAttribute("position", pos);
+  plate.setAttribute("uv", uv);
+  plate.setIndex(triangles);
+  const floor = plate.clone();
+  const make = (high: boolean) => {
+    const { tex, ctx } = canvas(nx, ny),
+      pixels = ctx.createImageData(nx, ny);
+    tex.generateMipmaps = false;
+    tex.minFilter = tex.magFilter = high ? T.LinearFilter : T.NearestFilter;
+    const mat = high
+      ? new T.MeshStandardMaterial({ map: tex, roughness: 0.62, side: T.DoubleSide })
+      : new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
+    const mesh = new T.Mesh(high ? plate : floor, mat);
+    mesh.position.y = high ? boardY : cavityY;
+    mesh.frustumCulled = false;
+    root.add(mesh);
+    return {
+      mesh,
+      write(codes: Int16Array) {
+        for (let j = 0; j < nodes.length; j++) {
+          const [x, y] = nodes[j]!,
+            k = 4 * ((ny - 1 - y) * nx + x),
+            col = colour(codes[j]!);
+          pixels.data[k] = col.r;
+          pixels.data[k + 1] = col.g;
+          pixels.data[k + 2] = col.b;
+          pixels.data[k + 3] = 255;
+        }
+        ctx.putImageData(pixels, 0, 0);
+        tex.needsUpdate = true;
+      },
+    };
+  };
+  const top = make(true),
+    bottom = make(false);
+  // Render the tapered sections at the same snapped positions used by
+  // Grid::reinforce. The gap between the layers exposes each section.
+  const wood = mat(0xecaf62, 0.08, 0.42);
+  for (const [y, x0, x1, width, depth] of layout.ribs) {
+    const a = Math.round(x0 / h),
+      b = Math.round(x1 / h);
+    const shape = new T.Shape();
+    shape.moveTo(a * h, 0);
+    shape.lineTo(b * h, 0);
+    for (let j = b; j >= a; j--)
+      shape.lineTo(j * h, -depth * Math.min(1, (Math.min(j - a, b - j) * h) / 0.065));
+    shape.closePath();
+    const rib = new T.Mesh(new T.ExtrudeGeometry(shape, { bevelEnabled: false, depth: width }), wood);
+    rib.position.set(0, 0.021, -Math.round(y / h) * h - width / 2);
+    root.add(rib);
+  }
+  // The bridge and the rose serve as landmarks within the opened view.
+  const edge = mat(0xedba65, 0.56, 0.32);
+  const path = new T.CatmullRomCurve3(wires.map((w) => v(w.x, 0.041, -w.length)));
+  root.add(new T.Mesh(new T.TubeGeometry(path, wires.length, 0.004, 10, false), edge));
+  const rose = new T.Mesh(new T.TorusGeometry(0.06, 0.0025, 8, 72), edge);
+  rose.rotation.x = -Math.PI / 2;
+  rose.position.set(0.223, cavityY + 0.003, -0.553);
+  root.add(rose);
+  const poles = new T.MeshBasicMaterial({
+    color: 0xecdbb9,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+  });
+  for (const [x, z] of [
+    [0.04, -0.02],
+    [0.04, -1.39],
+    [0.764, -0.02],
+    [0.21, -0.9],
+    [0.741, -0.165],
+  ] as const) {
+    const post = new T.Mesh(new T.CylinderGeometry(0.001, 0.001, boardY - cavityY, 6), poles);
+    post.position.set(x, (boardY + cavityY) / 2, z);
+    root.add(post);
+  }
+  return {
+    root,
+    upper: top.mesh,
+    lower: bottom.mesh,
+    paint(data: CrossSection) {
+      for (let j = 0; j < nodes.length; j++) pos.setY(j, data.height[j]!);
+      pos.needsUpdate = true;
+      plate.computeVertexNormals();
+      plate.computeBoundingSphere();
+      top.write(data.board);
+      bottom.write(data.air);
+    },
+  };
+}
+
 function build(scene: T.Scene, layout: Layout) {
   const { wires, card } = layout,
     ranks = card.ranks;
   const keyCount = wires.length / ranks;
   const root = new T.Group();
   scene.add(root);
-  const jade = mat(0x0e3735, 0.28, 0.18),
-    shade = mat(0x0b2224),
+  const jade = mat(0x122529, 0.28, 0.18),
+    shade = mat(0x101017),
     gold = mat(0xf8c376, 0.72, 0.23),
     oldGold = mat(0x9e642b, 0.28),
     ivory = mat(0xffecbf),
@@ -246,26 +396,13 @@ function build(scene: T.Scene, layout: Layout) {
     ] as const)
       line(m, v(a.x, y, -a.y), v(b.x, y, -b.y), w, h);
   }
-  // Turned feet and collars. The five supports sit beneath the case.
-  for (const [x, z] of [
-    [0.04, 0.212],
-    [width - 0.04, 0.212],
-    [0.04, -1.39],
-    [0.245, -0.87],
-    [width - 0.055, -0.16],
-  ] as const) {
-    cyl(jade, x, -0.368, z, 0.034, 0.47, 0.018);
-    cyl(gold, x, -0.16, z, 0.048, 0.066, 0.037);
-    cyl(satin, x, -0.219, z, 0.037, 0.056, 0.034);
-    for (const y of [-0.204, -0.245, -0.259, -0.53, -0.565, -0.592])
-      cyl(gold, x, y, z, y < -0.4 ? 0.024 : 0.038, 0.009);
-    cyl(oldGold, x, -0.612, z, 0.022, 0.025, 0.026);
-  }
+  const showLid = decoration(root, side, width);
+  const floor = platform(root, width);
   // Keywell, liners, nameboard, wrest plank and nut.
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
   box(maple, mid, 0.001, 0.047, width - 0.022, 0.009, 0.094);
-  box(jade, mid, -0.014, 0.104, width, 0.13, 0.026);
+  box(red, mid, -0.014, 0.104, width, 0.13, 0.026);
   for (const y of [0.051, 0.04, -0.04, -0.047]) box(gold, mid, y, 0.119, width, 0.003, 0.006);
   box(oldGold, mid, 0, 0.12, 0.324, 0.054, 0.006);
   box(ivory, mid, 0, 0.124, 0.312, 0.044, 0.004);
@@ -317,8 +454,8 @@ function build(scene: T.Scene, layout: Layout) {
     }
   }
   // The gilded rose and its two concentric filigree rings.
-  const rx = width * 0.271,
-    rz = -(low.length + margin) * 0.368;
+  const rx = 0.223,
+    rz = -0.553;
   cyl(dark, rx, 0.0007, rz, 0.065, 0.001);
   for (const r of [0.067, 0.062, 0.053, 0.023, 0.011])
     piece(new T.TorusGeometry(r, 0.0018, 6, 64).rotateX(-Math.PI / 2), gold, rx, 0.002, rz);
@@ -336,6 +473,38 @@ function build(scene: T.Scene, layout: Layout) {
   const bridge = (w: Wire) => v(w.x, card.bridge_height_m / 2, -w.length);
   const wires3: T.Mesh<T.BoxGeometry, T.MeshStandardMaterial>[] = [];
   const jacks: T.Mesh[] = [];
+  // Illustrative hardwood tongue, brass pivot, tongue spring and cloth flag.
+  // Merge the coloured details per follower so each travels as one unit.
+  const jackMat = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.42 });
+  const jackBody = (face: number) => {
+    const carved: T.BufferGeometry[] = [];
+    function carve(g: T.BufferGeometry, x: number, y: number, z: number, ink: number) {
+      const a = g.index ? g.toNonIndexed() : g;
+      a.translate(face * x, y, z);
+      const count = a.attributes.position!.count;
+      const rgb = new T.Color(ink),
+        colour = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) rgb.toArray(colour, 3 * i);
+      a.setAttribute("color", new T.BufferAttribute(colour, 3));
+      carved.push(a);
+    }
+    carve(new RoundedBoxGeometry(0.0033, 0.027, 0.006, 1, 0.00032), 0, -0.005, 0, 0x673619);
+    for (const z of [-0.0024, 0.0024])
+      carve(new T.BoxGeometry(0.0028, 0.01, 0.001), 0.0001, 0.004, z, 0xb5754a);
+    carve(new T.BoxGeometry(0.0025, 0.008, 0.0037), 0.00052, 0.0025, 0, 0xe2a56e);
+    carve(
+      new T.CylinderGeometry(0.00058, 0.00058, 0.00625, 10).rotateX(Math.PI / 2),
+      0.0002,
+      0.0032,
+      0,
+      0xf0c780,
+    );
+    carve(new T.BoxGeometry(0.006, 0.0044, 0.0012), 0.00248, 0.00252, -0.0026, 0x72201b);
+    carve(new T.BoxGeometry(0.003, 0.0011, 0.00135), 0.00425, 0.00048, -0.0026, 0x2b2420);
+    carve(new T.BoxGeometry(0.00032, 0.013, 0.00042), -0.00177, 0.001, 0, 0xeab353);
+    return mergeGeometries(carved);
+  };
+  const bodies = [jackBody(1), jackBody(-1)];
   for (const [i, w] of wires.entries()) {
     if (i % ranks === 0 && i) {
       const a = bridge(wires[i - ranks]!),
@@ -350,15 +519,15 @@ function build(scene: T.Scene, layout: Layout) {
     box(steel, w.x, 0.024, pin, 0.003, 0.005, 0.004);
     cyl(oldGold, w.x, 0.006, zEnd, 0.0016, 0.012);
     cyl(gold, w.x, 0.011, -w.length, 0.0012, 0.009);
-    const radius = Math.min(0.0009, w.diameter * 3.5);
+    const radius = Math.min(0.00066, w.diameter * 1.55);
     box(tone, w.x, 0.012, (pin + zEnd) / 2, radius, radius, pin - zEnd);
-    const wire = new T.Mesh(new T.BoxGeometry(0.0021, 0.001, -zEnd - 0.072), tone.clone());
+    const wire = new T.Mesh(new T.BoxGeometry(0.00158, 0.00072, w.length), tone.clone());
     wire.position.set(w.x, 0.013, -w.length / 2);
     wire.visible = false;
     root.add(wire);
     wires3.push(wire);
-    const jack = new T.Mesh(new T.BoxGeometry(0.0045, 0.022, 0.0065), satin);
-    jack.position.set(w.x + (i % ranks ? 0.003 : -0.003), 0.012, -w.pluck);
+    const jack = new T.Mesh(bodies[i % ranks]!, jackMat);
+    jack.position.set(w.x + (i % ranks ? 1 : -1) * (card.leaf_length_m - w.overlap), 0.012, -w.pluck);
     jacks.push(jack);
     root.add(jack);
   }
@@ -380,13 +549,39 @@ function build(scene: T.Scene, layout: Layout) {
     new T.MeshBasicMaterial({ map: shadow.tex, transparent: true, depthWrite: false }),
   );
   shadePlane.rotation.x = -Math.PI / 2;
-  shadePlane.position.set(0.35, -0.63, -0.51);
+  shadePlane.position.set(0.35, -0.626, -0.51);
   root.add(shadePlane);
-  function frame(take: Layout, table: Uint8Array, offset: number, field: boolean) {
+  const signed = Array.from({ length: 255 }, (_, i) => {
+    const base = new T.Color(0x0b1927);
+    return base
+      .lerp(new T.Color(i < 127 ? 0x26bafe : 0xff7021), Math.abs(i - 127) / 127)
+      .lerp(new T.Color(0xfff8d1), Math.max(0, (Math.abs(i - 127) - 94) / 33))
+      .convertLinearToSRGB()
+      .multiplyScalar(255);
+  });
+  const pickColour = (value: number) => (value >= 0 ? colours[value]! : signed[-value - 1]!);
+  const cut = section(scene, layout, nx, ny, pickColour);
+  function frame(
+    take: Layout,
+    table: Uint8Array,
+    offset: number,
+    view: View,
+    fieldCodes: Int16Array,
+    split?: CrossSection,
+  ) {
+    root.visible = !split;
+    cut.root.visible = !!split;
+    if (split) {
+      cut.paint(split);
+      return;
+    }
     const n = wires.length;
     const read = (j: number) => (offset < 0 ? 0 : table[offset + j]!);
+    const field = view === "field" || view === "air";
     varnish.map = skins[Number(take.wood.startsWith("cedar"))]!;
     plate.material = field ? fieldMat : varnish;
+    showLid(view === "case");
+    shadePlane.visible = floor.visible = !field && view !== "bridge";
     for (const m of stationary) m.visible = !field;
     for (let i = 0; i < keyCount; i++) {
       let energy = 0;
@@ -395,6 +590,9 @@ function build(scene: T.Scene, layout: Layout) {
         energy += a * a;
         const wire = wires3[j]!;
         wire.visible = a > 0 && !field;
+        // Keep faint sympathetic motion narrow at this scale. The
+        // energy channel still carries its full quantised value.
+        wire.scale.x = Math.min(1, a * 6);
         wire.material.color.setScalar(0.15 * a);
         wire.material.emissive.setHex(wires[j]!.key >= 60 ? 0xff9e33 : 0x1bdbc0);
         wire.material.emissiveIntensity = 6 * a;
@@ -409,7 +607,8 @@ function build(scene: T.Scene, layout: Layout) {
       for (let j = 0; j < layout.nodes.length; j++) {
         const [x, y] = layout.nodes[j]!,
           k = 4 * ((ny - 1 - y) * nx + x);
-        const col = colours[read(2 * n + j)]!;
+        const value = fieldCodes[j]!;
+        const col = pickColour(value);
         pixels.data[k] = col.r;
         pixels.data[k + 1] = col.g;
         pixels.data[k + 2] = col.b;
@@ -419,7 +618,145 @@ function build(scene: T.Scene, layout: Layout) {
       heat.tex.needsUpdate = true;
     }
   }
-  return { root, frame, mid };
+  return { root, frame, mid, keys, plate, cut };
+}
+
+// A section at the point of contact. The wire centre in this local view
+// follows the sampled displacement with a radius offset so its lower
+// surface just touches the leaf. The longitudinal extent is illustrative.
+export type ActionFrame = {
+  travel: number;
+  lift: number;
+  side: number;
+  bend: number;
+  load: number;
+  wire: Wire;
+  returning: boolean;
+  sample: number;
+  id: number;
+};
+function microscope(scene: T.Scene, card: Layout["card"]) {
+  const root = new T.Group(),
+    carrier = new T.Group();
+  root.visible = false;
+  root.add(carrier);
+  // Local millimetres. The magnification is identical on all three axes.
+  root.scale.setScalar(0.092);
+  scene.add(root);
+  const brass = mat(0xe6a347, 0.52, 0.29),
+    ebony = mat(0x251617, 0, 0.5);
+  const maple = mat(0x87421f, 0, 0.4);
+  const { tex, ctx: c } = canvas(256, 768);
+  c.fillStyle = "#f4c491";
+  c.fillRect(0, 0, 256, 768);
+  for (let i = 0; i < 400; i++) {
+    const pos = (71 * i) % 256;
+    c.strokeStyle = i % 3 ? "#58301b19" : "#ffffff0d";
+    c.beginPath();
+    c.moveTo(pos, 0);
+    c.bezierCurveTo(pos + 6, 260, pos - 7, 391, pos + 4, 768);
+    c.stroke();
+  }
+  maple.map = tex;
+  const part = (g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number, parent = carrier) => {
+    const mesh = new T.Mesh(g, m);
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  };
+  const block = (x: number, y: number, z: number, w: number, h: number, d: number, m: T.Material) =>
+    part(new RoundedBoxGeometry(w, h, d, 3, Math.min(w, h, d) * 0.09), m, x, y, z);
+  const rod = (r: number, len: number) => new T.CylinderGeometry(r, r, len, 36).rotateX(Math.PI / 2);
+  block(-2.12, -4.84, 0, 3.22, 12.4, 4.62, maple);
+  block(-0.37, -1.81, 0, 1.18, 5.6, 1.85, maple);
+  block(-0.57, -0.18, 0, 1.53, 0.5, 1.75, ebony);
+  for (const z of [-2, 2]) block(-1.65, -1.12, z, 2.77, 5.67, 0.64, maple);
+  part(rod(0.39, 4.93), brass, -1.09, -1.77, 0);
+  part(rod(0.232, 5), ebony, -1.09, -1.77, 0);
+  part(rod(0.155, 5.05), brass, -1.09, -1.77, 0);
+  block(-3.96, -3.05, 0, 0.18, 10, 0.56, brass);
+  const cloth = mat(0x661422, 0, 0.94);
+  block(-2.05, 1.94, -1.69, 2.31, 3.41, 1.24, maple);
+  block(-2.05, 1.78, -1.56, 2.5, 0.32, 1.71, brass);
+  for (const x of [-2.66, -0.75]) {
+    block(x, -2.1, 2.325, 0.062, 5.38, 0.042, brass);
+  }
+  block(-1.64, -4.42, 2.34, 1.94, 0.071, 0.025, brass);
+  block(-1.64, 0.14, 2.34, 1.94, 0.071, 0.025, brass);
+  const flag = block(0.45, 2.94, -1.64, 8.1, 2.02, 1.63, cloth);
+  const pad = block(5.29, 2.65, -1.64, 3.24, 1.52, 1.63, ebony);
+  const wireMat = mat(0xc2e4e3, 0.65, 0.21);
+  const thread = part(rod(0.5, 11), wireMat, 0, 0, 0, root);
+  const bore = part(rod(0.38, 0.02), brass, 0, 0, 5.508, root);
+  // The supported part is the small-slope cubic at the measured
+  // contact. The short free overhang continues along the tangent.
+  const count = 36;
+  const quill = mat(0xffe7ae, 0.09, 0.33);
+  const leaf = part(new T.BoxGeometry(1, 1, 1, count, 1, 1), quill, 0, 0, 0);
+  const pos = leaf.geometry.getAttribute("position");
+  const rest = pos.clone();
+  leaf.frustumCulled = false;
+  const arrow = new T.ArrowHelper(v(0, 1, 0), v(0, 0, 0), 1, 0x68ffe6);
+  root.add(arrow);
+  const { tex: grid, ctx: g } = canvas(1152, 768);
+  g.fillStyle = "#071319";
+  g.fillRect(0, 0, 1152, 768);
+  for (let i = 0; i < 25; i++) {
+    g.fillStyle = i % 5 ? "#95d0cf24" : "#95d0cf50";
+    g.fillRect(i * 48, 0, 1, 768);
+    g.fillRect(0, i * 48, 1152, 1);
+  }
+  const fade = g.createRadialGradient(576, 384, 70, 576, 384, 657);
+  fade.addColorStop(0, "#14263012");
+  fade.addColorStop(0.46, "#08121775");
+  fade.addColorStop(1, "#000811f3");
+  g.fillStyle = fade;
+  g.fillRect(0, 0, 1152, 768);
+  grid.wrapS = grid.wrapT = T.RepeatWrapping;
+  grid.repeat.set(5, 5);
+  const back = part(
+    new T.PlaneGeometry(120, 80),
+    new T.MeshBasicMaterial({ map: grid }),
+    1.94,
+    1.2,
+    -6.1,
+    root,
+  );
+  back.castShadow = false;
+  function draw(a: ActionFrame) {
+    const { wire: w, load, bend } = a;
+    const x = (card.leaf_length_m - w.overlap) * 1000 + a.side;
+    const t = w.thickness * 1000;
+    const span = card.leaf_length_m * 1000 - (load > 0 ? (0.6 * bend * bend) / x : 0);
+    carrier.position.y = a.travel - w.clearance * 1000;
+    flag.position.y = w.clearance * 1000 + 1.43;
+    pad.position.y = w.clearance * 1000 + w.diameter * 1000 + 0.68;
+    for (const mesh of [thread, bore]) {
+      mesh.position.x = x;
+      mesh.position.y = a.lift + w.diameter * 500;
+      mesh.scale.set(w.diameter * 1000, w.diameter * 1000, 1);
+    }
+    wireMat.color.setHex(w.brass ? 0xeec379 : 0xd2edeb);
+    leaf.visible = !a.returning;
+    for (let i = 0; i < pos.count; i++) {
+      const u = (rest.getX(i) + 0.5) * span,
+        r = Math.min(1, u / x);
+      const z = load > 0 ? bend * ((r * r * (3 - r)) / 2 + 1.5 * Math.max(0, u / x - 1)) : 0;
+      pos.setXYZ(i, u, (rest.getY(i) - 0.5) * t - z, rest.getZ(i) * card.leaf_width_m * 1000);
+    }
+    pos.needsUpdate = true;
+    leaf.geometry.computeVertexNormals();
+    arrow.visible = load > 0 && !a.returning;
+    if (arrow.visible) {
+      const direction = v((1.5 * bend) / x, 1, 0);
+      const length = direction.length() * load * 5;
+      arrow.position.set(x, a.lift + w.diameter * 1000, 0.04);
+      arrow.setDirection(direction.normalize());
+      arrow.setLength(length, Math.min(length * 0.38, 0.36), Math.min(length * 0.32, 0.28));
+    }
+  }
+  return { root, draw };
 }
 
 export async function createStage(surface: HTMLCanvasElement, layout: Layout, badge: HTMLElement) {
@@ -427,22 +764,24 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
   const adapter = api?.requestAdapter().catch(() => null);
   const scene = new T.Scene();
   scene.environment = studio();
-  scene.environmentIntensity = 0.55;
-  const camera = new T.PerspectiveCamera(32, 1, 0.012, 18);
+  scene.environmentIntensity = 0.38;
+  const camera = new T.PerspectiveCamera(32, 1, 0.004, 18);
   const instrument = build(scene, layout);
-  scene.add(new T.HemisphereLight(0xffefdc, 0xaca491, 0.62));
+  const action = microscope(scene, layout.card);
+  let actionStamp = "";
+  scene.add(new T.HemisphereLight(0xffefdc, 0xaca491, 0.44));
   const lamp = (p: T.Vector3, c: number, intensity: number) => {
     const light = new T.DirectionalLight(c, intensity);
     light.position.copy(p);
     scene.add(light);
     return light;
   };
-  const key = lamp(v(-1.6, 3, 1.2), 0xffebca, 2.05);
+  const key = lamp(v(-1.6, 3, 1.2), 0xffebca, 1.67);
   key.castShadow = true;
   Object.assign(key.shadow.camera, { left: -1.9, right: 1.9, top: 1.9, bottom: -1.9, near: 0.15, far: 7 });
   key.shadow.mapSize.set(2048, 2048);
   key.shadow.normalBias = 0.001;
-  lamp(v(1.8, 1, -3.2), 0xc4e8ff, 2.1);
+  lamp(v(1.8, 1, -3.2), 0xc4e8ff, 1.43);
   lamp(v(2, 0.5, 2), 0xffe0be, 0.54);
 
   let driver: GPUDriver | T.WebGLRenderer;
@@ -457,25 +796,42 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     lastFrame = -2,
     lastId = "",
     refine = 0;
+  const pan = v(0, 0, 0);
+  let lens: "full" | "rose" | "pluck" | "lid" = "full",
+    opened = false;
   const pose = () => {
     const w = el.clientWidth,
       h = el.clientHeight;
     if (!w || !h) return;
-    const aspect = w / h,
-      keys = view === "keys",
-      field = view === "field";
-    const target = keys
-      ? v(instrument.mid, -0.035, 0.092)
-      : field
-        ? v(0.4, 0, -0.59)
-        : v(0.35, -0.245, -0.44);
-    const azimuth = yaw + (keys ? 0.085 : field ? 1.567 : 1.01);
-    const elevation = T.MathUtils.clamp(alt + (keys ? 0.66 : field ? 1.559 : 0.72), 0.09, 1.569);
-    const span = keys
-      ? Math.max(1.13 / aspect, 0.53)
-      : field
-        ? Math.max(2.14 / aspect, 1.18)
-        : Math.max(2.05 / aspect, aspect < 1.25 ? 2.35 : 1.79);
+    const aspect = w / h;
+    const shots = {
+      action: [v(0.185, 0.103, 0), 0.252, 0.167, 1.54, 1.25],
+      full: [v(0.34, -0.096, -0.47), 1.065, 0.333, 2.32, 2.01],
+      keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
+      field: [v(0.4, 0, -0.66), 1.569, 1.56, 2.04, 1.11],
+      cut: [v(0.365, -0.014, -0.68), 1.43, 0.425, 1.96, 1.28],
+      bridge: [v(0.365, 0, -0.682), 1.36, 1.13, 1.9, 1.101],
+      rose: [v(0.223, 0.004, -0.553), 0.86, 0.96, 0.42, 0.29],
+      pluck: [v(0.394, 0.019, -0.059), 0.32, 0.674, 0.34, 0.161],
+      lid: [v(0.15, 0.285, -0.526), 1.465, 0.17, 1.98, 0.89],
+    } as const;
+    const shot =
+      view === "jack"
+        ? "action"
+        : view === "keys"
+          ? "keys"
+          : view === "field" || view === "air"
+            ? opened
+              ? "cut"
+              : "field"
+            : view === "bridge"
+              ? "bridge"
+              : lens;
+    const [centre, az, elv, width, height] = shots[shot];
+    const target = centre.clone().add(pan);
+    const azimuth = yaw + az;
+    const elevation = T.MathUtils.clamp(alt + elv, 0.04, 1.569);
+    const span = Math.max(width / aspect, height);
     const distance = ((span * 0.5) / Math.tan((camera.fov * Math.PI) / 360)) * dolly;
     camera.aspect = aspect;
     camera.position.setFromSphericalCoords(distance, Math.PI / 2 - elevation, azimuth).add(target);
@@ -561,49 +917,103 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
     }
   } else fallback();
   new ResizeObserver(resize).observe(el);
-  let pointer: number | undefined,
-    px = 0,
-    py = 0;
+  const pointers = new Map<number, T.Vector2>();
+  const zoom = (factor: number) => {
+    dolly = T.MathUtils.clamp(dolly * factor, 0.18, 2.2);
+    pose();
+  };
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
   el.addEventListener("pointerdown", (e) => {
-    pointer = e.pointerId;
-    px = e.clientX;
-    py = e.clientY;
-    el.setPointerCapture(pointer);
+    pointers.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
+    el.setPointerCapture(e.pointerId);
   });
   el.addEventListener("pointermove", (e) => {
-    if (pointer !== e.pointerId) return;
-    yaw -= (e.clientX - px) * 0.007;
-    alt = T.MathUtils.clamp(alt + (e.clientY - py) * 0.005, -1.5, 1.5);
-    px = e.clientX;
-    py = e.clientY;
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const p = new T.Vector2(e.clientX, e.clientY);
+    const [other] = [...pointers.values()].filter((x) => x !== prev);
+    if (other) zoom(prev.distanceTo(other) / Math.max(1, p.distanceTo(other)));
+    const dx = p.x - prev.x,
+      dy = p.y - prev.y;
+    if (e.buttons === 2 || e.shiftKey || other) {
+      const scale = dolly * (other ? 0.00055 : 0.0011);
+      pan.add(v(-dx * scale, dy * scale, 0).applyQuaternion(camera.quaternion));
+    } else {
+      yaw -= dx * 0.007;
+      alt = T.MathUtils.clamp(alt + dy * 0.005, -1.5, 1.5);
+    }
+    pointers.set(e.pointerId, p);
     pose();
   });
-  el.addEventListener("lostpointercapture", () => {
-    pointer = undefined;
+  el.addEventListener("lostpointercapture", (e) => {
+    pointers.delete(e.pointerId);
   });
   el.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      dolly = T.MathUtils.clamp(dolly * Math.exp(e.deltaY * 0.001), 0.37, 1.55);
-      pose();
+      zoom(Math.exp(e.deltaY * 0.001));
     },
     { passive: false },
   );
+  function aim(name: typeof lens) {
+    lens = name;
+    select(view);
+  }
+  el.addEventListener("dblclick", () => aim(lens));
+  function project(x: number, y: number, z: number) {
+    const p = v(x, y, z).project(camera);
+    return { x: (p.x + 1) * 0.5 * el.clientWidth, y: (1 - p.y) * 0.5 * el.clientHeight, z: p.z };
+  }
+  const caster = new T.Raycaster();
+  function probe(x: number, y: number) {
+    caster.setFromCamera(new T.Vector2((2 * x) / el.clientWidth - 1, 1 - (2 * y) / el.clientHeight), camera);
+    const [hit] = caster.intersectObject(
+      opened ? (view === "air" ? instrument.cut.lower : instrument.cut.upper) : instrument.plate,
+    );
+    if (!hit) return -1;
+    const { point: p } = hit;
+    let best = -1,
+      dist = layout.card.mesh ** 2;
+    layout.nodes.forEach(([a, b], i) => {
+      const ds = (a * layout.card.mesh - p.x) ** 2 + (b * layout.card.mesh + p.z) ** 2;
+      if (ds < dist) {
+        best = i;
+        dist = ds;
+      }
+    });
+    return best;
+  }
   function select(next: View) {
+    pan.setScalar(0);
+    if (view !== next) lens = "full";
     view = next;
     yaw = alt = 0;
     dolly = 1;
     lastFrame = -2;
+    actionStamp = "";
     resize();
   }
-  function update(take: Layout & { id: string }, table: Uint8Array, index: number) {
-    if (busy || view === "jack") return;
-    const changed = dirty || index !== lastFrame || take.id !== lastId;
+  function update(
+    take: Layout & { id: string },
+    table: Uint8Array,
+    index: number,
+    codes: Int16Array,
+    split?: CrossSection,
+    close?: ActionFrame,
+  ) {
+    if (busy || (diagram(view) && !close)) return;
+    const stamp = close ? [close.id, close.returning, close.sample].join("/") : "";
+    const changed = stamp !== actionStamp || dirty || index !== lastFrame || take.id !== lastId;
     if (!changed && !refine) return;
-    const stride = take.nodes.length + 2 * take.wires.length;
+    const stride = 2 * take.wires.length;
     if (changed) {
-      instrument.frame(take, table, index * stride, view === "field");
+      action.root.visible = !!close;
+      actionStamp = stamp;
+      if (close) {
+        instrument.root.visible = instrument.cut.root.visible = false;
+        action.draw(close);
+      } else instrument.frame(take, table, index * stride, view, codes, split);
       refine = "renderAsync" in driver ? 11 : 0;
     } else refine--;
     lastFrame = index;
@@ -617,6 +1027,7 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
           el.dataset.frame = String(index);
           el.dataset.take = take.id;
           el.dataset.view = view;
+          el.dataset.action = stamp;
         }
       })
       .catch((e) => {
@@ -627,5 +1038,23 @@ export async function createStage(surface: HTMLCanvasElement, layout: Layout, ba
         busy = false;
       });
   }
-  return { select, update };
+  return {
+    select,
+    update,
+    zoom,
+    aim,
+    project,
+    probe,
+    get revision() {
+      return rev;
+    },
+    invalidate() {
+      dirty = true;
+      rev++;
+    },
+    open(value: boolean) {
+      opened = value;
+      select(view);
+    },
+  };
 }

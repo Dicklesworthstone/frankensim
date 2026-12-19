@@ -12,6 +12,8 @@ DATA = ROOT / 'data/instruments'
 SCORE = DATA / 'phrases/k208.tsv'
 CARD = DATA / 'descriptions/harpsichord/description.tsv'
 RATE = 48000
+RIBS = [[y, .035, end, .009, .011] for y, end in
+        [(.148,.71),(.306,.52),(.455,.381),(.657,.305),(.859,.244),(1.062,.164)]]
 
 
 def read(path):
@@ -26,20 +28,17 @@ def scalar(pack, name, unit):
 
 
 def performance(study=False):
+    if not study:
+        return cantabile()
     # Player choice. Light agogic lengthening at each cadence, move through
     # the sequences, leave time for ornaments. Beat lengths precede articulation.
     bpm = [54, 54, 53, 56, 52, 53, 53, 51, 52, 53, 55, 52, 47, 45,
            49, 52, 55, 55, 55, 52, 53, 54, 49, 52, 45]
-    if not study:
-        bpm = [51, 52, 53, 54, 48, 52, 52, 49, 51, 52, 53, 51, 47, 41,
-               42, 46, 48, 49, 50, 47, 46, 48, 44, 46, 36]
     bars = list(range(14))*2 + list(range(14, 25))*2
     beats = [0.25]
     for j, bar in enumerate(bars):
         for weight in [1.034, 0.977, 0.982, 1.007]:
             beats.append(beats[-1] + 60 * weight / bpm[bar] * (1.012 if j == 49 else 1))
-        if not study and j in [13, 27, 38]:
-            beats[-1] += .48 if j != 27 else 1.10
 
     def clock(tick):
         i, k = divmod(tick, 384)
@@ -58,8 +57,8 @@ def performance(study=False):
         prev = prior.get(key)
         if prev is not None:
             t = max(t, prev['on']+0.079)
-            prev['off'] = min(prev['off'], t-0.032)
-        hold = (clock(end)-clock(tick)) * ((0.91 if study else 1.12) if hand else 1.0)
+            prev['off'] = min(prev['off'], t-0.050)
+        hold = (clock(end)-clock(tick)) * (0.91 if hand else 1.0)
         # A longer cantabile overlap for the treble, except on short ornaments.
         if not hand and end-tick >= 96:
             hold += 0.039
@@ -68,6 +67,161 @@ def performance(study=False):
         prior[key] = q
         result.append(q)
     return sorted(result, key=lambda e: e['on']), beats[-1]+2
+
+
+def cantabile():
+    """Phrasing decisions in score space. No microphone or random timing."""
+    # Take time over the appoggiaturas, gather the four-note figures,
+    # broaden the cadences. Each return has its own reading.
+    # Quarter lengths (seconds). Rounded listening landmarks from the Ross
+    # performance inform the pulse, never a pitch, amplitude or decay.
+    pulse = [
+        (1.33,1.22,1.12,1.10), (1.17,1.09,1.08,1.14),
+        (1.11,1.03,1.11,1.21), (1.12,1.07,1.12,1.10),
+        (1.34,1.33,1.25,1.30), (1.04,1.13,1.09,1.06),
+        (1.06,1.08,1.18,1.18), (1.63,1.54,1.22,1.42),
+        (1.12,1.15,1.08,1.09), (1.11,1.20,1.28,1.13),
+        (1.14,1.03,1.07,1.60), (1.26,1.10,1.14,1.19),
+        (1.44,1.14,1.34,2.13), (1.45,1.40,1.52,1.59),
+        (1.39,1.31,1.14,1.24), (1.16,1.08,1.09,1.21),
+        (1.17,1.10,1.16,1.28), (1.17,1.12,1.12,1.06),
+        (1.60,1.25,1.30,1.33), (1.07,1.18,1.09,1.15),
+        (1.10,1.16,1.19,1.13), (1.61,1.52,1.23,1.39),
+        (1.09,1.18,1.05,1.12), (1.14,1.31,1.47,1.24),
+        (1.14,1.03,1.08,1.61), (1.31,1.09,1.13,1.22),
+        (1.24,1.13,1.42,2.01), (1.09,1.04,1.01,1.14),
+        (1.23,1.55,1.60,1.14), (1.14,1.01,1.04,1.12),
+        (1.08,.96,.99,1.12), (1.10,1.11,1.04,1.06),
+        (1.05,1.07,1.09,1.18), (1.20,1.08,1.07,1.43),
+        (1.30,1.15,1.08,1.16), (1.10,1.14,1.16,1.52),
+        (2.09,2.24,1.63,1.19), (1.16,1.13,1.18,1.40),
+        (2.10,2.79,1.45,1.04),
+        (1.32,1.46,1.87,1.22), (1.27,1.17,1.13,1.19),
+        (1.07,1.01,.99,1.06), (1.17,1.14,1.14,1.15),
+        (1.21,1.18,1.24,1.27), (1.33,1.09,1.32,1.25),
+        (1.35,1.32,1.13,1.26), (1.11,1.13,1.07,1.36),
+        (2.04,2.54,1.61,1.20), (1.25,1.79,1.92,1.97),
+        (3.25,4.24,1.55,1.48),
+    ]
+    written = list(range(1,15))*2 + list(range(15,26))*2
+    beats = [.32]
+    for quarters in pulse:
+        for duration in quarters:
+            beats.append(beats[-1]+duration)
+
+    # Relative lengths of the individual finger actions. Reserve the tail
+    # of each turn separately. In the last bar the arrival on B is held
+    # over a long silence in the bass before the octave resolution.
+    turns = {
+        (11,3): [170,115,96,89,82,75,81,72,78,84,92,104,180,212],
+        (13,3): [254,151,138,111,108,92,103,92,104,94,106,109,119,124,139,155,107,122],
+        (15,2): [168,112,108,87,92,79,86,78,81,77,92,90,99,108,119,136],
+        (23,1): [242,170,138,126,108,107,104,93,106,102,122,142,226,287],
+        (25,1): [400,174,146,128,117,98,112,99,124,130,139,173,357,545],
+    }
+
+    def clock(tick):
+        i, k = divmod(tick, 384)
+        if not k:
+            return beats[i]
+        j, beat = divmod(i,4)
+        which = written[j],beat
+        weights = turns.get(which)
+        u = k/384
+        if weights:
+            if j==49:
+                weights = [451,176,152,135,120,108,123,105,134,158,160,186,670,1290]
+            elif j in (24,26,39,47):
+                weights = [x*(1.12 if n<2 or n==len(weights)-1 else .98)
+                           for n,x in enumerate(weights)]
+            if which==(13,3):
+                step = min(16,u*384/22.5) if k<360 else 16+(k-360)/12
+            elif which==(15,2):
+                step = k/24
+            else:
+                step = k/24 if k<288 else 12+(k-288)/48
+            n = int(step)
+            u = (sum(weights[:n])+(step-n)*weights[n])/sum(weights)
+        elif which==(25,0):
+            # A fermata is not an instruction to stretch each grace note.
+            stops = [0,192,240,288,336,360,373,384]
+            offsets = ([0,2.13,2.49,2.68,2.83,2.97,3.09,3.25] if j==49 else
+                       [0,1.14,1.38,1.57,1.73,1.86,1.98,2.10])
+            n = next(n for n in range(1,len(stops)) if k<=stops[n])
+            f = (k-stops[n-1])/(stops[n]-stops[n-1])
+            u = (offsets[n-1]*(1-f)+offsets[n]*f)/offsets[-1]
+        else:
+            # Lean on the first note after a leap and swing back to the
+            # bass. The last sixteenths of a group lead into the next beat.
+            lean = .096 if which in [(13,0),(17,1),(18,0),(22,2)] else .045
+            if written[j] in (5,8) and beat==0:
+                lean = -.032
+            u += lean*math.sin(math.pi*u) + (.021 if beat%2 else .012)*math.sin(2*math.pi*u)
+        return beats[i] + u*(beats[i+1]-beats[i])
+
+    prior, result = {}, []
+    notes = [list(map(int,row)) for row in read(SCORE)]
+    assert len(notes)==1078 and notes==sorted(notes)
+    for tick, end, key, hand in notes:
+        j, local = divmod(tick,1536)
+        bar, beat = written[j], local//384
+        again = 14<=j<28 or j>=39
+        trill = end-tick<=48
+        cadence = bar==14 or (bar==25 and beat==2)
+        roll = sum(x['tick']==tick and x['hand']==hand for x in result[-6:])
+        length = clock(end)-clock(tick)
+        if hand:
+            # The bass often anticipates a suspension. Fan the dyads in
+            # rising pitch order, widening into the cadence.
+            step = .046 if cadence else (.024 if beat==0 else .013)
+            delay = step*roll - (.019 if bar in (5,8,13,15,23,25) else .007)
+            hold = length * (1.21 if end-tick<=288 else 1.055)
+            if bar in (1,2,4,6,7,9,17,18,19,20,21,22):
+                hold = pulse[j][beat]*((.90,.75,.87,.68) if again else (.89,.82,.90,.77))[beat]
+            if end-tick==384 and bar in (3,8,10,23,24):
+                hold = length * (.80 if again else .88)
+            rise = (.037,.030,.034,.032)[beat] - .002*roll
+            if bar in (13,23,25) and (bar,beat) in turns:
+                delay = -.048 + roll*(.042 if again else .029)
+                hold = min(length,.93 if bar==25 else 1.32)
+        else:
+            delay = (.032,.013,.024,.009)[beat] if local%384==0 else .006
+            if bar in (6,7,9,18,19) and local%384==0:
+                delay += .024
+            if cadence:
+                delay = .117 if again else .083
+            if trill:
+                delay = (.017 if key%12 in (1,4,8) else .006) + (.011 if again else .007)*roll
+            elif again and local%384==0:
+                delay *= .64
+            hold = length + (.015 if trill else .042 if end-tick<=96 else .084)
+            if bar in (4,17,18,20,24) and end-tick==96:
+                # Separate the repeated groups, carry a high note over its skip.
+                hold += .105 if key>=77 else -.063 if local%384==288 else 0.
+            rise = (.021 if key%12 in (1,3,6,8,10) else .024) if trill else (
+                .027 if end-tick<=96 else .038 if beat==0 else .033)
+        if cadence:
+            hold = (3.47 if again else 4.72) if bar==14 else (3.41 if again else 1.95)
+            if hand:
+                hold += .091
+        if not hand and bar in (1,2) and end-tick==43:
+            delay -= .069
+            hold += .061
+        if not hand and (bar,beat) in turns:
+            rise = min(.036,rise + (.009 if local%384==0 else .003*roll))
+            if local%384>=288:
+                rise += .003
+            hold = length + (.024 if bar==15 else .012)
+        t = clock(tick)+delay
+        prev = prior.get(key)
+        if prev is not None:
+            t=max(t,prev['on']+max(.041,prev['rise']+.003)+.051)
+            prev['off']=min(prev['off'],t-.051)
+        event = dict(key=key,hand=hand,tick=tick,bar=bar,playBar=j+1,on=t,
+                     off=t+max(.041,hold),rise=rise)
+        prior[key]=event
+        result.append(event)
+    return sorted(result,key=lambda e:e['on']),max(x['off'] for x in result)+3.
 
 
 def scale(key):
@@ -82,8 +236,12 @@ def scale(key):
     raise ValueError(key)
 
 
-def prepare(out, wood, mesh, band, ranks, study, flexible):
+def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
     p = {k: float(v) for k, v in read(CARD)}
+    if stagger:
+        # The staggered registers are an alternative builder's setting.
+        # Only clearance changes. Release times still emerge from contact.
+        p['stagger_m'] = .00066
     woodpack = wood+'-fpl-gtr282'
     loss = wood+('-loss' if wood == 'spruce-sitka' else '')+'-bremaud2012'
     p.update(rho=scalar(woodpack, 'density-12pct', 'kg/m3'),
@@ -108,7 +266,15 @@ def prepare(out, wood, mesh, band, ranks, study, flexible):
         tension = mu*(2*length*p['concert_hz']*2**((key-69)/12))**2 - ei*(math.pi/length)**2
         assert 5 < tension < 300 and 0 < pluck < length
         for rank in range(ranks):
+            # Pin the second rank to the same bridge curve as the first.
+            along = key + rank*p['choir_spacing_m']/p['pitch_m']
+            length = scale(along)[0]
+            tension = mu*(2*length*p['concert_hz']*2**((key-69)/12))**2 - ei*(math.pi/length)**2
+            x = (i+3)*p['pitch_m'] + rank*p['choir_spacing_m']
+            fraction = (x-3*p['pitch_m']) / ((n-1)*p['pitch_m']+(ranks-1)*p['choir_spacing_m'])
             wires.append(dict(key=key, x=(i+3)*p['pitch_m'] + rank*p['choir_spacing_m'],
+                              overlap=p['overlap_m']*diameter/.00029,
+                              thickness=(.00047-.00013*fraction)*(.92 if rank else 1.),
                               length=length, diameter=diameter, mu=mu, ei=ei, tension=tension,
                               brass=brass, pluck=pluck-rank*p['register_gap_m'],
                               clearance=p['clearance_m']+rank*p['stagger_m']))
@@ -125,8 +291,10 @@ def prepare(out, wood, mesh, band, ranks, study, flexible):
         for e in notes:
             for rank in range(ranks):
                 print(int(e['key']-p['first_key'])*ranks+rank, *(round(RATE*e[k]) for k in ['on','off','rise']), file=f)
+        for rib in RIBS:
+            print(*rib,file=f)
     with (out/'layout.json').open('x') as f:
-        json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,
+        json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=RIBS,
                        seconds=seconds), f, separators=(',',':'))
 
 
@@ -136,7 +304,9 @@ def digest(data):
 
 def verified(directory):
     files = {'layout.json','assembly.txt','pressure.f32','action.f32',
-             'escapes.tsv','frames.f32','nodes.tsv'}
+             'escapes.tsv','frames.f32','nodes.tsv','air.f32','exchange.f32',
+             'shapes.f32','radiation.f32','chamber.f32',
+             'cycles.f32','player.f32','chamber-seat.f32','dry.f64'}
     signed = {name: sha for sha, name in read(directory/'take.sha256')}
     if signed.keys() != files:
         raise ValueError('incomplete solve')
@@ -144,6 +314,107 @@ def verified(directory):
         if digest((directory/name).read_bytes()) != sha:
             raise ValueError(f'{directory}/{name} belongs to another solve')
     return digest((directory/'take.sha256').read_bytes())
+
+
+def wavefronts(directory, info, total):
+    """Undo both moving-end lifts on 49 spatial stations of each string.
+
+    The first 16 ms at 2 kHz is an inspection of saved positions. There
+    is no interpolation from key travel and no audio reconstruction.
+    """
+    import numpy as np
+    raw = np.fromfile(directory/'shapes.f32','<f4')
+    cursor = 0
+    wave = np.zeros((total,33,2,49),'<i2')
+    valid = np.zeros((total,33),bool)
+    lookup = {}
+    u = np.linspace(0,1,49)
+    while cursor < len(raw):
+        event, tick, far, turn, near, size = raw[cursor:cursor+6]
+        cursor += 6
+        i,k,n = int(event), int(tick), int(size)
+        assert 0<=i<total and k<=768 and k%6==0 and 0<n<=512
+        q = raw[cursor:cursor+2*n].reshape(2,n)
+        cursor += 2*n
+        if k%24:
+            continue
+        wi = 2*(info['events'][i//2]['key']-int(info['card']['first_key']))+i%2
+        if wi not in lookup:
+            w = info['wires'][wi]
+            mass = w['mu']*w['length']
+            j = np.arange(1,n+1)
+            sine = np.sin(np.pi*j[:,None]*u)*math.sqrt(2/mass)
+            beta = math.sqrt(2*mass)/(np.pi*j)
+            lookup[wi] = sine, beta, beta*np.where(j%2,1,-1)
+        sine, left, right = lookup[wi]
+        a,b = np.array([[near],[0]]), np.array([[far],[turn]])
+        y = (q-a*left-b*right) @ sine + a*(1-u)+b*u
+        codes = np.rint(y*2e6)
+        assert abs(codes).max()<32768 and not valid[i,k//24]
+        wave[i,k//24] = codes.astype('<i2')
+        valid[i,k//24] = True
+    assert valid.all() and cursor==len(raw)
+    return wave
+
+
+def harmonics(info, pcm, channels):
+    """A display probe of actual converted left/direct pressure.
+
+    Evaluate the finite-time Fourier integral at eight nominal harmonics.
+    Keep all voices in the window. This is not a separation of sources.
+    """
+    import numpy as np
+    signal = np.frombuffer(pcm, '<i2')[::channels]
+    time = np.arange(round(.15*RATE))/RATE
+    hann = np.hanning(len(time))
+    cache = {}
+    values = []
+    for i, event in enumerate(info['events']):
+        key = event['key']
+        if key not in cache:
+            f = info['card']['concert_hz'] * 2**((key-69)/12)
+            phase = -2j*np.pi*f*np.arange(1,9)[:,None]*time
+            cache[key] = np.exp(phase)*hann*(2/(hann.sum()*16384))
+        start = min(slip[0] for slip in info['escapes'][2*i:2*i+2])
+        peaks = np.abs(cache[key] @ signal[start:start+len(time)])
+        values.append(np.round(1e6*peaks).astype(int).tolist())
+    return values
+
+
+def dry_modes(directory, signed):
+    """Mass-orthogonal analysis of actual velocity snapshots.
+
+    The dry plate includes the stiffness and inertia of the bridge and
+    ribs. This view never drives a sample of sound. The sign convention
+    fixes the largest excursion of each basis vector to be positive.
+    """
+    import numpy as np
+    from scipy.linalg import eigh
+    size = signed.shape[1]
+    raw = np.fromfile(directory/'dry.f64','<f8').reshape(size+1,size)
+    mass = raw[0]
+    stiffness = raw[1:]
+    assert np.all(mass>0) and np.allclose(stiffness,stiffness.T,rtol=1e-11,atol=1e-7)
+    root = np.sqrt(mass)
+    modes = 24
+    values, u = eigh(stiffness/root[:,None]/root[None,:],subset_by_index=[0,modes-1])
+    shapes = u/root[:,None]
+    assert np.all(values>0)
+    residual = stiffness@shapes-mass[:,None]*shapes*values
+    error = np.linalg.norm(residual,axis=0)/np.linalg.norm(stiffness@shapes,axis=0)
+    assert np.max(error)<1e-7 and np.allclose(u.T@u,np.eye(modes),atol=1e-9)
+    shapes *= np.sign(shapes[np.argmax(abs(shapes),axis=0),np.arange(modes)])
+    weighted = mass[:,None]*shapes
+    speed = np.empty((len(signed),modes),'<f4')
+    for i in range(0,len(speed),256):
+        v = signed[i:i+256].astype(float)
+        a = v@weighted
+        assert np.all((a*a).sum(axis=1)<=(v*v)@mass*(1+1e-9))
+        speed[i:i+256] = a
+    hz = np.sqrt(values)/(2*math.pi)
+    print(directory.name,'dry shapes',modes,'Hz',hz[0],hz[-1],'relative residual',max(error),flush=True)
+    values = np.vstack((shapes,speed)).astype('<f4')
+    return hz.tolist(), values.tobytes()
 
 
 def package(directory, target):
@@ -168,26 +439,49 @@ def package(directory, target):
         assert e['on']*RATE < t < e['off']*RATE and float(row[7])>0
         info['escapes'].append([t, *map(float,row[3:])])
 
-    def publish(key, data):
+    # Time pages of the dense diagnostics. Keep the compact keyboard strip
+    # independent of all 1,962 plate cells. Page boundaries never cut audio.
+    def publish(key, data, rows=None):
+        if rows is not None:
+            block = 64 if key in ('jack','wave','cycle') else 480
+            assert len(data)%rows==0
+            stride=len(data)//rows
+            for i in range(0,rows,block):
+                publish(f'{key}-{i//block}',data[i*stride:(i+block)*stride])
+            return
         decoded = digest(data)
-        data = gzip.compress(data, compresslevel=2, mtime=0)
+        data = gzip.compress(data, compresslevel=6, mtime=0)
         sha = digest(data)
         name = f'{take[:12]}-{key}-{sha[:12]}.gz'
         with (target/name).open('xb') as stream:
             stream.write(data)
         info['assets'][key] = dict(file=name,sha=sha,take=take,decoded=decoded)
 
-    pressure = np.fromfile(directory/'pressure.f32','<f4').reshape(size,2)
-    for key, mic in [('direct',pressure[:,0]), ('room',pressure.sum(axis=1))]:
+    pressure = np.memmap(directory/'radiation.f32','<f4','r').reshape(size,12)
+    direct = np.fromfile(directory/'pressure.f32','<f4').reshape(size,2)
+    assert np.array_equal(direct,pressure[:,1:3])
+    room = np.fromfile(directory/'chamber.f32','<f4').reshape(size,2)
+    seat = np.fromfile(directory/'chamber-seat.f32','<f4')
+    assert seat.size==size
+    for key, mic in [('direct',pressure[:,0]), ('room',room), ('seat',seat)]:
+        channels = 2 if mic.ndim==2 else 1
         pcm = np.rint(mic*16384.)
         assert np.isfinite(pcm).all() and 0 < np.abs(pcm).max() < 32768
+        # A silent start and overview let the instrument open before a
+        # listener asks for any particular recording.
+        assert not np.any(pcm[:577])
+        peak = np.abs(pcm).reshape(size, channels).max(axis=1)
+        overview = np.maximum.reduceat(peak,np.arange(0,size,1200))/32768.
         pcm = pcm.astype('<i2').tobytes()
         ff = ['ffmpeg','-v','error','-threads','1']
         dest = target / f'{take[:12]}-{key}.flac'
-        subprocess.run(ff+['-n','-f','s16le','-ar','48000','-ac','1','-i','pipe:0',
+        subprocess.run(ff+['-n','-f','s16le','-ar','48000','-ac',str(channels),'-i','pipe:0',
             '-threads','1','-c:a','flac',str(dest)],input=pcm,check=True)
         assert subprocess.check_output(ff+['-i',str(dest),'-f','s16le','pipe:1'])==pcm
-        info['assets'][key] = dict(file=dest.name,sha=digest(dest.read_bytes()),take=take,pcm=digest(pcm))
+        info['assets'][key] = dict(file=dest.name,sha=digest(dest.read_bytes()),take=take,
+                                   pcm=digest(pcm),channels=channels,
+                                   outline=np.rint(overview*255).astype('u1').tolist(),
+                                   partials_uPa=harmonics(info,pcm,channels))
 
     # Trailing 800-sample windows. Jack height is linear, stored energy
     # and board speed use fixed square-root bins. Zero stays zero.
@@ -198,8 +492,48 @@ def package(directory, target):
                              np.sqrt(frames[:,3*n:]/.025)),axis=1)
     assert np.isfinite(fields).all()
     packed = np.rint(np.clip(fields,0,1)*255).astype('u1')
-    for j,chunk in enumerate(np.array_split(packed,2)):
-        publish(f'field{j}',chunk.tobytes())
+    publish('keys',packed[:,:2*n].tobytes())
+    publish('board',packed[:,2*n:].tobytes(),len(packed))
+
+    # Cavity volume order is the first visit in the x-major grid walk.
+    cells = {}
+    info['airMap'] = [cells.setdefault(((x-1)//4,(y-1)//4),len(cells)) for x,y in info['nodes']]
+    info['volumes'] = len(cells)
+    air = np.fromfile(directory/'air.f32','<f4').reshape(size//800,2+2*len(cells))
+    assert np.isfinite(air).all()
+    # Signed fixed point on the pressure map. Keep flux and work in SI.
+    publish('breath',air[:,:2].tobytes())
+    def quantize(name,values,scale):
+        scaled=np.rint(values*scale)
+        if not np.isfinite(scaled).all() or abs(scaled).max()>=32768:
+            raise ValueError(f'{name} out of range')
+        publish(name,scaled.astype('<i2').tobytes(),len(values))
+    quantize('air',air[:,2:],500)
+    exchange=np.fromfile(directory/'exchange.f32','<f4').reshape(frames.shape)
+    # Signed square roots preserve the sign of power reversals and the
+    # common scale across instruments. Autoscaling is confined to drawing.
+    power=exchange[:,:3*n].reshape(-1,n,3)
+    assert np.isfinite(exchange).all()
+    info['work'] = float(power[:,:,:2].sum(dtype=float)/60)
+    quantize('port',np.sign(power)*np.sqrt(abs(power)),[80000,80000,16000])
+    signed=exchange[:,3*n:]
+    info['frequencies'], shapes = dry_modes(directory,signed)
+    publish('modes',shapes)
+    # Signed velocity snapshots at t = 800, 1600, ... . Split for hosting.
+    motion=np.clip(np.sign(signed)*np.sqrt(abs(signed)/.10),-1,1)
+    publish('motion',np.rint(motion*127).astype('i1').tobytes(),len(signed))
+    wave=wavefronts(directory,info,count)
+    publish('wave',wave.tobytes(),count)
+
+    # Two collocated components of force and velocity at every bridge
+    # landing. One 16 ms interval per slip, including both endpoints.
+    cycle = np.fromfile(directory/'cycles.f32','<f4').reshape(-1,6)
+    slot = cycle[:,0].astype(int)*769+cycle[:,1].astype(int)
+    assert len(slot)==count*769 and np.all((cycle[:,1]>=0)&(cycle[:,1]<=768))
+    assert np.array_equal(np.bincount(slot),np.ones(count*769,dtype=int))
+    ordered = np.empty((count*769,4),'<f4')
+    ordered[slot] = cycle[:,2:]
+    quantize('cycle',ordered.reshape(count,769,4),[16000,32000,200000,200000])
 
     # Slip is usually over inside one video frame. Keep a separate
     # 8 kHz strip from every jack including the one-way return.
@@ -209,37 +543,49 @@ def package(directory, target):
     ticks = trace[:,1].astype(int)
     off = np.repeat([round(e['off']*RATE)-round(e['on']*RATE) for e in info['events']],ranks)
     # The last sample on the way back is within six ticks of rest.
-    strip = np.zeros((count,321+240,5),dtype='<i2')
+    strip = np.zeros((count,321+384,5),dtype='<i2')
     units = np.rint(trace[:,[2,3,4,5,7]]*[2e6,2e6,2e6,2e6,20000])
     assert np.abs(units).max()<32768
     for mask,slot,width in [(ticks<=1920,ticks//6,321),
-                            (ticks>=off[ids],321+(ticks-off[ids])//6,240)]:
-        use = mask & (slot<561)
-        assert np.unique(ids[use]*561+slot[use]).size==width*count
+                            (ticks>=off[ids],321+(ticks-off[ids])//6,384)]:
+        use = mask & (slot<705)
+        assert np.unique(ids[use]*705+slot[use]).size==width*count
         strip[ids[use],slot[use]]=units[use]
-    publish('jack',strip.tobytes())
+    publish('jack',strip.tobytes(),count)
+    publish('force',strip[:,:321,4].tobytes())
     return info
 
 
 def export(target, sources):
     target.mkdir(parents=True,exist_ok=False)
     takes = [package(directory,target) for directory in sources]
-    a,b = takes
-    for key in ['events','wires','rate','nodes','seconds']:
-        assert a[key]==b[key], key
-    assert [a['wood'], b['wood']]==['spruce-sitka','cedar-western-red']
-    assert {k for k in a['card'] if a['card'][k]!=b['card'][k]} <= {'rho','el','er','glr','nu','eta'}
-    with (target/'index.json').open('x') as stream:
-        json.dump(takes,stream,separators=(',',':'),allow_nan=False)
+    if len(takes) not in (2,4):
+        raise ValueError('Supply spruce and cedar, optionally followed by the staggered pair')
+    for a,b in zip(takes[::2],takes[1::2]):
+        for key in ['events','wires','rate','nodes','seconds','ribs']:
+            assert a[key]==b[key], key
+        assert [a['wood'], b['wood']]==['spruce-sitka','cedar-western-red']
+        assert {k for k in a['card'] if a['card'][k]!=b['card'][k]} <= {'rho','el','er','glr','nu','eta'}
+    for a,b in zip(takes[:2],takes[2:]):
+        for key in ['events','rate','nodes','seconds','ribs','wood','frequencies']:
+            assert a[key]==b[key], key
+        assert a['card']['stagger_m']==0 and dict(a['card'],stagger_m=.00066)==b['card']
+        for i,(x,y) in enumerate(zip(a['wires'],b['wires'],strict=True)):
+            assert dict(x,clearance=x['clearance']+.00066*(i%2))==y
+    # Keep the metadata compact as well, including on an ordinary static host.
+    index = json.dumps(takes,separators=(',',':'),allow_nan=False).encode()
+    with (target/'index.json.gz').open('xb') as stream:
+        stream.write(gzip.compress(index, compresslevel=9, mtime=0))
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('out', type=Path)
-    parser.add_argument('--export', type=Path,nargs=2, metavar=('SPRUCE','CEDAR'))
+    parser.add_argument('--export', type=Path,nargs='+', metavar='TAKE')
     parser.add_argument('--wood', choices=['spruce-sitka', 'cedar-western-red'], default='spruce-sitka')
     parser.add_argument('--mesh', type=float, default=0.0175)
     parser.add_argument('--study', action='store_true', help='first rehearsal timing')
+    parser.add_argument('--stagger', action='store_true', help='lower the front quill by 0.66 mm')
     parser.add_argument('--flexible', action='store_true', help='remove bridge bending stiffness')
     parser.add_argument('--band', type=float, default=16500)
     parser.add_argument('--ranks', type=int, choices=[1,2], default=2)
@@ -247,4 +593,4 @@ if __name__ == '__main__':
     if args.export:
         export(args.out,args.export)
     else:
-        prepare(args.out, args.wood, args.mesh, args.band, args.ranks, args.study, args.flexible)
+        prepare(args.out, args.wood, args.mesh, args.band, args.ranks, args.study, args.flexible, args.stagger)

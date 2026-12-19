@@ -1,0 +1,511 @@
+/** Painted and turned furniture for the concert view. All ornament is
+ * illustrative. The mounting dimensions come from the instrument layout. */
+import * as T from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+
+const gold = 0xe5ae57;
+const v = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
+function panel(w: number, h: number) {
+  const el = document.createElement("canvas");
+  el.width = w;
+  el.height = h;
+  const map = new T.CanvasTexture(el);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 8;
+  let state = 1786;
+  const roll = () => (state = (state * 48271) % 2147483647) / 2147483647;
+  return { map, c: el.getContext("2d")!, roll };
+}
+
+function lacquer(side: boolean) {
+  const { map, c, roll } = panel(2048, side ? 256 : 1024);
+  const h = c.canvas.height;
+  const sky = c.createLinearGradient(0, 0, 0, h);
+  sky.addColorStop(0, side ? "#1d2222" : "#603124");
+  sky.addColorStop(0.64, side ? "#0a1917" : "#c0522e");
+  sky.addColorStop(1, side ? "#242020" : "#692416");
+  c.fillStyle = sky;
+  c.fillRect(0, 0, 2048, h);
+  function path(p: string, fill: string, stroke?: string, line = 1) {
+    const curve = new Path2D(p);
+    c.fillStyle = fill;
+    c.fill(curve);
+    if (stroke) {
+      c.lineWidth = line;
+      c.strokeStyle = stroke;
+      c.stroke(curve);
+    }
+  }
+  function dot(x: number, y: number, r: number, ink: string) {
+    c.fillStyle = ink;
+    c.beginPath();
+    c.arc(x, y, r, 0, Math.PI * 2);
+    c.fill();
+  }
+  // Foreground pines. Build the gold line on the lit edge of each limb.
+  function pine(x: number, y: number, width: number, scale: number) {
+    c.save();
+    c.translate(x, y);
+    c.scale(scale, scale);
+    function bough(len: number, thick: number, level: number) {
+      const skew = roll() * len * 0.36 - len * 0.18;
+      const d = "M0 0 Q " + (-thick + skew) + " " + -len * 0.4 + " " + skew + " " + -len;
+      path(
+        d + " l " + thick * 0.52 + " 0 Q " + (skew + thick * 0.31) + " " + -len * 0.45 + " " + thick + " 0Z",
+        "#221813",
+        "#bb813f",
+        1.2,
+      );
+      c.save();
+      c.translate(skew, -len);
+      if (level) {
+        for (let t = 0; t < 3; t++) {
+          c.save();
+          c.rotate((t - 1) * (0.53 + roll() * 0.55) + 0.24 * (roll() - 0.5));
+          bough(len * (0.6 + 0.16 * roll()), thick * 0.57, level - 1);
+          c.restore();
+        }
+      } else {
+        for (let j = 0; j < 42; j++) {
+          const dx = roll() * 55 - 28;
+          dot(
+            dx,
+            roll() * 13 + dx * dx * 0.012,
+            1 + roll() * 4,
+            ["#25190f", "#62401f", "#dcb563", "#a27731", "#ead18e"][j % 5]!,
+          );
+        }
+      }
+      c.restore();
+    }
+    bough(110, width, 3);
+    c.restore();
+  }
+  function pavilion(x: number, y: number, scale: number) {
+    c.save();
+    c.translate(x, y);
+    c.scale(scale, scale);
+    for (let floor = 0; floor < 3; floor++) {
+      for (const a of [-43, -28, -12, 9, 23, 38]) {
+        c.fillStyle = "#efc276";
+        c.fillRect(a, -41, 4, 41);
+        c.fillStyle = "#211a14";
+        c.fillRect(a + 3, -39, 4, 39);
+      }
+      path(
+        "M-73 -60 Q-52 -37 0 -86 Q55 -37 73 -60 Q62 -42 38 -40 L-38 -40 Q-68 -44 -73 -60Z",
+        "#2d1c11",
+        "#edc173",
+        3,
+      );
+      path("M-50 -51 L0 -81 L50 -51 L0 -74Z", "#c5913f");
+      c.translate(0, -72);
+      c.scale(0.79, 0.79);
+    }
+    c.fillStyle = "#d8a659";
+    c.fillRect(-3, -44, 6, 54);
+    dot(0, -46, 6, "#ffda84");
+    c.restore();
+  }
+  if (!side) {
+    dot(438, 370, 99, "#efba60");
+    for (let j = 0; j < 16; j++) {
+      c.strokeStyle = "#f7c66775";
+      c.lineWidth = 0.8;
+      c.beginPath();
+      c.arc(438, 370, 103 + j * 3, 0, Math.PI * 2);
+      c.stroke();
+    }
+    for (let j = 0; j < 13; j++) {
+      c.save();
+      c.translate(430 + roll() * 380, 250 + roll() * 240);
+      c.scale(0.3 + roll(), 0.4 + roll());
+      path("M-31 -7 Q-9 -8 0 6 Q13 -17 35 -10 Q14 -11 0 11 Q-13 -5 -31 -7", "#251917");
+      c.restore();
+    }
+  }
+  for (let j = 0; j < 3; j++) {
+    c.beginPath();
+    c.moveTo(0, h);
+    for (let x = 0; x <= 2048; x += 4) {
+      const hill =
+        Math.sin(x * 0.011 + j * 5) + 0.28 * Math.cos(x * 0.032) + 0.063 * Math.sin(x * 0.24) + 0.1 * roll();
+      c.lineTo(
+        x,
+        h - (side ? 42 : 104) * (1.4 - j * 0.32 + hill * 0.46) * (side ? 1 : 1 + Math.max(0, 1 - x / 1440)),
+      );
+    }
+    c.lineTo(2048, h);
+    c.closePath();
+    c.strokeStyle = "#deb16a";
+    c.lineWidth = 2;
+    c.stroke();
+    c.fillStyle = ["#bc854395", "#7e5630d8", "#30231b"][j]!;
+    c.fill();
+  }
+  for (let i = 0; i < 1800; i++) {
+    const y = h * (0.84 + 0.16 * roll());
+    c.fillStyle = roll() > 0.5 ? "#dbb46782" : "#3d241ca3";
+    c.fillRect(2048 * roll(), y, roll() * 46, 1 + roll());
+  }
+  if (side) {
+    for (let k = 0; k < 4; k++) {
+      pine(k * 512 + 58, 202, 12, 0.46);
+      pavilion(k * 512 + 310, 214, 0.65);
+      pine(k * 512 + 452, 207, 12, 0.32);
+    }
+  } else {
+    for (const [x, y, s] of [
+      [94, 904, 1.16],
+      [282, 856, 0.84],
+      [916, 891, 1.47],
+      [1065, 837, 0.71],
+      [1416, 892, 0.47],
+      [1763, 912, 0.31],
+    ] as const)
+      pine(x, y, 14, s);
+    pavilion(685, 810, 1.31);
+    pavilion(1297, 901, 0.72);
+    pavilion(1624, 886, 0.46);
+  }
+  c.strokeStyle = "#e4b968";
+  c.lineWidth = 4;
+  for (const i of [12, 23]) c.strokeRect(i, i, 2048 - 2 * i, h - 2 * i);
+  for (let i = 0; i < 40000; i++) {
+    c.fillStyle = roll() > 0.5 ? "#f5d99920" : "#341c1824";
+    c.fillRect(2048 * roll(), h * roll(), 1 + roll() * 4, roll() * 2);
+  }
+  return new T.MeshStandardMaterial({
+    map,
+    metalness: side ? 0.34 : 0.17,
+    roughness: side ? 0.24 : 0.33,
+    side: T.DoubleSide,
+  });
+}
+
+export function decoration(root: T.Group, side: T.Vector2[], width: number) {
+  const goldLeaf = new T.MeshStandardMaterial({ color: gold, metalness: 0.61, roughness: 0.27 });
+  const patina = new T.MeshStandardMaterial({ color: 0x885022, metalness: 0.56, roughness: 0.38 });
+  const black = new T.MeshStandardMaterial({ color: 0x1d1915, metalness: 0.12, roughness: 0.25 });
+  const pieces = new Map<T.Material, T.BufferGeometry[]>();
+  function add(g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number) {
+    const p = pieces.get(m) ?? [];
+    p.push((g.index ? g.toNonIndexed() : g).translate(x, y, z));
+    pieces.set(m, p);
+  }
+  function bead(r: number, t: number, m: T.Material, x: number, y: number, z: number) {
+    add(new T.TorusGeometry(r, t, 6, 28).rotateX(Math.PI / 2), m, x, y, z);
+  }
+  // Tapered legs with parting beads, neck mouldings and longitudinal flutes.
+  for (const [x, z] of [
+    [0.043, 0.219],
+    [width - 0.043, 0.219],
+    [0.046, -1.386],
+    [0.205, -0.883],
+    [width - 0.055, -0.125],
+  ] as const) {
+    const profile = [
+      [0.016, -0.627],
+      [0.019, -0.624],
+      [0.022, -0.614],
+      [0.02, -0.601],
+      [0.014, -0.588],
+      [0.016, -0.57],
+      [0.012, -0.55],
+      [0.023, -0.252],
+      [0.029, -0.246],
+      [0.029, -0.236],
+      [0.023, -0.232],
+      [0.034, -0.211],
+      [0.034, -0.194],
+      [0.039, -0.193],
+      [0.039, -0.164],
+      [0.043, -0.151],
+      [0.043, -0.129],
+    ];
+    add(
+      new T.LatheGeometry(
+        profile.map((p) => new T.Vector2(...p)),
+        36,
+      ),
+      goldLeaf,
+      x,
+      0,
+      z,
+    );
+    for (const [y, r] of [
+      [-0.601, 0.02],
+      [-0.57, 0.016],
+      [-0.55, 0.014],
+      [-0.25, 0.026],
+      [-0.23, 0.026],
+      [-0.194, 0.036],
+      [-0.157, 0.043],
+    ] as const) {
+      bead(r, 0.0025, patina, x, y, z);
+      bead(r, 0.002, goldLeaf, x, y + 0.003, z);
+    }
+    for (let i = 0; i < 16; i++) {
+      const a = (2 * Math.PI * i) / 16;
+      add(
+        new T.CylinderGeometry(0.0032, 0.0019, 0.281, 5).rotateX(0.033).rotateY(a),
+        patina,
+        x + 0.017 * Math.sin(a),
+        -0.401,
+        z + 0.017 * Math.cos(a),
+      );
+      add(
+        new T.SphereGeometry(0.007, 8, 6).scale(0.89, 2.5, 0.89),
+        goldLeaf,
+        x + 0.036 * Math.sin(a),
+        -0.177,
+        z + 0.036 * Math.cos(a),
+      );
+    }
+  }
+  // Continuous fascia with distance-based UVs. Transverse depth is positive
+  // from the keyboard into the case. Join normals follow the curved rim.
+  const vertices: number[] = [],
+    uv: number[] = [],
+    faces: number[] = [];
+  let arc = 0;
+  for (let j = 0; j < side.length; j++) {
+    const a = side[Math.max(0, j - 1)]!,
+      b = side[j]!,
+      c = side[Math.min(side.length - 1, j + 1)]!;
+    const d = c.clone().sub(a).normalize();
+    arc += a.distanceTo(b);
+    for (const t of [0, 1]) {
+      vertices.push(b.x - d.y * 0.012, -0.107 + t * 0.156, -b.y - d.x * 0.012);
+      uv.push(arc / 0.982, t);
+    }
+    const k = 2 * j;
+    if (k) faces.push(k - 2, k, k - 1, k - 1, k, k + 1);
+    if (j === 0) continue;
+    const mid = a.clone().lerp(b, 0.5),
+      angle = Math.atan2(b.x - a.x, a.y - b.y);
+    for (const [y, w, h, m] of [
+      [-0.145, 0.053, 0.039, patina],
+      [-0.131, 0.056, 0.008, goldLeaf],
+      [-0.159, 0.056, 0.009, goldLeaf],
+      [0.055, 0.031, 0.004, goldLeaf],
+    ] as const)
+      add(new T.BoxGeometry(w, h, b.distanceTo(a) + 0.003).rotateY(angle), m, mid.x, y, -mid.y);
+    const piecesN = Math.ceil(b.distanceTo(a) / 0.011);
+    for (let i = 0; i < piecesN; i++) {
+      const p = a.clone().lerp(b, i / piecesN);
+      add(new T.SphereGeometry(0.0048, 6, 4), goldLeaf, p.x - d.y * 0.026, -0.146, -p.y - d.x * 0.026);
+    }
+  }
+  const fascia = new T.BufferGeometry();
+  fascia.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
+  fascia.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
+  fascia.setIndex(faces);
+  fascia.computeVertexNormals();
+  const finish = lacquer(true);
+  finish.map!.wrapS = T.RepeatWrapping;
+  root.add(new T.Mesh(fascia, finish));
+  // Hinge, crown and two bands of gilding on the inner face.
+  const lid = new T.Group();
+  lid.rotation.z = 1.015;
+  lid.position.y = 0.069;
+  const length = side[1]!.y + 0.262;
+  const panelShape = new T.Shape(side);
+  const shell = new T.Mesh(
+    new T.ExtrudeGeometry(panelShape, { depth: 0.014, bevelEnabled: false }).rotateX(-Math.PI / 2),
+    black,
+  );
+  shell.castShadow = true;
+  const art = new T.ShapeGeometry(panelShape),
+    tex = art.getAttribute("uv");
+  for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) + 0.262) / length, tex.getX(i) / width);
+  const painting = new T.Mesh(art.rotateX(-Math.PI / 2), lacquer(false));
+  painting.position.y = -0.001;
+  lid.add(shell, painting);
+  const outline = side.concat([side[0]!]);
+  for (let i = 1; i < outline.length; i++) {
+    const a = outline[i - 1]!,
+      b = outline[i]!;
+    const bar = new T.Mesh(new T.BoxGeometry(0.018, 0.022, a.distanceTo(b) + 0.003), goldLeaf);
+    bar.rotation.y = Math.atan2(b.x - a.x, a.y - b.y);
+    bar.position.set((a.x + b.x) / 2, 0.005, -(a.y + b.y) / 2);
+    lid.add(bar);
+  }
+  for (const z of [0.208, -0.18, -0.87, -1.297]) {
+    add(new T.CylinderGeometry(0.007, 0.007, 0.039, 16).rotateX(Math.PI / 2), goldLeaf, 0, 0.066, z);
+  }
+  const lower = v(width - 0.035, 0.057, 0.036),
+    upper = v(0.73 * Math.cos(lid.rotation.z), 0.068 + 0.73 * Math.sin(lid.rotation.z), 0.036);
+  const shaft = new T.Mesh(new T.CylinderGeometry(0.004, 0.007, lower.distanceTo(upper), 16), patina);
+  shaft.quaternion.setFromUnitVectors(v(0, 1, 0), upper.clone().sub(lower).normalize());
+  shaft.position.lerpVectors(lower, upper, 0.5);
+  shaft.castShadow = true;
+  for (const [m, parts] of pieces) {
+    const mesh = new T.Mesh(mergeGeometries(parts), m);
+    mesh.castShadow = mesh.receiveShadow = true;
+    root.add(mesh);
+    for (const part of parts) part.dispose();
+  }
+  root.add(lid, shaft);
+  return (raised: boolean) => {
+    lid.visible = shaft.visible = raised;
+  };
+}
+
+/** A parquet platform with a baked ambient footprint and a falloff to
+ * the sides. The directional key still casts the live geometry shadow. */
+export function platform(root: T.Group, width: number) {
+  const { map, c, roll } = panel(1536, 1536);
+  for (let y = 0; y < 1536; y += 36) {
+    for (let x = -Math.round(280 * roll()); x < 1536; x += 280) {
+      const value = 14 + roll() * 7;
+      c.fillStyle = "hsl(21 33% " + value + "%)";
+      c.fillRect(x, y, 280, 36);
+      c.fillStyle = "#100b0750";
+      c.fillRect(x, y, 280, 1);
+      c.fillRect(x, y, 1, 36);
+      for (let j = 0; j < 51; j++) {
+        c.fillStyle = roll() > 0.55 ? "#fdb7870b" : "#0a050819";
+        c.fillRect(x + roll() * 160, y + roll() * 35, roll() * 120, 0.7);
+      }
+    }
+  }
+  // Radial marquetry around the stand. The narrow lines of brass and
+  // contrasting heartwood give a scale reference on the dark floor.
+  c.save();
+  c.translate(768, 768);
+  const ring = (r: number, line: number, col: string) => {
+    c.strokeStyle = col;
+    c.lineWidth = line;
+    c.beginPath();
+    c.arc(0, 0, r, 0, Math.PI * 2);
+    c.stroke();
+  };
+  for (let i = 0; i < 48; i++) {
+    c.rotate(Math.PI / 24);
+    c.fillStyle = i % 2 ? "#a76c412a" : "#c4815309";
+    c.beginPath();
+    c.moveTo(0, 0);
+    c.arc(0, 0, 426, 0, Math.PI / 24);
+    c.fill();
+  }
+  ring(406, 33, "#261810");
+  for (const r of [284, 289, 369, 383, 388, 424, 428, 454]) ring(r, r === 388 ? 3 : 1.4, "#c19254");
+  for (let i = 0; i < 72; i++) {
+    c.rotate(Math.PI / 36);
+    c.beginPath();
+    c.moveTo(390, 0);
+    c.lineTo(405, 12);
+    c.lineTo(421, 0);
+    c.lineTo(405, -12);
+    c.closePath();
+    c.fillStyle = i % 2 ? "#79452b" : "#ab7242";
+    c.fill();
+    c.strokeStyle = "#e5ba76";
+    c.lineWidth = 0.85;
+    c.stroke();
+  }
+  c.restore();
+  // Soft shadows baked into the receiver plane in its own UV system.
+  const shade = c.createRadialGradient(750, 670, 30, 768, 768, 748);
+  shade.addColorStop(0, "#c77f3317");
+  shade.addColorStop(0.52, "#18101460");
+  shade.addColorStop(1, "#02070bee");
+  c.fillStyle = shade;
+  c.fillRect(0, 0, 1536, 1536);
+  function dark(x: number, z: number, w: number, h: number, alpha: number) {
+    c.save();
+    c.translate(768 + (x - 0.43) * 256, 768 + (z + 0.51) * 256);
+    c.scale(w * 256, h * 256);
+    const g = c.createRadialGradient(0, 0, 0.02, 0, 0, 1);
+    g.addColorStop(0, "rgba(3,2,1," + alpha + ")");
+    g.addColorStop(1, "rgba(6,3,2,0)");
+    c.fillStyle = g;
+    c.fillRect(-1, -1, 2, 2);
+    c.restore();
+  }
+  dark(0.4, -0.18, 0.73, 1.1, 0.74);
+  dark(0.13, -0.88, 0.41, 0.81, 0.62);
+  for (const [x, z] of [
+    [0.043, 0.219],
+    [width - 0.043, 0.219],
+    [0.046, -1.386],
+    [0.205, -0.883],
+    [width - 0.055, -0.125],
+  ] as const) {
+    dark(x, z, 0.18, 0.11, 0.61);
+    dark(x, z, 0.05, 0.04, 1);
+  }
+
+  // Recessed panels and warm lamps painted on a cylindrical backdrop.
+  // A separate mesh keeps the side light from bleaching the parquet.
+  const wall = panel(4096, 1024);
+  const b = wall.c,
+    wallPaint = b.createLinearGradient(0, 0, 0, 1024);
+  wallPaint.addColorStop(0, "#151a24");
+  wallPaint.addColorStop(0.6, "#192536");
+  wallPaint.addColorStop(0.98, "#101421");
+  b.fillStyle = wallPaint;
+  b.fillRect(0, 0, 4096, 1024);
+  for (let x = 0; x < 4096; x += 256) {
+    for (const [a, h] of [
+      [115, 682],
+      [855, 141],
+    ] as const) {
+      for (const [d, col] of [
+        [0, "#10151d"],
+        [3, "#273142"],
+        [7, "#131923"],
+        [13, "#42362c"],
+        [15, "#141b27"],
+      ] as const) {
+        b.strokeStyle = col;
+        b.lineWidth = 2;
+        b.strokeRect(x + 8 + d, a + d, 240 - 2 * d, h - 2 * d);
+      }
+    }
+    for (let i = 0; i < 18; i++) {
+      b.fillStyle = i % 2 ? "#34415242" : "#191e2945";
+      b.fillRect(x + 33 + 10 * i, 144, 6, 620);
+    }
+    const y = 678;
+    const halo = b.createRadialGradient(x + 128, y, 2, x + 128, y, 147);
+    halo.addColorStop(0, "#ffdd97");
+    halo.addColorStop(0.18, "#dc8b4580");
+    halo.addColorStop(0.37, "#f7994033");
+    halo.addColorStop(1, "#fc9b5100");
+    b.fillStyle = halo;
+    b.fillRect(x - 22, y - 150, 300, 300);
+    b.fillStyle = "#875327";
+    b.fillRect(x + 124, y + 22, 8, 36);
+    for (const j of [112, 144]) {
+      b.fillStyle = "#dfa251";
+      b.fillRect(x + j, y, 4, 34);
+      b.fillRect(x + j - 4, y + 24, 12, 3);
+      b.fillStyle = "#fff0b9";
+      b.beginPath();
+      b.ellipse(x + j + 2, y - 4, 3.5, 13, 0, 0, Math.PI * 2);
+      b.fill();
+    }
+  }
+  for (const y of [813, 819, 835, 1004, 1015]) {
+    b.fillStyle = "#0c1018";
+    b.fillRect(0, y, 4096, 8);
+    b.fillStyle = "#503927";
+    b.fillRect(0, y + 1, 4096, 2);
+  }
+  const surround = new T.Mesh(
+    new T.CylinderGeometry(2.78, 2.78, 3.35, 96, 1, true),
+    new T.MeshBasicMaterial({ map: wall.map, side: T.BackSide }),
+  );
+  surround.position.set(0.43, 1.044, -0.51);
+  const stage = new T.Group();
+  stage.add(surround);
+  root.add(stage);
+  const floor = new T.Mesh(new T.PlaneGeometry(6, 6), new T.MeshBasicMaterial({ map }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set(0.43, -0.629, -0.51);
+  floor.receiveShadow = true;
+  stage.add(floor);
+  return stage;
+}
