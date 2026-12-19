@@ -2579,6 +2579,13 @@ fn audit_citable_producer_sources(sources: &BTreeMap<String, String>) -> Vec<Vio
 /// does not ask Git for a file list: a newly-created source file enters the
 /// inventory immediately, before it can be staged or committed.
 fn workspace_rust_sources(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    workspace_inventory_sources(root, &["rs"])
+}
+
+fn workspace_inventory_sources(
+    root: &Path,
+    extensions: &[&str],
+) -> Result<BTreeMap<String, String>, String> {
     let roots = ["crates", "tools", "xtask"].map(|directory| root.join(directory));
     let mut stack = Vec::from(roots);
     let mut paths = Vec::new();
@@ -2628,7 +2635,12 @@ fn workspace_rust_sources(root: &Path) -> Result<BTreeMap<String, String>, Strin
                     "Rust-source inventory directory",
                 )?;
                 stack.push(path);
-            } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| extensions.contains(&ext))
+            {
                 if paths.len() == CASUAL_MAX_SOURCE_FILES {
                     return Err(format!(
                         "Rust-source inventory exceeds the {CASUAL_MAX_SOURCE_FILES}-file audit cap"
@@ -4134,9 +4146,10 @@ fn casual_module_edges(
             let target = casual_normalized_inclusion(path, &literal).map_err(|error| {
                 format!("cannot resolve production {include_alias}! in {path}: {error}")
             })?;
-            if !target.ends_with(".rs") || !casual_path_is_inside(&target, package_root) {
+            let supported_include = target.ends_with(".rs") || target.ends_with(".in");
+            if !supported_include || !casual_path_is_inside(&target, package_root) {
                 return Err(format!(
-                    "production {include_alias}! in {path} resolves outside package root {package_root} or to unsupported non-.rs input: {target}"
+                    "production {include_alias}! in {path} resolves outside package root {package_root} or to unsupported non-.rs/.in input: {target}"
                 ));
             }
             if !sources.contains_key(&target) {
@@ -7049,7 +7062,7 @@ fn audit_casual_print_sources(sources: &BTreeMap<String, String>) -> Vec<Violati
 }
 
 fn check_casual_print(root: &Path) -> Vec<Violation> {
-    let sources = match workspace_rust_sources(root) {
+    let sources = match workspace_inventory_sources(root, &["rs", "in"]) {
         Ok(sources) => sources,
         Err(detail) => {
             return vec![Violation {
@@ -10681,6 +10694,81 @@ mod tests {
         .map(|(path, source)| (path.to_string(), source.to_string()))
         .collect();
         assert!(audit_casual_print_sources(&test_only).is_empty());
+    }
+
+    #[test]
+    fn casual_print_include_scans_in_package_dot_in_tables_fail_closed() {
+        let clean = [
+            (
+                "crates/fs-new/src/lib.rs",
+                "const TABLE: [[f64; 2]; 2] = include!(\"../data/table.in\");\n",
+            ),
+            (
+                "crates/fs-new/data/table.in",
+                "// SPDX-License-Identifier: CC-BY-SA-4.0\n[[1.0, 2.0], [3.0, 4.0]]\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+        assert!(audit_casual_print_sources(&clean).is_empty());
+
+        let leaky = [
+            (
+                "crates/fs-new/src/lib.rs",
+                "fn run() { let _ = include!(\"../data/table.in\"); }\n",
+            ),
+            (
+                "crates/fs-new/data/table.in",
+                "{ println!(\"hidden inside .in\"); 1.0 }\n",
+            ),
+        ]
+        .into_iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+        let leaky_violations = audit_casual_print_sources(&leaky);
+        assert_eq!(leaky_violations.len(), 1, "{leaky_violations:?}");
+        assert!(leaky_violations[0].detail.contains("data/table.in"));
+
+        let outside = [
+            (
+                "crates/fs-new/src/lib.rs",
+                "const TABLE: [f64; 1] = include!(\"../../../outside.in\");\n",
+            ),
+            ("outside.in", "[1.0]\n"),
+        ]
+        .into_iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+        let outside_violations = audit_casual_print_sources(&outside);
+        assert_eq!(outside_violations.len(), 1, "{outside_violations:?}");
+        assert!(
+            outside_violations[0]
+                .detail
+                .contains("outside package root")
+        );
+
+        let unsupported_ext = [
+            (
+                "crates/fs-new/src/lib.rs",
+                "const TABLE: [f64; 1] = include!(\"../data/table.txt\");\n",
+            ),
+            ("crates/fs-new/data/table.txt", "[1.0]\n"),
+        ]
+        .into_iter()
+        .map(|(path, source)| (path.to_string(), source.to_string()))
+        .collect();
+        let unsupported_violations = audit_casual_print_sources(&unsupported_ext);
+        assert_eq!(
+            unsupported_violations.len(),
+            1,
+            "{unsupported_violations:?}"
+        );
+        assert!(
+            unsupported_violations[0]
+                .detail
+                .contains("unsupported non-.rs/.in input")
+        );
     }
 
     #[test]
