@@ -40,6 +40,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 STEP_SECONDS = 55 * 60
+MANIFEST_ATTEMPTS = 5  # each takes about 4 minutes, and agents commit every 10 to 20
 POLICY = "docs claims layers deps contracts unsafe maturity schemas state-charters apps enumeration standalone-locks".split()
 MANIFEST = ("frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json")
 DERIVED = (*MANIFEST, "doc-facts-inventory.json", "README.md")
@@ -53,6 +54,10 @@ WHOLE_WORKSPACE = {"Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml"}
 
 class Refused(Exception):
     pass
+
+
+class Moved(Refused):
+    """Somebody committed on local main while the derived files were being refreshed."""
 
 
 def git(*args, cwd=REPO, check=True, env=None):
@@ -165,7 +170,7 @@ def commit_derived(lane, tip, name, trailer):
         message += f"\n{trailer}\n"
     new = git("commit-tree", git("write-tree", env=private).strip(), "-p", tip, "-m", message).strip()
     if git("update-ref", "refs/heads/main", new, tip, check=False):
-        raise Refused("somebody committed on local main meanwhile; run this again")
+        raise Moved("somebody committed on local main meanwhile; run this again")
     for path, blob in blobs.items():
         # The commit bypassed the shared index and working tree. Refresh both, unless somebody changed the file there.
         old = git("rev-parse", f"{tip}:{path}").strip()
@@ -265,12 +270,20 @@ def packages(names):
 
 
 def land(args, row):
-    base, rev = resolve(args.rev, args.base)
-    row.update(base=base, rev=rev)
-    refuse_shrinks(base, rev, changes(base, rev), set(args.allow_shrink))
-    if args.manifest:
-        rev = commit_derived(args.lane, rev, args.manifest, args.trailer)
-        row.update(rev=rev)
+    for attempts_left in reversed(range(MANIFEST_ATTEMPTS)):
+        base, rev = resolve(args.rev, args.base)
+        row.update(base=base, rev=rev)
+        refuse_shrinks(base, rev, changes(base, rev), set(args.allow_shrink))
+        if not args.manifest:
+            break
+        try:
+            rev = commit_derived(args.lane, rev, args.manifest, args.trailer)
+            row.update(rev=rev)
+            break
+        except Moved:
+            if not attempts_left:
+                raise
+            print("local main moved meanwhile; starting again from its new tip", flush=True)
     changed = changes(base, rev)
     print(f"{base[:10]} -> {rev[:10]}: {git('rev-list', '--count', f'{base}..{rev}').strip()} commits, {len(changed)} files")
     tree = checkout(args.lane, rev)
