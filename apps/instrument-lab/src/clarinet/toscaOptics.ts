@@ -148,8 +148,15 @@ export function polish(jacket:T.MeshStandardMaterial,posts:T.Vector3[],start:num
     const dy=raw[j?k-w:k]!-raw[j<h-1?k+w:k]!;
     // Encode the actual slope. Unit normalScale admits the normal and
     // roughness pair to FrankenThreeD's variance-aware Toksvig mip filter.
-    rgb.set([128+dx*5,128+dy*2,255,255],4*k);
-    rough.set([255,T.MathUtils.clamp(179-61*raw[k]!,100,249),255,255],4*k);
+    const p=4*k;
+    rgb[p]=128+dx*5;
+    rgb[p+1]=128+dy*2;
+    rgb[p+2]=255;
+    rgb[p+3]=255;
+    rough[p]=255;
+    rough[p+1]=T.MathUtils.clamp(179-61*raw[k]!,100,249);
+    rough[p+2]=255;
+    rough[p+3]=255;
   }
   // Static crevice occlusion around each post foot, packed into the red
   // channel of the roughness texture. Wrap across the lathe seam.
