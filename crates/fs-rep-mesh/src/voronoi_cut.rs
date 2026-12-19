@@ -1739,7 +1739,10 @@ pub fn subtract_convex_polyhedron(
         return Ok((None, Vec::new()));
     };
     let diag = bounds.max.delta_from(bounds.min).norm().max(1e-12);
-    let weld_tol = 1e-10 * diag;
+    // Shared vertices between `out_mesh` and `inside` along cut plane P_k are
+    // bitwise identical; keep welding tight (`1e-12 * diag`) so distinct vertices
+    // on thin corners/slivers are never collapsed onto neighbors.
+    let weld_tol = 1e-12 * diag;
 
     // Track `is_peel_cap` separately from `source_face` so we preserve caller's
     // pre-existing `source_face = None` interior faces (multi-generation splits!).
@@ -1803,6 +1806,10 @@ pub fn subtract_convex_polyhedron(
         }
     }
 
+    // Cancel any exact opposite-orientation duplicate triangle pairs `[a,b,c]`
+    // vs `[a,c,b]` (zero-thickness flaps created if welding merged an edge).
+    cancel_opposite_duplicate_triangles(&mut outside_triangles, &mut outside_source_face);
+
     // Resolve any collinear rim T-junctions where an earlier `outside_k` triangle's
     // rim edge along plane P_k was split by a later plane P_r (r > k) on `inside_core`.
     resolve_collinear_t_junctions(
@@ -1812,6 +1819,13 @@ pub fn subtract_convex_polyhedron(
         diag,
         cx,
     )?;
+
+    cancel_opposite_duplicate_triangles(&mut outside_triangles, &mut outside_source_face);
+    unfold_coplanar_folded_slivers_3d(
+        &outside_positions,
+        &mut outside_triangles,
+        &mut outside_source_face,
+    );
 
     let combined = TaggedMesh {
         positions: outside_positions,
@@ -1833,6 +1847,153 @@ pub fn subtract_convex_polyhedron(
     Ok((inside_opt, components))
 }
 
+fn cancel_opposite_duplicate_triangles(
+    triangles: &mut Vec<[u32; 3]>,
+    source_face: &mut Vec<Option<u32>>,
+) {
+    let mut active_by_key: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
+    let mut keep = vec![true; triangles.len()];
+    for (idx, &[a, b, c]) in triangles.iter().enumerate() {
+        let mut key = [a, b, c];
+        key.sort_unstable();
+        let entry = active_by_key.entry(key).or_default();
+        // Check if an earlier active triangle has the EXACT opposite cyclic orientation.
+        let opp_pos = entry.iter().position(|&prev| {
+            let [pa, pb, pc] = triangles[prev];
+            (pa == a && pb == c && pc == b)
+                || (pa == b && pb == a && pc == c)
+                || (pa == c && pb == b && pc == a)
+        });
+        if let Some(pos) = opp_pos {
+            let prev = entry.remove(pos);
+            keep[prev] = false;
+            keep[idx] = false;
+        } else {
+            entry.push(idx);
+        }
+    }
+    if keep.iter().all(|&k| k) {
+        return;
+    }
+    let mut next_tris = Vec::with_capacity(triangles.len());
+    let mut next_sf = Vec::with_capacity(source_face.len());
+    for (idx, &k) in keep.iter().enumerate() {
+        if k {
+            next_tris.push(triangles[idx]);
+            next_sf.push(source_face[idx]);
+        }
+    }
+    *triangles = next_tris;
+    *source_face = next_sf;
+}
+
+fn unfold_coplanar_folded_slivers_3d(
+    positions: &[Point3],
+    triangles: &mut [[u32; 3]],
+    source_face: &mut [Option<u32>],
+) {
+    let n = triangles.len();
+    if n < 2 {
+        return;
+    }
+    for _pass in 0..8 {
+        let mut edge_owner: BTreeMap<(u32, u32), Option<(usize, u32)>> = BTreeMap::new();
+        for (fi, &[a, b, c]) in triangles.iter().enumerate() {
+            for (u, v, opp) in [(a, b, c), (b, c, a), (c, a, b)] {
+                edge_owner
+                    .entry((u, v))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some((fi, opp)));
+            }
+        }
+        let mut flipped = false;
+        let mut touched = vec![false; n];
+        for (&(u, v), &owner_opt) in &edge_owner {
+            let Some((ti, x)) = owner_opt else {
+                continue;
+            };
+            if touched[ti] {
+                continue;
+            }
+            let Some(Some((tj, y))) = edge_owner.get(&(v, u)).copied() else {
+                continue;
+            };
+            if ti >= tj || touched[tj] || x == y || x == u || x == v || y == u || y == v {
+                continue;
+            }
+            let pu = positions[u as usize];
+            let pv = positions[v as usize];
+            let px = positions[x as usize];
+            let py = positions[y as usize];
+            let uv = pv.delta_from(pu);
+            let elen2 = uv.dot(uv);
+            if elen2 <= 0.0 {
+                continue;
+            }
+            let n1 = cross(uv, px.delta_from(pu));
+            let n2 = cross(pu.delta_from(pv), py.delta_from(pv));
+            let l1 = det_sqrt(n1.dot(n1));
+            let l2 = det_sqrt(n2.dot(n2));
+            if l1 <= 0.0 || l2 <= 0.0 {
+                continue;
+            }
+            let cos_ang = n1.dot(n2) / (l1 * l2);
+            if cos_ang > -0.999_999 {
+                continue;
+            }
+            // Verify both opposite vertices lie on the same side of edge `(u, v)` (folded flat).
+            let inv_e = 1.0 / elen2;
+            let dx = px.delta_from(pu);
+            let dy = py.delta_from(pu);
+            let proj_x = dx.dot(uv) * inv_e;
+            let proj_y = dy.dot(uv) * inv_e;
+            let perp_x = Vec3::new(
+                dx.x - proj_x * uv.x,
+                dx.y - proj_x * uv.y,
+                dx.z - proj_x * uv.z,
+            );
+            let perp_y = Vec3::new(
+                dy.x - proj_y * uv.x,
+                dy.y - proj_y * uv.y,
+                dy.z - proj_y * uv.z,
+            );
+            let px_len = det_sqrt(perp_x.dot(perp_x));
+            let py_len = det_sqrt(perp_y.dot(perp_y));
+            if perp_x.dot(perp_y) <= 1.0e-12 * px_len * py_len {
+                continue;
+            }
+
+            // Flip shared edge `(u, v)` -> `(x, y)`:
+            // `{[u, v, x], [v, u, y]}` -> `{[u, y, x], [y, v, x]}` (identical outer half-edges).
+            let (n_ref, l_ref, sf_ref) = if l2 >= l1 {
+                (n2, l2, source_face[tj])
+            } else {
+                (n1, l1, source_face[ti])
+            };
+            let nf1 = cross(py.delta_from(pu), px.delta_from(pu));
+            let nf2 = cross(pv.delta_from(py), px.delta_from(py));
+            let lf1 = det_sqrt(nf1.dot(nf1));
+            let lf2 = det_sqrt(nf2.dot(nf2));
+            if lf1 > 0.0
+                && lf2 > 0.0
+                && nf1.dot(n_ref) > 0.999 * lf1 * l_ref
+                && nf2.dot(n_ref) > 0.999 * lf2 * l_ref
+            {
+                triangles[ti] = [u, y, x];
+                triangles[tj] = [y, v, x];
+                source_face[ti] = sf_ref;
+                source_face[tj] = sf_ref;
+                touched[ti] = true;
+                touched[tj] = true;
+                flipped = true;
+            }
+        }
+        if !flipped {
+            break;
+        }
+    }
+}
+
 fn resolve_collinear_t_junctions(
     positions: &[Point3],
     triangles: &mut Vec<[u32; 3]>,
@@ -1840,7 +2001,7 @@ fn resolve_collinear_t_junctions(
     diag: f64,
     cx: &Cx<'_>,
 ) -> Result<(), VoronoiCutError> {
-    let dist_tol = 1e-8 * diag;
+    let dist_tol = 1e-10 * diag;
     for _pass in 0..8 {
         check_cx(cx)?;
         let mut edge_counts: BTreeMap<(u32, u32), usize> = BTreeMap::new();
@@ -1879,7 +2040,11 @@ fn resolve_collinear_t_junctions(
                 }
                 let pa = positions[a as usize];
                 let pb = positions[b as usize];
+                let pc = positions[c as usize];
                 let ab = pb.delta_from(pa);
+                let ac = pc.delta_from(pa);
+                let orig_n = cross(ab, ac);
+                let orig_n2 = orig_n.dot(orig_n);
                 let len2 = ab.dot(ab);
                 if len2 <= 0.0 {
                     continue;
@@ -1890,7 +2055,8 @@ fn resolve_collinear_t_junctions(
                     if w == a || w == b || w == c {
                         continue;
                     }
-                    let aw = positions[w as usize].delta_from(pa);
+                    let pw = positions[w as usize];
+                    let aw = pw.delta_from(pa);
                     let param = aw.dot(ab) / len2;
                     if param <= 1e-10 || param >= 1.0 - 1e-10 {
                         continue;
@@ -1901,7 +2067,13 @@ fn resolve_collinear_t_junctions(
                         aw.z - param * ab.z,
                     );
                     let perp_d = det_sqrt(perp.dot(perp));
-                    if perp_d <= dist_tol.min(1e-6 * len) {
+                    if perp_d <= dist_tol.min(1e-7 * len) {
+                        // Never split if the shifted vertex `w` would invert either sub-triangle.
+                        let n1 = cross(aw, ac);
+                        let n2 = cross(pb.delta_from(pw), pc.delta_from(pw));
+                        if orig_n2 > 0.0 && (n1.dot(orig_n) < 0.0 || n2.dot(orig_n) < 0.0) {
+                            continue;
+                        }
                         splits.push((param, w));
                     }
                 }
@@ -1977,28 +2149,31 @@ fn split_mesh_internal(
         return Ok((None, neg));
     }
 
-    // Classify every vertex using exact EFT-compensated plane distance against 0.0
-    // (no coarse snap band that could misclassify near-plane slanted triangles as coplanar).
+    // Classify every vertex using exact EFT-compensated plane distance with a
+    // tight `1e-13 * diag` plane-incidence snap band so multi-plane vertices
+    // (such as degree-5 icosahedron corners differing by 1-2 ULPs) stay cleanly
+    // on-plane without shaving microscopic `1e-16` sliver caps.
+    let snap_eps = 1.0e-13 * diag;
     let nv = mesh.positions.len();
     let mut dists = Vec::with_capacity(nv);
     let mut signs = Vec::with_capacity(nv);
     for &p in &mesh.positions {
         let d = plane.distance_eft(p);
-        dists.push(d);
-        let s = if d > 0.0 {
-            1i8
-        } else if d < 0.0 {
-            -1i8
+        if d > snap_eps {
+            dists.push(d);
+            signs.push(1i8);
+        } else if d < -snap_eps {
+            dists.push(d);
+            signs.push(-1i8);
         } else {
-            0i8
-        };
-        signs.push(s);
+            dists.push(0.0);
+            signs.push(0i8);
+        }
     }
 
     // Exact-underflow promotion: if a straddling edge `(lo, hi)` would interpolate
     // to a point bitwise identical to either endpoint, promote that endpoint to `On`
     // so every remaining cut edge creates a strictly distinct intersection vertex.
-    let _ = diag;
     for _pass in 0..4 {
         let mut promoted = false;
         for &[i0, i1, i2] in &mesh.triangles {
@@ -2393,7 +2568,8 @@ fn triangulate_planar_cap(
     cap_normal: Vec3,
     cx: &Cx<'_>,
 ) -> Result<Vec<[u32; 3]>, VoronoiCutError> {
-    let (outers, outer_holes, project) = extract_cap_loops_and_holes(positions, cap_edges, cap_normal, cx)?;
+    let (outers, outer_holes, sliver_loops, project) =
+        extract_cap_loops_and_holes(positions, cap_edges, cap_normal, cx)?;
 
     let mut out_tris = Vec::new();
     for (oi, outer) in outers.into_iter().enumerate() {
@@ -2418,6 +2594,27 @@ fn triangulate_planar_cap(
         }
     }
 
+    // Close every near-zero-area sliver loop too so every open half-edge in
+    // `cap_edges` receives its exact topological twin (`∂₂M = 0` preserved).
+    for sliver in sliver_loops {
+        check_cx(cx)?;
+        if sliver.len() < 3 {
+            continue;
+        }
+        if let Ok(tris) = ear_clip_exact_2d(&sliver, &project, cx) {
+            out_tris.extend(tris);
+        } else {
+            for k in 1..sliver.len() - 1 {
+                let a = sliver[0];
+                let b = sliver[k];
+                let c = sliver[k + 1];
+                if a != b && b != c && c != a {
+                    out_tris.push([a, b, c]);
+                }
+            }
+        }
+    }
+
     Ok(out_tris)
 }
 
@@ -2431,6 +2628,7 @@ fn extract_cap_loops_and_holes<'a>(
     (
         Vec<Vec<u32>>,
         Vec<Vec<Vec<u32>>>,
+        Vec<Vec<u32>>,
         impl Fn(u32) -> [f64; 2] + 'a,
     ),
     VoronoiCutError,
@@ -2457,7 +2655,8 @@ fn extract_cap_loops_and_holes<'a>(
     }
 
     // Trace all directed closed loops; at pinch vertices (out-degree > 1), pick
-    // the tightest interior CCW turn to separate touching loops without crossings.
+    // the tightest interior CCW turn and split any intermediate repeated vertex
+    // into its own vertex-simple cycle so every traced loop is strictly simple.
     let mut loops: Vec<Vec<u32>> = Vec::new();
     let mut used_edges: BTreeMap<(u32, u32), usize> = BTreeMap::new();
     let mut total_edges: BTreeMap<(u32, u32), usize> = BTreeMap::new();
@@ -2480,6 +2679,14 @@ fn extract_cap_loops_and_holes<'a>(
                 if cur == start_u {
                     closed = true;
                     break;
+                }
+                if let Some(pos) = loop_verts.iter().position(|&v| v == cur) {
+                    // Pinch vertex revisited mid-walk: peel off the closed
+                    // vertex-simple sub-cycle `[cur, ...]` and continue.
+                    let sub = loop_verts.split_off(pos);
+                    if sub.len() >= 3 {
+                        loops.push(sub);
+                    }
                 }
                 loop_verts.push(cur);
                 let Some(cands) = outgoing.get(&cur) else {
@@ -2515,8 +2722,10 @@ fn extract_cap_loops_and_holes<'a>(
         }
     }
 
-    // Compute exact 2D signed area for every traced loop, ignoring zero-area
-    // collinear/sliver micro-loops produced by floating-point roundoff.
+    // Compute exact 2D signed area for every traced loop. Near-zero-area sliver
+    // loops are NEVER dropped (dropping them would leave open boundary half-edges);
+    // instead they are closed separately in `sliver_loops` so they neither break
+    // closedness nor confuse hole-to-outer containment tests.
     let mut cap_min_u = f64::INFINITY;
     let mut cap_max_u = f64::NEG_INFINITY;
     let mut cap_min_v = f64::INFINITY;
@@ -2536,6 +2745,7 @@ fn extract_cap_loops_and_holes<'a>(
 
     let mut outers: Vec<(Vec<u32>, f64)> = Vec::new();
     let mut holes: Vec<(Vec<u32>, f64)> = Vec::new();
+    let mut sliver_loops: Vec<Vec<u32>> = Vec::new();
     for lp in loops {
         let pts2d: Vec<[f64; 2]> = lp.iter().map(|&v| project(v)).collect();
         let mut min_u = f64::INFINITY;
@@ -2557,11 +2767,27 @@ fn extract_cap_loops_and_holes<'a>(
             outers.push((lp, area2));
         } else if area2 < -deg_tol {
             holes.push((lp, area2));
+        } else {
+            sliver_loops.push(lp);
         }
     }
 
     if outers.is_empty() {
-        return Ok((Vec::new(), Vec::new(), project));
+        if holes.is_empty() {
+            return Ok((Vec::new(), Vec::new(), sliver_loops, project));
+        }
+        // Only treat unenclosed negative loops as slivers if every one is tiny
+        // numerical noise; macro negative loops with no outer remain an error.
+        let micro_hole_tol = 1.0e-10 * cap_span_sq;
+        if holes.iter().all(|(_, a2)| a2.abs() <= micro_hole_tol) {
+            for (h, _) in holes {
+                sliver_loops.push(h);
+            }
+            return Ok((Vec::new(), Vec::new(), sliver_loops, project));
+        }
+        return Err(VoronoiCutError::TriangulationFailed(
+            "hole loop had no enclosing outer loop",
+        ));
     }
 
     // Assign each hole to its smallest enclosing outer loop (supports nested rings
@@ -2571,7 +2797,7 @@ fn extract_cap_loops_and_holes<'a>(
         .map(|(outer, _)| outer.iter().map(|&v| project(v)).collect())
         .collect();
     let mut outer_holes: Vec<Vec<Vec<u32>>> = vec![Vec::new(); outers.len()];
-    for (hole, _) in holes {
+    for (hole, hole_area2) in holes {
         let hole_pts: Vec<[f64; 2]> = hole.iter().map(|&v| project(v)).collect();
         let mut best_outer: Option<(usize, f64)> = None;
         for (oi, (_, outer_area2)) in outers.iter().enumerate() {
@@ -2594,17 +2820,21 @@ fn extract_cap_loops_and_holes<'a>(
                 }
             }
         }
-        let Some((oi, _)) = best_outer else {
+        if let Some((oi, _)) = best_outer {
+            outer_holes[oi].push(hole);
+        } else if hole_area2.abs() <= 1.0e-10 * cap_span_sq {
+            sliver_loops.push(hole);
+        } else {
             return Err(VoronoiCutError::TriangulationFailed(
                 "hole loop had no enclosing outer loop",
             ));
-        };
-        outer_holes[oi].push(hole);
+        }
     }
 
     Ok((
         outers.into_iter().map(|(l, _)| l).collect(),
         outer_holes,
+        sliver_loops,
         project,
     ))
 }
@@ -3265,6 +3495,7 @@ where
     }
 
     if edge_chains.is_empty() {
+        unfold_planar_cap_slivers(&mut tris, project);
         return Ok(tris);
     }
 
@@ -3275,7 +3506,65 @@ where
     for [u, v, w] in tris {
         subdivide_triangle_with_chains([u, v, w], &mut edge_chains, &mut expanded);
     }
+    unfold_planar_cap_slivers(&mut expanded, project);
     Ok(expanded)
+}
+
+/// Repair any zero- or negative-area folded micro-sliver triangles in a planar
+/// cap triangulation via boundary-preserving internal diagonal flips
+/// `{[u, v, x], [v, u, y]} -> {[u, y, x], [y, v, x]}`.
+fn unfold_planar_cap_slivers<F>(tris: &mut [[u32; 3]], project: &F)
+where
+    F: Fn(u32) -> [f64; 2],
+{
+    let n = tris.len();
+    if n < 2 {
+        return;
+    }
+    for _pass in 0..8 {
+        let mut flipped = false;
+        for i in 0..n {
+            let [a, b, c] = tris[i];
+            if orient2d(project(a), project(b), project(c)) == Sign::Positive {
+                continue;
+            }
+            let edges = [(a, b, c), (b, c, a), (c, a, b)];
+            'edge_search: for (u, v, x) in edges {
+                for j in 0..n {
+                    if j == i {
+                        continue;
+                    }
+                    let [d, e, f] = tris[j];
+                    let opp = if d == v && e == u {
+                        Some(f)
+                    } else if e == v && f == u {
+                        Some(d)
+                    } else if f == v && d == u {
+                        Some(e)
+                    } else {
+                        None
+                    };
+                    let Some(y) = opp else {
+                        continue;
+                    };
+                    if y == x || orient2d(project(d), project(e), project(f)) != Sign::Positive {
+                        continue;
+                    }
+                    if orient2d(project(u), project(y), project(x)) == Sign::Positive
+                        && orient2d(project(y), project(v), project(x)) == Sign::Positive
+                    {
+                        tris[i] = [u, y, x];
+                        tris[j] = [y, v, x];
+                        flipped = true;
+                        break 'edge_search;
+                    }
+                }
+            }
+        }
+        if !flipped {
+            break;
+        }
+    }
 }
 
 /// Subdivide a positive-area triangle `[u, v, w]` along 0, 1, 2, or 3 collapsed
@@ -4260,7 +4549,7 @@ impl PolyMesh {
         }
         if !cap_edges.is_empty() {
             let cap_normal = Vec3::new(-plane.normal.x, -plane.normal.y, -plane.normal.z);
-            let (outers, outer_holes, project) =
+            let (outers, outer_holes, sliver_loops, project) =
                 extract_cap_loops_and_holes(&shared_positions, &cap_edges, cap_normal, cx)?;
             for (oi, outer) in outers.into_iter().enumerate() {
                 let holes = &outer_holes[oi];
@@ -4280,6 +4569,30 @@ impl PolyMesh {
                             normal: cap_normal,
                         });
                     }
+                }
+            }
+            for sliver in sliver_loops {
+                if sliver.len() < 3 {
+                    continue;
+                }
+                let tris = ear_clip_exact_2d(&sliver, &project, cx).unwrap_or_else(|_| {
+                    let mut fan = Vec::with_capacity(sliver.len().saturating_sub(2));
+                    for k in 1..sliver.len() - 1 {
+                        let a = sliver[0];
+                        let b = sliver[k];
+                        let c = sliver[k + 1];
+                        if a != b && b != c && c != a {
+                            fan.push([a, b, c]);
+                        }
+                    }
+                    fan
+                });
+                for t in tris {
+                    kept_faces.push(PolyFace {
+                        verts: t.to_vec(),
+                        source_face: None,
+                        normal: cap_normal,
+                    });
                 }
             }
         }

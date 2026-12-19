@@ -521,10 +521,10 @@ fn build_sah_logical(
         }
     }
 
-    // If SAH finds a split better than a leaf, partition cleanly; otherwise if
-    // the node is still larger than `max_leaf_size`, fall back to a deterministic
-    // object-median split along the widest centroid axis (or emit a leaf when
-    // `count <= max_leaf_size * 2` and SAH explicitly prefers a leaf).
+    // If SAH finds a split better than a leaf, partition cleanly; otherwise
+    // (since `count > budget.max_leaf_size` here) fall back to a deterministic
+    // object-median split along the widest centroid axis so `max_leaf_size` is
+    // strictly honored even on heavily overlapping rotated/thin primitives.
     let mid = if found_split && best_cost < leaf_cost {
         let c_lo = point_axis(c_bounds.min, best_axis);
         let extent = point_axis(c_bounds.max, best_axis) - c_lo;
@@ -546,10 +546,8 @@ fn build_sah_logical(
         } else {
             left_len
         }
-    } else if count <= budget.max_leaf_size * 2 {
-        return Ok(emit_leaf(prims, start, count, bounds, nodes));
     } else {
-        // Fallback deterministic median split for oversized degenerate clusters.
+        // Fallback deterministic median split for oversized degenerate/overlapping clusters.
         let ex = c_bounds.max.x - c_bounds.min.x;
         let ey = c_bounds.max.y - c_bounds.min.y;
         let ez = c_bounds.max.z - c_bounds.min.z;

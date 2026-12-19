@@ -532,7 +532,7 @@ fn g1_threshold_energy_oracles_and_matdb_card_binding() {
         assert!(base_split.receipt.surface_fracture_work_j <= base_split.receipt.inelastic_work_j);
         assert_eq!(base_split.receipt.energy_deficit_j, 0.0);
 
-        // (d) Doubling G_c (at surface-toughness-governed regime: high u_crush so r_skin < r_bulk)
+        // (d) Doubling G_c (at surface-toughness-governed regime: low u_crush so r_skin < r_bulk)
         //     strictly reduces applied_crater_radius_m and does not increase excavated shard count!
         let card_1x = ImpactMaterialCard::new(
             "granite-jining-chen-yin-2024",
@@ -544,7 +544,7 @@ fn g1_threshold_energy_oracles_and_matdb_card_binding() {
                 mode_ii_fracture_energy_j_m2: 240.0,
                 bk_exponent: 2.0,
             },
-            2.0e8, // high volumetric crush energy so r_skin governs crater size
+            4.0e3, // low volumetric crush energy so r_skin < r_bulk governs crater size
             0.05,
             0.035,
             0.3,
@@ -558,7 +558,7 @@ fn g1_threshold_energy_oracles_and_matdb_card_binding() {
                 mode_ii_fracture_energy_j_m2: 480.0,
                 ..card_1x.brittle
             },
-            2.0e8,
+            4.0e3,
             0.05,
             0.035,
             0.3,

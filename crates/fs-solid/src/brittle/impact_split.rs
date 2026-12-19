@@ -1042,12 +1042,11 @@ pub fn split_solid_on_impact(
         });
     }
 
-    // Compute target AABB span & diagonal in mesh coordinates.
-    let (aabb_min, aabb_max) = mesh_aabb(&parent_pts);
-    let span = sub3(aabb_max, aabb_min);
-    let diag = norm3(span).max(1.0e-12);
+    // Compute SO(3)-invariant target bounding diameter about its center of mass.
+    let diag = invariant_diameter(&parent_pts, parent_moments.com);
     let r_min = 1.4 * target.material.min_fragment_length_m;
-    let r_max = (2.0 * diag + norm3(sub3(impact.hit_point_local_m, aabb_min))).max(r_min);
+    let r_max =
+        (2.0 * diag + norm3(sub3(impact.hit_point_local_m, parent_moments.com))).max(r_min);
     let base_r = adm.r_skin_m.min(adm.r_bulk_m).clamp(r_min, r_max);
 
     // Build an SO(3)-equivariant orthonormal frame from `(cut_dir, target_mesh)`
@@ -1183,12 +1182,29 @@ pub fn split_solid_on_impact(
         partition_core_with_sliver_merge(
             &core_mesh,
             impact.hit_point_local_m,
+            frame,
             desired_seeds,
             v_floor,
             config,
             target.body_id,
             cx,
         )?;
+
+    // Canonicalize remainder order in the SO(3)-equivariant impact frame.
+    let mut shell_remainders = shell_remainders;
+    if shell_remainders.len() > 1 {
+        let hit = impact.hit_point_local_m;
+        shell_remainders.sort_by(|a, b| {
+            let (va, ca) = a.volume_and_centroid();
+            let (vb, cb) = b.volume_and_centroid();
+            let fa = frame_coords([ca.x, ca.y, ca.z], hit, frame);
+            let fb = frame_coords([cb.x, cb.y, cb.z], hit, frame);
+            vb.total_cmp(&va)
+                .then_with(|| fa[2].total_cmp(&fb[2]))
+                .then_with(|| fa[0].total_cmp(&fb[0]))
+                .then_with(|| fa[1].total_cmp(&fb[1]))
+        });
+    }
 
     let total_children = excavated_meshes.len() + shell_remainders.len();
     if total_children < 2 {
@@ -1302,14 +1318,10 @@ pub fn split_solid_on_impact(
 
     let mut remainder_colliders = Vec::with_capacity(shell_remainders.len());
     let mut cumulative_bytes = est_mesh_bytes;
-    for m in &shell_remainders {
+    for (r_idx, m) in shell_remainders.iter().enumerate() {
         check_cx(cx)?;
         let pts = tagged_positions(m);
-        let (rmin, rmax) = mesh_aabb(&pts);
-        let r_ext = (rmax[0] - rmin[0])
-            .max(rmax[1] - rmin[1])
-            .max(rmax[2] - rmin[2])
-            .max(1.0e-12);
+        let r_ext = invariant_diameter(&pts, remainder_moments[r_idx].com);
         let tol = (0.05 * applied_r).min(0.02 * r_ext).max(1.0e-6 * diag);
         let dcfg = DecompConfig {
             concavity_tolerance_m: Some(tol),
@@ -1797,20 +1809,32 @@ fn tagged_triangles_coords(mesh: &TaggedMesh) -> Vec<[[f64; 3]; 3]> {
         .collect()
 }
 
-fn mesh_aabb(points: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in points {
-        for k in 0..3 {
-            if p[k] < lo[k] {
-                lo[k] = p[k];
-            }
-            if p[k] > hi[k] {
-                hi[k] = p[k];
-            }
+/// SO(3)-invariant bounding diameter `2 * max_i ||p_i - center||`.
+fn invariant_diameter(points: &[[f64; 3]], center: [f64; 3]) -> f64 {
+    let mut max_r2 = 0.0_f64;
+    for &p in points {
+        let d = sub3(p, center);
+        let r2 = dot3(d, d);
+        if r2 > max_r2 {
+            max_r2 = r2;
         }
     }
-    (lo, hi)
+    (2.0 * det_sqrt(max_r2)).max(1.0e-12)
+}
+
+#[inline]
+fn frame_coords(p: [f64; 3], origin: [f64; 3], frame: [[f64; 3]; 3]) -> [f64; 3] {
+    let d = sub3(p, origin);
+    [dot3(d, frame[0]), dot3(d, frame[1]), dot3(d, frame[2])]
+}
+
+#[inline]
+fn from_frame_coords(local: [f64; 3], origin: [f64; 3], frame: [[f64; 3]; 3]) -> [f64; 3] {
+    [
+        origin[0] + local[0] * frame[0][0] + local[1] * frame[1][0] + local[2] * frame[2][0],
+        origin[1] + local[0] * frame[0][1] + local[1] * frame[1][1] + local[2] * frame[2][1],
+        origin[2] + local[0] * frame[0][2] + local[1] * frame[1][2] + local[2] * frame[2][2],
+    ]
 }
 
 /// Build an SO(3)-equivariant orthonormal basis `[e_x, e_y, e_z]` with `e_z = cut_dir`
@@ -1931,6 +1955,7 @@ fn icosahedron_outward_planes(
 fn partition_core_with_sliver_merge(
     core: &TaggedMesh,
     hit_point: [f64; 3],
+    frame: [[f64; 3]; 3],
     desired_seeds: usize,
     v_floor: f64,
     config: &ImpactSplitConfig,
@@ -1938,15 +1963,22 @@ fn partition_core_with_sliver_merge(
     cx: &Cx<'_>,
 ) -> Result<(Vec<TaggedMesh>, Vec<[f64; 3]>, usize, usize), ImpactSplitError> {
     check_cx(cx)?;
-    let core_components: Vec<TaggedMesh> = core
+    let mut core_components: Vec<TaggedMesh> = core
         .split_connected_components()
         .into_iter()
         .filter(|c| c.signed_volume() >= v_floor * 0.5)
         .collect();
-    // If the crater intersected a non-convex shell in multiple connected pieces,
-    // keep the primary connected components intact when partitioning individually
-    // or return the single piece when desired_seeds <= 1.
     if core_components.len() > 1 {
+        core_components.sort_by(|a, b| {
+            let (va, ca) = a.volume_and_centroid();
+            let (vb, cb) = b.volume_and_centroid();
+            let fa = frame_coords([ca.x, ca.y, ca.z], hit_point, frame);
+            let fb = frame_coords([cb.x, cb.y, cb.z], hit_point, frame);
+            vb.total_cmp(&va)
+                .then_with(|| fa[2].total_cmp(&fb[2]))
+                .then_with(|| fa[0].total_cmp(&fb[0]))
+                .then_with(|| fa[1].total_cmp(&fb[1]))
+        });
         let mut out_meshes = Vec::new();
         let mut out_seeds = Vec::new();
         let mut out_on_mat = 0usize;
@@ -1959,6 +1991,7 @@ fn partition_core_with_sliver_merge(
             let (ms, ss, on_m, mg) = partition_single_connected_core(
                 &comp,
                 hit_point,
+                frame,
                 comp_desired,
                 v_floor,
                 config,
@@ -1973,13 +2006,23 @@ fn partition_core_with_sliver_merge(
         return Ok((out_meshes, out_seeds, out_on_mat, out_merges));
     }
 
-    partition_single_connected_core(core, hit_point, desired_seeds, v_floor, config, body_id, cx)
+    partition_single_connected_core(
+        core,
+        hit_point,
+        frame,
+        desired_seeds,
+        v_floor,
+        config,
+        body_id,
+        cx,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn partition_single_connected_core(
     core: &TaggedMesh,
     hit_point: [f64; 3],
+    frame: [[f64; 3]; 3],
     desired_seeds: usize,
     v_floor: f64,
     config: &ImpactSplitConfig,
@@ -1989,8 +2032,9 @@ fn partition_single_connected_core(
     check_cx(cx)?;
     let core_pts = tagged_positions(core);
     let core_tris = tagged_triangles_coords(core);
-    let (lo, hi) = mesh_aabb(&core_pts);
-    let diag = norm3(sub3(hi, lo)).max(1.0e-12);
+    let (_, core_com_pt) = core.volume_and_centroid();
+    let core_com = [core_com_pt.x, core_com_pt.y, core_com_pt.z];
+    let diag = invariant_diameter(&core_pts, core_com);
     let min_sep = 1.0e-5 * diag;
 
     // Anchor seed 0 at `hit_point` if on/inside `core`; otherwise snap to the
@@ -1998,11 +2042,29 @@ fn partition_single_connected_core(
     let seed0 = if is_on_or_inside_material(hit_point, &core_tris, diag) {
         hit_point
     } else {
-        closest_surface_point(hit_point, &core_tris)
+        closest_surface_point_equivariant(hit_point, &core_tris, core_com, frame)
     };
 
     if desired_seeds <= 1 || core_pts.len() < 2 {
         return Ok((vec![core.clone()], vec![seed0], 1, 0));
+    }
+
+    // Compute the tight SO(3)-invariant bounding box of `core` expressed in the
+    // equivariant `(seed0, frame)` coordinate system so Philox candidate seeds
+    // are strictly invariant under arbitrary SO(3) rotations and independent of
+    // cap triangulation or mesh vertex ordering.
+    let mut local_lo = [f64::INFINITY; 3];
+    let mut local_hi = [f64::NEG_INFINITY; 3];
+    for &p in &core_pts {
+        let lc = frame_coords(p, seed0, frame);
+        for k in 0..3 {
+            if lc[k] < local_lo[k] {
+                local_lo[k] = lc[k];
+            }
+            if lc[k] > local_hi[k] {
+                local_hi[k] = lc[k];
+            }
+        }
     }
 
     let mut stream = StreamKey {
@@ -2015,39 +2077,31 @@ fn partition_single_connected_core(
     let mut seeds: Vec<[f64; 3]> = Vec::with_capacity(desired_seeds);
     seeds.push(seed0);
 
-    // Sample `p_hit + (0.45 + 0.55 * u) * (v - p_hit)` strictly from vertices of
-    // the actual `core` mesh; if a curved hollow shell chord dips across empty bore
-    // space, project onto the sampled core triangle itself so 100% of seeds remain
-    // strictly on/inside wall material (0 wasted void seeds!).
-    let max_attempts = (desired_seeds * 16).max(32);
+    // Sample candidate points strictly in the SO(3)-equivariant `(seed0, frame)`
+    // core box; any draw falling outside wall material (e.g., curved hollow bore)
+    // projects onto the closest point of `core`'s boundary so 100% of seeds stay
+    // strictly on/inside material (0 wasted void seeds) while transforming exact
+    // under any `R in SO(3)`.
+    let max_attempts = (desired_seeds * 32).max(64);
     for _ in 0..max_attempts {
         if seeds.len() >= desired_seeds {
             break;
         }
         check_cx(cx)?;
-        let v_idx = stream.next_below(core_pts.len() as u64) as usize;
-        let u = stream.next_f64();
-        let v = core_pts[v_idx];
-        let t = 0.45 + 0.55 * u;
-        let chord_pt = add3(seed0, scale3(sub3(v, seed0), t));
+        let u0 = stream.next_f64();
+        let u1 = stream.next_f64();
+        let u2 = stream.next_f64();
+        let local = [
+            local_lo[0] + u0 * (local_hi[0] - local_lo[0]),
+            local_lo[1] + u1 * (local_hi[1] - local_lo[1]),
+            local_lo[2] + u2 * (local_hi[2] - local_lo[2]),
+        ];
+        let sample_pt = from_frame_coords(local, seed0, frame);
 
-        let candidate = if is_on_or_inside_material(chord_pt, &core_tris, diag) {
-            chord_pt
+        let candidate = if is_on_or_inside_material(sample_pt, &core_tris, diag) {
+            sample_pt
         } else {
-            // Curved thin-wall fallback: sample strictly on a core triangle face
-            // using the next deterministic barycentric draw.
-            let f_idx = stream.next_below(core_tris.len() as u64) as usize;
-            let r1 = det_sqrt(stream.next_f64());
-            let r2 = stream.next_f64();
-            let [a, b, c] = core_tris[f_idx];
-            let w0 = 1.0 - r1;
-            let w1 = r1 * (1.0 - r2);
-            let w2 = r1 * r2;
-            [
-                w0 * a[0] + w1 * b[0] + w2 * c[0],
-                w0 * a[1] + w1 * b[1] + w2 * c[1],
-                w0 * a[2] + w1 * b[2] + w2 * c[2],
-            ]
+            closest_surface_point_equivariant(sample_pt, &core_tris, seed0, frame)
         };
 
         if seeds
@@ -2083,26 +2137,46 @@ fn partition_single_connected_core(
             budget: config.budget.voronoi,
             use_hierarchical_windows: true,
         };
-        let cut = voronoi_cut_tagged(core, &vcfg, cx)?;
+        let mut cut = voronoi_cut_tagged(core, &vcfg, cx)?;
 
         // Check whether every emitted piece satisfies `V >= V_floor`.
-        let mut smallest_bad: Option<(usize, usize, f64)> = None; // (piece_id, site_id, vol)
-        for piece in &cut.pieces {
+        let mut smallest_bad: Option<(usize, usize, f64)> = None; // (site_id, piece_idx, vol)
+        for (p_idx, piece) in cut.pieces.iter().enumerate() {
             if piece.volume_m3 < v_floor {
                 let replace = match smallest_bad {
                     None => true,
-                    Some((best_pid, _, best_vol)) => {
+                    Some((best_sid, _, best_vol)) => {
                         piece.volume_m3 < best_vol
-                            || (piece.volume_m3 == best_vol && piece.piece_id < best_pid)
+                            || (piece.volume_m3 == best_vol && piece.site_id < best_sid)
                     }
                 };
                 if replace {
-                    smallest_bad = Some((piece.piece_id, piece.site_id, piece.volume_m3));
+                    smallest_bad = Some((piece.site_id, p_idx, piece.volume_m3));
                 }
             }
         }
 
-        let Some((_, bad_site, _)) = smallest_bad else {
+        let Some((bad_site, _, _)) = smallest_bad else {
+            // Canonicalize piece order strictly by `(site_id, frame_coords(centroid))`
+            // so even multi-component Voronoi cells preserve exact SO(3) ordering.
+            cut.pieces.sort_by(|a, b| {
+                a.site_id.cmp(&b.site_id).then_with(|| {
+                    let fa = frame_coords(
+                        [a.centroid_m.x, a.centroid_m.y, a.centroid_m.z],
+                        seed0,
+                        frame,
+                    );
+                    let fb = frame_coords(
+                        [b.centroid_m.x, b.centroid_m.y, b.centroid_m.z],
+                        seed0,
+                        frame,
+                    );
+                    fa[2]
+                        .total_cmp(&fb[2])
+                        .then_with(|| fa[0].total_cmp(&fb[0]))
+                        .then_with(|| fa[1].total_cmp(&fb[1]))
+                })
+            });
             // Every piece satisfies `V >= V_floor`!
             let on_mat = seeds
                 .iter()
@@ -2150,15 +2224,32 @@ fn is_on_or_inside_material(p: [f64; 3], tris: &[[[f64; 3]; 3]], diag: f64) -> b
     shell_winding_det(tris, p) > 0.5
 }
 
-fn closest_surface_point(p: [f64; 3], tris: &[[[f64; 3]; 3]]) -> [f64; 3] {
+fn closest_surface_point_equivariant(
+    p: [f64; 3],
+    tris: &[[[f64; 3]; 3]],
+    origin: [f64; 3],
+    frame: [[f64; 3]; 3],
+) -> [f64; 3] {
     let mut best_pt = tris[0][0];
     let mut best_d2 = f64::INFINITY;
+    let mut best_lc = [f64::INFINITY; 3];
     for tri in tris {
         let q = closest_point_on_triangle(p, *tri);
         let d2 = dot3(sub3(p, q), sub3(p, q));
-        if d2 < best_d2 {
+        let lc = frame_coords(q, origin, frame);
+        let better = if (d2 - best_d2).abs() <= 1.0e-24 * best_d2.max(1.0) {
+            lc[2]
+                .total_cmp(&best_lc[2])
+                .then_with(|| lc[0].total_cmp(&best_lc[0]))
+                .then_with(|| lc[1].total_cmp(&best_lc[1]))
+                == std::cmp::Ordering::Less
+        } else {
+            d2 < best_d2
+        };
+        if better {
             best_d2 = d2;
             best_pt = q;
+            best_lc = lc;
         }
     }
     best_pt
