@@ -30,22 +30,30 @@ const [load]=Object.values(import.meta.glob<RendererModule>(
 // Long softboxes reflected along the bore, a narrow rim light and green bounce.
 function studio() {
   const w=1024,h=512,pixels=new Uint16Array(w*h*4);
-  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
-    const longitude=Math.PI*(x/w*2-1),latitude=Math.PI*(y/h-.5);
+  for(let y=0;y<h;y++) {
+    const latitude=Math.PI*(y/h-.5);
     const box=(el:number,width:number)=>Math.exp(-(((latitude-el)/width)**6));
     // Soft main light, broken reflections from vertical panels and a
     // narrow line along the rolled lip. Reflections turn with the body.
-    const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
-    const top=box(.70,.235)*(2.4+4*Math.cos(longitude)**2)*(1-.58*slat);
-    const key=box(.11,.058)*3.6+box(1.28,.075)*6+box(.36,.17)*slat*3.5;
-    const floor=box(-.61,.21)*1.25*(1-.7*slat);
+    const topBand=box(.70,.235);
+    const keyBase=box(.11,.058)*3.6+box(1.28,.075)*6;
+    const panelBand=box(.36,.17);
+    const floorBand=box(-.61,.21)*1.25;
     const rim=box(-1.3,.068)*7;
-    const bounce=box(-.27,.118)*(.8+.48*Math.sin(longitude+.4));
-    const i=4*(y*w+x);
-    pixels[i]=T.DataUtils.toHalfFloat(.055+top+key+floor*.53+rim+bounce);
-    pixels[i+1]=T.DataUtils.toHalfFloat(.07+.97*top+key+.72*floor+.65*rim+.62*bounce);
-    pixels[i+2]=T.DataUtils.toHalfFloat(.095+.86*top+key+.96*floor+.4*rim+.31*bounce);
-    pixels[i+3]=T.DataUtils.toHalfFloat(1);
+    const bounceBand=box(-.27,.118);
+    for(let x=0;x<w;x++) {
+      const longitude=Math.PI*(x/w*2-1);
+      const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
+      const top=topBand*(2.4+4*Math.cos(longitude)**2)*(1-.58*slat);
+      const key=keyBase+panelBand*slat*3.5;
+      const floor=floorBand*(1-.7*slat);
+      const bounce=bounceBand*(.8+.48*Math.sin(longitude+.4));
+      const i=4*(y*w+x);
+      pixels[i]=T.DataUtils.toHalfFloat(.055+top+key+floor*.53+rim+bounce);
+      pixels[i+1]=T.DataUtils.toHalfFloat(.07+.97*top+key+.72*floor+.65*rim+.62*bounce);
+      pixels[i+2]=T.DataUtils.toHalfFloat(.095+.86*top+key+.96*floor+.4*rim+.31*bounce);
+      pixels[i+3]=T.DataUtils.toHalfFloat(1);
+    }
   }
   const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
   env.mapping=T.EquirectangularReflectionMapping;
